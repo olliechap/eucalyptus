@@ -1,0 +1,446 @@
+# Character rendering (`mer_char_render`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Grok 4.7 Extra High |
+| Last updated | 2026-10-14 |
+| Updated by | Grok 4.7 Extra High |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | rendering |
+| Layer | L3 World and systems |
+| Crate(s) | `mer_char_render` |
+| Depends on | [renderer](renderer.md), [geometry](geometry.md), [materials-shaders](materials-shaders.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)), [asset-pipeline](../assets/asset-pipeline.md), [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md) |
+| Used by | [lighting-gi](lighting-gi.md) (`SkinProfile` transmission), [population](../game-ai/population.md) (crowd batches from ECS data), [world-editor](../editor/world-editor.md) (character preview), [verification](../ai-tooling/verification.md) (golden characters) |
+| Phase first needed | P2 (hero mesh on the skinned path), v1 player models by P3, v2 skin/hair/crowds by P5, 150-player LOD by P6, v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+Characters are the pixels players judge the engine by: skin, eyes, teeth, hair, cloth and a city
+full of people. This module owns the character shading models, the groom and facial assets, the
+LOD chain from strand hair down to impostors, and the crowd batches that draw thousands of
+pedestrians without putting every one of them through hero skinning.
+
+Pose computation stays in [animation](../simulation/animation.md). Cluster skinning of hero meshes
+stays in [geometry](geometry.md). This crate decides which representation each character uses and
+registers the shading models that evaluate it.
+
+**In scope**
+
+- Skin shading: diffusion profiles, screen-space subsurface blur for heroes, pre-integrated skin for everyone else.
+- Eyes (cornea, iris, sclera) and teeth as separate shading models.
+- Strand hair and fur, with a LOD chain to clustered strands, cards and impostors.
+- Facial blendshapes and wrinkle maps driven by animation weights.
+- Cloth *rendering*: tangent-frame update and a cloth shading model from simulated positions. Simulation is [physics](../simulation/physics.md) `ClothSim`.
+- `CharacterLodChain` and `CrowdRenderBatch`: GPU skinning from animation textures, plus impostors, for population and for the P6 150-player match.
+- `SkinProfile` and `HairAsset` authoring data, cooked by a `Processor` in this crate.
+
+**Out of scope (owned elsewhere)**
+
+- Skeletal pose, graphs, IK, facial weight computation, lipsync curves: [animation](../simulation/animation.md).
+- Cloth, soft-body and ragdoll simulation: [physics](../simulation/physics.md).
+- Deformed cluster buffers, HZB culling, meshlet pages, generic imposter quads: [geometry](geometry.md). This crate selects that path for heroes and supplies character imposter atlases.
+- BSDF slab algebra, shader compiler, material graphs: [materials-shaders](materials-shaders.md). This crate registers `ShadingModel`s.
+- Who spawns pedestrians and at which tier: [population](../game-ai/population.md). This crate reads `PopulationMember` and appearance seeds from ECS.
+- Direct lighting, shadows, GI: [lighting-gi](lighting-gi.md), which reads `SkinProfile` for transmission.
+
+## What to build
+
+1. **`CharacterFeature`**: a `RenderFeature` that extracts characters, classifies LOD, and inserts skin, hair and crowd passes at `MaterialResolve` and `Translucency`.
+2. **`SkinProfile`**: per-character diffusion profile (RGB mean free path in mm, albedo, roughness, lobe weights). One profile per instance, not per material graph.
+3. **Hero subsurface pass**: separable screen-space blur (Jimenez et al., "Separable Subsurface Scattering", 2015) masked to `ShadingModelId` skin, six samples per axis, heroes only.
+4. **Pre-integrated skin**: Penner lookup (curvature × N·L) for LOD1 and crowds, so mid-range characters pay no extra blur pass.
+5. **Eye model**: two-layer shading (sclera/iris under a thin refractive cornea), pupil dilation parameter, parallax iris. No ray-marched caustics; a single analytic highlight.
+6. **Teeth model**: thin subsurface lobe plus a wrapped specular, same G-buffer path as skin with a different profile.
+7. **`HairAsset`**: strand groom (root/tip, width, colour, tangent), scalp binding to a `Skeleton`, and cooked LOD: full strands, clustered strands, cards.
+8. **Strand raster**: expanded ribbon or mesh-shader segments for LOD0 hair; depth pre-pass then lighting with the Marschner fibre BSDF approximated by Chiang et al. 2016 ("A Practical and Controllable Hair and Fur Model").
+9. **Fur**: same asset type with shorter strands and a card LOD biased to the shell; no separate fur system.
+10. **Wrinkle maps**: up to four normal/AO masks blended by facial-region weights that animation writes next to blendshape weights.
+11. **Blendshape routing**: copy sparse weights onto `SkinnedMesh.blendshape_weights` for the geometry path, and into the crowd vertex shader for animation-texture characters that still show a face.
+12. **Cloth shading**: consume `ClothSim::positions()` in extract, rebuild normals, register a cloth `ShadingModel` (anisotropic sheen). No constraint solver here.
+13. **`CharacterLodChain`**: per-asset distances and triangle/strand budgets for LOD0 hero, LOD1 near mesh, LOD2 animation-texture, LOD3 impostor.
+14. **`CrowdRenderBatch`**: instances grouped by mesh and animation-texture atlas. Each instance stores clip id, phase and appearance seed. Vertex shader skins from a bone-matrix texture (one row per clip frame).
+15. **Crowd impostors**: octahedral atlases (geometry's imposter layout) cooked from the LOD2 mesh, used for `PopTier::Minimal` and for characters beyond the impostor distance.
+16. **Appearance variants**: seed → palette, outfit material instance, hair card set and face blendshape preset. Tables are assets; this crate does not generate meshes.
+17. **P6 player policy**: in competitive mode, at most 16 characters on LOD0/LOD1; the other players in a 150-player match use LOD2. Strands and the SSS blur are disabled.
+18. **Cook processors**: groom compression, card bake, animation-texture bake from cooked clips, imposter atlas, skin LUT. Registered with [asset-pipeline](../assets/asset-pipeline.md).
+19. **Debug views**: LOD colour, strand count, batch id, profile id. Metrics under `mer.char.*`.
+20. **Agent surface**: set LOD overrides, dump batch stats, capture a character golden, validate a groom (see Agent surface).
+
+## How it works
+
+### LOD selection
+
+Population tiers and render LODs are different axes. A Reduced-tier pedestrian 8 m from the camera
+can still be LOD1; a Minimal-tier pedestrian is never higher than LOD3. Distances are camera-relative
+and use the same streaming sources as population.
+
+```text
+PopTier \ distance     0–8 m     8–25 m      25–80 m        > 80 m
+Active (full brain)    LOD0*     LOD1        LOD2           LOD3
+Reduced                LOD1      LOD2        LOD2           LOD3
+Minimal                LOD3      LOD3        LOD3           LOD3
+Player (any mode)      LOD0      LOD0        LOD1           LOD2
+* LOD0 cap: 8 characters (1 in competitive). Overflow drops to LOD1.
+```
+
+P5 (v2) budgets inside that table, for 1,000 active pedestrians: about 32 LOD0/LOD1 on the GPU
+skinning path, about 200 LOD2 bodies skinned from animation textures, the rest impostors. P7
+(v3) doubles the city (2,000 pedestrians) and raises the LOD2 cap to 400. Only LOD0/LOD1 (about
+64) use the GPU skinning path; the rest skin from animation textures or draw as impostors. The
+800 active vehicles at P7 are not characters; occupants use the same chain and count against the
+LOD caps.
+
+```mermaid
+flowchart LR
+    ECS[Extract: Pose palette, blendshapes,<br/>PopulationMember, seed] --> CLS[LOD classify]
+    CLS -->|LOD0-1| GEO[geometry SkinnedMesh<br/>cluster skinning]
+    CLS -->|LOD2| CRB[CrowdRenderBatch<br/>bone-texture skinning]
+    CLS -->|LOD3| IMP[Impostor quad<br/>geometry imposter path]
+    GEO --> SM[ShadingModel: skin, eye, teeth, cloth]
+    CRB --> PI[Pre-integrated skin + hair cards]
+    SM --> SSS[Separable SSS blur<br/>heroes only]
+    HAIR[HairAsset strands] --> SSS
+```
+
+### Skin
+
+Hero skin writes a thin G-buffer plus a scatter amount. After lighting, a separable blur
+(Jimenez 2015) gathers `lit_hdr` along a kernel scaled by the `SkinProfile` mean free path in
+world units, converted to pixels with the camera. The kernel is albedo-modulated (Burley
+diffusion profile, Christensen and Burley, "Approximate Reflectance Profiles for Efficient
+Subsurface Scattering", SIGGRAPH 2015) so the blur does not wash out shadow edges: samples are
+rejected when the depth difference exceeds 2 cm. LOD1 and LOD2 skip this pass and use a
+pre-integrated lookup (Penner) stored in a 256×256 LUT per profile family (at most 16 families
+resident).
+
+### Hair
+
+LOD0 expands strands on the GPU (mesh shader when the device reports it, else a compute expand
+into a transient ribbon buffer capped at 2 M segments per frame). Lighting is the Chiang 2016
+practical model: longitudinal and azimuthal lobes R, TT, TRT with artist-facing roughness and
+tint, not a path-traced Marschner integral. LOD1 draws clustered strands (cook-time, about 1/8
+the count). LOD2/3 use cards and the imposter atlas. Fur never takes LOD0 strands beyond 20 cm
+from the camera; past that it is cards.
+
+### Crowds
+
+Animation textures are bone palettes, not vertex animation textures. Cook samples a clip at 30 Hz,
+stores each frame's `Mat3x4` palette in a row of an `RGBA32Float` (or packed half) texture, and
+the instance carries `clip_id` and `phase`. The vertex shader skins with four influences. That
+avoids geometry's per-cluster deformed buffers, which is what keeps geometry's mixed-LOD skinning
+budget honest: only LOD0/LOD1 enter `SkinnedMesh`.
+
+Appearance seed (population's per-agent `seed`) picks a row in the archetype's variant table:
+albedo tint, outfit `MaterialInstance`, card groom, and a face preset index. The same seed is
+used if the agent is later promoted to a full mesh, so identity does not pop.
+
+### Frame placement
+
+Extract runs in the render extract schedule (read-only ECS). Classification and batch build are
+CPU jobs on `TaskPriority::High`, target ≤ 0.2 ms. GPU order inside the frame graph: geometry
+skinning of LOD0/1, crowd skinning is in the vertex shader (no extra pass), visibility buffer,
+material resolve (shading models), lighting, SSS blur, then hair translucency and impostor
+composite with the rest of the opaque/translucent stack. No character work allocates per frame;
+batches grow from a frame arena.
+
+## Public API sketch
+
+Signatures only. Canonical names: `HairAsset`, `SkinProfile`, `CrowdRenderBatch`, `CharacterLodChain`.
+
+```rust
+use mer_materials::{MaterialId, MaterialInstance, ShadingModel, ShadingModelId};
+
+/// Diffusion profile. Lengths are millimetres inside the asset, metres at runtime.
+#[derive(Clone, Debug, Reflect)]
+pub struct SkinProfile {
+    pub id: AssetId,
+    pub mean_free_path_mm: [f32; 3],       // RGB
+    pub albedo: [f32; 3],
+    pub roughness: f32,
+    pub transmission: [f32; 3],            // lighting-gi reads this for shadow transmission
+    pub family: u8,                        // LUT family, 0..16
+}
+
+/// Groom plus its cooked LODs. Fur uses the same type (`kind = Fur`).
+#[derive(Clone, Debug, Reflect)]
+pub struct HairAsset {
+    pub id: AssetId,
+    pub skeleton: AssetRef<SkeletonBinding>,
+    pub kind: HairKind,                    // Hair | Fur
+    pub strands: AssetRef<StrandBuffer>,   // LOD0, absent for card-only assets
+    pub clusters: AssetRef<StrandBuffer>,  // LOD1
+    pub cards: AssetRef<CardMesh>,
+    pub shading: AssetRef<MaterialInstance>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+pub enum CharacterLod { Hero, Near, AnimTexture, Impostor }
+
+#[derive(Clone, Debug, Reflect)]
+pub struct CharacterLodChain {
+    pub mesh: AssetId,                     // cluster mesh for Hero and Near
+    pub crowd_mesh: AssetId,               // low mesh bound to the animation texture
+    pub hair: Option<AssetRef<HairAsset>>,
+    pub skin: AssetRef<SkinProfile>,
+    pub impostor: AssetId,
+    /// Camera distance in metres where the *next* LOD begins: [Near, AnimTexture, Impostor].
+    pub distances_m: [f32; 3],
+    pub max_strands: u32,
+}
+
+/// One draw of many people who share a mesh and a bone-texture atlas.
+#[derive(Clone, Debug)]
+pub struct CrowdRenderBatch {
+    pub mesh: AssetId,
+    pub anim_texture: AssetId,
+    pub material: MaterialId,
+    pub instances: Vec<CrowdInstance>,     // built into a GPU buffer; CPU vec is frame-arena
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CrowdInstance {
+    pub entity: Entity,
+    pub clip: u16,
+    pub phase: f32,                        // 0..1, from animation
+    pub seed: u64,
+    pub palette: u16,
+}
+
+/// Registered at startup. Ids must fit in the 4-bit G-buffer field (materials-shaders).
+pub fn shading_models() -> Vec<Box<dyn ShadingModel>>; // skin, eye, teeth, hair, cloth
+
+pub struct CharacterFeature { /* lod chains, batches, profiles */ }
+impl RenderFeature for CharacterFeature { /* extract, prepare, build_passes */ }
+
+impl CharacterFeature {
+    pub fn classify(&self, q: &CharacterQuery) -> CharacterLod;
+    pub fn batches(&self) -> &[CrowdRenderBatch];
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum CharacterError {
+    #[error("lod chain {0:?} missing a cooked representation")]
+    IncompleteChain(AssetId),
+    #[error("strand budget exceeded: {count} > {budget}")]
+    StrandBudget { count: u32, budget: u32 },
+    #[error("shading model id {0} out of 4-bit range")]
+    BadShadingModel(u8),
+}
+```
+
+`SkeletonBinding` is a bone-name map into animation's `Skeleton`, stored as data so this crate
+does not link `mer_animation`. `CharacterQuery` is the extract view: entity, world position,
+`PopulationMember.tier` when present, distance to camera, and whether the pawn is a player.
+
+## Data formats and schemas
+
+- **`SkinProfile` (`.mskin`, RON)**: mean free path, albedo, roughness, transmission, family id.
+  Cook bakes a 256×256 pre-integrated LUT (`RGBA16Float`) shared by family.
+- **Strand buffer (`.mstrand`)**: `{magic "MSTR", version u16, strand_count u32, points_per_strand u8}`,
+  then interleaved `pos: f16×3, width: f16, tangent: octahedral u32` in scalp order. GDeflate in
+  the package. Hard cap 100k strands authored, 30k at LOD0 runtime, 4k clusters at LOD1.
+- **Cards**: a `ClusterMesh` plus UV regions into a hair atlas (BC7 albedo, BC5 tangent).
+- **Animation texture (`.manimtex`)**: header `{clips: u16, frames: u16, bones: u16, format}`, then
+  a packed palette per `(clip, frame)`. Baked by sampling animation's cooked `AnimClip` layout
+  (see that module) at 30 Hz. Resident budget 32 MB.
+- **Variant table (RON)**: `seed → {tint, outfit: AssetRef<MaterialInstance>, hair, face_preset}`.
+  At most 256 variants per archetype.
+- **Wrinkle set**: four `Texture2D` masks plus a `u8` region per blendshape channel.
+- **CVars owned**: `r.char.lod_distances_m` ([8, 25, 80]), `r.char.hero_cap` (8; 1 when
+  `r.char.competitive` is set), `r.char.lod2_cap` (200 at P5, 400 at P7), `r.char.sss` (true; forced
+  false in competitive), `r.char.strands` (true; false in competitive), `r.char.max_segments`
+  (2_000_000), `r.char.animtex` (true).
+
+
+## Integration points
+
+| Module | Character rendering consumes | Character rendering provides |
+|---|---|---|
+| [renderer](renderer.md) | `RenderGraph`, `PassBuilder`, `RenderFeature`, `View`, `GpuScene` extension columns, `FrameContext` | `CharacterFeature`; crowd instance buffers as extension columns |
+| [geometry](geometry.md) | `SkinnedMesh`, cluster skinning, deformed buffers, imposter quad path, `MeshletProcessor` output | LOD0/1 submissions; character imposter atlases; blendshape weights copied onto `SkinnedMesh` |
+| [materials-shaders](materials-shaders.md) | `ShadingModel`, `Material`, `MaterialInstance`, `MaterialDomain::Surface` and hair `Custom` domain | Skin, eye, teeth, hair and cloth shading-model modules |
+| [lighting-gi](lighting-gi.md) | Shadow terms, GI, `lit_hdr` (SSS gathers after lighting) | `SkinProfile.transmission` |
+| [animation](../simulation/animation.md) | Cooked `AnimClip` bytes, extract `SkinningPalette`, facial weights, crowd `phase` | No API back; render-only |
+| [population](../game-ai/population.md) | `PopulationMember.tier`, agent `seed`, archetype id (ECS only; no crate dependency) | `CrowdRenderBatch` built in extract |
+| [physics](../simulation/physics.md) | `ClothSim::positions()` | Cloth shading only |
+| [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookTarget` | Groom, card, animation-texture, LUT and imposter processors |
+| [io-streaming](../assets/io-streaming.md) | `StreamHandle`, `ResidencyManager` | Strand page requests |
+| [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor`, `DebugDraw` | `mer.char.*` spans |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `char.*` commands |
+
+**Interface requests**
+
+- **animation**: keep the cooked `AnimClip` layout stable and documented so the groom/crowd cook can sample it with no crate dependency (`mer_char_render` is not allowed to depend on `mer_animation`; both are L3 and the dependency is not in the spec). Publish extract `SkinningPalette` as contiguous `[Mat3x4]` for LOD0/1.
+- **population**: put `appearance_seed: u64` on `PopulationMember` (today `seed` lives on `VirtualAgent` only) so extract can colour a crowd batch after the entity exists.
+- **physics**: `ClothSim::positions()` must stay in authored vertex order and in world space, plus a `normals()` or a flag that normals are outdated so we recompute them. `ClothDeformSource` (authored vertex order, world-space positions) is owned by geometry, which this crate already uses, so cloth shading does not depend on `mer_physics`.
+- **geometry**: `bench_crowd_skinning` is the LOD0/LOD1 GPU path only (about 64). Animation-texture crowds stay outside that bench.
+- **materials-shaders**: reserve five `ShadingModelId` values (skin, eye, teeth, hair, cloth) inside the 4-bit field, and a `MaterialDomain::Custom` slot for strand lighting.
+
+## Performance budgets
+
+Console baseline, 1440p internal, flagship city street plus the competitive arena. Character GPU
+time is *extra* passes (SSS, strands, crowd vertex cost attributed here). Cluster skinning of
+LOD0/1 stays inside [geometry](geometry.md)'s ≤ 0.6 ms mixed-LOD skinning budget.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Character feature CPU (extract, classify, batch) | ≤ 0.20 ms | 0.40 ms | Tracy `mer.char.*` |
+| SSS blur, ≤ 8 heroes | ≤ 0.40 ms GPU | 0.70 ms | `bench_hero_skin` |
+| Strand lighting, 4 grooms × 30k strands | ≤ 0.60 ms GPU | 1.00 ms | `bench_hero_hair` |
+| LOD2 bone-texture skinning, P5 cap 200 | ≤ 0.20 ms GPU | 0.40 ms | `bench_crowd_p5` |
+| LOD2 bone-texture skinning, P7 (v3) cap 400 | ≤ 0.35 ms GPU | 0.60 ms | `bench_crowd_p7` |
+| Impostor quads, P7 remainder of 2,000 pedestrians | ≤ 0.15 ms GPU | 0.30 ms | same |
+| Character passes, P5 city (1,000 pedestrians) | ≤ 1.5 ms GPU | 2.0 ms | street soak |
+| Character passes, P7 city | ≤ 2.0 ms GPU | 2.5 ms | street soak |
+| Competitive 150 players, LOD policy on, strands and SSS off | ≤ 0.8 ms GPU | 1.2 ms | `bench_br_characters` |
+| Strand memory resident | ≤ 64 MB | 96 MB | `MemTag::Character` |
+| Animation textures resident | ≤ 32 MB | 48 MB | same |
+| Frame allocations in extract | 0 | 0 | allocation harness |
+| LOD pop (hero ↔ crowd) over a 60 s walk | 0 identity pops (seed stable) | 0 | screenshot diff of palette |
+
+Of the 16.6 ms frame (README §2.3), character-specific GPU work stays inside the ≤ 16 ms GPU
+budget after geometry (≤ 4 ms) and lighting. Competitive (8.3 ms frame) uses the P6 policy.
+
+## Open-source starting points
+
+Verify current versions at implementation time. Prefer MIT, Apache-2.0, BSD or zlib.
+
+| Library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `meshopt` | latest stable | 0 | Quantise card meshes and imposter quads during cook (already used by geometry) | Not a hair or skin renderer | Keep for card meshes only |
+| Intel Embree | latest stable | 0, cook-time only | Bake impostor depth and hair-card visibility during cook | CPU ray tracing; not a runtime dependency | Keep behind the cook feature. Apache-2.0 |
+| "Separable Subsurface Scattering" (Jimenez 2015) and Burley diffusion profiles | papers | 2 | Hero SSS kernel and LUT shape | Screen-space only; fails on ears seen edge-on | In-house compute pass. No library ships this inside our render graph |
+| Chiang et al. 2016 hair model | paper | 2 | Strand BSDF parameters | Full path-traced version is too slow for 60 fps | In-house analytic lobes in the hair `ShadingModel` |
+| Unreal groom / Alembic | interchange | 2 | Authoring interchange via the asset pipeline's Alembic importer | Runtime is not usable (licence and engine lock-in) | Convert to `.mstrand` at cook. Flag: do not link Unreal or Maya runtimes |
+
+No permissive crate covers strand rendering, SSS and crowd bone textures together at this scale.
+The runtime is in-house from P2. Embree is cook-only.
+
+## Everything needed to be fully operational
+
+- **Shading-model slots** agreed with materials (five ids) and a strand `MaterialDomain::Custom`.
+- **Hero content**: one player body, one face with 52 blendshapes, one groom under 30k strands, eye and teeth materials, a wrinkle set.
+- **Crowd content**: one pedestrian archetype with 64 variants, a 2k-triangle crowd mesh, an animation-texture atlas of walk/idle/talk (each ≤ 2 s), an impostor atlas.
+- **Preview panel** in [world-editor](../editor/world-editor.md): LOD force, profile sliders, groom stats. Uses the agent surface, no second renderer.
+- **Golden captures**: front and rim-light frames of the hero, and a 32-pedestrian street, stored in [verification](../ai-tooling/verification.md) `GoldenStore`.
+- **Competitive config**: `r.char.competitive` packaged with the P6 game mode, SSS and strands off.
+- rustdoc on public types and a crate `AGENT.md` listing the LOD table and the no-allocation rule.
+
+### Definition of done
+
+- [ ] P2: one hero mesh renders through `SkinnedMesh` with a lit material (no SSS required yet).
+- [ ] P3: player body uses `SkinProfile` pre-integrated skin, eyes and teeth; blendshapes move the face.
+- [ ] P5 (v2): separable SSS on ≤ 8 heroes, strand hair on the player, crowd path holds 1,000 pedestrians at the P5 caps with zero identity pops.
+- [ ] P6: 150-player match stays inside the competitive GPU budget with strands and SSS off.
+- [ ] P7 (v3): 2,000 pedestrians at the P7 LOD2 cap of 400, all hard limits met, golden frames approved.
+- [ ] `#![forbid(unsafe_code)]` (this crate is not on the README unsafe list).
+- [ ] Agent surface contract tests pass; cooks are deterministic for the same `ContentHash`.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | LOD classify against the distance/tier table, including hero cap overflow and competitive cap 1 | 100% of table cells |
+| Unit | Seed → variant is stable across promotion (same seed, same palette id) | Zero mismatches in 10k seeds |
+| Property | Strand buffer round-trip (write `.mstrand`, read back) | Bit-identical |
+| Integration | Hero extract produces a `SkinnedMesh` and a `SkinProfile` id; LOD2 produces a `CrowdRenderBatch` and no `SkinnedMesh` | Both asserts |
+| Golden | Hero front/rim and a 32-person street at fixed camera and time | PSNR ≥ 40 dB against approved frames, or human waiver |
+| Perf | Budgets table | Hard limits block merge; > 5% regression vs baseline blocks merge |
+| Soak | 30 min city walk at P7 counts | No strand-pool growth; no batch leak; SSS stays inside budget |
+| Cook | Same groom cooked twice | Identical `ContentHash` |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **Feature skeleton**: `CharacterFeature` extracts a skinned mesh and submits it. Context: geometry's `SkinnedMesh`, renderer `RenderFeature`. Gate: P2 hero draws.
+2. **`SkinProfile` + pre-integrated LUT**. Gate: unit test on LUT bounds (no NaN, energy ≤ 1).
+3. **Eye and teeth shading models** registered with materials. Gate: shader compile + golden face.
+4. **Blendshape and wrinkle routing** onto `SkinnedMesh`. Gate: weight round-trip.
+5. **`CharacterLodChain` classifier** with the table above. Gate: table unit test.
+6. **`CrowdRenderBatch` and animation textures** (cook + vertex shader). Gate: 200 instances, perf hard limit.
+7. **Impostor hookup** using geometry's atlas layout. Gate: LOD3 draws one quad.
+8. **Separable SSS** (heroes). Gate: `bench_hero_skin` hard limit, golden.
+9. **`HairAsset` strands and cards**. Gate: strand budget error on overflow, `bench_hero_hair`.
+10. **Cloth shading** via `ClothDeformSource`. Gate: normals match a finite-difference check within 5°.
+11. **Competitive policy and P6 bench**. Gate: `bench_br_characters`.
+12. **Agent surface and goldens**.
+
+### Context each task needs
+
+This doc, the `RenderFeature` and `ShadingModel` signatures, and the geometry skinning paragraph.
+Tasks 6–7 also need population's tier enum. Do not give agents the camping-app repo or unrelated modules.
+
+### Invariants to put in prompts
+
+1. Pose and simulation do not live here. No graph evaluator, no XPBD.
+2. LOD2/LOD3 must not create a `SkinnedMesh`.
+3. No per-frame heap allocation in extract or batch build.
+4. `#![forbid(unsafe_code)]`.
+5. Shading-model ids stay in 0..=15.
+6. Competitive mode disables SSS and strands.
+7. Appearance comes from the agent seed, not from entity id (ids change on respawn).
+
+### Known traps
+
+- Running SSS on the whole city because the mask was left on. The mask is the shading-model id, tested in the bench with 1,000 non-hero pixels.
+- Skinning crowds through geometry's deformed cluster path and blowing the 0.6 ms budget.
+- Divergent strand counts per batch (one indirect draw per batch, not per strand).
+- Linking `mer_animation` or `mer_physics` to read a type. Use the cooked layout and `ClothDeformSource`.
+
+### Human review required
+
+Shading-model id assignment, any change to the LOD table or the P5/P7 caps, golden-frame waivers, and the competitive-mode feature list.
+
+## Agent surface
+
+Registered with [engine-mcp](../ai-tooling/engine-mcp.md) under `char.`. Mutations need `render.write` and are audited.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `char.stats` | `{view}` | `{lod_counts, batches, strands, sss_ms, gpu_ms}` | None |
+| `char.force_lod` | `{entity, lod}` | `{ok}` | Overrides classification until cleared |
+| `char.clear_override` | `{entity}` | `{ok}` | Removes the override |
+| `char.validate_groom` | `{asset}` | `{strands, lods, warnings}` | None |
+| `char.capture` | `{camera, name}` | `{golden_id, hash}` | Writes a capture into the session |
+| `char.set_cvar` | `{name, value}` | `{ok}` | Sets a `r.char.*` cvar |
+
+Invariants exposed as `char.invariants`: the seven prompt invariants.
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P2–P3 | Skinned hero, pre-integrated skin, eyes, teeth, blendshapes | P5 needs hair and more than a handful of characters |
+| v2 | P5–P6 | SSS, strands, `CrowdRenderBatch`, impostors, 1,000 pedestrians, 150-player LOD policy | P7 street exceeds the LOD2 cap of 200 or the 1.5 ms character GPU budget |
+| v3 | P7 | 2,000 pedestrians, LOD2 cap 400, fur, wrinkle maps at scale, half-precision bone textures if the 32 MB atlas overflows | — |
+
+v3 does not turn crowds into per-character strand grooms. That cost stays on LOD0.
+
+## Risks and open questions
+
+- **Joint skinning budget.** `bench_crowd_skinning` covers the GPU skinning path only: LOD0/LOD1, about 64 characters, ≤ 0.6 ms GPU. The rest of a crowd skins from animation textures.
+- **No crate edge to animation.** Cook parses `AnimClip` bytes. A layout change breaks grooms silently. Mitigation: version word in the header; cook fails on mismatch.
+- **SSS on split screen.** Two views double the blur. Mitigation: hero cap is per view, and split screen forces LOD1 beyond the primary player.
+- **4-bit shading-model field.** Five character models plus terrain, foliage and default fill 4 bits quickly. Mitigation: hair strands use `MaterialDomain::Custom` and do not take a G-buffer id beyond the resolve bin; still flagged as an interface request.
+- **Proposed:** none. Cloth deformation is a trait (`ClothDeformSource`), not a new module.
+- **Open question:** should LOD2 store vertex animation textures instead of bone palettes when crowd meshes drop under 500 vertices? Current lean: bone palettes, one format.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| CHAR-D1 | Bone-texture skinning for LOD2, cluster skinning only for LOD0/1 | Keeps geometry's deformed-buffer budget on heroes | Skin every pedestrian as `SkinnedMesh`, including the P7 (v3) city count of 2,000 pedestrians |
+| CHAR-D2 | Separable screen-space SSS only for ≤ 8 heroes; Penner LUT otherwise | Blur cost tracks hero count, not city count | Pre-integrated skin everywhere (waxy heroes); SSS on every pedestrian |
+| CHAR-D3 | Chiang 2016 analytic lobes, not path-traced Marschner | Fits the strand GPU budget at 60 fps | Full hair path tracing |
+| CHAR-D4 | Appearance from agent seed, shared by mesh and impostor | Promotion does not change clothes | Randomise on spawn (pops) |
+| CHAR-D5 | No dependency on `mer_animation` or `mer_physics` | Spec dependency list and layer peer rule | Link those crates for convenience |
+| CHAR-D6 | Competitive mode disables strands and SSS | 150 players at 120 fps cannot spend 0.6 ms on hair | Scale strands down per player and hope |
+| CHAR-D7 | One `HairAsset` for hair and fur | Same LOD chain and cook | A second fur system |

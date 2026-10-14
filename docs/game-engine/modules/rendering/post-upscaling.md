@@ -1,0 +1,496 @@
+# Post-processing and upscaling (`mer_post`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Claude Opus 5.5 (high) |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | rendering |
+| Layer | L3 World and systems |
+| Crate(s) | `mer_post`, `mer_post_ml` (in-house ML upscaler and frame interpolation runtime; inference via RHI compute) |
+| Depends on | [renderer](renderer.md), [rhi](rhi.md), core/* |
+| Used by | Every client view; [ui-runtime](../gameplay/ui-runtime.md) (composited after tonemap), [editor-shell](../editor/editor-shell.md) viewports, [narrative-cinematics](../gameplay/narrative-cinematics.md) (camera DOF/grade tracks) |
+| Phase first needed | P2 (v1 TAA, tonemap, bloom, LUT), v2 by P4, v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+`mer_post` turns the lit, jittered, internal-resolution HDR scene into the final display image:
+temporal anti-aliasing and upscaling, optional frame generation, camera effects (exposure, bloom,
+depth of field, motion blur, lens effects), colour grading, tonemapping and HDR/SDR output. It also
+owns the **dynamic resolution controller** that keeps the GPU frame inside budget, which makes it
+one of the two levers (with scalability tiers) that hold 120 fps in competitive mode.
+
+Responsiveness is a first-class constraint: every feature declares its latency cost, and the
+competitive profile forbids anything that adds a frame of latency (frame generation is off by
+default there; see POST-D3).
+
+**In scope**
+
+- Temporal anti-aliasing (TAA) and temporal upscaling (TAAU) in-house; plugin upscalers (FSR, DLSS, XeSS) behind `Upscaler`; own ML upscaler (`mer_post_ml`).
+- Frame generation integration (vendor plugins and in-house interpolation) with latency accounting and Reflex/Anti-Lag interplay via RHI present hooks.
+- Sub-pixel jitter sequence ownership (Halton 2,3) and its hand-off to the renderer.
+- Dynamic resolution scaling (DRS) controller tied to GPU timing and frame budget.
+- Exposure (histogram auto-exposure with physical camera mode), bloom (energy-conserving, convolution option), depth of field (physically based, gather/scatter hybrid), motion blur (per-object, McGuire-style tile max), lens flare, vignette, chromatic aberration, film grain, lens dirt, rain-on-lens and underwater screen effects.
+- Colour grading via 3D LUTs (33³/65³) and parametric grading (ACES-style workflow), tonemapping (configurable curve; default AgX-class), HDR10/scRGB output with display mapping and calibration UI data.
+- Post stack composition per view (`PostStack`), per-camera overrides, blending volumes (post volumes in the world).
+- Sharpening (contrast-adaptive), and accessibility filters (colour-blind simulation/correction, reduced motion, flash reduction).
+
+**Out of scope (owned elsewhere)**
+
+- Motion vectors, depth, and render-graph scheduling: [renderer](renderer.md) (we specify requirements).
+- Lighting quantities and physical units: [lighting-gi](lighting-gi.md).
+- UI rendering: [ui-runtime](../gameplay/ui-runtime.md) composites after our tonemap (or in HDR with paper-white scaling we provide).
+- Present modes and latency markers: [rhi](rhi.md) (`PresentMode`, `Swapchain`) and [runtime-kernel](../core/runtime-kernel.md) (frame pacing, latency markers).
+- Cinematic camera authoring: [narrative-cinematics](../gameplay/narrative-cinematics.md) drives our parameters through tracks.
+
+## What to build
+
+1. **Jitter and history contract**: Halton(2,3) sequence (8 or 16 phases scaled by upscale ratio), published per view in `FrameContext`; history reset on camera cut, resolution change and teleport.
+2. **TAA/TAAU** (in-house): reprojection with motion vectors, variance clipping in YCoCg (Salvi 2016), Catmull-Rom history sampling, reactive/transparency masks, disocclusion detection; upscales from 50–100% internal resolution.
+3. **`Upscaler` trait and plugins**: FSR (open source), DLSS and XeSS (vendor SDK plugins, optional), and our TAAU, all behind one trait with identical inputs (colour, depth, motion, exposure, reactive mask, jitter).
+4. **In-house ML upscaler** (`mer_post_ml`): a small convolutional network (≈ 1–2 GFLOP at 4K output) run via RHI compute, trained on our own path-traced and supersampled captures; v2 target.
+5. **Frame generation**: plugin interface for vendor frame generation and an in-house interpolator (v3); requires UI-less scene buffer, HUD composited on generated frames, and latency accounting.
+6. **Dynamic resolution controller**: PID controller on GPU frame time from `GpuTimestamp`, outputting the internal resolution scale per view within `[min, max]` bounds; reacts within 2 frames; upscaler-aware.
+7. **Exposure**: luminance histogram (256 bins, log2 range −10..+20 EV) compute pass, auto exposure with speed-up/down rates, metering modes, physical camera mode (ISO, shutter, aperture) shared with DOF and motion blur.
+8. **Bloom**: dual-filter downsample/upsample chain (Jimenez 2014 COD:AW style) with energy-conserving weights; optional FFT convolution bloom for cinematics.
+9. **Depth of field**: circle-of-confusion from physical camera, tile-based gather with scatter for bright bokeh (cinematic tier); cheap Gaussian on Low; disabled in competitive by default.
+10. **Motion blur**: per-pixel velocity, tile max / neighbour max (McGuire 2012), camera and object blur separable, shutter angle from camera; disabled in competitive by default.
+11. **Lens and screen effects**: flare (sprite + screen-space ghosts), vignette, chromatic aberration, grain (with temporal noise), lens dirt, rain-on-lens and underwater distortion (inputs from [environment](environment.md)).
+12. **Colour pipeline**: scene-linear working space (ACEScg-like primaries option), grading in log space, 3D LUT bake of the full grade chain per `ColorGrade` blend state, tonemapper, output transform per display.
+13. **HDR output**: HDR10 PQ and scRGB; display metadata (peak, paper white) from platform; in-game calibration screen data (UI owned by ui-runtime); SDR fallback with same grade.
+14. **Post volumes**: `PostVolume` components (box/sphere, priority, blend distance) blending `PostStack` overrides; camera overrides via cinematics tracks.
+15. **Sharpening**: contrast-adaptive sharpening after upscaling, strength per upscaler.
+16. **Accessibility**: colour-blind correction filters (protan/deutan/tritan, daltonisation), reduced-motion profile (disables blur, shake-related effects), photosensitivity flash limiter (luminance-change limiter per Harding test thresholds).
+17. **Competitive profile**: fixed set of allowed settings (no DOF, no motion blur, no frame generation, limited grain/vignette, fixed exposure range) enforced on competitive servers' rule sets.
+18. **Debug views and capture**: per-pass toggles, history visualisation, DRS graph, latency breakdown overlay.
+19. **Agent surface**: get/set stack, capture before/after each pass, DRS stats, latency report, goldens.
+
+## How it works
+
+### Pass order
+
+```mermaid
+flowchart LR
+    LIT[Lit HDR + translucency<br/>internal res, jittered] --> EXP[Exposure histogram]
+    LIT --> UPS[Upscaler: TAAU / FSR / DLSS / XeSS / ML<br/>to output res]
+    EXP --> UPS
+    UPS --> DOF[DOF]
+    DOF --> MB[Motion blur]
+    MB --> BLOOM[Bloom]
+    BLOOM --> LENS[Lens + screen effects]
+    LENS --> GRADE[Grade LUT + tonemap + output transform]
+    GRADE --> SHARP[Sharpen]
+    SHARP --> UI[UI composite<br/>ui-runtime]
+    UI --> FG{Frame generation?}
+    FG -->|off| PRESENT[Present]
+    FG -->|on| INTERP[Interpolate N-1..N<br/>HUD re-composited] --> PRESENT
+    GPU[GpuTimestamp] --> DRS[DRS controller] -->|scale for frame N+1| LIT
+```
+
+- **Upscale early**: DOF, motion blur and bloom run at output resolution on stable, anti-aliased
+  colour, which avoids shimmering in effects. Exposure is computed from the pre-upscale image and
+  passed to the upscaler (required by FSR/DLSS for stable reactive behaviour).
+- **Render graph**: every pass is a `RenderFeature` pass; output-resolution passes use transient
+  aliased textures. Total post memory at 4K ≈ 180 MB (history 2 × RGBA16F + intermediates).
+
+### TAAU details
+
+1. Reproject history with motion vectors (closest-depth velocity in 3 × 3 to keep edges).
+2. Neighbourhood clamp: compute mean/variance in YCoCg over the 3 × 3 internal-res neighbourhood;
+   clip history to the AABB (variance clipping, γ = 1.0 default, 1.25 with stable camera).
+3. Weight current sample by its sub-pixel distance to the output pixel centre (Lanczos-2 kernel)
+   and by reactive mask (particles, animated textures, water get higher current weight).
+4. Disocclusion (depth/velocity mismatch) resets per-pixel history; history length is stored for
+   the sharpener and for agents' debug views.
+5. Anti-flicker: luminance-weighted blend (Karis 2014) to suppress fireflies.
+
+### Dynamic resolution
+
+```text
+error      = target_gpu_ms - measured_gpu_ms(frame N-2)   // timestamp latency is 2 frames
+scale(N+1) = clamp(scale(N) + Kp*error + Ki*Σerror + Kd*Δerror, min_scale, max_scale)
+quantise to 1/32 steps; hysteresis 2% to avoid oscillation
+```
+
+- Targets: 90% of GPU budget (15 ms of 16.6 single-player, 7.5 ms of 8.3 competitive).
+- **Predictive boost**: [renderer](renderer.md) can pass a "heavy frame ahead" hint (e.g. large
+  explosion `SpawnVfx`, camera cut to dense city); controller pre-drops scale by up to 10%.
+- Bounds: single-player 50–100% per axis, competitive 67–100% (keeps target readability). The
+  render targets are allocated at max size; scale changes only viewport, no reallocation.
+
+### Exposure and colour
+
+- Scene radiance arrives in physical units (cd/m²). Exposure maps EV100 to a middle-grey target;
+  in physical camera mode EV100 = log2(N²/t × 100/S).
+- Grading chain (white balance → lift/gamma/gain → saturation → curves → LUT) is baked into a
+  single 33³ (65³ cinematic) RGBA16F 3D LUT in log space when parameters change, blended across
+  post volumes by baking a new LUT (≤ 0.05 ms, at most once per frame).
+- Tonemapper: default AgX-class curve with configurable shoulder; HDR output uses the same grade
+  then a display-referred tone curve to the display's peak (from `HdrOutput`).
+
+### Latency accounting and frame generation
+
+Post is on the critical path from render to present. Rules:
+
+- Post work for frame N must finish in the same GPU frame; no post pass reads a future frame.
+- Frame generation (interpolation) inherently delays the real frame by about half a frame plus the
+  interpolation cost. When enabled we report `added_latency_ms` to the kernel's latency markers so
+  the latency overlay and telemetry stay truthful, and we require the RHI low-latency mode
+  (Reflex-class) to be active.
+- **Competitive profile**: frame generation forbidden, one frame in flight (README §8.1), DOF and
+  motion blur off, sharpening allowed. Server match rules (from gameplay mode config) push this
+  profile to clients and validate it in client integrity reports.
+
+### Threading
+
+CPU work: building pass descriptions and DRS controller (≤ 0.15 ms render thread). The LUT bake and
+histogram readback are GPU-side; histogram readback for auto-exposure is 2 frames delayed and
+non-blocking (`Fence` polling).
+
+## Public API sketch
+
+```rust
+// ---------- Post stack ----------
+/// Per-view post configuration. Blended from defaults, post volumes and camera overrides.
+#[derive(Component, Resource, Reflect, Clone)]
+pub struct PostStack {
+    pub profile: PostProfile,              // SinglePlayer, Competitive, Cinematic, Editor
+    pub exposure: ExposureSettings,
+    pub bloom: BloomSettings,
+    pub dof: Option<DofSettings>,
+    pub motion_blur: Option<MotionBlurSettings>,
+    pub lens: LensSettings,
+    pub grade: ColorGrade,
+    pub sharpen: f32,
+    pub accessibility: AccessibilityPost,
+}
+
+pub enum PostProfile { SinglePlayer, Competitive, Cinematic, Editor }
+
+#[derive(Reflect, Clone)]
+pub struct ExposureSettings {
+    pub mode: ExposureMode,                // Auto { min_ev100, max_ev100, speed_up, speed_down }, Manual { ev100 }, PhysicalCamera
+    pub compensation_ev: f32,
+    pub metering: Metering,                // Average, CenterWeighted, Spot
+}
+
+#[derive(Reflect, Clone)]
+pub struct PhysicalCamera { pub iso: f32, pub shutter_s: f32, pub aperture_f: f32, pub focal_length_mm: f32, pub sensor_mm: Vec2 }
+
+/// Colour grading parameters; baked to a 3D LUT on change.
+#[derive(Reflect, Clone)]
+pub struct ColorGrade {
+    pub white_balance_k: f32,
+    pub tint: f32,
+    pub lift: Vec4, pub gamma: Vec4, pub gain: Vec4,
+    pub saturation: f32, pub contrast: f32,
+    pub curves: Option<AssetRef<GradeCurves>>,
+    pub lut: Option<AssetRef<ColorLut>>,   // authored LUT applied in log space
+    pub lut_weight: f32,
+    pub tonemapper: Tonemapper,            // AgxLike, AcesFitted, Neutral, Custom(AssetRef<..>)
+}
+
+/// Blend volume placed in the world.
+#[derive(Component, Reflect, Clone)]
+pub struct PostVolume { pub shape: VolumeShape, pub priority: i16, pub blend_distance_m: f32, pub overrides: PostOverrides, pub unbounded: bool }
+
+// ---------- Upscaling ----------
+pub struct UpscaleInputs {
+    pub color: RgTexture,                  // internal res, HDR, jittered
+    pub depth: RgTexture,
+    pub motion: RgTexture,                 // pixels, internal res
+    pub reactive_mask: Option<RgTexture>,
+    pub transparency_mask: Option<RgTexture>,
+    pub exposure: RgBuffer,                // 1x1 exposure value
+    pub jitter_px: Vec2,
+    pub camera_cut: bool,
+    pub frame_dt_s: f32,
+}
+
+pub struct UpscaleCaps { pub min_scale: f32, pub max_scale: f32, pub needs_exposure: bool, pub added_latency_ms: f32, pub vendor: Option<GpuVendor> }
+
+/// Implemented by TAAU, FSR, DLSS, XeSS and the in-house ML upscaler.
+pub trait Upscaler: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+    fn caps(&self, device: &Device) -> Option<UpscaleCaps>; // None = unsupported on this device
+    fn jitter_phases(&self, scale: f32) -> u32;
+    fn add_passes(&self, graph: &mut PassBuilder, inputs: UpscaleInputs, output_size: UVec2) -> RgTexture;
+    fn reset_history(&mut self);
+}
+
+pub struct UpscalerRegistry { /* name -> Box<dyn Upscaler> */ }
+impl UpscalerRegistry {
+    pub fn register(&mut self, upscaler: Box<dyn Upscaler>);
+    pub fn select(&self, preferred: &[&str], device: &Device) -> &dyn Upscaler;
+}
+
+// ---------- Frame generation ----------
+pub trait FrameGenerator: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+    fn added_latency_ms(&self) -> f32;
+    fn add_passes(&self, graph: &mut PassBuilder, scene_no_ui: RgTexture, ui: RgTexture, motion: RgTexture, depth: RgTexture) -> GeneratedFrames;
+}
+
+// ---------- Dynamic resolution ----------
+#[derive(Resource, Reflect, Clone)]
+pub struct DynamicResolution {
+    pub enabled: bool,
+    pub target_gpu_ms: f32,
+    pub min_scale: f32, pub max_scale: f32,
+    pub gains: PidGains,
+    pub hysteresis: f32,
+}
+
+impl DynamicResolution {
+    /// Called once per frame by the post feature with the latest resolved GPU timing.
+    pub fn update(&mut self, measured_gpu_ms: f32, hint: FrameCostHint) -> f32;
+    pub fn current_scale(&self) -> f32;
+}
+
+pub enum FrameCostHint { None, HeavyAhead { expected_extra_ms: f32 }, CameraCut }
+
+// ---------- HDR output ----------
+#[derive(Resource, Reflect, Clone)]
+pub struct HdrOutput {
+    pub mode: OutputMode,                  // Sdr, Hdr10Pq, ScRgb
+    pub peak_nits: f32,
+    pub paper_white_nits: f32,             // UI brightness in HDR
+    pub min_nits: f32,
+    pub display_primaries: ColorPrimaries,
+}
+
+// ---------- Plugin ----------
+pub struct PostPlugin;
+impl EnginePlugin for PostPlugin { /* registers PostStack, volumes, cvars, RenderFeature, built-in upscalers, agent surface */ }
+
+pub struct PostFeature;
+impl RenderFeature for PostFeature { /* ... */ }
+
+#[derive(thiserror::Error, Debug)]
+pub enum PostError {
+    #[error("upscaler {0} unavailable on this device")]
+    UpscalerUnavailable(&'static str),
+    #[error("setting {setting} not allowed in profile {profile:?}")]
+    ProfileViolation { setting: &'static str, profile: PostProfile },
+    #[error("invalid LUT asset {0:?}")]
+    InvalidLut(AssetId),
+}
+```
+
+## Data formats and schemas
+
+- **`ColorLut`** asset: imported from `.cube` (Adobe/Resolve) 17³–65³, cooked to RGBA16F 3D texture with the input log encoding recorded.
+- **`GradeCurves`** asset: master + RGB + hue-vs-sat curves as monotone cubic splines.
+- **ML upscaler weights**: `.mweights` (header `{magic "MWTS", version, arch_hash, precision fp16|int8}` + tensor blobs), provenance recorded in [asset-database](../assets/asset-database.md) including training-data licence.
+- **Competitive profile rules**: RON `PostProfileRules { forbid: [..], ranges: {setting: (min,max)} }` shipped with game modes; hashed into client integrity reports.
+- **CVars** (prefix `r.post.`): `r.post.upscaler` (`auto`), `r.post.scale` (0.67), `r.post.drs` (bool), `r.post.drs_target_ms`, `r.post.framegen` (bool, false), `r.post.taa_gamma` (1.0), `r.post.bloom`, `r.post.dof`, `r.post.mblur`, `r.post.sharpen` (0.2), `r.post.hdr_mode`, `r.post.paper_white` (200), `r.post.flash_limiter` (true).
+
+## Integration points
+
+| Module | Post consumes | Post provides |
+|---|---|---|
+| [renderer](renderer.md) | `RenderGraph`, `PassBuilder`, `RenderFeature`, `View`, `FrameContext` (motion vectors, depth, camera cut), reactive masks from translucency | Jitter sequence and internal resolution scale per view; `PostFeature` |
+| [rhi](rhi.md) | `GpuTimestamp`, `Swapchain`, `PresentMode` (low-latency), `Device` caps, `Fence` | — |
+| [lighting-gi](lighting-gi.md) | `lit_hdr`, optional `diffuse_indirect`/`specular` guide buffers for ML upscaler | Exposure value buffer (for lighting debug and auto-exposure-aware features) |
+| [environment](environment.md) | `Underwater`, rain-on-lens intensity | — |
+| [vfx](vfx.md) | Reactive mask contributions (particles write to it); heavy-frame hints on large spawns | — |
+| [ui-runtime](../gameplay/ui-runtime.md) | UI texture/layer for composite (and for frame-generation HUD path) | `HdrOutput` paper white, final composite pass hook |
+| [runtime-kernel](../core/runtime-kernel.md) | Latency markers, frame pacing | `added_latency_ms` for frame generation/upscalers |
+| [narrative-cinematics](../gameplay/narrative-cinematics.md) | Camera tracks that drive `PhysicalCamera` and `PostStack` overrides | — |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | Game-mode post profile (`Competitive`) | `PostError::ProfileViolation` |
+| [anti-cheat](../networking/anti-cheat.md) | — | Hash of active post profile and settings for integrity reports |
+| [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor` | DRS scale, per-pass timings, history-reset counts |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `post.*` commands |
+
+**Interface requests**
+
+- To [renderer](renderer.md): `FrameContext` must include per-view jitter set by `mer_post` before the frame is recorded, motion vectors in internal-res pixels including camera motion, and a reactive mask target that translucent features can write.
+- To [rhi](rhi.md): `Swapchain` must expose the display's HDR capabilities (peak/min nits, primaries) and allow present-mode switching without device recreation.
+- To [runtime-kernel](../core/runtime-kernel.md): latency markers need a slot for "post-render added latency" reported by frame generation.
+
+## Performance budgets
+
+Console-baseline reference. Post's GPU share is ≤ 2.0 ms single-player (4K output) and ≤ 0.8 ms
+competitive (1440p or 4K output from 1080p internal, minimal effects).
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Total post GPU, single-player High, 4K output | ≤ 1.8 ms | 2.2 ms | per-pass `GpuTimestamp`, `bench_post_city` |
+| Total post GPU, competitive profile | ≤ 0.6 ms | 0.8 ms | `bench_post_competitive` |
+| TAAU 1440p → 4K | ≤ 0.6 ms | 0.9 ms | per-pass timer |
+| In-house ML upscaler 1080p → 4K (v2) | ≤ 1.0 ms | 1.4 ms | per-pass timer |
+| Bloom (4K) | ≤ 0.25 ms | 0.4 ms | per-pass timer |
+| DOF cinematic (4K) | ≤ 0.8 ms | 1.2 ms | per-pass timer (cinematic profile only) |
+| Grade + tonemap + output | ≤ 0.15 ms | 0.25 ms | per-pass timer |
+| CPU render-thread cost | ≤ 0.15 ms | 0.3 ms | `mer.post.*` spans |
+| DRS: frames over GPU budget during `bench_scene_spike` | ≤ 2 consecutive | 4 | `test_drs_spike` |
+| DRS: steady-state oscillation | ≤ 2% scale amplitude | 4% | `test_drs_steady` |
+| Added latency, competitive profile | 0 ms beyond render | 0 | latency markers (input-to-photon tests) |
+| Added latency, frame generation on (single-player) | ≤ 0.5 frame + 1 ms | 1 frame | latency markers |
+| Post GPU memory at 4K | ≤ 180 MB | 240 MB | RHI memory tags |
+
+## Open-source starting points
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| AMD FidelityFX Super Resolution (FSR 2/3/4 line, MIT for open versions) | latest open SDK (verify licence per version) | 1 | Cross-vendor upscaler plugin; FSR frame generation as optional plugin | HLSL/C++; ML-based later versions may not be open; integration needs our shader toolchain | Wrap behind `Upscaler`/`FrameGenerator`; compile shaders through materials toolchain. Keep as a selectable option; our TAAU and ML upscaler are the defaults by v2. Why: identical behaviour across backends and consoles |
+| NVIDIA DLSS (Streamline SDK) | latest (proprietary licence) | 1 (optional plugin, flagged) | Best-in-class upscaling/frame gen on NVIDIA | Proprietary; vendor-only; human licence approval required | Optional plugin only, never in the default path |
+| Intel XeSS | latest (proprietary/permissive mix, verify) | 1 (optional, flagged) | Upscaler plugin | Licence verification needed | Optional plugin |
+| `bevy_core_pipeline` TAA/tonemapping (study) | latest (verify) | Reference | Readable WGSL TAA and AgX/TonyMcMapface tonemapping | Tied to Bevy | Read for reference; implement our own |
+| AgX (Troy Sobotka, open config) / OpenColorIO configs | — | 0 (data) | Tonemapper curve and display transforms reference | — | Bake into our LUT pipeline |
+| `lut-parser`-style `.cube` parsing (or in-house, ~200 lines) | — | 2 | `.cube` import | Trivial | In-house in asset-pipeline importer |
+| ONNX models via `ort` (ONNX Runtime, MIT) | latest (verify) | 1 (training/offline only) | Training and validating the ML upscaler offline | Not for runtime (no console GPU path, large) | Runtime inference is in-house via RHI compute; `ort` only in tools. Why: tight latency, all platforms |
+
+TAAU, exposure, bloom, DOF, motion blur, grading and DRS are in-house from v1: they are small,
+well-documented techniques and must behave identically across backends.
+
+## Everything needed to be fully operational
+
+- **Renderer contract**: jitter, motion vectors, reactive mask, internal resolution scaling
+  without reallocation, camera-cut flag.
+- **Upscaler plugins**: FSR (default fallback), optional vendor plugins behind `cfg` features with
+  licence gates; ML upscaler weights shipped as an asset.
+- **Training pipeline** for the ML upscaler (`tools`): dataset generator capturing 16× supersampled
+  path-traced reference frames from reference scenes and bot-driven gameplay, training scripts,
+  evaluation against goldens; provenance recorded.
+- **Editor UI**: post-stack inspector with live A/B split view, post volume gizmos, LUT import and
+  preview, grading wheels (lift/gamma/gain), exposure histogram view, DRS graph, upscaler selector,
+  HDR preview with nit readout and false-colour mode.
+- **Calibration data** for the HDR calibration screen (owned by ui-runtime).
+- **Content**: default grades per game template, competitive profile rules, reference scenes
+  (`foliage_motion`, `thin_wires`, `particles_over_sky`, `neon_night` for HDR, `fast_strafe` for
+  competitive clarity).
+- **Hardware**: CI runners for each GPU vendor (plugin tests), HDR capture path (scRGB readback).
+- **Docs**: colour pipeline guide for artists, competitive profile documentation, `AGENT.md`.
+
+### Definition of done (v1, P2)
+
+- [ ] Jitter contract and TAA at native resolution; TAAU at 50–100% scale.
+- [ ] Auto exposure, bloom, grading LUT, tonemapping, SDR output.
+- [ ] Post volumes and per-camera overrides.
+- [ ] Accessibility filters and flash limiter.
+- [ ] Agent surface, debug views and goldens in CI.
+- [ ] Hard-limit budgets met on the P2 level.
+
+v2 (P3) adds: DRS, `Upscaler` plugins (FSR + optional vendor), competitive profile enforcement, HDR10/scRGB output, DOF, motion blur, ML upscaler (by P5). v3 (P7) adds: in-house frame interpolation, ML upscaler v2 with denoise-aware guide buffers, all target budgets met.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Halton sequence, EV100 maths, PID controller, LUT bake vs direct evaluation, PQ/scRGB encode | ≤ 1e-4 relative error; LUT vs direct ΔE2000 ≤ 0.5 |
+| Golden (image) | Reference scenes per profile vs last approved | FLIP mean ≤ 0.01 |
+| Golden (quality) | TAAU/ML at 50%, 67% vs 16× supersampled reference on `thin_wires`, `foliage_motion` | FLIP mean ≤ 0.08 (TAAU 67%), ≤ 0.06 (ML 50%) |
+| Temporal stability | Static camera 300 frames | Per-pixel luminance std-dev ≤ 1% after 30 frames |
+| Ghosting | `fast_strafe` and 300 km/h drive scenes | Ghost-trail metric (history pixels differing from reference > 10%) ≤ 1% |
+| DRS | Synthetic GPU load spikes and ramps | Thresholds in Performance budgets |
+| Latency | End-to-end input-to-photon with hardware latency tester (or RHI markers) in competitive profile | No regression vs baseline; ≤ 25 ms total (README §2.3) with 120 Hz display |
+| Profile enforcement | Attempt forbidden settings in competitive profile | All rejected with `ProfileViolation`; integrity hash changes when tampered |
+| Accessibility | Flash limiter on standard flash test sequences | No frame pair exceeds flash thresholds; colour-blind filters match reference matrices |
+| HDR | Grey ramp and colour checker in HDR10 and scRGB | Output nits within 3% of expected up to display peak |
+| Perf | Benchmarks in Performance budgets | Hard limits block merge; > 5% regression blocks unless approved |
+| Fuzz | `.cube` and `.mweights` parsers | 1 CPU-hour nightly, zero crashes |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **Post feature skeleton** with pass order, `PostStack`, cvars, debug toggles. Gate: compiles, passthrough golden.
+2. **Jitter contract + TAA (native)**. Context: renderer `FrameContext`. Gate: temporal stability, ghosting tests.
+3. **Exposure histogram + auto exposure**, then **grading LUT bake + tonemap**. Gate: unit + goldens.
+4. **Bloom**, **lens effects**, **sharpen**. Gate: goldens, perf.
+5. **TAAU** (upscaling path). Gate: quality goldens.
+6. **DRS controller** (pure Rust controller first with simulated load, then wired to timestamps). Gate: DRS tests.
+7. **`Upscaler` trait + FSR plugin**, then optional vendor plugins (separate tasks, licence gate).
+8. **Post volumes + cinematic overrides**. Gate: blending tests.
+9. **DOF, motion blur**. Gate: goldens, perf.
+10. **HDR output**. Gate: HDR tests.
+11. **Competitive profile enforcement and integrity hash**. Gate: profile tests; human security review.
+12. **ML upscaler**: dataset tool, training scripts (tools), runtime inference kernels, evaluation. Each a separate task.
+13. **Frame generation plugins** with latency accounting.
+
+### Context to give agents
+
+- This doc, renderer `FrameContext`/render-graph API, RHI present and timestamp APIs, reference
+  scenes and their supersampled goldens, latency budget table from the README.
+
+### Invariants to put in every prompt
+
+1. No post pass adds a frame of latency; frame generation reports `added_latency_ms` and is off in competitive.
+2. All inputs are scene-linear physical radiance; exposure is applied exactly once.
+3. History resets on camera cut, resolution change and teleport.
+4. DRS never reallocates render targets at runtime.
+5. Every upscaler takes identical inputs through `Upscaler`; no consumer depends on a specific vendor.
+6. Competitive profile rules are data-driven and enforced in one place.
+
+### Known traps for agents
+
+- Tuning TAA on static scenes only (ghosting under motion); motion tests are mandatory.
+- Applying exposure twice (once in lighting debug, once in post) or tonemapping UI in HDR.
+- DRS controllers that oscillate because they ignore the 2-frame timestamp delay.
+- Sharpening to "win" FLIP on one scene while adding ringing elsewhere; goldens include thin wires and text.
+- Shipping vendor SDKs in the default build without licence approval.
+
+### Human review required
+
+- Golden re-baselines, competitive profile rules, vendor SDK inclusion, accessibility thresholds,
+  and anything touching latency markers.
+
+## Agent surface
+
+Namespace `post.`. Mutating commands need `render.write`.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `post.get_stack` | `{view?}` | `PostStack` json (blended) | None |
+| `post.set_stack` | `{view?, patch}` | `{ok}` | Session override |
+| `post.list_upscalers` | — | `[{name, available, caps}]` | None |
+| `post.set_upscaler` | `{name, scale?}` | `{ok}` | Switches upscaler, resets history |
+| `post.drs_stats` | `{frames}` | `{scale_series, gpu_ms_series, over_budget_frames}` | None |
+| `post.latency_report` | `{frames}` | `{input_to_photon_ms p50/p99, added_latency_ms}` | None |
+| `post.capture` | `{stages: ["pre_upscale","post_upscale","pre_grade","final"]}` | `{images}` (EXR/PNG) | Writes capture |
+| `post.golden_compare` | `{scene, profile}` | `{flip_mean, diff_image}` | None |
+| `post.validate_profile` | `{profile}` | `{violations: []}` | None |
+
+Invariants exposed (`post.invariants`): the six invariants above.
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P2–P3 | TAA/TAAU, exposure, bloom, LUT grade, tonemap, lens basics, post volumes, accessibility | P3 shooter needs 120 fps competitive with DRS and a vendor-neutral upscaler |
+| v2 | P4–P6 | DRS, `Upscaler` plugins, competitive profile, HDR output, DOF, motion blur, in-house ML upscaler (P5) | Flagship 4K/60 needs 50% internal res at High quality, or frame generation demand from single-player |
+| v3 | P7 | ML upscaler v2 (joint denoise/upscale with lighting guide buffers), in-house frame interpolation with HUD-aware compositing, perceptual DRS (foveated by gameplay importance) | — |
+
+10-year note: expect neural reconstruction to absorb TAA, denoising and upscaling into one pass;
+keep the `Upscaler` inputs superset-friendly so that pass can drop in.
+
+## Risks and open questions
+
+- **ML upscaler quality vs vendor solutions.** Mitigation: keep vendor plugins as options; train on our content; quality goldens.
+- **Frame generation and competitive integrity.** Mitigation: forbidden in competitive profile; integrity hash; clear UI disclosure of added latency.
+- **HDR inconsistency across displays.** Mitigation: calibration screen, conservative defaults, paper-white control.
+- **DRS hurting target readability in competitive.** Mitigation: higher min scale (67%), sharpening, bot visibility tests.
+- **Training-data licensing** for the ML upscaler. Mitigation: only our own rendered content; provenance recorded in asset database.
+- **Open question**: should the UI be rendered at internal resolution and upscaled in v3 for frame generation? Lean: no, always native UI.
+- **Proposed**: none.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| POST-D1 | Upscale before DOF/motion blur/bloom | Effects run on stable, full-res colour; required by upscaler SDKs | Upscale last (shimmering effects, wrong SDK inputs) |
+| POST-D2 | One `Upscaler` trait for in-house and vendor upscalers | Vendor neutrality; easy A/B and fallback | Vendor-specific integration paths |
+| POST-D3 | Frame generation off by default and forbidden in competitive | Adds latency, conflicts with Warzone-class responsiveness | Always-on frame generation |
+| POST-D4 | PID DRS on GPU timestamps with predictive hints | Simple, stable, reacts within 2 frames | Fixed resolution tiers (coarse); purely predictive (fragile) |
+| POST-D5 | Bake grading chain into one 3D LUT | Constant cost regardless of grade complexity | Per-operation passes |
+| POST-D6 | AgX-class default tonemapper | Graceful highlight desaturation for neon nights and HDR | Reinhard (dull), ACES fitted (hue shifts on saturated lights) |
+| POST-D7 | Runtime ML inference in-house via RHI compute | Consoles and all backends; latency control | ONNX Runtime at runtime (size, platform gaps) |

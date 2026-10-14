@@ -1,0 +1,389 @@
+//! Milestone 1 slice of `mer_memory`: tags, a bump arena, a pool, and budget reports.
+//!
+//! The global allocator and virtual-memory commits from the memory spec are not in this
+//! skeleton. Callers allocate through [`Arena`] and [`Pool`] and record reservations on
+//! [`MemorySystem`].
+
+use std::marker::PhantomData;
+use std::mem::MaybeUninit;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(transparent)]
+pub struct MemTag(u8);
+
+#[allow(non_upper_case_globals)]
+impl MemTag {
+    pub const Untagged: Self = Self(0);
+    pub const Kernel: Self = Self(1);
+    pub const Ecs: Self = Self(2);
+    pub const Reflect: Self = Self(3);
+    pub const Platform: Self = Self(4);
+    pub const Diagnostics: Self = Self(5);
+    pub const Editor: Self = Self(6);
+    pub const Tools: Self = Self(7);
+
+    pub fn name(self) -> &'static str {
+        match self.0 {
+            0 => "Untagged",
+            1 => "Kernel",
+            2 => "Ecs",
+            3 => "Reflect",
+            4 => "Platform",
+            5 => "Diagnostics",
+            6 => "Editor",
+            7 => "Tools",
+            _ => "Dynamic",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryError {
+    OutOfMemory { tag: &'static str, needed: usize, available: usize },
+    BadHandle,
+}
+
+impl std::fmt::Display for MemoryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OutOfMemory { tag, needed, available } => {
+                write!(f, "out of memory for {tag}: need {needed}, have {available}")
+            }
+            Self::BadHandle => write!(f, "stale pool handle"),
+        }
+    }
+}
+
+impl std::error::Error for MemoryError {}
+
+/// Bump allocator. [`Arena::reset`] requires `&mut self`, so outstanding references end first.
+pub struct Arena {
+    buf: Vec<MaybeUninit<u8>>,
+    cursor: usize,
+    high_water: usize,
+    tag: MemTag,
+}
+
+impl Arena {
+    pub fn with_reserve(tag: MemTag, reserve_bytes: usize) -> Result<Self, MemoryError> {
+        if reserve_bytes == 0 {
+            return Err(MemoryError::OutOfMemory { tag: tag.name(), needed: 1, available: 0 });
+        }
+        Ok(Self {
+            buf: Vec::with_capacity(reserve_bytes),
+            cursor: 0,
+            high_water: 0,
+            tag,
+        })
+    }
+
+    pub fn tag(&self) -> MemTag {
+        self.tag
+    }
+
+    pub fn alloc<T>(&mut self, value: T) -> Result<&mut T, MemoryError> {
+        let align = std::mem::align_of::<T>();
+        let size = std::mem::size_of::<T>();
+        let aligned = (self.cursor + align - 1) & !(align - 1);
+        let end = aligned.saturating_add(size);
+        if end > self.buf.capacity() {
+            return Err(MemoryError::OutOfMemory {
+                tag: self.tag.name(),
+                needed: end,
+                available: self.buf.capacity(),
+            });
+        }
+        if end > self.buf.len() {
+            self.buf.resize_with(end, MaybeUninit::uninit);
+        }
+        self.cursor = end;
+        self.high_water = self.high_water.max(self.cursor);
+        // SAFETY: `aligned` is aligned for T and `aligned + size_of::<T>() <= buf.len()`.
+        // The slot was uninitialised. The returned reference cannot outlive this `&mut self`,
+        // and `reset` also needs `&mut self`, so it cannot run while the reference is live.
+        unsafe {
+            let ptr = self.buf.as_mut_ptr().add(aligned).cast::<T>();
+            std::ptr::write(ptr, value);
+            Ok(&mut *ptr)
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.cursor = 0;
+    }
+
+    pub fn used_bytes(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn high_water_bytes(&self) -> usize {
+        self.high_water
+    }
+}
+
+#[derive(PartialEq, Eq, Hash, Debug)]
+pub struct PoolHandle<T> {
+    slot: u32,
+    generation: u32,
+    _t: PhantomData<fn() -> T>,
+}
+
+impl<T> Copy for PoolHandle<T> {}
+impl<T> Clone for PoolHandle<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+struct Slot<T> {
+    generation: u32,
+    value: Option<T>,
+}
+
+pub struct Pool<T> {
+    tag: MemTag,
+    slots: Vec<Slot<T>>,
+    free: Vec<u32>,
+    live: usize,
+    max_capacity: Option<u32>,
+}
+
+impl<T> Pool<T> {
+    pub fn new(tag: MemTag, initial_capacity: u32, max_capacity: Option<u32>) -> Self {
+        Self {
+            tag,
+            slots: Vec::with_capacity(initial_capacity as usize),
+            free: Vec::new(),
+            live: 0,
+            max_capacity,
+        }
+    }
+
+    pub fn tag(&self) -> MemTag {
+        self.tag
+    }
+
+    pub fn acquire(&mut self, value: T) -> Result<PoolHandle<T>, MemoryError> {
+        if let Some(max) = self.max_capacity {
+            if self.live as u32 >= max && self.free.is_empty() {
+                return Err(MemoryError::OutOfMemory {
+                    tag: self.tag.name(),
+                    needed: self.live + 1,
+                    available: max as usize,
+                });
+            }
+        }
+        let slot = if let Some(slot) = self.free.pop() {
+            let entry = &mut self.slots[slot as usize];
+            entry.generation = entry.generation.wrapping_add(1).max(1);
+            entry.value = Some(value);
+            slot
+        } else {
+            let slot = self.slots.len() as u32;
+            self.slots.push(Slot { generation: 1, value: Some(value) });
+            slot
+        };
+        self.live += 1;
+        Ok(PoolHandle { slot, generation: self.slots[slot as usize].generation, _t: PhantomData })
+    }
+
+    pub fn release(&mut self, handle: PoolHandle<T>) -> Result<T, MemoryError> {
+        let Some(entry) = self.slots.get_mut(handle.slot as usize) else {
+            return Err(MemoryError::BadHandle);
+        };
+        if entry.generation != handle.generation {
+            return Err(MemoryError::BadHandle);
+        }
+        let value = entry.value.take().ok_or(MemoryError::BadHandle)?;
+        self.free.push(handle.slot);
+        self.live -= 1;
+        Ok(value)
+    }
+
+    pub fn get(&self, handle: PoolHandle<T>) -> Option<&T> {
+        let entry = self.slots.get(handle.slot as usize)?;
+        if entry.generation != handle.generation {
+            return None;
+        }
+        entry.value.as_ref()
+    }
+
+    pub fn len(&self) -> usize {
+        self.live
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.live == 0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryBudget {
+    pub tag: MemTag,
+    pub soft_bytes: u64,
+    pub hard_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagReport {
+    pub tag: MemTag,
+    pub reserved_bytes: u64,
+    pub hard_bytes: u64,
+    pub over_hard: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BudgetReport {
+    pub tags: Vec<TagReport>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PressureLevel {
+    Ok,
+    Soft,
+    Hard,
+}
+
+struct MemoryState {
+    budgets: Vec<MemoryBudget>,
+    reserved: Vec<u64>,
+}
+
+struct MemoryInner {
+    state: std::sync::Mutex<MemoryState>,
+}
+
+static MEMORY: std::sync::OnceLock<MemoryInner> = std::sync::OnceLock::new();
+
+pub struct MemorySystem;
+
+impl MemorySystem {
+    pub fn init(budgets: Vec<MemoryBudget>) {
+        let inner = MEMORY.get_or_init(|| MemoryInner {
+            state: std::sync::Mutex::new(MemoryState {
+                reserved: vec![0; 256],
+                budgets: Vec::new(),
+            }),
+        });
+        let mut state = inner.state.lock().expect("memory lock");
+        state.budgets = budgets;
+        state.reserved.fill(0);
+    }
+
+    pub fn try_reserve(tag: MemTag, bytes: u64) -> Result<(), MemoryError> {
+        let inner = MEMORY.get().expect("MemorySystem::init");
+        let mut state = inner.state.lock().expect("memory lock");
+        let hard = state
+            .budgets
+            .iter()
+            .find(|b| b.tag == tag)
+            .map(|b| b.hard_bytes)
+            .unwrap_or(u64::MAX);
+        let used = state.reserved[tag.0 as usize];
+        if used.saturating_add(bytes) > hard {
+            return Err(MemoryError::OutOfMemory {
+                tag: tag.name(),
+                needed: (used.saturating_add(bytes)) as usize,
+                available: hard as usize,
+            });
+        }
+        state.reserved[tag.0 as usize] = used.saturating_add(bytes);
+        Ok(())
+    }
+
+    pub fn release(tag: MemTag, bytes: u64) {
+        let Some(inner) = MEMORY.get() else { return };
+        let mut state = inner.state.lock().expect("memory lock");
+        let used = &mut state.reserved[tag.0 as usize];
+        *used = used.saturating_sub(bytes);
+    }
+
+    pub fn report() -> BudgetReport {
+        let inner = MEMORY.get().expect("MemorySystem::init");
+        let state = inner.state.lock().expect("memory lock");
+        let tags = state
+            .budgets
+            .iter()
+            .map(|b| {
+                let reserved_bytes = state.reserved[b.tag.0 as usize];
+                TagReport {
+                    tag: b.tag,
+                    reserved_bytes,
+                    hard_bytes: b.hard_bytes,
+                    over_hard: reserved_bytes > b.hard_bytes,
+                }
+            })
+            .collect();
+        BudgetReport { tags }
+    }
+
+    pub fn pressure() -> PressureLevel {
+        let inner = MEMORY.get().expect("MemorySystem::init");
+        let state = inner.state.lock().expect("memory lock");
+        let mut level = PressureLevel::Ok;
+        for b in &state.budgets {
+            let used = state.reserved[b.tag.0 as usize];
+            if used > b.hard_bytes {
+                return PressureLevel::Hard;
+            }
+            if used > b.soft_bytes {
+                level = PressureLevel::Soft;
+            }
+        }
+        level
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arena_allocates_resets_and_tracks_high_water() {
+        let mut arena = Arena::with_reserve(MemTag::Ecs, 256).unwrap();
+        let a = arena.alloc(7u32).unwrap();
+        assert_eq!(*a, 7);
+        let used = arena.used_bytes();
+        assert!(used >= 4);
+        arena.reset();
+        assert_eq!(arena.used_bytes(), 0);
+        assert!(arena.high_water_bytes() >= 4);
+        let b = arena.alloc(9u32).unwrap();
+        assert_eq!(*b, 9);
+    }
+
+    #[test]
+    fn arena_rejects_when_full() {
+        let mut arena = Arena::with_reserve(MemTag::Kernel, 4).unwrap();
+        assert!(arena.alloc(1u64).is_err());
+    }
+
+    #[test]
+    fn pool_generation_rejects_stale_handles() {
+        let mut pool = Pool::new(MemTag::Editor, 2, Some(2));
+        let h = pool.acquire("a".to_string()).unwrap();
+        assert_eq!(pool.get(h).map(String::as_str), Some("a"));
+        assert_eq!(pool.release(h).unwrap(), "a");
+        assert!(pool.get(h).is_none());
+        assert!(pool.release(h).is_err());
+        let h2 = pool.acquire("b".to_string()).unwrap();
+        let h3 = pool.acquire("c".to_string()).unwrap();
+        assert!(pool.acquire("d".to_string()).is_err());
+        assert_eq!(pool.len(), 2);
+        let _ = (h2, h3);
+    }
+
+    #[test]
+    fn budgets_report_soft_and_hard_pressure() {
+        MemorySystem::init(vec![MemoryBudget { tag: MemTag::Editor, soft_bytes: 10, hard_bytes: 20 }]);
+        assert_eq!(MemorySystem::pressure(), PressureLevel::Ok);
+        MemorySystem::try_reserve(MemTag::Editor, 12).unwrap();
+        assert_eq!(MemorySystem::pressure(), PressureLevel::Soft);
+        assert!(MemorySystem::try_reserve(MemTag::Editor, 20).is_err());
+        let report = MemorySystem::report();
+        assert_eq!(report.tags[0].reserved_bytes, 12);
+        assert!(!report.tags[0].over_hard);
+        MemorySystem::release(MemTag::Editor, 12);
+        assert_eq!(MemorySystem::pressure(), PressureLevel::Ok);
+    }
+}

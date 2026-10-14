@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = [
+    "xtask",
+    "crates/core/mer_math",
+    "crates/core/mer_memory",
+    "crates/core/mer_platform",
+    "crates/core/mer_reflect",
+    "crates/core/mer_kernel",
+    "crates/core/mer_diagnostics",
+    "crates/core/mer_ecs",
+    "crates/rendering/mer_rhi",
+    "crates/ai-tooling/mer_agents",
+    "crates/editor/mer_editor",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+mer_math = { path = "crates/core/mer_math" }
+mer_memory = { path = "crates/core/mer_memory" }
+mer_platform = { path = "crates/core/mer_platform" }
+mer_reflect = { path = "crates/core/mer_reflect" }
+mer_kernel = { path = "crates/core/mer_kernel" }
+mer_diagnostics = { path = "crates/core/mer_diagnostics" }
+mer_ecs = { path = "crates/core/mer_ecs" }
+mer_rhi = { path = "crates/rendering/mer_rhi" }
+mer_agents = { path = "crates/ai-tooling/mer_agents" }
+
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+ron = "0.12"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+libloading = "0.9"
+winit = "0.30.13"
+wgpu = "30"
+raw-window-handle = "0.6"
+pollster = "1"
+egui = "0.36"
+egui-winit = "0.36"
+egui-wgpu = "0.36"

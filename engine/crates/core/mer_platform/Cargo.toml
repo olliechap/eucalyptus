@@ -1,0 +1,15 @@
+[package]
+name = "mer_platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mer_math = { workspace = true }
+mer_memory = { workspace = true }
+libloading = { workspace = true }
+winit = { workspace = true }
+
+[lints.rust]
+unsafe_code = "allow"

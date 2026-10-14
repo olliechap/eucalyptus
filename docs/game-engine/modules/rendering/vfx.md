@@ -1,0 +1,512 @@
+# VFX (`mer_vfx`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Claude Opus 5.5 (high) |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | rendering |
+| Layer | L3 World and systems |
+| Crate(s) | `mer_vfx` (runtime: GPU simulation, rendering, spawning), `mer_vfx_graph` (graph model and compiler to GPU/CPU modules; used by runtime cook and editor) |
+| Depends on | [renderer](renderer.md), [materials-shaders](materials-shaders.md), [physics](../simulation/physics.md) (collision queries via trait), core/*, assets/* |
+| Used by | [gameplay-framework](../gameplay/gameplay-framework.md) (weapons, abilities), [destruction](../simulation/destruction.md), [vehicles](../simulation/vehicles.md), [environment](environment.md) (smoke density, splashes), [narrative-cinematics](../gameplay/narrative-cinematics.md), [graph-tools](../editor/graph-tools.md) |
+| Phase first needed | P2 (v1 CPU+GPU sprites, decals), v2 by P5, v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+`mer_vfx` is the visual-effects runtime: GPU particle simulation authored as emitter/module graphs
+(Niagara-class), mesh/ribbon/beam particles, decals, volumetric explosions, smoke and fire, and the
+**impact system** that turns a gameplay or physics event ("bullet hit wet concrete at this normal")
+into the right effect, decal and sound cue within the same frame. It must sustain a 150-player
+battle-royale firefight (thousands of tracers and impacts per second) inside a sub-millisecond
+CPU budget and keep cosmetic effects seeded so every client sees the same explosion shape.
+
+VFX is purely cosmetic: nothing in it affects simulation, hit registration or gameplay state.
+Dedicated servers do not link `mer_vfx`; gameplay emits `SpawnVfx` events that are ignored on the
+server and replicated as compact cosmetic events where needed.
+
+**In scope**
+
+- `VfxSystem` assets: graphs of emitters and modules (spawn, initialise, update, render), compiled to GPU compute (default) or CPU (rare, for gameplay-readable or tiny systems).
+- Particle renderers: sprites (soft, flipbook, motion-vector flipbooks), meshes, ribbons/trails, beams, lights (spawn light entities with budget), volumetric density injection.
+- Decals: deferred/visibility-buffer projected decals (bullet holes, blood, tyre marks, scorch), decal pools with fade, mesh decals.
+- Volumetric explosions, smoke and fire: sprite-based with motion-vector flipbooks (v1); sparse grid fluid sim for hero effects (v2); pre-baked VDB-class volumes (v2).
+- Weapon effects: muzzle flash, tracers (GPU ribbons batched), shell ejects, impact system with surface-type lookup (`ImpactTable`).
+- Event-driven spawning (`SpawnVfx`) from gameplay, physics collisions, destruction, vehicles, animation notifies.
+- Weather particles: rain, snow, dust, leaves, driven by time-weather wind and environment occlusion.
+- Scalability tiers, per-category budgets, significance management (cull/LOD by distance, screen size, importance).
+- Networked cosmetic determinism: same seed and event → same visual on every client.
+- Collision: GPU depth-buffer and global-SDF collision; CPU `SceneQuery` for the few particles that must collide off-screen.
+
+**Out of scope (owned elsewhere)**
+
+- Gameplay effects of explosions (damage, impulses): [gameplay-framework](../gameplay/gameplay-framework.md), [destruction](../simulation/destruction.md), [physics](../simulation/physics.md).
+- Debris rigid bodies: [destruction](../simulation/destruction.md) (we render dust and small particles only).
+- Fog and media integration: [environment](environment.md) (we write density into its media volume).
+- Lighting of particles: shading uses [lighting-gi](lighting-gi.md) froxel lights and radiance cache.
+- Material and shader compilation: [materials-shaders](materials-shaders.md).
+- Graph editing UI: [graph-tools](../editor/graph-tools.md) (we provide the `GraphModel` implementation).
+- Sounds for impacts: [audio-engine](../audio/audio-engine.md) (impact table entries reference `SoundEvent`s that gameplay plays).
+
+## What to build
+
+1. **VFX graph model** (`mer_vfx_graph`): emitters with stages (Spawn, Init, Update, Render), modules as typed nodes, parameters (user, system, emitter, particle), data interfaces (curves, textures, skeletal mesh surface, spline, water, wind); implements `GraphModel` for the editor.
+2. **Graph compiler**: emits Slang compute kernels per emitter stage (fused modules, dead-attribute stripping) through [materials-shaders](materials-shaders.md) `ShaderCompiler`; CPU fallback compiles to a Rust interpreter bytecode for tiny systems.
+3. **Particle data layout**: SoA attribute buffers per emitter, pooled in a global GPU particle heap (bindless), with alive/dead lists and indirect dispatch args.
+4. **GPU simulation runtime**: per-frame spawn → init → update → compaction → sort (where needed) → indirect render, all as render-graph compute passes on async compute.
+5. **Spawn system**: `SpawnVfx` event queue → batched GPU spawn requests (one upload per frame), attachment to entities/bones/sockets, lifetime management, pooling of `VfxInstance` handles.
+6. **Renderers**: sprite (camera-facing, velocity-aligned, soft particles, flipbook with motion-vector blending), mesh (instanced, GPU-driven), ribbon/trail (GPU ribbon builder), beam, light spawner (to `PointLight` with budget), volumetric density splat into environment's media target.
+7. **Translucency sorting and OIT**: per-emitter bitonic sort when needed; weighted blended OIT for dense smoke; low-res (half/quarter) translucency with bilateral upsample for large smoke.
+8. **Lighting of particles**: per-vertex or per-particle lighting from froxel lights + radiance cache; self-shadowing via opacity shadow maps for hero smoke (v2).
+9. **Decals**: projected decal component and pooled impact decals (default pool 8k), visibility-buffer decal application through materials, atlas-based for impacts, fade and recycle, wetness-aware.
+10. **Impact system**: `ImpactTable` keyed by (impact kind, `PhysicsMaterial` surface type, optional size), returning VFX, decal and sound cue; one call per hit; batch API for shotguns/explosions.
+11. **Weapon FX**: muzzle flash (first-person and third-person variants, light flash with budget), GPU tracer ribbons (thousands batched), shell ejects (GPU mesh particles with depth collision).
+12. **Explosions, smoke, fire**: v1 flipbook-based; v2 sparse-grid fluid sim (FLIP/semi-Lagrangian, 64³–128³ active bricks) for hero events with budget; baked VDB volumes rendered via ray-marched density.
+13. **Weather particles**: camera-volume rain/snow emitters with environment occlusion depth map, wind from `WindField`, splash spawns on surfaces.
+14. **Significance manager**: per-category budgets (particles, emitters, overdraw), distance/screen-size/importance scoring, LOD swaps and culling, frustum and HZB culling of emitter bounds.
+15. **Deterministic cosmetic seeding**: every spawn carries a seed derived from (event id, server tick, entity); GPU RNG streams per particle from seed (PCG); same inputs give same visual on all clients.
+16. **Collision**: depth-buffer collision (default), global SDF collision (from lighting's distance fields, off-screen), CPU `SceneQuery` for flagged emitters (≤ 256 queries per frame).
+17. **Scalability tiers** and competitive profile (reduced smoke opacity cap and screen-filling effects limit for readability).
+18. **Debug views**: particle count/overdraw heatmap, emitter bounds, budget panel, impact lookups log.
+19. **Agent surface**: spawn effects, list active systems, budgets, impact table validation, captures.
+
+## How it works
+
+### Data flow
+
+```mermaid
+flowchart LR
+    GP[Gameplay / physics / destruction / animation] -->|SpawnVfx events| Q[Spawn queue<br/>ECS Tick and Frame]
+    GP -->|ImpactEvent: kind, surface, pos, normal| IT[ImpactTable lookup]
+    IT --> Q
+    IT -->|decal request| DEC[Decal pool]
+    Q --> SIG[Significance manager<br/>budgets, LOD, culling]
+    SIG --> UP[Batched GPU spawn upload]
+    UP --> SIM[GPU sim per emitter<br/>spawn, init, update, compact]
+    SIM --> SORT[Sort / bin]
+    SORT --> R[Renderers: sprite, mesh, ribbon, beam]
+    SIM --> DENS[Density splat] --> ENV[environment media]
+    SIM --> LGT[Light spawner] --> LGI[lighting-gi]
+    LGI -->|froxel lights, radiance cache| R
+    R --> TR[Translucency composite<br/>full or low res]
+    DEC --> MAT[Decal application in materials]
+```
+
+### Execution model
+
+- **Authoring → cook**: a `VfxSystem` graph is compiled at cook time into per-emitter kernels and a
+  runtime descriptor (attribute layout, parameter blocks, renderer bindings). Hot reload recompiles
+  only changed emitters (< 1 s target, README §2.5).
+- **Per frame**:
+  1. `Frame` schedule system drains `SpawnVfx` and impact events, resolves attachments (bone/socket
+     transforms from the extract snapshot), and scores significance.
+  2. Spawn requests are packed into one upload buffer (`FrameAllocator`), ≤ 64 B per request.
+  3. Render graph: one compute pass per emitter type, batched across instances (an emitter type
+     with 500 instances is one dispatch with instance-indexed parameter blocks).
+  4. Dead-particle compaction via prefix sum; indirect args written for renderers.
+  5. Renderers draw via indirect calls; translucency composites after opaque lighting and before
+     post (low-res pass for large smoke).
+- **Tick vs frame**: VFX runs on the variable-rate `Frame` schedule using render interpolated
+  transforms; events from `Tick` carry the tick index for seeding but spawn on the next frame.
+
+### Particle memory
+
+Global GPU particle heap (default 256 MB High): fixed-size pages of 4,096 particles; each emitter
+instance gets pages on demand from a free list, returns them on death. Attributes are SoA per page
+(position f32×3 camera-relative, velocity, age, lifetime, size, colour, custom). Camera-relative
+positions are rebased on `OriginShift` by a single compute pass over live pages.
+
+### Impact system
+
+```text
+ImpactEvent { kind: Bullet9mm, surface: PhysicsMaterial id -> SurfaceType::ConcreteWet, pos, normal, energy }
+  -> ImpactTable[(Bullet9mm, ConcreteWet)] or fallback chain (Bullet* , Concrete*) -> default
+  -> { vfx: VfxSystem, decal: DecalSet (random pick by seed), sound: SoundEvent id, scale by energy }
+```
+
+Lookup is a flat hash table built at cook time with explicit fallbacks, O(1) per hit. Batched
+lookups for shotguns (8–12 pellets) and explosions (fragment rays) share one spawn request with
+sub-instances. The sound cue is returned to the caller (gameplay plays it through audio) so VFX
+does not depend on audio.
+
+### Significance and budgets
+
+Score = importance × screen coverage × proximity × (1 + recently-seen bonus). Each category
+(`Weapons`, `Impacts`, `Explosions`, `Ambient`, `Weather`, `Cinematic`) has caps on live
+particles, emitters and estimated overdraw. Over budget: lowest-score instances first drop to LOD1
+(spawn rate × 0.5, simpler renderer), then are culled. Weapons fired by or at the local player
+and gameplay-critical effects (smoke grenades) are marked `Critical` and never culled, only LODed.
+
+### Smoke grenades and competitive fairness
+
+Smoke that blocks sight lines is gameplay-relevant. Rule: the **gameplay** volume (for server
+line-of-sight and AI perception) is a simple analytic shape owned by gameplay; the VFX is a
+cosmetic rendering of it whose density is clamped so it is never more opaque than the gameplay
+volume and never less opaque at its core (`opacity_floor`). Tiers cannot remove it. This prevents
+"low settings see through smoke" exploits.
+
+### Determinism
+
+Cosmetic determinism means: given the same `SpawnVfx` (seed, params) and frame-rate-independent
+simulation (fixed internal sub-step of 1/60 s for emitters marked `deterministic`), every client
+produces visually identical results within float tolerance. Non-deterministic emitters (ambient)
+skip sub-stepping for cost. Seeds come from replicated event IDs, so no extra bandwidth.
+
+### Threading
+
+CPU work is in `Frame` systems running as kernel jobs: event drain and significance (parallel per
+category), upload packing. Budget ≤ 0.5 ms CPU at battle-royale peak. All simulation is GPU.
+
+## Public API sketch
+
+```rust
+// ---------- Assets ----------
+/// Cooked VFX system: emitters + compiled kernels + renderer bindings.
+#[derive(Asset, Reflect)]
+pub struct VfxSystem {
+    pub emitters: Vec<EmitterDesc>,
+    pub bounds: VfxBounds,                  // Fixed(Aabb) or Dynamic (GPU-computed, 1-frame late)
+    pub category: VfxCategory,
+    pub determinism: VfxDeterminism,        // Cosmetic (seeded, sub-stepped) or Free
+    pub lods: SmallVec<[VfxLod; 3]>,
+    pub user_params: Vec<ParamDesc>,
+}
+
+pub enum VfxCategory { Weapons, Impacts, Explosions, Ambient, Weather, Cinematic, Ui }
+pub enum VfxDeterminism { Cosmetic, Free }
+
+pub struct EmitterDesc {
+    pub name: SmolStr,
+    pub sim_target: SimTarget,              // Gpu, Cpu
+    pub max_particles: u32,
+    pub attributes: AttributeLayout,
+    pub kernels: EmitterKernels,            // compiled spawn/init/update shader handles
+    pub renderers: SmallVec<[RendererDesc; 2]>,
+}
+
+// ---------- Module trait (graph nodes) ----------
+/// A VFX graph node. Implementations emit shader code (GPU) and/or bytecode (CPU) for one stage.
+pub trait VfxModule: Send + Sync + 'static {
+    fn desc(&self) -> ModuleDesc;           // name, stage(s), inputs, outputs, read/write attributes
+    fn emit_gpu(&self, ctx: &mut GpuEmitContext) -> Result<(), VfxCompileError>;
+    fn emit_cpu(&self, _ctx: &mut CpuEmitContext) -> Result<(), VfxCompileError> {
+        Err(VfxCompileError::CpuUnsupported(self.desc().name))
+    }
+}
+
+pub struct ModuleRegistry { /* name -> Box<dyn VfxModule> */ }
+impl ModuleRegistry { pub fn register(&mut self, module: Box<dyn VfxModule>); }
+
+// ---------- Runtime ----------
+/// Live effect attached to the world. Handle is cheap to copy; stale handles are ignored.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Emitter { handle: VfxInstanceId }
+
+/// Request to spawn an effect. Sent by gameplay, physics, destruction, vehicles, animation.
+#[derive(Event, Clone)]
+pub struct SpawnVfx {
+    pub system: AssetRef<VfxSystem>,
+    pub at: VfxAttach,                      // World { pos: WorldPos, rot: Quat } | Entity { e, socket: Option<SocketId> }
+    pub seed: VfxSeed,
+    pub params: SmallVec<[(ParamId, ParamValue); 4]>,
+    pub importance: VfxImportance,          // Normal, LocalPlayer, Critical
+    pub owner: Option<Entity>,              // auto-stop when owner despawns
+    pub tick: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct VfxSeed(pub u64);
+impl VfxSeed {
+    /// Derive from replicated identifiers so all clients agree without extra bandwidth.
+    pub fn from_event(event_id: u64, tick: u64, entity: Entity) -> VfxSeed;
+}
+
+#[derive(Resource)]
+pub struct VfxWorld { /* instance pool, page heap, queues */ }
+
+impl VfxWorld {
+    pub fn stop(&mut self, id: VfxInstanceId, mode: StopMode); // Immediate, StopSpawning
+    pub fn set_param(&mut self, id: VfxInstanceId, param: ParamId, value: ParamValue);
+    pub fn stats(&self) -> VfxStats;
+    pub fn budgets(&self) -> &VfxBudgets;
+}
+
+// ---------- Impacts ----------
+#[derive(Event, Clone, Copy)]
+pub struct ImpactEvent {
+    pub kind: ImpactKind,                   // id from ImpactTable asset
+    pub surface: SurfaceType,               // from PhysicsMaterial
+    pub pos: WorldPos,
+    pub normal: Vec3,
+    pub energy_j: f32,
+    pub seed: VfxSeed,
+    pub instigator: Option<Entity>,
+}
+
+/// Cooked lookup: (impact kind, surface) -> effect, decal and sound cue, with fallbacks.
+#[derive(Asset, Reflect)]
+pub struct ImpactTable { /* flat hash map + fallback chains */ }
+
+pub struct ImpactResult<'a> {
+    pub vfx: Option<&'a AssetRef<VfxSystem>>,
+    pub decal: Option<&'a DecalSet>,
+    pub sound: Option<SoundEventId>,        // returned to caller; VFX does not play audio
+    pub scale: f32,
+}
+
+impl ImpactTable {
+    pub fn lookup(&self, kind: ImpactKind, surface: SurfaceType, energy_j: f32) -> ImpactResult<'_>;
+    pub fn lookup_batch(&self, hits: &[ImpactEvent], out: &mut Vec<ImpactResult<'_>>);
+    pub fn validate(&self, surfaces: &[SurfaceType], kinds: &[ImpactKind]) -> Vec<ImpactTableIssue>;
+}
+
+// ---------- Decals ----------
+#[derive(Component, Reflect, Clone)]
+pub struct Decal { pub material: AssetRef<MaterialInstance>, pub size_m: Vec3, pub fade_start_s: Option<f32>, pub sort: i8, pub channels: DecalChannels }
+
+#[derive(Resource)]
+pub struct DecalPool { /* ring buffers per category */ }
+impl DecalPool {
+    pub fn spawn(&mut self, set: &DecalSet, pos: WorldPos, normal: Vec3, seed: VfxSeed, attach: Option<Entity>);
+}
+
+// ---------- Collision ----------
+/// Off-screen particle collision for flagged emitters. Implemented by an adapter over physics `SceneQuery`.
+pub trait VfxCollisionQuery: Send + Sync {
+    fn raycast_batch(&self, rays: &[RayQuery], out: &mut [Option<RayHit>]);
+}
+
+// ---------- Plugin ----------
+pub struct VfxPlugin { pub heap_mb: u32, pub decal_pool: u32 }
+impl EnginePlugin for VfxPlugin { /* events, components, cvars, RenderFeature, agent surface */ }
+
+#[derive(thiserror::Error, Debug)]
+pub enum VfxCompileError {
+    #[error("module {0} has no CPU implementation")]
+    CpuUnsupported(SmolStr),
+    #[error("attribute {attr} read before written in emitter {emitter}")]
+    UninitialisedAttribute { emitter: SmolStr, attr: SmolStr },
+    #[error("shader compile failed: {0}")]
+    Shader(String),
+}
+```
+
+`SurfaceType` comes from [physics](../simulation/physics.md) `PhysicsMaterial`; `SoundEventId`
+from [audio-engine](../audio/audio-engine.md) (as a plain ID type, no audio dependency).
+
+## Data formats and schemas
+
+- **VFX graph source** (`.mvfx`, RON): emitters, nodes, links, parameter defaults; diff-friendly for agents and merges.
+- **Cooked VFX** (binary): attribute layouts, compiled shader IDs per backend, renderer bindings, LOD descriptors; versioned via `mer_reflect` migrations.
+- **Flipbooks**: texture arrays (BC7/BC6H) + motion-vector textures (RG8) cooked by asset pipeline.
+- **Volumes**: VDB-class sparse volumes imported (OpenVDB via converter) to cooked sparse bricks (8³ R8/R16F).
+- **ImpactTable** (RON source → cooked hash): `{entries: [{kind, surface, vfx, decals, sound, energy_curve}], fallbacks: {surface: parent}}`.
+- **Network**: none owned. Cosmetic events ride on gameplay's replicated events (`SpawnVfx` is reconstructed client-side from them); VFX needs only the event id and tick for seeding.
+- **CVars** (prefix `vfx.`): `vfx.tier`, `vfx.heap_mb` (256), `vfx.decal_pool` (8192), `vfx.max_lights` (64), `vfx.lowres_translucency` (bool), `vfx.cpu_collision_queries` (256), `vfx.competitive_smoke_floor` (1.0), `vfx.budget.<category>.particles`.
+
+## Integration points
+
+| Module | VFX consumes | VFX provides |
+|---|---|---|
+| [renderer](renderer.md) | `RenderGraph`, `PassBuilder`, `RenderFeature`, `View`, `GpuScene`, `FrameContext` | VFX render feature; reactive mask writes for post |
+| [materials-shaders](materials-shaders.md) | `ShaderCompiler`, `Material`, `MaterialInstance`, `MaterialDomain` (particle, decal, volume) | Particle material domain requirements; decal channel layout |
+| [physics](../simulation/physics.md) | `SceneQuery` (via `VfxCollisionQuery` adapter), `PhysicsMaterial` surface types, `CollisionEvent` (spawn hooks) | — |
+| [lighting-gi](lighting-gi.md) | Froxel light lists, `RadianceCache` bindings, mesh distance fields for SDF collision | Spawned `PointLight`s (budgeted) |
+| [environment](environment.md) | `WaterQuery`, rain occlusion depth map, `media_density_target` | Smoke/fire density splats; `WaterInteraction` events for splashes |
+| [time-weather](../world/time-weather.md) | `WindField`, `WeatherState` (rain/snow rate) | — |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | `Weapon` fire events, ability events, gameplay smoke volumes | `SpawnVfx`, `ImpactEvent`, `ImpactTable` lookups returning sound cues |
+| [destruction](../simulation/destruction.md), [vehicles](../simulation/vehicles.md) | `DamageEvent`, `VehicleTelemetry` (skid, exhaust) | `SpawnVfx` handling |
+| [animation](../simulation/animation.md) | Animation notifies, bone/socket transforms (extract) | — |
+| [post-upscaling](post-upscaling.md) | — | Reactive mask contribution, heavy-frame hints for DRS |
+| [audio-engine](../audio/audio-engine.md) | `SoundEventId` type only | Sound cue IDs in `ImpactResult` (caller plays them) |
+| [graph-tools](../editor/graph-tools.md) | `GraphModel`, `NodeDesc`, `PinType` | `VfxGraphModel` implementation |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `vfx.*` commands |
+
+**Interface requests**
+
+- To [physics](../simulation/physics.md): `PhysicsMaterial` must expose a stable `SurfaceType` id (u16) usable as a lookup key by VFX and audio.
+- To [environment](environment.md) (same batch, agreed): `media_density_target` render-graph resource that VFX writes before fog injection (already in `EnvironmentOutputs`).
+- To [renderer](renderer.md): a translucency stage with optional low-resolution target and bilateral upsample, plus a reactive-mask target.
+- To [gameplay-framework](../gameplay/gameplay-framework.md): replicated cosmetic events must carry a stable `event_id: u64` for `VfxSeed::from_event`.
+
+## Performance budgets
+
+Console-baseline reference. VFX GPU share: ≤ 1.5 ms single-player typical, ≤ 2.5 ms during a
+large explosion (DRS absorbs spikes), ≤ 1.0 ms competitive.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| CPU per frame, battle-royale peak (40 players firing in view) | ≤ 0.35 ms | 0.5 ms | `mer.vfx.*` spans, `bench_br_firefight` |
+| GPU sim + render, typical city | ≤ 1.0 ms | 1.5 ms | per-pass timers, `bench_city_day` |
+| GPU, large explosion + smoke at 30 m | ≤ 2.0 ms | 2.5 ms | `bench_explosion_hero` |
+| GPU, competitive firefight | ≤ 0.8 ms | 1.0 ms | `bench_br_firefight` |
+| Live GPU particles (High) | 2M | 4M | `vfx.particles` metric |
+| Spawn requests per frame | 4,000 | 8,000 | `bench_spawn_storm` |
+| Tracers per frame (batched ribbons) | 2,000 | 4,000 | `bench_tracers` |
+| Impact lookup (CPU) | ≤ 40 ns | 100 ns | `bench_impact_lookup` |
+| Event → first visible frame latency | same frame for `Frame`-schedule events; next frame for `Tick` events | +1 frame | `test_spawn_latency` |
+| Decals live (pool) | 8,192 | 16,384 | metric |
+| Graph hot reload (single emitter) | ≤ 0.5 s | 1 s | editor test |
+| GPU particle heap (High) | 256 MB | 384 MB | RHI memory tags |
+
+## Open-source starting points
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `bevy_hanabi` | latest (verify at implementation time; MIT/Apache) | 1 (study + prototype) | P2 prototype of GPU particle graph concepts: modules, spawners, GPU sim in WGSL | Bevy-coupled; no impact system, no significance, no deterministic seeding, limited renderers | Use as design reference and for a P2 spike only; implement `mer_vfx` in-house from v1 behind our API. Why: tight coupling to our render graph, budgets and netcode seeding |
+| OpenVDB / NanoVDB (MPL-2.0 / Apache-2.0) via converter | latest | 1 (tools only) | Importing baked volumetric explosions from DCC tools | C++; not for runtime | Convert to our sparse brick format at cook time |
+| EmberGen / Houdini exports (tools, commercial) | — | Content source | Flipbooks and volumes authoring | Licensed tools | Import paths only |
+| `rand_pcg` (via `mer_math` `Rng`) | latest | 0 | CPU seeding | — | Through `mer_math` |
+| Published techniques | — | 2 | Motion-vector flipbooks, weighted blended OIT (McGuire & Bavoil 2013), GPU ribbons, sparse-grid smoke (Wrenninge / "Fluid simulation for VFX") | — | In-house |
+
+No open-source runtime covers Niagara-class GPU graphs plus an impact system at our scale; the
+runtime is in-house from v1. Third-party code is limited to importing volumes.
+
+## Everything needed to be fully operational
+
+- **Graph compiler** integrated with the materials shader toolchain, with stable kernel caching
+  in the derived-data cache and PSO pre-compilation (no runtime hitches on first spawn).
+- **Standard module library** (≥ 60 modules): spawn rate/burst, shape locations (sphere, box,
+  mesh surface, skeletal surface, spline), forces (gravity, drag, curl noise, wind, vortex, point
+  attractors), collision (depth, SDF, CPU), colour/size/rotation over life, flipbook, sub-UV,
+  lights, events (on death/collision spawn child), kill volumes.
+- **Starter content**: weapon pack (muzzle flashes for 10 weapon classes, tracers, shell ejects),
+  impact pack covering all `SurfaceType`s × 8 impact kinds, explosions (grenade, vehicle, RPG),
+  smoke grenade, fire, blood, rain, snow, dust, leaves, water splashes, tyre smoke.
+- **Editor**: VFX graph editor via [graph-tools](../editor/graph-tools.md), emitter preview
+  viewport with timeline scrub and seed control, budget overlay, impact table editor
+  (matrix of kinds × surfaces with missing-entry highlighting), decal placement tool.
+- **Test scenes**: `bench_br_firefight` (bot-driven), `bench_explosion_hero`, `bench_tracers`,
+  impact wall (every surface), weather volume.
+- **Docs**: VFX artist guide, module reference (auto-generated from `ModuleDesc`), `AGENT.md`.
+
+### Definition of done (v1, P2)
+
+- [ ] Graph model and compiler; GPU sim runtime with sprite, mesh and ribbon renderers.
+- [ ] `SpawnVfx` events, attachments, pooling; decals with pool.
+- [ ] Significance manager with category budgets.
+- [ ] Particle lighting from froxel lights; depth collision.
+- [ ] Standard module library (≥ 30 modules for v1) and starter content for the platformer.
+- [ ] Agent surface and perf gates; hard limits met on the P2 level.
+
+v2 (P3) adds: `ImpactTable`, weapon FX, cosmetic determinism, competitive smoke rules, SDF and CPU
+collision, low-res translucency, OIT, weather particles, ≥ 60 modules. v2.5 (P5): sparse-grid hero
+smoke, VDB volumes, opacity shadow maps. v3 (P7): all target budgets at flagship scale, neural
+flipbook compression, AI-assisted effect generation (via [generative-content](../ai-tooling/generative-content.md)).
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Graph compiler (attribute liveness, module fusion), page allocator, impact fallback chains, seed derivation | 100% of module types compile; zero leaked pages after 1M spawn/despawn cycles |
+| Property | Random graphs from the module library compile and run without NaN/Inf attributes over 10 s | 1k random graphs per CI run, zero NaN/Inf |
+| Determinism | Same `SpawnVfx` with same seed on two clients (different frame rates 60/144) for `Cosmetic` emitters | Per-particle position diff ≤ 1 mm after 5 s; image FLIP ≤ 0.02 |
+| Golden (image) | Starter content at fixed seeds and times | FLIP mean ≤ 0.02 vs approved |
+| Impact coverage | `ImpactTable::validate` for all `SurfaceType` × `ImpactKind` | Zero missing entries without explicit fallback |
+| Fairness | Smoke grenade core opacity across all tiers and competitive profile | Opacity at core ≥ `opacity_floor` on every tier; bot LOS through smoke matches gameplay volume |
+| Budget | `bench_spawn_storm` beyond budget | No frame over GPU hard limit; `Critical` effects never culled |
+| Latency | Weapon fire → muzzle flash visible | Same frame as the fire event on the local client |
+| Perf | Benchmarks in Performance budgets | Hard limits block merge; > 5% regression blocks unless approved |
+| Soak | 1-hour bot battle royale | Particle heap and decal pool stable (no growth after warm-up); zero hitches from shader compiles |
+| Fuzz | `.mvfx` and cooked VFX deserialisers, graph compiler with random node inputs | 1 CPU-hour nightly, zero crashes |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **Graph model** (`mer_vfx_graph`): emitters, stages, modules, parameters, RON format, `GraphModel` adapter. Gate: round-trip tests.
+2. **Compiler v1**: modules emit Slang snippets, fusion per stage, attribute layout. Gate: compile tests for each module.
+3. **GPU runtime**: page heap, spawn upload, sim dispatch, compaction, indirect args. Gate: page leak test, perf.
+4. **Sprite renderer + particle lighting**, then **mesh**, **ribbon**, **beam** renderers (separate tasks). Gate: goldens.
+5. **Spawn system and attachments**, `Emitter` component, pooling. Gate: latency test.
+6. **Significance manager and budgets**. Gate: spawn storm test.
+7. **Decals and decal pool**. Gate: goldens, pool stability.
+8. **Module library expansion** (batches of ~10 modules per task with goldens per module).
+9. **ImpactTable** (asset, cook, lookup, validate) and **weapon FX**. Gate: coverage and latency tests.
+10. **Cosmetic determinism** (seeding, sub-stepping). Gate: determinism test.
+11. **Competitive smoke rules** with gameplay owner. Gate: fairness test; human review.
+12. **Weather particles**, **SDF/CPU collision**, **low-res translucency + OIT**.
+13. **Hero smoke sim and VDB volumes** (v2.5).
+
+### Context to give agents
+
+- This doc, renderer render-graph and translucency API, materials compiler API, physics
+  `SceneQuery`/`PhysicsMaterial`, lighting froxel bindings, standard module list, starter goldens.
+
+### Invariants to put in every prompt
+
+1. VFX never affects simulation or gameplay state; servers do not link it.
+2. All spawns go through `SpawnVfx`/`ImpactEvent`; no ad-hoc GPU dispatches from gameplay.
+3. Cosmetic seeds derive only from replicated ids and ticks; no wall-clock or thread-order randomness.
+4. Budgets are enforced by the significance manager; `Critical` effects are LODed, never culled.
+5. Gameplay-relevant visuals (smoke) are never less opaque than the gameplay volume on any tier.
+6. No per-frame CPU allocation; spawn uploads use frame allocators.
+7. No shader compilation at runtime in shipping builds; all kernels are cooked.
+
+### Known traps for agents
+
+- Spawning one GPU dispatch per effect instance (kills performance at 500 instances); batch by emitter type.
+- Reading particle data back to the CPU for gameplay (latency and stalls); forbidden.
+- Using frame-rate-dependent integration in `Cosmetic` emitters.
+- Missing impact table entries for new surface types; the validator gate catches it.
+- Letting low settings reduce smoke opacity (fairness exploit).
+
+### Human review required
+
+- Competitive smoke/readability rules, budgets, determinism rules, and compiler changes that touch
+  shared shader code.
+
+## Agent surface
+
+Namespace `vfx.`. Mutating commands need `render.write`.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `vfx.spawn` | `{system: asset_ref, at, seed?, params?}` | `{instance_id}` | Spawns effect (session) |
+| `vfx.stop` | `{instance_id, mode}` | `{ok}` | Stops effect |
+| `vfx.list_active` | `{bounds?, category?}` | `[{instance_id, system, particles, lod, score}]` | None |
+| `vfx.stats` | `{frames}` | `{particles, emitters, gpu_ms, cpu_ms, culled_by_category}` | None |
+| `vfx.impact_lookup` | `{kind, surface, energy}` | `ImpactResult` json | None |
+| `vfx.validate_impacts` | — | `{issues: [..]}` | None |
+| `vfx.compile` | `{graph: .mvfx json}` | `{ok, errors: [..], kernel_stats}` | None (dry-run compile) |
+| `vfx.capture` | `{system, seed, times_s: [..]}` | `{images}` | Renders isolated preview frames |
+| `vfx.golden_compare` | `{system, seed}` | `{flip_mean, diff_image}` | None |
+
+Invariants exposed (`vfx.invariants`): the seven invariants above.
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P2–P4 | Graph model/compiler, GPU runtime, sprite/mesh/ribbon/beam, spawns, decals, significance, depth collision | P3 shooter needs impact system, seeded cosmetics and weapon FX at 16 players |
+| v2 | P5–P6 | `ImpactTable`, weapon FX, determinism, competitive rules, weather, SDF/CPU collision, OIT, low-res translucency; hero smoke and VDB by P5 | 150-player firefights exceed CPU/GPU hard limits, or flagship needs city-scale fires/storms |
+| v3 | P7 | Work-graph-driven spawning (when RHI supports it), GPU-side significance, neural flipbook compression, persistent large fires interacting with wind and weather, AI-assisted effect authoring | — |
+
+## Risks and open questions
+
+- **Compile hitches on first spawn.** Mitigation: all kernels cooked; PSO cache prewarm list per level from telemetry.
+- **Overdraw from large smoke at 4K.** Mitigation: low-res translucency, OIT, overdraw budget per category.
+- **Cosmetic desync** (players see different smoke shapes). Mitigation: seeded deterministic emitters for gameplay-adjacent effects; gameplay volume is authoritative anyway.
+- **Agent-generated graphs blowing budgets.** Mitigation: compiler reports estimated cost; graphs over category budget fail cook.
+- **Open question**: should hero fluid smoke run on async compute with a fixed budget or be pre-baked only? Lean: pre-baked VDB default, live sim only in cinematics and single-player hero moments.
+- **Proposed**: none.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| VFX-D1 | GPU simulation by default, CPU only for tiny systems | Millions of particles at low CPU cost | CPU particles (cost scales with count) |
+| VFX-D2 | Graphs compiled to fused kernels at cook time | No runtime compilation; fewer dispatches | Runtime interpretation on GPU (slow) |
+| VFX-D3 | Batch dispatch per emitter type across instances | 500 impacts = one dispatch | Per-instance dispatch |
+| VFX-D4 | `ImpactTable` returns sound cues instead of playing audio | Keeps VFX free of audio dependency; gameplay controls playback | VFX calling audio directly |
+| VFX-D5 | Cosmetic determinism via seeds from replicated event ids | Same visuals on all clients with zero extra bandwidth | Replicating particle state (bandwidth); unseeded randomness |
+| VFX-D6 | Gameplay owns smoke occlusion volumes; VFX renders a clamped cosmetic | Fairness across tiers; server LOS stays simple | Rendering-only smoke (exploitable) |
+| VFX-D7 | In-house runtime from v1, `bevy_hanabi` as reference only | Tight integration with render graph, budgets, netcode | Wrapping a third-party runtime (coupling, missing features) |

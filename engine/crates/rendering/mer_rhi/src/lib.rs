@@ -1,0 +1,228 @@
+//! Milestone 1 slice of `mer_rhi`: a `wgpu` device, a swapchain clear, and the editor overlay.
+//!
+//! `wgpu` is a direct dependency of this crate only. The studio builds `egui` shapes and this
+//! crate draws them after the clear.
+
+#![forbid(unsafe_code)]
+
+use std::sync::Arc;
+
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use thiserror::Error;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClearColor {
+    pub r: f64,
+    pub g: f64,
+    pub b: f64,
+    pub a: f64,
+}
+
+impl ClearColor {
+    /// Night fill behind the studio panels.
+    pub const STUDIO_NIGHT: Self = Self { r: 0.047, g: 0.055, b: 0.071, a: 1.0 };
+
+    pub fn to_wgpu(self) -> wgpu::Color {
+        wgpu::Color { r: self.r, g: self.g, b: self.b, a: self.a }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum RhiError {
+    #[error("no GPU adapter for the window")]
+    NoAdapter,
+    #[error("surface: {0}")]
+    Surface(String),
+    #[error("device: {0}")]
+    Device(String),
+}
+
+pub struct Gpu {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    renderer: egui_wgpu::Renderer,
+}
+
+impl Gpu {
+    pub fn new<W>(window: Arc<W>, size: (u32, u32)) -> Result<Self, RhiError>
+    where
+        W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
+    {
+        let _layer = (
+            mer_kernel::TaskPriority::Normal,
+            mer_memory::MemTag::Tools,
+            mer_math::Vec3::ZERO,
+            mer_platform::studio_window().title,
+            mer_reflect::reflect_tag(),
+        );
+        let metrics = mer_diagnostics::Metrics::new();
+        metrics.inc("mer.rhi.devices", 1);
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let surface = instance
+            .create_surface(window)
+            .map_err(|err| RhiError::Surface(err.to_string()))?;
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .or_else(|_| {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: true,
+                apply_limit_buckets: false,
+            }))
+        })
+        .map_err(|_| RhiError::NoAdapter)?;
+
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("mer_rhi"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        }))
+        .map_err(|err| RhiError::Device(err.to_string()))?;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|format| format.is_srgb())
+            .unwrap_or(caps.formats[0]);
+        let present = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+            wgpu::PresentMode::Mailbox
+        } else if caps.present_modes.contains(&wgpu::PresentMode::Fifo) {
+            wgpu::PresentMode::Fifo
+        } else {
+            caps.present_modes[0]
+        };
+        let config = surface_config(&caps, format, present, size);
+        surface.configure(&device, &config);
+        let renderer = egui_wgpu::Renderer::new(
+            &device,
+            format,
+            egui_wgpu::RendererOptions {
+                msaa_samples: 1,
+                depth_stencil_format: None,
+                dithering: false,
+                predictable_texture_filtering: true,
+            },
+        );
+        Ok(Self { surface, device, queue, config, renderer })
+    }
+
+    pub fn resize(&mut self, size: (u32, u32)) {
+        let (width, height) = (size.0.max(1), size.1.max(1));
+        if width == self.config.width && height == self.config.height {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+
+    /// Clear the swapchain, then draw an egui frame into the same target.
+    pub fn render(
+        &mut self,
+        clear: ClearColor,
+        ctx: &egui::Context,
+        mut full_output: egui::FullOutput,
+    ) -> Result<(), RhiError> {
+        let pixels_per_point = full_output.pixels_per_point;
+        let set: Vec<_> = full_output.textures_delta.set.drain().collect();
+        let free: Vec<_> = full_output.textures_delta.free.drain().collect();
+        for (id, images) in &set {
+            for image in images {
+                self.renderer.update_texture(&self.device, &self.queue, *id, image);
+            }
+        }
+        let primitives = ctx.tessellate(std::mem::take(&mut full_output.shapes), pixels_per_point);
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [self.config.width, self.config.height],
+            pixels_per_point,
+        };
+
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            other => return Err(RhiError::Surface(format!("swapchain: {other:?}"))),
+        };
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mer_rhi.frame"),
+        });
+        let extra = self.renderer.update_buffers(&self.device, &self.queue, &mut encoder, &primitives, &screen);
+
+        {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mer_rhi.clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear.to_wgpu()),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.renderer.render(&mut pass.forget_lifetime(), &primitives, &screen);
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()).chain(extra));
+        self.queue.present(frame);
+
+        for id in &free {
+            self.renderer.free_texture(id);
+        }
+        Ok(())
+    }
+}
+
+fn surface_config(
+    caps: &wgpu::SurfaceCapabilities,
+    format: wgpu::TextureFormat,
+    present: wgpu::PresentMode,
+    size: (u32, u32),
+) -> wgpu::SurfaceConfiguration {
+    wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format,
+        color_space: wgpu::SurfaceColorSpace::Auto,
+        width: size.0.max(1),
+        height: size.1.max(1),
+        present_mode: present,
+        alpha_mode: caps.alpha_modes[0],
+        view_formats: vec![],
+        desired_maximum_frame_latency: 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn studio_clear_is_dark() {
+        let color = ClearColor::STUDIO_NIGHT;
+        assert!(color.r < 0.1 && color.g < 0.1 && color.b < 0.12);
+        assert_eq!(color.a, 1.0);
+        let wgpu_color = color.to_wgpu();
+        assert_eq!(wgpu_color.a, 1.0);
+    }
+}

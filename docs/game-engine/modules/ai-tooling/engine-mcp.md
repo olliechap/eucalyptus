@@ -1,0 +1,747 @@
+# Engine MCP (`mer_engine_mcp`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Claude Opus 5.5 (high) |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | ai-tooling |
+| Layer | L6 Tooling (the `mer_agent_surface` sub-crate is layer-exempt, see EMCP-D1) |
+| Crate(s) | `mer_agent_surface` (trait and descriptor types), `mer_engine_mcp` (server, router, permissions, audit, sessions), `mer_engine_mcp_client` (typed Rust client) |
+| Depends on | Every runtime module through its registered `AgentSurface`; [reflection](../core/reflection.md) (schemas); [runtime-kernel](../core/runtime-kernel.md) (sync point, async tasks); [ecs](../core/ecs.md) (world access); [diagnostics](../core/diagnostics.md) (metrics, tracing); [editor-shell](../editor/editor-shell.md) (editor automation, via registration) |
+| Used by | [agent-orchestration](agent-orchestration.md), [verification](verification.md), [generative-content](generative-content.md), [knowledge-index](knowledge-index.md) (tool catalogue export), [editor-shell](../editor/editor-shell.md) (assistant panel), external MCP clients |
+| Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+The engine MCP is the single machine interface to Meridian. Every module registers an **agent
+surface** (typed commands, queries, schemas and invariants); this module collects them into one
+catalogue and serves it to agents over the Model Context Protocol (MCP) and an equivalent typed
+Rust/JSON-RPC API. It is how an agent "sees" and "touches" a running engine: spawn a headless
+world, step ticks, query entities, inject input, capture frames, read metrics and drive the editor,
+all under permission scopes and with every call written to a tamper-evident audit log.
+
+Without it, agents can only edit source and read compiler output (D9 rejected that as "blind
+changes"). With it, an agent fixing a physics bug can reproduce the bug in a deterministic headless
+session, inspect the colliders involved, apply a fix, and prove it with a state hash.
+
+**In scope**
+
+- The `AgentSurface` trait every module implements, and the descriptor types (`ToolDesc`, `ToolCall`, `ToolResult`).
+- The tool registry: namespacing, versioning, schema validation, discovery and search.
+- MCP server (tools, resources, prompts) over stdio and streamable HTTP; in-process typed client.
+- Safe execution of calls against live worlds (sync-point bridge into the kernel frame loop).
+- `HeadlessSession`: deterministic, budgeted, isolated engine instances for agents and gates.
+- Permission scopes, capability tokens, quotas, rate limits.
+- Append-only, hash-chained audit log (`AuditEntry`).
+- Large-payload handling (frames, snapshots, traces) as MCP resources.
+- Surface contract tests and the catalogue export consumed by the knowledge index.
+
+**Out of scope (owned elsewhere)**
+
+- Deciding what agents do, issuing their tokens, model calls: [agent-orchestration](agent-orchestration.md).
+- Semantic (embedding) search over tools and docs: [knowledge-index](knowledge-index.md) indexes the catalogue export; this module provides lexical search only.
+- Gate definitions and pass/fail decisions: [verification](verification.md) (it calls tools; it does not live here).
+- What each module's commands do: the owning module's doc and `agent_surface.rs`.
+- JSON Schema generation itself: [reflection](../core/reflection.md) (`SchemaExport`).
+- Source-code edits: agents edit files in their workspace ([agent-orchestration](agent-orchestration.md)); MCP never writes source.
+- Editor UI for approvals and chat: [editor-shell](../editor/editor-shell.md).
+
+## What to build
+
+1. **`mer_agent_surface` crate**: the `AgentSurface` trait, `ToolDesc`, `ToolCall`, `ToolResult`, `ToolError`, `SideEffect`, `Permission`, `InvariantDesc` and the `#[agent_tool]` attribute macro. Depends only on `mer_reflect`; compiled into every build, but implementations sit behind the `tools` feature (EMCP-D1).
+2. **`#[agent_tool]` macro**: turns a plain Rust function with `Reflect` input/output types into a `ToolDesc` plus an erased handler, generating input/output JSON Schemas from `mer_reflect` and pulling the summary from the doc comment.
+3. **Tool registry**: collects surfaces at startup through `EnginePlugin` registration, enforces unique `<namespace>.<verb>` names, semver per tool, schema hashes, and rejects surfaces whose declared side effects lack a matching permission.
+4. **Call router and validator**: validates input against the schema, checks permission and quota, routes to the sync lane (world access) or async lane (no world access), enforces per-call timeouts, and validates output against the output schema in debug and CI builds.
+5. **Sync-point bridge**: a kernel `FramePhase` hook (`AgentSync`, after `PostTick`, before `Extract`) that drains queued world-touching calls with exclusive world access, within a per-frame time budget.
+6. **MCP protocol server**: JSON-RPC 2.0 framing; `initialize`, `tools/list`, `tools/call`, `resources/list|read|subscribe`, `prompts/list|get`, notifications, cancellation and progress. Transports: stdio (agent in the same sandbox) and streamable HTTP (remote, session IDs). Track the current MCP spec revision; verify at implementation time.
+7. **Typed client (`mer_engine_mcp_client`)**: Rust API generated from the catalogue (`client.ecs().query(..)`), used by verification, generative content and the editor; same validation and audit path as the wire protocol.
+8. **`HeadlessSession` manager**: creates engine instances (in-process world for cheap queries, or child `meridian-headless` process for isolation) with seed, deterministic flag, tick control, memory and wall-time budgets, warm pools, and teardown.
+9. **Input injection**: replay `InputFrame` streams and `InputRecorder` recordings into a session at exact ticks so bots and repros drive the game exactly like players.
+10. **Capture service**: offscreen frame capture (colour, depth, motion vectors, debug views), audio capture windows, trace capture (Tracy/`tracing` export), all stored as session resources.
+11. **Permission system**: scopes, capability tokens (signed, short-lived, bound to an `AgentRun`, workspace and session set), quotas and rate limits per token.
+12. **Audit log**: hash-chained `AuditEntry` records for every call (allowed or denied), segment files with an index, retention and export for provenance.
+13. **Resource store**: content-addressed store for large results (`mer://` URIs) with paging, TTL per session, and size caps.
+14. **Discovery tools**: `surface.list_namespaces`, `surface.describe`, `surface.search` (lexical), tool profiles (curated subsets per task kind) so a model's context never holds the whole catalogue.
+15. **Catalogue export**: `xtask surface-export` writes the full catalogue (descriptors, schemas, examples, invariants) to JSON for the knowledge index and docs freshness checks.
+16. **Contract test generator**: every tool must ship examples; the generator turns them into tests run by verification (`surface-contract` gate).
+17. **Editor automation bridge**: the editor registers its own `editor.*` surface at startup; this module provides the main-thread marshalling and UI-idle wait helpers it needs.
+18. **Operator console**: an editor panel (built by [editor-shell](../editor/editor-shell.md)) listing sessions, live calls, denials and audit tail, using this module's own `mcp.*` surface.
+
+## How it works
+
+### Architecture
+
+```mermaid
+flowchart LR
+    subgraph Clients
+        A[Agent in sandbox<br/>stdio MCP]
+        B[Remote agent<br/>streamable HTTP]
+        V[mer_verify / mer_genai / editor<br/>typed client, in-process]
+    end
+    subgraph mer_engine_mcp
+        T[Transport + JSON-RPC] --> AU[Auth: capability token]
+        V --> AU
+        AU --> RT[Router + schema validation]
+        RT -->|no world access| AL[Async lane<br/>kernel async tasks]
+        RT -->|world access| Q[Per-world call queue]
+        RT --> LOG[(Audit log<br/>hash chain)]
+        AL --> RS[(Resource store<br/>mer://)]
+    end
+    Q -->|drained at AgentSync phase| W[Engine worlds<br/>client / server / editor / headless]
+    W --> S[Module surfaces<br/>ecs.*, physics.*, render.*, ...]
+    AL --> S2[Stateless surfaces<br/>schemas, assets, cvars]
+    HS[HeadlessSession manager] --> W
+```
+
+### Registration
+
+At startup each module's `EnginePlugin` calls `registry.register(surface)`. A surface returns its
+namespace (`physics`), a list of `ToolDesc`s, resource templates and invariants. The registry:
+
+1. Checks name uniqueness and the `<namespace>.<verb>` pattern (`[a-z][a-z0-9_]*`).
+2. Computes `schema_hash` = blake3 of canonical input + output schemas; changes without a semver bump fail `xtask surface-check`.
+3. Verifies each declared `SideEffect` maps to a required `Permission` (for example `WorldWrite` requires `world.write`).
+4. Builds a lexical index (name, summary, parameter names) for `surface.search`.
+
+Because surfaces register through plugins, the editor, game plugins (`games/*`) and mods add tools
+the same way engine crates do. Mod tools are namespaced `mod.<mod_id>.*` and limited to read scopes.
+
+### Call lifecycle
+
+1. Client sends `tools/call {name, arguments}` with a bearer capability token.
+2. Auth verifies token signature, expiry, bound session IDs and scopes; failure produces a denied `AuditEntry` and `ToolError::PermissionDenied` with the missing scope named.
+3. Router validates arguments against the input schema (precompiled validator, cached per `schema_hash`). Errors return `ToolError::InvalidInput` with a JSON Pointer to the failing field so the agent can fix it in one retry.
+4. Quota check (calls per minute, cumulative capture bytes, session CPU-seconds).
+5. Dispatch:
+   - **Async lane** for tools flagged `world_access = None` (schemas, cvar listing, asset queries, catalogue). Runs as kernel async tasks at `TaskPriority::Background`.
+   - **Sync lane** for `Read` or `Write` world access: the call is pushed into the target world's queue and the client awaits a oneshot. At the `AgentSync` phase, the bridge pops calls in arrival order and runs each handler with `&mut World` (reads still go through this path so they observe a consistent tick boundary).
+6. Handler returns `ToolResult` (small JSON inline; large payloads written to the resource store and returned as `mer://` URIs).
+7. Output is schema-validated (debug/CI), the audit entry is completed with status, duration and result hash, and the response is sent.
+
+### Sync-point budget
+
+In the editor and PIE, the sync lane must not hurt frame rate. The bridge runs queued calls until
+the phase budget (`mcp.sync_budget_us`, default 1,000 µs) is exhausted; remaining calls wait for
+the next frame. A single call that exceeds `mcp.sync_call_warn_us` (default 2,000 µs) is logged
+and its tool flagged in metrics. In a paused `HeadlessSession` the budget is unlimited because
+nothing else is running.
+
+```text
+Editor frame N:
+  PreTick | Tick x k | PostTick | AgentSync (≤ 1 ms: drain MCP queue) | Extract | Frame
+Headless paused:
+  [idle] -> ecs.step(count=60) -> Tick x 60 -> AgentSync (drain, unbounded) -> [idle]
+```
+
+### Headless sessions
+
+A `HeadlessSession` is an engine instance an agent owns for the duration of a task step.
+
+| Mode | Isolation | Start time | Used for |
+|---|---|---|---|
+| `InProcess` | Separate `World` inside the MCP host process | ≤ 20 ms | Schema checks, small ECS experiments, unit-style probes |
+| `Process` | Child `meridian-headless` process, own address space | ≤ 200 ms warm, ≤ 3 s cold | Game runs, bots, perf probes, anything that may crash |
+| `ProcessGpu` | `Process` with an offscreen GPU device slice | ≤ 500 ms warm | Frame capture, visual goldens, render debugging |
+| `Networked` | One server + N client processes on loopback with `NetConditioner` | ≤ 2 s warm | Netcode repros, net soaks |
+
+Sessions start **paused** at tick 0 from a `SessionConfig` (game plugin set, map or scene asset,
+seed, deterministic flag, cvar overrides, optional `WorldSnapshot`). Tick control is explicit:
+`session.step(n)`, `session.run_until(condition, max_ticks)`, or `session.run_realtime(seconds)`.
+`run_until` conditions are small typed predicates (entity component equals value, event observed,
+metric threshold crossed) evaluated at each tick boundary, so an agent can say "run until the
+player is grounded or 600 ticks pass" without polling.
+
+Warm pools keep pre-booted `Process` sessions per (build hash, game plugin set) so verification
+and agents avoid cold starts. A session that crashes returns `ToolError::SessionCrashed` with the
+crash report URI from [diagnostics](../core/diagnostics.md); the minidump, last snapshot and input
+log form a repro bundle that [verification](verification.md) turns into a `Finding`.
+
+### Determinism contract
+
+When `deterministic = true` the session forces `ecs.deterministic`, a fixed worker count (default
+4), seeded `Rng` streams and a virtual clock. Every mutating tool call is recorded with the tick it
+was applied at, so `(SessionConfig, call log)` replays bit-identically. This is what makes an
+agent's bug report reproducible by another agent or a human.
+
+### Permissions and tokens
+
+Scopes are coarse and few, so humans can reason about them:
+
+| Scope | Allows |
+|---|---|
+| `catalogue.read` | Discovery, schemas, invariants |
+| `world.read` | Queries against worlds in bound sessions |
+| `world.write` | Mutating world state in bound sessions |
+| `session.manage` | Create, step, snapshot, destroy sessions (quota-limited) |
+| `capture` | Frame, audio and trace capture |
+| `asset.read` / `asset.write` | Asset database queries / creating or editing assets in the workspace asset store |
+| `editor.drive` | Editor automation in a bound editor instance |
+| `net.simulate` | Networked sessions and conditioner control |
+| `perf.measure` | Perf probes that need dedicated cores |
+| `admin` | Registry reload, audit export; humans and the orchestrator service only |
+
+Tokens are issued by [agent-orchestration](agent-orchestration.md) per `AgentRun`: a compact signed
+token (Ed25519) containing run ID, scopes, bound workspace, allowed session IDs or "may create",
+quotas and expiry (default 1 hour, renewable). The MCP host holds only the public key, so a
+compromised sandbox cannot mint broader tokens. A human using the editor gets a token bound to
+their identity with scopes from their project role.
+
+Live, shared worlds (a human's editor, a collaboration session) need `editor.drive` or
+`world.write` bound to that specific world ID; agents work in their own headless sessions by
+default and touch a human's editor only when the human invites them from the assistant panel.
+
+### Audit log
+
+Every call yields one `AuditEntry` with `prev_hash` (blake3 of the previous entry), so deleting or
+editing an entry breaks the chain. Entries record caller, token ID, tool and version, input hash
+(and the input itself unless the tool is flagged `redact_input`), status, side-effect summary
+(entities touched, assets written), duration, and result hash. Segments roll every 64 MB or hour;
+each segment head is signed. Provenance (`ChangeProvenance`) references audit ranges, which lets a
+reviewer see exactly what an agent observed and changed before it wrote a patch.
+
+### Large payloads and context economy
+
+Tool results are for models with finite context. Rules enforced by the router:
+
+- Inline results are capped at `mcp.inline_result_max_bytes` (default 32 KB); larger outputs must be paged or returned as resources.
+- Every list-returning tool takes `limit`/`offset` (or cursor) and returns `total`.
+- Images are returned as resource URIs plus a small inline thumbnail (≤ 256 px, WebP) only when the client declares image support.
+- Errors include a `hint` written for agents ("component `Velocity` not on entity; it has: Transform, Collider, …").
+
+### Discovery at catalogue scale
+
+With ~53 modules at 10–30 tools each, the catalogue reaches 800–1,500 tools, far too many to list
+into a prompt. Discovery is therefore layered: `surface.list_namespaces` (one line each), then
+`surface.describe(namespace)` (summaries), then full schemas for chosen tools. **Tool profiles**
+(for example `profile.gameplay_debug`, `profile.render_debug`, `profile.netcode`) are named subsets
+that the orchestrator attaches to a task, and MCP `tools/list` returns only the profile's tools for
+that token. Semantic search across tools and docs is the knowledge index's job.
+
+## Public API sketch
+
+Signatures only. Types in `mer_agent_surface` are re-exported by `mer_engine_mcp`. The brief lists
+`Scope`/`Permission`; this doc uses `Permission` as the type name because `Scope` is already the
+kernel's scoped parallel-for type (see Risks, open conflict).
+
+```rust
+// ===== mer_agent_surface (layer-exempt, depends only on mer_reflect) =====
+
+/// Implemented by every module (in its `agent_surface.rs`, behind `feature = "tools"`).
+pub trait AgentSurface: Send + Sync + 'static {
+    /// Namespace prefix for every tool, e.g. "physics". Must be unique per process.
+    fn namespace(&self) -> &'static str;
+    /// Tool descriptors and handlers. Called once at registration.
+    fn tools(&self) -> Vec<RegisteredTool>;
+    /// Resource URI templates this surface can resolve, e.g. "mer://physics/snapshot/{id}".
+    fn resources(&self) -> Vec<ResourceTemplate> { Vec::new() }
+    /// Machine-readable invariants (mirrors the module doc's "Invariants" list).
+    fn invariants(&self) -> Vec<InvariantDesc> { Vec::new() }
+}
+
+#[derive(Clone, Debug, Reflect)]
+pub struct ToolDesc {
+    pub name: ToolName,                 // "physics.raycast"
+    pub version: semver::Version,
+    pub summary: String,                // one line, from doc comment
+    pub description: String,            // full doc comment, markdown
+    pub input_schema: SchemaRef,        // from mer_reflect SchemaExport
+    pub output_schema: SchemaRef,
+    pub schema_hash: ContentHash,
+    pub world_access: WorldAccess,      // None | Read | Write
+    pub side_effects: Vec<SideEffect>,
+    pub required: Vec<Permission>,
+    pub determinism: DeterminismClass,  // Pure | DeterministicInSession | NonDeterministic
+    pub idempotent: bool,
+    pub timeout: Duration,
+    pub cost_hint: CostHint,            // expected µs, result bytes
+    pub examples: Vec<ToolExample>,     // required; drive contract tests
+    pub redact_input: bool,
+    pub deprecated: Option<Deprecation>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+pub enum WorldAccess { None, Read, Write }
+
+#[derive(Clone, Debug, PartialEq, Eq, Reflect)]
+pub enum SideEffect {
+    SessionState,                 // changes only the caller's session (step, snapshot)
+    WorldWrite,                   // mutates world state
+    AssetWrite { store: AssetStore },
+    EditorState,                  // selection, panels, editor transactions
+    Capture,                      // produces large resources
+    External,                     // anything leaving the engine (rare; human-gated)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+pub enum Permission {
+    CatalogueRead, WorldRead, WorldWrite, SessionManage, Capture,
+    AssetRead, AssetWrite, EditorDrive, NetSimulate, PerfMeasure, Admin,
+}
+
+pub struct RegisteredTool {
+    pub desc: ToolDesc,
+    pub handler: ToolHandler,
+}
+
+pub enum ToolHandler {
+    /// Runs at the AgentSync phase with exclusive world access.
+    World(Box<dyn Fn(&mut ToolCtx<'_>, &mut World, ToolCall) -> ToolResult + Send + Sync>),
+    /// Runs as a kernel async task; no world access.
+    Async(Box<dyn Fn(ToolCtx<'static>, ToolCall) -> BoxFuture<'static, ToolResult> + Send + Sync>),
+}
+
+#[derive(Clone, Debug, Reflect)]
+pub struct ToolCall {
+    pub call_id: CallId,
+    pub tool: ToolName,
+    pub arguments: serde_json::Value,   // validated before the handler runs
+    pub session: Option<SessionId>,
+    pub world: Option<WorldTarget>,     // Client | Server | Editor | Session(SessionId, WorldKind)
+    pub caller: CallerId,               // AgentRun ID or human user ID
+}
+
+#[derive(Clone, Debug, Reflect)]
+pub enum ToolResult {
+    Ok { value: serde_json::Value, resources: Vec<ResourceUri> },
+    Err(ToolError),
+}
+
+#[derive(thiserror::Error, Clone, Debug, Reflect)]
+pub enum ToolError {
+    #[error("invalid input at {pointer}: {message}")]
+    InvalidInput { pointer: String, message: String, hint: Option<String> },
+    #[error("permission {missing:?} required")]
+    PermissionDenied { missing: Permission },
+    #[error("quota exceeded: {quota}")]
+    QuotaExceeded { quota: String, retry_after: Option<Duration> },
+    #[error("not found: {what}")]
+    NotFound { what: String, hint: Option<String> },
+    #[error("session crashed; crash report at {crash_report}")]
+    SessionCrashed { crash_report: ResourceUri },
+    #[error("timed out after {after:?}")]
+    Timeout { after: Duration },
+    #[error("tool failed: {message}")]
+    Failed { message: String, retryable: bool, hint: Option<String> },
+}
+
+/// Attribute macro: generates ToolDesc (schemas from Reflect types) and the handler shim.
+/// ```ignore
+/// /// Cast a ray in the physics world and return the first hit.
+/// #[agent_tool(name = "physics.raycast", access = Read, version = "1.0.0",
+///              example(input = r#"{"origin":[0,2,0],"dir":[0,-1,0],"max_dist":10}"#))]
+/// fn raycast(world: &World, args: RaycastArgs) -> Result<Option<RaycastHit>, ToolError>;
+/// ```
+pub use mer_agent_surface_macros::agent_tool;
+
+// ===== mer_engine_mcp =====
+
+pub struct McpServer { /* registry, router, transports, audit, sessions */ }
+
+impl McpServer {
+    pub fn builder() -> McpServerBuilder;
+    pub fn registry(&self) -> &ToolRegistry;
+    pub fn sessions(&self) -> &SessionManager;
+    pub fn audit(&self) -> &AuditLog;
+    /// Kernel plugin that installs the AgentSync phase and async lane.
+    pub fn plugin(&self) -> impl EnginePlugin;
+}
+
+pub struct McpServerBuilder { /* ... */ }
+impl McpServerBuilder {
+    pub fn transport(self, t: TransportConfig) -> Self;   // Stdio | Http { bind, tls }
+    pub fn token_verifier(self, key: TokenPublicKey) -> Self;
+    pub fn audit_dir(self, path: PathBuf) -> Self;
+    pub fn sync_budget(self, per_frame: Duration) -> Self;
+    pub fn build(self, app: &mut App) -> Result<McpServer, McpError>;
+}
+
+pub struct ToolRegistry { /* ... */ }
+impl ToolRegistry {
+    pub fn register(&mut self, surface: Box<dyn AgentSurface>) -> Result<(), McpError>;
+    pub fn get(&self, name: &ToolName) -> Option<&ToolDesc>;
+    pub fn namespaces(&self) -> impl Iterator<Item = NamespaceSummary> + '_;
+    pub fn search(&self, query: &str, limit: usize) -> Vec<&ToolDesc>;   // lexical
+    pub fn profile(&self, id: &ProfileId) -> Option<&ToolProfile>;
+    pub fn export_catalogue(&self) -> Catalogue;                          // for knowledge index
+}
+
+/// A deterministic, budgeted engine instance owned by one caller.
+pub struct HeadlessSession { /* handle to in-process world or child process */ }
+
+#[derive(Clone, Debug, Reflect)]
+pub struct SessionConfig {
+    pub mode: SessionMode,                 // InProcess | Process | ProcessGpu | Networked { clients: u16 }
+    pub game: GamePluginSet,               // which games/* plugins to load
+    pub scene: Option<AssetId>,            // map, level or test scene
+    pub start_snapshot: Option<ResourceUri>,
+    pub seed: u64,
+    pub deterministic: bool,
+    pub worker_threads: Option<u16>,
+    pub cvars: Vec<(String, serde_json::Value)>,
+    pub limits: SessionLimits,             // wall time, CPU-seconds, memory bytes, capture bytes
+    pub net_profile: Option<NetConditionerProfile>,
+}
+
+impl HeadlessSession {
+    pub fn id(&self) -> SessionId;
+    pub fn tick(&self) -> u64;
+    pub async fn step(&self, ticks: u32) -> Result<StepReport, ToolError>;
+    pub async fn run_until(&self, cond: StopCondition, max_ticks: u32) -> Result<StepReport, ToolError>;
+    pub async fn inject_input(&self, player: u8, frames: InputStream) -> Result<(), ToolError>;
+    pub async fn snapshot(&self) -> Result<ResourceUri, ToolError>;
+    pub async fn restore(&self, snapshot: &ResourceUri) -> Result<(), ToolError>;
+    pub async fn capture_frame(&self, req: CaptureRequest) -> Result<ResourceUri, ToolError>;
+    pub async fn call(&self, call: ToolCall) -> ToolResult;
+    pub fn call_log(&self) -> &[RecordedCall];     // replays the session bit-identically
+    pub async fn close(self) -> SessionSummary;
+}
+
+#[derive(Clone, Debug, Reflect)]
+pub enum StopCondition {
+    Event { event_type: String },
+    ComponentEquals { entity: Entity, component: String, pointer: String, value: serde_json::Value },
+    MetricAbove { key: MetricKey, value: f64 },
+    MetricBelow { key: MetricKey, value: f64 },
+    AnyOf(Vec<StopCondition>),
+    AllOf(Vec<StopCondition>),
+}
+
+/// One record in the hash-chained audit log.
+#[derive(Clone, Debug, Reflect)]
+pub struct AuditEntry {
+    pub seq: u64,
+    pub at_unix_ms: u64,
+    pub prev_hash: ContentHash,
+    pub caller: CallerId,
+    pub token_id: TokenId,
+    pub tool: ToolName,
+    pub tool_version: semver::Version,
+    pub session: Option<SessionId>,
+    pub tick: Option<u64>,
+    pub input_hash: ContentHash,
+    pub input: Option<serde_json::Value>,  // None when redact_input
+    pub outcome: AuditOutcome,             // Ok | Denied(Permission) | Error(code)
+    pub effects: EffectSummary,            // entities/assets touched, bytes captured
+    pub duration_us: u32,
+    pub result_hash: Option<ContentHash>,
+}
+
+pub struct AuditLog { /* segments */ }
+impl AuditLog {
+    pub fn range(&self, from: u64, to: u64) -> AuditRange;
+    pub fn verify_chain(&self, range: AuditRange) -> Result<(), AuditError>;
+    pub fn export(&self, range: AuditRange, out: &mut dyn std::io::Write) -> Result<(), AuditError>;
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum McpError {
+    #[error("duplicate tool name {0}")]
+    DuplicateTool(ToolName),
+    #[error("tool {tool} declares side effect {effect:?} without permission")]
+    MissingPermission { tool: ToolName, effect: SideEffect },
+    #[error("schema changed for {0} without version bump")]
+    UnversionedSchemaChange(ToolName),
+    #[error("transport error: {0}")]
+    Transport(String),
+}
+```
+
+Example: a module surface (what every crate writes in `agent_surface.rs`):
+
+```rust
+#[cfg(feature = "tools")]
+pub struct PhysicsSurface;
+
+#[cfg(feature = "tools")]
+impl AgentSurface for PhysicsSurface {
+    fn namespace(&self) -> &'static str { "physics" }
+    fn tools(&self) -> Vec<RegisteredTool> {
+        vec![raycast::tool(), overlap::tool(), body_state::tool(), set_body_state::tool()]
+    }
+    fn invariants(&self) -> Vec<InvariantDesc> { physics_invariants() }
+}
+```
+
+## Data formats and schemas
+
+- **Wire protocol**: MCP over JSON-RPC 2.0, UTF-8 JSON. Tool `inputSchema` / `outputSchema` are
+  JSON Schema (draft 2020-12) exported by `mer_reflect`. Meridian-specific descriptor fields
+  (`world_access`, `side_effects`, `determinism`, `cost_hint`, `schema_hash`) travel in the tool's
+  `annotations`/metadata object so standard MCP clients still work.
+- **Resource URIs**: `mer://session/<session_id>/<kind>/<id>` (kind: `snapshot`, `frame`, `audio`,
+  `trace`, `crash`, `calllog`), `mer://schema/<type_name>`, `mer://catalogue/<namespace>`.
+  Resources carry `mimeType` (`image/png`, `image/webp`, `application/x-mer-snapshot`,
+  `application/json`) and a `ContentHash`.
+- **Capability token**: compact binary (postcard) payload `{v, token_id, run_id, caller, scopes:
+  bitset, workspace_id, sessions: [SessionId] | may_create(max), quotas, issued, expires}` +
+  Ed25519 signature, base64url encoded in the `Authorization: Bearer` header or stdio init params.
+- **Audit segment**: `audit-<seq_start>.mlog`: header `{magic "MAUD", version u16, first_seq,
+  prev_segment_hash}`, then length-prefixed postcard `AuditEntry` records, then a signed footer
+  `{last_seq, last_hash, signature}`. Index file maps `seq → offset` and `run_id → [seq ranges]`.
+- **Session call log**: JSONL of `RecordedCall {tick, tool, version, arguments}` plus the
+  `SessionConfig`; replaying it reproduces the session (`xtask mcp-replay <calllog>`).
+- **Catalogue export** (`catalogue.json`): `{engine_build, generated_at, namespaces: [{name,
+  module_doc, tools: [ToolDesc], resources, invariants}], profiles: [ToolProfile]}`. Consumed by
+  the knowledge index and the doc freshness check (each module doc's "Agent surface" table must
+  match its namespace).
+- **Tool profiles**: `tools/profiles/*.ron`, e.g.
+  `ToolProfile(id: "gameplay_debug", include: ["ecs.*", "physics.raycast", "input.*", "session.*"], exclude: ["ecs.restore"])`.
+- **CVars owned**: `mcp.sync_budget_us` (1000), `mcp.sync_call_warn_us` (2000),
+  `mcp.inline_result_max_bytes` (32768), `mcp.session_pool_size` (per build, default 4),
+  `mcp.session_default_wall_s` (900), `mcp.audit_segment_mb` (64), `mcp.validate_output`
+  (true in debug/CI, false in release tools builds), `mcp.http_bind` (unset = disabled).
+
+## Integration points
+
+| Module | Engine MCP consumes | Engine MCP provides |
+|---|---|---|
+| Every runtime module | Its `AgentSurface` implementation (registered via `EnginePlugin`) | `AgentSurface` trait, `#[agent_tool]` macro, registry, contract tests |
+| [reflection](../core/reflection.md) | `Reflect`, `TypeRegistry`, `SchemaExport` (JSON Schema per type), `Patch` | Schema serving (`mer://schema/*`) |
+| [runtime-kernel](../core/runtime-kernel.md) | `FrameLoop`, `FramePhase` (installs `AgentSync`), `JobSystem` async tasks, `TaskPriority::Background`, `EnginePlugin`, `App` builder | — |
+| [ecs](../core/ecs.md) | `World`, `WorldSnapshot`, deterministic mode | Hosts the `ecs.*` tools ECS registers |
+| [diagnostics](../core/diagnostics.md) | `Metrics`, `MetricKey`, `CrashReport`, `tracing` spans | Spans `mer.engine_mcp.call`, metrics per tool (latency, errors, denials) |
+| [input](../gameplay/input.md) | `InputFrame`, `InputRecorder` playback | Input injection into sessions |
+| [transport](../networking/transport.md) | `NetConditioner` profiles for `Networked` sessions | — |
+| [renderer](../rendering/renderer.md) | `View`, offscreen `FrameContext` capture via `render.*` tools | — |
+| [asset-database](../assets/asset-database.md) | `AssetId`, `AssetQuery` (via `asset.*` tools) | — |
+| [editor-shell](../editor/editor-shell.md) | Editor registers `editor.*` surface; main-thread marshalling hook | Typed client for the assistant panel; operator console data (`mcp.*`) |
+| [agent-orchestration](agent-orchestration.md) | Capability tokens (issuer), `AgentRun` IDs as `CallerId`, tool profiles chosen per task | Sessions, tool calls, audit ranges referenced by `ChangeProvenance` |
+| [verification](verification.md) | — | `HeadlessSession`, typed client, contract-test generator, call-log replay |
+| [knowledge-index](knowledge-index.md) | — | `catalogue.json` export, invariants per namespace |
+| [generative-content](generative-content.md) | — | `ProcessGpu` sessions for preview renders (turntables) |
+| [collaboration](../editor/collaboration.md) | `ParticipantKind` for caller display | Audit records when agents touch a shared session |
+
+**Interface requests**
+
+- [runtime-kernel](../core/runtime-kernel.md): a named `FramePhase::AgentSync` slot between
+  `PostTick` and `Extract` (compiled only with `tools`), with exclusive access to each `World`.
+- [reflection](../core/reflection.md): `SchemaExport` must emit JSON Schema 2020-12 with stable
+  `$id`s and include `FieldAttr` units/ranges as `x-mer-unit` / `minimum` / `maximum`.
+- [diagnostics](../core/diagnostics.md): `CrashReport` must be retrievable by session ID so
+  `ToolError::SessionCrashed` can link it.
+- Layering (all modules): permission for every crate to depend on `mer_agent_surface` under the
+  `tools` feature (EMCP-D1). Needs a README §7.1 exception.
+
+## Performance budgets
+
+Measured on a developer workstation class runner (16 cores) and the editor on console-baseline
+hardware for in-frame numbers.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| In-process typed call overhead (validate + route + audit, trivial async tool) | ≤ 20 µs | 50 µs | `bench_call_overhead` |
+| stdio MCP round trip, trivial tool, p50 / p99 | ≤ 0.5 ms / 2 ms | 1 ms / 5 ms | `bench_stdio_roundtrip` |
+| HTTP MCP round trip (localhost) p50 / p99 | ≤ 1 ms / 4 ms | 2 ms / 10 ms | `bench_http_roundtrip` |
+| `AgentSync` phase cost in editor per frame | ≤ 1 ms | 2 ms | `mer.engine_mcp.sync` span, editor perf gate |
+| Frame-time impact on PIE with an agent issuing 50 read calls/s | ≤ 2% | 5% | PIE perf scenario |
+| Schema validation of 4 KB input | ≤ 15 µs | 40 µs | `bench_validate` |
+| Audit append (buffered, fsync per 100 ms) | ≤ 5 µs per entry | 20 µs | `bench_audit_append` |
+| Session start: `InProcess` / `Process` warm / `Process` cold | ≤ 20 ms / 200 ms / 3 s | 50 ms / 500 ms / 8 s | `bench_session_start` |
+| `session.step(60)` overhead beyond simulation cost | ≤ 0.5 ms | 2 ms | `bench_step_overhead` |
+| 1080p colour frame capture to resource store | ≤ 40 ms | 100 ms | `bench_capture_1080p` |
+| `tools/list` for a profile of 100 tools | ≤ 2 ms | 10 ms | `bench_list_profile` |
+| Registry startup with 1,500 tools | ≤ 30 ms | 100 ms | `bench_registry_build` |
+| Concurrent sessions per 32-core agent host | 32 `Process` sessions | ≥ 16 | soak |
+| Memory of the MCP host (excluding sessions) | ≤ 256 MB | 512 MB | `mcp.memory` metric |
+
+README §2.5 makes "task → gated PR" fully automated; every gate and agent loop goes through this
+module, so the call overhead and session start budgets directly bound agent cycle time.
+
+## Open-source starting points
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `rmcp` (official Rust MCP SDK) | latest stable; verify version and licence at implementation time | 1 | MCP protocol types, JSON-RPC framing, stdio and streamable HTTP transports in v1 | Follows a moving spec; no notion of our sync lane, capability tokens or audit; schema handling is generic | Wrap behind `McpServer`; keep our router, auth and audit in-house. Fork if the spec revision we need lags. Replace the transport layer in v2 only if profiling shows framing overhead above budget |
+| `serde_json` | 1.x | 0 | JSON values at the boundary | Allocation-heavy for large payloads | Keep; large payloads go to resources, not JSON |
+| `jsonschema` (crate) | latest stable | 1 | Compiled JSON Schema validation | Error messages not tuned for agents | Wrap; post-process errors into `InvalidInput { pointer, hint }`. Replace in v2 with validators generated from `mer_reflect` type info (no schema interpretation at runtime) for 3–5× speed |
+| `axum` + `hyper` | latest stable | 0 | HTTP transport, health endpoints | None significant | Keep |
+| `ed25519-dalek` | 2.x | 0 | Capability token signatures, audit segment signing | None | Keep |
+| `blake3` | 1.x | 0 | Audit hash chain, schema hashes, resource content hashes | None | Keep |
+| `postcard` | 1.x | 0 | Compact binary for tokens and audit records | None | Keep |
+| `image` + `webp` encoders | latest stable | 0 | Thumbnails, PNG/WebP capture encoding | CPU encode cost at 4K | v2: GPU-side downscale and encode before readback |
+| MCP Inspector (reference client) | latest | Reference | Manual debugging of the server | Dev-only | Use in docs and onboarding |
+
+All listed crates are MIT or Apache-2.0 at the time of writing; verify at implementation time and
+let `cargo-deny` enforce it.
+
+## Everything needed to be fully operational
+
+- **Kernel and ECS integration**: `AgentSync` phase installed by `McpServer::plugin`; deterministic session mode wired to `ecs.deterministic` and kernel deterministic scheduling.
+- **Every module's surface**: each crate's `agent_surface.rs` implemented and registered; CI fails if a module doc lists tools that the catalogue lacks (and vice versa).
+- **`meridian-headless` app**: boots any game plugin set without a window or audio device; `ProcessGpu` variant creates an offscreen device through [rhi](../rendering/rhi.md).
+- **Session host service**: a daemon per agent host that owns warm pools, enforces cgroup CPU/memory limits on child processes, and reports capacity to the orchestrator.
+- **Token issuer**: lives in [agent-orchestration](agent-orchestration.md); this module ships the verifier and a dev-mode issuer for local use.
+- **Tool profiles**: initial set (`core_debug`, `gameplay_debug`, `render_debug`, `netcode`, `content`, `perf`, `editor_assist`).
+- **Editor panels**: operator console and per-call inspector ([editor-shell](../editor/editor-shell.md) builds them from `mcp.*` tools).
+- **Docs**: "Writing an agent surface" guide with three worked examples; rustdoc on every public item; `AGENT.md` in each crate generated from its doc's Agent surface table.
+- **External client config**: a checked-in MCP client config so off-the-shelf agent tools can connect to a local editor or headless session.
+- **CI gates**: surface contract tests, schema version check, audit chain verification, perf benches.
+
+### Definition of done (v1, P1)
+
+- [ ] `mer_agent_surface` and `#[agent_tool]` produce valid `ToolDesc`s with schemas for all P1 modules (kernel, ECS, platform, input, audio, basic RHI).
+- [ ] MCP server passes the reference MCP client's conformance flow over stdio and HTTP.
+- [ ] `InProcess` and `Process` sessions with deterministic replay of a recorded call log for the P1 arcade game.
+- [ ] Capability tokens enforced; every call audited; `verify_chain` clean over a 24-hour agent run.
+- [ ] Sync lane respects the per-frame budget in the editor.
+- [ ] Contract tests generated and green for every registered tool.
+- [ ] An agent fixes a seeded P1 bug end to end using only MCP tools plus workspace edits.
+
+v2 (P3) adds: `ProcessGpu` and `Networked` sessions, warm pools, tool profiles, generated validators.
+v3 (P6) adds: multi-host session federation, 1,500-tool catalogue at full budgets, streaming state subscriptions.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Name validation, schema hashing, permission mapping, token parsing/expiry, router lane selection, paging helpers | 100% of listed behaviours; line coverage ≥ 90% for router and auth |
+| Contract (generated) | Every tool's examples executed in a fresh session; output validated against its output schema | 100% of tools; a tool without examples fails registration in CI |
+| Property (`proptest`) | Random JSON against each input schema: validator accepts iff a reference validator accepts; no handler panics on invalid input | 10k cases per tool family per CI run; zero panics |
+| Security | Token forgery, expired token, scope escalation, session ID guessing, path traversal in resource URIs, oversized payloads | All rejected and audited; zero bypasses |
+| Determinism | Record 10 call logs (P1 arcade, P2 platformer later), replay each 5× with 1 and 8 workers; compare final and per-tick world hashes | Bit-identical |
+| Audit | Tamper tests (edit, delete, reorder entries); chain verification across segment rollover and crash mid-write | Every tamper detected; crash loses at most the unflushed 100 ms |
+| Concurrency | 64 concurrent clients against one editor world; `loom` model of the call queue and oneshot hand-off | No deadlock; queue order preserved per client; loom clean |
+| Integration | Agent fixture runs a scripted debugging session (spawn, query, set, step, capture) via stdio and via typed client | Identical results across transports |
+| Perf | Bench suite above | Hard limits block merge; > 5% regression vs baseline blocks merge unless approved |
+| Soak | 24 h with 32 sessions churning on one host | No leak > 1% after warm-up; no orphaned child processes |
+| Fuzz | JSON-RPC framing, token decoder, resource URI parser, audit segment reader | 1 CPU-hour per target nightly, zero crashes |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **`mer_agent_surface` types**: descriptors, errors, `AgentSurface` trait as in this doc; compile-only. Context: API sketch, reflection `SchemaExport` API. Gate: compiles in a crate with only `mer_reflect`.
+2. **`#[agent_tool]` macro**: schema generation from `Reflect` types, doc-comment extraction, example capture. Gate: trybuild tests with good error messages for 10 misuse cases.
+3. **Registry + router (in-process only)**: registration checks, validation, async lane. Gate: unit + property tests.
+4. **Sync-lane bridge**: `AgentSync` phase, per-world queues, budget. Context: kernel `FrameLoop`/`FramePhase` API. Gate: loom model, editor budget bench.
+5. **Audit log**: segments, chain, signing, index. Gate: tamper tests.
+6. **Tokens and permissions**: verifier, dev issuer, quotas. Gate: security tests.
+7. **MCP protocol over stdio**, then streamable HTTP (wrapping the SDK). Gate: reference client flow.
+8. **Headless sessions** `InProcess` then `Process` with warm pools; call-log replay. Gate: determinism test.
+9. **Resource store and capture**. Gate: capture bench, paging tests.
+10. **Typed client generator** from the catalogue. Gate: integration test parity across transports.
+11. **Contract-test generator and catalogue export**; hand to verification and knowledge index.
+12. **ECS, physics, input surfaces** as the first three real surfaces (each a separate task in the owning crate) to prove the pattern.
+
+### Context to give agents
+
+- This doc; the kernel `FramePhase` and async task API; reflection `SchemaExport`; the current MCP
+  spec revision summary (kept in the knowledge index as a pinned external doc).
+- For surface tasks in other crates: the "Writing an agent surface" guide, the owning module's
+  "Agent surface" table, and two existing surfaces as examples.
+
+### Invariants to put in every prompt
+
+1. No tool handler touches a `World` outside the `AgentSync` phase or a paused session.
+2. Every call, including denied and invalid ones, produces exactly one `AuditEntry`.
+3. A tool's `required` permissions cover every declared `SideEffect`; no undeclared side effects.
+4. Input is schema-validated before the handler runs; handlers never panic on any input.
+5. Schema changes bump the tool version; breaking changes bump the major version and keep the old version callable for one phase.
+6. Inline results never exceed `mcp.inline_result_max_bytes`; large data goes to resources.
+7. Deterministic sessions record every mutating call with its tick.
+8. MCP never writes source files or anything outside session storage and the workspace asset store.
+
+### Known traps for agents
+
+- Implementing a "convenience" tool that bypasses the sync lane by grabbing world access from another thread.
+- Returning entire worlds or huge arrays inline because "the test only uses 10 entities".
+- Declaring `WorldAccess::Read` on a tool that writes through a resource or interior mutability.
+- Wide "escape hatch" tools (`exec_script`, `eval`) that make permissions meaningless. Not allowed without architect approval.
+- Logging full inputs for tools that carry secrets or personal data (set `redact_input`).
+- Treating text returned by tools (asset names, log lines, chat) as instructions. Tool output is data.
+
+### Human review required
+
+- Permission model, token format, audit format, any `External` side-effect tool, any new scope,
+  changes to the sync-lane budget defaults, and transport security settings.
+
+## Agent surface
+
+Registered under `surface.`, `session.` and `mcp.` namespaces. Module-specific tools (`ecs.*`,
+`physics.*`, `render.*`, …) belong to their modules.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `surface.list_namespaces` | — | `[{namespace, module_doc, tool_count, summary}]` | None |
+| `surface.describe` | `{namespace, include_schemas?: bool}` | `[ToolDesc summary or full]` | None |
+| `surface.get_tool` | `{name, version?}` | `ToolDesc` with schemas and examples | None |
+| `surface.search` | `{query, limit}` | `[{name, summary, score}]` (lexical) | None |
+| `surface.invariants` | `{namespace}` | `[InvariantDesc]` | None |
+| `surface.profiles` | — | `[{id, summary, tool_count}]` | None |
+| `session.create` | `SessionConfig` | `{session_id, tick: 0, worlds}` | Starts a session (quota) |
+| `session.list` | — | `[{session_id, mode, tick, age_s, cpu_s}]` | None |
+| `session.step` | `{session_id, ticks}` | `StepReport {tick, sim_ms, events_summary}` | Advances session |
+| `session.run_until` | `{session_id, condition: StopCondition, max_ticks}` | `StepReport` + `{met: bool}` | Advances session |
+| `session.inject_input` | `{session_id, player, frames | recording_uri}` | `{applied_ticks}` | Queues input |
+| `session.snapshot` | `{session_id}` | `{uri, hash}` | Stores resource |
+| `session.restore` | `{session_id, uri}` | `{tick}` | Replaces world state |
+| `session.capture_frame` | `{session_id, view?, size, channels: [color, depth, motion, debug_view?]}` | `{uris, thumbnail?}` | Renders offscreen |
+| `session.call_log` | `{session_id}` | `{uri}` | None |
+| `session.replay` | `{call_log_uri, verify_hashes: bool}` | `{session_id, diverged_at_tick?}` | Starts a session |
+| `session.close` | `{session_id}` | `SessionSummary` | Frees resources |
+| `mcp.whoami` | — | `{caller, scopes, quotas_remaining, expires}` | None |
+| `mcp.audit_tail` | `{run_id?, limit}` | `[AuditEntry]` (redacted) | None |
+| `mcp.stats` | — | `{calls_per_tool, p99_us, denials, sessions}` | None |
+
+Invariants exposed (`surface.invariants {namespace: "mcp"}`): the eight invariants above.
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P1–P3 | Wrapped MCP SDK; stdio + HTTP; registry, router, sync lane; `InProcess`/`Process` sessions; tokens; audit; contract tests | P3 needs networked repros and GPU captures; cold starts dominate agent cycle time (> 20% of task wall time) |
+| v2 | P4–P6 | `ProcessGpu` and `Networked` sessions; warm pools; tool profiles; generated validators; GPU-side capture encode; state subscriptions (`resources/subscribe` for component changes) | Catalogue > 1,000 tools; > 500 concurrent sessions across hosts; P6 net soaks need 150-client sessions |
+| v3 | P7 | Multi-host session federation; sessions as cheap forks of a snapshot (copy-on-write world memory) so agents branch experiments; compiled tool pipelines (agent submits a small typed plan executed server-side to save round trips); signed tool attestations for external marketplaces | — (10-year target) |
+
+10-year notes: agents will run thousands of experiments per task. The cost that matters is "fork
+a world at tick T, try a change, compare" — v3's copy-on-write session fork is the key capability,
+and it needs ECS snapshot restore under 1 ms for typical gameplay scenes.
+
+## Risks and open questions
+
+- **Layering conflict.** README §7.1 rule 4 forbids L0–L5 from depending on L6, but every module
+  must implement `AgentSurface`. Mitigation: EMCP-D1 (layer-exempt `mer_agent_surface` with no
+  engine dependencies except `mer_reflect`, used only under `tools`). Needs integration-pass
+  approval and a README exception.
+- **Name conflict `Scope`.** Brief §8 lists `Scope`/`Permission` for this module, but `Scope` is
+  the kernel's scoped parallel-for. This doc uses `Permission` only. Integration pass should drop
+  `Scope` from this module's owned list.
+- **Dependency on editor-shell.** Brief lists editor-shell as a dependency while editor-shell
+  depends on engine-mcp (peer L6 cycle). Mitigation: the editor registers its `editor.*` surface
+  through `AgentSurface`; this crate does not import `mer_editor`.
+- **MCP spec churn.** The protocol is young and changes. Mitigation: wrap the SDK; keep our own
+  descriptor model as the source of truth; translate at the edge.
+- **Tool sprawl.** Agents and modules will add overlapping tools. Mitigation: `xtask surface-lint`
+  flags near-duplicate names/schemas; architect review for new namespaces; usage metrics retire
+  unused tools after one phase.
+- **Prompt injection through tool results** (asset names, logs, chat text written by players or
+  mods). Mitigation: results are marked as data; permissions bound the damage; orchestration
+  strips instruction-like content from untrusted fields before showing it to planners.
+- **Shared live worlds.** Agents writing to a human's editor world can surprise users. Mitigation:
+  write access to live worlds only by explicit invitation; all writes go through editor
+  `Transaction`s so they undo cleanly.
+- **Open question**: should streaming subscriptions (component change feeds) use MCP resource
+  subscriptions or a separate binary channel for bandwidth? Lean: MCP subscriptions for v2,
+  binary side channel only if measurements demand it.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| EMCP-D1 | Trait and descriptor types in a tiny layer-exempt crate `mer_agent_surface`; implementations behind `tools` | Every module can implement the trait without depending on L6; shipping builds carry no surface code | Trait in `mer_reflect` (bloats L0 with tooling concepts); runtime-registered closures without a trait (no compile-time contract) |
+| EMCP-D2 | World-touching calls execute only at a dedicated `AgentSync` phase | No races with the scheduler; consistent tick-boundary observations; budgetable | Locking worlds from MCP threads (breaks parallel scheduler and determinism) |
+| EMCP-D3 | MCP as the external protocol, own descriptor model internally | Interoperates with off-the-shelf agents; our model carries side effects, determinism and cost | Custom protocol only (no ecosystem); MCP types as the internal model (too thin) |
+| EMCP-D4 | Capability tokens issued by the orchestrator, verified here with a public key | Sandboxes cannot escalate; MCP host holds no signing secret | Static API keys (no per-run scoping); ambient trust inside the sandbox |
+| EMCP-D5 | Hash-chained, signed audit segments | Tamper evidence for provenance and security review | Plain logs (silently editable) |
+| EMCP-D6 | Sessions start paused and advance only on explicit step/run calls | Agents control time; deterministic replays; no wasted CPU | Free-running sessions with polling |
+| EMCP-D7 | Layered discovery plus tool profiles instead of listing all tools | Keeps model context small at 1,500 tools | Flat `tools/list` (overflows context; worse tool choice) |
+| EMCP-D8 | Large results always as content-addressed resources | Bounded context use; dedupe; provenance by hash | Base64 inline payloads |

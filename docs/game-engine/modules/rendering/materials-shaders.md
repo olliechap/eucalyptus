@@ -1,0 +1,612 @@
+# Materials and shaders (`mer_materials`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Grok 4.7 Extra High |
+| Drafted by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Grok 4.7 Extra High |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | rendering |
+| Layer | L3 World and systems |
+| Crate(s) | `mer_materials` (runtime: materials, instances, parameter buffers, resolve passes), `mer_shader_compiler` (shader toolchain, compiler service, permutation and cache management; feature `tools`, also shipped as a standalone cook/compile worker), `shaders/` (workspace shader library) |
+| Depends on | [renderer](renderer.md), [rhi](rhi.md), [asset-pipeline](../assets/asset-pipeline.md), [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md), [platform](../core/platform.md)) |
+| Used by | Every rendering crate ([geometry](geometry.md), [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md), [environment](environment.md), [post-upscaling](post-upscaling.md), [vfx](vfx.md)), [terrain-foliage](../world/terrain-foliage.md), [ui-runtime](../gameplay/ui-runtime.md), [graph-tools](../editor/graph-tools.md) (material graph model), [generative-content](../ai-tooling/generative-content.md) (PBR material output), [packaging-deployment](../build-ops/packaging-deployment.md) (PSO prewarm) |
+| Phase first needed | P1 (stub sprite shaders), v1 material graph by P2, PSO precompile by P3, terrain domain by P4, v2 layered BSDF by P5, v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+This module owns everything between "an artist, designer or agent describes a surface" and "the
+GPU has a ready pipeline that shades it without a hitch". That covers the shader language strategy
+and toolchain, the shader module and permutation system, the material graph compiler, material
+assets and instances with their GPU parameter buffers, the layered BSDF model every lit material
+compiles to, material domains (surface, translucent, decal, terrain, volume, post, UI), the
+visibility-buffer material resolve passes, PSO pre-compilation and caching, and hot reload.
+
+The two hard requirements are **no shader-compile hitches ever** (Warzone responsiveness) and
+**bounded permutation counts** (GTA-scale content without a million pipelines).
+
+**In scope**
+
+- Shader source language (Slang) and the shared shader library; compilation to SPIR-V, DXIL, MSL and WGSL.
+- `ShaderCompiler` service: local and distributed compilation, caching by content hash, reflection of bindings and push constants, error reporting with source maps.
+- `ShaderModule`s (shared shader code units), entry points and `ShaderPermutation` control (static switches, feature levels, budgets).
+- Material graph model and compiler (`MaterialGraph` → Slang), with type checking, constant folding and dead-node elimination.
+- `Material` (compiled shader + parameter layout) and `MaterialInstance` (parameter overrides, no recompilation).
+- Layered BSDF ("substrate-style" slabs and operators) and the shading-model extension point used by character rendering (skin, hair, eyes) and others.
+- `MaterialDomain`s: Surface (opaque/masked), Translucent, Decal, Terrain, Volume, PostProcess, Ui, plus registered domains from other crates.
+- Visibility-buffer material resolve passes (per material bin) and forward passes for translucency.
+- PSO key enumeration, manifests, pre-compilation (cook, install, boot), runtime fallback pipelines.
+- Hot reload of shaders, graphs and instance parameters.
+
+**Out of scope (owned elsewhere)**
+
+- Graph editing UI: [graph-tools](../editor/graph-tools.md) (this crate provides the `GraphModel` implementation).
+- Pipeline objects and the on-disk driver cache: [rhi](rhi.md) (`PipelineDesc`, `PipelineCache`).
+- Material tile classification and binning: [renderer](renderer.md) (this crate provides the resolve shaders it dispatches).
+- Lighting integrals, shadows and GI: [lighting-gi](lighting-gi.md) (consumes the thin G-buffer and the BSDF evaluation functions from here).
+- Skin/hair/eye shading model internals: [character-rendering](character-rendering.md) (registers shading models through this crate's extension point).
+- Texture compression and cooking: [asset-pipeline](../assets/asset-pipeline.md).
+- AI generation of PBR textures/materials: [generative-content](../ai-tooling/generative-content.md) (outputs graphs/instances this crate validates).
+
+## What to build
+
+1. **Shader library (`shaders/`)**: Slang modules for common code: GPU scene access, view constants, bindless helpers, VT sampling, visibility-buffer attribute fetch (provided by geometry), BRDF/BSDF functions, colour spaces, noise. Generated headers from `GpuPod` types for every CPU/GPU shared struct.
+2. **`ShaderCompiler` service (`mer_shader_compiler`)**: compiles `(module, entry, permutation, target)` to bytecode; targets SPIR-V (Vulkan), DXIL (D3D12), MSL/metallib (Metal), WGSL (wgpu v1), console formats via private plugins; returns bytecode, reflection and diagnostics.
+3. **Compiler cache**: content-addressed by `ContentHash(source closure + defines + compiler version + target)`; local disk + the shared [asset-pipeline](../assets/asset-pipeline.md) `DerivedDataCache`.
+4. **Distributed compile**: compile jobs farmed to cook workers; deterministic outputs; per-job timeout and retry.
+5. **Shader reflection**: bindings, push-constant layout, workgroup sizes, resource usage; validated against the engine's single bindless pipeline layout (any non-bindless binding is a compile error).
+6. **`ShaderModule` system**: module manifests (`.shader.ron`) declaring entry points, imports, permutation axes and domains; modules are assets with `AssetId`s.
+7. **`ShaderPermutation` control**: typed permutation axes (bool or enum) with per-axis "static" vs "dynamic branch" choice; per-module and global permutation budgets; a permutation reducer that collapses rarely used combinations into dynamic branches.
+8. **Material graph model (`MaterialGraph`)**: typed nodes (math, texture sample, VT sample, parameters, world position, time, wind, wetness, vertex colour, custom Slang function, layer operators), pins with types (`f32..f32x4`, `Texture2D`, `BsdfSlab`, `MaterialLayer`), subgraphs (material functions).
+9. **Material graph compiler**: graph → typed IR → optimisations (constant folding, CSE, dead-node elimination, texture-sample merging, uniform hoisting) → Slang function `evaluate_material(SurfaceContext) -> MaterialOutput`; deterministic output and stable parameter layout.
+10. **`Material` asset**: compiled graph + domain + shading model + parameter layout + default values + permutation set; registered with the renderer to obtain a `MaterialId` and a `MaterialGpuInfo` entry.
+11. **`MaterialInstance`**: parameter overrides (scalars, vectors, textures, static switches only if pre-declared); no new shaders unless static switches change; written into a GPU parameter buffer at `params_offset`.
+12. **Dynamic material parameters**: per-entity parameter overrides via an ECS component (`MaterialOverrides`) mapped to GPU-scene extension columns (e.g. damage tint, wetness boost, highlight) without new instances.
+13. **Layered BSDF**: slab model (base: diffuse + specular GGX with multiple-scattering compensation; optional coat, sheen, transmission, subsurface hook, anisotropy, thin-film); operators `Mix(a, b, w)` and `Coat(top, bottom, thickness)`; compiled to a bounded closure (≤ 4 slabs after flattening) in the thin G-buffer plus an extended-data buffer for complex pixels.
+14. **Shading-model extension point**: crates register `ShadingModel`s (skin, hair, eye, cloth, foliage two-sided) with their G-buffer encoding and evaluation functions; IDs fit in 4 bits of the G-buffer material flags.
+15. **Material domains (`MaterialDomain`)**: each domain defines required outputs, allowed nodes, entry points and passes: Surface, Masked (alpha test), Translucent (forward+), Decal (deferred decals, DBuffer), Terrain (layered blend, VT), Volume (fog/clouds density functions used by [environment](environment.md)), PostProcess, Ui, Particle ([vfx](vfx.md)).
+16. **Visibility-buffer resolve passes**: per material bin, a compute entry that reconstructs barycentrics and derivatives from the visibility buffer, fetches vertex attributes (geometry-provided functions), evaluates the material, encodes the thin G-buffer; one pipeline per (material, shading model) combination.
+17. **Masked and WPO hooks**: compiled alpha-test and world-position-offset functions callable from geometry's cull/raster shaders through a function table (by `masked_shader_index`).
+18. **Uber-material fallback**: one precompiled pipeline per domain that evaluates any material instance of the "standard" shading model via parameters only; used while a specific PSO is pending, and as the default for generated or low-importance content.
+19. **PSO key enumeration**: compute the set of `PipelineDesc`s each material needs (domain × passes × vertex path × shading model × target formats) without running the game.
+20. **PSO manifests and prewarm**: merge enumerated keys with keys recorded in playtests and bot runs; cook-time compile; install-time and boot-time prewarm through RHI `PipelineCache::prewarm`; progress reporting to UI.
+21. **Hot reload**: file and asset watchers → incremental recompile (only affected permutations) → atomic pipeline swap at frame boundary; material instance parameter edits apply next frame without recompile.
+22. **Validation and linting**: material cost estimate (ALU, texture samples, registers) per domain with budgets; lint rules (unbounded loops, derivative use in compute without explicit derivatives, missing LOD on VT samples, NaN-unsafe ops).
+23. **Editor integration**: graph model for [graph-tools](../editor/graph-tools.md), live preview world with standard lighting rigs, instance parameter inspector, permutation and PSO stats panel, shader error panel with click-through.
+24. **Agent surface**: compile, validate, cost estimates, create graphs/instances from JSON, PSO coverage (see Agent surface).
+
+## How it works
+
+### Toolchain overview
+
+```mermaid
+flowchart LR
+    subgraph Authoring
+        G[Material graph<br/>editor or agent JSON] --> MC[Graph compiler<br/>IR, optimise]
+        H[Hand-written Slang<br/>shaders/ library, features]
+    end
+    MC --> SL[Generated Slang<br/>evaluate_material]
+    SL --> SC[ShaderCompiler<br/>slangc front end]
+    H --> SC
+    SC -->|SPIR-V| VK[Vulkan]
+    SC -->|DXIL| DX[D3D12]
+    SC -->|MSL -> metallib| MT[Metal]
+    SC -->|WGSL| WG[wgpu v1]
+    SC --> RF[Reflection + diagnostics]
+    SC --> CC[(Compiler cache / DDC)]
+    CC --> PK[PSO key enumeration + manifest]
+    PK --> PW[Prewarm: cook, install, boot<br/>rhi PipelineCache]
+```
+
+**Why Slang**: one source language with modules, generics and interfaces (needed for the material
+compiler's typed output and for shading-model extension), first-class targets for every API we
+need including WGSL, automatic differentiation (useful for neural and inverse-rendering features
+in v3), and a permissive licence. Hand-written WGSL is allowed in P1 only, for the bootstrap 2D
+path; from P2 all shaders are Slang. If Slang's WGSL output proves insufficient for v1, the
+fallback is SPIR-V → `naga` → WGSL.
+
+### Shader modules and permutations
+
+- A module manifest declares entry points and **permutation axes**, e.g.
+  `axis USE_VT: bool (static)`, `axis QUALITY: enum {Low, High} (static)`,
+  `axis HAS_DETAIL_NORMAL: bool (dynamic)`. Static axes create separate bytecode; dynamic axes
+  become uniform branches (cheap on modern GPUs when coherent).
+- **Budgets**: each module declares `max_permutations` (default 16); the global budget per domain
+  is enforced at cook time (default 4,096 compiled permutations for Surface). Exceeding a budget
+  fails the cook with a report listing the axes to demote to dynamic.
+- **Reducer**: playtest/bot telemetry counts which static combinations are actually used; unused
+  combinations are dropped from the manifest, rare ones (< 0.1% of draws) are served by a more
+  general permutation.
+
+### Material graph compilation
+
+```text
+MaterialGraph (nodes + typed pins)
+  -> type check (pins, domain-allowed nodes, required outputs)          errors with node ids
+  -> lower to SSA IR (one value per output pin)
+  -> optimise: constant fold, CSE, dead nodes, merge samples of same texture+uv,
+               hoist instance-uniform math to CPU (parameters), clamp derivative-sensitive ops
+  -> parameter layout: sort by type/size, pack into 16-byte rows; stable across edits
+     when names are unchanged (instances survive graph edits)
+  -> emit Slang: struct MaterialParams {...}; MaterialOutput evaluate_material(SurfaceContext s)
+  -> cost estimate (ALU ops, samples, registers from compiler reflection)
+```
+
+- **Determinism**: same graph + compiler version → byte-identical Slang. Node IDs, not node order,
+  drive naming, so moving nodes in the editor never changes output.
+- **Stable parameter layout** lets instances keep values when the parent graph changes, and lets
+  agents edit instances without recompiling.
+- **Material functions** (subgraphs) are inlined at compile time; they are also assets, versioned.
+
+### Layered BSDF
+
+```text
+MaterialOutput {
+  layers: [Slab; <=4] flattened from operators,  // Coat(top, Mix(a, b, w)) etc.
+  normal, emissive, opacity, ao, shading_model_id, extra (model-specific)
+}
+Slab = { base_color, metallic, roughness, specular, anisotropy?, sheen?, thin_film?,
+         transmission?, sss_profile_id?, coverage, thickness }
+Encode -> thin G-buffer (simple pixels: 1 slab) + extended buffer (complex pixels: 2..4 slabs)
+Evaluate (lighting): energy-conserving vertical layering with albedo-scaling approximations
+                     (Kulla-Conty multiple-scattering compensation for GGX)
+```
+
+- Most pixels in a city are one slab (concrete, metal, asphalt) and pay nothing extra; car paint
+  (coat over flakes over metal), wet surfaces (water coat), and skin use more slabs.
+- A per-tile "complex pixel" classification lets lighting run a cheap path for one-slab tiles.
+- **Wetness and weather**: every Surface material gets an engine-provided `Coat` water layer driven
+  by `SurfaceWetness` from [time-weather](../world/time-weather.md). This crate does not depend on
+  time-weather: [environment](environment.md) writes wetness into a renderer frame constant and
+  wetness mask texture that the shader library reads, so rain looks right on all content without
+  per-material work.
+
+### Visibility-buffer resolve
+
+```text
+renderer: classify tiles by MaterialId -> bins + indirect args
+for each bin (one dispatch, pipeline = (material, shading model, permutation)):
+   for each pixel in bin tiles:
+     (instance, cluster, tri) = vis_buffer[p]
+     attrs, barycentrics, ddx/ddy = geometry_fetch(instance, cluster, tri, p)   // analytic derivatives
+     out = evaluate_material(SurfaceContext{attrs, derivs, view, instance_params})
+     gbuffer[p] = encode(out)
+```
+
+- Analytic derivatives from barycentrics replace hardware quad derivatives so texture LOD and
+  filtering are correct in compute.
+- Pipelines pending in the RHI cache fall back to the uber-material for their bin; the frame
+  never stalls.
+
+### PSO pipeline (no hitches by construction)
+
+1. **Enumerate** at cook time: for each material, domain rules expand to the exact `PipelineDesc`
+   list (vertex path: static/skinned/WPO; passes: resolve/depth/shadow/forward; target formats).
+2. **Record**: playtests and bots log every key actually requested (`rhi.pso_requests`); CI merges
+   logs into `pso_manifest.ron`.
+3. **Compile**: cook compiles bytecode for every key in the manifest; packaging stores it.
+4. **Prewarm**: install time (driver blobs), boot (missing blobs, background, progress in menus),
+   streaming (materials in a cell prewarm when the cell enters the load radius, seconds before use).
+5. **Fallback**: any key still pending at draw time uses the domain's uber-material; a metric
+   counts these frames and a gate fails CI if bots see any after warm-up.
+
+### Hot reload
+
+```text
+file change (.slang / graph asset / instance) -> dependency graph lookup (which modules, materials)
+  -> recompile affected permutations on the compiler service (parallel, cached)
+  -> new bytecode hashes -> rhi PipelineCache::get_or_create (async)
+  -> at frame boundary: swap MaterialId's pipeline handles when Ready; keep old until then
+instance parameter edit -> GPU parameter buffer write next frame (no compile)
+```
+
+Targets: instance edit visible next frame; single-material graph edit ≤ 1 s; shared-library edit
+affecting 1,000 materials ≤ 30 s on a workstation with the compile farm.
+
+### Memory and threading
+
+- Compilation never runs on the main or render thread; the runtime compiler (editor/tools only)
+  runs on kernel `Bulk` jobs or out-of-process workers (crash isolation for compiler bugs).
+- Material parameter buffer: one GPU buffer (default 64 MB) with free-list allocation per instance;
+  dynamic overrides use GPU-scene extension columns.
+- Shipping builds contain no compiler; all bytecode is cooked.
+
+## Public API sketch
+
+Signatures only. `ShaderModule`, `ShaderPermutation`, `MaterialGraph`, `Material`,
+`MaterialInstance`, `MaterialDomain` and `ShaderCompiler` are canonical names.
+
+```rust
+// ---------- Shader modules and permutations ----------
+#[derive(Reflect, Clone, Debug)]
+pub struct ShaderModule {
+    pub id: AssetId,
+    pub source: AssetRef<SlangSource>,
+    pub entries: Vec<EntryPointDesc>,          // name, stage, workgroup size
+    pub axes: Vec<PermutationAxis>,
+    pub max_permutations: u16,
+    pub domains: Vec<MaterialDomain>,          // which domains may use it (empty = library)
+}
+
+#[derive(Reflect, Clone, Debug)]
+pub struct PermutationAxis {
+    pub name: SmolStr,
+    pub values: AxisValues,                    // Bool | Enum(Vec<SmolStr>)
+    pub mode: AxisMode,                        // Static | Dynamic
+}
+
+/// A concrete choice of static axis values. Hash is part of every compile key.
+#[derive(Reflect, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ShaderPermutation { pub values: SmallVec<[(AxisId, u8); 8]> }
+
+// ---------- Compiler ----------
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+pub enum ShaderTarget { SpirV { vk_version: u8 }, Dxil { sm: u8 }, Msl { version: u8 }, Wgsl, Console(u16) }
+
+#[derive(Clone, Debug, Reflect)]
+pub struct CompileRequest {
+    pub module: AssetId,
+    pub entry: SmolStr,
+    pub permutation: ShaderPermutation,
+    pub target: ShaderTarget,
+    pub debug_info: bool,
+    pub optimisation: OptLevel,
+}
+
+pub struct CompiledShader {
+    pub hash: ContentHash,                     // bytecode hash; RHI ShaderStageRef uses this
+    pub bytecode: std::sync::Arc<[u8]>,
+    pub reflection: ShaderReflection,          // push constants, workgroup, resource usage
+    pub cost: ShaderCost,                      // ALU, samples, registers (backend estimate)
+    pub diagnostics: Vec<ShaderDiagnostic>,
+}
+
+/// Local or remote compiler service. Tools/editor builds only.
+pub trait ShaderCompiler: Send + Sync {
+    fn compile(&self, req: &CompileRequest) -> CompileTicket;
+    fn poll(&self, ticket: CompileTicket) -> Option<Result<CompiledShader, ShaderError>>;
+    fn compile_batch(&self, reqs: &[CompileRequest]) -> BatchTicket;
+    fn version(&self) -> CompilerVersion;      // part of every cache key
+}
+
+/// Runtime bytecode store (cooked); implements the RHI's BytecodeSource.
+pub struct ShaderLibrary { /* hash -> bytecode per target, streamed from packages */ }
+impl BytecodeSource for ShaderLibrary { /* ... */ }
+
+// ---------- Domains and shading models ----------
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+pub enum MaterialDomain {
+    Surface, Masked, Translucent, Decal, Terrain, Volume, PostProcess, Ui, Particle,
+    /// Registered by other crates (e.g. hair strands); id < 64.
+    Custom(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+pub struct ShadingModelId(pub u8);            // 4 bits used in the G-buffer
+
+/// Registered by crates that add shading models (character-rendering: skin, hair, eye).
+pub trait ShadingModel: Send + Sync + 'static {
+    fn id(&self) -> ShadingModelId;
+    fn name(&self) -> &'static str;
+    /// Slang module implementing encode/decode and the lighting evaluation interface.
+    fn module(&self) -> AssetId;
+    fn extra_gbuffer_bytes(&self) -> u8;        // 0..=8 in the extended buffer
+}
+
+pub struct MaterialRegistry { /* domains, shading models, MaterialId allocation via renderer */ }
+impl MaterialRegistry {
+    pub fn register_shading_model(&mut self, model: Box<dyn ShadingModel>) -> Result<(), MaterialError>;
+    pub fn register_domain(&mut self, desc: DomainDesc) -> Result<MaterialDomain, MaterialError>;
+}
+
+// ---------- Material graph ----------
+#[derive(Reflect, Clone, Debug)]
+pub struct MaterialGraph {
+    pub domain: MaterialDomain,
+    pub shading_model: ShadingModelId,
+    pub nodes: Vec<MaterialNode>,              // stable NodeId inside
+    pub edges: Vec<MaterialEdge>,              // (from NodeId, pin) -> (to NodeId, pin)
+    pub parameters: Vec<ParameterDecl>,        // name, type, default, range, group, ui hints
+    pub static_switches: Vec<PermutationAxis>,
+}
+
+impl MaterialGraph {
+    pub fn validate(&self, reg: &MaterialRegistry) -> Vec<GraphDiagnostic>;
+    pub fn compile(&self, reg: &MaterialRegistry) -> Result<CompiledGraph, MaterialError>;
+}
+
+/// Implements the editor's generic graph model so graph-tools can edit materials.
+impl GraphModel for MaterialGraph { /* node catalogue, pin types, preview hooks */ }
+
+pub struct CompiledGraph {
+    pub slang: String,                          // deterministic
+    pub layout: ParameterLayout,                // stable offsets
+    pub cost: ShaderCost,
+}
+
+// ---------- Materials and instances ----------
+#[derive(Reflect, Clone, Debug)]
+pub struct Material {
+    pub id: AssetId,
+    pub graph: AssetRef<MaterialGraph>,
+    pub domain: MaterialDomain,
+    pub shading_model: ShadingModelId,
+    pub layout: ParameterLayout,
+    pub defaults: ParameterBlock,
+    pub permutations: Vec<ShaderPermutation>,  // the allowed static combinations
+    pub flags: MaterialFlags,                   // MASKED, TWO_SIDED, WPO, TRANSLUCENT, DECAL
+    pub wpo_max_m: f32,
+}
+
+#[derive(Reflect, Clone, Debug)]
+pub struct MaterialInstance {
+    pub id: AssetId,
+    pub parent: AssetRef<Material>,            // or another instance (chain depth <= 4)
+    pub overrides: Vec<ParameterOverride>,     // by parameter name; validated against layout
+    pub static_switches: Vec<(AxisId, u8)>,    // must match a permutation the parent allows
+}
+
+/// Runtime handle cache: MaterialInstance asset -> renderer MaterialId + GPU params.
+pub struct MaterialRuntime { /* ... */ }
+impl MaterialRuntime {
+    pub fn resolve(&mut self, instance: AssetId) -> Result<MaterialId, MaterialError>;
+    pub fn set_parameter(&mut self, instance: AssetId, name: &str, value: ParameterValue) -> Result<(), MaterialError>;
+    pub fn pipelines_ready(&self, id: MaterialId) -> PipelineReadiness;  // Ready | Fallback | Failed
+    pub fn prewarm(&mut self, instances: &[AssetId], deadline: Deadline) -> PrewarmTicket;
+}
+
+/// Per-entity dynamic parameter overrides without new instances (damage tint, highlight).
+#[derive(Component, Reflect, Clone, Default)]
+pub struct MaterialOverrides { pub values: SmallVec<[(ParamSlot, [f32; 4]); 2]> }
+
+// ---------- PSO enumeration ----------
+pub fn enumerate_pipelines(material: &Material, ctx: &EnumerationContext) -> Vec<PipelineDesc>;
+
+// ---------- Errors ----------
+#[derive(thiserror::Error, Debug)]
+pub enum MaterialError {
+    #[error("graph invalid: {0} diagnostics")]
+    InvalidGraph(usize),
+    #[error("permutation budget exceeded in {module}: {count} > {budget}")]
+    PermutationBudget { module: String, count: u32, budget: u32 },
+    #[error("parameter {0} not in layout")]
+    UnknownParameter(String),
+    #[error("static switch combination not allowed by parent material")]
+    SwitchNotAllowed,
+    #[error(transparent)]
+    Shader(#[from] ShaderError),
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum ShaderError {
+    #[error("compile failed: {0:?}")]
+    Compile(Vec<ShaderDiagnostic>),
+    #[error("non-bindless binding {0} in shader; all resources must use the bindless heap")]
+    NonBindless(String),
+    #[error("compiler service unavailable")]
+    Unavailable,
+}
+```
+
+## Data formats and schemas
+
+- **Shader module (`.shader.ron`)**: entry points, imports, permutation axes (`AxisMode::Static` or
+  `Dynamic`), `max_permutations` (default 16), domains. Source is Slang (`AssetRef` to `.slang`).
+  P1 may still store hand-written WGSL; from P2 the cook rejects WGSL.
+- **Compile key**: `ContentHash` of the source closure, axis values, `CompilerVersion`, and
+  `ShaderTarget`. Bytecode is stored in the derived-data cache and in packages under that hash.
+  The runtime `ShaderLibrary` maps hash → bytes per target. Shipping packages contain no compiler.
+- **Material graph (`.mgraph`, RON)**: domain, shading model, nodes, edges, parameters, static
+  switches. Cook emits `CompiledGraph` Slang plus a `ParameterLayout` (name, type, offset, default).
+  Layout is stable for a given graph hash; adding a parameter appends, it does not renumber.
+- **Material (`.mmat`)**: graph ref, domain, shading model, layout, defaults, allowed
+  `ShaderPermutation`s, flags (`MASKED`, `TWO_SIDED`, `WPO`, `TRANSLUCENT`, `DECAL`), `wpo_max_m`.
+- **Instance (`.minst`, RON)**: parent ref (chain depth ≤ 4), overrides, static switches that must
+  match a parent permutation. No bytecode of its own.
+- **Parameter buffer**: one GPU buffer, default 64 MB, free-list suballocation. Each instance
+  records `params_offset` and size. Dynamic `MaterialOverrides` are GPU-scene columns, not buffer
+  reallocations.
+- **PSO manifest (`pso_manifest.ron`)**: enumerated `PipelineDesc` keys plus keys recorded by
+  playtests (`rhi.pso_requests`). Cook compiles every key. Packaging stores bytecode; install and
+  boot prewarm through RHI `PipelineCache`.
+- **Cost report (JSON)**: per permutation `{alu, texture_samples, registers, warnings[]}` from
+  `ShaderCost`. Cook fails the domain budget (see Performance budgets).
+- **CVars owned**: `mat.max_permutations` (16), `mat.surface_permutation_budget` (4096),
+  `mat.param_buffer_mb` (64), `mat.uber_fallback` (true), `mat.hot_reload` (editor/tools only),
+  `mat.cost_samples_max` (16 for Surface), `mat.cost_alu_max` (256 for Surface),
+  `r.mat.debug_bins` (off).
+
+## Integration points
+
+| Module | Materials consumes | Materials provides |
+|---|---|---|
+| [renderer](renderer.md) | `RenderGraph`, `MaterialId` allocation, `GpuScene` extension columns, `MaterialGpuInfo` table | Resolve shaders, `MaterialRuntime`, parameter buffer, uber-material pipelines |
+| [rhi](rhi.md) | `PipelineDesc`, `PipelineCache`, `BindlessHeap`, `ShaderStageRef` | `BytecodeSource` via `ShaderLibrary` |
+| [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `DerivedDataCache`, `ContentHash` | Shader, graph and PSO-manifest processors |
+| [asset-database](../assets/asset-database.md) | `AssetId`, `ValidationRule` | Permutation-budget and cost rules |
+| [io-streaming](../assets/io-streaming.md) | `StreamHandle` for bytecode pages | — |
+| [geometry](geometry.md) | Visibility-buffer attribute fetch (shader functions geometry owns) | Masked and WPO function table indexed by `masked_shader_index`; domain flags on `MaterialGpuInfo` |
+| [character-rendering](character-rendering.md) | Registered `ShadingModel`s (skin, eye, teeth, hair, cloth) | `ShadingModelId` (4 bits), `MaterialDomain::Custom`, parameter layout |
+| [lighting-gi](lighting-gi.md) | Light-loop includes | Surface BSDF evaluation and a hit-lighting permutation (albedo, normal, emissive) |
+| [environment](environment.md) | — | `MaterialDomain::Volume` density functions |
+| [vfx](vfx.md) | — | `MaterialDomain::Particle` |
+| [terrain-foliage](../world/terrain-foliage.md) | — | `MaterialDomain::Terrain` |
+| [post-upscaling](post-upscaling.md) | — | `MaterialDomain::PostProcess` |
+| [ui-runtime](../gameplay/ui-runtime.md) | — | `MaterialDomain::Ui` |
+| [graph-tools](../editor/graph-tools.md) | `GraphModel` | `MaterialGraph` adapter, preview hooks |
+| [generative-content](../ai-tooling/generative-content.md) | Generated graphs and instances | `validate` / cost estimate before the asset is saved |
+| [packaging-deployment](../build-ops/packaging-deployment.md) | Install-time prewarm hook | PSO manifest and bytecode |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `mat.*` commands |
+
+**Interface requests**
+
+- **renderer**: keep `MaterialGpuInfo` (masked flag, `wpo_max_m`, shading model, pipeline readiness)
+  as the table geometry reads, so `mer_geometry` does not depend on this crate. Geometry already
+  asked for this; this doc confirms the fields.
+- **character-rendering**: five shading models fit in the 4-bit id. Strand lighting should use
+  `MaterialDomain::Custom` so it does not consume another G-buffer id. See that module's request.
+- **lighting-gi**: every `MaterialDomain::Surface` material compiles a hit-lighting permutation
+  (albedo, normal, emissive only), as lighting already requested.
+- **rhi**: `PipelineCache::prewarm` reports per-key `Ready | Pending | Failed`. This crate's
+  fallback metric counts frames spent in `Pending`.
+
+## Performance budgets
+
+Console baseline. Material resolve is part of the GPU frame (README §2.3, ≤ 16 ms at 60 fps,
+≤ 8 ms at 120 fps). Hitch means a frame over 2× budget.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Surface permutations compiled per cook | ≤ 4,096 | 4,096 | cook report; overflow fails the cook |
+| Per-module static permutations | ≤ 16 | 16 | module manifest |
+| Surface shader cost | ≤ 16 texture samples, ≤ 256 ALU | 24 samples, 384 ALU | `ShaderCost` at cook |
+| Parameter buffer | 64 MB | 96 MB | `MemTag::Materials` |
+| Instance edit visible | next frame | 2 frames | editor test |
+| One-graph hot reload | ≤ 1 s | 2 s | watcher test |
+| Shared-library edit, 1,000 materials | ≤ 30 s | 60 s | workstation with the compile farm |
+| PSO miss after boot prewarm, bot run | 0 frames on uber fallback | 0 | `mat.uber_frames` metric |
+| Material resolve, city view, 1440p | ≤ 2.0 ms GPU | 3.0 ms | GPU timestamp `mer.materials.resolve` |
+| Resolve, competitive 1080p | ≤ 1.0 ms GPU | 1.5 ms | `bench_br_materials` |
+| CPU of `MaterialRuntime::resolve` cache hit | ≤ 50 ns | 200 ns | `bench_resolve` |
+| Allocations on the resolve hot path | 0 | 0 | allocation harness |
+
+## Open-source starting points
+
+Verify current versions at implementation time.
+
+| Library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| shader-slang (`slangc`) | 2025.x line, verify at implementation | 1 | Front end: Slang → SPIR-V, DXIL, MSL, WGSL | WGSL output has lagged other targets; compiler bugs must not crash the editor | Isolated cook worker. If WGSL is short for the wgpu v1 backend, SPIR-V → `naga` → WGSL as the documented fallback. Apache-2.0 |
+| `naga` | latest stable | 0 | SPIR-V to WGSL fallback and reflection cross-check | Not a material compiler; no Slang | Keep as a fallback only. MIT or Apache-2.0 |
+| DXC | latest stable | 0 | Reference for DXIL validation when Slang's DXIL fails a driver | NCSA/University of Illinois licence (BSD-like, not MIT/Apache). Flag for legal review before shipping the binary | Cook-time validator only, not a runtime dependency |
+| `rspirv` | latest stable | 0 | Tests that bytecode parses | No optimisation | Keep in tests |
+
+No crate is a material-graph compiler or a PSO manifest planner at this scale. Those are
+in-house. Slang stays Tier 1: we pin a version, we do not fork unless a target is missing for
+more than one phase.
+
+## Everything needed to be fully operational
+
+- **Slang toolchain** pinned in the repo, plus a cook worker that crashes without taking the editor down.
+- **Shader library** (`shaders/`): GPU-scene access, bindless helpers, visibility-buffer fetch, BSDF functions. P1 ships the sprite subset only.
+- **Standard materials**: lit surface, masked foliage, terrain layer blend, UI, particle. One uber pipeline per domain, compiled at cook and present in every shipping package.
+- **Preview rigs**: three lighting environments (noon, night, studio) for graph-tools, fed by the same resolve shaders.
+- **PSO recording** turned on for verification bots so `pso_manifest.ron` stays current.
+- **Install prewarm** UI progress from `PipelineCache` (packaging owns the installer; this crate owns the manifest).
+- rustdoc on `ShaderCompiler`, `MaterialGraph` and `MaterialRuntime`, plus a crate `AGENT.md` with the permutation-budget rule.
+
+### Definition of done
+
+- [ ] P1: hand-written shaders draw the arcade game through the RHI. No graph compiler required.
+- [ ] P2: material graphs compile to Slang, instances override parameters without a new shader, hot reload of one graph ≤ 1 s.
+- [ ] P3: PSO manifest prewarms the arena map; bot run records zero uber-fallback frames after boot.
+- [ ] P4: terrain domain ships, with the terrain permutation inside the 4,096 surface-equivalent budget for that domain.
+- [ ] P5 (v2): layered BSDF (≤ 4 slabs) and character shading-model registration.
+- [ ] P7 (v3): hit-lighting permutation for every surface, cost gates on in CI, shared-library reload of 1,000 materials ≤ 30 s.
+- [ ] Shipping builds contain no compiler. `#![forbid(unsafe_code)]` in `mer_materials` (the cook worker may shell out; it does not embed `unsafe`).
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Graph validate rejects cycles, type mismatches and unknown parameters | All fixture graphs |
+| Unit | Constant folding: a graph of literals compiles to a shader with no texture samples | Sample count 0 |
+| Property | Instance chain depth > 4 is an error; legal chains round-trip through RON | 1k random chains |
+| Golden | Compiled Slang for the standard surface graph | Exact string match; diffs need human approval |
+| Integration | Hot reload swaps a pipeline at a frame boundary without a device loss | 100 reloads, zero lost devices |
+| Integration | Pending PSO draws the uber material and increments `mat.uber_frames` | Metric matches the forced-pending count |
+| Cook | Permutation overflow fails with the axis report | Exit code ≠ 0 and the report names the module |
+| Perf | Budget table | Hard limits block merge |
+| Fuzz | RON graph parser | 1 CPU-hour nightly, zero panics |
+| Visual | Standard materials under the three preview rigs | Golden frames, PSNR ≥ 40 dB or a waiver |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **P1 shader path**: Slang (or temporary WGSL) through `ShaderLibrary` and RHI. Gate: arcade frame.
+2. **Module manifests and permutation keys**. Gate: budget overflow fails.
+3. **Compiler service** with content-hash cache, out of process. Gate: second compile is a cache hit.
+4. **Graph model and validator** (no codegen yet). Gate: unit tests.
+5. **Codegen to Slang** for the standard surface subset. Gate: golden Slang.
+6. **Instances and the parameter buffer**. Gate: edit visible next frame.
+7. **PSO enumerate and prewarm**. Gate: zero uber frames after warm-up on the arena.
+8. **Domains** (masked, decal, terrain, particle, UI, post, volume) one task each.
+9. **Layered BSDF and shading-model registration** (P5). Gate: ≤ 4 slabs after flatten; custom model shows up in the G-buffer id.
+10. **Hot reload and the agent surface**.
+
+### Invariants
+
+1. Shipping builds do not contain a compiler.
+2. A static permutation over the module budget fails the cook. Do not demote axes silently.
+3. Instance edits must not produce a new `PipelineDesc` unless a static switch changed.
+4. Bindless only. A non-bindless binding is `ShaderError::NonBindless`.
+5. `#![forbid(unsafe_code)]` in the runtime crate.
+6. Graph codegen is deterministic: same graph, same Slang bytes.
+
+### Known traps
+
+- Compiling on the render thread "just for this preview". Previews use the compiler service.
+- Letting generated materials add static switches without a parent permutation (blows the 4,096 cap).
+- Hashing only the file, not the import closure, and shipping stale bytecode.
+
+### Human review required
+
+Shading-model id assignments, any rise in the permutation budgets, golden Slang diffs, and taking a dependency on DXC.
+
+## Agent surface
+
+Registered under `mat.` with [engine-mcp](../ai-tooling/engine-mcp.md). Mutations need `assets.write`.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `mat.validate` | `{graph}` | `{diagnostics, cost}` | None |
+| `mat.compile` | `{module, entry, permutation, target}` | `{hash, diagnostics}` | Fills the compiler cache |
+| `mat.create_instance` | `{parent, overrides}` | `{asset}` | Writes an instance asset |
+| `mat.set_parameter` | `{instance, name, value}` | `{ok}` | Next-frame GPU update if the instance is resident |
+| `mat.pipelines` | `{material}` | `{ready, fallback, failed}` | None |
+| `mat.permutation_report` | `{domain}` | `{count, budget, axes}` | None |
+| `mat.prewarm` | `{instances, deadline_ms}` | `{ticket}` | Queues PSO compiles |
+| `mat.uber_frames` | `{frames}` | `{count}` | None |
+
+## Evolution path
+
+Roadmap maturity, matching the header: PSO precompile at P3, the terrain domain at P4, layered
+BSDF at P5 (v2), v3 at P7.
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P1–P3 | P1 sprites and the toolchain; P2 graphs and instances; P3 PSO manifest and prewarm | Open-world terrain materials need a domain of their own |
+| v2 | P4–P6 | P4 terrain domain; P5 layered BSDF (≤ 4 slabs) and character shading models; P6 cost gates held at competitive budgets | Hit-lighting and the 1,000-material reload budget are required for the flagship cook |
+| v3 | P7 | Hit-lighting permutation on every surface, automatic differentiation left available in Slang for inverse rendering, permutation reducer driven by bot telemetry | — |
+
+## Risks and open questions
+
+- **Header vs roadmap.** Resolved: the header now matches the roadmap (PSO precompile at P3, terrain domain at P4, layered BSDF at P5).
+- **Slang WGSL.** v1 wgpu backend may need the `naga` fallback. Mitigation: that fallback is part of the toolchain diagram already, and a CI job compiles the standard set to all four targets.
+- **DXC licence** is NCSA, not MIT/Apache. Mitigation: validator only, legal review before the binary is vendored.
+- **4-bit shading models** shared with character rendering, terrain and foliage. Mitigation: the interface request above; if the field overflows, extended-buffer ids are a v3 change owned by the renderer.
+- **Permutation telemetry** can lock out a rare but required cinematic shader. Mitigation: manifests union *recorded* keys with *enumerated* keys; the reducer only drops keys that enumeration itself marks optional.
+- **Proposed:** no new module. The cook worker is a binary of `mer_shader_compiler`, already named in the header, not a separate module.
+- **Open question:** should dynamic branches replace static axes by default for quality enums? Current lean: quality stays static so low-end GPUs do not pay the high path.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| MAT-D1 | Slang as the only source language from P2 | One compiler for SPIR-V, DXIL, MSL and WGSL | Hand-written WGSL forever; HLSL via DXC as the source of truth |
+| MAT-D2 | Static permutations capped at 16 per module and 4,096 per surface domain | Hitch-free PSO sets at city scale | Unlimited ubershaders |
+| MAT-D3 | Uber material per domain while a PSO is pending | Missing pipelines draw something instead of hitching | Stall the frame for compile |
+| MAT-D4 | Instances never invent pipelines unless a declared static switch changes | Parameter edits stay on the CPU upload path | Recompile on every colour change |
+| MAT-D5 | Layered BSDF flattens to ≤ 4 slabs | Bounds the G-buffer and the resolver | Unbounded shader graphs at runtime |
+| MAT-D6 | Shading models are a 4-bit registered id | Character, terrain and foliage extend lighting without forking the resolver | One giant shader with a branch per feature |
+| MAT-D7 | Compiler only in tools/editor; bytecode is cooked | Shipping binaries stay small and hitch-free | Runtime `slangc` on the player machine |
+| MAT-D8 | Bindless-only shaders | One pipeline layout, no per-material descriptor sets | Classic binding groups |

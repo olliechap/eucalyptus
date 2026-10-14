@@ -1,0 +1,558 @@
+# Reflection (`mer_reflect`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Grok 4.7 Extra High |
+| Last updated | 2026-10-14 |
+| Updated by | Grok 4.7 Extra High |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | core |
+| Layer | L0 Foundation |
+| Crate(s) | `mer_reflect` (registry, binary and text formats, migrations, cvars, patches, schema export), `mer_reflect_macros` (`#[derive(Reflect)]`, `#[cvar]`) |
+| Depends on | [memory](memory.md), [math](math.md) |
+| Used by | [ecs](ecs.md), [runtime-kernel](runtime-kernel.md) (cvars; see kernel's interface request), every component and asset crate, [replication](../networking/replication.md), [editor-shell](../editor/editor-shell.md), [collaboration](../editor/collaboration.md), [scripting](../gameplay/scripting.md), [engine-mcp](../ai-tooling/engine-mcp.md) |
+| Phase first needed | P1 (v1), editor hints by P2, replication attributes by P3, v2 by P4, v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+`mer_reflect` is the single description of every component, asset, cvar and command payload.
+Editor inspectors, undo, save games, JSON Schema for agents, and the fallback serializer all
+read `TypeInfo` instead of a second hand-written schema. Replication and the asset pipeline
+may generate faster code, but the metadata they trust is produced here.
+
+The crate depends only on memory and math. It does not depend on the kernel, ECS, or any
+higher layer. Crates that cannot depend on us (math, memory) get their `Reflect` impls and,
+for math, their cvars written in this crate. Memory's cvars are mirrored by
+[diagnostics](diagnostics.md), not here, because that is what the memory doc specifies.
+
+**In scope**
+
+- `Reflect` and `#[derive(Reflect)]`: fields, variants, generics that monomorphise to concrete types.
+- `TypeRegistry` and `TypeInfo`, sealed after startup, including a hot-reload re-seal.
+- `FieldAttr`: range, unit, editor hint, default. Foreign attributes (`#[replicated]`, `#[net]`) stored opaquely so [replication](../networking/replication.md) can read them.
+- Binary serializer (fast path) and text adapters (RON and JSON).
+- `Migration` between type versions.
+- `CVar<T>` and `#[cvar]`.
+- `Patch` (typed diff) for undo, collaboration and agent edits.
+- `SchemaExport`: JSON Schema draft 2020-12 with stable `$id`s.
+
+**Out of scope (owned elsewhere)**
+
+- ECS columns, entities, schedules: [ecs](ecs.md) maps `ComponentId` to `TypeInfo`.
+- The inspector widget, undo stack and command palette: [editor-shell](../editor/editor-shell.md) applies `Patch`.
+- The replication protocol, interest, and `#[replicated]` / `#[rpc]` macros: [replication](../networking/replication.md). We store the attributes; we do not decide what is sent.
+- Bit-packing layouts (`QuantizedQuat` and friends): [math](math.md) and [transport](../networking/transport.md). We name the types.
+- Asset cooking: [asset-pipeline](../assets/asset-pipeline.md) calls the serializer.
+- MCP transport and permission checks: [engine-mcp](../ai-tooling/engine-mcp.md) serves `SchemaExport`.
+
+## What to build
+
+1. **`Reflect`**: object-safe trait with `type_info()`, `get_field`, `set_field`, `as_value`, `apply_patch`. Implemented for primitives, `String`, `Vec<T>`, `Option<T>`, fixed arrays, and every [math](math.md) type in this crate.
+2. **Derive**: `#[derive(Reflect)]` emits a `'static` `TypeInfo` and a registration function. Compile errors name the field. `#[reflect(skip)]` excludes a field from all formats.
+3. **`TypeRegistry`**: process-wide map from stable type name (`mer_physics::RigidBody`) to `TypeInfo`. `seal()` after plugin startup makes reads lock-free. Hot reload builds a new registry, runs migrations, then swaps.
+4. **`TypeInfo`**: struct, tuple struct, enum, list, map, primitive, opaque. Each field has a stable `field_id: u16` assigned by declaration order in v1 and never reused after removal (the id is stored in the derive, not recomputed from the live order).
+5. **`FieldAttr`**: `range`, `unit` (`"m"`, `"s"`, `"rad"`, `"kg"`), `EditorHint` (slider, colour, euler degrees, asset picker, multiline), default literal. Unknown attributes are kept as `Attr { name, value }` so `#[replicated(...)]` and `#[net(...)]` round-trip without this crate parsing them.
+6. **Binary format (`MERF`)**: little-endian, packed, versioned, prefixed by the type's schema hash. POD structs marked `#[reflect(plain)]` memcpy. Others write a presence bitset keyed by `field_id`.
+7. **Text adapters**: RON for assets and golden files (diff-friendly), JSON for agents and MCP. Both go through `Value`, not through a second derive. `Serializer` and `Deserializer` are the traits those adapters implement.
+8. **`Migration`**: a function from version N to N+1 on `Value`. Loading version N applies the chain up to current. A missing step is a hard error. Adding a field with a default needs no migration; removing or renaming does.
+9. **`CVar<T>`**: typed, ranged, with a restart flag. `#[cvar(name = "kernel.tick_rate", default = 60)]` on a static. Math cvars (`math.strict`, `math.assert_fp_env`) are registered by hand in this crate and call `det::set_strict` / the assert flag. Memory cvars are not registered here.
+10. **`Patch`**: a list of ops (`Set`, `Insert`, `Remove`, `Replace`) addressed by field id or list index. `diff(a, b)` and `apply`. Inverse patches for undo. Apply validates against `FieldAttr` ranges and returns `ReflectError` on a bad value; it does not panic.
+11. **`SchemaExport`**: JSON Schema 2020-12. `$id` is `mer://schema/<type_name>/<version>`. Numeric fields emit `minimum`/`maximum` from `range` and `x-mer-unit` from `unit`. Editor hints are `x-mer-hint`. This is the contract [engine-mcp](../ai-tooling/engine-mcp.md) asked for.
+12. **`Value`**: a owned JSON-like tree (`Null`, `Bool`, `I64`, `U64`, `F64`, `String`, `Array`, `Map`, `Enum { variant, payload }`) used by migrations, patches and the agent surface. Not used on the replication hot path.
+13. **Schema hash**: blake3 (first 8 bytes) of the canonical type description (name, version, field ids, field type names, attr names). ECS snapshots and replication already store a hash; both should use this one.
+14. **Registry dump**: `registry.json` emitted by `xtask schema` and served to agents. One file per crate plus a merged file.
+15. **Opaque handles**: `Entity`, `AssetId`, `AssetRef<T>` reflect as strings or `u128` newtypes with an `x-mer-hint` of `entity` or `asset`, not as the pointed-to object.
+16. **Agent commands**: list types, export one schema, diff two values, validate a patch. Listed in Agent surface.
+
+## How it works
+
+### Registration and seal
+
+```mermaid
+flowchart TD
+    D["#[derive(Reflect)] + #[cvar]"] --> REG[inventory of registration fns]
+    BOOT[plugin startup] --> REG
+    REG --> TR[TypeRegistry unsealed]
+    MATH[hand-written math Reflect + math.* cvars] --> TR
+    TR --> SEAL[seal: freeze, build schema hashes]
+    SEAL --> READ[lock-free reads: serialize, schema, inspector]
+    HOT[hot reload of a dylib] --> NEXT[build next registry]
+    NEXT --> MIG[migrate open Values and cvars]
+    MIG --> SWAP[swap Arc, drop old]
+```
+
+Registration uses a distributed slice (`inventory` or `linkme`; see Open-source starting points).
+Order is sorted by type name before seal so the registry dump is deterministic. After `seal()`,
+field lookup is a binary search on `field_id` inside a static `TypeInfo`. Hot reload is the only
+later writer: it takes a mutex, builds the next registry, migrates, and publishes a new `Arc`.
+Readers hold the `Arc` they loaded; they never see a torn `TypeInfo`.
+
+### Binary layout
+
+```text
+MERF
+  magic:        b"MERF"            4
+  format:       u16                (1 in v1)
+  type_version: u16
+  schema_hash:  u64                blake3 prefix of canonical TypeInfo
+  body:         ...
+struct body:
+  presence:     bitset, one bit per field_id that exists in this version, packed
+  fields:       in ascending field_id order, only the present ones
+    primitive:  little-endian, packed (f64 = 8, bool = 1, no padding)
+    string:     u32 byte length + utf-8
+    list:       u32 count + elements
+    nested:     a full MERF body (so a nested type can migrate on its own)
+plain struct (#[reflect(plain)]):
+  each field written little-endian, packed, no padding bytes
+  legal only when a const assert says size_of::<T>() equals the packed size
+  (so the Rust layout has no padding and is little-endian). No whole-struct memcpy.
+```
+
+`#[reflect(plain)]` is the fast path for math types and other POD. A layout change bumps
+`type_version` and is not plain-compatible; the loader rejects a hash mismatch rather than
+memcpying the wrong bytes. Non-plain bodies are what migrations edit, after a decode to `Value`.
+
+### Versioning
+
+Each `TypeInfo` carries `version: u16`, starting at 1. The derive stores it as
+`#[reflect(version = N)]`. Rules, enforced by a unit test over the registry:
+
+- New field with `#[reflect(default = ...)]`: version bump optional; old bytes load with the default because the presence bit is clear.
+- Removed field: version bump required, plus a migration that drops the old id. Unknown field ids in an older file are kept until that migration runs.
+- Renamed field: same id, new name, no migration. The id is the contract.
+- Changed meaning: new id, migration from the old id, version bump.
+
+A file whose `type_version` is newer than the binary fails with `ReflectError::FutureVersion`.
+There is no silent skip.
+
+### Patch and undo
+
+`diff` walks two `Value`s and emits the smallest op list (a replaced struct is a list of field
+sets, not a whole-value replace, unless more than half the fields changed). `apply` checks
+ranges and enum variant names against `TypeInfo` before writing. Collaboration and the editor
+store the forward patch and its inverse. This crate does not know about transactions; it only
+makes patches that commute when they touch disjoint paths, and it documents that overlapping
+paths do not commute.
+
+### Cvars
+
+A cvar is a `Reflect` value plus metadata: name, default, range, `restart: bool`, and an
+optional setter. The kernel's `kernel.*` cvars are ordinary `#[cvar]` statics in the kernel
+crate, which is why the kernel's doc asks for a kernel → reflect edge. Math cannot take that
+edge. This crate registers `math.strict` and `math.assert_fp_env` with setters that call the
+functions math already exposes. Diagnostics registers `mem.*` the same way against memory's
+setters; duplicating them here would split ownership, so we do not.
+
+Set rejects out-of-range values and, when `restart` is set, records `CVarChange::PendingRestart`
+instead of mutating the live value. The agent surface and the editor both go through `CVar::set`.
+
+### What is deliberately slow
+
+The `Value` path allocates. It is for tools, load, undo and agents. Per-tick replication must
+not call `Reflect::as_value` on every component; replication generates codecs from `TypeInfo`
+at startup (their doc) and then writes bits directly. A debug counter
+`mer.reflect.value_encodes` makes accidental hot-path use visible. We register that counter
+with [diagnostics](diagnostics.md); we do not own the registry.
+
+## Public API sketch
+
+Signatures only. These names are canonical.
+
+```rust
+// ---------- Trait ----------
+pub trait Reflect: Send + Sync + 'static {
+    fn type_info() -> &'static TypeInfo where Self: Sized;
+    fn reflect_type(&self) -> &'static TypeInfo;
+    fn as_value(&self) -> Value;
+    fn apply_patch(&mut self, patch: &Patch) -> Result<(), ReflectError>;
+}
+
+// ---------- Registry ----------
+pub struct TypeRegistry { /* Arc swap, name map */ }
+impl TypeRegistry {
+    pub fn global() -> &'static TypeRegistry;
+    pub fn register(&mut self, info: &'static TypeInfo);
+    pub fn seal(&mut self);
+    pub fn get(&self, type_name: &str) -> Option<&'static TypeInfo>;
+    pub fn by_hash(&self, schema_hash: u64) -> Option<&'static TypeInfo>;
+    pub fn iter(&self) -> impl Iterator<Item = &'static TypeInfo>;
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeInfo {
+    pub type_name: &'static str,         // mer_physics::RigidBody
+    pub version: u16,
+    pub schema_hash: u64,
+    pub kind: TypeKind,
+    pub attrs: &'static [Attr],          // opaque, includes replicated/net if present
+}
+
+pub enum TypeKind {
+    Primitive(PrimitiveKind),            // Bool, I32, I64, U32, U64, F32, F64, String
+    Struct { fields: &'static [FieldInfo], plain: bool },
+    Enum { variants: &'static [VariantInfo] },
+    List { element: &'static TypeInfo },
+    Map { key: &'static TypeInfo, value: &'static TypeInfo },
+    Opaque { hint: OpaqueHint },         // Entity, AssetId, AssetRef
+}
+
+pub struct FieldInfo {
+    pub name: &'static str,
+    pub id: u16,                         // stable, never reused
+    pub type_name: &'static str,
+    pub attr: FieldAttr,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FieldAttr {
+    pub range: Option<(f64, f64)>,
+    pub unit: Option<&'static str>,
+    pub hint: EditorHint,                // None, Slider, Color, EulerDegrees, Asset, Multiline
+    pub default_literal: Option<&'static str>,
+    pub extra: &'static [Attr],          // raw #[net] / #[replicated] field attrs
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Attr { pub name: &'static str, pub value: &'static str }
+
+// ---------- Value, patch, migration ----------
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Null, Bool(bool), I64(i64), U64(u64), F64(f64), String(String),
+    Array(Vec<Value>), Map(Vec<(String, Value)>),
+    Enum { variant: String, payload: Box<Value> },
+}
+
+#[derive(Clone, Debug)]
+pub struct Patch { pub type_name: &'static str, pub ops: Vec<PatchOp> }
+pub enum PatchOp {
+    Set { path: Path, value: Value },
+    Insert { path: Path, index: usize, value: Value },
+    Remove { path: Path, index: usize },
+    Replace { path: Path, value: Value },
+}
+pub struct Path { pub segments: SmallVec<[PathSeg; 4]> } // Field(u16) or Index(u32)
+
+impl Patch {
+    pub fn diff(before: &Value, after: &Value, ty: &TypeInfo) -> Patch;
+    pub fn apply(&self, value: &mut Value, ty: &TypeInfo) -> Result<(), ReflectError>;
+    pub fn inverse(&self) -> Patch;
+}
+
+pub struct Migration {
+    pub type_name: &'static str,
+    pub from: u16,
+    pub to: u16,
+    pub apply: fn(&mut Value) -> Result<(), ReflectError>,
+}
+impl Migration {
+    pub fn register(self);
+    /// Decode body, run the chain, re-encode. Errors if a step is missing.
+    pub fn migrate(type_name: &str, from: u16, value: &mut Value) -> Result<(), ReflectError>;
+}
+
+// ---------- Codecs ----------
+pub trait Serializer {
+    fn serialize(value: &dyn Reflect, out: &mut Vec<u8>) -> Result<(), ReflectError>;
+}
+pub trait Deserializer {
+    fn deserialize(ty: &TypeInfo, bytes: &[u8]) -> Result<Value, ReflectError>;
+}
+
+pub struct MerfBinary;   // implements Serializer + Deserializer; the fast path
+pub struct RonText;
+pub struct JsonText;
+
+impl MerfBinary {
+    /// Plain types only. Returns Err(NotPlain) otherwise so callers do not pretend.
+    pub fn write_plain<T: Reflect + Copy>(value: &T, out: &mut Vec<u8>) -> Result<(), ReflectError>;
+}
+
+// ---------- Schema ----------
+pub struct SchemaExport;
+impl SchemaExport {
+    /// JSON Schema 2020-12. `$id` = mer://schema/<type_name>/<version>.
+    /// `minimum`/`maximum` from FieldAttr.range, `x-mer-unit`, `x-mer-hint`.
+    pub fn json_schema(type_name: &str) -> Result<String, ReflectError>;
+    pub fn write_registry(path: &Path) -> Result<(), ReflectError>;
+}
+
+// ---------- Cvars ----------
+pub struct CVar<T: Reflect + Clone> { /* name, current, default, range, restart, setter */ }
+impl<T: Reflect + Clone> CVar<T> {
+    pub fn get(&self) -> T;
+    pub fn set(&self, value: T) -> Result<CVarChange, ReflectError>;
+    pub fn name(&self) -> &'static str;
+}
+pub enum CVarChange { Applied, PendingRestart }
+
+/// `#[cvar(name = "kernel.tick_rate", default = 60, range = 10.0..=240.0, restart)]`
+/// on a `static`.
+pub struct CVarRegistry;
+impl CVarRegistry {
+    pub fn get(name: &str) -> Option<CVarRef>;     // type-erased
+    pub fn set_value(name: &str, value: &Value) -> Result<CVarChange, ReflectError>;
+    pub fn list() -> Vec<CVarDesc>;
+}
+pub struct CVarDesc { pub name: &'static str, pub type_name: &'static str, pub restart: bool, pub pending: bool }
+
+#[derive(thiserror::Error, Debug)]
+pub enum ReflectError {
+    #[error("unknown type {0}")]
+    UnknownType(String),
+    #[error("schema hash mismatch for {type_name}")]
+    HashMismatch { type_name: String },
+    #[error("{type_name} version {found} is newer than {supported}")]
+    FutureVersion { type_name: String, found: u16, supported: u16 },
+    #[error("no migration {type_name} {from} -> {to}")]
+    MissingMigration { type_name: String, from: u16, to: u16 },
+    #[error("value out of range for {field}: {value}")]
+    OutOfRange { field: String, value: String },
+    #[error("type {0} is not #[reflect(plain)]")]
+    NotPlain(&'static str),
+    #[error("{0}")]
+    Message(String),
+}
+```
+
+Math types (`Vec3`, `Quat`, `WorldPos`, `Transform`, `DAabb`, and the rest of the math public
+surface) implement `Reflect` in this crate. Their text form is the RON tuples the math doc
+specifies. `Entity` and `AssetId` stay opaque: the impls live next to those types' crates
+(`mer_ecs`, `mer_asset_db`), which already depend on us.
+
+## Data formats and schemas
+
+- **Canonical type description** (the bytes we hash): UTF-8, sorted, `name\nversion\n` then lines `id name type_name attr_name=value` in `field_id` order. `schema_hash` is the first 8 bytes of blake3, little-endian. The same hash is what ECS snapshots and the replication registry must store.
+- **MERF**: as in How it works. Magic `MERF`, format `1`, then `type_version`, `schema_hash`, body. Nested values are complete MERF blobs so a nested migration does not require the parent to know the inner layout.
+- **RON**: human-editable assets and golden files. Structs are named maps (`(field: value)`), enums are `Variant(payload)`, floats print with enough digits to round-trip (`f64` via the math doc's 17 significant digits for `WorldPos`).
+- **JSON**: agent and MCP payloads. Field names, not field ids. Enums are `{"variant": "...", "payload": ...}`. Numbers that do not fit `i64`/`u64` exactly are strings (`"u128"` for `AssetId`).
+- **JSON Schema 2020-12**: `$schema` set, `$id` = `mer://schema/<type_name>/<version>`, `additionalProperties: false` on structs. Ranges become `minimum`/`maximum`. Units become `x-mer-unit`. Hints become `x-mer-hint`. Opaque handles become `{type: string, x-mer-hint: entity|asset}`.
+- **Patch JSON**: `{type, ops: [{op, path, value?}]}` where `path` is `/field_name/0/...` (names, not ids) so agents can write patches without the binary field table. Apply resolves names through `TypeInfo`.
+- **Migration modules**: a `migrations/<type_name>.rs` file per historical step, registered at startup. They are code, not data, and they are human-reviewed.
+- **Cvar file** (`cvars.ron`, user config, written by the editor): `{name: value}` for non-default cvars only. Restart-pending values are stored but not applied until the next boot; the file records `"pending": true` beside them.
+
+**CVars this crate registers for other crates**
+
+| CVar | Default | Notes |
+|---|---|---|
+| `math.strict` | false | Calls `det::set_strict`. Forced on in deterministic sessions by the kernel, not by us |
+| `math.assert_fp_env` | true in debug | Math's own flag; we only expose it |
+
+Kernel, ECS and every higher crate register their own `#[cvar]` statics. Memory's `mem.*` table is registered by [diagnostics](diagnostics.md). This crate's own cvars:
+
+| CVar | Default | Notes |
+|---|---|---|
+| `reflect.trace_value_encodes` | false | When true, counts `as_value` calls into `mer.reflect.value_encodes` |
+| `reflect.reject_unknown_fields` | true | RON/JSON load fails on a field not in `TypeInfo` |
+
+## Integration points
+
+| Module | Reflection consumes | Reflection provides |
+|---|---|---|
+| [memory](memory.md) | `MemTag::Reflect`, short-lived `Arena` for decode scratch | Nothing memory calls; memory stays below us |
+| [math](math.md) | `det::set_strict` and the assert flag, as cvar setters | `Reflect` for every math type; `math.*` cvars |
+| [diagnostics](diagnostics.md) | `Metrics::key` for `mer.reflect.value_encodes` | `Reflect` on `CrashReport` / `BudgetAlert`; `CVar` so diagnostics can mirror `mem.*` |
+| [runtime-kernel](runtime-kernel.md) | — | `#[cvar]` and `Reflect` for `TickClock`, `FrameTime`, `LatencyMarker`. Kernel → reflect is the kernel doc's request; we do not depend on the kernel |
+| [ecs](ecs.md) | — | `TypeInfo`, `Patch`, MERF. ECS maps `ComponentId` both ways and stores `schema_hash` in snapshots |
+| [asset-pipeline](../assets/asset-pipeline.md), [asset-database](../assets/asset-database.md) | — | RON load/save, MERF for cooked metadata, `AssetRef` hint |
+| [replication](../networking/replication.md) | — | Opaque `Attr` storage for `#[replicated]` / `#[net]`, schema hash, field ids. We do not interpret them |
+| [scripting](../gameplay/scripting.md) | — | Registry re-seal on dylib reload; `ScriptApi` generation reads `TypeInfo` |
+| [editor-shell](../editor/editor-shell.md) | — | Schema and `Patch` for the inspector and undo |
+| [collaboration](../editor/collaboration.md) | — | `Patch` as the operation payload |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` under `tools` | `SchemaExport` (the `$id`, `minimum`, `maximum`, `x-mer-unit` contract) and `reflect.*` commands |
+| [verification](../ai-tooling/verification.md) | — | Canonical dumps for golden schema tests; migration fuzz target |
+
+**Interface requests**
+
+- **Math cvars and `Reflect` impls**: [math](math.md) asks us to host both, because math has no dependencies. Accepted. Impls and the two cvars live in this crate.
+- **Kernel → reflect**: [runtime-kernel](runtime-kernel.md) asks to depend on us for `#[cvar]`. Accepted from this side. We will not take a dependency back.
+- **Memory cvars stay in diagnostics**: [memory](memory.md) explicitly assigns mirrors to diagnostics and rejects a memory → reflection edge. We do not also register `mem.*`. If both crates did, the second registration would fail.
+- **Schema shape**: [engine-mcp](../ai-tooling/engine-mcp.md) requires JSON Schema 2020-12, stable `$id`, `x-mer-unit`, `minimum`/`maximum`. `SchemaExport` does that.
+- **Replication attributes**: [replication](../networking/replication.md) says field-level `#[net]` is read through us, while the `#[replicated]` macro stays in `mer_replication_macros`. We store opaque `Attr`s. We do not define `Replicated`, `ReplicationRegistry`, or `#[rpc]`.
+- **`AgentSurface` for a crate below L6**: same `mer_agent_surface` + `tools` exception engine-mcp requested. No dependency on `mer_engine_mcp`.
+
+## Performance budgets
+
+Measured on the console-baseline reference (README §2.1). Reflection is not on the per-tick
+simulation critical path. The budgets below exist so a "convenient" `as_value` in a system
+fails CI, and so asset load and editor edits stay interactive.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Registry lookup by name after seal | ≤ 30 ns | 80 ns | `bench_lookup` |
+| `write_plain` of a 64 B POD | ≤ 5 ns | 15 ns | `bench_plain` (memcpy-class) |
+| MERF encode, 256 B struct, non-plain | ≤ 80 ns | 200 ns | `bench_merf_struct` |
+| MERF decode, same, to `Value` | ≤ 200 ns | 500 ns | `bench_merf_decode` |
+| JSON Schema export, one 32-field struct | ≤ 0.05 ms | 0.2 ms | `bench_schema` |
+| Full registry dump, 2,000 types | ≤ 20 ms | 50 ms | `bench_dump` |
+| `Patch::diff` + `apply`, 32-field struct, 1 field changed | ≤ 1 µs | 3 µs | `bench_patch` |
+| Cvar set, ranged `f32` | ≤ 50 ns | 150 ns | `bench_cvar` |
+| `as_value` calls during a 60 Hz gameplay frame | 0 | 0 | counter `mer.reflect.value_encodes`, perf gate |
+| Registry memory, 2,000 types | ≤ 4 MB | 8 MB | `MemTag::Reflect` |
+
+Engine context: save/load and cook may use the `Value` path freely. A 60 Hz server tick
+(README §2.4, ≤ 12 ms at 150 players in P6/P7) must not. Replication's generated codecs are
+outside this table on purpose.
+
+## Open-source starting points
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `serde` | 1.x (verify at implementation time) | 1 | Bootstrap RON/JSON adapters in P1, behind `Serializer`/`Deserializer` | Derive macros duplicate our `Reflect` derive if both are required; runtime format is not versioned | v1 may implement the text adapters with `serde` internally. Public API does not expose `Serialize`. v2 deletes the internal use once `Value` ↔ RON/JSON is hand-written. Why: two derives drift, and agents should see one schema |
+| `ron` | 0.8.x or later 0.x | 1 | Text assets and golden files | Error messages are adequate; no schema | Keep as the RON parser even after serde leaves, or replace with a small parser if its API forces serde types into ours |
+| `serde_json` | 1.x | 1 | Agent JSON and schema documents | DOM allocates, which is fine off the tick | Keep for JSON text. Not the binary path |
+| `inventory` or `linkme` | latest stable | 0 | Distributed `Reflect` registration | Linker-dependent; must be tested on every platform | Keep. If a console linker cannot see the slice, registration falls back to an explicit plugin list (slower builds, still correct) |
+| `blake3` | 1.x | 0 | `schema_hash` | — | Keep. Same algorithm as `ContentHash` |
+| `bevy_reflect` | latest 0.x | Reference | Ideas for field access and "from reflect" | Tied to Bevy's type registry and not versioned the way saves need | Do not wrap. Our migration and field-id rules are the product |
+| `jsonschema` | latest stable | 0 | Validate our own exporter's output in tests | Test-only | Keep in dev-dependencies |
+
+Licences: MIT or Apache-2.0. No GPL. `serde` stays an implementation detail so a later removal does not touch callers.
+
+## Everything needed to be fully operational
+
+- **Macro crate** `mer_reflect_macros` with diagnostics that name the field and the attribute that failed.
+- **Math impls** for the full math public surface, including `QuantizedQuat` and `WorldPos`, matching the math doc's text forms.
+- **Registration** that runs before any world is created, and a `seal` called by the kernel at the end of plugin startup (the kernel calls us; we do not call the kernel).
+- **`xtask schema`**: writes `registry.json` and per-type schema files, diffs them in CI.
+- **Migration review rule**: a version bump without a new `Migration` or a `default` on every new field fails CI.
+- **Editor**: inspector generated from `TypeInfo` (widget work is [editor-shell](../editor/editor-shell.md)); cvar panel from `CVarRegistry::list`.
+- **Hot reload**: [scripting](../gameplay/scripting.md) calls the re-seal path and refuses the reload when `MissingMigration` is returned.
+- **Docs**: rustdoc plus `AGENT.md` stating field-id stability and the "no `as_value` on the tick" rule.
+- **CI**: schema golden, migration chain tests, plain-layout assertions, `forbid(unsafe_code)`.
+
+### Definition of done (v1, P1)
+
+- [ ] Derive, registry, seal, MERF, RON, JSON, cvars, and schema export work for structs, enums, lists and the math types.
+- [ ] A type can gain a field with a default and still load P1-era bytes.
+- [ ] A removed field without a migration fails the load with `MissingMigration`.
+- [ ] `SchemaExport` output validates as JSON Schema 2020-12 and contains `$id`, `minimum`, `maximum`, `x-mer-unit`.
+- [ ] `as_value` count during the P1 arcade frame is 0.
+- [ ] No `serde` type in the public API.
+- [ ] `#![forbid(unsafe_code)]`.
+
+v2 (P4) adds the in-house text codecs, patch inverse used by the editor undo stack, and hot-reload re-seal. v3 (P7) adds stable cross-crate schema packages for mods (WASM sees the same `$id`s) and compile-fail tests that block a field-id reuse.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Round-trip MERF, RON and JSON for every math type and a fixture struct/enum/list | Byte-identical MERF; value-identical text |
+| Unit | Presence bits: missing field loads the default; unknown id without migration errors | Both directions |
+| Unit | `#[reflect(plain)]` size and align match the Rust type via `const` asserts | Compile-time |
+| Property | Random `Value`s that match a `TypeInfo` survive encode → decode → encode | 10k cases; second encode equals the first |
+| Property | `Patch::diff` then `apply` on a copy equals the target; `inverse` restores the source | 10k cases |
+| Migration | Fixture chain v1 → v2 → v3 for one renamed-meaning type | Final value matches the hand-written expectation |
+| Schema | Exported schema validates against the meta-schema; `$id` stable across two processes | Golden file |
+| Negative | Out-of-range cvar set, future version, hash mismatch, unknown RON field | The four `ReflectError` variants, no panic |
+| Perf | Table above | Hard limits block merge |
+| Lint | Gameplay frame records zero `as_value` | Counter gate in the P1 game test |
+| Fuzz | MERF and JSON decoders | 1 CPU-hour per night, zero crashes |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **Types and errors**: `TypeInfo`, `Value`, `ReflectError`, empty registry. Gate: compiles, `forbid(unsafe_code)`.
+2. **Derive for structs and enums**, primitives, `Option`, `Vec`. Gate: registry dump stable across two links.
+3. **MERF encode/decode** including presence bits and plain memcpy. Gate: round-trip and hash-mismatch tests.
+4. **RON and JSON adapters** via `Value` (serde allowed internally). Gate: golden files.
+5. **Migrations**. Gate: the v1→v3 fixture.
+6. **Cvars**, including the two math setters. Gate: range rejection and pending-restart.
+7. **`SchemaExport`**. Gate: meta-schema validation and the `$id` golden.
+8. **`Patch`**. Gate: property test.
+9. **Math `Reflect` impls**. Context: math doc's text forms and layouts. Gate: size asserts and RON golden for `WorldPos`.
+10. **Hot-reload re-seal** (with scripting, P2+). Gate: reload a dylib that adds a defaulted field.
+
+### Context to give agents
+
+This doc's How it works and API sketch, the math layout table, and `AGENT.md`. For task 9, the
+math doc's serialisation section verbatim. Do not give them the replication spec as a reason to
+parse `#[replicated]` here.
+
+### Invariants to put in every prompt
+
+1. Field ids are stable and never reused. Renames keep the id.
+2. A missing migration is a hard error. Do not drop unknown fields silently.
+3. `#[reflect(plain)]` is only legal when a `const` assert says the bytes match the Rust layout.
+4. No `serde` type in the public API.
+5. `as_value` is not for per-tick code.
+6. Do not interpret `#[replicated]` or `#[net]`. Store them as `Attr`.
+7. `#![forbid(unsafe_code)]`.
+
+### Known traps for agents
+
+- Hashing the Rust memory layout instead of the canonical text description, so a field rename changes the hash.
+- Using declaration order as the id after a field is removed, which reassigns every later id.
+- Implementing `Reflect` for `Entity` inside this crate (it does not depend on ECS). Leave the impl in `mer_ecs`.
+- Calling `as_value` inside a benchmark to "make the test easier" and disabling the counter gate.
+- Registering `mem.*` here as well as in diagnostics.
+
+### Human review required
+
+Migration code, any change to the canonical hash input, the public `Reflect` trait, and the
+decision to drop serde. Field-id reuse is a breaking change and needs a human even if CI is red.
+
+## Agent surface
+
+Registered under `reflect.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Reads need
+`reflect.read`. `reflect.apply` and `reflect.set_cvar` need `reflect.write` and are audited.
+Applying a patch to a live component is not this command; that is `ecs.set`, which calls
+`apply_patch` on the component.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `reflect.list_types` | `{prefix?}` | `[{type_name, version, schema_hash}]` | None |
+| `reflect.schema` | `{type_name}` | JSON Schema document | None |
+| `reflect.type_info` | `{type_name}` | `TypeInfo` as JSON | None |
+| `reflect.diff` | `{type_name, before, after}` | `Patch` JSON | None |
+| `reflect.validate` | `{type_name, value}` | `{ok}` or `ReflectError` | None |
+| `reflect.migrate` | `{type_name, from, value}` | migrated `Value` | None (does not touch live data) |
+| `reflect.list_cvars` | `{prefix?}` | `[CVarDesc + current]` | None |
+| `reflect.set_cvar` | `{name, value}` | `{applied \| pending_restart}` | Sets the cvar or marks it pending |
+
+Invariants exposed as `reflect.invariants`: the seven items above.
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P1–P2 | Derive, MERF, RON/JSON via serde internally, cvars, schema export, math impls | Editor undo needs patches; serde types are leaking into compile times |
+| v1.x | P3 | Opaque `Attr` path confirmed against `#[replicated]` / `#[net]` fixtures from the replication crate | Large-world saves need hot-reload migrations and faster dumps |
+| v2 | P4 | In-house text codecs, `Patch` inverse, registry re-seal on hot reload | Modding needs a stable schema package outside the engine binary |
+| v3 | P5–P7 | Schema packages with stable `$id`s for WASM mods, compile-fail tests for field-id reuse, optional code-generated codecs consumed by replication | — (10-year target) |
+
+Roadmap: v1 at P1, editor hints at P2 (that is `EditorHint` on `FieldAttr`), replication
+attributes at P3 (opaque `Attr`s, not a second parser), v2 at P4, v3 at P7.
+
+## Risks and open questions
+
+- **Two sources of schema.** If replication grows its own field list, agents will see two answers. Mitigation: replication's registry is a view over `TypeInfo::attrs`, tested by a fixture that fails when the attr is dropped.
+- **Serde on the way out.** v1's internal serde can leak into public bounds if an agent "simplifies" a signature. Mitigation: a lint denies `serde` in the public rustdoc, and review of the public trait.
+- **Linker registration on consoles.** `inventory`/`linkme` may not see the slice. Mitigation: explicit registration list as a tested fallback before P6 console work.
+- **Hash stability vs rustfmt.** The canonical description is generated, not hand-formatted. Mitigation: the golden `registry.json` is what CI diffs, and the hash input is a single function with a unit test.
+- **`f64` in JSON.** Agents and JSON both mishandle large integer ids. Mitigation: `AssetId` and `Entity` are strings in JSON, documented in the schema `x-mer-hint`.
+- **Open question**: should `#[reflect(plain)]` types skip the per-field presence bitset forever, or only in v1? Current lean: plain means "no migration other than a version bump that rejects old bytes". Anything that needs a defaulted new field cannot be plain.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| REFL-D1 | Stable `field_id`, not declaration order, as the on-disk key | Renames and reorders must not break saves | Positional fields (fragile); names only (larger, slower) |
+| REFL-D2 | Schema hash over a canonical text form | Same hash on every platform and every rustc | Hashing Rust's memory layout |
+| REFL-D3 | Missing migration is a hard error | Silent drops have shipped corrupted saves in every engine that allowed them | Default-on-unknown |
+| REFL-D4 | `Value` path is off the tick | Allocation and indirect calls do not belong in a 60–128 Hz server | Reflect-walking every replicated component |
+| REFL-D5 | Opaque storage for replication attributes | `#[replicated]` is owned by `mer_replication`; interpreting it here would fork the protocol | Parsing net attributes in this crate |
+| REFL-D6 | Math impls and `math.*` cvars live here; `mem.*` does not | Math asked us to host them. Memory asked diagnostics, and a second registrar would conflict | Registering both in this crate |
+| REFL-D7 | JSON Schema 2020-12 with `x-mer-unit` | The engine-mcp doc already requires this shape | A custom schema language |
+| REFL-D8 | Serde is internal in v1 and not in the public API | P1 text formats are free; a public serde bound becomes permanent | `#[derive(Serialize)]` as the engine's reflection |
+| REFL-D9 | `#![forbid(unsafe_code)]`; plain types are field copies plus a size assert | A generic whole-struct memcpy needs `unsafe`, and this crate is not on the README allowlist | `unsafe` transmute of `&T` to bytes; a `bytemuck` dependency for the same thing |
+| REFL-D10 | One process-wide registry, sealed | ECS already decided component ids are process-wide; types must match | Per-world registries |
+

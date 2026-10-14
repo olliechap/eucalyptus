@@ -1,0 +1,615 @@
+# Geometry (`mer_geometry`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Claude Opus 5.5 (high) |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | rendering |
+| Layer | L3 World and systems |
+| Crate(s) | `mer_geometry` (runtime: GPU scene geometry, culling, rasterisation, streaming), `mer_geometry_build` (cook-time cluster builder, registered as an asset-pipeline processor; feature `tools`) |
+| Depends on | [renderer](renderer.md), [rhi](rhi.md), [asset-pipeline](../assets/asset-pipeline.md), [io-streaming](../assets/io-streaming.md), [asset-database](../assets/asset-database.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)) |
+| Used by | [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md) (shadow views, RT BLAS inputs), [terrain-foliage](../world/terrain-foliage.md), [destruction](../simulation/destruction.md) (fractured mesh swap via trait), [world-partition](../world/world-partition.md) (HLOD meshes), [vfx](vfx.md) (mesh particles), [world-editor](../editor/world-editor.md) |
+| Phase first needed | P2 (v1 meshlets + GPU culling), v2 virtualised geometry by P4, v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+Geometry makes the cost of drawing the world proportional to the pixels on screen rather than to
+the triangles and objects in it. It owns **virtualised geometry** (Nanite-class): meshes are cooked
+into a hierarchy of triangle clusters with error bounds, streamed in fixed-size pages, selected per
+view at the LOD where error is below one pixel, culled on the GPU against the frustum and a
+hierarchical depth buffer, and rasterised into the renderer's visibility buffer by either the
+hardware rasteriser (large triangles) or a compute software rasteriser (micro-triangles). It also
+owns the instancing path for millions of objects, the skinned/deforming mesh path, and imposters
+for the farthest LOD.
+
+**In scope**
+
+- Cook-time cluster/meshlet build (`MeshletProcessor` registered with [asset-pipeline](../assets/asset-pipeline.md)): clustering, cluster-group simplification DAG, error metrics, bounds, page packing, compression.
+- Runtime geometry registry: `GeometryId` allocation in the renderer's registry, cluster-hierarchy residency, `GeometryPageTable`.
+- GPU-driven culling (`CullingPass`): instance → cluster-hierarchy traversal → cluster culling, frustum and two-pass HZB occlusion, per view (main, shadow, probe).
+- Rasterisation into the visibility buffer: hardware path (mesh shaders or compute-expanded indirect draws) and software rasteriser for clusters with small triangles.
+- Geometry streaming: page requests from GPU feedback, priorities and deadlines, eviction.
+- Instancing for millions of static objects (via renderer GPU scene compact instances) and per-instance cull data (`InstanceCullData`).
+- Skinned and deforming meshes: GPU skinning, blendshapes (morph targets), per-frame deformed position buffers, dynamic cluster bounds.
+- Imposters (octahedral) for far LOD of props, trees and buildings; HLOD mesh rendering for [world-partition](../world/world-partition.md).
+- Masked (alpha-tested) and two-sided geometry handling; world-position-offset (vertex animation) support with bounded displacement.
+- BLAS inputs for ray tracing ([lighting-gi](lighting-gi.md) builds and owns its RT scene policy; geometry provides fallback-LOD meshes).
+
+**Out of scope (owned elsewhere)**
+
+- Material evaluation and shading of visibility-buffer pixels: [materials-shaders](materials-shaders.md).
+- Render graph, GPU scene storage, views, material binning: [renderer](renderer.md).
+- Skin/hair/eye shading, strand rendering, crowd animation textures: [character-rendering](character-rendering.md) (it uses this crate's skinning and cluster paths).
+- Pose computation: [animation](../simulation/animation.md). Fracture authoring and simulation: [destruction](../simulation/destruction.md).
+- Terrain heightfield LOD and foliage placement rules: [terrain-foliage](../world/terrain-foliage.md) (foliage instances render through this crate).
+- Shadow algorithms (VSM page allocation): [lighting-gi](lighting-gi.md) (it asks this crate to cull and rasterise into its pages).
+
+## What to build
+
+1. **Cluster builder (`mer_geometry_build`)**: split meshes into clusters of ≤ 128 triangles / ≤ 128 vertices with good spatial locality (meshoptimizer-class meshlet building + graph partitioning).
+2. **Cluster DAG builder**: repeatedly group adjacent clusters (graph partitioning into groups of 8–32), lock group boundaries, simplify each group to half its triangles (quadric error metric with attribute weights), re-split into clusters; record parent/child error so any LOD cut is crack-free.
+3. **Error and bounds**: per cluster a bounding sphere, normal cone and monotonic error (`max(self, children)`) in object space; per group a bounding sphere for hierarchy culling.
+4. **Hierarchy (BVH over cluster groups)**: 8-wide BVH for traversal on the GPU; nodes carry bounds and max error of the subtree.
+5. **Page packing**: pack clusters into fixed 128 KB streaming pages (root page always resident ≤ 16 KB per mesh), in DAG order so coarse LODs share few pages.
+6. **Vertex compression**: positions quantised to a per-mesh grid (default 1/16 mm to 1 mm adaptive by mesh size), octahedral normals/tangents (2×16 bits), UVs quantised per cluster; index data as 8-bit local indices; optional strip encoding.
+7. **`ClusterMesh` asset**: the cooked form (hierarchy, pages, metadata, fallback low-poly mesh for RT and physics proxies), versioned and registered in [asset-database](../assets/asset-database.md).
+8. **Geometry registry**: allocates `GeometryId` in the renderer registry; uploads hierarchy and root pages; tracks resident pages per mesh.
+9. **`GeometryPageTable`**: GPU-visible table mapping `(mesh, page)` → physical page slot in a geometry pool buffer (default 1.5 GB); LRU eviction, residency counters.
+10. **Streaming feedback**: culling writes requested non-resident pages (with screen-space error priority) into a feedback buffer; CPU reads at N−2, deduplicates, issues `IoRequest`s with `Deadline`s; fallback renders the coarsest resident parent.
+11. **Instance culling (`InstanceCullData`)**: per-instance bounds, LOD bias, cull flags, distance range; frustum + HZB test per view in a compute pass over all GPU-scene instances (or over the per-cell visible list).
+12. **Persistent-thread hierarchy traversal**: a compute pass that walks BVH nodes with a work queue in shared/global memory, emits clusters whose error projects to < 1 pixel (configurable) and whose parent's does not.
+13. **Two-pass occlusion culling (`CullingPass`)**: pass 1 tests against previous-frame HZB reprojected, draws visible clusters, builds new HZB; pass 2 re-tests pass-1 rejects against the new HZB and draws newly visible ones. No CPU involvement.
+14. **Rasteriser selection**: per cluster, choose software raster if its projected triangle edge length is below a threshold (default 2 px), hardware otherwise.
+15. **Software rasteriser**: compute shader writing 64-bit `(depth << 32 | instance_cluster_triangle_id)` with 64-bit atomics into the visibility buffer; scanline for medium triangles, per-pixel for tiny.
+16. **Hardware path**: mesh/task shaders where `DeviceCaps.mesh_shaders`; else compute index-compaction + `draw_indexed_indirect_count`.
+17. **Masked and WPO geometry**: separate cluster bins with a material-evaluated alpha test or vertex offset; bounds inflated by declared max WPO displacement.
+18. **Skinning path**: compute skinning (linear blend + dual-quaternion option) and blendshapes into per-frame deformed position buffers; dynamic cluster bounds recomputed per frame; skinned meshes use clusters but a reduced LOD DAG (8 levels max).
+19. **Imposters**: cook-time octahedral imposter atlases (12×12 views, albedo/normal/depth) for props, trees and buildings; runtime blend from cluster LOD to imposter at a per-asset distance.
+20. **Shadow and multi-view culling**: same culling pipeline run for shadow views and VSM pages with per-view HZB and coarse LOD bias.
+21. **Fractured mesh swap (`FracturedMeshSwap` trait impl)**: on destruction events, swap a building's intact `ClusterMesh` for its pre-fractured chunks without hitches (pages prefetched when damage starts).
+22. **Debug views**: cluster colours, LOD level, triangle density, SW vs HW raster, page residency, overdraw, occlusion culling results.
+23. **Agent surface**: mesh stats, residency, culling stats per view, cook validation (see Agent surface).
+24. **Benchmarks**: 1M-instance forest, dense city block (2M instances, 20B source triangles), GPU skinning of about 64 LOD0/LOD1 characters (the rest of a crowd skins from animation textures), 300 km/h streaming route.
+
+## How it works
+
+### Cook time: building the cluster DAG
+
+```mermaid
+flowchart LR
+    S[Source mesh<br/>glTF/USD from importer] --> W[Weld, optimise,<br/>vertex cache order]
+    W --> C0[Level 0 clusters<br/>≤128 tris, meshlet build]
+    C0 --> G[Group adjacent clusters<br/>graph partition, 8-32 per group]
+    G --> L[Lock group boundary edges]
+    L --> Q[Simplify group to 50%<br/>quadric error + attributes]
+    Q --> R[Re-split into clusters<br/>parents of the group]
+    R -->|repeat until 1 root cluster| G
+    R --> E[Error + bounds<br/>monotonic propagation]
+    E --> B[BVH over groups]
+    B --> P[Pack pages 128 KB<br/>compress vertices/indices]
+    P --> O[ClusterMesh asset + fallback mesh + imposter]
+```
+
+This is the cluster-group DAG technique described for Nanite (Karis et al., "Nanite: a deep dive",
+SIGGRAPH 2021), building on meshlet work (Wihlidal, "Optimizing the graphics pipeline with compute",
+GDC 2016) and quadric error metric simplification (Garland and Heckbert, 1997). Key properties:
+
+- **Crack-free LOD cuts**: groups simplify with locked boundaries, so any cut where each group is
+  either "children" or "parents" shares edges exactly. Boundaries differ between levels because
+  grouping is redone per level, so locked edges don't accumulate.
+- **Monotonic error**: a parent's error is ≥ every child's error. At runtime a cluster is drawn iff
+  its own projected error ≤ threshold and its parent group's projected error > threshold. This is
+  a local test, so every cluster can decide independently in parallel.
+- **Determinism**: the builder is deterministic for a given source hash and builder version
+  (stable partitioner seed, ordered iteration), so the derived-data cache can share results.
+- **Throughput**: build runs on kernel jobs per group level; target ≤ 1 s per 1M source triangles
+  on a 16-core cook node.
+
+### Runtime frame pipeline
+
+```text
+per view (main, shadow cascades / VSM pages, probes):
+ 1. Instance cull (compute)       GPU scene instances -> frustum + prev-HZB test -> visible instances
+ 2. Hierarchy traverse (compute)  persistent threads walk BVH: node bounds vs frustum/HZB,
+                                  node max error vs threshold -> candidate clusters
+ 3. Cluster cull (compute)        per cluster: frustum, normal cone backface, prev-HZB occlusion,
+                                  LOD test (own error <= t < parent error), residency check
+                                  -> SW-raster bin | HW-raster bin | occluded list | page requests
+ 4. Raster pass 1                 HW: mesh shader / indirect draws; SW: compute 64-bit atomics
+                                  -> visibility buffer (+ depth)
+ 5. Build HZB from new depth
+ 6. Re-test occluded list (pass 2) against new HZB -> raster newly visible clusters
+ 7. Rebuild HZB for next frame / other features; write streaming feedback
+```
+
+- **Why two-pass HZB**: pass 1 uses last frame's visibility as a cheap predictor; pass 2 fixes
+  disocclusions within the same frame, so there is no one-frame pop when the camera turns quickly.
+  This matters for competitive play: an enemy appearing from behind a wall must render on the
+  first frame they become visible.
+- **Persistent-thread traversal**: a fixed number of workgroups pull BVH nodes from a global
+  MPMC queue in GPU memory; this avoids one dispatch per tree level and keeps the GPU full when
+  the tree is unbalanced (a single huge building next to tiny props).
+- **Software rasteriser**: triangles below ~2 px edge length are inefficient on hardware
+  rasterisers (2×2 quad shading and setup overhead). The SW path loops over the triangle's pixel
+  bounding box in a compute thread and writes with `atomicMax` on a 64-bit value with depth in
+  the high bits (reverse-Z), so the nearest wins without ordering. Requires 64-bit image/buffer
+  atomics (`DeviceCaps.atomics_64`); on hardware without it, clusters fall back to HW raster at
+  higher LOD (coarser threshold).
+- **Error threshold**: default 1 px at native resolution, scaled by render scale from
+  [post-upscaling](post-upscaling.md)'s `DynamicResolution` and per-view quality; shadow views use
+  2–4 px.
+
+### Instancing at 50M placed objects
+
+- Static instances live in the renderer's compact GPU-scene layout; this crate reads them.
+- Instance culling runs over **per-cell instance ranges**: world partition gives the list of loaded
+  cells; a compute pass first culls cells (bounds) then instances inside visible cells, so cost
+  scales with visible cells, not total instances.
+- Identical meshes share hierarchy and pages; only `InstanceCullData` is per instance (24 B).
+- Foliage (grass, trees) uses the same path with aggressive distance LOD bias and imposters at range.
+
+### Streaming geometry pages
+
+```text
+GPU cluster cull: wants cluster c in page p of mesh m, not resident
+   -> append (m, p, priority = projected_error_ratio * screen_area) to feedback buffer
+CPU (frame N-2 readback): dedupe, sort by priority, cap at N requests/frame (default 256)
+   -> IoRequest { asset: m.pages[p], priority, deadline: 2-6 frames }
+IO completes -> copy queue upload into pool slot -> GeometryPageTable[m][p] = slot (next frame)
+Eviction: LRU by last-used frame (written by cull pass), protected: root pages, pages used last 8 frames
+```
+
+- While a page is missing the parent cluster (coarser LOD, always reachable from the resident root)
+  renders instead, so the screen is never empty, only temporarily coarser.
+- Prefetch: [world-partition](../world/world-partition.md) streaming sources with velocity push
+  `PrefetchHint`s for upcoming cells; this crate requests their coarse pages early.
+- Pool size and request caps are cvars with budgets from `ResidencyManager`.
+
+### Skinned and deforming meshes
+
+```text
+animation (Pose, per tick) -> extract skinning matrices -> GPU skinning compute (frame)
+   -> deformed position buffer (per instance, per frame, double-buffered for motion vectors)
+   -> cluster bounds refit (compute, per cluster sphere from deformed vertices)
+   -> same cull + raster pipeline; LOD DAG limited to 8 levels to bound refit cost
+```
+
+- Skinning runs once per frame per visible skinned instance at its selected LOD; invisible
+  skinned instances skip skinning (bounds from animation's coarse bounds).
+- Blendshapes are sparse deltas per cluster (only affected vertices), applied before skinning.
+- [character-rendering](character-rendering.md) uses this path for hero characters and selects
+  animation-texture/imposter paths for crowds.
+
+### Imposters
+
+Octahedral imposters (Ryan Brucks' technique) cooked at 12×12 view directions into
+albedo/normal/depth atlases (default 2,048² per asset, BC7/BC5). At runtime instances beyond the
+imposter distance draw one quad per instance (cluster ID marks it as imposter for material
+resolve), blending between the 3 nearest view frames with depth-based parallax.
+
+### Memory
+
+| Pool | Default size (console baseline) | Notes |
+|---|---|---|
+| Geometry page pool | 1.5 GB | 12k × 128 KB pages |
+| Hierarchy + root pages | 300 MB | always resident for loaded meshes |
+| Deformed position buffers | 200 MB | LOD0/LOD1 GPU skinning only (about 64). Animation-texture crowds do not use this buffer |
+| Cull buffers (per view) | 64 MB main, 16 MB per shadow view | candidate lists, bins, indirect args |
+| HZB (per view) | ~11 MB at 4K | R32F mip chain |
+
+## Public API sketch
+
+Signatures only. `ClusterMesh`, `MeshletProcessor`, `GeometryPageTable`, `CullingPass` and
+`InstanceCullData` are canonical names.
+
+```rust
+// ---------- Cook time (mer_geometry_build, feature "tools") ----------
+/// Asset-pipeline processor: source mesh -> ClusterMesh. Registered at startup.
+pub struct MeshletProcessor { pub settings: ClusterBuildSettings }
+
+impl Processor for MeshletProcessor {
+    type Input = SourceMesh;            // from mer_asset_pipeline importers
+    type Output = ClusterMesh;
+    fn version(&self) -> u32;          // bump invalidates derived-data cache
+    fn process(&self, input: &SourceMesh, ctx: &mut ProcessContext) -> Result<ClusterMesh, GeometryBuildError>;
+}
+
+#[derive(Clone, Debug, Reflect)]
+pub struct ClusterBuildSettings {
+    pub max_triangles_per_cluster: u8,   // default 128
+    pub max_vertices_per_cluster: u8,    // default 128
+    pub group_size: core::ops::RangeInclusive<u8>, // default 8..=32
+    pub position_precision_m: f32,       // 0 = auto by bounds
+    pub attribute_weights: AttributeWeights,
+    pub build_imposter: bool,
+    pub fallback_triangle_budget: u32,   // RT/physics proxy, default 2_000
+    pub max_lod_levels: Option<u8>,      // Some(8) for skinned meshes
+}
+
+// ---------- Cooked asset ----------
+/// Cooked virtualised mesh. Immutable after cook; streamed by pages.
+#[derive(Reflect)]
+pub struct ClusterMesh {
+    pub bounds: Aabb,
+    pub hierarchy: Vec<BvhNode8>,        // root-page resident
+    pub cluster_count: u32,
+    pub page_count: u32,
+    pub root_page: PageBlob,
+    pub pages: Vec<PageRef>,             // offsets into the package; streamed
+    pub sections: Vec<MeshSection>,      // material slot ranges
+    pub fallback: AssetRef<FallbackMesh>,
+    pub imposter: Option<AssetRef<ImposterAtlas>>,
+    pub flags: ClusterMeshFlags,         // SKINNED, MASKED, TWO_SIDED, WPO
+    pub max_wpo_displacement_m: f32,
+}
+
+// ---------- Runtime registry ----------
+pub struct GeometryRegistry { /* GeometryId allocation, residency */ }
+
+impl GeometryRegistry {
+    pub fn register(&mut self, mesh: AssetRef<ClusterMesh>) -> Result<GeometryId, GeometryError>;
+    pub fn unregister(&mut self, id: GeometryId);
+    pub fn residency(&self, id: GeometryId) -> MeshResidency;   // resident pages / total, coarsest LOD resident
+    pub fn prefetch(&mut self, id: GeometryId, max_error_m: f32, deadline: Deadline);
+}
+
+/// GPU-visible mapping (mesh, page) -> pool slot.
+pub struct GeometryPageTable { /* GPU buffer + CPU mirror */ }
+
+impl GeometryPageTable {
+    pub fn pool_capacity_pages(&self) -> u32;
+    pub fn resident_pages(&self) -> u32;
+    pub fn stats(&self) -> PageTableStats;          // requests, uploads, evictions per frame
+    pub fn bindings(&self) -> PageTableBindings;    // bindless indices for shaders
+}
+
+// ---------- Per-instance cull data ----------
+/// Lives in a renderer GPU-scene extension column; 24 bytes.
+#[derive(Clone, Copy, Debug, GpuPod, Reflect)]
+#[repr(C)]
+pub struct InstanceCullData {
+    pub local_bounds_center: [f32; 3],
+    pub local_bounds_radius: f32,
+    pub lod_bias: half::f16,
+    pub cull_flags: u16,                // CAST_SHADOW, NO_OCCLUSION, IMPOSTER_ALLOWED, ...
+    pub max_draw_distance: half::f16,
+    pub imposter_distance: half::f16,
+}
+
+/// ECS component: entity renders a cluster mesh.
+#[derive(Component, Reflect, Clone)]
+pub struct MeshRenderer {
+    pub mesh: AssetRef<ClusterMesh>,
+    /// Material instance assets per section. Plain `AssetId`s because geometry does not depend on
+    /// mer_materials; the materials feature resolves them to renderer `MaterialId`s at extraction.
+    pub materials: SmallVec<[AssetId; 4]>,
+    pub cull: CullSettings,
+}
+
+// ---------- Culling ----------
+/// The GPU-driven cull + raster pipeline for one view. Created per view by the geometry feature.
+pub struct CullingPass { /* per-view buffers, HZB history, stats */ }
+
+impl CullingPass {
+    pub fn new(device: &Device, view: ViewId, desc: &CullingPassDesc) -> Result<CullingPass, GeometryError>;
+    /// Adds instance cull, traversal, cluster cull, raster (two passes) and HZB build to the graph.
+    pub fn build(&mut self, graph: &mut RenderGraph, view: &View, ctx: &FrameContext, out: VisibilityTargets) -> CullOutputs;
+    pub fn stats(&self) -> CullStats;   // N-2 latency readback
+}
+
+#[derive(Clone, Debug, Reflect)]
+pub struct CullingPassDesc {
+    pub kind: CullViewKind,             // Main, Shadow, VsmPages, Probe
+    pub error_threshold_px: f32,        // 1.0 main, 2-4 shadows
+    pub sw_raster_edge_px: f32,         // default 2.0
+    pub two_pass_occlusion: bool,
+    pub max_clusters: u32,
+}
+
+pub struct VisibilityTargets { pub vis_buffer: GraphTexture, pub depth: GraphTexture }
+pub struct CullOutputs { pub hzb: GraphTexture, pub visible_clusters: GraphBuffer, pub feedback: GraphBuffer }
+
+#[derive(Clone, Debug, Default, Reflect)]
+pub struct CullStats {
+    pub instances_tested: u32, pub instances_visible: u32,
+    pub clusters_tested: u32, pub clusters_visible: u32,
+    pub sw_raster_clusters: u32, pub hw_raster_clusters: u32,
+    pub triangles_rasterised: u64, pub pages_requested: u32,
+}
+
+/// The render feature registered with the renderer; owns CullingPass per view.
+pub struct GeometryFeature { /* ... */ }
+impl RenderFeature for GeometryFeature { /* extract MeshRenderer, build passes at VisibilityBuffer */ }
+
+// ---------- Skinning ----------
+/// Skinning matrices (from mer_animation Pose) and blendshape weights, extracted per frame.
+#[derive(Component, Reflect, Clone)]
+pub struct SkinnedMesh {
+    pub skeleton_binding: SkinBindingId,
+    pub method: SkinningMethod,         // Linear, DualQuat
+    pub blendshape_weights: SmallVec<[f32; 16]>,
+}
+
+// ---------- Destruction hook ----------
+/// Implemented here; called by mer_destruction through the trait object registered at startup.
+pub trait FracturedMeshSwap: Send + Sync {
+    /// Begin prefetching pages for the fractured version (damage started).
+    fn prepare(&self, entity: Entity, fractured: AssetId);
+    /// Swap intact mesh for fractured chunks at the next frame boundary; chunk entities are
+    /// spawned by destruction and carry their own MeshRenderer.
+    fn swap(&self, entity: Entity) -> Result<(), GeometryError>;
+}
+
+// ---------- Errors ----------
+#[derive(thiserror::Error, Debug)]
+pub enum GeometryError {
+    #[error("geometry pool exhausted ({0} pages)")]
+    PoolExhausted(u32),
+    #[error("mesh {0:?} not registered")]
+    UnknownMesh(GeometryId),
+    #[error("cooked mesh version {found} unsupported (expected {expected})")]
+    Version { found: u32, expected: u32 },
+    #[error(transparent)]
+    Render(#[from] RenderError),
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum GeometryBuildError {
+    #[error("degenerate or non-manifold input: {0}")]
+    BadInput(String),
+    #[error("simplification stalled at level {level} with {clusters} clusters")]
+    SimplifyStalled { level: u8, clusters: u32 },
+}
+```
+
+## Data formats and schemas
+
+- **`ClusterMesh` cooked layout** (`.mpak` entries, little-endian):
+  - Header `{magic "MCLM", version u16, flags u16, bounds Aabb, cluster_count u32, page_count u32,
+    section_count u16, position_grid_m f32, max_wpo_m f32}`.
+  - Hierarchy: `BvhNode8[]` (8 children × `{sphere f32x4, max_error f32, child_or_group u32}`).
+  - Root page (≤ 16 KB): coarsest clusters, always resident.
+  - Streaming pages (128 KB each): page header `{cluster_count u16, dependency_pages[] u32}`, then
+    cluster records `{sphere f32x4, normal_cone u32 (packed), error f32, parent_error f32,
+    vertex_offset u32, tri_offset u32, counts u16×2, material_section u8, flags u8}`, then
+    compressed vertex streams (positions quantised to grid, octahedral normals/tangents 2×16,
+    UV per-cluster quantised 2×16) and 8-bit local index triangles. Pages compress with GDeflate
+    in packages for GPU decompression through [io-streaming](../assets/io-streaming.md).
+- **Fallback mesh**: classic indexed mesh ≤ `fallback_triangle_budget` triangles for RT BLAS,
+  physics proxy generation and low-end hardware.
+- **Imposter atlas**: `{views: 12×12, size, channels: albedo BC7, normal+depth BC5/BC4, bounds}`.
+- **Cook report (JSON)**: per mesh `{source_tris, levels, clusters, pages, bytes, min_error,
+  max_error, build_ms, warnings[]}` stored with the derived-data cache entry; used by validation
+  rules (e.g. warn if bytes/source-triangle > 12).
+- **Validation rules** registered with [asset-database](../assets/asset-database.md)
+  (`ValidationRule`): non-manifold ratio, degenerate triangles, UV seams count, scale sanity
+  (object larger than 2 km), WPO displacement declared for WPO materials.
+
+**CVars owned**
+
+| CVar | Default | Meaning |
+|---|---|---|
+| `geo.error_threshold_px` | `1.0` | LOD selection threshold for main views |
+| `geo.shadow_error_threshold_px` | `2.0` | Same for shadow views |
+| `geo.sw_raster` | `true` | Enable software rasteriser |
+| `geo.sw_raster_edge_px` | `2.0` | HW/SW selection threshold |
+| `geo.two_pass_occlusion` | `true` | Second occlusion pass |
+| `geo.pool_mb` | `1536` | Geometry page pool size |
+| `geo.max_page_requests_per_frame` | `256` | Streaming request cap |
+| `geo.imposters` | `true` | Enable imposter LOD |
+| `geo.skinning_method` | `linear` | `linear` or `dualquat` default |
+| `geo.freeze_culling` | `false` | Debug: freeze cull results to inspect from another camera |
+
+## Integration points
+
+| Module | Geometry consumes | Geometry provides |
+|---|---|---|
+| [renderer](renderer.md) | `RenderGraph`, `PassBuilder`, `RenderFeature`, `View`, `GpuScene` (compact instances, extension columns), `FrameContext`, `GeometryId` registry, `VisibilityBuffer` insertion point | Visibility buffer and depth, HZB per view, `GeometryFeature` |
+| [rhi](rhi.md) | `dispatch_mesh_indirect_count`, `draw_indexed_indirect_count`, 64-bit atomics cap, `AccelStruct` inputs, copy queue | — |
+| [asset-pipeline](../assets/asset-pipeline.md) | `Processor` trait, `CookTarget`, `DerivedDataCache` | `MeshletProcessor`, imposter processor |
+| [asset-database](../assets/asset-database.md) | `AssetId`, `AssetRef<T>`, `ValidationRule` | Geometry validation rules, cook reports |
+| [io-streaming](../assets/io-streaming.md) | `IoRequest`, `IoPriority`, `Deadline`, `PrefetchHint`, `ResidencyManager` | Page requests |
+| [world-partition](../world/world-partition.md) | Loaded `CellId` list, `PrefetchHint`s, `HlodSet` meshes | Per-cell instance culling; HLOD meshes render as `ClusterMesh` |
+| [materials-shaders](materials-shaders.md) | Masked/WPO material evaluation hooks (shader functions called from cull/raster) | Visibility buffer contents (instance, cluster, triangle IDs) and attribute fetch functions for resolve |
+| [lighting-gi](lighting-gi.md) | VSM page requests as views | Shadow-view culling + raster, fallback meshes for BLAS |
+| [character-rendering](character-rendering.md) | — | Skinning path, `SkinnedMesh`, deformed buffers, cluster pipeline for hero characters |
+| [animation](../simulation/animation.md) | Skinning matrices extracted from `Pose` | — |
+| [destruction](../simulation/destruction.md) | `DamageEvent` via ECS events | `FracturedMeshSwap` trait implementation |
+| [terrain-foliage](../world/terrain-foliage.md) | Foliage instance batches | Instanced cluster rendering and imposters for foliage |
+| [vfx](vfx.md) | — | Mesh-particle rendering through instanced clusters |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `geo.*` commands |
+
+**Interface requests**
+
+- **Brief §8 owned list for geometry**: add `FracturedMeshSwap` (trait defined here, used by
+  destruction), `MeshRenderer` and `SkinnedMesh` components, `GeometryRegistry`.
+- **Materials**: needs a `MaterialDomain`-level flag for "requires per-pixel alpha test" and
+  "has WPO with max displacement", readable by geometry from a renderer-side material table
+  keyed by `MaterialId` (geometry cannot depend on `mer_materials`). Resolved inside this batch:
+  the renderer owns `MaterialGpuInfo` (see [renderer](renderer.md) Data formats), filled by materials.
+- **Animation**: skinning extract buffer is `SkinningPalette` (contiguous `[Mat3x4]`, current and
+  previous tick, camera-relative), owned by animation. LOD0/LOD1 only (about 64) use this GPU path.
+
+## Performance budgets
+
+Console baseline, 1440p internal (4K output), flagship city block benchmark (2M visible instances,
+≈ 20B source triangles referenced) unless stated.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Main view geometry GPU total (cull + raster both passes + HZB) | ≤ 2.5 ms | 3.5 ms | GPU timestamps, `bench_city_block` |
+| Same, competitive profile (smaller map, 1080p internal) | ≤ 1.2 ms | 1.8 ms | `bench_br_compound` |
+| Instance cull, 2M instances | ≤ 0.25 ms | 0.4 ms | timestamps |
+| Triangles rasterised per frame | ≈ 1–2 per pixel (≤ 8M at 1440p) | 15M | `CullStats` |
+| Shadow views geometry GPU (all cascades/VSM pages) | ≤ 1.5 ms | 2.5 ms | timestamps |
+| CPU cost of geometry feature per frame | ≤ 0.15 ms | 0.3 ms | Tracy `mer.geometry.*` |
+| Page request → resident (near-camera) | ≤ 3 frames p95 | 6 frames | `geo.page_latency_frames` |
+| Visible coarser-than-target LOD after streaming at 300 km/h | ≤ 0.5% of frames | 2% | drive soak |
+| Disocclusion pop (object visible one frame late) | 0 | 0 | two-pass occlusion test scene |
+| GPU skinning, LOD0/LOD1 only (about 64); the rest skin from animation textures | ≤ 0.6 ms GPU | 1 ms | `bench_crowd_skinning` |
+| Cook throughput | ≥ 1M source tris/s per 16-core node | 0.5M | cook farm metrics |
+| Cooked size | ≤ 10 bytes per source triangle | 14 | cook reports |
+
+Engine context: of the 16 ms GPU frame (README §2.3) the geometry stage targets ≤ 4 ms including
+shadows at 60 fps and ≤ 2 ms at 120 fps competitive settings.
+
+## Open-source starting points
+
+Verify current versions at implementation time.
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `meshopt` (Rust bindings to meshoptimizer, MIT) | latest stable | 1 | Meshlet building, vertex cache/fetch optimisation, simplification (`simplify` with locked borders and attribute weights), vertex quantisation helpers | General-purpose; simplifier attribute handling and border locking need tuning for cluster DAGs; C++ via FFI in the cook only | Use in `mer_geometry_build` (tools feature, never in runtime). Contribute DAG-specific improvements upstream; replace simplifier in-house in v3 only if quality metrics demand it. Why: best-in-class, permissive, cook-time FFI is acceptable |
+| `metis` (bindings to METIS, Apache-2.0) | latest stable | 1 | Graph partitioning for cluster grouping | C library; determinism depends on seed and version | Pin version and seed for deterministic builds; evaluate a Rust partitioner (in-house, multilevel KL/FM) in v2 to drop FFI and make builds bit-reproducible across platforms |
+| `bevy` meshlet module (MIT/Apache-2.0) | latest stable 0.x | Reference | Working Rust/WGSL implementation of cluster DAG build, two-pass occlusion and SW raster | Tied to Bevy renderer; scale-tested far below our targets | Study shaders and builder structure; do not depend |
+| `gltf` (MIT/Apache-2.0) | latest stable | 0 | Source mesh input via asset-pipeline importers | Owned by [asset-pipeline](../assets/asset-pipeline.md) | — |
+| `half` (MIT/Apache-2.0) | latest stable | 0 | `f16` fields in GPU structs | None | Keep |
+| Nanite papers and talks (Karis 2021), "GPU-driven rendering pipelines" (Haar and Aaltonen, SIGGRAPH 2015), octahedral imposters (Brucks) | — | Reference | Algorithms | — | Study; cite in `AGENT.md` |
+
+No open-source runtime exists for virtualised geometry at 20B-source-triangle scale; the runtime
+(culling, raster, streaming) is in-house from P2, and only the cook uses third-party code.
+
+## Everything needed to be fully operational
+
+- **RHI caps**: compute + indirect-count draws (T0); mesh shaders and 64-bit atomics (T1) for the full path.
+- **Renderer** v2 pipeline (visibility buffer insertion point, GPU scene compact instances, HZB history).
+- **Asset pipeline** processor registration and derived-data cache; cook farm capacity for flagship (≈ 50k unique meshes).
+- **Test content**: scanned-rock set (1M–10M tris each), modular city kit, forest kit, skinned
+  character set, a deliberately bad-mesh set (non-manifold, degenerate, huge, tiny) for validation tests.
+- **Editor UI**: mesh inspector (LOD levels, clusters, pages, error), cluster/LOD debug views in
+  viewports, streaming residency panel, cook report browser, "freeze culling" toggle.
+- **Docs**: algorithm notes with references; `AGENT.md` with invariants; shader-side API docs for
+  materials writers (attribute fetch from visibility buffer).
+
+### Definition of done (v1, P2)
+
+- [ ] Items 1, 3, 6–8, 11, 13 (single-pass + HZB), 16 (indirect fallback), 18, 22, 23 exist: meshlets with GPU frustum + HZB culling, no DAG/streaming yet.
+- [ ] P2 platformer renders all meshes through `GeometryFeature` into the visibility buffer.
+- [ ] Cluster builder deterministic (same input → same bytes) across two machines.
+- [ ] Golden scenes pass; perf hard limits met on the P2 benchmark.
+
+v2 (P4) adds: items 2, 4, 5, 9, 10, 12–15, 17, 19–21, 24; virtualised geometry with streaming;
+SW raster; imposters; all hard limits on the city block and drive benchmarks.
+v3 (P7) adds: all targets on the flagship soak; work-graph traversal; in-house partitioner.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Quantisation round-trip error, octahedral encode/decode, page packing, BVH build, error monotonicity | 100% listed; coverage ≥ 90% in builder |
+| Property | Any valid LOD cut of a built DAG is watertight: for random cuts satisfying the error rule, shared edges match exactly (no T-junctions, no cracks) | 10k meshes × 100 cuts nightly; zero cracks |
+| Property | Monotonic error: parent error ≥ child error for every cluster | Zero violations |
+| Determinism | Cook the test corpus on two machines/OSes | Byte-identical `ClusterMesh` |
+| Quality | Rendered LOD vs full-res reference at 1 px threshold | FLIP mean ≤ 0.01 per test mesh at 3 distances |
+| Culling correctness | Compare GPU visible set vs CPU reference (brute-force ray casting at 1/4 res) on 50 camera paths | False negatives (visible but culled) = 0 pixels; false positives ≤ 15% |
+| Disocclusion | Fast 180° turn, enemy behind door opening | Visible on first frame (two-pass test) |
+| Golden image | 25 scenes (scanned rocks, city, forest, crowd, imposter transitions) | GPU FLIP mean ≤ 0.01, p99 ≤ 0.05 |
+| Streaming | 300 km/h drive and 500 km/h flight routes | Within LOD fallback budget; zero hitches; pool never thrashes (evict-and-rerequest same page < 1%/s) |
+| Fuzz | `ClusterMesh` loader, page decoder | 1 CPU-hour nightly, zero crashes; malformed pages rejected without GPU hang (validation) |
+| Perf | Benchmarks in budgets | Hard limits block merge; > 5% regression blocks merge |
+| Soak | 1-hour flagship soak | No pool leak; residency stable; zero GPU validation errors |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **API skeleton** for runtime and builder crates.
+2. **Meshlet builder v1** (meshopt) + quantisation + `ClusterMesh` v1 format. Gate: unit + determinism tests.
+3. **Geometry feature v1**: instance frustum cull + HZB cull + indirect draw into visibility buffer. Gate: P2 goldens, culling correctness.
+4. **Skinning path v1** (compute skinning, bounds refit). Gate: crowd benchmark (hard limit).
+5. **DAG builder** (grouping, locked simplification, error propagation). Gate: crack-free property test, quality FLIP.
+6. **Page packing + streaming + `GeometryPageTable`**. Gate: streaming tests.
+7. **Persistent-thread traversal + cluster cull + two-pass occlusion.** Gate: disocclusion test, culling correctness, perf.
+8. **Software rasteriser** (64-bit atomics). Gate: goldens identical to HW path within FLIP ≤ 0.005; perf win on dense scenes ≥ 30%.
+9. **Mesh-shader hardware path**, with indirect fallback. Gate: parity goldens.
+10. **Masked/WPO bins**, **imposters**, **shadow-view culling**, **fractured mesh swap**: separate agents in parallel.
+11. **Per-cell instance culling** with world partition.
+
+### Context to give agents
+
+- This doc, renderer API (graph, GPU scene, views), RHI caps and indirect APIs, the cited papers'
+  algorithm summaries in `AGENT.md`, the test corpus list, and baseline perf numbers.
+
+### Invariants to put in every prompt
+
+1. Any LOD cut chosen by the runtime rule is crack-free; never alter the selection rule without the property test.
+2. Error is monotonic up the DAG.
+3. A cluster is never culled if any of its pixels would be visible (no false negatives); conservative bounds always.
+4. Rendering never waits for geometry pages; a resident ancestor always renders.
+5. The builder is deterministic for a given input hash and version; bump `version()` on any output change.
+6. GPU struct layouts come from `GpuPod` types; shaders include generated headers.
+7. Geometry never references `mer_materials` types; material info comes from `MaterialGpuInfo`.
+
+### Known traps for agents
+
+- Shrinking bounds to "improve" culling stats and creating false negatives (gate: correctness test).
+- Non-deterministic `HashMap` iteration in the builder breaking DDC sharing.
+- Forgetting to inflate bounds for WPO materials (popping foliage).
+- 64-bit atomic emulation with two 32-bit atomics (races); use the fallback LOD path instead.
+- Tuning thresholds on the benchmark camera only; gates use randomised camera paths.
+
+### Human review required
+
+- DAG selection rule and error metric changes, culling conservativeness, cooked format changes
+  (re-cook cost for the whole project), SW raster atomics code, budget relaxations.
+
+## Agent surface
+
+Registered under `geo.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md).
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `geo.mesh_info` | `{asset}` | Cook report JSON + residency | None |
+| `geo.cook` | `{asset, settings?}` | `{ok, report}` | Re-cooks one mesh in the DDC (tools builds) |
+| `geo.validate` | `{asset \| folder}` | `[{asset, rule, severity, message}]` | None |
+| `geo.cull_stats` | `{view?, frames}` | `CullStats` mean/p99 | None |
+| `geo.residency` | — | `{pool_pages, resident, requests_pending, evictions_per_s, top_meshes}` | None |
+| `geo.set_threshold` | `{error_px?, sw_edge_px?}` | `{ok}` | Changes cvars (`render.debug` scope) |
+| `geo.freeze_culling` | `{enabled}` | `{ok}` | Debug |
+| `geo.debug_view` | `{mode: "clusters"\|"lod"\|"raster"\|"residency"\|"density"}` | `{ok}` | Debug view |
+
+Invariants exposed (`geo.invariants`): the seven invariants above.
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P2–P3 | Meshlets, GPU frustum + HZB culling, indirect draws, compute skinning, cook builder over meshopt | P4 open world: triangle and instance counts exceed budget without LOD DAG and streaming |
+| v2 | P4–P5 | Cluster DAG, streaming pages, persistent traversal, two-pass occlusion, SW raster, mesh shaders, imposters, masked/WPO, per-cell culling, fracture swap | Flagship density exceeds GPU budget; work graphs available |
+| v3 | P6–P7 | Work-graph traversal, in-house partitioner, displacement-mapped micro-geometry generated at runtime, neural geometry compression (learned vertex codecs) where hardware supports it, skinned DAG with full LOD range | — (10-year target) |
+
+## Risks and open questions
+
+- **Foliage and masked geometry** are worst cases for cluster LOD (simplification destroys silhouettes;
+  alpha testing costs). Mitigation: imposters, per-asset LOD bias, dedicated foliage DAG settings; measure in P4.
+- **SW raster precision issues** (cracks, depth fighting) on huge worlds. Mitigation: camera-relative
+  positions, reverse-Z, conservative rasterisation rules matching HW tie-breaking.
+- **Hardware without 64-bit atomics** (some mobile/handheld). Mitigation: HW-only fallback with
+  coarser threshold.
+- **Cook time** for 50k meshes. Mitigation: DDC sharing; distributed cook; ≥ 1M tris/s target.
+- **Skinned DAG cost** (bounds refit). Mitigation: 8 LOD levels max; crowds use character-rendering paths.
+- **Open question**: should terrain use cluster geometry too (displaced heightfield clusters)
+  instead of clipmaps? Owned by [terrain-foliage](../world/terrain-foliage.md); this crate can support it.
+- **Open question**: RT on virtualised geometry: BLAS from fallback meshes leaves self-shadowing
+  mismatch. Coordinate with [lighting-gi](lighting-gi.md) (ray-traced shadows with screen-space contact fix).
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| GEO-D1 | Cluster-group DAG with locked-boundary simplification | Crack-free, per-cluster parallel LOD decisions | Discrete mesh LODs (pops, memory); progressive meshes (sequential) |
+| GEO-D2 | 128-tri clusters, 128 KB pages | Mesh-shader friendly; IO-efficient on NVMe | Smaller pages (request overhead); larger (waste) |
+| GEO-D3 | Two-pass HZB occlusion, GPU only | No disocclusion pops, zero CPU cost | CPU occlusion (latency, cost); single pass (pops) |
+| GEO-D4 | Software raster for micro-triangles | 2-4× faster for dense scanned content | HW only (quad overdraw cost) |
+| GEO-D5 | Builder in a tools-only sub-crate | Runtime stays free of FFI and cook dependencies | Builder in runtime crate |
+| GEO-D6 | `MeshRenderer` refers to materials by `AssetId` | Keeps geometry independent of materials crate | Typed material refs (peer dependency) |
+| GEO-D7 | Imposters as the last LOD for props/trees/buildings | Constant cost at range | DAG to single cluster only (still too many instances far away) |

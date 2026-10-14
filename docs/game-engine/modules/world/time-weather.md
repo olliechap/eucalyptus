@@ -1,0 +1,625 @@
+# Time and weather (`mer_environment_sim`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Grok 4.7 Extra High |
+| Drafted by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Grok 4.7 Extra High |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | world |
+| Layer | L3 World and systems |
+| Crate(s) | `mer_environment_sim` |
+| Depends on | [core/*](../core/ecs.md), [world-partition](world-partition.md) |
+| Used by | Direct crate edges: [environment](../rendering/environment.md), [population](../game-ai/population.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [world-editor](../editor/world-editor.md). Via data, not crate edges (see Integration points): [lighting-gi](../rendering/lighting-gi.md), [vfx](../rendering/vfx.md), [terrain-foliage](terrain-foliage.md), [physics](../simulation/physics.md), [vehicles](../simulation/vehicles.md), [audio-engine](../audio/audio-engine.md), [behavior](../game-ai/behavior.md), [replication](../networking/replication.md) |
+| Phase first needed | P4 (v1), v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+Time and weather is the simulation of the world's environment state: what time and date it is,
+where the sun, moon and stars are, what the weather is doing in each region, how the wind blows
+at any point, and how wet, snowy or muddy surfaces have become. It is pure simulation and data;
+it draws nothing. Rendering, audio, physics, AI, population and gameplay read its outputs, and
+the server replicates a compact snapshot so every client in a 150-player match sees the same
+storm at the same moment.
+
+**In scope**
+
+- World clock: time of day, date, time scale, pausing, skipping, scripted overrides; mapping between simulation ticks and in-game time.
+- Celestial model: sun and moon direction, moon phase, star field rotation for a configurable latitude/longitude.
+- Weather: per-region weather state machine (clear, cloudy, overcast, rain, storm, fog, snow, sandstorm...), regional weather fronts moving across the world, transitions with durations.
+- Wind field: global prevailing wind plus local gusts, terrain channelling and turbulence, sampled by position and time.
+- Surface state fields: wetness, puddle level, snow depth, mud, dust; accumulation and drying over time and by sun/wind exposure, with sheltered areas staying dry.
+- Seasons: season progression driving data layers (foliage colour, snow cover) and weather probabilities.
+- Networked environment state: authoritative on server, compact snapshots, deterministic client evolution between snapshots.
+- Authoring: climate profiles per region and weather presets for missions and match phases.
+
+**Out of scope (owned elsewhere)**
+
+- Sky, atmosphere, clouds, fog, rain/snow particles, water and wet-surface shading: [environment](../rendering/environment.md) (consumes our state).
+- Sun and moon lights, GI response to time of day: [lighting-gi](../rendering/lighting-gi.md) (via environment's sky settings).
+- Weather audio (rain beds, thunder, wind howl): [audio-engine](../audio/audio-engine.md).
+- Foliage wind animation on the GPU: [terrain-foliage](terrain-foliage.md) shaders reading the wind texture environment rendering uploads.
+- Physical friction models: [physics](../simulation/physics.md) and [vehicles](../simulation/vehicles.md); we provide wetness and snow values only.
+- Data-layer streaming: [world-partition](world-partition.md); we request time-of-day and seasonal layer switches.
+
+## What to build
+
+1. **`WorldClock` resource**: in-game time as `f64` seconds since an epoch plus a calendar (day of year, year); time scale (default 1 real second = 2 game minutes in single-player, 1:1 or frozen in competitive); pause, set, skip, and scripted holds.
+2. **Tick mapping**: clock advances only in the fixed `Tick` schedule by `tick_dt × time_scale`, so time is deterministic and replayable; never reads wall-clock time.
+3. **Celestial model**: solar position from a simplified NOAA solar position algorithm (≤ 0.1° error), lunar position and phase from a low-order series, sidereal rotation for stars; configurable latitude, longitude and axial tilt per world.
+4. **Climate profiles**: `ClimateProfile` assets per region (Mediterranean coast, desert, alpine...) with seasonal weather-type probabilities, temperature and humidity curves, typical front frequencies and wind roses.
+5. **Weather regions**: a coarse grid of weather cells (default 2 km) over the world, each with a `WeatherState` (type, intensity 0–1, cloud cover, precipitation rate, fog density, temperature, humidity, lightning rate).
+6. **Weather fronts**: `WeatherFront` entities (warm, cold, storm cell, fog bank, sandstorm) with position, velocity, radius and profile; they move with the prevailing wind and overwrite region states inside their footprint with smooth falloff.
+7. **Weather state machine**: per region, a Markov chain over weather types driven by the climate profile and season, with minimum durations and transition times (default 3–10 min), plus forced transitions from scripts, missions or match phases.
+8. **Wind field**: prevailing wind (direction and speed from climate + fronts) plus a gust model (Ornstein–Uhlenbeck noise per region), terrain channelling from a cooked coarse terrain-flow field, and a curl-noise turbulence term; `WindField::sample(pos, altitude_m, t)` and batched sampling. Ground callers pass `0.0`.
+9. **Local wind sources**: helicopter downwash, explosions, vehicle wakes as short-lived analytic sources added to samples within their radius.
+10. **Surface wetness fields**: `SurfaceWetness` 2D fields (wetness, puddle level, snow depth, mud) on a camera-centred clipmap (3 levels: 1 m over 256 m, 4 m over 1 km, 16 m over 4 km) plus coarse global values per weather region; accumulation from precipitation, drying from sun, wind and temperature.
+11. **Shelter mask**: a cooked per-cell "sky exposure" (height map of overhead occluders, 1 m) so areas under bridges, roofs and trees stay dry and snow-free.
+12. **Seasons**: season progress from the calendar; drives seasonal data layer requests and modifies climate probabilities and foliage parameters exposed to rendering.
+13. **Time-of-day data layers**: requests world-partition `DataLayer` switches (night lights, street lamp states, shop shutters) at configured clock times with hysteresis.
+14. **`EnvironmentSnapshot`**: compact state (clock, region states delta, fronts, wind globals, seeds) produced by the server at 1 Hz plus on changes; clients evolve deterministically between snapshots and blend corrections.
+15. **Presets and overrides**: `WeatherPreset` assets for missions and match phases (e.g. "final circle storm"); a priority stack of overrides (cinematic > mission > match rules > climate simulation).
+16. **Derived gameplay values**: visibility distance (fog/rain), audibility modifier, temperature, lightning strikes (as events), for AI perception and gameplay rules.
+17. **Diagnostics and debug views**: weather region map, fronts, wind vectors, wetness clipmap visualisation, clock timeline.
+18. **Agent surface**: get/set time, scale, weather per region, spawn fronts, sample wind and wetness, fast-forward simulation in headless runs.
+
+## How it works
+
+### State and update flow
+
+```mermaid
+flowchart LR
+    CP[ClimateProfile + season] --> MC[Region Markov chains]
+    FR[WeatherFront entities<br/>move with prevailing wind] --> RS[Region WeatherState grid<br/>2 km cells]
+    MC --> RS
+    OV[Override stack<br/>cinematic > mission > match > sim] --> RS
+    CL[WorldClock<br/>fixed tick] --> CE[Celestial model]
+    CL --> MC
+    RS --> WF[WindField<br/>prevailing + gusts + channelling]
+    RS --> SW[SurfaceWetness clipmap<br/>accumulate / dry]
+    SH[Shelter mask payload] --> SW
+    CE --> SNAP[EnvironmentSnapshot<br/>server 1 Hz + on change]
+    RS --> SNAP
+    WF --> OUT[Consumers: env rendering, audio,<br/>vfx, physics, AI, gameplay]
+    SW --> OUT
+    CE --> OUT
+```
+
+Update rates (all in fixed `Tick`, amortised with round-robin slices):
+
+| Part | Rate | Cost driver |
+|---|---|---|
+| `WorldClock`, celestial | every tick | trivial |
+| Fronts movement | every tick | ≤ 32 fronts |
+| Region states and Markov transitions | 1 Hz (sliced over ticks) | regions near players at full rate; far regions 0.1 Hz |
+| Wind globals and gust noise | every tick | per region O-U update |
+| Wetness clipmap | 2 Hz, one clipmap level per tick slice | ~200k texels total |
+| Snapshot (server) | 1 Hz + immediately on override or front spawn | — |
+
+### Clock
+
+`WorldClock` holds `game_seconds: f64` (since the world epoch) and `time_scale`. Each tick:
+`game_seconds += tick_dt × time_scale` where `tick_dt` comes from the kernel's `TickClock`. Calendar
+values (hour, day of year) are derived, never stored, so there is one source of truth. In
+deterministic and networked modes the server is authoritative; clients run the same integration
+from the last snapshot, so drift is bounded by float error only (corrected at 1 Hz).
+
+### Celestial model
+
+Sun direction uses a simplified NOAA solar position algorithm (declination, equation of time,
+hour angle from longitude) giving azimuth and elevation within 0.1° of the reference; the moon
+uses a truncated series (≈ 0.5° accuracy, enough for visuals) and a phase angle. Results are
+published as directions in world space (Y-up) plus illuminance hints (sun elevation-driven
+extinction is the environment renderer's job). Latitude/longitude and axial tilt are world
+settings so a fictional world can have a desired day length and sun path.
+
+### Weather regions, chains and fronts
+
+The world is covered by a weather grid of 2 km cells (aligned with world-partition L4 cells).
+Each region runs a Markov chain over weather types: transition probabilities come from its
+`ClimateProfile` for the current season and hour, with minimum dwell times so weather does not
+flicker. Transitions are not instant: intensity, cloud cover and precipitation ramp over a
+transition time (3–10 min).
+
+**Fronts** are what make weather feel continuous across a large map: a storm cell is an entity
+with position, velocity (prevailing wind at 700 hPa-equivalent, i.e. the global wind × 1.5),
+radius (2–15 km) and a radial profile. Inside its footprint, region states blend toward the
+front's profile by distance; leading edges carry gust spikes and temperature drops. Fronts spawn
+from climate statistics or scripts and despawn when they leave the world or decay.
+
+The effective `WeatherState` at any point is a bilinear blend of the four nearest region states
+after fronts and overrides are applied, so there are no seams at region borders.
+
+### Wind field
+
+`WindField::sample(pos, altitude_m, t)` returns a velocity vector (m/s). Ground callers pass `altitude_m = 0.0`. The sample is composed of:
+
+1. **Prevailing**: per-region mean direction and speed (from climate profile and fronts), blended bilinearly.
+2. **Gusts**: an Ornstein–Uhlenbeck process per region (mean reversion 5–20 s, variance by
+   weather type), plus a travelling gust pattern (2D noise advected with the prevailing wind) so
+   gusts visibly sweep across fields.
+3. **Channelling**: a cooked coarse terrain-flow field (64 m) that bends and accelerates wind along
+   valleys and around ridges (potential-flow approximation precomputed at cook).
+4. **Turbulence**: curl noise at 10–50 m scale with amplitude by height above ground and weather.
+5. **Local sources**: analytic downwash, blast and wake sources registered for a few seconds.
+
+The sample is a pure function of `(pos, altitude_m, t, region state, seeds, local sources)`, so clients and
+server compute identical wind without sending it, and rendering can evaluate the same function on
+the GPU (environment rendering uploads a 3D wind texture around the camera; we provide the
+parameters and a reference CPU implementation for golden tests).
+
+### Surface wetness, puddles and snow
+
+`SurfaceWetness` is a set of 2D fields on a camera-centred clipmap plus coarse per-region values:
+
+- **Accumulation**: `wetness += precip_rate × exposure × dt / saturation_mm`; puddle level grows
+  once wetness saturates, gated by a cooked puddle-capacity map from terrain curvature and road
+  camber (terrain provides it in the shelter payload).
+- **Drying**: rate by sun elevation, wind speed, temperature and humidity (simplified Penman-style
+  evaporation), slower in shade.
+- **Snow**: accumulates when temperature < 0.5 °C, melts above, with a depth cap per layer
+  (`accepts_snow` from terrain layers).
+- **Exposure**: the shelter mask (top-down occluder height per 1 m cell) gives `exposure = 0` under
+  roofs, bridges and dense tree canopies; partial for sparse canopies.
+
+Fields are recentred when the camera moves more than 1/8 of a level's extent (texel-aligned shifts,
+no resampling), and `OriginShift` is irrelevant because the clipmap is anchored in `WorldPos`.
+Servers keep only the coarse per-region values (enough for gameplay grip and AI), unless a mode
+needs precise puddles.
+
+### Networking and determinism
+
+- The server owns clock, weather region states, fronts and overrides. It sends
+  `EnvironmentSnapshot` at 1 Hz (≈ 200 B with deltas) as a replicated resource, and immediately on
+  overrides, front spawns and lightning strikes (lightning as events so thunder and flashes align).
+- Clients simulate forward between snapshots with the same seeds; corrections are blended over 2 s
+  (clock) or 10 s (region intensity), never snapped, except on join and teleports.
+- Wind and wetness are not sent: they are deterministic functions of replicated state.
+- Competitive modes can lock weather to a preset per match phase and cap visibility effects so
+  no client setting gives an advantage (fog density is gameplay state, not a quality setting).
+
+### Threading and memory
+
+- All updates are small `Normal`-priority systems in `Tick`; the wetness clipmap update is a parallel-for
+  over rows via kernel `Scope`.
+- Memory: region grid (≈ 10k regions × 64 B), clipmap (≈ 1 MB), fronts; total ≤ 8 MB under `MemTag::World`.
+
+## Public API sketch
+
+Signatures only. Names here are the ones other crates import. `WorldPos` and `Vec3` come from [math](../core/math.md). `CellId` comes from [world-partition](world-partition.md). `AssetId` comes from [asset-database](../assets/asset-database.md).
+
+```rust
+// ---------- Clock ----------
+/// In-game time. `game_seconds` is the only stored clock; calendar fields are derived.
+/// Advances in `Tick` by `tick_dt * time_scale`. Never reads wall time.
+#[derive(Resource, Clone, Copy, Debug, Reflect)]
+pub struct WorldClock {
+    pub game_seconds: f64,
+    pub time_scale: f64,
+    pub paused: bool,
+}
+
+impl WorldClock {
+    pub fn advance(&mut self, tick_dt: f64);
+    pub fn hour(&self) -> f32;             // [0, 24)
+    pub fn day_of_year(&self) -> u16;      // 1..=365, no leap handling in v1
+    pub fn season(&self) -> Season;        // from day_of_year and the world's season calendar
+    /// Authoritative set. Networked modes accept this only on the server.
+    pub fn set_seconds(&mut self, game_seconds: f64);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+pub enum Season { Spring, Summer, Autumn, Winter }
+
+// ---------- Weather ----------
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+pub struct RegionId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct WeatherState {
+    pub kind: WeatherKind,
+    pub intensity: f32,             // 0..=1
+    pub cloud_cover: f32,           // 0..=1
+    pub precip_mm_per_h: f32,
+    pub fog_density: f32,           // gameplay visibility; not a graphics quality setting
+    pub temperature_c: f32,
+    pub humidity: f32,              // 0..=1
+    pub lightning_per_min: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+pub enum WeatherKind { Clear, Cloudy, Overcast, Rain, Storm, Fog, Snow, Sandstorm }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+pub enum FrontKind { Warm, Cold, StormCell, FogBank, Sandstorm }
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct OverrideId(pub u32);
+
+#[derive(Component, Clone, Debug, Reflect)]
+pub struct WeatherFront {
+    pub kind: FrontKind,            // Warm, Cold, StormCell, FogBank, Sandstorm
+    pub centre: WorldPos,
+    pub velocity_m_s: Vec3,
+    pub radius_m: f32,              // 2_000..=15_000
+    pub profile: WeatherState,
+    pub age_s: f32,
+}
+
+#[derive(Resource)]
+pub struct WeatherGrid { /* 2 km regions, override stack, Markov state */ }
+
+impl WeatherGrid {
+    pub fn region_at(&self, pos: WorldPos) -> RegionId;
+    /// Bilinear blend of the four nearest regions after fronts and overrides.
+    pub fn sample(&self, pos: WorldPos) -> WeatherState;
+    pub fn set_region(&mut self, id: RegionId, state: WeatherState); // server or editor
+    pub fn push_override(&mut self, over: WeatherOverride) -> OverrideId;
+    pub fn pop_override(&mut self, id: OverrideId);
+}
+
+/// Higher `rank` wins. Built-in ranks: Sim = 0, Match = 10, Mission = 20, Cinematic = 30.
+#[derive(Clone, Debug, Reflect)]
+pub struct WeatherOverride {
+    pub rank: i16,
+    pub region: Option<RegionId>,   // None = whole world
+    pub state: WeatherState,
+    pub hold: bool,                 // if true, Markov does not run underneath
+}
+
+// ---------- Wind ----------
+#[derive(Clone, Copy, Debug, Reflect)]
+pub struct WindSample {
+    pub velocity_m_s: Vec3,
+    pub gust: f32,
+    pub turbulence: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct WindQuery { pub pos: WorldPos, pub altitude_m: f32, pub t_game_s: f64 }
+
+#[derive(Resource)]
+pub struct WindField { /* region means, O-U state, channelling texture id, local sources */ }
+
+impl WindField {
+    /// `altitude_m` is metres above the terrain surface. Ground callers pass `0.0`.
+    /// Clouds pass cloud-base altitude. `t_game_s` is `WorldClock::game_seconds`.
+    /// Pure: same inputs and seeds produce the same vector on client and server.
+    pub fn sample(&self, pos: WorldPos, altitude_m: f32, t_game_s: f64) -> WindSample;
+    pub fn sample_batch(&self, queries: &[WindQuery], out: &mut [WindSample]);
+    /// Helicopter downwash, blasts, wakes. Ignored outside `radius_m`. Lives `duration_s`.
+    pub fn add_source(&mut self, source: LocalWindSource) -> SourceId;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SourceId(pub u32);
+
+#[derive(Clone, Copy, Debug, Reflect)]
+pub struct LocalWindSource {
+    pub pos: WorldPos,
+    pub radius_m: f32,
+    pub velocity_m_s: Vec3,
+    pub duration_s: f32,
+}
+
+// ---------- Surfaces ----------
+#[derive(Clone, Copy, Debug, Default, Reflect)]
+pub struct SurfaceSample {
+    pub wetness: f32,       // 0..=1
+    pub puddle: f32,        // 0..=1 of local capacity
+    pub snow_m: f32,
+    pub mud: f32,
+    pub exposure: f32,      // 0 under a roof, 1 open sky
+}
+
+#[derive(Resource)]
+pub struct SurfaceWetness { /* clipmap + coarse region values */ }
+
+impl SurfaceWetness {
+    pub fn sample(&self, pos: WorldPos) -> SurfaceSample;
+    /// Server and gameplay. No clipmap required.
+    pub fn sample_coarse(&self, pos: WorldPos) -> SurfaceSample;
+}
+
+/// Cooked per cell. Registered through world-partition `CellPayloadKind`.
+#[derive(Reflect)]
+pub struct ShelterMask {
+    pub cell: CellId,
+    pub resolution_m: f32,          // 1.0
+    pub exposure: Vec<u8>,          // 0..=255
+    pub puddle_capacity: Vec<u8>,
+}
+
+// ---------- Snapshot and events ----------
+/// Replicated resource. `game_seconds` is the ocean-phase and celestial time
+/// [environment](../rendering/environment.md) asked for.
+#[derive(Resource, Clone, Debug, Reflect)]
+pub struct EnvironmentSnapshot {
+    pub game_seconds: f64,
+    pub time_scale: f64,
+    pub wind_seed: u64,
+    pub schema_hash: u64,
+    pub regions_delta: Vec<RegionDelta>,
+    pub fronts: Vec<FrontNet>,
+    pub override_preset: Option<AssetId>,
+}
+
+#[derive(Clone, Copy, Debug, Reflect)]
+pub struct RegionDelta { pub id: RegionId, pub state: WeatherState }
+
+#[derive(Clone, Copy, Debug, Reflect)]
+pub struct FrontNet { pub kind: FrontKind, pub centre: WorldPos, pub velocity_m_s: Vec3, pub radius_m: f32, pub profile: WeatherState }
+
+#[derive(Event, Clone, Copy, Debug, Reflect)]
+pub struct LightningStrike { pub pos: WorldPos, pub tick: u64, pub energy: f32 }
+
+// ---------- Assets and plugin ----------
+/// 24 samples, index = hour of `WorldClock`. Population profiles use the same type.
+#[derive(Clone, Debug, Reflect)]
+pub struct Curve24h { pub samples: [f32; 24] }
+
+#[derive(Clone, Debug, Reflect)]
+pub struct WindRose { pub speed_m_s: [f32; 8], pub weight: [f32; 8] }
+
+/// Weights per season, then per 3-hour bucket, then per `WeatherKind` (8).
+#[derive(Clone, Debug, Reflect)]
+pub struct SeasonTable { pub weights: [f32; 4 * 8 * 8] }
+
+#[derive(Asset, Reflect)]
+pub struct ClimateProfile {
+    pub name: String,
+    pub latitude_deg: f32,
+    pub longitude_deg: f32,
+    pub probabilities: SeasonTable,     // weather kind weights per season and hour bucket
+    pub temperature_c: Curve24h,
+    pub wind_rose: WindRose,
+}
+
+#[derive(Asset, Reflect)]
+pub struct WeatherPreset { pub name: String, pub state: WeatherState, pub lock_visibility: bool }
+
+pub struct EnvironmentSimPlugin;
+impl EnginePlugin for EnvironmentSimPlugin { /* resources, Tick systems, cvars, agent surface */ }
+
+#[derive(thiserror::Error, Debug)]
+pub enum EnvError {
+    #[error("snapshot version {0} is not supported")]
+    BadVersion(u16),
+    #[error("climate asset {0} failed: {1}")]
+    Asset(AssetId, String),
+}
+```
+
+`Curve24h` and `WindRose` are plain reflected tables (24 hourly samples, 8 compass bins). They are not a second curve library; gameplay curves that need splines use [math](../core/math.md) `Spline`.
+
+## Data formats and schemas
+
+- **Climate profile** (`.mclimate`, RON): the `ClimateProfile` asset. One per authored region set. Schema comes from `mer_reflect`.
+- **Weather preset** (`.mwx`, RON): `WeatherPreset`. Missions and match phases reference it by `AssetId`.
+- **Season calendar** (world settings, RON): four day-of-year ranges and the `DataLayerId` to request for each season and for night. Hysteresis is a field (`night_on_hour`, `night_off_hour`), default 19:00 on, 06:30 off.
+- **`ShelterMask` cooked blob**: per cell, magic `SHLT`, `u16` version, `resolution_m`, then two `u8` planes (exposure, puddle capacity) at 1 m. Authored by the terrain cook; loaded as a cell payload. See the interface request.
+- **Channelling field**: cooked `u8` flow direction and speed at 64 m, magic `WCHN`, one per world. Sampled bilinearly inside `WindField`.
+- **`EnvironmentSnapshot` wire form** (replication carries it; we define the bytes): header `{game_seconds f64, time_scale f32, wind_seed u64, preset u128 or 0}`, then a bitset of dirty regions and a packed `WeatherState` (kind `u8`, six values as `u8` quantised, temperature as `i8` °C). Fronts are absolute, at most 32. Target size in How it works stays ≈ 200 B with a quiet delta; hard cap 2 KB.
+- **`LightningStrike`**: an unreliable replicated event, not part of the 1 Hz snapshot, so the flash and the thunder post land on the same tick.
+- **No client-authored weather.** A client cvar cannot change `fog_density`. Competitive playlists set `env.competitive_lock`.
+
+**CVars** (prefix `env.`)
+
+| CVar | Default | Notes |
+|---|---|---|
+| `env.time_scale` | 120 in single-player (1 real second = 2 game minutes), 0 in competitive | 0 freezes the clock |
+| `env.cell_m` | 2000 | Weather region edge |
+| `env.snapshot_hz` | 1 | Server. Plus an immediate send on override, front spawn, strike |
+| `env.wetness_hz` | 2 | Clipmap. Coarse region wetness always runs at the region rate |
+| `env.far_region_hz` | 0.1 | Regions with no player inside 4 km |
+| `env.competitive_lock` | true on ranked playlists | Ignores client weather cheats and graphics "extra fog" |
+| `env.latitude_deg` / `env.longitude_deg` | from the climate profile | World override for a fictional sun path |
+| `env.debug_draw` | false | Region borders, fronts, wind arrows, wetness. Dev only |
+
+## Integration points
+
+| Module | Time-weather consumes | Time-weather provides |
+|---|---|---|
+| [ecs](../core/ecs.md) | `World`, `Resource`, `Events`, `Commands` | `WorldClock`, `WeatherGrid`, `WindField`, `SurfaceWetness`, `EnvironmentSnapshot`, `WeatherFront`, `LightningStrike` |
+| [runtime-kernel](../core/runtime-kernel.md) | `TickClock` (`tick_dt` only), `JobSystem` / `Scope` for clipmap rows | — |
+| [math](../core/math.md) | `WorldPos`, `Vec3`, `Rng` (seeded), noise | — |
+| [reflection](../core/reflection.md) | `Reflect`, `CVar`, `SchemaExport` | Schemas for climate, preset, snapshot |
+| [memory](../core/memory.md) | `MemTag::World` | — |
+| [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor`, `DebugDraw` | `mer.env.*` spans and the debug channels |
+| [world-partition](world-partition.md) | `CellId`, `set_layer_state`, `CellPayloadKind`, `OriginShift` (no field rebuild; clipmap is in `WorldPos`) | Requests for `TimeOfDay` and `Seasonal` layers |
+| [replication](../networking/replication.md) | A replicated-resource slot | `EnvironmentSnapshot`, `LightningStrike`. Always relevant |
+| [environment](../rendering/environment.md) | — | `WorldClock`, `WeatherState`, `WeatherFront`, `WindField::sample` with altitude, `SurfaceWetness`, `EnvironmentSnapshot.game_seconds` |
+| [population](../game-ai/population.md) | — | `WorldClock`, `WeatherState`, `Curve24h` (the hourly table their profiles already name) |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | — | `WindField::sample` for ballistics |
+| [vfx](../rendering/vfx.md) | — | `WindField`, `WeatherState` precip rate |
+| [audio-engine](../audio/audio-engine.md) | — | `WeatherState`, `WindField` for beds and gusts |
+| [terrain-foliage](terrain-foliage.md) | Shelter and puddle bytes, via the payload, not a crate edge | Wind parameters the environment renderer uploads; we do not talk to foliage shaders |
+| [world-editor](../editor/world-editor.md) | — | Preview `set_seconds` / `push_override` (editor rank = Cinematic) |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `env.*` commands |
+
+Physics, vehicles, lighting, and behaviour do not get a crate edge. They read values someone else sampled (a wind vector, a wetness float, a visibility distance on `WeatherState.fog_density`). That keeps L2 physics off this L3 crate, which [physics](../simulation/physics.md) already requires.
+
+**Interface requests**
+
+- **From [environment](../rendering/environment.md)**: accepted. `EnvironmentSnapshot.game_seconds` is `f64`. `WindField::sample` takes `altitude_m`. Ground samples pass `0.0`.
+- **To [terrain-foliage](terrain-foliage.md)**: cook `ShelterMask` (1 m exposure and puddle capacity) into the cell. The type is owned here. Terrain should not take a runtime dependency; the cook writes the `SHLT` blob from the schema we export. Brief §8 does not list this edge. If the cook cannot see the type, the blob layout above is the contract and a test fixture locks it.
+- **To [world-partition](world-partition.md)**: `set_layer_state` is already in their API and their table says we call it. No change. We register one `CellPayloadKind` for `ShelterMask`.
+- **To [replication](../networking/replication.md)**: snapshot is a replicated resource, strikes are events. They already list the snapshot as always-relevant.
+
+## Performance budgets
+
+Console-baseline reference (README §2.1). This system sits inside the simulation critical path (≤ 5 ms at 60 fps, ≤ 3 ms competitive). It must stay a rounding error next to physics and AI. Server rows sit inside the P6/P7 tick ceilings (≤ 12 ms at 150 players / 60 Hz, ≤ 6 ms at 128 Hz).
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Clock + celestial, one tick | ≤ 2 µs | 5 µs | `bench_celestial` |
+| Sun direction vs the NOAA reference table | ≤ 0.05° | 0.1° | `test_solar_table` |
+| Moon direction vs the truncated series | ≤ 0.5° | 1.0° | `test_lunar_table` |
+| 32 fronts, movement | ≤ 10 µs | 30 µs | `bench_fronts` |
+| Region update, 256 near regions, sliced across the 1 Hz bucket | ≤ 0.05 ms / tick | 0.15 ms | `bench_regions` |
+| `WindField::sample` one query | ≤ 80 ns | 200 ns | `bench_wind_one` |
+| `sample_batch`, 1,024 queries | ≤ 0.05 ms | 0.12 ms | `bench_wind_batch` |
+| Wetness, work done in one tick (P5 clipmap) | ≤ 0.15 ms | 0.30 ms | `bench_wetness` |
+| Snapshot encode, 64 dirty regions + 8 fronts | ≤ 0.05 ms | 0.10 ms | `bench_snapshot` |
+| Snapshot size, quiet minute / storm with 32 fronts | ≤ 200 B / ≤ 1 KB | 2 KB | `test_snapshot_size` |
+| Server CPU for this crate, 150 players, one 60 Hz tick | ≤ 0.3 ms | 0.5 ms | Tracy `mer.env.*` in the P6 soak |
+| Memory (`MemTag::World` charged here) | ≤ 8 MB | 12 MB | budget report; the 10,240-region cap in How it works is the hard count |
+
+P4 (v1) does not ship the clipmap. Its wetness row is the coarse path and the hard limit is 0.05 ms. The clipmap row starts gating at P5. Far regions at 0.1 Hz are what keeps a 10k-region grid off the 150-player tick.
+
+## Open-source starting points
+
+Nothing in the crate ecosystem is a weather model we should wrap. A city-scale state machine with a replicated snapshot and a pure wind function is smaller than the adapter would be, and it has to be deterministic.
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| NREL solar position equations (public algorithm, not a crate) | Simplified SPA, the NOAA spreadsheet form | In-house | Sun azimuth and elevation | Full SPA is more accurate than we need and harder to keep bit-stable | Implement the simplified form ourselves (≤ 200 lines, no trig tables from the host libc). Why: 0.1° and identical results on every platform |
+| [math](../core/math.md) `Rng` and noise | This repo | 0 | Gust seeds, curl-noise turbulence, Markov draws | Noise is not a wind model by itself | Keep. Do not add `noise` or FastNoiseLite beside it |
+| `thiserror` | 1.x or 2.x | 0 | `EnvError` at the asset boundary | — | Keep |
+
+No GPL. No runtime dependency on a numerics crate. If a later agent proposes `sun-position` or similar, reject it unless it matches the golden table bit-for-bit on three OSes; the table is the contract, not the crate.
+
+## Everything needed to be fully operational
+
+- **Content**: one `ClimateProfile` per shipped world (P4 island, P5 city, P6 battle map, P7 state). A desert profile and a coastal profile are the minimum fixtures before P4 is called done.
+- **Season and night `DataLayer`s** authored in those worlds, with the hysteresis hours in the world settings.
+- **Channelling bake** for any world that has terrain. Flat test maps ship a zero field.
+- **`ShelterMask` bake** once terrain accepts the interface request. P4 plays without it (exposure = 1). P5 city does not.
+- **Presets**: "clear noon", "storm", "fog lock" (competitive), "mission rain".
+- **Replication registration** of the snapshot resource and the strike event.
+- **Debug draw** channels in the dev overlay (region id, wind arrow, wetness). The renderer does not own these; [diagnostics](../core/diagnostics.md) `DebugDraw` does.
+- **Editor scrubber** stays in [world-editor](../editor/world-editor.md). We only have to honour `set_seconds` and a cinematic override.
+- **Docs**: rustdoc on `sample` stating the altitude and the purity rule; `AGENT.md` with the invariants below.
+
+### Definition of done (v1, P4)
+
+- [ ] Clock advances only from `tick_dt`. A test that changes wall time does not move `game_seconds`.
+- [ ] Sun error against the NOAA table ≤ 0.1°.
+- [ ] Regions, Markov dwell, fronts, and the override stack (cinematic beats match beats sim) covered by unit tests.
+- [ ] `WindField::sample` is pure: two processes, one seed, bit-identical `Vec3` for 10k queries.
+- [ ] Server emits `EnvironmentSnapshot` at 1 Hz under the 2 KB cap. A second sim from that snapshot stays within the blend window.
+- [ ] Coarse wetness accumulates and dries. Clipmap is not required for this checkbox.
+- [ ] `env.competitive_lock` ignores a client-side `set_region`.
+- [ ] P4 driving sandbox runs a day/night cycle and a storm front with no weather code outside this crate.
+
+v2 (P5) adds the clipmap, shelter masks, seasons, and data-layer switches, and meets the wetness budget. P6 adds strike events and the ranked fog lock on the battle map. v3 (P7) is the 10k-region grid, altitude wind used by clouds, and local sources (rotor, blast) inside the 0.5 ms server cap.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Time scale, pause, derived hour, season boundaries, override ranks, front falloff, drying under exposure 0 | 100% of the cases in Definition of done |
+| Golden | Sun and moon directions for 24 hours at three latitudes, versus a checked-in NOAA table | Max error in the budget table |
+| Property | Random `time_scale` sequences: `game_seconds` equals the sum of `tick_dt * scale` within 1e-6 relative | 10k cases |
+| Determinism | Two runs, 10k ticks, same seed and snapshot, worker counts 1 and 8 | Bit-identical region states and wind samples |
+| Network | Encode/decode snapshot; unknown version is `EnvError`, not a panic | Round-trip; size cap |
+| Competitive | Client `set_region` while `env.competitive_lock` | State unchanged; server copy wins on the next snapshot |
+| Perf | Budget table. P4 CI runs every row except clipmap; P5 adds `bench_wetness` | Hard limits block merge |
+| Soak | 1 hour, time scale 120, one storm crossing the P4 map | Memory flat (±1 MB); no NaN in wind samples |
+| Fuzz | Snapshot decoder | 1 CPU-hour per night, zero crashes |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **Clock and plugin skeleton**. Gate: wall-time test, `advance` unit test.
+2. **Celestial model and the NOAA golden table**. Gate: 0.1° / 0.5°.
+3. **`WeatherGrid` and Markov**, one climate fixture. Gate: dwell time and bilinear sample.
+4. **Fronts and the override stack**. Gate: rank test, front leaves the map and despawns.
+5. **`WindField::sample` and `sample_batch`**, including altitude. Gate: purity test. No clipmap yet.
+6. **Snapshot encode/decode** and a fake replication hook (the real registry is a replication task). Gate: size cap, round-trip.
+7. **Coarse wetness**. Gate: accumulation and drying unit tests.
+8. **Agent surface**. Gate: `env.fast_forward` matches a live run's `game_seconds`.
+9. **Clipmap, shelter, seasons, data layers** (P5, separate tasks). Gate: wetness budget, layer mock receives night and season ids.
+10. **Strikes and competitive lock** (P6). Gate: the client-set test.
+
+### Context to give agents
+
+This doc, the world-partition `set_layer_state` signature, and the environment request for `game_seconds` and altitude (already baked into the API sketch). For task 2, the golden table, not a random sun crate. Do not give them the atmosphere shader spec; this crate returns directions and a `WeatherState`.
+
+### Invariants to put in every prompt
+
+1. The clock advances only by `tick_dt * time_scale` inside `Tick`.
+2. `WindField::sample` is a pure function of position, altitude, `game_seconds`, seeds, and replicated state. Do not send wind over the network.
+3. Client code cannot change fog or precip while `env.competitive_lock` is set.
+4. Override rank order is cinematic > mission > match > sim.
+5. No render, audio, or physics types in this crate.
+6. No `as_value` on the tick. Snapshots use the packed form.
+7. `ShelterMask` is read from a cell payload. Do not add a dependency on `mer_terrain`.
+
+### Known traps for agents
+
+- Calling `SystemTime` or `Instant` when the scale test is inconvenient.
+- Replicating the wetness clipmap. It will not fit in 2 KB and it is a derived field.
+- Snapping clients to the server state. Corrections blend (2 s clock, 10 s intensity) except on join and teleport.
+- Putting lightning inside the 1 Hz snapshot, which makes thunder late.
+- Hashing wind with a `HashMap` iteration. Seeds and region ids only.
+- Adding a crate dependency on the environment renderer to "see clouds".
+
+### Human review required
+
+The snapshot bit layout, the competitive-lock rules, any new dependency, and any relaxation of the server CPU cap. The NOAA constants are a human check against the golden table once, then the table gates them.
+
+## Agent surface
+
+Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `env.`. Reads need `env.read`. Sets, fronts, presets, and fast-forward need `env.write` and are audited. On a ranked session, writes that touch weather return `rejected: competitive_lock` unless the caller has `env.admin`.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `env.time_get` | — | `{game_seconds, hour, day_of_year, season, time_scale, paused}` | None |
+| `env.time_set` | `{game_seconds?, time_scale?, paused?}` | `{game_seconds}` | Server clock |
+| `env.weather_at` | `{pos}` | `WeatherState` | None |
+| `env.weather_set` | `{region, state}` | `{ok}` or lock rejection | `set_region` |
+| `env.front_spawn` | `WeatherFront` fields | `{entity}` | Spawns a front |
+| `env.preset` | `{asset}` | `{override_id}` | Pushes a preset override |
+| `env.wind_sample` | `{pos, altitude_m, t_game_s?}` | `WindSample` | None. Default `t` is now |
+| `env.wetness_sample` | `{pos, coarse?}` | `SurfaceSample` | None |
+| `env.fast_forward` | `{game_seconds}` | `{ticks}` | Headless only; runs `Tick` until the clock reaches it |
+| `env.snapshot` | — | `EnvironmentSnapshot` JSON | None |
+
+Invariants exposed as `env.invariants`: the seven items above.
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P4 | Clock, celestial, regions, fronts, overrides, pure wind, coarse wetness, 1 Hz snapshot, one climate | The city needs roofs that stay dry, and seasons |
+| ↑ | P5 | Clipmap, `ShelterMask`, seasons, data-layer switches, local wind still off | A 150-player match needs locked weather and synced strikes |
+| ↑ | P6 | `LightningStrike`, `env.competitive_lock` on ranked playlists, snapshot cost inside the 12 ms tick | Clouds need altitude wind, and the map grows past a few dozen regions |
+| v3 | P7 | 10,240-region cap, altitude term used by clouds, local sources, channelling on the full state | — (10-year target) |
+
+Roadmap §4: v1 at P4, P5 and P6 stay at that level, v3 at P7.
+
+## Risks and open questions
+
+- **Weather that feels like a coin flip.** Mitigation: minimum dwell, fronts that travel, and presets for missions. The Markov chain is the background, not the whole show.
+- **Client drift.** Mitigation: derived wind, blended corrections, immediate snapshot on any authored change.
+- **Competitive fog as a settings cheat.** Mitigation: `fog_density` is replicated state; the lock cvar rejects client writes; a test covers it.
+- **Shelter without a terrain dependency.** Mitigation: the `SHLT` layout is the contract. If terrain's cook cannot emit it, P5 roofs stay wet and the city will look wrong; that is called out rather than a quiet fallback.
+- **10k regions versus a 200 km² playable area.** The grid can cover a larger coordinate domain than the playable set. Far regions tick at 0.1 Hz. If the domain grows further, the cap is 10,240 and extra cells are not simulated.
+- **Open question**: local wind sources (rotor, blast) are analytic and short-lived. v3 adds them. They are not replicated; both sides apply the same gameplay event. If a cosmetic-only blast must differ per client, it is a VFX force, not a `LocalWindSource`.
+- **Proposed**: no new module. `Curve24h` stays a type here because population already uses the name and already depends on this crate.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| ENV-D1 | This crate simulates and does not draw | Rendering, audio, and physics stay swappable | A sky system that also owns the clock |
+| ENV-D2 | Clock advances only in `Tick` | Replays and netcode need a single time base | Wall-clock time of day |
+| ENV-D3 | 2 km regions, bilinear blend, fronts on top | Continuous weather across a large map without a fluid solve | Per-vertex weather; one global state |
+| ENV-D4 | Wind and wetness are pure functions of replicated state | Keeps the snapshot around 200 B | Replicating fields |
+| ENV-D5 | Server snapshot at 1 Hz, immediate on authored changes | Drift stays correctable; thunder cannot wait a second | Every-tick replication |
+| ENV-D6 | `sample(pos, altitude_m, t)` | [environment](../rendering/environment.md) needs cloud-base wind. Altitude `0` is the ground sample described above | A second wind API in the renderer |
+| ENV-D7 | Competitive fog is gameplay state | A graphics setting must not reveal players | Client-side fog density |
+| ENV-D8 | No dependency on `mer_terrain` or `mer_env_render` | Brief §8 dependency list is core plus world-partition | Importing heightfields to compute shelter at runtime |
+| ENV-D9 | In-house simplified NOAA sun | 0.1° and bit-stability matter more than a crate | Wrapping an unpinned solar crate |
+| ENV-D10 | Override stack with fixed ranks | Missions and cinematics must beat the simulation, in one order agents can test | Ad-hoc bools (`force_rain`, `script_weather`) |
+

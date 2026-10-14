@@ -1,0 +1,821 @@
+# RHI (`mer_rhi`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Claude Opus 5.5 (high) |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | rendering |
+| Layer | L2 Engine services |
+| Crate(s) | `mer_rhi` (API, validation, common code), `mer_rhi_wgpu` (v1 backend), `mer_rhi_vulkan`, `mer_rhi_d3d12`, `mer_rhi_metal` (v2 native backends), private console backends |
+| Depends on | [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [platform](../core/platform.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) |
+| Used by | [renderer](renderer.md), [geometry](geometry.md), [materials-shaders](materials-shaders.md), [lighting-gi](lighting-gi.md), [post-upscaling](post-upscaling.md), [vfx](vfx.md), [ui-runtime](../gameplay/ui-runtime.md) (through renderer), [editor-shell](../editor/editor-shell.md) (bootstrap `egui` painter), [verification](../ai-tooling/verification.md) |
+| Phase first needed | P1 (v1 on `wgpu`), v2 native backends by P4, v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+The RHI (render hardware interface) is the only crate family that talks to a graphics API. It
+gives the rest of the engine a thin, explicit, thread-friendly model of the GPU: devices, queues,
+command encoders, bindless resources, pipelines, synchronisation, ray-tracing structures and the
+swapchain. It is deliberately close to Vulkan 1.3 / D3D12 Enhanced Barriers / Metal 3 semantics
+so that native backends are a translation, not a reinterpretation, and so the render graph can
+make every scheduling decision itself.
+
+The RHI also owns the last link of the input-to-photon chain: present timing, low-latency modes
+and frame pacing hooks that make Warzone-class responsiveness possible.
+
+**In scope**
+
+- Adapter enumeration, device creation, capability/feature-tier reporting.
+- Queues (graphics, async compute, copy) and cross-queue synchronisation via timeline fences.
+- Multi-threaded command recording; command list submission.
+- Resources: buffers, textures, samplers, views; GPU memory heaps, sub-allocation, aliasing of transient resources.
+- Bindless descriptor heaps (one global heap for resources, one for samplers).
+- Pipelines (graphics, compute, mesh/task, ray tracing), pipeline state cache on disk and in memory.
+- Explicit barriers / resource state transitions (validated, not inferred).
+- Upload and readback paths (staging rings, GPU decompression hooks for streamed assets).
+- Ray-tracing acceleration structures (BLAS/TLAS build, update, compaction).
+- Timestamps, pipeline statistics, occlusion queries.
+- Swapchain, HDR surfaces, present modes, low-latency present (Reflex / Anti-Lag / Xe Low Latency hooks), frame pacing.
+- GPU crash diagnostics: breadcrumbs, device-lost reports, vendor crash dump integration.
+- A validation layer of our own (state tracking, handle lifetime, bindless index checks) for debug and agent runs.
+- A headless null backend and a deterministic software path for CI.
+
+**Out of scope (owned elsewhere)**
+
+- Deciding what to render, pass ordering, barrier placement and transient aliasing policy: [renderer](renderer.md) (render graph).
+- Shader languages, compilation, permutations, material graphs: [materials-shaders](materials-shaders.md). The RHI consumes compiled bytecode blobs.
+- Geometry clustering, culling and streaming policy: [geometry](geometry.md).
+- OS windows and native surface handles: [platform](../core/platform.md) (`Window`, `SurfaceHandle`).
+- CPU-side memory budgets and allocator policy: [memory](../core/memory.md). The RHI owns GPU heaps only.
+- Upscaler/frame-generation SDK integration: [post-upscaling](post-upscaling.md) (uses RHI interop hooks).
+- Frame loop and pipelining depth: [runtime-kernel](../core/runtime-kernel.md) (`FrameLoop`); the RHI supplies present timing back to it.
+
+## What to build
+
+1. **Core API crate (`mer_rhi`)**: backend-agnostic traits and handle types listed in the API sketch; no backend code. Every public type is `Send + Sync` where the underlying API allows it.
+2. **Backend trait (`RhiBackend`)**: the internal contract each backend implements; static dispatch via a cargo feature per backend plus an enum-dispatch `Device` for multi-backend editor builds.
+3. **Adapter and capability model**: `AdapterInfo`, `DeviceCaps` and `FeatureTier` (T0 minimum: compute + bindless sampled textures; T1: mesh shaders, 64-bit atomics, ray query; T2: full RT pipelines, work graphs, sampler feedback). Engine features query tiers, never vendor IDs.
+4. **Handle system**: generational 32-bit handles (`Buffer`, `Texture`, `Sampler`, `AccelStruct`, pipelines) backed by per-type pools; deferred destruction queued until the GPU timeline passes the last-use fence value.
+5. **GPU memory manager**: per-heap TLSF sub-allocators, dedicated allocations for large render targets, placed resources for aliasing, residency tracking with an `RhiMemoryBudget` report per heap class (device-local, upload, readback, device-local-host-visible / ReBAR).
+6. **Bindless heap (`BindlessHeap`)**: one large shader-visible descriptor heap (default 1M resource descriptors, 2,048 samplers); free-list allocation; stable `BindlessIndex` per view handed to shaders; descriptor writes batched and flushed before submission.
+7. **Command encoding (`CommandEncoder`)**: per-thread command pools, record from any kernel job, close into immutable `CommandList`s; render, compute, copy, RT and mesh-dispatch commands; push constants (≤ 128 B) as the only per-draw binding path.
+8. **Queues and submission (`Queue`)**: graphics, async compute, copy; batched submit of command lists with wait/signal on timeline `Fence`s; queue priorities.
+9. **Barriers**: explicit `Barrier` lists (global, buffer, texture subresource) using access/stage/layout triples modelled on D3D12 Enhanced Barriers; split barriers (begin/end); queue ownership transfers.
+10. **Pipelines (`PipelineDesc`, `PipelineCache`)**: graphics, compute, mesh/task and RT pipeline creation from bytecode; content-hashed pipeline keys; async compilation on kernel jobs; on-disk cache with driver-blob and our own key index.
+11. **Upload/readback**: frame-ring staging buffers, a copy-queue upload scheduler with deadlines, readback with fence-gated futures; GPU decompression entry point (GDeflate-class) for [io-streaming](../assets/io-streaming.md) payloads.
+12. **Ray tracing**: `AccelStruct` BLAS/TLAS build, refit, compaction and batch builds; instance buffer format; scratch-memory pooling.
+13. **Queries and timestamps (`GpuTimestamp`)**: timestamp pools per queue, calibrated to CPU time so GPU spans appear on the same Tracy timeline; pipeline statistics; occlusion queries (debug only).
+14. **Swapchain (`Swapchain`, `PresentMode`)**: creation from `SurfaceHandle`, resize, HDR10/scRGB formats and metadata, VRR awareness, waitable-swapchain frame latency control, present timing feedback.
+15. **Low-latency module**: one `LatencyProvider` trait with backends for NVIDIA Reflex, AMD Anti-Lag 2, Intel XeLL and a vendor-neutral fallback (waitable swapchain + CPU sleep to target); exposes simulation-start, render-submit and present markers.
+16. **GPU crash diagnostics**: breadcrumb buffer written by markers at pass boundaries, device-lost handler that reads breadcrumbs and emits a `CrashReport` via [diagnostics](../core/diagnostics.md); vendor hooks (Aftermath-class, DRED) behind optional features.
+17. **Validation layer (`mer_rhi` feature `validate`)**: tracks resource states per subresource, handle lifetimes, bindless index validity, queue ownership and fence ordering; reports structured `RhiValidationError`s that agents can act on.
+18. **Null and software backends**: a null backend (records, validates, does nothing) for server builds and tests; a software rasteriser path via `wgpu` on a CPU adapter (lavapipe/WARP) for deterministic golden images in CI.
+19. **`wgpu` backend (v1)**: implements the API over `wgpu`, emulating what is missing (see "How it works").
+20. **Native backends (v2)**: `mer_rhi_vulkan` (Vulkan 1.3 + extensions), `mer_rhi_d3d12` (Agility SDK, Enhanced Barriers), `mer_rhi_metal` (Metal 3 argument buffers); console backends under NDA in private repos implementing the same trait.
+21. **Debug tooling hooks**: RenderDoc/PIX capture triggers, object debug names, GPU marker regions mirrored from `tracing` spans named `mer.rhi.*` and `mer.render.*`.
+22. **Agent surface**: device/caps queries, memory report, pipeline-cache stats, capture trigger, validation-error stream, latency stats (see Agent surface).
+23. **Conformance test suite (`mer_rhi_cts`)**: backend-agnostic tests every backend must pass, plus image goldens for a set of reference passes.
+
+## How it works
+
+### Architecture
+
+```mermaid
+flowchart TB
+    subgraph Consumers["L3 consumers"]
+        RG[mer_renderer<br/>render graph]
+        MAT[mer_materials<br/>bytecode + pipeline keys]
+        GEO[mer_geometry / mer_lighting / mer_post / mer_vfx<br/>passes recorded via render graph]
+    end
+    subgraph RHI["mer_rhi (L2)"]
+        API[Public API<br/>handles, encoders, queues]
+        VAL[Validation layer<br/>feature 'validate']
+        MEM[GPU memory manager<br/>TLSF heaps, aliasing]
+        BIND[BindlessHeap]
+        PSO[PipelineCache]
+        LAT[LatencyProvider]
+        DIAG[Breadcrumbs + device-lost]
+    end
+    subgraph Backends
+        W[mer_rhi_wgpu v1]
+        VK[mer_rhi_vulkan v2]
+        DX[mer_rhi_d3d12 v2]
+        MT[mer_rhi_metal v2]
+        NULL[null / software]
+        CON[console backends]
+    end
+    RG --> API
+    MAT --> PSO
+    GEO --> RG
+    API --> VAL --> W & VK & DX & MT & NULL & CON
+    API --- MEM & BIND & PSO & LAT & DIAG
+```
+
+The public API is a set of concrete types (`Device`, `Queue`, `CommandEncoder`, ...) that forward
+to the active backend. Shipping builds compile one backend per platform and dispatch statically
+(no virtual calls on the hot path). The editor build may enable several backends and dispatch
+through a small enum, which costs one predictable branch per call.
+
+### Resource model
+
+- Every resource is a **handle** (`u32` index + `u32` generation packed in `u64`), never a
+  reference-counted object. Handles are `Copy`; ownership is explicit: whoever created a
+  resource destroys it. Destruction is deferred: the handle goes into a per-frame retire list
+  tagged with the current timeline value of every queue; the slot is freed when all those
+  values are complete. This avoids refcount traffic on the hot path (millions of handle copies
+  per frame in GPU-driven code) and makes lifetime bugs detectable by the validation layer.
+- Descriptions are plain `Reflect` structs (`BufferDesc`, `TextureDesc`) so the render graph,
+  agents and the editor can serialise and inspect them.
+- **Memory**: device-local heaps are carved by a TLSF allocator (O(1) alloc/free, bounded
+  fragmentation) in 256 MB blocks. Render targets ≥ 32 MB get dedicated allocations. Transient
+  render-graph resources are *placed* into an aliasing heap; the renderer computes overlap and
+  the RHI only validates that aliased resources are never simultaneously live (aliasing barrier
+  required between users).
+- **Budgets**: the RHI reads OS/driver budget (DXGI `QueryVideoMemoryInfo`, `VK_EXT_memory_budget`)
+  every frame, publishes `RhiMemoryBudget` per heap class, and raises a GPU-memory-pressure signal
+  through [memory](../core/memory.md)'s `MemoryPressure` event channel (tag `MemTag::Gpu*`) so
+  streaming and the renderer can evict.
+
+### Bindless model
+
+All shader-visible resources live in one `BindlessHeap`. Creating a view returns a
+`BindlessIndex` (u32). Shaders access resources by index from push constants or GPU-scene buffers
+(`ResourceDescriptorHeap[idx]` in HLSL/Slang, descriptor-indexing arrays in Vulkan, argument-buffer
+tier 2 in Metal). There are no per-draw descriptor sets. Consequences:
+
+- One root signature / pipeline layout for the whole engine (push constants + heap), so pipeline
+  creation never depends on binding layouts and PSO keys shrink.
+- GPU-driven rendering ([geometry](geometry.md)) can draw millions of instances with different
+  materials from one indirect call because material data references textures by index.
+- Index validity is a correctness hazard; the validation layer keeps a shadow table (generation per
+  slot) and an optional GPU-side check mode writes out-of-range or stale accesses into a debug buffer.
+
+### Command recording and threading
+
+```text
+Kernel worker jobs (render graph pass recording, N in parallel)
+  job k: encoder = device.encoder(QueueKind::Graphics, thread_pool_slot)
+         encoder.begin_pass(..); encoder.dispatch/draw..; encoder.end_pass()
+         list_k = encoder.finish()             -> CommandList (immutable, Send)
+Render submit (one job, critical priority)
+  queue.submit(&[list_0..list_n], waits=[..], signals=[(fence, value)])
+```
+
+- Each kernel worker owns a command-pool slot per queue per frame-in-flight; pools reset when the
+  frame's fence completes. No locks during recording.
+- Recording order across encoders does not matter; submission order defines execution order.
+- Descriptor writes are lock-free appends into a per-thread staging list merged before submit.
+- No RHI call blocks on the GPU except `Fence::wait` and explicit readback waits, which are
+  forbidden on the main thread in shipping builds (validation error in debug).
+
+### Synchronisation
+
+- **Timeline fences** (`Fence`, a u64 counter per fence) for all CPU↔GPU and queue↔queue sync. A
+  frame typically uses one fence per queue; async compute waits on graphics values and vice versa.
+- **Barriers are explicit** and supplied by the render graph. The RHI never infers transitions on
+  native backends; on `wgpu` (which tracks state itself) our barrier calls are validated and then
+  dropped. This keeps both paths behaviourally identical under the validation layer.
+- Barrier model: `{stage_before, access_before, layout_before} → {stage_after, access_after,
+  layout_after}` per subresource range, plus `Global` and `Aliasing` barriers. Split barriers let
+  the render graph begin a transition early and end it just before use.
+- Queue ownership: resources declare `SharingMode::Exclusive` (default) or `Concurrent`;
+  exclusive resources moving between queues require release/acquire barrier pairs, emitted by the
+  render graph and checked here.
+
+### Pipelines and the pipeline cache
+
+1. [materials-shaders](materials-shaders.md) produces bytecode blobs keyed by `ContentHash`.
+2. A `PipelineDesc` combines bytecode hashes with fixed-function state (blend, raster, depth,
+   formats). Its hash is the `PipelineKey`.
+3. `PipelineCache::get_or_create(desc)` returns immediately with a `PipelineHandle` in state
+   `Pending`, `Ready` or `Failed`; creation runs on a background kernel job at `TaskPriority::Bulk`.
+   Draws using a `Pending` pipeline are skipped by the renderer, which falls back to a per-domain
+   fallback pipeline (never stalls). Hitches from PSO creation are therefore impossible by
+   construction; the cost moves to visible fallback, which is tracked by a metric.
+4. On disk: our key index plus the driver cache blob (Vulkan `VkPipelineCache` data, D3D12
+   pipeline libraries, Metal binary archives), stored per adapter/driver version. Packaging
+   precompiles known keys at install time ([packaging-deployment](../build-ops/packaging-deployment.md)).
+
+### `wgpu` backend (v1) and what it emulates
+
+| Capability | `wgpu` status (verify at implementation time) | v1 approach |
+|---|---|---|
+| Bindless | Binding arrays behind native-only features | Use binding arrays where supported; else a fixed "mega bind group" of 16k textures |
+| Explicit barriers | Implicit tracking | Validate ours, drop them; perf cost accepted in P1–P3 |
+| Async compute queue | Single queue | Serialise onto one queue; render graph still schedules as if async |
+| Mesh shaders | Experimental / partial | Disabled; geometry uses compute + indirect draw fallback |
+| Ray tracing | Experimental | Disabled in v1; lighting uses screen-space + probes |
+| Timeline fences | Submission indices | Map fence values to submission indices |
+| Low-latency present | Not exposed | Fallback provider: `Mailbox`/`Fifo` + CPU frame limiter |
+| Pipeline cache | Partial support on some backends | Use where available; our key index always |
+
+This table is the explicit list of reasons v2 native backends exist (D5).
+
+### Present and low latency
+
+```text
+       CPU sim N      render record N   submit N      GPU N          scanout N
+ ──────|──────────────|─────────────────|─────────────|──────────────|────► time
+  marker:SimStart   RenderSubmitStart  RenderSubmitEnd  PresentStart   (photon)
+          ▲
+   LatencyProvider::sleep() holds sim start so the GPU queue never has > 1 frame waiting
+```
+
+- `LatencyProvider::sleep()` is called by the kernel's `FrameLoop` before sampling input. It
+  computes how long to delay so that the frame arrives at the GPU exactly when the GPU is free
+  (Reflex-style just-in-time submission). Input is sampled after the sleep, which is where the
+  latency win comes from.
+- Competitive mode: max frames in flight = 1, `PresentMode::LowLatency` (Reflex/Anti-Lag when
+  available, else waitable swapchain with latency 1), VRR enabled, no frame generation.
+- Single-player mode: max frames in flight = 2, `PresentMode::Fifo` or `Vrr`.
+- Present timing feedback (actual present and estimated scanout times) flows back to the kernel's
+  frame pacer and to diagnostics as `rhi.present_to_scanout_ms`.
+
+### GPU crash diagnostics
+
+- Every render-graph pass writes begin/end breadcrumbs (`u32` pass id + frame) into a small
+  host-visible buffer with `WriteBufferImmediate`-class commands.
+- On device loss, the RHI reads breadcrumbs, identifies the last started-but-not-finished pass per
+  queue, collects vendor dump data if enabled, and produces a `CrashReport` attachment with pass
+  names, pipeline keys and the last 64 validation warnings.
+- The editor and headless agent sessions then recreate the device (device-lost recovery) instead
+  of exiting, so an agent can iterate on a crashing shader without restarting the engine.
+
+### Memory layout and hot path rules
+
+- Handle pools are dense arrays per type with 64-byte aligned slots; lookup is index + generation
+  compare.
+- Per-frame transient CPU data (barrier lists, submit lists) comes from the kernel's
+  `FrameAllocator`; no heap allocation on the recording hot path.
+- All backend objects are created off the critical path except staging and transient placement,
+  which are O(1) sub-allocations.
+
+## Public API sketch
+
+Signatures only. Names in this block are canonical for the rendering group.
+
+```rust
+// ---------- Device and capabilities ----------
+pub struct Instance { /* backend instance */ }
+
+impl Instance {
+    pub fn new(desc: &InstanceDesc) -> Result<Instance, RhiError>;
+    pub fn adapters(&self) -> Vec<AdapterInfo>;
+    pub fn create_device(&self, adapter: AdapterId, desc: &DeviceDesc) -> Result<Device, RhiError>;
+}
+
+#[derive(Clone, Debug, Reflect)]
+pub struct AdapterInfo {
+    pub id: AdapterId,
+    pub name: String,
+    pub vendor: GpuVendor,
+    pub driver_version: String,
+    pub dedicated_memory_bytes: u64,
+    pub caps: DeviceCaps,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Reflect)]
+pub enum FeatureTier { T0, T1, T2 }
+
+#[derive(Clone, Debug, Reflect)]
+pub struct DeviceCaps {
+    pub tier: FeatureTier,
+    pub mesh_shaders: bool,
+    pub ray_query: bool,
+    pub ray_pipelines: bool,
+    pub async_compute: bool,
+    pub atomics_64: bool,
+    pub max_bindless_resources: u32,
+    pub timestamp_period_ns: f32,
+    pub low_latency: LatencyBackend,   // Reflex, AntiLag2, XeLL, Fallback
+}
+
+/// The GPU device. Cheap to clone (Arc inside); all methods are thread-safe.
+#[derive(Clone)]
+pub struct Device { /* backend dispatch */ }
+
+impl Device {
+    pub fn caps(&self) -> &DeviceCaps;
+    pub fn queue(&self, kind: QueueKind) -> Queue;
+
+    pub fn create_buffer(&self, desc: &BufferDesc) -> Result<Buffer, RhiError>;
+    pub fn create_texture(&self, desc: &TextureDesc) -> Result<Texture, RhiError>;
+    pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler, RhiError>;
+    /// Places a resource in a caller-managed heap range (render-graph transient aliasing).
+    pub fn create_placed_texture(&self, heap: HeapHandle, offset: u64, desc: &TextureDesc)
+        -> Result<Texture, RhiError>;
+    pub fn create_heap(&self, desc: &HeapDesc) -> Result<HeapHandle, RhiError>;
+    pub fn memory_requirements(&self, desc: &TextureDesc) -> MemoryRequirements;
+
+    /// Deferred: freed once all queues pass their current timeline values.
+    pub fn destroy_buffer(&self, b: Buffer);
+    pub fn destroy_texture(&self, t: Texture);
+
+    pub fn bindless(&self) -> &BindlessHeap;
+    pub fn pipeline_cache(&self) -> &PipelineCache;
+
+    pub fn create_accel_struct(&self, desc: &AccelStructDesc) -> Result<AccelStruct, RhiError>;
+    pub fn accel_struct_sizes(&self, build: &AccelStructBuildInputs) -> AccelStructSizes;
+
+    pub fn create_fence(&self, initial: u64) -> Result<Fence, RhiError>;
+    pub fn create_swapchain(&self, surface: SurfaceHandle, desc: &SwapchainDesc)
+        -> Result<Swapchain, RhiError>;
+
+    pub fn encoder(&self, queue: QueueKind) -> CommandEncoder;
+    pub fn memory_report(&self) -> RhiMemoryReport;
+    pub fn set_debug_name(&self, obj: impl Into<RhiObject>, name: &str);
+    /// Called once per frame by the renderer; retires deferred destructions, reads budgets.
+    pub fn end_frame(&self, frame: u64);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+pub enum QueueKind { Graphics, AsyncCompute, Copy }
+
+// ---------- Resources (handles) ----------
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct Buffer(RawHandle);
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct Texture(RawHandle);
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct Sampler(RawHandle);
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct AccelStruct(RawHandle);
+
+#[derive(Clone, Debug, Reflect)]
+pub struct BufferDesc {
+    pub size: u64,
+    pub usage: BufferUsage,         // bitflags: VERTEX, INDEX, STORAGE, UNIFORM, INDIRECT, COPY_SRC, COPY_DST, ACCEL_INPUT
+    pub memory: MemoryLocation,     // DeviceLocal, Upload, Readback, DeviceUpload (ReBAR)
+    pub sharing: SharingMode,
+    pub mem_tag: MemTag,
+}
+
+#[derive(Clone, Debug, Reflect)]
+pub struct TextureDesc {
+    pub dimension: TextureDimension, // D1, D2, D3, Cube
+    pub extent: [u32; 3],
+    pub mip_levels: u16,
+    pub array_layers: u16,
+    pub samples: u8,
+    pub format: Format,
+    pub usage: TextureUsage,        // SAMPLED, STORAGE, COLOR_TARGET, DEPTH_STENCIL, COPY_*, SHADING_RATE
+    pub sharing: SharingMode,
+    pub mem_tag: MemTag,
+}
+
+// ---------- Bindless ----------
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub struct BindlessIndex(pub u32);
+
+pub struct BindlessHeap { /* shader-visible heap + free lists */ }
+
+impl BindlessHeap {
+    pub fn add_texture_view(&self, t: Texture, view: &TextureViewDesc) -> Result<BindlessIndex, RhiError>;
+    pub fn add_buffer_view(&self, b: Buffer, view: &BufferViewDesc) -> Result<BindlessIndex, RhiError>;
+    pub fn add_sampler(&self, s: Sampler) -> Result<BindlessIndex, RhiError>;
+    pub fn add_accel_struct(&self, a: AccelStruct) -> Result<BindlessIndex, RhiError>;
+    /// Deferred like resource destruction.
+    pub fn remove(&self, idx: BindlessIndex);
+    pub fn stats(&self) -> BindlessStats;
+}
+
+// ---------- Pipelines ----------
+#[derive(Clone, Debug, Reflect)]
+pub enum PipelineDesc {
+    Graphics(GraphicsPipelineDesc),
+    Mesh(MeshPipelineDesc),
+    Compute(ComputePipelineDesc),
+    RayTracing(RtPipelineDesc),
+}
+
+#[derive(Clone, Debug, Reflect)]
+pub struct ShaderStageRef {
+    pub bytecode: ContentHash,      // produced by mer_materials::ShaderCompiler
+    pub entry: SmolStr,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub struct PipelineKey(pub u64);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PipelineStatus { Pending, Ready, Failed }
+
+pub struct PipelineCache { /* in-memory map + disk index + driver blobs */ }
+
+impl PipelineCache {
+    /// Never blocks. Compilation runs on a Bulk-priority kernel job.
+    pub fn get_or_create(&self, desc: &PipelineDesc, bytecode: &dyn BytecodeSource) -> PipelineHandle;
+    pub fn status(&self, h: PipelineHandle) -> PipelineStatus;
+    pub fn prewarm(&self, keys: &[PipelineDesc], bytecode: &dyn BytecodeSource) -> PrewarmTicket;
+    pub fn save_to_disk(&self, path: &std::path::Path) -> Result<(), RhiError>;
+    pub fn load_from_disk(&self, path: &std::path::Path) -> Result<CacheLoadReport, RhiError>;
+    pub fn stats(&self) -> PipelineCacheStats;
+}
+
+/// Provided by mer_materials so the RHI never depends on the shader toolchain.
+pub trait BytecodeSource: Send + Sync {
+    fn bytecode(&self, hash: ContentHash, target: BytecodeTarget) -> Option<std::sync::Arc<[u8]>>;
+}
+
+// ---------- Command encoding ----------
+pub struct CommandEncoder { /* thread-local pool slot */ }
+pub struct CommandList { /* closed, immutable, Send */ }
+
+impl CommandEncoder {
+    pub fn barriers(&mut self, barriers: &[Barrier]);
+    pub fn begin_render_pass(&mut self, desc: &RenderPassDesc);
+    pub fn end_render_pass(&mut self);
+    pub fn set_pipeline(&mut self, p: PipelineHandle);
+    pub fn push_constants(&mut self, data: &[u8]);       // <= 128 bytes
+    pub fn set_index_buffer(&mut self, b: Buffer, offset: u64, format: IndexFormat);
+    pub fn draw_indexed(&mut self, index_count: u32, instance_count: u32, first_index: u32, base_vertex: i32, first_instance: u32);
+    pub fn draw_indexed_indirect_count(&mut self, args: Buffer, args_offset: u64, count: Buffer, count_offset: u64, max: u32);
+    pub fn dispatch(&mut self, x: u32, y: u32, z: u32);
+    pub fn dispatch_indirect(&mut self, args: Buffer, offset: u64);
+    pub fn dispatch_mesh(&mut self, x: u32, y: u32, z: u32);
+    pub fn dispatch_mesh_indirect_count(&mut self, args: Buffer, args_offset: u64, count: Buffer, count_offset: u64, max: u32);
+    pub fn trace_rays(&mut self, sbt: &ShaderBindingTable, w: u32, h: u32, d: u32);
+    pub fn build_accel_structs(&mut self, builds: &[AccelStructBuild]);
+    pub fn copy_buffer(&mut self, src: Buffer, src_off: u64, dst: Buffer, dst_off: u64, size: u64);
+    pub fn copy_buffer_to_texture(&mut self, src: Buffer, layout: &BufferTextureLayout, dst: Texture, region: &TextureRegion);
+    pub fn write_timestamp(&mut self, ts: GpuTimestamp);
+    pub fn breadcrumb(&mut self, pass_id: u32, phase: BreadcrumbPhase);
+    pub fn begin_marker(&mut self, name: &str);
+    pub fn end_marker(&mut self);
+    pub fn finish(self) -> CommandList;
+}
+
+#[derive(Clone, Debug)]
+pub enum Barrier {
+    Global { before: AccessScope, after: AccessScope },
+    Buffer { buffer: Buffer, before: AccessScope, after: AccessScope, queue_transfer: Option<QueueTransfer> },
+    Texture { texture: Texture, range: SubresourceRange, before: TextureState, after: TextureState,
+              queue_transfer: Option<QueueTransfer>, split: SplitPhase },
+    Aliasing { before: Option<Texture>, after: Texture },
+}
+
+// ---------- Queues and fences ----------
+#[derive(Clone)]
+pub struct Queue { /* backend queue */ }
+
+impl Queue {
+    pub fn kind(&self) -> QueueKind;
+    pub fn submit(&self, lists: &[CommandList], waits: &[(Fence, u64)], signals: &[(Fence, u64)]) -> Result<(), RhiError>;
+    pub fn present(&self, swapchain: &Swapchain, image: SwapchainImage, waits: &[(Fence, u64)]) -> Result<PresentResult, RhiError>;
+}
+
+#[derive(Clone)]
+pub struct Fence { /* timeline semaphore / ID3D12Fence / MTLSharedEvent */ }
+
+impl Fence {
+    pub fn completed_value(&self) -> u64;
+    /// Forbidden on the main thread in shipping builds.
+    pub fn wait(&self, value: u64, timeout: std::time::Duration) -> Result<(), RhiError>;
+}
+
+// ---------- Timestamps ----------
+#[derive(Clone, Copy, Debug)]
+pub struct GpuTimestamp { pool: RawHandle, index: u32 }
+
+pub struct TimestampResolver { /* calibrates GPU ticks to CPU time */ }
+impl TimestampResolver {
+    pub fn resolve(&self, frame: u64) -> Option<Vec<(GpuTimestamp, f64 /* CPU-aligned seconds */)>>;
+}
+
+// ---------- Swapchain and latency ----------
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+pub enum PresentMode { Fifo, Mailbox, Immediate, Vrr, LowLatency }
+
+pub struct Swapchain { /* images, format, HDR metadata */ }
+
+impl Swapchain {
+    pub fn acquire(&mut self, timeout: std::time::Duration) -> Result<SwapchainImage, RhiError>;
+    pub fn resize(&mut self, extent: [u32; 2]) -> Result<(), RhiError>;
+    pub fn set_present_mode(&mut self, mode: PresentMode) -> Result<(), RhiError>;
+    pub fn set_hdr(&mut self, hdr: Option<HdrMetadata>) -> Result<(), RhiError>;
+    pub fn max_frame_latency(&self) -> u8;
+    pub fn set_max_frame_latency(&mut self, frames: u8) -> Result<(), RhiError>;
+    pub fn present_stats(&self) -> PresentStats;     // last present time, est. scanout, missed vblanks
+}
+
+/// Implemented per vendor; selected at device creation.
+pub trait LatencyProvider: Send + Sync {
+    fn backend(&self) -> LatencyBackend;
+    /// Called by the kernel frame loop before input sampling. Blocks the calling thread only.
+    fn sleep(&self, frame: u64);
+    fn marker(&self, frame: u64, marker: LatencyMarkerKind);
+    fn report(&self) -> LatencyReport;              // input-to-present estimates, per frame
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+pub enum LatencyMarkerKind { SimStart, SimEnd, RenderSubmitStart, RenderSubmitEnd, PresentStart, PresentEnd, InputSample }
+
+// ---------- Errors ----------
+#[derive(thiserror::Error, Debug)]
+pub enum RhiError {
+    #[error("device lost: {0}")]
+    DeviceLost(DeviceLostInfo),
+    #[error("out of GPU memory in heap {heap:?} (requested {bytes} bytes)")]
+    OutOfMemory { heap: HeapClass, bytes: u64 },
+    #[error("feature {0} not supported on this adapter")]
+    Unsupported(&'static str),
+    #[error("invalid handle {0:?}")]
+    InvalidHandle(RawHandle),
+    #[error("validation: {0}")]
+    Validation(RhiValidationError),
+    #[error("surface lost or outdated")]
+    SurfaceOutdated,
+}
+```
+
+## Data formats and schemas
+
+- **Pipeline cache (`.mpso`)**: header `{magic "MPSO", version u16, backend u8, adapter_vendor u32,
+  adapter_device u32, driver_version_hash u64, entry_count u32}`, then a sorted table of
+  `{PipelineKey u64, desc_hash u64, blob_offset u64, blob_len u32}`, then the driver blob(s). A
+  driver-version mismatch discards blobs but keeps the key index so prewarm can rebuild them.
+  Stored under the user cache directory via [platform](../core/platform.md) `PlatformFs`.
+- **Pipeline key manifest (`pso_manifest.ron`)**: list of `PipelineDesc`s seen during playtests and
+  bot runs ([verification](../ai-tooling/verification.md)), merged in CI, shipped with the game for
+  install-time prewarm. Human-readable so diffs are reviewable.
+- **Capability report (JSON)**: `AdapterInfo` + `DeviceCaps` serialised via `mer_reflect`; attached
+  to crash reports, telemetry and agent sessions.
+- **GPU crash attachment**: `{frame, queue, last_started_pass, last_finished_pass, pass_names[],
+  pipeline_keys[], validation_tail[], vendor_dump_ref?}` as JSON inside the `CrashReport`.
+- **Validation error records**: `RhiValidationError { code: u32, kind, object, pass?, message,
+  backtrace? }`, JSON-serialisable, stable `code` values documented in `mer_rhi/AGENT.md`.
+- **Texture/buffer descriptions** are `Reflect` structs; cooked texture formats (BCn/ASTC layouts,
+  mip tails) are defined by [asset-pipeline](../assets/asset-pipeline.md) and only consumed here.
+
+**CVars owned**
+
+| CVar | Default | Meaning |
+|---|---|---|
+| `rhi.backend` | `auto` | `auto`, `wgpu`, `vulkan`, `d3d12`, `metal`, `null` |
+| `rhi.validate` | `true` in debug, `false` in release | Enable our validation layer |
+| `rhi.validate_bindless_gpu` | `false` | GPU-side bindless index checks (slow) |
+| `rhi.api_validation` | `false` | Enable driver validation layers (Vulkan/D3D12 debug layer) |
+| `rhi.max_frames_in_flight` | `2` (competitive profile: `1`) | CPU/GPU pipelining depth |
+| `rhi.present_mode` | `vrr` | `fifo`, `mailbox`, `immediate`, `vrr`, `low_latency` |
+| `rhi.low_latency` | `auto` | `off`, `on`, `boost`, `auto` (on in competitive) |
+| `rhi.async_compute` | `true` | Allow the async compute queue |
+| `rhi.pso_cache_path` | platform cache dir | Pipeline cache location |
+| `rhi.breadcrumbs` | `true` | Pass breadcrumbs for crash diagnostics (cost ≤ 0.02 ms) |
+| `rhi.staging_ring_mb` | `256` | Per-frame upload ring size |
+
+## Integration points
+
+| Module | RHI consumes | RHI provides |
+|---|---|---|
+| [runtime-kernel](../core/runtime-kernel.md) | `JobSystem`, `TaskPriority` (Bulk for PSO compile, Critical for submit), `FrameLoop` frame indices | `LatencyProvider` (registered as a frame-pacing hook), present timing feedback |
+| [memory](../core/memory.md) | `MemTag`, `MemoryBudget`, `FrameAllocator`, `MemoryPressure` events (publishes GPU pressure) | `RhiMemoryReport` per heap class |
+| [math](../core/math.md) | Basic vector types for desc structs | — |
+| [platform](../core/platform.md) | `SurfaceHandle`, `Window` events (resize, HDR change), `PlatformFs`, `CrashHook` | — |
+| [reflection](../core/reflection.md) | `Reflect`, `CVar<T>`, `SchemaExport` | Reflected desc/caps types |
+| [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor`, `ProfileScope`, `CrashReport` | GPU timestamps aligned to CPU time; GPU crash attachment |
+| [io-streaming](../assets/io-streaming.md) | `StreamHandle<T>` byte payloads | Copy-queue upload and GPU decompression entry point |
+| [renderer](renderer.md) | — | Everything: `Device`, `Queue`, `CommandEncoder`, `Buffer`, `Texture`, `BindlessHeap`, `Fence`, `Swapchain`, placed resources for aliasing |
+| [materials-shaders](materials-shaders.md) | `BytecodeSource` implementation | `PipelineDesc`, `PipelineCache`, `BytecodeTarget` list per backend |
+| [geometry](geometry.md) | — | Indirect-count draws, mesh dispatch, 64-bit atomics cap, `AccelStruct` builds |
+| [lighting-gi](lighting-gi.md) | — | `AccelStruct`, ray query / RT pipelines, async compute |
+| [post-upscaling](post-upscaling.md) | — | Native resource interop (raw API handles behind `unsafe` accessors) for DLSS/FSR/XeSS SDKs; HDR swapchain |
+| [editor-shell](../editor/editor-shell.md) | — | Multiple swapchains (one per window), capture trigger |
+| [packaging-deployment](../build-ops/packaging-deployment.md) | — | `.mpso` format, prewarm API for install-time PSO compile |
+| [verification](../ai-tooling/verification.md) | — | Null/software backends, deterministic readback for goldens, `mer_rhi_cts` |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `rhi.*` commands |
+
+**Interface requests**
+
+- **Kernel (`FrameLoop`)**: needs a frame-pacing hook trait it calls before input sampling and at
+  the latency marker points, so the L2 RHI can register `LatencyProvider` without the kernel
+  depending on it. Proposed name `FramePacingHook` with `sleep(frame)` and `marker(frame, kind)`;
+  kernel owns the trait, RHI implements it. The brief lists "latency markers" in kernel scope but
+  names no type.
+- **Memory**: needs GPU heap tags in `MemTag` (`GpuDeviceLocal`, `GpuUpload`, `GpuReadback`,
+  `GpuRenderTarget`, `GpuAccelStruct`) so GPU usage appears in `BudgetReport` next to CPU usage,
+  even though the heaps themselves are owned here.
+
+## Performance budgets
+
+Measured on the console-baseline reference machine (README §2.1) with the native backend unless
+stated; v1 `wgpu` numbers are tracked separately with relaxed hard limits (×2). Benchmarks live in
+`mer_rhi/benches` and `mer_rhi_cts/perf`.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| CPU cost per recorded draw/dispatch (bindless, push constants) | ≤ 60 ns | 120 ns | `bench_record_100k_draws` |
+| CPU cost per barrier (batched) | ≤ 30 ns | 60 ns | `bench_barriers` |
+| `queue.submit` of 64 command lists | ≤ 50 µs | 120 µs | `bench_submit` |
+| Total RHI CPU time per frame (flagship scene, all threads) | ≤ 0.8 ms | 1.5 ms | Tracy `mer.rhi.*` spans in soak run |
+| Resource create (buffer/texture, sub-allocated) | ≤ 5 µs | 20 µs | `bench_create_resources` |
+| Bindless descriptor write | ≤ 40 ns | 100 ns | `bench_bindless_write` |
+| PSO creation stalls on render thread | 0 | 0 | `rhi.pso_blocking_creates` counter must be 0 |
+| Frames drawn with any fallback pipeline after 30 s of play (with prewarmed cache) | 0 | ≤ 1 per 10 min | `rhi.pso_fallback_draws` |
+| PSO cache load at boot (50k entries) | ≤ 300 ms | 800 ms | `bench_pso_cache_load` |
+| Breadcrumb overhead per frame | ≤ 0.02 ms GPU | 0.05 ms | GPU timestamps on/off A/B |
+| GPU memory fragmentation (TLSF, flagship soak) | ≤ 8% | 15% | `rhi.mem.fragmentation` gauge |
+| Present-to-scanout (competitive, low-latency on, 240 Hz) | ≤ 4.2 ms | 8.3 ms | `rhi.present_to_scanout_ms` p99 |
+| Render queue depth at present (competitive) | ≤ 1 frame | 1 frame | `LatencyReport` |
+| RHI contribution to input-to-photon (sleep accuracy error) | ≤ 0.3 ms | 1 ms | Reflex/LDAT-class end-to-end rig + `LatencyReport` |
+| BLAS build, 1M triangles | ≤ 2 ms GPU | 4 ms | `bench_blas_build` |
+| TLAS rebuild, 200k instances | ≤ 0.6 ms GPU | 1.2 ms | `bench_tlas_build` |
+| Device-lost recovery (editor/headless) | ≤ 3 s | 10 s | `test_device_lost_recovery` |
+
+Engine context: README §2.3 allots ≤ 4 ms (60 fps) / ≤ 2.5 ms (120 fps) to render submission CPU.
+RHI overhead must stay ≤ 30% of that so the renderer and features keep the rest.
+
+## Open-source starting points
+
+Verify current versions at implementation time.
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `wgpu` (MIT/Apache-2.0) | latest stable major | 1 | Entire v1 backend (P1–P3): portable device, pipelines, swapchain on Vulkan/D3D12/Metal | Implicit state tracking costs CPU and hides barrier bugs; single queue; bindless and mesh/RT features partial or native-only; no low-latency SDK hooks; no console backends | Wrap behind `mer_rhi` from day one. Contribute fixes upstream where cheap. Keep `mer_rhi_wgpu` as the fallback and web/tools backend after v2. Why replace for shipping: explicit barriers, async compute, full bindless, RT pipelines and Reflex are required for the 8.3 ms competitive budget |
+| `naga` (MIT/Apache-2.0) | ships with `wgpu` | 0 | WGSL/SPIR-V translation inside the v1 backend | Owned by [materials-shaders](materials-shaders.md) for authoring; here only as `wgpu` internals | No RHI-level changes |
+| `ash` (MIT/Apache-2.0) | latest stable | 0 | Raw Vulkan bindings for `mer_rhi_vulkan` | Bindings only; all safety is ours | Keep; generate thin safe wrappers in-crate |
+| `windows` / `windows-sys` (MIT/Apache-2.0) | latest stable | 0 | D3D12, DXGI bindings for `mer_rhi_d3d12` | Bindings only | Keep; ship with the D3D12 Agility SDK redistributable |
+| `objc2-metal` (MIT) | latest stable | 0 | Metal bindings for `mer_rhi_metal` | Bindings only | Keep |
+| `gpu-allocator` (MIT/Apache-2.0) | latest stable | 1 | GPU sub-allocation for Vulkan/D3D12 in early v2 | General-purpose; no aliasing heaps or our budget tags; fragmentation reporting limited | Start with it, replace with in-house TLSF heaps once aliasing and budget telemetry are needed (P4). Why: transient aliasing saves 30–50% of render-target memory at 4K |
+| `gpu-descriptor` / `gpu-alloc` | latest stable | Reference | Ideas for descriptor and memory management | Not needed with one bindless heap | Study only |
+| `raw-window-handle` (MIT/Apache-2.0/zlib) | latest stable | 0 | Surface interop with [platform](../core/platform.md) | None | Keep |
+| RenderDoc in-app API (MIT) | latest | 0 | Capture triggers from editor and agents | Capture only | Keep |
+| PIX event runtime (proprietary, free redistributable) | latest | 0 | D3D12 markers and captures | Windows only; licence review needed | Optional feature, human licence approval |
+| NVIDIA Reflex SDK, AMD Anti-Lag 2 SDK, Intel XeLL (vendor licences) | latest | 0 | `LatencyProvider` vendor backends | Proprietary SDKs; vendor-specific | Optional features, wrapped behind one trait; vendor-neutral fallback always available. Licence approval required |
+| NVIDIA Nsight Aftermath, D3D12 DRED | latest | 0 | GPU crash dumps | Aftermath proprietary; DRED D3D12 only | Optional feature; our breadcrumbs work everywhere |
+| Vulkan Memory Allocator / D3D12MA (MIT, C++) | latest | Reference | Design reference for heaps, defragmentation, budgets | C++; FFI not wanted | Borrow algorithms for in-house allocator |
+| Mesa lavapipe, WARP | system | 0 | CPU adapters for deterministic CI goldens | Slow; feature gaps (RT) | Keep for CI; GPU runners for RT goldens |
+
+Nothing open-source provides a console backend; those are in-house under platform NDAs from P6.
+
+## Everything needed to be fully operational
+
+- **Backends**: `mer_rhi_wgpu` (P1), then Vulkan + D3D12 (P4), Metal (P4 for Mac/handheld dev), consoles (P6).
+- **Platform SDKs**: Vulkan SDK (validation layers), Windows SDK + D3D12 Agility SDK, Xcode/Metal tools, console SDKs (NDA), vendor latency and crash SDKs (optional).
+- **Validation layer** and its error-code catalogue in `mer_rhi/AGENT.md`.
+- **Conformance suite `mer_rhi_cts`**: ~300 tests (resource lifecycle, barriers, queue sync, bindless, pipelines, RT, present), runnable on every backend including null.
+- **CI runners**: CPU adapters (lavapipe/WARP) on every PR; GPU runner pool (NVIDIA, AMD, Intel, Apple) nightly and on any `mer_rhi*` change; console devkits on a farm from P6.
+- **Latency test rig**: a photodiode/LDAT-class rig and a software estimator, used to calibrate `LatencyReport` against real photon timing.
+- **Editor UI** ([editor-shell](../editor/editor-shell.md) panels): GPU memory browser (heaps, top allocations, aliasing timeline), pipeline cache panel (counts, pending, failures, fallback draws), validation log with click-through to pass and resource, adapter/caps viewer, "capture next frame" button.
+- **Tooling**: `xtask pso-manifest merge`, `xtask rhi-cts --backend <b>`, capture triggers from the agent surface.
+- **Docs**: rustdoc with an example for every public type; backend porting guide; `AGENT.md` with invariants and error codes.
+
+### Definition of done (v1, P1)
+
+- [ ] All "What to build" items 1–4, 6–8, 10, 11, 13, 14, 17–19, 21–23 exist behind the API in this doc on the `wgpu` backend; item 15 exists with the vendor-neutral fallback provider only.
+- [ ] P1 arcade game and the `egui` editor bootstrap render through `mer_rhi` only; no `wgpu` types outside `mer_rhi_wgpu`.
+- [ ] `mer_rhi_cts` passes on wgpu (Vulkan, D3D12, Metal) and null backends.
+- [ ] Zero blocking PSO creations in the P1 game; fallback draws metric exported.
+- [ ] Validation layer catches the seeded-bug suite (see Testing) with ≥ 95% detection.
+- [ ] Agent surface registered and covered by contract tests.
+
+v2 (P4) adds: native Vulkan and D3D12 backends with explicit barriers, async compute, full bindless,
+mesh shaders, RT, in-house TLSF heaps with aliasing, vendor low-latency providers, crash breadcrumbs.
+v3 (P7) adds: console backends, work graphs, all "target" budgets met in flagship soak.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Handle pools (alloc/free/generation), deferred destruction timing, TLSF allocator, bindless free lists, PSO key hashing | 100% of listed behaviours; line coverage ≥ 90% in `mer_rhi` common code |
+| Property (`proptest`) | Random create/use/destroy sequences against a model of fence values: no resource freed before its last-use fence completes | 10k cases per PR, 1M nightly; zero violations |
+| Property | TLSF allocator vs naive reference allocator: no overlap, bounded fragmentation | Zero overlaps; fragmentation ≤ 15% on randomised workloads |
+| Conformance | `mer_rhi_cts` on every backend | 100% pass on supported features; unsupported features report `Unsupported`, never crash |
+| Validation seeded bugs | Suite of 120 deliberately broken command streams (missing barrier, wrong layout, stale bindless index, use-after-destroy, cross-queue race, aliasing overlap) | ≥ 95% detected with correct error code; zero false positives on the clean CTS |
+| Golden image | 40 reference passes (clear, triangle, MSAA resolve, compute blur, bindless material grid, mesh shader, RT shadows) on CPU adapters and GPU runners | CPU adapter: bit-exact vs golden. GPU: FLIP error ≤ 0.01 mean, ≤ 0.05 at p99 pixel |
+| Concurrency | `loom` models of command-pool slot reuse and deferred-destroy queues | All interleavings pass |
+| UB | Miri on handle pools and allocator (CPU-side code) | Clean |
+| Fuzz | `cargo fuzz` on `.mpso` loader and `pso_manifest.ron` parser | 1 CPU-hour nightly, zero crashes |
+| Perf | Bench suite in Performance budgets | Hard limits block merge; > 5% regression vs baseline blocks merge unless approved |
+| Latency | End-to-end rig: mouse click → photodiode on a 240 Hz panel, competitive profile, standard scene | p50 ≤ 15 ms, p99 ≤ 25 ms (README §2.3) with Reflex-class provider |
+| Device loss | Inject device-lost (TDR trigger shader / debug API) during PIE | Editor recovers ≤ 10 s, crash attachment names the faulty pass |
+| Soak | 1-hour flagship soak with streaming churn | No GPU memory growth > 1% after warm-up; fragmentation within budget; zero validation errors |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **API skeleton**: `mer_rhi` with every public type in this doc as stubs, plus `RhiBackend` trait. Compile-only. Context: this API sketch, workspace conventions.
+2. **Null backend + validation layer core**: handle pools, deferred destruction, state tracking. Gate: unit + property + loom tests.
+3. **`wgpu` backend**: device, buffers, textures, samplers, render/compute pipelines, swapchain. Gate: CTS subset + 10 golden passes on lavapipe.
+4. **Bindless on `wgpu`** (binding arrays / mega bind group fallback). Gate: bindless material grid golden.
+5. **Pipeline cache** with async compile and fallback status. Gate: zero blocking creates in a stress test of 5k pipelines.
+6. **Timestamps, markers, capture triggers, agent surface.** Gate: agent contract tests; GPU spans visible in Tracy.
+7. **CTS expansion** to ~300 tests (separate agent; must not see backend internals, only the API).
+8. **Vulkan backend** (P3–P4), split per area: device/queues, memory/TLSF, barriers, bindless, pipelines/cache, swapchain/latency, RT. One agent per area, a lead agent integrates. Gate: full CTS + validation seeded bugs + perf budgets.
+9. **D3D12 backend**, same slicing; Enhanced Barriers mapping table reviewed by a human first.
+10. **Metal backend**, same slicing; argument-buffer bindless.
+11. **Low-latency providers** (vendor SDKs + fallback). Gate: latency rig thresholds.
+12. **Crash breadcrumbs and device-lost recovery.** Gate: device-loss test.
+13. **Console backends** (P6, private repos, NDA-cleared agents and humans only).
+
+### Context to give agents
+
+- This doc, `mer_rhi/AGENT.md` (invariants, error codes), the CTS test list, and for native work
+  the relevant API spec sections (Vulkan synchronisation chapter, D3D12 Enhanced Barriers spec,
+  Metal resource model), quoted rather than paraphrased.
+- The barrier mapping table for the backend being written.
+
+### Invariants to put in every prompt
+
+1. No graphics-API type or call appears outside `mer_rhi*` crates.
+2. A resource is never freed or reused before every queue has passed its last-use fence value.
+3. The RHI never inserts barriers on native backends; it only validates them.
+4. No RHI call blocks the main thread on the GPU in shipping builds.
+5. Pipeline creation never happens synchronously on the render or main thread.
+6. Recording allocates nothing on the heap; transient data comes from frame allocators.
+7. All `unsafe` has a `// SAFETY:` comment naming the API rule it relies on, plus a test.
+8. Every backend passes the same CTS; backend-specific behaviour is a bug unless listed in `DeviceCaps`.
+
+### Known traps for agents
+
+- "Fixing" a flickering golden by adding a full pipeline barrier (`Global` all→all) instead of the correct narrow barrier. Gate: barrier count per frame is a tracked metric; reviewers check new `Global` barriers.
+- Hiding validation errors by disabling `rhi.validate` in a test.
+- Assuming `wgpu` behaviour (implicit transitions) in common code, which breaks native backends.
+- Using `Fence::wait` in a convenience path that ends up on the main thread.
+- Leaking bindless indices by never calling `remove` (gate: `bindless.live` gauge in soak).
+- Vendor-ID checks (`if vendor == Nvidia`) instead of capability checks.
+- Copying sample code from vendor SDKs whose licence forbids it.
+
+### Human review required
+
+- All `unsafe` in native backends, barrier mapping tables, memory allocator, swapchain/present
+  logic, device-lost handling, any vendor SDK integration (licence), and relaxing any budget.
+
+## Agent surface
+
+Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `rhi.` namespace.
+Mutating or expensive commands require the `render.debug` permission scope.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `rhi.adapters` | — | `[AdapterInfo]` | None |
+| `rhi.caps` | — | `DeviceCaps` JSON | None |
+| `rhi.memory_report` | `{top_n?}` | `{heaps: [{class, budget, used, fragmentation}], top_allocations: [{name, bytes, tag}]}` | None |
+| `rhi.pipeline_stats` | — | `{ready, pending, failed, fallback_draws_last_60s, cache_hits, cache_misses}` | None |
+| `rhi.pipeline_failures` | `{limit}` | `[{key, desc, error}]` | None |
+| `rhi.validation_errors` | `{since_frame?, limit}` | `[RhiValidationError]` | None |
+| `rhi.set_validation` | `{enabled, gpu_bindless?}` | `{ok}` | Toggles validation (headless/editor only) |
+| `rhi.capture_frame` | `{tool: "renderdoc"\|"pix"\|"internal", frames: 1}` | `{capture_path}` | Writes capture file |
+| `rhi.latency_report` | `{frames}` | `{p50_ms, p99_ms, per_marker: {...}, backend}` | None |
+| `rhi.set_present` | `{mode, max_frames_in_flight}` | `{ok}` | Changes swapchain settings |
+| `rhi.timestamps` | `{frames}` | `[{pass, queue, gpu_ms}]` | None |
+| `rhi.simulate_device_lost` | — | `{recovered, report}` | Forces device loss (headless/editor only, `render.debug` + `danger` scope) |
+
+Invariants exposed (`rhi.invariants`): the eight invariants from "Implementing with AI".
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P1–P3 | `mer_rhi` API over `wgpu`; null backend; validation layer; bindless emulation; async PSO cache; fallback latency provider; CTS | Any of: render submit CPU > 2.5 ms in P3 arena shooter at 120 fps; need for async compute, RT or mesh shaders (P4 open world); competitive latency p99 > 25 ms |
+| v2 | P4–P5 | Native Vulkan, D3D12, Metal; explicit barriers; async compute; full bindless; mesh shaders; RT pipelines and ray query; TLSF heaps with aliasing; vendor latency providers; breadcrumbs and device-lost recovery | Console ship (P6); work graphs available on target hardware; flagship GPU-driven pipeline needs GPU-side work generation |
+| v3 | P6–P7 | Console backends; work graphs / GPU-generated command streams; sampler feedback for virtual texturing; multi-GPU-free but cloud-streaming aware present path; neural-shader (cooperative vector / matrix) ops exposed as capability-gated commands | — (10-year target) |
+
+10-year notes: the trend is toward GPU-driven work generation (work graphs), neural rendering
+primitives and fewer, larger submissions. The API should keep shrinking the CPU's role to
+"upload deltas, kick a graph". The `wgpu` backend stays as the portable fallback for tools, web
+previews and new platforms.
+
+## Risks and open questions
+
+- **`wgpu` feature gaps block P3–P4 work.** Mitigation: v2 Vulkan backend starts in P3 in parallel;
+  the render graph is designed against the native model from day one.
+- **Three native backends triple the surface for subtle sync bugs.** Mitigation: one shared
+  validation layer, one CTS, seeded-bug suite; barrier mapping tables are data, reviewed by humans.
+- **Bindless index misuse causes GPU hangs that are hard to attribute.** Mitigation: generation
+  shadow table, GPU-side check mode, breadcrumbs.
+- **Vendor latency SDK licences** may restrict redistribution or open-source builds. Mitigation:
+  optional features; vendor-neutral fallback meets the 25 ms p99 target on its own at 240 Hz.
+- **PSO explosion** (hundreds of thousands of pipelines) makes install-time compile slow.
+  Mitigation: one global pipeline layout, permutation control in [materials-shaders](materials-shaders.md),
+  manifest-driven prewarm, measured per release.
+- **Driver cache invalidation on driver updates** causes first-run fallback visuals. Mitigation:
+  background recompile at boot with progress shown in menus; fallback pipelines per domain.
+- **Console APIs differ** (e.g. explicit memory, custom present). Mitigation: `RhiBackend` contract
+  reviewed against console docs by an NDA-cleared human before v2 freeze.
+- **Open question**: do we need a portable shader IR at the RHI boundary (Slang IR) or just
+  bytecode per target? Current lean: bytecode per target, owned by [materials-shaders](materials-shaders.md).
+- **Open question**: support for multiple GPUs (e.g. dedicated cloud encode GPU) is out of scope
+  until a platform needs it.
+- **Proposed**: a separate `mer_gpu_capture` tool crate for automated frame-capture analysis by
+  agents (diffing captures, finding redundant barriers). For now, folded into the RHI agent surface.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| RHI-D1 | Explicit API modelled on Vulkan 1.3 / D3D12 Enhanced Barriers / Metal 3 | Native backends are translations; render graph controls all scheduling | High-level implicit API (CPU cost, hidden stalls) |
+| RHI-D2 | `wgpu` as v1 backend behind our API | Ship P1–P3 quickly on all desktop platforms | Native-first (slow start); `wgpu` as permanent public API (feature limits) |
+| RHI-D3 | Generational `Copy` handles with deferred destruction, no refcounting | Zero refcount traffic in GPU-driven code; lifetime bugs detectable | `Arc`-based resources (atomic traffic, hidden lifetimes) |
+| RHI-D4 | One global bindless heap and one pipeline layout | GPU-driven rendering, tiny PSO keys, no descriptor-set churn | Per-material descriptor sets |
+| RHI-D5 | Barriers supplied by render graph; RHI validates only | Single source of truth for scheduling; no double tracking | RHI-side automatic tracking (cost, opaque) |
+| RHI-D6 | Non-blocking PSO cache with per-domain fallbacks | Hitch-free by construction | Blocking compile with prewarm only (hitches on misses) |
+| RHI-D7 | Timeline fences everywhere | One sync primitive for CPU↔GPU and queue↔queue | Binary semaphores + fences mix |
+| RHI-D8 | `LatencyProvider` trait with vendor and neutral backends, driven by the kernel frame loop | Competitive latency without vendor lock-in | Vendor SDK only; no latency control |
+| RHI-D9 | Own validation layer in addition to driver layers | Engine-specific rules (bindless generations, aliasing) and agent-readable error codes | Driver layers only |
+| RHI-D10 | TLSF sub-allocator in-house by v2 | O(1), bounded fragmentation, aliasing and budget tags | General-purpose allocator crates forever |

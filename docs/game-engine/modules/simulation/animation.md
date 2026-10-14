@@ -1,0 +1,478 @@
+# Animation (`mer_animation`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Grok 4.7 Extra High |
+| Last updated | 2026-10-14 |
+| Updated by | Grok 4.7 Extra High |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | simulation |
+| Layer | L3 World and systems |
+| Crate(s) | `mer_animation` |
+| Depends on | [physics](physics.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)), [asset-pipeline](../assets/asset-pipeline.md), [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md) |
+| Used by | [geometry](../rendering/geometry.md) (skinning matrices), [character-rendering](../rendering/character-rendering.md) (poses, facial weights, crowd clip samples), [behavior](../game-ai/behavior.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [replication](../networking/replication.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md), [graph-tools](../editor/graph-tools.md), [generative-content](../ai-tooling/generative-content.md) |
+| Phase first needed | P2 (v1 skeletal playback and graphs), net sync by P3, v2 motion matching and crowd LOD by P5, v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+Animation turns authored motion into a pose each tick: compressed clips, graphs, motion matching,
+IK, ragdoll blend, root motion, facial weights and a network state small enough to replicate.
+It does not skin meshes and it does not draw them.
+
+The pose is computed on the fixed tick (default 60 Hz client, 60/128 Hz server). The renderer
+interpolates between the last two ticks. Root motion is applied once per tick so prediction stays
+aligned with [gameplay-framework](../gameplay/gameplay-framework.md).
+
+**In scope**
+
+- `Skeleton`, compressed `AnimClip` (ACL-class), sampling and blending.
+- `AnimGraph` / `AnimGraphInstance`: blend trees, state machines, slots for montages.
+- `MotionDatabase` and motion matching, including a learned index at v3.
+- `IkSolver`: two-bone, FABRIK, look-at, full-body.
+- Physical animation: drive a physics ragdoll toward the animated pose and blend back.
+- Root motion, warp targets, and notifies (footsteps, action-finished).
+- Facial blendshape weights and a lipsync driver over audio viseme times.
+- LOD: budgeted update rates, and phase-only updates for crowd characters.
+- `AnimNetState`: replicated state id, phase and a few parameters. Not a full pose.
+- Retargeting between humanoid skeletons.
+- `SkinningPalette`: the `[Mat3x4]` buffer [geometry](../rendering/geometry.md) asked animation to name.
+
+**Out of scope (owned elsewhere)**
+
+- GPU skinning, blendshape application on vertices, hair, crowds drawing: [geometry](../rendering/geometry.md) and [character-rendering](../rendering/character-rendering.md).
+- Ragdoll bodies, joints, motors and `ClothSim`: [physics](physics.md). This crate calls `spawn_ragdoll` and `set_ragdoll_drive_targets`.
+- Graph canvas: [editor/graph-tools](../editor/graph-tools.md). `AnimGraph` implements `GraphModel`.
+- NPC decisions that *choose* a stance or aim target: [behavior](../game-ai/behavior.md). They write graph parameters.
+- Viseme timing authoring: [audio-engine](../audio/audio-engine.md) exports `{phonemes: [(t_ms, viseme_id)]}`. This crate maps visemes to weights.
+- Hitboxes and rewind: [physics](physics.md) `RewindBuffer`. Animated hitbox poses are written by gameplay from this pose.
+
+## What to build
+
+1. **`Skeleton`**: bones, parent indices, bind pose, sockets, retarget map (humanoid chain names).
+2. **`AnimClip` cook**: ACL uniform and variable-bit-rate tracks, scale optional, root track stored separately so root motion can be stripped at sample time.
+3. **Sampler**: decompress a pose at a time in seconds. Output is local-space `Transform` per bone. Deterministic for the same time and clip hash.
+4. **`Pose`**: SoA local transforms plus a flag per bone (animated, ik, physics). Methods write the `SkinningPalette`.
+5. **`SkinningPalette`**: contiguous `[Mat3x4]` in bind-pose-inverse × global order, camera-relative translation, current and previous tick. This is the name geometry should bind to.
+6. **Blend nodes**: lerp, additive, layered (bone mask), frozen pose. All fixed-point-friendly: weights are `f32` but the blend order is a stable node order, not a hash map.
+7. **`AnimGraph`**: state machines (states, transitions with duration and conditions), blend trees, slot nodes for montages, parameter block (`f32`, `bool`, `u32`, event).
+8. **`AnimGraphInstance`**: per-entity runtime. Parameters are the only input from gameplay and behaviour. Tick evaluation is a pure function of `(graph, params, phase, dt)`.
+9. **Montages**: one-shot clips on a slot, with a blend-in/out and a section name. Used by abilities (reload, vault).
+10. **Notifies**: `AnimNotify` events emitted when a clip cursor crosses a marker. Includes `Footstep`, `ActionFinished { tag }` (behaviour's request) and generic named cues.
+11. **Root motion**: extract the root delta each tick and publish `RootMotionDelta` (metres, radians). Gameplay applies it inside the predicted movement step. The animated root bone stays in place unless a cvar says otherwise.
+12. **Motion matching**: `MotionDatabase` of trajectories (past and future positions and facing, 0.2 s / 0.5 s / 1.0 s) and pose features (foot contacts, hip velocity). Query picks a clip and time. Search is a bounded nearest neighbour, at most 8 full queries per tick.
+13. **Learned motion matching (v3)**: a small projection (Holden et al., "Learned Motion Matching", SIGGRAPH 2020) so the database stays resident when the set exceeds about 30 minutes of motion.
+14. **`IkSolver`**: `TwoBone` (analytic), `Fabrik` (Aristidou and Lasenby), `LookAt` (clamped slerp), `FullBody` (damped least squares, ≤ 16 iterations, ≤ 20 joints). Foot IK raycasts through physics `SceneQuery`.
+15. **Physical animation**: on a blend weight, spawn or reuse a `Ragdoll`, set motor targets from the animated local pose, read body transforms back, blend into `Pose` per bone.
+16. **Facial and lipsync**: 52 blendshape channels (ARKit-compatible names). A viseme table (15 visemes) maps audio timings to channels. Look-at of the eyes is a parameter, not a shader.
+17. **LOD policy**: Full (every tick), Half (every 2nd), Quarter, PhaseOnly (advance `phase`, no graph). Distances align with population tiers so a Minimal pedestrian is PhaseOnly.
+18. **`AnimNetState`**: `graph_hash: u64`, `state: u16`, `phase: u16` (0..65535 around the state), up to four `i16` parameters. Remote characters interpolate phase. The owning client predicts by re-simulating the graph.
+19. **Retarget**: bone-map plus proportion scale for v1; IK retarget (copy hand and foot goals onto the destination skeleton) for v2 when proportions differ by more than 15%.
+20. **Cook and hot reload**: clip and graph processors; graph edit swaps at the next tick boundary without resetting phase if the state id still exists.
+21. **Debug**: pose overlay, graph active state, motion-matching feature view, IK goals. Spans `mer.animation.*`.
+
+## How it works
+
+### Tick order
+
+```text
+Tick start
+  read parameters (movement, aim, montage requests, behaviour stance)
+  AnimGraphInstance::evaluate  -> local Pose
+  motion matching may replace the locomotion sample before evaluate commits
+  IkSolver stack (foot, hand, look-at) writing Pose bones marked Ik
+  physical blend: motors toward Pose, read bodies, blend
+  root motion delta published; root bone zeroed
+  notifies whose times fall in (prev, now]
+  write AnimNetState from the active state id and phase
+Extract (frame, not tick)
+  Pose::write_palette -> SkinningPalette[current]
+  previous palette kept one frame for motion vectors
+  facial weights copied to a component character-rendering already routes
+```
+
+```mermaid
+flowchart LR
+    IN[Parameters and montages] --> G[AnimGraphInstance]
+    DB[MotionDatabase] --> G
+    G --> P[Pose]
+    IK[IkSolver] --> P
+    PHY[Ragdoll motors] --> P
+    P --> RM[RootMotionDelta]
+    P --> NT[AnimNotify]
+    P --> NET[AnimNetState]
+    P --> PAL[SkinningPalette]
+```
+
+### Compression and sampling
+
+Clips cook through the Animation Compression Library method (Frechette): per-track variable
+quantisation of rotation (smallest-three quaternion) and translation, with a residual against the
+previous key. Sample reconstructs local transforms. The root track is stored twice, once inside
+the pose and once as a stripped root-motion curve, so gameplay can apply motion without a second
+decompress. Times are seconds (`f32` inside a clip, `f64` on the clock). Clip length over 60 s is
+rejected at cook; cinematics use a sequence of clips.
+
+### Motion matching
+
+A query is the current pose features plus the desired trajectory from the movement model (speed,
+facing). The database returns `(clip, time)`. Hysteresis: a new match must beat the current clip's
+cost by 10% or the remaining clip time is under 0.2 s, otherwise the current clip continues. That
+keeps the search off the hot path most ticks. Only Full-LOD characters run a query, and at most
+eight per tick; the rest keep their clip and advance phase. v3 adds the learned projection when
+a database exceeds 30 minutes, because a linear scan of features no longer fits the 50 µs query budget.
+
+### Prediction and replication
+
+Owned pawns do not replicate poses. They replicate `AnimNetState` plus the inputs that already
+replicate (movement, ability keys). On mispredict, the reconciler restores the graph instance
+from the snapshot (parameters, state, phase) and re-evaluates with the input history. Remote
+pawns interpolate `phase` and the four parameters; they do not run the graph. This is the
+contract [prediction-lag-compensation](../networking/prediction-lag-compensation.md) describes
+when it says animation state is interpolated like any other component.
+
+### Crowds
+
+PhaseOnly LOD does not allocate a graph instance. The entity carries `clip`, `phase` and `rate`.
+Character rendering's animation texture uses that phase directly. Promotion to Full builds a graph
+instance from the archetype default and seeks to `phase`, so the pose does not pop.
+
+### Memory and jobs
+
+Poses are pooled (4 KB per 128-bone skeleton, SoA). Graphs evaluate in parallel jobs, one
+character per job, batch size 32, no locks. IK raycasts are gathered and submitted as one
+`SceneQuery::batch_raycast` before the IK job, not inside it. `#![forbid(unsafe_code)]`.
+
+
+## Public API sketch
+
+Signatures only. Canonical names: `Skeleton`, `AnimClip`, `AnimGraph`, `AnimGraphInstance`,
+`Pose`, `MotionDatabase`, `IkSolver`, `AnimNetState`.
+
+```rust
+/// Bone parents, bind pose, sockets. Retarget chains are named humanoid slots.
+#[derive(Clone, Debug, Reflect)]
+pub struct Skeleton {
+    pub id: AssetId,
+    pub names: Vec<SmolStr>,
+    pub parents: Vec<i16>,                 // -1 = root
+    pub bind_local: Vec<Transform>,
+    pub sockets: Vec<Socket>,
+}
+
+/// Cooked clip. Sample does not allocate; caller provides the pose.
+#[derive(Clone, Debug, Reflect)]
+pub struct AnimClip {
+    pub id: AssetId,
+    pub skeleton: AssetRef<Skeleton>,
+    pub duration_s: f32,
+    pub sample_rate_hz: f32,
+    pub root_motion: bool,
+    pub compression: ClipCompression,      // AclUniform | AclVariable
+}
+
+impl AnimClip {
+    pub fn sample(&self, time_s: f32, out: &mut Pose) -> Result<(), AnimError>;
+    pub fn root_delta(&self, t0_s: f32, t1_s: f32) -> RootMotionDelta;
+}
+
+/// Local-space transforms, SoA. `flags[i]` records who last wrote the bone.
+#[derive(Clone, Debug)]
+pub struct Pose {
+    pub skeleton: AssetId,
+    pub translation: Vec<Vec3>,
+    pub rotation: Vec<Quat>,
+    pub scale: Vec<Vec3>,
+    pub flags: Vec<BoneFlag>,              // Animated | Ik | Physics
+}
+
+impl Pose {
+    /// Bind-pose-inverse × global, camera-relative, packed as 3×4 rows.
+    /// `previous` is the last tick's palette; pass `None` on the first frame.
+    pub fn write_palette(&self, camera: WorldPos, previous: Option<&SkinningPalette>,
+                         out: &mut SkinningPalette);
+}
+
+/// The extract buffer geometry binds. Contiguous, one palette per skinned instance.
+#[derive(Clone, Debug, Default)]
+pub struct SkinningPalette { pub current: Vec<Mat3x4>, pub previous: Vec<Mat3x4> }
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RootMotionDelta { pub translation_m: Vec3, pub yaw_rad: f32 }
+
+/// Blend tree + state machines. Implements `GraphModel` for the editor.
+#[derive(Clone, Debug, Reflect)]
+pub struct AnimGraph {
+    pub id: AssetId,
+    pub skeleton: AssetRef<Skeleton>,
+    pub parameters: Vec<ParamDecl>,
+    pub machines: Vec<StateMachine>,
+    pub nodes: Vec<GraphNode>,
+}
+
+#[derive(Component, Clone, Debug)]
+pub struct AnimGraphInstance {
+    pub graph: AssetRef<AnimGraph>,
+    pub params: ParamBlock,
+    pub state: StateId,
+    pub phase_s: f32,
+}
+
+impl AnimGraphInstance {
+    /// Pure in `(self, dt)` aside from notifies pushed into `out`.
+    pub fn evaluate(&mut self, dt_s: f32, out: &mut Pose, notifies: &mut Vec<AnimNotify>) -> Result<(), AnimError>;
+    pub fn net_state(&self) -> AnimNetState;
+    pub fn restore(&mut self, net: &AnimNetState, params: &ParamBlock);
+}
+
+/// Replicated. Not a pose. Phase is a 16-bit fraction of the current state.
+#[derive(Component, Clone, Copy, Debug, Reflect)]
+pub struct AnimNetState {
+    pub graph_hash: u64,
+    pub state: u16,
+    pub phase: u16,
+    pub params: [i16; 4],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AnimNotify {
+    Footstep { bone: u16 },
+    ActionFinished { tag: AnimTag },
+    Generic { id: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AnimTag(pub u32);
+
+/// Feature database for motion matching. Query is allocation-free.
+pub struct MotionDatabase { /* clips, features, optional learned projection */ }
+impl MotionDatabase {
+    pub fn query(&self, q: &MotionQuery) -> Option<MatchHit>; // clip, time_s, cost
+}
+
+pub trait IkSolver: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn solve(&self, pose: &mut Pose, goal: &IkGoal, ctx: &IkCtx) -> Result<(), AnimError>;
+}
+
+pub struct TwoBoneIk;
+pub struct FabrikIk { pub max_iters: u8 }          // default 8
+pub struct LookAtIk;
+pub struct FullBodyIk { pub max_iters: u8 }        // default 16, hard cap 16
+
+#[derive(thiserror::Error, Debug)]
+pub enum AnimError {
+    #[error("clip skeleton {clip:?} != pose skeleton {pose:?}")]
+    SkeletonMismatch { clip: AssetId, pose: AssetId },
+    #[error("graph state {0} missing after hot reload")]
+    StateMissing(u16),
+    #[error("ik did not converge")]
+    IkDiverged,
+}
+```
+
+`IkCtx` carries the precomputed foot raycast hits (`SceneQuery` results). Solvers do not call
+physics themselves.
+
+## Data formats and schemas
+
+- **Skeleton (`.mskel`, RON)**: names, parents, bind transforms, sockets, humanoid chain map.
+- **Clip (`.mclip`)**: `{magic "MCLP", version u16, skeleton_hash u64, duration_s f32, rate f32,
+  flags u16, root_track_bytes u32, acl_bytes u32}` then the ACL payload and the stripped root
+  track. Version is the word character-rendering's cook checks. Reject clips longer than 60 s.
+- **Graph (`.magraph`, RON)**: parameters, machines, nodes, transitions, bone masks. Cook validates
+  that every transition target exists and that the default state is reachable.
+- **Motion database (`.mmatch`)**: feature rows (quantised i16), clip index, optional learned
+  projection matrix (`f16`). Built offline from a clip list and a skeleton.
+- **Viseme map (RON)**: 15 viseme ids → weights on the 52 face channels. Audio timings stay in
+  the audio asset; this file is only the mapping.
+- **Notifies** live in the clip source (time, kind, payload) and survive compression.
+- **`AnimNetState` on the wire**: the component as above, quantised already (no further
+  quantisation). About 18 bytes before replication's delta encoding.
+- **CVars owned**: `anim.lod_distances_m` ([8, 25, 80]), `anim.motion_queries_per_tick` (8),
+  `anim.ik_budget_per_tick` (32 solvers), `anim.deterministic` (true on server and in replays),
+  `anim.root_motion` (true), `anim.physical_blend_default` (0), `anim.face_channels` (52).
+
+
+## Integration points
+
+| Module | Animation consumes | Animation provides |
+|---|---|---|
+| [physics](physics.md) | `SceneQuery::batch_raycast` (foot IK, gathered before the job), `Ragdoll`, `spawn_ragdoll`, `set_ragdoll_drive_targets` | Animated pose as motor targets; no collider writes |
+| [ecs](../core/ecs.md) | `Component`, schedules, `Events` | `AnimGraphInstance`, `AnimNetState`, `Pose` storage, `AnimNotify` events |
+| [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookTarget` | Clip, graph and motion-database processors |
+| [geometry](../rendering/geometry.md) | — | `SkinningPalette` (`[Mat3x4]` current and previous) written in extract |
+| [character-rendering](../rendering/character-rendering.md) | — | Facial weights, crowd `phase`, cooked `.mclip` layout the groom cook parses |
+| [behavior](../game-ai/behavior.md) | Stance and aim parameters written by behaviour | `AnimNotify::ActionFinished`, graph parameter block |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | Montage requests, movement speed, warp targets | `RootMotionDelta`, notifies, deterministic `evaluate` for prediction |
+| [replication](../networking/replication.md) | `Replicated` on components | `AnimNetState` as the replicated animation component |
+| [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | Snapshot restore of the instance during reconcile | `AnimGraphInstance::restore` |
+| [audio-engine](../audio/audio-engine.md) | Viseme timing `{phonemes: [(t_ms, viseme_id)]}` as asset data, not a crate dependency | — |
+| [narrative-cinematics](../gameplay/narrative-cinematics.md) | Sequencer track calls `evaluate` at a forced time | Pose and facial weights for cinematic characters |
+| [graph-tools](../editor/graph-tools.md) | `GraphModel` | `AnimGraph` adapter |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `anim.*` commands |
+
+**Interface requests**
+
+- **geometry**: bind skinning to `SkinningPalette` (this crate owns the name). Layout is contiguous `[Mat3x4]`, camera-relative, current and previous tick.
+- **behavior**: subscribe to `Events<AnimNotify>` and treat `ActionFinished { tag }` as the leaf-resume signal. No polling of `AnimGraphInstance`.
+- **physics**: `batch_raycast` must accept caller-provided in and out buffers (behaviour already requested this). Ragdoll `set_ragdoll_drive_targets` must accept a local-space quaternion per bone in skeleton order.
+- **audio**: keep the viseme timing record stable (`t_ms: u32`, `viseme_id: u8`, 15 ids). Animation does not link `mer_audio`.
+- **character-rendering**: parse `.mclip` version 1 as documented above; do not call `AnimClip::sample` in-process from that crate.
+
+## Performance budgets
+
+Console baseline and the dedicated-server VM (README §2.1). Animation's share of the ≤ 5 ms
+client simulation budget is the "client critical path" row. Motion matching is a city feature
+(P5+), not a competitive one.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| `evaluate` one 128-bone graph, no IK | ≤ 8 µs | 15 µs | `bench_eval_one` |
+| Client critical path, 64 Full-LOD characters, IK on | ≤ 0.80 ms | 1.20 ms | `bench_city_anim` |
+| Motion query | ≤ 30 µs | 50 µs | `bench_motion_query` |
+| Motion queries per tick | ≤ 8 | 8 | cvar hard cap |
+| PhaseOnly advance, P7 (v3) 2,000 pedestrians | ≤ 0.05 ms | 0.10 ms | `bench_phase_only` |
+| PhaseOnly advance, P5 (v2) 1,000 pedestrians | ≤ 0.03 ms | 0.06 ms | same bench, smaller n |
+| Palette extract, 64 skeletons | ≤ 0.10 ms | 0.20 ms | Tracy `mer.animation.palette` |
+| `AnimNetState` size before delta compression | ≤ 24 B | 32 B | sizeof + schema test |
+| Server, 150 players, 60 Hz, graphs only (P6) | ≤ 1.2 ms | 1.8 ms | `bench_server_players` |
+| Server, 150 players, 128 Hz, IK off, P7 (v3) late circles | ≤ 0.8 ms | 1.2 ms | same, IK disabled |
+| Clip cook, 1 minute of motion | ≤ 2 s | 5 s | cook bench |
+| Allocations inside `evaluate` | 0 | 0 | allocation harness |
+
+## Open-source starting points
+
+Verify current versions at implementation time.
+
+| Library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| ozz-animation | latest stable | 1 | Reference for skeleton sampling, local-space blending and two-bone IK. v1 may wrap the C++ runtime behind `mer_animation` for P2 only | C++ runtime, job system is its own, no motion matching, no `AnimNetState`, FFI across the tick is a hazard | Wrap only the sampler if the in-house sampler misses P2. Delete the wrapper once `bench_eval_one` hits the hard limit without it. MIT |
+| Animation Compression Library (acl) | latest stable | 1 | Clip compression (`.mclip` payload) | C++ cook tool; decompression must be bit-stable across platforms | Ship the cook as a tool. Reimplement the decompressor in Rust by P5 if cross-platform hashes diverge. MIT |
+| Learned Motion Matching (Holden et al. 2020) | paper | 2 | v3 database projection | Reference code is not a crate and is not licensed for shipping | In-house projection trained offline; runtime is a matrix multiply |
+| `bevy_animation` | latest stable | 0, read only | API ideas for clips and players | Tied to another ECS; no graphs, no net state | Do not depend on it |
+
+Nothing permissive covers deterministic graphs, budgeted crowd LOD and lag-compensated state
+together. The runtime after P2 is in-house. ACL's licence is MIT; keep the C++ decompressor out
+of the shipping tick if the Rust port matches hashes.
+
+## Everything needed to be fully operational
+
+- **Content**: a humanoid skeleton, a locomotion set (idle, walk, run, turn, start, stop) long enough to build a motion database (≥ 10 minutes for P5), a reload montage, a face with 52 channels, a 15-viseme map.
+- **Prediction fixture**: a 4-second input recording where reconcile restores phase with no visible pop (used by netcode tests).
+- **Preview**: graph-tools character preview (already specified there) driven by `anim.step` and `anim.pose`.
+- **Debug draw**: skeleton lines and foot IK targets via [diagnostics](../core/diagnostics.md) `DebugDraw`.
+- rustdoc plus crate `AGENT.md` with the evaluate-is-pure rule and the palette layout.
+
+### Definition of done
+
+- [ ] P2: clip sample, graph, root motion and `SkinningPalette` drive one character in the platformer.
+- [ ] P3: `AnimNetState` replicates; owning client reconciles; 16 players stay inside the client budget.
+- [ ] P5 (v2): motion matching, IK, crowd PhaseOnly for 1,000 pedestrians, action-finished notifies.
+- [ ] P6: server graph time for 150 players at 60 Hz within the hard limit; IK off in that mode.
+- [ ] P7 (v3): learned projection available for databases over 30 minutes; 2,000 PhaseOnly pedestrians; 128 Hz server row met.
+- [ ] `evaluate` allocates nothing; `#![forbid(unsafe_code)]`.
+- [ ] Cross-platform clip hashes match for the reference set.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Sample at t and at t+duration wraps; root delta over a closed loop is the authored displacement ± 1 mm | All clips in the fixture set |
+| Unit | `ActionFinished` fires once when phase crosses the marker, including a rate change mid-state | Zero double fires in 1k random crossings |
+| Property | Blend weights that sum to 1 reconstruct a convex combination of two poses (position error ≤ 1e-4 m) | 1k cases |
+| Determinism | 10k ticks of one graph, two worker counts, `anim.deterministic` on | Identical `AnimNetState` and palette hashes |
+| Integration | Reconcile: diverge inputs for 20 ticks, restore, re-simulate | Pose matches the server pose within 1 mm |
+| Golden | Palette hash for the locomotion fixture at tick 600 | Matches approved hash |
+| Perf | Budget table | Hard limits block merge |
+| Fuzz | `.mclip` parser | 1 CPU-hour nightly, zero panics |
+| Soak | 30 min city with P5 counts | No pose-pool growth after warm-up |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **Skeleton, Pose, sampler stub** (uncompressed). Gate: sample unit test.
+2. **`SkinningPalette` writer**. Gate: known bind pose produces identity-relative matrices.
+3. **ACL cook + compressed sample**. Gate: error vs uncompressed ≤ 0.5 mm per joint on the fixture.
+4. **Graph runtime** (states, blends, parameters). Gate: determinism test.
+5. **Notifies and root motion**. Gate: footstep and `ActionFinished` tests.
+6. **`AnimNetState` and restore**. Gate: reconcile integration test.
+7. **IK solvers**, raycasts gathered outside the job. Gate: two-bone reaches the goal within 1 mm.
+8. **LOD and PhaseOnly**. Gate: PhaseOnly bench.
+9. **Motion database**. Gate: query budget, hysteresis test (no switch when the cost gain is under 10%).
+10. **Physical blend** against physics ragdolls. Gate: blend 0 and 1 match the pure pose and the simulated pose.
+11. **Facial and viseme map**. Gate: 15 visemes produce finite weights in 0..=1.
+12. **Agent surface**.
+
+### Invariants
+
+1. `evaluate` is a pure function of graph, parameters, phase and `dt` plus notifies out.
+2. No allocation and no physics calls inside `evaluate` or `IkSolver::solve`.
+3. `SkinningPalette` is the only skinning output. Do not invent a second matrix buffer.
+4. Do not replicate poses. `AnimNetState` is the wire format.
+5. `#![forbid(unsafe_code)]`.
+6. Clip times are seconds. Do not store frame indices on the wire.
+7. Crowd PhaseOnly must not construct an `AnimGraphInstance`.
+
+### Known traps
+
+- Sampling in frame time instead of tick time, so prediction and render disagree.
+- Hash-map iteration over bones (order must be skeleton index order).
+- Running motion matching for every pedestrian. The cap is 8 queries per tick.
+- Calling `batch_raycast` inside the IK job.
+
+### Human review required
+
+`AnimNetState` layout, palette layout, any change to evaluate purity, and ACL decompressor replacements.
+
+## Agent surface
+
+Registered under `anim.` with [engine-mcp](../ai-tooling/engine-mcp.md). Mutations need `world.write`.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `anim.list_graphs` | `{world}` | `[{entity, graph, state, phase}]` | None |
+| `anim.set_param` | `{entity, name, value}` | `{ok}` | Writes the parameter block |
+| `anim.play_montage` | `{entity, clip, slot}` | `{ok}` | Queues a montage for the next tick |
+| `anim.pose` | `{entity}` | `{bones: [{name, t, r}]}` | None |
+| `anim.palette_hash` | `{entity}` | `{hash}` | None |
+| `anim.step` | `{entity, dt_s}` | `{state, phase, notifies}` | Evaluates one instance in a paused world |
+| `anim.query_motion` | `{database, query}` | `{clip, time_s, cost}` | None |
+| `anim.validate_clip` | `{asset}` | `{duration_s, max_joint_error_mm}` | None |
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P2–P4 | Clips, graphs, root motion, IK feet, `AnimNetState`, palette. ozz wrapper allowed only if the sampler misses the P2 date and is deleted before P5 | Motion set too large to blend by hand, or crowd CPU over budget |
+| v2 | P5–P6 | Motion matching, crowd PhaseOnly, physical blend, 150-player server graphs at 60 Hz | Database over 30 minutes misses the 50 µs query hard limit |
+| v3 | P7 | Learned projection, 2,000 PhaseOnly pedestrians, 128 Hz server row with IK off | — |
+
+## Risks and open questions
+
+- **ACL FFI on the tick.** A C++ decompressor in the hot path fights the unsafe policy and determinism. Mitigation: Rust decompressor before P5; cook may stay C++.
+- **Motion matching vs prediction.** A search that depends on thread scheduling will not reconcile. Mitigation: queries run on the owning client and server with the same feature row and a fixed candidate cap; remote clients do not search.
+- **52 face channels** may be tight for hero cinematics and wasteful for crowds. Crowds use the face preset index on the render side and ignore channels. Open question: drop to 16 channels for non-hero skeletons at cook.
+- **Interface request** already listed: palette name, notify event, viseme record, `.mclip` version.
+- **Proposed:** no new module. Retarget stays here.
+- **Open question:** should PhaseOnly clips be chosen by population (activity) or by a tiny graph? Current lean: population's archetype names the clip; animation only advances phase.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| ANIM-D1 | Pose on the tick, palette in extract | Prediction and render stay decoupled (D10) | Animate in frame time |
+| ANIM-D2 | `SkinningPalette` of `[Mat3x4]`, current and previous | Names the buffer geometry asked for; previous frame feeds motion vectors | Dual quaternions on the CPU (geometry already offers that on the GPU) |
+| ANIM-D3 | Replicate `AnimNetState`, never poses | Bandwidth stays flat as bone counts grow | Quantised full poses |
+| ANIM-D4 | At most 8 motion queries per tick | Keeps matching inside the client budget | Match every Full-LOD character |
+| ANIM-D5 | PhaseOnly crowds have no graph instance | 1,000 (P5) and 2,000 (P7) pedestrians cannot each own a machine | Simplified graphs for everyone |
+| ANIM-D6 | IK raycasts gathered before the job | Solvers stay pure and parallel | Raycast inside `solve` |
+| ANIM-D7 | In-house runtime after P2; ACL for compression | No crate covers graphs, matching and net state together | Depend on ozz permanently |
+| ANIM-D8 | `#![forbid(unsafe_code)]` | Not on the README unsafe list | SIMD `unsafe` in the sampler before a measured miss |
