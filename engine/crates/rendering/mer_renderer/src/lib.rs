@@ -202,6 +202,62 @@ impl MeshCamera {
             fov_y: home.fov_y,
         }
     }
+
+    /// The same view from `distance` away from the target.
+    pub fn with_distance(self, distance: f32) -> Self {
+        let back = (self.eye - self.target).normalize_or_zero();
+        Self {
+            eye: self.target + back * distance.max(0.1),
+            ..self
+        }
+    }
+
+    /// Where `point` lands in a `width` by `height` frame from [`draw_mesh`], in pixels from
+    /// the top left. `None` when the point is behind the camera.
+    pub fn project(&self, point: Vec3, width: u32, height: u32) -> Option<[f32; 2]> {
+        let (right, up, forward) = self.basis();
+        let aspect = width.max(1) as f32 / height.max(1) as f32;
+        let scale = (self.fov_y * 0.5).tan().max(0.05);
+        project(
+            point, self.eye, right, up, forward, scale, aspect, width, height,
+        )
+        .map(|(x, y, _)| [x, y])
+    }
+
+    fn basis(&self) -> (Vec3, Vec3, Vec3) {
+        let forward = (self.target - self.eye).normalize_or_zero();
+        let right = self.up.cross(forward).normalize_or_zero();
+        (right, forward.cross(right), forward)
+    }
+}
+
+/// Scales and centres `positions` into the 0..1 box that [`MeshCamera::on_unit_box`] looks at,
+/// so any mesh fills a preview the same way.
+pub fn fit_unit_box(positions: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    let Some(first) = positions.first() else {
+        return Vec::new();
+    };
+    let (mut min, mut max) = (*first, *first);
+    for point in positions {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(point[axis]);
+            max[axis] = max[axis].max(point[axis]);
+        }
+    }
+    let largest = (0..3)
+        .map(|axis| max[axis] - min[axis])
+        .fold(f32::EPSILON, f32::max);
+    positions
+        .iter()
+        .map(|point| {
+            let mut fitted = [0.0; 3];
+            for axis in 0..3 {
+                let center = (min[axis] + max[axis]) * 0.5;
+                fitted[axis] = (point[axis] - center) / largest + 0.5;
+            }
+            fitted
+        })
+        .collect()
 }
 
 /// A point light. The face that points at it is the bright one.
@@ -251,9 +307,7 @@ pub fn draw_mesh(
     let height = height.max(1);
     let mut rgba = MESH_CLEAR.repeat((width * height) as usize);
     let mut depth = vec![f32::MAX; (width * height) as usize];
-    let forward = (camera.target - camera.eye).normalize_or_zero();
-    let right = camera.up.cross(forward).normalize_or_zero();
-    let up = forward.cross(right);
+    let (right, up, forward) = camera.basis();
     let aspect = width as f32 / height as f32;
     let scale = (camera.fov_y * 0.5).tan().max(0.05);
     let index_count = if indices.is_empty() {
@@ -575,6 +629,29 @@ mod tests {
         let front = draw_mesh(&mesh.positions, &mesh.indices, home, light, 96, 72);
         let turned = draw_mesh(&mesh.positions, &mesh.indices, side, light, 96, 72);
         assert_ne!(front.rgba, turned.rgba);
+    }
+
+    #[test]
+    fn fitting_distance_and_projection_agree_with_the_drawing() {
+        let fitted = fit_unit_box(&[[-2.0, 0.0, 0.0], [2.0, 1.0, 0.5]]);
+        assert_eq!(fitted, [[0.0, 0.375, 0.4375], [1.0, 0.625, 0.5625]]);
+        assert!(fit_unit_box(&[]).is_empty());
+
+        let camera = MeshCamera::on_unit_box();
+        let far = camera.with_distance(10.0);
+        assert!(((far.eye - far.target).length() - 10.0).abs() < 1e-3);
+        assert!(
+            ((far.eye - far.target).normalize_or_zero()
+                - (camera.eye - camera.target).normalize_or_zero())
+            .length()
+                < 1e-4
+        );
+
+        let center = camera.project(camera.target, 96, 72).unwrap();
+        assert!((center[0] - 48.0).abs() < 0.5 && (center[1] - 36.0).abs() < 0.5);
+        assert!(camera
+            .project(camera.eye * 2.0 - camera.target, 96, 72)
+            .is_none());
     }
 
     #[test]

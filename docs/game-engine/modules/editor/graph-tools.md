@@ -201,23 +201,22 @@ selection keeps unselected nodes fixed.
 
 ### Default graph editor layout
 
-Palette, canvas, and preview are panels inside the results pane of the
-[studio shell](../../gui/README.md). The sidebar and the intent pane stay up. This is not a
-second three-column window.
+A graph opens as a page of the [studio](../../gui/README.md): the palette and canvas fill the
+page, and the preview and details are the detail panel on the right. The sidebar stays up. This
+is not a second window.
 
 ```text
-+----------------------------------------------------------------------------------------------+
-| Working set   (●) Task · wet asphalt · needs you                                             |
-+------------------+------------------------+--------------------------------------------------+
-| Sidebar          | Intent                 | Results                                          |
-|  Graphs          |  Wet asphalt, puddles  | +----------+----------------------+------------+ |
-|   M_WetAsphalt   |  driven by wetness     | | Palette  | M_WetAsphalt > Puddles| Preview    | |
-|  World           |  staged, not applied   | | Inputs   | [Albedo]--\           | sphere     | |
-|  Content         |                        | | Math     |          [Lerp]-->Out | Night rain | |
-|                  |                        | | Texture  | [Puddle]--/  wetness  | Details    | |
-|                  |                        | | Problems | minimap · Fix on node | alpha 0.30 | |
-|                  |                        | +----------+----------------------+------------+ |
-+------------------+------------------------+--------------------------------------------------+
++---------------+-------------------------------------------------+----------------+
+| [leaf] game   | M_WetAsphalt                         [Validate] | Preview        |
+| + New task    | Staged by task 9 · not applied yet              |  sphere        |
+| ⌕ Search      +----------+--------------------------------------+  Night rain    |
+| Home          | Palette  | M_WetAsphalt > Puddles               |                |
+| Tasks       1 | Inputs   | [Albedo]--\                          | Details        |
+| Graphs        | Math     |          [Lerp]-->Out                | alpha 0.30     |
+| World         | Texture  | [Puddle]--/  wetness                 |                |
+| Content       | Problems | minimap · Fix on node                |                |
+| ● Claude Code |          |                                      |                |
++---------------+----------+--------------------------------------+----------------+
 ```
 
 ## Public API sketch

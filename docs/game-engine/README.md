@@ -35,7 +35,7 @@ Status: **Design**. Each module doc has an implementation status that says what 
 12. [Decision log](#12-decision-log)
 13. [Glossary](#13-glossary)
 
-Studio GUI (sidebar, intent, results): [gui/README.md](gui/README.md).
+The studio, the desktop app where people direct agents and review their work: [gui/README.md](gui/README.md).
 
 ## 1. Vision
 
@@ -179,8 +179,7 @@ flowchart LR
     T -->|regressions become tasks| P
 ```
 
-1. **Intent** comes from a human (a roadmap item, an issue, or a request typed into the editor's
-   assistant panel) or from telemetry (an automatically filed regression).
+1. **Intent** comes from a human (a roadmap item, an issue, or a task filed in the studio) or from telemetry (an automatically filed regression).
 2. **Planning**: `mer_agents` decomposes it into agent-sized tasks. Each task names the crate(s)
    it may touch, the spec sections it implements, and the acceptance tests that define "done".
 3. **Context**: `mer_knowledge` hands each agent a *context pack*: the module spec, public APIs
@@ -539,7 +538,7 @@ the other specs match.
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Editor shell](modules/editor/editor-shell.md) | `mer_editor` | Editor app, docking, inspector, undo, PIE, AI assistant panel |
+| [Editor shell](modules/editor/editor-shell.md) | `mer_editor` | The studio: task board and review, inspector, undo, docking, PIE |
 | [World editor](modules/editor/world-editor.md) | `mer_editor_world` | Viewports, gizmos, outliner, terrain and placement tools |
 | [Graph tools](modules/editor/graph-tools.md) | `mer_editor_graph` | Shared node-graph editor for all graph assets |
 | [Collaboration](modules/editor/collaboration.md) | `mer_collab` | Multi-user editing, version control, human and AI participants |

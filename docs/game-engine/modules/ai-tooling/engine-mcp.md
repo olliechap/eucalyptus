@@ -16,7 +16,7 @@
 | Layer | L6 Tooling (the `mer_agent_surface` sub-crate is layer-exempt, see EMCP-D1) |
 | Crate(s) | `mer_agent_surface` (trait, descriptor types, registry, audit), `mer_engine_mcp` (MCP server, engine surfaces, sessions, the `eucalyptus-mcp` binary), `mer_engine_mcp_client` (typed Rust client) |
 | Depends on | Every runtime module through its registered `AgentSurface`; [reflection](../core/reflection.md) (schemas); [runtime-kernel](../core/runtime-kernel.md) (sync point, async tasks); [ecs](../core/ecs.md) (world access); [diagnostics](../core/diagnostics.md) (metrics, tracing); [editor-shell](../editor/editor-shell.md) (editor automation, via registration) |
-| Used by | [agent-orchestration](agent-orchestration.md), [verification](verification.md), [generative-content](generative-content.md), [knowledge-index](knowledge-index.md) (tool catalogue export), [editor-shell](../editor/editor-shell.md) (assistant panel), external MCP clients |
+| Used by | [agent-orchestration](agent-orchestration.md), [verification](verification.md), [generative-content](generative-content.md), [knowledge-index](knowledge-index.md) (tool catalogue export), [editor-shell](../editor/editor-shell.md) (the studio's agent pages and tool playground), external MCP clients |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -204,7 +204,7 @@ their identity with scopes from their project role.
 
 Live, shared worlds (a human's editor, a collaboration session) need `editor.drive` or
 `world.write` bound to that specific world ID; agents work in their own headless sessions by
-default and touch a human's editor only when the human invites them from the assistant panel.
+default and touch a human's editor only when the human invites them from the studio.
 
 ### Audit log
 
@@ -520,7 +520,7 @@ impl AgentSurface for PhysicsSurface {
 | [transport](../networking/transport.md) | `NetConditioner` profiles for `Networked` sessions | — |
 | [renderer](../rendering/renderer.md) | `View`, offscreen `FrameContext` capture via `render.*` tools | — |
 | [asset-database](../assets/asset-database.md) | `AssetId`, `AssetQuery` (via `asset.*` tools) | — |
-| [editor-shell](../editor/editor-shell.md) | Editor registers `editor.*` surface; main-thread marshalling hook | Typed client for the assistant panel; operator console data (`mcp.*`) |
+| [editor-shell](../editor/editor-shell.md) | Editor registers `editor.*` surface; main-thread marshalling hook | Typed client for the studio's agent pages; operator console data (`mcp.*`) |
 | [agent-orchestration](agent-orchestration.md) | Capability tokens (issuer), `AgentRun` IDs as `CallerId`, tool profiles chosen per task | Sessions, tool calls, audit ranges referenced by `ChangeProvenance` |
 | [verification](verification.md) | — | `HeadlessSession`, typed client, contract-test generator, call-log replay |
 | [knowledge-index](knowledge-index.md) | — | `catalogue.json` export, invariants per namespace |

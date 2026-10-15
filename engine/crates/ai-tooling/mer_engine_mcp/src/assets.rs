@@ -7,16 +7,13 @@ use mer_agent_surface::{
     AgentSurface, Args, CallContext, Image, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use mer_asset_db::AssetId;
-use mer_asset_pipeline::{decode_png, decode_wav, encode_png, mesh_bounds, SourceLoader};
+use mer_asset_pipeline::{
+    decode_png, decode_wav, encode_png, find_assets, mesh_bounds, AssetKind, SourceLoader,
+};
 use mer_io::{DirMount, Vfs};
-use mer_math::Vec3;
-use mer_renderer::{draw_mesh, MeshCamera, MeshLight};
+use mer_renderer::{draw_mesh, fit_unit_box, MeshCamera, MeshLight};
 use serde_json::{json, Value};
 
-/// Folders that never hold project assets.
-const SKIPPED_DIRS: [&str; 3] = ["target", "node_modules", "build"];
-/// A walk stops after this many entries, so a huge tree cannot stall a call.
-const MAX_WALK: usize = 50_000;
 /// RON files larger than this are summarised instead of returned whole.
 const MAX_RON_VALUE: usize = 16 * 1024;
 /// PNG files larger than this are not passed through as previews.
@@ -82,12 +79,10 @@ impl AssetSurface {
         if !base.is_dir() {
             return Err(ToolError::invalid("/dir", "not a folder"));
         }
-        let mut found = Vec::new();
-        walk(&base, &mut found, &mut 0);
-        let mut items: Vec<(String, &'static str, u64)> = found
+        let mut items: Vec<(String, &'static str, u64)> = find_assets(&base)
             .into_iter()
             .filter_map(|path| {
-                let kind_here = kind_of(&path)?;
+                let kind_here = AssetKind::of(&path)?.as_str();
                 if kind.is_some_and(|wanted| wanted != kind_here) {
                     return None;
                 }
@@ -112,17 +107,17 @@ impl AssetSurface {
 
     fn inspect(&mut self, path: &str) -> Result<Value, ToolError> {
         let full = self.resolve(path)?;
-        let kind = kind_of(&full).ok_or_else(|| {
+        let kind = AssetKind::of(&full).ok_or_else(|| {
             ToolError::invalid("/path", "not an asset; supported: .png, .wav, .gltf, .ron")
         })?;
         let bytes = fs::read(&full).map_err(|err| ToolError::failed(err.to_string()))?;
         let id = format!("{:032x}", AssetId::from_path(path).0);
         let mut out = match kind {
-            "image" => {
+            AssetKind::Image => {
                 let image = decode_png(&bytes).map_err(fail)?;
                 json!({ "format": "png", "width": image.width, "height": image.height })
             }
-            "audio" => {
+            AssetKind::Audio => {
                 let wav = decode_wav(&bytes).map_err(fail)?;
                 let channels = u64::from(wav.channels.max(1));
                 let frames = wav.samples.len() as u64 / channels;
@@ -135,7 +130,7 @@ impl AssetSurface {
                     "seconds": (seconds * 1000.0).round() / 1000.0
                 })
             }
-            "mesh" => {
+            AssetKind::Mesh => {
                 let (_, mesh) = self.loader.load_mesh(&self.vfs, path).map_err(fail)?;
                 let bounds = mesh_bounds(&mesh.positions)
                     .map(|(min, max)| json!({ "min": min, "max": max }));
@@ -147,7 +142,7 @@ impl AssetSurface {
                     "bounds": bounds
                 })
             }
-            _ => {
+            AssetKind::Data => {
                 let text = std::str::from_utf8(&bytes)
                     .map_err(|_| ToolError::failed("RON files must be UTF-8"))?;
                 match ron::from_str::<ron::Value>(text) {
@@ -165,7 +160,7 @@ impl AssetSurface {
             }
         };
         out["path"] = json!(path);
-        out["kind"] = json!(kind);
+        out["kind"] = json!(kind.as_str());
         out["bytes"] = json!(bytes.len());
         out["id"] = json!(id);
         Ok(out)
@@ -174,8 +169,8 @@ impl AssetSurface {
     fn preview(&mut self, args: Args<'_>) -> Result<ToolOutput, ToolError> {
         let path = args.required_str("path")?;
         let full = self.resolve(path)?;
-        match kind_of(&full) {
-            Some("image") => {
+        match AssetKind::of(&full) {
+            Some(AssetKind::Image) => {
                 let size = fs::metadata(&full).map(|meta| meta.len()).unwrap_or(0);
                 if size > MAX_PREVIEW_PNG {
                     return Err(ToolError::failed(
@@ -189,7 +184,7 @@ impl AssetSurface {
                 }))
                 .with_image(Image::png(bytes)))
             }
-            Some("mesh") => {
+            Some(AssetKind::Mesh) => {
                 let size = args.u64("size").unwrap_or(384) as u32;
                 let yaw = args.f64("yaw").unwrap_or(0.0) as f32;
                 let pitch = args.f64("pitch").unwrap_or(0.0) as f32;
@@ -308,61 +303,6 @@ impl AgentSurface for AssetSurface {
 
 fn fail(err: impl std::fmt::Display) -> ToolError {
     ToolError::failed(err.to_string())
-}
-
-/// The asset kind for a file extension, or `None` for files that are not assets.
-pub fn kind_of(path: &Path) -> Option<&'static str> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => Some("image"),
-        "wav" => Some("audio"),
-        "gltf" => Some("mesh"),
-        "ron" => Some("data"),
-        _ => None,
-    }
-}
-
-fn walk(dir: &Path, found: &mut Vec<PathBuf>, seen: &mut usize) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.filter_map(Result::ok) {
-        *seen += 1;
-        if *seen > MAX_WALK {
-            return;
-        }
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if file_type.is_dir() {
-            if !name.starts_with('.') && !SKIPPED_DIRS.contains(&name.as_ref()) {
-                walk(&entry.path(), found, seen);
-            }
-        } else if file_type.is_file() {
-            found.push(entry.path());
-        }
-    }
-}
-
-/// Scales and moves `positions` into the 0..1 box the preview camera looks at.
-fn fit_unit_box(positions: &[[f32; 3]]) -> Vec<[f32; 3]> {
-    let Some((min, max)) = mesh_bounds(positions) else {
-        return Vec::new();
-    };
-    let min = Vec3::new(min[0], min[1], min[2]);
-    let max = Vec3::new(max[0], max[1], max[2]);
-    let extent = max - min;
-    let largest = extent.x.max(extent.y).max(extent.z).max(f32::EPSILON);
-    let center = (min + max) * 0.5;
-    positions
-        .iter()
-        .map(|p| {
-            let local = (Vec3::new(p[0], p[1], p[2]) - center) * (1.0 / largest);
-            [local.x + 0.5, local.y + 0.5, local.z + 0.5]
-        })
-        .collect()
 }
 
 #[cfg(test)]
