@@ -10,7 +10,9 @@ use mer_renderer::{draw_mesh, MeshCamera, MeshFrame, MeshLight};
 
 use mer_editor_world::{move_unit_box_light, unit_box_light, PreviewLight, Viewport};
 
-use crate::session::{ContentBrowser, CvarPanel, Inspector, Launcher, PieSession, UndoStack};
+use crate::session::{
+    ContentBrowser, CvarPanel, Inspector, Launcher, PieSession, Project, UndoStack,
+};
 
 use crate::shell::{
     chat_title, focus_for, list_files, load_wiki, parse_change_rows, repo_changes_path,
@@ -106,11 +108,14 @@ impl Studio {
             .into_iter()
             .map(|(left, right)| format!("{left} × {right}"))
             .collect();
-        let mut launcher = Launcher {
-            projects: vec!["Eucalyptus".into()],
+        let launcher = Launcher {
+            projects: vec![Project {
+                name: "Eucalyptus".into(),
+                wiki_root: repo_wiki_root(),
+                changes_path: repo_changes_path(),
+            }],
             selected: None,
         };
-        launcher.select(0);
         let inspector = Inspector::default();
         let content_mesh = load_content_mesh();
         let view_light = unit_box_light();
@@ -127,9 +132,7 @@ impl Studio {
         let mut cvars = CvarPanel::default();
         cvars.set("tick.rate", "120");
         let content_root = engine_content_dir();
-        let wiki_root = repo_wiki_root();
-        let changes_text = std::fs::read_to_string(repo_changes_path()).unwrap_or_default();
-        Self {
+        let mut studio = Self {
             kind: IntentKind::Ask,
             draft: String::new(),
             sidebar_tucked: false,
@@ -164,18 +167,32 @@ impl Studio {
             active_view: 0,
             sidebar_focus: None,
             settings: GameSettings::studio(),
-            wiki_root: wiki_root.clone(),
-            wiki_pages: load_wiki(&wiki_root),
+            wiki_root: PathBuf::new(),
+            wiki_pages: Vec::new(),
             wiki_open: None,
             wiki_text: String::new(),
             last_quote: None,
             content_root,
             world_entries: Vec::new(),
-            changes: parse_change_rows(&changes_text),
+            changes: Vec::new(),
             search_query: String::new(),
             selected_content: None,
             ecs,
+        };
+        studio.select(0);
+        studio
+    }
+
+    /// Choose a project and load its wiki and changes. Other projects are untouched.
+    pub fn select(&mut self, index: usize) -> bool {
+        if !self.launcher.select(index) {
+            return false;
         }
+        let project = self.launcher.projects[index].clone();
+        self.set_wiki_root(project.wiki_root);
+        let text = std::fs::read_to_string(&project.changes_path).unwrap_or_default();
+        self.changes = parse_change_rows(&text);
+        true
     }
 
     pub fn sidebar_groups() -> &'static [SidebarGroup] {
@@ -186,7 +203,7 @@ impl Studio {
         self.launcher
             .selected
             .and_then(|index| self.launcher.projects.get(index))
-            .map(String::as_str)
+            .map(|project| project.name.as_str())
             .unwrap_or("Eucalyptus")
     }
 
@@ -615,7 +632,12 @@ mod tests {
     #[test]
     fn box_session_keeps_settings_play_and_content() {
         let mut studio = Studio::new();
-        assert_eq!(studio.launcher.projects, vec!["Eucalyptus".to_string()]);
+        assert_eq!(studio.launcher.projects[0].name, "Eucalyptus");
+        assert_eq!(studio.launcher.projects[0].wiki_root, repo_wiki_root());
+        assert_eq!(
+            studio.launcher.projects[0].changes_path,
+            repo_changes_path()
+        );
         assert_eq!(studio.launcher.selected, Some(0));
         assert_eq!(studio.project_name(), "Eucalyptus");
         assert!(studio.inspector.entity_bits.is_none());
@@ -796,14 +818,50 @@ mod tests {
         assert!(quoted.messages[0].text.starts_with("> Hello kelp."));
         assert_eq!(quoted.messages.len(), 1);
 
-        let real = std::fs::read_to_string(repo_changes_path()).unwrap();
-        assert!(parse_change_rows(&real).is_empty());
-        assert!(real.contains("No recommendations yet."));
         let sample = "| Area | Recommendation | Why | Status |\n| --- | --- | --- | --- |\n| IO | Read ahead | Seek | Open |\n";
         let parsed = parse_change_rows(sample);
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].area, "IO");
-        assert!(studio.changes.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn select_loads_that_projects_wiki_and_changes() {
+        let dir = std::env::temp_dir().join(format!("mer-project-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("note.md"), "# Kelp Heading\n").unwrap();
+        let changes = dir.join("improvements.md");
+        std::fs::write(
+            &changes,
+            "| Area | Recommendation | Why | Status |\n| --- | --- | --- | --- |\n| IO | Read ahead | Seek | Open |\n",
+        )
+        .unwrap();
+        let mut studio = Studio::new();
+        let checkout_wiki = studio.wiki_root.clone();
+        studio.launcher.projects.push(Project {
+            name: "Second".into(),
+            wiki_root: dir.clone(),
+            changes_path: changes,
+        });
+        assert!(studio.select(1));
+        assert_eq!(studio.project_name(), "Second");
+        assert_eq!(studio.wiki_root, dir);
+        assert!(studio
+            .wiki_pages
+            .iter()
+            .any(|page| page.title == "Kelp Heading"));
+        assert_eq!(studio.changes.len(), 1);
+        assert_eq!(studio.changes[0].area, "IO");
+        assert!(studio.select(0));
+        assert_eq!(studio.project_name(), "Eucalyptus");
+        assert_eq!(studio.wiki_root, checkout_wiki);
+        assert!(studio
+            .wiki_pages
+            .iter()
+            .all(|page| page.title != "Kelp Heading"));
+        assert!(!studio.select(9));
+        assert_eq!(studio.launcher.selected, Some(0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

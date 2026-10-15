@@ -15,7 +15,7 @@ mod theme;
 mod ui;
 
 pub use module_map::{edges, modules, Layer, Module, Progress};
-pub use session::{CvarPanel, Inspector, Launcher, PieSession, UndoStack};
+pub use session::{CvarPanel, Inspector, Launcher, PieSession, Project, UndoStack};
 pub use studio::{LogLine, Studio};
 
 /// Draw one studio frame into the root [`egui::Ui`] from `Context::run_ui`.

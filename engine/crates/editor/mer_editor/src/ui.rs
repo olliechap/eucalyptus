@@ -389,10 +389,10 @@ fn project_row(ui: &mut egui::Ui, studio: &mut Studio) {
         .width(response.rect.width())
         .show(|ui| {
             for index in 0..studio.launcher.projects.len() {
-                let project = studio.launcher.projects[index].clone();
+                let name = studio.launcher.projects[index].name.clone();
                 let selected = studio.launcher.selected == Some(index);
-                if ui.selectable_label(selected, project).clicked() {
-                    studio.launcher.select(index);
+                if ui.selectable_label(selected, name).clicked() {
+                    studio.select(index);
                 }
             }
         });

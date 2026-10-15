@@ -1,11 +1,21 @@
 //! Launcher, inspector, cvar list, and play-in-editor state.
 //! These are the shell's data. The window layout stays in `ui`.
 
+use std::path::PathBuf;
+
 use mer_ecs::Entity;
+
+/// One openable project. Wiki and changes come from these paths, not from the editor binary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Project {
+    pub name: String,
+    pub wiki_root: PathBuf,
+    pub changes_path: PathBuf,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launcher {
-    pub projects: Vec<String>,
+    pub projects: Vec<Project>,
     pub selected: Option<usize>,
 }
 
@@ -117,7 +127,11 @@ mod tests {
     #[test]
     fn launcher_inspector_cvars_pie_and_undo() {
         let mut launcher = Launcher {
-            projects: vec!["studio".into()],
+            projects: vec![Project {
+                name: "studio".into(),
+                wiki_root: PathBuf::new(),
+                changes_path: PathBuf::new(),
+            }],
             selected: None,
         };
         assert!(launcher.select(0));
