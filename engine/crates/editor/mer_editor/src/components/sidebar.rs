@@ -155,7 +155,7 @@ pub fn menu_button(
     active: bool,
     reserve_action: bool,
     text_inset: f32,
-    leading: impl FnOnce(&egui::Ui, egui::Pos2, Color32),
+    leading: impl FnOnce(&egui::Ui, egui::Pos2, Color32, bool),
 ) -> ButtonHit {
     let width = if ctx.collapsed {
         32.0
@@ -178,10 +178,16 @@ pub fn menu_button(
         paint_focus(ui, rect, RADIUS_MD);
     }
     let color = SIDEBAR_FG;
+    let row_hot = contains_pointer(ui, rect);
     if ctx.collapsed {
-        leading(ui, rect.center(), color);
+        leading(ui, rect.center(), color, row_hot);
     } else {
-        leading(ui, pos2(rect.left() + 16.0, rect.center().y), color);
+        leading(
+            ui,
+            pos2(rect.left() + 16.0, rect.center().y),
+            color,
+            row_hot,
+        );
         ui.painter().text(
             pos2(rect.left() + text_inset, rect.center().y),
             Align2::LEFT_CENTER,
@@ -199,15 +205,20 @@ pub fn menu_button(
 }
 
 /// `SidebarMenuAction`: `absolute top-1.5 right-1 w-5`, radius `radius-sm - 2`.
-/// Hidden on the icon rail. The + stays visible; it is not `showOnHover`.
+/// Hidden on the icon rail. `show_on_hover` matches Mira's `showOnHover`:
+/// the icon is painted only while the pointer is on the row.
 pub fn menu_action(
     ui: &mut egui::Ui,
     ctx: &Ctx,
     row: Rect,
+    show_on_hover: bool,
     id: impl std::hash::Hash + std::fmt::Debug,
     icon: impl FnOnce(&egui::Ui, egui::Pos2, Color32),
 ) -> Option<egui::Response> {
     if ctx.collapsed {
+        return None;
+    }
+    if show_on_hover && !contains_pointer(ui, row) {
         return None;
     }
     let rect = Rect::from_min_size(
@@ -215,6 +226,11 @@ pub fn menu_action(
         vec2(ACTION, ACTION),
     );
     Some(action_button(ui, rect, id, ACTION_RADIUS, icon))
+}
+
+pub fn contains_pointer(ui: &egui::Ui, rect: Rect) -> bool {
+    ui.input(|input| input.pointer.hover_pos())
+        .is_some_and(|pos| rect.contains(pos))
 }
 
 /// `SidebarMenuSub`: `mx-3.5 border-l px-2.5 py-0.5 gap-1`. Hidden when collapsed.
@@ -342,7 +358,7 @@ mod tests {
                             true,
                             true,
                             32.0,
-                            |_, _, _| {},
+                            |_, _, _, _| {},
                         );
                         row = hit.rect;
                     });

@@ -1090,7 +1090,7 @@ mod tests {
         assert_eq!(
             labels,
             vec![
-                "Chat",
+                "New Chat",
                 "Search",
                 "World",
                 "Content",
@@ -1100,10 +1100,10 @@ mod tests {
                 "Wiki",
             ]
         );
-        assert!(labels.iter().all(|label| !matches!(
-            *label,
-            "Vehicles" | "Terrain" | "Cameras" | "Networking" | "New Chat"
-        )));
+        assert!(labels
+            .iter()
+            .all(|label| !matches!(*label, "Vehicles" | "Terrain" | "Cameras" | "Networking")));
+        assert!(!groups[0].entries[0].disclosure && !groups[0].entries[0].action);
         assert!(groups[0].heading.is_none());
         let headings: Vec<_> = groups.iter().filter_map(|group| group.heading).collect();
         assert_eq!(headings, vec!["Game"]);

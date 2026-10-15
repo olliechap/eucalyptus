@@ -36,10 +36,10 @@ pub(crate) const SIDEBAR_GROUPS: &[SidebarGroup] = &[
         heading: None,
         entries: &[
             SidebarEntry {
-                label: "Chat",
+                label: "New Chat",
                 item: SidebarItem::Chat,
-                disclosure: true,
-                action: true,
+                disclosure: false,
+                action: false,
             },
             SidebarEntry {
                 label: "Search",

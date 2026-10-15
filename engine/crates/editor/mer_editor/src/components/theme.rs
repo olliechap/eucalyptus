@@ -16,6 +16,8 @@ pub const ACCENT: Color32 = Color32::from_rgb(64, 64, 64);
 pub const DESTRUCTIVE: Color32 = Color32::from_rgb(255, 100, 103);
 pub const RING: Color32 = Color32::from_rgb(115, 115, 115);
 pub const SIDEBAR: Color32 = Color32::from_rgb(23, 23, 23);
+/// App canvas. One step lighter than the sidebar, still the same black.
+pub const MAIN: Color32 = Color32::from_rgb(32, 32, 32);
 pub const SIDEBAR_FG: Color32 = Color32::from_rgb(250, 250, 250);
 pub const SIDEBAR_ACCENT: Color32 = Color32::from_rgb(38, 38, 38);
 pub const SIDEBAR_RING: Color32 = Color32::from_rgb(83, 83, 83);
@@ -107,7 +109,7 @@ pub fn apply(ctx: &egui::Context) {
         let visuals = &mut style.visuals;
         *visuals = egui::Visuals::dark();
         visuals.window_fill = CARD;
-        visuals.panel_fill = BACKGROUND;
+        visuals.panel_fill = MAIN;
         visuals.extreme_bg_color = Color32::TRANSPARENT;
         visuals.faint_bg_color = BACKGROUND;
         visuals.code_bg_color = INPUT_FILL;

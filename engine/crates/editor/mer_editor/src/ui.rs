@@ -4,6 +4,7 @@
 
 use egui::{pos2, vec2, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
+use crate::components::theme::MAIN;
 use crate::components::{
     apply, chevron_down, chevron_left, chevron_right, command_overlay, dropdown, empty, file_icon,
     folder_icon, gear, menu_action, menu_button, menu_item, menu_sub, menu_sub_button, paint_close,
@@ -39,6 +40,7 @@ pub fn show(ui: &mut egui::Ui, studio: &mut Studio) {
     let tucked = studio.sidebar_tucked;
     let settings = matches!(studio.active_view(), Some(ViewTab::Settings));
     let (side_rect, main_rect) = sidebar_regions(ui, tucked);
+    ui.painter().rect_filled(main_rect, 0.0, MAIN);
     let side_ctx = sidebar_context(tucked);
     ui.scope_builder(egui::UiBuilder::new().max_rect(side_rect), |ui| {
         ui.set_clip_rect(side_rect);
@@ -116,6 +118,7 @@ fn game_nav(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio) {
             sidebar_separator(ui);
         }
     }
+    chat_history(ui, ctx, studio);
 }
 
 fn group_label_row(ui: &mut egui::Ui, ctx: &SidebarCtx, text: &str) {
@@ -130,19 +133,30 @@ fn row(
     entry: &SidebarEntry,
 ) {
     let expanded = entry.disclosure && studio.nav == entry.item;
-    let active = studio.nav == entry.item && entry.item != SidebarItem::Search;
+    let active = studio.nav == entry.item
+        && entry.item != SidebarItem::Search
+        && entry.item != SidebarItem::Chat;
     let hit = menu_button(
         ui,
         ctx,
         (salt, entry.label),
         entry.label,
         active,
-        entry.action,
+        false,
         32.0,
-        |ui, at, color| leading_icon(ui, at, color, entry.item, expanded),
+        |ui, at, color, row_hot| {
+            leading_icon(
+                ui,
+                at,
+                color,
+                entry.item,
+                expanded,
+                row_hot || ctx.collapsed,
+            )
+        },
     );
     let action = if entry.action {
-        menu_action(ui, ctx, hit.rect, (salt, entry.label, "plus"), plus)
+        menu_action(ui, ctx, hit.rect, true, (salt, entry.label, "plus"), plus)
     } else {
         None
     };
@@ -151,6 +165,8 @@ fn row(
     } else if hit.response.clicked() {
         if entry.item == SidebarItem::Search {
             studio.open_search();
+        } else if entry.item == SidebarItem::Chat {
+            studio.new_chat();
         } else {
             studio.enter(entry.item);
         }
@@ -160,19 +176,25 @@ fn row(
     }
 }
 
-fn leading_icon(ui: &egui::Ui, at: Pos2, color: Color32, item: SidebarItem, expanded: bool) {
+fn leading_icon(
+    ui: &egui::Ui,
+    at: Pos2,
+    color: Color32,
+    item: SidebarItem,
+    expanded: bool,
+    show_chevron: bool,
+) {
     match item {
         SidebarItem::Search => search_icon(ui, at, color),
         SidebarItem::Content | SidebarItem::Changes => file_icon(ui, at, color),
-        SidebarItem::Chat
-        | SidebarItem::World
-        | SidebarItem::Interface
-        | SidebarItem::Story
-        | SidebarItem::Wiki => {
-            if expanded {
-                chevron_down(ui, at, color);
-            } else {
-                chevron_right(ui, at, color);
+        SidebarItem::Chat => plus(ui, at, color),
+        SidebarItem::World | SidebarItem::Interface | SidebarItem::Story | SidebarItem::Wiki => {
+            if show_chevron {
+                if expanded {
+                    chevron_down(ui, at, color);
+                } else {
+                    chevron_right(ui, at, color);
+                }
             }
         }
     }
@@ -194,22 +216,43 @@ fn run_action(studio: &mut Studio, item: SidebarItem) {
     }
 }
 
-fn children(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio, item: SidebarItem) {
-    menu_sub(ui, ctx, |ui| match item {
-        SidebarItem::Chat => {
-            let titles: Vec<String> = studio
-                .threads
-                .iter()
-                .map(|thread| thread.title.clone())
-                .collect();
+/// Threads sit under Wiki, in their own group. They are not children of New Chat.
+fn chat_history(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio) {
+    if ctx.collapsed || studio.threads.is_empty() {
+        return;
+    }
+    sidebar_separator(ui);
+    let titles: Vec<String> = studio
+        .threads
+        .iter()
+        .map(|thread| thread.title.clone())
+        .collect();
+    sidebar_group(ui, |ui, _| {
+        group_label_row(ui, ctx, "Chats");
+        sidebar_menu(ui, |ui| {
             for (index, title) in titles.iter().enumerate() {
-                let on = studio.active_thread == Some(index);
-                if menu_sub_button(ui, ("thread", index), title, on, dot).clicked() {
+                let on = studio.active_view() == Some(&ViewTab::Chat(index));
+                let hit = menu_button(
+                    ui,
+                    ctx,
+                    ("history", index),
+                    title,
+                    on,
+                    false,
+                    8.0,
+                    |_, _, _, _| {},
+                );
+                if hit.response.clicked() {
                     studio.select_thread(index);
                     studio.open_view(ViewTab::Chat(index));
                 }
             }
-        }
+        });
+    });
+}
+
+fn children(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio, item: SidebarItem) {
+    menu_sub(ui, ctx, |ui| match item {
         SidebarItem::World => {
             let names: Vec<String> = studio
                 .places
@@ -274,7 +317,7 @@ fn wiki_nodes(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio, nodes: &
                 false,
                 false,
                 56.0,
-                |ui, at, color| {
+                |ui, at, color, _| {
                     if open {
                         chevron_down(ui, at, color);
                     } else {
@@ -317,7 +360,7 @@ fn settings_nav(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio) {
             false,
             false,
             32.0,
-            chevron_left,
+            |ui, at, color, _| chevron_left(ui, at, color),
         );
         if back.response.clicked() {
             leave_settings(studio);
@@ -375,7 +418,7 @@ fn section_row(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio, section
         on,
         false,
         32.0,
-        dot,
+        |ui, at, color, _| dot(ui, at, color),
     );
     if hit.response.clicked() {
         studio.settings_section = section;
@@ -409,7 +452,7 @@ fn project_footer(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio) {
                 false,
                 false,
                 32.0,
-                folder_icon,
+                |ui, at, color, _| folder_icon(ui, at, color),
             );
             project_menu(&hit.response, studio);
             let gear_hit = Button::new("")
@@ -430,8 +473,18 @@ fn project_footer(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio) {
                 vec2(width, 32.0),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    let hit =
-                        menu_button(ui, ctx, "project", &name, false, false, 32.0, folder_icon);
+                    let hit = menu_button(
+                        ui,
+                        ctx,
+                        "project",
+                        &name,
+                        false,
+                        false,
+                        32.0,
+                        |ui, at, color, _| {
+                            folder_icon(ui, at, color);
+                        },
+                    );
                     project_menu(&hit.response, studio);
                 },
             );
