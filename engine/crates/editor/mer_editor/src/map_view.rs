@@ -24,16 +24,11 @@ pub(crate) fn map_view(ui: &mut egui::Ui, studio: &mut Studio) {
         pos2(area.right() - 16.0, area.bottom() - 8.0),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-            ui.label(
-                RichText::new("Seven layers. A line is a dependency. Hover brightens those lines. The ring is what this tree has built.")
-                    .color(MUTED)
-                    .size(12.0),
-            );
-            ui.add_space(8.0);
-            ScrollArea::both()
-                .id_salt("module-map")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
+        ui.add_space(4.0);
+        ScrollArea::both()
+            .id_salt("module-map")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
                 let width = ui.available_width().max(720.0);
                 let (placed, bands, height) = layout(width);
                 let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -51,7 +46,11 @@ pub(crate) fn map_view(ui: &mut egui::Ui, studio: &mut Studio) {
                 }
                 let painter = ui.painter_at(rect);
                 for band in &bands {
-                    let fill = if band.layer.rank() % 2 == 0 { CANVAS } else { SURFACE };
+                    let fill = if band.layer.rank() % 2 == 0 {
+                        CANVAS
+                    } else {
+                        SURFACE
+                    };
                     painter.rect_filled(shift(band.rect, origin), 0.0, fill);
                     painter.text(
                         origin + band.rect.min.to_vec2() + vec2(12.0, 6.0),
@@ -65,10 +64,20 @@ pub(crate) fn map_view(ui: &mut egui::Ui, studio: &mut Studio) {
                 let focus = hover.or(selected);
                 let edge_list = crate::edges();
                 for &(from, to) in &edge_list {
-                    let Some(a) = placed.iter().find(|node| node.id == from) else { continue };
-                    let Some(b) = placed.iter().find(|node| node.id == to) else { continue };
+                    let Some(a) = placed.iter().find(|node| node.id == from) else {
+                        continue;
+                    };
+                    let Some(b) = placed.iter().find(|node| node.id == to) else {
+                        continue;
+                    };
                     let hot = focus.is_some_and(|id| id == from || id == to);
-                    let alpha = if focus.is_none() { 42 } else if hot { 200 } else { 14 };
+                    let alpha = if focus.is_none() {
+                        42
+                    } else if hot {
+                        200
+                    } else {
+                        14
+                    };
                     let color = Color32::from_rgba_unmultiplied(186, 190, 196, alpha);
                     let start = origin + a.rect.center_bottom().to_vec2();
                     let end = origin + b.rect.center_top().to_vec2();
@@ -87,9 +96,18 @@ pub(crate) fn map_view(ui: &mut egui::Ui, studio: &mut Studio) {
                     });
                     let faded = focus.is_some() && !linked && !hot;
                     let fill = if faded { CANVAS } else { RAISED };
-                    let stroke_color = if selected_node || hot { BORDER_STRONG } else { BORDER };
+                    let stroke_color = if selected_node || hot {
+                        BORDER_STRONG
+                    } else {
+                        BORDER
+                    };
                     painter.rect_filled(screen, RADIUS, fill);
-                    painter.rect_stroke(screen, RADIUS, Stroke::new(1.0, stroke_color), egui::StrokeKind::Inside);
+                    painter.rect_stroke(
+                        screen,
+                        RADIUS,
+                        Stroke::new(1.0, stroke_color),
+                        egui::StrokeKind::Inside,
+                    );
                     let ring_center = pos2(screen.left() + 16.0, screen.center().y);
                     paint_ring(&painter, ring_center, module.status, faded);
                     let name_color = if faded { DIM } else { TEXT };

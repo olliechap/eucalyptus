@@ -1,10 +1,38 @@
-//! Mira `Card` (`cn-card`): rounded-lg, card fill, 16px padding, foreground ring.
+//! Mira `Card`, `CardHeader`, `CardContent`, `CardFooter`.
+//! Rounded-lg, card fill, foreground ring.
 
 use egui::{CornerRadius, Margin, Stroke};
 
-use super::theme::{CARD, CARD_RING, RADIUS_LG};
+use super::theme::{medium, CARD, CARD_RING, GROUP_LABEL, RADIUS_LG, TEXT_XS};
 
 pub fn card(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
+    frame(ui, |ui| {
+        ui.set_width(ui.available_width());
+        body(ui);
+    });
+}
+
+pub fn sections(
+    ui: &mut egui::Ui,
+    header: &str,
+    content: impl FnOnce(&mut egui::Ui),
+    footer: Option<&str>,
+) {
+    frame(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if !header.is_empty() {
+            ui.label(medium(header, 13.0, GROUP_LABEL));
+            ui.add_space(8.0);
+        }
+        content(ui);
+        if let Some(footer) = footer {
+            ui.add_space(8.0);
+            ui.label(medium(footer, TEXT_XS, GROUP_LABEL));
+        }
+    });
+}
+
+fn frame(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1.0, CARD_RING))

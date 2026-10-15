@@ -7,8 +7,10 @@
 #![forbid(unsafe_code)]
 
 mod components;
+mod frame;
 mod map_view;
 mod module_map;
+mod pages;
 mod session;
 mod settings_page;
 mod shell;

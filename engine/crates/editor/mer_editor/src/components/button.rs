@@ -36,6 +36,8 @@ pub struct Button<'a> {
     variant: Variant,
     size: Size,
     enabled: bool,
+    /// Reserve the close slot, and paint it only while the pointer is on the button.
+    trail_on_hot: bool,
 }
 
 pub struct ButtonHit {
@@ -50,6 +52,7 @@ impl<'a> Button<'a> {
             variant: Variant::Default,
             size: Size::Default,
             enabled: true,
+            trail_on_hot: false,
         }
     }
 
@@ -65,6 +68,11 @@ impl<'a> Button<'a> {
 
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    pub fn trail_on_hot(mut self, yes: bool) -> Self {
+        self.trail_on_hot = yes;
         self
     }
 
@@ -88,6 +96,16 @@ impl<'a> Button<'a> {
         icon: impl FnOnce(&egui::Ui, egui::Pos2, Color32),
     ) -> ButtonHit {
         self.render(ui, false, true, |_, _, _| {}, icon)
+    }
+
+    /// A tab: leading icon, label, and a trailing close mark.
+    pub fn show_both(
+        self,
+        ui: &mut egui::Ui,
+        leading: impl FnOnce(&egui::Ui, egui::Pos2, Color32),
+        trailing: impl FnOnce(&egui::Ui, egui::Pos2, Color32),
+    ) -> ButtonHit {
+        self.render(ui, true, true, leading, trailing)
     }
 
     fn render(
@@ -181,7 +199,7 @@ impl<'a> Button<'a> {
                 }
                 x += text_w + trail_gap;
             }
-            if trailing {
+            if trailing && (!self.trail_on_hot || hovered) {
                 paint_trailing(ui, pos2(x + icon * 0.5, center_y), text);
             }
         }
@@ -190,6 +208,7 @@ impl<'a> Button<'a> {
             rect.right_bottom(),
         );
         let trailing_hit = trailing
+            && (!self.trail_on_hot || hovered)
             && response.clicked()
             && response
                 .interact_pointer_pos()
@@ -251,6 +270,27 @@ fn colors(variant: Variant, hovered: bool) -> (Color32, Color32, Color32) {
         ),
         Variant::Link => (Color32::TRANSPARENT, PRIMARY, Color32::TRANSPARENT),
     }
+}
+
+/// Outline button at a fixed rect. Selected uses the secondary fill.
+pub fn tile(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    selected: bool,
+    id: impl std::hash::Hash + std::fmt::Debug,
+) -> egui::Response {
+    let response = ui.interact(rect, ui.id().with(("tile", id)), Sense::click());
+    let hovered = response.hovered() || response.has_focus();
+    let (fill, _, border) = if selected {
+        colors(Variant::Secondary, hovered)
+    } else {
+        colors(Variant::Outline, hovered)
+    };
+    paint_rect(ui, rect, RADIUS_MD, fill, Stroke::new(1.0, border));
+    if response.has_focus() {
+        paint_focus(ui, rect, RADIUS_MD);
+    }
+    response
 }
 
 pub fn paint_close(ui: &egui::Ui, center: egui::Pos2, color: Color32) {

@@ -5,8 +5,17 @@ use egui::{pos2, vec2, Rect, Sense, Stroke};
 use super::theme::{paint_focus, ring_30, MUTED, PRIMARY, RADIUS_MD, RING, WHITE};
 
 pub fn slider(ui: &mut egui::Ui, value: f32) -> f32 {
-    let width = ui.available_width().clamp(48.0, 220.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 16.0), Sense::click_and_drag());
+    slider_sized(ui, value, ui.available_width().clamp(48.0, 220.0), true)
+}
+
+pub fn slider_sized(ui: &mut egui::Ui, value: f32, width: f32, enabled: bool) -> f32 {
+    let width = width.max(48.0);
+    let sense = if enabled {
+        Sense::click_and_drag()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 16.0), sense);
     let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
     ui.painter().rect_filled(track, RADIUS_MD, MUTED);
     let t = value.clamp(0.0, 1.0);
@@ -35,7 +44,7 @@ pub fn slider(ui: &mut egui::Ui, value: f32) -> f32 {
     if response.has_focus() {
         paint_focus(ui, knob_rect, RADIUS_MD);
     }
-    if response.dragged() || response.clicked() {
+    if enabled && (response.dragged() || response.clicked()) {
         let pointer = response
             .interact_pointer_pos()
             .map(|pos| pos.x)

@@ -134,7 +134,7 @@ pub fn group_action(
         pos2(group.right - 12.0 - ACTION, group.top + 14.0),
         vec2(ACTION, ACTION),
     );
-    action_button(ui, rect, id, RADIUS_MD, icon)
+    action_button(ui, rect, id, RADIUS_MD, true, icon)
 }
 
 /// `SidebarMenu`: `flex-col gap-px`.
@@ -212,6 +212,7 @@ pub fn menu_action(
     ctx: &Ctx,
     row: Rect,
     show_on_hover: bool,
+    enabled: bool,
     id: impl std::hash::Hash + std::fmt::Debug,
     icon: impl FnOnce(&egui::Ui, egui::Pos2, Color32),
 ) -> Option<egui::Response> {
@@ -225,7 +226,7 @@ pub fn menu_action(
         pos2(row.right() - 4.0 - ACTION, row.top() + 6.0),
         vec2(ACTION, ACTION),
     );
-    Some(action_button(ui, rect, id, ACTION_RADIUS, icon))
+    Some(action_button(ui, rect, id, ACTION_RADIUS, enabled, icon))
 }
 
 pub fn contains_pointer(ui: &egui::Ui, rect: Rect) -> bool {
@@ -298,17 +299,41 @@ fn action_button(
     rect: Rect,
     id: impl std::hash::Hash + std::fmt::Debug,
     radius: f32,
+    enabled: bool,
     icon: impl FnOnce(&egui::Ui, egui::Pos2, Color32),
 ) -> egui::Response {
-    let response = ui.interact(rect, ui.id().with(("menu-action", id)), Sense::click());
-    if response.hovered() || response.has_focus() {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, ui.id().with(("menu-action", id)), sense);
+    if enabled && (response.hovered() || response.has_focus()) {
         paint_rect(ui, rect, radius, SIDEBAR_ACCENT, Stroke::NONE);
     }
-    if response.has_focus() {
+    if enabled && response.has_focus() {
         paint_focus(ui, rect, radius);
     }
-    icon(ui, rect.center(), SIDEBAR_FG);
+    let color = if enabled {
+        SIDEBAR_FG
+    } else {
+        super::theme::MUTED_FG
+    };
+    icon(ui, rect.center(), color);
     response
+}
+
+/// A submenu row that cannot be chosen. Used when a tree has no files.
+pub fn menu_sub_muted(ui: &mut egui::Ui, label: &str) {
+    let width = ui.available_width().max(28.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, SUB_H), Sense::hover());
+    ui.painter().text(
+        pos2(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(TEXT_XS),
+        super::theme::MUTED_FG,
+    );
 }
 
 /// `p-2` around a row. `horizontal_top` keeps the full height the caller reserved.

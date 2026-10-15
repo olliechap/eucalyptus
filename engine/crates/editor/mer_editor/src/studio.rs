@@ -26,6 +26,16 @@ pub enum LogLine {
     Agent(String),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuoteOffer {
+    pub relative: String,
+    pub start: usize,
+    pub end: usize,
+    pub passage: String,
+    pub x: f32,
+    pub y: f32,
+}
+
 pub struct Studio {
     pub kind: IntentKind,
     pub draft: String,
@@ -73,6 +83,11 @@ pub struct Studio {
     pub time_of_day: f32,
     pub play_bots: bool,
     pub show_log: bool,
+    pub detail_width: f32,
+    pub light_t: f32,
+    pub content_filter: String,
+    pub outliner_filter: String,
+    pub quote_offer: Option<QuoteOffer>,
     pub selected_change: Option<usize>,
     pub wiki_target: Option<String>,
     pub wiki_folder: String,
@@ -208,6 +223,11 @@ impl Studio {
             time_of_day: 0.5,
             play_bots: false,
             show_log: false,
+            detail_width: 360.0,
+            light_t: 0.5,
+            content_filter: String::new(),
+            outliner_filter: String::new(),
+            quote_offer: None,
             selected_change: None,
             wiki_target: None,
             wiki_folder: String::new(),
@@ -278,6 +298,15 @@ impl Studio {
 
     pub fn active_view(&self) -> Option<&ViewTab> {
         self.views.get(self.active_view)
+    }
+
+    pub fn cycle_tabs(&mut self, delta: isize) {
+        if self.views.is_empty() {
+            return;
+        }
+        let len = self.views.len() as isize;
+        let next = (self.active_view as isize + delta).rem_euclid(len) as usize;
+        self.select_view(next);
     }
 
     pub fn select_view(&mut self, index: usize) {
