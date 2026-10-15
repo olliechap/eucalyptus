@@ -334,6 +334,19 @@ impl World {
         self.live
     }
 
+    /// Every live entity, in index order.
+    pub fn entities(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.alive
+            .iter()
+            .zip(&self.generations)
+            .enumerate()
+            .filter(|(_, (alive, _))| **alive)
+            .map(|(index, (_, generation))| Entity {
+                index: index as u32,
+                generation: *generation,
+            })
+    }
+
     pub fn tag(&self) -> MemTag {
         self.tag
     }
@@ -1216,7 +1229,8 @@ impl World {
         self.location.get(entity.index as usize).copied().flatten()
     }
 
-    fn is_alive(&self, entity: Entity) -> bool {
+    /// True until `entity` is despawned. A stale handle to a reused slot is not alive.
+    pub fn is_alive(&self, entity: Entity) -> bool {
         self.alive
             .get(entity.index as usize)
             .copied()

@@ -16,6 +16,8 @@ const LAYERS: &[(&str, u8)] = &[
     ("mer_kernel", 0),
     ("mer_diagnostics", 0),
     ("mer_ecs", 0),
+    // Layer-exempt by EMCP-D1: any module may implement the agent surface trait.
+    ("mer_agent_surface", 0),
     ("mer_asset_db", 1),
     ("mer_io", 1),
     ("mer_asset_pipeline", 1),
@@ -62,6 +64,8 @@ const PEERS: &[(&str, &str)] = &[
     ("mer_asset_pipeline", "mer_io"),
     ("mer_renderer", "mer_post"),
     ("mer_renderer", "mer_materials"),
+    ("mer_engine_mcp", "mer_agents"),
+    ("mer_engine_mcp", "mer_knowledge"),
     ("mer_editor", "mer_agents"),
     ("mer_editor", "mer_editor_world"),
 ];

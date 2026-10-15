@@ -36,6 +36,10 @@ cargo run -p mer_editor
 - The middle pane is Ask or Task. The reply is recorded locally. It does not call a model and it does not use the network.
 - The right pane is the result log. Ctrl+J tucks it.
 
+## Agents
+
+Claude Code drives the engine through its MCP server, which `.mcp.json` sets up. Build the server once with `cargo build --manifest-path engine/Cargo.toml -p mer_engine_mcp`, run `claude` from the repository root, and approve the `eucalyptus` server. [`docs/agents.md`](docs/agents.md) covers Codex CLI, Gemini CLI, Cursor, VS Code, the tools, and the task board.
+
 ## Licences, when a dependency is added
 
 zstd, OpenUSD, and the DirectStorage SDK are not dependencies, so none of those licences is in force. Decide each one when that dependency is added. The expected choices are:

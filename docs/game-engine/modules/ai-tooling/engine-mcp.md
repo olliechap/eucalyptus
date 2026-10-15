@@ -14,7 +14,7 @@
 |---|---|
 | Group | ai-tooling |
 | Layer | L6 Tooling (the `mer_agent_surface` sub-crate is layer-exempt, see EMCP-D1) |
-| Crate(s) | `mer_agent_surface` (trait and descriptor types), `mer_engine_mcp` (server, router, permissions, audit, sessions), `mer_engine_mcp_client` (typed Rust client) |
+| Crate(s) | `mer_agent_surface` (trait, descriptor types, registry, audit), `mer_engine_mcp` (MCP server, engine surfaces, sessions, the `eucalyptus-mcp` binary), `mer_engine_mcp_client` (typed Rust client) |
 | Depends on | Every runtime module through its registered `AgentSurface`; [reflection](../core/reflection.md) (schemas); [runtime-kernel](../core/runtime-kernel.md) (sync point, async tasks); [ecs](../core/ecs.md) (world access); [diagnostics](../core/diagnostics.md) (metrics, tracing); [editor-shell](../editor/editor-shell.md) (editor automation, via registration) |
 | Used by | [agent-orchestration](agent-orchestration.md), [verification](verification.md), [generative-content](generative-content.md), [knowledge-index](knowledge-index.md) (tool catalogue export), [editor-shell](../editor/editor-shell.md) (assistant panel), external MCP clients |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** A headless session: spawn, frame bytes, input replay, metrics, place, edit-asset notes, and PIE ticks. `listening` is false.
+**Done.** `mer_agent_surface` has the `AgentSurface` trait, `ToolDesc` (a JSON Schema input and one `Permission`), `ToolError` with JSON Pointer errors and hints, and a `Registry`. The registry checks tool names, grants, and arguments, adds discovery (`surface_namespaces`, `surface_describe`, `surface_search`), and appends every call to a JSON Lines audit log in `.eucalyptus/audit.jsonl`. `mer_engine_mcp` serves the registry over MCP on stdio (revisions 2024-11-05 to 2025-11-25: `initialize`, `ping`, tools, prompts, and batches) as the `eucalyptus-mcp` binary. Its surfaces are `engine_*` (status and the module catalogue), `asset_*` (list, inspect, and a PNG preview the model can see), in-process `session_*` and `ecs_*` sessions that start paused and step on request (EMCP-D6), and `tasks_*` over the shared task board. A server grants every permission or runs `--read-only`. Claude Code connects through the shipped `.mcp.json`; `eucalyptus-mcp setup` prints the config for Codex CLI, Gemini CLI, Cursor and VS Code. Tool names use underscores (EMCP-D9). Setup and the tool list are in [docs/agents.md](../../../agents.md).
 
-**Still to do.** A real MCP transport. No port is opened.
+**Still to do.** Capability tokens (EMCP-D4) and hash-chained, signed audit segments (EMCP-D5). The kernel `AgentSync` phase: sessions run on the server's thread. `Process`, `ProcessGpu` and `Networked` sessions, game plugins in sessions, input injection, and `run_until`. `mer://` resources, tool profiles, the `#[agent_tool]` macro, versioned schemas, contract tests, the typed client, streamable HTTP, and the `editor.*` surface for a live studio. Module surfaces outside these namespaces.
 
 ## Purpose and scope
 
@@ -191,6 +191,7 @@ Scopes are coarse and few, so humans can reason about them:
 | `capture` | Frame, audio and trace capture |
 | `asset.read` / `asset.write` | Asset database queries / creating or editing assets in the workspace asset store |
 | `editor.drive` | Editor automation in a bound editor instance |
+| `task.write` | Filing and updating tasks on the shared task board (added in v1) |
 | `net.simulate` | Networked sessions and conditioner control |
 | `perf.measure` | Perf probes that need dedicated cores |
 | `admin` | Registry reload, audit export; humans and the orchestrator service only |
@@ -673,7 +674,10 @@ v3 (P6) adds: multi-host session federation, 1,500-tool catalogue at full budget
 ## Agent surface
 
 Registered under `surface.`, `session.` and `mcp.` namespaces. Module-specific tools (`ecs.*`,
-`physics.*`, `render.*`, …) belong to their modules.
+`physics.*`, `render.*`, …) belong to their modules. On the wire the dots are underscores
+(EMCP-D9). v1 ships `surface_namespaces`, `surface_describe`, `surface_search`, `session_open`
+(for `session.create`), `session_step`, `session_snapshot`, `session_restore` and
+`session_close`; the rest of this table is still to do.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -751,3 +755,6 @@ and it needs ECS snapshot restore under 1 ms for typical gameplay scenes.
 | EMCP-D6 | Sessions start paused and advance only on explicit step/run calls | Agents control time; deterministic replays; no wasted CPU | Free-running sessions with polling |
 | EMCP-D7 | Layered discovery plus tool profiles instead of listing all tools | Keeps model context small at 1,500 tools | Flat `tools/list` (overflows context; worse tool choice) |
 | EMCP-D8 | Large results always as content-addressed resources | Bounded context use; dedupe; provenance by hash | Base64 inline payloads |
+| EMCP-D9 | Tool names on the wire are `<namespace>_<verb>` (`physics_raycast`); dotted names in this spec read as underscores | Model APIs such as Claude's accept only letters, digits, `_` and `-` in tool names, so one shape works in every harness | Dotted names (rejected or rewritten by some clients) |
+| EMCP-D10 | v1 grants permissions per server process (everything, or `--read-only`) instead of per-run tokens | One developer's local harness needs no token issuer; the scopes match the token scopes, so tokens can replace grants later | Tokens from the first version (needs the orchestrator service) |
+| EMCP-D11 | The protocol-free core (registry, validation, audit) lives in `mer_agent_surface`; MCP is one adapter over it | A new protocol or harness is an adapter, not a rewrite, and the studio can host the same registry | The registry inside the MCP crate |

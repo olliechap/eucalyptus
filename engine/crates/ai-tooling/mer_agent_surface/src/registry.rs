@@ -1,0 +1,530 @@
+//! The registry: every surface's tools in one catalogue, with checks and an audit trail.
+
+use std::time::Instant;
+
+use serde_json::{json, Value};
+
+use crate::{
+    validate, AgentSurface, Args, AuditEntry, AuditLog, CallContext, Grants, Outcome, Permission,
+    ToolDesc, ToolError, ToolOutput,
+};
+
+/// Why a surface could not be registered.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RegistryError {
+    #[error("namespace `{0}` must be lower-case letters and digits, starting with a letter")]
+    BadNamespace(String),
+    #[error("namespace `{0}` is already registered")]
+    DuplicateNamespace(String),
+    #[error("tool `{tool}` must be named `{namespace}_<verb>` in lower case")]
+    BadToolName { tool: String, namespace: String },
+    #[error("tool `{0}` is listed twice")]
+    DuplicateTool(String),
+    #[error("tool `{0}` needs an object input schema")]
+    BadSchema(String),
+}
+
+/// A namespace as discovery shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamespaceInfo {
+    pub name: &'static str,
+    pub summary: &'static str,
+    pub tools: usize,
+}
+
+struct Entry {
+    namespace: &'static str,
+    summary: &'static str,
+    tools: Vec<ToolDesc>,
+    surface: Option<Box<dyn AgentSurface>>,
+}
+
+/// Every registered surface. Calls go through [`Registry::call`], which checks the tool's
+/// permission against the [`Grants`], validates the arguments against its schema, runs it,
+/// and appends an [`AuditEntry`].
+///
+/// The registry adds a `surface` namespace for discovery: `surface_namespaces`,
+/// `surface_describe` and `surface_search`. They keep a model's context small when the
+/// catalogue grows past what fits in one tool list.
+pub struct Registry {
+    entries: Vec<Entry>,
+    grants: Grants,
+    audit: Option<AuditLog>,
+}
+
+impl Registry {
+    pub fn new(grants: Grants) -> Self {
+        Self {
+            entries: vec![Entry {
+                namespace: "surface",
+                summary: "Find tools: list namespaces, describe one, or search by keyword.",
+                tools: discovery_tools(),
+                surface: None,
+            }],
+            grants,
+            audit: None,
+        }
+    }
+
+    /// Write every call to `audit`.
+    pub fn with_audit(mut self, audit: AuditLog) -> Self {
+        self.audit = Some(audit);
+        self
+    }
+
+    pub fn grants(&self) -> &Grants {
+        &self.grants
+    }
+
+    pub fn audit(&self) -> Option<&AuditLog> {
+        self.audit.as_ref()
+    }
+
+    pub fn register(&mut self, surface: impl AgentSurface + 'static) -> Result<(), RegistryError> {
+        let namespace = surface.namespace();
+        let valid = namespace.starts_with(|c: char| c.is_ascii_lowercase())
+            && namespace
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+        if !valid {
+            return Err(RegistryError::BadNamespace(namespace.into()));
+        }
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.namespace == namespace)
+        {
+            return Err(RegistryError::DuplicateNamespace(namespace.into()));
+        }
+        let tools = surface.tools();
+        for (index, tool) in tools.iter().enumerate() {
+            let verb = tool
+                .name
+                .strip_prefix(namespace)
+                .and_then(|rest| rest.strip_prefix('_'));
+            let verb_ok = verb.is_some_and(|verb| {
+                verb.starts_with(|c: char| c.is_ascii_lowercase())
+                    && verb
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            });
+            if !verb_ok {
+                return Err(RegistryError::BadToolName {
+                    tool: tool.name.into(),
+                    namespace: namespace.into(),
+                });
+            }
+            if tools[..index].iter().any(|other| other.name == tool.name) {
+                return Err(RegistryError::DuplicateTool(tool.name.into()));
+            }
+            if tool.input.get("type") != Some(&json!("object")) {
+                return Err(RegistryError::BadSchema(tool.name.into()));
+            }
+        }
+        self.entries.push(Entry {
+            namespace,
+            summary: surface.summary(),
+            tools,
+            surface: Some(Box::new(surface)),
+        });
+        Ok(())
+    }
+
+    /// Every tool, sorted by name, including tools the grants do not allow.
+    pub fn tools(&self) -> Vec<&ToolDesc> {
+        let mut tools: Vec<&ToolDesc> =
+            self.entries.iter().flat_map(|entry| &entry.tools).collect();
+        tools.sort_by_key(|tool| tool.name);
+        tools
+    }
+
+    /// The tools a caller may use. This is what a client should list.
+    pub fn allowed_tools(&self) -> Vec<&ToolDesc> {
+        self.tools()
+            .into_iter()
+            .filter(|tool| self.grants.allows(tool.permission))
+            .collect()
+    }
+
+    pub fn tool(&self, name: &str) -> Option<&ToolDesc> {
+        self.entries
+            .iter()
+            .flat_map(|entry| &entry.tools)
+            .find(|tool| tool.name == name)
+    }
+
+    pub fn namespaces(&self) -> Vec<NamespaceInfo> {
+        self.entries
+            .iter()
+            .map(|entry| NamespaceInfo {
+                name: entry.namespace,
+                summary: entry.summary,
+                tools: entry.tools.len(),
+            })
+            .collect()
+    }
+
+    /// Runs one tool call and records it in the audit log.
+    pub fn call(
+        &mut self,
+        name: &str,
+        args: &Value,
+        ctx: &CallContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let started = Instant::now();
+        let empty = json!({});
+        let args = if args.is_null() { &empty } else { args };
+        let result = self.dispatch(name, args, ctx);
+        if let Some(audit) = &self.audit {
+            let mut entry = AuditEntry::new(&ctx.client, name, args);
+            entry.duration_us = started.elapsed().as_micros() as u64;
+            if let Err(error) = &result {
+                entry.outcome = match error {
+                    ToolError::PermissionDenied { .. } => Outcome::Denied,
+                    _ => Outcome::Error,
+                };
+                entry.error = Some(error.to_string());
+            }
+            if let Err(error) = audit.append(&entry) {
+                eprintln!(
+                    "eucalyptus: audit log {} not written: {error}",
+                    audit.path().display()
+                );
+            }
+        }
+        result
+    }
+
+    fn dispatch(
+        &mut self,
+        name: &str,
+        args: &Value,
+        ctx: &CallContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let Some((index, tool)) = self.entries.iter().enumerate().find_map(|(index, entry)| {
+            entry
+                .tools
+                .iter()
+                .find(|tool| tool.name == name)
+                .map(|tool| (index, tool))
+        }) else {
+            return Err(ToolError::UnknownTool {
+                name: name.into(),
+                hint: self.unknown_tool_hint(name),
+            });
+        };
+        if !self.grants.allows(tool.permission) {
+            return Err(ToolError::PermissionDenied {
+                tool: name.into(),
+                permission: tool.permission,
+            });
+        }
+        validate(&tool.input, args)?;
+        match self.entries[index].surface.as_mut() {
+            Some(surface) => surface.call(name, Args(args), ctx),
+            None => self.discover(name, Args(args)),
+        }
+    }
+
+    fn unknown_tool_hint(&self, name: &str) -> String {
+        let namespace = name.split('_').next().unwrap_or(name);
+        let close: Vec<&str> = self
+            .tools()
+            .into_iter()
+            .filter(|tool| tool.namespace() == namespace)
+            .map(|tool| tool.name)
+            .collect();
+        if close.is_empty() {
+            "Call `surface_namespaces` or `surface_search` to find tools.".into()
+        } else {
+            format!("Tools in `{namespace}`: {}.", close.join(", "))
+        }
+    }
+
+    fn discover(&self, name: &str, args: Args<'_>) -> Result<ToolOutput, ToolError> {
+        match name {
+            "surface_namespaces" => {
+                let namespaces: Vec<Value> = self
+                    .namespaces()
+                    .into_iter()
+                    .map(|ns| json!({ "name": ns.name, "summary": ns.summary, "tools": ns.tools }))
+                    .collect();
+                Ok(json!({ "namespaces": namespaces }).into())
+            }
+            "surface_describe" => {
+                let namespace = args.required_str("namespace")?;
+                let Some(entry) = self.entries.iter().find(|e| e.namespace == namespace) else {
+                    let known: Vec<&str> = self.entries.iter().map(|e| e.namespace).collect();
+                    return Err(ToolError::not_found(
+                        format!("namespace `{namespace}`"),
+                        format!("Namespaces: {}.", known.join(", ")),
+                    ));
+                };
+                let tools: Vec<Value> = entry.tools.iter().map(|t| self.describe(t)).collect();
+                Ok(
+                    json!({ "namespace": namespace, "summary": entry.summary, "tools": tools })
+                        .into(),
+                )
+            }
+            "surface_search" => {
+                let query = args.required_str("query")?.to_lowercase();
+                let words: Vec<&str> = query.split_whitespace().collect();
+                let limit = args.u64("limit").unwrap_or(8) as usize;
+                let mut hits: Vec<(u32, &ToolDesc)> = self
+                    .tools()
+                    .into_iter()
+                    .map(|tool| (score(tool, &words), tool))
+                    .filter(|(score, _)| *score > 0)
+                    .collect();
+                hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(b.1.name)));
+                let tools: Vec<Value> = hits
+                    .into_iter()
+                    .take(limit)
+                    .map(|(_, tool)| self.describe(tool))
+                    .collect();
+                Ok(json!({ "query": query, "tools": tools }).into())
+            }
+            _ => Err(ToolError::failed(format!("`{name}` has no handler"))),
+        }
+    }
+
+    fn describe(&self, tool: &ToolDesc) -> Value {
+        json!({
+            "name": tool.name,
+            "title": tool.title,
+            "summary": tool.summary,
+            "permission": tool.permission.as_str(),
+            "allowed": self.grants.allows(tool.permission),
+            "input": tool.input,
+        })
+    }
+}
+
+/// Name hits count three, title hits two, summary hits one.
+fn score(tool: &ToolDesc, words: &[&str]) -> u32 {
+    let title = tool.title.to_lowercase();
+    let summary = tool.summary.to_lowercase();
+    words
+        .iter()
+        .map(|word| {
+            3 * u32::from(tool.name.contains(word))
+                + 2 * u32::from(title.contains(word))
+                + u32::from(summary.contains(word))
+        })
+        .sum()
+}
+
+fn discovery_tools() -> Vec<ToolDesc> {
+    vec![
+        ToolDesc::new(
+            "surface_namespaces",
+            "List tool namespaces",
+            "Lists every tool namespace with a one-line summary and its tool count. Start here when you do not know which tools exist.",
+            Permission::CatalogueRead,
+        ),
+        ToolDesc::new(
+            "surface_describe",
+            "Describe a namespace",
+            "Lists the tools in one namespace with their summaries, permissions and input schemas.",
+            Permission::CatalogueRead,
+        )
+        .input(json!({
+            "type": "object",
+            "properties": {
+                "namespace": { "type": "string", "description": "A namespace from surface_namespaces, such as `asset`." }
+            },
+            "required": ["namespace"],
+            "additionalProperties": false
+        })),
+        ToolDesc::new(
+            "surface_search",
+            "Search tools",
+            "Finds tools whose name, title or summary match the query words, best first.",
+            Permission::CatalogueRead,
+        )
+        .input(json!({
+            "type": "object",
+            "properties": {
+                "query": { "type": "string", "minLength": 1, "description": "Words to match, such as `mesh preview`." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 8 }
+            },
+            "required": ["query"],
+            "additionalProperties": false
+        })),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Echo {
+        calls: usize,
+    }
+
+    impl AgentSurface for Echo {
+        fn namespace(&self) -> &'static str {
+            "echo"
+        }
+
+        fn summary(&self) -> &'static str {
+            "Says things back."
+        }
+
+        fn tools(&self) -> Vec<ToolDesc> {
+            vec![
+                ToolDesc::new(
+                    "echo_say",
+                    "Say",
+                    "Returns the text.",
+                    Permission::CatalogueRead,
+                )
+                .input(json!({
+                    "type": "object",
+                    "properties": { "text": { "type": "string" } },
+                    "required": ["text"],
+                    "additionalProperties": false
+                })),
+                ToolDesc::new("echo_note", "Note", "Writes a note.", Permission::TaskWrite),
+            ]
+        }
+
+        fn call(
+            &mut self,
+            tool: &str,
+            args: Args<'_>,
+            ctx: &CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            self.calls += 1;
+            match tool {
+                "echo_say" => {
+                    Ok(json!({ "text": args.required_str("text")?, "by": ctx.client }).into())
+                }
+                _ => Ok(json!({}).into()),
+            }
+        }
+    }
+
+    struct Named(&'static str, &'static str);
+
+    impl AgentSurface for Named {
+        fn namespace(&self) -> &'static str {
+            self.0
+        }
+
+        fn summary(&self) -> &'static str {
+            ""
+        }
+
+        fn tools(&self) -> Vec<ToolDesc> {
+            vec![ToolDesc::new(self.1, "", "", Permission::CatalogueRead)]
+        }
+
+        fn call(&mut self, _: &str, _: Args<'_>, _: &CallContext) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::default())
+        }
+    }
+
+    #[test]
+    fn calls_are_checked_then_run() {
+        let mut registry = Registry::new(Grants::read_only());
+        registry.register(Echo { calls: 0 }).unwrap();
+        let ctx = CallContext::new("test");
+        let out = registry
+            .call("echo_say", &json!({ "text": "hi" }), &ctx)
+            .unwrap();
+        assert_eq!(out.value, json!({ "text": "hi", "by": "test" }));
+        assert!(matches!(
+            registry.call("echo_say", &json!({}), &ctx),
+            Err(ToolError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            registry.call("echo_note", &Value::Null, &ctx),
+            Err(ToolError::PermissionDenied {
+                permission: Permission::TaskWrite,
+                ..
+            })
+        ));
+        let Err(ToolError::UnknownTool { hint, .. }) =
+            registry.call("echo_shout", &json!({}), &ctx)
+        else {
+            panic!("expected an unknown tool");
+        };
+        assert_eq!(hint, "Tools in `echo`: echo_note, echo_say.");
+        let allowed: Vec<&str> = registry.allowed_tools().iter().map(|t| t.name).collect();
+        assert!(allowed.contains(&"echo_say"));
+        assert!(!allowed.contains(&"echo_note"));
+    }
+
+    #[test]
+    fn names_are_enforced() {
+        let mut registry = Registry::new(Grants::all());
+        assert_eq!(
+            registry.register(Named("Bad", "Bad_x")),
+            Err(RegistryError::BadNamespace("Bad".into()))
+        );
+        assert_eq!(
+            registry.register(Named("good", "other_x")),
+            Err(RegistryError::BadToolName {
+                tool: "other_x".into(),
+                namespace: "good".into()
+            })
+        );
+        assert_eq!(
+            registry.register(Named("good", "good.dot")),
+            Err(RegistryError::BadToolName {
+                tool: "good.dot".into(),
+                namespace: "good".into()
+            })
+        );
+        registry.register(Named("good", "good_list")).unwrap();
+        assert_eq!(
+            registry.register(Named("good", "good_list")),
+            Err(RegistryError::DuplicateNamespace("good".into()))
+        );
+    }
+
+    #[test]
+    fn discovery_lists_describes_and_searches() {
+        let mut registry = Registry::new(Grants::read_only());
+        registry.register(Echo { calls: 0 }).unwrap();
+        let ctx = CallContext::new("test");
+        let namespaces = registry
+            .call("surface_namespaces", &json!({}), &ctx)
+            .unwrap();
+        assert_eq!(namespaces.value["namespaces"][1]["name"], "echo");
+        assert_eq!(namespaces.value["namespaces"][1]["tools"], 2);
+        let described = registry
+            .call("surface_describe", &json!({ "namespace": "echo" }), &ctx)
+            .unwrap();
+        assert_eq!(described.value["tools"][1]["allowed"], false);
+        let found = registry
+            .call("surface_search", &json!({ "query": "say text" }), &ctx)
+            .unwrap();
+        assert_eq!(found.value["tools"][0]["name"], "echo_say");
+        assert!(matches!(
+            registry.call("surface_describe", &json!({ "namespace": "nope" }), &ctx),
+            Err(ToolError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn every_call_is_audited() {
+        let dir = std::env::temp_dir().join(format!("mer_registry_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let audit = AuditLog::for_project(&dir);
+        let mut registry = Registry::new(Grants::read_only()).with_audit(audit.clone());
+        registry.register(Echo { calls: 0 }).unwrap();
+        let ctx = CallContext::new("claude-code");
+        registry
+            .call("echo_say", &json!({ "text": "a" }), &ctx)
+            .unwrap();
+        let _ = registry.call("echo_note", &json!({}), &ctx);
+        let _ = registry.call("nope_x", &json!({}), &ctx);
+        let tail = audit.tail(10);
+        let outcomes: Vec<Outcome> = tail.iter().map(|entry| entry.outcome).collect();
+        assert_eq!(outcomes, [Outcome::Ok, Outcome::Denied, Outcome::Error]);
+        assert_eq!(tail[0].client, "claude-code");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -197,9 +197,12 @@ flowchart LR
 
 - **Specs as context.** Each module doc in this folder is written to be fed directly to agents.
   Specs follow one template so agents always know where to look.
-- **Agent surface per module.** Every crate implements `AgentSurface` (owned by
-  [`mer_engine_mcp`](modules/ai-tooling/engine-mcp.md)) to register commands, queries, schemas and
-  invariants. Example: `physics.raycast`, `world.load_region`, `render.capture_frame`.
+- **Agent surface per module.** Every crate implements `AgentSurface` (from the layer-exempt
+  `mer_agent_surface` crate, served by [`mer_engine_mcp`](modules/ai-tooling/engine-mcp.md)) to
+  register commands, queries, schemas and invariants. Example: `physics_raycast`,
+  `world_load_region`, `render_capture_frame`.
+- **Any harness.** The engine runs no model. Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code or
+  any other MCP client drives the same tools ([setup](../agents.md)).
 - **Reflection everywhere.** `mer_reflect` generates JSON Schemas for every component, asset and
   setting, so agents can construct valid data without guessing.
 - **Headless, deterministic runs.** Any scenario can be replayed bit-identically from a seed and
@@ -592,6 +595,7 @@ Engine-wide decisions. Module-local decisions live in each module's "Design deci
 | D10 | Fixed simulation tick decoupled from render rate | Determinism for netcode, replays, tests | Variable-step simulation |
 | D11 | `f64` world positions, camera-relative `f32` for GPU and physics islands | Precision across 100+ km | `f32` with origin shifting only (breaks networking and persistence) |
 | D12 | Player graphics stay on the machine; bindings and accessibility may roam | A desktop Ultra file is a bad laptop boot. See [player settings](modules/gameplay/player-settings.md) SET-D1 | One cloud file for display and graphics |
+| D13 | Agents reach the engine through one harness-neutral tool surface, served over MCP; the engine does not run models | New models and harnesses work without engine changes; developers keep the harness they already use | A built-in model loop (ties the engine to providers); one adapter per harness |
 
 ## 13. Glossary
 

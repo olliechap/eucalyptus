@@ -15,6 +15,10 @@ Record a recommended engine change in `engine/games/two-up/docs/engine-improveme
 
 zstd, OpenUSD, and the DirectStorage SDK are not dependencies yet. Decide each one when that dependency is added. The expected choices are BSD-3 for zstd, glTF until an OpenUSD licence read passes, and DirectStorage as an optional Windows backend with the portable path as the default.
 
+## Engine tools
+
+The engine's MCP server is `eucalyptus` in `.mcp.json`. Use it to read engine status and module specs, inspect and preview assets, and run headless sessions. When you work on a task from the board, set it to `in_progress`, add notes, and set it to `review` when you finish. A person marks it done. Setup and tools: `docs/agents.md`.
+
 ## Secrets
 
 Do not add secrets, tokens, or keys.

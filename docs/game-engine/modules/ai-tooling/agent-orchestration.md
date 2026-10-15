@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Intake, a recorded plan, implementer/reviewer/tester notes, a sandbox with network off, an approval line, and a content suggestion record.
+**Done.** The task board: `TaskStore` keeps one JSON file per `Task` in `.eucalyptus/tasks/`, with the spec's `TaskKind`s, a state (`todo`, `in_progress`, `review`, `done`, `cancelled`), and a history of notes and state changes by author. Agents reach it through the engine MCP `tasks_*` tools and cannot mark a task done; a person does. The harness catalogue (`HARNESSES`) says how Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code connect, finds their programs on `PATH`, and builds a start command for a task (AGT-D11). The milestone 1 intake stub (`Orchestrator`) remains for the old studio.
 
-**Still to do.** A model call. This crate does not use the network.
+**Still to do.** Plans, roles, the run loop, workspaces and sandboxes, model routing, approval gates computed from diffs, the merge queue, and provenance. In v1 the external harness is the run loop. This crate does not call a model or use the network.
 
 ## Purpose and scope
 
@@ -841,3 +841,4 @@ humans can approve a protected change in under two minutes with confidence.
 | AGT-D8 | Provenance as commit trailers plus a DB | Survives forge migrations; queryable graph | DB only (lost if DB is lost); trailers only (not queryable) |
 | AGT-D9 | Write sets enforced by filesystem overlay and re-checked at submission | Defence in depth | Trusting the agent's patch scope |
 | AGT-D10 | Untrusted intake runs in microVMs and may ship gameplay first as WASM | Contain risk from external prompts and code | Same sandbox for all tasks |
+| AGT-D11 | In v1, external harnesses (Claude Code, Codex CLI, Gemini CLI, Cursor, any MCP client) are the run loop and model router; the engine keeps the task board and the audit log and calls no model | Developers already run these harnesses; any new model or harness works through [engine-mcp](engine-mcp.md) without engine changes; no provider keys in the engine | A built-in model gateway first (AGT-D6 stays the plan for orchestrated runs at scale) |

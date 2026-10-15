@@ -31,6 +31,7 @@ members = [
     "crates/gameplay/mer_narrative",
     "crates/game-ai/mer_nav",
     "crates/game-ai/mer_behavior",
+    "crates/ai-tooling/mer_agent_surface",
     "crates/ai-tooling/mer_agents",
     "crates/ai-tooling/mer_engine_mcp",
     "crates/ai-tooling/mer_knowledge",
@@ -81,6 +82,7 @@ mer_script = { path = "crates/gameplay/mer_script" }
 mer_narrative = { path = "crates/gameplay/mer_narrative" }
 mer_nav = { path = "crates/game-ai/mer_nav" }
 mer_behavior = { path = "crates/game-ai/mer_behavior" }
+mer_agent_surface = { path = "crates/ai-tooling/mer_agent_surface" }
 mer_agents = { path = "crates/ai-tooling/mer_agents" }
 mer_engine_mcp = { path = "crates/ai-tooling/mer_engine_mcp" }
 mer_knowledge = { path = "crates/ai-tooling/mer_knowledge" }

@@ -53,6 +53,23 @@ pub fn decode_png(bytes: &[u8]) -> Result<ImageRgba, AssetError> {
     })
 }
 
+/// Encodes RGBA8 pixels as a PNG, for previews and captures.
+pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, AssetError> {
+    use image::ImageEncoder;
+    let expected = (width as u64) * (height as u64) * 4;
+    if rgba.len() as u64 != expected {
+        return Err(AssetError::Png(format!(
+            "{width}x{height} needs {expected} bytes of RGBA, got {}",
+            rgba.len()
+        )));
+    }
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|err| AssetError::Png(err.to_string()))?;
+    Ok(bytes)
+}
+
 pub fn decode_wav(bytes: &[u8]) -> Result<PcmWav, AssetError> {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err(AssetError::Wav("missing RIFF/WAVE header".into()));
@@ -750,6 +767,19 @@ impl DerivedCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn png_encode_round_trips() {
+        let rgba = [255, 0, 0, 255, 0, 255, 0, 128];
+        let png = encode_png(2, 1, &rgba).unwrap();
+        let image = decode_png(&png).unwrap();
+        assert_eq!((image.width, image.height), (2, 1));
+        assert_eq!(image.rgba, rgba);
+        assert!(
+            encode_png(3, 1, &rgba).is_err(),
+            "size must match the pixels"
+        );
+    }
     use mer_io::MemoryMount;
     use serde::Deserialize;
 
