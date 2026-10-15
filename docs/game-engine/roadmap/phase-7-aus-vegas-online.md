@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -69,7 +69,7 @@ Every module reaches **v3** in P7 per its doc's evolution path. Highlights:
 | Simulation | [Physics](../modules/simulation/physics.md), [vehicles](../modules/simulation/vehicles.md), [destruction](../modules/simulation/destruction.md), [animation](../modules/simulation/animation.md) | The Flying Doc plane; persistent destruction inside a session; the emu mount and the tier A vehicles at v3 |
 | Audio | [Audio engine](../modules/audio/audio-engine.md) | The PA, Red Dirt FM, the city's emitters, spatial voice |
 | Game AI | [Navigation](../modules/game-ai/navigation.md), [behaviour](../modules/game-ai/behavior.md), [population](../modules/game-ai/population.md) | The v3 population budgets; Redline heat; civilian safety held with other players present |
-| Gameplay | [Input](../modules/gameplay/input.md), [gameplay framework](../modules/gameplay/gameplay-framework.md), [scripting](../modules/gameplay/scripting.md), [UI runtime](../modules/gameplay/ui-runtime.md), [narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | The single-player chapters and the persistent profile; pager, phone, Count Night; WASM mods sandboxed on private servers |
+| Gameplay | [Input](../modules/gameplay/input.md), [gameplay framework](../modules/gameplay/gameplay-framework.md), [scripting](../modules/gameplay/scripting.md), [UI runtime](../modules/gameplay/ui-runtime.md), [player settings](../modules/gameplay/player-settings.md), [narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | The single-player chapters and the persistent profile; pager, phone, Count Night; machine settings stay on the device when the profile roams; WASM mods sandboxed on private servers |
 | Networking | [Transport](../modules/networking/transport.md), [replication](../modules/networking/replication.md), [prediction and lag compensation](../modules/networking/prediction-lag-compensation.md), [anti-cheat](../modules/networking/anti-cheat.md), [online services](../modules/networking/online-services.md) | Server meshing with a seamless handoff across the Zone; persistent toys, scars and properties; 150 participants at 128 Hz in the densest pockets |
 | Editor | [Editor shell](../modules/editor/editor-shell.md), [world editor](../modules/editor/world-editor.md), [graph tools](../modules/editor/graph-tools.md), [collaboration](../modules/editor/collaboration.md) | The city team and their agents on one world |
 | AI tooling | [Agent orchestration](../modules/ai-tooling/agent-orchestration.md), [engine MCP](../modules/ai-tooling/engine-mcp.md), [knowledge index](../modules/ai-tooling/knowledge-index.md), [generative content](../modules/ai-tooling/generative-content.md), [verification](../modules/ai-tooling/verification.md) | Parallel agents across districts; bots that play the chapters, the races and a meshed session |

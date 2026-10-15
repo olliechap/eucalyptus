@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -197,6 +197,8 @@ pub struct PlayerProfile {
     pub platforms: Vec<PlatformLink>,
     pub ratings: Vec<(ModeId, SkillRating)>,
     pub sanctions: Vec<Sanction>,
+    // Profile settings are opaque versioned bytes beside this struct, owned by player-settings.
+    // Machine settings (display, graphics) are not stored here.
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -237,7 +237,7 @@ Seven layers. Each layer may depend only on layers below it (and on named peers 
 flowchart TB
     L6["L6 Tooling<br/>editor/*, ai-tooling/*"]
     L5["L5 Product and services<br/>networking/online-services, build-ops/*"]
-    L4["L4 Gameplay<br/>gameplay-framework, scripting, ui-runtime, narrative-cinematics, anti-cheat"]
+    L4["L4 Gameplay<br/>gameplay-framework, scripting, ui-runtime, narrative-cinematics, player-settings, anti-cheat"]
     L3["L3 World and systems<br/>world/*, rendering (above RHI), simulation (above physics), game-ai/*, replication, netcode"]
     L2["L2 Engine services<br/>rhi, physics, audio-engine, transport, input"]
     L1["L1 Data<br/>asset-pipeline, io-streaming, asset-database"]
@@ -293,7 +293,7 @@ meridian/
 │   ├── simulation/(mer_physics, mer_vehicles, mer_destruction, mer_animation)
 │   ├── audio/    (mer_audio, mer_audio_world)
 │   ├── game-ai/  (mer_nav, mer_behavior, mer_population)
-│   ├── gameplay/ (mer_input, mer_gameplay, mer_script, mer_ui_core, mer_ui, mer_narrative)
+│   ├── gameplay/ (mer_input, mer_gameplay, mer_script, mer_ui_core, mer_ui, mer_narrative, mer_settings)
 │   ├── networking/(mer_net_transport, mer_replication, mer_netcode, mer_anticheat, mer_online)
 │   ├── editor/   (mer_editor, mer_editor_world, mer_editor_graph, mer_collab)
 │   ├── ai-tooling/(mer_agents, mer_engine_mcp, mer_knowledge, mer_genai, mer_verify)
@@ -412,8 +412,9 @@ Each concern has one owning module; every other module follows the rules below.
 | Security | [anti-cheat](modules/networking/anti-cheat.md) + [transport](modules/networking/transport.md) | Never trust client data; validate all network and mod input; WASM sandbox for untrusted code |
 | Error handling | Each crate | `thiserror` enums at crate boundaries; no panics on content or network input |
 | Hot reload | [scripting](modules/gameplay/scripting.md) + [asset-pipeline](modules/assets/asset-pipeline.md) | Code and assets reload without restarting; systems must tolerate component re-registration |
-| Scalability tiers | [reflection](modules/core/reflection.md) cvars + [diagnostics](modules/core/diagnostics.md) budgets | Every expensive feature exposes Low/Medium/High/Ultra settings and a dynamic-quality hook |
-| Localisation and accessibility | [ui-runtime](modules/gameplay/ui-runtime.md) | No hard-coded user-facing strings; use `LocKey`; support remapping, subtitles, colour-blind modes |
+| Scalability tiers | [reflection](modules/core/reflection.md) cvars + [diagnostics](modules/core/diagnostics.md) budgets | Every expensive feature exposes Low/Medium/High/Ultra settings and a dynamic-quality hook. [Player settings](modules/gameplay/player-settings.md) writes those cvars. It does not scale on its own |
+| Localisation and accessibility | [ui-runtime](modules/gameplay/ui-runtime.md) for strings, palettes, subtitles and the screen reader; [player settings](modules/gameplay/player-settings.md) for the saved choices | No hard-coded user-facing strings; use `LocKey`. Remapping, subtitles and colour-blind palettes are saved on the profile, not inside a difficulty preset |
+| Player configuration | [player settings](modules/gameplay/player-settings.md) | Machine document stays on the computer. Profile document may roam from P3. Menus commit a document, then write cvars |
 | Testing | [verification](modules/ai-tooling/verification.md) | Every module ships unit, integration and perf tests; budgets are CI gates |
 | Agent surface | [engine-mcp](modules/ai-tooling/engine-mcp.md) | Every crate implements `AgentSurface` and keeps it in sync with its public API |
 | Provenance and licensing | [asset-database](modules/assets/asset-database.md) + [agent-orchestration](modules/ai-tooling/agent-orchestration.md) | Record origin, model and licence for generated code and content |
@@ -438,7 +439,7 @@ How we reach GTA scale and Warzone responsiveness at the same time:
 
 ## 10. Module index
 
-53 modules in 12 groups. Every module has one spec at `modules/<group>/<module>.md` that follows
+54 modules in 12 groups. Every module has one spec at `modules/<group>/<module>.md` that follows
 the shared template (purpose, what to build, how it works, API sketch, data formats, integration,
 budgets, open-source starting points, operational checklist, tests, AI implementation plan, agent
 surface, evolution, risks, decisions). [`core/ecs`](modules/core/ecs.md) is the reference example
@@ -518,6 +519,7 @@ the other specs match.
 | [Gameplay framework](modules/gameplay/gameplay-framework.md) | `mer_gameplay` | Game modes, characters, abilities, weapons, inventory, saves |
 | [Scripting](modules/gameplay/scripting.md) | `mer_script` | Rust hot reload, WASM sandbox, visual scripting runtime |
 | [UI runtime](modules/gameplay/ui-runtime.md) | `mer_ui` | In-game UI, HUD, localisation, accessibility |
+| [Player settings](modules/gameplay/player-settings.md) | `mer_settings` | Saved display, graphics, audio, controls and accessibility; machine file stays local |
 | [Narrative and cinematics](modules/gameplay/narrative-cinematics.md) | `mer_narrative` | Missions, dialogue, sequencer |
 
 ### Networking (L2–L5)
@@ -589,6 +591,7 @@ Engine-wide decisions. Module-local decisions live in each module's "Design deci
 | D9 | Every module exposes an agent surface via `mer_engine_mcp` | Agents must drive and verify every module | Agents edit code only, no runtime access (blind changes) |
 | D10 | Fixed simulation tick decoupled from render rate | Determinism for netcode, replays, tests | Variable-step simulation |
 | D11 | `f64` world positions, camera-relative `f32` for GPU and physics islands | Precision across 100+ km | `f32` with origin shifting only (breaks networking and persistence) |
+| D12 | Player graphics stay on the machine; bindings and accessibility may roam | A desktop Ultra file is a bad laptop boot. See [player settings](modules/gameplay/player-settings.md) SET-D1 | One cloud file for display and graphics |
 
 ## 13. Glossary
 
@@ -606,5 +609,7 @@ Engine-wide decisions. Module-local decisions live in each module's "Design deci
 | Prediction / Reconciliation / Lag compensation | Client simulates ahead / client corrects to server truth / server rewinds targets to the shooter's view time. |
 | Deterministic | Same inputs and seed give bit-identical results on the same build and platform. |
 | PIE | Play-in-editor. |
+| Machine settings | Display, graphics, HDR calibration, audio device. Stored on this computer. Not uploaded. |
+| Profile settings | Bindings, look, volumes, accessibility, language, HUD. May roam with the account from P3. |
 | Golden test | Comparison against an approved stored output (image, audio, state hash). |
 | Tier 0/1/2 crate | Use as-is temporarily / fork or wrap and improve / replace with in-house code. |

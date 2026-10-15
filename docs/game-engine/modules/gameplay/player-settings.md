@@ -1,0 +1,388 @@
+# Player settings (`mer_settings`)
+
+| | |
+|---|---|
+| Created | 2026-10-15 |
+| Author | Grok 4.7 |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | gameplay |
+| Layer | L4 Gameplay |
+| Crate(s) | `mer_settings` |
+| Depends on | [reflection](../core/reflection.md), [platform](../core/platform.md), [input](input.md). No edge to [ui-runtime](ui-runtime.md): the game builds the screen from the catalogue |
+| Used by | Game crates (the menu), [online-services](../networking/online-services.md) (profile bytes from P3), [telemetry-liveops](../build-ops/telemetry-liveops.md) (the allow-listed event) |
+| Phase first needed | P2 (v1). P1 saves volume and bindings without this crate. v2 by P5, v3 by P7 |
+| Status | Design |
+
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below. *Two-Up* does not link the crate. Its settings screen follows [Before this crate (P1)](#before-this-crate-p1).
+
+## Purpose and scope
+
+`mer_settings` is the player's saved configuration and the rules for applying it. Rendering,
+audio, input and UI keep owning the effects. This crate owns the two documents, the menu model,
+first launch, confirm-and-revert, session locks, and which values may leave the machine.
+
+A cvar is a live tunable. A player setting is a choice the player made, stored, and written
+into those cvars. The editor's `cvars.ron` is neither document.
+
+**In scope**
+
+- Machine document and profile document, schema version, migration, save-on-change.
+- Mapping a saved choice onto cvars tagged `player`, including preset → scalability tier.
+- Menu model: pages, search, descriptions, cost tags, reset, locked rows.
+- Display apply with a 15 second confirm, and safe video boot.
+- First-launch card. Not a wizard.
+- Session locks shown in the menu. The session owns the rule; this crate enforces it on the client.
+- Allow-listed telemetry of a few hardware choices.
+
+**Out of scope (owned elsewhere)**
+
+- Scalability implementation, upscalers, HDR output, post filters: [post-upscaling](../rendering/post-upscaling.md), [renderer](../rendering/renderer.md), [lighting-gi](../rendering/lighting-gi.md), and the other rendering modules. They tag cvars. They do not open a menu.
+- Binding evaluation, dead zones, gyro, aim assist: [input](input.md). This crate stores the numbers and calls `Rebinder`.
+- Bus mixing, HRTF, the competitive duck cap: [audio-engine](../audio/audio-engine.md).
+- Widgets, palettes, subtitles, screen reader, glyphs: [ui-runtime](ui-runtime.md).
+- Window and monitor enumeration, OS accessibility hints: [platform](../core/platform.md).
+- Present mode and frames in flight: [rhi](../rendering/rhi.md).
+- Account login and byte storage: [online-services](../networking/online-services.md). It stores the profile document. It does not interpret it.
+- World saves: [gameplay-framework](gameplay-framework.md). A night's take is not a setting.
+- Dev cvars, the editor cvar panel: [reflection](../core/reflection.md) and [editor-shell](../editor/editor-shell.md).
+
+## Practice
+
+These are the rules the menu is built to. The decision log records the ones that had a real alternative.
+
+**Display.** Borderless fullscreen is the default. On current Windows the flip-model swapchain gives that mode the same present path as exclusive fullscreen, and it survives alt-tab. Exclusive fullscreen stays in the list for the driver paths that still need it. Resolution and refresh come from the monitor the window is on, and the native mode is marked.
+
+**Variable refresh.** When the monitor reports VRR, the default is VSync on and a frame cap 3 Hz under the maximum refresh. That keeps the display inside its variable range. VSync on with no cap falls out of that range and picks up a frame of latency. With no VRR, the competitive default is VSync off, low-latency present, and no cap.
+
+**Swapchain apply.** Resolution, mode, refresh, monitor and HDR can blank the display. Apply them together, show a 15 second countdown, and revert on timeout or on the cancel action. The player confirms to keep the pending machine document. Every other setting applies as soon as it changes.
+
+**Safe video.** A launch flag `safe-video`, or Shift held through the first pump, loads the primary monitor, windowed 1280×720, the Low preset, VSync on, upscaler off, frame generation off. If the last run never confirmed a swapchain change, the next boot does the same and the title offers the display page.
+
+**Presets.** Low, Medium, High, Ultra, and Custom. A short GPU probe (a few hundred milliseconds of a canned pass) plus dedicated VRAM picks Recommended. A GPU-name table treats a laptop part as a desktop part, so it is not the source. Changing one row sets the label to Custom and leaves the other rows. The probe result is cached on the machine document and rerun when the GPU name changes.
+
+**Upscaling is one control.** Native, Quality (67% each axis), Balanced (58%), Performance (50%), Ultra Performance (33%). DLSS, FSR, XeSS and in-house TAAU share those names. The vendor plugin is chosen from what the device actually has, with TAAU as the fallback. Sharpen is one slider. If the upscaler sharpens, post does not sharpen again.
+
+**Frame generation.** Off by default. The row shows `added_latency_ms` from post. It is refused when the measured base rate is under 40 fps, and the competitive profile forbids it. The HUD stays on the present path post already specifies.
+
+**Cinematic effects default off.** Motion blur, depth of field, film grain, chromatic aberration and vignette are off at first boot. Players disable this set more than any other. A race may still ship a playlist value; the engine default is off. Competitive already forbids depth of field, motion blur and frame generation.
+
+**Anisotropy.** 8× on Low, 16× on every preset above. It is cheap next to the shimmer it removes.
+
+**Textures and VRAM.** The texture row warns when the estimated pool exceeds dedicated VRAM. The warning is a label, not a silent mip drop.
+
+**Fairness is not a graphics row.** Fog density, smoke opacity floors, and the competitive exposure range stay where [time and weather](../world/time-weather.md) and [VFX](../rendering/vfx.md) already put them. The menu does not offer a way to see through them.
+
+**Field of view.** When a game registers FOV, the number is horizontal degrees at 16:9, applied Hor+: a wider aspect gains horizontal view and keeps vertical view. Camera distance is a different row. This crate does not pick the crane's camera. The game registers the range.
+
+**Mouse look.** Store centimetres per 360° and a DPI the player can type. Raw counts do not carry DPI. The widget shows the distance, not a 0–100 coefficient. Hip is that distance. Aim and each zoom step are ratios on it. Changing FOV keeps the distance (the scale is recomputed). Monitor-distance matching for zoom is optional and defaults to 0% (the aim ratio alone). Raw input is on. Smoothing is off. Acceleration is off. Invert X and invert Y are separate. The slider runs 1–100 cm; a typed value may be 0.5–200 so a small movement or a long one are both possible. Default is 28 cm at 800 DPI, and a game may override the default in its registration.
+
+**Gamepad look.** Stored as degrees per second at full deflection. Default 180, range 30–720. Dead zone is radial, inner 0.12, outer 0.04, per stick, with the stick position drawn while the row is focused. Axial is an option. Trigger thresholds are separate. Vibration intensity and adaptive-trigger intensity are separate; 0 is off, not a small rumble. Aim assist is Off, Low, Standard or High. A playlist may clamp it. The client cannot raise it past the clamp, and the server still audits the delta.
+
+**Bindings.** Keyboard and gamepad are stored apart. Rebinding one does not write the other. Two keyboard slots per action. Listen mode uses the cancel action to abort, and that press does not become the binding. Binding the cancel action takes a second press. A conflict offers a swap. An action tagged `required` cannot be left with no binding on a device family that is connected. Search covers the localised name. Reset page and reset all ask first. Glyphs follow the connected device and the current binding.
+
+**Gyro.** Shown when the device reports it. Default on for a handheld, off for a desk pad. Sensitivity stays in real degrees, as input specifies. Flick stick is off unless the player turns it on.
+
+**One device, once.** A virtual pad from the OS or from Steam Input is the device it presents. The game does not also sample the underlying HID. Platform reports that the device is virtual.
+
+**Menus.** D-pad and face buttons move and confirm. The stick is not required.
+
+**Audio.** Each bus is a 0–100 slider. Gain is `(percent / 100)²`, stored as dB. 0 is silence, 100 is 0 dB. Buses already in the mixer: master, music, effects, dialogue, UI, ambience, voice. A bus with nothing routed to it is hidden. Mute on focus loss defaults on. Output is shared mode, with a device picker. Speakers or headphones is a choice; HRTF is available on headphones. Mono mix is a row. Dynamic range is Full or Night. Night does not lift the competitive duck cap.
+
+**Accessibility.** The bar for a shipping game that has speech, colour and timed input: every gameplay action can be rebound, hold or toggle where the action allows it, subtitles for speech, speaker names, no meaning carried by colour alone, text size, separate volume buses, and a photosensitivity limit. Colour-blind support changes the UI palette first. The post filter is a second control with a strength, not the only fix. Screen-reader narration of menus lands with the UI accessibility tree. None of these sit inside a difficulty preset. This crate does not invent a difficulty row. A game may register gameplay rows of its own.
+
+**First launch.** One card, then the title: the recommended preset, a brightness pattern (two dark squares, one only just visible), and a photosensitivity line the game supplies as a `LocKey`. Language starts from the OS locale. If platform reports reduced motion or high contrast, those bits start on. There is no multi-page wizard.
+
+**Two stores.** The machine document holds display, graphics, HDR calibration, the audio device, and speakers versus headphones. It is never uploaded. The profile document holds bindings, look, dead zones, volumes, subtitles, language, accessibility, HUD, and game-registered rows. From P3 it may roam with the account, newest category timestamp wins, and a blob that contains machine fields is ignored.
+
+**Locks.** A locked row stays on screen, disabled, with the reason. Hiding it reads as a missing option.
+
+**Telemetry.** One event, `settings.applied`, with preset name, output resolution, upscaler name, frame-cap mode, HDR on or off, and device kind. No bindings, no centimetres, no DPI, no free text.
+
+**Console and handheld.** A console build shows Performance and Quality, plus Balanced only if the game registers a third budget. It does not show the PC list. A handheld report (Steam Deck-class included) only changes which preset is Recommended. The PC list stays.
+
+## What to build
+
+1. **Documents**: `MachineSettings` and `ProfileSettings`, reflected, versioned, migrated. Save on every committed change. Write to the platform user directory, not beside the executable.
+2. **Cvar bridge**: read `player_scope` on a cvar (`Machine`, `Profile`, or none). None is a dev cvar and is not listed. Apply writes through `CVar::set`. A `restart` cvar shows "takes effect on restart" and keeps the pending value.
+3. **Presets**: a table from Low/Medium/High/Ultra to the scalability cvars each module registered. Custom stores the rows. Recommended is a mark, not a sixth tier.
+4. **Probe**: timed GPU pass plus VRAM. Cache the result with the GPU name.
+5. **Display transaction**: stage swapchain fields, present, countdown 15 s, commit or revert the machine document. Safe video path as above.
+6. **Menu model**: pages Display, Graphics, Audio, Controls, Accessibility, Interface, Gameplay. A page with no rows is hidden. One search box over name and description. Each row has a `LocKey` name, a `LocKey` description, a widget kind, and optional cost tags (`Gpu`, `Cpu`, `Vram`, `Latency`).
+7. **Controls page**: calls input's rebind, preset and accessibility APIs. Draws the stick while a dead-zone row is focused. Converts cm/360 and DPI into the scale input applies, using the game's current horizontal FOV.
+8. **Locks**: `SessionLocks` pushed by the mode. A locked field cannot be written. The stored profile keeps the player's value for when the lock lifts.
+9. **First-launch card** and the brightness pattern.
+10. **Roaming**: export and import the profile document only. Reject machine fields on import.
+11. **Telemetry**: emit `settings.applied` through the sink when a machine or profile document commits. Props are the allow-list. No emit when consent is off.
+12. **Agent surface**: read both documents, apply a profile in a headless session, dump the row catalogue.
+
+## How it works
+
+```mermaid
+flowchart LR
+    DOC[Machine file + profile file] --> SET[mer_settings]
+    CLOUD[Account profile bytes<br/>from P3] -->|profile only| SET
+    SET -->|CVar::set| LIVE[Live cvars]
+    LIVE --> R[Renderer, post, RHI]
+    LIVE --> A[Audio]
+    LIVE --> I[Input]
+    UI[Game menu<br/>ui widgets] --> SET
+    MODE[Mode SessionLocks] --> SET
+    SET --> TEL[settings.applied]
+```
+
+Boot reads the machine document before the first swapchain resize, then the profile. Missing
+files mean first launch: probe, write defaults, show the card. A failed migration renames the
+bad file aside and boots safe video rather than guessing.
+
+The menu never writes a cvar itself. It commits a document, and the bridge applies the diff.
+Swapchain fields are the exception: they stage, present, then commit only on confirm.
+
+Console Performance and Quality are presets. They write the same cvars. The page is the only
+difference.
+
+### Before this crate (P1)
+
+*Two-Up* links audio and input, not `mer_settings`. The ring's settings screen still follows
+the rules that already have something to control:
+
+- Master, music and effects, each a 0–100 slider with gain `(percent / 100)²`, stored as the bus dB cvars. 0 is silence.
+- Key rebinding with listen, cancel that does not bind, conflict swap, two keyboard slots, reset, and save on change into the input `BindingProfile`.
+- Keyboard and gamepad stored apart.
+- No graphics page, no FOV, no cloud, no probe. Borderless stays the platform default.
+
+P2 reads that `BindingProfile` and those bus values into the new documents once, then writes only the documents.
+
+### Pages by phase
+
+Rows appear when the owning module has registered a player cvar. A later phase does not show an empty foliage row in the ring.
+
+| Page and rows | Phase | Effect owner |
+|---|---|---|
+| Master, music, effects. Key rebinding as in P1 above | P1, without this crate | [audio](../audio/audio-engine.md), [input](input.md) |
+| Display page, confirm and revert, safe video, brightness. Presets, probe, Recommended. Anisotropy, textures, shadows, lighting, effects, post. Motion blur, depth of field, grain, chromatic aberration, vignette default off. UI scale. Mute on focus loss. Dead-zone visualizer, curves, invert, haptics intensity, hold or toggle. Handheld only changes Recommended | P2 | platform, RHI, renderer, lighting, post, UI, input, audio |
+| cm/360, DPI, aim ratios, zoom ratios, monitor-distance default 0%. Aim assist tiers. Raw input stated in the description. Low-latency mode, upscaler, dynamic resolution, frame cap. Locks visible, including the competitive post profile. Subtitles for speech. Profile roaming, graphics excluded. `settings.applied` | P3 | input, post, RHI, UI, online, telemetry |
+| View distance, foliage, volumetrics, shadow distance. Wheel rows only if a wheel is connected. Camera shake if the game registers it | P4 | geometry, terrain, environment, lighting, input |
+| Accessibility page complete: palettes, caption track, text scale, high contrast, reduced motion, menu narration. Speech language separate from text. HDR calibration when the display reports HDR. Ray tracing master, default off on PC min. Console Performance / Quality | P5 | UI, post, lighting, platform |
+| Voice bus, push-to-talk default, open mic, threshold. Session lock reasons on races and Count Night. Dashboards may chart the allow-listed event | P6 | audio, online, telemetry |
+| User switch reloads that user's profile and leaves the machine document. Suspend and resume keep the last confirmed mode. Certification uses the same pages | P7 | platform, online |
+
+## Data formats and schemas
+
+Machine file `machine_settings.ron` and profile file `profile_settings.ron`, in the platform
+user directory. Non-default fields only, plus `schema_version`.
+
+```rust
+#[derive(Reflect, Clone)]
+pub struct MachineSettings {
+    pub schema_version: u32,
+    pub monitor: Option<MonitorId>,
+    pub mode: WindowMode,
+    pub resolution: UVec2,
+    pub refresh_mhz: u32,
+    pub vsync: VSyncMode,                 // Off, On, Adaptive
+    pub frame_cap: FrameCap,              // Unlimited, Refresh, RefreshMinus3, Custom(u16)
+    pub low_latency: LowLatencyMode,      // Off, On, OnPlusBoost
+    pub hdr: bool,
+    pub hdr_peak_nits: f32,
+    pub paper_white_nits: f32,
+    pub brightness: f32,
+    pub preset: QualityPreset,            // Low, Medium, High, Ultra, Custom
+    pub upscaler: UpscalerChoice,         // Taau, Fsr, Dlss, Xess — absent vendors fall back to Taau
+    pub upscaler_quality: UpscaleQuality, // Native, Quality, Balanced, Performance, UltraPerformance
+    pub sharpen: f32,
+    pub dynamic_resolution: bool,
+    pub frame_generation: bool,
+    pub audio_device: Option<AudioDeviceId>,
+    pub headphones: bool,
+    pub gpu_name: String,                 // probe cache
+    pub recommended: QualityPreset,
+}
+
+#[derive(Reflect, Clone)]
+pub struct ProfileSettings {
+    pub schema_version: u32,
+    pub bindings: BindingProfile,         // input's document, keyboard and pad apart
+    pub yaw_cm_per_360: f32,
+    pub mouse_dpi: u32,
+    pub aim_ratio: f32,
+    pub zoom_ratios: Vec<f32>,
+    pub monitor_match: f32,               // 0.0..=1.0, default 0
+    pub invert_x: bool,
+    pub invert_y: bool,
+    pub pad_look_deg_per_s: f32,
+    pub volumes_db: BTreeMap<BusId, f32>,
+    pub mute_unfocused: bool,
+    pub hrtf: bool,
+    pub mono: bool,
+    pub dynamic_range: DynamicRange,      // Full, Night
+    pub accessibility: AccessibilityPrefs,
+    pub language: LanguageId,
+    pub speech_language: LanguageId,
+    pub game: BTreeMap<SettingId, Value>, // rows the game registered
+}
+```
+
+`AccessibilityPrefs` holds subtitle visibility, size, background, speaker names, captions,
+text scale, HUD scale, palette (`Off`, `Protan`, `Deutan`, `Tritan`), filter strength,
+high contrast, reduced motion, narration, and 0–100 shake and head-bob when registered.
+
+Upscale fractions, fixed: Native 1, Quality 0.67, Balanced 0.58, Performance 0.50,
+Ultra Performance 0.33.
+
+Volume: stored dB = `20 * log10((percent / 100)²)` for percent in 1..=100, and a hard mute at 0.
+
+**CVars this crate reads.** It registers none of the rendering or audio cvars. Reflection's
+`CVarDesc` gains `player_scope: Option<PlayerScope>` (`Machine` or `Profile`) and
+`cost: Option<CostTag>`. Modules tag their own. Untagged cvars stay out of the menu.
+
+**Telemetry event** `settings.applied` props, and no others: `preset`, `width`, `height`,
+`upscaler`, `frame_cap`, `hdr` (bool), `device_kind`.
+
+## Integration points
+
+| Module | Settings consumes | Settings provides |
+|---|---|---|
+| [reflection](../core/reflection.md) | `CVar::set`, `player_scope`, `cost` | Document migration via the same `Reflect` path |
+| [platform](../core/platform.md) | Monitors, modes, HDR and VRR flags, user directory, `AccessibilityHints`, virtual-device flag | Safe-video request at boot; mode changes through the window API |
+| [input](input.md) | `Rebinder`, `BindingProfile`, `required` on `InputAction` | Saved look and dead-zone numbers; cm/360 converted to scale |
+| [ui-runtime](ui-runtime.md) | Nothing. No crate edge (same layer). The game's screen turns the catalogue into widgets, focus, `LocKey`s and glyphs | The row model, including the search string and lock reasons |
+| [post-upscaling](../rendering/post-upscaling.md) | Latency figure, competitive profile id, HDR calibration data | The player's post choices, already expressed as post's cvars |
+| [rhi](../rendering/rhi.md) | Present mode and frames in flight, as cvars RHI already owns | — |
+| [audio-engine](../audio/audio-engine.md) | Bus ids and dB cvars | Volume, device, HRTF, mono, dynamic range |
+| [online-services](../networking/online-services.md) | Opaque profile bytes and a timestamp per category | The profile document bytes. Machine bytes are not offered |
+| [telemetry-liveops](../build-ops/telemetry-liveops.md) | The sink and the consent bit | `settings.applied` only, with the props above |
+| [anti-cheat](../networking/anti-cheat.md) | — | Nothing. Locks are not an integrity signal. Post's existing profile hash stays post's |
+
+**Interface requests**
+
+- [reflection](../core/reflection.md): `player_scope` and `cost` on `CVarDesc`. A set from this crate uses the same range checks as any other set.
+- [platform](../core/platform.md): `AccessibilityHints { reduced_motion: Option<bool>, high_contrast: Option<bool> }` with `None` when the OS does not say. `DeviceInfo` gains `virtual: bool`.
+- [input](input.md): `InputAction.required: bool`. A conversion entry point from `(cm_per_360, dpi, fov_deg)` to the look scale, so the menu does not invent a second mouse path.
+- [online-services](../networking/online-services.md): store and return opaque versioned profile bytes beside `PlayerProfile`. Do not add graphics fields to `PlayerProfile`.
+
+## Performance budgets
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Load both documents and apply non-swapchain cvars at boot | ≤ 2 ms | 5 ms | `bench_settings_boot` |
+| Commit one row, including the file write | ≤ 4 ms on the calling thread | 10 ms | `bench_settings_commit` |
+| Search the full P5 catalogue | ≤ 1 ms | 3 ms | `bench_settings_search` |
+| Machine file + profile file | ≤ 64 KB each | 256 KB | size test |
+
+The GPU probe is not on the frame path. It runs once per GPU, before the first interactive frame.
+
+## Open-source starting points
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it |
+|---|---|---|---|---|---|
+| `serde` + `ron` via `mer_reflect` | latest stable | 0 | The two documents | None at this size | Keep |
+| OS display panels, Steam Input, vendor graphics overlays | — | Reference | Confirm timeout, per-device binds, one upscaler control | Not linkable, and they double-apply if we also sample raw HID | Do not depend. Reimplement the rules above |
+
+No crate covers machine-versus-profile, session locks and a confirm timeout together. The crate is in-house, and it stays small because it does not render, mix or sample input.
+
+## Everything needed to be fully operational
+
+- Reflection metadata landed (`player_scope`, `cost`).
+- A canned probe scene in the engine, not in a game.
+- `LocKey`s for every engine row, in the languages the phase already ships.
+- P1's `BindingProfile` readable once, so the crane does not ask the player to rebind.
+
+### Definition of done (v1, P2)
+
+- [ ] Documents, bridge, presets, probe, display transaction, safe video, menu model, controls page, first-launch card.
+- [ ] *Sky Pool Drop* uses this menu. The ring's P1 file imports once.
+- [ ] Confirm timeout reverts a bad mode in a test with a fake monitor.
+- [ ] Custom survives editing one row.
+- [ ] Agent surface contract-tested.
+
+v2 (P5) adds the accessibility page, HDR calibration, ray tracing row, language split, and the console preset pair.
+v3 (P7) adds user-switch, suspend restore, and certification of the same pages on each platform.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Volume curve, upscale fractions, Hor+ FOV, cm/360 → scale | Exact against the formulas above |
+| Unit | Conflict swap, required-action unbind refused, keyboard write leaves the pad document unchanged | Each case |
+| Unit | Preset edit marks Custom and keeps sibling rows | The edited row is the only change |
+| Integration | 15 s timeout and cancel both restore the last confirmed machine file | Byte match |
+| Integration | Import of a profile blob that contains `resolution` | Graphics unchanged; profile fields applied |
+| Integration | Competitive lock on frame generation | The write is rejected; the row is disabled; the stored value remains |
+| Integration | Safe video flag | Windowed 1280×720, Low, VSync on, upscaler off |
+| Migration | P1 `BindingProfile` plus bus dB | Loaded into the P2 profile without a second prompt |
+| Privacy | `settings.applied` payload | Only the seven props; test fails if a binding or a cm value is present |
+
+## Implementing with AI
+
+1. Documents, migration, and the P1 import. Gate: migration test.
+2. Cvar bridge and presets. Gate: Custom test.
+3. Display transaction and safe video, with a fake monitor. Gate: revert tests.
+4. Menu model and search, wired to UI widgets. Gate: search bench.
+5. Controls page on input's API, including cm/360. Gate: scale unit test.
+6. Locks, roaming, telemetry allow-list. Gate: privacy test and lock test.
+
+Invariants:
+
+1. The menu writes documents, then cvars. It does not keep a third copy of a live value.
+2. Machine fields are not uploaded and are ignored on import.
+3. A locked field is not writable. The player's stored value is kept.
+4. Keyboard and gamepad binding writes do not cross.
+5. Frame generation cannot be on while the competitive profile is on.
+6. Telemetry props are the allow-list and nothing else.
+
+Human review: any new telemetry prop, any change to what a session is allowed to lock, and the default of a competitive control.
+
+## Agent surface
+
+Registered under `settings.`. Writes need `settings.write`.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `settings.catalogue` | — | Rows, scope, lock state, cost | None |
+| `settings.get` | `{store}` | The document | None |
+| `settings.apply` | `{store, patch}` | `{ok, pending_restart}` | Commits and applies. Headless tests use this instead of the widgets |
+| `settings.revert_display` | — | `{ok}` | Restores the last confirmed machine fields |
+| `settings.locks` | `{locks}` | `{applied}` | Pushes a session lock for a test |
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| — | P1 | No crate. Volume and key rebinding follow the P1 rules | The crane needs display, presets and a stick visualizer |
+| v1 | P2–P4 | Documents, presets, display transaction, controls, the rows in the phase table | A session must lock rows, and look is in centimetres |
+| v2 | P5–P6 | Accessibility page, HDR, ray tracing, console presets, roaming, voice, telemetry in dashboards | User switch and certification |
+| v3 | P7 | Per-user profile on a shared machine, suspend restore, certification on every platform | — |
+
+## Risks and open questions
+
+- **Probe cost on integrated GPUs.** Mitigation: a few hundred milliseconds, skippable, and the P1 laptop path does not run it because P1 does not link the crate.
+- **A cloud client sends graphics anyway.** Mitigation: the import path drops unknown and machine fields. Tested.
+- **Double input with Steam Input.** Mitigation: `virtual` devices are the only sample. Platform owns detection.
+- **DPI left at 800 when the mouse is 1600.** The distance on screen is then wrong. Mitigation: DPI is a visible row next to the distance, not a hidden constant.
+- **Open question**: whether Night dynamic range should be per bus or one compressor on the master. Current lean: one compressor on the master, after the competitive duck, so it cannot raise a ducked bus.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| SET-D1 | Two documents; graphics never roam | A 4K Ultra file from a desktop is a bad laptop boot | One cloud file for every setting |
+| SET-D2 | This crate stores choices and writes cvars | Live values stay in the modules that already budget them | A second scaler inside the menu |
+| SET-D3 | Borderless default; 15 s revert for swapchain changes | Flip-model borderless matches exclusive for latency and survives alt-tab. The timeout matches the OS display panel | Exclusive as the default; apply-immediately for resolution |
+| SET-D4 | Editing one row yields Custom and keeps the rest | Players lose trust when a preset snaps their other rows back | Re-applying the preset on every open |
+| SET-D5 | Mouse look stored as cm/360 plus a typed DPI | The number transfers between games. Raw input does not report DPI | A 0–100 slider as the stored value |
+| SET-D6 | Accessibility is not difficulty | A lock on subtitles or remap inside "easy" fails the usual shipping bar | One difficulty enum that implies the accessibility bits |
+| SET-D7 | Locked rows stay visible | A hidden row looks deleted | Omitting locked rows from the catalogue |
+| SET-D8 | One upscaler control, one sharpen, frame generation off and labeled | Vendor quality modes already agree on the fractions. Stacked sharpen and unlabeled frame generation are the two settings that most often feel broken | Per-vendor menus; sharpen plus a second CAS pass |
+| SET-D9 | Hor+ field of view | Ultrawide gains side view instead of a vertical crop | Vert- (horizontal locked, vertical cropped) |
+| SET-D10 | One first-launch card | Long wizards are skipped, and the probe plus the OS locale cover the rest | A multi-page first-launch wizard |

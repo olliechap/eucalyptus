@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -16,7 +16,7 @@
 | Layer | L2 Engine services |
 | Crate(s) | `mer_input` |
 | Depends on | [platform](../core/platform.md), [ecs](../core/ecs.md), [runtime-kernel](../core/runtime-kernel.md), [math](../core/math.md), [reflection](../core/reflection.md), [memory](../core/memory.md), [diagnostics](../core/diagnostics.md), [asset-database](../assets/asset-database.md) (`AssetRef` for context and haptic assets) |
-| Used by | [gameplay-framework](gameplay-framework.md), [ui-runtime](ui-runtime.md), [scripting](scripting.md), [narrative-cinematics](narrative-cinematics.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md), [anti-cheat](../networking/anti-cheat.md), [verification](../ai-tooling/verification.md), [editor-shell](../editor/editor-shell.md) |
+| Used by | [gameplay-framework](gameplay-framework.md), [ui-runtime](ui-runtime.md), [player-settings](player-settings.md), [scripting](scripting.md), [narrative-cinematics](narrative-cinematics.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md), [anti-cheat](../networking/anti-cheat.md), [verification](../ai-tooling/verification.md), [editor-shell](../editor/editor-shell.md) |
 | Phase first needed | P1 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
@@ -243,6 +243,7 @@ pub struct InputAction {
     pub name: &'static str,        // qualified name; ui-runtime maps it to a LocKey for display
     pub kind: ActionValueKind,
     pub net: bool,                 // false for cosmetic/UI-only actions
+    pub required: bool,            // a connected device family must keep one binding
     pub buffer_secs: f32,          // 0 = no buffering
 }
 
@@ -424,6 +425,8 @@ impl Rebinder<'_> {
     pub fn listen(&mut self, player: PlayerSlot, action: ActionId, slot: u8) -> RebindTicket;
     pub fn poll(&mut self, ticket: RebindTicket) -> RebindStatus; // Waiting, Captured(Control), Conflict{..}, Canceled
     pub fn profile(&self, player: PlayerSlot) -> &BindingProfile;
+    /// Horizontal FOV is the 16:9 value. Scale is counts to degrees for raw mouse.
+    pub fn look_scale_from_cm(yaw_cm_per_360: f32, dpi: u32, fov_deg: f32) -> f32;
 }
 
 // ---------- Events ----------
@@ -458,7 +461,7 @@ fn fire_weapon(mut actions: Actions<ShooterActions>, q: Query<(&PlayerSlotRef, &
 ## Data formats and schemas
 
 - **`InputContext` asset (RON)**: `{name, priority, consume, bindings: [{action, control, modifiers, trigger}]}`; cooked to a compact binary with `ActionId`s resolved.
-- **`BindingProfile` (JSON, per player)**: `{schema_version, preset, overrides: [{action, slot, control, modifiers?}], accessibility: {...}}`; stored by the player profile (local file in single-player, `PlayerProfile` via [online-services](../networking/online-services.md) when online).
+- **`BindingProfile` (JSON, per player)**: `{schema_version, preset, overrides: [{action, slot, control, modifiers?}], accessibility: {...}}`; keyboard and gamepad overrides are stored apart. P1 writes this file from the ring's settings screen. From P2, [player settings](player-settings.md) owns the file and imports it once. When an account exists, the profile document roams; the machine graphics file does not.
 - **`InputSchema`**: generated at build from the game's net actions (ordered list of buttons and axes with quantisation bits); `schema_hash: u64` sent in the connection handshake by [prediction-lag-compensation](../networking/prediction-lag-compensation.md); mismatch rejects the connection.
 - **`InputFrame` wire format** (bit-packed, typical sizes):
 
@@ -491,6 +494,7 @@ fn fire_weapon(mut actions: Actions<ShooterActions>, q: Query<(&PlayerSlotRef, &
 | [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | `InputBitWriter`/`InputBitReader` adapters over `BitWriter`/`BitReader` | `InputFrame` and `InputSchema` (schema hash for handshake); netcode owns `InputHistory` and redundancy |
 | [anti-cheat](../networking/anti-cheat.md) | — | `InputFrame` fields for validation (view-rate limits, `AimAssistDelta`, device kind, edge counts) |
 | [ui-runtime](ui-runtime.md) | Menu context pushes | Action states for focus navigation, `DeviceKindChanged` for glyph switching, rebinding API for settings screens |
+| [player settings](player-settings.md) | `Rebinder`, `BindingProfile`, `required` | Look scale from cm/360, DPI and FOV. The menu does not sample devices |
 | [scripting](scripting.md), [narrative-cinematics](narrative-cinematics.md) | — | `Actions<A>` through generated `ScriptApi` bindings; context push for cinematics ("SkipCinematic") |
 | [verification](../ai-tooling/verification.md) | — | `InputRecorder`, `InputSource` for `PlaytestBot` injection |
 | [editor-shell](../editor/editor-shell.md) | Editor viewport context | Context editor and haptics editor panels (implemented in editor crates using the agent surface) |
@@ -547,7 +551,7 @@ The crate stays small (estimated 6–9k lines at v2), which is well within agent
 - **Controller lab**: a rack of real devices in CI (at least: one 8 kHz mouse, Xbox pad, DualSense, Switch Pro, Steam Deck) driven by a USB HID emulator for latency and mapping tests; recorded IMU traces for gyro goldens.
 - **Latency rig**: photodiode or high-speed camera measurement (LDAT-class) for end-to-end input-to-photon tests, run nightly on the reference machine.
 - **Editor**: input-context editor with live action monitor, rebinding preview, conflict viewer, haptic effect editor with live preview, recording browser (play back a `.mrec` in PIE).
-- **Game-facing UI** (built in [ui-runtime](ui-runtime.md) on our API): settings screens for rebinding, sensitivity, dead zones, aim assist strength, gyro, accessibility options.
+- **Game-facing UI** is [player settings](player-settings.md), built on widgets from [ui-runtime](ui-runtime.md). This crate stays the device path: rebinding, sensitivity, dead zones, aim assist, gyro, accessibility toggles.
 - **Docs**: rustdoc with examples; `AGENT.md` with the invariants below; a designer guide "how to add an action".
 - **CI gates**: unit, property, codec fuzz, determinism replay, perf benches.
 

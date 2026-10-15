@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -153,7 +153,8 @@ Post is on the critical path from render to present. Rules:
   (Reflex-class) to be active.
 - **Competitive profile**: frame generation forbidden, one frame in flight (README §8.1), DOF and
   motion blur off, sharpening allowed. Server match rules (from gameplay mode config) push this
-  profile to clients and validate it in client integrity reports.
+  profile to clients and validate it in client integrity reports. [Player settings](../gameplay/player-settings.md)
+  shows the locked rows and refuses the write. It does not own the profile.
 
 ### Threading
 

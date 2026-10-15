@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -84,6 +84,7 @@ Everything from P4 carries forward. New or hardened in P5:
 | [Gameplay framework](../modules/gameplay/gameplay-framework.md) | v2 | Inventory, interaction, cover, heat, the economy of toys and cash, saves of world state, properties |
 | [Scripting](../modules/gameplay/scripting.md) | v2 | WASM sandbox for trial gameplay code; visual scripting for missions |
 | [UI runtime](../modules/gameplay/ui-runtime.md) | v2 | Localisation budget (10 languages, including RTL, as the engine target), accessibility, the pager and the phone |
+| [Player settings](../modules/gameplay/player-settings.md) | ↑ | Accessibility page, text and speech language, HDR calibration, ray tracing toggle, console Performance / Quality |
 | [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | v2 | Mission graphs for every Main, dialogue, the sequencer, cinematic cameras, pager messages |
 | [Editor shell](../modules/editor/editor-shell.md) | v2 | Retained UI, scale to the city team, AI assistant with multi-agent views |
 | [World editor](../modules/editor/world-editor.md) | ↑ | District tools, build-out scrubber, interior editing, the Glasshouse glaze rule as a validator |

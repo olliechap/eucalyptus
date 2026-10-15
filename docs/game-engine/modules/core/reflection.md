@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -160,6 +160,11 @@ setters; duplicating them here would split ownership, so we do not.
 Set rejects out-of-range values and, when `restart` is set, records `CVarChange::PendingRestart`
 instead of mutating the live value. The agent surface and the editor both go through `CVar::set`.
 
+A cvar the player may save carries `player_scope: Machine | Profile` and an optional `cost`
+(`Gpu`, `Cpu`, `Vram`, `Latency`). Untagged cvars stay in the editor panel. [Player settings](../gameplay/player-settings.md)
+lists the tagged ones and writes them through `CVar::set`. This crate does not store the
+machine or profile files.
+
 ### What is deliberately slow
 
 The `Value` path allocates. It is for tools, load, undo and agents. Per-tick replication must
@@ -308,7 +313,13 @@ impl CVarRegistry {
     pub fn set_value(name: &str, value: &Value) -> Result<CVarChange, ReflectError>;
     pub fn list() -> Vec<CVarDesc>;
 }
-pub struct CVarDesc { pub name: &'static str, pub type_name: &'static str, pub restart: bool, pub pending: bool }
+pub struct CVarDesc { pub name: &'static str, pub type_name: &'static str, pub restart: bool, pub pending: bool, pub player_scope: Option<PlayerScope>, pub cost: Option<CostTag> }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerScope { Machine, Profile }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CostTag { Gpu, Cpu, Vram, Latency }
 
 #[derive(thiserror::Error, Debug)]
 pub enum ReflectError {

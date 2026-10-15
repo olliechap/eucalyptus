@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -70,6 +70,7 @@ Everything from P1 carries forward. New or hardened in P2:
 | [Gameplay framework](../modules/gameplay/gameplay-framework.md) | v1 | Pawn/controller, movement modes from the feel spec (walk, jump, vault, climb, ladder, slide), checkpoints, saves |
 | [Scripting](../modules/gameplay/scripting.md) | v1 | Visual-script runtime for tier gates and the wind |
 | [UI runtime](../modules/gameplay/ui-runtime.md) | v1 | Menus, HUD, data binding, controller navigation |
+| [Player settings](../modules/gameplay/player-settings.md) | v1 | Display with confirm and revert, presets and a GPU probe, graphics rows that exist, dead-zone visualizer, haptics intensity. Imports the ring's volume and binding files once |
 | [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | S | A camera beat at the top of tier three, before the jump |
 | [Editor shell](../modules/editor/editor-shell.md) | v1 | Docking, inspector, content browser, undo/redo, PIE, project templates, AI assistant panel v1 |
 | [World editor](../modules/editor/world-editor.md) | v1 | Viewports, gizmos, snapping, surface placement, outliner, prefabs, lighting preview |
@@ -88,7 +89,7 @@ Everything from P1 carries forward. New or hardened in P2:
 | M1 3D foundation | Asset import and cook v1, renderer v1 with lit meshes and shadows, physics v1, Troy's capsule climbing a greybox mast | A greybox crane imported from glTF is climbable |
 | M2 Vertical slice | Tier three at final quality: animated Troy, materials, GI, splash, audio; editor v1 used to build it | The slice meets §6 on PC min and passes a blind feel test (≥ 4/5) |
 | M3 All four rounds | Base, three tiers and the night run, built in the editor; visual scripting for wind and the landing call | A traversal bot lands every round |
-| M4 Polish | Menus, saves, settings, the feel-spec latency targets on this crane | Budgets green for 10 nightly runs; no hitch above 2× budget |
+| M4 Polish | Menus, saves, the player-settings menu, the feel-spec latency targets on this crane | Budgets green for 10 nightly runs; no hitch above 2× budget |
 | M5 Ship | PC store release | Exit criteria met |
 
 ## 5. How developers and AI agents build it

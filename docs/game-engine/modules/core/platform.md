@@ -5,8 +5,8 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -238,6 +238,7 @@ impl Platform {
     pub fn monitors(&self) -> Vec<MonitorInfo>;
     pub fn power_state(&self) -> PowerState;
     pub fn system_settings(&self) -> SystemSettings;
+    pub fn accessibility_hints(&self) -> AccessibilityHints;
     pub fn register_crash_hook(&self, hook: CrashHook) -> CrashHookId;
     pub fn heartbeat(&self);                // called by the kernel each frame
 }
@@ -250,6 +251,12 @@ pub struct PlatformCaps {
     pub large_pages: bool,
     pub hdr_display: bool, pub vrr_display: bool,
     pub haptics: HapticsCaps,
+}
+
+/// OS hints. `None` means the platform does not say. [Player settings](../gameplay/player-settings.md) reads this once, at first profile create.
+pub struct AccessibilityHints {
+    pub reduced_motion: Option<bool>,
+    pub high_contrast: Option<bool>,
 }
 
 pub enum PlatformEvent {
@@ -297,6 +304,15 @@ impl SurfaceHandle {
 // ---------- Raw input ----------
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct DeviceId(u32);
+
+#[derive(Clone, Debug)]
+pub struct DeviceInfo {
+    pub id: DeviceId,
+    pub name: String,
+    /// True when the OS or Steam Input already presents a remapped virtual pad.
+    /// Callers sample this device only, not the HID underneath it.
+    pub virtual_device: bool,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct RawInputEvent {

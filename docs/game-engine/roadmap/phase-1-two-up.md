@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -37,7 +37,7 @@
 - Three rings, authored as data: the open ring (small stakes, every night), spinning (the ring bets heavier against the spinner; a wobbly toss is a no-spin), and Ange's Sunday high ring.
 - The kip, a flat wooden paddle, with two pennies. The spinner holds it.
 - Ange's double-header, once a night on the high ring: call heads and mean it. Get caught and the ring bars you for a week.
-- Screens: title, ring select, the toss, pause, the pot, settings (audio, key rebinding).
+- Screens: title, ring select, the toss, pause, the pot, settings (audio, key rebinding). The crate for later menus is not linked. Those two pages follow the P1 rules in [player settings](../modules/gameplay/player-settings.md): perceptual bus sliders, listen-and-conflict rebinding with keyboard and pad stored apart, saved on change.
 - Local two-player is the ring as it already works: one player spins, the other bets the other side. There is no second board.
 
 **Out of scope**: the rest of Neon Dirt, *Lucky Patrons*, casinos (keno, roulette, blackjack, craps, pokies), Dot's book, the pubs, 3D, networking, and any activity that is not this ring. Strings use `LocKey` from the first build.

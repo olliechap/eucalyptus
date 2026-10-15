@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -68,6 +68,7 @@ Everything from P2 carries forward. New or hardened in P3:
 | [Input](../modules/gameplay/input.md) | ↑ | Timestamped `InputFrame`, aim assist framework (controller), input recording for bots |
 | [Gameplay framework](../modules/gameplay/gameplay-framework.md) | ↑ | The spanner and the six slice guns, damage, prediction keys, the mission's fail and retry |
 | [UI runtime](../modules/gameplay/ui-runtime.md) | ↑ | HUD, mission objectives, a session browser for the closed deck |
+| [Player settings](../modules/gameplay/player-settings.md) | ↑ | Look in cm/360, aim-assist tiers, upscaler and frame cap, competitive locks visible, subtitles, profile roam without graphics |
 | [Transport](../modules/networking/transport.md) | v1 | Reliable/unreliable channels, encryption, bit packing, `NetConditioner`, server socket batching |
 | [Replication](../modules/networking/replication.md) | v1 | Component replication, relevancy at 16 clients with priority, delta compression, RPCs, replay log |
 | [Prediction and lag compensation](../modules/networking/prediction-lag-compensation.md) | v1 | Prediction and reconciliation for pawns and the spanner, interpolation buffers, server rewind ≤ 250 ms, hit claims and verdicts, clock sync |

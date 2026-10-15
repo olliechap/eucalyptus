@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -64,6 +64,7 @@ Everything from P5 carries forward. New or hardened in P6:
 | [Destruction](../modules/simulation/destruction.md) | v2 | Server-authoritative destruction log, deterministic replay, late-join catch-up |
 | [Audio engine](../modules/audio/audio-engine.md) | ↑ | Voice playback, the race mix, footstep priority when the session is full |
 | [Input](../modules/gameplay/input.md) | v2 | Cross-play aim assist fairness, input-device telemetry |
+| [Player settings](../modules/gameplay/player-settings.md) | ↑ | Voice rows, push-to-talk, session lock reasons, the allow-listed settings event on dashboards |
 | [Gameplay framework](../modules/gameplay/gameplay-framework.md) | ↑ | Session join and leave, race starts, Count Night stages, the two crew seats, spectating a race |
 | [Transport](../modules/networking/transport.md) | v2 | Server socket scaling, congestion control under load, relay support |
 | [Replication](../modules/networking/replication.md) | v2 | Interest management and priority for 150 participants and the city's replicated entities, delta compression, per-client bandwidth budgets |

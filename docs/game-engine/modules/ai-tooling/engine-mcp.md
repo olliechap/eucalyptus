@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -225,7 +225,7 @@ Tool results are for models with finite context. Rules enforced by the router:
 
 ### Discovery at catalogue scale
 
-With ~53 modules at 10–30 tools each, the catalogue reaches 800–1,500 tools, far too many to list
+With ~54 modules at 10–30 tools each, the catalogue reaches 800–1,500 tools, far too many to list
 into a prompt. Discovery is therefore layered: `surface.list_namespaces` (one line each), then
 `surface.describe(namespace)` (summaries), then full schemas for chosen tools. **Tool profiles**
 (for example `profile.gameplay_debug`, `profile.render_debug`, `profile.netcode`) are named subsets

@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -113,6 +113,11 @@ Events for an account with consent withdrawn are dropped, not stored. IP address
 connection are used for abuse control and then discarded; they are not a column. Account id is
 the join key to online services, and it is omitted from events that do not need it (crash rate
 by build can be anonymous).
+
+`settings.applied` is registered with exactly these props: `preset`, `width`, `height`,
+`upscaler`, `frame_cap`, `hdr`, `device_kind`. Bindings, centimetres per turn, and DPI are not
+props. The schema lint rejects a build that adds them. [Player settings](../gameplay/player-settings.md)
+emits the event. Dashboards may chart it from P6.
 
 Heatmap aggregation runs nightly: group by `CellId`, write counts, delete raw positions past
 24 h. Staff queries read the counts.

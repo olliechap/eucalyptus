@@ -5,8 +5,8 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -62,6 +62,7 @@ onto `mer_ui_core` in v2, so engine and editor have one text and layout stack.
 - Raw keyboard/IME events: [platform](../core/platform.md); actions: [input](input.md).
 - UI sounds playback: [audio-engine](../audio/audio-engine.md) via `SoundEvent` events emitted by games or widget style hooks.
 - UI layout authoring tool (WYSIWYG designer): editor crates using this crate's agent surface.
+- Which settings exist, where they are saved, and session locks: [player settings](player-settings.md). This crate supplies the widgets, palettes, subtitles and glyphs.
 
 ## What to build
 

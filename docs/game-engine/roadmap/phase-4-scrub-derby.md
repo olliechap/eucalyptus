@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -81,6 +81,7 @@ Everything from P3 carries forward. New or hardened in P4:
 | [Input](../modules/gameplay/input.md) | ↑ | Emu (weight, heels, whistle), bike and ute, wheel support where a wheel is fitted |
 | [Gameplay framework](../modules/gameplay/gameplay-framework.md) | ↑ | Mount and enter/exit, race rules, Jarrod's book, a save of the board |
 | [UI runtime](../modules/gameplay/ui-runtime.md) | ↑ | The board, the temper meter, a map of the fringe, race HUD |
+| [Player settings](../modules/gameplay/player-settings.md) | ↑ | View distance, foliage, volumetrics, shadow distance. Wheel rows only while a wheel is connected |
 | [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | ↑ | Race and challenge definitions; replay camera |
 | [Replication](../modules/networking/replication.md) | ↑ | Cell-based relevancy on the streamed frame; 8-client soak, 2-player races |
 | [Prediction and lag compensation](../modules/networking/prediction-lag-compensation.md) | ↑ | Prediction for the bike, the ute and the emu mount |

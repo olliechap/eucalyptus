@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -148,6 +148,7 @@ the concrete features behind every cell.
 | [Gameplay framework](../modules/gameplay/gameplay-framework.md) | S the pot | **v1** climb and jump | ↑ the spanner, predicted hits | ↑ mount, race rules | v2 inventory, saves, interaction | ↑ race sessions, Count Night | v3 |
 | [Scripting](../modules/gameplay/scripting.md) | S Rust hot reload | **v1** visual scripting | ↑ | ↑ | v2 WASM sandbox | ↑ | v3 mods |
 | [UI runtime](../modules/gameplay/ui-runtime.md) | S text, the pot | **v1** menus, HUD | ↑ mission HUD | ↑ the fringe map | v2 localisation, accessibility | ↑ | v3 |
+| [Player settings](../modules/gameplay/player-settings.md) | — | **v1** display, presets, controls | ↑ locks, look units, roam | ↑ distance, foliage | ↑ accessibility, HDR, console | ↑ voice, telemetry | v3 |
 | [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | — | S the jump beat | — | ↑ race definitions | **v2** missions, dialogue, sequencer | ↑ weekly Swing Sheet, Count Night | v3 |
 | [Transport](../modules/networking/transport.md) | — | — | **v1** | ↑ | ↑ | v2 | v3 |
 | [Replication](../modules/networking/replication.md) | — | — | **v1** | ↑ cells | ↑ | v2 interest management at 150p | v3 server meshing |
