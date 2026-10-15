@@ -31,6 +31,19 @@ pub const SERVER_ARGS: [&str; 12] = [
     ".",
 ];
 
+/// The `cargo` arguments that build that server without starting it. Building first lets a
+/// harness start the server at once: harnesses wait only seconds, and the first build takes
+/// minutes.
+pub const BUILD_ARGS: [&str; 7] = [
+    "build",
+    "--manifest-path",
+    "engine/Cargo.toml",
+    "-p",
+    "mer_engine_mcp",
+    "--bin",
+    "eucalyptus-mcp",
+];
+
 /// How a harness stores its MCP servers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigFormat {
@@ -54,8 +67,8 @@ pub struct Harness {
     /// True when this repository already ships that file, so there is nothing to set up.
     pub ships_config: bool,
     pub format: ConfigFormat,
-    /// How the harness starts with a prompt, with `{prompt}` for the prompt.
-    pub start: Option<&'static str>,
+    /// What goes between the program and a prompt to start it working on that prompt.
+    pub prompt_args: &'static [&'static str],
 }
 
 /// The harnesses the studio and the docs know how to set up. Claude Code comes first because
@@ -68,7 +81,7 @@ pub const HARNESSES: [Harness; 5] = [
         config_file: ".mcp.json",
         ships_config: true,
         format: ConfigFormat::McpServersJson,
-        start: Some("claude \"{prompt}\""),
+        prompt_args: &[],
     },
     Harness {
         id: "codex",
@@ -77,7 +90,7 @@ pub const HARNESSES: [Harness; 5] = [
         config_file: "~/.codex/config.toml",
         ships_config: false,
         format: ConfigFormat::CodexToml,
-        start: Some("codex \"{prompt}\""),
+        prompt_args: &[],
     },
     Harness {
         id: "gemini",
@@ -86,7 +99,7 @@ pub const HARNESSES: [Harness; 5] = [
         config_file: ".gemini/settings.json",
         ships_config: false,
         format: ConfigFormat::McpServersJson,
-        start: Some("gemini -i \"{prompt}\""),
+        prompt_args: &["-i"],
     },
     Harness {
         id: "cursor",
@@ -95,7 +108,7 @@ pub const HARNESSES: [Harness; 5] = [
         config_file: ".cursor/mcp.json",
         ships_config: false,
         format: ConfigFormat::McpServersJson,
-        start: None,
+        prompt_args: &[],
     },
     Harness {
         id: "vscode",
@@ -104,7 +117,7 @@ pub const HARNESSES: [Harness; 5] = [
         config_file: ".vscode/mcp.json",
         ships_config: false,
         format: ConfigFormat::ServersJson,
-        start: None,
+        prompt_args: &[],
     },
 ];
 
@@ -136,11 +149,24 @@ impl Harness {
         }
     }
 
-    /// A shell command that starts this harness on `prompt`, if it has a command line.
+    /// The program and arguments that start this harness, working on `prompt` when there is
+    /// one. `None` when the harness has no command line.
+    pub fn start_args(&self, prompt: Option<&str>) -> Option<Vec<String>> {
+        let mut args = vec![self.program?.to_string()];
+        if let Some(prompt) = prompt {
+            args.extend(self.prompt_args.iter().map(|arg| arg.to_string()));
+            args.push(prompt.to_string());
+        }
+        Some(args)
+    }
+
+    /// The command a person types to start this harness on `prompt`, if it has a command line.
     pub fn start_command(&self, prompt: &str) -> Option<String> {
-        let prompt = prompt.replace('"', "'");
-        self.start
-            .map(|template| template.replace("{prompt}", &prompt))
+        let mut words = self.start_args(Some(prompt))?;
+        if let Some(prompt) = words.last_mut() {
+            *prompt = format!("\"{}\"", prompt.replace('"', "'"));
+        }
+        Some(words.join(" "))
     }
 
     /// Where the harness's program is installed, if it is on `PATH`.
@@ -211,6 +237,32 @@ mod tests {
             Some("claude \"Work on Eucalyptus task 3.\"".into())
         );
         assert_eq!(Harness::find("cursor").unwrap().start_command("x"), None);
+        let gemini = Harness::find("gemini").unwrap();
+        assert_eq!(
+            gemini.start_command("Say \"hi\""),
+            Some("gemini -i \"Say 'hi'\"".into())
+        );
+        assert_eq!(gemini.start_args(None), Some(vec!["gemini".to_string()]));
         assert!(find_program("definitely-not-a-real-program-name").is_none());
+    }
+
+    #[test]
+    fn the_server_command_gets_the_pinned_toolchain() {
+        // Harnesses run the server command from the project root, and rustup reads
+        // `rust-toolchain.toml` from the folder Cargo starts in.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+        assert_eq!(
+            read("rust-toolchain.toml"),
+            read("engine/rust-toolchain.toml"),
+            "keep both toolchain files the same"
+        );
+    }
+
+    #[test]
+    fn building_first_builds_what_the_server_command_runs() {
+        assert_eq!(SERVER_ARGS[0], "run");
+        assert_eq!(BUILD_ARGS[0], "build");
+        assert_eq!(SERVER_ARGS[2..8], BUILD_ARGS[1..]);
     }
 }

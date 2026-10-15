@@ -13,7 +13,7 @@
 The studio is the one window where a person directs agents, reviews what they made, and looks at
 the game and the engine. Agents (Claude Code, Codex CLI and others) do the work through the
 engine's MCP server, described in [agents.md](../../agents.md). The studio reads the files they
-write and never runs a model.
+write and never runs a model. Its Run button opens a terminal where a harness works on a task.
 
 This is the design developers build to. The user guide is [studio.md](../../studio.md). The code
 is `engine/crates/editor/mer_editor`. The shell's later command, transaction and panel API is in
@@ -63,18 +63,18 @@ is `engine/crates/editor/mer_editor`. The shell's later command, transaction and
 | Page body | the rest | One job per page (below). |
 | Detail panel | 380 px (drag 320–600) | Opens when something is selected and closes with `Esc` or ×. Long text wraps inside it. |
 | Finder | 600 px, over the window | `Ctrl K`. Actions, pages, tasks, assets, modules and changed files. Arrow keys and Enter. |
-| Toasts | bottom centre | Short confirmations, such as "Copied the setup". They fade on their own. |
+| Toasts | bottom centre | Short confirmations, such as "Copied the setup", and failures, which stay up longer. They fade on their own. |
 
 ## 3. Pages
 
 | Page | Shows | Reads | Waiting for (disabled now) |
 |---|---|---|---|
-| Home `Ctrl 1` | A composer that files a task, cards for the board, agents and engine, tasks waiting for review, recent agent activity | `.eucalyptus/tasks/`, `.eucalyptus/audit.jsonl`, harness configs, module specs | Starting a harness on the new task |
-| Tasks `Ctrl 2` | The board: To do, In progress, In review, Done (Cancelled on request). Detail: approve or request changes, notes, history, the command that starts Claude Code on the task | `.eucalyptus/tasks/` | Run |
+| Home `Ctrl 1` | A composer that files a task, with Run for the new task; cards for the board, agents and engine, tasks waiting for review, recent agent activity | `.eucalyptus/tasks/`, `.eucalyptus/audit.jsonl`, harness configs, module specs | — |
+| Tasks `Ctrl 2` | The board: To do, In progress, In review, Done (Cancelled on request). Detail: Run, which opens a terminal with an agent on the task, the command to run it yourself, approve or request changes, notes, history | `.eucalyptus/tasks/` | — |
 | World `Ctrl 3` | Until levels exist, any mesh in the project in an orbit view with a ground grid and axis gizmo. Inspector with mesh facts and camera | glTF files | Levels, outliner, Move/Rotate/Scale, Add, Play, the GPU viewport |
 | Content `Ctrl 4` | Every asset by kind and folder with thumbnails: mesh renders, images, audio waveforms. Detail: preview, facts, RON validity | the project folder | Import of other formats, Generate |
 | Changes `Ctrl 5` | Files changed since the last commit and their diffs | `git` | Commit |
-| Agents `Ctrl 6` | Harness setup and status, every tool call with its outcome, and the tool catalogue with a playground that runs a tool as `studio` | harness configs, `.eucalyptus/audit.jsonl`, the tool registry | Launch a harness, let agents drive the studio |
+| Agents `Ctrl 6` | Harness setup, status and Launch, every tool call with its outcome, and the tool catalogue with a playground that runs a tool as `studio` | harness configs, `.eucalyptus/audit.jsonl`, the tool registry | Let agents drive the studio |
 | Engine `Ctrl 7` | Every module in layer bands, started or not. Detail: done, still to do, the spec's sections, File a task | `docs/game-engine/modules/` | — |
 | Settings `Ctrl ,` | Theme, interface size, project files, shortcuts, what is coming | `.eucalyptus/studio.json` | Switch project, collaboration, packaging, high contrast |
 
@@ -115,7 +115,6 @@ The open seams, each a disabled control today:
 
 | Control | Needs | Where it plugs in |
 |---|---|---|
-| Run / Launch | A decision that the studio may start a harness process. The engine itself still would not call a model. | `mer_agents::Harness::start_command` already builds the command. |
 | Let agents drive this studio | The reserved `editor.drive` permission and `editor.*` tools in the engine MCP server | `mer_agent_surface` registry |
 | Play | The game runtime hosted in the studio | World page header |
 | Move, Rotate, Scale, Add | Levels from the world editor | World page header and inspector |
@@ -127,7 +126,7 @@ The open seams, each a disabled control today:
 | File | Holds |
 |---|---|
 | `src/main.rs`, `src/app.rs` | Arguments, the window, the GPU, the event loop. Only the binary touches the GPU. |
-| `src/studio.rs` | `Studio`: pages, settings, commands, shortcuts, toasts. |
+| `src/studio.rs` | `Studio`: pages, settings, commands, shortcuts, toasts. Run and Launch call `mer_agents::open_terminal`. |
 | `src/shell.rs` | Sidebar, page header, detail panel, finder, toasts. |
 | `src/pages/*.rs` | One file per page: its `State`, `show`, and `detail` for the panel. |
 | `src/project.rs` | Reads the project: tasks, audit log, specs, assets, git. Scans run on background threads. |

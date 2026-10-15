@@ -6,7 +6,7 @@ The first game is `engine/games/two-up`. The plugin loads and does nothing else.
 
 ## Install
 
-Rust comes from `engine/rust-toolchain.toml` (channel 1.99.0, with rustfmt and clippy). Running Cargo inside `engine/` selects that toolchain. Install [rustup](https://rustup.rs/) if Cargo is not already on the path.
+Rust comes from `rust-toolchain.toml` (channel 1.99.0, with rustfmt and clippy). The repository root and `engine/` hold the same file, so Cargo selects that toolchain in either folder; agent harnesses start the engine's server from the root. Install [rustup](https://rustup.rs/) if Cargo is not already on the path.
 
 On Linux, the studio window needs these packages:
 
@@ -29,11 +29,11 @@ cargo run -p mer_editor
 
 `cargo test -p two_up` checks that the empty game plugin loads. Build artifacts go to `engine/target/`.
 
-`cargo run -p mer_editor` opens the studio: describe work on Home, an agent builds it, and you review it on Tasks and Changes. World previews meshes, Content browses assets, Agents shows every tool call, and Engine maps the modules. The studio does not call a model or use the network. [`docs/studio.md`](docs/studio.md) is the guide.
+`cargo run -p mer_editor` opens the studio: describe work on Home, press Run to open a terminal with Claude Code working on it, and review the result on Tasks and Changes. World previews meshes, Content browses assets, Agents shows every tool call, and Engine maps the modules. The studio does not call a model or use the network; the agent in the terminal does. [`docs/studio.md`](docs/studio.md) is the guide.
 
 ## Agents
 
-Claude Code drives the engine through its MCP server, which `.mcp.json` sets up. Build the server once with `cargo build --manifest-path engine/Cargo.toml -p mer_engine_mcp`, run `claude` from the repository root, and approve the `eucalyptus` server. [`docs/agents.md`](docs/agents.md) covers Codex CLI, Gemini CLI, Cursor, VS Code, the tools, and the task board.
+Claude Code drives the engine through its MCP server, which `.mcp.json` sets up. Press Run on a task in the studio, or build the server once with `cargo build --manifest-path engine/Cargo.toml -p mer_engine_mcp`, run `claude` from the repository root, and approve the `eucalyptus` server. [`docs/agents.md`](docs/agents.md) covers Codex CLI, Gemini CLI, Cursor, VS Code, the tools, and the task board.
 
 ## Licences, when a dependency is added
 

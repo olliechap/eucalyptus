@@ -76,7 +76,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_narrative` | L4 | A timed camera beat |
 | `mer_telemetry` | L5 | A local crash report (nothing is uploaded) |
 | `mer_build` | L5 | The names of the checks the workspace runs |
-| `mer_agents` | L6 | The task board people and agents share, and how each agent harness connects (no model call) |
+| `mer_agents` | L6 | The task board people and agents share, how each agent harness connects, and opening a terminal with one at work (no model call) |
 | `mer_engine_mcp` | L6 | The MCP server `eucalyptus-mcp`: engine, asset, session, ECS and task tools for any agent harness |
 | `mer_knowledge` | L6 | Spec excerpts, a symbol index, and the module catalogue |
 | `mer_verify` | L6 | Golden bytes, a perf gate, replay comparison, a traversal cursor |

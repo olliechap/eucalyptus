@@ -48,6 +48,13 @@ pub struct HarnessStatus {
     pub configured: bool,
 }
 
+impl HarnessStatus {
+    /// True when the studio can open a terminal with this harness connected to the engine.
+    pub fn ready_to_launch(&self) -> bool {
+        self.harness.program.is_some() && self.installed.is_some() && self.configured
+    }
+}
+
 /// What [`Project::poll`] should keep fresh, from what is on screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Watch {
@@ -283,6 +290,14 @@ impl Project {
 
     pub fn modules_started(&self) -> usize {
         self.modules.iter().filter(|spec| spec.started()).count()
+    }
+
+    /// The harness Run starts: the first one, in catalogue order, that is installed and set up.
+    pub fn runner(&self) -> Option<&'static Harness> {
+        self.harnesses
+            .iter()
+            .find(|status| status.ready_to_launch())
+            .map(|status| status.harness)
     }
 }
 

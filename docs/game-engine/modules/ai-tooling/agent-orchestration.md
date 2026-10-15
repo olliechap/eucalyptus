@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** The task board: `TaskStore` keeps one JSON file per `Task` in `.eucalyptus/tasks/`, with the spec's `TaskKind`s, a state (`todo`, `in_progress`, `review`, `done`, `cancelled`), and a history of notes and state changes by author. Agents reach it through the engine MCP `tasks_*` tools and cannot mark a task done; a person does. The harness catalogue (`HARNESSES`) says how Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code connect, finds their programs on `PATH`, and builds a start command for a task (AGT-D11). The studio files tasks, shows the board, and is where a person approves work in review or sends it back.
+**Done.** The task board: `TaskStore` keeps one JSON file per `Task` in `.eucalyptus/tasks/`, with the spec's `TaskKind`s, a state (`todo`, `in_progress`, `review`, `done`, `cancelled`), and a history of notes and state changes by author. Agents reach it through the engine MCP `tasks_*` tools and cannot mark a task done; a person does. The harness catalogue (`HARNESSES`) says how Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code connect, finds their programs on `PATH`, and builds a start command for a task (AGT-D11). `open_terminal` opens the system terminal at the project with a harness working on a task, after building the MCP server (AGT-D12). The studio files tasks, shows the board, starts harnesses with Run and Launch, and is where a person approves work in review or sends it back.
 
-**Still to do.** Plans, roles, the run loop, workspaces and sandboxes, model routing, approval gates computed from diffs, the merge queue, and provenance. In v1 the external harness is the run loop. This crate does not call a model or use the network.
+**Still to do.** Plans, roles, the run loop, workspaces and sandboxes, model routing, approval gates computed from diffs, the merge queue, and provenance. In v1 the external harness is the run loop. This crate does not call a model or use the network; a harness it starts does, in the person's own terminal.
 
 ## Purpose and scope
 
@@ -842,3 +842,4 @@ humans can approve a protected change in under two minutes with confidence.
 | AGT-D9 | Write sets enforced by filesystem overlay and re-checked at submission | Defence in depth | Trusting the agent's patch scope |
 | AGT-D10 | Untrusted intake runs in microVMs and may ship gameplay first as WASM | Contain risk from external prompts and code | Same sandbox for all tasks |
 | AGT-D11 | In v1, external harnesses (Claude Code, Codex CLI, Gemini CLI, Cursor, any MCP client) are the run loop and model router; the engine keeps the task board and the audit log and calls no model | Developers already run these harnesses; any new model or harness works through [engine-mcp](engine-mcp.md) without engine changes; no provider keys in the engine | A built-in model gateway first (AGT-D6 stays the plan for orchestrated runs at scale) |
+| AGT-D12 | The studio starts a harness by opening the system terminal at the project with the harness running in it (Run, Launch), never as a hidden child process | The person sees and can stop everything the agent does, the harness uses their own sign-in, and the engine still holds no keys and calls no model | Running the harness headless inside the studio; only copying the command |

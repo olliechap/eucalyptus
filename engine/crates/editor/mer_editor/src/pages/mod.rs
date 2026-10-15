@@ -14,6 +14,9 @@ use egui::Ui;
 
 use crate::studio::{Page, Studio};
 
+/// Why Run is greyed out.
+pub const NO_RUNNER: &str = "Run opens a terminal with an agent working on the task. Install Claude Code, or set up another harness on the Agents page.";
+
 pub fn show(ui: &mut Ui, studio: &mut Studio) {
     match studio.page {
         Page::Home => home::show(ui, studio),

@@ -7,6 +7,7 @@ use mer_agents::{task_prompt, Task, TaskChange, TaskState, HARNESSES};
 
 use crate::icons::Icon;
 use crate::pages::home::kind_label;
+use crate::pages::NO_RUNNER;
 use crate::shell::{self, harness_name, matches};
 use crate::studio::{Command, Studio};
 use crate::theme::{self, radius, size};
@@ -225,7 +226,9 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
     ui.add_space(10.0);
 
     let mut change: Option<TaskChange> = None;
-    let command = HARNESSES[0]
+    let runner = studio.project.runner();
+    let command = runner
+        .unwrap_or(&HARNESSES[0])
         .start_command(&task_prompt(task.id))
         .unwrap_or_else(|| task_prompt(task.id));
     ui.horizontal_wrapped(|ui| match task.state {
@@ -249,23 +252,35 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
             }
         }
         TaskState::Todo | TaskState::InProgress => {
-            if widgets::button(ui, Tone::Primary, Some(Icon::Terminal), "Copy command")
-                .on_hover_text(format!("{command}\nRun it in a terminal at the project root."))
+            match runner {
+                Some(harness) => {
+                    if widgets::button(ui, Tone::Primary, Some(Icon::Play), "Run")
+                        .on_hover_text(format!(
+                            "Opens a terminal at the project with {} working on this task.",
+                            harness.name
+                        ))
+                        .clicked()
+                    {
+                        studio.run(Command::Launch(harness, Some(task.id)));
+                    }
+                }
+                None => shell::soon(ui, Tone::Primary, Some(Icon::Play), "Run", NO_RUNNER),
+            }
+            if widgets::button(ui, Tone::Secondary, Some(Icon::Terminal), "Copy command")
+                .on_hover_text(format!(
+                    "{command}\nRun it in a terminal at the project root."
+                ))
                 .clicked()
             {
-                studio.run(Command::Copy(command.clone(), "the Claude Code command"));
+                studio.run(Command::Copy(command.clone(), "the command"));
             }
-            shell::soon(
-                ui,
-                Tone::Secondary,
-                Some(Icon::Play),
-                "Run",
-                "Starting an agent from the studio is not built yet. Copy the command and run it in a terminal.",
-            );
             if widgets::button(ui, Tone::Ghost, None, "Cancel task").clicked() {
                 change = Some(TaskChange {
                     state: Some(TaskState::Cancelled),
-                    note: Some(take_note(&mut studio.tasks.note, "Cancelled in the studio.")),
+                    note: Some(take_note(
+                        &mut studio.tasks.note,
+                        "Cancelled in the studio.",
+                    )),
                     ..TaskChange::default()
                 });
             }

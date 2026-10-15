@@ -19,7 +19,6 @@ pub struct State {
     show_all: bool,
 }
 
-const LAUNCH_LATER: &str = "Starting a harness from the studio is not built yet: the engine does not start processes that call models. Copy the command and run it in a terminal.";
 const DRIVE_LATER: &str = "Agents cannot drive the open studio yet. That needs the editor.drive permission, which is reserved.";
 
 pub fn show(ui: &mut Ui, studio: &mut Studio) {
@@ -129,8 +128,31 @@ fn connect(ui: &mut Ui, studio: &mut Studio) {
                         {
                             studio.run(Command::Copy(snippet, "the setup"));
                         }
-                        if harness.program.is_some() {
-                            shell::soon(ui, Tone::Ghost, Some(Icon::Play), "Launch", LAUNCH_LATER);
+                        if let Some(program) = harness.program {
+                            if status.ready_to_launch() {
+                                if widgets::button(ui, Tone::Ghost, Some(Icon::Play), "Launch")
+                                    .on_hover_text(format!(
+                                        "Opens a terminal at the project with {} in it.",
+                                        harness.name
+                                    ))
+                                    .clicked()
+                                {
+                                    studio.run(Command::Launch(harness, None));
+                                }
+                            } else {
+                                let reason = if status.installed.is_none() {
+                                    format!(
+                                        "{} is not installed: `{program}` is not on PATH.",
+                                        harness.name
+                                    )
+                                } else {
+                                    format!(
+                                        "Set up {} first: Copy setup gives the text for {}.",
+                                        harness.name, harness.config_file
+                                    )
+                                };
+                                shell::soon(ui, Tone::Ghost, Some(Icon::Play), "Launch", &reason);
+                            }
                         }
                     });
                 });
