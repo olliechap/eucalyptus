@@ -160,68 +160,559 @@ const ASSETS: &[&str] = &["asset-pipeline", "io-streaming", "asset-database"];
 pub fn edges() -> Vec<(&'static str, &'static str)> {
     let mut out = Vec::new();
 
-    push(&mut out, "runtime-kernel", &["memory", "platform", "math", "reflection"]);
+    push(
+        &mut out,
+        "runtime-kernel",
+        &["memory", "platform", "math", "reflection"],
+    );
     push(&mut out, "platform", &["memory", "math"]);
     push(&mut out, "reflection", &["memory", "math"]);
-    push(&mut out, "diagnostics", &["runtime-kernel", "memory", "math", "platform", "reflection"]);
-    push(&mut out, "ecs", &["runtime-kernel", "memory", "reflection", "diagnostics"]);
+    push(
+        &mut out,
+        "diagnostics",
+        &["runtime-kernel", "memory", "math", "platform", "reflection"],
+    );
+    push(
+        &mut out,
+        "ecs",
+        &["runtime-kernel", "memory", "reflection", "diagnostics"],
+    );
 
-    push(&mut out, "asset-database", &["memory", "math", "reflection", "platform", "runtime-kernel", "diagnostics"]);
-    push(&mut out, "io-streaming", &["memory", "platform", "runtime-kernel", "math", "reflection", "diagnostics", "asset-database"]);
-    push(&mut out, "asset-pipeline", &["memory", "math", "reflection", "platform", "runtime-kernel", "diagnostics", "ecs", "asset-database", "io-streaming"]);
+    push(
+        &mut out,
+        "asset-database",
+        &[
+            "memory",
+            "math",
+            "reflection",
+            "platform",
+            "runtime-kernel",
+            "diagnostics",
+        ],
+    );
+    push(
+        &mut out,
+        "io-streaming",
+        &[
+            "memory",
+            "platform",
+            "runtime-kernel",
+            "math",
+            "reflection",
+            "diagnostics",
+            "asset-database",
+        ],
+    );
+    push(
+        &mut out,
+        "asset-pipeline",
+        &[
+            "memory",
+            "math",
+            "reflection",
+            "platform",
+            "runtime-kernel",
+            "diagnostics",
+            "ecs",
+            "asset-database",
+            "io-streaming",
+        ],
+    );
 
-    push(&mut out, "rhi", &["runtime-kernel", "memory", "math", "platform", "reflection", "diagnostics"]);
-    push(&mut out, "physics", &["runtime-kernel", "memory", "math", "ecs", "reflection", "diagnostics"]);
-    push(&mut out, "audio-engine", &concat(CORE, &concat(ASSETS, &["physics", "world-partition"])));
-    push(&mut out, "transport", &["runtime-kernel", "memory", "math", "platform", "reflection", "diagnostics"]);
-    push(&mut out, "input", &["platform", "ecs", "runtime-kernel", "math", "reflection", "memory", "diagnostics", "asset-database"]);
+    push(
+        &mut out,
+        "rhi",
+        &[
+            "runtime-kernel",
+            "memory",
+            "math",
+            "platform",
+            "reflection",
+            "diagnostics",
+        ],
+    );
+    push(
+        &mut out,
+        "physics",
+        &[
+            "runtime-kernel",
+            "memory",
+            "math",
+            "ecs",
+            "reflection",
+            "diagnostics",
+        ],
+    );
+    push(
+        &mut out,
+        "audio-engine",
+        &concat(CORE, &concat(ASSETS, &["physics", "world-partition"])),
+    );
+    push(
+        &mut out,
+        "transport",
+        &[
+            "runtime-kernel",
+            "memory",
+            "math",
+            "platform",
+            "reflection",
+            "diagnostics",
+        ],
+    );
+    push(
+        &mut out,
+        "input",
+        &[
+            "platform",
+            "ecs",
+            "runtime-kernel",
+            "math",
+            "reflection",
+            "memory",
+            "diagnostics",
+            "asset-database",
+        ],
+    );
 
     push(&mut out, "world-partition", &concat(CORE, ASSETS));
-    push(&mut out, "terrain-foliage", &concat(CORE, &concat(ASSETS, &["world-partition", "renderer", "physics"])));
-    push(&mut out, "procedural-generation", &concat(CORE, &concat(ASSETS, &["world-partition", "terrain-foliage"])));
-    push(&mut out, "time-weather", &concat(CORE, &["world-partition"]));
+    push(
+        &mut out,
+        "terrain-foliage",
+        &concat(
+            CORE,
+            &concat(ASSETS, &["world-partition", "renderer", "physics"]),
+        ),
+    );
+    push(
+        &mut out,
+        "procedural-generation",
+        &concat(
+            CORE,
+            &concat(ASSETS, &["world-partition", "terrain-foliage"]),
+        ),
+    );
+    push(
+        &mut out,
+        "time-weather",
+        &concat(CORE, &["world-partition"]),
+    );
 
-    push(&mut out, "renderer", &["runtime-kernel", "memory", "math", "ecs", "reflection", "diagnostics", "platform", "asset-database", "io-streaming", "asset-pipeline", "rhi"]);
-    push(&mut out, "geometry", &["renderer", "rhi", "asset-pipeline", "io-streaming", "asset-database", "runtime-kernel", "memory", "math", "ecs", "reflection", "diagnostics"]);
-    push(&mut out, "materials-shaders", &["renderer", "rhi", "asset-pipeline", "asset-database", "io-streaming", "runtime-kernel", "memory", "math", "ecs", "reflection", "diagnostics", "platform"]);
-    push(&mut out, "character-rendering", &["renderer", "geometry", "materials-shaders", "runtime-kernel", "memory", "math", "ecs", "reflection", "diagnostics", "asset-pipeline", "asset-database", "io-streaming"]);
-    push(&mut out, "lighting-gi", &concat(&["renderer", "geometry", "materials-shaders", "rhi"], CORE));
-    push(&mut out, "environment", &concat(&["renderer", "lighting-gi", "materials-shaders", "time-weather"], CORE));
-    push(&mut out, "post-upscaling", &concat(&["renderer", "rhi"], CORE));
-    push(&mut out, "vfx", &concat(&["renderer", "materials-shaders", "physics"], &concat(CORE, ASSETS)));
+    push(
+        &mut out,
+        "renderer",
+        &[
+            "runtime-kernel",
+            "memory",
+            "math",
+            "ecs",
+            "reflection",
+            "diagnostics",
+            "platform",
+            "asset-database",
+            "io-streaming",
+            "asset-pipeline",
+            "rhi",
+        ],
+    );
+    push(
+        &mut out,
+        "geometry",
+        &[
+            "renderer",
+            "rhi",
+            "asset-pipeline",
+            "io-streaming",
+            "asset-database",
+            "runtime-kernel",
+            "memory",
+            "math",
+            "ecs",
+            "reflection",
+            "diagnostics",
+        ],
+    );
+    push(
+        &mut out,
+        "materials-shaders",
+        &[
+            "renderer",
+            "rhi",
+            "asset-pipeline",
+            "asset-database",
+            "io-streaming",
+            "runtime-kernel",
+            "memory",
+            "math",
+            "ecs",
+            "reflection",
+            "diagnostics",
+            "platform",
+        ],
+    );
+    push(
+        &mut out,
+        "character-rendering",
+        &[
+            "renderer",
+            "geometry",
+            "materials-shaders",
+            "runtime-kernel",
+            "memory",
+            "math",
+            "ecs",
+            "reflection",
+            "diagnostics",
+            "asset-pipeline",
+            "asset-database",
+            "io-streaming",
+        ],
+    );
+    push(
+        &mut out,
+        "lighting-gi",
+        &concat(&["renderer", "geometry", "materials-shaders", "rhi"], CORE),
+    );
+    push(
+        &mut out,
+        "environment",
+        &concat(
+            &[
+                "renderer",
+                "lighting-gi",
+                "materials-shaders",
+                "time-weather",
+            ],
+            CORE,
+        ),
+    );
+    push(
+        &mut out,
+        "post-upscaling",
+        &concat(&["renderer", "rhi"], CORE),
+    );
+    push(
+        &mut out,
+        "vfx",
+        &concat(
+            &["renderer", "materials-shaders", "physics"],
+            &concat(CORE, ASSETS),
+        ),
+    );
 
-    push(&mut out, "vehicles", &["physics", "environment", "runtime-kernel", "memory", "math", "ecs", "reflection", "diagnostics"]);
-    push(&mut out, "destruction", &concat(&["physics", "geometry"], &concat(ASSETS, CORE)));
-    push(&mut out, "animation", &["physics", "runtime-kernel", "memory", "math", "ecs", "reflection", "diagnostics", "asset-pipeline", "asset-database", "io-streaming"]);
+    push(
+        &mut out,
+        "vehicles",
+        &[
+            "physics",
+            "environment",
+            "runtime-kernel",
+            "memory",
+            "math",
+            "ecs",
+            "reflection",
+            "diagnostics",
+        ],
+    );
+    push(
+        &mut out,
+        "destruction",
+        &concat(&["physics", "geometry"], &concat(ASSETS, CORE)),
+    );
+    push(
+        &mut out,
+        "animation",
+        &[
+            "physics",
+            "runtime-kernel",
+            "memory",
+            "math",
+            "ecs",
+            "reflection",
+            "diagnostics",
+            "asset-pipeline",
+            "asset-database",
+            "io-streaming",
+        ],
+    );
 
-    push(&mut out, "navigation", &["physics", "world-partition", "runtime-kernel", "memory", "math", "ecs", "reflection", "diagnostics"]);
-    push(&mut out, "behavior", &["navigation", "physics", "animation", "runtime-kernel", "memory", "math", "ecs", "reflection", "diagnostics"]);
-    push(&mut out, "population", &["navigation", "behavior", "vehicles", "world-partition", "time-weather", "runtime-kernel", "memory", "math", "ecs", "reflection", "diagnostics"]);
+    push(
+        &mut out,
+        "navigation",
+        &[
+            "physics",
+            "world-partition",
+            "runtime-kernel",
+            "memory",
+            "math",
+            "ecs",
+            "reflection",
+            "diagnostics",
+        ],
+    );
+    push(
+        &mut out,
+        "behavior",
+        &[
+            "navigation",
+            "physics",
+            "animation",
+            "runtime-kernel",
+            "memory",
+            "math",
+            "ecs",
+            "reflection",
+            "diagnostics",
+        ],
+    );
+    push(
+        &mut out,
+        "population",
+        &[
+            "navigation",
+            "behavior",
+            "vehicles",
+            "world-partition",
+            "time-weather",
+            "runtime-kernel",
+            "memory",
+            "math",
+            "ecs",
+            "reflection",
+            "diagnostics",
+        ],
+    );
 
-    push(&mut out, "replication", &["transport", "ecs", "reflection", "world-partition", "runtime-kernel", "memory", "math", "diagnostics"]);
-    push(&mut out, "prediction-lag-compensation", &["replication", "transport", "physics", "input", "ecs", "runtime-kernel", "math", "reflection", "diagnostics"]);
+    push(
+        &mut out,
+        "replication",
+        &[
+            "transport",
+            "ecs",
+            "reflection",
+            "world-partition",
+            "runtime-kernel",
+            "memory",
+            "math",
+            "diagnostics",
+        ],
+    );
+    push(
+        &mut out,
+        "prediction-lag-compensation",
+        &[
+            "replication",
+            "transport",
+            "physics",
+            "input",
+            "ecs",
+            "runtime-kernel",
+            "math",
+            "reflection",
+            "diagnostics",
+        ],
+    );
 
-    push(&mut out, "gameplay-framework", &["ecs", "reflection", "math", "runtime-kernel", "diagnostics", "asset-database", "input", "physics", "animation", "vehicles", "destruction", "behavior", "world-partition", "time-weather", "replication", "prediction-lag-compensation", "audio-engine", "vfx"]);
-    push(&mut out, "scripting", &["ecs", "reflection", "platform", "runtime-kernel", "memory", "diagnostics", "asset-database", "asset-pipeline", "gameplay-framework"]);
-    push(&mut out, "ui-runtime", &["renderer", "rhi", "input", "ecs", "reflection", "platform", "math", "memory", "diagnostics", "asset-database", "asset-pipeline", "io-streaming"]);
-    push(&mut out, "narrative-cinematics", &["gameplay-framework", "animation", "audio-engine", "ui-runtime", "behavior", "world-partition", "population", "time-weather"]);
-    push(&mut out, "anti-cheat", &["replication", "prediction-lag-compensation", "gameplay-framework", "diagnostics", "physics", "destruction", "transport"]);
+    push(
+        &mut out,
+        "gameplay-framework",
+        &[
+            "ecs",
+            "reflection",
+            "math",
+            "runtime-kernel",
+            "diagnostics",
+            "asset-database",
+            "input",
+            "physics",
+            "animation",
+            "vehicles",
+            "destruction",
+            "behavior",
+            "world-partition",
+            "time-weather",
+            "replication",
+            "prediction-lag-compensation",
+            "audio-engine",
+            "vfx",
+        ],
+    );
+    push(
+        &mut out,
+        "scripting",
+        &[
+            "ecs",
+            "reflection",
+            "platform",
+            "runtime-kernel",
+            "memory",
+            "diagnostics",
+            "asset-database",
+            "asset-pipeline",
+            "gameplay-framework",
+        ],
+    );
+    push(
+        &mut out,
+        "ui-runtime",
+        &[
+            "renderer",
+            "rhi",
+            "input",
+            "ecs",
+            "reflection",
+            "platform",
+            "math",
+            "memory",
+            "diagnostics",
+            "asset-database",
+            "asset-pipeline",
+            "io-streaming",
+        ],
+    );
+    push(
+        &mut out,
+        "narrative-cinematics",
+        &[
+            "gameplay-framework",
+            "animation",
+            "audio-engine",
+            "ui-runtime",
+            "behavior",
+            "world-partition",
+            "population",
+            "time-weather",
+        ],
+    );
+    push(
+        &mut out,
+        "anti-cheat",
+        &[
+            "replication",
+            "prediction-lag-compensation",
+            "gameplay-framework",
+            "diagnostics",
+            "physics",
+            "destruction",
+            "transport",
+        ],
+    );
 
-    push(&mut out, "online-services", &["transport", "replication", "diagnostics", "anti-cheat"]);
+    push(
+        &mut out,
+        "online-services",
+        &["transport", "replication", "diagnostics", "anti-cheat"],
+    );
     push(&mut out, "build-system", &["asset-pipeline", "reflection"]);
-    push(&mut out, "packaging-deployment", &["build-system", "io-streaming", "asset-pipeline"]);
-    push(&mut out, "telemetry-liveops", &["diagnostics", "transport", "online-services", "anti-cheat"]);
+    push(
+        &mut out,
+        "packaging-deployment",
+        &["build-system", "io-streaming", "asset-pipeline"],
+    );
+    push(
+        &mut out,
+        "telemetry-liveops",
+        &["diagnostics", "transport", "online-services", "anti-cheat"],
+    );
 
-    push(&mut out, "editor-shell", &["engine-mcp", "agent-orchestration", "ui-runtime"]);
-    push(&mut out, "world-editor", &["editor-shell", "world-partition", "terrain-foliage", "procedural-generation", "time-weather", "renderer", "physics", "asset-database", "ecs", "reflection"]);
-    push(&mut out, "graph-tools", &["editor-shell", "reflection", "materials-shaders", "animation", "vfx", "procedural-generation", "scripting", "narrative-cinematics", "audio-engine", "agent-orchestration"]);
-    push(&mut out, "collaboration", &["editor-shell", "asset-database", "reflection", "graph-tools", "transport", "engine-mcp"]);
+    push(
+        &mut out,
+        "editor-shell",
+        &["engine-mcp", "agent-orchestration", "ui-runtime"],
+    );
+    push(
+        &mut out,
+        "world-editor",
+        &[
+            "editor-shell",
+            "world-partition",
+            "terrain-foliage",
+            "procedural-generation",
+            "time-weather",
+            "renderer",
+            "physics",
+            "asset-database",
+            "ecs",
+            "reflection",
+        ],
+    );
+    push(
+        &mut out,
+        "graph-tools",
+        &[
+            "editor-shell",
+            "reflection",
+            "materials-shaders",
+            "animation",
+            "vfx",
+            "procedural-generation",
+            "scripting",
+            "narrative-cinematics",
+            "audio-engine",
+            "agent-orchestration",
+        ],
+    );
+    push(
+        &mut out,
+        "collaboration",
+        &[
+            "editor-shell",
+            "asset-database",
+            "reflection",
+            "graph-tools",
+            "transport",
+            "engine-mcp",
+        ],
+    );
 
-    push(&mut out, "agent-orchestration", &["engine-mcp", "knowledge-index", "verification", "collaboration", "build-system"]);
-    push(&mut out, "engine-mcp", &["reflection", "runtime-kernel", "ecs", "diagnostics", "editor-shell"]);
-    push(&mut out, "knowledge-index", &["asset-database", "build-system", "engine-mcp", "reflection"]);
-    push(&mut out, "generative-content", &["asset-pipeline", "asset-database", "procedural-generation", "agent-orchestration", "engine-mcp"]);
-    push(&mut out, "verification", &["engine-mcp", "diagnostics", "prediction-lag-compensation", "input"]);
+    push(
+        &mut out,
+        "agent-orchestration",
+        &[
+            "engine-mcp",
+            "knowledge-index",
+            "verification",
+            "collaboration",
+            "build-system",
+        ],
+    );
+    push(
+        &mut out,
+        "engine-mcp",
+        &[
+            "reflection",
+            "runtime-kernel",
+            "ecs",
+            "diagnostics",
+            "editor-shell",
+        ],
+    );
+    push(
+        &mut out,
+        "knowledge-index",
+        &["asset-database", "build-system", "engine-mcp", "reflection"],
+    );
+    push(
+        &mut out,
+        "generative-content",
+        &[
+            "asset-pipeline",
+            "asset-database",
+            "procedural-generation",
+            "agent-orchestration",
+            "engine-mcp",
+        ],
+    );
+    push(
+        &mut out,
+        "verification",
+        &[
+            "engine-mcp",
+            "diagnostics",
+            "prediction-lag-compensation",
+            "input",
+        ],
+    );
 
     out
 }
@@ -240,13 +731,21 @@ fn concat(a: &[&'static str], b: &[&'static str]) -> Vec<&'static str> {
 }
 
 pub fn depends_on(id: &str) -> Vec<&'static Module> {
-    let mut found: Vec<_> = edges().into_iter().filter(|(from, _)| *from == id).filter_map(|(_, to)| module(to)).collect();
+    let mut found: Vec<_> = edges()
+        .into_iter()
+        .filter(|(from, _)| *from == id)
+        .filter_map(|(_, to)| module(to))
+        .collect();
     found.sort_by_key(|module| module.name);
     found
 }
 
 pub fn depended_on_by(id: &str) -> Vec<&'static Module> {
-    let mut found: Vec<_> = edges().into_iter().filter(|(_, to)| *to == id).filter_map(|(from, _)| module(from)).collect();
+    let mut found: Vec<_> = edges()
+        .into_iter()
+        .filter(|(_, to)| *to == id)
+        .filter_map(|(from, _)| module(from))
+        .collect();
     found.sort_by_key(|module| module.name);
     found
 }
@@ -256,18 +755,59 @@ mod tests {
     use super::*;
 
     const CRATES: &[&str] = &[
-        "mer_kernel", "mer_memory", "mer_math", "mer_ecs", "mer_platform", "mer_reflect", "mer_diagnostics",
-        "mer_asset_pipeline", "mer_io", "mer_asset_db",
-        "mer_world", "mer_terrain", "mer_procgen", "mer_environment_sim",
-        "mer_rhi", "mer_renderer", "mer_geometry", "mer_materials", "mer_char_render", "mer_lighting", "mer_env_render", "mer_post", "mer_vfx",
-        "mer_physics", "mer_vehicles", "mer_destruction", "mer_animation",
+        "mer_kernel",
+        "mer_memory",
+        "mer_math",
+        "mer_ecs",
+        "mer_platform",
+        "mer_reflect",
+        "mer_diagnostics",
+        "mer_asset_pipeline",
+        "mer_io",
+        "mer_asset_db",
+        "mer_world",
+        "mer_terrain",
+        "mer_procgen",
+        "mer_environment_sim",
+        "mer_rhi",
+        "mer_renderer",
+        "mer_geometry",
+        "mer_materials",
+        "mer_char_render",
+        "mer_lighting",
+        "mer_env_render",
+        "mer_post",
+        "mer_vfx",
+        "mer_physics",
+        "mer_vehicles",
+        "mer_destruction",
+        "mer_animation",
         "mer_audio",
-        "mer_nav", "mer_behavior", "mer_population",
-        "mer_input", "mer_gameplay", "mer_script", "mer_ui", "mer_narrative",
-        "mer_net_transport", "mer_replication", "mer_netcode", "mer_anticheat", "mer_online",
-        "mer_editor", "mer_editor_world", "mer_editor_graph", "mer_collab",
-        "mer_agents", "mer_engine_mcp", "mer_knowledge", "mer_genai", "mer_verify",
-        "mer_build", "mer_package", "mer_telemetry",
+        "mer_nav",
+        "mer_behavior",
+        "mer_population",
+        "mer_input",
+        "mer_gameplay",
+        "mer_script",
+        "mer_ui",
+        "mer_narrative",
+        "mer_net_transport",
+        "mer_replication",
+        "mer_netcode",
+        "mer_anticheat",
+        "mer_online",
+        "mer_editor",
+        "mer_editor_world",
+        "mer_editor_graph",
+        "mer_collab",
+        "mer_agents",
+        "mer_engine_mcp",
+        "mer_knowledge",
+        "mer_genai",
+        "mer_verify",
+        "mer_build",
+        "mer_package",
+        "mer_telemetry",
     ];
 
     #[test]
@@ -288,7 +828,10 @@ mod tests {
 
     #[test]
     fn phase1_plan_matches_the_roadmap_table_and_status_is_what_exists() {
-        let planned = modules().iter().filter(|module| module.phase1_plan.is_some()).count();
+        let planned = modules()
+            .iter()
+            .filter(|module| module.phase1_plan.is_some())
+            .count();
         assert_eq!(planned, 30);
         let kernel = module("runtime-kernel").unwrap();
         assert_eq!(kernel.status, Progress::Stub);
@@ -299,8 +842,22 @@ mod tests {
         assert_eq!(module("vehicles").unwrap().phase1_plan, None);
         assert_eq!(module("editor-shell").unwrap().status, Progress::Stub);
         assert_eq!(module("rhi").unwrap().status, Progress::Stub);
-        assert_eq!(module("agent-orchestration").unwrap().status, Progress::Stub);
-        let scaffolded = ["runtime-kernel", "memory", "math", "ecs", "platform", "reflection", "diagnostics", "rhi", "editor-shell", "agent-orchestration"];
+        assert_eq!(
+            module("agent-orchestration").unwrap().status,
+            Progress::Stub
+        );
+        let scaffolded = [
+            "runtime-kernel",
+            "memory",
+            "math",
+            "ecs",
+            "platform",
+            "reflection",
+            "diagnostics",
+            "rhi",
+            "editor-shell",
+            "agent-orchestration",
+        ];
         for module in modules() {
             if scaffolded.contains(&module.id) {
                 assert_eq!(module.status, Progress::Stub, "{}", module.id);
@@ -321,14 +878,24 @@ mod tests {
             assert!(ids.contains(to), "{to}");
             assert_ne!(from, to);
         }
-        let kernel: Vec<_> = edges.iter().filter(|(from, _)| *from == "runtime-kernel").map(|(_, to)| *to).collect();
+        let kernel: Vec<_> = edges
+            .iter()
+            .filter(|(from, _)| *from == "runtime-kernel")
+            .map(|(_, to)| *to)
+            .collect();
         assert!(kernel.contains(&"memory"));
         assert!(kernel.contains(&"math"));
         assert!(kernel.contains(&"platform"));
         assert!(kernel.contains(&"reflection"));
         assert!(!kernel.contains(&"diagnostics"));
-        assert!(depends_on("diagnostics").iter().any(|module| module.id == "runtime-kernel"));
-        assert!(depended_on_by("math").iter().any(|module| module.id == "runtime-kernel"));
-        assert!(depends_on("editor-shell").iter().any(|module| module.id == "agent-orchestration"));
+        assert!(depends_on("diagnostics")
+            .iter()
+            .any(|module| module.id == "runtime-kernel"));
+        assert!(depended_on_by("math")
+            .iter()
+            .any(|module| module.id == "runtime-kernel"));
+        assert!(depends_on("editor-shell")
+            .iter()
+            .any(|module| module.id == "agent-orchestration"));
     }
 }

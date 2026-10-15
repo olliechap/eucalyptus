@@ -11,7 +11,10 @@ use winit::window::{Window, WindowId};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let event_loop = EventLoop::new()?;
-    let mut app = EditorLoop { window: None, state: None };
+    let mut app = EditorLoop {
+        window: None,
+        state: None,
+    };
     event_loop.run_app(&mut app)?;
     Ok(())
 }
@@ -60,18 +63,28 @@ impl ApplicationHandler for EditorLoop {
             None,
         );
         self.window = Some(window);
-        self.state = Some(FrameState { gpu, egui, ctx, studio: Studio::new() });
+        self.state = Some(FrameState {
+            gpu,
+            egui,
+            ctx,
+            studio: Studio::new(),
+        });
         if let Some(window) = &self.window {
             window.request_redraw();
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let Some(window) = self.window.clone() else { return };
-        let Some(state) = self.state.as_mut() else { return };
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
         let response = state.egui.on_window_event(&window, &event);
         if let WindowEvent::KeyboardInput { event: key, .. } = &event {
-            if key.state == ElementState::Pressed && key.logical_key == Key::Named(NamedKey::Escape) {
+            if key.state == ElementState::Pressed && key.logical_key == Key::Named(NamedKey::Escape)
+            {
                 state.studio.close_map();
                 window.request_redraw();
             }
@@ -89,12 +102,17 @@ impl ApplicationHandler for EditorLoop {
             WindowEvent::RedrawRequested => {
                 let raw = state.egui.take_egui_input(&window);
                 let full = state.ctx.run_ui(raw, |ui| show(ui, &mut state.studio));
-                state.egui.handle_platform_output(&window, full.platform_output.clone());
+                state
+                    .egui
+                    .handle_platform_output(&window, full.platform_output.clone());
                 if let Err(err) = state.gpu.render(ClearColor::STUDIO_NIGHT, &state.ctx, full) {
                     eprintln!("mer_editor: frame: {err}");
                 }
             }
-            WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. } | WindowEvent::MouseWheel { .. } => {
+            WindowEvent::CursorMoved { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::KeyboardInput { .. }
+            | WindowEvent::MouseWheel { .. } => {
                 window.request_redraw();
             }
             _ => {

@@ -19,6 +19,8 @@ pub struct Studio {
     pub kind: IntentKind,
     pub draft: String,
     pub sidebar_tucked: bool,
+    /// Right pane (results, or module detail while the map is open).
+    pub right_open: bool,
     pub map_open: bool,
     pub selected_module: Option<String>,
     pub section: SidebarSection,
@@ -42,6 +44,7 @@ impl Studio {
             kind: IntentKind::Ask,
             draft: String::new(),
             sidebar_tucked: false,
+            right_open: true,
             map_open: false,
             selected_module: None,
             section: SidebarSection::Project,
@@ -54,6 +57,10 @@ impl Studio {
 
     pub fn toggle_sidebar(&mut self) {
         self.sidebar_tucked = !self.sidebar_tucked;
+    }
+
+    pub fn toggle_right(&mut self) {
+        self.right_open = !self.right_open;
     }
 
     pub fn toggle_map(&mut self) {
@@ -107,7 +114,9 @@ mod tests {
         assert!(studio.draft.is_empty());
         assert_eq!(studio.log.len(), 2);
         assert!(matches!(&studio.log[0], LogLine::Person(text) if text.contains("coin")));
-        assert!(matches!(&studio.log[1], LogLine::Agent(text) if text.contains("Intake") && text.contains("Sandbox")));
+        assert!(
+            matches!(&studio.log[1], LogLine::Agent(text) if text.contains("Intake") && text.contains("Sandbox"))
+        );
         let turn = studio.latest.as_ref().unwrap();
         assert_eq!(turn.plan.tasks.len(), 1);
         assert!(!turn.sandbox.network);
@@ -127,6 +136,9 @@ mod tests {
         assert_eq!(studio.selected_module.as_deref(), Some("math"));
         studio.toggle_sidebar();
         assert!(studio.sidebar_tucked);
+        assert!(studio.right_open);
+        studio.toggle_right();
+        assert!(!studio.right_open);
         studio.close_map();
         assert!(!studio.map_open);
         assert!(studio.selected_module.is_none());
