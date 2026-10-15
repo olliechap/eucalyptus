@@ -1,995 +1,900 @@
-use egui::{
-    pos2, vec2, Align, Align2, Color32, CornerRadius, Frame, Layout, Pos2, Rect, RichText,
-    ScrollArea, Sense, Stroke, Vec2,
+//! The window, composed from the Mira sidebar, buttons, and command dialog.
+//! Chat fills the left panel only on a chat tab. The right panel stays closed
+//! until that tab has one detail.
+
+use egui::{pos2, vec2, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+
+use crate::components::{
+    apply, chevron_down, chevron_left, chevron_right, command_overlay, dropdown, empty, file_icon,
+    folder_icon, gear, menu_action, menu_button, menu_item, menu_sub, menu_sub_button, paint_close,
+    panel, plus, scroll_x, scroll_y, search_icon, sidebar_content, sidebar_context, sidebar_footer,
+    sidebar_group, sidebar_header, sidebar_menu, sidebar_rail, sidebar_regions, sidebar_separator,
+    text_input, textarea, tip, toggle, Button, ButtonSize, ButtonVariant, CommandEvent, CommandRow,
+    SidebarCtx,
 };
-
-use mer_agents::{IntentKind, StubTurn};
-
-use crate::shell::{SidebarItem, ViewTab, CHANGES_EMPTY, LOCAL_USER, WORLD_EMPTY};
+use crate::settings_page::{self, visible};
+use crate::shell::{
+    file_kind, markdown_links, FileKind, SettingsSection, SidebarEntry, SidebarItem, ViewTab,
+    WikiNode, CHANGES_EMPTY, SIDEBAR_GROUPS, WORLD_EMPTY,
+};
 use crate::studio::{LogLine, Studio};
-use crate::theme::{
-    caption, content_rect, empty_state, inset_rect, paint_round, row, ACCENT, BORDER,
-    BORDER_STRONG, CANVAS, CONTENT, FOCUS, MUTED, ON_PRIMARY, PAD, PRIMARY, PRIMARY_HOVER, RADIUS,
-    RAIL_W, RAISED, ROW_H, SIDEBAR_W, SURFACE, TEXT,
-};
+use crate::theme::{CONTENT, MUTED, RADIUS, TEXT};
 
 pub fn show(ui: &mut egui::Ui, studio: &mut Studio) {
     let ctx = ui.ctx().clone();
-    apply_theme(&ctx);
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && studio.map_open {
+    apply(&ctx);
+    let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    if escape && studio.search_open && !studio.map_open {
+        studio.close_search();
+    } else if escape && studio.map_open {
         studio.close_map();
     }
-    // Consume the chords so a focused prompt does not insert the letter.
     if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
         studio.toggle_sidebar();
     }
-    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::J)) {
-        studio.open_view(ViewTab::Log);
+    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+        studio.open_search();
     }
 
-    egui::Panel::top("toolbar")
-        .exact_size(48.0)
-        .frame(bar_frame())
-        .show(ui, |ui| {
-            toolbar(ui, studio);
-        });
-
-    egui::Panel::bottom("status")
-        .exact_size(32.0)
-        .frame(bar_frame())
-        .show(ui, |ui| {
-            status_bar(ui, studio);
-        });
-
-    let side_w = if studio.sidebar_tucked {
-        RAIL_W
-    } else {
-        SIDEBAR_W
-    };
-    egui::Panel::left("sidebar")
-        .exact_size(side_w)
-        .resizable(false)
-        .frame(pane_frame())
-        .show(ui, |ui| {
-            sidebar(ui, studio);
-        });
-
-    egui::Panel::left("thread")
-        .exact_size(420.0)
-        .resizable(false)
-        .frame(pane_frame())
-        .show(ui, |ui| {
-            thread_pane(ui, studio);
-        });
-
-    egui::CentralPanel::default()
-        .frame(pane_frame())
-        .show(ui, |ui| {
-            view_pane(ui, studio);
-        });
-}
-
-fn toolbar(ui: &mut egui::Ui, studio: &mut Studio) {
-    ui.horizontal_centered(|ui| {
-        ui.spacing_mut().item_spacing.x = PAD;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.add_space(PAD);
-        if panel_button(ui, "Toggle sidebar (Ctrl+B)", false).clicked() {
-            studio.toggle_sidebar();
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = PAD;
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add_space(PAD);
-            let play = if studio.pie.running { "Stop" } else { "Play" };
-            if mode_button(ui, play, studio.pie.running)
-                .on_hover_text("Play")
-                .clicked()
-            {
-                if studio.pie.running {
-                    studio.pie.stop();
-                } else {
-                    studio.pie.start();
-                }
-            }
-            if mode_button(ui, "Engine", studio.map_open)
-                .on_hover_text("Module map")
-                .clicked()
-            {
-                studio.open_view(ViewTab::Engine);
-            }
-        });
+    let tucked = studio.sidebar_tucked;
+    let settings = matches!(studio.active_view(), Some(ViewTab::Settings));
+    let (side_rect, main_rect) = sidebar_regions(ui, tucked);
+    let side_ctx = sidebar_context(tucked);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(side_rect), |ui| {
+        ui.set_clip_rect(side_rect);
+        side(ui, &side_ctx, studio, settings);
     });
-}
-
-fn status_bar(ui: &mut egui::Ui, studio: &mut Studio) {
-    ui.horizontal_centered(|ui| {
-        ui.spacing_mut().item_spacing.x = PAD;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.add_space(CONTENT);
-        let side = if studio.sidebar_tucked {
-            "tucked"
-        } else {
-            "open"
-        };
-        ui.label(
-            RichText::new(format!(
-                "Ready  ·  kernel {} tick  ·  sidebar {side}  ·  stub, no network",
-                studio.kernel_ticks
-            ))
-            .color(MUTED)
-            .size(12.0),
-        );
-        let issues = format!("{} issues", studio.issue_count());
-        if mode_button(ui, &issues, false)
-            .on_hover_text("Open issues")
-            .clicked()
-        {
-            studio.open_view(ViewTab::Issues);
-        }
+    ui.scope_builder(egui::UiBuilder::new().max_rect(main_rect), |ui| {
+        ui.set_clip_rect(main_rect);
+        inset(ui, studio, settings);
     });
-}
-
-fn bar_frame() -> Frame {
-    Frame::new().fill(SURFACE).inner_margin(0)
-}
-
-fn pane_frame() -> Frame {
-    Frame::new().fill(SURFACE).inner_margin(0)
-}
-
-fn apply_theme(ctx: &egui::Context) {
-    ctx.all_styles_mut(|style| {
-        let visuals = &mut style.visuals;
-        *visuals = egui::Visuals::dark();
-        visuals.window_fill = SURFACE;
-        visuals.panel_fill = SURFACE;
-        visuals.extreme_bg_color = CANVAS;
-        visuals.faint_bg_color = CANVAS;
-        visuals.code_bg_color = CANVAS;
-        visuals.window_stroke = Stroke::new(1.0, BORDER);
-        visuals.window_corner_radius = CornerRadius::same(8);
-        visuals.menu_corner_radius = CornerRadius::same(6);
-        let widget_radius = CornerRadius::same(6);
-        for widget in [
-            &mut visuals.widgets.noninteractive,
-            &mut visuals.widgets.inactive,
-            &mut visuals.widgets.hovered,
-            &mut visuals.widgets.active,
-            &mut visuals.widgets.open,
-        ] {
-            widget.corner_radius = widget_radius;
-            widget.bg_stroke = Stroke::new(1.0, BORDER);
-            widget.fg_stroke.color = TEXT;
-        }
-        visuals.widgets.noninteractive.bg_fill = SURFACE;
-        visuals.widgets.noninteractive.fg_stroke.color = MUTED;
-        visuals.widgets.inactive.bg_fill = CANVAS;
-        visuals.widgets.inactive.fg_stroke.color = TEXT;
-        visuals.widgets.hovered.bg_fill = RAISED;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
-        visuals.widgets.active.bg_fill = RAISED;
-        visuals.widgets.active.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
-        visuals.widgets.open.bg_fill = RAISED;
-        visuals.selection.bg_fill = RAISED;
-        visuals.selection.stroke = Stroke::new(1.0, BORDER_STRONG);
-        visuals.hyperlink_color = TEXT;
-        visuals.override_text_color = Some(TEXT);
-        style.spacing.item_spacing = vec2(PAD, PAD);
-        style.spacing.button_padding = vec2(12.0, PAD);
-        style.spacing.interact_size = vec2(ROW_H, ROW_H);
-        style.spacing.indent = CONTENT;
-        style
-            .text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Small, egui::FontId::proportional(12.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Heading, egui::FontId::proportional(16.0));
-    });
-}
-
-fn mode_button(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
-    let text = RichText::new(label)
-        .size(14.0)
-        .color(if on { TEXT } else { MUTED });
-    let fill = if on { RAISED } else { SURFACE };
-    let stroke = Stroke::new(1.0, if on { BORDER_STRONG } else { BORDER });
-    ui.add(
-        egui::Button::new(text)
-            .fill(fill)
-            .stroke(stroke)
-            .min_size(vec2(64.0, ROW_H))
-            .corner_radius(RADIUS as u8),
-    )
-}
-
-fn hairline(ui: &mut egui::Ui) {
-    let y = ui.cursor().top();
-    let clip = ui.clip_rect();
-    ui.painter()
-        .hline(clip.x_range(), y, Stroke::new(1.0, BORDER));
-    ui.add_space(1.0);
-}
-
-fn panel_button(ui: &mut egui::Ui, tip: &str, bar_on_right: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ROW_H, ROW_H), Sense::click());
-    paint_menu_state(ui, rect, &response, false);
-    let color = if response.hovered() || response.has_focus() {
-        TEXT
-    } else {
-        MUTED
-    };
-    paint_panel_glyph(ui, rect, color, bar_on_right);
-    response.on_hover_text(tip)
-}
-
-fn paint_panel_glyph(ui: &egui::Ui, rect: Rect, color: Color32, bar_on_right: bool) {
-    let icon = Rect::from_center_size(rect.center(), vec2(14.0, 14.0));
-    ui.painter()
-        .rect_stroke(icon, 2.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
-    let x = if bar_on_right {
-        icon.right() - 4.0
-    } else {
-        icon.left() + 4.0
-    };
-    ui.painter()
-        .vline(x, icon.y_range().shrink(3.0), Stroke::new(1.0, color));
-}
-
-fn paint_menu_state(ui: &egui::Ui, rect: Rect, response: &egui::Response, active: bool) {
-    let fill = if active || response.hovered() {
-        ACCENT
-    } else {
-        Color32::TRANSPARENT
-    };
-    let stroke = if response.has_focus() {
-        Stroke::new(2.0, FOCUS)
-    } else {
-        Stroke::NONE
-    };
-    if fill != Color32::TRANSPARENT || stroke != Stroke::NONE {
-        paint_round(ui, rect, fill, stroke);
+    if sidebar_rail(ui, side_rect).clicked() {
+        studio.toggle_sidebar();
+    }
+    if studio.search_open {
+        command_bar(&ctx, studio);
     }
 }
 
-fn sidebar(ui: &mut egui::Ui, studio: &mut Studio) {
-    let full = ui.available_rect_before_wrap();
-    let footer_h = PAD * 2.0 + ROW_H * 2.0 + 2.0;
-    let footer_outer = Rect::from_min_max(
-        pos2(full.left(), (full.bottom() - footer_h).max(full.top())),
+fn side(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio, settings: bool) {
+    let full = ui.max_rect();
+    // Header is `p-2` plus the icon-sm trigger (24). Footer is `p-2` plus a menu row (32).
+    let header_h = 40.0;
+    let footer_h = if ctx.collapsed { 80.0 } else { 48.0 };
+    let header = Rect::from_min_size(full.min, vec2(full.width(), header_h));
+    let foot = Rect::from_min_max(
+        pos2(full.left(), full.bottom() - footer_h),
         full.right_bottom(),
     );
-    let body_outer = Rect::from_min_max(full.min, pos2(full.right(), footer_outer.top()));
-    let body = inset_rect(body_outer, PAD);
-    let footer = inset_rect(footer_outer, PAD);
+    let body = Rect::from_min_max(header.left_bottom(), pos2(full.right(), foot.top()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(header), |ui| {
+        ui.set_clip_rect(header);
+        sidebar_trigger(ui, studio);
+    });
     ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-        ui.set_clip_rect(ui.max_rect());
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let tucked = studio.sidebar_tucked;
-        for (index, group) in Studio::sidebar_groups().iter().enumerate() {
-            if let Some(heading) = group.heading {
-                if tucked {
-                    if index > 0 {
-                        ui.add_space(8.0);
-                    }
-                } else {
-                    sidebar_heading(ui, heading);
-                }
+        ui.set_clip_rect(body);
+        sidebar_content(ui, "sidebar", |ui| {
+            if settings {
+                settings_nav(ui, ctx, studio);
+            } else {
+                game_nav(ui, ctx, studio);
             }
-            for entry in group.entries {
-                let on = entry
-                    .item
-                    .is_some_and(|item| studio.sidebar_focus == Some(item));
-                if nav_row(ui, entry.label, entry.item, on, tucked).clicked() {
-                    if let Some(item) = entry.item {
-                        studio.activate_sidebar(item);
-                    } else {
-                        studio.new_chat();
-                    }
+        });
+    });
+    ui.scope_builder(egui::UiBuilder::new().max_rect(foot), |ui| {
+        ui.set_clip_rect(foot);
+        project_footer(ui, ctx, studio);
+    });
+}
+
+fn sidebar_trigger(ui: &mut egui::Ui, studio: &mut Studio) {
+    sidebar_header(ui, |ui| {
+        let response = Button::new("")
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::IconSm)
+            .show_leading(ui, panel);
+        if response.clicked() {
+            studio.toggle_sidebar();
+        }
+        tip(response, "Sidebar");
+    });
+}
+
+fn game_nav(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio) {
+    for (group_index, group) in SIDEBAR_GROUPS.iter().enumerate() {
+        sidebar_group(ui, |ui, _group| {
+            if let Some(heading) = group.heading {
+                group_label_row(ui, ctx, heading);
+            }
+            sidebar_menu(ui, |ui| {
+                for entry in group.entries {
+                    row(ui, ctx, studio, group_index, entry);
+                }
+            });
+        });
+        if group_index + 1 != SIDEBAR_GROUPS.len() {
+            sidebar_separator(ui);
+        }
+    }
+}
+
+fn group_label_row(ui: &mut egui::Ui, ctx: &SidebarCtx, text: &str) {
+    crate::components::group_label(ui, ctx, text);
+}
+
+fn row(
+    ui: &mut egui::Ui,
+    ctx: &SidebarCtx,
+    studio: &mut Studio,
+    salt: usize,
+    entry: &SidebarEntry,
+) {
+    let expanded = entry.disclosure && studio.nav == entry.item;
+    let active = studio.nav == entry.item && entry.item != SidebarItem::Search;
+    let hit = menu_button(
+        ui,
+        ctx,
+        (salt, entry.label),
+        entry.label,
+        active,
+        entry.action,
+        32.0,
+        |ui, at, color| leading_icon(ui, at, color, entry.item, expanded),
+    );
+    let action = if entry.action {
+        menu_action(ui, ctx, hit.rect, (salt, entry.label, "plus"), plus)
+    } else {
+        None
+    };
+    if action.as_ref().is_some_and(|response| response.clicked()) {
+        run_action(studio, entry.item);
+    } else if hit.response.clicked() {
+        if entry.item == SidebarItem::Search {
+            studio.open_search();
+        } else {
+            studio.enter(entry.item);
+        }
+    }
+    if expanded {
+        children(ui, ctx, studio, entry.item);
+    }
+}
+
+fn leading_icon(ui: &egui::Ui, at: Pos2, color: Color32, item: SidebarItem, expanded: bool) {
+    match item {
+        SidebarItem::Search => search_icon(ui, at, color),
+        SidebarItem::Content | SidebarItem::Changes => file_icon(ui, at, color),
+        SidebarItem::Chat
+        | SidebarItem::World
+        | SidebarItem::Interface
+        | SidebarItem::Story
+        | SidebarItem::Wiki => {
+            if expanded {
+                chevron_down(ui, at, color);
+            } else {
+                chevron_right(ui, at, color);
+            }
+        }
+    }
+}
+
+fn run_action(studio: &mut Studio, item: SidebarItem) {
+    match item {
+        SidebarItem::Chat => {
+            studio.new_chat();
+        }
+        SidebarItem::World => studio.add_place(),
+        SidebarItem::Content => studio.add_asset(),
+        SidebarItem::Interface => studio.add_screen(),
+        SidebarItem::Story => studio.add_chapter(),
+        SidebarItem::Wiki => {
+            studio.add_wiki_file();
+        }
+        SidebarItem::Search | SidebarItem::Changes => {}
+    }
+}
+
+fn children(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio, item: SidebarItem) {
+    menu_sub(ui, ctx, |ui| match item {
+        SidebarItem::Chat => {
+            let titles: Vec<String> = studio
+                .threads
+                .iter()
+                .map(|thread| thread.title.clone())
+                .collect();
+            for (index, title) in titles.iter().enumerate() {
+                let on = studio.active_thread == Some(index);
+                if menu_sub_button(ui, ("thread", index), title, on, dot).clicked() {
+                    studio.select_thread(index);
+                    studio.open_view(ViewTab::Chat(index));
                 }
             }
         }
-    });
-    ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
-        ui.set_clip_rect(ui.max_rect());
-        ui.spacing_mut().item_spacing.y = 2.0;
-        project_row(ui, studio);
-        user_row(ui, studio);
+        SidebarItem::World => {
+            let names: Vec<String> = studio
+                .places
+                .iter()
+                .map(|place| place.name.clone())
+                .collect();
+            for (index, name) in names.iter().enumerate() {
+                let on = studio.open_place == Some(index);
+                if menu_sub_button(ui, ("place", index), name, on, dot).clicked() {
+                    studio.select_place(index);
+                }
+            }
+        }
+        SidebarItem::Interface => {
+            let names: Vec<String> = studio
+                .screens
+                .iter()
+                .map(|screen| screen.name.clone())
+                .collect();
+            for (index, name) in names.iter().enumerate() {
+                let on = studio.open_screen == Some(index);
+                if menu_sub_button(ui, ("screen", index), name, on, dot).clicked() {
+                    studio.select_screen(index);
+                }
+            }
+        }
+        SidebarItem::Story => {
+            let names: Vec<String> = studio
+                .chapters
+                .iter()
+                .map(|chapter| chapter.name.clone())
+                .collect();
+            for (index, name) in names.iter().enumerate() {
+                let on = studio.open_chapter == Some(index);
+                if menu_sub_button(ui, ("chapter", index), name, on, dot).clicked() {
+                    studio.select_chapter(index);
+                }
+            }
+        }
+        SidebarItem::Wiki => {
+            let tree = studio.wiki_tree.clone();
+            wiki_nodes(ui, ctx, studio, &tree);
+        }
+        _ => {}
     });
 }
 
-fn sidebar_heading(ui: &mut egui::Ui, label: &str) {
-    ui.add_space(12.0);
-    let width = ui.available_width().max(ROW_H);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
-    ui.painter().text(
-        pos2(rect.left() + 2.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(12.0),
-        MUTED,
+fn wiki_nodes(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio, nodes: &[WikiNode]) {
+    for node in nodes {
+        if node.dir {
+            let open = studio
+                .wiki_open_dirs
+                .iter()
+                .any(|dir| dir == &node.relative);
+            let name = node.name.clone();
+            let relative = node.relative.clone();
+            let hit = menu_button(
+                ui,
+                ctx,
+                ("dir", relative.clone()),
+                &name,
+                false,
+                false,
+                56.0,
+                |ui, at, color| {
+                    if open {
+                        chevron_down(ui, at, color);
+                    } else {
+                        chevron_right(ui, at, color);
+                    }
+                    folder_icon(ui, pos2(at.x + 24.0, at.y), color);
+                },
+            );
+            if hit.response.clicked() {
+                studio.toggle_wiki_dir(&relative);
+                if !open {
+                    studio.wiki_folder = relative.clone();
+                }
+            }
+            if open {
+                menu_sub(ui, ctx, |ui| wiki_nodes(ui, ctx, studio, &node.children));
+            }
+        } else {
+            let on = studio.wiki_open.as_deref() == Some(node.relative.as_str());
+            let name = node.name.clone();
+            let relative = node.relative.clone();
+            if menu_sub_button(ui, ("file", relative.clone()), &name, on, file_icon).clicked() {
+                studio.open_wiki_file(&relative);
+            }
+        }
+    }
+}
+
+fn dot(ui: &egui::Ui, at: Pos2, color: Color32) {
+    ui.painter().circle_filled(at, 2.0, color);
+}
+
+fn settings_nav(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio) {
+    sidebar_menu(ui, |ui| {
+        let back = menu_button(
+            ui,
+            ctx,
+            "settings-back",
+            "Back",
+            false,
+            false,
+            32.0,
+            chevron_left,
+        );
+        if back.response.clicked() {
+            leave_settings(studio);
+        }
+    });
+    ui.add_space(8.0);
+    sidebar_group(ui, |ui, _| {
+        sidebar_input_row(ui, studio);
+        ui.add_space(8.0);
+        let visible = visible(studio);
+        if visible
+            .iter()
+            .any(|section| SettingsSection::GAME.contains(section))
+        {
+            group_label_row(ui, ctx, "Game");
+        }
+        sidebar_menu(ui, |ui| {
+            for section in visible
+                .iter()
+                .copied()
+                .filter(|section| SettingsSection::GAME.contains(section))
+            {
+                section_row(ui, ctx, studio, section);
+            }
+        });
+        if visible
+            .iter()
+            .any(|section| SettingsSection::APP.contains(section))
+        {
+            group_label_row(ui, ctx, "Eucalyptus");
+        }
+        sidebar_menu(ui, |ui| {
+            for section in visible
+                .iter()
+                .copied()
+                .filter(|section| SettingsSection::APP.contains(section))
+            {
+                section_row(ui, ctx, studio, section);
+            }
+        });
+    });
+}
+
+fn sidebar_input_row(ui: &mut egui::Ui, studio: &mut Studio) {
+    crate::components::sidebar_input(ui, &mut studio.settings_query, "Search settings");
+}
+
+fn section_row(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio, section: SettingsSection) {
+    let on = studio.settings_section == section;
+    let hit = menu_button(
+        ui,
+        ctx,
+        ("settings", section.label()),
+        section.label(),
+        on,
+        false,
+        32.0,
+        dot,
     );
+    if hit.response.clicked() {
+        studio.settings_section = section;
+        if section == SettingsSection::Engine {
+            studio.map_open = true;
+        } else {
+            studio.map_open = false;
+            studio.selected_module = None;
+        }
+    }
 }
 
-fn nav_row(
-    ui: &mut egui::Ui,
-    label: &str,
-    item: Option<SidebarItem>,
-    on: bool,
-    tucked: bool,
-) -> egui::Response {
-    let width = if tucked {
-        ROW_H
-    } else {
-        ui.available_width().max(ROW_H)
-    };
-    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
-    paint_menu_state(ui, rect, &response, on);
-    let color = if on || response.hovered() || response.has_focus() {
-        TEXT
-    } else {
-        MUTED
-    };
-    let icon_at = if tucked {
-        rect.center()
-    } else {
-        pos2(rect.left() + 10.0, rect.center().y)
-    };
-    paint_nav_icon(ui, icon_at, item, color);
-    if !tucked {
-        ui.painter().text(
-            pos2(rect.left() + 26.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            egui::FontId::proportional(14.0),
-            color,
-        );
+fn leave_settings(studio: &mut Studio) {
+    if let Some(index) = studio
+        .views
+        .iter()
+        .position(|view| matches!(view, ViewTab::Settings))
+    {
+        studio.close_view(index);
     }
-    response.on_hover_text(label)
 }
 
-fn project_row(ui: &mut egui::Ui, studio: &mut Studio) {
-    let tucked = studio.sidebar_tucked;
-    let name = studio.project_name().to_string();
-    let letter: String = name.chars().take(1).collect();
-    let width = if tucked {
-        ROW_H
-    } else {
-        ui.available_width().max(ROW_H)
-    };
-    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    paint_menu_state(ui, rect, &response, open);
-    let mark_at = if tucked {
-        rect.center()
-    } else {
-        pos2(rect.left() + 10.0, rect.center().y)
-    };
-    paint_project_mark(ui, mark_at, &letter);
-    if !tucked {
-        ui.painter().text(
-            pos2(rect.left() + 26.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            &name,
-            egui::FontId::proportional(14.0),
-            TEXT,
-        );
-        paint_chevron(ui, pos2(rect.right() - 10.0, rect.center().y), MUTED);
+fn project_footer(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio) {
+    sidebar_footer(ui, |ui| {
+        if ctx.collapsed {
+            let hit = menu_button(
+                ui,
+                ctx,
+                "project",
+                studio.project_name(),
+                false,
+                false,
+                32.0,
+                folder_icon,
+            );
+            project_menu(&hit.response, studio);
+            let gear_hit = Button::new("")
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::IconSm)
+                .show_leading(ui, gear);
+            if gear_hit.clicked() {
+                studio.open_settings();
+            }
+            tip(gear_hit, "Settings");
+            return;
+        }
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let name = studio.project_name().to_string();
+            let width = (ui.available_width() - 28.0).max(32.0);
+            ui.allocate_ui_with_layout(
+                vec2(width, 32.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    let hit =
+                        menu_button(ui, ctx, "project", &name, false, false, 32.0, folder_icon);
+                    project_menu(&hit.response, studio);
+                },
+            );
+            let gear_hit = Button::new("")
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::IconSm)
+                .show_leading(ui, gear);
+            if gear_hit.clicked() {
+                studio.open_settings();
+            }
+            tip(gear_hit, "Settings");
+        });
+    });
+}
+
+fn project_menu(response: &egui::Response, studio: &mut Studio) {
+    let mut chosen = None;
+    let _ = dropdown(response, egui::RectAlign::TOP_START, 180.0, |ui| {
+        let count = studio.launcher.projects.len();
+        for index in 0..count {
+            let label = studio.launcher.projects[index].name.clone();
+            let on = studio.launcher.selected == Some(index);
+            if menu_item(ui, &label, on).clicked() {
+                chosen = Some(index);
+            }
+        }
+    });
+    if let Some(index) = chosen {
+        studio.select(index);
     }
-    let response = response.on_hover_text(&name);
-    // Open above the footer. The default menu opens downward and slides under the window.
-    egui::Popup::menu(&response)
-        .align(egui::RectAlign::TOP_START)
-        .width(response.rect.width())
-        .show(|ui| {
-            for index in 0..studio.launcher.projects.len() {
-                let name = studio.launcher.projects[index].name.clone();
-                let selected = studio.launcher.selected == Some(index);
-                if ui.selectable_label(selected, name).clicked() {
-                    studio.select(index);
+}
+
+fn inset(ui: &mut egui::Ui, studio: &mut Studio, settings: bool) {
+    let full = ui.max_rect();
+    let detail = studio.detail_open();
+    let right_w = if detail { 340.0 } else { 0.0 };
+    let main = Rect::from_min_max(full.min, pos2(full.right() - right_w, full.bottom()));
+    let side = Rect::from_min_max(pos2(main.right(), full.top()), full.max);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(main), |ui| {
+        ui.set_clip_rect(main);
+        tab_strip(ui, studio);
+        let body = ui.available_rect_before_wrap();
+        ui.allocate_rect(body, Sense::hover());
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            ui.set_clip_rect(body);
+            if settings {
+                settings_page::show(ui, studio);
+            } else {
+                page(ui, studio);
+            }
+        });
+    });
+    if detail {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(side), |ui| {
+            ui.set_clip_rect(side);
+            ui.painter().vline(
+                side.left(),
+                side.y_range(),
+                Stroke::new(1.0, crate::theme::BORDER),
+            );
+            detail_panel(ui, studio);
+        });
+    }
+}
+
+fn tab_strip(ui: &mut egui::Ui, studio: &mut Studio) {
+    let titles = studio.view_titles();
+    let active = studio.active_view;
+    let mut select = None;
+    let mut close = None;
+    ui.add_space(8.0);
+    scroll_x(ui, "tabs", |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            for (index, title) in titles.iter().enumerate() {
+                let variant = if index == active {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Ghost
+                };
+                let hit = Button::new(title)
+                    .variant(variant)
+                    .size(ButtonSize::Xs)
+                    .show_trailing(ui, paint_close);
+                if hit.trailing {
+                    close = Some(index);
+                } else if hit.response.clicked() {
+                    select = Some(index);
                 }
             }
         });
+    });
+    ui.add_space(4.0);
+    if let Some(index) = close {
+        studio.close_view(index);
+    } else if let Some(index) = select {
+        studio.select_view(index);
+    }
 }
 
-fn user_row(ui: &mut egui::Ui, studio: &mut Studio) {
-    let tucked = studio.sidebar_tucked;
-    let width = if tucked {
-        ROW_H
-    } else {
-        ui.available_width().max(ROW_H)
-    };
-    let sense = if tucked {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_H), sense);
-    let gear = Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(22.0, 22.0));
-    let gear_response = if tucked {
-        None
-    } else {
-        Some(ui.interact(gear, ui.id().with("local-user-gear"), Sense::click()))
-    };
-    let hot = response.hovered()
-        || response.has_focus()
-        || gear_response.as_ref().is_some_and(|gear| gear.hovered());
-    paint_menu_state(ui, rect, &response, hot);
-    let avatar_at = if tucked {
-        rect.center()
-    } else {
-        pos2(rect.left() + 10.0, rect.center().y)
-    };
-    paint_avatar(ui, avatar_at);
-    if tucked {
-        if response.on_hover_text(LOCAL_USER).clicked() {
-            studio.activate_sidebar(SidebarItem::GameSettings);
-        }
+fn page(ui: &mut egui::Ui, studio: &mut Studio) {
+    let view = studio.active_view().cloned();
+    let Some(view) = view else {
+        pad(ui, |ui| empty(ui, "No tab open.", ""));
         return;
-    }
-    ui.painter().text(
-        pos2(rect.left() + 26.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        LOCAL_USER,
-        egui::FontId::proportional(14.0),
-        TEXT,
-    );
-    if let Some(gear_response) = gear_response {
-        let gear_color = if gear_response.hovered() || gear_response.has_focus() {
-            TEXT
-        } else {
-            MUTED
-        };
-        paint_gear(ui, gear.center(), gear_color);
-        if gear_response.on_hover_text("Game Settings").clicked() {
-            studio.activate_sidebar(SidebarItem::GameSettings);
-        }
-    }
-}
-
-fn paint_nav_icon(ui: &egui::Ui, center: Pos2, item: Option<SidebarItem>, color: Color32) {
-    let painter = ui.painter();
-    let stroke = Stroke::new(1.25, color);
-    match item {
-        None => {
-            painter.hline((center.x - 5.0)..=(center.x + 5.0), center.y, stroke);
-            painter.vline(center.x, (center.y - 5.0)..=(center.y + 5.0), stroke);
-        }
-        Some(SidebarItem::Search) => {
-            let lens = pos2(center.x - 1.5, center.y - 1.5);
-            painter.circle_stroke(lens, 3.6, stroke);
-            painter.line_segment(
-                [
-                    pos2(lens.x + 2.6, lens.y + 2.6),
-                    pos2(center.x + 5.5, center.y + 5.5),
-                ],
-                stroke,
-            );
-        }
-        Some(SidebarItem::GameSettings) => {
-            for (index, knob) in [0.28_f32, 0.68, 0.44].into_iter().enumerate() {
-                let y = center.y - 5.0 + index as f32 * 5.0;
-                painter.hline((center.x - 6.0)..=(center.x + 6.0), y, stroke);
-                painter.circle_filled(pos2(center.x - 6.0 + knob * 12.0, y), 1.7, color);
-            }
-        }
-        Some(SidebarItem::Wiki) => {
-            let page = Rect::from_center_size(center, vec2(9.0, 12.0));
-            painter.rect_stroke(page, 1.0, stroke, egui::StrokeKind::Inside);
-            let fold = page.right() - 3.0;
-            painter.line_segment(
-                [pos2(fold, page.top()), pos2(page.right(), page.top() + 3.0)],
-                stroke,
-            );
-            painter.hline(
-                (page.left() + 2.0)..=(page.right() - 2.0),
-                center.y - 1.0,
-                stroke,
-            );
-            painter.hline(
-                (page.left() + 2.0)..=(page.right() - 4.0),
-                center.y + 2.5,
-                stroke,
-            );
-        }
-        Some(SidebarItem::World) => {
-            painter.circle_stroke(center, 5.5, stroke);
-            painter.hline((center.x - 5.2)..=(center.x + 5.2), center.y, stroke);
-            painter.vline(center.x, (center.y - 5.2)..=(center.y + 5.2), stroke);
-        }
-        Some(SidebarItem::Content) => {
-            let body = Rect::from_min_max(
-                pos2(center.x - 6.5, center.y - 2.5),
-                pos2(center.x + 6.5, center.y + 6.0),
-            );
-            painter.rect_stroke(body, 1.0, stroke, egui::StrokeKind::Inside);
-            painter.line_segment(
-                [
-                    pos2(body.left(), body.top()),
-                    pos2(body.left() + 3.5, body.top() - 3.0),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    pos2(body.left() + 3.5, body.top() - 3.0),
-                    pos2(body.left() + 7.0, body.top() - 3.0),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    pos2(body.left() + 7.0, body.top() - 3.0),
-                    pos2(body.left() + 7.0, body.top()),
-                ],
-                stroke,
-            );
-        }
-        Some(SidebarItem::Changes) => {
-            for (index, right_inset) in [0.0_f32, 4.0, 2.0].into_iter().enumerate() {
-                let y = center.y - 5.0 + index as f32 * 5.0;
-                painter.hline((center.x - 6.0)..=(center.x + 6.0 - right_inset), y, stroke);
-            }
-        }
-    }
-}
-
-fn paint_project_mark(ui: &egui::Ui, center: Pos2, letter: &str) {
-    let rect = Rect::from_center_size(center, vec2(16.0, 16.0));
-    ui.painter().rect_filled(rect, 4.0, RAISED);
-    ui.painter().text(
-        center,
-        Align2::CENTER_CENTER,
-        letter,
-        egui::FontId::proportional(11.0),
-        TEXT,
-    );
-}
-
-fn paint_avatar(ui: &egui::Ui, center: Pos2) {
-    ui.painter().circle_filled(center, 8.0, RAISED);
-    let letter: String = LOCAL_USER.chars().take(1).collect();
-    ui.painter().text(
-        center,
-        Align2::CENTER_CENTER,
-        letter,
-        egui::FontId::proportional(11.0),
-        TEXT,
-    );
-}
-
-fn paint_chevron(ui: &egui::Ui, center: Pos2, color: Color32) {
-    let painter = ui.painter();
-    let stroke = Stroke::new(1.25, color);
-    painter.line_segment(
-        [
-            pos2(center.x - 4.0, center.y - 2.0),
-            pos2(center.x, center.y + 2.0),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            pos2(center.x, center.y + 2.0),
-            pos2(center.x + 4.0, center.y - 2.0),
-        ],
-        stroke,
-    );
-}
-
-fn paint_gear(ui: &egui::Ui, center: Pos2, color: Color32) {
-    let painter = ui.painter();
-    let stroke = Stroke::new(1.15, color);
-    painter.circle_stroke(center, 3.1, stroke);
-    for index in 0..6 {
-        let angle = index as f32 * std::f32::consts::TAU / 6.0;
-        painter.line_segment(
-            [
-                pos2(center.x + angle.cos() * 4.3, center.y + angle.sin() * 4.3),
-                pos2(center.x + angle.cos() * 6.2, center.y + angle.sin() * 6.2),
-            ],
-            stroke,
-        );
-    }
-}
-
-fn thread_pane(ui: &mut egui::Ui, studio: &mut Studio) {
-    if !studio.threads.is_empty() {
-        let titles: Vec<String> = studio
-            .threads
-            .iter()
-            .map(|thread| thread.title.clone())
-            .collect();
-        let active = studio.active_thread;
-        if let Some(index) = tab_strip(ui, "thread-tabs", &titles, active) {
-            studio.select_thread(index);
-        }
-    }
-    let full = ui.available_rect_before_wrap();
-    let dock_h = 168.0;
-    let split = (full.bottom() - dock_h).max(full.top() + 48.0);
-    let body = Rect::from_min_max(
-        pos2(full.left() + CONTENT, full.top()),
-        pos2(full.right() - CONTENT, split),
-    );
-    let dock = Rect::from_min_max(pos2(full.left(), split), full.right_bottom());
-    let messages: Vec<(bool, String)> = studio
-        .active_messages()
-        .iter()
-        .map(|message| (message.person, message.text.clone()))
-        .collect();
-    let show_card = thread_has_latest(studio);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                if messages.is_empty() {
-                    empty_state(
-                        ui,
-                        "No chat yet",
-                        "New Chat starts a thread. The tab takes its name from the conversation.",
-                    );
-                    return;
-                }
-                for (person, text) in &messages {
-                    log_block(ui, if *person { "You" } else { "Agent" }, text);
-                    ui.add_space(12.0);
-                }
-                if show_card {
-                    if let Some(turn) = &studio.latest {
-                        ui.add_space(4.0);
-                        turn_card(ui, turn);
-                    }
-                }
-            });
-    });
-    ui.scope_builder(egui::UiBuilder::new().max_rect(dock), |ui| {
-        composer(ui, studio);
-    });
-}
-
-fn thread_has_latest(studio: &Studio) -> bool {
-    let Some(turn) = &studio.latest else {
-        return false;
     };
-    studio
-        .active_messages()
-        .iter()
-        .rev()
-        .any(|message| message.person && message.text == turn.intake.prompt)
+    match view {
+        ViewTab::Chat(index) => chat_page(ui, studio, index),
+        ViewTab::World => world_page(ui, studio),
+        ViewTab::Content => content_page(ui, studio),
+        ViewTab::Interface => interface_page(ui, studio),
+        ViewTab::Story => story_page(ui, studio),
+        ViewTab::Changes => changes_page(ui, studio),
+        ViewTab::WikiPage(relative) => wiki_page(ui, studio, &relative),
+        ViewTab::Settings => {}
+    }
 }
 
-fn composer(ui: &mut egui::Ui, studio: &mut Studio) {
-    hairline(ui);
-    ui.add_space(12.0);
+fn pad(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(CONTENT);
     ui.horizontal(|ui| {
         ui.add_space(CONTENT);
         ui.vertical(|ui| {
-            let inner = (ui.available_width() - CONTENT).max(40.0);
-            ui.set_width(inner);
-            Frame::new()
-                .fill(CANVAS)
-                .stroke(Stroke::new(1.0, BORDER))
-                .corner_radius(RADIUS as u8)
-                .inner_margin(12.0)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        if mode_button(ui, "Ask", studio.kind == IntentKind::Ask).clicked() {
-                            studio.kind = IntentKind::Ask;
-                        }
-                        if mode_button(ui, "Task", studio.kind == IntentKind::Task).clicked() {
-                            studio.kind = IntentKind::Task;
-                        }
-                    });
-                    ui.add_space(8.0);
-                    let hint = match studio.kind {
-                        IntentKind::Ask => "Ask about the studio",
-                        IntentKind::Task => "Describe the change",
-                    };
-                    let response = ui.add(
-                        egui::TextEdit::multiline(&mut studio.draft)
-                            .hint_text(hint)
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(2)
-                            .frame(Frame::NONE)
-                            .margin(egui::Margin::same(0)),
-                    );
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Local only. No model, no network.")
-                                .size(12.0)
-                                .color(MUTED),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let ready = !studio.draft.trim().is_empty();
-                            let clicked = primary_button(ui, "Send", ready).clicked();
-                            let enter = response.has_focus()
-                                && ui.input(|input| {
-                                    input.key_pressed(egui::Key::Enter) && !input.modifiers.shift
-                                });
-                            if clicked || enter {
-                                while studio.draft.ends_with('\n') {
-                                    studio.draft.pop();
-                                }
-                                studio.submit();
-                            }
-                        });
-                    });
-                });
+            ui.set_width((ui.available_width() - CONTENT).max(40.0));
+            body(ui);
         });
     });
 }
 
-fn view_pane(ui: &mut egui::Ui, studio: &mut Studio) {
-    let titles = studio.view_titles();
-    let active = studio.active_view;
-    if let Some(index) = tab_strip(ui, "view-tabs", &titles, Some(active)) {
-        studio.select_view(index);
+fn chat_page(ui: &mut egui::Ui, studio: &mut Studio, index: usize) {
+    if studio.active_thread != Some(index) {
+        studio.select_thread(index);
     }
-    let tab = studio.active_view().cloned();
-    let area = content_rect(ui);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| match tab {
-        Some(ViewTab::Box) => box_view(ui, studio),
-        Some(ViewTab::Engine) => engine_view(ui, studio),
-        Some(ViewTab::Search) => search_view(ui, studio),
-        Some(ViewTab::GameSettings) => settings_view(ui, studio),
-        Some(ViewTab::Wiki) => wiki_tree(ui, studio),
-        Some(ViewTab::WikiPage(path)) => wiki_page(ui, studio, &path),
-        Some(ViewTab::World) => world_view(ui, studio),
-        Some(ViewTab::Content) => content_view(ui, studio),
-        Some(ViewTab::Changes) => changes_view(ui, studio),
-        Some(ViewTab::Issues) => issues_view(ui),
-        Some(ViewTab::Log) => log_view(ui, studio),
-        None => {}
+    let area = ui.max_rect();
+    let left = area.left() + CONTENT;
+    let right = area.right() - CONTENT;
+    let button = Rect::from_min_size(pos2(left, area.top() + 8.0), vec2(120.0, 28.0));
+    let composer = Rect::from_min_max(
+        pos2(left, area.bottom() - 40.0 - 36.0),
+        pos2(right, area.bottom() - 40.0),
+    );
+    let messages = Rect::from_min_max(
+        pos2(left, button.bottom() + 40.0),
+        pos2(right, composer.top() - 8.0),
+    );
+    let mut created = false;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
+        if Button::new("New chat")
+            .variant(ButtonVariant::Outline)
+            .size(ButtonSize::Sm)
+            .show(ui)
+            .clicked()
+        {
+            created = true;
+        }
     });
-}
-
-fn tab_strip(
-    ui: &mut egui::Ui,
-    salt: &str,
-    labels: &[String],
-    active: Option<usize>,
-) -> Option<usize> {
-    if labels.is_empty() {
-        return None;
+    if created {
+        studio.new_chat();
+        return;
     }
-    let mut clicked = None;
-    let saved_y = ui.spacing().item_spacing.y;
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), PAD + ROW_H + PAD),
-        Sense::hover(),
-    );
-    let row = Rect::from_min_max(
-        pos2(rect.left() + PAD, rect.top() + PAD),
-        pos2(rect.right() - PAD, rect.bottom() - PAD),
-    );
-    let mut row_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(row)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    ScrollArea::horizontal()
-        .id_salt(salt)
-        .auto_shrink([false, true])
-        .show(&mut row_ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for (index, label) in labels.iter().enumerate() {
-                    if tab_chip(ui, label, active == Some(index)).clicked() {
-                        clicked = Some(index);
+    let transcript: Vec<_> = studio
+        .threads
+        .get(index)
+        .map(|thread| thread.messages.clone())
+        .unwrap_or_default();
+    let related = studio
+        .threads
+        .get(index)
+        .and_then(|thread| thread.related.clone());
+    if messages.height() > 24.0 {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(messages), |ui| {
+            scroll_y(ui, "chat-messages", |ui| {
+                for message in &transcript {
+                    let who = if message.person { "You" } else { "Agent" };
+                    ui.label(RichText::new(who).size(12.0).color(MUTED));
+                    ui.label(RichText::new(&message.text).size(14.0).color(TEXT));
+                    ui.add_space(12.0);
+                }
+                if related.is_some()
+                    && Button::new("Open detail")
+                        .variant(ButtonVariant::Link)
+                        .size(ButtonSize::Sm)
+                        .show(ui)
+                        .clicked()
+                {
+                    if let Some(thread) = studio.threads.get_mut(index) {
+                        thread.show_detail = true;
                     }
                 }
             });
         });
-    ui.painter()
-        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, BORDER));
-    ui.spacing_mut().item_spacing.y = saved_y;
-    clicked
-}
-
-fn tab_chip(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
-    let text = RichText::new(label)
-        .size(13.0)
-        .color(if on { TEXT } else { MUTED });
-    ui.add(
-        egui::Button::new(text)
-            .fill(if on { RAISED } else { SURFACE })
-            .stroke(Stroke::new(1.0, if on { BORDER_STRONG } else { BORDER }))
-            .min_size(vec2(0.0, ROW_H))
-            .corner_radius(RADIUS as u8),
-    )
-}
-
-fn box_view(ui: &mut egui::Ui, studio: &mut Studio) {
-    ensure_mesh_texture(ui.ctx(), studio);
-    let drag = mesh_view_image(ui, studio);
-    if drag.camera.x != 0.0 || drag.camera.y != 0.0 {
-        studio.orbit_view(drag.camera.x, drag.camera.y);
     }
-    if drag.light.x != 0.0 {
-        studio.move_view_light(drag.light.x);
-    }
-    ui.label(
-        RichText::new(studio.inspector.selection_label())
-            .size(12.0)
-            .color(MUTED),
-    );
-}
-
-fn engine_view(ui: &mut egui::Ui, studio: &mut Studio) {
-    let full = ui.available_rect_before_wrap();
-    let detail_w = if studio.selected_module.is_some() {
-        300.0
-    } else {
-        0.0
-    };
-    let map_rect = Rect::from_min_max(
-        full.left_top(),
-        pos2((full.right() - detail_w).max(full.left()), full.bottom()),
-    );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(map_rect), |ui| {
-        crate::map_view::map_view(ui, studio);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(composer), |ui| {
+        let response = text_input(ui, &mut studio.draft, "Message");
+        if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            studio.submit();
+        }
     });
-    if detail_w > 0.0 {
-        let detail_rect = Rect::from_min_max(
-            pos2(full.right() - detail_w, full.top()),
-            full.right_bottom(),
-        );
-        ui.scope_builder(egui::UiBuilder::new().max_rect(detail_rect), |ui| {
-            crate::map_view::detail(ui, studio);
-        });
-    }
 }
 
-fn search_view(ui: &mut egui::Ui, studio: &mut Studio) {
-    ui.label(
-        RichText::new("Threads, wiki headings, content, and world entries.")
-            .size(12.0)
-            .color(MUTED),
-    );
-    ui.add_space(8.0);
-    ui.add(
-        egui::TextEdit::singleline(&mut studio.search_query)
-            .hint_text("Search")
-            .desired_width(f32::INFINITY),
-    );
-    ui.add_space(8.0);
-    let query = studio.search_query.clone();
-    let hits = studio.search(&query);
-    if query.trim().is_empty() {
-        return;
-    }
-    if hits.is_empty() {
-        empty_state(
-            ui,
-            "No matches",
-            "Try a thread, a heading, or a content path.",
+fn world_page(ui: &mut egui::Ui, studio: &mut Studio) {
+    pad(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (tool, label) in [
+                (crate::shell::WorldTool::Select, "Select"),
+                (crate::shell::WorldTool::Move, "Move"),
+                (crate::shell::WorldTool::Terrain, "Terrain"),
+            ] {
+                if toggle(ui, label, studio.world_tool == tool).clicked() {
+                    studio.world_tool = tool;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if studio.pie.running { "Stop" } else { "Play" };
+                if Button::new(label).show(ui).clicked() {
+                    studio.play(false);
+                }
+                if !studio.pie.running
+                    && Button::new("Play with bots")
+                        .variant(ButtonVariant::Outline)
+                        .show(ui)
+                        .clicked()
+                {
+                    studio.play(true);
+                }
+            });
+        });
+        ui.add_space(12.0);
+        if studio.world_tool == crate::shell::WorldTool::Terrain {
+            ui.label(
+                RichText::new("Terrain is not built yet.")
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            ui.add_space(8.0);
+        }
+        ui.label(RichText::new("Time of day").size(12.0).color(MUTED));
+        studio.time_of_day = crate::components::slider(ui, studio.time_of_day);
+        ui.label(
+            RichText::new("This does not light a scene.")
+                .size(12.0)
+                .color(MUTED),
         );
-        return;
-    }
-    let mut chosen = None;
-    ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for (index, hit) in hits.iter().enumerate() {
-                if ui.selectable_label(false, hit.label()).clicked() {
+        ui.add_space(16.0);
+        if studio.places.is_empty() {
+            empty(ui, WORLD_EMPTY, "Add a place from the sidebar.");
+            return;
+        }
+        let name = studio
+            .open_place
+            .and_then(|index| studio.places.get(index))
+            .map(|place| place.name.clone())
+            .unwrap_or_else(|| "Place".into());
+        ui.label(RichText::new(name).size(14.0).color(TEXT));
+        ui.add_space(8.0);
+        empty(
+            ui,
+            "No objects in this place.",
+            "Cameras and lights would be listed here.",
+        );
+    });
+}
+
+fn content_page(ui: &mut egui::Ui, studio: &mut Studio) {
+    pad(ui, |ui| {
+        ui.label(
+            RichText::new(format!("Template  {}", studio.content.template))
+                .size(12.0)
+                .color(MUTED),
+        );
+        ui.add_space(12.0);
+        let paths = studio.content.paths.clone();
+        let mut chosen = None;
+        for group in [
+            "Meshes",
+            "Pictures",
+            "Sounds",
+            "Animation",
+            "Materials",
+            "Data",
+        ] {
+            let rows: Vec<(usize, String)> = paths
+                .iter()
+                .enumerate()
+                .filter(|(_, path)| asset_group(path) == group)
+                .map(|(index, path)| (index, path.clone()))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            ui.label(RichText::new(group).size(12.0).color(MUTED));
+            ui.add_space(4.0);
+            for (index, path) in rows {
+                let name = path.rsplit('/').next().unwrap_or(path.as_str()).to_string();
+                if Button::new(&name)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .show(ui)
+                    .clicked()
+                {
                     chosen = Some(index);
                 }
             }
-        });
-    if let Some(index) = chosen {
-        if let Some(hit) = hits.get(index) {
-            studio.open_hit(hit);
+            ui.add_space(8.0);
         }
+        if let Some(index) = chosen {
+            studio.open_content(index);
+            studio.open_view(ViewTab::Content);
+        }
+    });
+}
+
+fn asset_group(path: &str) -> &'static str {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "gltf" | "glb" | "fbx" | "obj" => "Meshes",
+        "png" | "jpg" | "jpeg" | "webp" | "exr" | "tga" => "Pictures",
+        "wav" | "ogg" | "mp3" | "flac" => "Sounds",
+        "anim" => "Animation",
+        "mat" | "material" => "Materials",
+        _ => "Data",
     }
 }
 
-fn settings_view(ui: &mut egui::Ui, studio: &Studio) {
-    let display = format!("{}×{}", studio.settings.width, studio.settings.height);
-    let fullscreen = if studio.settings.fullscreen {
-        "On"
-    } else {
-        "Off"
-    };
-    let volume = studio.settings.volume.to_string();
-    row(ui, "Pin", &studio.settings.pin);
-    ui.add_space(8.0);
-    row(ui, "Display", &display);
-    row(ui, "Fullscreen", fullscreen);
-    ui.add_space(8.0);
-    row(ui, "Volume", &volume);
-    ui.add_space(8.0);
-    row(ui, "Confirm", &studio.settings.confirm);
-    row(ui, "Back", &studio.settings.back);
+fn interface_page(ui: &mut egui::Ui, studio: &mut Studio) {
+    pad(ui, |ui| {
+        if studio.screens.is_empty() {
+            empty(ui, "No screens yet.", "Add a screen from the sidebar.");
+            return;
+        }
+        let name = studio
+            .open_screen
+            .and_then(|index| studio.screens.get(index))
+            .map(|screen| screen.name.clone())
+            .unwrap_or_else(|| "Screen".into());
+        empty(ui, &name, "This screen is not built yet.");
+    });
 }
 
-fn wiki_tree(ui: &mut egui::Ui, studio: &mut Studio) {
-    let pages = studio.wiki_pages.clone();
-    if pages.is_empty() {
-        empty_state(
+fn story_page(ui: &mut egui::Ui, studio: &mut Studio) {
+    pad(ui, |ui| {
+        if studio.chapters.is_empty() {
+            empty(ui, "No chapters yet.", "Add a chapter from the sidebar.");
+            return;
+        }
+        let name = studio
+            .open_chapter
+            .and_then(|index| studio.chapters.get(index))
+            .map(|chapter| chapter.name.clone())
+            .unwrap_or_else(|| "Chapter".into());
+        empty(
             ui,
-            "Wiki is empty",
-            "Markdown files in docs/game show up here.",
+            &name,
+            "Beats, objectives, and dialogue are not laid out yet.",
         );
-        return;
-    }
-    ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for page in &pages {
-                if ui.selectable_label(false, &page.title).clicked() {
-                    studio.open_wiki_file(&page.relative);
-                }
+    });
+}
+
+fn changes_page(ui: &mut egui::Ui, studio: &mut Studio) {
+    pad(ui, |ui| {
+        if studio.changes.is_empty() {
+            empty(
+                ui,
+                CHANGES_EMPTY,
+                "Generated batches and engine-improvements rows show up here.",
+            );
+            return;
+        }
+        let rows: Vec<_> = studio
+            .changes
+            .iter()
+            .map(|change| {
+                (
+                    change.area.clone(),
+                    change.recommendation.clone(),
+                    change.status.clone(),
+                )
+            })
+            .collect();
+        let mut chosen = None;
+        for (index, (area, recommendation, status)) in rows.iter().enumerate() {
+            let on = studio.selected_change == Some(index);
+            let label = format!("{area}  {recommendation}  {status}");
+            if Button::new(&label)
+                .variant(if on {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .size(ButtonSize::Sm)
+                .show(ui)
+                .clicked()
+            {
+                chosen = Some(index);
             }
-        });
+        }
+        if let Some(index) = chosen {
+            studio.select_change(index);
+        }
+    });
 }
 
 fn wiki_page(ui: &mut egui::Ui, studio: &mut Studio, relative: &str) {
     if studio.wiki_open.as_deref() != Some(relative) {
         studio.load_wiki_file(relative);
     }
-    ui.label(RichText::new(relative).size(12.0).color(MUTED));
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new(
-            "Highlight a passage to quote it in a new thread. Nothing is sent to a model.",
-        )
-        .size(12.0)
-        .color(MUTED),
-    );
-    ui.add_space(8.0);
-    wiki_editor(ui, studio);
+    let kind = file_kind(relative);
+    pad(ui, |ui| {
+        ui.label(RichText::new(relative).size(12.0).color(MUTED));
+        ui.add_space(8.0);
+        match kind {
+            FileKind::Graph => empty(ui, "This graph is not built yet.", ""),
+            FileKind::Timeline => empty(ui, "This timeline is not built yet.", ""),
+            FileKind::Markdown | FileKind::Text => markdown_page(ui, studio, relative),
+        }
+    });
 }
 
-fn wiki_editor(ui: &mut egui::Ui, studio: &mut Studio) {
-    let relative = studio.wiki_open.clone().unwrap_or_default();
+fn markdown_page(ui: &mut egui::Ui, studio: &mut Studio, relative: &str) {
+    ui.label(
+        RichText::new("Highlight a passage to quote it in a new chat. Nothing is sent to a model.")
+            .size(12.0)
+            .color(MUTED),
+    );
+    ui.add_space(8.0);
+    let links = markdown_links(&studio.wiki_text);
+    let mut open_link = None;
+    for (label, target) in &links {
+        if Button::new(label)
+            .variant(ButtonVariant::Link)
+            .size(ButtonSize::Sm)
+            .show(ui)
+            .clicked()
+        {
+            open_link = Some(target.clone());
+        }
+    }
+    if let Some(target) = open_link {
+        studio.open_wiki_target(&target);
+    }
+    ui.add_space(8.0);
     let mut text = studio.wiki_text.clone();
-    Frame::new()
-        .fill(CANVAS)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(RADIUS as u8)
-        .inner_margin(12.0)
-        .show(ui, |ui| {
-            let output = egui::TextEdit::multiline(&mut text)
-                .id_source(relative.clone())
-                .desired_width(f32::INFINITY)
-                .desired_rows(16)
-                .frame(Frame::NONE)
-                .margin(egui::Margin::same(0))
-                .show(ui);
-            let changed = output.response.changed();
-            let quote_now = output.response.drag_stopped();
-            let range = output.cursor_range;
-            if changed {
-                studio.set_wiki_text(text.clone());
+    let output = textarea(
+        ui,
+        &mut text,
+        "Write",
+        220.0,
+        Some(egui::Id::new(("wiki-editor", relative))),
+    );
+    if output.response.changed() {
+        studio.set_wiki_text(text.clone());
+    }
+    if output.response.drag_stopped() {
+        if let Some(range) = output.cursor_range {
+            if !range.is_empty() {
+                let chars = range.as_sorted_char_range();
+                let quote = slice_chars(&text, chars.start.0, chars.end.0);
+                studio.quote_wiki_passage_once(relative, chars.start.0, chars.end.0, &quote);
             }
-            if quote_now {
-                if let Some(range) = range {
-                    if !range.is_empty() {
-                        let chars = range.as_sorted_char_range();
-                        let quote = slice_chars(&text, chars.start.0, chars.end.0);
-                        studio.quote_wiki_passage_once(
-                            &relative,
-                            chars.start.0,
-                            chars.end.0,
-                            &quote,
-                        );
-                    }
-                }
-            }
-        });
+        }
+    }
 }
 
 fn slice_chars(text: &str, start: usize, end: usize) -> String {
@@ -999,108 +904,170 @@ fn slice_chars(text: &str, start: usize, end: usize) -> String {
         .collect()
 }
 
-fn world_view(ui: &mut egui::Ui, studio: &Studio) {
-    if studio.world_entries.is_empty() {
-        empty_state(
-            ui,
-            WORLD_EMPTY,
-            "Places in the play space will be listed here.",
-        );
-        return;
-    }
-    for entry in &studio.world_entries {
-        ui.label(RichText::new(entry).size(14.0).color(TEXT));
-    }
-}
-
-fn content_view(ui: &mut egui::Ui, studio: &mut Studio) {
-    ui.label(
-        RichText::new(format!("Template  {}", studio.content.template))
-            .size(12.0)
-            .color(MUTED),
-    );
+fn detail_panel(ui: &mut egui::Ui, studio: &mut Studio) {
     ui.add_space(8.0);
-    let paths = studio.content.paths.clone();
-    let selected = studio.selected_content.clone();
-    ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for (index, path) in paths.iter().enumerate() {
-                if ui
-                    .selectable_label(selected.as_ref() == Some(path), path)
-                    .clicked()
-                {
-                    studio.open_content(index);
-                }
-            }
-            if studio.selected_content.as_deref() == Some("meshes/box.gltf") {
-                if let Some(mesh) = &studio.content_mesh {
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "{}  {} vertices  {} triangles",
-                            mesh.name,
-                            mesh.positions.len(),
-                            mesh.triangle_count()
-                        ))
-                        .size(12.0)
-                        .color(TEXT),
-                    );
-                }
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Detail").size(14.0).color(TEXT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if Button::new("")
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::IconSm)
+                .show_leading(ui, paint_close)
+                .clicked()
+            {
+                studio.close_detail();
             }
         });
+    });
+    ui.add_space(8.0);
+    let view = studio.active_view().cloned();
+    pad(ui, |ui| match view {
+        Some(ViewTab::Content) => asset_detail(ui, studio),
+        Some(ViewTab::World) => log_detail(ui, studio),
+        Some(ViewTab::Changes) => change_detail(ui, studio),
+        Some(ViewTab::WikiPage(_)) => wiki_detail(ui, studio),
+        Some(ViewTab::Chat(index)) => {
+            let related = studio
+                .threads
+                .get(index)
+                .and_then(|thread| thread.related.clone())
+                .unwrap_or_default();
+            empty(ui, "This thread", &related);
+        }
+        _ => {}
+    });
 }
 
-fn changes_view(ui: &mut egui::Ui, studio: &Studio) {
-    if studio.changes.is_empty() {
-        empty_state(
-            ui,
-            CHANGES_EMPTY,
-            "Rows from engine-improvements are listed here when they exist.",
-        );
-        return;
+fn asset_detail(ui: &mut egui::Ui, studio: &mut Studio) {
+    let path = studio.side_asset.clone().unwrap_or_default();
+    ui.label(RichText::new(&path).size(12.0).color(MUTED));
+    ui.add_space(8.0);
+    if path == "meshes/box.gltf" {
+        ensure_mesh_texture(ui.ctx(), studio);
+        let drag = mesh_view_image(ui, studio);
+        if drag.camera.x != 0.0 || drag.camera.y != 0.0 {
+            studio.orbit_view(drag.camera.x, drag.camera.y);
+        }
+        if drag.light.x != 0.0 {
+            studio.move_view_light(drag.light.x);
+        }
+    } else {
+        let name = path.rsplit('/').next().unwrap_or(path.as_str());
+        empty(ui, name, "This file has no preview yet.");
     }
-    for change in &studio.changes {
+}
+
+fn log_detail(ui: &mut egui::Ui, studio: &Studio) {
+    if studio.play_bots {
         ui.label(
-            RichText::new(format!("{}  {}", change.area, change.recommendation))
-                .size(14.0)
-                .color(TEXT),
+            RichText::new("Play with bots is on. No bots are connected.")
+                .size(12.0)
+                .color(MUTED),
         );
-        ui.label(RichText::new(&change.why).size(12.0).color(MUTED));
         ui.add_space(8.0);
     }
-}
-
-fn issues_view(ui: &mut egui::Ui) {
-    empty_state(
-        ui,
-        "No problems",
-        "When a check fails, it is counted in the status bar.",
-    );
-}
-
-fn log_view(ui: &mut egui::Ui, studio: &Studio) {
     if studio.log.is_empty() {
-        empty_state(
+        empty(
             ui,
-            "The log is empty",
+            "The log is empty.",
             "Prompts and local replies are listed here.",
         );
         return;
     }
-    ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for line in &studio.log {
-                match line {
-                    LogLine::Person(text) => log_block(ui, "You", text),
-                    LogLine::Agent(text) => log_block(ui, "Agent", text),
+    for line in &studio.log {
+        let (who, text) = match line {
+            LogLine::Person(text) => ("You", text.as_str()),
+            LogLine::Agent(text) => ("Agent", text.as_str()),
+        };
+        ui.label(RichText::new(who).size(12.0).color(MUTED));
+        ui.label(RichText::new(text).size(12.0).color(TEXT));
+        ui.add_space(8.0);
+    }
+}
+
+fn change_detail(ui: &mut egui::Ui, studio: &Studio) {
+    let Some(change) = studio
+        .selected_change
+        .and_then(|index| studio.changes.get(index))
+    else {
+        return;
+    };
+    ui.label(RichText::new(&change.area).size(14.0).color(TEXT));
+    ui.add_space(6.0);
+    ui.label(RichText::new(&change.recommendation).size(12.0).color(TEXT));
+    ui.add_space(6.0);
+    ui.label(RichText::new(&change.why).size(12.0).color(MUTED));
+    ui.add_space(8.0);
+    empty(
+        ui,
+        &change.status,
+        "This is the recommendation, not a diff.",
+    );
+}
+
+fn wiki_detail(ui: &mut egui::Ui, studio: &mut Studio) {
+    let Some(target) = studio.wiki_target.clone() else {
+        return;
+    };
+    if studio.content.paths.iter().any(|path| path == &target) {
+        ui.label(RichText::new(&target).size(12.0).color(MUTED));
+        ui.add_space(8.0);
+        if target == "meshes/box.gltf" {
+            ensure_mesh_texture(ui.ctx(), studio);
+            let _ = mesh_view_image(ui, studio);
+        } else {
+            empty(ui, &target, "This file has no preview yet.");
+        }
+        return;
+    }
+    if let Some(page) = studio
+        .wiki_pages
+        .iter()
+        .find(|page| page.relative == target)
+    {
+        empty(ui, &page.title, "That file is in the project tree.");
+        return;
+    }
+    if studio.places.iter().any(|place| place.name == target)
+        || studio.world_entries.iter().any(|entry| entry == &target)
+    {
+        empty(ui, &target, "That place is in this project.");
+        return;
+    }
+    empty(ui, "Not in this project.", &target);
+}
+
+fn command_bar(ctx: &egui::Context, studio: &mut Studio) {
+    let hits = studio.search(&studio.search_query);
+    let rows: Vec<CommandRow> = hits
+        .iter()
+        .map(|hit| CommandRow {
+            group: match hit {
+                crate::shell::SearchHit::Thread { .. } => "Threads",
+                crate::shell::SearchHit::Wiki { .. } => "Files",
+                crate::shell::SearchHit::Content { .. } => "Assets",
+                crate::shell::SearchHit::World { .. } => "Places",
+            },
+            label: hit.label().to_string(),
+        })
+        .collect();
+    let event = command_overlay(
+        ctx,
+        &mut studio.search_query,
+        &rows,
+        &mut studio.search_cursor,
+    );
+    if let Some(event) = event {
+        match event {
+            CommandEvent::Close => studio.close_search(),
+            CommandEvent::Pick(index) => {
+                if let Some(hit) = hits.get(index).cloned() {
+                    studio.open_hit(&hit);
                 }
-                ui.add_space(12.0);
             }
-        });
+        }
+    }
 }
 
 struct MeshDrags {
@@ -1154,10 +1121,6 @@ fn light_row(ui: &mut egui::Ui) -> egui::Response {
     response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
 }
 
-/// Motion since the last frame while this view is orbiting.
-///
-/// A release can land in the same frame as the last motion. `drag_delta`
-/// is empty on that frame, so the release still counts the pointer motion.
 fn view_drag_delta(ui: &egui::Ui, response: &egui::Response) -> Vec2 {
     if response.dragged() {
         return response.drag_delta();
@@ -1180,76 +1143,4 @@ fn ensure_mesh_texture(ctx: &egui::Context, studio: &mut Studio) {
         &frame.rgba,
     );
     studio.mesh_texture = Some(ctx.load_texture("mesh-view", image, egui::TextureOptions::NEAREST));
-}
-
-fn turn_card(ui: &mut egui::Ui, turn: &StubTurn) {
-    caption(ui, "You");
-    ui.label(
-        RichText::new(turn.intake.prompt.as_str())
-            .size(14.0)
-            .color(TEXT),
-    );
-    ui.add_space(12.0);
-    caption(ui, "Agent");
-    ui.label(
-        RichText::new("Recorded locally. Nothing was sent to a model.")
-            .size(14.0)
-            .color(TEXT),
-    );
-    ui.add_space(10.0);
-    Frame::new()
-        .fill(CANVAS)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(RADIUS as u8)
-        .inner_margin(12.0)
-        .show(ui, |ui| {
-            scan_row(ui, "Plan", turn.plan.rationale.as_str());
-            ui.add_space(8.0);
-            scan_row(ui, "Sandbox", turn.sandbox.note.as_str());
-            ui.add_space(8.0);
-            scan_row(ui, "Approval", turn.approval.line.as_str());
-        });
-}
-
-fn scan_row(ui: &mut egui::Ui, label: &str, value: &str) {
-    ui.label(RichText::new(label).size(12.0).color(MUTED));
-    ui.label(RichText::new(value).size(14.0).color(TEXT));
-}
-
-fn primary_button(ui: &mut egui::Ui, label: &str, ready: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(84.0, 32.0), Sense::click());
-    let fill = if !ready {
-        RAISED
-    } else if response.hovered() || response.has_focus() {
-        PRIMARY_HOVER
-    } else {
-        PRIMARY
-    };
-    let fg = if ready { ON_PRIMARY } else { MUTED };
-    let stroke = if response.has_focus() {
-        Stroke::new(2.0, FOCUS)
-    } else {
-        Stroke::NONE
-    };
-    paint_round(ui, rect, fill, stroke);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        egui::FontId::proportional(14.0),
-        fg,
-    );
-    response.on_hover_text("Record a local stub reply")
-}
-
-fn log_block(ui: &mut egui::Ui, who: &str, text: &str) {
-    ui.label(RichText::new(who).size(12.0).color(MUTED));
-    ui.add_space(2.0);
-    for line in text.lines() {
-        if line.is_empty() {
-            ui.add_space(6.0);
-        } else {
-            ui.label(RichText::new(line).size(14.0).color(TEXT));
-        }
-    }
 }

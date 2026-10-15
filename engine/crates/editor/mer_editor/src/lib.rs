@@ -1,14 +1,16 @@
-//! Studio shell: tool sidebar, thread tabs, and view tabs.
-//! The project selector sits at the bottom of the sidebar with the local user.
+//! Studio shell: tool sidebar, chat, and the first panel.
+//! The footer is the project selector with a settings cog. Play sits in World.
 //!
 //! The OS window and `wgpu` clear live in the `mer_editor` binary. This library holds the
 //! state and the egui layout so tests can run without a GPU.
 
 #![forbid(unsafe_code)]
 
+mod components;
 mod map_view;
 mod module_map;
 mod session;
+mod settings_page;
 mod shell;
 mod studio;
 mod theme;

@@ -15,9 +15,9 @@ use crate::session::{
 };
 
 use crate::shell::{
-    chat_title, focus_for, list_files, load_wiki, parse_change_rows, repo_changes_path,
-    repo_wiki_root, safe_join, ChangeRow, ChatMessage, ChatThread, GameSettings, SearchHit,
-    SidebarGroup, SidebarItem, ViewTab, WikiPage, SIDEBAR_GROUPS,
+    chat_title, list_files, load_wiki, load_wiki_tree, parse_change_rows, safe_join, section_for,
+    ChangeRow, ChatMessage, ChatThread, GameSettings, Named, SearchHit, SettingsSection,
+    SidebarGroup, SidebarItem, ViewTab, WikiNode, WikiPage, WorldTool, SIDEBAR_GROUPS,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,10 +58,31 @@ pub struct Studio {
     pub active_thread: Option<usize>,
     pub views: Vec<ViewTab>,
     pub active_view: usize,
-    pub sidebar_focus: Option<SidebarItem>,
+    /// The tab that was open before the current one. Closing the current tab returns here.
+    previous_view: Option<ViewTab>,
+    pub nav: SidebarItem,
+    pub search_open: bool,
+    pub search_cursor: usize,
+    pub places: Vec<Named>,
+    pub open_place: Option<usize>,
+    pub screens: Vec<Named>,
+    pub open_screen: Option<usize>,
+    pub chapters: Vec<Named>,
+    pub open_chapter: Option<usize>,
+    pub world_tool: WorldTool,
+    pub time_of_day: f32,
+    pub play_bots: bool,
+    pub show_log: bool,
+    pub selected_change: Option<usize>,
+    pub wiki_target: Option<String>,
+    pub wiki_folder: String,
     pub settings: GameSettings,
+    pub settings_section: SettingsSection,
+    pub settings_query: String,
     pub wiki_root: PathBuf,
     pub wiki_pages: Vec<WikiPage>,
+    pub wiki_tree: Vec<WikiNode>,
+    pub wiki_open_dirs: Vec<String>,
     pub wiki_open: Option<String>,
     pub wiki_text: String,
     pub last_quote: Option<(String, usize, usize)>,
@@ -70,6 +91,8 @@ pub struct Studio {
     pub changes: Vec<ChangeRow>,
     pub search_query: String,
     pub selected_content: Option<String>,
+    /// Asset shown in the second panel. `None` leaves that panel closed.
+    pub side_asset: Option<String>,
     ecs: World,
 }
 
@@ -111,8 +134,8 @@ impl Studio {
         let launcher = Launcher {
             projects: vec![Project {
                 name: "Eucalyptus".into(),
-                wiki_root: repo_wiki_root(),
-                changes_path: repo_changes_path(),
+                wiki_root: PathBuf::new(),
+                changes_path: PathBuf::new(),
             }],
             selected: None,
         };
@@ -161,14 +184,40 @@ impl Studio {
             orbit_yaw: 0.0,
             orbit_pitch: 0.0,
             view_light,
-            threads: Vec::new(),
-            active_thread: None,
-            views: vec![ViewTab::Box, ViewTab::Engine],
+            threads: vec![ChatThread {
+                title: "New chat".into(),
+                messages: Vec::new(),
+                rename_on_first: true,
+                related: None,
+                show_detail: false,
+            }],
+            active_thread: Some(0),
+            views: vec![ViewTab::Chat(0)],
             active_view: 0,
-            sidebar_focus: None,
+            previous_view: None,
+            nav: SidebarItem::Chat,
+            search_open: false,
+            search_cursor: 0,
+            places: Vec::new(),
+            open_place: None,
+            screens: Vec::new(),
+            open_screen: None,
+            chapters: Vec::new(),
+            open_chapter: None,
+            world_tool: WorldTool::Select,
+            time_of_day: 0.5,
+            play_bots: false,
+            show_log: false,
+            selected_change: None,
+            wiki_target: None,
+            wiki_folder: String::new(),
             settings: GameSettings::studio(),
+            settings_section: SettingsSection::General,
+            settings_query: String::new(),
             wiki_root: PathBuf::new(),
             wiki_pages: Vec::new(),
+            wiki_tree: Vec::new(),
+            wiki_open_dirs: Vec::new(),
             wiki_open: None,
             wiki_text: String::new(),
             last_quote: None,
@@ -177,6 +226,7 @@ impl Studio {
             changes: Vec::new(),
             search_query: String::new(),
             selected_content: None,
+            side_asset: None,
             ecs,
         };
         studio.select(0);
@@ -192,6 +242,14 @@ impl Studio {
         self.set_wiki_root(project.wiki_root);
         let text = std::fs::read_to_string(&project.changes_path).unwrap_or_default();
         self.changes = parse_change_rows(&text);
+        self.places.clear();
+        self.open_place = None;
+        self.screens.clear();
+        self.open_screen = None;
+        self.chapters.clear();
+        self.open_chapter = None;
+        self.selected_change = None;
+        self.wiki_target = None;
         true
     }
 
@@ -214,7 +272,7 @@ impl Studio {
     pub fn view_titles(&self) -> Vec<String> {
         self.views
             .iter()
-            .map(|view| view.title(&self.wiki_pages))
+            .map(|view| view.title(&self.threads, &self.wiki_pages))
             .collect()
     }
 
@@ -223,7 +281,8 @@ impl Studio {
     }
 
     pub fn select_view(&mut self, index: usize) {
-        if index < self.views.len() {
+        if index < self.views.len() && index != self.active_view {
+            self.note_previous();
             self.active_view = index;
             self.sync_view_flags();
         }
@@ -231,30 +290,261 @@ impl Studio {
 
     pub fn open_view(&mut self, tab: ViewTab) {
         if let Some(index) = self.views.iter().position(|view| view == &tab) {
-            self.active_view = index;
+            if index != self.active_view {
+                self.note_previous();
+                self.active_view = index;
+            }
         } else {
+            self.note_previous();
             self.views.push(tab);
             self.active_view = self.views.len() - 1;
         }
         self.sync_view_flags();
     }
 
+    pub fn close_view(&mut self, index: usize) {
+        if index >= self.views.len() {
+            return;
+        }
+        let closing = self.views[index].clone();
+        let was_active = index == self.active_view;
+        self.views.remove(index);
+        if self.previous_view.as_ref() == Some(&closing) {
+            self.previous_view = None;
+        }
+        if self.views.is_empty() {
+            self.active_view = 0;
+            self.previous_view = None;
+            self.sync_view_flags();
+            return;
+        }
+        if was_active {
+            if let Some(previous) = self.previous_view.clone() {
+                if let Some(found) = self.views.iter().position(|view| view == &previous) {
+                    self.previous_view = None;
+                    self.active_view = found;
+                    self.sync_view_flags();
+                    return;
+                }
+            }
+            self.active_view = index.min(self.views.len() - 1);
+        } else if index < self.active_view {
+            self.active_view -= 1;
+        }
+        self.sync_view_flags();
+    }
+
+    fn note_previous(&mut self) {
+        self.previous_view = self.views.get(self.active_view).cloned();
+    }
+
     pub fn activate_sidebar(&mut self, item: SidebarItem) {
-        let tab = match item {
-            SidebarItem::Search => ViewTab::Search,
-            SidebarItem::GameSettings => ViewTab::GameSettings,
-            SidebarItem::Wiki => ViewTab::Wiki,
-            SidebarItem::World => ViewTab::World,
-            SidebarItem::Content => ViewTab::Content,
-            SidebarItem::Changes => ViewTab::Changes,
+        self.enter(item);
+    }
+
+    /// Open a sidebar row. Search overlays the window and does not create a tab.
+    pub fn enter(&mut self, item: SidebarItem) {
+        self.nav = item;
+        match item {
+            SidebarItem::Chat => self.open_latest_chat(),
+            SidebarItem::Search => {
+                self.search_open = true;
+                self.search_cursor = 0;
+            }
+            SidebarItem::World => self.open_view(ViewTab::World),
+            SidebarItem::Content => self.open_view(ViewTab::Content),
+            SidebarItem::Interface => self.open_view(ViewTab::Interface),
+            SidebarItem::Story => self.open_view(ViewTab::Story),
+            SidebarItem::Changes => self.open_view(ViewTab::Changes),
+            SidebarItem::Wiki => {}
+        }
+    }
+
+    pub fn open_search(&mut self) {
+        self.search_open = !self.search_open;
+        self.search_cursor = 0;
+    }
+
+    pub fn close_search(&mut self) {
+        self.search_open = false;
+    }
+
+    fn open_latest_chat(&mut self) {
+        let index = self
+            .active_thread
+            .unwrap_or(0)
+            .min(self.threads.len().saturating_sub(1));
+        if self.threads.is_empty() {
+            self.new_chat();
+            return;
+        }
+        self.active_thread = Some(index);
+        self.open_view(ViewTab::Chat(index));
+    }
+
+    pub fn add_place(&mut self) {
+        self.places.push(Named {
+            name: "Place".into(),
+        });
+        self.open_place = Some(self.places.len() - 1);
+        self.nav = SidebarItem::World;
+        self.open_view(ViewTab::World);
+    }
+
+    pub fn add_screen(&mut self) {
+        self.screens.push(Named {
+            name: "Screen".into(),
+        });
+        self.open_screen = Some(self.screens.len() - 1);
+        self.nav = SidebarItem::Interface;
+        self.open_view(ViewTab::Interface);
+    }
+
+    pub fn add_chapter(&mut self) {
+        self.chapters.push(Named {
+            name: "Chapter".into(),
+        });
+        self.open_chapter = Some(self.chapters.len() - 1);
+        self.nav = SidebarItem::Story;
+        self.open_view(ViewTab::Story);
+    }
+
+    /// Opens Content. Does not write a file into `engine/content`.
+    pub fn add_asset(&mut self) {
+        self.nav = SidebarItem::Content;
+        self.open_view(ViewTab::Content);
+    }
+
+    pub fn add_wiki_file(&mut self) -> bool {
+        if self.wiki_root.as_os_str().is_empty() || !self.wiki_root.is_dir() {
+            return false;
+        }
+        let dir = if self.wiki_folder.is_empty() {
+            self.wiki_root.clone()
+        } else {
+            let Some(dir) = safe_join(&self.wiki_root, &self.wiki_folder) else {
+                return false;
+            };
+            if !dir.is_dir() {
+                return false;
+            }
+            dir
         };
-        self.open_view(tab);
+        let mut name = "note.md".to_string();
+        let mut n = 2;
+        while dir.join(&name).exists() {
+            name = format!("note-{n}.md");
+            n += 1;
+        }
+        let relative = if self.wiki_folder.is_empty() {
+            name
+        } else {
+            format!("{}/{name}", self.wiki_folder)
+        };
+        let Some(path) = safe_join(&self.wiki_root, &relative) else {
+            return false;
+        };
+        if std::fs::write(&path, "# Note\n\n").is_err() {
+            return false;
+        }
+        self.wiki_pages = load_wiki(&self.wiki_root);
+        self.wiki_tree = load_wiki_tree(&self.wiki_root);
+        self.open_wiki_file(&relative);
+        true
+    }
+
+    pub fn select_place(&mut self, index: usize) {
+        if index < self.places.len() {
+            self.open_place = Some(index);
+            self.nav = SidebarItem::World;
+            self.open_view(ViewTab::World);
+        }
+    }
+
+    pub fn select_screen(&mut self, index: usize) {
+        if index < self.screens.len() {
+            self.open_screen = Some(index);
+            self.nav = SidebarItem::Interface;
+            self.open_view(ViewTab::Interface);
+        }
+    }
+
+    pub fn select_chapter(&mut self, index: usize) {
+        if index < self.chapters.len() {
+            self.open_chapter = Some(index);
+            self.nav = SidebarItem::Story;
+            self.open_view(ViewTab::Story);
+        }
+    }
+
+    pub fn select_change(&mut self, index: usize) {
+        if index < self.changes.len() {
+            self.selected_change = Some(index);
+            self.nav = SidebarItem::Changes;
+            self.open_view(ViewTab::Changes);
+        }
+    }
+
+    pub fn open_wiki_target(&mut self, target: &str) {
+        let target = target.trim();
+        if target.is_empty() {
+            return;
+        }
+        self.wiki_target = Some(target.to_string());
+    }
+
+    pub fn close_detail(&mut self) {
+        match self.views.get(self.active_view).cloned() {
+            Some(ViewTab::Chat(index)) => {
+                if let Some(thread) = self.threads.get_mut(index) {
+                    thread.show_detail = false;
+                }
+            }
+            Some(ViewTab::World) => self.show_log = false,
+            Some(ViewTab::Content) => self.side_asset = None,
+            Some(ViewTab::Changes) => self.selected_change = None,
+            Some(ViewTab::WikiPage(_)) => self.wiki_target = None,
+            _ => {}
+        }
+    }
+
+    pub fn detail_open(&self) -> bool {
+        match self.active_view() {
+            Some(ViewTab::Chat(index)) => self
+                .threads
+                .get(*index)
+                .is_some_and(|thread| thread.show_detail && thread.related.is_some()),
+            Some(ViewTab::World) => self.pie.running && self.show_log,
+            Some(ViewTab::Content) => self.side_asset.is_some(),
+            Some(ViewTab::Changes) => self.selected_change.is_some(),
+            Some(ViewTab::WikiPage(_)) => self.wiki_target.is_some(),
+            _ => false,
+        }
+    }
+
+    pub fn play(&mut self, bots: bool) {
+        if self.pie.running {
+            self.play_bots = false;
+            self.show_log = false;
+            self.pie.stop();
+            return;
+        }
+        self.play_bots = bots;
+        self.show_log = true;
+        self.pie.start();
+    }
+
+    pub fn open_settings(&mut self) {
+        self.open_view(ViewTab::Settings);
     }
 
     fn sync_view_flags(&mut self) {
         let current = self.views.get(self.active_view).cloned();
-        self.map_open = matches!(current, Some(ViewTab::Engine));
-        self.sidebar_focus = current.as_ref().and_then(focus_for);
+        self.map_open = matches!(current, Some(ViewTab::Settings))
+            && self.settings_section == SettingsSection::Engine;
+        if let Some(item) = current.as_ref().and_then(section_for) {
+            self.nav = item;
+        }
     }
 
     pub fn new_chat(&mut self) -> usize {
@@ -262,9 +552,13 @@ impl Studio {
             title: "New chat".into(),
             messages: Vec::new(),
             rename_on_first: true,
+            related: None,
+            show_detail: false,
         });
         let index = self.threads.len() - 1;
         self.active_thread = Some(index);
+        self.nav = SidebarItem::Chat;
+        self.open_view(ViewTab::Chat(index));
         index
     }
 
@@ -284,9 +578,24 @@ impl Studio {
     pub fn set_wiki_root(&mut self, root: PathBuf) {
         self.wiki_root = root;
         self.wiki_pages = load_wiki(&self.wiki_root);
+        self.wiki_tree = load_wiki_tree(&self.wiki_root);
+        self.wiki_open_dirs = self
+            .wiki_tree
+            .iter()
+            .filter(|node| node.dir)
+            .map(|node| node.relative.clone())
+            .collect();
         self.wiki_open = None;
         self.wiki_text.clear();
         self.last_quote = None;
+    }
+
+    pub fn toggle_wiki_dir(&mut self, relative: &str) {
+        if let Some(index) = self.wiki_open_dirs.iter().position(|dir| dir == relative) {
+            self.wiki_open_dirs.remove(index);
+        } else {
+            self.wiki_open_dirs.push(relative.to_string());
+        }
     }
 
     pub fn load_wiki_file(&mut self, relative: &str) -> bool {
@@ -298,6 +607,13 @@ impl Studio {
         };
         self.wiki_open = Some(relative.to_string());
         self.wiki_text = text;
+        self.wiki_target = None;
+        if let Some(parent) = PathBuf::from(relative).parent() {
+            self.wiki_folder = parent.to_string_lossy().replace('\\', "/");
+            if self.wiki_folder == "." {
+                self.wiki_folder.clear();
+            }
+        }
         true
     }
 
@@ -320,6 +636,7 @@ impl Studio {
         }
         if std::fs::write(&path, &self.wiki_text).is_ok() {
             self.wiki_pages = load_wiki(&self.wiki_root);
+            self.wiki_tree = load_wiki_tree(&self.wiki_root);
         }
     }
 
@@ -350,8 +667,12 @@ impl Studio {
                 text: quoted,
             }],
             rename_on_first: false,
+            related: self.wiki_open.clone(),
+            show_detail: false,
         });
-        self.active_thread = Some(self.threads.len() - 1);
+        let index = self.threads.len() - 1;
+        self.active_thread = Some(index);
+        self.open_view(ViewTab::Chat(index));
     }
 
     pub fn quote_wiki_passage_once(
@@ -392,8 +713,16 @@ impl Studio {
             }
         }
         for page in &self.wiki_pages {
+            if page.relative.to_lowercase().contains(&query)
+                || page.title.to_lowercase().contains(&query)
+            {
+                hits.push(SearchHit::Wiki {
+                    relative: page.relative.clone(),
+                    label: page.title.clone(),
+                });
+            }
             for heading in &page.headings {
-                if heading.to_lowercase().contains(&query) {
+                if heading.to_lowercase().contains(&query) && heading != &page.title {
                     hits.push(SearchHit::Wiki {
                         relative: page.relative.clone(),
                         label: heading.clone(),
@@ -413,12 +742,23 @@ impl Studio {
                 });
             }
         }
+        for place in &self.places {
+            if place.name.to_lowercase().contains(&query) {
+                hits.push(SearchHit::World {
+                    label: place.name.clone(),
+                });
+            }
+        }
         hits
     }
 
     pub fn open_hit(&mut self, hit: &SearchHit) {
+        self.search_open = false;
         match hit {
-            SearchHit::Thread { index, .. } => self.select_thread(*index),
+            SearchHit::Thread { index, .. } => {
+                self.select_thread(*index);
+                self.open_view(ViewTab::Chat(*index));
+            }
             SearchHit::Wiki { relative, .. } => self.open_wiki_file(relative),
             SearchHit::Content { path } => {
                 self.selected_content = Some(path.clone());
@@ -427,15 +767,26 @@ impl Studio {
                 }
                 self.open_view(ViewTab::Content);
             }
-            SearchHit::World { .. } => self.open_view(ViewTab::World),
+            SearchHit::World { label } => {
+                if let Some(index) = self.places.iter().position(|place| &place.name == label) {
+                    self.open_place = Some(index);
+                }
+                self.open_view(ViewTab::World);
+            }
         }
     }
 
     pub fn open_content(&mut self, index: usize) {
         if let Some(path) = self.content.paths.get(index) {
+            let path = path.clone();
             self.selected_content = Some(path.clone());
+            self.side_asset = Some(path.clone());
             self.undo.push(format!("open {path}"));
         }
+    }
+
+    pub fn close_side(&mut self) {
+        self.side_asset = None;
     }
 
     pub fn step_pie(&mut self) {
@@ -456,23 +807,24 @@ impl Studio {
         if self.map_open {
             self.close_map();
         } else {
-            self.open_view(ViewTab::Engine);
+            self.settings_section = SettingsSection::Engine;
+            self.open_view(ViewTab::Settings);
         }
     }
 
     pub fn close_map(&mut self) {
-        self.views.retain(|view| *view != ViewTab::Engine);
-        if self.views.is_empty() {
-            self.views.push(ViewTab::Box);
-        }
-        if let Some(index) = self.views.iter().position(|view| *view == ViewTab::Box) {
-            self.active_view = index;
-        } else if self.active_view >= self.views.len() {
-            self.active_view = self.views.len() - 1;
+        self.selected_module = None;
+        if self.map_open {
+            if let Some(index) = self
+                .views
+                .iter()
+                .position(|view| matches!(view, ViewTab::Settings))
+            {
+                self.close_view(index);
+            }
         }
         self.map_open = false;
         self.selected_module = None;
-        self.sidebar_focus = self.views.get(self.active_view).and_then(focus_for);
     }
 
     pub fn select_module(&mut self, id: &str) {
@@ -581,7 +933,7 @@ impl Default for Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::{LOCAL_USER, WORLD_EMPTY};
+    use crate::shell::{SettingsSection, WORLD_EMPTY};
 
     #[test]
     fn submit_appends_prompt_and_stub_reply() {
@@ -613,7 +965,8 @@ mod tests {
         let mut studio = Studio::new();
         studio.toggle_map();
         assert!(studio.map_open);
-        assert_eq!(studio.active_view(), Some(&ViewTab::Engine));
+        assert_eq!(studio.active_view(), Some(&ViewTab::Settings));
+        assert_eq!(studio.settings_section, SettingsSection::Engine);
         studio.select_module("math");
         assert_eq!(studio.selected_module.as_deref(), Some("math"));
         studio.select_module("not-a-module");
@@ -623,6 +976,7 @@ mod tests {
         studio.close_map();
         assert!(!studio.map_open);
         assert!(studio.selected_module.is_none());
+        assert_eq!(studio.active_view(), Some(&ViewTab::Chat(0)));
         assert!(!studio
             .view_titles()
             .iter()
@@ -633,11 +987,12 @@ mod tests {
     fn box_session_keeps_settings_play_and_content() {
         let mut studio = Studio::new();
         assert_eq!(studio.launcher.projects[0].name, "Eucalyptus");
-        assert_eq!(studio.launcher.projects[0].wiki_root, repo_wiki_root());
-        assert_eq!(
-            studio.launcher.projects[0].changes_path,
-            repo_changes_path()
-        );
+        assert!(studio.launcher.projects[0].wiki_root.as_os_str().is_empty());
+        assert!(studio.launcher.projects[0]
+            .changes_path
+            .as_os_str()
+            .is_empty());
+        assert!(studio.wiki_tree.is_empty());
         assert_eq!(studio.launcher.selected, Some(0));
         assert_eq!(studio.project_name(), "Eucalyptus");
         assert!(studio.inspector.entity_bits.is_none());
@@ -735,24 +1090,47 @@ mod tests {
         assert_eq!(
             labels,
             vec![
-                "New Chat",
+                "Chat",
                 "Search",
-                "Game Settings",
-                "Wiki",
                 "World",
                 "Content",
+                "Interface",
+                "Story",
                 "Changes",
+                "Wiki",
             ]
         );
+        assert!(labels.iter().all(|label| !matches!(
+            *label,
+            "Vehicles" | "Terrain" | "Cameras" | "Networking" | "New Chat"
+        )));
         assert!(groups[0].heading.is_none());
         let headings: Vec<_> = groups.iter().filter_map(|group| group.heading).collect();
-        assert_eq!(headings, vec!["Studio", "Game"]);
-        assert_eq!(LOCAL_USER, "Local");
+        assert_eq!(headings, vec!["Game"]);
+        let game = &groups[1].entries;
+        assert!(game[0].disclosure && game[0].action);
+        assert!(!game[1].disclosure && game[1].action && game[1].label == "Content");
+        assert!(game[2].disclosure && game[3].disclosure);
+        assert!(!game[4].disclosure && !game[4].action && game[4].label == "Changes");
+        assert!(groups[2].entries[0].disclosure && groups[2].entries[0].action);
         let mut studio = Studio::new();
-        assert_eq!(
-            studio.view_titles(),
-            vec!["Box".to_string(), "Engine".to_string()]
-        );
+        assert!(studio.places.is_empty());
+        assert!(studio.screens.is_empty());
+        assert!(studio.chapters.is_empty());
+        assert_eq!(studio.view_titles(), vec!["New chat".to_string()]);
+        let views = studio.views.clone();
+        studio.open_search();
+        assert!(studio.search_open);
+        assert_eq!(studio.views, views);
+        studio.close_search();
+        let paths = studio.content.paths.clone();
+        studio.add_asset();
+        assert_eq!(studio.content.paths, paths);
+        assert_eq!(studio.active_view(), Some(&ViewTab::Content));
+        studio.add_place();
+        assert_eq!(studio.places[0].name, "Place");
+        assert_eq!(studio.active_view(), Some(&ViewTab::World));
+        assert!(studio.side_asset.is_none());
         assert!(studio.world_entries.is_empty());
         assert_eq!(WORLD_EMPTY, "The play space is not built yet.");
         assert!(studio.changes.is_empty());
@@ -760,8 +1138,16 @@ mod tests {
         assert_eq!(studio.threads[0].title, "New chat");
         studio.activate_sidebar(SidebarItem::World);
         assert_eq!(studio.active_view(), Some(&ViewTab::World));
-        studio.activate_sidebar(SidebarItem::GameSettings);
-        assert_eq!(studio.active_view(), Some(&ViewTab::GameSettings));
+        studio.open_settings();
+        assert_eq!(studio.active_view(), Some(&ViewTab::Settings));
+        assert_eq!(studio.settings_section, SettingsSection::General);
+        let settings = studio
+            .views
+            .iter()
+            .position(|view| matches!(view, ViewTab::Settings))
+            .unwrap();
+        studio.close_view(settings);
+        assert_eq!(studio.active_view(), Some(&ViewTab::World));
     }
 
     #[test]
@@ -793,7 +1179,9 @@ mod tests {
         let hit = threads[0].clone();
         studio.active_thread = None;
         studio.open_hit(&hit);
-        assert_eq!(studio.active_thread, Some(0));
+        assert_eq!(studio.active_thread, Some(1));
+        assert_eq!(studio.active_view(), Some(&ViewTab::Chat(1)));
+        assert!(!studio.search_open);
 
         studio.open_wiki_file("note.md");
         assert_eq!(
@@ -829,16 +1217,18 @@ mod tests {
     fn select_loads_that_projects_wiki_and_changes() {
         let dir = std::env::temp_dir().join(format!("mer-project-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("note.md"), "# Kelp Heading\n").unwrap();
-        let changes = dir.join("improvements.md");
+        std::fs::create_dir_all(dir.join("notes")).unwrap();
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        std::fs::write(dir.join("notes/note.md"), "# Kelp Heading\n").unwrap();
+        let changes = dir.join("docs/engine-improvements.md");
         std::fs::write(
             &changes,
             "| Area | Recommendation | Why | Status |\n| --- | --- | --- | --- |\n| IO | Read ahead | Seek | Open |\n",
         )
         .unwrap();
         let mut studio = Studio::new();
-        let checkout_wiki = studio.wiki_root.clone();
+        assert!(studio.wiki_root.as_os_str().is_empty());
+        assert!(studio.changes.is_empty());
         studio.launcher.projects.push(Project {
             name: "Second".into(),
             wiki_root: dir.clone(),
@@ -850,12 +1240,22 @@ mod tests {
         assert!(studio
             .wiki_pages
             .iter()
-            .any(|page| page.title == "Kelp Heading"));
+            .any(|page| page.title == "Kelp Heading" && page.relative == "notes/note.md"));
+        assert!(studio
+            .wiki_tree
+            .iter()
+            .any(|node| node.name == "notes" && node.dir));
+        assert!(studio
+            .wiki_tree
+            .iter()
+            .any(|node| node.name == "docs" && node.dir));
         assert_eq!(studio.changes.len(), 1);
         assert_eq!(studio.changes[0].area, "IO");
         assert!(studio.select(0));
         assert_eq!(studio.project_name(), "Eucalyptus");
-        assert_eq!(studio.wiki_root, checkout_wiki);
+        assert!(studio.wiki_root.as_os_str().is_empty());
+        assert!(studio.wiki_tree.is_empty());
+        assert!(studio.changes.is_empty());
         assert!(studio
             .wiki_pages
             .iter()
@@ -863,5 +1263,26 @@ mod tests {
         assert!(!studio.select(9));
         assert_eq!(studio.launcher.selected, Some(0));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opening_content_uses_the_second_panel() {
+        let mut studio = Studio::new();
+        let index = studio
+            .content
+            .paths
+            .iter()
+            .position(|path| path == "meshes/box.gltf")
+            .unwrap();
+        studio.open_content(index);
+        assert_eq!(studio.side_asset.as_deref(), Some("meshes/box.gltf"));
+        assert_eq!(studio.undo.undo().as_deref(), Some("open meshes/box.gltf"));
+        studio.close_side();
+        assert!(studio.side_asset.is_none());
+        assert!(studio
+            .content
+            .paths
+            .iter()
+            .any(|path| path == "meshes/box.gltf"));
     }
 }

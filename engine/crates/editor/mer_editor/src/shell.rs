@@ -2,23 +2,27 @@ use std::path::{Path, PathBuf};
 
 pub const WORLD_EMPTY: &str = "The play space is not built yet.";
 pub const CHANGES_EMPTY: &str = "Nothing waiting to accept.";
-/// No sign-in yet. The sidebar footer uses this instead of a person's name.
-pub const LOCAL_USER: &str = "Local";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarItem {
+    Chat,
     Search,
-    GameSettings,
-    Wiki,
     World,
     Content,
+    Interface,
+    Story,
     Changes,
+    Wiki,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SidebarEntry {
     pub label: &'static str,
-    pub item: Option<SidebarItem>,
+    pub item: SidebarItem,
+    /// Chevron and `SidebarMenuSub`. A row you are not in stays collapsed.
+    pub disclosure: bool,
+    /// `SidebarMenuAction` on the right of the row. Content has one and does not expand.
+    pub action: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,25 +36,16 @@ pub(crate) const SIDEBAR_GROUPS: &[SidebarGroup] = &[
         heading: None,
         entries: &[
             SidebarEntry {
-                label: "New Chat",
-                item: None,
+                label: "Chat",
+                item: SidebarItem::Chat,
+                disclosure: true,
+                action: true,
             },
             SidebarEntry {
                 label: "Search",
-                item: Some(SidebarItem::Search),
-            },
-        ],
-    },
-    SidebarGroup {
-        heading: Some("Studio"),
-        entries: &[
-            SidebarEntry {
-                label: "Game Settings",
-                item: Some(SidebarItem::GameSettings),
-            },
-            SidebarEntry {
-                label: "Wiki",
-                item: Some(SidebarItem::Wiki),
+                item: SidebarItem::Search,
+                disclosure: false,
+                action: false,
             },
         ],
     },
@@ -59,43 +54,67 @@ pub(crate) const SIDEBAR_GROUPS: &[SidebarGroup] = &[
         entries: &[
             SidebarEntry {
                 label: "World",
-                item: Some(SidebarItem::World),
+                item: SidebarItem::World,
+                disclosure: true,
+                action: true,
             },
             SidebarEntry {
                 label: "Content",
-                item: Some(SidebarItem::Content),
+                item: SidebarItem::Content,
+                disclosure: false,
+                action: true,
+            },
+            SidebarEntry {
+                label: "Interface",
+                item: SidebarItem::Interface,
+                disclosure: true,
+                action: true,
+            },
+            SidebarEntry {
+                label: "Story",
+                item: SidebarItem::Story,
+                disclosure: true,
+                action: true,
             },
             SidebarEntry {
                 label: "Changes",
-                item: Some(SidebarItem::Changes),
+                item: SidebarItem::Changes,
+                disclosure: false,
+                action: false,
             },
         ],
+    },
+    SidebarGroup {
+        heading: None,
+        entries: &[SidebarEntry {
+            label: "Wiki",
+            item: SidebarItem::Wiki,
+            disclosure: true,
+            action: true,
+        }],
     },
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViewTab {
-    Box,
-    Engine,
-    Search,
-    GameSettings,
-    Wiki,
-    WikiPage(String),
+    Chat(usize),
     World,
     Content,
+    Interface,
+    Story,
     Changes,
-    Issues,
-    Log,
+    WikiPage(String),
+    Settings,
 }
 
 impl ViewTab {
-    pub fn title(&self, pages: &[WikiPage]) -> String {
+    pub fn title(&self, threads: &[ChatThread], pages: &[WikiPage]) -> String {
         match self {
-            ViewTab::Box => "Box".into(),
-            ViewTab::Engine => "Engine".into(),
-            ViewTab::Search => "Search".into(),
-            ViewTab::GameSettings => "Game Settings".into(),
-            ViewTab::Wiki => "Wiki".into(),
+            ViewTab::Chat(index) => threads
+                .get(*index)
+                .map(|thread| thread.title.clone())
+                .unwrap_or_else(|| "New chat".into()),
+            ViewTab::Settings => "Settings".into(),
             ViewTab::WikiPage(relative) => pages
                 .iter()
                 .find(|page| &page.relative == relative)
@@ -103,9 +122,9 @@ impl ViewTab {
                 .unwrap_or_else(|| "Wiki".into()),
             ViewTab::World => "World".into(),
             ViewTab::Content => "Content".into(),
+            ViewTab::Interface => "Interface".into(),
+            ViewTab::Story => "Story".into(),
             ViewTab::Changes => "Changes".into(),
-            ViewTab::Issues => "Issues".into(),
-            ViewTab::Log => "Log".into(),
         }
     }
 }
@@ -121,6 +140,9 @@ pub struct ChatThread {
     pub title: String,
     pub messages: Vec<ChatMessage>,
     pub(crate) rename_on_first: bool,
+    /// File, asset, or change this thread is about. The right panel stays closed until opened.
+    pub related: Option<String>,
+    pub show_detail: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +150,147 @@ pub struct WikiPage {
     pub relative: String,
     pub title: String,
     pub headings: Vec<String>,
+}
+
+/// One file or directory in the open project's tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WikiNode {
+    pub name: String,
+    pub relative: String,
+    pub dir: bool,
+    pub children: Vec<WikiNode>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsSection {
+    General,
+    Display,
+    Audio,
+    Controls,
+    Gameplay,
+    World,
+    Physics,
+    Graphics,
+    Network,
+    Accessibility,
+    Publishing,
+    Editor,
+    Account,
+    Engine,
+    Agents,
+}
+
+impl SettingsSection {
+    pub const GAME: [SettingsSection; 11] = [
+        SettingsSection::General,
+        SettingsSection::Display,
+        SettingsSection::Audio,
+        SettingsSection::Controls,
+        SettingsSection::Gameplay,
+        SettingsSection::World,
+        SettingsSection::Physics,
+        SettingsSection::Graphics,
+        SettingsSection::Network,
+        SettingsSection::Accessibility,
+        SettingsSection::Publishing,
+    ];
+
+    pub const APP: [SettingsSection; 4] = [
+        SettingsSection::Editor,
+        SettingsSection::Account,
+        SettingsSection::Engine,
+        SettingsSection::Agents,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingsSection::General => "General",
+            SettingsSection::Display => "Display",
+            SettingsSection::Audio => "Audio",
+            SettingsSection::Controls => "Controls",
+            SettingsSection::Gameplay => "Gameplay",
+            SettingsSection::World => "World",
+            SettingsSection::Physics => "Physics",
+            SettingsSection::Graphics => "Graphics",
+            SettingsSection::Network => "Network",
+            SettingsSection::Accessibility => "Accessibility",
+            SettingsSection::Publishing => "Publishing",
+            SettingsSection::Editor => "Editor",
+            SettingsSection::Account => "Account",
+            SettingsSection::Engine => "Engine",
+            SettingsSection::Agents => "Agents",
+        }
+    }
+
+    pub fn matches(self, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        query.is_empty() || self.label().to_lowercase().contains(&query)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorldTool {
+    Select,
+    Move,
+    Terrain,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Markdown,
+    Graph,
+    Timeline,
+    Text,
+}
+
+pub fn file_kind(relative: &str) -> FileKind {
+    let ext = relative
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "md" | "markdown" => FileKind::Markdown,
+        "timeline" | "cine" | "seq" => FileKind::Timeline,
+        "graph" | "mat" | "material" | "vscript" | "anim" => FileKind::Graph,
+        _ => FileKind::Text,
+    }
+}
+
+pub fn markdown_links(text: &str) -> Vec<(String, String)> {
+    let mut links = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] != '[' {
+            index += 1;
+            continue;
+        }
+        let Some(end_label) = chars[index + 1..].iter().position(|ch| *ch == ']') else {
+            break;
+        };
+        let end_label = index + 1 + end_label;
+        if end_label + 1 >= chars.len() || chars[end_label + 1] != '(' {
+            index += 1;
+            continue;
+        }
+        let Some(end_target) = chars[end_label + 2..].iter().position(|ch| *ch == ')') else {
+            break;
+        };
+        let end_target = end_label + 2 + end_target;
+        let label: String = chars[index + 1..end_label].iter().collect();
+        let target: String = chars[end_label + 2..end_target].iter().collect();
+        if !label.is_empty() && !target.is_empty() {
+            links.push((label, target));
+        }
+        index = end_target + 1;
+    }
+    links
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,15 +359,16 @@ impl GameSettings {
     }
 }
 
-pub(crate) fn focus_for(tab: &ViewTab) -> Option<SidebarItem> {
+pub(crate) fn section_for(tab: &ViewTab) -> Option<SidebarItem> {
     match tab {
-        ViewTab::Search => Some(SidebarItem::Search),
-        ViewTab::GameSettings => Some(SidebarItem::GameSettings),
-        ViewTab::Wiki | ViewTab::WikiPage(_) => Some(SidebarItem::Wiki),
+        ViewTab::Chat(_) => Some(SidebarItem::Chat),
         ViewTab::World => Some(SidebarItem::World),
         ViewTab::Content => Some(SidebarItem::Content),
+        ViewTab::Interface => Some(SidebarItem::Interface),
+        ViewTab::Story => Some(SidebarItem::Story),
         ViewTab::Changes => Some(SidebarItem::Changes),
-        ViewTab::Box | ViewTab::Engine | ViewTab::Issues | ViewTab::Log => None,
+        ViewTab::WikiPage(_) => Some(SidebarItem::Wiki),
+        ViewTab::Settings => None,
     }
 }
 
@@ -257,45 +421,109 @@ pub fn parse_change_rows(markdown: &str) -> Vec<ChangeRow> {
     rows
 }
 
-pub(crate) fn repo_wiki_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../docs/game")
-}
-
-pub(crate) fn repo_changes_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../games/two-up/docs/engine-improvements.md")
-}
-
 pub(crate) fn load_wiki(root: &Path) -> Vec<WikiPage> {
-    let Ok(read) = std::fs::read_dir(root) else {
-        return Vec::new();
+    let mut pages = Vec::new();
+    if root.as_os_str().is_empty() || !root.is_dir() {
+        return pages;
+    }
+    collect_pages(root, root, &mut pages);
+    pages.sort_by(|left, right| left.relative.cmp(&right.relative));
+    pages
+}
+
+fn collect_pages(root: &Path, dir: &Path, pages: &mut Vec<WikiPage>) {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
     };
     let mut entries: Vec<_> = read.filter_map(|entry| entry.ok()).collect();
     entries.sort_by_key(|entry| entry.file_name());
-    let mut pages = Vec::new();
     for entry in entries {
         let path = entry.path();
+        if skip_tree_entry(&path) {
+            continue;
+        }
+        if path.is_dir() {
+            collect_pages(root, &path, pages);
+            continue;
+        }
         if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
             continue;
         }
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        let Ok(relative) = path.strip_prefix(root) else {
             continue;
         };
+        let relative = relative.to_string_lossy().replace('\\', "/");
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let headings = markdown_headings(&text);
         let title = headings.first().cloned().unwrap_or_else(|| {
             path.file_stem()
                 .and_then(|stem| stem.to_str())
-                .unwrap_or(name)
+                .unwrap_or("Wiki")
                 .to_string()
         });
         pages.push(WikiPage {
-            relative: name.to_string(),
+            relative,
             title,
             headings,
         });
     }
-    pages
+}
+
+pub(crate) fn load_wiki_tree(root: &Path) -> Vec<WikiNode> {
+    if root.as_os_str().is_empty() || !root.is_dir() {
+        return Vec::new();
+    }
+    read_tree(root, root)
+}
+
+fn read_tree(root: &Path, dir: &Path) -> Vec<WikiNode> {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<_> = read.filter_map(|entry| entry.ok()).collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    let mut nodes = Vec::new();
+    for entry in entries {
+        let path = entry.path();
+        if skip_tree_entry(&path) {
+            continue;
+        }
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if path.is_dir() {
+            nodes.push(WikiNode {
+                name: name.to_string(),
+                relative,
+                dir: true,
+                children: read_tree(root, &path),
+            });
+        } else {
+            nodes.push(WikiNode {
+                name: name.to_string(),
+                relative,
+                dir: false,
+                children: Vec::new(),
+            });
+        }
+    }
+    nodes.sort_by(|left, right| match (left.dir, right.dir) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        _ => left.name.cmp(&right.name),
+    });
+    nodes
+}
+
+fn skip_tree_entry(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return true;
+    };
+    name.starts_with('.') || name == "target"
 }
 
 fn markdown_headings(text: &str) -> Vec<String> {

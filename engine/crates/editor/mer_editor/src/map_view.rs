@@ -30,7 +30,10 @@ pub(crate) fn map_view(ui: &mut egui::Ui, studio: &mut Studio) {
                     .size(12.0),
             );
             ui.add_space(8.0);
-            ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+            ScrollArea::both()
+                .id_salt("module-map")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
                 let width = ui.available_width().max(720.0);
                 let (placed, bands, height) = layout(width);
                 let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -274,6 +277,7 @@ pub(crate) fn detail(ui: &mut egui::Ui, studio: &mut Studio) {
     let area = content_rect(ui);
     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
         ScrollArea::vertical()
+            .id_salt("module-detail")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
