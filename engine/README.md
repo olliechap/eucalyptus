@@ -12,7 +12,7 @@
 
 This tree is the Milestone 1 skeleton of Meridian: foundation crates, a `wgpu` clear, and the studio window. Games extend the engine through plugins, components, and editor panels. They do not fork these crates.
 
-**Two-Up is not in this tree.** There is no ring, no coins, no art, and no rules.
+The Two-Up plugin is `games/two-up`. It loads and does nothing else. The game is not written yet: no ring, no coins, no art, and no rules. The design is `docs/game-engine/roadmap/phase-1-two-up.md`.
 
 ## Build and run
 

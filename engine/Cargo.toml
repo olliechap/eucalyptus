@@ -12,6 +12,7 @@ members = [
     "crates/rendering/mer_rhi",
     "crates/ai-tooling/mer_agents",
     "crates/editor/mer_editor",
+    "games/two-up",
 ]
 
 [workspace.package]

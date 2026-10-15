@@ -1,0 +1,33 @@
+# Eucalyptus
+
+Meridian lives in `engine/`. The first game lives in `engine/games/two-up/`. That game is not written yet: no rules, coins, art, kip, pot, or ring screens. Read the design in `docs/game-engine/roadmap/phase-1-two-up.md`. Do not invent past it.
+
+The shared engine install stays as released. Do not fork `mer_*` crates. Game code stays in `games/two-up/`. An engine change for this game would be a patch set in `.meridian/patches/`, named from `docs/game/10-technical.md`. Patches are not in use yet. Do not apply any.
+
+## Game docs
+
+Read `docs/game/` in filename order before adding a feature.
+Do not implement `docs/game/11-open.md`.
+Do not mark an Open section Decided. The bible is not written yet.
+Record a recommended engine change in `engine/games/two-up/docs/engine-improvements.md`. Do not invent a row.
+
+## Licences still open
+
+Do not pick a licence for zstd (BSD/GPL dual), OpenUSD, or the DirectStorage SDK.
+
+## Secrets
+
+Do not add secrets, tokens, or keys.
+
+## Checks
+
+From `engine/`, with Rust 1.99 (`engine/rust-toolchain.toml`):
+
+```bash
+cargo test
+cargo run -p xtask -- check-deps
+cargo test -p two_up
+cargo run -p mer_editor
+```
+
+`cargo run -p mer_editor` opens the studio. The agent loop does not call a model and does not use the network.
