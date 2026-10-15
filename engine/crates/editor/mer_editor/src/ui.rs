@@ -256,28 +256,40 @@ fn pane_header(ui: &mut egui::Ui, title: &str, meta: &str) {
 }
 
 fn pane_header_bar(ui: &mut egui::Ui, title: &str, meta: &str, hide_tip: Option<&str>) -> bool {
-    ui.add_space(PAD);
     let mut hide = false;
-    ui.horizontal(|ui| {
+    // item_spacing sits after a row, which made the gap under the title larger than the gap above it.
+    let saved_y = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let header_h = PAD + ROW_H + PAD;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), header_h), Sense::hover());
+    let row = Rect::from_min_max(
+        pos2(rect.left(), rect.top() + PAD),
+        pos2(rect.right(), rect.bottom() - PAD),
+    );
+    let mut row_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(row)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    row_ui.spacing_mut().item_spacing.x = PAD;
+    row_ui.add_space(CONTENT);
+    row_ui.label(RichText::new(title).size(14.0).strong().color(TEXT));
+    row_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = PAD;
-        ui.add_space(CONTENT);
-        ui.label(RichText::new(title).size(14.0).strong().color(TEXT));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = PAD;
-            ui.add_space(PAD);
-            if let Some(tip) = hide_tip {
-                if panel_button(ui, tip, true).clicked() {
-                    hide = true;
-                }
+        ui.add_space(PAD);
+        if let Some(tip) = hide_tip {
+            if panel_button(ui, tip, true).clicked() {
+                hide = true;
             }
-            if !meta.is_empty() {
-                ui.label(RichText::new(meta).size(12.0).color(MUTED));
-            }
-        });
+        }
+        if !meta.is_empty() {
+            ui.label(RichText::new(meta).size(12.0).color(MUTED));
+        }
     });
-    ui.add_space(PAD);
-    hairline(ui);
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, BORDER));
     ui.add_space(CONTENT);
+    ui.spacing_mut().item_spacing.y = saved_y;
     hide
 }
 
@@ -338,7 +350,7 @@ fn right_rail(ui: &mut egui::Ui, studio: &mut Studio) {
 
 fn sidebar(ui: &mut egui::Ui, studio: &mut Studio) {
     let full = ui.available_rect_before_wrap();
-    let footer_h = PAD + 1.0 + PAD + ROW_H + PAD;
+    let footer_h = PAD + ROW_H + PAD;
     let split = (full.bottom() - footer_h).max(full.top());
     let body = Rect::from_min_max(full.left_top(), pos2(full.right(), split));
     let footer = Rect::from_min_max(pos2(full.left(), split), full.right_bottom());
@@ -379,19 +391,18 @@ fn sidebar(ui: &mut egui::Ui, studio: &mut Studio) {
         });
     });
     ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        let line = ui.max_rect();
+        let rect = ui.max_rect();
         ui.painter().hline(
-            (line.left() + PAD)..=(line.right() - PAD),
-            line.top(),
+            (rect.left() + PAD)..=(rect.right() - PAD),
+            rect.top(),
             Stroke::new(1.0, BORDER),
         );
-        ui.add_space(PAD + 1.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(PAD);
-            info_button(ui, studio);
-        });
+        let row = Rect::from_min_max(
+            pos2(rect.left() + PAD, rect.top() + PAD),
+            pos2(rect.right() - PAD, rect.top() + PAD + ROW_H),
+        );
+        let mut row_ui = ui.new_child(egui::UiBuilder::new().max_rect(row));
+        info_button(&mut row_ui, studio);
     });
 }
 
@@ -469,11 +480,7 @@ fn nav_row(
 
 fn info_button(ui: &mut egui::Ui, studio: &mut Studio) {
     let tucked = studio.sidebar_tucked;
-    let width = if tucked {
-        ROW_H
-    } else {
-        (ui.available_width() - PAD).max(ROW_H)
-    };
+    let width = ui.available_width().max(ROW_H);
     let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
     paint_menu_state(ui, rect, &response, studio.map_open);
     let color = if studio.map_open || response.hovered() || response.has_focus() {
