@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Snap, a gizmo axis, surface placement, an outliner list, a prefab list, `project_top` (x, z), and `lights_at` by radius. `Viewport::box_preview` places one box under one light.
+**Done.** Snap, a gizmo axis, surface placement, an outliner list, a prefab list, `project_top` (x, z), and `lights_at` by radius. `Viewport::box_preview` places one box under one light. The studio draws the loaded mesh in a perspective view.
 
-**Still to do.** A lit 3D camera. The studio prints the projection as text. The module map stays Stub.
+**Still to do.** Gizmos and these editor lights inside that view. The module map stays Stub.
 
 ## Purpose and scope
 

@@ -1,5 +1,5 @@
 //! Snap, a gizmo axis, surface placement, an outliner, prefabs, and a top-down preview.
-//! A lit 3D camera in the studio is still to do.
+//! The studio draws the loaded mesh in a perspective view. Gizmos are not in that view.
 
 #![forbid(unsafe_code)]
 

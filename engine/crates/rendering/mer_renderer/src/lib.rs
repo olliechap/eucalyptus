@@ -1,12 +1,12 @@
-//! Phase 1 slice of `mer_renderer`: a 2D camera and a sprite batch.
+//! A 2D camera, a sprite batch, and a perspective mesh view.
 //!
-//! The batch becomes a [`mer_rhi::SpriteDraw`] on the existing `wgpu` device.
-//! The render graph, text, and post passes are still to do.
+//! `draw_mesh` paints positions and indices from `load_mesh` into an RGBA image.
+//! GPU deferred shading is still to do.
 
 #![forbid(unsafe_code)]
 
 use mer_materials::SPRITE_WGSL;
-use mer_math::Vec2;
+use mer_math::{Vec2, Vec3};
 use mer_rhi::{SpriteDraw, SpriteVertex};
 
 #[derive(Clone, Copy, Debug)]
@@ -159,6 +159,185 @@ pub fn alias_slots(resources: &[Transient]) -> Vec<u32> {
     assigned
 }
 
+/// Clear colour of [`draw_mesh`]. Slightly lifted from the studio canvas.
+pub const MESH_CLEAR: [u8; 4] = [18, 19, 22, 255];
+
+/// Looks at the engine unit box, which sits in 0..1 on each axis.
+#[derive(Clone, Copy, Debug)]
+pub struct MeshCamera {
+    pub eye: Vec3,
+    pub target: Vec3,
+    pub up: Vec3,
+    pub fov_y: f32,
+}
+
+impl MeshCamera {
+    pub fn on_unit_box() -> Self {
+        Self {
+            eye: Vec3::new(2.2, 1.7, 2.5),
+            target: Vec3::new(0.5, 0.5, 0.5),
+            up: Vec3::Y,
+            fov_y: 0.9,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeshFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Perspective draw of a triangle mesh. Indices address `positions`. An empty
+/// index list treats `positions` as a triangle list. Depth keeps the near face.
+pub fn draw_mesh(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    camera: MeshCamera,
+    width: u32,
+    height: u32,
+) -> MeshFrame {
+    let width = width.max(1);
+    let height = height.max(1);
+    let mut rgba = vec![MESH_CLEAR[0], MESH_CLEAR[1], MESH_CLEAR[2], MESH_CLEAR[3]]
+        .repeat((width * height) as usize);
+    let mut depth = vec![f32::MAX; (width * height) as usize];
+    let forward = (camera.target - camera.eye).normalize_or_zero();
+    let right = camera.up.cross(forward).normalize_or_zero();
+    let up = forward.cross(right);
+    let aspect = width as f32 / height as f32;
+    let scale = (camera.fov_y * 0.5).tan().max(0.05);
+    let light = Vec3::new(0.35, 0.85, 0.4).normalize_or_zero();
+    let index_count = if indices.is_empty() {
+        positions.len() / 3 * 3
+    } else {
+        indices.len() / 3 * 3
+    };
+    for tri in 0..(index_count / 3) {
+        let ids = if indices.is_empty() {
+            [tri * 3, tri * 3 + 1, tri * 3 + 2]
+        } else {
+            [
+                indices[tri * 3] as usize,
+                indices[tri * 3 + 1] as usize,
+                indices[tri * 3 + 2] as usize,
+            ]
+        };
+        let Some(corners) = ids
+            .into_iter()
+            .map(|id| positions.get(id).copied())
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let world = [
+            Vec3::new(corners[0][0], corners[0][1], corners[0][2]),
+            Vec3::new(corners[1][0], corners[1][1], corners[1][2]),
+            Vec3::new(corners[2][0], corners[2][1], corners[2][2]),
+        ];
+        let projected = world.map(|point| {
+            project(
+                point, camera.eye, right, up, forward, scale, aspect, width, height,
+            )
+        });
+        let (Some(a), Some(b), Some(c)) = (projected[0], projected[1], projected[2]) else {
+            continue;
+        };
+        let normal = (world[1] - world[0])
+            .cross(world[2] - world[0])
+            .normalize_or_zero();
+        let shade = 0.28 + 0.72 * normal.dot(light).abs();
+        let color = [
+            (214.0 * shade) as u8,
+            (218.0 * shade) as u8,
+            (224.0 * shade) as u8,
+            255,
+        ];
+        fill_triangle(&mut rgba, &mut depth, width, height, a, b, c, color);
+    }
+    MeshFrame {
+        width,
+        height,
+        rgba,
+    }
+}
+
+fn project(
+    point: Vec3,
+    eye: Vec3,
+    right: Vec3,
+    up: Vec3,
+    forward: Vec3,
+    scale: f32,
+    aspect: f32,
+    width: u32,
+    height: u32,
+) -> Option<(f32, f32, f32)> {
+    let rel = point - eye;
+    let x = rel.dot(right);
+    let y = rel.dot(up);
+    let z = rel.dot(forward);
+    if z < 0.05 {
+        return None;
+    }
+    let ndc_x = (x / z) / (scale * aspect);
+    let ndc_y = (y / z) / scale;
+    Some((
+        (ndc_x * 0.5 + 0.5) * width as f32,
+        (0.5 - ndc_y * 0.5) * height as f32,
+        z,
+    ))
+}
+
+fn fill_triangle(
+    rgba: &mut [u8],
+    depth: &mut [f32],
+    width: u32,
+    height: u32,
+    a: (f32, f32, f32),
+    b: (f32, f32, f32),
+    c: (f32, f32, f32),
+    color: [u8; 4],
+) {
+    let area = edge(a.0, a.1, b.0, b.1, c.0, c.1);
+    if area.abs() < 1e-4 {
+        return;
+    }
+    let min_x = a.0.min(b.0).min(c.0).floor().max(0.0) as i32;
+    let max_x = a.0.max(b.0).max(c.0).ceil().min(width as f32 - 1.0) as i32;
+    let min_y = a.1.min(b.1).min(c.1).floor().max(0.0) as i32;
+    let max_y = a.1.max(b.1).max(c.1).ceil().min(height as f32 - 1.0) as i32;
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let w0 = edge(b.0, b.1, c.0, c.1, px, py);
+            let w1 = edge(c.0, c.1, a.0, a.1, px, py);
+            let w2 = edge(a.0, a.1, b.0, b.1, px, py);
+            let inside = if area > 0.0 {
+                w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0
+            } else {
+                w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0
+            };
+            if !inside {
+                continue;
+            }
+            let z = (w0 * a.2 + w1 * b.2 + w2 * c.2) / area;
+            let index = (y as u32 * width + x as u32) as usize;
+            if z < depth[index] {
+                depth[index] = z;
+                let at = index * 4;
+                rgba[at..at + 4].copy_from_slice(&color);
+            }
+        }
+    }
+}
+
+fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
+    (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+}
+
 pub fn layout_text(text: &str, origin: Vec2, scale: f32) -> Vec<Sprite> {
     text.chars()
         .enumerate()
@@ -247,5 +426,43 @@ mod tests {
         assert!(RenderGraph::deferred()
             .passes()
             .contains(&GraphPass::Lighting));
+    }
+
+    #[test]
+    fn perspective_draw_paints_the_loaded_box() {
+        let vfs = mer_io::Vfs::new();
+        vfs.mount(
+            Box::new(mer_io::DirMount::new(
+                mer_asset_pipeline::engine_content_dir(),
+            )),
+            1,
+        );
+        let (_, mesh) = mer_asset_pipeline::SourceLoader::new()
+            .load_mesh(&vfs, "meshes/box.gltf")
+            .unwrap();
+        assert_eq!(mesh.positions.len(), 8);
+        assert_eq!(mesh.indices.len(), 36);
+        let frame = draw_mesh(
+            &mesh.positions,
+            &mesh.indices,
+            MeshCamera::on_unit_box(),
+            96,
+            72,
+        );
+        assert_eq!(frame.rgba.len(), 96 * 72 * 4);
+        assert_eq!(&frame.rgba[..4], MESH_CLEAR);
+        let mut lit = 0u32;
+        let mut colors = std::collections::BTreeSet::new();
+        for pixel in frame.rgba.chunks_exact(4) {
+            if pixel != MESH_CLEAR {
+                lit += 1;
+                colors.insert([pixel[0], pixel[1], pixel[2]]);
+            }
+        }
+        assert!(colors.len() >= 2, "faces: {colors:?}");
+        assert!(lit > 80, "lit {lit}");
+        assert!(lit < 96 * 72 / 2, "lit {lit}");
+        let center = &frame.rgba[(36 * 96 + 48) * 4..(36 * 96 + 48) * 4 + 4];
+        assert_ne!(center, MESH_CLEAR);
     }
 }

@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** The studio window (sidebar, module map, Ask/Task assistant, output log). The project section shows the launcher, entity inspector, cvars, PIE, and the ECS system graph. The window title is Eucalyptus. With nothing selected the inspector says Nothing selected. The output pane lists a template name, content paths, the loaded `meshes/box.gltf` vertex and triangle counts, undo, and one top-down placement line. Opening a path pushes `open {path}` onto the undo stack.
+**Done.** The studio window (sidebar, module map, Ask/Task assistant, output log). The project section shows the launcher, entity inspector, cvars, PIE, and the ECS system graph. The window title is Eucalyptus. With nothing selected the inspector says Nothing selected. The middle pane shows a perspective view of the loaded box above the prompt. The output pane lists a template name, content paths, the loaded `meshes/box.gltf` vertex and triangle counts, undo, and one top-down placement line. Opening a path pushes `open {path}` onto the undo stack.
 
 **Still to do.** Free docking. The content list is text in the output pane, not a docked browser. The template is a name, not a project generator. The assistant pane still does not call a model. The module map stays Stub.
 

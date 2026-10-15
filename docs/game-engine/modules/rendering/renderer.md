@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Claude Opus 5.5 (high) |
 | Review date | — |
 | Reviewed by | — |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** A 2D camera, sprite batch, render-graph pass order (sprite, text, post, and a deferred order), text quads, CPU glow, and transient alias slots.
+**Done.** A 2D camera, sprite batch, render-graph pass order (sprite, text, post, and a deferred order), text quads, CPU glow, and transient alias slots. `draw_mesh` paints the positions and indices from `load_mesh` into a perspective RGBA view with depth and a lambert shade. The studio shows that view of `meshes/box.gltf`.
 
-**Still to do.** GPU deferred shading, barriers on the device, and virtual texturing.
+**Still to do.** GPU deferred shading, a visibility buffer, barriers on the device, and virtual texturing. The studio map stays Stub.
 
 ## Purpose and scope
 

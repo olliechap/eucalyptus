@@ -11,5 +11,9 @@ mer_rhi = { workspace = true }
 mer_post = { workspace = true }
 mer_materials = { workspace = true }
 
+[dev-dependencies]
+mer_asset_pipeline = { workspace = true }
+mer_io = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"

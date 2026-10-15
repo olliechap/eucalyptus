@@ -4,6 +4,7 @@ use mer_diagnostics::init_tracing;
 use mer_ecs::{SystemDesc, World, WorldDesc};
 use mer_io::{DirMount, Vfs};
 use mer_kernel::{App, AppDesc, AppMode};
+use mer_renderer::{draw_mesh, MeshCamera, MeshFrame};
 
 use mer_editor_world::Viewport;
 
@@ -46,6 +47,8 @@ pub struct Studio {
     pub undo: UndoStack,
     pub viewport: Viewport,
     pub content_mesh: Option<ImportedMesh>,
+    pub mesh_view: Option<MeshFrame>,
+    pub mesh_texture: Option<egui::TextureHandle>,
     ecs: World,
 }
 
@@ -90,6 +93,8 @@ impl Studio {
         };
         launcher.select(0);
         let inspector = Inspector::default();
+        let content_mesh = load_content_mesh();
+        let mesh_view = content_mesh.as_ref().map(view_of);
         let mut cvars = CvarPanel::default();
         cvars.set("tick.rate", "120");
         Self {
@@ -117,7 +122,9 @@ impl Studio {
             },
             undo: UndoStack::default(),
             viewport: Viewport::box_preview(),
-            content_mesh: load_content_mesh(),
+            content_mesh,
+            mesh_view,
+            mesh_texture: None,
             ecs,
         }
     }
@@ -188,6 +195,16 @@ fn load_content_mesh() -> Option<ImportedMesh> {
         .map(|(_, mesh)| mesh)
 }
 
+fn view_of(mesh: &ImportedMesh) -> MeshFrame {
+    draw_mesh(
+        &mesh.positions,
+        &mesh.indices,
+        MeshCamera::on_unit_box(),
+        480,
+        320,
+    )
+}
+
 impl Default for Studio {
     fn default() -> Self {
         Self::new()
@@ -249,6 +266,10 @@ mod tests {
         assert_eq!(mesh.name, "box");
         assert_eq!(mesh.positions.len(), 8);
         assert_eq!(mesh.triangle_count(), 12);
+        let view = studio.mesh_view.as_ref().unwrap();
+        assert_eq!((view.width, view.height), (480, 320));
+        let center = (160 * 480 + 240) * 4;
+        assert_ne!(&view.rgba[center..center + 4], mer_renderer::MESH_CLEAR);
         assert_eq!(studio.cvars.rows, vec![("tick.rate".into(), "120".into())]);
         assert!(!studio.pie.running);
         assert_eq!(

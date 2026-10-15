@@ -586,6 +586,20 @@ fn empty_state(ui: &mut egui::Ui, title: &str, body: &str) {
     ui.label(RichText::new(body).size(12.0).color(MUTED));
 }
 
+fn ensure_mesh_texture(ctx: &egui::Context, studio: &mut Studio) {
+    if studio.mesh_texture.is_some() {
+        return;
+    }
+    let Some(frame) = &studio.mesh_view else {
+        return;
+    };
+    let image = egui::ColorImage::from_rgba_unmultiplied(
+        [frame.width as usize, frame.height as usize],
+        &frame.rgba,
+    );
+    studio.mesh_texture = Some(ctx.load_texture("mesh-view", image, egui::TextureOptions::NEAREST));
+}
+
 fn intent(ui: &mut egui::Ui, studio: &mut Studio) {
     let title = match studio.kind {
         IntentKind::Ask => "Ask",
@@ -604,7 +618,25 @@ fn intent(ui: &mut egui::Ui, studio: &mut Studio) {
     );
     let dock = Rect::from_min_max(pos2(full.left(), split), full.right_bottom());
 
+    ensure_mesh_texture(ui.ctx(), studio);
     ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+        if let Some(handle) = &studio.mesh_texture {
+            let (frame_w, frame_h) = studio
+                .mesh_view
+                .as_ref()
+                .map(|frame| (frame.width as f32, frame.height as f32))
+                .unwrap_or((1.0, 1.0));
+            ui.label(RichText::new("View").size(12.0).color(MUTED));
+            ui.add_space(4.0);
+            let width = ui.available_width();
+            let height = (width * frame_h / frame_w).min(ui.available_height() * 0.62);
+            ui.add(
+                egui::Image::new(handle)
+                    .fit_to_exact_size(vec2(width, height.max(32.0)))
+                    .corner_radius(RADIUS as u8),
+            );
+            ui.add_space(12.0);
+        }
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
