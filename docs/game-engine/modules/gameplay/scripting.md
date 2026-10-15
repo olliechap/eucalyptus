@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** A reload generation that keeps an ECS snapshot string, and a visual-script runtime of gates and numbers.
+**Done.** Visual-script gates and numbers. `ScriptHost` loads a gameplay cdylib that exports `mer_game_version` and reloads it while an ECS RON snapshot is restored.
 
-**Still to do.** Swapping a real dynamic library, and WASM.
+**Still to do.** WASM, type migration across a real game crate, and the under-2s reload on the P1 game.
 
 ## Purpose and scope
 

@@ -7,6 +7,10 @@ publish.workspace = true
 
 [dependencies]
 mer_ecs = { workspace = true }
+mer_platform = { workspace = true }
+
+[dev-dependencies]
+serde = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

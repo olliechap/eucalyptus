@@ -1,12 +1,30 @@
-//! Hot-reload generation that keeps an ECS snapshot, plus a visual-script runtime.
-//! Swapping a real dynamic library is still to do. The snapshot string is preserved.
+//! Hot reload of a gameplay dynamic library, with the ECS snapshot kept across the swap.
+//!
+//! Visual-script gates stay here. WASM is not in this tree.
 
 #![forbid(unsafe_code)]
 
-#[derive(Clone, Debug, Default)]
+use std::path::Path;
+
+use mer_ecs::World;
+use mer_platform::DynLib;
+
 pub struct ScriptHost {
     generation: u64,
     preserved: Option<String>,
+    loaded_version: Option<u32>,
+    loaded: Option<DynLib>,
+}
+
+impl Default for ScriptHost {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            preserved: None,
+            loaded_version: None,
+            loaded: None,
+        }
+    }
 }
 
 impl ScriptHost {
@@ -30,6 +48,37 @@ impl ScriptHost {
     pub fn preserved(&self) -> Option<&str> {
         self.preserved.as_deref()
     }
+
+    pub fn loaded_version(&self) -> Option<u32> {
+        self.loaded_version
+    }
+
+    /// Load a gameplay cdylib that exports `mer_game_version() -> u32`.
+    pub fn load_game(&mut self, path: &Path) -> Result<u32, String> {
+        let lib = DynLib::open(path).map_err(|err| err.to_string())?;
+        let version = lib
+            .symbol_u32(b"mer_game_version")
+            .map_err(|err| err.to_string())?;
+        self.loaded = Some(lib);
+        self.loaded_version = Some(version);
+        self.generation = self.generation.saturating_add(1);
+        Ok(version)
+    }
+
+    /// Snapshot the world, swap the library, then restore the snapshot.
+    pub fn reload_preserving(&mut self, path: &Path, world: &mut World) -> Result<u32, String> {
+        let snap = world.snapshot_ron().map_err(|err| err.to_string())?;
+        self.capture(&snap);
+        self.loaded = None;
+        let version = self.load_game(path)?;
+        world.restore_ron(&snap).map_err(|err| err.to_string())?;
+        Ok(version)
+    }
+}
+
+pub trait GamePlugin {
+    fn name(&self) -> &'static str;
+    fn version(&self) -> u32;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,7 +110,12 @@ impl VisualScript {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mer_ecs::{World, WorldDesc};
+    use mer_ecs::{Component, WorldDesc};
+    use std::process::Command;
+
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Hit(i32);
+    impl Component for Hit {}
 
     #[test]
     fn reload_keeps_the_snapshot_and_gates_block_numbers() {
@@ -92,5 +146,65 @@ mod tests {
             ],
         };
         assert_eq!(script.eval(), vec![("speed".into(), 4.0)]);
+    }
+
+    #[test]
+    fn hot_reload_swaps_the_dylib_and_keeps_ecs_state() {
+        let dir = std::env::temp_dir().join(format!("eucalyptus-script-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let v1 = dir.join("game_v1.rs");
+        let v2 = dir.join("game_v2.rs");
+        std::fs::write(
+            &v1,
+            "#[no_mangle]\npub extern \"C\" fn mer_game_version() -> u32 { 1 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &v2,
+            "#[no_mangle]\npub extern \"C\" fn mer_game_version() -> u32 { 2 }\n",
+        )
+        .unwrap();
+        let lib1 = dir.join("libgame_v1.so");
+        let lib2 = dir.join("libgame_v2.so");
+        compile_cdylib(&v1, &lib1);
+        compile_cdylib(&v2, &lib2);
+
+        let mut world = World::new(WorldDesc::default());
+        world.register_reflected::<Hit>("Hit");
+        let entity = world.spawn();
+        world.insert(entity, Hit(7)).unwrap();
+        let mut host = ScriptHost::new();
+        assert_eq!(host.load_game(&lib1).unwrap(), 1);
+        assert_eq!(host.loaded_version(), Some(1));
+        assert_eq!(host.reload_preserving(&lib2, &mut world).unwrap(), 2);
+        assert_eq!(host.loaded_version(), Some(2));
+        assert_eq!(host.generation(), 2);
+        assert!(host.preserved().unwrap().contains("Hit"));
+        assert_eq!(world.get::<Hit>(entity).copied(), Some(Hit(7)));
+        struct Plug;
+        impl GamePlugin for Plug {
+            fn name(&self) -> &'static str {
+                "game"
+            }
+            fn version(&self) -> u32 {
+                2
+            }
+        }
+        let plug = Plug;
+        assert_eq!(plug.name(), "game");
+        assert_eq!(plug.version(), host.loaded_version().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn compile_cdylib(src: &Path, out: &Path) {
+        let status = Command::new("rustc")
+            .arg("--crate-type")
+            .arg("cdylib")
+            .arg("-o")
+            .arg(out)
+            .arg(src)
+            .status()
+            .expect("rustc");
+        assert!(status.success(), "rustc cdylib failed");
     }
 }

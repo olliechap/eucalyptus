@@ -1,6 +1,9 @@
 use mer_agents::{IntentKind, Orchestrator, StubTurn};
 use mer_diagnostics::init_tracing;
+use mer_ecs::{SystemDesc, World, WorldDesc};
 use mer_kernel::{App, AppDesc, AppMode};
+
+use crate::session::{CvarPanel, Inspector, Launcher, PieSession};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarSection {
@@ -28,6 +31,15 @@ pub struct Studio {
     pub latest: Option<StubTurn>,
     pub agents: Orchestrator,
     pub kernel_ticks: u64,
+    pub launcher: Launcher,
+    pub inspector: Inspector,
+    pub cvars: CvarPanel,
+    pub pie: PieSession,
+    pub system_graph: String,
+    pub system_names: Vec<String>,
+    pub system_conflicts: Vec<String>,
+    demo_entity: u64,
+    ecs: World,
 }
 
 impl Studio {
@@ -40,6 +52,43 @@ impl Studio {
         })
         .expect("kernel app");
         app.step_frames(1, 1.0 / 120.0);
+        let mut ecs = World::new(WorldDesc::default());
+        let demo = ecs.spawn();
+        ecs.add_system_with(
+            SystemDesc {
+                name: "simulate",
+                reads: &[],
+                writes: &["Visible"],
+            },
+            |_| {},
+        );
+        ecs.add_system_with(
+            SystemDesc {
+                name: "draw",
+                reads: &["Visible"],
+                writes: &[],
+            },
+            |_| {},
+        );
+        ecs.set_executor(mer_ecs::ExecutorMode::Parallel);
+        let system_names: Vec<String> = ecs.system_names().map(str::to_string).collect();
+        let system_graph = ecs.system_graph_json();
+        let system_conflicts = ecs
+            .conflicts()
+            .into_iter()
+            .map(|(left, right)| format!("{left} × {right}"))
+            .collect();
+        let mut launcher = Launcher {
+            projects: vec!["Eucalyptus".into()],
+            selected: None,
+        };
+        launcher.select(0);
+        let inspector = Inspector {
+            entity_bits: Some(demo.to_bits()),
+            components: vec!["Visible".into()],
+        };
+        let mut cvars = CvarPanel::default();
+        cvars.set("tick.rate", "120");
         Self {
             kind: IntentKind::Ask,
             draft: String::new(),
@@ -52,7 +101,27 @@ impl Studio {
             latest: None,
             agents: Orchestrator::new(),
             kernel_ticks: app.clock().tick().0,
+            launcher,
+            inspector,
+            cvars,
+            pie: PieSession::default(),
+            system_graph,
+            system_names,
+            system_conflicts,
+            demo_entity: demo.to_bits(),
+            ecs,
         }
+    }
+
+    pub fn step_pie(&mut self) {
+        if !self.pie.running {
+            return;
+        }
+        self.ecs.run_schedule();
+        self.pie.step(1);
+        self.inspector.entity_bits = Some(self.demo_entity);
+        self.system_names = self.ecs.system_names().map(str::to_string).collect();
+        self.system_graph = self.ecs.system_graph_json();
     }
 
     pub fn toggle_sidebar(&mut self) {
@@ -142,5 +211,29 @@ mod tests {
         studio.close_map();
         assert!(!studio.map_open);
         assert!(studio.selected_module.is_none());
+    }
+
+    #[test]
+    fn project_shell_lists_launcher_inspector_cvars_and_the_system_graph() {
+        let mut studio = Studio::new();
+        assert_eq!(studio.launcher.projects, vec!["Eucalyptus".to_string()]);
+        assert_eq!(studio.launcher.selected, Some(0));
+        assert!(studio.inspector.entity_bits.is_some());
+        assert_eq!(studio.inspector.components, vec!["Visible".to_string()]);
+        assert_eq!(studio.cvars.rows, vec![("tick.rate".into(), "120".into())]);
+        assert!(!studio.pie.running);
+        assert_eq!(
+            studio.system_names,
+            vec!["simulate".to_string(), "draw".to_string()]
+        );
+        assert!(studio.system_graph.contains("simulate"));
+        assert!(studio.system_graph.contains("draw"));
+        assert_eq!(studio.system_conflicts, vec!["simulate × draw".to_string()]);
+        studio.pie.start();
+        studio.step_pie();
+        assert_eq!(studio.pie.ticks, 1);
+        studio.pie.stop();
+        studio.step_pie();
+        assert_eq!(studio.pie.ticks, 1);
     }
 }

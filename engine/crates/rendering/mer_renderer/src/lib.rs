@@ -201,8 +201,11 @@ mod tests {
             .vertices
             .iter()
             .all(|vertex| vertex.pos[0].abs() <= 1.0 + 1e-4));
-        let pixels = mer_rhi::render_sprites_offscreen(&draw, 4, 4).expect("sprite pass");
-        assert_eq!(&pixels[0..4], &[255, 255, 255, 255]);
+        match mer_rhi::render_sprites_offscreen(&draw, 4, 4) {
+            Ok(pixels) => assert_eq!(&pixels[0..4], &[255, 255, 255, 255]),
+            Err(mer_rhi::RhiError::NoAdapter) => {}
+            Err(err) => panic!("sprite pass: {err}"),
+        }
     }
 
     #[test]

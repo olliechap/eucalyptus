@@ -37,6 +37,15 @@ impl HeadlessSession {
         self.world.alive_count()
     }
 
+    pub fn ecs_add_system(&mut self, name: &'static str) {
+        self.world.add_system(name, |_| {});
+    }
+
+    /// System graph and conflict report. No Tracy or ECS storage type leaves this crate.
+    pub fn ecs_agent_surface(&self) -> String {
+        self.world.agent_surface()
+    }
+
     pub fn capture_frame(&mut self, width: u32, height: u32, rgba: &[u8]) {
         self.width = width;
         self.height = height;
@@ -124,5 +133,9 @@ mod tests {
         session.run_pie(4);
         assert_eq!(session.metric("pie.ticks"), 4);
         assert_eq!(session.ecs_alive(), 2);
+        session.ecs_add_system("draw");
+        let surface = session.ecs_agent_surface();
+        assert!(surface.contains("draw"));
+        assert!(surface.contains("\"alive\":2"));
     }
 }

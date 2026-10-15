@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** The studio window (sidebar, module map, Ask/Task, result log), plus launcher, inspector, cvar, PIE, and undo models.
+**Done.** The studio window (sidebar, module map, Ask/Task assistant, output log). The project section shows the launcher, entity inspector, cvars, PIE, and the ECS system graph. The window title is Eucalyptus. Undo remains a model.
 
-**Still to do.** Docking in the window, a content browser view, and project templates. The agent pane still does not call a model.
+**Still to do.** Docking in the window, a content browser view, and project templates. The assistant pane still does not call a model.
 
 ## Purpose and scope
 

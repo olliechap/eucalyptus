@@ -57,8 +57,7 @@ pub fn show(ui: &mut egui::Ui, studio: &mut Studio) {
                 if panel_button(ui, "Toggle sidebar (Ctrl+B)", false).clicked() {
                     studio.toggle_sidebar();
                 }
-                ui.label(RichText::new("Meridian").size(16.0).strong().color(TEXT));
-                ui.label(RichText::new("Studio").size(14.0).color(MUTED));
+                ui.label(RichText::new("Eucalyptus").size(16.0).strong().color(TEXT));
                 ui.add_space(PAD);
                 ui.label(RichText::new("Workspace").size(12.0).color(DIM));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -75,7 +74,7 @@ pub fn show(ui: &mut egui::Ui, studio: &mut Studio) {
             ui.horizontal_centered(|ui| {
                 ui.add_space(CONTENT);
                 let side = if studio.sidebar_tucked { "tucked" } else { "open" };
-                let right_name = if studio.map_open { "detail" } else { "results" };
+                let right_name = if studio.map_open { "detail" } else { "output" };
                 let right = if studio.right_open { "open" } else { "hidden" };
                 ui.label(
                     RichText::new(format!(
@@ -335,7 +334,7 @@ fn paint_menu_state(ui: &egui::Ui, rect: Rect, response: &egui::Response, active
 }
 
 fn right_rail(ui: &mut egui::Ui, studio: &mut Studio) {
-    let name = if studio.map_open { "Detail" } else { "Results" };
+    let name = if studio.map_open { "Detail" } else { "Output" };
     let tip = format!("Show {name} (Ctrl+J)");
     ui.add_space(PAD);
     let inset = ((ui.available_width() - ROW_H) * 0.5).max(0.0);
@@ -406,13 +405,9 @@ fn sidebar(ui: &mut egui::Ui, studio: &mut Studio) {
     });
 }
 
-fn sidebar_section(ui: &mut egui::Ui, studio: &Studio) {
+fn sidebar_section(ui: &mut egui::Ui, studio: &mut Studio) {
     match studio.section {
-        SidebarSection::Project => empty_state(
-            ui,
-            "No project open",
-            "This is the studio shell. A game is not loaded. Use Ask or Task in the middle pane.",
-        ),
+        SidebarSection::Project => project_shell(ui, studio),
         SidebarSection::Log => {
             if studio.log.is_empty() {
                 empty_state(
@@ -521,6 +516,68 @@ fn info_button(ui: &mut egui::Ui, studio: &mut Studio) {
     });
 }
 
+fn project_shell(ui: &mut egui::Ui, studio: &mut Studio) {
+    ui.label(RichText::new("Launcher").size(12.0).color(MUTED));
+    for index in 0..studio.launcher.projects.len() {
+        let name = studio.launcher.projects[index].clone();
+        let on = studio.launcher.selected == Some(index);
+        if ui.selectable_label(on, name).clicked() {
+            studio.launcher.select(index);
+        }
+    }
+    ui.add_space(8.0);
+    ui.label(RichText::new("Inspector").size(12.0).color(MUTED));
+    let bits = studio
+        .inspector
+        .entity_bits
+        .map(|bits| format!("{bits}"))
+        .unwrap_or_else(|| "none".into());
+    ui.label(
+        RichText::new(format!("Entity {bits}"))
+            .size(13.0)
+            .color(TEXT),
+    );
+    for component in &studio.inspector.components {
+        ui.label(RichText::new(component).size(13.0).color(TEXT));
+    }
+    ui.add_space(8.0);
+    ui.label(RichText::new("Cvars").size(12.0).color(MUTED));
+    for (name, value) in &studio.cvars.rows {
+        ui.label(
+            RichText::new(format!("{name}  {value}"))
+                .size(13.0)
+                .color(TEXT),
+        );
+    }
+    ui.add_space(8.0);
+    ui.label(RichText::new("PIE").size(12.0).color(MUTED));
+    let pie = if studio.pie.running {
+        format!("running · {} ticks", studio.pie.ticks)
+    } else {
+        format!("stopped · {} ticks", studio.pie.ticks)
+    };
+    ui.label(RichText::new(pie).size(13.0).color(TEXT));
+    let play = if studio.pie.running { "Stop" } else { "Play" };
+    if ui.selectable_label(studio.pie.running, play).clicked() {
+        if studio.pie.running {
+            studio.pie.stop();
+        } else {
+            studio.pie.start();
+        }
+    }
+    if ui.selectable_label(false, "Step").clicked() {
+        studio.step_pie();
+    }
+    ui.add_space(8.0);
+    ui.label(RichText::new("Systems").size(12.0).color(MUTED));
+    for name in &studio.system_names {
+        ui.label(RichText::new(name).size(13.0).color(TEXT));
+    }
+    for conflict in &studio.system_conflicts {
+        ui.label(RichText::new(conflict).size(12.0).color(MUTED));
+    }
+}
+
 fn empty_state(ui: &mut egui::Ui, title: &str, body: &str) {
     ui.label(RichText::new(title).size(14.0).color(TEXT));
     ui.add_space(4.0);
@@ -532,11 +589,7 @@ fn intent(ui: &mut egui::Ui, studio: &mut Studio) {
         IntentKind::Ask => "Ask",
         IntentKind::Task => "Task",
     };
-    let meta = if studio.latest.is_some() {
-        "Done"
-    } else {
-        "Idle"
-    };
+    let meta = "Assistant";
     pane_header(ui, title, meta);
 
     let full = ui.available_rect_before_wrap();
@@ -688,7 +741,7 @@ fn primary_button(ui: &mut egui::Ui, label: &str, ready: bool) -> egui::Response
 
 fn results(ui: &mut egui::Ui, studio: &mut Studio) {
     let meta = if studio.log.is_empty() { "Empty" } else { "" };
-    if pane_header_bar(ui, "Results", meta, Some("Hide results (Ctrl+J)")) {
+    if pane_header_bar(ui, "Output", meta, Some("Hide output (Ctrl+J)")) {
         studio.toggle_right();
     }
     let area = content_rect(ui);
@@ -696,7 +749,7 @@ fn results(ui: &mut egui::Ui, studio: &mut Studio) {
         if studio.log.is_empty() {
             empty_state(
                 ui,
-                "No results yet",
+                "Output log",
                 "Write a prompt in the middle pane and press Send. The prompt and the stub reply will show up here.",
             );
             return;

@@ -24,9 +24,9 @@
 
 ## Implementation status
 
-**Done.** Generational entities, columns, resources, schedules, deferred commands, change ticks, access conflicts, RON entity and column snapshots, and `map_parallel` on kernel chunks.
+**Done.** Archetype tables (16 KB chunks, 64-byte alignment, add/remove edges), sparse sets, generational entities with lock-free id reservation, resources, change ticks, deferred commands, double-buffered events, the seven schedules, deterministic and parallel plans on kernel jobs, `ChildOf` cascade, RON snapshots and an uncompressed `MSNP` binary snapshot, the system graph in the studio and on `World::agent_surface`, loom on reservation, and the unit, property, schedule, and snapshot tests named in the definition of done.
 
-**Still to do.** The definition of done is not met: archetype storage, the 19 build items, Miri, loom, perf benches, and a system graph in the studio.
+**Still to do.** The arcade game. Miri has not been run. Hard-limit benches are ignored and are not proven on the console-baseline machine. Parallel waves do not overlap `&mut World`. The binary snapshot is uncompressed RON because the zstd licence is not chosen. Typed query parameters, per-job command buffers, and `Relation<R>` are still the function-shaped API above.
 
 ## Purpose and scope
 

@@ -87,7 +87,7 @@ A game plugin can call the rows above from `engine/`. The studio module map show
 - **Telemetry crash-rate.** `mer_telemetry` writes a local report with symbol names. It does not compute a crash rate and it does not upload.
 - **Player-ship.** There is no release channel.
 
-ECS commands, change ticks, RON snapshots, and ordered job chunks are callable. The ECS definition of done (archetype storage, Miri, loom, perf benches, a system graph in the studio) is not met, so that node stays a stub. Diagnostics records local zones; the Tracy client is not linked. zstd, OpenUSD, and DirectStorage are not dependencies, and their licences are not chosen.
+ECS archetypes, sparse sets, schedules, snapshots, and the system graph are callable. Diagnostics links the Tracy client behind `ProfilerHooks` and writes `trace.json`. Scripting can swap a gameplay cdylib and keep an ECS snapshot. The studio project section shows the launcher, inspector, cvars, PIE, and that graph. Miri has not been run, and the ECS hard-limit benches stay ignored. zstd, OpenUSD, and DirectStorage are not dependencies, and their licences are not chosen.
 
 Modules not listed are not needed in P1.
 
