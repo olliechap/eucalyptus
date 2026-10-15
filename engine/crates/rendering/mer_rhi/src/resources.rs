@@ -137,12 +137,17 @@ fn fs() -> @location(0) vec4<f32> {
 
     #[test]
     fn headless_buffer_texture_and_pipeline() {
-        let gpu = GpuResources::headless().expect("adapter");
-        let buffer = gpu.create_buffer("bytes", 16).unwrap();
-        assert_eq!(buffer.size, 16);
-        let texture = gpu.create_texture("color", 2, 2).unwrap();
-        assert_eq!((texture.width, texture.height), (2, 2));
-        let pipeline = gpu.create_pipeline("solid", SHADER).unwrap();
-        assert_eq!(pipeline.label, "solid");
+        match GpuResources::headless() {
+            Ok(gpu) => {
+                let buffer = gpu.create_buffer("bytes", 16).unwrap();
+                assert_eq!(buffer.size, 16);
+                let texture = gpu.create_texture("color", 2, 2).unwrap();
+                assert_eq!((texture.width, texture.height), (2, 2));
+                let pipeline = gpu.create_pipeline("solid", SHADER).unwrap();
+                assert_eq!(pipeline.label, "solid");
+            }
+            Err(crate::RhiError::NoAdapter) => {}
+            Err(err) => panic!("adapter: {err}"),
+        }
     }
 }
