@@ -22,6 +22,15 @@ pub use module_map::{edges, modules, Layer, Module, Progress};
 pub use session::{CvarPanel, Inspector, Launcher, PieSession, Project, UndoStack};
 pub use studio::{LogLine, Studio};
 
+/// The studio window: title and logical size.
+pub fn studio_window() -> mer_platform::WindowDesc {
+    mer_platform::WindowDesc {
+        title: "Eucalyptus".to_string(),
+        width: 1280,
+        height: 800,
+    }
+}
+
 /// Draw one studio frame into the root [`egui::Ui`] from `Context::run_ui`.
 pub fn show(ui: &mut egui::Ui, studio: &mut Studio) {
     ui::show(ui, studio);

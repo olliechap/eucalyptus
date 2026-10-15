@@ -219,7 +219,8 @@ pub fn unpack_mpak(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, IoError> {
     }
     let count = u32::from_le_bytes(bytes[4..8].try_into().expect("4")) as usize;
     let mut at = 8;
-    let mut files = Vec::with_capacity(count);
+    // Each entry takes at least eight bytes, so an untrusted count cannot over-allocate.
+    let mut files = Vec::with_capacity(count.min((bytes.len() - at) / 8));
     for _ in 0..count {
         let name_len = read_u32(bytes, &mut at)?;
         let name = read_slice(bytes, &mut at, name_len as usize)?;
@@ -293,6 +294,13 @@ fn join_under(root: &Path, path: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hostile_package_count_errors_without_allocating() {
+        let mut bytes = b"MPAK".to_vec();
+        bytes.extend(u32::MAX.to_le_bytes());
+        assert!(unpack_mpak(&bytes).is_err());
+    }
 
     #[test]
     fn higher_priority_mount_wins_and_read_is_synchronous() {

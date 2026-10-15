@@ -1,14 +1,16 @@
-//! Milestone 1 slice of `mer_kernel`: a small job pool, a fixed tick clock, plugins, and frame stepping.
+//! Milestone 1 slice of `mer_kernel`: a priority job pool, a fixed tick clock, plugins, and a
+//! frame loop that runs phase callbacks.
 //!
-//! Diagnostics hooks are a trait defined here. `mer_diagnostics` implements the dependency the
-//! other way, so this crate does not depend on it.
+//! This crate does not depend on `mer_diagnostics`. Diagnostics depends on the kernel instead.
 
 #![forbid(unsafe_code)]
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use mer_memory::MemTag;
 use thiserror::Error;
@@ -32,89 +34,153 @@ pub struct JobDesc {
 pub struct JobStats {
     pub submitted: u64,
     pub completed: u64,
+    pub panicked: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Status {
+    Pending,
+    Done,
+    Panicked,
+}
+
+struct Completion {
+    name: &'static str,
+    status: Mutex<Status>,
+    cv: Condvar,
+}
+
+impl Completion {
+    fn status(&self) -> Status {
+        *lock(&self.status)
+    }
+
+    fn finish(&self, status: Status) {
+        *lock(&self.status) = status;
+        self.cv.notify_all();
+    }
+}
+
+/// Completion handle for one job.
+#[derive(Clone)]
 pub struct JobHandle {
-    done: Arc<AtomicBool>,
+    completion: Arc<Completion>,
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for JobHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobHandle")
+            .field("name", &self.completion.name)
+            .field("status", &self.completion.status())
+            .finish()
+    }
 }
 
 impl JobHandle {
     pub fn is_done(&self) -> bool {
-        self.done.load(Ordering::Acquire)
+        self.completion.status() != Status::Pending
     }
 
+    pub fn panicked(&self) -> bool {
+        self.completion.status() == Status::Panicked
+    }
+
+    /// Block until the job ends. While it waits, this thread runs queued jobs, so a job that
+    /// waits on another job cannot starve the pool.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the job panicked. The worker that ran it survives.
     pub fn wait(&self) {
-        while !self.is_done() {
-            std::thread::yield_now();
-        }
-    }
-}
-
-enum Message {
-    Job {
-        job: Box<dyn FnOnce() + Send>,
-        done: Arc<AtomicBool>,
-    },
-    Shutdown,
-}
-
-struct JobQueue {
-    jobs: Mutex<VecDeque<Message>>,
-    cv: Condvar,
-}
-
-impl JobQueue {
-    fn push(&self, message: Message) {
-        self.jobs.lock().expect("job queue").push_back(message);
-        self.cv.notify_one();
-    }
-
-    fn pop(&self) -> Message {
-        let mut jobs = self.jobs.lock().expect("job queue");
         loop {
-            if let Some(message) = jobs.pop_front() {
-                return message;
+            match self.completion.status() {
+                Status::Done => return,
+                Status::Panicked => panic!("job `{}` panicked", self.completion.name),
+                Status::Pending => {}
             }
-            jobs = self.cv.wait(jobs).expect("job queue");
+            // Bind first so the queue lock is released before the job runs.
+            let job = lock(&self.shared.queue).pop();
+            if let Some(job) = job {
+                job.run(&self.shared);
+                continue;
+            }
+            let status = lock(&self.completion.status);
+            if *status == Status::Pending {
+                // Short timeout: new queued work does not signal this condvar.
+                let _ = self
+                    .completion
+                    .cv
+                    .wait_timeout(status, Duration::from_micros(200));
+            }
         }
     }
 }
 
-pub struct JobSystem {
-    queue: Option<Arc<JobQueue>>,
-    workers: Vec<JoinHandle<()>>,
+struct Job {
+    run: Box<dyn FnOnce() + Send>,
+    completion: Arc<Completion>,
+}
+
+impl Job {
+    fn run(self, shared: &Shared) {
+        let status = match catch_unwind(AssertUnwindSafe(self.run)) {
+            Ok(()) => Status::Done,
+            Err(_) => {
+                shared.panicked.fetch_add(1, Ordering::Relaxed);
+                Status::Panicked
+            }
+        };
+        shared.completed.fetch_add(1, Ordering::Relaxed);
+        self.completion.finish(status);
+    }
+}
+
+/// One FIFO lane per [`TaskPriority`]. Workers always take from the most urgent lane first.
+#[derive(Default)]
+struct Queue {
+    lanes: [VecDeque<Job>; 4],
+    shutdown: bool,
+}
+
+impl Queue {
+    fn pop(&mut self) -> Option<Job> {
+        self.lanes.iter_mut().find_map(VecDeque::pop_front)
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    queue: Mutex<Queue>,
+    work: Condvar,
     submitted: AtomicU64,
-    completed: Arc<AtomicU64>,
+    completed: AtomicU64,
+    panicked: AtomicU64,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A fixed pool of worker threads. With zero workers every job runs inline on the caller.
+pub struct JobSystem {
+    shared: Arc<Shared>,
+    workers: Vec<JoinHandle<()>>,
 }
 
 impl JobSystem {
     pub fn new(workers: usize) -> Self {
-        if workers == 0 {
-            return Self {
-                queue: None,
-                workers: Vec::new(),
-                submitted: AtomicU64::new(0),
-                completed: Arc::new(AtomicU64::new(0)),
-            };
-        }
-        let queue = Arc::new(JobQueue {
-            jobs: Mutex::new(VecDeque::new()),
-            cv: Condvar::new(),
-        });
-        let completed = Arc::new(AtomicU64::new(0));
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            let queue = Arc::clone(&queue);
-            let completed = Arc::clone(&completed);
-            handles.push(std::thread::spawn(move || worker_loop(queue, completed)));
-        }
-        Self {
-            queue: Some(queue),
-            workers: handles,
-            submitted: AtomicU64::new(0),
-            completed,
-        }
+        let shared = Arc::new(Shared::default());
+        let workers = (0..workers)
+            .map(|index| {
+                let shared = Arc::clone(&shared);
+                std::thread::Builder::new()
+                    .name(format!("mer-worker-{index}"))
+                    .spawn(move || worker_loop(&shared))
+                    .expect("spawn job worker")
+            })
+            .collect();
+        Self { shared, workers }
     }
 
     pub fn worker_count(&self) -> usize {
@@ -122,26 +188,33 @@ impl JobSystem {
     }
 
     pub fn spawn(&self, desc: JobDesc, job: impl FnOnce() + Send + 'static) -> JobHandle {
-        let _ = desc;
-        self.submitted.fetch_add(1, Ordering::Relaxed);
-        let done = Arc::new(AtomicBool::new(false));
-        if self.queue.is_none() {
-            job();
-            done.store(true, Ordering::Release);
-            self.completed.fetch_add(1, Ordering::Relaxed);
-            return JobHandle { done };
-        }
-        self.queue.as_ref().expect("pool").push(Message::Job {
-            job: Box::new(job),
-            done: Arc::clone(&done),
+        self.shared.submitted.fetch_add(1, Ordering::Relaxed);
+        let completion = Arc::new(Completion {
+            name: desc.name,
+            status: Mutex::new(Status::Pending),
+            cv: Condvar::new(),
         });
-        JobHandle { done }
+        let job = Job {
+            run: Box::new(job),
+            completion: Arc::clone(&completion),
+        };
+        if self.workers.is_empty() {
+            job.run(&self.shared);
+        } else {
+            lock(&self.shared.queue).lanes[desc.priority as usize].push_back(job);
+            self.shared.work.notify_one();
+        }
+        JobHandle {
+            completion,
+            shared: Arc::clone(&self.shared),
+        }
     }
 
     pub fn stats(&self) -> JobStats {
         JobStats {
-            submitted: self.submitted.load(Ordering::Relaxed),
-            completed: self.completed.load(Ordering::Relaxed),
+            submitted: self.shared.submitted.load(Ordering::Relaxed),
+            completed: self.shared.completed.load(Ordering::Relaxed),
+            panicked: self.shared.panicked.load(Ordering::Relaxed),
         }
     }
 
@@ -165,57 +238,71 @@ impl JobSystem {
             let take = chunk.min(items.len());
             parts.push(items.drain(..take).collect::<Vec<_>>());
         }
-        let f = Arc::new(f);
         if deterministic || self.workers.is_empty() {
-            return parts.into_iter().flat_map(|part| f(part)).collect();
+            return parts.into_iter().flat_map(f).collect();
         }
-        let mut slots_vec = Vec::with_capacity(parts.len());
-        slots_vec.resize_with(parts.len(), || None);
-        let slots = Arc::new(Mutex::new(slots_vec));
-        let mut handles = Vec::new();
-        for (index, part) in parts.into_iter().enumerate() {
-            let f = Arc::clone(&f);
-            let slots = Arc::clone(&slots);
-            handles.push(self.spawn(
-                JobDesc {
-                    name: "for_each_chunk",
-                    priority: TaskPriority::Normal,
-                    tag: MemTag::Kernel,
-                },
-                move || {
-                    let value = f(part);
-                    slots.lock().expect("chunk")[index] = Some(value);
-                },
-            ));
-        }
-        for handle in handles {
+        let f = Arc::new(f);
+        let slots = Arc::new(Mutex::new(
+            std::iter::repeat_with(|| None)
+                .take(parts.len())
+                .collect::<Vec<Option<Vec<R>>>>(),
+        ));
+        let handles: Vec<JobHandle> = parts
+            .into_iter()
+            .enumerate()
+            .map(|(index, part)| {
+                let f = Arc::clone(&f);
+                let slots = Arc::clone(&slots);
+                self.spawn(
+                    JobDesc {
+                        name: "mer.kernel.for_each_chunk",
+                        priority: TaskPriority::Normal,
+                        tag: MemTag::Kernel,
+                    },
+                    move || {
+                        let value = f(part);
+                        lock(&slots)[index] = Some(value);
+                    },
+                )
+            })
+            .collect();
+        for handle in &handles {
             handle.wait();
         }
-        let mut guard = slots.lock().expect("chunk");
-        guard.drain(..).flatten().flatten().collect()
+        let mut slots = lock(&slots);
+        slots.drain(..).flatten().flatten().collect()
     }
 }
 
-fn worker_loop(queue: Arc<JobQueue>, completed: Arc<AtomicU64>) {
+fn worker_loop(shared: &Shared) {
     loop {
-        match queue.pop() {
-            Message::Job { job, done } => {
-                job();
-                done.store(true, Ordering::Release);
-                completed.fetch_add(1, Ordering::Relaxed);
+        let job = {
+            let mut queue = lock(&shared.queue);
+            loop {
+                if let Some(job) = queue.pop() {
+                    break Some(job);
+                }
+                if queue.shutdown {
+                    break None;
+                }
+                queue = shared
+                    .work
+                    .wait(queue)
+                    .unwrap_or_else(PoisonError::into_inner);
             }
-            Message::Shutdown => break,
+        };
+        match job {
+            Some(job) => job.run(shared),
+            None => return,
         }
     }
 }
 
 impl Drop for JobSystem {
+    /// Finishes every queued job, then joins the workers.
     fn drop(&mut self) {
-        if let Some(queue) = self.queue.take() {
-            for _ in &self.workers {
-                queue.push(Message::Shutdown);
-            }
-        }
+        lock(&self.shared.queue).shutdown = true;
+        self.shared.work.notify_all();
         for handle in self.workers.drain(..) {
             let _ = handle.join();
         }
@@ -225,6 +312,10 @@ impl Drop for JobSystem {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Tick(pub u64);
 
+/// The most fixed ticks one [`TickClock::advance`] call produces. Time beyond this is dropped,
+/// so a long stall (a breakpoint, a slow load) cannot snowball into ever longer catch-up frames.
+pub const MAX_TICKS_PER_ADVANCE: u32 = 8;
+
 #[derive(Clone, Debug)]
 pub struct TickClock {
     rate: u32,
@@ -232,19 +323,19 @@ pub struct TickClock {
     accumulator: f64,
     alpha: f32,
     time_scale: f64,
+    dropped: u64,
 }
 
 impl TickClock {
     pub fn new(hz: u32) -> Result<Self, KernelError> {
-        if !(10..=240).contains(&hz) {
-            return Err(KernelError::BadTickRate(hz));
-        }
+        check_rate(hz)?;
         Ok(Self {
             rate: hz,
             tick: 0,
             accumulator: 0.0,
             alpha: 0.0,
             time_scale: 1.0,
+            dropped: 0,
         })
     }
 
@@ -260,6 +351,7 @@ impl TickClock {
         self.time_scale / f64::from(self.rate)
     }
 
+    /// Render interpolation factor between the last two ticks, in `[0, 1)`.
     pub fn alpha(&self) -> f32 {
         self.alpha
     }
@@ -268,26 +360,52 @@ impl TickClock {
         self.time_scale
     }
 
+    /// Ticks skipped because a frame fell more than [`MAX_TICKS_PER_ADVANCE`] behind.
+    pub fn dropped_ticks(&self) -> u64 {
+        self.dropped
+    }
+
     pub fn set_tick_rate(&mut self, hz: u32) -> Result<(), KernelError> {
-        if !(10..=240).contains(&hz) {
-            return Err(KernelError::BadTickRate(hz));
-        }
+        check_rate(hz)?;
         self.rate = hz;
         Ok(())
     }
 
-    /// Advance simulation time. Returns how many fixed ticks elapsed, capped at 8 per call.
+    /// Advance by one frame of wall time. Returns how many fixed ticks elapsed.
     pub fn advance(&mut self, frame_dt: f64) -> u32 {
-        self.accumulator += frame_dt.max(0.0) * self.time_scale;
+        let dt = if frame_dt.is_finite() {
+            frame_dt.max(0.0)
+        } else {
+            0.0
+        };
+        self.accumulator += dt * self.time_scale;
         let step = 1.0 / f64::from(self.rate);
         let mut produced = 0;
-        while self.accumulator >= step && produced < 8 {
+        while self.accumulator >= step && produced < MAX_TICKS_PER_ADVANCE {
             self.accumulator -= step;
             self.tick += 1;
             produced += 1;
         }
+        if self.accumulator >= step {
+            self.dropped += (self.accumulator / step) as u64;
+            self.accumulator %= step;
+        }
         self.alpha = (self.accumulator / step) as f32;
         produced
+    }
+
+    /// Advance exactly one tick, leaving the accumulator alone. Used for headless stepping.
+    pub fn step(&mut self) -> Tick {
+        self.tick += 1;
+        Tick(self.tick)
+    }
+}
+
+fn check_rate(hz: u32) -> Result<(), KernelError> {
+    if (10..=240).contains(&hz) {
+        Ok(())
+    } else {
+        Err(KernelError::BadTickRate(hz))
     }
 }
 
@@ -335,7 +453,9 @@ pub struct FrameTime {
     pub dt: f64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// Frame phases in the order they run. `Tick` runs once per fixed tick the clock produced,
+/// so it can run zero or several times in one frame. Every other phase runs once per frame.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum FramePhase {
     PumpOs,
     InputSample,
@@ -344,53 +464,94 @@ pub enum FramePhase {
     Present,
 }
 
+impl FramePhase {
+    pub const ALL: [FramePhase; 5] = [
+        FramePhase::PumpOs,
+        FramePhase::InputSample,
+        FramePhase::Tick,
+        FramePhase::Extract,
+        FramePhase::Present,
+    ];
+}
+
 pub struct PhaseContext<'a> {
+    pub phase: FramePhase,
+    /// For `Tick`, the tick being simulated. For other phases, the latest tick.
+    pub tick: Tick,
     pub frame: &'a FrameTime,
     pub clock: &'a TickClock,
     pub ticks_this_frame: u32,
 }
 
+pub type PhaseFn = Box<dyn FnMut(&mut PhaseContext<'_>) + Send>;
+
+struct PhaseCallback {
+    phase: FramePhase,
+    order: i32,
+    name: &'static str,
+    run: PhaseFn,
+}
+
+/// Phase callbacks, kept sorted by phase then `order`. Equal keys keep insertion order.
+#[derive(Default)]
 pub struct FrameLoop {
-    callbacks: Vec<(FramePhase, i32, &'static str)>,
+    callbacks: Vec<PhaseCallback>,
     frame: u64,
+    ran: Vec<&'static str>,
 }
 
 impl FrameLoop {
     pub fn new() -> Self {
-        Self {
-            callbacks: Vec::new(),
-            frame: 0,
-        }
+        Self::default()
     }
 
-    pub fn add_phase_callback(&mut self, phase: FramePhase, order: i32, name: &'static str) {
-        self.callbacks.push((phase, order, name));
+    pub fn add_phase_callback(
+        &mut self,
+        phase: FramePhase,
+        order: i32,
+        name: &'static str,
+        run: impl FnMut(&mut PhaseContext<'_>) + Send + 'static,
+    ) {
+        self.callbacks.push(PhaseCallback {
+            phase,
+            order,
+            name,
+            run: Box::new(run),
+        });
         self.callbacks
-            .sort_by_key(|item| (phase_ord(item.0), item.1));
+            .sort_by_key(|callback| (callback.phase, callback.order));
     }
 
     pub fn frame(&self) -> u64 {
         self.frame
     }
 
-    pub fn callback_names(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.callbacks.iter().map(|item| item.2)
+    /// Registered callbacks in run order, as `(phase, name)`.
+    pub fn callbacks(&self) -> impl Iterator<Item = (FramePhase, &'static str)> + '_ {
+        self.callbacks
+            .iter()
+            .map(|callback| (callback.phase, callback.name))
     }
-}
 
-impl Default for FrameLoop {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-fn phase_ord(phase: FramePhase) -> u8 {
-    match phase {
-        FramePhase::PumpOs => 0,
-        FramePhase::InputSample => 1,
-        FramePhase::Tick => 2,
-        FramePhase::Extract => 3,
-        FramePhase::Present => 4,
+    fn run_phase(
+        &mut self,
+        phase: FramePhase,
+        tick: Tick,
+        frame: &FrameTime,
+        clock: &TickClock,
+        ticks: u32,
+    ) {
+        for callback in self.callbacks.iter_mut().filter(|c| c.phase == phase) {
+            let mut ctx = PhaseContext {
+                phase,
+                tick,
+                frame,
+                clock,
+                ticks_this_frame: ticks,
+            };
+            (callback.run)(&mut ctx);
+            self.ran.push(callback.name);
+        }
     }
 }
 
@@ -430,37 +591,33 @@ pub struct App {
     clock: TickClock,
     frames: FrameLoop,
     plugins: Vec<&'static str>,
-    phase_log: Vec<&'static str>,
 }
 
 impl App {
     pub fn new(desc: AppDesc) -> Result<Self, KernelError> {
-        let workers = desc.workers.unwrap_or(0);
-        let _peers = (
-            mer_platform::platform_tag(),
-            mer_reflect::json_schema("Tick", &[]),
-        );
         Ok(Self {
             mode: desc.mode,
-            jobs: JobSystem::new(workers),
+            jobs: JobSystem::new(desc.workers.unwrap_or(0)),
             clock: TickClock::new(desc.tick_rate)?,
             frames: FrameLoop::new(),
             plugins: Vec::new(),
-            phase_log: Vec::new(),
         })
     }
 
+    /// Add a plugin after its dependencies. Each plugin name may be added once.
     pub fn add_plugin(&mut self, plugin: &dyn EnginePlugin) -> Result<(), KernelError> {
-        for dep in plugin.dependencies() {
-            if !self.plugins.contains(dep) {
-                return Err(KernelError::MissingPlugin {
-                    missing: dep,
-                    by: plugin.name(),
-                });
-            }
-        }
         if self.plugins.contains(&plugin.name()) {
-            return Err(KernelError::PluginCycle(vec![plugin.name()]));
+            return Err(KernelError::DuplicatePlugin(plugin.name()));
+        }
+        if let Some(missing) = plugin
+            .dependencies()
+            .iter()
+            .find(|dep| !self.plugins.contains(dep))
+        {
+            return Err(KernelError::MissingPlugin {
+                missing,
+                by: plugin.name(),
+            });
         }
         plugin.build(self);
         self.plugins.push(plugin.name());
@@ -483,39 +640,58 @@ impl App {
         &self.plugins
     }
 
+    pub fn frame_loop(&self) -> &FrameLoop {
+        &self.frames
+    }
+
     pub fn frame_loop_mut(&mut self) -> &mut FrameLoop {
         &mut self.frames
     }
 
+    /// Run `n` frames of `frame_dt` seconds each through every phase.
     pub fn step_frames(&mut self, n: u32, frame_dt: f64) {
+        self.frames.ran.clear();
         for _ in 0..n {
-            self.frames.frame += 1;
+            let first = self.clock.tick().0;
             let ticks = self.clock.advance(frame_dt);
+            self.frames.frame += 1;
             let frame = FrameTime {
                 frame: self.frames.frame,
                 dt: frame_dt,
             };
-            let names: Vec<&'static str> = self.frames.callback_names().collect();
-            self.phase_log.extend(names.iter().copied());
-            let _ctx = PhaseContext {
-                frame: &frame,
-                clock: &self.clock,
-                ticks_this_frame: ticks,
-            };
-            let _ = _ctx;
+            for phase in FramePhase::ALL {
+                if phase == FramePhase::Tick {
+                    for offset in 1..=u64::from(ticks) {
+                        let tick = Tick(first + offset);
+                        self.frames
+                            .run_phase(phase, tick, &frame, &self.clock, ticks);
+                    }
+                } else {
+                    let tick = self.clock.tick();
+                    self.frames
+                        .run_phase(phase, tick, &frame, &self.clock, ticks);
+                }
+            }
         }
     }
 
+    /// Run `n` fixed ticks through the `Tick` phase only. For tests, servers, and agents.
     pub fn step_ticks(&mut self, n: u32) {
-        let step = 1.0 / f64::from(self.clock.tick_rate());
+        self.frames.ran.clear();
+        let frame = FrameTime {
+            frame: self.frames.frame,
+            dt: 0.0,
+        };
         for _ in 0..n {
-            let produced = self.clock.advance(step);
-            debug_assert_eq!(produced, 1);
+            let tick = self.clock.step();
+            self.frames
+                .run_phase(FramePhase::Tick, tick, &frame, &self.clock, 1);
         }
     }
 
-    pub fn phase_log(&self) -> &[&'static str] {
-        &self.phase_log
+    /// Names of the callbacks the last `step_frames` or `step_ticks` call ran, in order.
+    pub fn last_step_log(&self) -> &[&'static str] {
+        &self.frames.ran
     }
 }
 
@@ -523,8 +699,8 @@ impl App {
 pub enum KernelError {
     #[error("tick rate {0} Hz unsupported (allowed 10..=240)")]
     BadTickRate(u32),
-    #[error("plugin dependency cycle: {0:?}")]
-    PluginCycle(Vec<&'static str>),
+    #[error("plugin {0} was already added")]
+    DuplicatePlugin(&'static str),
     #[error("missing plugin dependency {missing} required by {by}")]
     MissingPlugin {
         missing: &'static str,
@@ -537,29 +713,82 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    fn desc(priority: TaskPriority) -> JobDesc {
+        JobDesc {
+            name: "mer.kernel.test",
+            priority,
+            tag: MemTag::Kernel,
+        }
+    }
+
     #[test]
     fn jobs_run_on_a_pool() {
         let jobs = JobSystem::new(2);
         let counter = Arc::new(AtomicUsize::new(0));
-        let mut handles = Vec::new();
-        for _ in 0..8 {
-            let counter = Arc::clone(&counter);
-            handles.push(jobs.spawn(
-                JobDesc {
-                    name: "mer.kernel.test",
-                    priority: TaskPriority::Normal,
-                    tag: MemTag::Kernel,
-                },
-                move || {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let counter = Arc::clone(&counter);
+                jobs.spawn(desc(TaskPriority::Normal), move || {
                     counter.fetch_add(1, Ordering::SeqCst);
-                },
-            ));
-        }
+                })
+            })
+            .collect();
         for handle in &handles {
             handle.wait();
         }
         assert_eq!(counter.load(Ordering::SeqCst), 8);
         assert_eq!(jobs.stats().completed, 8);
+    }
+
+    #[test]
+    fn a_panicking_job_reaches_the_waiter_and_the_pool_survives() {
+        let jobs = JobSystem::new(1);
+        let bad = jobs.spawn(desc(TaskPriority::Normal), || panic!("boom"));
+        let waited = catch_unwind(AssertUnwindSafe(|| bad.wait()));
+        assert!(waited.is_err());
+        assert!(bad.panicked());
+        let good = jobs.spawn(desc(TaskPriority::Normal), || {});
+        good.wait();
+        assert_eq!(jobs.stats().panicked, 1);
+        assert_eq!(jobs.stats().completed, 2);
+    }
+
+    #[test]
+    fn urgent_lanes_run_first() {
+        let mut queue = Queue::default();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        for (priority, label) in [
+            (TaskPriority::Background, "background"),
+            (TaskPriority::Normal, "normal"),
+            (TaskPriority::Critical, "critical"),
+        ] {
+            let order = Arc::clone(&order);
+            queue.lanes[priority as usize].push_back(Job {
+                run: Box::new(move || lock(&order).push(label)),
+                completion: Arc::new(Completion {
+                    name: label,
+                    status: Mutex::new(Status::Pending),
+                    cv: Condvar::new(),
+                }),
+            });
+        }
+        let shared = Shared::default();
+        while let Some(job) = queue.pop() {
+            job.run(&shared);
+        }
+        assert_eq!(*lock(&order), ["critical", "normal", "background"]);
+    }
+
+    #[test]
+    fn nested_waits_do_not_deadlock_a_one_worker_pool() {
+        let jobs = Arc::new(JobSystem::new(1));
+        let inner_pool = Arc::clone(&jobs);
+        let outer = jobs.spawn(desc(TaskPriority::Normal), move || {
+            let inner = inner_pool.spawn(desc(TaskPriority::Normal), || {});
+            inner.wait();
+        });
+        outer.wait();
+        assert!(outer.is_done());
     }
 
     #[test]
@@ -574,6 +803,21 @@ mod tests {
         assert!(TickClock::new(1).is_err());
     }
 
+    #[test]
+    fn a_long_stall_drops_ticks_instead_of_snowballing() {
+        // 64 Hz keeps every step exact in binary floating point.
+        let mut clock = TickClock::new(64).unwrap();
+        assert_eq!(clock.advance(2.0), MAX_TICKS_PER_ADVANCE);
+        assert_eq!(
+            clock.dropped_ticks(),
+            128 - u64::from(MAX_TICKS_PER_ADVANCE)
+        );
+        assert_eq!(clock.alpha(), 0.0);
+        assert_eq!(clock.advance(1.0 / 64.0), 1);
+        assert_eq!(clock.advance(f64::INFINITY), 0);
+        assert_eq!(clock.advance(f64::NAN), 0);
+    }
+
     struct NamedPlugin(&'static str, &'static [&'static str]);
     impl EnginePlugin for NamedPlugin {
         fn name(&self) -> &'static str {
@@ -584,21 +828,60 @@ mod tests {
         }
         fn build(&self, app: &mut App) {
             app.frame_loop_mut()
-                .add_phase_callback(FramePhase::Tick, 0, self.0);
+                .add_phase_callback(FramePhase::Tick, 0, self.0, |_| {});
         }
     }
 
     #[test]
     fn plugins_respect_dependencies_and_frames_step() {
         let mut app = App::new(AppDesc::default()).unwrap();
-        assert!(app.add_plugin(&NamedPlugin("render", &["kernel"])).is_err());
+        assert!(matches!(
+            app.add_plugin(&NamedPlugin("render", &["kernel"])),
+            Err(KernelError::MissingPlugin {
+                missing: "kernel",
+                ..
+            })
+        ));
         app.add_plugin(&NamedPlugin("kernel", &[])).unwrap();
         app.add_plugin(&NamedPlugin("render", &["kernel"])).unwrap();
+        assert!(matches!(
+            app.add_plugin(&NamedPlugin("kernel", &[])),
+            Err(KernelError::DuplicatePlugin("kernel"))
+        ));
         app.step_frames(1, 1.0 / 120.0);
         assert_eq!(app.clock().tick(), Tick(1));
-        assert_eq!(app.phase_log(), &["kernel", "render"]);
+        assert_eq!(app.last_step_log(), &["kernel", "render"]);
         app.step_ticks(3);
         assert_eq!(app.clock().tick(), Tick(4));
+        assert_eq!(app.last_step_log().len(), 6);
+    }
+
+    #[test]
+    fn tick_callbacks_run_once_per_tick_and_other_phases_once_per_frame() {
+        let mut app = App::new(AppDesc::default()).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        for phase in [
+            FramePhase::Present,
+            FramePhase::Tick,
+            FramePhase::InputSample,
+        ] {
+            let seen = Arc::clone(&seen);
+            app.frame_loop_mut()
+                .add_phase_callback(phase, 0, "probe", move |ctx| {
+                    lock(&seen).push((ctx.phase, ctx.tick.0));
+                });
+        }
+        app.step_frames(1, 3.0 / 120.0);
+        assert_eq!(
+            *lock(&seen),
+            [
+                (FramePhase::InputSample, 3),
+                (FramePhase::Tick, 1),
+                (FramePhase::Tick, 2),
+                (FramePhase::Tick, 3),
+                (FramePhase::Present, 3),
+            ]
+        );
     }
 
     #[test]

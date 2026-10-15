@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** PNG, WAV, and RON decode, row atlas packing, content-watch hot reload, `weld_positions`, `mesh_bounds`, and an in-memory derived cache. `SourceLoader::load_mesh` reads `meshes/box.gltf` (JSON, a base64 buffer or a relative buffer) into positions and indices, records the asset id, and stores an `MSH1` blob in the cache. The studio loads that box. Hot reload of that mesh is done: when `meshes/box.gltf` changes on disk, the next `load_mesh` in the same process returns the new vertex count.
+**Done.** PNG, WAV, and RON decode, row atlas packing, content-watch hot reload, `weld_positions`, `mesh_bounds`, and an in-memory derived cache. `SourceLoader::load_mesh` reads `meshes/box.gltf` (JSON, a base64 buffer or a relative buffer) into positions and indices, records the asset id, and stores an `MSH1` blob in the cache. The importer checks offsets for overflow, caps preallocation by the buffer size, and rejects indices past the last position. The studio loads that box. Hot reload of that mesh is done: when `meshes/box.gltf` changes on disk, the next `load_mesh` in the same process returns the new vertex count.
 
 **Still to do.** FBX, EXR, BC7/BC5, and animation compression. A cook farm is still to do. Those are the rest of the phase-table sentence, so the studio map stays Stub. OpenUSD is not a dependency. Its licence is not chosen. GLB is not loaded.
 

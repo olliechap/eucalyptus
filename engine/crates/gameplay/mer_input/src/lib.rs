@@ -1,12 +1,13 @@
 //! Phase 1 slice of `mer_input`: actions, contexts, rebinding, and event replay.
 //!
-//! Axes, gamepad, bit-packed `InputFrame`, aim assist, and haptics are still to do.
+//! Buttons and gamepad buttons drive actions. An axis curve and a haptic queue exist but no
+//! device feeds them yet. Axis actions, the bit-packed `InputFrame`, aim assist, and the
+//! kernel plugin that samples devices each frame are still to do.
 
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
 
-use mer_kernel::{App, EnginePlugin, FramePhase};
 use mer_math::Vec2;
 use mer_platform::{GamepadButton, InputEvent, KeyCode};
 
@@ -129,7 +130,7 @@ impl ContextStack {
 
     fn by_priority(&self) -> Vec<&InputContext> {
         let mut contexts: Vec<_> = self.contexts.iter().collect();
-        contexts.sort_by(|a, b| b.priority.cmp(&a.priority));
+        contexts.sort_by_key(|context| std::cmp::Reverse(context.priority));
         contexts
     }
 }
@@ -483,24 +484,9 @@ impl InputRecorder {
     }
 }
 
-/// Registers the input sample phase. The [`ActionMap`] stays with the game.
-pub struct InputPlugin;
-
-impl EnginePlugin for InputPlugin {
-    fn name(&self) -> &'static str {
-        "input"
-    }
-
-    fn build(&self, app: &mut App) {
-        app.frame_loop_mut()
-            .add_phase_callback(FramePhase::InputSample, 0, "input");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mer_kernel::{AppDesc, KernelError};
     use mer_platform::Modifiers;
 
     fn press(key: KeyCode) -> InputEvent {
@@ -602,14 +588,6 @@ mod tests {
         assert!(!map.pressed(player, action));
         map.sample(player, &[press(KeyCode::Escape)], 0.0);
         assert!(map.pressed(player, action));
-    }
-
-    #[test]
-    fn plugin_registers_the_sample_phase() -> Result<(), KernelError> {
-        let mut app = mer_kernel::App::new(AppDesc::default())?;
-        app.add_plugin(&InputPlugin)?;
-        assert_eq!(app.plugins(), &["input"]);
-        Ok(())
     }
 
     #[test]

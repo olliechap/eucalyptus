@@ -1,4 +1,5 @@
-//! Milestone 1 slice of `mer_reflect`: RON round-trip, a cvar table, and a small JSON Schema export.
+//! Milestone 1 slice of `mer_reflect`: RON round-trip, a typed cvar table, a small JSON Schema
+//! export, and a `Value` tree with a binary encoding.
 //!
 //! The derive macro, binary patches, and migrations from the reflection spec are later work.
 //! Types that already implement `serde` can be stored and loaded.
@@ -68,15 +69,25 @@ impl CVarRegistry {
         Self::default()
     }
 
+    /// Set a cvar. A cvar keeps the type it was first set with.
     pub fn set<T: Serialize>(
         &mut self,
         name: impl Into<String>,
         type_name: &'static str,
         value: &T,
     ) -> Result<(), ReflectError> {
+        let name = name.into();
+        if let Some(existing) = self.values.get(&name) {
+            if existing.type_name != type_name {
+                return Err(ReflectError::Type {
+                    name,
+                    expected: existing.type_name.to_string(),
+                    found: type_name.to_string(),
+                });
+            }
+        }
         let ron = to_ron(value)?;
-        self.values
-            .insert(name.into(), CVarEntry { type_name, ron });
+        self.values.insert(name, CVarEntry { type_name, ron });
         Ok(())
     }
 
@@ -102,31 +113,32 @@ pub struct FieldSchema {
     pub ty: &'static str,
 }
 
-pub fn reflect_tag() -> mer_memory::MemTag {
-    let _size = std::mem::size_of::<mer_math::Vec3>();
-    mer_memory::MemTag::Reflect
-}
-
-pub fn json_schema(type_name: &str, fields: &[FieldSchema]) -> String {
-    let mut props = String::new();
-    let mut required = String::new();
-    for (i, field) in fields.iter().enumerate() {
-        if i > 0 {
-            props.push(',');
-            required.push(',');
-        }
-        let json_ty = match field.ty {
-            "f32" | "f64" => "number",
-            "i32" | "i64" | "u32" | "u64" => "integer",
-            "bool" => "boolean",
-            _ => "string",
-        };
-        props.push_str(&format!("\"{}\":{{\"type\":\"{json_ty}\"}}", field.name));
-        required.push_str(&format!("\"{}\"", field.name));
-    }
-    format!(
-        "{{\"title\":\"{type_name}\",\"type\":\"object\",\"properties\":{{{props}}},\"required\":[{required}]}}"
-    )
+/// JSON Schema for a flat struct. Rust scalar names map to JSON types; anything else is a string.
+pub fn json_schema(type_name: &str, fields: &[FieldSchema]) -> serde_json::Value {
+    let properties: serde_json::Map<String, serde_json::Value> = fields
+        .iter()
+        .map(|field| {
+            let json_ty = match field.ty {
+                "f32" | "f64" => "number",
+                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
+                    "integer"
+                }
+                "bool" => "boolean",
+                _ => "string",
+            };
+            (
+                field.name.to_string(),
+                serde_json::json!({ "type": json_ty }),
+            )
+        })
+        .collect();
+    let required: Vec<&str> = fields.iter().map(|field| field.name).collect();
+    serde_json::json!({
+        "title": type_name,
+        "type": "object",
+        "properties": properties,
+        "required": required,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -254,8 +266,12 @@ pub fn to_binary(value: &Value) -> Vec<u8> {
     out
 }
 
+/// Lists and structs may nest this deep. Deeper input is rejected, not recursed into.
+const MAX_DEPTH: u32 = 64;
+
+/// Decode untrusted bytes. Bad input returns an error; it never panics or over-allocates.
 pub fn from_binary(bytes: &[u8]) -> Result<Value, ReflectError> {
-    let (value, used) = read_value(bytes, 0)?;
+    let (value, used) = read_value(bytes, 0, 0)?;
     if used != bytes.len() {
         return Err(ReflectError::Binary("trailing bytes".into()));
     }
@@ -306,17 +322,23 @@ fn write_value(out: &mut Vec<u8>, value: &Value) {
     }
 }
 
-fn read_u32(bytes: &[u8], at: usize) -> Result<(u32, usize), ReflectError> {
-    let end = at + 4;
+fn read_4(bytes: &[u8], at: usize, what: &str) -> Result<([u8; 4], usize), ReflectError> {
     let slice = bytes
-        .get(at..end)
-        .ok_or_else(|| ReflectError::Binary("truncated".into()))?;
-    Ok((u32::from_le_bytes(slice.try_into().expect("4")), end))
+        .get(at..at.saturating_add(4))
+        .ok_or_else(|| ReflectError::Binary(format!("truncated {what}")))?;
+    let mut out = [0; 4];
+    out.copy_from_slice(slice);
+    Ok((out, at + 4))
+}
+
+fn read_u32(bytes: &[u8], at: usize) -> Result<(u32, usize), ReflectError> {
+    let (raw, at) = read_4(bytes, at, "length")?;
+    Ok((u32::from_le_bytes(raw), at))
 }
 
 fn read_str(bytes: &[u8], at: usize) -> Result<(String, usize), ReflectError> {
     let (len, at) = read_u32(bytes, at)?;
-    let end = at + len as usize;
+    let end = at.saturating_add(len as usize);
     let slice = bytes
         .get(at..end)
         .ok_or_else(|| ReflectError::Binary("truncated string".into()))?;
@@ -324,7 +346,15 @@ fn read_str(bytes: &[u8], at: usize) -> Result<(String, usize), ReflectError> {
     Ok((text.to_string(), end))
 }
 
-fn read_value(bytes: &[u8], at: usize) -> Result<(Value, usize), ReflectError> {
+/// Every encoded item takes at least one byte, so a count cannot exceed the bytes left.
+fn capacity(len: u32, bytes: &[u8], at: usize) -> usize {
+    (len as usize).min(bytes.len().saturating_sub(at))
+}
+
+fn read_value(bytes: &[u8], at: usize, depth: u32) -> Result<(Value, usize), ReflectError> {
+    if depth > MAX_DEPTH {
+        return Err(ReflectError::Binary("nested too deep".into()));
+    }
     let tag = *bytes
         .get(at)
         .ok_or_else(|| ReflectError::Binary("truncated".into()))?;
@@ -338,24 +368,12 @@ fn read_value(bytes: &[u8], at: usize) -> Result<(Value, usize), ReflectError> {
             Ok((Value::Bool(bit != 0), at + 1))
         }
         2 => {
-            let end = at + 4;
-            let slice = bytes
-                .get(at..end)
-                .ok_or_else(|| ReflectError::Binary("truncated i32".into()))?;
-            Ok((
-                Value::I32(i32::from_le_bytes(slice.try_into().expect("4"))),
-                end,
-            ))
+            let (raw, at) = read_4(bytes, at, "i32")?;
+            Ok((Value::I32(i32::from_le_bytes(raw)), at))
         }
         3 => {
-            let end = at + 4;
-            let slice = bytes
-                .get(at..end)
-                .ok_or_else(|| ReflectError::Binary("truncated f32".into()))?;
-            Ok((
-                Value::F32(f32::from_le_bytes(slice.try_into().expect("4"))),
-                end,
-            ))
+            let (raw, at) = read_4(bytes, at, "f32")?;
+            Ok((Value::F32(f32::from_le_bytes(raw)), at))
         }
         4 => {
             let (text, at) = read_str(bytes, at)?;
@@ -363,9 +381,9 @@ fn read_value(bytes: &[u8], at: usize) -> Result<(Value, usize), ReflectError> {
         }
         5 => {
             let (len, mut at) = read_u32(bytes, at)?;
-            let mut items = Vec::with_capacity(len as usize);
+            let mut items = Vec::with_capacity(capacity(len, bytes, at));
             for _ in 0..len {
-                let (item, next) = read_value(bytes, at)?;
+                let (item, next) = read_value(bytes, at, depth + 1)?;
                 items.push(item);
                 at = next;
             }
@@ -374,10 +392,10 @@ fn read_value(bytes: &[u8], at: usize) -> Result<(Value, usize), ReflectError> {
         6 => {
             let (name, at) = read_str(bytes, at)?;
             let (len, mut at) = read_u32(bytes, at)?;
-            let mut fields = Vec::with_capacity(len as usize);
+            let mut fields = Vec::with_capacity(capacity(len, bytes, at));
             for _ in 0..len {
                 let (field, next) = read_str(bytes, at)?;
-                let (value, next) = read_value(bytes, next)?;
+                let (value, next) = read_value(bytes, next, depth + 1)?;
                 fields.push((field, value));
                 at = next;
             }
@@ -416,6 +434,10 @@ mod tests {
         assert_eq!(cvars.get::<f32>("audio.volume").unwrap(), 0.8);
         assert_eq!(cvars.type_name("audio.volume"), Some("f32"));
         assert!(cvars.get::<f32>("missing").is_err());
+        assert!(matches!(
+            cvars.set("audio.volume", "bool", &true),
+            Err(ReflectError::Type { .. })
+        ));
         assert_eq!(cvars.names().collect::<Vec<_>>(), vec!["audio.volume"]);
     }
 
@@ -434,9 +456,16 @@ mod tests {
                 },
             ],
         );
-        assert!(schema.contains("\"title\":\"Volume\""));
-        assert!(schema.contains("\"value\":{\"type\":\"number\"}"));
-        assert!(schema.contains("\"muted\":{\"type\":\"boolean\"}"));
+        assert_eq!(schema["title"], "Volume");
+        assert_eq!(schema["properties"]["value"]["type"], "number");
+        assert_eq!(schema["properties"]["muted"]["type"], "boolean");
+        assert_eq!(schema["required"], serde_json::json!(["value", "muted"]));
+        let quoted = json_schema("Say \"hi\"", &[]);
+        let text = serde_json::to_string(&quoted).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            quoted
+        );
     }
 
     struct Gain {
@@ -458,5 +487,20 @@ mod tests {
         assert_eq!(back.value, 0.25);
         assert!(back.muted);
         assert!(from_binary(&[9]).is_err());
+    }
+
+    #[test]
+    fn hostile_binary_input_errors_without_panicking() {
+        // A list that claims four billion items in five bytes.
+        assert!(from_binary(&[5, 0xff, 0xff, 0xff, 0xff]).is_err());
+        // A string longer than the input.
+        assert!(from_binary(&[4, 0xff, 0xff, 0xff, 0x7f, b'a']).is_err());
+        // Lists nested past the depth limit.
+        let mut deep = Vec::new();
+        for _ in 0..(MAX_DEPTH + 2) {
+            deep.extend([5, 1, 0, 0, 0]);
+        }
+        deep.push(0);
+        assert!(from_binary(&deep).is_err());
     }
 }

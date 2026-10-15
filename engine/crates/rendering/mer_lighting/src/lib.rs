@@ -56,7 +56,7 @@ pub fn ssao_factor(depth_delta: f32, samples: u32) -> f32 {
     if samples == 0 {
         return 1.0;
     }
-    let occluded = depth_delta.max(0.0).min(1.0);
+    let occluded = depth_delta.clamp(0.0, 1.0);
     1.0 - occluded
 }
 

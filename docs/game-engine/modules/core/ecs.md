@@ -24,9 +24,9 @@
 
 ## Implementation status
 
-**Done.** Archetype tables (16 KB chunks, 64-byte alignment, add/remove edges), sparse sets, generational entities with lock-free id reservation, resources, change ticks, deferred commands, double-buffered events, the seven schedules, deterministic and parallel plans on kernel jobs, `ChildOf` cascade, RON snapshots and an uncompressed `MSNP` binary snapshot, the system graph in the studio and on `World::agent_surface`, loom on reservation, and the unit, property, schedule, and snapshot tests named in the definition of done.
+**Done.** Archetype tables (16 KB chunks, add/remove edges), sparse sets, generational entities with an O(1) live count, resources, change ticks, deferred commands, double-buffered events, the seven schedules, `ChildOf` cascade, RON snapshots and an uncompressed `MSNP` binary snapshot, and the system graph on `World::agent_surface`. Systems declare reads and writes. The parallel executor mode packs them into conflict-free waves and records the plan. `map_parallel` runs a per-component map on kernel jobs. Component storage is fixed the first time a type is stored or registered.
 
-**Still to do.** The arcade game. The Miri component is not published for toolchain 1.99.0, so it was not run. Hard-limit benches are ignored and are not proven on the console-baseline machine. Parallel waves do not overlap `&mut World`. The binary snapshot is uncompressed RON because the zstd licence is not chosen. Typed query parameters, per-job command buffers, and `Relation<R>` are still the function-shaped API above.
+**Still to do.** 64-byte chunk alignment, which needs an aligned allocator from `mer_memory`. Running waves in parallel. Systems take `&mut World`, so each wave still runs one system at a time on the calling thread until systems take typed queries. Lock-free id reservation, per-job command buffers, and `Relation<R>`. The binary snapshot is uncompressed because the zstd licence is not chosen. Hard-limit benches are ignored tests and are not proven on the console-baseline machine. Miri is not published for toolchain 1.99.0, so it was not run.
 
 ## Purpose and scope
 

@@ -84,12 +84,16 @@ pub fn decode_wav(bytes: &[u8]) -> Result<PcmWav, AssetError> {
     }
     let samples = match (fmt.audio_format, fmt.bits) {
         (1, 16) => data
-            .chunks_exact(2)
-            .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32768.0)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|chunk| i16::from_le_bytes(*chunk) as f32 / 32768.0)
             .collect(),
         (3, 32) => data
-            .chunks_exact(4)
-            .map(|chunk| f32::from_le_bytes(chunk.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| f32::from_le_bytes(*chunk))
             .collect(),
         (format, bits) => {
             return Err(AssetError::Wav(format!(
@@ -345,7 +349,7 @@ impl ImportedMesh {
             .map_err(|err| AssetError::Gltf(err.to_string()))?
             .to_string();
         let position_count = read_u32(bytes, &mut cursor)? as usize;
-        let mut positions = Vec::with_capacity(position_count);
+        let mut positions = Vec::with_capacity(position_count.min(bytes.len() / 12));
         for _ in 0..position_count {
             let raw = take(bytes, &mut cursor, 12)?;
             positions.push([
@@ -355,7 +359,7 @@ impl ImportedMesh {
             ]);
         }
         let index_count = read_u32(bytes, &mut cursor)? as usize;
-        let mut indices = Vec::with_capacity(index_count);
+        let mut indices = Vec::with_capacity(index_count.min(bytes.len() / 4));
         for _ in 0..index_count {
             indices.push(read_u32(bytes, &mut cursor)?);
         }
@@ -399,6 +403,12 @@ fn import_gltf_with(
         Some(index) => read_indices(&value, &buffers, index as usize)?,
         None => Vec::new(),
     };
+    if indices
+        .iter()
+        .any(|index| *index as usize >= positions.len())
+    {
+        return Err(AssetError::Gltf("index past the last position".into()));
+    }
     Ok(ImportedMesh {
         name,
         positions,
@@ -487,12 +497,9 @@ fn read_vec3(
         return Err(AssetError::Gltf("POSITION is not FLOAT".into()));
     }
     let (bytes, offset, count, stride) = view_span(value, buffers, accessor, 12)?;
-    let mut positions = Vec::with_capacity(count);
+    let mut positions = Vec::with_capacity(count.min(bytes.len() / 12));
     for index in 0..count {
-        let at = offset + index * stride;
-        let raw = bytes
-            .get(at..at + 12)
-            .ok_or_else(|| AssetError::Gltf("buffer short".into()))?;
+        let raw = element(bytes, offset, index, stride, 12)?;
         positions.push([
             f32::from_le_bytes(raw[0..4].try_into().expect("4")),
             f32::from_le_bytes(raw[4..8].try_into().expect("4")),
@@ -523,12 +530,9 @@ fn read_indices(
         }
     };
     let (bytes, offset, count, stride) = view_span(value, buffers, accessor, width)?;
-    let mut indices = Vec::with_capacity(count);
+    let mut indices = Vec::with_capacity(count.min(bytes.len() / width));
     for index in 0..count {
-        let at = offset + index * stride;
-        let raw = bytes
-            .get(at..at + width)
-            .ok_or_else(|| AssetError::Gltf("buffer short".into()))?;
+        let raw = element(bytes, offset, index, stride, width)?;
         let value = match width {
             1 => u32::from(raw[0]),
             2 => u32::from(u16::from_le_bytes(raw.try_into().expect("2"))),
@@ -537,6 +541,22 @@ fn read_indices(
         indices.push(value);
     }
     Ok(indices)
+}
+
+/// Bytes of element `index` in an accessor, with overflow-checked offsets.
+fn element(
+    bytes: &[u8],
+    offset: usize,
+    index: usize,
+    stride: usize,
+    width: usize,
+) -> Result<&[u8], AssetError> {
+    index
+        .checked_mul(stride)
+        .and_then(|at| at.checked_add(offset))
+        .and_then(|at| Some(at..at.checked_add(width)?))
+        .and_then(|range| bytes.get(range))
+        .ok_or_else(|| AssetError::Gltf("buffer short".into()))
 }
 
 fn accessor(value: &serde_json::Value, index: usize) -> Result<&serde_json::Value, AssetError> {
@@ -576,12 +596,10 @@ fn view_span<'a>(
             "byteStride shorter than the element".into(),
         ));
     }
-    Ok((
-        buffer.as_slice(),
-        view_offset + accessor_offset,
-        count,
-        stride,
-    ))
+    let offset = view_offset
+        .checked_add(accessor_offset)
+        .ok_or_else(|| AssetError::Gltf("byteOffset overflows".into()))?;
+    Ok((buffer.as_slice(), offset, count, stride))
 }
 
 fn decode_data_uri(uri: &str) -> Result<Vec<u8>, AssetError> {
@@ -792,6 +810,26 @@ mod tests {
         }
         let (_, cfg) = loader.load_ron::<Cfg>(&vfs, "cfg.ron").unwrap();
         assert_eq!(cfg, Cfg { n: 4 });
+    }
+
+    #[test]
+    fn hostile_meshes_error_without_panicking() {
+        let bin: Vec<u8> = [0f32; 3].iter().flat_map(|v| v.to_le_bytes()).collect();
+        // A count far past the buffer, and an offset that overflows.
+        let huge = r#"{"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"count":4000000000,"type":"VEC3"}],"bufferViews":[{"byteOffset":0}]}"#;
+        assert!(import_gltf(huge, &bin).is_err());
+        let overflow = r#"{"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"count":1,"type":"VEC3","byteOffset":18446744073709551615}],"bufferViews":[{"byteOffset":1}]}"#;
+        assert!(import_gltf(overflow, &bin).is_err());
+        // An index that points past the only position.
+        let mut with_index = bin.clone();
+        with_index.extend([0u8, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0]);
+        let bad_index = r#"{"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"accessors":[{"bufferView":0,"count":1,"type":"VEC3"},{"bufferView":1,"count":3,"type":"SCALAR","componentType":5125}],"bufferViews":[{"byteOffset":0},{"byteOffset":12}]}"#;
+        assert!(import_gltf(bad_index, &with_index).is_err());
+        // A mesh blob that claims four billion positions.
+        let mut blob = b"MSH1".to_vec();
+        blob.extend(0u32.to_le_bytes());
+        blob.extend(u32::MAX.to_le_bytes());
+        assert!(ImportedMesh::from_bytes(&blob).is_err());
     }
 
     #[test]

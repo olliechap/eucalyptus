@@ -9,22 +9,12 @@ use std::path::Path;
 use mer_ecs::World;
 use mer_platform::DynLib;
 
+#[derive(Default)]
 pub struct ScriptHost {
     generation: u64,
     preserved: Option<String>,
     loaded_version: Option<u32>,
     loaded: Option<DynLib>,
-}
-
-impl Default for ScriptHost {
-    fn default() -> Self {
-        Self {
-            generation: 0,
-            preserved: None,
-            loaded_version: None,
-            loaded: None,
-        }
-    }
 }
 
 impl ScriptHost {

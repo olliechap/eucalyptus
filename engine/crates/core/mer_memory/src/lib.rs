@@ -5,9 +5,11 @@
 //! [`MemorySystem`].
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::{Cell, UnsafeCell};
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(transparent)]
@@ -69,11 +71,15 @@ impl std::fmt::Display for MemoryError {
 
 impl std::error::Error for MemoryError {}
 
-/// Bump allocator. [`Arena::reset`] requires `&mut self`, so outstanding references end first.
+/// Fixed-capacity bump allocator.
+///
+/// [`Arena::alloc`] takes `&self`, so many allocations can be live at once. [`Arena::reset`]
+/// takes `&mut self`, so every allocation has ended before the space is reused. Values are
+/// never dropped: use the arena for plain data, or drop values yourself before a reset.
 pub struct Arena {
-    buf: Vec<MaybeUninit<u8>>,
-    cursor: usize,
-    high_water: usize,
+    buf: Box<[UnsafeCell<MaybeUninit<u8>>]>,
+    cursor: Cell<usize>,
+    high_water: Cell<usize>,
     tag: MemTag,
 }
 
@@ -87,9 +93,11 @@ impl Arena {
             });
         }
         Ok(Self {
-            buf: Vec::with_capacity(reserve_bytes),
-            cursor: 0,
-            high_water: 0,
+            buf: std::iter::repeat_with(|| UnsafeCell::new(MaybeUninit::uninit()))
+                .take(reserve_bytes)
+                .collect(),
+            cursor: Cell::new(0),
+            high_water: Cell::new(0),
             tag,
         })
     }
@@ -98,43 +106,54 @@ impl Arena {
         self.tag
     }
 
-    pub fn alloc<T>(&mut self, value: T) -> Result<&mut T, MemoryError> {
-        let align = std::mem::align_of::<T>();
-        let size = std::mem::size_of::<T>();
-        let aligned = (self.cursor + align - 1) & !(align - 1);
-        let end = aligned.saturating_add(size);
-        if end > self.buf.capacity() {
-            return Err(MemoryError::OutOfMemory {
-                tag: self.tag.name(),
-                needed: end,
-                available: self.buf.capacity(),
-            });
-        }
+    // Each call hands out a fresh region that no other borrow covers, so `&mut T` from `&self`
+    // is sound here, as in `bumpalo`.
+    #[allow(clippy::mut_from_ref)]
+    pub fn alloc<T>(&self, value: T) -> Result<&mut T, MemoryError> {
+        let layout = Layout::new::<T>();
+        let base = self.buf.as_ptr() as usize;
+        // Align the address, not the offset: the buffer itself is only byte-aligned.
+        let offset = (base + self.cursor.get())
+            .checked_next_multiple_of(layout.align())
+            .map(|start| start - base);
+        let end = offset.and_then(|offset| offset.checked_add(layout.size()));
+        let (Some(offset), Some(end)) = (offset, end) else {
+            return Err(self.full(usize::MAX));
+        };
         if end > self.buf.len() {
-            self.buf.resize_with(end, MaybeUninit::uninit);
+            return Err(self.full(end));
         }
-        self.cursor = end;
-        self.high_water = self.high_water.max(self.cursor);
-        // SAFETY: `aligned` is aligned for T and `aligned + size_of::<T>() <= buf.len()`.
-        // The slot was uninitialised. The returned reference cannot outlive this `&mut self`,
-        // and `reset` also needs `&mut self`, so it cannot run while the reference is live.
+        self.cursor.set(end);
+        self.high_water.set(self.high_water.get().max(end));
+        // SAFETY: `offset..end` lies inside `buf`, is aligned for `T`, and no other live
+        // allocation covers it: the cursor only moves forward until `reset`, which needs
+        // `&mut self` and so cannot run while the returned borrow of `self` is live. The bytes
+        // are `UnsafeCell`, so writing through a pointer derived from `&self` is allowed.
         unsafe {
-            let ptr = self.buf.as_mut_ptr().add(aligned).cast::<T>();
-            std::ptr::write(ptr, value);
+            let ptr = UnsafeCell::raw_get(self.buf.as_ptr().add(offset)).cast::<T>();
+            ptr.write(value);
             Ok(&mut *ptr)
         }
     }
 
+    fn full(&self, needed: usize) -> MemoryError {
+        MemoryError::OutOfMemory {
+            tag: self.tag.name(),
+            needed,
+            available: self.buf.len(),
+        }
+    }
+
     pub fn reset(&mut self) {
-        self.cursor = 0;
+        self.cursor.set(0);
     }
 
     pub fn used_bytes(&self) -> usize {
-        self.cursor
+        self.cursor.get()
     }
 
     pub fn high_water_bytes(&self) -> usize {
-        self.high_water
+        self.high_water.get()
     }
 }
 
@@ -273,63 +292,65 @@ struct MemoryState {
     reserved: Vec<u64>,
 }
 
-struct MemoryInner {
-    state: std::sync::Mutex<MemoryState>,
-}
+static MEMORY: OnceLock<Mutex<MemoryState>> = OnceLock::new();
 
-static MEMORY: std::sync::OnceLock<MemoryInner> = std::sync::OnceLock::new();
-
+/// Process-wide reservations per tag. Works before [`MemorySystem::init`]: with no budgets
+/// set, every reservation succeeds and is still counted.
 pub struct MemorySystem;
 
 impl MemorySystem {
+    fn state() -> MutexGuard<'static, MemoryState> {
+        MEMORY
+            .get_or_init(|| {
+                Mutex::new(MemoryState {
+                    budgets: Vec::new(),
+                    reserved: vec![0; 256],
+                })
+            })
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Replace the budgets and clear every reservation.
     pub fn init(budgets: Vec<MemoryBudget>) {
-        let inner = MEMORY.get_or_init(|| MemoryInner {
-            state: std::sync::Mutex::new(MemoryState {
-                reserved: vec![0; 256],
-                budgets: Vec::new(),
-            }),
-        });
-        let mut state = inner.state.lock().expect("memory lock");
+        let mut state = Self::state();
         state.budgets = budgets;
         state.reserved.fill(0);
     }
 
     pub fn try_reserve(tag: MemTag, bytes: u64) -> Result<(), MemoryError> {
-        let inner = MEMORY.get().expect("MemorySystem::init");
-        let mut state = inner.state.lock().expect("memory lock");
+        let mut state = Self::state();
         let hard = state
             .budgets
             .iter()
             .find(|b| b.tag == tag)
-            .map(|b| b.hard_bytes)
-            .unwrap_or(u64::MAX);
-        let used = state.reserved[tag.0 as usize];
-        if used.saturating_add(bytes) > hard {
+            .map_or(u64::MAX, |b| b.hard_bytes);
+        let used = state.reserved[usize::from(tag.0)];
+        let wanted = used.saturating_add(bytes);
+        if wanted > hard {
             return Err(MemoryError::OutOfMemory {
                 tag: tag.name(),
-                needed: (used.saturating_add(bytes)) as usize,
-                available: hard as usize,
+                needed: usize::try_from(wanted).unwrap_or(usize::MAX),
+                available: usize::try_from(hard).unwrap_or(usize::MAX),
             });
         }
-        state.reserved[tag.0 as usize] = used.saturating_add(bytes);
+        state.reserved[usize::from(tag.0)] = wanted;
         Ok(())
     }
 
     pub fn release(tag: MemTag, bytes: u64) {
-        let Some(inner) = MEMORY.get() else { return };
-        let mut state = inner.state.lock().expect("memory lock");
-        let used = &mut state.reserved[tag.0 as usize];
+        let mut state = Self::state();
+        let used = &mut state.reserved[usize::from(tag.0)];
         *used = used.saturating_sub(bytes);
     }
 
     pub fn report() -> BudgetReport {
-        let inner = MEMORY.get().expect("MemorySystem::init");
-        let state = inner.state.lock().expect("memory lock");
+        let state = Self::state();
         let tags = state
             .budgets
             .iter()
             .map(|b| {
-                let reserved_bytes = state.reserved[b.tag.0 as usize];
+                let reserved_bytes = state.reserved[usize::from(b.tag.0)];
                 TagReport {
                     tag: b.tag,
                     reserved_bytes,
@@ -342,11 +363,10 @@ impl MemorySystem {
     }
 
     pub fn pressure() -> PressureLevel {
-        let inner = MEMORY.get().expect("MemorySystem::init");
-        let state = inner.state.lock().expect("memory lock");
+        let state = Self::state();
         let mut level = PressureLevel::Ok;
         for b in &state.budgets {
-            let used = state.reserved[b.tag.0 as usize];
+            let used = state.reserved[usize::from(b.tag.0)];
             if used > b.hard_bytes {
                 return PressureLevel::Hard;
             }
@@ -381,7 +401,8 @@ impl FrameArena {
         self.generation
     }
 
-    pub fn alloc<T>(&mut self, value: T) -> Result<&mut T, MemoryError> {
+    #[allow(clippy::mut_from_ref)]
+    pub fn alloc<T>(&self, value: T) -> Result<&mut T, MemoryError> {
         self.arena.alloc(value)
     }
 
@@ -426,6 +447,12 @@ impl CountingAllocator {
     }
 }
 
+impl Default for CountingAllocator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let ptr = unsafe { System.alloc(layout) };
@@ -453,19 +480,32 @@ mod tests {
     fn arena_allocates_resets_and_tracks_high_water() {
         let mut arena = Arena::with_reserve(MemTag::Ecs, 256).unwrap();
         let a = arena.alloc(7u32).unwrap();
-        assert_eq!(*a, 7);
-        let used = arena.used_bytes();
-        assert!(used >= 4);
+        let b = arena.alloc(8u64).unwrap();
+        *a += 1;
+        assert_eq!((*a, *b), (8, 8));
+        assert!(arena.used_bytes() >= 12);
         arena.reset();
         assert_eq!(arena.used_bytes(), 0);
-        assert!(arena.high_water_bytes() >= 4);
-        let b = arena.alloc(9u32).unwrap();
-        assert_eq!(*b, 9);
+        assert!(arena.high_water_bytes() >= 12);
+        assert_eq!(*arena.alloc(9u32).unwrap(), 9);
+    }
+
+    #[test]
+    fn arena_aligns_addresses_for_over_aligned_types() {
+        #[repr(align(64))]
+        struct Line([u8; 64]);
+        let arena = Arena::with_reserve(MemTag::Kernel, 512).unwrap();
+        let _byte = arena.alloc(1u8).unwrap();
+        for fill in 0..3u8 {
+            let line = arena.alloc(Line([fill; 64])).unwrap();
+            assert_eq!(line as *const Line as usize % 64, 0);
+            assert_eq!(line.0[63], fill);
+        }
     }
 
     #[test]
     fn arena_rejects_when_full() {
-        let mut arena = Arena::with_reserve(MemTag::Kernel, 4).unwrap();
+        let arena = Arena::with_reserve(MemTag::Kernel, 4).unwrap();
         assert!(arena.alloc(1u64).is_err());
     }
 

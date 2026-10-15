@@ -249,8 +249,7 @@ pub fn draw_mesh(
 ) -> MeshFrame {
     let width = width.max(1);
     let height = height.max(1);
-    let mut rgba = vec![MESH_CLEAR[0], MESH_CLEAR[1], MESH_CLEAR[2], MESH_CLEAR[3]]
-        .repeat((width * height) as usize);
+    let mut rgba = MESH_CLEAR.repeat((width * height) as usize);
     let mut depth = vec![f32::MAX; (width * height) as usize];
     let forward = (camera.target - camera.eye).normalize_or_zero();
     let right = camera.up.cross(forward).normalize_or_zero();
@@ -325,6 +324,7 @@ pub fn draw_mesh(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn project(
     point: Vec3,
     eye: Vec3,
@@ -352,6 +352,7 @@ fn project(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fill_triangle(
     rgba: &mut [u8],
     depth: &mut [f32],
@@ -535,8 +536,8 @@ mod tests {
         assert_eq!(&frame.rgba[..4], MESH_CLEAR);
         let mut lit = 0u32;
         let mut colors = std::collections::BTreeSet::new();
-        for pixel in frame.rgba.chunks_exact(4) {
-            if pixel != MESH_CLEAR {
+        for pixel in frame.rgba.as_chunks::<4>().0 {
+            if *pixel != MESH_CLEAR {
                 lit += 1;
                 colors.insert([pixel[0], pixel[1], pixel[2]]);
             }

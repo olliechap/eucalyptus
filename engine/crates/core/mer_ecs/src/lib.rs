@@ -1,10 +1,10 @@
 //! Archetype ECS for Eucalyptus.
 //!
 //! Table components live in chunked columns. Sparse components use a sparse set.
-//! Schedules run in deterministic registration order, or in conflict-free waves.
-//! Parallel waves still take `&mut World` one system at a time; the kernel job
-//! submitted beside each system is the named hook diagnostics and the editor read.
-//! `map_parallel` is the data-parallel path and does run on kernel chunks.
+//! Schedules run in registration order, or as a plan of conflict-free waves built from each
+//! system's declared reads and writes. Systems take `&mut World`, so the waves still run one
+//! system at a time on the calling thread: the plan is what a parallel executor will run once
+//! systems take typed queries. `map_parallel` is the data-parallel path and runs on kernel jobs.
 
 #![forbid(unsafe_code)]
 
@@ -22,14 +22,6 @@ use thiserror::Error;
 
 static NEXT_WORLD: AtomicU32 = AtomicU32::new(1);
 
-/// Lock-free reservation of `count` ids. Returns the first id in the range.
-///
-/// The world free list itself is single-owner. This is the reservation step the
-/// loom model checks: two callers receive disjoint ranges.
-pub fn reserve_range(counter: &AtomicU32, count: u32) -> u32 {
-    counter.fetch_add(count, Ordering::Relaxed)
-}
-
 /// A write at `stamp` is visible to a reader whose last tick was `since`.
 ///
 /// The half-range test is the wrapping `u32` rule: a delta in `1..2^31` counts
@@ -39,16 +31,12 @@ pub fn tick_changed(stamp: u32, since: u32) -> bool {
     delta > 0 && delta < 0x8000_0000
 }
 
-pub fn column_alignment() -> usize {
-    storage::chunk_alignment()
-}
-
 pub fn column_chunk_capacity<T>() -> usize {
     storage::chunk_capacity::<T>()
 }
 
 /// Hard limits from the ECS spec, in nanoseconds, for the console-baseline machine.
-/// Debug `cargo test` does not assert these. See `measure_linear`.
+/// Debug `cargo test` does not assert these. The ignored `perf_hard_limits` test does, in release.
 pub mod perf_budget {
     pub const LINEAR_1M_NS: u128 = 600_000;
     pub const PARALLEL_1M_NS: u128 = 120_000;
@@ -181,8 +169,11 @@ where
     }
 }
 
+/// A one-shot change to apply to a world later.
+type WorldOp = Box<dyn FnOnce(&mut World) + Send>;
+
 pub struct CommandBuffer {
-    ops: Vec<Box<dyn FnOnce(&mut World) + Send>>,
+    ops: Vec<WorldOp>,
 }
 
 impl CommandBuffer {
@@ -222,19 +213,25 @@ struct CompReg {
     align: usize,
 }
 
+/// One RON string per entity index, `None` where the entity has no value.
+type Rows = Vec<Option<String>>;
+type PullFn = Box<dyn Fn(&World) -> Rows + Send + Sync>;
+type PushFn = Box<dyn Fn(&mut World, &[Option<String>]) -> Result<(), EcsError> + Send + Sync>;
+
 struct Codec {
     name: &'static str,
-    pull: Box<dyn Fn(&World) -> Vec<Option<String>> + Send + Sync>,
-    push: Box<dyn Fn(&mut World, &[Option<String>]) -> Result<(), EcsError> + Send + Sync>,
+    pull: PullFn,
+    push: PushFn,
 }
 
 type SystemFn = Box<dyn FnMut(&mut World) + Send>;
+type RunIf = Box<dyn Fn(&World) -> bool + Send>;
 
 struct SystemEntry {
     desc: SystemDesc,
     label: ScheduleLabel,
     before: Option<&'static str>,
-    run_if: Option<Box<dyn Fn(&World) -> bool + Send>>,
+    run_if: Option<RunIf>,
     func: SystemFn,
     nanos: u128,
 }
@@ -274,6 +271,7 @@ pub struct World {
     id: WorldId,
     generations: Vec<u32>,
     alive: Vec<bool>,
+    live: usize,
     free: Vec<u32>,
     archetypes: Vec<Archetype>,
     by_sig: HashMap<Vec<TypeId>, usize>,
@@ -284,7 +282,7 @@ pub struct World {
     registry: Vec<CompReg>,
     resources: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
     systems: Vec<SystemEntry>,
-    deferred: Vec<Box<dyn FnOnce(&mut World) + Send>>,
+    deferred: Vec<WorldOp>,
     events: EventQueues,
     codecs: Vec<Codec>,
     change_tick: u64,
@@ -300,6 +298,7 @@ impl World {
             id: WorldId(NEXT_WORLD.fetch_add(1, Ordering::Relaxed)),
             generations: Vec::new(),
             alive: Vec::new(),
+            live: 0,
             free: Vec::new(),
             archetypes: Vec::new(),
             by_sig: HashMap::new(),
@@ -323,18 +322,6 @@ impl World {
         world
     }
 
-    /// Keeps the declared layer edges live: kernel ticks, reflection, diagnostics counters.
-    pub fn foundation(&self) -> (&'static str, u64) {
-        let tick = mer_kernel::Tick(0);
-        let _registry = mer_reflect::CVarRegistry::new();
-        let metrics = mer_diagnostics::Metrics::new();
-        metrics.inc("mer.ecs.worlds", 1);
-        (
-            std::any::type_name_of_val(&tick),
-            metrics.get("mer.ecs.worlds"),
-        )
-    }
-
     pub fn kind(&self) -> WorldKind {
         self.kind
     }
@@ -344,7 +331,7 @@ impl World {
     }
 
     pub fn alive_count(&self) -> usize {
-        self.alive.iter().filter(|alive| **alive).count()
+        self.live
     }
 
     pub fn tag(&self) -> MemTag {
@@ -371,18 +358,18 @@ impl World {
         &self.last_waves
     }
 
+    /// Register a component. Storage is fixed the first time a type is registered or stored:
+    /// asking for sparse storage after values already sit in tables keeps table storage.
     pub fn register_component<T: Component>(
         &mut self,
         name: &'static str,
         sparse: bool,
     ) -> ComponentId {
-        if let Some(found) = self
-            .registry
-            .iter()
-            .find(|reg| reg.type_id == TypeId::of::<T>())
-        {
+        let ty = TypeId::of::<T>();
+        if let Some(found) = self.registry.iter().find(|reg| reg.type_id == ty) {
             return found.id;
         }
+        let sparse = sparse && !self.archetypes.iter().any(|arch| arch.contains(ty));
         let id = ComponentId(self.registry.len() as u16);
         if sparse && !self.sparse_types.contains(&TypeId::of::<T>()) {
             self.sparse_types.push(TypeId::of::<T>());
@@ -431,11 +418,13 @@ impl World {
             let generation = self.generations[index as usize].wrapping_add(1).max(1);
             self.generations[index as usize] = generation;
             self.alive[index as usize] = true;
+            self.live += 1;
             Entity { index, generation }
         } else {
             let index = self.generations.len() as u32;
             self.generations.push(1);
             self.alive.push(true);
+            self.live += 1;
             self.location.push(None);
             Entity {
                 index,
@@ -455,6 +444,7 @@ impl World {
             .unwrap_or_default();
         let parent = self.get::<ChildOf>(entity).map(|child| child.0);
         self.alive[entity.index as usize] = false;
+        self.live -= 1;
         for kid in kids {
             if self.is_alive(kid) {
                 let _ = self.despawn(kid);
@@ -688,20 +678,9 @@ impl World {
         out
     }
 
+    /// Run the `Tick` schedule once with the current [`ExecutorMode`].
     pub fn run_schedule(&mut self) {
-        self.change_tick = self.change_tick.saturating_add(1);
-        let mode = self.executor;
-        self.execute(ScheduleLabel::Tick, None, mode);
-    }
-
-    pub fn run_schedule_deterministic(&mut self, jobs: &mer_kernel::JobSystem) {
-        self.change_tick = self.change_tick.saturating_add(1);
-        self.execute(ScheduleLabel::Tick, Some(jobs), ExecutorMode::Deterministic);
-    }
-
-    pub fn run_schedule_parallel(&mut self, jobs: &mer_kernel::JobSystem) {
-        self.change_tick = self.change_tick.saturating_add(1);
-        self.execute(ScheduleLabel::Tick, Some(jobs), ExecutorMode::Parallel);
+        self.run_label(ScheduleLabel::Tick);
     }
 
     pub fn run_label(&mut self, label: ScheduleLabel) {
@@ -709,7 +688,7 @@ impl World {
             self.change_tick = self.change_tick.saturating_add(1);
         }
         let mode = self.executor;
-        self.execute(label, None, mode);
+        self.execute(label, mode);
     }
 
     pub fn run_fixed_ticks(&mut self, ticks: u32) {
@@ -842,7 +821,7 @@ impl World {
         }
         let len = u32::from_le_bytes(bytes[26..30].try_into().unwrap()) as usize;
         let payload = bytes
-            .get(30..30 + len)
+            .get(30..30usize.saturating_add(len))
             .ok_or_else(|| EcsError::Snapshot("truncated".into()))?;
         let text =
             std::str::from_utf8(payload).map_err(|err| EcsError::Snapshot(err.to_string()))?;
@@ -928,7 +907,7 @@ impl World {
         desc: SystemDesc,
         label: ScheduleLabel,
         before: Option<&'static str>,
-        run_if: Option<Box<dyn Fn(&World) -> bool + Send>>,
+        run_if: Option<RunIf>,
         func: SystemFn,
     ) {
         self.systems.push(SystemEntry {
@@ -941,12 +920,7 @@ impl World {
         });
     }
 
-    fn execute(
-        &mut self,
-        label: ScheduleLabel,
-        jobs: Option<&mer_kernel::JobSystem>,
-        mode: ExecutorMode,
-    ) {
+    fn execute(&mut self, label: ScheduleLabel, mode: ExecutorMode) {
         let order = self.ordered(label);
         let waves = self.pack(&order, mode);
         self.last_waves = waves
@@ -957,22 +931,8 @@ impl World {
                     .collect()
             })
             .collect();
-        for wave in waves {
-            for index in wave {
-                if let Some(jobs) = jobs {
-                    let name = self.systems[index].desc.name;
-                    jobs.spawn(
-                        mer_kernel::JobDesc {
-                            name,
-                            priority: mer_kernel::TaskPriority::Normal,
-                            tag: MemTag::Ecs,
-                        },
-                        || {},
-                    )
-                    .wait();
-                }
-                self.invoke(index);
-            }
+        for index in waves.into_iter().flatten() {
+            self.invoke(index);
         }
         self.flush_deferred();
         self.flip_events();
@@ -1364,6 +1324,7 @@ impl World {
         }
         self.generations = generations;
         self.alive = alive;
+        self.live = self.alive.iter().filter(|alive| **alive).count();
         self.free = self
             .alive
             .iter()
@@ -1406,9 +1367,7 @@ impl World {
     fn push_codec(&mut self, index: usize, rows: &[Option<String>]) -> Result<(), EcsError> {
         // Move the closure to the stack so the world borrow is free.
         let push = {
-            let placeholder: Box<
-                dyn Fn(&mut World, &[Option<String>]) -> Result<(), EcsError> + Send + Sync,
-            > = Box::new(|_, _| Ok(()));
+            let placeholder: PushFn = Box::new(|_, _| Ok(()));
             std::mem::replace(&mut self.codecs[index].push, placeholder)
         };
         let result = push(self, rows);
@@ -1476,82 +1435,6 @@ impl Default for WorldSet {
     fn default() -> Self {
         Self::new()
     }
-}
-
-#[derive(Clone, Copy)]
-struct BenchA(u32);
-impl Component for BenchA {}
-#[derive(Clone, Copy)]
-struct BenchB(#[allow(dead_code)] u32);
-impl Component for BenchB {}
-
-pub struct PerfSample {
-    pub nanos: u128,
-    pub checksum: u64,
-}
-
-/// Iterate `count` entities with two table components. Returns the checksum so the loop stays live.
-pub fn measure_linear(count: usize) -> PerfSample {
-    let mut world = World::new(WorldDesc::default());
-    for index in 0..count {
-        let entity = world.spawn();
-        let _ = world.insert(entity, BenchA(index as u32));
-        let _ = world.insert(entity, BenchB(1));
-    }
-    let start = std::time::Instant::now();
-    let mut checksum = 0u64;
-    for arch in &world.archetypes {
-        arch.for_each::<BenchA>(|_, value| checksum = checksum.wrapping_add(u64::from(value.0)));
-    }
-    PerfSample {
-        nanos: start.elapsed().as_nanos(),
-        checksum,
-    }
-}
-
-pub fn measure_spawn(count: usize) -> u128 {
-    let mut world = World::new(WorldDesc::default());
-    let start = std::time::Instant::now();
-    for index in 0..count {
-        let entity = world.spawn();
-        let _ = world.insert(entity, BenchA(index as u32));
-    }
-    let nanos = start.elapsed().as_nanos();
-    std::hint::black_box(world.alive_count());
-    nanos
-}
-
-pub fn measure_despawn(count: usize) -> u128 {
-    let mut world = World::new(WorldDesc::default());
-    let mut entities = Vec::with_capacity(count);
-    for index in 0..count {
-        let entity = world.spawn();
-        let _ = world.insert(entity, BenchA(index as u32));
-        entities.push(entity);
-    }
-    let start = std::time::Instant::now();
-    for entity in entities {
-        let _ = world.despawn(entity);
-    }
-    let nanos = start.elapsed().as_nanos();
-    std::hint::black_box(world.alive_count());
-    nanos
-}
-
-pub fn measure_schedule(systems: usize) -> u128 {
-    let mut world = World::new(WorldDesc::default());
-    for index in 0..systems {
-        let name: &'static str = leak_name(index);
-        world.add_system(name, |_| {});
-    }
-    let start = std::time::Instant::now();
-    world.run_schedule();
-    start.elapsed().as_nanos()
-}
-
-fn leak_name(index: usize) -> &'static str {
-    let label = format!("sys{index}");
-    Box::leak(label.into_boxed_str())
 }
 
 fn json_list(items: &[&str]) -> String {
