@@ -1,0 +1,751 @@
+# IO and streaming (`mer_io`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Claude Opus 5.5 (high) |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | assets |
+| Layer | L1 Data |
+| Crate(s) | `mer_io` (scheduler, VFS, packages, residency), `mer_io_backends` (io_uring, IOCP/DirectStorage-class, macOS dispatch IO, console backends behind private features) |
+| Depends on | [memory](../core/memory.md), [platform](../core/platform.md), [runtime-kernel](../core/runtime-kernel.md), [math](../core/math.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md), [asset-database](asset-database.md) (IDs, runtime registry) |
+| Used by | [world-partition](../world/world-partition.md), [renderer](../rendering/renderer.md), [geometry](../rendering/geometry.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [terrain-foliage](../world/terrain-foliage.md), [asset-pipeline](asset-pipeline.md) (dev mounts), [packaging-deployment](../build-ops/packaging-deployment.md) (package format), every module that loads assets |
+| Phase first needed | P2 (v1: loose files + simple packages), v2 by P4 (streaming open world), v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+`mer_io` gets bytes from storage into memory before they are needed, without ever stalling a
+frame. It is the reason Meridian has no loading screens: every asset type is loaded through it
+asynchronously, with a priority and a deadline, into a memory budget it enforces. At 300 km/h a
+car crosses a 128 m cell every 1.5 s; at 500 km/h a jet crosses one every 0.9 s. The module must
+sustain gigabytes per second from NVMe, decompress on CPU or GPU, keep the most important
+requests on time when the device is saturated, and evict the least valuable data when memory
+runs short.
+
+**In scope**
+
+- Async IO scheduler over platform-native backends: io_uring (Linux), IOCP and a DirectStorage-class path with GPU decompression (Windows), dispatch IO (macOS), console SDK backends (private features).
+- Request model: `IoRequest` with `IoPriority`, `Deadline`, byte range or asset sub-resource, destination (CPU memory or GPU upload), cancellation and re-prioritisation.
+- Package/container format `.mpak` with random access, block compression, sub-resource tables, integrity hashes and locality-ordered layout.
+- Compression codecs: zstd (default, with dictionaries for small assets), LZ4 (fast path for latency-critical data), GDeflate (GPU-decompressible), and a pluggable slot for an Oodle-class commercial codec.
+- Virtual file system (`Vfs`): mount stack of loose dev files, cooked-on-demand dev data, shipped packages, DLC and patch overlays.
+- Residency manager (`ResidencyManager`): per-category memory budgets, reference-counted `StreamHandle<T>`, partial residency levels (mips, LODs, audio chunks), priority-scored eviction, response to `MemoryPressure`.
+- Prefetch: `PrefetchHint` intake from world-partition, camera prediction and gameplay (e.g. a mission about to start), converted into low-priority requests that are promoted as deadlines approach.
+- Decode stage: type-specific decoders registered by consumer modules, run on kernel jobs after bytes arrive.
+- Streaming telemetry: bandwidth, queue depth, deadline misses, residency per category, hitch attribution.
+
+**Out of scope (owned elsewhere)**
+
+- Deciding which cells, LODs or regions to load: [world-partition](../world/world-partition.md) (it sends requests and hints).
+- GPU page tables for virtual textures and geometry pages: [renderer](../rendering/renderer.md), [geometry](../rendering/geometry.md) (they request byte ranges and own GPU residency).
+- GPU memory heaps and upload queues: [rhi](../rendering/rhi.md) (it implements this module's GPU upload trait).
+- Asset identity and redirects: [asset-database](asset-database.md).
+- Producing packages for shipping and patches (content-defined chunking, manifests): [packaging-deployment](../build-ops/packaging-deployment.md) (it writes `.mpak` using `PackageFormat`).
+- Cooking: [asset-pipeline](asset-pipeline.md).
+- Save-game IO: [gameplay-framework](../gameplay/gameplay-framework.md) (uses `Vfs` write mounts but owns its format).
+
+## What to build
+
+1. **Backend trait and implementations** (`mer_io_backends`): `IoBackend` with batched submit/complete; io_uring with registered buffers and files, IOCP with unbuffered overlapped reads, DirectStorage-class queue with GPU decompression, dispatch IO, and a portable thread-pool fallback for tests.
+2. **IO threads**: one submission/completion thread per physical device (allowed thread exception per brief §4), pinned via `mer_platform` affinity, doing no decoding.
+3. **Request queue and scheduler**: multi-level queue by `IoPriority`, earliest-deadline-first within a level, aging to prevent starvation, per-device queue-depth targets, adjacent-range coalescing, cancellation, and live re-prioritisation.
+4. **`StreamHandle<T>`**: typed, reference-counted handle with state (`Pending`, `Partial(level)`, `Resident`, `Failed`) readable without locks from any job; dropping the last handle makes data evictable.
+5. **Decode pipeline**: `AssetDecoder` trait registered per asset type; after bytes land, the decoder runs as a kernel job at `TaskPriority` mapped from the request's priority, producing the runtime representation in the destination allocator.
+6. **CPU decompression**: zstd and LZ4 block decoders run as kernel jobs in parallel per 64 KiB block; zero-copy into the destination where the codec allows.
+7. **GPU decompression path**: GDeflate blocks submitted through a `GpuUploadSink` trait (implemented by the RHI) so compressed bytes go straight from disk to a GPU staging buffer and are decompressed by a compute pass.
+8. **`.mpak` reader**: memory-mapped header and table of contents, block table, sub-resource lookup by `AssetId` + level, integrity check per block (xxh3 for speed) and per package (blake3 Merkle root, signed).
+9. **`PackageFormat` writer library**: the layout and writer API used by the pipeline (dev packages) and packaging (ship packages): locality ordering, alignment, block compression, dictionary training.
+10. **`Vfs` and mounts**: mount stack with priorities (patch > DLC > base > dev loose > cook-on-demand); resolution by `AssetId` (via `RuntimeRegistry`) or path; write mounts for saves, screenshots and caches.
+11. **`MountSource` trait**: lets other crates provide mounts (the pipeline's derived-data cache mount, network mount for consoles and remote devkits, in-memory mount for tests).
+12. **Residency manager**: per-category budgets mapped to `MemTag`s, priority scoring, LRU-K eviction within score bands, partial-level eviction (drop top mips before whole textures), pinning for gameplay-critical data, memory-pressure response.
+13. **Prefetch intake**: `PrefetchHint` queue with confidence and expected-need time; converts to `Prefetch` requests and promotes them to `Near`/`Visible` as time-to-need shrinks.
+14. **Hitch guards**: blocking waits are disallowed on the main thread outside an explicit `LoadingScope`; diagnostics flags any wait > 0.5 ms in a frame with the requesting system's span.
+15. **Bandwidth governor**: caps background and prefetch bandwidth so `Critical` and `Visible` requests always have device headroom; adapts to measured device throughput (handheld vs console vs HDD-class PC).
+16. **Streaming telemetry and overlay**: per-category residency, bandwidth by priority, deadline-miss counter and list, queue depth, decompression throughput, heatmap export to [telemetry-liveops](../build-ops/telemetry-liveops.md).
+17. **IO recorder and replayer**: record every request (time, priority, range, deadline) during a run; replay against a device model to tune package layout and scheduler parameters offline.
+18. **Device simulator**: configurable latency/throughput model (NVMe 10 GB/s, SATA SSD, HDD, network devkit) for tests and agents.
+19. **Agent surface**: query residency, inject hints, simulate devices, record/replay IO traces (see Agent surface).
+20. **Benchmark and stress suites**: drive at 300 km/h and fly at 500 km/h over the P4/P7 synthetic worlds with recorded traces.
+
+## How it works
+
+### Request lifecycle
+
+```mermaid
+flowchart LR
+    C[Consumer<br/>world-partition, renderer, audio] -->|IoRequest / PrefetchHint| Q[Scheduler queues<br/>priority levels, EDF]
+    Q --> R[Resolve<br/>Vfs mount stack + RuntimeRegistry]
+    R --> S[Coalesce + submit<br/>IO thread per device]
+    S --> B[Backend<br/>io_uring / IOCP / DS-class / dispatch]
+    B -->|CPU-compressed blocks| D1[Decompress jobs<br/>zstd / LZ4]
+    B -->|GDeflate blocks| G[GpuUploadSink<br/>RHI staging + compute decompress]
+    D1 --> DEC[AssetDecoder job<br/>build runtime form]
+    G --> DEC
+    DEC --> H[StreamHandle state = Resident / Partial]
+    H --> RM[ResidencyManager<br/>budgets, scores, eviction]
+    RM -->|evict| X[Free memory, handle -> Partial or evicted]
+```
+
+1. A consumer calls `Io::request` (or `load::<T>` for typed assets). The call is lock-free: the
+   request goes into a per-thread submission ring and returns a `StreamHandle<T>` immediately.
+2. The scheduler (running on the IO threads) drains rings, resolves the `AssetId` and level to
+   `(mount, file, offset, length, block range)` using the mount stack and the package TOC.
+3. It merges requests whose byte ranges are within `io.coalesce_gap_kb` (default 256 KiB) in the
+   same file, then issues reads in priority order up to the device's target queue depth.
+4. On completion, CPU-compressed blocks are decompressed by kernel jobs (one job per block,
+   64 KiB), GPU-compressed blocks go to the RHI through `GpuUploadSink`.
+5. The registered `AssetDecoder` for the asset type turns bytes into the runtime form (e.g. a
+   `Texture` description plus GPU upload, a decoded audio chunk, an animation clip).
+6. The handle's state flips to `Resident` (or `Partial(level)` for a partial load) with a release
+   store; readers see it on their next poll. Completion callbacks are optional and run as jobs.
+
+### Priorities and deadlines
+
+| `IoPriority` | Use | Scheduling rule |
+|---|---|---|
+| `Critical` | Data the simulation cannot proceed without (collision for the cell the player is entering, a weapon the player just equipped) | Strict priority; preempts queue depth reserved for it (≥ 25% of slots) |
+| `Visible` | Needed for the current or next frame to avoid visible pop (missing mip in view, near LOD) | EDF; ≥ 50% of remaining bandwidth |
+| `Near` | Will be needed within ~2 s (next cells along predicted path) | EDF |
+| `Prefetch` | Speculative, from hints | EDF, bandwidth-capped by the governor |
+| `Background` | Caches, telemetry, shader caches, non-urgent tools work | Fills idle capacity only |
+
+- A `Deadline` is either `Asap`, `By(Instant)` or `None`. Within a priority level, requests are
+  served earliest-deadline-first. A request whose deadline is within `io.promote_ms` (default
+  250 ms) and still unsatisfied is promoted one level, once.
+- **Aging**: any request waiting longer than `io.max_wait_ms` (default 2,000 ms) is promoted, so
+  `Background` work cannot starve indefinitely.
+- **Deadline misses** are counted per priority and attributed to the requesting span; a
+  `Visible` miss is a streaming hitch in the soak gates.
+
+### Bandwidth model
+
+Back-of-envelope numbers for sizing (P7 target, console baseline):
+
+```text
+Drive 300 km/h  = 83 m/s   -> new 128 m cell row every ~1.5 s
+Fly   500 km/h  = 139 m/s  -> every ~0.9 s, but lower LODs (altitude) dominate
+Near-ring cell payload (virtualised geometry pages + VT pages + collision + audio), compressed:
+  ~40-80 MB per cell row at street level after page-level streaming
+Sustained need: ~50-90 MB/s compressed per streaming source, peaks 1-2 GB/s on teleports/cuts
+Device: NVMe 10+ GB/s with hardware decompression -> sustained headroom is large;
+the hard part is latency under contention, not raw throughput
+```
+
+The governor targets ≤ 70% device utilisation in steady state so bursts (respawn, cinematic cut,
+fast travel) can be absorbed. On PC min spec (≈ 3 GB/s NVMe, no hardware decompression) GPU
+GDeflate or CPU zstd on 2–4 worker cores must sustain ≥ 1.5 GB/s decompressed.
+
+### Package layout (`.mpak`)
+
+```text
+┌──────────────────────────────────────────────┐ 0
+│ Header (4 KiB): magic, version, flags,       │
+│ counts, offsets, Merkle root, signature      │
+├──────────────────────────────────────────────┤
+│ TOC: sorted by AssetId                       │  binary search / Eytzinger (v2)
+│   entry: id, type, first_sub, sub_count      │
+├──────────────────────────────────────────────┤
+│ Sub-resource table                           │  (asset, level) -> block range
+│   level 0 = coarsest (mip tail, LOD n, head) │
+├──────────────────────────────────────────────┤
+│ Block table: offset, csize, usize, codec,    │
+│   dict id, xxh3                              │
+├──────────────────────────────────────────────┤
+│ Dictionaries (zstd)                          │
+├──────────────────────────────────────────────┤
+│ Data blocks, 4 KiB aligned, 64 KiB max       │  ordered: cell → asset type → level
+└──────────────────────────────────────────────┘
+```
+
+- **Coarse first**: level 0 of every asset in a cell sits contiguously at the start of the cell
+  range, so one large sequential read brings in a usable low-detail version of the whole cell;
+  finer levels follow and are fetched on demand.
+- **Locality ordering** comes from the cook: the pipeline orders assets by the world-partition
+  cell that first hard-references them (from [asset-database](asset-database.md) closures), then
+  by type and level. Shared assets used by many cells go into "common" packages that stay resident.
+- **Alignment**: 4 KiB alignment enables unbuffered/direct IO and registered-buffer reads.
+- **Integrity**: xxh3 per block checked in debug and on first read of patched packages; blake3
+  Merkle root over blocks signed with ed25519 by the build; verified at mount for downloaded content.
+
+### VFS mount stack
+
+```text
+priority  mount                               present in
+  100     patch overlay (.mpak)                 shipping
+   90     DLC / live content (.mpak)            shipping
+   50     base packages (.mpak)                 shipping
+   20     loose cooked files (DDC mount)        dev (MountSource from asset-pipeline)
+   10     cook-on-demand (DDC miss → cook)      dev editor only
+    0     in-memory / test mounts               tests
+```
+
+Resolution walks mounts from high to low priority and returns the first hit, caching the
+result per `AssetId` in a lock-free map that is invalidated per mount change. Patch overlays
+therefore replace assets without rewriting base packages.
+
+### Residency
+
+Each loaded sub-resource has a **score** recomputed in a background job every 100 ms:
+
+```text
+score = w_p * priority_class
+      + w_d * 1 / (1 + distance_to_nearest_source_m / 64)
+      + w_s * projected_screen_coverage        (from renderer feedback, optional)
+      + w_r * recency (LRU-K, K = 2)
+      + pin bonus (gameplay-critical, never evicted while pinned)
+```
+
+When a category exceeds its budget, or on a `MemoryPressure` event, the manager evicts the
+lowest-scoring unreferenced or partially-needed resources first, preferring to drop the top
+level of a multi-level resource (finest mip/LOD) over evicting it entirely. Budgets are per
+category (`textures`, `geometry`, `audio`, `animation`, `collision`, `misc`) and default to a
+split of the platform's streaming pool (console baseline: 10 GB streaming pool out of the
+24 GB game budget).
+
+### Threading
+
+- **IO threads**: one per physical device (usually one), plus one completion thread on Windows
+  IOCP; they only submit, complete and copy small metadata.
+- **Decompression and decode**: kernel jobs with `TaskPriority` derived from `IoPriority`
+  (`Critical`/`Visible` → high, `Near`/`Prefetch` → streaming, `Background` → background).
+- **Submission**: per-thread SPSC rings into the scheduler; no locks on the caller side.
+- **State reads**: `StreamHandle::state()` is one atomic load; payload access is through an
+  epoch-protected pointer so eviction cannot free memory a reader holds within a tick.
+
+### Frame timeline
+
+```text
+Frame N main thread:  PreTick | Tick(s) | PostTick | Extract | Frame
+                         ▲                                     │
+       handle state polls (atomic) ─┘          world-partition / renderer issue requests
+IO threads:  ── submit / complete continuously (never wait on main thread) ──────────►
+Kernel jobs: ── decompress + decode at streaming priority, preempted by critical jobs ─►
+Residency:   ── score update every 100 ms, eviction in background job ───────────────►
+```
+
+## Public API sketch
+
+Signatures only; bodies omitted. Names here are canonical for the rest of the engine.
+
+```rust
+// ---------- Entry point ----------
+/// Engine-wide IO service, stored as an ECS resource and reachable from any job.
+pub struct Io { /* scheduler, vfs, residency, backends */ }
+
+impl Io {
+    pub fn new(desc: IoDesc, platform: &Platform, jobs: &JobSystem) -> Result<Io, IoError>;
+    pub fn vfs(&self) -> &Vfs;
+    pub fn residency(&self) -> &ResidencyManager;
+
+    /// Typed asset load. Never blocks. Returns immediately with a handle.
+    pub fn load<T: StreamAsset>(&self, id: AssetId, opts: LoadOpts) -> StreamHandle<T>;
+    /// Raw byte-range read (virtual texture pages, geometry pages, audio chunks).
+    pub fn request(&self, req: IoRequest) -> RequestHandle;
+    pub fn hint(&self, hints: &[PrefetchHint]);
+    pub fn register_decoder<T: StreamAsset>(&self, decoder: Box<dyn AssetDecoder<Output = T>>);
+    pub fn stats(&self) -> IoStats;
+}
+
+pub struct IoDesc {
+    pub streaming_pool_bytes: u64,
+    pub category_budgets: Vec<(StreamCategory, u64)>,
+    pub max_in_flight_bytes: u64,        // read buffers not yet decoded
+    pub device_profile: Option<DeviceProfile>, // None = auto-measure at boot
+}
+
+pub struct LoadOpts {
+    pub priority: IoPriority,
+    pub deadline: Deadline,
+    pub min_level: u8,                   // coarsest level that counts as usable
+    pub target_level: u8,                // finest level wanted now
+    pub pin: bool,                       // gameplay-critical; never evicted while pinned
+}
+
+// ---------- Requests ----------
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Reflect)]
+pub enum IoPriority { Background, Prefetch, Near, Visible, Critical }
+
+#[derive(Clone, Copy, Debug, Reflect)]
+pub enum Deadline { Asap, By(Instant), None }
+
+pub struct IoRequest {
+    pub source: IoSource,
+    pub priority: IoPriority,
+    pub deadline: Deadline,
+    pub dest: IoDestination,
+    pub category: StreamCategory,
+    pub tag: RequestTag,                 // for tracing and attribution
+}
+
+pub enum IoSource {
+    /// Sub-resource of a packaged asset (resolved through Vfs + RuntimeRegistry).
+    Asset { id: AssetId, level: u8 },
+    /// Explicit range of an asset's payload (VT page, geometry page).
+    AssetRange { id: AssetId, offset: u64, len: u32 },
+    /// Path in the Vfs (dev tools, config, saves).
+    Path { path: VfsPath, offset: u64, len: Option<u64> },
+}
+
+pub enum IoDestination {
+    /// CPU memory owned by the IO system, handed to the decoder or the caller.
+    Cpu,
+    /// Caller-provided buffer; must stay alive until completion (enforced by the handle).
+    CpuInto(PinnedBuf),
+    /// GPU staging through the RHI-implemented sink; decompression on GPU if codec allows.
+    Gpu(GpuUploadTarget),
+}
+
+pub struct RequestHandle { /* id + completion cell */ }
+
+impl RequestHandle {
+    pub fn status(&self) -> RequestStatus;     // Queued, InFlight, Done, Failed(IoError), Cancelled
+    pub fn reprioritise(&self, p: IoPriority, d: Deadline);
+    pub fn cancel(&self);
+    pub fn take_bytes(&self) -> Option<IoBytes>;
+}
+
+// ---------- Typed handles ----------
+/// Reference-counted, typed streaming handle. Clone is cheap (atomic increment).
+pub struct StreamHandle<T: StreamAsset> { /* slot index, generation, phantom */ }
+
+impl<T: StreamAsset> StreamHandle<T> {
+    pub fn id(&self) -> AssetId;
+    pub fn state(&self) -> StreamState;       // one atomic load
+    /// Borrow the resident payload for the current tick/frame, or None if not usable yet.
+    pub fn get<'g>(&self, guard: &'g EpochGuard) -> Option<&'g T>;
+    pub fn resident_level(&self) -> Option<u8>;
+    pub fn set_target_level(&self, level: u8, priority: IoPriority);
+    /// Only allowed inside a LoadingScope or in tools; diagnostics flags misuse.
+    pub fn wait(&self, scope: &LoadingScope) -> Result<&T, IoError>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect)]
+pub enum StreamState { Pending, Partial(u8), Resident, Failed }
+
+/// Implemented by runtime asset types that can be streamed.
+pub trait StreamAsset: AssetType + Send + Sync + 'static {
+    const CATEGORY: StreamCategory;
+    /// Number of independently loadable levels (mips, LODs, chunks). 1 = all-or-nothing.
+    fn level_count(header: &AssetHeader) -> u8;
+}
+
+/// Turns raw (decompressed) bytes into the runtime form. Runs on kernel jobs.
+pub trait AssetDecoder: Send + Sync + 'static {
+    type Output: StreamAsset;
+    fn decode(&self, ctx: &mut DecodeCtx<'_>, level: u8, bytes: IoBytes) -> Result<DecodeResult<Self::Output>, IoError>;
+    /// Merge a finer level into an already resident payload (mip append, LOD add).
+    fn upgrade(&self, ctx: &mut DecodeCtx<'_>, current: &mut Self::Output, level: u8, bytes: IoBytes) -> Result<(), IoError>;
+    /// Drop finer levels down to `level` to free memory under pressure.
+    fn downgrade(&self, current: &mut Self::Output, level: u8) -> u64; // bytes freed
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub enum StreamCategory { Textures, Geometry, Audio, Animation, Collision, World, Misc }
+
+// ---------- Prefetch ----------
+#[derive(Clone, Debug, Reflect)]
+pub struct PrefetchHint {
+    pub assets: HintTarget,              // explicit IDs or a cell manifest ID
+    pub expected_in: Duration,           // predicted time until needed
+    pub confidence: f32,                 // 0..1
+    pub level: u8,
+    pub source: HintSource,              // StreamingSource, Camera, Gameplay, Cinematic
+}
+
+pub enum HintTarget { Assets(SmallVec<[AssetId; 8]>), Manifest(AssetId) }
+
+// ---------- VFS ----------
+pub struct Vfs { /* mount stack */ }
+
+impl Vfs {
+    pub fn mount(&self, mount: Box<dyn MountSource>, priority: i32) -> MountId;
+    pub fn unmount(&self, id: MountId);
+    pub fn resolve(&self, id: AssetId, level: u8) -> Option<ResolvedRange>;
+    pub fn resolve_path(&self, path: &VfsPath) -> Option<ResolvedRange>;
+    /// Drop cached resolutions for these assets (hot reload, patch applied).
+    pub fn invalidate(&self, ids: &[AssetId]);
+    pub fn open_write(&self, path: &VfsPath) -> Result<VfsWriter, IoError>; // saves, caches
+}
+
+/// Implemented by packages (built in), loose dev files (built in), the asset-pipeline DDC
+/// mount, network/devkit mounts and test mounts.
+pub trait MountSource: Send + Sync + 'static {
+    fn name(&self) -> &str;
+    fn lookup(&self, id: AssetId, level: u8) -> Option<ResolvedRange>;
+    fn lookup_path(&self, path: &VfsPath) -> Option<ResolvedRange>;
+    /// Optional: produce data on miss (cook-on-demand). Async; returns a handle the scheduler polls.
+    fn produce(&self, _id: AssetId) -> Option<ProduceHandle> { None }
+}
+
+// ---------- Packages ----------
+/// Layout constants and reader/writer for .mpak. Writers live behind feature "tools".
+pub struct PackageFormat;
+
+impl PackageFormat {
+    pub const MAGIC: [u8; 4] = *b"MPAK";
+    pub const VERSION: u16 = 1;
+    pub const BLOCK_ALIGN: u32 = 4096;
+    pub const MAX_BLOCK: u32 = 64 * 1024;
+    pub fn open(fs: &PlatformFs, path: &str, verify: VerifyMode) -> Result<PackageReader, IoError>;
+    #[cfg(feature = "tools")]
+    pub fn writer(desc: PackageWriterDesc) -> PackageWriter;
+}
+
+#[cfg(feature = "tools")]
+pub struct PackageWriterDesc {
+    pub order: Vec<(AssetId, LocalityKey)>,   // cell, type, level ordering from the cook
+    pub codec_policy: CodecPolicy,            // per category: Zstd{level, dict}, Lz4, GDeflate, Raw
+    pub sign_key: Option<SigningKeyRef>,
+}
+
+// ---------- Residency ----------
+pub struct ResidencyManager { /* budgets, scores, LRU-K */ }
+
+impl ResidencyManager {
+    pub fn set_budget(&self, cat: StreamCategory, bytes: u64);
+    pub fn usage(&self) -> Vec<CategoryUsage>;
+    pub fn on_memory_pressure(&self, level: MemoryPressure);
+    pub fn set_sources(&self, sources: &[ResidencySource]); // positions from world-partition
+    pub fn report_coverage(&self, items: &[(AssetId, f32)]); // optional renderer feedback
+}
+
+// ---------- GPU path (implemented by mer_rhi) ----------
+pub trait GpuUploadSink: Send + Sync + 'static {
+    fn supports(&self, codec: Codec) -> bool;
+    fn begin(&self, target: &GpuUploadTarget, bytes: u64) -> Result<StagingSlice, IoError>;
+    fn submit(&self, slice: StagingSlice, codec: Codec, blocks: &[BlockDesc]) -> GpuUploadTicket;
+    fn poll(&self, ticket: GpuUploadTicket) -> bool;
+}
+
+// ---------- Loading scopes (the only place blocking waits are allowed) ----------
+pub struct LoadingScope { /* marks frame as loading; disables hitch gate */ }
+
+// ---------- Errors ----------
+#[derive(thiserror::Error, Debug)]
+pub enum IoError {
+    #[error("asset {0:?} not found in any mount")]
+    NotFound(AssetId),
+    #[error("integrity check failed for block {block} of {package}")]
+    Corrupt { package: String, block: u32 },
+    #[error("signature verification failed for {0}")]
+    BadSignature(String),
+    #[error("decoder for {type_name} failed: {reason}")]
+    Decode { type_name: &'static str, reason: String },
+    #[error("device error: {0}")]
+    Device(String),
+    #[error("cancelled")]
+    Cancelled,
+    #[error("blocking wait outside LoadingScope")]
+    IllegalWait,
+}
+```
+
+Example: a consumer-side system (it would live in an L3 crate such as `mer_renderer`) upgrading
+texture levels as objects approach the camera. `TextureSet` is illustrative.
+
+```rust
+fn update_texture_levels(
+    views: Query<&View>,
+    q: Query<(&WorldPos, &TextureSet), Changed<WorldPos>>,
+) {
+    let Ok(view) = views.single() else { return };
+    for (pos, set) in q.iter() {
+        let level = level_for_distance(view.distance_to(*pos));
+        set.albedo.set_target_level(level, IoPriority::Visible);
+    }
+}
+```
+
+## Data formats and schemas
+
+- **`.mpak` header (4 KiB, little-endian)**: `{magic "MPAK", version u16, flags u16,
+  asset_count u32, sub_count u32, block_count u32, dict_count u16, toc_off u64, sub_off u64,
+  block_off u64, dict_off u64, data_off u64, merkle_root [u8;32], signature [u8;64],
+  build_id u128, platform u32}`, zero padded.
+- **TOC entry (32 B)**: `{asset_id u128, type_id u32, first_sub u32, sub_count u16, flags u16, pad u32}`.
+- **Sub-resource entry (24 B)**: `{first_block u32, block_count u32, uncompressed_size u64,
+  level u8, codec u8, dest_kind u8 (Cpu/Gpu), pad [u8;5]}`.
+- **Block entry (24 B)**: `{offset u64, csize u32, usize u32, dict u16, codec u8, pad u8, xxh3_32 u32}`.
+- **Codecs**: `0 Raw`, `1 Lz4`, `2 Zstd`, `3 GDeflate`, `4 Reserved (Oodle-class plugin)`.
+  Defaults by category: textures and geometry pages GDeflate (GPU path) with Zstd fallback;
+  audio Raw (already Opus/ADPCM encoded); animation and collision Zstd level 9 with per-type
+  dictionary; small metadata LZ4.
+- **Cell manifests**: produced by the cook as small assets (`mer.cell_manifest`) listing the
+  hard-dependency closure of a cell with levels, so `HintTarget::Manifest` expands without
+  touching the asset database at runtime.
+- **IO trace (`.miotrace`)**: binary log of `{t_ns, request_id, source, priority, deadline_ns,
+  bytes, resolved (mount, file, offset), complete_ns, status}`, zstd-compressed; replayable.
+- **Device profile (RON)**: measured or declared `{seq_read_gbps, rand_4k_iops, latency_us_p50,
+  latency_us_p99, gpu_decompress: bool}`.
+- **CVars owned**:
+
+| CVar | Default | Meaning |
+|---|---|---|
+| `io.coalesce_gap_kb` | 256 | Merge reads whose gap is below this |
+| `io.queue_depth` | auto (NVMe 64, SATA 16, HDD 2) | Target outstanding reads per device |
+| `io.critical_reserve_pct` | 25 | Queue slots reserved for `Critical` |
+| `io.promote_ms` | 250 | Promote a request one level when its deadline is this close |
+| `io.max_wait_ms` | 2000 | Aging threshold |
+| `io.prefetch_bandwidth_pct` | 30 | Max share of measured bandwidth for `Prefetch` |
+| `io.max_in_flight_mb` | 512 (console), 256 (PC min) | Read buffers awaiting decode |
+| `io.residency_tick_ms` | 100 | Score update period |
+| `io.verify_blocks` | `FirstRead` (shipping), `Always` (debug) | Block hash checking |
+| `io.gpu_decompress` | auto | Use GPU decompression when the RHI sink supports it |
+
+## Integration points
+
+| Module | IO consumes | IO provides |
+|---|---|---|
+| [platform](../core/platform.md) | `PlatformFs` (open, direct IO flags, file handles), thread/affinity primitives | — |
+| [runtime-kernel](../core/runtime-kernel.md) | `JobSystem`, `TaskPriority`, `JobHandle` | — |
+| [memory](../core/memory.md) | `MemTag`, `MemoryBudget`, `MemoryPressure` events, `Pool<T>` for request slots | Residency usage in `BudgetReport` |
+| [asset-database](asset-database.md) | `AssetId`, `ContentHash`, `RuntimeRegistry` (redirects, types, package hints), `AssetType` | — |
+| [reflection](../core/reflection.md) | `Reflect`, `CVar<T>` | — |
+| [diagnostics](../core/diagnostics.md) | `tracing`, `Metrics`, `BudgetMonitor` | `mer.io.*` spans; deadline-miss and hitch attribution |
+| [asset-pipeline](asset-pipeline.md) | `MountSource` implementation (DDC mount, cook-on-demand) | `PackageFormat` writer for dev packages; `Vfs::invalidate` for hot reload |
+| [world-partition](../world/world-partition.md) | — | `Io::load`, `PrefetchHint`, `StreamHandle<T>`, `ResidencyManager::set_sources`, cell manifests |
+| [renderer](../rendering/renderer.md), [geometry](../rendering/geometry.md) | Coverage feedback (`report_coverage`) | `IoRequest` with `AssetRange` for VT and geometry pages, `IoDestination::Gpu` |
+| [rhi](../rendering/rhi.md) | `GpuUploadSink` implementation | GDeflate blocks and staging requests |
+| [audio-engine](../audio/audio-engine.md) | — | Chunked streaming of music/dialogue (`Audio` category); audio thread reads through lock-free handles only |
+| [animation](../simulation/animation.md), [physics](../simulation/physics.md) (collision data) | `AssetDecoder` impls | Typed loads |
+| [packaging-deployment](../build-ops/packaging-deployment.md) | — | `PackageFormat` writer, signing, mount priorities for patches and DLC |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | — | `Vfs::open_write` for saves |
+| [telemetry-liveops](../build-ops/telemetry-liveops.md) | — | Streaming stats and hitch heatmaps |
+| [engine-mcp](../ai-tooling/engine-mcp.md), [verification](../ai-tooling/verification.md) | `AgentSurface` | `io.*` commands, IO traces, device simulator |
+
+**Interface requests**
+
+- **Brief §8 peer edge**: [asset-pipeline](asset-pipeline.md) needs a dependency on `mer_io`
+  (both L1) to implement `MountSource` for its derived-data cache and to write dev `.mpak`
+  packages. The edge is one-directional (pipeline → io); `mer_io` never depends on the pipeline.
+  Not listed in §8; flagged for the integration pass.
+- **rhi**: implement `GpuUploadSink` (defined here so L1 does not depend on L2). Needs a copy
+  queue, a staging ring and a GDeflate compute decompressor.
+- **memory**: add `MemTag::Io` (in-flight buffers) and per-`StreamCategory` sub-tags; deliver
+  `MemoryPressure` to IO at high priority.
+- **world-partition**: expose streaming source positions and velocities each tick for
+  `ResidencyManager::set_sources`, and emit `PrefetchHint` with `HintTarget::Manifest`.
+- **runtime-kernel**: a `TaskPriority` level for streaming work between normal and background
+  (assumed named `Streaming`).
+
+## Performance budgets
+
+Measured on the console-baseline reference (README §2.1, NVMe 10 GB/s with hardware
+decompression) unless stated; "PC min" rows use a 3 GB/s NVMe and no hardware decompression.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Submit cost per request (caller side) | ≤ 150 ns | 500 ns | `bench_submit` |
+| Scheduler overhead per request | ≤ 2 µs | 5 µs | `bench_schedule_100k` |
+| Requests in flight supported | 100k queued, 256 outstanding at device | — | stress test |
+| `Critical` 1 MiB load latency under full prefetch load, p99 | ≤ 8 ms | 16 ms | `stress_critical_latency` |
+| `Visible` deadline misses during 300 km/h drive soak | 0 per hour | ≤ 3 per hour, none > 1 frame | `soak_drive_300` |
+| Sustained read throughput (sequential cell ranges) | ≥ 80% of device rated | 60% | `bench_seq_throughput` |
+| CPU zstd decompression, PC min, 4 workers | ≥ 2 GB/s decompressed | 1.5 GB/s | `bench_zstd_parallel` |
+| GPU GDeflate decompression | ≥ 10 GB/s decompressed | 5 GB/s | `bench_gpu_decompress` (with RHI) |
+| Main-thread blocking on IO | 0 µs per frame outside `LoadingScope` | 0 | hitch gate |
+| `StreamHandle::state()` | ≤ 5 ns | 20 ns | `bench_handle_state` |
+| Residency score update, 1M resident sub-resources | ≤ 2 ms per 100 ms tick (background) | 5 ms | `bench_residency_1m` |
+| Eviction response to `MemoryPressure::Critical` | free 512 MB in ≤ 50 ms | 100 ms | `stress_pressure` |
+| Mount resolution (cached) | ≤ 50 ns | 200 ns | `bench_resolve` |
+| Package TOC memory per asset | ≤ 64 B | 96 B | file size / assets |
+| Boot to first interactive frame (P7, NVMe) | ≤ 10 s | 20 s | boot benchmark |
+| Fast-travel to a cold region (P7) | ≤ 2 s to playable at level 0, ≤ 5 s to full detail | 4 s / 10 s | `stress_teleport` |
+
+Engine-level context: README §2.2 requires driving at 300 km/h and flying at 500 km/h with no
+visible pop-in or hitches; the hitch gate (no frame > 2× budget) treats any `Visible` deadline
+miss that caused a missing LOD as a failure.
+
+## Open-source starting points
+
+Verify current versions and licences at implementation time.
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `io-uring` (MIT/Apache-2.0) | latest stable 0.x | 1 | Linux backend: SQ/CQ rings, registered buffers and files, linked ops | Low-level; no scheduler; kernel-version feature differences | Wrap in `IoBackend`; we own batching, registered-buffer pools and feature detection. Why: our scheduler, not a generic runtime, must decide ordering |
+| `tokio` / `glommio` | latest stable | Reference only | Design reference for async runtimes and thread-per-core IO | General-purpose executors conflict with kernel jobs and priorities | Not used at runtime; IO threads are ours (brief §4 exception). Why: one scheduler for priorities and deadlines |
+| `windows` crate (MIT/Apache-2.0) | latest stable | 0 | IOCP, unbuffered overlapped reads, DirectStorage-class COM bindings | Thin bindings only | Keep; our backend logic sits on top |
+| DirectStorage SDK (Microsoft, proprietary redistributable) | latest | 0 (Windows only, flag licence) | GPU decompression and batched NVMe reads on Windows | Windows-only; licence needs human approval; vendor-controlled | Behind `mer_io_backends` feature; own GDeflate compute path (via RHI) as the portable fallback. Why: same `.mpak` must run everywhere |
+| GDeflate reference codec (open source in the DirectStorage repo, permissive; verify) | latest | 1 | CPU encoder for the cook and CPU fallback decoder | Encoder speed; reference quality | Port encoder hot loops to SIMD Rust in v2; GPU decoder shader lives with the RHI. Why: cook time and portability |
+| `zstd` crate over libzstd (BSD-3-Clause option of the BSD/GPL dual licence; confirm in `deny.toml`) | latest stable | 0 → 1 | Default CPU codec, dictionary training | FFI; one context per thread required | Pool decoder contexts per worker; in v2 evaluate a pure-Rust decoder for Miri-testable paths. Why: per-block parallel decode with zero allocation |
+| `lz4_flex` (MIT) | latest stable | 0 | Low-latency codec for small and critical data | Lower ratio | Keep |
+| Oodle-class commercial codec | — | Optional plugin | Higher ratio at similar speed | Commercial licence | Codec slot `4` reserved; human licence decision required. Why: smaller downloads and faster loads on some platforms |
+| `memmap2` (MIT/Apache-2.0) | latest stable | 0 | Memory-mapping package headers and TOCs | Page-fault latency on cold maps | Pre-touch TOCs at mount on a background job |
+| `crossbeam` (MIT/Apache-2.0) | latest stable | 0 → 2 | SPSC/MPSC rings for submission and completion | Generic; extra fences | Replace hot rings with in-house fixed-capacity rings in `mer_memory`-backed storage in v2 (Miri/loom tested). Why: 100k requests/s with nanosecond submit |
+| `xxhash-rust` (BSL-1.0, on the README §7.2 allow-list), `blake3` (CC0/Apache-2.0), `ed25519-dalek` (BSD-3-Clause) | latest stable | 0 | Block hashes, Merkle roots, package signatures | None significant | Keep; signing keys handled by [packaging-deployment](../build-ops/packaging-deployment.md) |
+| `bevy_asset`, Unreal IoStore / Zen loader (study) | — | Reference | Design references for handles, loaders, container formats | Not designed for our priority/deadline model | Borrow ideas only |
+
+Nothing open source provides deadline-aware game streaming with partial residency at this
+scale; the scheduler, residency manager and `.mpak` are in-house from v1.
+
+## Everything needed to be fully operational
+
+- **Backends** for Linux, Windows and macOS in v1; console backends with platform SDKs behind
+  private features (NDA repos) by P6.
+- **Decoders** registered by consumers: textures (renderer), geometry pages (geometry), audio
+  chunks (audio-engine), animation clips (animation), collision (physics), cell data (world-partition).
+- **RHI work**: `GpuUploadSink` implementation with a dedicated copy queue and GDeflate compute shader.
+- **Cook integration**: locality ordering inputs from world-partition and the asset database;
+  dictionary training per asset type in the pipeline.
+- **Dev mounts**: DDC mount and cook-on-demand from [asset-pipeline](asset-pipeline.md); network
+  mount for consoles and remote devkits.
+- **Editor UI**: streaming overlay (bandwidth by priority, queue depth, misses), residency
+  browser (per category, top consumers), IO trace viewer (timeline with request lanes), and a
+  "streaming heatmap" view in the world editor fed by recorded traces.
+- **Test data**: synthetic open-world package sets at P4 (16 km²) and P7 (200 km²) scales;
+  recorded drive/fly traces; corrupt-package fixtures.
+- **Device simulator** profiles: console baseline, PC min, SATA SSD, HDD, network devkit.
+- **Docs**: rustdoc with examples; `AGENT.md` with invariants.
+- **CI gates**: unit, property, loom, Miri, fuzz, perf benches, streaming soak.
+
+### Definition of done (v1, P2; v2, P4)
+
+- [ ] v1: all "What to build" items 1–12, 14, 16, 19 exist behind this API (Linux, Windows, macOS backends; CPU codecs; loose and `.mpak` mounts; residency with budgets).
+- [ ] v1: P2 platformer loads entirely through `mer_io` with zero main-thread blocking outside `LoadingScope`.
+- [ ] v1: fuzzing of `.mpak` reader clean; Miri/loom clean on rings and handle epochs.
+- [ ] v2: GPU decompression path, prefetch intake, bandwidth governor, IO recorder/replayer and device simulator (items 7, 13, 15, 17, 18, 20).
+- [ ] v2: P4 driving sandbox passes the 300 km/h 1-hour soak with zero `Visible` deadline misses.
+- [ ] All hard-limit budgets met; targets tracked.
+- [ ] Agent surface registered with contract tests.
+
+v3 (P7) adds: console backends, flight at 500 km/h soak, fast-travel budget, per-title tuned
+layouts from recorded traces.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Priority ordering, EDF within level, promotion and aging, coalescing, cancellation, mount resolution order, redirect handling | 100% of listed behaviours; line coverage ≥ 90% for scheduler and residency |
+| Property (`proptest`) | Random request streams against a reference scheduler model; every request completes or is cancelled; ordering constraints hold | 10k cases per CI run, 1M nightly; zero violations |
+| Property | Residency: usage never exceeds budget + one in-flight block per category; pinned data never evicted | Zero violations |
+| Concurrency | `loom` models of submission rings, handle state transitions and epoch reclamation | All interleavings pass |
+| UB | Miri on ring buffers, pinned buffers, handle epochs | Clean |
+| Integration | Backend parity: same trace through io_uring, IOCP and fallback backends produces identical bytes and completion sets | 100% |
+| Golden | `.mpak` writer output for a fixture set | Byte-identical across runs and machines |
+| Fuzz | `cargo fuzz` on `.mpak` header/TOC/block tables, corrupted blocks, truncated files | 2 CPU-hours nightly; zero crashes; corruption always reported as `IoError::Corrupt` |
+| Perf | Bench suite above | Hard limits block merge; > 5% regression needs approval |
+| Soak | Drive 300 km/h (P4 map, 1 h), fly 500 km/h (P7 map, 1 h), random teleports every 30 s (P7, 1 h) on console-baseline and PC-min device profiles | Budget table thresholds; no memory growth > 1% after warm-up |
+| Fault injection | Device errors, slow device (10× latency), full memory pressure | No panic; graceful degradation to lower levels; misses reported |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **API skeleton**: public types from this doc as stubs, compile-only. Context: API sketch, workspace conventions.
+2. **Portable fallback backend + device simulator**: thread-pool reads with a latency/throughput model. Gate: unit tests; makes every later task testable without real devices.
+3. **Scheduler**: priority levels, EDF, promotion, aging, coalescing, cancellation. Gate: property tests vs reference model; `bench_schedule_100k`.
+4. **Submission rings and `StreamHandle` state machine** with epoch reclamation. Gate: loom + Miri; `bench_submit`, `bench_handle_state`.
+5. **`.mpak` reader and writer**. Gate: golden writer output, fuzz reader.
+6. **VFS and mounts** (loose, package, in-memory). Gate: mount-order unit tests, resolve bench.
+7. **CPU codecs and decode pipeline** (`AssetDecoder`, parallel block decode). Gate: throughput benches.
+8. **Residency manager**: budgets, scoring, eviction, levels, pressure. Gate: residency property tests, pressure stress test.
+9. **Native backends**: io_uring, IOCP, dispatch IO (one agent per backend). Gate: backend parity test, throughput bench on reference hardware.
+10. **GPU path** with the RHI team's `GpuUploadSink`. Gate: GPU decompress bench, parity with CPU decode.
+11. **Prefetch intake and bandwidth governor**. Gate: drive/fly soak on simulator, then on hardware.
+12. **IO recorder/replayer, telemetry, overlay data, agent surface**. Gate: contract tests; replay determinism (same trace → same schedule on simulator).
+
+### Context to give agents
+
+- This doc; `PlatformFs`, `JobSystem`/`TaskPriority`, `MemoryPressure` and `RuntimeRegistry` API sections; the crate's `AGENT.md`.
+- For scheduler tasks: "Priorities and deadlines" verbatim and the reference scheduler model.
+- For backend tasks: the backend trait, the parity test, and the platform's IO documentation.
+
+### Invariants to put in every prompt
+
+1. Nothing on the main thread blocks on IO outside a `LoadingScope`.
+2. Callers never take locks to submit a request or read a handle state.
+3. Memory for a payload is never freed while any reader holds an epoch guard covering it.
+4. Residency never exceeds a category budget by more than one in-flight block.
+5. `Critical` requests always have reserved queue capacity; prefetch never consumes it.
+6. Content from packages is untrusted until its block hash (and, for downloaded content, package signature) verifies.
+7. Only `mer_io` IO threads and kernel jobs touch files on hot paths; no ad-hoc threads.
+8. Every `unsafe` block has a `// SAFETY:` comment and a Miri or loom test.
+
+### Known traps for agents
+
+- Adding a `Mutex` around the request queue "temporarily"; it destroys tail latency under load.
+- Calling `wait()` in gameplay code to fix a race; the hitch gate will catch it, but agents tend to wrap it in a fake `LoadingScope`. Reviewers must reject that.
+- Tuning the scheduler against one recorded trace (overfitting); gates use randomised and multiple recorded traces.
+- Ignoring partial levels and loading whole assets, which passes small tests and blows budgets at P4.
+- Treating the device simulator as ground truth; hardware runs are required before closing perf tasks.
+- Using `std::fs` directly instead of `PlatformFs`.
+
+### Human review required
+
+- All `unsafe` code, `.mpak` format changes, integrity/signature verification, backend changes
+  for consoles, new codec dependencies and licences (DirectStorage, Oodle-class), and budget changes.
+
+## Agent surface
+
+Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `io.` namespace.
+Mutating or simulation commands need the `io.debug` scope and are audit-logged; none are
+available in shipping builds.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `io.stats` | `{window_ms?}` | `IoStats` JSON: bandwidth by priority, queue depth, misses, in-flight bytes | None |
+| `io.residency` | `{category?, top?: n}` | `[{id, category, level, bytes, score, pinned}]` | None |
+| `io.mounts` | — | `[{id, name, priority, kind}]` | None |
+| `io.resolve` | `{id, level}` | `{mount, file, offset, len, codec}` | None |
+| `io.load` | `{id, priority, level}` | `{state, ms_to_resident}` | Loads asset (headless/editor) |
+| `io.hint` | `PrefetchHint` JSON | `{ok}` | Queues prefetch |
+| `io.set_budget` | `{category, bytes}` | `{ok}` | Changes budget for this session |
+| `io.pressure` | `{level}` | `{bytes_freed, ms}` | Simulates `MemoryPressure` |
+| `io.device_profile` | `{profile}` | `{ok}` | Switches device simulator profile |
+| `io.trace_start` / `io.trace_stop` | `{}` | `{trace_id}` / `{path, requests}` | Records an IO trace |
+| `io.trace_replay` | `{trace_id, profile, scheduler_overrides?}` | `{misses, p99_latency_ms, utilisation}` | Offline replay on simulator |
+| `io.verify_package` | `{path}` | `{ok, bad_blocks: []}` | None |
+
+Invariants exposed to agents (`io.invariants`): the eight invariants above.
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P2–P3 | Fallback + io_uring + IOCP + dispatch backends, scheduler, `.mpak` v1, CPU codecs, residency with budgets, loose/DDC/package mounts | P4 open world: any `Visible` miss in drive soak, or CPU decode > 15% of a core at 300 km/h |
+| v2 | P4–P5 | GPU decompression, prefetch + governor, IO traces and offline layout tuning, in-house rings, Eytzinger TOC, coverage feedback from renderer | P6/P7: fast-travel budget missed, console backends needed, 500 km/h flight soak fails |
+| v3 | P6–P7 | Console backends, learned prefetch (model trained on recorded traces predicting next-needed manifests), per-title layout optimisation in the cook, networked streaming for cloud/edge clients | — (10-year target) |
+
+10-year notes: storage will be faster, but worlds and asset density will grow faster still, and
+latency under contention will remain the hard part. Keep the request model (priority, deadline,
+level) stable so the scheduler and layout optimiser can be improved by agents against recorded
+traces without touching consumers.
+
+## Risks and open questions
+
+- **GPU decompression availability varies by platform and driver.** Mitigation: every block has
+  a CPU-decodable fallback codec chosen at cook time per platform; parity tests.
+- **Prefetch mispredictions waste bandwidth.** Mitigation: confidence-weighted, bandwidth-capped
+  prefetch; measure hit rate (target ≥ 70% of prefetched bytes used within 10 s).
+- **Epoch-based reclamation bugs** cause use-after-free. Mitigation: loom models, Miri, and an
+  ASan CI job on the native backends.
+- **Package layout depends on world-partition decisions** (cell size, data layers). Mitigation:
+  layout ordering is data (`LocalityKey`) produced by the cook, not hard-coded here.
+- **Console SDK constraints** (NDA, file system limits) may force format variants. Mitigation:
+  `platform` field in the header; per-platform writer options.
+- **Licence of the zstd binding** (BSD/GPL dual licence) is still a human decision. BSL-1.0
+  (`xxhash-rust`) is on the README §7.2 allow-list.
+- **Open question**: should virtual texture and geometry page streaming bypass `StreamHandle`
+  and use raw `IoRequest` ranges only? Current lean: yes; the renderer owns GPU page residency
+  and uses `IoSource::AssetRange` with `IoDestination::Gpu`.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| IO-D1 | Own scheduler on dedicated IO threads, decode on kernel jobs | Deadlines and priorities need one owner; decoding must share the job pool | Generic async runtime (no deadline model, competes with kernel) |
+| IO-D2 | Five priority levels, EDF within level, promotion and aging | Simple to reason about; provable non-starvation | Single priority queue (critical requests starve under prefetch); pure EDF (no notion of importance) |
+| IO-D3 | 64 KiB compressed blocks, 4 KiB aligned | Random access and parallel decode; direct IO compatible; matches GPU decompression granularity | Whole-asset compression (no partial reads); 4 KiB blocks (poor ratio) |
+| IO-D4 | Coarse-level-first, cell-ordered package layout | One sequential read yields a usable low-detail cell; fewer seeks | Type-ordered packages (scattered reads per cell) |
+| IO-D5 | Partial residency levels as a first-class concept | Degrade gracefully under pressure instead of evicting whole assets | All-or-nothing residency |
+| IO-D6 | `GpuUploadSink` trait defined here, implemented by RHI | Keeps L1 independent of L2 while enabling disk-to-GPU paths | IO depending on RHI (layer violation) |
+| IO-D7 | Mount stack with integer priorities | Patches and DLC override without rewriting base packages | Rebuilding packages per patch |
+| IO-D8 | Blocking waits only inside `LoadingScope` | Makes hitches impossible by construction outside explicit loading | Convention only |

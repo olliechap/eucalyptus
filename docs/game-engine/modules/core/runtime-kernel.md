@@ -1,0 +1,657 @@
+# Runtime kernel (`mer_kernel`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Claude Opus 5.5 (high) |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | core |
+| Layer | L0 Foundation |
+| Crate(s) | `mer_kernel`, `mer_kernel_macros` (`#[plugin]`, `job!` helpers) |
+| Depends on | [memory](memory.md); [platform](platform.md), [math](math.md) and [reflection](reflection.md) as assumed peer L0 edges (see Interface requests); [diagnostics](diagnostics.md) through the `ProfilerHooks` trait only (diagnostics depends on the kernel, not the reverse) |
+| Used by | Every runtime module (all parallel work is kernel jobs); [ecs](ecs.md) executor; apps and editor through `App` |
+| Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+The kernel is the heartbeat of Meridian. It owns every worker thread, turns all parallel work
+into **jobs** on a work-stealing pool, and drives the engine's time: the fixed-step **tick** loop,
+the variable-rate **frame** loop, and the pipelining of frames N, N+1 and N+2 across CPU and GPU.
+It also boots and shuts down the engine through the `App` builder and the `EnginePlugin`
+registration model, so every module plugs in the same way.
+
+Warzone-class responsiveness is mostly a scheduling problem: input and network work must never
+queue behind streaming decompression or crowd animation. The kernel therefore has explicit
+priorities, latency markers on the input-to-photon path, and a frame pacer that samples input as
+late as possible. GTA-scale throughput is the other half: millions of entities per tick across
+16+ cores with low per-job overhead.
+
+**In scope**
+
+- Work-stealing job system with priority classes, job handles, dependencies and scoped parallel-for.
+- Async-task executor for long-lived, await-style jobs (streaming orchestration, network sessions) on the same workers.
+- Frame/tick orchestration: fixed-step accumulator, variable render rate, `FramePhase` sequence, pipelined frames in flight.
+- Frame pacing and latency markers (Reflex-style simulation start, input sample, render submit, present).
+- Thread topology: worker count, core affinity (P-cores vs E-cores, CCX-aware), named threads.
+- Time sources: monotonic engine time, tick time, frame time, pausable/scalable game time.
+- `App` builder, `EnginePlugin` lifecycle (build, ready, finish, shutdown), plugin dependency ordering.
+- Deterministic scheduling mode for tests and replays.
+- `ProfilerHooks` trait so diagnostics can observe jobs without a dependency cycle.
+
+**Out of scope (owned elsewhere)**
+
+- ECS storage, system ordering, conflict detection: [ecs](ecs.md) (its executor submits kernel jobs).
+- OS windows, event pump implementation, raw threads and timer syscalls: [platform](platform.md).
+- IO completion threads and decompression scheduling: [io-streaming](../assets/io-streaming.md) (submits CPU decode work as kernel jobs).
+- The audio real-time thread: [audio-engine](../audio/audio-engine.md).
+- GPU queue submission and present: [rhi](../rendering/rhi.md) and [renderer](../rendering/renderer.md) (the kernel only paces when they run).
+- Network clock synchronisation between client and server: [prediction-lag-compensation](../networking/prediction-lag-compensation.md) (`ClockSync` adjusts the kernel's tick rate scale).
+- Profiler UI and metric storage: [diagnostics](diagnostics.md).
+
+## What to build
+
+1. **Worker pool**: N worker threads (default `cores − 2`, configurable), each with a Chase-Lev work-stealing deque per priority class plus a shared injector queue; main thread can participate in jobs while waiting.
+2. **Job representation**: 64-byte job record (function pointer, 40-byte inline payload, counter pointer, priority, tag) allocated from per-thread pools; larger closures spill into the frame allocator.
+3. **`JobHandle` and counters**: atomic completion counters (one per job group) supporting `wait`, `is_done`, and dependency chaining (`then`) without heap allocation on the hot path.
+4. **Priority classes (`TaskPriority`)**: `Critical` (input, netcode, frame-critical systems), `High` (simulation), `Normal` (render prep, animation), `Background` (streaming decode, cooking, navmesh rebuild); strict ordering at dequeue with anti-starvation aging for `Background`.
+5. **Scoped parallelism (`Scope`)**: borrow-safe `scope(|s| ...)` that guarantees all spawned jobs finish before return; `for_each_chunk(range, batch, f)` and `join(a, b)` helpers with caller-provided batch size.
+6. **Async executor**: lightweight task executor polled by workers (`spawn_async`), with wakers that re-enqueue at the task's priority; used for multi-frame workflows such as cell loading. No blocking IO inside tasks.
+7. **Waiting without blocking**: `wait` on the main or worker thread runs other jobs (help-while-waiting) of equal or higher priority; idle workers park on a futex-style event with spin-then-park tuning.
+8. **Thread topology**: query core layout from [platform](platform.md), pin workers to physical cores, keep `Critical` work on P-cores, put `Background` overflow on E-cores; name threads for profilers.
+9. **`TickClock`**: fixed tick rate (60/128 Hz), accumulator with max catch-up (`kernel.max_catchup_ticks`, default 4), interpolation alpha for rendering, tick counter as `u64`, time scale for slow-motion and server clock nudging.
+10. **`FrameLoop`**: the frame orchestrator that runs `FramePhase`s in order, hands extracted data to render, and overlaps frame N render recording with frame N+1 simulation; configurable frames-in-flight (1 competitive, 2 default).
+11. **Frame pacer**: targets display refresh or a frame cap; computes a late-sample deadline so input is read as close to simulation start as possible; supports VRR and low-latency present hooks provided by [rhi](../rendering/rhi.md).
+12. **Latency markers**: per-frame `LatencyMarker` timestamps (input sample, sim start/end, render submit, present, photon if the platform reports it) exposed as metrics and to vendor low-latency SDK hooks.
+13. **Time sources**: `EngineTime` (monotonic since boot, `f64` seconds), `GameTime` (pausable, scaled), tick time, frame delta with clamping; no module reads wall-clock directly.
+14. **`App` builder and plugins**: `App::new().add_plugin(...)` with explicit plugin dependencies, deterministic plugin order, lifecycle callbacks, and a registry of what each plugin added (for diagnostics and agents).
+15. **Startup and shutdown**: staged boot (memory → diagnostics → platform → reflection → plugins → first frame), graceful shutdown with job draining and a hard timeout; crash-safe shutdown path coordinated with [platform](platform.md) crash hooks.
+16. **Deterministic mode**: single-queue FIFO scheduling per priority with deterministic job IDs, optional single-threaded execution, and a "shuffle" mode that randomises legal orders from a seed to expose order bugs.
+17. **`ProfilerHooks` trait**: callbacks for job begin/end, wait begin/end, thread park/unpark, frame markers; zero cost when no hooks are installed.
+18. **Server mode**: headless loop with no render phases, tick-driven sleep to the next tick deadline, CPU-time accounting per tick for the server budget.
+19. **Agent surface**: inspect job pool state, change tick rate, pause/step ticks and frames, read latency markers, list plugins.
+20. **Benchmarks and stress fixtures**: fork-join trees, many tiny jobs, mixed-priority contention, simulated frame workloads used by perf gates.
+
+## How it works
+
+### Job system
+
+```text
+              submit(prio)                     steal (oldest first)
+  any thread ─────────────► local deque[prio] ◄───────────────── other workers
+                               │ pop (LIFO, newest first)
+                               ▼
+                     worker loop per thread:
+                       1. pop local Critical..Background (in order)
+                       2. steal from victims (randomised order, same priority sweep)
+                       3. pop global injector (jobs from non-worker threads)
+                       4. poll ready async tasks
+                       5. spin ~2 µs, then park on event
+```
+
+- **Chase-Lev deques** (Chase and Lev 2005, with the Lê et al. 2013 weak-memory corrections) give
+  LIFO pop for cache locality and FIFO steal for load balance. One deque per priority class per
+  worker (4 × N deques) keeps priority checks O(1).
+- **Priority sweep**: a worker always drains higher classes first, locally and then by stealing,
+  before touching lower ones. `Background` jobs age: every 8 ms a waiting `Background` job is
+  promoted one class, so streaming never fully starves even under sustained simulation load.
+- **Counters** (Naughty Dog "fibers and counters" model, without fibers in v1): a job group shares
+  one `AtomicU32` counter; `wait(counter)` helps by executing jobs until the counter reaches zero.
+  Help-while-waiting only takes jobs of equal or higher priority, which prevents a `Critical`
+  wait from getting stuck inside a long `Background` job.
+- **Job payloads** are copied into the 64-byte record when small (most `for_each_chunk` closures
+  capture two or three pointers). Larger closures allocate from the submitting thread's
+  `FrameAllocator`; the frame allocator lifetime (frames in flight + 1) bounds how long a job may
+  live, and jobs spanning more frames must use `spawn_async`.
+- **Fibers**: v1 does not use fibers (stackful context switching is hard to make sound in Rust
+  and interacts badly with thread-locals). Long waits use async tasks instead. v2 evaluates
+  fiber-backed waits for deep dependency chains if profiling shows waiting overhead (see Evolution path).
+
+### Scoped parallel-for
+
+`Scope::for_each_chunk(0..n, batch, f)` splits the range recursively (binary splitting, like
+Rayon's adaptive splitter) until pieces are ≤ `batch`, pushing the right half to the local deque
+and processing the left half inline. Thieves take large halves first, so balance is good even
+when per-item cost varies (crowd animation, culling). The scope's counter guarantees all pieces
+finish before `scope` returns, which is what makes borrowing stack data sound.
+
+### Frame and tick timeline
+
+```mermaid
+sequenceDiagram
+    participant P as Pacer
+    participant M as Main thread
+    participant W as Workers
+    participant R as Render CPU (jobs)
+    participant G as GPU (via RHI)
+    P->>M: wake at late-sample deadline
+    M->>M: PumpOs (platform events)
+    M->>W: InputSample + NetReceive (Critical)
+    M->>W: Tick x k (fixed, k = 0..4)
+    M->>W: PostTick
+    M->>W: Extract frame N (read-only snapshot)
+    M->>R: RenderRecord frame N (overlaps next frame)
+    R->>G: Submit N
+    G-->>P: Present N complete (latency marker)
+    M->>W: FrameUpdate N+1 begins while R records N
+```
+
+`FramePhase` order per frame: `PumpOs → InputSample → NetReceive → Tick×k → PostTick → NetSend →
+Extract → FrameUpdate → RenderRecord → Submit → Present`. The [ecs](ecs.md) maps its core schedules
+onto these phases (`PreTick` = InputSample + NetReceive, `Tick`, `PostTick`, `Extract`, `Frame` =
+FrameUpdate). RenderRecord and Submit run as jobs owned by [renderer](../rendering/renderer.md);
+the kernel only orders them and enforces frames-in-flight.
+
+### Fixed-step accumulator
+
+```text
+acc += min(frame_dt, max_frame_dt)        // max_frame_dt = 0.25 s, avoids spiral after a hitch
+k = 0
+while acc >= tick_dt and k < max_catchup:  // max_catchup default 4
+    run Tick; tick += 1; acc -= tick_dt; k += 1
+if k == max_catchup: acc = min(acc, tick_dt)   // drop excess, time runs slow instead of spiralling
+alpha = acc / tick_dt                       // render interpolation factor in [0, 1)
+```
+
+`tick_dt` is `1 / tick_rate` scaled by `time_scale`. On clients, netcode's `ClockSync` nudges
+`time_scale` within ±2% to keep the client tick slightly ahead of the server; on servers the
+scale is fixed at 1.0. Tick numbers are `u64` and never wrap.
+
+### Frame pacing and latency
+
+The pacer predicts the duration of `InputSample → Submit` from an exponential moving average of the
+last 32 frames plus a safety margin (p95), and sleeps the main thread until
+`next_vsync − predicted_cpu_time − margin`. This is the same idea as NVIDIA Reflex and AMD Anti-Lag:
+start the frame just in time so input is fresh and the GPU queue stays short. In competitive mode
+frames-in-flight is 1 and the pacer targets an empty GPU queue at submit. Latency markers are
+written to a lock-free ring (256 frames) read by diagnostics and the vendor SDK adapter in
+[rhi](../rendering/rhi.md).
+
+### Thread topology
+
+```text
+Core 0 (P)   Main thread (frame orchestration, OS pump, also runs jobs while waiting)
+Core 1 (P)   reserved for Audio RT (mer_audio) and Network IO (server builds)
+Core 2..N (P) Workers, all priorities
+E-cores      Workers, Normal + Background only (configurable)
+```
+
+Topology comes from `Platform::cpu_topology()`. On consoles, the platform backend supplies the
+fixed core map. Workers never migrate between cores once pinned; the OS may still preempt them,
+which is why `Critical` work is short and help-while-waiting exists.
+
+### Startup, plugins and shutdown
+
+Plugins form a DAG (`EnginePlugin::dependencies`). `App::run` topologically sorts them with a
+stable tie-break on plugin name, calls `build` (register types, resources, systems), then `ready`
+polling (plugins may wait for async setup such as shader cache load), then `finish`, then starts
+the frame loop. Shutdown runs `shutdown` in reverse order, drains jobs with a 2 s timeout, and
+logs any job still running by tag.
+
+### Deterministic mode
+
+With `kernel.deterministic = true`: one global FIFO per priority (no stealing), job IDs assigned
+from a counter in submission order, async tasks polled in ID order, `EngineTime` replaced by
+tick-derived time. Combined with the ECS deterministic executor this makes runs reproducible across
+worker counts. `kernel.shuffle_seed` enables seeded random legal orderings to flush out hidden
+order dependencies in tests.
+
+### Memory
+
+- Job records come from per-thread `Pool<JobRecord>` ([memory](memory.md), tag `MemTag::Kernel`).
+- Spilled closures and per-frame scratch use the per-thread `FrameAllocator`, reset when the
+  frame that allocated it retires (after `frames_in_flight + 1` frames).
+- Async tasks are boxed from a slab allocator with a per-task size budget (default 4 KB).
+
+## Public API sketch
+
+Signatures only; bodies omitted. Names here are canonical for the rest of the engine.
+
+```rust
+// ---------- Priorities and handles ----------
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Reflect)]
+pub enum TaskPriority { Critical = 0, High = 1, Normal = 2, Background = 3 }
+
+/// Completion handle for a job or job group. Copy, 8 bytes; cheap to pass around.
+#[derive(Clone, Copy, Debug)]
+pub struct JobHandle { /* counter index + generation */ }
+
+impl JobHandle {
+    pub const DONE: JobHandle;
+    pub fn is_done(self) -> bool;
+    /// Runs other jobs (same or higher priority) until done. Never parks the main thread
+    /// while runnable work exists.
+    pub fn wait(self);
+}
+
+/// Static description used by profiler and diagnostics. `name` follows `mer.<module>.<job>`.
+#[derive(Clone, Copy, Debug)]
+pub struct JobDesc { pub name: &'static str, pub priority: TaskPriority, pub tag: MemTag }
+
+// ---------- Job system ----------
+pub struct JobSystem { /* workers, deques, injector, counters */ }
+
+impl JobSystem {
+    pub fn global() -> &'static JobSystem;
+    pub fn worker_count(&self) -> usize;
+    pub fn current_worker(&self) -> Option<WorkerId>;
+
+    /// Fire-and-track job. The closure must be 'static; use `scope` to borrow.
+    pub fn spawn(&self, desc: JobDesc, f: impl FnOnce() + Send + 'static) -> JobHandle;
+    /// Runs `f` after all `deps` complete; no thread blocks while waiting.
+    pub fn spawn_after(&self, desc: JobDesc, deps: &[JobHandle], f: impl FnOnce() + Send + 'static) -> JobHandle;
+    /// Borrow-safe structured parallelism; returns after every job spawned in the scope ends.
+    pub fn scope<'env, R>(&self, f: impl for<'s> FnOnce(&'s Scope<'s, 'env>) -> R) -> R;
+    /// Long-lived async work polled by workers (multi-frame workflows).
+    pub fn spawn_async<F>(&self, desc: JobDesc, fut: F) -> AsyncHandle<F::Output>
+    where F: Future + Send + 'static, F::Output: Send + 'static;
+
+    pub fn stats(&self) -> JobStats;
+    pub fn set_profiler_hooks(&self, hooks: &'static dyn ProfilerHooks);
+}
+
+pub struct Scope<'s, 'env> { /* counter, job system ref, invariant lifetimes */ }
+
+impl<'s, 'env> Scope<'s, 'env> {
+    pub fn spawn(&'s self, desc: JobDesc, f: impl FnOnce(&'s Scope<'s, 'env>) + Send + 'env);
+    /// Splits `range` recursively into pieces of at most `batch` items.
+    pub fn for_each_chunk(&'s self, desc: JobDesc, range: Range<usize>, batch: usize,
+                          f: impl Fn(Range<usize>) + Send + Sync + 'env);
+    pub fn join<A, B, RA, RB>(&'s self, a: A, b: B) -> (RA, RB)
+    where A: FnOnce() -> RA + Send, B: FnOnce() -> RB + Send, RA: Send, RB: Send;
+}
+
+pub struct AsyncHandle<T> { /* task id */ }
+impl<T> AsyncHandle<T> {
+    pub fn is_done(&self) -> bool;
+    pub fn try_take(&mut self) -> Option<T>;
+    pub fn cancel(self);
+}
+impl<T> Future for AsyncHandle<T> { type Output = T; /* ... */ }
+
+// ---------- Time ----------
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Reflect)]
+pub struct Tick(pub u64);
+
+/// ECS resource. Fixed-step simulation clock.
+#[derive(Resource, Reflect, Debug)]
+pub struct TickClock { /* rate, tick, accumulator, scale */ }
+
+impl TickClock {
+    pub fn tick(&self) -> Tick;
+    pub fn tick_rate(&self) -> u32;          // 30, 60, 128 ...
+    pub fn tick_dt(&self) -> f64;            // seconds, includes time scale
+    pub fn alpha(&self) -> f32;              // render interpolation factor [0, 1)
+    pub fn time_scale(&self) -> f64;
+    pub fn set_tick_rate(&mut self, hz: u32) -> Result<(), KernelError>;
+    /// Bounded nudge used by netcode ClockSync (clamped to ±kernel.max_time_scale_nudge).
+    pub fn nudge_time_scale(&mut self, scale: f64);
+}
+
+/// ECS resource. Variable-rate time for the current frame.
+#[derive(Resource, Reflect, Debug)]
+pub struct FrameTime { pub frame: u64, pub dt: f64, pub engine_time: f64, pub game_time: f64 }
+
+// ---------- Frame loop ----------
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub enum FramePhase {
+    PumpOs, InputSample, NetReceive, Tick, PostTick, NetSend,
+    Extract, FrameUpdate, RenderRecord, Submit, Present,
+}
+
+pub type PhaseFn = Box<dyn FnMut(&mut PhaseContext<'_>) + Send>;
+
+pub struct FrameLoop { /* phases, pacer, frames in flight */ }
+
+impl FrameLoop {
+    pub fn add_phase_callback(&mut self, phase: FramePhase, order: i32, name: &'static str, f: PhaseFn);
+    pub fn set_frames_in_flight(&mut self, n: u8) -> Result<(), KernelError>; // 1..=3
+    pub fn set_pacing(&mut self, pacing: PacingMode);
+    pub fn latency_markers(&self) -> &LatencyRing;
+    pub fn request_exit(&mut self, code: ExitCode);
+}
+
+pub enum PacingMode { Vsync, FrameCap { hz: f32 }, Unlimited, LowLatency { target_hz: f32 } }
+
+#[derive(Clone, Copy, Debug, Reflect)]
+pub struct LatencyMarker {
+    pub frame: u64,
+    pub input_sample_ns: u64, pub sim_start_ns: u64, pub sim_end_ns: u64,
+    pub render_submit_ns: u64, pub present_ns: u64, pub photon_ns: Option<u64>,
+}
+
+// ---------- App and plugins ----------
+pub trait EnginePlugin: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+    fn dependencies(&self) -> &'static [&'static str] { &[] }
+    fn build(&self, app: &mut App);
+    /// Polled until true before the first frame (async setup allowed).
+    fn ready(&self, _app: &App) -> bool { true }
+    fn finish(&self, _app: &mut App) {}
+    fn shutdown(&self, _app: &mut App) {}
+}
+
+pub struct App { /* worlds, frame loop, plugin registry, config */ }
+
+impl App {
+    pub fn new(desc: AppDesc) -> App;
+    pub fn add_plugin(&mut self, plugin: impl EnginePlugin) -> &mut Self;
+    pub fn frame_loop(&mut self) -> &mut FrameLoop;
+    pub fn jobs(&self) -> &'static JobSystem;
+    pub fn plugins(&self) -> &[PluginInfo];
+    /// Blocks the calling (main) thread until exit.
+    pub fn run(self) -> ExitCode;
+    /// Headless stepping for tests, servers and agents.
+    pub fn step_frames(&mut self, n: u32);
+    pub fn step_ticks(&mut self, n: u32);
+}
+
+pub struct AppDesc {
+    pub mode: AppMode,                 // Client, Server, Editor, Headless
+    pub workers: Option<usize>,        // None = cores - 2
+    pub deterministic: bool,
+    pub tick_rate: u32,
+}
+
+// ---------- Profiler hooks (implemented by mer_diagnostics) ----------
+pub trait ProfilerHooks: Send + Sync {
+    fn job_begin(&self, desc: &JobDesc, worker: WorkerId);
+    fn job_end(&self, desc: &JobDesc, worker: WorkerId);
+    fn wait_begin(&self, worker: Option<WorkerId>);
+    fn wait_end(&self, worker: Option<WorkerId>);
+    fn thread_park(&self, worker: WorkerId);
+    fn thread_unpark(&self, worker: WorkerId);
+    fn frame_mark(&self, phase: FramePhase, frame: u64);
+}
+
+// ---------- Errors ----------
+#[derive(thiserror::Error, Debug)]
+pub enum KernelError {
+    #[error("tick rate {0} Hz unsupported (allowed 10..=240)")]
+    BadTickRate(u32),
+    #[error("frames in flight must be 1..=3, got {0}")]
+    BadFramesInFlight(u8),
+    #[error("plugin dependency cycle: {0:?}")]
+    PluginCycle(Vec<&'static str>),
+    #[error("missing plugin dependency {missing} required by {by}")]
+    MissingPlugin { missing: &'static str, by: &'static str },
+    #[error("shutdown timed out with {0} jobs still running")]
+    ShutdownTimeout(usize),
+}
+```
+
+Example: a parallel culling pass inside a system.
+
+```rust
+fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u8]) {
+    const DESC: JobDesc = JobDesc { name: "mer.geometry.cull", priority: TaskPriority::Normal, tag: MemTag::Renderer };
+    jobs.scope(|s| {
+        s.for_each_chunk(DESC, 0..instances.len(), 4096, |r| {
+            // each chunk writes a disjoint slice of `out` (split via chunks_mut in real code)
+        });
+    });
+}
+```
+
+## Data formats and schemas
+
+- **Kernel config** (`kernel.ron` in the project, overridable by cvars and command line):
+  `{workers: Option<u16>, e_core_policy: "background_only" | "all" | "none", tick_rate: u32,
+  frames_in_flight: u8, pacing: PacingMode}`.
+- **Job trace export**: when capture is enabled, job begin/end events go through `ProfilerHooks`
+  to diagnostics (Tracy, Chrome trace JSON). The kernel defines no on-disk format of its own.
+- **Latency marker record**: `LatencyMarker` above, serialised via `mer_reflect` for the agent
+  surface and telemetry; nanoseconds since `EngineTime` epoch.
+- **Plugin manifest** (generated at `App::run`, served to agents): JSON
+  `{plugins: [{name, dependencies, systems_added, resources_added, phase_callbacks}]}`.
+- **CVars owned**:
+
+| CVar | Default | Notes |
+|---|---|---|
+| `kernel.workers` | `cores − 2` | Restart required |
+| `kernel.tick_rate` | 60 (client), 60 or 128 (server mode) | 10–240 |
+| `kernel.max_catchup_ticks` | 4 | Fixed-step catch-up limit before time slows |
+| `kernel.max_frame_dt` | 0.25 s | Clamp for frame delta after hitches/breakpoints |
+| `kernel.frames_in_flight` | 2 (1 in competitive) | 1–3 |
+| `kernel.pacing` | `LowLatency` competitive, `Vsync` otherwise | |
+| `kernel.background_aging_ms` | 8 | Promotion interval for starving background jobs |
+| `kernel.spin_before_park_us` | 2 | Idle worker spin time |
+| `kernel.deterministic` | false | Forced true in replays and determinism tests |
+| `kernel.shuffle_seed` | none | Seeded legal reordering in tests |
+| `kernel.max_time_scale_nudge` | 0.02 | Bound on netcode clock nudging |
+
+## Integration points
+
+| Module | Kernel consumes | Kernel provides |
+|---|---|---|
+| [memory](memory.md) | `FrameAllocator`, `Pool<T>`, `MemTag::Kernel`, `MemoryBudget` | Per-thread frame allocator instances and their reset at frame retire; worker thread IDs for per-thread arenas |
+| [platform](platform.md) | CPU topology, thread creation/affinity/priority primitives, high-resolution timer, sleep-until, OS event pump entry point | Main-thread ownership; `PumpOs` phase calls the platform pump |
+| [math](math.md) | `det::set_strict`, `det::assert_fp_env` | FP environment set identically on every worker at start |
+| [diagnostics](diagnostics.md) | — (diagnostics implements `ProfilerHooks`) | `ProfilerHooks` callbacks, `JobStats`, `LatencyMarker` stream |
+| [reflection](reflection.md) | `#[cvar]` registration for the cvars above (via a startup hook; see Interface request) | `TickClock`, `FrameTime`, `LatencyMarker` reflected for inspector and agents |
+| [ecs](ecs.md) | — | `JobSystem`, `Scope::for_each_chunk`, `TaskPriority`, `TickClock`, `FrameLoop` phase callbacks, `EnginePlugin`, `App` |
+| [io-streaming](../assets/io-streaming.md) | — | `Background` priority jobs for decompression; `spawn_async` for request orchestration |
+| [renderer](../rendering/renderer.md) / [rhi](../rendering/rhi.md) | Present timing and low-latency SDK markers | `RenderRecord`/`Submit`/`Present` phases, frames-in-flight, pacer deadlines |
+| [audio-engine](../audio/audio-engine.md) | — | Reserved core in topology; `Extract` phase for audio data |
+| [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | `ClockSync` output (time-scale nudges) | `TickClock::nudge_time_scale`, `NetReceive`/`NetSend` phases at `Critical` priority |
+| [transport](../networking/transport.md) | — | Server-mode loop with tick-deadline sleep |
+| [input](../gameplay/input.md) | — | `InputSample` phase scheduled at the pacer's late-sample deadline |
+| [editor-shell](../editor/editor-shell.md) | — | Pause/step, PIE `App` instances, plugin manifest |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` trait | `kernel.*` commands (see Agent surface) |
+| [verification](../ai-tooling/verification.md) | — | Deterministic and shuffle modes; headless `step_ticks` |
+
+**Interface requests**
+
+- **Kernel → platform dependency (peer L0)**: the §8 kernel spec lists only memory and diagnostics,
+  but threads, affinity, timers and the OS pump live in [platform](platform.md). This doc assumes
+  `mer_kernel` depends on `mer_platform` (platform depends only on memory and math, so no cycle).
+  Needs confirming in the brief/README dependency map.
+- **Kernel → math (peer L0)**: workers set and assert the floating-point environment
+  (`det::assert_fp_env`) and the app selects strict math (`det::set_strict`) from
+  `AppDesc.deterministic`. Math has no dependencies, so no cycle.
+- **CVar registration without depending on reflection**: [reflection](reflection.md) depends on
+  memory and math only, so the kernel can depend on `mer_reflect` without a cycle. This doc
+  assumes that peer L0 edge (kernel → reflect) for `TickClock` reflection and `#[cvar]`; also needs
+  confirming in the dependency map.
+
+## Performance budgets
+
+Measured on the console-baseline reference machine (README §2.1, 16 cores, 14 workers) unless
+stated. Benchmarks live in `mer_kernel/benches` and run as CI perf gates on a fixed runner class.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Spawn + execute empty job, single thread | ≤ 40 ns | 80 ns | `bench_spawn_empty` |
+| Steal latency (victim push → thief start) | ≤ 300 ns | 1 µs | `bench_steal_latency` |
+| `for_each_chunk` over 1M items, batch 4096, trivial body, 14 workers | ≤ 0.08 ms | 0.15 ms | `bench_par_for` |
+| Fork-join tree, 100k leaf jobs | ≤ 1.5 ms | 3 ms | `bench_fork_join` |
+| Parallel efficiency, synthetic 5 ms frame workload | ≥ 85% of linear speed-up at 14 workers | 75% | `bench_frame_sim` |
+| `Critical` job start latency with all workers busy on `Background` | ≤ 50 µs p99 | 200 µs | `bench_priority_preempt` |
+| Idle worker wake latency | ≤ 20 µs p99 | 100 µs | `bench_wake` |
+| Kernel overhead per frame (orchestration, pacing, counters) | ≤ 0.1 ms | 0.25 ms | frame trace in `bench_frame_sim` |
+| Pacer error (actual vs target frame start) | ≤ 0.3 ms p99 | 1 ms | `pacer_soak` |
+| Fixed-step jitter (tick start spacing on server) | ≤ 0.2 ms p99 | 0.5 ms | `server_tick_soak` at 128 Hz |
+| Input-sample to sim-start | ≤ 0.5 ms | 1 ms | latency markers |
+| Allocation on job hot path | 0 heap allocations per small job | 0 | counting allocator test |
+| Shutdown drain | ≤ 200 ms | 2 s | `test_shutdown` |
+
+Engine-level context: the README allows ≤ 5 ms simulation critical path at 60 fps and ≤ 3 ms at
+120 fps, and input-to-photon ≤ 25 ms in competitive mode. Kernel overhead must stay ≤ 3% of the
+competitive frame (0.25 ms), and the pacer is responsible for keeping input-sample to present at
+≤ 1 frame + GPU time.
+
+## Open-source starting points
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `rayon` / `rayon-core` | 1.x (verify at implementation time) | 1 | Bootstrap `scope`, `join` and `for_each_chunk` in P1 behind `JobSystem` | No priority classes; no help-while-waiting by priority; global pool assumptions; no deterministic mode; no affinity control | Wrap only behind `mer_kernel` (no `rayon` types in public API). Replace in P2–P3 with in-house deques so `Critical` jobs cannot queue behind bulk work. Why: Warzone-class latency needs priority preemption at job granularity |
+| `crossbeam-deque`, `crossbeam-utils` | 0.8.x | 0 → 1 | Chase-Lev deques and injector for the v2 in-house pool; `CachePadded` | Generic; no per-priority layout; epoch reclamation adds overhead | Use as-is for v2; fork in v3 if profiling shows reclamation cost, moving to fixed-capacity ring deques |
+| `async-task` | 4.x | 0 | Task allocation and waker plumbing for `spawn_async` | None significant for our use | Keep; executor loop is ours |
+| `futures-lite` / `pin-project-lite` | latest stable | 0 | Small async utilities inside kernel | — | Keep |
+| `core_affinity` / `libc` / `windows` crates | latest stable | 0 | Affinity and thread priority, called via [platform](platform.md) only | Thin; no hybrid-core detection | Platform wraps them; kernel never calls OS APIs directly |
+| `tokio` | 1.x | Not used in runtime | Considered as the async executor | Separate thread pool, IO-centric, competes with workers for cores | Rejected in runtime crates; allowed in backend services (`mer_online`) only |
+| `bevy_tasks` | latest stable | Reference | Design reference for scoped tasks on top of `async-executor` | No priorities, no counters | Reference only |
+| `loom` | latest stable | 0 | Model-checking deques, counters, park/unpark | Test-only, small models | Keep |
+| `criterion` / `divan` | latest stable | 0 | Benchmarks | — | Keep |
+
+Licences: all MIT/Apache-2.0. If wrapping `rayon` makes the v1 API awkward, skip it and start on
+`crossbeam-deque` directly; the API sketch is designed so both fit behind it.
+
+## Everything needed to be fully operational
+
+- **Platform hooks**: CPU topology (P/E cores, CCX/L3 groups), thread creation with names,
+  affinity and priority, high-resolution monotonic clock, precise sleep-until (waitable timers on
+  Windows, `clock_nanosleep` on Linux), OS event pump entry point.
+- **Memory hooks**: per-thread `FrameAllocator` instances with frame-retire reset; job record pools.
+- **Diagnostics**: `ProfilerHooks` implementation feeding Tracy zones per job, per-worker
+  utilisation metrics, latency marker graphs in the debug overlay.
+- **ECS executor integration**: ECS ready-queue submits systems as kernel jobs with their priority.
+- **Low-latency SDK adapter** (in [rhi](../rendering/rhi.md)) consuming `LatencyMarker` for Reflex/Anti-Lag.
+- **Editor tooling**: "Kernel" panel showing workers, queue depths per priority, tick rate, frame
+  pacing graph, latency breakdown; pause/step controls in the editor toolbar.
+- **Headless runner**: `meridian-headless` uses `App::step_ticks` with deterministic mode for agents and CI.
+- **Docs**: rustdoc on every public item with an example; `AGENT.md` with the invariants below.
+- **CI gates**: unit, loom, Miri, perf benches, determinism-across-worker-counts test.
+- **Agent surface** registered and contract-tested.
+
+### Definition of done (v1, P1)
+
+- [ ] All 20 "What to build" items exist behind the API in this doc (v1 job pool may wrap `rayon`).
+- [ ] P1 game runs on `App` + `FrameLoop` with fixed 60 Hz tick and render interpolation.
+- [ ] Priority classes exist in the API; v1 may map `Critical`/`High` to a separate small pool if the wrapped crate cannot preempt.
+- [ ] Deterministic mode gives bit-identical ECS snapshot hashes across 1, 4 and 14 workers.
+- [ ] Latency markers recorded every frame and visible in the overlay.
+- [ ] Hard-limit budgets met; targets tracked.
+- [ ] loom clean on counters and park/unpark; Miri clean on job record handling.
+- [ ] No module other than the allowed list (README §8.2) spawns OS threads (`xtask check-threads` lint).
+
+v2 (P3) adds: in-house priority deques with aging, help-while-waiting by priority, pacer with
+late input sampling, server tick loop meeting the 128 Hz jitter budget, all targets met.
+v3 (P6) adds: hybrid-core aware scheduling tuned per console, fiber-backed waits if justified,
+150-player server soak with no tick overrun.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Spawn/wait, `spawn_after` chains, scope borrows, `join`, cancellation of async tasks, plugin ordering and cycle errors | All listed behaviours covered; line coverage ≥ 90% for scheduler and counter modules |
+| Concurrency | `loom` models: deque push/pop/steal, counter decrement and wait, park/unpark races, injector | All interleavings pass within loom's preemption bound 3 |
+| UB | Miri on job record payload copy, scope lifetime erasure, async task vtables | Clean |
+| Property | Random DAGs of jobs with random dependencies: every job runs exactly once, after its deps | 10k DAGs per CI run, 1M nightly |
+| Priority | Saturate workers with `Background` jobs, inject `Critical`; measure start latency | p99 within hard limit |
+| Starvation | Sustained `High` load for 10 s; `Background` jobs still complete | Every background job completes within 100 ms of submission under load |
+| Determinism | ECS benchmark world + scripted inputs, 10k ticks, workers 1/4/14, deterministic mode | Bit-identical snapshot hashes every tick |
+| Shuffle | Engine test suites under 32 shuffle seeds | All pass; any seed-dependent failure blocks merge |
+| Fixed step | Synthetic frame times (spikes, slow frames, breakpoints) through the accumulator | Tick count and alpha match reference model exactly |
+| Pacing | 10-minute run at 120 Hz with synthetic CPU load | Pacer error within budget; no frame > 2× budget |
+| Perf | Bench suite above | Hard limits block merge; > 5% regression vs baseline blocks merge unless approved |
+| Soak | 1-hour server soak at 128 Hz with 150 simulated players (from P6) | No tick overrun > 0.1%; no memory growth > 1% |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **API skeleton**: `mer_kernel` with every public type from this doc as stubs; compile-only. Context: API sketch, workspace conventions.
+2. **v1 job system over the bootstrap crate**: `spawn`, `scope`, `for_each_chunk`, `join`, `JobHandle`. Gate: unit tests, `bench_par_for` hard limit.
+3. **Time and fixed step**: `TickClock`, `FrameTime`, accumulator with reference-model tests. Gate: fixed-step property tests.
+4. **Frame loop and `App`**: phases, plugin DAG, startup/shutdown. Gate: plugin ordering tests, P1 sample app runs.
+5. **ProfilerHooks + diagnostics wiring** (pairs with the diagnostics task). Gate: Tracy capture shows named jobs.
+6. **Deterministic and shuffle modes**. Gate: determinism test across worker counts (with the ECS team).
+7. **Agent surface**. Gate: contract tests.
+8. **v2 pool** (P2–P3): per-priority Chase-Lev deques, injector, aging, help-while-waiting, park/unpark. One agent per sub-part (deques, counters, parking, topology), integrated by a lead agent. Gate: loom suite + all priority/starvation tests + perf targets.
+9. **Pacer and latency markers** (P3), paired with the rhi low-latency adapter. Gate: pacing soak, input-sample budget.
+10. **Server loop** (P3): tick-deadline sleep, CPU accounting. Gate: server tick soak.
+
+### Context to give agents
+
+- This doc; memory `FrameAllocator`/`Pool` API; platform threading and timer API; the ECS
+  "Scheduling" section; the crate's `AGENT.md`; loom models already written; benchmark baselines.
+- For pool tasks: the "Job system" subsection verbatim plus the Chase-Lev paper's pseudo-code.
+
+### Invariants to put in every prompt
+
+1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 exceptions).
+2. A `wait` never parks a thread while runnable jobs of equal or higher priority exist.
+3. Help-while-waiting never runs a lower-priority job than the one being waited on.
+4. `scope` returns only after every job spawned inside it completes (soundness of borrows).
+5. No heap allocation on the small-job path; spills go to the frame allocator.
+6. Simulation code never reads wall-clock time; it uses `TickClock`.
+7. Tick numbers are `u64` and monotonic; ticks and frames are never conflated.
+8. Deterministic mode output is independent of worker count.
+9. All `unsafe` has a `// SAFETY:` comment and a loom or Miri test.
+
+### Known traps for agents
+
+- Using `SeqCst` everywhere "to be safe", or weakening orderings to `Relaxed` to win a benchmark; every ordering needs a comment and a loom test.
+- Blocking inside a job (mutex across a long operation, `std::thread::sleep`, synchronous IO); `xtask lint-jobs` flags known blocking calls.
+- Holding a lock or `RefCell` borrow across `.await` in async tasks.
+- Special-casing benchmark shapes (gates use randomised DAGs).
+- Making `Critical` the default priority to fix a latency bug; priority inflation defeats the system. Default is `Normal`.
+- Calling `wait` from inside a `Background` job on a `Critical` handle in a loop (priority inversion); use `spawn_after`.
+
+### Human review required
+
+- Any `unsafe` change, memory-ordering change, scheduling policy (priority rules, aging), pacer
+  algorithm, deterministic-mode rules, and any relaxation of budgets.
+
+## Agent surface
+
+Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `kernel.` namespace.
+Mutating commands require the `engine.control` permission scope and are recorded in the audit log.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `kernel.status` | — | `{mode, workers, tick_rate, tick, frame, frames_in_flight, paused, deterministic}` | None |
+| `kernel.job_stats` | `{frames: n}` | `{per_priority: [{priority, submitted, completed, mean_wait_us, p99_wait_us}], per_worker_utilisation: [f32]}` | None |
+| `kernel.top_jobs` | `{frames: n, limit}` | `[{name, count, total_ms, p99_us}]` | None |
+| `kernel.latency` | `{frames: n}` | `[LatencyMarker]` plus summary `{input_to_present_p50_ms, p99_ms}` | None |
+| `kernel.plugins` | — | Plugin manifest JSON | None |
+| `kernel.pause` / `kernel.resume` | — | `{tick}` | Pauses/resumes the tick loop (frames still render) |
+| `kernel.step_ticks` | `{count}` | `{tick}` | Advances a paused or headless app by `count` ticks |
+| `kernel.step_frames` | `{count}` | `{frame}` | Advances by frames |
+| `kernel.set_tick_rate` | `{hz}` | `{ok}` | Changes tick rate (rejected during a networked session) |
+| `kernel.set_time_scale` | `{scale}` | `{ok}` | Game time scale; editor/headless only |
+
+Invariants exposed to agents (`kernel.invariants`): the nine invariants from "Implementing with AI".
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P1–P3 | Wrapped bootstrap pool; full API; fixed-step loop; plugins; deterministic mode; latency markers; agent surface | `Critical` start latency above hard limit under load; ECS scheduler overhead traced to the pool; P3 netcode needs priorities |
+| v2 | P4–P6 | In-house per-priority deques, aging, help-while-waiting, pacer with late input sampling, server tick loop, hybrid-core topology | 150-player server misses 128 Hz budget due to scheduling; console core maps need special handling; waiting overhead > 5% of frame |
+| v3 | P7 | Console-tuned topologies, optional fiber-backed waits, NUMA/CCX-aware stealing on servers, job-graph caching (record a frame's job graph once and replay it), machine-readable critical-path reports for agents | — (10-year target) |
+
+10-year notes: core counts will keep rising (32–64 on consoles and PCs) while per-core speed grows
+slowly, so the critical path dominates. v3's critical-path analysis (which job chain bounded the
+frame, and why) is exported to agents so they can restructure systems automatically.
+
+## Risks and open questions
+
+- **Soundness of scoped jobs.** Lifetime erasure in `scope` is a classic UB source. Mitigation: model on `std::thread::scope`/`rayon::scope`, Miri tests, human review.
+- **Priority inversion** through shared locks in user code. Mitigation: lint against long-held locks in jobs; diagnostics reports waits > 100 µs with the holder's job name.
+- **E-core scheduling on PC** is OS-controlled and varies by vendor. Mitigation: default to P-cores for `Critical`/`High`, measure per platform, cvar overrides.
+- **Async and job mixing** can confuse agents (two ways to do parallel work). Mitigation: rule of thumb in `AGENT.md`: jobs for work that finishes this frame, async for multi-frame workflows; lint flags `spawn_async` inside `Tick` systems.
+- **Pacer misprediction** causes missed vsync. Mitigation: p95 margin, automatic fallback to one extra frame in flight after 3 consecutive misses (single-player only).
+- **Open question**: should the ECS executor own a dedicated "system" priority class separate from `High`? Current lean: no; systems carry their own `TaskPriority`.
+- **Open question**: dependency edges kernel → platform and kernel → reflection are assumed (see Interface requests); the integration pass should confirm them.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| KERNEL-D1 | Work-stealing pool with per-priority Chase-Lev deques | Locality plus balance; O(1) priority selection | Single global queue (contention); thread-per-subsystem (idle cores, poor scaling) |
+| KERNEL-D2 | Four priority classes with background aging | Input and netcode never wait behind streaming; streaming never starves | Unbounded numeric priorities (hard to reason about, inflation) |
+| KERNEL-D3 | No fibers in v1; async tasks for multi-frame work | Fibers conflict with Rust thread-local and borrow assumptions; async is idiomatic | Stackful fibers everywhere (Naughty Dog model) |
+| KERNEL-D4 | Atomic counters with help-while-waiting | Zero-allocation waits; no blocked cores | OS condition variables per job (slow, parks cores) |
+| KERNEL-D5 | Fixed-step accumulator with max catch-up 4 and time slowdown | Avoids spiral of death; keeps sim deterministic | Variable step (breaks netcode); unlimited catch-up (hitch cascades) |
+| KERNEL-D6 | Reflex-style late-start pacer in the kernel | Pacing must coordinate input, sim and present; only the kernel sees all three | Leaving pacing to the swapchain (adds a frame of latency) |
+| KERNEL-D7 | Plugin DAG with stable name tie-break | Deterministic boot, reproducible bugs | Registration-order boot (order bugs) |
+| KERNEL-D8 | `tokio` excluded from runtime crates | Second thread pool fights workers for cores | `tokio` for async work |

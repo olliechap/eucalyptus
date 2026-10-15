@@ -1,0 +1,761 @@
+# Physics (`mer_physics`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Claude Opus 5.5 (high) |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | simulation |
+| Layer | L2 Engine services |
+| Crate(s) | `mer_physics` (runtime), `mer_physics_cook` (collider cooking processors, `tools` feature), `mer_physics_simd` (SIMD solver and query kernels; one of the crates allowed `unsafe`) |
+| Depends on | [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) |
+| Used by | [vehicles](vehicles.md), [destruction](destruction.md), [animation](animation.md), [terrain-foliage](../world/terrain-foliage.md), [vfx](../rendering/vfx.md), [audio-engine](../audio/audio-engine.md) (via `AcousticQuery` adapter), [navigation](../game-ai/navigation.md), [behavior](../game-ai/behavior.md), [gameplay-framework](../gameplay/gameplay-framework.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md), [anti-cheat](../networking/anti-cheat.md) |
+| Phase first needed | P2 (v1), v2 by P4, v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+`mer_physics` is the rigid-body, collision and scene-query service for every simulated world in
+Meridian. It moves bodies, resolves contacts and joints, answers "what does this ray/shape hit"
+millions of times per second for weapons, AI, audio and cameras, and keeps a short history of
+collider positions so the server can rewind targets for lag-compensated hit registration. It is
+an L2 service: it knows nothing about cars, buildings or animation graphs; those L3 modules build
+on its bodies, joints, queries and events.
+
+Two hard requirements shape the design and distinguish it from off-the-shelf engines:
+
+1. **Scale**: a 200+ km² world with millions of static colliders, ~20k active dynamic bodies near
+   the player (debris, props, ragdolls, vehicles) and a server shard simulating 150 players plus
+   vehicles at 128 Hz.
+2. **Responsiveness and integrity**: deterministic stepping for prediction, replays and tests;
+   bounded, allocation-free query latency for hitscan; historical collider snapshots for rewind
+   within the 250 ms lag compensation window (README §2.4).
+
+**In scope**
+
+- Rigid bodies (dynamic, kinematic, static) with mass properties, damping, sleeping, gravity scale.
+- Colliders: sphere, capsule, box, cylinder, convex hull, triangle mesh, heightfield, compound; per-shape physical materials and collision layers.
+- Broadphase over large worlds partitioned into regions (physics islands in camera-/region-relative `f32`), with incremental BVH and multi-SAP for dynamics.
+- Narrowphase: GJK/EPA, SAT for boxes, specialised pairs (capsule-capsule, sphere-mesh), contact manifolds with persistence.
+- Constraint solver: TGS (temporal Gauss-Seidel) with substeps for rigid contacts and joints; XPBD for cloth, soft bodies and rope.
+- Joints: fixed, revolute, prismatic, spherical, distance, D6 (generic 6-DOF with limits, drives, breakable thresholds).
+- Character-controller primitives: kinematic capsule sweep with step-up, slope limit, depenetration, ground probing, moving-platform velocity.
+- Scene queries: raycast, sweep, overlap, closest point; batched variants (`batch_raycast`) for hitscan, AI sensors and audio occlusion.
+- Continuous collision detection (CCD) for fast projectiles, vehicles and thin geometry.
+- Physical materials (friction, restitution, surface type ID used by VFX/audio/footsteps).
+- Cloth and soft bodies via XPBD (`ClothSim`), ragdoll rigs (bodies + joints from a skeleton description).
+- Deterministic mode (fixed step, ordered islands, deterministic float mode from `mer_math`).
+- Rewind support: `RewindBuffer` of per-tick collider transforms for hit-relevant colliders; `PhysicsSnapshot` for full state save/restore (prediction rollback, replays, tests).
+- Debug draw, profiling, agent surface.
+
+**Out of scope (owned elsewhere)**
+
+- Vehicle dynamics (tyres, suspension, drivetrain, flight models): [vehicles](vehicles.md).
+- Fracture authoring, support graphs, debris policy: [destruction](destruction.md).
+- Blending animation with ragdolls, active ragdoll controllers, IK: [animation](animation.md).
+- Character movement modes and gameplay rules (sprint, vault, swim): [gameplay-framework](../gameplay/gameplay-framework.md) builds on our character-controller primitives.
+- Hit validation policy and the rewind window decision: [prediction-lag-compensation](../networking/prediction-lag-compensation.md) and [anti-cheat](../networking/anti-cheat.md) consume `RewindBuffer`.
+- Heightfield authoring and data: [terrain-foliage](../world/terrain-foliage.md) provides `HeightfieldTile` data; we own the collider.
+- Water surfaces and buoyancy sampling: [environment](../rendering/environment.md) owns `WaterQuery`; buoyancy forces are applied by [vehicles](vehicles.md) and gameplay.
+- Which cells are loaded: [world-partition](../world/world-partition.md); we load/unload collider batches on request.
+- Navmesh generation: [navigation](../game-ai/navigation.md) reads collider geometry through our export API.
+
+## What to build
+
+1. **Body store**: SoA storage of body state (pose, velocities, inverse mass/inertia, flags) owned by `PhysicsWorld`, indexed by `BodyHandle` (generational, 32+32 bits); mirrored to ECS via `RigidBody` and `Collider` components with explicit sync systems.
+2. **Shape library**: immutable, reference-counted cooked shapes (`ShapeHandle`) for convex hulls, triangle meshes (with BVH), heightfields (tile-based min/max quadtree) and compounds; shared across instances so 1M placed props cost one shape each.
+3. **Collider cooking processors** (`mer_physics_cook`): asset-pipeline `Processor` plugins that build convex decompositions (V-HACD-class), mesh BVHs, heightfield quadtrees and compound layouts at cook time; deterministic output keyed by `ContentHash`.
+4. **Region manager**: partitions the world into physics regions (default 2 km, aligned to world-partition cells) each with its own local `f32` origin; bodies crossing a region boundary are re-based; queries spanning regions are split.
+5. **Broadphase**: per region, a static incremental BVH (SAH-built, refit on change) plus a dynamic tree or multi-SAP for moving bodies; pair cache with add/remove events.
+6. **Narrowphase**: GJK/EPA for convex pairs, SAT for box-box, specialised fast paths, mesh/heightfield midphase via BVH traversal, contact manifold reduction to 4 points, persistent manifolds with warm starting.
+7. **Island builder**: union-find over contact and joint graph each tick; islands become solver jobs; sleeping per island with hysteresis.
+8. **TGS rigid solver**: substepped temporal Gauss-Seidel with soft constraints (Box2D v3 / "Solver2D" style), relaxation pass, restitution pass; SIMD-batched (4/8-wide) via graph colouring in `mer_physics_simd`.
+9. **Joint library**: fixed, revolute, prismatic, spherical, distance and D6 with limits, motors/drives, breakable thresholds that emit `CollisionEvent::JointBroken`.
+10. **CCD**: speculative contacts for all dynamics plus time-of-impact sweeps (conservative advancement) for bodies flagged `Ccd::Swept` (bullets as bodies, vehicles above 30 m/s).
+11. **Character-controller primitives**: `move_and_slide` (capsule sweep, iterative slide, step-up/down, slope limit, ground probe, depenetration, platform velocity inheritance); stateless functions plus a `KinematicCharacter` component, used by gameplay's `CharacterMovement` and by netcode re-simulation.
+12. **Scene query engine**: single and batched raycast/sweep/overlap/closest-point with layer masks, query filters and per-hit shape/material/feature IDs; batch API that sorts rays by region and runs as kernel jobs with zero allocation (caller-provided output buffers).
+13. **Physical material table**: dense `PhysicsMaterialId` table with friction, restitution, combine modes, density and `SurfaceType` used by VFX `ImpactTable`, audio and footsteps.
+14. **Collision layers and filters**: 64 named layers in a project-wide collision matrix asset; query and contact filter masks; per-body "ignore" pairs.
+15. **Events**: contact begin/persist/end, trigger enter/exit, joint broken, wake/sleep, impact (impulse above threshold) delivered as ECS `Events<CollisionEvent>` after each step, in deterministic order; plus `GeometryChanged { bounds, layers }` whenever static colliders are inserted, removed or converted to dynamic (streaming, destruction), so [navigation](../game-ai/navigation.md) and AI cover caches can invalidate without depending on [destruction](destruction.md).
+16. **Cloth and soft body (`ClothSim`)**: XPBD solver for cloth (stretch, bend, long-range attachments), collision with capsules/spheres/convex proxies, wind from `WindField` sampled by a caller-provided closure; tetrahedral soft bodies in v2.
+17. **Ragdoll builder**: creates bodies and D6 joints from a `RagdollDesc` (bone list, shapes, limits); exposes per-bone drive targets so [animation](animation.md) can blend and drive active ragdolls.
+18. **Deterministic mode**: fixed step, sorted pair lists and islands, deterministic float mode (`mer_math`), no thread-count-dependent reductions; verified by cross-worker-count hash tests.
+19. **`PhysicsSnapshot`**: save/restore of all mutable body/joint/contact-cache state (or a filtered subset) for prediction rollback, replays and tests.
+20. **`RewindBuffer`**: ring buffer of per-tick poses for colliders tagged `HitRelevant` (players, vehicles, hitboxes), up to 32 ticks at 128 Hz (250 ms); rewound queries run against historical poses without mutating the live world.
+21. **Streaming integration**: async creation of static collider batches when cells load (prebuilt BVH nodes inserted as subtrees), and bulk removal on unload, without stalls.
+22. **Debug and diagnostics**: debug-draw of shapes, contacts, islands, BVH levels, query rays; metrics for body counts, pair counts, solver iterations, step time; capture-and-replay of a step for bug reports.
+23. **Editor panels**: physics material editor, collision matrix editor, ragdoll setup tool, collider preview in the asset viewer, simulation playback scrubber (built in [editor-shell](../editor/editor-shell.md) using our agent surface).
+24. **Agent surface** and benchmark scenes (see below).
+
+## How it works
+
+### World, regions and coordinates
+
+A `PhysicsWorld` lives as a resource in each ECS `World` that simulates (client, server, editor
+PIE, preview). Inside it, space is divided into **regions**: square 2 km tiles aligned to the
+world-partition grid, each with an `f64` origin (`WorldPos`) and local `f32` coordinates (D11).
+At 2 km half-extent, `f32` precision is ~0.06 mm, well inside the 0.1 mm world target.
+
+```text
+WorldPartition cells (128 m)          Physics regions (2 km, aligned)
++--+--+--+--+--+--+--+--+            +-----------+-----------+
+|  |  |  |  |  |  |  |  |            | Region A  | Region B  |
++--+--+--+--+--+--+--+--+   ---->    | origin f64| origin f64|
+|  |  |  |  |  |  |  |  |            | local f32 | local f32 |
++--+--+--+--+--+--+--+--+            +-----------+-----------+
+  static collider batches              per region: static BVH, dynamic tree,
+  stream in per cell                   islands, solver jobs
+```
+
+- Only regions near a streaming source are **active** (stepped). Distant regions keep static data
+  only if something queries them (long-range sniper rays, aircraft), otherwise they are unloaded.
+- A body crossing a region edge is moved to the neighbour with its pose re-based in the same tick
+  (exact `f64` round-trip through `WorldPos`). Contacts across the seam are handled by giving each
+  region a 64 m overlap margin in which bodies appear as **ghost proxies** in the neighbour's
+  broadphase; pairs are owned by the region holding the lower `BodyHandle`, which is deterministic.
+- Queries carry a `WorldPos` origin; the query engine clips the ray/shape against region bounds
+  and runs each segment in that region's local frame.
+
+### Step pipeline
+
+Physics runs inside the ECS `Tick` schedule, once per tick (60 or 128 Hz), with an internal
+substep count (default 4 at 60 Hz, 2 at 128 Hz; TGS substeps, not separate broadphase passes).
+
+```mermaid
+flowchart LR
+    A[sync_ecs_to_physics<br/>kinematic targets, forces,<br/>added/removed bodies] --> B[Broadphase update<br/>refit dynamic tree, pair diff]
+    B --> C[Narrowphase<br/>manifolds, parallel by pair batch]
+    C --> D[Island build<br/>union-find, wake/sleep]
+    D --> E[Solve islands<br/>TGS substeps, joints,<br/>speculative CCD]
+    E --> F[Swept CCD<br/>TOI for flagged bodies]
+    F --> G[Cloth / soft XPBD]
+    G --> H[Write RewindBuffer<br/>HitRelevant poses]
+    H --> I[sync_physics_to_ecs<br/>Transform, Velocity,<br/>CollisionEvent]
+```
+
+| Stage | Parallelism | Notes |
+|---|---|---|
+| Sync in | Parallel over changed `RigidBody`/`Collider` components (`Changed<T>`) | Structural adds/removes are batched; no per-body allocation |
+| Broadphase | One job per region, dynamic tree refit parallel by subtree | Pair diff produces sorted add/remove lists |
+| Narrowphase | Pair batches of 256 per job | Manifolds stored in a pair-indexed SoA cache |
+| Islands | Union-find serial per region (fast, < 0.2 ms for 20k bodies), islands then sorted by lowest handle | Large islands (> 1,024 bodies, e.g. debris piles) are split into graph-coloured batches for parallel solving |
+| Solve | One job per island or colour batch | SIMD 8-wide constraint rows |
+| Cloth | One job per cloth instance | Runs after rigid solve, collides against final rigid poses |
+| Sync out | Parallel over awake bodies | Writes `Transform` (as `WorldPos` + rotation) and `Velocity`; emits events in sorted order |
+
+### Collision detection
+
+- **Broadphase**: statics live in a per-region SAH BVH built at cook time per cell and inserted as
+  a subtree when the cell streams in (O(log n) insert of a prebuilt subtree, no rebuild). Dynamics
+  live in a fattened-AABB dynamic tree (Box2D/Bullet "dbvt" style) with per-tick refit and
+  incremental rotations; multi-SAP is the fallback for regions with > 5k dynamics moving
+  coherently (debris storms).
+- **Midphase**: triangle meshes carry a quantised BVH (16-byte nodes, 4-wide); heightfields use a
+  min/max quadtree over 64×64 tiles; compounds use a small local BVH.
+- **Narrowphase**: GJK with EPA fallback for penetration; SAT for box-box and box-triangle;
+  analytic sphere/capsule pairs; contact reduction keeps the deepest point plus the three that
+  maximise area. Manifolds persist via feature IDs so warm starting works across ticks.
+- **Speculative contacts** (generated within `velocity * dt + margin`) handle most fast motion
+  without tunnelling; **swept CCD** (conservative advancement on TOI) is reserved for bodies
+  flagged `Ccd::Swept`, because it serialises within an island.
+
+### Solver
+
+TGS with soft constraints ("soft step", as in Box2D v3 and Solver2D): each tick performs
+`substeps` iterations of integrate velocities → solve constraints (one iteration with bias) →
+integrate positions → relax (no bias), then one restitution pass. Constraint stiffness is
+expressed as frequency/damping ratio, which keeps stacks and ragdolls stable without tuning
+iteration counts per scene.
+
+- **Contacts**: non-penetration with soft bias, Coulomb friction (two tangents + optional
+  torsional/rolling friction), restitution with velocity threshold.
+- **Joints**: rows built from the D6 description; limits are unilateral rows; drives are soft
+  velocity/position targets; breakage compares accumulated impulse per tick against thresholds.
+- **SIMD**: constraints in an island are graph-coloured so no two constraints in a colour share a
+  body; each colour is processed 8-wide (AVX2) or 4-wide (NEON/SSE) in `mer_physics_simd`.
+- **Mass ratios**: soft constraints plus substeps tolerate 1:100 mass ratios (vehicle vs crate);
+  articulated ragdolls use a reduced-coordinate option (Featherstone) in v2 for > 1:1000 ratios.
+
+### Cloth and soft bodies
+
+`ClothSim` uses XPBD (Macklin et al. 2016, "small steps" variant): per substep predict positions,
+project stretch/shear/bend constraints with compliance, project collisions against capsule/sphere/
+convex proxies of the owning character and nearby statics, then update velocities. Long-range
+attachments prevent over-stretch on capes and flags. Wind is supplied per instance as a
+`Vec3` sample per tick by the caller (gameplay or animation sample `WindField` from
+[time-weather](../world/time-weather.md)), keeping this L2 crate free of L3 dependencies.
+GPU cloth for crowds and banners arrives in v2 via a compute path registered by
+[character-rendering](../rendering/character-rendering.md) (physics provides the solver kernels).
+`ClothDeformSource` is owned by geometry; this crate supplies authored-order world positions and does not depend on character rendering.
+
+### Scene queries and hitscan
+
+Queries never block on the step. Each region keeps a **query snapshot**: an immutable view of BVH
+nodes and body poses published at the end of the step (double-buffered pose arrays, BVH nodes are
+copy-on-write). Queries issued during the next tick read the snapshot from the previous step;
+gameplay that needs post-step results runs its queries after `sync_physics_to_ecs`.
+
+`batch_raycast` is the hot path for weapons, NPC perception and audio occlusion:
+
+1. Caller passes a slice of `Ray` (origin `WorldPos`, direction, max distance, filter) and an
+   output slice.
+2. Rays are bucketed by region and sorted by Morton code of origin for coherent traversal.
+3. Each bucket of 64 rays is a job: packet traversal of the static BVH (4-wide nodes), then the
+   dynamic tree, then exact shape tests.
+4. Results are written in input order (deterministic) with hit position, normal, distance,
+   `BodyHandle`, collider `Entity`, `PhysicsMaterialId`, triangle/feature index.
+
+### Rewind for lag compensation
+
+Colliders tagged `HitRelevant` (player hitbox compounds, vehicle hulls, destructible cover pieces
+used in competitive modes) have their poses appended every tick to a `RewindBuffer`:
+
+```text
+RewindBuffer (ring, 32 slots at 128 Hz = 250 ms; 16 slots at 60 Hz)
+ slot t-31 ... slot t-1, slot t
+ each slot: tick u64, [ (ColliderKey, local pose f32x7, region id) ] sorted by ColliderKey
+ + per-slot coarse BVH over HitRelevant AABBs (rebuilt per tick, ~300 leaves)
+```
+
+`rewound_raycast(tick_fraction, rays)` interpolates poses between two slots (shooter's view time
+from [prediction-lag-compensation](../networking/prediction-lag-compensation.md)), tests rays
+against the historical hit-relevant set, and tests the *current* static world (statics do not
+move; destroyed statics are handled by the [destruction](destruction.md) log, which marks pieces
+with a removal tick). The live world is never mutated by a rewind.
+
+### Determinism
+
+Deterministic mode (forced on servers, replays and tests) guarantees bit-identical results on the
+same build and platform:
+
+- Fixed tick and substep counts; no adaptive stepping.
+- Pair lists, islands and constraint colours sorted by body handle; job results merged in index order.
+- No reductions whose order depends on worker count; atomics only for counters not used in maths.
+- `mer_math` deterministic float mode: no FMA contraction differences, fixed SIMD width per
+  platform build, deterministic `sqrt`/`sin`/`atan2` implementations.
+- Cross-platform determinism (PC vs console) is a v3 goal using fixed-point or strict soft-float
+  for the rollback mode of small games only.
+
+### Memory
+
+- Body, shape-instance and manifold SoA arrays allocate from `MemTag::Physics` pools; per-tick
+  scratch (pair diffs, island lists, batch query buffers) comes from the kernel `FrameAllocator`.
+- Cooked shapes are reference-counted and owned by the residency system via asset handles; a
+  streamed cell's static colliders are freed when its last reference drops.
+- Budget (client, flagship): 600 MB physics including statics for loaded cells; server shard 1.5 GB.
+
+## Public API sketch
+
+Signatures only. Names in §8 of the brief are canonical; helper types are local to this crate.
+
+```rust
+// ---------- World ----------
+/// Physics state for one ECS world. Inserted as a resource by `PhysicsPlugin`.
+pub struct PhysicsWorld { /* regions, body store, shape refs, caches */ }
+
+pub struct PhysicsWorldDesc {
+    pub gravity: Vec3,
+    pub tick_hz: u32,                 // 60 or 128; must match TickClock
+    pub substeps: u8,                 // default 4 @60 Hz, 2 @128 Hz
+    pub region_size_m: f32,           // default 2048.0
+    pub deterministic: bool,
+    pub rewind_ticks: u16,            // 0 disables RewindBuffer
+    pub memory_budget_bytes: u64,
+}
+
+impl PhysicsWorld {
+    pub fn new(desc: PhysicsWorldDesc) -> Result<PhysicsWorld, PhysicsError>;
+    /// Advances one tick. Called by the `physics_step` system; not by gameplay code.
+    pub fn step(&mut self, jobs: &JobSystem, dt: f64);
+    pub fn query(&self) -> &SceneQuery;
+    pub fn rewind(&self) -> Option<&RewindBuffer>;
+    pub fn snapshot(&self, filter: &PhysicsSnapshotFilter) -> PhysicsSnapshot;
+    pub fn restore(&mut self, snapshot: &PhysicsSnapshot) -> Result<(), PhysicsError>;
+
+    pub fn create_body(&mut self, desc: &BodyDesc) -> BodyHandle;
+    pub fn destroy_body(&mut self, body: BodyHandle);
+    pub fn attach_collider(&mut self, body: BodyHandle, desc: &ColliderDesc) -> ColliderHandle;
+    pub fn create_joint(&mut self, desc: &JointDesc) -> JointHandle;
+    pub fn apply_impulse(&mut self, body: BodyHandle, impulse: Vec3, at: WorldPos);
+    pub fn set_kinematic_target(&mut self, body: BodyHandle, target: WorldPos, rot: Quat);
+
+    /// Streaming: insert prebuilt static colliders for a cell (BVH subtree inserted as-is).
+    pub fn insert_static_batch(&mut self, batch: StaticColliderBatch) -> StaticBatchId;
+    pub fn remove_static_batch(&mut self, id: StaticBatchId);
+
+    /// Destruction: swap one static collider for a static compound of chunk colliders (no solver cost).
+    pub fn replace_static_with_compound(&mut self, collider: ColliderHandle, children: &[ColliderDesc])
+        -> SmallVec<[ColliderHandle; 32]>;
+    /// Destruction: detach compound children into a new dynamic body (from the body pool).
+    pub fn detach_children(&mut self, children: &[ColliderHandle], body: &BodyDesc) -> BodyHandle;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub struct BodyHandle { index: u32, generation: NonZeroU32 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub struct ColliderHandle { index: u32, generation: NonZeroU32 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub struct JointHandle { index: u32, generation: NonZeroU32 }
+
+// ---------- ECS components ----------
+#[derive(Component, Reflect, Clone)]
+pub struct RigidBody {
+    pub kind: BodyKind,               // Dynamic, Kinematic, Static
+    pub mass: MassProps,              // Auto(density) or Explicit { mass, inertia, com }
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub gravity_scale: f32,
+    pub ccd: Ccd,                     // Off, Speculative (default), Swept
+    pub can_sleep: bool,
+    #[reflect(skip)] pub(crate) handle: Option<BodyHandle>,
+}
+
+#[derive(Component, Reflect, Clone)]
+pub struct Collider {
+    pub shape: ShapeRef,              // primitive inline or cooked AssetRef<CookedShape>
+    pub local: Transform,
+    pub material: PhysicsMaterialId,
+    pub layer: CollisionLayer,
+    pub sensor: bool,                 // trigger volume, no contact response
+    pub hit_relevant: bool,           // recorded in RewindBuffer
+    #[reflect(skip)] pub(crate) handle: Option<ColliderHandle>,
+}
+
+pub enum ShapeRef {
+    Sphere { radius: f32 },
+    Capsule { half_height: f32, radius: f32 },
+    Box { half_extents: Vec3 },
+    Cylinder { half_height: f32, radius: f32 },
+    Cooked(AssetRef<CookedShape>),    // convex, trimesh, heightfield, compound
+}
+
+#[derive(Reflect, Clone)]
+pub struct PhysicsMaterial {
+    pub static_friction: f32,
+    pub dynamic_friction: f32,
+    pub restitution: f32,
+    pub density_kg_m3: f32,
+    pub friction_combine: CombineMode,   // Average, Min, Max, Multiply
+    pub restitution_combine: CombineMode,
+    pub surface: SurfaceType,            // project-defined id: concrete, metal, flesh, glass...
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub struct PhysicsMaterialId(u16);
+
+// ---------- Joints ----------
+#[derive(Component, Reflect, Clone)]
+pub struct Joint {
+    pub body_a: Entity,
+    pub body_b: Option<Entity>,          // None = world
+    pub frame_a: Transform,
+    pub frame_b: Transform,
+    pub kind: JointKind,                 // Fixed, Revolute, Prismatic, Spherical, Distance, D6(D6Desc)
+    pub break_force: Option<f32>,        // N
+    pub break_torque: Option<f32>,       // N·m
+}
+
+pub struct D6Desc {
+    pub linear: [AxisMotion; 3],         // Locked, Limited { lo, hi, stiffness_hz, damping }, Free
+    pub angular: [AxisMotion; 3],
+    pub drive: Option<JointDrive>,       // soft target pose/velocity, max force
+}
+
+// ---------- Scene queries ----------
+pub struct SceneQuery { /* view over published query snapshots */ }
+
+pub struct Ray { pub origin: WorldPos, pub dir: Vec3, pub max_dist: f32 }
+pub struct QueryFilter { pub layers: LayerMask, pub exclude: SmallVec<[BodyHandle; 4]>, pub sensors: bool }
+
+#[derive(Clone, Copy, Debug)]
+pub struct RayHit {
+    pub position: WorldPos,
+    pub normal: Vec3,
+    pub distance: f32,
+    pub body: BodyHandle,
+    pub entity: Entity,
+    pub material: PhysicsMaterialId,
+    pub feature: u32,                    // triangle index or sub-shape id
+}
+
+impl SceneQuery {
+    pub fn raycast(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit>;
+    pub fn raycast_all(&self, ray: &Ray, filter: &QueryFilter, out: &mut Vec<RayHit>);
+    pub fn sweep(&self, shape: &ShapeRef, from: WorldPos, rot: Quat, dir: Vec3, dist: f32,
+                 filter: &QueryFilter) -> Option<SweepHit>;
+    pub fn overlap(&self, shape: &ShapeRef, at: WorldPos, rot: Quat, filter: &QueryFilter,
+                   out: &mut Vec<OverlapHit>);
+    pub fn closest_point(&self, at: WorldPos, max_dist: f32, filter: &QueryFilter) -> Option<PointHit>;
+    /// Hot path. Allocation-free; results written in input order. Runs on kernel jobs.
+    pub fn batch_raycast(&self, jobs: &JobSystem, rays: &[Ray], filter: &QueryFilter,
+                         out: &mut [Option<RayHit>]);
+}
+
+// ---------- Character controller primitives ----------
+pub struct CharacterShape { pub radius: f32, pub half_height: f32, pub skin: f32 }
+pub struct MoveSettings { pub max_slope_rad: f32, pub step_height: f32, pub snap_down: f32, pub max_iterations: u8 }
+pub struct MoveResult { pub position: WorldPos, pub velocity: Vec3, pub grounded: Option<GroundInfo>, pub hits: SmallVec<[SweepHit; 4]> }
+
+/// Pure function over the query snapshot: safe to call during netcode re-simulation.
+pub fn move_and_slide(query: &SceneQuery, shape: &CharacterShape, from: WorldPos, desired: Vec3,
+                      settings: &MoveSettings, filter: &QueryFilter) -> MoveResult;
+
+#[derive(Component, Reflect, Clone)]
+pub struct KinematicCharacter { pub shape: CharacterShape, pub settings: MoveSettings }
+
+// ---------- Events ----------
+#[derive(Clone, Debug)]
+pub enum CollisionEvent {
+    ContactBegin { a: Entity, b: Entity },
+    ContactEnd { a: Entity, b: Entity },
+    TriggerEnter { sensor: Entity, other: Entity },
+    TriggerExit { sensor: Entity, other: Entity },
+    Impact { a: Entity, b: Entity, point: WorldPos, normal: Vec3, impulse: f32,
+             material_a: PhysicsMaterialId, material_b: PhysicsMaterialId },
+    JointBroken { joint: Entity },
+    Sleep { body: Entity },
+    Wake { body: Entity },
+}
+impl Event for CollisionEvent {}
+
+/// Static world geometry changed (cell streamed, piece destroyed, static converted to dynamic).
+/// Consumed by navigation tile rebuilds and NPC cover caches.
+#[derive(Clone, Debug)]
+pub struct GeometryChanged { pub min: WorldPos, pub max: WorldPos, pub layers: LayerMask, pub tick: u64 }
+impl Event for GeometryChanged {}
+
+// ---------- Snapshots and rewind ----------
+pub struct PhysicsSnapshot { /* tick, body states, joint states, manifold cache (optional) */ }
+pub struct PhysicsSnapshotFilter { pub bodies: BodySelection, pub include_contact_cache: bool }
+
+pub struct RewindBuffer { /* ring of per-tick HitRelevant poses */ }
+impl RewindBuffer {
+    pub fn oldest_tick(&self) -> u64;
+    pub fn newest_tick(&self) -> u64;
+    /// `view_time` = tick + fraction in [0,1). Errors if outside the stored window.
+    pub fn rewound_batch_raycast(&self, statics: &SceneQuery, view_time: TickTime, rays: &[Ray],
+                                 filter: &QueryFilter, out: &mut [Option<RayHit>]) -> Result<(), PhysicsError>;
+    pub fn pose_at(&self, collider: ColliderHandle, view_time: TickTime) -> Option<(WorldPos, Quat)>;
+}
+
+// ---------- Cloth ----------
+pub struct ClothSim { /* XPBD particles, constraints, collision proxies */ }
+pub struct ClothDesc { pub mesh: AssetRef<ClothMesh>, pub stretch_compliance: f32, pub bend_compliance: f32,
+                       pub substeps: u8, pub attachments: Vec<ClothAttachment> }
+impl ClothSim {
+    pub fn new(desc: &ClothDesc) -> Result<ClothSim, PhysicsError>;
+    pub fn step(&mut self, dt: f32, wind: Vec3, colliders: &[ClothCollider]);
+    pub fn positions(&self) -> &[Vec3];   // read by skinning/extract
+}
+
+// ---------- Ragdolls ----------
+pub struct RagdollDesc { pub bones: Vec<RagdollBone>, pub joints: Vec<RagdollJoint> }
+pub struct Ragdoll { pub bodies: SmallVec<[BodyHandle; 24]>, pub joints: SmallVec<[JointHandle; 24]> }
+impl PhysicsWorld {
+    pub fn spawn_ragdoll(&mut self, desc: &RagdollDesc, root: WorldPos, pose: &[Transform]) -> Ragdoll;
+    pub fn set_ragdoll_drive_targets(&mut self, ragdoll: &Ragdoll, targets: &[Quat], strength: f32);
+}
+
+// ---------- Plugin and errors ----------
+pub struct PhysicsPlugin { pub desc: PhysicsWorldDesc }
+impl EnginePlugin for PhysicsPlugin { /* registers components, systems, cvars, agent surface */ }
+
+#[derive(thiserror::Error, Debug)]
+pub enum PhysicsError {
+    #[error("invalid shape: {0}")] InvalidShape(String),
+    #[error("handle {0:?} is stale or unknown")] StaleHandle(u64),
+    #[error("rewind time {requested:?} outside window [{oldest}, {newest}]")]
+    RewindOutOfRange { requested: TickTime, oldest: u64, newest: u64 },
+    #[error("snapshot from incompatible build or schema")] SnapshotMismatch,
+    #[error("physics memory budget exceeded")] BudgetExceeded,
+}
+```
+
+Example: hitscan from gameplay.
+
+```rust
+fn fire_hitscan(
+    physics: Res<PhysicsWorld>,
+    jobs: Res<JobSystem>,
+    shots: Query<&PendingShot>,
+    mut hits: EventWriter<ShotResolved>,
+) {
+    let rays: SmallVec<[Ray; 64]> = shots.iter().map(|s| s.ray).collect();
+    let mut out = [None; 64];
+    physics.query().batch_raycast(&jobs, &rays, &QueryFilter::weapons(), &mut out[..rays.len()]);
+    for (shot, hit) in shots.iter().zip(out) { hits.send(ShotResolved::new(shot, hit)); }
+}
+```
+
+
+## Data formats and schemas
+
+- **`CookedShape` (binary, `.mphys`)**: header `{magic "MPHS", version u16, kind u8, content_hash [u8;32], aabb}`,
+  then kind-specific payload: convex (vertices, face planes, half-edge adjacency, ≤ 255 verts),
+  trimesh (quantised vertices relative to AABB, `u16`/`u32` indices, 4-wide quantised BVH nodes,
+  per-triangle `PhysicsMaterialId`), heightfield (64×64 tiles of `u16` heights + scale/offset,
+  min/max quadtree, per-sample material/hole bits), compound (child shape refs + local transforms + local BVH).
+  Produced by `mer_physics_cook` processors; stored in `.mpak` via [io-streaming](../assets/io-streaming.md).
+- **`StaticColliderBatch` (per cell, cooked)**: list of `(ShapeRef, Transform relative to cell origin, material, layer)`
+  plus a prebuilt BVH subtree over the batch; loaded with the cell and inserted in one operation.
+- **Physics material table** (RON asset `physics_materials.ron`): `[{name, static_friction, dynamic_friction, restitution, density_kg_m3, combine, surface}]`;
+  ids assigned by stable name hash, ≤ 4,096 materials.
+- **Collision matrix** (RON asset `collision_layers.ron`): 64 named layers and a symmetric 64×64 bit matrix; query presets (`weapons`, `camera`, `ai_sight`, `audio`, `vehicles`) as named masks.
+- **`RagdollDesc`** (RON, authored in the ragdoll tool): bone names (matching `Skeleton` in [animation](animation.md)), shape per bone, D6 limits, drive defaults, mass distribution.
+- **`PhysicsSnapshot` (binary)**: `{magic "MPSN", version, build_hash u64, tick u64, body_count}`, then SoA blobs
+  (pose, velocity, sleep state, kinematic targets), joint states, optional manifold cache. Used for rollback, replays and repro bundles.
+- **`RewindBuffer`** is in-memory only; for replays and anti-cheat review, [replication](../networking/replication.md)'s `ReplayLog` records the same `HitRelevant` poses.
+- **Network**: physics owns no wire messages; replicated components (`RigidBody` pose/velocity) are quantised by replication using `QuantizedQuat` and `WorldPos` delta encoding.
+- **CVars owned**: `physics.substeps` (4), `physics.region_size_m` (2048), `physics.sleep_linear_threshold` (0.05 m/s),
+  `physics.sleep_time_s` (0.5), `physics.ccd_swept_speed_mps` (30), `physics.max_active_bodies` (20000 client / 8000 server),
+  `physics.rewind_ticks` (32), `physics.batch_ray_bucket` (64), `physics.deterministic` (forced true on server),
+  `physics.debug_draw` (off), `physics.cloth_quality` (Low/Medium/High/Ultra).
+
+## Integration points
+
+| Module | Physics consumes | Physics provides |
+|---|---|---|
+| [runtime-kernel](../core/runtime-kernel.md) | `JobSystem`, `Scope`, `TaskPriority`, `TickClock`, `EnginePlugin` | `PhysicsPlugin`; step runs as `Tick` systems |
+| [memory](../core/memory.md) | `Pool<T>`, `FrameAllocator`, `MemTag::Physics`, `MemoryBudget`, `MemoryPressure` | Budget report; drops sleeping far regions on pressure |
+| [math](../core/math.md) | `Vec3`, `Vec3A`, `Quat`, `Affine3`, `WorldPos`, `Transform`, `Aabb`, deterministic float mode | — |
+| [ecs](../core/ecs.md) | `World`, `Query`, `Changed<T>`, `Events<T>`, `Commands`, `Resource` | `RigidBody`, `Collider`, `Joint`, `KinematicCharacter` components; `PhysicsWorld` resource; `Events<CollisionEvent>` |
+| [reflection](../core/reflection.md) | `Reflect`, `CVar<T>`, `SchemaExport` | Reflected components and material/matrix assets |
+| [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor`, `DebugDraw`, `ProfileScope` | `mer.physics.*` spans and metrics |
+| [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookTarget` (via `mer_physics_cook`, tools only) | Collider cooking processors; `CookedShape` artifacts |
+| [world-partition](../world/world-partition.md) | Cell load/unload events (as ECS events from L3, received via `StaticColliderBatch` components spawned by the cell) | `insert_static_batch` / `remove_static_batch`; region bounds for streaming hints |
+| [terrain-foliage](../world/terrain-foliage.md) | Heightfield samples converted by terrain into our `HeightfieldDesc` | Heightfield colliders; foliage collision proxies (trees) as static batches |
+| [vehicles](vehicles.md) | — | Bodies, D6 joints, `batch_raycast`/`sweep` for wheel probes, `Ccd::Swept`, contact `Impact` events |
+| [destruction](destruction.md) | Debris LOD response when step time is over target | Bulk body creation/destruction, `replace_static_with_compound`, `detach_children`, `Impact` events, joint breakage, `GeometryChanged`; destruction keeps the removal-tick ring used for rewound static checks |
+| [animation](animation.md) | — | `spawn_ragdoll`, `set_ragdoll_drive_targets`, body poses for blend-out, foot/hand IK probes via `SceneQuery` |
+| [navigation](../game-ai/navigation.md) | — | Collider geometry export (triangles by AABB and layer mask) for navmesh build; `GeometryChanged` events for tile invalidation |
+| [behavior](../game-ai/behavior.md) | — | `batch_raycast` for sight checks, `overlap` for perception volumes |
+| [audio-engine](../audio/audio-engine.md) | — | `SceneQuery` used by `mer_audio_world` to implement `AcousticQuery`; `Impact` events with materials |
+| [vfx](../rendering/vfx.md) | — | `SceneQuery` (collision for particles via trait in vfx), `Impact` events, `SurfaceType` for `ImpactTable` |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | — | `move_and_slide`, `KinematicCharacter`, hitscan queries, triggers |
+| [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | `TickTime` view times from `LagCompensator` | `RewindBuffer`, `PhysicsSnapshot` save/restore for re-simulation, deterministic stepping |
+| [anti-cheat](../networking/anti-cheat.md) | — | Line-of-sight queries against rewound state, movement sweep validation |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `physics.*` commands (see Agent surface) |
+| [verification](../ai-tooling/verification.md) | — | Benchmark scenes, determinism hashes, golden step captures |
+
+**Interface requests**
+
+- **`TickTime` (kernel)**: we need a canonical "tick plus fraction" type for view-time
+  interpolation. Request that [runtime-kernel](../core/runtime-kernel.md) define
+  `TickTime { tick: u64, fraction: f32 }` next to `TickClock`; until then `mer_physics` defines
+  it locally and netcode re-exports ours.
+- **Deterministic transcendental functions (math)**: deterministic float mode must include
+  `sqrt`, `sin/cos`, `atan2`, `acos` with fixed implementations, not just disabled FMA contraction.
+- **Wind for cloth**: physics (L2) cannot depend on `WindField` (L3). Callers pass a wind vector;
+  no interface change needed, recorded here so writers of [time-weather](../world/time-weather.md)
+  and [animation](animation.md) do not add the edge.
+- **Heightfield handoff**: [terrain-foliage](../world/terrain-foliage.md) depends on physics
+  (permitted) and converts `HeightfieldTile` into our `HeightfieldDesc`; physics must not import `HeightfieldTile`.
+
+## Performance budgets
+
+Reference machine: console baseline (README §2.1), 14 worker threads unless stated. Benchmarks
+in `mer_physics/benches`, run as CI perf gates on a fixed runner class.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Client step, flagship city scene (2,000 active dynamics, 300 sleeping islands, 50 ragdolls, 40 vehicles) | ≤ 1.2 ms | 2.0 ms | `bench_city_step`, `mer.physics.step` span |
+| Client step, debris storm (20,000 active dynamics in one area) | ≤ 3.0 ms | 4.5 ms (triggers debris LOD) | `bench_debris_20k` |
+| Server step, battle royale (150 players, 60 vehicles, 1,500 dynamic props) at 128 Hz | ≤ 1.0 ms | 1.5 ms | `bench_br_server_step` |
+| `batch_raycast`, 10,000 rays vs city statics + dynamics | ≤ 0.6 ms | 1.0 ms | `bench_batch_ray_10k` |
+| Single `raycast` p99 (cache-warm, city) | ≤ 2 µs | 5 µs | `bench_single_ray` |
+| `rewound_batch_raycast`, 500 rays, 150 players | ≤ 0.15 ms | 0.3 ms | `bench_rewind_rays` |
+| `move_and_slide`, per character | ≤ 8 µs | 15 µs | `bench_character_move` |
+| Character moves, 150 players server re-sim of 8 ticks (prediction) | ≤ 0.5 ms | 1.0 ms | `bench_resim_characters` |
+| Insert static batch (cell with 5,000 colliders) | ≤ 0.2 ms main-thread | 0.5 ms | `bench_cell_insert` |
+| Snapshot + restore 2,000 bodies (rollback) | ≤ 0.1 ms | 0.2 ms | `bench_snapshot_restore` |
+| Cloth: 40 characters × 600-particle capes, Medium | ≤ 0.6 ms | 1.0 ms | `bench_cloth_40` |
+| Static colliders resident (flagship client) | 3M | — | `physics.static_count` gauge |
+| Memory, client flagship | ≤ 600 MB | 750 MB | `MemTag::Physics` budget |
+| Memory, server shard | ≤ 1.5 GB | 2 GB | same |
+| Steady-state allocation in step or queries | 0 | 0 | allocation-counting test allocator |
+
+Engine context: of the README's ≤ 5 ms simulation critical path at 60 fps, physics owns ≤ 1.5 ms
+including vehicles' calls into it; on the server's ≤ 6 ms at 128 Hz, physics plus lag
+compensation queries owns ≤ 1.5 ms.
+
+## Open-source starting points
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `rapier3d` (Apache-2.0) | latest stable 0.x (verify at implementation time) | 1 | v1 backend behind `PhysicsWorld` for P2–P3: bodies, colliders, joints, queries, CCD, character controller, enhanced-determinism feature | Single world origin in `f32` (or `f64` build that halves SIMD width); no region partitioning; PGS/TGS-style solver without soft-step substepping parity; no rewind buffer; static BVH rebuilt rather than streamed as prebuilt subtrees; limited batch-query API | Wrap behind our API from day one; feed it one region at a time. Fork in P3 to add query snapshots, batched rays and a rewind buffer if v2 is not ready. Replace solver, broadphase and query engine in-house for v2 (P4) because regions, streamed BVH subtrees and rewind are structural, not patchable |
+| `parry3d` (Apache-2.0) | latest stable | 1 | Shape types, GJK/EPA, TOI and BVH reference in v1 (comes with rapier) | General-purpose; no packet traversal; allocates in some query paths | Keep as a correctness oracle in tests after v2 replaces it on the hot path |
+| `avian3d` (MIT/Apache) | latest stable | Reference | ECS-native XPBD rigid bodies; design reference for ECS sync and substepping | Bevy-coupled; XPBD for rigid contacts is less stiff for stacks than TGS soft-step | Study only |
+| Box2D v3 (MIT, C) | v3.x | Reference | Soft-step TGS, graph colouring, SIMD solver, continuous design; the v2 solver follows its approach in 3D | 2D, C | Port algorithms, not code |
+| Jolt Physics (MIT, C++) | 5.x | Reference / optional Tier 1 via FFI | Benchmark baseline and design reference for large-world broadphase, character controller, determinism | C++ FFI adds build and safety cost; not wanted in core | Use in a benchmark harness to keep our numbers honest; fallback v1 backend only if rapier blocks P3 |
+| `vhacd` (BSD-3, C++) via `mer_physics_cook` | v4 | 1 | Convex decomposition at cook time (tools only) | Slow on big meshes; non-deterministic thread mode | Run single-threaded per mesh in the cook farm for determinism; replace with an in-house CoACD-style decomposition in v2 for better fit |
+| `meshopt` (MIT) | latest stable | 0 | Mesh simplification for collision proxies at cook time | None significant | Keep |
+| `glam` (via `mer_math`) | latest stable | 0 | Vector types under `mer_math` | — | Owned by math |
+| `proptest`, `criterion`/`divan`, `loom` | latest stable | 0 | Property tests, benchmarks, concurrency checks on query snapshot publication | Test-only | Keep |
+
+No mature Rust crate offers streamed large-world partitioning, lag-compensation rewind or
+deterministic batched hitscan at our scale; those are in-house from the start (v1 wraps them
+around the bootstrap backend).
+
+## Everything needed to be fully operational
+
+- **Backend abstraction**: internal `Backend` trait so v1 (rapier) and v2 (in-house) run behind the same API; selectable per world for A/B determinism and perf comparisons.
+- **Cook processors**: convex, trimesh BVH, heightfield and compound processors registered with [asset-pipeline](../assets/asset-pipeline.md); per-cell `StaticColliderBatch` built during world cook.
+- **Content**: project default `physics_materials.ron` (≥ 40 surfaces: asphalt, concrete, glass, metal sheet, wood, flesh, water, grass, sand, mud, snow, ice...), `collision_layers.ron` with standard presets, ragdoll templates for the standard humanoid and quadruped skeletons.
+- **Test scenes**: stacking pyramid (stability), domino chain, ragdoll pile, vehicle on terrain, debris storm 20k, city block statics (5M triangles), 150-player hitbox arena, cloth gallery, region seam crossing at 200 km/h.
+- **Editor tools**: collider preview and edit in asset viewer, physics material and collision matrix editors, ragdoll setup tool with limit visualisation, simulation scrubber (record N ticks, scrub, inspect contacts), "drop object here" PIE tool.
+- **Debug overlay**: active bodies, islands, pairs, solver time, top-10 most expensive islands with their location.
+- **Docs**: rustdoc with examples on every public item; `AGENT.md` with the invariants below.
+- **CI**: unit, property, determinism, perf gates; Miri on `mer_physics_simd` scalar fallbacks; loom on query-snapshot publication.
+- **Runtime dependencies**: kernel jobs, ECS `Tick` schedule ordering (physics after gameplay intent, before animation post-physics and netcode record), memory budgets.
+
+### Definition of done (v1, P2)
+
+- [ ] Items 1–3, 5–15, 17, 19 and 22–24 of "What to build" exist behind this doc's API (v1 may be backed by the wrapped crate).
+- [ ] P2 platformer runs character movement, physics props and ragdoll deaths on `mer_physics` with no third-party physics types outside the crate.
+- [ ] Stacking, ragdoll and character tests pass; all perf hard limits at P2 scene scale met.
+- [ ] Deterministic mode passes the cross-worker-count hash test.
+- [ ] Agent surface registered with contract tests.
+
+v2 (P4) adds: in-house solver/broadphase/query engine, regions and seam handling, streamed static
+batches, `RewindBuffer` and query snapshots (needed already in P3: shipped as a fork extension if
+v2 slips), swept CCD for vehicles, cloth v1. v3 (P7) adds: flagship-scale budgets, GPU cloth,
+reduced-coordinate ragdolls, cross-platform deterministic mode for rollback games, server
+meshing support (bodies handed between shards).
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Shape tests (every pair in the shape matrix), mass properties, joint limits, sleeping, layer filtering, event ordering | 100% of pairs covered; line coverage ≥ 85% on narrowphase and solver |
+| Property | Raycast vs brute-force reference over random shapes and transforms; `sweep` TOI ≤ exact TOI; `overlap` matches SAT oracle | 10k cases per PR, 1M nightly; zero mismatches beyond 1e-4 m |
+| Property | Region seam: random bodies crossing region edges keep pose within 1e-5 m of an `f64` reference integration | Zero violations |
+| Stability | 20-box stack, 100-box pyramid, 30-body ragdoll pile settle and sleep | Stack drift < 1 cm over 10 s; pile asleep within 5 s |
+| Tunnelling | 900 m/s projectile vs 1 cm plate; 80 m/s vehicle vs 10 cm pole; 10k random fast bodies vs thin walls | Zero tunnelling events |
+| Determinism | Debris and ragdoll scene, 10k ticks, worker counts 1/4/14, deterministic mode; snapshot hash every tick | Bit-identical |
+| Rollback | Snapshot at tick t, simulate 16 ticks, restore, re-simulate with same inputs | Bit-identical to first run |
+| Rewind | 150 moving hitboxes; rewound rays at random view times vs analytically computed hits | 100% agreement at slot times; ≤ 1 mm error at interpolated times |
+| Golden | 600-tick capture of standard scenes (pose hashes) per build | Matches approved golden; changes need human approval |
+| Perf | Bench table above | Hard limits block merge; > 5% regression blocks merge unless approved |
+| Soak | 1-hour city drive with debris, ragdolls and streaming at 300 km/h | No memory growth > 1% after warm-up; zero frames where physics > hard limit |
+| Fuzz | `cargo fuzz` on `CookedShape` and `PhysicsSnapshot` deserialisation; degenerate geometry (zero-area triangles, NaN inputs rejected) | 1 CPU-hour nightly, zero crashes or panics |
+| Concurrency | `loom` model of query snapshot double-buffer publication | All interleavings pass |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **API skeleton**: crate with all public types from this doc as stubs; compile-only. Context: API sketch, workspace conventions.
+2. **v1 backend wrap**: implement `Backend` over the bootstrap crate for one region; ECS sync systems; events. Gate: unit tests, stacking test, P2 sample scene.
+3. **Material table and collision matrix** assets plus editor panels (separate editor-crate task). Gate: schema tests, filter unit tests.
+4. **Character-controller primitives** (`move_and_slide`) as pure functions. Gate: character test suite (stairs, slopes, ledges, moving platforms), perf budget.
+5. **Cook processors** (convex, trimesh BVH, heightfield). Gate: deterministic cook hash test, fuzz.
+6. **Batched queries and query snapshots**. Gate: property tests vs brute force, loom, perf.
+7. **`PhysicsSnapshot` and deterministic mode**. Gate: determinism and rollback tests.
+8. **`RewindBuffer`** with the netcode team's hit-registration harness. Gate: rewind tests, perf.
+9. **Ragdoll builder** with animation's ragdoll blending task. Gate: ragdoll pile stability.
+10. **v2 broadphase and regions** (static BVH subtrees, dynamic tree, seams). One agent per sub-part; lead agent integrates. Gate: seam property test, cell insert budget.
+11. **v2 narrowphase** (GJK/EPA/SAT/specialised pairs, manifolds). Gate: shape-matrix tests against `parry3d` oracle.
+12. **v2 TGS solver** (scalar first, then SIMD in `mer_physics_simd`). Gate: stability suite, Miri on scalar fallback, bit-identical scalar vs SIMD in deterministic mode per platform.
+13. **CCD (speculative + swept)**. Gate: tunnelling suite.
+14. **XPBD cloth**. Gate: cloth gallery golden, perf.
+15. **Agent surface and debug draw**. Gate: contract tests.
+
+### Context to give agents
+
+- This doc; `mer_math` (`WorldPos`, deterministic mode), `mer_ecs` (schedules, events, change
+  detection), `mer_kernel` (`Scope`), the crate's `AGENT.md`, benchmark baselines, and the
+  reference oracle tests.
+- For solver tasks: the "Solver" subsection plus Box2D v3 soft-step notes; for query tasks: the
+  "Scene queries and hitscan" subsection verbatim.
+
+### Invariants to put in every prompt
+
+1. No allocation in `step`, queries or `move_and_slide` in steady state; scratch comes from the frame allocator or caller buffers.
+2. In deterministic mode, results never depend on worker count, job timing or hash-map order.
+3. Queries never block on or observe a half-finished step; they read the last published snapshot.
+4. All positions crossing the crate boundary are `WorldPos` (`f64`); `f32` is region-local only.
+5. Rewind never mutates live state.
+6. No third-party physics type appears in the public API.
+7. NaN/inf from content or network input is rejected at the boundary with `PhysicsError`, never propagated into the solver.
+8. `unsafe` only in `mer_physics_simd`, each block with `// SAFETY:` and a Miri-tested scalar twin.
+
+### Known traps for agents
+
+- Raising iteration counts or stiffness to pass a stability test instead of fixing warm starting or mass-ratio handling.
+- Using `f32` world positions "temporarily" in a new code path (breaks at 10 km from origin; seam tests catch it only if the scene is far from origin, so test scenes sit at 150 km).
+- Parallel reductions (sum of impulses, island merges) whose order depends on threads.
+- Sorting by pointer or `TypeId` for determinism (not stable across builds).
+- Tuning CCD thresholds per benchmark scene; gates include randomised variants.
+- Making the character controller "feel better" by adding hidden velocity smoothing that breaks netcode re-simulation.
+
+### Human review required
+
+- Solver and narrowphase algorithm changes, determinism rules, any `unsafe`, `RewindBuffer`
+  semantics and window length, public API, budget relaxations, and bootstrap-crate fork patches.
+
+## Agent surface
+
+Registered under `physics.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). All commands take `world`.
+Mutating commands need `world.write` scope and are audited.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `physics.stats` | `{world}` | `{bodies: {dynamic, kinematic, static, sleeping}, islands, pairs, regions_active, step_ms_p50, step_ms_p99, memory_bytes}` | None |
+| `physics.raycast` | `{world, origin: WorldPos, dir, max_dist, preset?: string, layers?: [string]}` | `RayHit` JSON or `null` | None |
+| `physics.batch_raycast` | `{world, rays: [..], preset}` | `[RayHit or null]` | None |
+| `physics.overlap` | `{world, shape, at, rot, preset}` | `[{entity, body}]` | None |
+| `physics.sweep` | `{world, shape, from, rot, dir, dist, preset}` | `SweepHit` or `null` | None |
+| `physics.rewind_raycast` | `{world, view_tick, fraction, origin, dir, max_dist}` | `RayHit` or `null` | None (server/headless only) |
+| `physics.apply_impulse` | `{world, entity, impulse, at}` | `{ok}` | Wakes and pushes the body |
+| `physics.set_body` | `{world, entity, patch}` | `{ok}` | Edits `RigidBody`/`Collider` (schema-validated) |
+| `physics.spawn_test_body` | `{world, shape, at, velocity?, material?}` | `{entity}` | Spawns a dynamic body |
+| `physics.debug_draw` | `{world, categories: [shapes, contacts, islands, bvh, queries], duration_s}` | `{ok}` | Toggles debug draw |
+| `physics.capture_step` | `{world, ticks}` | `{capture_id, hashes: [u64]}` | Records snapshots per tick for repro bundles |
+| `physics.determinism_check` | `{scene, ticks, worker_counts: [n]}` | `{identical: bool, first_divergence_tick?}` | Runs headless sessions |
+| `physics.materials` | — | Material table JSON | None |
+| `physics.collision_matrix` | — | Layers and matrix JSON | None |
+| `physics.invariants` | — | The eight invariants above | None |
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P2–P3 | Wrapped bootstrap backend, single region, ECS sync, character primitives, batched queries, snapshots, deterministic mode, rewind as a fork extension for P3 | Any of: P4 world > 4 km from origin; cell insert > 0.5 ms; batch ray budget missed with 16-player P3 bots; rollback restore budget missed |
+| v2 | P4–P5 | In-house regions, streamed static BVH subtrees, dynamic tree, TGS soft-step SIMD solver, swept CCD, XPBD cloth, destruction bulk APIs | Flagship city soak misses step budget; debris storm > 4.5 ms; 128 Hz BR server step > 1.5 ms |
+| v3 | P6–P7 | Reduced-coordinate articulations, GPU cloth and GPU debris (cosmetic, non-authoritative), cross-shard body handoff for server meshing, cross-platform deterministic rollback mode, learned contact models for cosmetic piles | — (10-year target) |
+
+10-year notes: agents will create physics content at volume (generated props with auto-cooked
+colliders). The cook pipeline must reject bad colliders automatically (budgets on hull count,
+triangle count, mass ratios), and the agent surface must let an agent reproduce any physics bug
+from a capture id alone.
+
+## Risks and open questions
+
+- **Bootstrap backend lock-in.** v1 behaviour (friction feel, character tuning) differs from v2. Mitigation: golden feel tests (character trajectories, vehicle skid curves) recorded in P2 and re-approved on switch; both backends runnable side by side.
+- **Region seams.** Stacks or joints straddling a seam can jitter. Mitigation: 64 m ghost margin; joints force both bodies into one region; seam stress test in CI.
+- **Rewind memory at 128 Hz.** 32 slots × 150 players × ~20 hitbox shapes is small (~3 MB), but adding vehicles and cover pieces grows it. Mitigation: `hit_relevant` opt-in with a count budget (≤ 6,000 colliders per slot) and metric.
+- **Determinism with SIMD across CPUs.** AVX2 vs AVX-512 builds differ. Mitigation: fixed SIMD width per shipped platform; servers and clients of one platform use the same build.
+- **Debris explosions** blowing the budget. Mitigation: debris LOD (sleep, freeze to kinematic, despawn) driven by [destruction](destruction.md) when `mer.physics.step` exceeds target for 3 ticks.
+- **GPU cloth ownership.** Solver kernels here, dispatch in rendering. Open question: does the compute pass live in `mer_char_render` or a physics-owned render feature? Current lean: character-rendering registers it; physics provides WGSL/Slang kernels as data.
+- **Open question**: should vehicles get a dedicated reduced-coordinate solver path (wheels as articulations) in v2? Decide with the vehicles team after P4 feel tests.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| PHYS-D1 | 2 km physics regions with `f64` origins and local `f32` | Meets 0.1 mm precision at 100+ km while keeping SIMD `f32` math | `f64` everywhere (half SIMD throughput); single origin with rebasing (breaks servers with players far apart) |
+| PHYS-D2 | TGS soft-step solver with substeps | Stable stacks, ragdolls and mass ratios without per-scene tuning | PGS with many iterations (soft, slow); XPBD for rigid contacts (less stiff stacks) |
+| PHYS-D3 | XPBD for cloth and soft bodies only | Robust and simple for deformables | One solver for everything (compromises both) |
+| PHYS-D4 | Speculative contacts by default, swept CCD opt-in | Cheap and parallel for most bodies; exact where it matters | Swept CCD for all (serialises islands) |
+| PHYS-D5 | Query snapshots published per step | Queries from any system without locks or step stalls | Locking the world (contention); queries only between steps (scheduling rigidity) |
+| PHYS-D6 | `RewindBuffer` stores only `HitRelevant` colliders | Small, fast rewind for lag compensation | Full-world snapshots per tick (memory and time) |
+| PHYS-D7 | Character controller as pure functions plus a thin component | Netcode can re-simulate movement without side effects | Stateful controller object (hard to roll back) |
+| PHYS-D8 | Prebuilt per-cell BVH subtrees inserted on stream-in | No rebuild hitch while driving at 300 km/h | Runtime BVH build per cell (ms-scale hitches) |
+| PHYS-D9 | Bootstrap with wrapped `rapier3d`, replace core by v2 | Ship P2 fast with a proven Rust engine | Build in-house first (slow); C++ engine via FFI (safety, build complexity) |
+| PHYS-D10 | Wind and water reach physics as caller-supplied values | Keeps L2 physics free of L3 dependencies | Physics importing `WindField`/`WaterQuery` (layer violation) |

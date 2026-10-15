@@ -1,0 +1,606 @@
+# ECS (`mer_ecs`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Claude Opus 5.5 (high) |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | core |
+| Layer | L0 Foundation |
+| Crate(s) | `mer_ecs`, `mer_ecs_macros` (derives and system macros) |
+| Depends on | [runtime-kernel](runtime-kernel.md), [memory](memory.md), [reflection](reflection.md), [diagnostics](diagnostics.md) (tracing only) |
+| Used by | Every L1+ runtime module; editor and tooling through worlds and snapshots |
+| Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
+| Status | Design |
+
+> Reference example: this doc shows the depth, structure and tone every module spec should match.
+
+## Purpose and scope
+
+The ECS is the runtime data model of Meridian. All game state (characters, vehicles, props,
+lights, network proxies, NPC brains) lives as **entities** made of plain-data **components**,
+transformed by **systems** that the scheduler runs in parallel on kernel jobs. It is the
+backbone that lets the engine use every core every tick and lets agents reason about state
+through one uniform, reflectable model.
+
+**In scope**
+
+- Entity allocation with generational IDs; archetype (table) storage plus optional sparse-set storage for churn-heavy components.
+- Components, resources (singletons), events, commands (deferred structural changes).
+- Queries with filters, change detection, parallel iteration.
+- Systems, system sets, schedules with automatic conflict detection and parallel execution.
+- Entity relations (parent/child hierarchy and typed relations) and transform propagation hooks.
+- Multiple worlds per process, world snapshots and serialisation hooks.
+- Deterministic execution mode.
+- Debug, profiling and agent surface for inspecting and editing live worlds.
+
+**Out of scope (owned elsewhere)**
+
+- Thread pool and job primitives: [runtime-kernel](runtime-kernel.md).
+- Type metadata and serialisation formats: [reflection](reflection.md).
+- Network replication of components: [replication](../networking/replication.md).
+- Prediction rollback buffers: [prediction-lag-compensation](../networking/prediction-lag-compensation.md).
+- Spatial indexing (what is near X): [world-partition](../world/world-partition.md) and [physics](../simulation/physics.md).
+- Prefab and level-instance authoring: [world-editor](../editor/world-editor.md), [world-partition](../world/world-partition.md).
+- Undo/redo transactions: [editor-shell](../editor/editor-shell.md) (built on ECS change tracking plus `mer_reflect` patches).
+
+## What to build
+
+1. **Entity allocator**: `Entity` = 32-bit index + 32-bit generation; free-list reuse; reserve IDs from any thread lock-free (atomic cursor) so commands can create entities in parallel.
+2. **Component registry**: assigns a dense `ComponentId` per type at registration; stores layout, drop fn, storage kind (table or sparse), and the `mer_reflect` `TypeInfo` handle.
+3. **Archetype table storage**: one table per unique component set, struct-of-arrays columns, 16 KB chunked columns aligned to 64 bytes; archetype graph edges cache add/remove transitions.
+4. **Sparse-set storage**: for tags and components added/removed every tick (e.g. `Stunned`, `InCover`), avoiding archetype moves.
+5. **Resources**: typed singletons in the world (e.g. `TickClock`, `PhysicsWorld` handle), with `Res<T>` / `ResMut<T>` access.
+6. **Change detection**: per-component-column `added` and `changed` ticks; `Added<T>`, `Changed<T>` filters; wraparound-safe 32-bit tick comparison.
+7. **Query engine**: compile-time typed queries (`Query<(&A, &mut B), With<C>>`) with cached archetype matching, chunk iteration, `par_iter` that splits by chunk into kernel jobs.
+8. **Commands**: per-job command buffers for spawn/despawn/insert/remove, applied at sync points in deterministic order.
+9. **Events**: double-buffered `Events<T>` channels with readers tracking their cursor; events live two ticks unless consumed by a persistent reader.
+10. **Systems**: plain functions whose parameters declare access (`Query`, `Res`, `ResMut`, `Commands`, `EventReader`, `EventWriter`, `Local`); conversion via `IntoSystem`.
+11. **Scheduler**: builds a DAG per `Schedule` from declared access and explicit ordering (`before`, `after`, sets); runs non-conflicting systems in parallel; inserts command sync points; supports run conditions and fixed-timestep schedules.
+12. **Standard schedules**: `Startup`, `PreTick`, `Tick` (fixed), `PostTick`, `Extract` (copy to render/audio/UI), `Frame` (variable), `Shutdown`.
+13. **Relations and hierarchy**: `ChildOf(Entity)` relation with maintained `Children` component, typed relations (`Relation<R>`), cascading despawn rules.
+14. **Multiple worlds**: independent `World` instances (client, server, editor, preview) with a `WorldId`; cross-world entity mapping helper for PIE and listen servers.
+15. **Snapshots**: `WorldSnapshot` capture/restore of chosen components via reflection, fast binary path for tests, replays and editor PIE.
+16. **Deterministic mode**: stable system order, stable entity iteration order, no work stealing across order-sensitive boundaries, seeded RNG resources.
+17. **Diagnostics**: per-system timing spans, archetype/entity counts metrics, system graph export (DOT/JSON), conflict explanations.
+18. **Agent surface**: query entities, read/write components through reflection, spawn from templates, step schedules, dump the system graph.
+19. **Benchmarks and test fixtures**: standard synthetic worlds (1M simple entities, 100k complex characters, high-churn) used by perf gates.
+
+## How it works
+
+### Storage model
+
+An **archetype** is the sorted set of `ComponentId`s an entity has. Each archetype owns a
+**table**: one column per table-stored component, laid out struct-of-arrays, plus an `entities`
+column. Rows are densely packed; removal is swap-remove (the moved entity's location is updated).
+
+```text
+Entity location index (by Entity.index)
+  [ (archetype 7, row 0), (archetype 7, row 1), (archetype 3, row 0), ... ]
+
+Archetype 7 = {Transform, Velocity, Health}
+  chunk 0 (16 KB per column):
+    entities : [e0, e1, e2, ... e511]
+    Transform: [T0, T1, T2, ... ]      <- 64-byte aligned, contiguous
+    Velocity : [V0, V1, V2, ... ]
+    Health   : [H0, H1, H2, ... ]
+    added/changed ticks per column per row
+  chunk 1 ...
+
+Sparse sets (for churny tags/components)
+  Stunned: dense [e5, e9]  sparse[index] -> dense slot
+```
+
+- **Chunked columns**: fixed 16 KB chunks keep parallel splits cache-aligned and let column
+  growth avoid huge reallocations. The chunk is also the unit of parallel work.
+- **Archetype graph**: each archetype caches `add(C) -> archetype` and `remove(C) -> archetype`
+  edges, so structural changes are an O(1) lookup plus a row move.
+- **Sparse storage** is opt-in per component (`#[component(storage = "sparse")]`). Queries over
+  sparse components iterate the smaller set and look up tables, so they are slower for bulk work
+  but free of archetype moves.
+
+### Entity lifecycle
+
+1. `Commands::spawn` reserves an `Entity` atomically (no world lock) and records the bundle.
+2. At the next sync point, the command buffer is applied: find/create the archetype, push a row,
+   write the location index, set `added` ticks.
+3. `despawn` swap-removes the row, increments the generation, pushes the index to the free list.
+   Stale `Entity` handles fail `world.get()` because the generation no longer matches.
+4. Relations with `on_despawn = Cascade` enqueue despawn of related entities in the same sync point.
+
+### Queries
+
+A query type such as `Query<(&Transform, &mut Velocity), (With<Player>, Without<Dead>)>` is turned
+into an `Access` descriptor (reads: Transform; writes: Velocity; filters: Player, !Dead) at system
+registration. The query keeps a cache of matching archetype IDs, updated incrementally when new
+archetypes appear (archetype generation counter), so iteration never re-scans all archetypes.
+
+`par_iter` splits matching chunks into kernel jobs (`Scope::for_each_chunk`), with a minimum batch
+size tuned per query (default 1,024 rows) to avoid job overhead on small sets.
+
+### Change detection
+
+Every column stores `added_tick` and `changed_tick` per row (u32). The world has a
+monotonically increasing `change_tick` incremented per system run. A system remembers the tick it
+last ran at; `Changed<T>` matches rows whose `changed_tick` is newer. `&mut T` access returns a
+`Mut<T>` guard that sets `changed_tick` on first deref-mut, so read-only paths through mutable
+queries do not mark changes. Ticks are compared with wrapping arithmetic; a maintenance pass
+clamps very old ticks every 2^30 ticks to avoid false positives after wraparound.
+
+This feeds replication (send only changed replicated components), render extraction (upload only
+changed instances to the GPU scene), and editor live views.
+
+### Scheduling
+
+```mermaid
+flowchart LR
+    A[Systems registered with access + ordering] --> B[Build DAG per schedule]
+    B --> C{Conflicts?}
+    C -->|read/write overlap, no explicit order| D[Ambiguity report<br/>error in deterministic mode]
+    C -->|ok| E[Topological levels + command sync points]
+    E --> F[Executor: ready systems -> kernel jobs]
+    F --> G[Apply command buffers at sync points]
+    G --> F
+```
+
+- Two systems **conflict** if one writes a component/resource the other reads or writes (with
+  archetype-level refinement: `Without` filters can prove disjointness).
+- The executor keeps a ready queue: a system becomes ready when all its dependencies have finished
+  and no running system conflicts with it. Ready systems are submitted as kernel jobs with the
+  system's `TaskPriority` (input and netcode systems are `Critical`).
+- Command buffers are per worker thread; at a sync point they are applied in **system order, then
+  submission order**, which is deterministic even though execution was parallel.
+- **Fixed-step schedules**: `Tick` runs 0..N times per frame driven by `TickClock` from the
+  kernel (accumulator pattern, max catch-up of 4 ticks before slowing time).
+- **Deterministic mode** forces ambiguities to be errors, iterates archetypes in creation order and
+  rows in table order, and assigns entity indices from a deterministic allocator (no thread-local
+  reservation races). Parallelism remains, because disjoint access cannot change results.
+
+### Frame timeline
+
+```text
+Frame N:
+  PreTick  (input sampling, network receive)            critical priority
+  Tick x k (fixed: gameplay, physics step, AI, netcode)  k = 0..4
+  PostTick (transform propagation, events cleanup)
+  Extract  (render/audio/UI copy read-only data)         then next frame's PreTick may start
+  Frame    (variable-rate: camera, cosmetic, UI logic)
+```
+
+`Extract` is the only schedule where the render world may read the main world; afterwards the
+main world is free to mutate, enabling the CPU pipelining described in the README (§8).
+
+### Multiple worlds
+
+Worlds share the global `ComponentRegistry` (type IDs are process-wide) but nothing else. A server
+and client world in the same process (PIE, listen server) communicate only through the network
+layer (loopback transport), which keeps PIE behaviour identical to real networking.
+
+### Memory
+
+- Columns allocate from `mer_memory` with tag `MemTag::Ecs`; the budget is tracked per world.
+- Command buffers use the kernel's per-thread `FrameAllocator` and are reset each frame.
+- Despawned rows are reclaimed immediately; empty archetype tables keep their chunks for reuse
+  until `World::shrink_to_fit` (called on level transitions or memory pressure events).
+
+## Public API sketch
+
+Signatures only; bodies omitted. Names here are canonical for the rest of the engine.
+
+```rust
+// ---------- Entities ----------
+/// Generational handle. Copy, 8 bytes, niche-optimised so Option<Entity> is 8 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub struct Entity { index: u32, generation: NonZeroU32 }
+
+impl Entity {
+    pub const PLACEHOLDER: Entity;
+    pub fn index(self) -> u32;
+    pub fn generation(self) -> u32;
+    pub fn to_bits(self) -> u64;
+    pub fn from_bits(bits: u64) -> Option<Entity>;
+}
+
+// ---------- Components and resources ----------
+/// Plain data attached to entities. Derive also registers reflection metadata.
+pub trait Component: Send + Sync + 'static {
+    const STORAGE: StorageKind = StorageKind::Table;
+    /// Hooks run at sync points; must not perform structural changes directly.
+    fn on_add(_ctx: HookContext) {}
+    fn on_remove(_ctx: HookContext) {}
+}
+
+pub enum StorageKind { Table, Sparse }
+
+/// World-level singleton.
+pub trait Resource: Send + Sync + 'static {}
+
+/// A group of components spawned together.
+pub trait Bundle: Send + Sync + 'static {
+    fn component_ids(registry: &mut ComponentRegistry, out: &mut impl FnMut(ComponentId));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ComponentId(u32);
+
+// ---------- World ----------
+pub struct World { /* storage, registry handle, resources, change tick */ }
+
+impl World {
+    pub fn new(desc: WorldDesc) -> World;
+    pub fn id(&self) -> WorldId;
+
+    pub fn spawn<B: Bundle>(&mut self, bundle: B) -> EntityMut<'_>;
+    pub fn despawn(&mut self, entity: Entity) -> Result<(), EcsError>;
+    pub fn entity(&self, entity: Entity) -> Result<EntityRef<'_>, EcsError>;
+    pub fn entity_mut(&mut self, entity: Entity) -> Result<EntityMut<'_>, EcsError>;
+    pub fn get<C: Component>(&self, entity: Entity) -> Option<&C>;
+
+    pub fn insert_resource<R: Resource>(&mut self, value: R);
+    pub fn resource<R: Resource>(&self) -> Option<&R>;
+    pub fn resource_mut<R: Resource>(&mut self) -> Option<Mut<'_, R>>;
+
+    pub fn query<Q: QueryData, F: QueryFilter>(&mut self) -> QueryState<Q, F>;
+    pub fn run_schedule(&mut self, label: impl ScheduleLabel);
+    pub fn change_tick(&self) -> ChangeTick;
+
+    /// Reflection-based dynamic access (editor, agents, scripting).
+    pub fn reflect_component(&self, entity: Entity, type_id: ComponentId) -> Option<&dyn Reflect>;
+    pub fn apply_patch(&mut self, entity: Entity, patch: &Patch) -> Result<(), EcsError>;
+
+    pub fn snapshot(&self, filter: &SnapshotFilter) -> WorldSnapshot;
+    pub fn restore(&mut self, snapshot: &WorldSnapshot) -> Result<(), EcsError>;
+    pub fn shrink_to_fit(&mut self);
+}
+
+pub struct WorldDesc {
+    pub kind: WorldKind,              // Client, Server, Editor, Preview, Headless
+    pub deterministic: bool,
+    pub memory_budget_bytes: u64,
+}
+
+// ---------- Queries ----------
+pub struct Query<'w, 's, Q: QueryData, F: QueryFilter = ()> { /* ... */ }
+
+impl<'w, 's, Q: QueryData, F: QueryFilter> Query<'w, 's, Q, F> {
+    pub fn iter(&self) -> QueryIter<'_, 's, Q::ReadOnly, F>;
+    pub fn iter_mut(&mut self) -> QueryIter<'_, 's, Q, F>;
+    /// Splits by chunk into kernel jobs. `batch` = minimum rows per job.
+    pub fn par_iter_mut(&mut self) -> ParQueryIter<'_, 's, Q, F>;
+    pub fn get(&self, e: Entity) -> Result<Q::ReadOnlyItem<'_>, QueryError>;
+    pub fn get_mut(&mut self, e: Entity) -> Result<Q::Item<'_>, QueryError>;
+    pub fn get_many_mut<const N: usize>(&mut self, es: [Entity; N]) -> Result<[Q::Item<'_>; N], QueryError>;
+    pub fn single(&self) -> Result<Q::ReadOnlyItem<'_>, QueryError>;
+    pub fn count(&self) -> usize;
+}
+
+pub struct With<T>(PhantomData<T>);
+pub struct Without<T>(PhantomData<T>);
+pub struct Added<T>(PhantomData<T>);
+pub struct Changed<T>(PhantomData<T>);
+
+/// Mutable access guard that marks change ticks on first write.
+pub struct Mut<'a, T> { /* value, ticks */ }
+
+// ---------- Commands and events ----------
+pub struct Commands<'w, 's> { /* per-thread buffer */ }
+
+impl Commands<'_, '_> {
+    pub fn spawn<B: Bundle>(&mut self, bundle: B) -> EntityCommands<'_>;
+    pub fn entity(&mut self, e: Entity) -> EntityCommands<'_>;
+    pub fn insert_resource<R: Resource>(&mut self, value: R);
+    pub fn add(&mut self, command: impl Command);
+}
+
+pub trait Command: Send + 'static { fn apply(self, world: &mut World); }
+
+pub struct Events<T: Event> { /* double buffer */ }
+pub trait Event: Send + Sync + 'static {}
+pub struct EventReader<'w, 's, T: Event> { /* cursor */ }
+pub struct EventWriter<'w, T: Event> { /* ... */ }
+
+// ---------- Systems and schedules ----------
+pub trait System: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+    fn access(&self) -> &Access;
+    /// Safety contract handled by scheduler: never called concurrently with a conflicting system.
+    fn run(&mut self, world: WorldCell<'_>);
+}
+
+pub trait IntoSystem<Params> { type System: System; fn into_system(self) -> Self::System; }
+
+pub struct Schedule { /* graph, executor config */ }
+
+impl Schedule {
+    pub fn new(label: impl ScheduleLabel) -> Schedule;
+    pub fn add_systems<M>(&mut self, systems: impl IntoSystemConfigs<M>) -> &mut Self;
+    pub fn configure_sets(&mut self, sets: impl IntoSystemSetConfigs) -> &mut Self;
+    pub fn set_executor(&mut self, kind: ExecutorKind) -> &mut Self; // Parallel, SingleThreaded, Deterministic
+    pub fn graph(&self) -> ScheduleGraphReport;                       // for diagnostics and agents
+}
+
+/// Built-in schedule labels.
+pub enum CoreSchedule { Startup, PreTick, Tick, PostTick, Extract, Frame, Shutdown }
+
+// Ordering and conditions (builder style):
+//   app.add_systems(CoreSchedule::Tick,
+//       (apply_input, move_characters.after(apply_input), fire_weapons)
+//           .in_set(GameplaySet::Simulate)
+//           .run_if(in_state(MatchState::Live)));
+
+// ---------- Relations ----------
+#[derive(Component, Reflect, Clone, Copy)]
+pub struct ChildOf(pub Entity);
+
+#[derive(Component, Reflect, Default)]
+pub struct Children(SmallVec<[Entity; 8]>);
+
+pub trait RelationKind: Send + Sync + 'static {
+    const ON_DESPAWN: DespawnPolicy; // Cascade, Orphan, Forbid
+}
+pub struct Relation<R: RelationKind> { pub target: Entity, _r: PhantomData<R> }
+
+// ---------- Errors ----------
+#[derive(thiserror::Error, Debug)]
+pub enum EcsError {
+    #[error("entity {0:?} does not exist or was despawned")]
+    NoSuchEntity(Entity),
+    #[error("component {0} not registered")]
+    UnregisteredComponent(&'static str),
+    #[error("snapshot schema mismatch: {0}")]
+    SnapshotMismatch(String),
+    #[error("ECS memory budget exceeded for world {world:?}")]
+    BudgetExceeded { world: WorldId },
+}
+```
+
+Example system (what gameplay code looks like):
+
+```rust
+fn integrate_velocity(
+    clock: Res<TickClock>,
+    mut q: Query<(&mut Transform, &Velocity), Without<Sleeping>>,
+) {
+    let dt = clock.tick_dt() as f32;
+    q.par_iter_mut().for_each(|(mut t, v)| {
+        t.translation += v.linear * dt;
+    });
+}
+```
+
+## Data formats and schemas
+
+- **Component schemas**: generated from `mer_reflect` as JSON Schema per component, exported by
+  `xtask schema` and served via the agent surface. Field attributes (`#[reflect(range = 0.0..=1.0, unit = "m")]`)
+  appear in the schema.
+- **WorldSnapshot (binary)**: header `{magic "MSNP", version u16, schema_hash u64, tick u64, entity_count u32}`,
+  then per archetype: component ID list (stable type names hashed to u64), entity bit list, column
+  blobs in `mer_reflect` fast binary encoding, zstd-compressed per archetype. Used for tests,
+  replays, PIE start state and agent repro bundles.
+- **WorldSnapshot (text)**: RON for small debug captures and golden tests (diff-friendly).
+- **Entity templates**: RON/asset form of a bundle (component values by type name), loaded via
+  [asset-pipeline](../assets/asset-pipeline.md); prefabs build on templates.
+- **Schedule graph export**: JSON `{systems:[{name, set, access:{reads,writes}, before, after}], conflicts:[...]}`
+  and DOT for visualisation.
+- **CVars owned**: `ecs.par_min_batch` (default 1024), (fixed-step catch-up is the kernel's `kernel.max_catchup_ticks`),
+  `ecs.deterministic` (default false; forced true in replays/tests), `ecs.debug_access_checks`
+  (default true in debug builds).
+
+## Integration points
+
+| Module | ECS consumes | ECS provides |
+|---|---|---|
+| [runtime-kernel](runtime-kernel.md) | `JobSystem`, `Scope`, `TaskPriority`, `TickClock`, `FrameLoop`, `EnginePlugin` | Schedules registered as `FramePhase` callbacks; the `App` builder adds ECS plugins |
+| [memory](memory.md) | `FrameAllocator`, `MemTag::Ecs`, `MemoryBudget`, `MemoryPressure` events | Per-world budget reports |
+| [reflection](reflection.md) | `Reflect`, `TypeRegistry`, `Patch`, binary serializer | `ComponentId` ↔ `TypeInfo` mapping; component registration feeds the type registry |
+| [diagnostics](diagnostics.md) | `tracing` spans, `Metrics`, `BudgetMonitor` | Per-system timings, entity/archetype counts |
+| [replication](../networking/replication.md) | — | `Changed<T>` ticks, `Replicated` component metadata via reflection, deterministic entity mapping hooks |
+| [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | — | Fast component snapshot/restore of selected columns (`SnapshotFilter`) for rollback |
+| [renderer](../rendering/renderer.md), [audio-engine](../audio/audio-engine.md), [ui-runtime](../gameplay/ui-runtime.md) | — | `Extract` schedule with read-only main-world access |
+| [world-partition](../world/world-partition.md) | — | Bulk spawn/despawn of cell contents via batched commands (`spawn_batch`) |
+| [scripting](../gameplay/scripting.md) | — | Dynamic (reflection-based) queries and component access; state preservation across hot reload via snapshots |
+| [editor-shell](../editor/editor-shell.md), [world-editor](../editor/world-editor.md) | — | `EditorWorld`, change ticks for live inspector, `apply_patch` for undo |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` trait | ECS commands and queries (see Agent surface) |
+| [verification](../ai-tooling/verification.md) | — | Deterministic mode, snapshot hashing for golden/determinism tests, benchmark worlds |
+
+**Interface requests**: none. Kernel must expose a scoped parallel-for over index ranges
+(`Scope::for_each_chunk`) with a caller-provided batch size; this is in the kernel spec.
+
+## Performance budgets
+
+Measured on the console-baseline reference machine (README §2.1) unless stated. Benchmarks live
+in `mer_ecs/benches` and run as perf gates in CI on a fixed runner class.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Linear iteration, 1M entities, 2 components (read A, write B, 32 B each) | ≤ 0.35 ms on 1 core | 0.6 ms | `bench_iter_simple` |
+| Parallel iteration, same, 14 workers | ≤ 0.06 ms | 0.12 ms | `bench_par_iter_simple` |
+| Spawn 100k entities (5 components) via batched commands | ≤ 3 ms | 6 ms | `bench_spawn_batch` |
+| Despawn 100k entities | ≤ 2 ms | 4 ms | `bench_despawn_batch` |
+| Add/remove one table component (archetype move), per op | ≤ 60 ns | 120 ns | `bench_archetype_move` |
+| Sparse tag add/remove, per op | ≤ 15 ns | 30 ns | `bench_sparse_toggle` |
+| Random `get` by Entity (cache-cold), per op | ≤ 25 ns | 50 ns | `bench_random_get` |
+| Scheduler overhead per system per run | ≤ 1.5 µs | 3 µs | `bench_schedule_500_systems` |
+| Schedule with 500 systems, empty bodies | ≤ 0.5 ms per tick (parallel) | 1 ms | same |
+| Change detection overhead on mutable iteration | ≤ 5% vs no tracking | 10% | `bench_change_ticks` |
+| Snapshot 100k entities × 6 components (binary, uncompressed) | ≤ 4 ms | 8 ms | `bench_snapshot` |
+| Restore selected predicted columns (2k entities × 4 comps) for rollback | ≤ 0.1 ms | 0.2 ms | `bench_rollback_restore` |
+| Memory overhead per entity (excluding component data) | ≤ 24 B | 32 B | `ecs.memory` metric |
+| Flagship world scale | 2M live entities client-side, 500k server shard | — | soak test |
+
+Engine-level context: the README allots ≤ 5 ms CPU critical path to simulation at 60 fps; ECS
+overhead (scheduling, commands, change detection) must stay ≤ 10% of that (0.5 ms).
+
+## Open-source starting points
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `bevy_ecs` | latest stable (0.x; verify at implementation time) | 1 | Bootstrap the whole ECS in P1–P2 behind our `mer_ecs` API: archetype + sparse storage, queries, change detection, schedules, commands, observers | Executor uses its own task pool (we need kernel jobs and priorities); deterministic mode is partial; 32-bit change ticks with periodic checks; no chunked columns; snapshot/rollback not built in; API churn between releases | Wrap behind `mer_ecs` traits from day one so consumers never import Bevy types. Fork in P2 to plug in the kernel executor and priorities. Replace storage and scheduler in-house by P4 (v2) to get chunked columns, deterministic executor, fast column snapshots for netcode rollback, and per-world memory budgets. Why: netcode rollback and the 2M-entity flagship target need control over layout and scheduling |
+| `hecs` | latest stable | 0 (reference only) | Minimal archetype ECS useful for reading and microbenchmarks | No scheduler, no change detection | Use as a baseline in benches to keep our iteration speed honest |
+| `flecs` (C, via study) | v4 | Reference | Design reference for relations, pairs, and query caching | C library; FFI not wanted in core | Borrow relation and query-cache ideas for v3 relations |
+| `smallvec`, `hashbrown`, `fixedbitset` | latest stable | 0 | Children lists, archetype maps, access bitsets | None significant | Keep |
+| `loom` | latest stable | 0 | Model-checking the lock-free entity reservation and command queues | Test-only | Keep |
+| `criterion` / `divan` | latest stable | 0 | Benchmarks | None | Keep |
+
+If `bevy_ecs` licensing or API changes make wrapping impractical, start directly with the in-house
+v2 design; the API sketch above is designed so either path fits behind it.
+
+## Everything needed to be fully operational
+
+- **Kernel integration**: executor backed by `mer_kernel` jobs with priorities; fixed-step loop from `TickClock`.
+- **Reflection integration**: `#[derive(Component)]` also derives/requires `Reflect`; registry sync on hot reload.
+- **Macros crate** (`mer_ecs_macros`): `Component`, `Resource`, `Bundle`, `Event`, `SystemSet`, `ScheduleLabel` derives with good compile errors (agents read them).
+- **Standard plugin** (`EcsPlugin`) adding core schedules, transform hierarchy hooks, and diagnostics.
+- **Benchmark worlds**: `bench_worlds` module generating the standard synthetic worlds deterministically from a seed.
+- **Editor tooling**: entity inspector (via reflection), archetype browser, system graph viewer with conflict highlighting, per-system timing panel ([editor-shell](../editor/editor-shell.md) panels using the agent surface data).
+- **Debug overlay**: live entity/archetype counts and top-10 slowest systems ([diagnostics](diagnostics.md)).
+- **Docs**: rustdoc on every public item with an example; `AGENT.md` in the crate summarising invariants below.
+- **CI gates**: unit + property + loom + Miri (on `unsafe` modules) + perf benches against baselines.
+- **Agent surface** registered and covered by tests.
+
+### Definition of done (v1, P1)
+
+- [ ] All 19 "What to build" items exist, behind the API in this doc (v1 may be backed by the wrapped crate).
+- [ ] Core schedules run on kernel jobs; parallel and deterministic executors selectable at runtime.
+- [ ] Snapshots round-trip for all reflected components (binary and RON).
+- [ ] All perf budgets met at "hard limit" level; "target" level tracked.
+- [ ] Miri clean on storage and command modules; loom clean on entity reservation.
+- [ ] System graph and conflict reports visible in the editor and through the agent surface.
+- [ ] P1 arcade game runs entirely on this ECS with no direct use of third-party ECS types outside `mer_ecs`.
+
+v2 (P4) adds: in-house storage and scheduler, rollback-grade column snapshots, all "target" budgets met.
+v3 (P7) adds: flagship-scale soak (2M entities, 1 hour, no budget violations), relations v3.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Entity alloc/free/generation, archetype moves, sparse sets, events lifetime, commands ordering | 100% of listed behaviours covered; line coverage ≥ 90% for storage and scheduler modules |
+| Property (`proptest`) | Random sequences of spawn/insert/remove/despawn against a naive `HashMap<Entity, HashMap<TypeId, Box<dyn Any>>>` model; query results must match the model | 10k cases per CI run, 1M nightly; zero divergences |
+| Property | Change detection: a system sees `Changed<T>` iff a write happened since its last run | Zero false negatives; false positives only after documented tick clamp |
+| Concurrency | `loom` models for entity reservation and per-thread command buffers | All interleavings pass |
+| UB | Miri on storage, query iteration, `get_many_mut` | Clean |
+| Scheduler | Random system sets with random access; assert no two conflicting systems overlap (instrumented executor records intervals) | Zero overlaps in 100k randomised schedules |
+| Determinism | Run benchmark world + scripted gameplay for 10k ticks twice in deterministic mode with different worker counts (1, 4, 14); compare snapshot hashes each tick | Bit-identical hashes |
+| Snapshot | Round-trip snapshot/restore for every registered component type | Equal by reflection compare |
+| Golden | Schedule graph JSON for the standard engine plugin set | Matches approved golden; diffs require human approval |
+| Perf | Bench suite above | Hard limits block merge; > 5% regression vs baseline blocks merge unless approved |
+| Soak | 1-hour run of flagship-scale synthetic world with churn | No memory growth > 1% after warm-up; no budget violations |
+| Fuzz | `cargo fuzz` on snapshot deserialisation and patch application | 1 CPU-hour per night, zero crashes |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **API skeleton**: create `mer_ecs` with the public types from this doc as stubs; compile-only. Context: this doc's API sketch, workspace conventions.
+2. **Wrapped v1**: implement the API over the bootstrap crate (Tier 1), with adapters for systems/queries. Gate: P1 sample systems compile and run; unit tests pass.
+3. **Kernel executor**: plug scheduling into `mer_kernel` jobs and priorities. Context: kernel spec `JobSystem`/`Scope`. Gate: scheduler overlap test, perf scheduler budget.
+4. **Reflection bridge**: component registration → `TypeRegistry`; dynamic access; patches. Gate: snapshot round-trip tests.
+5. **Snapshots and determinism mode**. Gate: determinism test across worker counts.
+6. **Diagnostics and agent surface**. Gate: agent surface contract tests.
+7. **Editor panels** (separate task in editor crate, consuming the agent surface).
+8. **v2 storage** (P3–P4): chunked SoA tables, archetype graph, sparse sets, location index, behind the same API. Gate: property tests vs model + all perf targets. Split per sub-component (allocator, tables, sparse, queries, commands), one agent each, integrated by a lead agent.
+9. **v2 scheduler**: DAG builder, ambiguity detection, ready-queue executor, deterministic executor.
+10. **Rollback snapshots** for netcode with the netcode team's benchmark.
+
+### Context to give agents
+
+- This doc, the kernel/memory/reflection API sections, the crate's `AGENT.md`, the property-test
+  model, and the benchmark baselines.
+- For storage tasks: the "Storage model" and "Change detection" subsections verbatim.
+
+### Invariants to put in every prompt
+
+1. A system never runs concurrently with a system whose access conflicts with it.
+2. Structural changes (spawn/despawn/insert/remove) only happen at sync points.
+3. `Entity` handles are never reused with the same generation.
+4. Command application order is deterministic: system order, then submission order.
+5. No allocation on the iteration hot path; command buffers use frame allocators.
+6. No third-party ECS type appears in the public API.
+7. All `unsafe` has a `// SAFETY:` comment and a Miri or loom test touching it.
+
+### Known traps for agents
+
+- "Fixing" borrow-checker errors in query code with `unsafe` aliasing instead of correct access splitting; reviewers must check every new `unsafe`.
+- Marking changes on read paths (deref-mut on `Mut<T>` when only reading).
+- Introducing `HashMap` iteration order into anything that affects simulation order.
+- Optimising a benchmark by special-casing its shape (gates include randomised variants).
+- Silently relaxing ambiguity errors to warnings to make tests pass.
+
+### Human review required
+
+- Any `unsafe` change, public API change, scheduler conflict rules, determinism rules, and
+  relaxation of perf budgets.
+
+## Agent surface
+
+Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `ecs.` namespace. All
+commands take a `world` argument (`client`, `server`, `editor`, or a `WorldId`). Mutating commands
+require the `world.write` permission scope and are recorded in the audit log.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `ecs.list_worlds` | — | `[{id, kind, entity_count, deterministic}]` | None |
+| `ecs.query` | `{world, with: [type], without: [type], changed_since?: tick, limit, offset}` | `{entities: [{entity, components: {type: json}}], total}` | None |
+| `ecs.get` | `{world, entity, components?: [type]}` | `{type: json}` | None |
+| `ecs.set` | `{world, entity, type, value_or_patch}` | `{ok, change_tick}` | Writes component (validated against JSON Schema) |
+| `ecs.spawn` | `{world, template_asset? , components?: {type: json}}` | `{entity}` | Spawns at next sync point |
+| `ecs.despawn` | `{world, entity}` | `{ok}` | Despawns at next sync point |
+| `ecs.schema` | `{type}` | JSON Schema | None |
+| `ecs.list_components` | — | `[{type, storage, size, schema_ref}]` | None |
+| `ecs.schedule_graph` | `{schedule}` | Schedule graph JSON (see Data formats) | None |
+| `ecs.system_timings` | `{world, frames: n}` | `[{system, mean_us, p99_us}]` | None |
+| `ecs.step` | `{world, schedule: "Tick", count}` | `{tick}` | Advances a paused headless world |
+| `ecs.snapshot` | `{world, filter?}` | `{snapshot_id, hash}` | Stores snapshot in session |
+| `ecs.restore` | `{world, snapshot_id}` | `{ok}` | Replaces world state |
+| `ecs.diff` | `{snapshot_a, snapshot_b}` | Structured diff by entity/component | None |
+
+Invariants exposed to agents (`ecs.invariants`): the seven invariants from "Implementing with AI".
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P1–P2 | Wrapped bootstrap crate behind `mer_ecs` API; kernel-backed executor; reflection bridge; snapshots; agent surface | Any of: rollback restore budget missed in P3 netcode work; deterministic mode gaps; scheduler overhead > budget at 500 systems |
+| v2 | P3–P4 | In-house chunked storage, deterministic scheduler, rollback-grade column snapshots, per-world budgets | Flagship-scale soak shows > 10% ECS overhead or memory overhead > 32 B/entity |
+| v3 | P5–P7 | Relations v3 (pairs, wildcard queries), GPU-mirrored columns for GPU scene and crowds, cross-shard entity handoff support for server meshing, compile-time schedule verification exported for agents | — (10-year target) |
+
+10-year notes: expect agents to generate thousands of systems per game; the scheduler must stay
+O(systems) to build and give precise, machine-readable explanations of conflicts so agents can fix
+ordering without human help.
+
+## Risks and open questions
+
+- **Wrapping cost of the bootstrap crate.** System-parameter machinery is hard to wrap without
+  re-exporting its types. Mitigation: v1 may re-export via type aliases inside `mer_ecs` only;
+  a lint (`xtask check-deps`) forbids importing the bootstrap crate anywhere else.
+- **Determinism vs throughput.** Deterministic executor may cost parallelism. Mitigation: keep
+  parallel execution of disjoint systems; only forbid ambiguous pairs. Measure in P3.
+- **Sparse vs table choice by agents.** Wrong storage kind hurts perf. Mitigation: diagnostics flags
+  components with > 5% archetype-move churn and suggests `Sparse`.
+- **Huge archetype counts** from combinatorial tags (thousands of archetypes) slow query caches.
+  Mitigation: archetype count metric with budget (≤ 4,096 per world); sparse tags.
+- **Hot reload with changed component layouts.** Mitigation: snapshot via reflection, migrate with
+  `mer_reflect` migrations, restore; reject reload if migration missing.
+- **Open question**: should GPU-resident component mirrors (v3) live in `mer_ecs` or in
+  `mer_renderer`'s GPU scene? Current lean: renderer owns GPU data; ECS provides change streams.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| ECS-D1 | Archetype tables as default storage, sparse sets opt-in | Fast bulk iteration (most systems) with an escape hatch for churn | Sparse-set only (slower iteration); archetype only (expensive tag toggles) |
+| ECS-D2 | 64-bit `Entity` (32 index + 32 generation) | 4B live slots, generation overflow practically impossible | 32-bit packed (too few bits at flagship scale) |
+| ECS-D3 | 16 KB chunked columns | Cache- and job-friendly split unit; avoids huge reallocations | Single contiguous Vec per column |
+| ECS-D4 | Structural changes only at sync points via commands | Safe parallelism without locks; deterministic ordering | Locked direct mutation |
+| ECS-D5 | Change ticks per row per column | Precise change streams for replication, extraction and editor | Per-archetype dirty flags (too coarse) |
+| ECS-D6 | Process-wide component registry, per-world storage | Same IDs in client/server/editor worlds simplify snapshots and PIE | Per-world registries |
+| ECS-D7 | Bootstrap with a wrapped open-source ECS, replace by v2 | Ship P1 quickly; keep the option to own layout and scheduling | Build from scratch first (slow); depend on third-party ECS forever (blocks rollback and determinism needs) |
+| ECS-D8 | PIE client/server worlds talk only through loopback networking | PIE matches real network behaviour | Shared-world shortcuts (hide netcode bugs) |

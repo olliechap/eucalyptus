@@ -1,0 +1,479 @@
+//! Milestone 1 slice of `mer_math`: vectors, transforms, AABBs, world positions, and PCG streams.
+//!
+//! The full module (SIMD lanes, noise, quantisation) is specified in the math module doc.
+//! This crate implements the public behaviour the rest of the skeleton can call.
+
+#![forbid(unsafe_code)]
+
+use std::ops::{Add, Mul, Range, Sub};
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[repr(C)]
+pub struct Vec2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Vec2 {
+    pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
+    pub const ONE: Self = Self { x: 1.0, y: 1.0 };
+
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    pub fn dot(self, rhs: Self) -> f32 {
+        self.x * rhs.x + self.y * rhs.y
+    }
+
+    pub fn length(self) -> f32 {
+        self.dot(self).sqrt()
+    }
+
+    pub fn normalize_or_zero(self) -> Self {
+        let len = self.length();
+        if len > f32::EPSILON {
+            Self::new(self.x / len, self.y / len)
+        } else {
+            Self::ZERO
+        }
+    }
+
+    pub fn lerp(self, rhs: Self, t: f32) -> Self {
+        Self::new(self.x + (rhs.x - self.x) * t, self.y + (rhs.y - self.y) * t)
+    }
+}
+
+impl Add for Vec2 {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        Self::new(self.x + rhs.x, self.y + rhs.y)
+    }
+}
+
+impl Sub for Vec2 {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self {
+        Self::new(self.x - rhs.x, self.y - rhs.y)
+    }
+}
+
+impl Mul<f32> for Vec2 {
+    type Output = Self;
+    fn mul(self, rhs: f32) -> Self {
+        Self::new(self.x * rhs, self.y * rhs)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[repr(C)]
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl Vec3 {
+    pub const ZERO: Self = Self { x: 0.0, y: 0.0, z: 0.0 };
+    pub const ONE: Self = Self { x: 1.0, y: 1.0, z: 1.0 };
+    pub const X: Self = Self { x: 1.0, y: 0.0, z: 0.0 };
+    pub const Y: Self = Self { x: 0.0, y: 1.0, z: 0.0 };
+    pub const Z: Self = Self { x: 0.0, y: 0.0, z: 1.0 };
+    pub const UP: Self = Self::Y;
+    pub const FORWARD: Self = Self { x: 0.0, y: 0.0, z: -1.0 };
+
+    pub const fn new(x: f32, y: f32, z: f32) -> Self {
+        Self { x, y, z }
+    }
+
+    pub fn dot(self, rhs: Self) -> f32 {
+        self.x * rhs.x + self.y * rhs.y + self.z * rhs.z
+    }
+
+    pub fn cross(self, rhs: Self) -> Self {
+        Self::new(
+            self.y * rhs.z - self.z * rhs.y,
+            self.z * rhs.x - self.x * rhs.z,
+            self.x * rhs.y - self.y * rhs.x,
+        )
+    }
+
+    pub fn length(self) -> f32 {
+        self.dot(self).sqrt()
+    }
+
+    pub fn normalize_or_zero(self) -> Self {
+        let len = self.length();
+        if len > f32::EPSILON {
+            Self::new(self.x / len, self.y / len, self.z / len)
+        } else {
+            Self::ZERO
+        }
+    }
+
+    pub fn lerp(self, rhs: Self, t: f32) -> Self {
+        Self::new(
+            self.x + (rhs.x - self.x) * t,
+            self.y + (rhs.y - self.y) * t,
+            self.z + (rhs.z - self.z) * t,
+        )
+    }
+}
+
+impl Add for Vec3 {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        Self::new(self.x + rhs.x, self.y + rhs.y, self.z + rhs.z)
+    }
+}
+
+impl Sub for Vec3 {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self {
+        Self::new(self.x - rhs.x, self.y - rhs.y, self.z - rhs.z)
+    }
+}
+
+impl Mul<f32> for Vec3 {
+    type Output = Self;
+    fn mul(self, rhs: f32) -> Self {
+        Self::new(self.x * rhs, self.y * rhs, self.z * rhs)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct DVec3 {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+impl DVec3 {
+    pub const fn new(x: f64, y: f64, z: f64) -> Self {
+        Self { x, y, z }
+    }
+
+    pub fn length(self) -> f64 {
+        (self.x * self.x + self.y * self.y + self.z * self.z).sqrt()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[repr(C)]
+pub struct Quat {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+}
+
+impl Default for Quat {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Quat {
+    pub const IDENTITY: Self = Self { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
+
+    pub fn from_axis_angle(axis: Vec3, radians: f32) -> Self {
+        let axis = axis.normalize_or_zero();
+        let half = radians * 0.5;
+        let s = half.sin();
+        Self { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: half.cos() }
+    }
+
+    pub fn rotate(self, v: Vec3) -> Vec3 {
+        let qv = Vec3::new(self.x, self.y, self.z);
+        let t = qv.cross(v) * 2.0;
+        v + t * self.w + qv.cross(t)
+    }
+
+    pub fn inverse(self) -> Self {
+        Self { x: -self.x, y: -self.y, z: -self.z, w: self.w }
+    }
+
+    pub fn is_normalized(self) -> bool {
+        let n = self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w;
+        (n - 1.0).abs() < 1e-4
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Transform {
+    pub translation: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Transform {
+    pub const IDENTITY: Self = Self {
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+
+    pub fn transform_point(&self, p: Vec3) -> Vec3 {
+        let scaled = Vec3::new(p.x * self.scale.x, p.y * self.scale.y, p.z * self.scale.z);
+        self.rotation.rotate(scaled) + self.translation
+    }
+
+    pub fn inverse(&self) -> Self {
+        let inv_scale = Vec3::new(
+            if self.scale.x.abs() > f32::EPSILON { 1.0 / self.scale.x } else { 0.0 },
+            if self.scale.y.abs() > f32::EPSILON { 1.0 / self.scale.y } else { 0.0 },
+            if self.scale.z.abs() > f32::EPSILON { 1.0 / self.scale.z } else { 0.0 },
+        );
+        let inv_rot = self.rotation.inverse();
+        let inv_trans = inv_rot.rotate(self.translation * -1.0);
+        Self {
+            translation: Vec3::new(
+                inv_trans.x * inv_scale.x,
+                inv_trans.y * inv_scale.y,
+                inv_trans.z * inv_scale.z,
+            ),
+            rotation: inv_rot,
+            scale: inv_scale,
+        }
+    }
+}
+
+/// Authoritative world position in metres.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[repr(transparent)]
+pub struct WorldPos(pub DVec3);
+
+impl WorldPos {
+    pub const ORIGIN: Self = Self(DVec3 { x: 0.0, y: 0.0, z: 0.0 });
+    pub const MAX_LOCAL_RANGE: f32 = 4096.0;
+
+    pub fn relative_to(self, origin: WorldPos) -> Vec3 {
+        Vec3::new(
+            (self.0.x - origin.0.x) as f32,
+            (self.0.y - origin.0.y) as f32,
+            (self.0.z - origin.0.z) as f32,
+        )
+    }
+
+    pub fn offset(self, local: Vec3) -> Self {
+        Self(DVec3::new(
+            self.0.x + f64::from(local.x),
+            self.0.y + f64::from(local.y),
+            self.0.z + f64::from(local.z),
+        ))
+    }
+
+    pub fn distance(self, rhs: WorldPos) -> f64 {
+        DVec3::new(self.0.x - rhs.0.x, self.0.y - rhs.0.y, self.0.z - rhs.0.z).length()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Aabb {
+    pub center: Vec3,
+    pub half_extents: Vec3,
+}
+
+impl Aabb {
+    pub fn from_min_max(min: Vec3, max: Vec3) -> Self {
+        let center = Vec3::new(
+            (min.x + max.x) * 0.5,
+            (min.y + max.y) * 0.5,
+            (min.z + max.z) * 0.5,
+        );
+        let half_extents = Vec3::new(
+            (max.x - min.x) * 0.5,
+            (max.y - min.y) * 0.5,
+            (max.z - min.z) * 0.5,
+        );
+        Self { center, half_extents }
+    }
+
+    pub fn min(self) -> Vec3 {
+        self.center - self.half_extents
+    }
+
+    pub fn max(self) -> Vec3 {
+        self.center + self.half_extents
+    }
+
+    pub fn union(self, rhs: Aabb) -> Aabb {
+        Self::from_min_max(
+            Vec3::new(
+                self.min().x.min(rhs.min().x),
+                self.min().y.min(rhs.min().y),
+                self.min().z.min(rhs.min().z),
+            ),
+            Vec3::new(
+                self.max().x.max(rhs.max().x),
+                self.max().y.max(rhs.max().y),
+                self.max().z.max(rhs.max().z),
+            ),
+        )
+    }
+
+    pub fn contains_point(self, p: Vec3) -> bool {
+        let d = p - self.center;
+        d.x.abs() <= self.half_extents.x
+            && d.y.abs() <= self.half_extents.y
+            && d.z.abs() <= self.half_extents.z
+    }
+
+    pub fn intersects(self, rhs: Aabb) -> bool {
+        let d = self.center - rhs.center;
+        d.x.abs() <= self.half_extents.x + rhs.half_extents.x
+            && d.y.abs() <= self.half_extents.y + rhs.half_extents.y
+            && d.z.abs() <= self.half_extents.z + rhs.half_extents.z
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+pub struct StreamId(pub u64);
+
+impl StreamId {
+    pub const fn from_name(name: &str) -> Self {
+        let bytes = name.as_bytes();
+        let mut hash: u64 = 0xcbf29ce484222325;
+        let mut i = 0;
+        while i < bytes.len() {
+            hash ^= bytes[i] as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+            i += 1;
+        }
+        Self(hash)
+    }
+}
+
+/// PCG32 stream. Same seed and stream id produce the same sequence on every platform.
+#[derive(Clone, Debug)]
+pub struct Rng {
+    state: u64,
+    inc: u64,
+}
+
+impl Rng {
+    pub fn stream(seed: u64, stream: StreamId) -> Self {
+        let inc = (stream.0 << 1) | 1;
+        let mut rng = Self { state: 0, inc };
+        let _ = rng.next_u32();
+        rng.state = rng.state.wrapping_add(seed);
+        let _ = rng.next_u32();
+        rng
+    }
+
+    pub fn split(&mut self, stream: StreamId) -> Rng {
+        let seed = self.next_u64();
+        Rng::stream(seed, stream)
+    }
+
+    pub fn next_u32(&mut self) -> u32 {
+        let old = self.state;
+        self.state = old
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(self.inc);
+        let xorshifted = (((old >> 18) ^ old) >> 27) as u32;
+        let rot = (old >> 59) as u32;
+        xorshifted.rotate_right(rot)
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        let lo = self.next_u32() as u64;
+        let hi = self.next_u32() as u64;
+        (hi << 32) | lo
+    }
+
+    pub fn range_u32(&mut self, range: Range<u32>) -> u32 {
+        let span = range.end.saturating_sub(range.start);
+        if span == 0 {
+            return range.start;
+        }
+        range.start + (self.next_u32() % span)
+    }
+
+    pub fn f32(&mut self) -> f32 {
+        (self.next_u32() >> 8) as f32 / ((1u32 << 24) as f32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vec_dot_cross_and_normalize() {
+        let x = Vec3::X;
+        let y = Vec3::Y;
+        assert_eq!(x.dot(y), 0.0);
+        assert_eq!(x.cross(y), Vec3::Z);
+        let n = Vec3::new(3.0, 0.0, 0.0).normalize_or_zero();
+        assert!((n.length() - 1.0).abs() < 1e-5);
+        assert_eq!(Vec3::ZERO.normalize_or_zero(), Vec3::ZERO);
+    }
+
+    #[test]
+    fn quat_rotates_up_around_x_toward_forward() {
+        let q = Quat::from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_2);
+        assert!(q.is_normalized());
+        let rotated = q.rotate(Vec3::Y);
+        assert!((rotated.x).abs() < 1e-5);
+        assert!((rotated.y).abs() < 1e-5);
+        assert!((rotated.z - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn transform_point_translates() {
+        let t = Transform {
+            translation: Vec3::new(2.0, 0.0, 0.0),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        };
+        assert_eq!(t.transform_point(Vec3::ZERO), Vec3::new(2.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn aabb_contains_and_intersects() {
+        let a = Aabb::from_min_max(Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 2.0, 2.0));
+        assert!(a.contains_point(Vec3::new(1.0, 1.0, 1.0)));
+        assert!(!a.contains_point(Vec3::new(3.0, 1.0, 1.0)));
+        let b = Aabb::from_min_max(Vec3::new(1.5, 1.5, 1.5), Vec3::new(3.0, 3.0, 3.0));
+        assert!(a.intersects(b));
+        let c = Aabb::from_min_max(Vec3::new(4.0, 4.0, 4.0), Vec3::new(5.0, 5.0, 5.0));
+        assert!(!a.intersects(c));
+        assert!(a.union(c).contains_point(Vec3::new(4.5, 4.5, 4.5)));
+    }
+
+    #[test]
+    fn world_pos_offset_round_trips_locally() {
+        let origin = WorldPos(DVec3::new(1000.0, 0.0, -250.0));
+        let moved = origin.offset(Vec3::new(1.5, -2.0, 0.25));
+        let local = moved.relative_to(origin);
+        assert!((local.x - 1.5).abs() < 1e-5);
+        assert!((local.y + 2.0).abs() < 1e-5);
+        assert!((moved.distance(origin) - Vec3::new(1.5, -2.0, 0.25).length() as f64).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rng_is_deterministic_and_splits() {
+        let stream = StreamId::from_name("toss");
+        let mut a = Rng::stream(7, stream);
+        let mut b = Rng::stream(7, stream);
+        let seq_a: Vec<_> = (0..8).map(|_| a.next_u32()).collect();
+        let seq_b: Vec<_> = (0..8).map(|_| b.next_u32()).collect();
+        assert_eq!(seq_a, seq_b);
+
+        let mut parent = Rng::stream(7, stream);
+        let mut child = parent.split(StreamId::from_name("child"));
+        assert_ne!(parent.next_u32(), child.next_u32());
+
+        let mut rng = Rng::stream(1, StreamId(1));
+        let mean = (0..2000).map(|_| rng.f32()).sum::<f32>() / 2000.0;
+        assert!((0.45..0.55).contains(&mean));
+        assert!((0.0..1.0).contains(&Rng::stream(2, StreamId(2)).f32()));
+    }
+}

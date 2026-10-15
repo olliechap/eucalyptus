@@ -1,0 +1,649 @@
+# Population (`mer_population`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Grok 4.7 Extra High |
+| Drafted by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Grok 4.7 Extra High |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | game-ai |
+| Layer | L3 World and systems |
+| Crate(s) | `mer_population` |
+| Depends on | [navigation](navigation.md), [behavior](behavior.md), [vehicles](../simulation/vehicles.md), [world-partition](../world/world-partition.md), [time-weather](../world/time-weather.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)) |
+| Used by | [gameplay-framework](../gameplay/gameplay-framework.md) (wanted system, missions), [narrative-cinematics](../gameplay/narrative-cinematics.md) (scene overrides), [character-rendering](../rendering/character-rendering.md) (crowd batches via ECS data), [replication](../networking/replication.md) (relevancy of ambient entities), [world-editor](../editor/world-editor.md) (district painting), [telemetry-liveops](../build-ops/telemetry-liveops.md) |
+| Phase first needed | P4 (v1 light traffic), v2 by P5 (dense city), v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+Population makes the city live. It decides how many people and vehicles exist where and when,
+spawns and despawns them around the player without visible popping, runs traffic rules and
+signals, schedules daily routines (commuters, shop hours, nightlife), dispatches police, fire and
+ambulance responses, drives the wanted-system hooks, simulates wildlife, and keeps 100k+ virtual
+agents alive off-screen at low fidelity so the world stays consistent when the player returns.
+
+It is the module that turns the README living-city target into budgets, tiers and code. The
+2,000 active pedestrians and 800 active vehicles are the P7 (v3) figures. P5 (v2) is 1,000
+pedestrians and 400 vehicles. It reaches those targets in steps that match the
+[roadmap](../../roadmap/README.md):
+
+| Phase | Version | Active pedestrians | Active vehicles | Virtual agents | CPU budget (critical path) |
+|---|---|---|---|---|---|
+| P4 driving sandbox | v1 | 0 (no pedestrians) | 150 | Traffic only, ≈ 5k | ≤ 1 ms traffic simulation |
+| P5 city adventure | v2 | 1,000 | 400 | ≈ 30k | ≤ 2 ms active agents, ≤ 0.5 ms virtual |
+| P7 flagship | v3 | 2,000 | 800 | 100k+ (500k per persistent online shard) | ≤ 2 ms active agents, ≤ 0.5 ms virtual (same budget at double the count) |
+
+"Active" here means every spawned entity near the player across the Active, Reduced and Minimal
+tiers below; P7 doubles P5's counts inside the same CPU budget, which is what v3's work buys.
+
+**In scope**
+
+- Population profiles: archetype mixes and densities by district, time of day, weather, day of week and events.
+- Spawn/despawn management around streaming sources, with visibility-aware placement and despawn.
+- Fidelity tiers: active (full brain), reduced, minimal, virtual (no entity), with promotion/demotion.
+- Virtual agent simulation: schedules, coarse movement on lane/sidewalk graphs, persistence of notable agents.
+- Traffic: signal control (`TrafficController`), right-of-way and junction rules, lane-change/merge policy, congestion model, parking.
+- Schedules and routines: home/work/leisure activities, opening hours, district rhythms.
+- Emergency services and police: incident creation, `ResponseDispatcher`, unit selection and routing, wanted-level hooks.
+- Wildlife ecology: species habitats, herds/flocks, predator-prey behaviours at low cost.
+- Spawn budgets per platform and per mode (`SpawnBudget`), memory and CPU accounting.
+- Server-side population for online modes with relevancy-aware density.
+
+**Out of scope (owned elsewhere)**
+
+- Individual decisions and combat of spawned NPCs: [behavior](behavior.md).
+- Path queries, lane geometry and local avoidance: [navigation](navigation.md) (population owns signal *states* and rules, navigation owns topology).
+- Vehicle dynamics: [vehicles](../simulation/vehicles.md).
+- Wanted-level rules and crime definitions: [gameplay-framework](../gameplay/gameplay-framework.md); population provides hooks and the response machinery.
+- Crowd rendering (GPU skinning, impostors): [character-rendering](../rendering/character-rendering.md).
+- Character appearance generation (outfits, faces): content from [asset-pipeline](../assets/asset-pipeline.md) and [generative-content](../ai-tooling/generative-content.md); population picks variants from archetype tables.
+- Mission-specific scripted crowds: [narrative-cinematics](../gameplay/narrative-cinematics.md), via population overrides.
+- Persisting save games: [gameplay-framework](../gameplay/gameplay-framework.md) `SaveGame` stores population's serialised persistent agents.
+
+## What to build
+
+1. **`PopulationProfile` assets**: archetype tables (pedestrian, driver, vehicle model, wildlife species) with weights, density curves over 24 h, weather and event modifiers.
+2. **`DistrictRules`**: painted district map (raster at 16 m plus polygon overrides) assigning profiles, traffic rules (speed culture, aggression, honk rate), police presence, and ambient events per district.
+3. **Density field**: per-tick sampled target density (pedestrians/1,000 m² of sidewalk, vehicles/km of lane) for each region around streaming sources, combining district, clock, weather, player wanted level and scenario overrides.
+4. **Spawn manager**: compares target vs actual density per 32 m spawn tile, picks spawn points (sidewalk graph nodes, lane positions, building entrances, parking) that are out of view, beyond a minimum distance and reachable; enqueues spawns as batched ECS commands.
+5. **Despawn manager**: removes or virtualises agents that are far, occluded, not recently seen and not "notable", with hysteresis and per-tick caps.
+6. **Fidelity tiers and transitions**: Active (entity + full brain), Reduced (entity + reduced brain), Minimal (entity + scripted motion, crowd impostor), Virtual (`VirtualAgent` record only); promotion/demotion keeps identity, position, activity and intent.
+7. **`VirtualAgent` store**: SoA records for 100k+ agents (id, archetype, home/work, current activity, position on lane/sidewalk graph, schedule cursor, notability, flags) partitioned by cell.
+8. **Virtual simulation**: low-rate (1 Hz) advancement of virtual agents along coarse routes and schedules, using precomputed travel times; aggregate traffic flow per lane segment for congestion.
+9. **Schedules and activities**: activity templates (commute, work, shop, eat, party, sleep), location tags on buildings/POIs, opening hours, per-archetype daily schedule generator seeded per agent.
+10. **`TrafficController`**: signal plans per junction (fixed-time with phases, actuated by queue presence, coordinated "green waves"), pedestrian crossing phases, writes signal states into navigation's `LaneGraph` each tick.
+11. **Traffic rules and driver model**: intelligent driver model (IDM) for car-following speed, MOBIL for lane changes, gap acceptance at junctions, yielding to emergency vehicles, reaction to player driving (horn, swerve, road rage via behaviour).
+12. **Parking and vehicle lifecycle**: parked-car placement per street (density by district), owners linked to virtual agents, cars entering/leaving parking.
+13. **Incident and `ResponseDispatcher`**: incidents (crime, fire, crash, medical) created by gameplay events or ambient generation; dispatcher selects units from virtual/active pools by ETA, spawns them out of view, routes them, assigns brain goals.
+14. **Wanted-system hooks**: API for gameplay to raise/lower heat with location and severity; population converts heat to response level (units, roadblocks, helicopters) using data tables; search areas and line-of-sight loss feed decay.
+15. **Wildlife ecology**: species habitats (biome tags from terrain), herd/flock simulation (boids at low LOD), predator-prey events, time-of-day activity, spawn budgets separate from humans.
+16. **Ambient events**: scheduled or random street events (street performer, accident, protest, police stop) as data-driven scenarios with participant roles.
+17. **Notable-agent persistence**: agents the player interacted with (robbed, befriended, killed witness) get persistent records with memory and survive despawn and save/load.
+18. **`SpawnBudget` and accounting**: per-platform caps on active entities by tier, spawns/despawns per tick, CPU and memory per tier, scaled dynamically from diagnostics frame-time pressure.
+19. **Online mode population**: server-side density computed per player cluster with relevancy (no agent exists solely for one distant client), reduced density at high player counts, replication-friendly identities.
+20. **Scenario overrides**: missions and cinematics can clear, freeze, fill or restyle an area's population via an override stack with priorities and timeouts.
+21. **Debug and diagnostics**: density heatmaps (target vs actual), spawn/despawn markers, virtual agent overlay, signal phase viewer, dispatcher timeline, budget metrics.
+22. **Agent surface**: query densities, spawn scenarios, set time/weather overrides for population, inspect virtual agents, run dispatcher drills (see Agent surface).
+23. **City soak scenarios and benchmarks**: standard test city (4 km², P5) and flagship extract (16 km² dense core) with scripted player routes (walk, drive at 120 km/h, fly).
+
+## How it works
+
+### Fidelity tiers
+
+Everything rests on one idea: an agent's cost tracks how much the player can perceive it. The
+same identity moves between tiers; only its representation changes.
+
+```text
+          distance from nearest streaming source / visibility
+ 0 m ─────── 50 m ─────── 150 m ─────── 400 m ─────── 1.5 km ────────── whole world
+ | Active          | Reduced        | Minimal         | Virtual (near)  | Virtual (far)
+ | entity, Full    | entity, Reduced| entity, Minimal | record, 1 Hz    | record, 0.1 Hz
+ | brain, ORCA LOD0| brain, LOD1    | lane/sidewalk   | coarse graph    | schedule-only
+ | full anim       | reduced anim   | snap, impostor  | movement        | (teleport by ETA)
+ P7 counts (ped / veh), totals 2,000 / 800 spawned:
+ | ~300 / 150      | ~700 / 300     | ~1,000 / 350    | ~20k            | ~100k+
+ P5 counts (ped / veh), totals 1,000 / 400 spawned:
+ | ~200 / 100      | ~350 / 150     | ~450 / 150      | ~10k            | ~20k
+```
+
+- Thresholds are cvars and scale with `SpawnBudget`; distances are tested against all streaming
+  sources ([world-partition](../world/world-partition.md) `StreamingSource`), and on-screen agents
+  are held one tier higher than distance alone would give.
+- **Promotion** (virtual → minimal → active) creates the entity at the virtual agent's current
+  graph position, assigns appearance from its seed, hands the brain its activity as a goal, and
+  places it on the nearest navmesh poly. **Demotion** writes position, activity and intent back to
+  the record and despawns the entity. Hysteresis (20% distance band, 2 s minimum dwell) prevents
+  thrashing at boundaries.
+
+### Data flow per tick
+
+```mermaid
+flowchart TB
+    CLK[time-weather: WorldClock, WeatherState] --> DF
+    DR[DistrictRules + PopulationProfile] --> DF[Density field<br/>target per spawn tile]
+    OV[Scenario overrides<br/>missions, events] --> DF
+    WS[Wanted / incidents] --> RD[ResponseDispatcher]
+    SRC[StreamingSources] --> SM
+    DF --> SM[Spawn manager<br/>deficits, spawn points]
+    ACT[Actual counts per tile] --> SM
+    SM -->|batched spawn commands| ENT[Active/Reduced/Minimal entities<br/>Brain, Crowd, Vehicle]
+    SM -->|promote / demote| VA[VirtualAgent store]
+    VA -->|1 Hz / 0.1 Hz| VS[Virtual simulation<br/>schedules, coarse routes]
+    RD -->|units| SM
+    RD -->|goals| ENT
+    TC[TrafficController] -->|signal states| LG[navigation LaneGraph]
+    ENT -->|lane flow samples| CG[Congestion model] --> TC
+    VS --> CG
+```
+
+Schedule placement (`PopulationSet`), all in the fixed `Tick` schedule:
+
+| Set | Rate | Work |
+|---|---|---|
+| `Density` | 2 Hz (staggered by region) | Recompute target densities around sources |
+| `Spawn` | every tick, capped | Fill deficits, process promotions (cap 40 spawns/tick client, cvar) |
+| `Despawn` | every tick, capped | Remove surpluses, demotions (cap 60/tick) |
+| `Traffic` | every tick | Signal phase updates, junction arbitration, IDM/MOBIL for minimal-tier vehicles |
+| `Dispatch` | 4 Hz | Incidents, unit assignment, wanted response level |
+| `Virtual` | 1 Hz near, 0.1 Hz far, sliced across ticks | Advance virtual agents |
+| `Wildlife` | 4 Hz | Habitat spawning, herd/flock updates beyond Active tier |
+
+### Density and spawning
+
+- The **density field** is evaluated on a 32 m spawn-tile grid within 400 m of each streaming
+  source. For each tile: `target = base_density(district, archetype) × time_curve(clock) ×
+  weather_mod × event_mod × wanted_mod × budget_scale`, and capacity is the tile's sidewalk area
+  or lane length (precomputed at cook time from navigation data).
+- The **spawn manager** walks tiles in deficit, ordered by (distance to source ascending, deficit
+  descending), and picks spawn points that are (a) outside every player's view frustum expanded by
+  10°, or occluded by a cheap visibility test (precomputed cell PVS where available, else one
+  raycast); (b) ≥ 25 m from players on foot, ≥ 80 m ahead of fast vehicles; (c) on a reachable
+  poly/lane; (d) not inside another agent. Spawns are emitted as batched ECS commands (`spawn_batch`).
+- **Pop-in avoidance for fast movement**: for sources moving ≥ 15 m/s, spawning biases toward the
+  predicted position 3–5 s ahead along velocity and toward lanes the player is likely to take,
+  using the same look-ahead as world-partition's predictive streaming.
+- **Despawn** prefers agents that are behind the player, not seen for ≥ 5 s, not notable, and not
+  part of an active incident. Agents in view are never despawned; at budget overflow they are
+  demoted to Minimal instead.
+
+### Virtual simulation
+
+- Each virtual agent holds a schedule cursor (activity + start/end time) and a location on the
+  coarse graph (sidewalk node or lane segment + offset). At 1 Hz (near) it advances along a
+  precomputed route using the segment's travel time (including congestion factor); at 0.1 Hz (far)
+  it only checks if its activity ended and, if so, teleports to the next activity location when the
+  modelled ETA elapses.
+- **Routes** for virtual agents use navigation's lane/sidewalk graph routing with cached results
+  per (origin district, destination district) to avoid per-agent searches.
+- **Consistency rule**: whatever the player could have observed stays true. A car the player
+  parked stays parked; a witness that fled keeps fleeing toward its destination in virtual form.
+  Notable agents are never discarded, only virtualised.
+- **Determinism**: virtual simulation is seeded per agent (`Rng` stream from agent id + world
+  seed) and processed in id order, so replays and save/load produce the same city.
+
+### Traffic
+
+- **Signals**: each junction has a signal plan (phases, durations, pedestrian phases). The
+  `TrafficController` runs fixed-time plans with optional actuation (extend green if queue ≥ 3
+  vehicles, cvar) and coordination offsets along arterials. It writes `SignalState` into
+  navigation's `LaneGraph` signal slots each tick.
+- **Driver model** (Active and Reduced vehicles are driven by brains using navigation's
+  `lane_follow_target`; Minimal-tier vehicles are moved by population directly along lanes):
+  - Longitudinal: **Intelligent Driver Model** (Treiber, Hennecke, Helbing 2000) with per-district
+    parameters (desired speed factor, time headway 1.0–1.8 s, max accel, comfortable decel).
+  - Lane change: **MOBIL** (Kesting, Treiber, Helbing 2007) with politeness factor per driver archetype.
+  - Junctions: gap acceptance with critical gap 4–6 s, conflict-zone reservation to prevent
+    gridlock, yield to emergency vehicles within 60 m (pull to lane edge).
+- **Congestion**: per lane segment, smoothed flow and density from active samples and virtual
+  aggregates; exposed to navigation as a route cost term and to the density field (fewer new cars
+  on jammed streets).
+- **Player interaction**: crashes create incidents; aggressive player driving triggers behaviour
+  reactions (honk, swerve, road rage) via `Stimulus` events emitted by the population adapter.
+
+### Emergency services, police and wanted hooks
+
+```text
+Gameplay crime/event ──► Incident { kind, pos, severity, witnesses }
+                              │
+             ResponseDispatcher (4 Hz)
+                              │  response table: kind × severity × district → units
+                              ▼
+  candidate units: active on-duty units ▸ virtual units by ETA ▸ spawn at out-of-view station/road
+                              │
+       assign: unit brain goal (respond, search, pursue), route via navigation lanes, sirens
+                              │
+  wanted level (from gameplay heat) ──► escalation: patrols → pursuit → roadblocks → helicopter
+```
+
+- Gameplay owns crime rules and heat; population converts heat to a response level and handles
+  logistics: which units, from where, how fast. Response tables are data (designers tune), e.g.
+  "Wanted 3 in Downtown: 4 cars, 1 helicopter, roadblocks on arterials within 600 m of last seen".
+- **Search**: when line of sight is lost, the dispatcher seeds a search area from the last seen
+  position and velocity; units get EQS-driven search goals from [behavior](behavior.md).
+- **Fairness**: units spawn out of view and arrive by plausible ETAs; no unit spawns within 80 m in
+  front of the player. ETA floor per district stops instant responses.
+
+### Wildlife
+
+Habitats are cooked from terrain biome tags into a per-cell habitat map (cook-time data, no runtime
+dependency on terrain). Species have density, group size, activity hours and flee distances. Near
+the player, animals are Active entities with simple brains (graze, flee, hunt); beyond 150 m flocks
+and herds run as cheap **boids** on the population tier; birds use navigation flight volumes only
+when Active.
+
+### Online modes
+
+On the server, density is computed per **player cluster** (players within 300 m share a field) and
+scaled down with cluster count so total server agents stay within the server `SpawnBudget`
+(default ≤ 1,500 active agents for 150 players in BR, typically zero or near zero civilians in
+competitive BR, and full city density in persistent online). Population entities replicate like
+any others; [replication](../networking/replication.md) relevancy uses their tier as an importance
+input. Clients never spawn authoritative population in online modes; they may spawn purely cosmetic
+Minimal-tier crowds (`client`-only, non-interactive) where the game opts in.
+
+### Memory
+
+| Data | Size | Notes |
+|---|---|---|
+| `VirtualAgent` record | 64 B SoA | 100k → 6.4 MB; 500k flagship persistent online shard → 32 MB |
+| Notable agent extension | 256 B | Memory of player interactions; ≤ 10k |
+| Density/capacity grids | ≈ 4 KB per cell | Cook-time capacity + runtime target |
+| Signal plans and congestion | ≈ 1 KB per junction | Flagship ~40k junctions → 40 MB, cell-streamed |
+| Schedule templates and profiles | ≈ 2 MB | Resident |
+
+Budget: ≤ 96 MB resident on the flagship client (`MemTag::Population`), excluding spawned entity components.
+
+## Public API sketch
+
+Signatures only. Canonical names from the brief: `PopulationProfile`, `DistrictRules`,
+`TrafficController`, `SpawnBudget`, `VirtualAgent`, `ResponseDispatcher`.
+
+```rust
+// ---------- Identity and tiers ----------
+/// Stable identity of a population member across tiers, saves and network.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub struct AgentId(u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Reflect)]
+pub enum PopTier { Active, Reduced, Minimal, Virtual }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+pub enum AgentKind { Pedestrian, Vehicle, Wildlife, ServiceUnit }
+
+/// Component on every spawned population entity.
+#[derive(Component, Clone, Debug, Reflect)]
+pub struct PopulationMember {
+    pub id: AgentId,
+    pub kind: AgentKind,
+    pub tier: PopTier,
+    pub archetype: ArchetypeId,
+    pub notable: bool,
+    pub activity: ActivityRef,
+    pub last_seen_tick: u64,               // last tick any player could see it
+}
+
+// ---------- Profiles and districts ----------
+#[derive(Clone, Debug, Reflect)]
+pub struct PopulationProfile {
+    pub name: Name,
+    pub archetypes: Vec<WeightedArchetype>,     // pedestrians, drivers, vehicle models, species
+    pub density_ped_per_1000m2: Curve24h,       // per hour of WorldClock
+    pub density_veh_per_km: Curve24h,
+    pub weather_mods: SmallVec<[(WeatherKind, f32); 6]>,
+    pub weekday_mods: [f32; 7],
+}
+
+#[derive(Clone, Debug, Reflect)]
+pub struct DistrictRules {
+    pub id: DistrictId,
+    pub profile: AssetRef<PopulationProfile>,
+    pub driver: DriverParams,                  // IDM/MOBIL parameters, aggression, honk rate
+    pub police_presence: f32,                  // patrol density multiplier
+    pub response_eta_floor_s: f32,
+    pub ambient_events: Vec<AssetRef<AmbientEventAsset>>,
+}
+
+/// Resource: district raster + polygon overrides.
+pub struct DistrictMap { /* 16 m raster per cell, overrides */ }
+impl DistrictMap {
+    pub fn district_at(&self, pos: WorldPos) -> DistrictId;
+    pub fn rules(&self, id: DistrictId) -> &DistrictRules;
+}
+
+// ---------- Budgets ----------
+#[derive(Clone, Debug, Reflect)]
+pub struct SpawnBudget {
+    pub max_spawned: TierCounts,               // per tier, peds and vehicles separately
+    pub max_virtual: u32,
+    pub spawns_per_tick: u16,
+    pub despawns_per_tick: u16,
+    pub cpu_ms_active: f32,                    // P5/P7: 2.0
+    pub cpu_ms_virtual: f32,                   // P5/P7: 0.5
+    pub dynamic_scale: f32,                    // 0.5..=1.0, lowered under frame-time pressure
+}
+
+#[derive(Clone, Copy, Debug, Default, Reflect)]
+pub struct TierCounts { pub active: u16, pub reduced: u16, pub minimal: u16 }
+
+impl SpawnBudget {
+    pub fn for_phase(preset: BudgetPreset) -> SpawnBudget;   // P4, P5, P7, Server
+}
+
+// ---------- Virtual agents ----------
+/// Off-screen record. Stored SoA inside VirtualAgentStore; this is the logical view.
+#[derive(Clone, Debug, Reflect)]
+pub struct VirtualAgent {
+    pub id: AgentId,
+    pub kind: AgentKind,
+    pub archetype: ArchetypeId,
+    pub seed: u64,                             // appearance and schedule seed
+    pub home: PlaceId,
+    pub work: Option<PlaceId>,
+    pub location: GraphLocation,               // sidewalk node or (LaneId, offset)
+    pub activity: ActivityRef,
+    pub schedule_cursor: u16,
+    pub flags: VirtualFlags,                   // Notable, OnDuty, InIncident, Parked
+}
+
+pub struct VirtualAgentStore { /* per-cell SoA columns */ }
+impl VirtualAgentStore {
+    pub fn get(&self, id: AgentId) -> Option<VirtualAgent>;
+    pub fn in_cell(&self, cell: CellId) -> impl Iterator<Item = AgentId> + '_;
+    pub fn len(&self) -> usize;
+    pub fn mark_notable(&mut self, id: AgentId, reason: NotableReason);
+}
+
+// ---------- Traffic ----------
+/// Resource: owns signal plans and writes navigation LaneGraph signal states each tick.
+pub struct TrafficController { /* junction plans, phase timers, congestion */ }
+impl TrafficController {
+    pub fn plan(&self, junction: JunctionId) -> Option<&SignalPlan>;
+    pub fn set_plan(&mut self, junction: JunctionId, plan: SignalPlan);
+    pub fn force_phase(&mut self, junction: JunctionId, phase: u8, duration_s: f32); // missions, emergencies
+    pub fn congestion(&self, lane: LaneId) -> f32;                                  // 0 free .. 1 jammed
+    pub fn update(&mut self, dt: f64, lanes: &mut LaneGraph);
+}
+
+#[derive(Clone, Debug, Reflect)]
+pub struct SignalPlan {
+    pub phases: SmallVec<[SignalPhase; 8]>,
+    pub cycle_offset_s: f32,                   // coordination along arterials
+    pub actuated: bool,
+}
+
+// ---------- Incidents and response ----------
+#[derive(Clone, Debug, Reflect)]
+pub struct Incident {
+    pub kind: IncidentKind,                    // Crime, Fire, Crash, Medical, Custom
+    pub pos: WorldPos,
+    pub severity: u8,
+    pub instigator: Option<Entity>,
+    pub witnesses: SmallVec<[AgentId; 8]>,
+}
+
+#[derive(Event, Clone, Debug, Reflect)]
+pub struct ReportIncident(pub Incident);
+
+/// Resource: assigns service units to incidents and wanted responses.
+pub struct ResponseDispatcher { /* incidents, units, response tables */ }
+impl ResponseDispatcher {
+    pub fn report(&mut self, incident: Incident) -> IncidentId;
+    pub fn resolve(&mut self, id: IncidentId);
+    /// Called by gameplay's wanted system; level and last-seen drive escalation.
+    pub fn set_wanted(&mut self, target: Entity, level: u8, last_seen: Option<WorldPos>);
+    pub fn units_for(&self, id: IncidentId) -> &[AgentId];
+}
+
+// ---------- Overrides ----------
+#[derive(Clone, Debug, Reflect)]
+pub struct PopulationOverride {
+    pub area: OverrideArea,                    // sphere, polygon, DataLayer
+    pub mode: OverrideMode,                    // Clear, Freeze, Scale(f32), Profile(AssetRef<PopulationProfile>)
+    pub priority: i16,
+    pub timeout_s: Option<f32>,
+}
+
+pub struct PopulationOverrides { /* stack */ }
+impl PopulationOverrides {
+    pub fn push(&mut self, o: PopulationOverride) -> OverrideId;
+    pub fn pop(&mut self, id: OverrideId);
+}
+
+// ---------- Plugin and errors ----------
+pub struct PopulationPlugin { pub budget: SpawnBudget, pub mode: PopulationMode } // SinglePlayer, ServerAuthoritative, CosmeticClient
+impl EnginePlugin for PopulationPlugin { /* resources, systems in PopulationSet, agent surface */ }
+
+#[derive(thiserror::Error, Debug)]
+pub enum PopulationError {
+    #[error("unknown district {0:?}")]
+    UnknownDistrict(DistrictId),
+    #[error("no valid spawn point near {0:?}")]
+    NoSpawnPoint(WorldPos),
+    #[error("population budget exceeded: {0}")]
+    BudgetExceeded(&'static str),
+    #[error("virtual agent {0:?} not found")]
+    NoSuchAgent(AgentId),
+}
+```
+
+## Data formats and schemas
+
+- **Population profile asset** (RON): archetype weights, 24-hour density curves (24 control points),
+  weather and weekday modifiers. Validated: weights sum > 0, curves within [0, 4] × base.
+- **District map** (`.mdist`, per cell): 8 × 8 raster of `DistrictId` (16 m) plus polygon overrides;
+  painted in [world-editor](../editor/world-editor.md), cooked by a population `Processor`.
+- **Spawn capacity data** (`.mpopcap`, per cell): per 32 m spawn tile, sidewalk area, lane length by
+  type, spawn point list (sidewalk nodes, lane slots, entrances, parking slots), PVS-lite visibility
+  bits. Cooked from navigation artifacts and building data.
+- **Habitat map** (`.mhab`, per cell): species habitat weights cooked from terrain biome tags.
+- **Schedule templates** (RON): activity sequences per archetype with time windows and place tags;
+  **place catalogue** (`PlaceId` → location, tags, opening hours) cooked from procgen city layout and
+  authored POIs.
+- **Signal plans** (RON source, cooked per cell): phases (lane connector sets, pedestrian crossings,
+  durations), offsets, actuation flags; defaults generated by junction type and editable per junction.
+- **Response tables** (RON): `(IncidentKind, severity or wanted level, district class) → units, ETA
+  floor, escalation steps`.
+- **Ambient event assets**: roles, participant archetypes, trigger conditions, BT references for roles.
+- **Persistence**: `PopulationSave { world_seed, virtual_agents_notable: [VirtualAgent + memory],
+  parked_player_vehicles, active_incidents, clock_tick }` serialised via `mer_reflect` into
+  [gameplay-framework](../gameplay/gameplay-framework.md) `SaveGame`. Non-notable agents are
+  regenerated from seeds, so saves stay small (≤ 3 MB at P7).
+- **Network**: spawned population entities replicate through normal ECS replication
+  ([replication](../networking/replication.md)); `PopulationMember.tier` is exposed as a relevancy
+  importance hint. Virtual agents never replicate. Signal states replicate as a compact per-cell
+  phase vector (≤ 64 bits per junction, only on change).
+- **CVars owned**: `pop.tier_distances_m` ([50,150,400,1500]), `pop.spawns_per_tick` (40),
+  `pop.despawns_per_tick` (60), `pop.min_spawn_dist_m` (25 on foot / 80 ahead in vehicle),
+  `pop.density_scale` (1.0), `pop.virtual_hz_near` (1.0), `pop.virtual_hz_far` (0.1),
+  `pop.signal_actuation` (true), `pop.budget_preset` (`P5` / `P7` / `Server`), `pop.debug_heatmap` (off).
+
+## Integration points
+
+| Module | Population consumes | Population provides |
+|---|---|---|
+| [navigation](navigation.md) | `LaneGraph` (routes, `lane_follow_target`, signal slots), sidewalk graph, `NavMesh::random_point` and reachability for spawn points, `Crowd` LOD | Signal states via `LaneGraph::set_signal_state`; congestion cost per lane |
+| [behavior](behavior.md) | `Brain`, `AiLod`, brain assets per archetype, `Stimulus` | Goals from schedules and dispatch (blackboard keys), tier changes mapped to `AiLod`, `CallPolice` → `ReportIncident` |
+| [vehicles](../simulation/vehicles.md) | `VehicleDesc`, `Vehicle`, `VehicleInput` (AI drivers set targets), `VehicleTelemetry` (speed for IDM) | Vehicle spawns and parked cars; Minimal-tier lane movement while physics is off |
+| [world-partition](../world/world-partition.md) | `StreamingSource`, `CellId`/`CellState`, `DataLayer` (mission overrides), `SpatialQuery` | Per-cell population data registered as cell content |
+| [time-weather](../world/time-weather.md) | `WorldClock`, `WeatherState` | — |
+| [gameplay-framework](../gameplay/gameplay-framework.md) (L4) | Wanted heat and crime events (calls `ResponseDispatcher::set_wanted`, emits `ReportIncident`); `SaveGame` storage | `PopulationSave`; notable-agent records; dispatcher state |
+| [narrative-cinematics](../gameplay/narrative-cinematics.md) (L4) | — | `PopulationOverrides` for missions and cinematics; `force_phase` for staged traffic |
+| [character-rendering](../rendering/character-rendering.md) | — | ECS data only: `PopulationMember.tier` and archetype appearance seeds let it build `CrowdRenderBatch`es (no crate dependency) |
+| [replication](../networking/replication.md) | — | Tier as relevancy importance input (via component) |
+| [asset-pipeline](../assets/asset-pipeline.md) | `Processor` | District, capacity, habitat, place and signal cook processors |
+| [diagnostics](../core/diagnostics.md) | `DebugDraw`, `Metrics`, `BudgetMonitor`, frame-time pressure | `mer.population.*` spans and metrics |
+| [telemetry-liveops](../build-ops/telemetry-liveops.md) | `RemoteConfig` (density tuning) | Density, spawn failure and budget heatmaps |
+| [world-editor](../editor/world-editor.md) | — | District painting, signal plan editing, density preview via agent surface |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `pop.*` commands |
+
+**Interface requests**
+
+- **navigation**: a cooked per-cell spawn capacity export (sidewalk area and lane length per 32 m
+  tile) from the nav cook, so population's processor does not re-derive it.
+- **vehicles**: a cheap "physics off, kinematic along lane" mode for Minimal-tier vehicles with a
+  seamless switch to full dynamics on promotion (state: speed, lane offset, wheel spin phase).
+- **gameplay-framework**: own the wanted-heat rules and call `ResponseDispatcher::set_wanted`;
+  emit `ReportIncident` for crimes, crashes and fires.
+- **world-partition**: expose a cheap per-source predicted position 3–5 s ahead (already computed
+  for predictive streaming) on `StreamingSource`.
+- **character-rendering**: read `PopulationMember` (tier, appearance seed) from ECS extract for crowd
+  batching; no API needed from population.
+
+## Performance budgets
+
+Measured on the console-baseline machine (README §2.1). Phase targets follow the
+[roadmap](../../roadmap/README.md): P5 (v2) 1,000 pedestrians and 400 vehicles; P7 (v3) 2,000 and
+800, both within ≤ 2 ms CPU for active-agent population work and ≤ 0.5 ms for virtual agents.
+"Population work" here is this crate's systems (density, spawn/despawn, traffic, dispatch,
+Minimal-tier movement, virtual sim); brain decide time is budgeted in [behavior](behavior.md) and
+crowd/path time in [navigation](navigation.md).
+
+| Metric | P5 target (v2) | P7 target (v3) | Hard limit | How measured |
+|---|---|---|---|---|
+| Spawned pedestrians near player (all near tiers) | 1,000 | 2,000 | — | City soak, densest district |
+| Spawned vehicles near player | 400 | 800 | — | City soak, rush hour |
+| Virtual agents simulated | ≈ 30k | 100k+ | — | Soak |
+| Population CPU, active agents (critical path, 14 workers) | ≤ 2.0 ms | ≤ 2.0 ms | 2.5 ms | `mer.population.*` spans excluding `Virtual` |
+| Virtual simulation CPU | ≤ 0.5 ms | ≤ 0.5 ms | 0.8 ms | `mer.population.virtual` span |
+| Minimal-tier vehicle lane movement + IDM/MOBIL | ≤ 0.15 ms (150 veh) | ≤ 0.3 ms (350 veh) | 2× target | `bench_minimal_traffic` |
+| Signal controller update, 2k junctions in range | ≤ 0.05 ms | ≤ 0.05 ms | 0.1 ms | `bench_signals` |
+| Spawn cost per pedestrian (commands + setup, amortised) | ≤ 20 µs | ≤ 15 µs | 40 µs | `bench_spawn_ped` |
+| Spawns per tick (client) | ≤ 40 | ≤ 40 | 60 | cvar + metric |
+| Visible pop-in events (spawn/despawn inside view, per hour of scripted drive at 120 km/h) | 0 | 0 | 0 | Verification bot with frustum checker |
+| Density error, densest district (actual vs target, 30 s window) | ≤ 15% | ≤ 10% | 25% | `pop.density_error` metric |
+| Police first unit arrival vs ETA floor | ≥ floor, ≤ floor + 20 s | same | — | Dispatcher drill test |
+| Population memory (excl. entity components) | ≤ 48 MB | ≤ 96 MB | 128 MB | `MemTag::Population` |
+| Server: persistent online shard virtual agents | — | 500k at ≤ 1.0 ms/tick (60 Hz) | 1.5 ms | Server soak |
+| P4 (v1) traffic: 150 active vehicles | ≤ 1 ms traffic simulation | — | 1.5 ms | P4 soak |
+| Allocations on per-tick paths | 0 | 0 | 0 | allocation-counting harness |
+
+## Open-source starting points
+
+Verify current versions at implementation time. The traffic *algorithms* are published models;
+the city simulator is in-house.
+
+| Library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| SUMO | latest stable | Reference only | Check IDM/MOBIL numbers and signal plans against a known traffic simulator | Eclipse Public Licence 2.0, not MIT/Apache/BSD/zlib. Java, not a runtime we can link. Does not model 100k virtual agents inside a game tick | Do not depend on it. Reimplement IDM (Treiber, Hennecke, Helbing 2000) and MOBIL (Kesting, Treiber, Helbing 2007) in this crate |
+| Recast/Detour | — | — | Not used here | Navigation owns the navmesh | Crowd steering stays in [navigation](navigation.md) |
+| `mer_math` `Rng` | in-engine | 0 | Per-agent streams (`agent id` + world seed) | — | Keep |
+
+No permissive crate runs a living city at the P5 (v2) counts of 1,000 pedestrians and 400
+vehicles, or the P7 (v3) counts of 2,000 and 800, with a virtual tier beside them. v1 ships
+in-house.
+
+## Everything needed to be fully operational
+
+- **P4 content**: one 16 km² road network, parked-car densities, 150 vehicle archetypes' worth of traffic (the cap is 150 active vehicles), signal plans for the junctions on that map.
+- **P5 content**: a 4 km² city with districts, sidewalks, place catalogue, pedestrian archetypes, response tables, one ambient event.
+- **P7 content**: the same rules on a dense extract that can hit 2,000 / 800, plus a wildlife habitat map.
+- **Editor**: district paint and signal-phase preview in [world-editor](../editor/world-editor.md), via `pop.*`.
+- **Soak routes**: walk, 120 km/h drive, flight. Verification owns the bots; this crate owns the density metrics they assert.
+- Crate `AGENT.md` with the tier table and the "virtual agents do not replicate" rule.
+
+### Definition of done
+
+- [ ] P4 (v1): 150 vehicles, signals, ≤ 1 ms traffic CPU, no pedestrians.
+- [ ] P5 (v2): 1,000 pedestrians and 400 vehicles, virtual tier ≤ 0.5 ms, zero in-view pops on the drive route.
+- [ ] P7 (v3): 2,000 pedestrians and 800 vehicles inside the same 2.0 ms / 0.5 ms budgets; 100k+ virtual agents.
+- [ ] Notable agents round-trip through `SaveGame`. Non-notable agents regenerate from seeds.
+- [ ] `#![forbid(unsafe_code)]`.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | IDM does not produce negative gaps; MOBIL changes lanes only when the incentive exceeds the politeness threshold | Fixture set |
+| Unit | Hysteresis: an agent inside the 20% band does not change tier for 2 s | Zero flips |
+| Property | Density field is zero where an override `Clear` applies, regardless of clock | 1k random clocks |
+| Determinism | 10k virtual ticks, two worker counts | Identical notable-agent hashes |
+| Integration | Promote then demote keeps `AgentId`, position and activity | Exact |
+| Soak | Scripted 120 km/h drive, P5 counts | 0 in-view pops; density error ≤ 15% |
+| Soak | Same route at P7 (v3) counts | 0 pops; density error ≤ 10%; CPU hard limits hold |
+| Perf | Budget table in Performance budgets | Hard limits block merge |
+| Dispatcher | Drill: first unit arrives between the ETA floor and floor + 20 s | 20 scripted incidents |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **Profiles, districts, density field** (no spawning). Gate: density unit tests.
+2. **P4 traffic**: 150 vehicles, IDM/MOBIL, signals. Gate: P4 CPU row.
+3. **Virtual store and 1 Hz / 0.1 Hz sim**. Gate: determinism test.
+4. **Spawn, despawn, tiers, hysteresis**. Gate: promote/demote integration.
+5. **Pedestrians at P5 caps** wired to behaviour LOD. Gate: P5 soak.
+6. **Dispatcher and wanted hooks**. Gate: drill.
+7. **Schedules, persistence, overrides**. Gate: save round-trip.
+8. **P7 caps** without raising the 2 ms budget (SoA virtual store, tighter Minimal movement). Gate: P7 soak.
+9. **Agent surface and heatmaps**.
+
+### Invariants
+
+1. Virtual agents never replicate and never get a `Brain`.
+2. Spawns happen out of view, past `pop.min_spawn_dist_m`.
+3. Counts in the header table are phase-scoped: P5 (v2) is 1,000 / 400, P7 (v3) is 2,000 / 800.
+4. No allocation on the per-tick density and signal paths.
+5. `#![forbid(unsafe_code)]`.
+6. This crate does not pathfind; it calls navigation.
+
+### Known traps
+
+- Simulating every virtual agent at 60 Hz. Near virtual is 1 Hz, far is 0.1 Hz.
+- Using entity id as the appearance seed (ids change). Use `VirtualAgent.seed`.
+- Raising P5 caps to the P7 numbers because a bench looks better.
+
+### Human review required
+
+Wanted-level tables, any change to the phase caps, and replication of a new population component.
+
+## Agent surface
+
+Registered under `pop.` with [engine-mcp](../ai-tooling/engine-mcp.md). Mutations need `world.write`.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `pop.density` | `{cell}` | `{target, actual, error}` | None |
+| `pop.budget` | — | `{preset, spawned, virtual, cpu_ms}` | None |
+| `pop.agent` | `{id}` | `{tier, activity, seed, pos}` | None |
+| `pop.override` | `{override}` | `{id}` | Pushes a `PopulationOverride` |
+| `pop.clear_override` | `{id}` | `{ok}` | Pops it |
+| `pop.incident` | `{kind, pos, severity}` | `{incident}` | Runs the dispatcher |
+| `pop.set_clock` | `{hour}` | `{ok}` | Test-only density clock override |
+| `pop.heatmap` | `{kind}` | `{image_id}` | None |
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P4 | Traffic only: 150 vehicles, signals, parking, ≤ 1 ms | The city needs people |
+| v2 | P5–P6 | Pedestrians, schedules, police, wildlife. 1,000 pedestrians and 400 vehicles. Counts stay flat through P6 | Flagship density doubles inside the same CPU budget |
+| v3 | P7 | 2,000 pedestrians and 800 vehicles, 100k+ virtual agents, 500k per persistent shard, same 2.0 ms / 0.5 ms | — |
+
+## Risks and open questions
+
+- **Same CPU at double density (v3).** Mitigation: Minimal vehicles stay kinematic, virtual agents stay SoA and coarse, brains stay in behaviour's budget. If the P7 soak misses, drop LOD2 render work first (character rendering), not the sim rate.
+- **Signal authority online.** Clients must not locally invent phases. Mitigation: replicate the per-cell phase vector already described in Data formats.
+- **Wanted rules** owned by gameplay can demand more units than `SpawnBudget`. Mitigation: dispatcher clamps to the budget and reports the shortfall.
+- **Interface requests** already recorded under Integration points (nav capacity export, kinematic vehicles, wanted API, predicted streaming position, appearance seed on the entity). One addition from character rendering: `appearance_seed` on `PopulationMember`, because `seed` currently sits only on `VirtualAgent`.
+- **Proposed:** no new module.
+- **Open question:** should wildlife share the pedestrian cap or a separate one? Current lean: separate, inside `SpawnBudget`, so a forest does not steal the 1,000 (P5) or 2,000 (P7) pedestrian slots.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| POP-D1 | Four tiers, one identity | Cost follows what the player can see; promotion keeps the person | Separate "crowd" and "NPC" systems |
+| POP-D2 | P5 (v2) 1,000 pedestrians and 400 vehicles; P7 (v3) 2,000 and 800; same 2 ms / 0.5 ms | Matches the roadmap and README living-city row | One cap for every phase |
+| POP-D3 | Virtual agents are data, not entities, and do not replicate | 100k+ entities would break the replication budget | Replicate everyone at low rate |
+| POP-D4 | IDM + MOBIL in-house | Permissive, tiny, and enough for background traffic | Link SUMO (EPL, out of process) |
+| POP-D5 | Non-notable agents regenerate from seeds | Saves stay ≤ 3 MB at P7 | Persist every virtual agent |
+| POP-D6 | Spawns out of view only | The drive soak requires zero pop-in | Spawn at the density target even on camera |
+| POP-D7 | Server density is per player cluster, not per client | Online cities must not spawn a private crowd for each player | Cosmetic client-side crowds in the persistent mode |
+

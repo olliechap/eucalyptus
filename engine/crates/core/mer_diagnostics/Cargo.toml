@@ -1,0 +1,16 @@
+[package]
+name = "mer_diagnostics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mer_kernel = { workspace = true }
+mer_memory = { workspace = true }
+mer_math = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"

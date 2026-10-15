@@ -1,0 +1,617 @@
+# Procedural generation (`mer_procgen`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Claude Opus 5.5 (high) |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | world |
+| Layer | L3 World and systems |
+| Crate(s) | `mer_procgen` (graph runtime and node library), `mer_procgen_nodes_offline` (heavy cook-only nodes: erosion, city layout, feature `tools`) |
+| Depends on | [core/*](../core/ecs.md), [assets/*](../assets/asset-pipeline.md), [world-partition](world-partition.md), [terrain-foliage](terrain-foliage.md) |
+| Used by | [world-editor](../editor/world-editor.md), [graph-tools](../editor/graph-tools.md) (graph model), [generative-content](../ai-tooling/generative-content.md) (provides nodes), game plugins (runtime generators). Cooked outputs (no crate edge) feed [population](../game-ai/population.md), [navigation](../game-ai/navigation.md) and [world-partition](world-partition.md) |
+| Phase first needed | P4 (v1: terrain, biomes, scatter, roads), v2 by P5 (cities, buildings, interiors), v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+At GTA scale nobody hand-places 50M objects. Procedural generation is the deterministic,
+graph-based content factory that produces most of the world from authored intent: macro terrain,
+erosion, biomes, rivers, road networks, city blocks and lots, buildings from shape grammars,
+interiors from constraint solvers, and prop dressing. Artists and agents author **graphs** and
+**rules**; the generator turns them into terrain tiles, splines, placements and meshes that
+world partition streams like hand-made content. The same graphs run offline (bake to assets) and
+at runtime (on-demand interiors, infinite detail far from authored areas). AI generative models
+plug in as nodes, so "a 1920s brick warehouse with loading docks" is a node input, not a
+separate tool.
+
+**In scope**
+
+- Graph runtime: typed node graphs (`ProcGraph`) with lazy, cached, parallel evaluation over spatial domains.
+- Determinism: same graph + same seed + same inputs → bit-identical output, per region, independent of evaluation order and machine count.
+- Node library: heightfield (noise, erosion, terracing), masks, biomes, scatter, splines/road networks, rivers, city layout, lot subdivision, building shape grammars, interior layout (WFC and constraint-based), prop dressing, mesh ops, validation.
+- Offline bake: graph outputs written as source assets (terrain tiles, splines, placements, meshes) with provenance, then cooked by the asset pipeline.
+- Runtime generation: bounded, budgeted generation of interiors and far-detail on demand, as a world-partition payload.
+- Rule validation: constraints (slope for buildings, road grades, door reachability, budgets) checked on output with actionable reports.
+- Hand-authored overrides: locks and edits on generated output that survive re-generation.
+- AI nodes: the `ProcNode` trait and registry through which `mer_genai` adds generative-model nodes.
+
+**Out of scope (owned elsewhere)**
+
+- ML model hosting, prompt handling and conformance of generated meshes/textures: [generative-content](../ai-tooling/generative-content.md) (provides `GenModel`-backed nodes).
+- The graph editing UI: [graph-tools](../editor/graph-tools.md); we provide the `GraphModel` implementation for proc graphs.
+- Terrain data model, cooking and rendering: [terrain-foliage](terrain-foliage.md); we write into its source tiles, splines and scatter rules.
+- Cell streaming: [world-partition](world-partition.md).
+- NPC schedules and traffic behaviour on generated districts: [population](../game-ai/population.md) (reads our district metadata).
+- Nav-mesh building: [navigation](../game-ai/navigation.md) (builds from cooked geometry and lane metadata we emit through terrain splines).
+
+## What to build
+
+1. **Graph model**: `ProcGraph` asset with typed nodes, pins and edges; pin types include `Heightfield`, `Mask`, `PointSet`, `SplineSet`, `Polygons`, `Mesh`, `Placements`, `CityLayout`, `Scalar`, `Seed`; graphs nest as subgraphs with exposed parameters.
+2. **Evaluator**: pull-based lazy evaluation over a requested domain (bounds + resolution); each node declares its **halo** (extra input margin needed), so tiles can be generated independently and stitched seamlessly.
+3. **Tiled scheduler**: splits a domain into tiles (default 512 m), schedules node×tile jobs on the kernel with dependency tracking; memoises results by `(node hash, tile, seed, input hashes)` in a local + shared derived-data cache.
+4. **Seed model**: `GenContext` carries a root seed; every node derives its stream from `(root seed, node stable id, tile id)` via `Rng` stream splitting, so adding a node never changes another node's randomness.
+5. **Heightfield nodes**: fBm/ridged/domain-warped noise, terracing, stamping (heightmap brushes), hydraulic erosion (GPU particle-based plus grid-based thermal erosion), river carving, flatten-to-spline.
+6. **Biome and mask nodes**: climate model (altitude, moisture from rivers/coast, temperature), Whittaker-style biome classification, slope/curvature/flow masks, distance fields.
+7. **Scatter and dressing nodes**: Poisson-disc and density-map point generation, exclusion, alignment, clustering; outputs `ScatterRule`s for terrain or explicit `Placements`.
+8. **Road network nodes**: hierarchical road generation (highways by least-cost path over terrain cost field, arterials and local streets by tensor-field streamlines), grade and curvature constraints, junction classification, output as `SplineRoad` assets with lane metadata.
+9. **City layout nodes** (`CityLayout`): districts from zoning maps, blocks from road network faces, lot subdivision (straight-skeleton and OBB recursive split), zoning-driven lot attributes (height, density, use, era).
+10. **Building grammar** (`BuildingGrammar`): CGA-style split/repeat/component-split shape grammar producing building shells with façades, roofs and modular kit-piece placements; LOD-aware (grammar emits HLOD proxies too).
+11. **Interior layout nodes**: room programmes from building use, floor plan generation (constraint-based room packing, corridors), wave function collapse (overlapping and tiled variants) for kit-piece interiors, door/window consistency with façades, prop dressing per room type.
+12. **Mesh ops**: boolean-free kit assembly (instancing kit pieces), extrusion, sweep, merge for HLOD, simplification via asset pipeline processors.
+13. **Validation nodes and `ProcConstraint`s** (graph-level; asset-level checks stay `ValidationRule` in [asset-database](../assets/asset-database.md)): constraints such as "building footprint slope ≤ 5°", "every room reachable from an entrance", "road grade ≤ 8%", "≤ N instances per cell"; emit structured findings with positions.
+14. **Bake pipeline**: writes outputs as source assets (terrain source tiles, spline assets, one-file-per-object placements, generated meshes) with `Provenance::Procedural { graph, seed, version }`; incremental: only tiles whose input hashes changed regenerate.
+15. **Overrides and locks**: per-output stable IDs (derived from node id + tile + local index) so artists can lock, move or delete outputs; overrides are stored as patches and re-applied after regeneration; orphaned overrides are reported.
+16. **Runtime generation**: a `CellPayloadKind` (`"procgen"`) for on-demand interiors and far detail; runs restricted node sets (no erosion, no AI nodes) within a per-tick budget, with results cached on disk for the session.
+17. **External node registration**: a `NodeRegistry` that higher layers extend at startup. [generative-content](../ai-tooling/generative-content.md) (L6) registers AI nodes implementing `ProcNode` (e.g. "façade from description", "prop set from style"); procgen only sees the trait, caches results by `(node version, inputs hash, seed, model id)`, and marks graphs containing them `offline_only`. Procgen never depends on `mer_genai`.
+18. **Graph templates**: shipped starter graphs (alpine valley, coastal city, desert town, suburb, industrial port, forest), each with documented parameters.
+19. **Diagnostics**: per-node timings and cache hit rates, output counts per cell, validation finding heatmaps.
+20. **Agent surface**: list graphs/nodes, evaluate a graph on a region (preview), set parameters, bake, list findings, explain a node's output provenance.
+
+## How it works
+
+### Pipeline from intent to streamed content
+
+```mermaid
+flowchart TB
+    I[Authored intent<br/>zoning map, sketch splines,<br/>parameters, prompts] --> G[ProcGraph]
+    G --> E[Tiled evaluator<br/>kernel jobs, halo-aware]
+    C[(Proc DDC<br/>node x tile x seed x inputs)] <--> E
+    N[NodeRegistry<br/>built-in + genai nodes] --> E
+    E --> V[Validation nodes<br/>ProcConstraint findings]
+    V -->|pass| B[Bake: source assets<br/>tiles, splines, placements, meshes]
+    V -->|fail| F[Findings to editor / agents]
+    O[Overrides and locks<br/>patches by stable output id] --> B
+    B --> AP[asset-pipeline cook]
+    AP --> WP[world-partition cells]
+    G -->|runtime subset| RT[Runtime generator<br/>procgen CellPayloadKind]
+    RT --> WP
+```
+
+The canonical world pipeline for a P5+ city is a stack of graphs, each consuming the previous
+one's baked outputs: **macro terrain** → **hydrology and biomes** → **road network** → **city
+layout** (districts, blocks, lots) → **buildings** (grammar per lot) → **interiors** (on demand)
+→ **dressing** (props, street furniture, vegetation). Each stage can be locked and hand-edited
+before the next runs, which is how art direction stays in control.
+
+### Evaluation model
+
+A graph is a DAG of nodes; each node is a pure function `(inputs, params, GenContext) → outputs`.
+Evaluation is **pull-based**: a request for output pin P over domain D walks upstream, expanding D
+by each node's declared halo (e.g. erosion needs 256 m around the tile; a blur needs its radius),
+and schedules node×tile jobs bottom-up. Results are memoised in the **proc DDC** keyed by
+`blake3(node_type_version, params, input content hashes, seed stream, tile)`, so changing a
+road-network parameter regenerates only road-dependent nodes in affected tiles.
+
+Spatial data is always **tiled with halos**: a tile computes its interior plus halo, but only its
+interior is kept. Because every node's random stream is derived from `(root seed, node id, tile)`
+and halos are recomputed with the same streams, adjacent tiles agree on overlapping data and
+seams vanish. Non-local nodes (road networks, city layout) run in **global mode** over the
+whole domain at coarse resolution first, then tiles refine locally (two-level evaluation).
+
+Determinism rules: nodes may not read wall-clock time, thread IDs, `HashMap` iteration order or
+unordered parallel reductions; floating-point reductions use fixed tile order; GPU nodes
+(erosion, noise) must have a bit-exact CPU reference used in tests and on the cook farm when GPUs
+differ.
+
+### Terrain stages
+
+- **Macro shape**: domain-warped fBm and ridged noise, artist stamps and sketch splines (ridges,
+  valleys) blended by masks, at 8 m resolution over the full world, then upsampled to 1 m tiles.
+- **Erosion**: GPU particle hydraulic erosion (droplet simulation, Mei et al. 2007 / Beyer 2015
+  style) at 2–4 m resolution with thermal erosion for talus slopes; tiles with 256 m halos, run on
+  the cook farm. Output also includes flow accumulation and sediment masks used by biomes.
+- **Hydrology**: rivers traced down flow accumulation, widened by catchment area, carved into the
+  heightfield and emitted as river `SplineRoad`s (kind `River`); lakes from depression filling.
+- **Biomes**: climate fields (temperature by altitude and latitude, moisture from distance to water
+  and prevailing wind) classified into biomes (Whittaker diagram), which select terrain layer
+  weights and `ScatterRule`s handed to [terrain-foliage](terrain-foliage.md).
+
+### Road networks
+
+1. **Highways**: least-cost paths (A* on a cost field: slope, water, protected masks) between
+   designer-placed anchor points, smoothed into splines respecting max grade (6%) and min radius.
+2. **Arterials and local streets**: tensor-field street modelling (Chen et al. 2008): a tensor
+   field from coastlines, highways and designer brushes is traced into streamlines at decreasing
+   spacing (arterials ~400 m, local ~80–120 m), giving organic or grid patterns per district.
+3. **Clean-up**: snap near-intersections, remove short dead ends, classify junctions (T, cross,
+   roundabout) and choose junction templates; validate grades against terrain.
+4. **Output**: `SplineRoad` assets with lanes, speeds and surfaces. Terrain-foliage conforms the
+   terrain and builds meshes; navigation builds lane graphs from the lane metadata.
+
+### Cities, lots and buildings
+
+- **Blocks** are faces of the planar road graph (doubly connected edge list). **Lots** come from
+  recursive OBB splitting or straight-skeleton subdivision with frontage requirements (each lot
+  touches a street).
+- **Zoning** (designer-painted map per district: use, density, height range, era, style) gives each
+  lot attributes. `CityLayout` stores districts, blocks, lots and attributes.
+- **Buildings** use a **CGA-style shape grammar** (Müller et al. 2006): rules split a footprint
+  volume into floors, façades into tiles, tiles into kit-piece slots (windows, doors, balconies,
+  signage). Grammars are `BuildingGrammar` assets with style variants; the output is a set of
+  kit-piece placements (instanced, so a city reuses ~2k kit meshes) plus a merged HLOD shell.
+- **Interiors**: building use selects a room programme (e.g. apartment: 1 kitchen, 1–3 bedrooms).
+  Floor plans are generated by constraint-based room packing on the floor grid (adjacency and area
+  constraints solved by a small backtracking solver), then **wave function collapse** (Gumin's
+  overlapping/tiled model) fills kit-piece walls, doors and props with adjacency rules. Doors and
+  windows must match façade openings produced by the grammar (shared stable IDs).
+
+### Overrides and stable IDs
+
+Every output element has a stable ID `hash(node stable id, tile, local index)`. Local indices are
+assigned in deterministic order (sorted by position within the tile), so small upstream changes
+only renumber nearby elements. Artists' edits (move, delete, replace, lock) are stored as
+patches keyed by stable ID. After regeneration the patch set is re-applied; patches whose IDs no
+longer exist are reported as **orphans** in the editor with a suggested nearest match.
+
+### Runtime generation
+
+Runtime generation runs a restricted, budgeted subset of graphs as a world-partition payload kind:
+
+- **Interiors on demand**: when an interior cell is requested and its baked payload is marked
+  `generate_at_runtime`, the generator runs the interior graph for that building with the
+  building's seed (≤ 30 ms worker time per interior, spread over ticks), writes a session cache,
+  and hands placements to world-partition activation. Same seed → same interior on every client.
+- **Far detail**: optional runtime dressing in unauthored wilderness (rocks, debris) beyond
+  authored content.
+- Runtime graphs may not use offline-only nodes (erosion, AI nodes, global road networks); the graph
+  compiler rejects them.
+
+### Threading and memory
+
+- All evaluation runs as kernel jobs (`Bulk` at runtime, `Normal` in tools); GPU nodes use compute
+  directly through [`mer_rhi`](../rendering/rhi.md) (an L2, downward dependency) in tools builds only.
+- Intermediate tile data lives in `MemTag::Procgen` arenas freed per tile batch; runtime generation
+  has a fixed 256 MB pool.
+
+## Public API sketch
+
+Canonical names from the brief: `ProcGraph`, `ProcNode`, `GenContext`, `GenOutput`,
+`CityLayout`, `BuildingGrammar`. Others are local.
+
+```rust
+// ---------- Graph ----------
+#[derive(Asset, Reflect)]
+pub struct ProcGraph {
+    pub nodes: Vec<NodeInstance>,
+    pub edges: Vec<Edge>,
+    pub params: Vec<ExposedParam>,     // editable in editor / by agents
+    pub mode: GraphMode,               // OfflineOnly, RuntimeAllowed
+    pub version: u32,
+}
+
+#[derive(Reflect, Clone)]
+pub struct NodeInstance {
+    pub stable_id: NodeStableId,       // survives edits, seeds the node's RNG stream
+    pub node_type: NodeTypeName,       // e.g. "terrain.erode_hydraulic@3"
+    pub params: ReflectValue,          // validated against the node's param schema
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub enum PinType {
+    Scalar, Seed, Heightfield, Mask, PointSet, SplineSet, Polygons,
+    Mesh, Placements, CityLayout, Interior, Findings,
+}
+
+// ---------- Context ----------
+/// Everything a node may depend on besides its inputs. No other source of nondeterminism exists.
+#[derive(Clone)]
+pub struct GenContext {
+    pub seed: u64,                      // root seed for the graph run
+    pub bounds: Aabb,                   // world-space domain (WorldPos-based)
+    pub tile: Option<TileKey>,          // None in global mode
+    pub resolution_m: f32,
+    pub layer: Option<DataLayerId>,     // target data layer for outputs
+    pub cells: SmallVec<[CellId; 16]>,  // world-partition cells the domain covers
+    pub mode: EvalMode,                 // Offline, Runtime { budget_us: u32 }
+}
+
+impl GenContext {
+    /// Deterministic stream for (node, tile); never shared between nodes.
+    pub fn rng(&self, node: NodeStableId) -> Rng;
+    pub fn terrain(&self) -> &dyn TerrainSource;  // read-only view of terrain source or cooked tiles
+}
+
+// ---------- Nodes ----------
+/// Implemented by built-in nodes and by higher-layer crates (mer_genai) via NodeRegistry.
+pub trait ProcNode: Send + Sync + 'static {
+    fn desc(&self) -> NodeDesc;                    // name@version, pins, param schema, category
+    /// Extra input margin (metres) required around the requested domain.
+    fn halo_m(&self, params: &ReflectValue) -> f32 { 0.0 }
+    fn scope(&self) -> NodeScope { NodeScope::Tiled } // Tiled, Global, GlobalThenTiled
+    fn runtime_allowed(&self) -> bool { true }
+    fn evaluate(&self, ctx: &GenContext, params: &ReflectValue, inputs: &NodeInputs<'_>)
+        -> Result<NodeOutputs, ProcError>;
+}
+
+pub struct NodeRegistry { /* name@version -> Box<dyn ProcNode> */ }
+impl Resource for NodeRegistry {}
+impl NodeRegistry {
+    pub fn register(&mut self, node: Box<dyn ProcNode>) -> Result<(), ProcError>;
+    pub fn get(&self, name: &NodeTypeName) -> Option<&dyn ProcNode>;
+    pub fn schemas(&self) -> impl Iterator<Item = NodeDesc> + '_;  // for graph-tools and agents
+}
+
+// ---------- Evaluation ----------
+pub struct Evaluator { /* scheduler, DDC handle, registry ref */ }
+
+impl Evaluator {
+    pub fn new(registry: &NodeRegistry, cache: ProcCache, cfg: EvalConfig) -> Self;
+    /// Evaluate selected output pins over a domain; tiles run as kernel jobs.
+    pub fn evaluate(&self, graph: &ProcGraph, outputs: &[PinRef], ctx: GenContext) -> EvalHandle;
+    pub fn cancel(&self, handle: EvalHandle);
+    pub fn poll(&self, handle: EvalHandle) -> EvalStatus;          // Pending{progress}, Done(GenOutput), Failed
+    pub fn explain(&self, element: OutputElementId) -> Provenance; // which node, tile, seed, params made it
+}
+
+// ---------- Outputs ----------
+/// Result of a graph run. Bake converts it to source assets; runtime hands placements to world-partition.
+pub struct GenOutput {
+    pub heightfields: Vec<(CellId, HeightfieldPatch)>,
+    pub masks: Vec<(String, MaskTile)>,
+    pub splines: Vec<SplineRoad>,                 // from mer_terrain
+    pub scatter_rules: Vec<ScatterRule>,          // from mer_terrain
+    pub placements: Vec<Placement>,
+    pub meshes: Vec<GeneratedMesh>,
+    pub city: Option<CityLayout>,
+    pub findings: Vec<ProcFinding>,       // not mer_verify::Finding (L6)
+    pub stats: GenStats,
+}
+
+#[derive(Reflect, Clone)]
+pub struct Placement {
+    pub id: OutputElementId,           // stable: hash(node, tile, local index)
+    pub template: AssetId,             // entity template or kit piece
+    pub pos: WorldPos,
+    pub rot: Quat,
+    pub scale: Vec3,
+    pub cell: CellId,
+    pub tags: SmallVec<[Tag; 4]>,
+}
+
+// ---------- City ----------
+#[derive(Asset, Reflect)]
+pub struct CityLayout {
+    pub districts: Vec<District>,       // polygon, zoning, style, population profile key
+    pub road_graph: PlanarGraph,        // DCEL over road centrelines
+    pub blocks: Vec<Block>,             // faces of road_graph
+    pub lots: Vec<Lot>,                 // polygon, frontage edges, zoning attributes, seed
+}
+
+#[derive(Reflect, Clone)]
+pub struct Zoning {
+    pub use_: LandUse,                  // Residential, Commercial, Industrial, Civic, Park
+    pub density: f32,
+    pub height_floors: (u8, u8),
+    pub era: StyleEra,
+    pub style: AssetId,                 // style kit and grammar variant set
+}
+
+// ---------- Buildings ----------
+#[derive(Asset, Reflect)]
+pub struct BuildingGrammar {
+    pub axiom: RuleId,
+    pub rules: Vec<ShapeRule>,
+    pub kit: AssetId,                   // kit-piece library
+    pub lod_rules: Vec<LodRule>,        // which rules emit HLOD shells
+    pub constraints: Vec<ProcConstraint>,
+}
+
+#[derive(Reflect, Clone)]
+pub enum ShapeOp {
+    Extrude { height: Expr },
+    Split { axis: Axis, sizes: Vec<SplitSize> },  // absolute, relative (~), repeat (*)
+    Repeat { axis: Axis, size: Expr },
+    ComponentSplit { faces: FaceSelector },       // front, side, top...
+    Insert { kit_piece: KitPieceRef },
+    Offset { distance: Expr },
+    Roof { kind: RoofKind, pitch_deg: Expr },
+    Condition { expr: Expr, then_rule: RuleId, else_rule: Option<RuleId> },
+}
+
+// ---------- Constraints ----------
+#[derive(Reflect, Clone)]
+pub enum ProcConstraint {
+    MaxSlopeUnderFootprint { degrees: f32 },
+    MaxRoadGrade { percent: f32 },
+    AllRoomsReachable,
+    OpeningsMatchFacade,
+    MaxInstancesPerCell { count: u32 },
+    Custom { node: NodeTypeName },
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum ProcError {
+    #[error("node {0} not registered")]
+    UnknownNode(NodeTypeName),
+    #[error("type mismatch on edge {edge:?}: {expected:?} vs {found:?}")]
+    PinType { edge: EdgeId, expected: PinType, found: PinType },
+    #[error("offline-only node {0} in runtime graph")]
+    OfflineNodeAtRuntime(NodeTypeName),
+    #[error("runtime budget exceeded after {0} us")]
+    Budget(u32),
+    #[error("node {node} failed: {reason}")]
+    NodeFailed { node: NodeTypeName, reason: String },
+}
+```
+
+## Data formats and schemas
+
+- **Graph assets** (`.procgraph.ron`): `{version, mode, params: [{name, type, default, range, unit}],
+  nodes: [{stable_id, node_type: "name@ver", params}], edges: [{from: [node, pin], to: [node, pin]}],
+  layout: {node: [x, y]}}`. Layout is editor-only and excluded from the content hash so moving
+  nodes never invalidates caches. RON for diff-friendly reviews by humans and agents.
+- **Node schemas**: generated JSON Schema per node type from `mer_reflect` (`NodeDesc` with pin
+  types and param schema), exported by `xtask schema` and served to [graph-tools](../editor/graph-tools.md)
+  and agents.
+- **Zoning and mask maps**: 16-bit PNG/EXR per district or world at 4–8 m per texel, with a sidecar
+  RON legend mapping values to `Zoning` entries.
+- **Grammar assets** (`.grammar.ron`): rules as `ShapeOp` trees with a small expression language
+  (`Expr`: arithmetic, comparisons, `rand(a, b)` bound to the rule's stream, lot attributes).
+- **Override patches**: per graph and region, `overrides.ron` = `[{element_id, op: Move|Delete|Replace|Lock, value}]`,
+  stored next to the graph's baked outputs in version control.
+- **Proc DDC entries**: key = `blake3(node@version, params, inputs, seed stream, tile)`, value =
+  zstd-compressed `mer_reflect` binary of the node outputs; shared with the asset pipeline's DDC
+  backend (local disk + remote store).
+- **Baked outputs**: regular source assets (terrain source tiles, spline assets, one-file-per-object
+  placements in world-partition layout, generated meshes) with
+  `Provenance::Procedural {graph: AssetId, graph_hash, seed, node, engine_version}`.
+- **Runtime payload** (`CellPayloadKind` name `"procgen"`): `{graph: AssetId, seed u64, building/lot id, budget_us}`
+  per interior or far-detail region; outputs are not persisted except in a session cache.
+
+CVars owned:
+
+| CVar | Default | Notes |
+|---|---|---|
+| `procgen.tile_size_m` | 512 | Offline tile size |
+| `procgen.runtime_budget_us_per_tick` | 1,500 | Worker time for runtime generation per tick |
+| `procgen.runtime_pool_mb` | 256 | Runtime arena |
+| `procgen.cache_remote` | true | Use shared DDC |
+| `procgen.gpu_nodes` | true (tools) | Fall back to CPU reference when false |
+
+## Integration points
+
+| Module | Procgen consumes | Procgen provides |
+|---|---|---|
+| [runtime-kernel](../core/runtime-kernel.md) | `JobSystem`, `Scope`, `TaskPriority` | Tile jobs |
+| [math](../core/math.md) | `Rng` (stream splitting), noise, `Spline`, `Aabb`, `WorldPos` | — |
+| [reflection](../core/reflection.md) | `Reflect`, `SchemaExport`, `Patch`, `Migration` | Node param schemas |
+| [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookRequest`, `DerivedDataCache` | Bake processors (graph → source assets); proc DDC namespace |
+| [asset-database](../assets/asset-database.md) | `AssetId`, `AssetRef<T>`, `Provenance`, `DependencyGraph`, `ValidationRule` | Provenance records for every baked asset; graph → output dependencies |
+| [rhi](../rendering/rhi.md) (tools only) | `Device`, `Queue`, `CommandEncoder` for GPU erosion/noise | — |
+| [world-partition](world-partition.md) | `CellId`, `GridDesc`, `DataLayerId`, `CellPayloadKind` (registers `"procgen"`), one-file-per-object source layout | Placements into cells; runtime interiors |
+| [terrain-foliage](terrain-foliage.md) | `HeightfieldTile` (read), source tile write API, `ScatterRule`, `SplineRoad`, `TerrainLayer`, `FoliageType` | Generated heightfields, layer weights, rules, road and river splines |
+| [graph-tools](../editor/graph-tools.md) | — (L6 depends on us) | `ProcGraph`, node schemas and preview evaluation; graph-tools implements its `GraphModel` adapter over them (we cannot implement an L6 trait) |
+| [world-editor](../editor/world-editor.md) | — | Region preview, bake, overrides and lock API, findings heatmaps |
+| [generative-content](../ai-tooling/generative-content.md) | — (L6 depends on us) | `ProcNode` + `NodeRegistry` for AI nodes; `GenContext` |
+| [population](../game-ai/population.md), [navigation](../game-ai/navigation.md) | — | Baked data only: district zoning and population profile keys in `CityLayout`; lane metadata via road splines |
+| [verification](../ai-tooling/verification.md) | — | Determinism and constraint tests; `procgen.*` agent commands for bots |
+
+**Interface requests**
+
+- `mer_terrain`: a source-tile write API (`TerrainSourceWriter`: write heights/weights/holes for a cell
+  region, with provenance) usable from cook processes, separate from the editor's `TerrainEditor`
+  brush API. This doc refers to it as `TerrainSource` (read) and the writer by that name.
+- `mer_math`: noise functions must offer a bit-exact deterministic mode (no FMA contraction,
+  fixed polynomial approximations) for cross-machine cooks.
+- `mer_memory`: add `MemTag::Procgen`.
+- `mer_editor_graph`: its `GraphModel` adapter for `ProcGraph` must support typed spatial previews (heightfield, mask, point
+  set) rendered in a viewport, not only node thumbnails.
+- `mer_asset_db`: `Provenance` needs a `Procedural {graph, graph_hash, seed, node, engine_version}` variant.
+
+## Performance budgets
+
+Offline numbers are on one cook-farm node (32 cores, 1 GPU) unless stated; runtime numbers on the
+console baseline.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Graph compile (validate types, build schedule), 500-node graph | ≤ 20 ms | 50 ms | `bench_compile` |
+| Macro terrain + erosion, 16 km² at 2 m, one node | ≤ 4 min | 10 min | cook metric |
+| Full P4 world (16 km²) terrain + biomes + roads, cook farm 16 nodes, cold cache | ≤ 10 min | 20 min | cook metric |
+| Flagship city (4 km² dense) roads + layout + building shells, 16 nodes, cold | ≤ 30 min | 60 min | cook metric |
+| Incremental regen after one parameter change in one district | ≤ 30 s | 90 s | cook metric (DDC warm) |
+| Editor live preview: 512 m tile, terrain stack, warm cache | ≤ 300 ms | 1 s | editor bench |
+| Editor live preview: one building from grammar | ≤ 50 ms | 150 ms | editor bench |
+| Runtime interior generation (apartment, 3 rooms) | ≤ 15 ms worker | 30 ms | `mer.procgen.runtime` span |
+| Runtime generation critical-path cost per tick | 0 ms (workers only) | 0.1 ms | sync-point span |
+| Runtime memory pool | ≤ 128 MB | 256 MB | `MemTag::Procgen` |
+| DDC hit rate on incremental cooks | ≥ 90% | 75% | DDC metrics |
+
+Engine context: README §2.5 sets a full flagship cook under 1 hour on the farm with a warm DDC;
+procgen stages must stay ≤ 40% of that (24 min) warm.
+
+## Open-source starting points
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `noise` (noise-rs) | latest stable (0.x) | 0 → 2 | Prototyping heightfield and mask nodes in v1 | Scalar, not SIMD; not guaranteed bit-exact across platforms | Replace with `mer_math` deterministic SIMD noise (interface request) by v2 |
+| `wfc` / `wave-function-collapse` crates | latest stable | 1 | Interior kit tiling in v1 | Single-threaded, no backtracking budget, weak constraint expressiveness, contradiction restarts | Fork for seeded streams and budgets; replace with in-house constraint solver + WFC hybrid in v2 because interiors need reachability and façade-matching constraints WFC alone can't express |
+| `geo`, `geo-booleanop`, `i_overlay` | latest stable | 1 | Polygon ops for districts, blocks and lots (offset, clip, union) | `f64` robustness edge cases; performance on 100k polygons | Wrap; add robust predicates (Shewchuk) and tile-parallel ops in-house where profiling shows need |
+| `straight_skeleton` (or port of CGAL algorithm) | latest stable | 1 → 2 | Lot subdivision and roof generation | Few mature Rust crates; robustness issues on degenerate polygons | Start with the best available crate behind our wrapper; replace with in-house robust implementation in v2 |
+| `petgraph` | latest stable | 0 | Graph DAG utilities, road graph algorithms (A*, components) | Generic, allocation-heavy for huge graphs | Keep for the node DAG; road graph moves to in-house DCEL |
+| `spade` | latest stable | 0 | Delaunay/constrained triangulation for masks and polygons | — | Keep |
+| `rayon` | — | Not used | — | Would bypass `mer_kernel` | Use kernel `Scope` instead (convention) |
+| Houdini (SideFX), CityEngine (Esri) | current | External/reference | Design reference (node graph UX, CGA grammar); optional artist import | Commercial; not shippable | Import via USD/Alembic in tools only; our graphs replace them for core world generation |
+| Papers: Müller 2006 (CGA), Chen 2008 (tensor fields), Mei 2007 (erosion), Gumin WFC | — | Reference | Algorithms | — | Implement in-house |
+
+Licences: MIT/Apache-2.0 for listed crates; verify `straight_skeleton` options at implementation
+time (avoid GPL ports of CGAL code).
+
+## Everything needed to be fully operational
+
+- **Node library** v1 (P4): 40 nodes across noise, erosion, masks, biomes, scatter, splines,
+  roads (highways + local streets), validation. v2 (P5) adds city layout, grammar, interiors,
+  dressing (another ~40 nodes).
+- **Graph editor** in [graph-tools](../editor/graph-tools.md) with spatial previews and parameter panels;
+  **region preview** and **bake** buttons in [world-editor](../editor/world-editor.md).
+- **Cook integration**: bake processors in the asset pipeline; proc DDC namespace; cook-farm
+  distribution of tiles.
+- **Content**: starter graphs (6 templates, see What to build), 3 building style kits (modern,
+  1920s brick, industrial) with grammars, interior kits for 6 room types, zoning legend presets.
+- **Test data**: seeded reference worlds `pg_valley_4km`, `pg_city_2km`, `pg_suburb_1km` with
+  approved golden hashes.
+- **Runtime**: `"procgen"` payload kind, runtime pool, restricted node set compiled into the client.
+- **Docs**: rustdoc; `AGENT.md`; "how to write a node" guide with determinism checklist.
+
+### Definition of done (v1 at P4, v2 at P5)
+
+- [ ] v1: P4 world terrain, biomes, rivers, roads and scatter generated by graphs, baked, cooked and streamed.
+- [ ] v1: bit-identical bake across 1 vs 16 cook nodes and across two OS platforms.
+- [ ] v1: overrides survive regeneration; orphan report works.
+- [ ] v2: P5 city (4 km²) blocks, lots, building shells and interiors generated; ≥ 95% of buildings pass all `ProcConstraint`s without manual fixes.
+- [ ] v2: runtime interiors generate within budget and identically on client and server.
+- [ ] All 20 "What to build" items exist (AI nodes may be registered by `mer_genai` later).
+- [ ] Agent surface registered and covered by contract tests.
+- [ ] Perf budgets at hard-limit level.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Each node: param validation, pin types, edge cases (empty input, degenerate polygons) | Every registered node has ≥ 5 unit tests; coverage ≥ 85% |
+| Property | Tiled vs whole-domain evaluation: run a graph tiled (512 m) and untiled on a 2 km domain | Bit-identical outputs for tiled nodes |
+| Property | Seed stability: adding an unrelated node does not change other nodes' outputs | Zero diffs |
+| Property | Random lots: grammar output stays inside lot, no overlapping kit pieces, openings match façade | Zero violations in 10k lots |
+| Property | Interiors: all rooms reachable from entrances; door count matches façade openings | 100% over 10k generated buildings |
+| Determinism | Bake reference worlds on 1 vs 16 machines, Linux vs Windows | Bit-identical source assets (golden hashes) |
+| Determinism | Runtime interior: client vs server generation for 1,000 buildings | Identical placement hashes |
+| Golden | Top-down render of reference worlds (height, biomes, roads) | Perceptual diff ≤ 0.5%; hash change needs human approval |
+| Integration | Bake → cook → stream → drive bot on `pg_city_2km` | No validation errors; streaming budgets met |
+| Perf | Budgets table | Hard limits block merge; > 10% regression on cook metrics blocks merge |
+| Fuzz | Graph asset deserialisation, grammar expression parser, random graph wiring | 1 CPU-hour per night, zero panics |
+
+## Implementing with AI
+
+Procgen is unusually well suited to agents: nodes are small pure functions with crisp
+contracts. The risk is determinism drift and seams, so the gates do most of the reviewing.
+
+### Task slicing (in order)
+
+1. **API skeleton** and graph asset format. Gate: compile; round-trip RON tests.
+2. **Graph compiler**: type checking, cycle detection, mode checks, halo propagation. Gate: unit tests; fuzz random wiring.
+3. **Tiled evaluator** with kernel jobs and in-memory memoisation. Gate: tiled-vs-whole property test with three toy nodes.
+4. **Proc DDC** on the asset pipeline's DDC. Gate: cache hit and invalidation tests.
+5. **Node batches**, one agent per batch, each with its own tests: (a) noise and masks, (b) erosion (CPU reference first, then GPU), (c) hydrology and biomes, (d) scatter, (e) splines and highways, (f) tensor-field streets.
+6. **Bake pipeline**, provenance, overrides and orphan reports. Gate: override survival test.
+7. **P4 reference world graph** (content task) and golden hashes.
+8. **City layout** (DCEL, blocks, lots, zoning). Gate: lot property tests.
+9. **Grammar interpreter** and the three style kits. Gate: lot/grammar property tests.
+10. **Interiors** (room packing + WFC). Gate: reachability property test.
+11. **Runtime payload kind** and restricted node set. Gate: client/server determinism, runtime budget.
+12. **Agent surface** and editor previews (editor parts as world-editor/graph-tools tasks).
+
+### Context to give agents
+
+- This doc; `ProcNode` trait and `GenContext` rules verbatim; `mer_math` `Rng`/noise APIs;
+  terrain source-tile and spline APIs; for node tasks, the relevant paper summary from the
+  knowledge index; for city tasks, the `CityLayout` schema.
+
+### Invariants to put in every prompt
+
+1. A node is a pure function of inputs, params and `GenContext`; it reads nothing else.
+2. Random numbers come only from `GenContext::rng(node_id)`; never share a stream between nodes.
+3. Tiled nodes produce identical results over any tiling that respects their halo.
+4. No `HashMap`/`HashSet` iteration, unordered parallel reductions or wall-clock in node code.
+5. Every output element has a stable ID derived from node, tile and deterministic local order.
+6. Runtime graphs use only `runtime_allowed` nodes and respect `budget_us`.
+7. Every baked asset records `Provenance::Procedural`.
+
+### Known traps for agents
+
+- Using `f32` accumulation in parallel reductions (order-dependent results); use fixed tile order or integer accumulation.
+- Forgetting halos, producing seams that only appear at tile boundaries; the tiled-vs-whole test catches this, never disable it.
+- Changing a node's output format without bumping `@version` (stale DDC entries silently reused).
+- Grammars that recurse without a depth bound (stack overflow on large lots); enforce a depth limit of 64.
+- "Fixing" WFC contradictions by unbounded restarts; budgets must fail with a finding instead.
+- Generating content that passes constraints but is ugly; golden renders need human approval on change.
+
+### Human review required
+
+- Golden hash changes for reference worlds, new node categories, any change to seeding or stable-ID
+  rules, runtime budgets, and AI-node acceptance policy.
+
+## Agent surface
+
+Registered under `procgen.`. Bake and override commands require `world.write`.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `procgen.nodes` | `{category?}` | `[NodeDesc]` with param JSON Schemas | None |
+| `procgen.graph_get` | `{graph}` | Graph JSON | None |
+| `procgen.graph_validate` | `{graph JSON}` | `{ok, errors: [{node, pin, message}]}` | None |
+| `procgen.graph_set_param` | `{graph, param, value}` | `{ok, new_hash}` | Edits graph asset |
+| `procgen.preview` | `{graph, outputs, bounds, seed, resolution_m}` | `{eval_id}`; then images/stats via `procgen.result` | Runs evaluation in session cache |
+| `procgen.result` | `{eval_id}` | `{status, stats, findings, artifact_refs}` | None |
+| `procgen.bake` | `{graph, bounds?, seed}` | `{cook_request_id, changed_assets}` | Writes source assets |
+| `procgen.findings` | `{graph, bounds?}` | `[{constraint, pos, severity, element_id}]` | None |
+| `procgen.explain` | `{element_id}` | `{node, tile, seed, params, upstream}` | None |
+| `procgen.override` | `{element_id, op, value?}` | `{ok}` | Writes override patch |
+| `procgen.orphans` | `{graph}` | `[{element_id, suggested_match}]` | None |
+
+Invariants exposed via `procgen.invariants`: the seven invariants above.
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P4 | Graph runtime, tiled evaluator, proc DDC, terrain/erosion/biome/scatter/road nodes, bake + overrides | P5 needs dense cities and interiors |
+| v2 | P5–P6 | City layout, shape grammars, interiors (constraint + WFC), dressing, runtime interiors, GPU erosion with CPU reference, AI nodes from `mer_genai` | Flagship needs 200 km² regions with distinct cultures/eras; cook time over budget |
+| v3 | P7 | Learned layout priors (trained on approved districts) as nodes, natural-language graph authoring via agents ("add a waterfront district with 1960s housing"), interactive whole-world regeneration under 10 min, persistent-world runtime generation for online content updates | — (10-year target) |
+
+10-year notes: most world content will be generated by agents directing graphs; keep every node
+explainable (`procgen.explain`) and every output traceable, so humans can audit what an agent
+changed and why.
+
+## Risks and open questions
+
+- **Cross-platform float determinism** (Linux/Windows, CPU vendors, GPU nodes). Mitigation: bit-exact
+  CPU references, deterministic noise mode, cook-farm platform pinning for goldens.
+- **Generated sameness** (cities look repetitive). Mitigation: style kits, era/zoning variety,
+  hand-authored landmark overrides, art-direction review of golden renders.
+- **Override fragility** when upstream changes renumber outputs. Mitigation: position-sorted local
+  indices, orphan suggestions, lock regions before large upstream edits.
+- **Interior generation quality** for story-critical locations. Mitigation: hand-authored
+  interiors as level instances for missions; generation only for ambient buildings.
+- **Cook-farm cost** for erosion at flagship scale. Mitigation: coarse-to-fine erosion, DDC sharing, regional bakes.
+- **Open question**: should runtime generation also run on servers for online interiors, or should servers stream baked interiors? Lean: run on both, verified identical by test.
+- **Proposed: a shared `mer_geom2d` robust computational-geometry crate** (polygons, DCEL, straight skeleton, triangulation) at L0/L1, also useful for navigation and world-editor tools. Not in the module list; until accepted it lives inside `mer_procgen`.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| PROCGEN-D1 | Pure-function nodes with lazy, memoised, tiled evaluation | Parallel, cacheable, incremental, testable by agents | Imperative scripts (no caching, hard to verify) |
+| PROCGEN-D2 | Seed streams per (node, tile) via stream splitting | Local changes do not reshuffle the world | One global RNG (any change reshuffles everything) |
+| PROCGEN-D3 | Halos declared per node | Seamless tiles without global passes | Overlap-and-blend seams (visible artefacts) |
+| PROCGEN-D4 | Bake to ordinary source assets | Streaming, editing and cooking treat generated and hand-made content the same | Runtime-only generation (unpredictable cost, hard QA) |
+| PROCGEN-D5 | CGA-style grammar for buildings, constraint solver + WFC for interiors | Grammars suit façades; interiors need reachability that WFC alone cannot guarantee | WFC everywhere; ML-only buildings (uncontrollable) |
+| PROCGEN-D6 | AI nodes registered from L6 via `ProcNode`, offline-only by default | Keeps layering; generative output always passes conformance before baking | Direct model calls from procgen (layer violation, nondeterminism at runtime) |
+| PROCGEN-D7 | Stable output IDs plus override patches | Art direction survives regeneration | Manual edits to baked assets (lost on regen) |

@@ -1,0 +1,657 @@
+# Platform (`mer_platform`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Grok 4.7 Extra High |
+| Drafted by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Grok 4.7 Extra High |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | core |
+| Layer | L0 Foundation |
+| Crate(s) | `mer_platform` (public API + desktop backends), `mer_platform_<console>` private backend crates (NDA repos), `mer_platform_crash` (out-of-process crash handler binary) |
+| Depends on | [memory](memory.md), [math](math.md) |
+| Used by | [runtime-kernel](runtime-kernel.md) (threads, timers, OS pump), [rhi](../rendering/rhi.md) (surfaces), [input](../gameplay/input.md) (raw input, haptics), [io-streaming](../assets/io-streaming.md) (file primitives), [scripting](../gameplay/scripting.md) (dynamic libraries), [diagnostics](diagnostics.md) (crash hooks), [audio-engine](../audio/audio-engine.md) (device notifications), editor and apps |
+| Phase first needed | P1 (v1 desktop), raw high-poll by P3, first console by P5, v3 all platforms by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+`mer_platform` is the only place in Meridian that talks to the operating system (graphics APIs
+aside, which belong to [rhi](../rendering/rhi.md)). It gives the rest of the engine one portable
+interface for windows and swapchain surfaces, raw input devices, high-resolution time, threads and
+core topology, file system primitives, dynamic library loading, crash capture, and power/thermal
+state, across Windows, Linux (including Steam Deck-class handhelds), macOS and console backends.
+
+Responsiveness starts here. Warzone-class input latency needs raw mouse input at 1–8 kHz polling
+with per-event hardware-close timestamps, gamepad reads off the main thread, and no OS message
+queue stalls. GTA-scale streaming needs file primitives that go straight to the fastest OS paths.
+Agents need the platform layer to be boring and identical everywhere, so everything above it can
+be tested headless on Linux CI.
+
+**In scope**
+
+- `Platform` singleton: init/shutdown, OS event pump, capability queries, app lifecycle (focus, suspend/resume on consoles and handhelds).
+- Windows: create/destroy, fullscreen modes (exclusive, borderless), DPI scaling, multi-monitor, cursor capture/confinement, IME and text input events, drag-and-drop.
+- `SurfaceHandle`: raw window/display handles for [rhi](../rendering/rhi.md) swapchain creation.
+- Raw input: keyboard (scan codes + key codes), mouse (raw deltas, high polling rate, absolute position), gamepads (XInput, DualSense/DualShock HID, Switch Pro, generic HID), touch and pen; `DeviceId` and hot-plug.
+- Haptics output (`HapticsCommand`): rumble, HD haptics, adaptive triggers, light bars.
+- High-resolution monotonic clock, precise sleep-until, timer resolution control.
+- Threads and topology primitives: create named threads with stack size, affinity, priority/QoS class; CPU topology (P/E cores, cache groups); FP environment setup hook.
+- File system primitives (`PlatformFs`): open/read/write with OS-native async handles (IOCP, io_uring, kqueue/dispatch), memory-mapped files, directory enumeration, file watching (for hot reload), user/save/cache directory locations.
+- Dynamic libraries (`DynLib`): load, symbol lookup, unload; shadow-copy loading so a DLL can be rebuilt while loaded.
+- Crash handling (`CrashHook`): signal/SEH handlers, minidump writing via an out-of-process handler, crash hooks registered by other modules.
+- Power and thermal state: battery, AC, thermal throttling level, OS game-mode hints.
+- OS memory notifications forwarded to [memory](memory.md).
+- Misc: clipboard, message boxes for fatal errors, OS locale, system accessibility settings (reduced motion, high contrast, text scale).
+
+**Out of scope (owned elsewhere)**
+
+- Action mapping, dead zones, aim assist, input timestamps per tick: [input](../gameplay/input.md) (consumes `RawInputEvent`).
+- IO scheduling, priorities, package format, decompression: [io-streaming](../assets/io-streaming.md) (built on `PlatformFs` async primitives).
+- Swapchain creation, present modes, GPU devices: [rhi](../rendering/rhi.md) (consumes `SurfaceHandle`).
+- Audio output devices and the audio thread: [audio-engine](../audio/audio-engine.md) (platform only forwards OS device-change notifications).
+- Job scheduling and worker threads: [runtime-kernel](runtime-kernel.md) (uses platform thread primitives).
+- Crash report upload and symbol server: [telemetry-liveops](../build-ops/telemetry-liveops.md); crash report content: [diagnostics](diagnostics.md) (`CrashReport`).
+- Sockets: [transport](../networking/transport.md).
+- Platform store, identity, achievements: [online-services](../networking/online-services.md); packaging: [packaging-deployment](../build-ops/packaging-deployment.md).
+
+## What to build
+
+1. **`Platform` core**: init with `PlatformDesc`, backend selection at compile time (`cfg(target_os)`, console features), capability report (`PlatformCaps`), lifecycle events (focus, suspend, resume, low-power, quit request).
+2. **Event pump**: `pump_events()` on the main thread drains OS messages into a lock-free `PlatformEvent` queue; never blocks; bounded time per call (stops after 2 ms and resumes next frame) to protect frame pacing.
+3. **Windows**: `Window` create/destroy/resize/move, modes (windowed, borderless fullscreen, exclusive fullscreen), DPI and scale-factor events, monitor enumeration with refresh rates and HDR capability, cursor visibility/confinement/relative mode, IME composition events, file drop, minimum frame latency hints.
+4. **`SurfaceHandle`**: raw display + window handles (`raw-window-handle` compatible) and console surface tokens; lifetime tied to the window with explicit invalidation events (surface lost on minimise/resume).
+5. **Raw input thread**: dedicated high-priority thread (on platforms where input arrives via OS messages, a hidden message-only window) that reads raw mouse/keyboard (Windows Raw Input with `RIDEV_INPUTSINK` buffering via `GetRawInputBuffer`; Linux evdev/libinput; macOS IOHID/GameController) and pushes timestamped `RawInputEvent`s into a ring.
+6. **Gamepads**: XInput and Windows.Gaming.Input on Windows, evdev/SDL-class mappings on Linux, GameController on macOS, HID drivers for DualSense (including adaptive triggers and HD haptics) and Switch Pro; gamepad state polled at up to 1 kHz on the input thread; mapping database for generic HID pads.
+7. **`DeviceId` registry**: stable IDs per device for the session, reconnect matching by serial/path, hot-plug events, per-player assignment hints for split-screen.
+8. **Haptics (`HapticsCommand`)**: rumble (dual motor), trigger rumble, HD haptics (audio-rate waveforms on DualSense), adaptive trigger effects (resistance, weapon, vibration), light bar/player LEDs; command queue consumed by the input thread.
+9. **Clock and timers**: `now_ns()` from the best monotonic source (QPC, `CLOCK_MONOTONIC_RAW`/`clock_gettime`, `mach_continuous_time`), calibrated so raw input timestamps and engine time share one timeline; `sleep_until(ns)` using high-resolution waitable timers on Windows and `clock_nanosleep` on Linux with spin finish.
+10. **Thread primitives**: `spawn_thread(desc)` with name, stack size, affinity mask, priority class (`RealTime`, `High`, `Normal`, `Low`) and QoS mapping (Windows MMCSS "Games"/"Pro Audio", macOS QoS classes, Linux `SCHED_FIFO` when permitted); `CpuTopology` with P/E core and L3 group detection.
+11. **`PlatformFs`**: file open/read/write/stat, async read submission (`submit_reads`) using IOCP/io_uring/dispatch IO with completion polling, unbuffered/direct IO flags, memory mapping, directory listing, atomic file replace (saves), well-known directories, file watching (ReadDirectoryChangesW, inotify, FSEvents) with debouncing.
+12. **`DynLib`**: load with shadow copy (copy to a temp path first so the original can be rebuilt), `symbol<T>` lookup, explicit unload with a "no live references" contract checked by [scripting](../gameplay/scripting.md), PDB/debug-info handling so debuggers and profilers resolve symbols after reload.
+13. **Crash handling (`CrashHook`)**: in-process handlers (SEH vectored handler, POSIX signals on an alternate stack, Mach exception ports) that hand off to an out-of-process handler (`mer_platform_crash`) which writes the minidump; `CrashHook` callbacks registered by other modules add annotations (current tick, map, last `BudgetReport`) via a pre-allocated buffer; hang detector watchdog thread.
+14. **Power and thermal**: battery/AC, thermal state (nominal, fair, serious, critical), OS game-mode and performance-mode hints, per-platform callbacks; feeds dynamic quality in [post-upscaling](../rendering/post-upscaling.md) and the frame cap.
+15. **System settings**: locale, reduced-motion, high-contrast, text scale, colour-blind OS filters (where exposed) for [ui-runtime](../gameplay/ui-runtime.md).
+16. **Headless backend**: no windows, synthetic input injection, deterministic fake clock option; used by servers, CI and agents.
+17. **Agent surface**: list windows/monitors/devices, inject raw input, simulate device hot-plug, focus loss, suspend/resume and thermal states; trigger test crashes in sandboxes.
+18. **Conformance suite**: one test suite run against every backend (desktop, headless, each console) so behaviour is identical.
+
+## How it works
+
+### Backend structure
+
+```text
+mer_platform (public API, portable types)
+ ├── backend/windows   Win32 + Raw Input + XInput/WGI + IOCP + SEH
+ ├── backend/linux     Wayland (X11 fallback) + evdev/libinput + io_uring (epoll fallback) + signals
+ ├── backend/macos     AppKit + IOHID/GameController + dispatch IO + Mach exceptions
+ ├── backend/headless  no windows, injected input, fake or real clock
+ └── backend/<console> in private crates mer_platform_<console>, same trait, NDA SDKs
+```
+
+Each backend implements one internal `Backend` trait; the public `Platform` type dispatches
+statically (one backend per build target, no dynamic dispatch on hot paths). Desktop v1 uses
+`winit` for windows and events behind this trait; input, timing, file IO and crash handling are
+in-house from the start because they are latency- or reliability-critical.
+
+### Threads owned by platform
+
+| Thread | Priority | Job |
+|---|---|---|
+| Main (owned by kernel, pumped here) | High | OS message pump for windows; must stay responsive |
+| Raw input | High / MMCSS "Games" | Raw mouse/keyboard/gamepad reads, timestamps, haptics output |
+| File watcher | Low | Debounced change notifications (dev builds only) |
+| Crash watchdog | Low | Hang detection (main thread heartbeat) |
+| Out-of-process crash handler | Separate process | Writes minidumps when the game crashes |
+
+These are the platform exceptions to the "all parallel work is kernel jobs" rule (README §8.2).
+
+### Input path and timestamps
+
+```mermaid
+sequenceDiagram
+    participant HW as Mouse / pad (1-8 kHz)
+    participant OS as OS driver
+    participant IT as Raw input thread
+    participant RB as RawInputEvent ring (SPSC)
+    participant IN as mer_input (InputSample phase)
+    HW->>OS: report
+    OS->>IT: raw event (WM_INPUT buffer / evdev / IOHID)
+    IT->>IT: timestamp = OS event time mapped to engine clock
+    IT->>RB: push RawInputEvent {device, kind, value, t_ns}
+    IN->>RB: drain all events up to sample deadline
+    IN->>IN: build InputFrame with sub-tick timestamps
+```
+
+- **Timestamps**: where the OS provides an event time (evdev `input_event.time`, IOHID
+  timestamps), it is converted to the engine clock; on Windows Raw Input (no per-event timestamp)
+  the input thread stamps at read time with `QueryPerformanceCounter`, reading in a tight
+  `GetRawInputBuffer` loop woken by `MsgWaitForMultipleObjects`, which keeps error under ~0.1 ms.
+- **Ring**: single-producer single-consumer ring of 16,384 events (enough for 2 s of 8 kHz mouse
+  input); on overflow the oldest motion events are coalesced, never button events.
+- **Why a dedicated thread**: if the main thread is busy for 5 ms, a main-thread-only design either
+  loses sub-frame ordering or delays input by a frame. The input thread keeps sample times true so
+  [input](../gameplay/input.md) and netcode can place shots at the correct sub-tick time.
+- **Gamepads** are polled (XInput, HID reports) at the device's rate up to 1 kHz on the same thread;
+  state changes become events.
+
+### Clock
+
+`now_ns()` returns nanoseconds on one monotonic timeline shared by input timestamps, the kernel's
+`EngineTime`, latency markers and audio clock correlation. On Windows QPC frequency is read once;
+on Linux `CLOCK_MONOTONIC` is used (not `_RAW`, which is slower via vDSO on some kernels; drift vs
+`_RAW` is irrelevant at frame scales). `sleep_until` uses a hybrid strategy: OS high-resolution
+timer to ~0.5 ms before the deadline, then spin with `pause`/`yield` instructions. The kernel's
+pacer and server tick loop depend on this for their jitter budgets.
+
+### File system primitives
+
+`PlatformFs` exposes two levels:
+
+1. **Simple blocking API** for tools, config and saves (never called on the main thread or from
+   `Tick` systems; a debug check asserts this).
+2. **Async submission API** used by [io-streaming](../assets/io-streaming.md): `submit_reads(&[ReadOp])`
+   queues reads into the OS queue (io_uring SQEs, IOCP overlapped reads, dispatch IO) and
+   `poll_completions(&mut Vec<Completion>)` drains results without blocking. Buffers are provided
+   by the caller (pinned, page-aligned for unbuffered IO). Priorities, deadlines and decompression are
+   above this layer. GPU-direct paths (DirectStorage-class) are exposed as an optional capability
+   (`PlatformCaps::gpu_direct_io`) with a handle io-streaming passes to [rhi](../rendering/rhi.md).
+
+Saves use atomic replace (write temp, fsync, rename / `ReplaceFileW`) so a crash never corrupts a save.
+
+### Dynamic libraries and hot reload
+
+`DynLib::load_shadowed(path)` copies the library (and its PDB on Windows, with the PDB path in the
+binary patched or the copy named uniquely) into `cache/hot/<n>/`, then loads the copy. The build
+can overwrite the original while the copy is loaded. [scripting](../gameplay/scripting.md) owns the
+reload protocol (snapshot state, unload, load, restore); platform guarantees that `unload` happens
+only when the `DynLib` value and every `Symbol` borrowed from it are dropped (enforced by lifetimes).
+
+### Crash handling
+
+```text
+ game process                                     crash handler process (mer_platform_crash)
+ ┌──────────────────────────────────────┐        ┌────────────────────────────────────┐
+ │ SEH / signal / Mach handler          │  pipe  │ waits on shared event               │
+ │  1. write annotations from CrashHooks│ ─────► │ 2. suspends game, writes minidump   │
+ │     into preallocated 64 KB buffer   │        │ 3. writes annotations + log tail    │
+ │  3. wait (≤ 10 s) then terminate     │        │ 4. hands file to telemetry uploader │
+ └──────────────────────────────────────┘        └────────────────────────────────────┘
+```
+
+- Out-of-process dumping (Crashpad/Breakpad design) is robust when the crashing process's heap is
+  corrupted. The in-process part does no allocation and takes no locks.
+- `CrashHook`s are registered at startup and write into a pre-sized annotation buffer; they must be
+  async-signal-safe (plain copies of pre-formatted data). [diagnostics](diagnostics.md) uses this to
+  attach the last log lines, current tick and memory report; it owns `CrashReport` assembly.
+- A watchdog thread checks the main thread heartbeat (updated each frame by the kernel); no
+  heartbeat for 10 s (configurable) produces a hang dump without killing the process.
+
+### Power and thermal
+
+Backends poll or subscribe to OS power/thermal state (Windows power notifications, Linux
+`/sys/class/power_supply` and thermal zones, macOS `ProcessInfo.thermalState`, console SDK
+callbacks) and publish `PlatformEvent::Power`/`Thermal`. The engine reacts above this layer:
+frame cap and dynamic resolution lower on `Serious`, background streaming throttles on battery.
+
+## Public API sketch
+
+Signatures only; bodies omitted. Names here are canonical for the rest of the engine.
+
+```rust
+// ---------- Platform ----------
+pub struct Platform { /* backend state */ }
+
+pub struct PlatformDesc {
+    pub app_name: &'static str,
+    pub headless: bool,
+    pub crash_handler: CrashHandlerMode,   // OutOfProcess, InProcess, Disabled
+    pub raw_input: bool,                   // false for servers
+}
+
+impl Platform {
+    pub fn init(desc: PlatformDesc) -> Result<Platform, PlatformError>;
+    pub fn caps(&self) -> &PlatformCaps;
+    /// Main thread only. Bounded: returns after at most `budget` even if events remain.
+    pub fn pump_events(&mut self, budget: Duration, out: &mut Vec<PlatformEvent>);
+    pub fn now_ns(&self) -> u64;
+    pub fn sleep_until(&self, deadline_ns: u64);
+    pub fn cpu_topology(&self) -> &CpuTopology;
+    pub fn spawn_thread(&self, desc: ThreadDesc, f: impl FnOnce() + Send + 'static) -> Result<ThreadHandle, PlatformError>;
+    pub fn set_current_thread_affinity(&self, mask: CoreMask) -> Result<(), PlatformError>;
+    pub fn fs(&self) -> &PlatformFs;
+    pub fn input(&self) -> &RawInput;
+    pub fn create_window(&mut self, desc: WindowDesc) -> Result<Window, PlatformError>;
+    pub fn monitors(&self) -> Vec<MonitorInfo>;
+    pub fn power_state(&self) -> PowerState;
+    pub fn system_settings(&self) -> SystemSettings;
+    pub fn register_crash_hook(&self, hook: CrashHook) -> CrashHookId;
+    pub fn heartbeat(&self);                // called by the kernel each frame
+}
+
+pub struct PlatformCaps {
+    pub os: OsKind, pub os_version: String,
+    pub raw_mouse: bool, pub max_mouse_poll_hz: u32,
+    pub async_io: AsyncIoKind,             // IoUring, Iocp, Dispatch, Epoll, Console
+    pub gpu_direct_io: bool,
+    pub large_pages: bool,
+    pub hdr_display: bool, pub vrr_display: bool,
+    pub haptics: HapticsCaps,
+}
+
+pub enum PlatformEvent {
+    Window { window: WindowId, event: WindowEvent },
+    DeviceAdded(DeviceInfo), DeviceRemoved(DeviceId),
+    Lifecycle(LifecycleEvent),             // FocusGained, FocusLost, Suspend, Resume, QuitRequested
+    Power(PowerState), Thermal(ThermalState),
+    Memory(OsMemorySignal),                // forwarded to MemorySystem::os_signal by the kernel
+    FileChanged { path: PathBuf, kind: FileChangeKind },
+    Text { window: WindowId, text: SmallString },   // IME / text input
+}
+
+// ---------- Windows and surfaces ----------
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct WindowId(u32);
+
+pub struct WindowDesc {
+    pub title: String, pub size: UVec2, pub mode: WindowMode,
+    pub resizable: bool, pub monitor: Option<MonitorId>,
+}
+pub enum WindowMode { Windowed, BorderlessFullscreen, ExclusiveFullscreen { refresh_mhz: u32 } }
+
+pub struct Window { /* id, backend handle */ }
+
+impl Window {
+    pub fn id(&self) -> WindowId;
+    pub fn surface(&self) -> SurfaceHandle;
+    pub fn inner_size(&self) -> UVec2;            // physical pixels
+    pub fn scale_factor(&self) -> f32;
+    pub fn set_mode(&mut self, mode: WindowMode) -> Result<(), PlatformError>;
+    pub fn set_cursor(&mut self, mode: CursorMode);  // Visible, Hidden, Confined, Relative
+    pub fn set_title(&mut self, title: &str);
+    pub fn set_ime_allowed(&mut self, allowed: bool);
+}
+
+/// Raw handles for swapchain creation. Invalid after `WindowEvent::SurfaceLost`.
+#[derive(Clone, Copy, Debug)]
+pub struct SurfaceHandle { /* raw display handle, raw window handle, generation */ }
+impl SurfaceHandle {
+    pub fn raw_display(&self) -> RawDisplayHandle;
+    pub fn raw_window(&self) -> RawWindowHandle;
+    pub fn generation(&self) -> u32;
+}
+
+// ---------- Raw input ----------
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct DeviceId(u32);
+
+#[derive(Clone, Copy, Debug)]
+pub struct RawInputEvent {
+    pub device: DeviceId,
+    pub t_ns: u64,                   // engine clock timeline
+    pub kind: RawInputKind,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum RawInputKind {
+    Key { scan: ScanCode, key: KeyCode, pressed: bool, repeat: bool },
+    MouseMove { dx: i32, dy: i32 },               // raw counts, no OS acceleration
+    MouseButton { button: MouseButton, pressed: bool },
+    MouseWheel { dx: f32, dy: f32 },
+    PadButton { button: PadButton, pressed: bool },
+    PadAxis { axis: PadAxis, value: f32 },        // raw, no dead zone applied
+    PadMotion { gyro: Vec3, accel: Vec3 },
+    Touch { id: u32, phase: TouchPhase, pos: Vec2, pressure: f32 },
+}
+
+pub struct RawInput { /* ring consumer, device registry */ }
+impl RawInput {
+    /// Drains events with t_ns <= deadline into `out`, in timestamp order.
+    pub fn drain_until(&self, deadline_ns: u64, out: &mut Vec<RawInputEvent>);
+    pub fn devices(&self) -> Vec<DeviceInfo>;
+    pub fn send_haptics(&self, device: DeviceId, cmd: HapticsCommand) -> Result<(), PlatformError>;
+    /// Headless/test only.
+    pub fn inject(&self, events: &[RawInputEvent]);
+}
+
+#[derive(Clone, Debug)]
+pub enum HapticsCommand {
+    Rumble { low: f32, high: f32, duration_ms: u32 },
+    TriggerRumble { left: f32, right: f32, duration_ms: u32 },
+    AdaptiveTrigger { trigger: Trigger, effect: TriggerEffect },   // Off, Resistance, Weapon, Vibration
+    HdWaveform { samples: Arc<[i8]>, sample_rate: u32 },
+    LightBar { rgb: [u8; 3] },
+    Stop,
+}
+
+// ---------- Threads ----------
+pub struct ThreadDesc { pub name: &'static str, pub stack_bytes: usize, pub priority: ThreadPriority, pub affinity: Option<CoreMask> }
+pub enum ThreadPriority { RealTime, High, Normal, Low }
+pub struct CpuTopology { pub cores: Vec<CoreInfo>, pub l3_groups: Vec<CoreMask> }
+pub struct CoreInfo { pub id: u16, pub kind: CoreKind, pub smt_sibling: Option<u16> }  // Performance, Efficiency
+
+// ---------- File system ----------
+pub struct PlatformFs { /* async queue, watchers */ }
+
+impl PlatformFs {
+    pub fn open(&self, path: &Path, mode: OpenMode) -> Result<FileHandle, PlatformError>;
+    pub fn read_at(&self, f: &FileHandle, offset: u64, buf: &mut [u8]) -> Result<usize, PlatformError>;
+    pub fn write_atomic(&self, path: &Path, data: &[u8]) -> Result<(), PlatformError>;
+    pub fn map(&self, f: &FileHandle) -> Result<MappedFile, PlatformError>;
+    pub fn submit_reads(&self, ops: &[ReadOp]) -> Result<(), PlatformError>;
+    pub fn poll_completions(&self, out: &mut Vec<Completion>);
+    pub fn watch(&self, dir: &Path, recursive: bool) -> Result<WatchId, PlatformError>;
+    pub fn known_dir(&self, dir: KnownDir) -> PathBuf;   // Saves, Cache, Config, Logs, Temp
+}
+
+pub struct ReadOp { pub file: FileId, pub offset: u64, pub len: u32, pub buf: IoBuffer, pub user: u64 }
+pub struct Completion { pub user: u64, pub result: Result<u32, IoErrorKind> }
+
+// ---------- Dynamic libraries ----------
+pub struct DynLib { /* handle, shadow path */ }
+impl DynLib {
+    pub fn load_shadowed(path: &Path) -> Result<DynLib, PlatformError>;
+    /// The symbol borrows the library; unload is impossible while any Symbol is alive.
+    pub unsafe fn symbol<'l, T: Copy>(&'l self, name: &CStr) -> Result<Symbol<'l, T>, PlatformError>;
+    pub fn unload(self) -> Result<(), PlatformError>;
+}
+
+// ---------- Crash hooks ----------
+/// Called from the crash handler context: must be async-signal-safe (no alloc, no locks).
+pub struct CrashHook { pub name: &'static str, pub write: fn(&mut CrashAnnotationWriter) }
+pub struct CrashAnnotationWriter { /* preallocated buffer cursor */ }
+impl CrashAnnotationWriter { pub fn put(&mut self, key: &str, value: &[u8]); }
+
+// ---------- Errors ----------
+#[derive(thiserror::Error, Debug)]
+pub enum PlatformError {
+    #[error("platform feature unsupported on this backend: {0}")]
+    Unsupported(&'static str),
+    #[error("window creation failed: {0}")]
+    Window(String),
+    #[error("io error on {path:?}: {kind:?}")]
+    Io { path: Option<PathBuf>, kind: IoErrorKind },
+    #[error("device {0:?} disconnected")]
+    DeviceGone(DeviceId),
+    #[error("dynamic library error: {0}")]
+    DynLib(String),
+    #[error("os error {code}: {message}")]
+    Os { code: i32, message: String },
+}
+```
+
+## Data formats and schemas
+
+Platform keeps almost no authored content. What it does persist is small, versioned, and boring on purpose.
+
+- **HID map** (`.mmap`, RON, cooked to a sorted table): `{vid, pid, name, buttons: [PadButton], axes: [{axis, min, max, invert}]}`. Generic pads hit this table; first-party pads (XInput, DualSense, Switch Pro) do not. Agents edit the RON; the cooked table is what the input thread binary-searches.
+- **Crash annotation buffer** (in the game process, 64 KB, preallocated): packed `{key_len u8, key, value_len u16, value}` records, no pointers. The out-of-process handler copies it next to the minidump. [diagnostics](diagnostics.md) owns the `CrashReport` JSON; we only own the bytes and the dump file.
+- **Minidump directory** `crashes/<session_id_hex>/`: `crash.dmp` (ours), `annotations.bin` (the buffer), then whatever diagnostics and rhi drop beside it. Upload is [telemetry-liveops](../build-ops/telemetry-liveops.md).
+- **Headless clock script** (tests only, RON): `{start_ns, steps: [{advance_ns, events: [RawInputEvent]}]}`. When `PlatformDesc::headless` and the fake clock are on, `now_ns` and `pump_events` follow the script and nothing else.
+- **Known-dir layout**: `Saves`, `Cache`, `Config`, `Logs`, `Temp` resolved per OS (Windows Known Folders, XDG, macOS Library). Saves go through `write_atomic` only.
+
+**CVars** (prefix `plat.`). Registering them needs [reflection](reflection.md); that edge is an interface request below, same shape as the kernel's.
+
+| CVar | Default | Notes |
+|---|---|---|
+| `plat.pump_budget_ms` | 2.0 | `pump_events` returns after this even if the OS queue is not empty |
+| `plat.input_ring` | 16384 | Events. Motion coalesces on overflow; buttons never do |
+| `plat.sleep_spin_us` | 500 | Spin window at the end of `sleep_until` |
+| `plat.mouse_raw` | true | OS acceleration off. Input's `input.mouse_raw` does not replace this |
+| `plat.crash_handler` | `out_of_process` | `in_process` only for debuggers; `off` in some CI jobs |
+| `plat.watch_files` | true in dev, false in shipping | File-watcher thread |
+| `plat.game_mode` | true | OS game-mode / efficiency hints |
+| `plat.fake_clock` | false | Headless tests force it on |
+
+No network messages. Datagram bytes, if the transport request below is accepted, are opaque buffers. This crate does not define a packet format.
+
+## Integration points
+
+| Module | Platform consumes | Platform provides |
+|---|---|---|
+| [memory](memory.md) | `MemTag::Platform`, `MemoryBudget` | `PlatformEvent::Memory` (`OsMemorySignal`) for `MemorySystem::os_signal` |
+| [math](math.md) | `Vec2`, `Vec3` | — |
+| [runtime-kernel](runtime-kernel.md) | — (kernel depends on us) | `now_ns`, `sleep_until`, `cpu_topology`, `spawn_thread`, `pump_events`, `heartbeat` |
+| [diagnostics](diagnostics.md) | — (they depend on us for the hook) | `CrashHook`, the 64 KB annotation buffer, minidump file |
+| [reflection](reflection.md) | `CVar<T>` once the edge below is accepted | `PlatformCaps`, `PowerState`, `SystemSettings` as reflected snapshots |
+| [rhi](../rendering/rhi.md) | — | `SurfaceHandle`, resize / HDR / surface-lost events, `CrashHook` slot for GPU notes |
+| [input](../gameplay/input.md) | — | `RawInputEvent` (timestamped), `DeviceId`, `HapticsCommand`, focus events |
+| [io-streaming](../assets/io-streaming.md) | — | `PlatformFs` open, `submit_reads`, `poll_completions`, direct-IO flags, `gpu_direct_io` cap |
+| [scripting](../gameplay/scripting.md) | — | `DynLib::load_shadowed` / `unload`, debounced `FileChanged` |
+| [audio-engine](../audio/audio-engine.md) | — | Device-change events today; `AudioDevice` if the request below is accepted |
+| [transport](../networking/transport.md) | — | Nothing yet. `NetSubmit` is the request below, not a protocol |
+| [ui-runtime](../gameplay/ui-runtime.md) | — | `SystemSettings` (locale, reduced motion, text scale, high contrast) |
+| [post-upscaling](../rendering/post-upscaling.md) | — | `PowerState` and `ThermalState` for the frame cap and dynamic resolution |
+| [editor-shell](../editor/editor-shell.md) | — | Multi-window, DPI, file drop, IME |
+| [telemetry-liveops](../build-ops/telemetry-liveops.md) | — | Minidump path. They upload it |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` under `tools` | `plat.*` commands |
+
+**Interface requests**
+
+- **Kernel → platform (peer L0)**: [runtime-kernel](runtime-kernel.md) already asked for this edge. Accepted. Platform does not depend on the kernel, so there is no cycle. `PumpOs` is `pump_events`.
+- **Diagnostics → platform (peer L0)**: [diagnostics](diagnostics.md) asked to call `CrashHook`. Accepted. We store opaque bytes; we do not depend on diagnostics.
+- **Platform → reflection (peer L0)**: `#[cvar]` lives in `mer_reflect`. Same request the kernel made. Reflection does not depend on us.
+- **Input**: `RawInputEvent.t_ns` is the engine clock (`now_ns`), which the kernel's `TickClock` also reads, so no second conversion is required. `RawInputKind::PadMotion` is the gyro and accelerometer sample they asked for.
+- **Audio output** (not in brief §8's owned list): [audio-engine](../audio/audio-engine.md) needs enumerate / open / callback / hot-plug, plus a real-time priority (`ThreadPriority::RealTime` mapped to MMCSS "Pro Audio", Linux `SCHED_FIFO` via rtkit when permitted, macOS time-constraint threads). Accepted shape, implemented beside the existing thread API, not inside the mixer:
+
+```rust
+pub struct AudioDeviceInfo { pub name: String, pub sample_rate: u32, pub channels: u16 }
+pub struct AudioDeviceDesc { pub sample_rate: u32, pub buffer_frames: u32, pub channels: u16 }
+pub struct AudioDevice { /* backend voice */ }
+impl Platform {
+    pub fn audio_devices(&self) -> Vec<AudioDeviceInfo>;
+    pub fn open_audio(&self, desc: AudioDeviceDesc, cb: AudioCallback) -> Result<AudioDevice, PlatformError>;
+}
+/// Invoked on the audio RT thread. `out` is interleaved f32. Must not allocate or lock.
+pub type AudioCallback = Box<dyn FnMut(&mut [f32]) + Send>;
+```
+
+- **Batched datagrams** (transport asked for UDP submission inside this crate): accepted only as an OS primitive. `Connection`, reliability, and encryption stay in [transport](../networking/transport.md). v1 of that primitive is P3, with io_uring / IOCP / RIO.
+
+```rust
+pub struct SocketId(pub u32);
+pub struct DatagramOp { pub socket: SocketId, pub addr: std::net::SocketAddr, pub buf: IoBuffer, pub user: u64 }
+impl Platform {
+    pub fn open_udp(&self, bind: SocketAddr) -> Result<SocketId, PlatformError>;
+    pub fn submit_datagrams(&self, ops: &[DatagramOp]) -> Result<(), PlatformError>;
+    pub fn poll_datagrams(&self, out: &mut Vec<Completion>);
+}
+```
+
+- **`AgentSurface` below L6**: same `mer_agent_surface` + `tools` exception [engine-mcp](../ai-tooling/engine-mcp.md) already requested. No dependency on `mer_engine_mcp`.
+
+## Performance budgets
+
+Measured on the console-baseline reference (README §2.1) unless a row says otherwise. Benches live in `mer_platform/benches` and are CI gates on a fixed runner. The README frame is 16.6 ms at 60 fps and 8.3 ms at 120 fps; the OS pump must not be the thing that misses it.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| `pump_events`, empty queue | ≤ 0.02 ms | 0.05 ms | `bench_pump_idle` |
+| `pump_events` returns by its budget under a flooded queue | ≤ 2.0 ms | 2.5 ms | `bench_pump_flood` with `plat.pump_budget_ms = 2` |
+| `now_ns` | ≤ 20 ns | 50 ns | `bench_now` |
+| `sleep_until` jitter, 8.3 ms period, p99 | ≤ 0.15 ms | 0.40 ms | `bench_pacer` |
+| Raw-mouse timestamp error vs a loopback HID fixture (Windows) | ≤ 0.1 ms | 0.3 ms | lab fixture, not CI; CI uses the headless script |
+| Drain 1,024 input events | ≤ 15 µs | 40 µs | `bench_drain` |
+| `submit_reads` of 64 ops | ≤ 20 µs | 50 µs | `bench_io_submit` |
+| `poll_completions` of 64 | ≤ 10 µs | 30 µs | `bench_io_poll` |
+| Crash-hook writes into the 64 KB buffer | no alloc, ≤ 0.05 ms | 0.1 ms | `bench_crash_hook` in a fake signal context |
+| Shadow-load a 4 MB dylib | ≤ 50 ms | 150 ms | `bench_dylib` (part of the README < 2 s code-reload budget) |
+| Input-thread CPU at 8 kHz mouse | ≤ 1% of one core | 3% | Tracy `mer.platform.input` |
+| `MemTag::Platform` peak, shipping | ≤ 4 MB | 8 MB | budget report |
+
+Input-to-photon (≤ 25 ms competitive, README §2.3) is a kernel and rhi budget. Our contribution is the timestamp error row and a pump that cannot stall the main thread past 2 ms. A regression that pushes idle pump over 0.05 ms blocks merge.
+
+## Open-source starting points
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `winit` | 0.30.x (verify at implementation time) | 1 | Desktop window and event-loop bootstrap behind `Backend` | Pump is not budget-capped; raw input and timers are not its job; API churn | v1 only, and never for the input thread or the clock. Replace the window backend in-house when `bench_pump_flood` misses, or by P5 when console surfaces must share one trait without a desktop event loop. Why: P1 needs windows on three OSes; P3 needs a pump we can stop at 2 ms |
+| `raw-window-handle` | 0.6.x | 0 | `SurfaceHandle` interchange with rhi | None | Keep |
+| `windows` | latest stable | 0 | Win32, Raw Input, XInput, IOCP | Large crate; compile time | Keep, features trimmed |
+| `rustix` | latest stable | 0 | Linux syscalls (evdev, timerfd, io_uring setup) | No hybrid-core topology | Keep. Topology parsing is ours |
+| `libc` | latest stable | 0 | What rustix does not cover | Unsafe | Keep inside backends |
+| `objc2` | latest stable | 0 | AppKit, IOHID, dispatch | — | Keep |
+| `libloading` | latest stable | 0 | `dlopen` / `LoadLibrary` under `DynLib` | No shadow copy | Keep. Shadow path is ours |
+| `gilrs` | latest stable | 0 | Mapping-table reference for generic HID, not the runtime | Weak adaptive-trigger and gyro support | Do not link it in the game. Ship our `.mmap` instead |
+| `minidump-writer` (Rust) | latest stable | 1 | v1 out-of-process minidump on desktop | Not a console SDK | Crashpad (BSD-3-Clause, C++) is the design reference, not a link dependency. Consoles use the platform SDK writer inside `mer_platform_<console>`. Why: an in-process `dbghelp` call dies with a corrupted heap |
+| `notify` | latest stable | 1 | Dev file watching on day one | Debounce and the watcher thread are easy to get wrong | Replace with ReadDirectoryChangesW / inotify / FSEvents directly by v2. Shipping builds do not watch |
+| `socket2` | latest stable | 0 | Socket options only, inside `open_udp` | Not a protocol stack | Keep if `NetSubmit` lands. Transport must not open sockets itself |
+| `io-uring` (Rust crate) | latest stable | 1 | Linux submission for files and, later, datagrams | Unsafe, kernel-version skew | Wrap in the Linux backend. Epoll fallback when the kernel is too old. Flagged because transport asked for this wrap to live here |
+
+Licences: MIT, Apache-2.0, or BSD-3-Clause (`rustix`, Crashpad-as-reference). No GPL in the process. `winit` and `libloading` stay behind our types so a replacement does not touch callers.
+
+## Everything needed to be fully operational
+
+- **Desktop backends** for Windows, Linux (Wayland, X11 fallback), and macOS, plus the headless backend on every CI image.
+- **Privilege notes**, documented in the crate `AGENT.md`: Windows MMCSS "Games" and "Pro Audio"; Linux real-time priority via rtkit or `CAP_SYS_NICE` (CI containers grant it or the RT benches skip with a hard failure only on the bare-metal runner); macOS time-constraint threads.
+- **HID lab**: one 8 kHz mouse, one Xbox-class pad, one DualSense, one Switch Pro, one generic HID pad. Timestamp and haptics rows that need hardware are lab gates, not PR gates.
+- **Steam Deck-class handheld** in the lab by P3 (VRR, 40 Hz mode, thermal). Not a separate backend; it is Linux plus a power/thermal profile.
+- **Console devkits** under NDA, private `mer_platform_<console>` crates, first title at P5. Certification checklists stay in [packaging-deployment](../build-ops/packaging-deployment.md).
+- **Crash handler binary** `mer_platform_crash`, signed with the game, started by the parent, tested by a child process that faults on purpose.
+- **Symbol paths** for the dump (build system). Upload is telemetry.
+- **IME corpus**: composition sequences for at least English, Japanese, and a right-to-left locale, used by the editor text fields.
+- **Docs**: rustdoc on every public type; `AGENT.md` with the invariants below.
+
+### Definition of done (v1, P1)
+
+- [ ] Headless backend runs the conformance suite on Linux CI with the fake clock.
+- [ ] Windows and Linux create a window, hand a `SurfaceHandle` to a stub, and pump within 2 ms.
+- [ ] Keyboard and mouse events arrive timestamped; buttons survive a flooded ring.
+- [ ] `now_ns` and `sleep_until` meet the hard limits on the CI runner.
+- [ ] `spawn_thread` sets name, stack, and affinity; topology reports P/E when the OS does.
+- [ ] Blocking `PlatformFs` plus `write_atomic` (kill the process mid-save in a test; the previous file remains).
+- [ ] In-process crash hook copies annotations with no allocation. Out-of-process dump is allowed to land in v1.x if the handler binary slips; it is required before P2.
+- [ ] `unsafe` only inside backend modules; every block has a `// SAFETY:` comment.
+- [ ] P1 arcade never calls Win32, evdev, or AppKit outside this crate.
+
+v2 (P3) adds the raw-input thread at 8 kHz, gamepads and haptics, async `submit_reads`, shadow `DynLib`, and the out-of-process handler on all three desktops. First console backend is P5. v3 (P7) is every shipping platform, including handheld thermal profiles and `gpu_direct_io` where the OS has it.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Ring coalescing (motion drops, buttons kept), fake-clock script, atomic replace, `SurfaceHandle` generation bump on surface-lost | 100% of those cases |
+| Property | Random inject/drain sequences: drained timestamps are sorted, no button event is lost unless the ring is smaller than the button count | 10k cases |
+| Conformance | One suite, three desktops + headless: create window (skip on headless), inject key, read it back, sleep 8 ms, write a file | Identical assertions; pixel output is not this crate's problem |
+| Clock | `bench_now`, `bench_pacer` | Hard limits in the budget table |
+| IO | `submit_reads` / `poll_completions` against a temp file, including a short read and a missing file | Exact byte counts; errors are `Io`, not panics |
+| Crash | Child process writes a known annotation and raises SIGSEGV / a fast-fail | Dump exists, annotation bytes match, parent survives |
+| Dynlib | Load a fixture dylib, resolve a symbol, drop it, overwrite the source path, load again | Second load sees the new symbol |
+| Fuzz | Path and mode arguments to `open` / `watch` | 1 CPU-hour per night, zero crashes |
+| Perf | Budget table | Hard limits block merge; > 5% regression vs baseline blocks merge |
+| Soak | 1 hour headless pump at 120 Hz with scripted input | RSS flat after warm-up (±1 MB); zero watchdog dumps |
+| Unsafe | Miri on the ring and the annotation cursor; FFI backends are reviewed, not Miri-clean by magic | Miri clean on those two modules |
+
+A backend that cannot run a row (console without the devkit on CI) documents the skip and runs it on the lab kit before that backend is marked shipping.
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **API skeleton and headless backend**: types from the API sketch, fake clock, inject. Gate: conformance suite on headless, `forbid` remains off only where a backend module exists.
+2. **Clock and `sleep_until`** on Windows and Linux. Gate: `bench_now`, `bench_pacer`.
+3. **Threads and topology**. Gate: affinity unit test, named threads visible to Tracy later.
+4. **Windows and Linux windows** behind `winit`, `SurfaceHandle`, pump budget. Gate: `bench_pump_idle`, `bench_pump_flood`.
+5. **macOS window backend**. Gate: same conformance subset on a macOS runner.
+6. **Raw input thread** (Windows Raw Input, then evdev, then IOHID) and the ring. Gate: property test; lab timestamp row when hardware exists.
+7. **Gamepads, `.mmap`, haptics**. Gate: inject plus one lab pad.
+8. **`PlatformFs` blocking, then `submit_reads`**. Gate: atomic-replace kill test, IO bench.
+9. **`DynLib` shadow load**. Gate: reload fixture.
+10. **Crash hook and `mer_platform_crash`**. Gate: child-process crash test. Human reviews the signal path.
+11. **Power, thermal, system settings**. Gate: headless can inject `ThermalState::Serious`.
+12. **`AudioDevice` and `NetSubmit`** only after audio and transport confirm the signatures above. Not P1.
+13. **Agent surface**. Gate: contract tests for inject, hot-plug, and thermal.
+
+### Context to give agents
+
+This doc's How it works and API sketch, the kernel's thread and clock expectations, and `AGENT.md`. For task 6, the input doc's timestamp request verbatim. For task 10, the diagnostics crash-hook contract (no alloc, no locks). Do not give them the transport protocol spec; datagrams are opaque.
+
+### Invariants to put in every prompt
+
+1. `pump_events` returns within its budget and never blocks on the OS queue.
+2. The input thread does not take a lock the main thread holds.
+3. `RawInputEvent.t_ns` and `now_ns` share one monotonic clock.
+4. On ring overflow, motion may coalesce; button, key, and touch-phase events may not.
+5. Crash-hook callbacks do not allocate, lock, or format strings.
+6. No protocol, reliability, or encryption code in this crate.
+7. Public API exposes no `winit`, `libloading`, or OS handle type except through `SurfaceHandle`.
+8. Every `unsafe` block has a `// SAFETY:` comment. Rings and the annotation cursor have a Miri test.
+
+### Known traps for agents
+
+- Reading input on the main thread "for simplicity" and breaking sub-tick timestamps.
+- Calling `std::fs` from a backend that is supposed to go through `PlatformFs` (io-streaming then cannot see the async queue).
+- Using `Instant` from `std` instead of `now_ns`, which splits the timeline.
+- Allocating in the crash path because a `Vec` was convenient.
+- Treating Wayland and X11 as one backend without a fallback when a runner has no Wayland socket.
+- "Fixing" a late pump by raising `plat.pump_budget_ms` in the bench.
+
+### Human review required
+
+Any `unsafe` outside the existing backend modules, the crash handler, real-time priority policy, the `AudioDevice` callback contract, and `NetSubmit`. Relaxing a pump or timestamp budget needs a human even when CI is red.
+
+## Agent surface
+
+Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `plat.`. Reads need `platform.read`. Inject, lifecycle, thermal, and `crash_test` need `platform.write` and are audited. `crash_test` is refused unless the session is headless.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `plat.caps` | — | `PlatformCaps` JSON | None |
+| `plat.list_windows` | — | `[{id, size, mode, scale}]` | None |
+| `plat.list_monitors` | — | `[MonitorInfo]` | None |
+| `plat.list_devices` | — | `[DeviceInfo]` | None |
+| `plat.now` | — | `{t_ns}` | None |
+| `plat.inject` | `{events: [RawInputEvent]}` | `{queued}` | Headless or dev only; pushes the input ring |
+| `plat.hotplug` | `{add \| remove, device}` | `{device_id}` | Simulates connect or disconnect |
+| `plat.lifecycle` | `{event}` | `{ok}` | Injects focus, suspend, resume, or quit |
+| `plat.thermal` | `{state}` | `{ok}` | Injects a thermal and power state |
+| `plat.crash_test` | `{annotation}` | `{dump_path}` | Headless only; spawns the faulting child |
+
+Invariants exposed as `plat.invariants`: the eight items above.
+
+## Evolution path
+
+Roadmap §4 marks desktop v1 at P1, gamepads at P2, raw high-poll at P3, the first console backend at P5, and v3 (all shipping platforms) at P7. The header matches that table. The P3 row below is the raw high-poll bar, not all-platform v3.
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P1 | Headless, Windows, Linux windows, keyboard and mouse, clock, threads, blocking FS, crash hook | P2 needs pads; pump budget missed |
+| v1.x | P2 | Gamepads, `.mmap`, basic rumble, macOS backend on the editor | P3 arena needs sub-frame mouse timestamps |
+| ↑ | P3 | Raw-input thread, 8 kHz, haptics including adaptive triggers, async IO, shadow `DynLib`, out-of-process dumps on three desktops. This is the raw high-poll bar, not a v2 stamp | A console title is scheduled (P5), or `winit` misses the pump budget |
+| v2.x | P5–P6 | First `mer_platform_<console>`, Steam Deck thermal profile, `NetSubmit` on the server OS, `AudioDevice` native backends | Cert failures or a missing `gpu_direct_io` path on the flagship target |
+| v3 | P7 | Every shipping platform on the in-house window/input/IO backends, GPU-direct IO where the OS has it, crash dumps the platform SDK accepts | — (10-year target) |
+
+## Risks and open questions
+
+- **`winit` on the pump.** Mitigation: budget test from P1; the trait lets us delete it without touching callers.
+- **Wayland versus X11.** Mitigation: Wayland first, X11 fallback, conformance skips only when the runner has neither (headless still runs).
+- **Linux real-time priority** is often denied in containers. Mitigation: benches that need it run on the bare-metal class; others skip with a recorded reason, not a green lie.
+- **Windows Raw Input has no hardware timestamp.** Mitigation: the tight `GetRawInputBuffer` loop in How it works; the 0.3 ms hard limit is a lab gate.
+- **Console code cannot live in this public repo.** Mitigation: private backend crates, same `Backend` trait, conformance suite as the contract.
+- **io_uring on older kernels.** Mitigation: epoll fallback and a cap bit so io-streaming does not assume submission queues.
+- **Exclusive fullscreen** still hitches on some drivers. Mitigation: borderless is the default; exclusive is opt-in per monitor and tested in the lab before a competitive playlist enables it.
+- **Open question**: `AudioDevice` and `NetSubmit` are not in brief §8's owned-type list. This doc accepts them as thin primitives. If the integration pass refuses, audio keeps using `cpal` and transport opens its own sockets, and both stay out of this crate.
+- **Proposed**: no new module. Private console crates are backends of this one.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| PLAT-D1 | One backend per target, static dispatch | Hot paths (pump, clock, input) cannot pay a vtable | A runtime plugin per OS |
+| PLAT-D2 | Dedicated raw-input thread and an SPSC ring | Main-thread stalls must not smear sub-tick timestamps | Pumping input only inside `pump_events` |
+| PLAT-D3 | Out-of-process minidump | A corrupted heap must still produce a dump | In-process `dbghelp` only |
+| PLAT-D4 | `winit` for v1 windows; clock, input, FS, and crash are in-house immediately | Those four miss their budgets inside a general event loop | Adopting SDL (zlib, but a second event model) or winit for input |
+| PLAT-D5 | Headless is a backend with a fake clock | CI and agents need identical behaviour and deterministic time | `#[cfg]` scattered through every call |
+| PLAT-D6 | One monotonic clock for input, kernel, and audio correlation | Latency math falls apart with two timelines | `std::Instant` plus a conversion that drifts |
+| PLAT-D7 | Kernel may depend on platform; platform does not depend on the kernel | Threads and the pump have to live somewhere below the job system | Kernel calling Win32 itself |
+| PLAT-D8 | `AudioDevice` and `NetSubmit` are OS primitives only | Audio's mixer and transport's protocol are higher layers; putting them here would invert L0 | Leaving sockets and devices as ad-hoc `unsafe` in L2 |
+| PLAT-D9 | Overflow coalesces motion and keeps buttons | Lost clicks are bugs; lost intermediate deltas are not | Dropping the newest event, including key-up |
+| PLAT-D10 | `unsafe` only in backends, each with `// SAFETY:` and a Miri test where the code is pure Rust | README §7.3 allows this crate and nowhere else in L0 except memory, ECS, and kernel | A safe wrapper that hides a blocking pump |
+

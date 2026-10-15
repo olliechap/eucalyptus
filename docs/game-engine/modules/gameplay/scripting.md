@@ -1,0 +1,670 @@
+# Scripting (`mer_script`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Claude Opus 5.5 (high) |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | gameplay |
+| Layer | L4 Gameplay |
+| Crate(s) | `mer_script` (host, `ScriptHost`), `mer_script_hot` (Rust dylib hot reload), `mer_script_wasm` (WASM component sandbox), `mer_script_graph` (visual-script compiler and runtime), `mer_script_bindgen` (build-time binding generator) |
+| Depends on | core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [platform](../core/platform.md) `DynLib`, [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [diagnostics](../core/diagnostics.md)), [asset-database](../assets/asset-database.md), [asset-pipeline](../assets/asset-pipeline.md) (graph and WASM cook processors), [gameplay-framework](gameplay-framework.md) (host API) |
+| Used by | Game crates under `games/*`, mods, [graph-tools](../editor/graph-tools.md), [editor-shell](../editor/editor-shell.md), [packaging-deployment](../build-ops/packaging-deployment.md) (mod packages), [agent-orchestration](../ai-tooling/agent-orchestration.md) (trial code), [verification](../ai-tooling/verification.md) |
+| Phase first needed | P1 (stub hot reload), v1 visual scripting by P2, v2 by P5, v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+`mer_script` is how game logic gets into the engine quickly and safely. It has three execution
+paths that share one generated API (decision D7):
+
+1. **Rust hot reload** for first-party engine and gameplay code: edit a gameplay crate, rebuild,
+   and the running editor or PIE session swaps the code in under 2 s with ECS state preserved
+   (README §2.5). Shipping builds link the same code statically.
+2. **WASM sandbox** (component model) for mods, user-generated content, and AI-generated code
+   "on trial": capability-based host API, fuel/epoch time limits, memory caps, deterministic mode
+   for networked logic.
+3. **Visual scripts**: node graphs authored in [graph-tools](../editor/graph-tools.md) compile to a
+   `GraphProgram`, which runs interpreted in the editor and compiles to Rust (first-party
+   shipping) or WASM (mods) for production.
+
+The common contract is `ScriptApi`: bindings generated from `mer_reflect` metadata on engine
+and gameplay types, so the same functions and components are callable from all three paths,
+are described as JSON Schema for agents, and are versioned.
+
+**In scope**
+
+- `ScriptHost`: lifecycle of script modules, scheduling script systems into ECS schedules, error isolation and reporting.
+- Rust dylib hot reload with state preservation, type re-registration and migration.
+- WASM component runtime: module loading, WIT interface generation, `HostCapability` grants, resource limits, deterministic configuration, AOT for platforms without runtime code generation.
+- Visual script IR, type checker, interpreter, Rust and WASM back ends, latent (async-like) nodes compiled to state machines, debugger hooks.
+- `ScriptApi` binding generator (`#[script_api]` attributes), API versioning and stability levels.
+- Script debugging: breakpoints and watches for graphs and WASM, logs, profiling spans.
+- Trial pipeline for AI-generated code: run under WASM with restricted capabilities, gate, promote.
+
+**Out of scope (owned elsewhere)**
+
+- Graph editing UI: [graph-tools](../editor/graph-tools.md) (consumes this crate's `GraphModel` implementation).
+- Gameplay types and rules themselves: [gameplay-framework](gameplay-framework.md) (exposes them through `#[script_api]`).
+- Building, compiling and caching Rust crates: [build-system](../build-ops/build-system.md) (`xtask` hot build).
+- Mod packaging, signing and distribution: [packaging-deployment](../build-ops/packaging-deployment.md) (`ModPackage`).
+- Agent task planning and approval for promoting trial code: [agent-orchestration](../ai-tooling/agent-orchestration.md).
+- Asset hot reload: [asset-pipeline](../assets/asset-pipeline.md) (`AssetChanged`); this crate only reloads code and graph programs.
+- Quest/dialogue graphs: [narrative-cinematics](narrative-cinematics.md) has its own graph runtimes; it may embed `GraphProgram` nodes through game-level glue (see Risks).
+
+## What to build
+
+1. **`ScriptHost` core**: registry of loaded script modules (native, WASM, graph), each with an ID, version, capability set and the systems/event handlers it contributes; inserts them into ECS schedules at declared sets; isolates faults (a failing module is disabled and reported, the engine keeps running).
+2. **`#[script_api]` attribute and `mer_script_bindgen`**: marks functions, components, resources and events as scriptable; generates (a) WIT interfaces for WASM, (b) node descriptors for visual scripts, (c) Rust host shims, (d) JSON Schemas and docs for agents. Runs as a build step in `xtask codegen`.
+3. **API versioning**: `ScriptApi` has a semantic version; each item has a stability level (`Stable`, `Experimental`, `Internal`); a compatibility checker fails CI if a `Stable` item changes incompatibly.
+4. **Hot reload driver (`HotReload`)**: watches gameplay crates, triggers incremental rebuild of the game dylib via `xtask`, then performs the swap protocol (pause at sync point → snapshot → unload → load → re-register → migrate → restore → resume).
+5. **Function-level hot patching**: for edits that do not change types, patch function bodies via a jump table (subsecond-style) to cut reload to ≤ 500 ms with no snapshot at all.
+6. **State preservation**: snapshot of all components and resources whose types are defined in the reloading dylib, keyed by stable type name + schema hash (`TypeId` changes across builds); `mer_reflect` migrations for changed layouts; rejection with a clear report if migration is missing.
+7. **Stable plugin ABI for dylibs**: a single `extern "C"` entry point returning a versioned vtable (`register(&mut App)`, `unregister`), compiled with the same toolchain and dependency set as the host (enforced by a build fingerprint check).
+8. **WASM runtime wrapper (`WasmModule`)**: load, instantiate, link host functions per granted capability; per-instance memory cap; fuel and epoch-based interruption; trap handling that disables the module and reports.
+9. **Capability system (`HostCapability`)**: fine-grained grants (`ecs.read:<component set>`, `ecs.write:<component set>`, `ecs.spawn:<templates>`, `events.emit:<types>`, `ui.widgets`, `audio.play`, `net.rpc:<declared>`, `storage.mod_kv`, `log`), declared in the module manifest, approved by the player/server operator for mods and by policy for AI trial code. No file system, sockets, clock or threads unless granted (most never are).
+10. **Batched ECS access for WASM**: query views that copy matching component columns into guest linear memory in one call (and write back changed rows), so a mod system touching 10k entities makes 2 host calls, not 20k.
+11. **Deterministic WASM mode**: no threads, canonical NaNs, no relaxed SIMD, fuel-based (not wall-clock) limits; required for server-side and predicted mod logic so replays and netcode stay deterministic.
+12. **AOT path for restricted platforms**: precompile WASM to native code at cook/package time (signed artefacts) for consoles and platforms that forbid runtime code generation; interpreter fallback for development on those platforms.
+13. **Visual script IR (`GraphProgram`)**: typed SSA-like IR from node graphs; event entry nodes (`OnTick`, `OnInteract`, `OnDamaged`, `OnTriggerEnter`, custom events), pure and impure nodes, flow control, latent nodes (`Delay`, `WaitForEvent`, `MoveTo`) lowered to explicit state machines whose state is ECS data (snapshot- and save-friendly).
+14. **Graph type checker**: pin types from `mer_reflect`, implicit conversions table, error messages with node IDs for the editor and agents.
+15. **Graph interpreter**: register-based interpreter for editor iteration (instant edits without compile), with breakpoints, step, watches and per-node timing.
+16. **Graph back ends**: Rust code generator (readable, formatted, `#![forbid(unsafe_code)]`, compiled into the game crate for shipping) and WASM generator (for mods, via Rust → `wasm32` target or direct WASM emission).
+17. **Debugger protocol**: breakpoints, stepping, variable inspection for graphs and WASM (DWARF for WASM where available), exposed to the editor and the agent surface.
+18. **AI trial pipeline**: agent-generated gameplay logic is first compiled as a WASM module with a restricted capability set and run in headless gates; promotion to native Rust is a separate reviewed change. The host records `ChangeProvenance` IDs on trial modules.
+19. **Mod loader**: loads `ModPackage` contents (WASM modules, graph programs, assets, manifest), resolves dependencies and load order, verifies signatures, applies capability prompts.
+20. **Diagnostics**: per-module CPU time, fuel used, memory, traps, host-call counts; budget monitors per module; spans `mer.script.<module>.<system>`.
+21. **Agent surface**: list modules, load/unload, hot reload, compile/run graphs, inspect capabilities, debug, run trial modules (see Agent surface).
+
+## How it works
+
+### One API, three execution paths
+
+```mermaid
+flowchart TB
+    R["mer_reflect metadata<br/>#[script_api] on gameplay and engine types"] --> BG[mer_script_bindgen<br/>xtask codegen]
+    BG --> WIT[WIT interfaces<br/>meridian:game@x.y]
+    BG --> ND[Node descriptors<br/>for graph-tools]
+    BG --> SH[Host shims<br/>Rust]
+    BG --> SC[JSON Schemas + docs<br/>agent surface]
+    subgraph Paths
+      N[Native Rust<br/>gameplay dylib, hot reload] 
+      W[WASM component<br/>mods, AI trial code]
+      G[GraphProgram<br/>visual scripts]
+    end
+    SH --> N
+    WIT --> W
+    ND --> G
+    G -->|editor: interpret| HOST
+    G -->|ship: codegen Rust| N
+    G -->|mods: codegen WASM| W
+    N --> HOST[ScriptHost<br/>schedules, faults, budgets]
+    W --> HOST
+    HOST --> ECS[(ECS World)]
+```
+
+`ScriptHost` treats every module the same way: it contributes systems and event handlers to
+named ECS system sets, has a capability set (native first-party modules have `All`), a budget,
+and a fault policy. Schedulers do not know which path a system came from.
+
+### Rust hot reload
+
+Development builds split each game into a thin static host (engine + game "shell") and one or
+more **gameplay dylibs** (`crate-type = ["dylib"]`, Rust ABI). Engine crates stay in the host,
+so their types and `TypeId`s never change during a session; only game-defined types reload.
+
+```text
+Edit → xtask hot-build (incremental, sccache) → new dylib + build fingerprint
+     → HotReload checks fingerprint (toolchain, features, dependency hashes) == host
+     → choose strategy:
+         (a) body-only change: patch function pointers through jump table (≤ 500 ms)
+         (b) type/system change: full swap protocol below (≤ 2 s)
+
+Full swap protocol (runs at an ECS sync point, world paused):
+  1. Snapshot every component/resource registered by the old dylib (reflect, keyed by
+     stable type path + schema hash). Drop events of those types.
+  2. Remove the dylib's systems from schedules; drop resources holding fn pointers/trait objects.
+  3. Unload old dylib (DynLib from mer_platform); load new; call entry → vtable.register(app).
+  4. New types register; for each snapshotted type: same schema hash → restore directly;
+     changed hash → run mer_reflect Migration chain; no migration → keep snapshot, report,
+     and (policy) either reject reload and reload the old dylib, or default-init.
+  5. Rebuild schedules; resume. Emit HotReloaded{module, strategy, ms}.
+```
+
+- **Why snapshot by name**: Rust `TypeId`s are not stable across compilations, so the reflection
+  registry keys reloadable types by `type_path + schema_hash`.
+- **Thread-locals, statics and `'static` references** in gameplay dylibs are banned by lint
+  (`xtask check-hot-reload`), because they dangle across reloads.
+- **Function-level patching** (strategy a) is the Dioxus `subsecond` approach: the dylib exports
+  a jump table; calls from the host go through it; a body-only edit produces a patch object that
+  updates table entries. No state snapshot is needed because no types changed.
+- **Shipping**: feature `hot_reload` off; gameplay crates link statically, jump tables compile
+  away, zero overhead.
+
+### WASM sandbox
+
+```text
+ModPackage / trial module
+  ├─ manifest.ron  {id, version, api: "meridian:game@1.4", capabilities: [...], deterministic: true}
+  ├─ module.wasm   (component model, WIT world "meridian:game/mod")
+  └─ assets/...
+
+Load: verify signature → resolve API version (host supports N and N-1 majors) →
+      capability prompt/policy → compile (JIT on PC dev; AOT artefact on consoles) →
+      instantiate with: memory cap, fuel/epoch config, linked host functions for granted caps only
+Run:  ScriptHost calls exported `run-system(name, tick)` / `on-event(kind, payload)`;
+      guest pulls data through batched query views; writes come back as command buffers
+```
+
+- **Component model + WIT** gives typed interfaces, language-agnostic guests (Rust is primary;
+  any language with component tooling works) and versioned worlds. WIT is generated, never hand-written.
+- **Capabilities** are unforgeable handles: a guest without `ecs.write:Health` simply has no import
+  that can write `Health`. Capability sets are checked at link time, not per call.
+- **Batched ECS access**: a guest declares a query (`with: [Transform, Health], write: [Health]`);
+  per run, the host copies matching rows into a guest-memory buffer in SoA form (one host call),
+  the guest iterates locally, then returns a compact list of changed rows (second call). Structural
+  changes go through a guest-side command buffer applied at the next sync point.
+- **Limits**: fuel per call (deterministic, counts instructions) for networked/deterministic
+  modules; epoch interruption (cheaper, wall-clock based) for client-cosmetic modules. Memory cap
+  per instance (default 64 MB, configurable per mod). Exceeding limits traps the call; three traps
+  within 60 s disable the module.
+- **Deterministic mode**: threads off, relaxed SIMD off, NaN canonicalisation on, fuel limits only,
+  no clock or random imports (randomness comes from the host's seeded `Rng` stream per module).
+  Server-side mods and any mod that affects predicted state must use it.
+- **Restricted platforms** (no runtime codegen): WASM is compiled AOT at package time into a
+  signed native artefact for that platform; the runtime maps it like a dylib. Development on those
+  platforms can use an interpreter (`wasmi`-class) at lower speed.
+- **Isolation per module**: one store/instance per module per world; no shared memory between mods.
+
+### Visual scripting
+
+```mermaid
+flowchart LR
+    GM[Graph asset<br/>nodes, pins, edges] --> TC[Type check<br/>pin types from mer_reflect]
+    TC --> IR[GraphProgram IR<br/>blocks, SSA values,<br/>latent states]
+    IR --> INT[Interpreter<br/>editor, PIE]
+    IR --> RG[Rust codegen<br/>first-party shipping]
+    IR --> WG[WASM codegen<br/>mods]
+```
+
+- **Nodes** come from generated `ScriptApi` descriptors (one per `#[script_api]` item) plus core
+  flow nodes (branch, sequence, for-each, select, switch on enum, timers).
+- **Latent nodes** (`Delay`, `WaitForEvent`, `MoveTo`, `PlayMontageAndWait`) split the graph into
+  states; the compiler lowers each event graph into an explicit state machine whose state struct
+  is an ECS component (`GraphState<P>`). This makes running graphs snapshot-able for saves,
+  rollback and hot reload, unlike coroutine-based designs.
+- **Interpreter**: register-based, values in a typed arena per invocation (frame allocator),
+  ≈ 10–30× slower than compiled code; fine for editor iteration and light logic. Edits apply
+  instantly by swapping the IR; in-flight state machines migrate if their state layout is unchanged.
+- **Rust back end**: emits plain Rust functions and systems with stable names, formatted by
+  `rustfmt`, with `// graph: <asset id> node <id>` source maps so profiler spans and errors point
+  back to nodes. Generated code is not hand-edited; it is regenerated at cook time.
+- **WASM back end**: emits Rust targeting `wasm32-wasip2`-class component targets (v2) or direct
+  WASM (v3) for mods.
+
+### AI trial pipeline
+
+1. An agent's generated gameplay logic is compiled as a WASM component (from Rust or from a
+   generated graph) with the minimum capability set the task requires.
+2. [verification](../ai-tooling/verification.md) runs it headless against scenario tests; the
+   host enforces budgets and records traps, host-call counts and capability use.
+3. If gates pass, the module can run in PIE and internal playtests while still sandboxed.
+4. Promotion to native Rust (statically linked) is a separate change with human review where
+   README §4.3 requires it. Promotion keeps the same `ScriptApi` calls, so behaviour is identical.
+
+Trial modules carry a `Provenance` record ([asset-database](../assets/asset-database.md)) that
+references the agent run; [agent-orchestration](../ai-tooling/agent-orchestration.md) links it to
+its `ChangeProvenance`. The runtime never depends on L6 types.
+
+### Threading and memory
+
+- Native script systems are ordinary ECS systems (parallel by declared access).
+- WASM systems run as kernel jobs; instances are not `Sync`, so one module's systems run
+  serially, but different modules run in parallel when their declared access does not conflict.
+- Memory tags: `MemTag::Script` (host side), guest linear memory accounted per module.
+- `unsafe` is allowed in this crate (README §7.3) only at the host boundary: dylib loading,
+  jump tables and guest-memory views. Each block has `// SAFETY:` and Miri/loom coverage where
+  Miri can model it (dylib loading is covered by integration tests instead).
+
+## Public API sketch
+
+Signatures only. Canonical names from the brief: `ScriptHost`, `HotReload`, `WasmModule`,
+`HostCapability`, `ScriptApi`, `GraphProgram`.
+
+```rust
+// ---------- Host ----------
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+pub struct ScriptModuleId(u64);
+
+#[derive(Clone, Debug, Reflect)]
+pub enum ModuleKind { Native, Wasm, Graph }
+
+#[derive(Clone, Debug, Reflect)]
+pub struct ModuleInfo {
+    pub id: ScriptModuleId,
+    pub name: String,
+    pub kind: ModuleKind,
+    pub version: semver::Version,
+    pub api: ApiVersion,
+    pub capabilities: CapabilitySet,
+    pub deterministic: bool,
+    pub provenance: Option<Provenance>,         // from mer_asset_db; set for AI trial modules and mods
+    pub status: ModuleStatus,                   // Loaded, Running, Disabled{reason}, Unloaded
+}
+
+/// Resource in each world that runs scripts.
+pub struct ScriptHost { /* modules, instances, schedules contribution, budgets */ }
+
+impl ScriptHost {
+    pub fn load_wasm(&mut self, bytes: &[u8], manifest: &ModManifest, grant: &CapabilityGrant) -> Result<ScriptModuleId, ScriptError>;
+    pub fn load_graph(&mut self, program: &GraphProgram) -> Result<ScriptModuleId, ScriptError>;
+    pub fn unload(&mut self, id: ScriptModuleId) -> Result<(), ScriptError>;
+    pub fn modules(&self) -> impl Iterator<Item = &ModuleInfo>;
+    pub fn set_enabled(&mut self, id: ScriptModuleId, enabled: bool);
+    pub fn stats(&self, id: ScriptModuleId) -> ModuleStats; // cpu_us, fuel, memory, traps, host_calls
+}
+
+/// Fault policy applied when a module traps or exceeds its budget.
+#[derive(Clone, Copy, Debug, Reflect)]
+pub enum FaultPolicy { DisableModule, SkipThisTick, ReloadLastGood }
+
+// ---------- Native plugin ABI (dylibs and static) ----------
+/// Implemented by every gameplay crate; static in shipping, dylib in development.
+pub trait GamePlugin: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+    fn register(&self, app: &mut App);     // App from mer_kernel
+    fn unregister(&self, app: &mut App);   // remove systems, resources holding fn pointers
+}
+
+/// The only symbol a gameplay dylib exports. Checked against the host fingerprint before use.
+#[repr(C)]
+pub struct PluginEntry {
+    pub abi_version: u32,
+    pub build_fingerprint: [u8; 32],  // toolchain + features + dependency lock hash
+    pub create: extern "C" fn() -> *mut dyn_plugin::RawPlugin,
+}
+
+// ---------- Hot reload ----------
+pub struct HotReload { /* watcher, builder handle, swap state */ }
+
+#[derive(Clone, Copy, Debug, Reflect)]
+pub enum ReloadStrategy { PatchFunctions, FullSwap }
+
+#[derive(Clone, Debug, Reflect)]
+pub struct ReloadReport {
+    pub strategy: ReloadStrategy,
+    pub build_ms: u32,
+    pub swap_ms: u32,
+    pub types_restored: u32,
+    pub types_migrated: u32,
+    pub types_failed: Vec<String>,
+}
+
+impl HotReload {
+    pub fn watch(&mut self, crate_paths: &[PathBuf]);
+    pub fn request(&mut self) -> ReloadTicket;                 // build + swap at next sync point
+    pub fn poll(&mut self, t: ReloadTicket) -> ReloadStatus;    // Building, Swapping, Done(ReloadReport), Failed(ScriptError)
+    pub fn policy(&mut self) -> &mut ReloadPolicy;              // on missing migration: Reject | DefaultInit
+}
+
+// ---------- WASM ----------
+pub struct WasmModule { /* compiled component, AOT artefact or JIT code */ }
+
+impl WasmModule {
+    pub fn compile(bytes: &[u8], cfg: &WasmConfig) -> Result<WasmModule, ScriptError>;
+    /// `AotTarget` is local (os, arch, sandbox rules); packaging maps its `PlatformTarget` onto it.
+    pub fn from_aot(artefact: &[u8], target: AotTarget) -> Result<WasmModule, ScriptError>;
+    pub fn world(&self) -> &WitWorldDesc;          // imports/exports, for capability checks
+}
+
+#[derive(Clone, Debug, Reflect)]
+pub struct WasmConfig {
+    pub deterministic: bool,
+    pub max_memory_bytes: u64,        // default 64 MiB
+    pub fuel_per_call: Option<u64>,   // required when deterministic
+    pub epoch_deadline_ms: Option<u32>,
+    pub allow_simd: bool,             // relaxed SIMD always off
+}
+
+// ---------- Capabilities ----------
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Reflect)]
+pub enum HostCapability {
+    EcsRead(ComponentSetId),
+    EcsWrite(ComponentSetId),
+    Spawn(TemplateSetId),
+    EmitEvents(EventSetId),
+    HandleEvents(EventSetId),
+    UiWidgets,
+    AudioPlay,
+    NetRpc(RpcSetId),
+    ModStorage { quota_bytes: u64 },
+    Log,
+    All, // native first-party only; never granted to WASM
+}
+
+#[derive(Clone, Debug, Default, Reflect)]
+pub struct CapabilitySet(pub BTreeSet<HostCapability>);
+
+/// Decision for a module's requested capabilities (from player prompt, server policy or agent policy).
+#[derive(Clone, Debug, Reflect)]
+pub struct CapabilityGrant { pub granted: CapabilitySet, pub granted_by: GrantSource }
+
+// ---------- Generated API ----------
+/// Marks items as part of the ScriptApi; drives bindgen. The attribute is defined in
+/// `mer_reflect_derive` as reflection metadata, so crates below or beside scripting (gameplay,
+/// UI, narrative) can annotate items without depending on `mer_script`.
+/// #[script_api(stability = "stable", since = "1.2")]
+/// pub fn apply_effect(target: Entity, effect: AssetRef<GameplayEffect>) -> Option<ActiveEffectHandle>;
+pub use mer_reflect::script_api;
+
+/// Generated registry of everything callable from scripts.
+pub struct ScriptApi { /* functions, components, events, enums with schemas */ }
+
+impl ScriptApi {
+    pub fn version(&self) -> ApiVersion;
+    pub fn items(&self) -> impl Iterator<Item = &ApiItem>;    // name, kind, signature, stability, docs, schema
+    pub fn wit(&self) -> &str;                                // generated WIT package text
+    pub fn check_compat(old: &ScriptApi, new: &ScriptApi) -> CompatReport;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Reflect)]
+pub struct ApiVersion { pub major: u16, pub minor: u16 }
+
+// ---------- Visual scripting ----------
+/// Compiled, type-checked program from one graph asset.
+#[derive(Clone, Debug, Reflect)]
+pub struct GraphProgram {
+    pub source: AssetId,
+    pub api: ApiVersion,
+    pub entries: Vec<GraphEntry>,          // event kind → block
+    pub blocks: Vec<IrBlock>,
+    pub state_layout: StateLayout,         // latent state machine fields (stored as GraphState component)
+    pub source_map: Vec<(IrLoc, NodeId)>,
+    pub capabilities: CapabilitySet,       // derived from nodes used
+}
+
+pub struct GraphCompiler;
+impl GraphCompiler {
+    pub fn check(graph: &ScriptGraph, api: &ScriptApi) -> Result<(), Vec<GraphDiagnostic>>;
+    pub fn compile(graph: &ScriptGraph, api: &ScriptApi) -> Result<GraphProgram, Vec<GraphDiagnostic>>;
+    pub fn emit_rust(p: &GraphProgram) -> String;
+    pub fn emit_wasm(p: &GraphProgram) -> Result<Vec<u8>, ScriptError>;
+}
+
+#[derive(Clone, Debug, Reflect)]
+pub struct GraphDiagnostic { pub node: NodeId, pub pin: Option<PinId>, pub severity: Severity, pub message: String }
+
+/// Implements graph-tools' `GraphModel` trait for script graphs.
+pub struct ScriptGraphModel { /* ... */ }
+
+// ---------- Debugging ----------
+pub trait ScriptDebugger {
+    fn set_breakpoint(&mut self, at: DebugLoc) -> BreakpointId;   // NodeId for graphs, wasm offset/line for WASM
+    fn clear_breakpoint(&mut self, id: BreakpointId);
+    fn step(&mut self, mode: StepMode);
+    fn locals(&self) -> Vec<(String, ReflectValue)>;
+}
+
+// ---------- Errors ----------
+#[derive(thiserror::Error, Debug)]
+pub enum ScriptError {
+    #[error("build fingerprint mismatch: dylib built with different toolchain or dependencies")]
+    FingerprintMismatch,
+    #[error("API version {wanted:?} not supported (host supports {supported:?})")]
+    ApiVersion { wanted: ApiVersion, supported: Vec<ApiVersion> },
+    #[error("capability not granted: {0:?}")]
+    CapabilityDenied(HostCapability),
+    #[error("module trapped: {0}")]
+    Trap(String),
+    #[error("out of fuel or deadline exceeded")]
+    Budget,
+    #[error("migration missing for {type_path}")]
+    MigrationMissing { type_path: String },
+    #[error("graph has {0} errors")]
+    Graph(usize),
+    #[error("signature verification failed")]
+    Signature,
+}
+```
+
+## Data formats and schemas
+
+- **`ModManifest` (`manifest.ron`)**: `{id, name, version, api: "meridian:game@MAJOR.MINOR", kind: Wasm|Graph, capabilities: [..], deterministic: bool, side: Client|Server|Both, depends: [{id, version_req}], load_after: [..]}`. Validated against a JSON Schema exported by `mer_reflect`.
+- **WIT package `meridian:game@MAJOR.MINOR`**: generated from `ScriptApi`; one interface per capability group (`ecs-read`, `ecs-write`, `spawn`, `events`, `ui`, `audio`, `net`, `storage`, `log`) so linking only the granted interfaces enforces capabilities. Checked into the repo as a generated artefact for diffing.
+- **Graph asset (`.mgraph`)**: `{nodes: [{id, kind: ApiItemRef|Core, pos, pin_defaults}], edges: [{from: (node, pin), to: (node, pin)}], variables, api_version}` in RON; cooked to `GraphProgram` binary (`mer_reflect` fast binary) by an [asset-pipeline](../assets/asset-pipeline.md) `Processor`.
+- **AOT artefact (`.mwasm-<platform>`)**: header `{magic "MWAOT", runtime_version, wasm_hash: ContentHash, platform, signature}` + native code; produced by the cook farm; signature checked at load.
+- **Hot reload snapshot**: in-memory only; `{type_path, schema_hash, rows: reflect binary}` per type.
+- **Build fingerprint**: blake3 over `rustc -vV`, enabled features, `Cargo.lock` subset of host-shared crates, target triple.
+- **CVars owned**: `script.hot_reload` (dev true), `script.wasm.max_memory_mb` (64), `script.wasm.fuel_per_call` (50M), `script.wasm.epoch_ms` (2), `script.fault_policy` (`DisableModule`), `script.graph.interpret_in_pie` (true), `script.trial.default_caps` (minimal set).
+
+## Integration points
+
+| Module | Scripting consumes | Scripting provides |
+|---|---|---|
+| [ecs](../core/ecs.md) | Schedules, system sets, dynamic (reflection-based) queries, `WorldSnapshot`, `Commands` | Script systems inserted into schedules; `GraphState<P>` components |
+| [reflection](../core/reflection.md) | `TypeRegistry`, `TypeInfo`, `SchemaExport`, `Migration`, stable type paths + schema hashes | `#[script_api]` metadata extension (`FieldAttr` for stability/since) |
+| [platform](../core/platform.md) | `DynLib` (load/unload, symbol lookup), file watching | — |
+| [runtime-kernel](../core/runtime-kernel.md) | `App`, `EnginePlugin`, `JobSystem` | `GamePlugin` loading for gameplay crates |
+| [memory](../core/memory.md) | `FrameAllocator` (interpreter frames), `MemoryBudget` | Per-module memory reports |
+| [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor`, spans | Per-module CPU/fuel/memory/trap metrics |
+| [asset-database](../assets/asset-database.md) | `AssetId`, `AssetRef<T>`, `Provenance` | Graph and mod asset types |
+| [asset-pipeline](../assets/asset-pipeline.md) | `Processor` registration, `AssetChanged` | Graph → `GraphProgram` processor; WASM AOT processor per platform |
+| [gameplay-framework](gameplay-framework.md) | `#[script_api]`-annotated functions, components, events | — (gameplay does not depend on scripting) |
+| [ui-runtime](ui-runtime.md), [narrative-cinematics](narrative-cinematics.md) | `#[script_api]`-annotated items found in the type registry at startup (no crate edge) | — |
+| [graph-tools](../editor/graph-tools.md) | `GraphModel` trait, `NodeDesc`, `PinType` | `ScriptGraphModel`, node descriptors, diagnostics with node IDs, live debug data |
+| [editor-shell](../editor/editor-shell.md) | `Panel` trait | Script module panel, hot-reload status, debugger panel (implemented in editor crates) |
+| [build-system](../build-ops/build-system.md) | `xtask hot-build`, `xtask codegen` | Bindgen step; hot-reload lints (`xtask check-hot-reload`) |
+| [packaging-deployment](../build-ops/packaging-deployment.md) | `ModPackage` contents, signatures | Mod loader; AOT artefacts per platform |
+| [verification](../ai-tooling/verification.md) | `TestSuite`, `Gate` | Trial-module run reports (traps, capability use, budgets) |
+| [agent-orchestration](../ai-tooling/agent-orchestration.md) | — | Trial pipeline hooks; promotion reports |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `script.*` commands; `ScriptApi` schema as agent-readable catalogue |
+| [anti-cheat](../networking/anti-cheat.md) | — | Loaded-module list and `ContentHash`es, published through the agent surface and replication handshake data; a direct crate edge is not in the brief (see Risks) |
+
+**Interface requests**
+
+- [reflection](../core/reflection.md): stable `type_path` and `schema_hash` per registered type, and registry support for unregistering/re-registering types at runtime (hot reload).
+- [reflection](../core/reflection.md): host the `#[script_api(stability, since)]` attribute (in `mer_reflect_derive`) and reflect free functions as well as types, so any crate can expose items to scripts without a dependency on `mer_script`; bindgen reads the registry.
+- [platform](../core/platform.md): `DynLib::unload` must be supported on desktop development platforms, and a file-watch primitive with debounced change events.
+- [graph-tools](../editor/graph-tools.md): `GraphModel` must allow the model to supply diagnostics per node/pin and live debug values (breakpoint hit, watch values).
+- [packaging-deployment](../build-ops/packaging-deployment.md): `ModPackage` carries the manifest above and per-platform AOT artefacts; signing keys are platform-specific.
+
+## Performance budgets
+
+Console baseline unless stated.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Hot reload, body-only patch (edit → running) | ≤ 0.5 s | 1 s | `hot_reload_e2e` on reference dev machine |
+| Hot reload, full swap incl. incremental build (README §2.5: < 2 s) | ≤ 1.5 s | 2 s | same |
+| Swap protocol alone (snapshot + unload + load + restore), 100k entities with game types | ≤ 150 ms | 300 ms | `bench_swap_100k` |
+| WASM host call overhead (simple import) | ≤ 30 ns | 80 ns | `bench_host_call` |
+| WASM batched query view, 10k rows × 3 components (copy in + changed rows out) | ≤ 60 µs | 150 µs | `bench_wasm_query_10k` |
+| WASM compute vs native Rust (same algorithm, JIT/AOT) | ≤ 1.6× slower | 2.5× | `bench_wasm_vs_native` suite |
+| WASM module instantiate (cached compiled module) | ≤ 1 ms | 5 ms | `bench_instantiate` |
+| Total script time per tick, single-player (all modules) | ≤ 0.5 ms | 1 ms of the 5 ms sim budget | per-module metrics |
+| Total mod time per tick, server, all mods | ≤ 0.3 ms | 0.6 ms of the 6 ms server budget | server telemetry |
+| Graph interpreter vs compiled Rust | ≤ 20× slower | 40× | `bench_graph_interp` |
+| Graph compile (500-node graph) to IR | ≤ 20 ms | 50 ms | `bench_graph_compile` |
+| Graph edit applied in PIE (interpreted) | ≤ 100 ms | 250 ms | editor integration test |
+| Memory per WASM instance (default cap) | ≤ 16 MB typical | 64 MB cap | module stats |
+| Allocations per native or AOT script call on host side | 0 | 0 | allocation-counting tests |
+
+## Open-source starting points
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `wasmtime` (Apache-2.0 with LLVM exception) | latest stable (verify at implementation time) | 1 | WASM component model runtime, Cranelift JIT, fuel and epoch interruption, precompiled modules | JIT not allowed on some consoles; per-call overhead for fine-grained calls; component model tooling still evolving | Wrap behind `WasmModule`; batched query views to minimise calls; contribute or fork for console AOT loading and deterministic configuration hardening. Why: it is the most complete and security-audited runtime |
+| `wasmi` (MIT/Apache-2.0) | latest stable | 0 | Interpreter fallback for platforms without runtime codegen during development | 5–20× slower than JIT | Development only; shipping on those platforms uses AOT artefacts |
+| `wit-bindgen`, `wasm-tools`, `cargo-component` | latest stable | 0 | Guest bindings from our generated WIT; component validation | Tooling churn | Pin versions in workspace; our bindgen generates WIT, upstream generates guest code |
+| `subsecond` (Dioxus, MIT/Apache-2.0) | latest stable | 1 | Function-level hot patching via jump tables | Young project; Rust-ABI assumptions; platform coverage | Wrap behind `HotReload`; fork if needed for ECS-aware patch application and our build fingerprint. Why: fastest known approach to sub-second Rust iteration |
+| `hot-lib-reloader` (MIT) | latest stable | Reference | Dylib reload patterns and file watching | No state preservation | Study only; our swap protocol adds reflection snapshots and migrations |
+| `libloading` (via [platform](../core/platform.md) `DynLib`) | latest stable | 0 | Dylib loading | Platform's concern | Keep behind `DynLib` |
+| `notify` (via platform) | latest stable | 0 | File watching for hot reload | Debouncing quirks per OS | Wrap in platform's watch primitive |
+| `cranelift-*` | latest stable | 2 (v3) | Possible direct WASM emission or graph JIT | Large dependency | Only if graph interpreter speed becomes a problem; otherwise Rust codegen covers shipping |
+| `syn`, `quote`, `proc-macro2`, `prettyplease` | latest stable | 0 | `#[script_api]` macro and Rust codegen from graphs | None | Keep |
+| `semver` | latest stable | 0 | Module and API versions | None | Keep |
+
+Rejected: embedding Lua (`mlua`) or JavaScript (`rquickjs`, `deno_core`) as the main script
+language. They add a second typing model and runtime, make determinism harder, and duplicate
+what WASM already gives us with stronger sandboxing (D7). Mod authors who want those languages can
+compile them to WASM components.
+
+## Everything needed to be fully operational
+
+- **Build integration**: `xtask hot-build` (incremental dylib build with shared target dir and sccache), `xtask codegen` (bindgen → WIT, node descriptors, schemas), `xtask check-hot-reload` lint (no statics/thread-locals/`'static` borrows in gameplay dylibs), API compatibility check in CI.
+- **Project templates**: each `games/*` template splits into a static shell plus gameplay dylib crates, with `GamePlugin` implementations and hot reload wired.
+- **Guest SDK**: `meridian-mod-sdk` Rust crate (generated guest bindings, query-view helpers, test harness), a mod template, and docs; a second SDK example in one other component-model language to prove language neutrality.
+- **Editor**: script module panel (loaded modules, status, budgets, capabilities), hot-reload status toasts with timings and migration warnings, graph debugger (breakpoints, watches, step), capability prompt UI for mods, API browser generated from `ScriptApi`.
+- **Platform work**: AOT pipeline per console target, signing keys, loader that maps signed artefacts; desktop JIT allowed.
+- **Security review**: threat model for the WASM boundary (capability escape, memory-view bugs, resource exhaustion), external audit before UGC launch (P7).
+- **Content**: example graphs (door, pickup, timed trap, quest step), example WASM mods (new game mode, HUD widget, NPC behaviour tweak).
+- **Docs**: rustdoc; `AGENT.md` with invariants; modder guide; "write gameplay with hot reload" guide.
+
+### Definition of done (v1 P1, v2 P3)
+
+- [ ] P1: `ScriptHost`, `GamePlugin`, full-swap hot reload with state preservation under 2 s on the P1 game; static linking in shipping builds.
+- [ ] P1: `#[script_api]` and bindgen produce schemas and docs for gameplay types; agent surface lists the API.
+- [ ] P3: WASM sandbox with capabilities, limits, deterministic mode and batched queries; one shipped sample mod runs on a dedicated server deterministically.
+- [ ] P3: visual scripts: type checker, interpreter in PIE, Rust back end used for one shipped feature of the P3 game.
+- [ ] P3: AI trial pipeline used for at least 10 agent-generated gameplay tasks, with promotion reports.
+- [ ] All hard-limit budgets met; WASM boundary fuzzed; Miri/loom coverage on guest-memory views.
+
+v3 (P7): function-level patching default, console AOT for mods, UGC at scale (thousands of mods,
+load-order resolution, signed distribution), external security audit passed.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Capability linking, manifest validation, API compat checker, graph type checker rules, IR lowering of latent nodes | All rules covered; line coverage ≥ 85% |
+| Hot reload integration | Scripted edits on the P1/P3 sample games: body-only, add field, remove field, rename with migration, add system, remove system; run 200 reload cycles | State preserved (reflection compare) in 100% of cycles; zero crashes; leaks ≤ 1 MB per 100 reloads |
+| Hot reload negative | Reload with missing migration, mismatched fingerprint, panicking `register` | Rejected cleanly with report; old code keeps running |
+| Sandbox security | Guests attempting writes without capability, out-of-bounds view access, infinite loops, memory bombs, deep recursion | 100% contained: trap or deny, host unaffected, module disabled per policy |
+| Fuzz | `cargo fuzz` on manifest parsing, WIT host-call argument decoding, guest-memory view descriptors, graph asset decoding | 2 CPU-hours nightly, zero host crashes |
+| Determinism | Deterministic WASM mod on server and client replays, 10k ticks, across x86-64 and ARM64 | Identical state hashes on the same build; documented cross-arch result (target identical) |
+| Graph equivalence | For a corpus of 200 graphs: interpreter, Rust back end and WASM back end produce the same outputs for the same inputs and seeds | 100% equal |
+| Golden | Generated WIT and node descriptors for the engine API | Match approved goldens; diffs on `Stable` items require human approval |
+| API compat | Compat checker on every PR | No incompatible change to `Stable` items without a major version bump |
+| Perf | Bench suite in Performance budgets | Hard limits block merge; > 5% regression blocks unless approved |
+| Soak | 1 hour with 50 WASM mods loaded, random enable/disable and reload every 10 s | No leaks, no budget violations, no host crashes |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **API skeleton** of all sub-crates. Gate: compiles; `check-deps` passes.
+2. **`GamePlugin` + `ScriptHost` core** (native modules only). Gate: P1 game runs as a plugin.
+3. **Full-swap hot reload** (fingerprint, snapshot by type path, unload/load, restore). Gate: hot reload integration suite (subset).
+4. **Migrations on reload** with reflection. Gate: add/remove/rename field tests.
+5. **`#[script_api]` + bindgen** (schemas and docs first, WIT second, node descriptors third). Gate: goldens.
+6. **WASM runtime wrapper + capabilities** (link-time capability enforcement). Gate: sandbox security suite.
+7. **Batched query views** (`unsafe` boundary; human review). Gate: Miri where possible + fuzz + perf.
+8. **Deterministic mode + fuel**. Gate: determinism test.
+9. **Graph IR, type checker, interpreter** (three tasks). Gate: unit + equivalence (interpreter only).
+10. **Rust and WASM back ends**. Gate: graph equivalence corpus.
+11. **Debugger protocol**, **mod loader**, **AI trial pipeline** (one task each).
+12. **Function-level patching** (v2/v3). Gate: body-only reload ≤ 0.5 s.
+13. **Console AOT** (platform teams, private backends).
+
+### Context to give agents
+
+- This doc; reflection spec (type registry, schema hash, migrations); ECS dynamic query API;
+  platform `DynLib`; the WASM runtime wrapper's internal design notes; for bindgen tasks, the
+  generated WIT golden; for security tasks, the threat model document.
+
+### Invariants to put in every prompt
+
+1. A WASM guest can only reach host functionality through imports linked for its granted capabilities.
+2. Guest memory views are bounds-checked on every host access; the host never trusts guest pointers or lengths.
+3. Deterministic modules use fuel limits, no clock, no threads, no relaxed SIMD, and host-seeded RNG only.
+4. Hot reload never runs while systems are executing; it happens at a sync point with the world paused.
+5. Reloadable types are keyed by stable type path + schema hash, never `TypeId`.
+6. Shipping builds contain no hot-reload or interpreter code paths for first-party code.
+7. `Stable` `ScriptApi` items never change incompatibly without a major version bump.
+8. Generated code (WIT, bindings, graph Rust) is never hand-edited; change the generator.
+
+### Known traps for agents
+
+- Granting `HostCapability::All` to a WASM module "to make the test pass".
+- Calling a host import per entity instead of using batched query views.
+- Storing `fn` pointers or `Box<dyn Trait>` from the dylib in engine-owned resources (dangle after unload).
+- Using `TypeId` as a snapshot key (breaks after rebuild).
+- Using epoch interruption for deterministic modules (wall-clock dependent).
+- Making a latent graph node with a hidden coroutine instead of explicit `GraphState` (breaks saves/rollback).
+- Editing generated bindings directly.
+
+### Human review required
+
+- Every change to the WASM boundary, capability model, guest-memory views and `unsafe` (security area).
+- `ScriptApi` major version bumps and `Stable` item changes.
+- Mod signing and AOT artefact loading.
+- Promotion of AI trial modules into protected areas.
+
+## Agent surface
+
+Registered under `script.`. Loading modules requires `script.load`; granting capabilities beyond
+the trial default requires `script.grant` (human-approved scope). All calls audited.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `script.api` | `{filter?, stability?}` | `ScriptApi` items with signatures, docs, schemas | None |
+| `script.api_diff` | `{from_version, to_version}` | `CompatReport` | None |
+| `script.list_modules` | `{world}` | `[ModuleInfo + ModuleStats]` | None |
+| `script.load_wasm` | `{world, asset_id \| bytes_b64, manifest, capabilities}` | `{module_id}` or denial | Loads module |
+| `script.unload` / `script.set_enabled` | `{world, module_id, enabled?}` | `{ok}` | Changes module state |
+| `script.hot_reload` | `{crates?: [name]}` | `ReloadReport` | Rebuilds and swaps code |
+| `script.compile_graph` | `{graph_asset \| graph_json}` | `{program_id, diagnostics}` | Stores program in session |
+| `script.run_graph` | `{world, program_id, entry, args, ticks?}` | `{outputs, trace?}` | Runs interpreted |
+| `script.emit_rust` | `{program_id}` | Generated Rust source | None |
+| `script.debug` | `{module_id, action: set_bp \| clear_bp \| step \| continue \| locals, loc?}` | Debug state | Pauses/steps world |
+| `script.trial_run` | `{source: rust_crate \| graph, task_id, scenario_suite}` | Trial report (gates, traps, capability use, budgets) | Builds and runs headless |
+| `script.capabilities` | `{module_id}` | Requested vs granted sets | None |
+
+Invariants exposed: the eight invariants from "Implementing with AI".
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P2–P4 | `GamePlugin`, full-swap hot reload with reflection snapshots, `#[script_api]` with schemas/docs, `ScriptHost` for native modules | P3 needs sandboxed AI trial code and visual scripts for designers |
+| v2 | P5–P6 | WASM sandbox (capabilities, limits, deterministic), batched queries, visual scripts (interpreter + Rust/WASM back ends), debugger, mod loader, AI trial pipeline, function-level patching | UGC mods at scale for P7, console AOT needs, or interpreter speed limiting designers |
+| v3 | P7 | Console AOT for mods, signed UGC distribution, thousands of mods with load-order resolution, graph JIT if needed, cross-architecture deterministic WASM, external security audit | — (10-year target) |
+
+10-year notes: agents will write most gameplay code. The trial-then-promote flow makes agent code
+safe to run immediately while review catches up, and `ScriptApi` schemas are the catalogue agents
+plan against. Expect the WASM component model to become the default plugin format for third-party
+engine extensions as well, not only mods.
+
+## Risks and open questions
+
+- **Rust ABI instability for dylib hot reload.** Mitigation: same toolchain and dependency fingerprint enforced; engine types stay in the host; fall back to full restart with state snapshot if the fingerprint changes.
+- **`subsecond`-style patching maturity.** Mitigation: full-swap path always available; patching is an optimisation.
+- **Console restrictions on executable memory** may block even signed AOT artefacts for mods. Mitigation: platform-holder discussions early; fallback is interpreted WASM for light mods and no code mods on that platform.
+- **WASM boundary vulnerabilities** (memory-view bugs). Mitigation: bounds checks on every view, fuzzing, human review, external audit before UGC.
+- **Visual-script performance cliffs** when designers build heavy logic in the interpreter. Mitigation: per-graph cost metrics in editor, automatic warning above 0.1 ms/tick, compiled back ends for shipping.
+- **API churn breaking mods.** Mitigation: stability levels, compat checker, host supports current and previous major `ScriptApi` versions.
+- **Proposed: narrative-cinematics → scripting edge.** Quest and dialogue graphs will want "run script node" actions. The brief does not list this L4 peer edge. Options: add the edge (narrative depends on scripting), or have game-level glue crates register script-backed narrative actions through a trait narrative owns. Current lean: trait in narrative, implemented by a small adapter in `mer_script` — which also needs an edge. Decision needed in integration pass.
+- **Proposed: anti-cheat → scripting edge** (or a data contract) so servers can allow-list client mods by `ContentHash`. Current workaround: module hashes travel in connection handshake data owned by replication.
+- **Open question**: should ability tasks ([gameplay-framework](gameplay-framework.md)) share the `GraphProgram` runtime? Current lean: not in v2; revisit in v3 once `GraphState` snapshots are proven for rollback.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| SCRIPT-D1 | Three paths (native hot reload, WASM, graphs) over one generated `ScriptApi` | One API surface for code, mods, designers and agents | Separate APIs per path (drift, duplicated docs) |
+| SCRIPT-D2 | Bindings generated from `mer_reflect`, never hand-written | Reflection is the single source of truth (README principle 8) | Hand-written bindings |
+| SCRIPT-D3 | Snapshot reloadable state by type path + schema hash | `TypeId` is unstable across builds | `TypeId` keys; restart-on-reload |
+| SCRIPT-D4 | WASM component model with link-time capability enforcement | Unforgeable capabilities, typed interfaces, language-neutral | Core WASM with ad-hoc imports; runtime per-call permission checks |
+| SCRIPT-D5 | Batched query views for guest ECS access | Host-call overhead dominates otherwise | Per-entity host calls |
+| SCRIPT-D6 | Latent graph nodes lowered to explicit state stored in ECS | Snapshot, save, rollback and hot reload friendly | Coroutines/fibers in the interpreter |
+| SCRIPT-D7 | Graphs interpreted in editor, compiled to Rust/WASM for production | Instant iteration and shipping speed | Interpreter in shipping |
+| SCRIPT-D8 | AI-generated gameplay runs first as sandboxed WASM, promoted by reviewed change | Run agent code immediately without trusting it | Direct native merge; no execution until review |
+| SCRIPT-D9 | No Lua/JS embedding | One type system, stronger sandbox, determinism | `mlua`, `rquickjs`, `deno_core` |
+| SCRIPT-D10 | AOT artefacts for platforms without runtime codegen | Console compliance | JIT everywhere; interpreter-only on consoles |

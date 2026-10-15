@@ -1,0 +1,742 @@
+# Asset pipeline (`mer_asset_pipeline`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Claude Opus 5.5 (high) |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | assets |
+| Layer | L1 Data |
+| Crate(s) | `mer_asset_pipeline` (cook graph, scheduling, hot reload, plugin registry), `mer_asset_import` (built-in importers), `mer_ddc` (derived-data cache: local CAS + remote client); cook-farm worker binary in `apps/` |
+| Depends on | [memory](../core/memory.md), [math](../core/math.md), [reflection](../core/reflection.md), [platform](../core/platform.md), [runtime-kernel](../core/runtime-kernel.md), [diagnostics](../core/diagnostics.md), [ecs](../core/ecs.md) (entity templates only), [asset-database](asset-database.md); requested peer edge to [io-streaming](io-streaming.md) (see Integration points) |
+| Used by | Processor plugins from [geometry](../rendering/geometry.md), [materials-shaders](../rendering/materials-shaders.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [destruction](../simulation/destruction.md), [terrain-foliage](../world/terrain-foliage.md), [world-partition](../world/world-partition.md); [editor-shell](../editor/editor-shell.md), [generative-content](../ai-tooling/generative-content.md), [build-system](../build-ops/build-system.md), [packaging-deployment](../build-ops/packaging-deployment.md) |
+| Phase first needed | P2 (v1), v2 by P4, v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+The asset pipeline turns source content (glTF meshes, EXR textures, WAV recordings, motion
+capture, USD scenes, procedural graphs) into **cooked assets**: platform-optimised, compressed,
+streamable runtime data. It does this deterministically, incrementally and at farm scale, so a
+flagship world of millions of assets cooks in under an hour with a warm cache and a single
+changed texture shows up in a running editor in under a second.
+
+Two properties matter more than any individual importer:
+
+1. **Determinism.** The same inputs, settings, processor versions and target always produce
+   byte-identical output. This is what makes the derived-data cache shareable across hundreds of
+   machines and agents, makes cooks reproducible for certification, and lets verification gates
+   compare cooked output to goldens.
+2. **Content-addressed caching.** Every cook step is a pure function keyed by the hash of
+   everything it reads. If the key exists in the cache (local or shared), the step is skipped.
+
+**In scope**
+
+- Importers: glTF 2.0, FBX (via converter), USD, OBJ, PNG, JPEG, EXR, HDR, KTX2/DDS, WAV, FLAC, Ogg, Alembic, plus engine-native RON assets (entity templates, data tables).
+- Processors: mesh optimisation (vertex cache, overdraw, quantisation), meshlet/cluster build (plugin from geometry), texture compression (BC1–BC7, BC6H, ASTC), mip generation, audio encoding (Opus, ADPCM), animation compression (plugin from animation), shader compilation (plugin from materials-shaders), convex decomposition and collision cooking, fracture pre-computation (plugin from destruction).
+- Cook graph: per-asset build steps with explicit inputs, outputs and cache keys; scheduling on kernel jobs locally and on a cook farm.
+- `CookTarget`: platform + quality tier + feature flags (e.g. `console-baseline/high`, `pc-min/low`, `server/headless`).
+- Derived-data cache (`DerivedDataCache`): local content-addressable store plus shared remote cache with read-through and write-back.
+- Dependency tracking and incremental re-cook driven by the [asset-database](asset-database.md) graph.
+- Cook farm distribution: remote execution of cook steps on worker machines with hermetic inputs.
+- Hot reload: watch sources, re-import, re-cook, publish `AssetChanged` so running editors and games swap data.
+- Processor plugin API so higher-layer modules register their own processors without the pipeline depending on them.
+- Cook reports: what was cooked, cache hit rates, slowest steps, budget violations per asset.
+
+**Out of scope (owned elsewhere)**
+
+- Asset identity, metadata, search, provenance and validation rules: [asset-database](asset-database.md) (the pipeline runs its rules at `OnImport` and `PreCook`).
+- Runtime loading, residency and package reading: [io-streaming](io-streaming.md).
+- Final shipping packages, patches, chunking and DLC: [packaging-deployment](../build-ops/packaging-deployment.md) (it consumes `CookedArtifact`s).
+- CI orchestration and build profiles: [build-system](../build-ops/build-system.md) (it invokes cooks).
+- Algorithms inside domain processors (meshlet clustering, shader compilation, ACL-class compression): the owning modules ([geometry](../rendering/geometry.md), [materials-shaders](../rendering/materials-shaders.md), [animation](../simulation/animation.md)); the pipeline hosts and schedules them.
+- AI content generation: [generative-content](../ai-tooling/generative-content.md) (it hands generated sources to the pipeline like any import).
+- Procedural world baking logic: [procedural-generation](../world/procedural-generation.md) (registers as processors).
+
+## What to build
+
+1. **Asset type and processor registry**: startup registration of `Importer`s and `Processor`s with name, version, input/output types and a settings schema (`mer_reflect`); conflicting registrations are startup errors.
+2. **`Importer` trait and built-in importers** (`mer_asset_import`): parse source files into engine **intermediate representations** (IR: `MeshIr`, `TextureIr`, `AudioIr`, `AnimIr`, `SceneIr`), extract sub-assets and references, and run in a crash-isolated worker process for C/C++-backed parsers.
+3. **Intermediate representations**: reflected, versioned plain-data types shared by importers and processors (positions in `f32` local space plus `f64` scene placement, explicit units and axes converted to engine conventions at import).
+4. **`Processor` trait**: pure function from IR + settings + `CookTarget` to one or more `CookedArtifact`s; declares every input it reads so the cache key is complete.
+5. **Built-in processors**: mesh optimisation and quantisation, LOD generation fallback (simplification), texture mip/compress, normal-map and channel packing, audio encode, collision cook (convex hull, decomposition, trimesh BVH), data-table compile, entity-template compile.
+6. **Cook graph builder**: per requested root set, expand the [asset-database](asset-database.md) dependency closure, instantiate import and process steps, compute cache keys bottom-up, and schedule only cache misses.
+7. **Cache keys**: `blake3(step kind, processor name, processor version, settings hash, sorted input ContentHashes, CookTarget key, tool versions)`; no timestamps, paths or machine data.
+8. **`DerivedDataCache`** (`mer_ddc`): local content-addressable store (sharded directories, size-bounded, LRU eviction) and remote backends (HTTP/S3-compatible object store, plus a gRPC remote-execution-API-compatible CAS) with read-through, async write-back and integrity check on read.
+9. **Local cook scheduler**: runs steps as kernel jobs at `TaskPriority::Background` in the editor (raised to normal for interactive requests), with per-step memory estimates so concurrent steps stay within the cook memory budget.
+10. **Cook farm**: coordinator service that accepts `CookRequest`s, splits the graph into hermetic steps, dispatches to workers, collects artifacts into the shared DDC; workers are the same binary in `--worker` mode; supports heterogeneous workers (GPU-equipped for texture/ML steps).
+11. **Determinism harness**: sandbox that denies wall-clock, environment variables, unordered iteration and unseeded RNG inside processors (debug-build checks), and a double-cook check that compares outputs.
+12. **Incremental re-cook**: on source or settings change, invalidate by key (not by timestamp); reverse dependencies come from the asset database.
+13. **Hot reload service**: source watcher (through `PlatformFs` watch) → debounce (100 ms) → re-import → re-cook affected artifacts at interactive priority → write to DDC → `Vfs::invalidate` → `AssetChanged` event → consumers reload.
+14. **Cook-on-demand mount**: implements `MountSource` from [io-streaming](io-streaming.md) so the editor and dev builds read cooked data straight from the DDC and cook missing artifacts on first request.
+15. **Dev package writer**: optional `.mpak` dev packages per cell for fast dev-build boot, using `PackageFormat` from io-streaming.
+16. **Conformance and budget checks**: per-asset-class budgets (triangle count, texture size, audio length, bone count) evaluated after processing; violations become `ValidationResult`s on the record.
+17. **Cook reports**: per-run JSON and HTML report (cache hit rate, step timings, top-N slowest assets, budget violations, determinism mismatches) for humans, CI and agents.
+18. **Editor integration**: import dialog with settings inspector, drag-and-drop import, re-import, cook status panel, per-asset "why did this re-cook" explanation (key diff).
+19. **Agent surface**: import, cook, explain cache key diffs, query cook status and reports (see Agent surface).
+20. **Fixture corpus**: curated source assets for every importer (valid, edge-case and malformed), plus synthetic large-world corpora for farm benchmarks.
+
+## How it works
+
+### Data flow
+
+```mermaid
+flowchart LR
+    SRC[Source file + .meta] --> IMP[Importer<br/>parse, convert units/axes,<br/>extract sub-assets + refs]
+    IMP --> IR[(IR in DDC<br/>MeshIr, TextureIr, ...)]
+    IMP -->|records, refs| DB[asset-database]
+    IR --> PROC[Processor chain<br/>per CookTarget]
+    DB -->|reverse deps, closures| GB[Cook graph builder]
+    GB --> PROC
+    PROC --> ART[(CookedArtifact in DDC<br/>content-addressed)]
+    ART --> DB2[asset-database<br/>cooked hashes]
+    ART --> MOUNT[DDC MountSource<br/>dev runtime / editor]
+    ART --> PKG[packaging-deployment<br/>.mpak for ship]
+    ART --> EVT[AssetChanged event<br/>hot reload]
+```
+
+Import and processing are separate, cached stages. Import output (IR) is cached by the source
+hash and importer settings, so changing only a compression setting re-runs processing without
+re-parsing a 2 GB FBX.
+
+### Cook graph and cache keys
+
+For a `CookRequest` (roots + targets), the graph builder:
+
+1. Asks the asset database for the dependency closure of the roots over `Hard` and `Build`
+   edges, in topological order.
+2. Creates one **import step** per source file and one **process step** per (asset, processor,
+   target). A process step's inputs are the IR of its asset, the cooked outputs of any `Build`
+   dependencies it reads (e.g. a material reads compiled shader modules), and its settings.
+3. Computes keys bottom-up:
+
+```text
+import_key  = H("import", importer.name, importer.version, settings_hash, source_hash, tool_versions)
+process_key = H("process", processor.name, processor.version, settings_hash,
+                target.key, sorted(input_keys_or_hashes), tool_versions)
+H = blake3, fields length-prefixed, settings hashed via mer_reflect canonical binary
+```
+
+4. Looks each key up in the DDC (local, then remote). Hits are skipped; misses are scheduled.
+5. Runs misses in dependency order: locally as kernel jobs, or remotely on the farm.
+
+Keys never include paths, timestamps, user names or machine IDs. Moving an asset does not
+change any key; renaming its file does not re-cook it.
+
+### Determinism rules
+
+Processors must be pure functions of their declared inputs. The harness enforces this:
+
+| Source of non-determinism | Enforcement |
+|---|---|
+| Wall-clock time, env vars, machine info | Not reachable: processors get a `CookCtx` with no clock or env API; debug builds deny via a lint on `std::time`/`std::env` in processor crates |
+| Hash map iteration order | Lint: `HashMap`/`HashSet` iteration in processors is denied; use `BTreeMap` or sorted vectors |
+| Parallel reduction order | `CookCtx::par_map` returns results in input order; floating-point reductions use fixed-order tree sums |
+| Unseeded RNG | `CookCtx::rng(stream)` provides a seeded `Rng` derived from the step key |
+| Third-party tool versions | Tool binaries are content-hashed and included in `tool_versions` |
+| GPU-based processors (texture compression on GPU, ML) | Allowed only if output is verified identical across the farm's GPU classes; otherwise marked `nondeterministic` and keyed by GPU class |
+| Float behaviour across CPUs | Processors that must match across x86/ARM workers use `mer_math` deterministic float mode |
+
+The nightly **double-cook** job cooks a sample on two different worker classes and compares
+artifact hashes; any mismatch is a release-blocking finding.
+
+### Derived-data cache
+
+```text
+            ┌────────────── local DDC (per machine) ─────────────┐
+lookup(key) │ index: key -> (blob hash, size, last_access)        │ hit -> return
+            │ blobs: sharded CAS dirs  ab/cd/<blake3>             │
+            └───────────────┬────────────────────────────────────┘
+                            │ miss
+                            ▼
+            ┌────────────── shared DDC (team / studio) ───────────┐
+            │ object store (S3-compatible) or REAPI CAS + action  │ hit -> copy to local
+            │ cache; regional replicas near cook farm             │
+            └───────────────┬────────────────────────────────────┘
+                            │ miss
+                            ▼
+                     execute step (local job or farm worker)
+                            │
+                            ▼
+               write local (sync) + shared (async write-back)
+```
+
+- **Two-level keying**: `action key → artifact manifest` (list of output blob hashes and
+  metadata), and `blob hash → bytes`. Identical outputs from different actions share storage.
+- **Integrity**: blobs are verified by hash on read from remote; a corrupt blob is deleted and
+  the step re-run.
+- **Write policy**: only CI and farm workers write to the shared cache by default; developer
+  and agent machines read from it and write locally (`ddc.shared_write` cvar), which prevents a
+  broken local toolchain from poisoning the shared cache.
+- **Eviction**: local LRU bounded by `ddc.local_max_gb`; shared cache uses time-since-last-access
+  plus "pinned for release builds" retention.
+
+### Cook farm
+
+```mermaid
+sequenceDiagram
+    participant C as Client (editor, CI, agent)
+    participant K as Coordinator
+    participant W as Workers (CPU / GPU classes)
+    participant D as Shared DDC
+    C->>K: CookRequest(roots, targets)
+    K->>D: batch lookup action keys
+    D-->>K: hits / misses
+    K->>W: dispatch miss steps (inputs by hash)
+    W->>D: fetch input blobs
+    W->>W: run processor (hermetic sandbox)
+    W->>D: write outputs + manifest
+    W-->>K: step done (key, outputs, timings)
+    K-->>C: progress stream, final CookReport
+```
+
+- **Hermetic steps**: workers receive inputs only by hash, so any worker can run any step.
+- **Scheduling**: critical-path-first (longest remaining path in the graph) with worker-class
+  affinity (GPU steps to GPU workers) and data locality (prefer workers that already hold the
+  input blobs).
+- **Elasticity**: workers are containers; the coordinator scales a pool based on queue length
+  (integration with the same fleet tooling as [online-services](../networking/online-services.md) is optional, not required).
+- **Fault tolerance**: steps are idempotent; a worker failure re-queues its steps; a step that
+  fails on three workers is reported as a content error with the importer/processor log.
+
+### Hot reload
+
+```text
+t=0     source saved (editor, external DCC tool, or agent)
++0-100ms watcher event, debounce
++5ms    asset-database: record update, reverse deps (≤ 20 ms budget)
++…      re-import (cached if only settings changed)
++…      re-process affected artifacts for the editor's CookTarget only, interactive priority
++…      write local DDC, Vfs::invalidate([ids])
++…      AssetChanged { id, old, new } event → consumers re-request through io-streaming
+budget  textures/materials < 1 s end to end, meshes < 3 s (README §2.5)
+```
+
+Consumers handle `AssetChanged` by re-loading through `mer_io` and swapping at a safe point
+(renderer: next frame; physics: next tick; audio: next voice start). The pipeline does not touch
+runtime state itself.
+
+### Processor plugins
+
+Higher-layer modules register processors at startup through the `EnginePlugin` mechanism. The
+pipeline only sees the `Processor` trait and the IR types, so it never depends on renderer,
+audio or animation crates. Example registrations:
+
+| Plugin owner | Processor | Input IR | Output |
+|---|---|---|---|
+| [geometry](../rendering/geometry.md) | `MeshletProcessor` | `MeshIr` | Cluster hierarchy + geometry pages |
+| [materials-shaders](../rendering/materials-shaders.md) | shader/material compiler | Material graph IR | Shader modules, PSO descriptions |
+| [audio-engine](../audio/audio-engine.md) | audio encoder, sound-event compiler | `AudioIr`, event data | Encoded chunks, event banks |
+| [animation](../simulation/animation.md) | clip compressor, motion database builder | `AnimIr` | Compressed clips, motion DB |
+| [destruction](../simulation/destruction.md) | Voronoi fracture | `MeshIr` | `FractureAsset` |
+| [world-partition](../world/world-partition.md) | cell cooker, HLOD builder | cell IR | Cell data, HLOD meshes, cell manifests |
+| [terrain-foliage](../world/terrain-foliage.md) | heightfield tiler, scatter baker | terrain IR | Tiles, VT pages, instance data |
+
+### Threading and memory
+
+- Local cooking runs on kernel jobs; processors receive a `CookCtx` with a scoped parallel-for
+  and a per-step arena (`MemTag::AssetPipeline`).
+- Each processor declares a peak-memory estimate function; the local scheduler admits steps
+  while the sum of estimates stays under `cook.max_memory_gb`.
+- C/C++-backed importers (FBX converter, USD, Alembic) run in a worker subprocess with IR sent
+  back over shared memory, so a crash in a third-party parser cannot take down the editor.
+
+## Public API sketch
+
+Signatures only; bodies omitted. Names here are canonical for the rest of the engine. Most of
+the crate is behind the `tools` feature; only `AssetChanged` and `CookedArtifact` headers are
+visible to runtime crates.
+
+```rust
+// ---------- Targets ----------
+/// Platform + quality tier + features. Part of every process cache key.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Reflect)]
+pub struct CookTarget {
+    pub platform: PlatformId,          // "pc", "console-a", "linux-server", ...
+    pub tier: QualityTier,             // Low, Medium, High, Ultra
+    pub role: TargetRole,              // Client, Server, Editor
+    pub features: BTreeSet<String>,    // e.g. "rt", "gpu-decompress"; sorted for stable keys
+}
+
+impl CookTarget {
+    /// Stable 64-bit key stored in asset-database records (`CookTargetKey`).
+    pub fn key(&self) -> CookTargetKey;
+}
+
+// ---------- Importers ----------
+pub trait Importer: Send + Sync + 'static {
+    fn name(&self) -> &'static str;              // "gltf"
+    fn version(&self) -> u32;                    // bump on any output change
+    fn extensions(&self) -> &[&'static str];     // ["gltf", "glb"]
+    fn settings_type(&self) -> TypeId;           // reflected settings struct
+    fn isolation(&self) -> Isolation { Isolation::InProcess } // or Subprocess for FFI parsers
+    /// Cheap pass: list sub-assets and references without full parse (for the database).
+    fn scan(&self, ctx: &mut ImportCtx<'_>, src: &SourceBytes) -> Result<ScanResult, PipelineError>;
+    /// Full parse into IR objects, one per sub-asset.
+    fn import(&self, ctx: &mut ImportCtx<'_>, src: &SourceBytes, settings: &dyn Reflect)
+        -> Result<ImportOutput, PipelineError>;
+}
+
+pub struct ImportOutput {
+    pub sub_assets: Vec<(SubPath, IrValue)>,     // IR typed via reflection (MeshIr, TextureIr, ...)
+    pub references: Vec<(SubPath, AssetId, EdgeKind)>,
+    pub warnings: Vec<Diagnostic>,
+}
+
+// ---------- Processors ----------
+pub trait Processor: Send + Sync + 'static {
+    fn name(&self) -> &'static str;              // "mer.texture.bc"
+    fn version(&self) -> u32;
+    fn input_type(&self) -> IrTypeId;
+    fn output_kinds(&self) -> &[CookedKind];
+    fn settings_type(&self) -> TypeId;
+    fn deterministic(&self) -> Determinism { Determinism::Strict } // or PerGpuClass
+    fn applies_to(&self, target: &CookTarget) -> bool { true }
+    /// Upper bound on peak memory for admission control.
+    fn memory_estimate(&self, input: &IrHeader, settings: &dyn Reflect) -> u64;
+    /// Declare extra inputs (cooked outputs of Build dependencies) before running.
+    fn declare_inputs(&self, input: &IrHeader, settings: &dyn Reflect, out: &mut InputSet) {}
+    fn process(&self, ctx: &mut CookCtx<'_>, input: &IrValue, settings: &dyn Reflect, target: &CookTarget)
+        -> Result<Vec<CookedArtifact>, PipelineError>;
+}
+
+/// Handed to processors. No clock, no environment, no file system.
+pub struct CookCtx<'a> { /* arena, rng seed, inputs, diagnostics sink */ }
+
+impl<'a> CookCtx<'a> {
+    pub fn arena(&self) -> &Arena;
+    pub fn rng(&self, stream: u64) -> Rng;                       // seeded from the step key
+    pub fn input(&self, id: AssetId, kind: CookedKind) -> Result<&CookedArtifact, PipelineError>;
+    pub fn par_map<T, R>(&self, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R>   // order-preserving
+        where T: Sync, R: Send;
+    pub fn warn(&mut self, d: Diagnostic);
+    pub fn budget_violation(&mut self, rule: &'static str, actual: f64, limit: f64);
+}
+
+// ---------- Artifacts ----------
+/// One cooked output. `levels` map to io-streaming partial-residency levels.
+#[derive(Clone, Debug, Reflect)]
+pub struct CookedArtifact {
+    pub asset: AssetId,
+    pub kind: CookedKind,              // "texture.bc7", "geometry.pages", "audio.opus", ...
+    pub target: CookTargetKey,
+    pub header: Vec<u8>,               // small, always-resident metadata (reflected type, binary)
+    pub levels: Vec<ArtifactLevel>,    // level 0 = coarsest
+    pub hash: ContentHash,             // over header + all levels
+}
+
+#[derive(Clone, Debug, Reflect)]
+pub struct ArtifactLevel {
+    pub blob: ContentHash,
+    pub size: u64,
+    pub preferred_codec: CodecHint,    // GpuDecompressible, Cpu, Raw (for already-encoded audio)
+    pub dest: DestHint,                // Cpu or Gpu
+}
+
+// ---------- Cook requests ----------
+#[derive(Clone, Debug, Reflect)]
+pub struct CookRequest {
+    pub roots: Vec<AssetId>,           // empty + `all` = whole project
+    pub all: bool,
+    pub targets: Vec<CookTarget>,
+    pub priority: CookPriority,        // Interactive, Normal, Batch
+    pub execution: Execution,          // Local, Farm, Auto
+    pub verify_determinism: bool,      // double-cook sampled steps
+}
+
+pub struct Pipeline { /* registry, ddc, db handle, scheduler */ }
+
+impl Pipeline {
+    pub fn new(desc: PipelineDesc, db: Arc<AssetDb>, ddc: Arc<dyn DerivedDataCache>) -> Result<Pipeline, PipelineError>;
+    pub fn register_importer(&mut self, imp: Box<dyn Importer>);
+    pub fn register_processor(&mut self, p: Box<dyn Processor>);
+
+    pub fn import(&self, path: &AssetPath, settings: Option<&dyn Reflect>) -> CookJob;
+    pub fn cook(&self, req: CookRequest) -> CookJob;
+    /// Explain why `asset` would (re)cook for `target`: key components and which changed.
+    pub fn explain(&self, asset: AssetId, target: &CookTarget) -> Result<KeyExplanation, PipelineError>;
+    pub fn start_hot_reload(&self, io: &Io) -> HotReloadService;
+    /// Mount that serves cooked data from the DDC and cooks on miss (implements MountSource).
+    pub fn ddc_mount(&self, target: CookTarget) -> Box<dyn MountSource>;
+}
+
+pub struct CookJob { /* handle */ }
+
+impl CookJob {
+    pub fn progress(&self) -> CookProgress;   // steps total/done/cached/failed
+    pub fn cancel(&self);
+    pub fn report(&self) -> Option<CookReport>;
+}
+
+// ---------- Derived-data cache ----------
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub struct CacheKey([u8; 32]);
+
+pub trait DerivedDataCache: Send + Sync + 'static {
+    fn get_manifest(&self, key: CacheKey) -> Result<Option<ArtifactManifest>, DdcError>;
+    fn get_blob(&self, hash: ContentHash) -> Result<Option<Blob>, DdcError>;
+    fn has_blobs(&self, hashes: &[ContentHash]) -> Result<Vec<bool>, DdcError>; // batched
+    fn put(&self, key: CacheKey, manifest: &ArtifactManifest, blobs: &[(ContentHash, Blob)]) -> Result<(), DdcError>;
+    fn stats(&self) -> DdcStats;
+}
+
+/// Local CAS + optional remote, read-through, async write-back.
+pub struct LayeredDdc { /* local, remotes, write policy */ }
+
+// ---------- Hot reload event (visible to runtime crates) ----------
+/// Published on the ECS event bus and to editor subscribers when a cooked artifact changes.
+#[derive(Clone, Debug, Reflect)]
+pub struct AssetChanged {
+    pub asset: AssetId,
+    pub kind: CookedKind,
+    pub old: Option<ContentHash>,
+    pub new: ContentHash,
+    pub cause: ChangeCause,            // SourceEdited, SettingsChanged, DependencyChanged, ProcessorUpdated
+}
+
+// ---------- Errors ----------
+#[derive(thiserror::Error, Debug)]
+pub enum PipelineError {
+    #[error("no importer for {0}")]
+    NoImporter(String),
+    #[error("import failed for {path}: {reason}")]
+    Import { path: String, reason: String },
+    #[error("processor {processor} failed on {asset:?}: {reason}")]
+    Process { processor: &'static str, asset: AssetId, reason: String },
+    #[error("undeclared input {0:?} read by processor")]
+    UndeclaredInput(AssetId),
+    #[error("non-deterministic output for key {0:?}")]
+    NonDeterministic(CacheKey),
+    #[error("budget exceeded: {0}")]
+    Budget(String),
+    #[error(transparent)]
+    Ddc(#[from] DdcError),
+    #[error(transparent)]
+    Db(#[from] AssetDbError),
+}
+```
+
+Example: a processor plugin registered by an L3 module.
+
+```rust
+pub struct MeshletProcessor; // owned by mer_geometry
+
+impl Processor for MeshletProcessor {
+    fn name(&self) -> &'static str { "mer.geometry.meshlets" }
+    fn version(&self) -> u32 { 3 }
+    fn input_type(&self) -> IrTypeId { MeshIr::IR_TYPE }
+    fn output_kinds(&self) -> &[CookedKind] { &[CookedKind::GEOMETRY_PAGES] }
+    fn settings_type(&self) -> TypeId { TypeId::of::<MeshletSettings>() }
+    fn memory_estimate(&self, h: &IrHeader, _: &dyn Reflect) -> u64 { h.byte_size * 6 }
+    fn process(&self, ctx: &mut CookCtx<'_>, input: &IrValue, s: &dyn Reflect, t: &CookTarget)
+        -> Result<Vec<CookedArtifact>, PipelineError> { todo!() }
+}
+```
+
+## Data formats and schemas
+
+- **Import settings**: reflected per-importer structs stored in the asset's `.meta` (owned by
+  [asset-database](asset-database.md)); JSON Schemas exported for agents and the editor inspector.
+- **IR blobs**: `mer_reflect` fast binary encoding, header `{magic "MIR0", ir_type u32,
+  ir_version u16, byte_size u64}`, zstd level 3, stored in the DDC under the import key.
+- **Cooked artifact manifest** (DDC value for a process key): `{format u16, asset AssetId, kind,
+  target key, header_blob, levels: [{blob, size, codec_hint, dest_hint}], hash, processor,
+  processor_version, step_ms, peak_mem}`; reflected binary, also exportable as JSON.
+- **Cooked headers**: small reflected structs per kind (texture: format, dims, mip count,
+  level→mip mapping; geometry: cluster counts, bounds; audio: codec, channels, duration,
+  chunk table). They become the always-resident part of a streamed asset in `.mpak`.
+- **DDC on disk**: `<ddc>/v1/actions/ab/cd/<key>` (manifests), `<ddc>/v1/blobs/ab/cd/<hash>`
+  (bytes), `<ddc>/v1/index.redb` (LRU metadata). Remote: same layout as object-store keys, or
+  REAPI action cache + CAS.
+- **Cook report**: JSON `{request, targets, steps: {total, cached_local, cached_remote, run_local,
+  run_farm, failed}, critical_path_ms, slowest: [{asset, processor, ms}], budget_violations,
+  determinism_mismatches, ddc: {hit_rate, bytes_down, bytes_up}}` plus an HTML rendering.
+- **Farm protocol**: gRPC (`tonic`) services `Coordinator.Submit`, `Coordinator.Progress`
+  (stream), `Worker.Lease`, `Worker.Complete`; messages are protobufs generated from the
+  reflected Rust types; inputs referenced only by `ContentHash`.
+- **Budget tables** (RON, per asset class and `QualityTier`), e.g.
+  `(class: "prop.small", tier: High, max_triangles: 20000, max_texture: 2048, max_bones: 0)`.
+- **CVars owned**:
+
+| CVar | Default | Meaning |
+|---|---|---|
+| `cook.max_memory_gb` | 50% of RAM | Admission limit for concurrent local steps |
+| `cook.local_parallelism` | cores − 2 | Max concurrent local steps |
+| `cook.execution` | `Auto` | `Local`, `Farm`, `Auto` (farm for batches > 500 misses) |
+| `cook.hot_reload_debounce_ms` | 100 | Watcher debounce |
+| `cook.verify_sample_pct` | 1 (CI), 0 (editor) | Double-cook sample rate |
+| `ddc.local_max_gb` | 200 | Local cache size cap |
+| `ddc.shared_url` | unset | Shared cache endpoint |
+| `ddc.shared_write` | false (dev), true (CI/farm) | Whether this machine writes to the shared cache |
+
+## Integration points
+
+| Module | Pipeline consumes | Pipeline provides |
+|---|---|---|
+| [asset-database](asset-database.md) | `AssetId`, `ContentHash`, `AssetRecord`, `DependencyGraph` (closures, reverse deps, topo order), `ValidationRule` (`OnImport`, `PreCook`), `AssetRecordChanged`, `Provenance` (passes through) | Cooked hashes via `set_cooked`, extracted references via `set_dependencies`, `CookTarget::key()` as `CookTargetKey`, budget violations as validation results |
+| [io-streaming](io-streaming.md) (requested peer edge) | `MountSource`, `PackageFormat` writer, `Vfs::invalidate` | DDC mount and cook-on-demand for dev runtime; dev `.mpak` packages; artifact levels and codec hints that map to `.mpak` sub-resources |
+| [runtime-kernel](../core/runtime-kernel.md) | `JobSystem`, `Scope`, `TaskPriority`, `EnginePlugin` (processor registration) | — |
+| [memory](../core/memory.md) | `Arena`, `MemTag`, `MemoryBudget` | Cook memory reports |
+| [reflection](../core/reflection.md) | `Reflect`, `TypeRegistry`, canonical binary serialiser (for settings hashing), `SchemaExport`, `Migration` | IR and settings types registered for reflection |
+| [math](../core/math.md) | `Vec3`, `Quat`, `Transform`, `DVec3`, `Aabb`, `Rng`, deterministic float mode | — |
+| [platform](../core/platform.md) | `PlatformFs` (read, watch), subprocess spawn for isolated importers | — |
+| [ecs](../core/ecs.md) | `Events<T>` (to publish `AssetChanged`), entity template types | Compiled entity templates |
+| [diagnostics](../core/diagnostics.md) | `tracing`, `Metrics`, `BudgetMonitor` | `mer.pipeline.*` spans, cook metrics |
+| [geometry](../rendering/geometry.md), [materials-shaders](../rendering/materials-shaders.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [destruction](../simulation/destruction.md), [world-partition](../world/world-partition.md), [terrain-foliage](../world/terrain-foliage.md), [procedural-generation](../world/procedural-generation.md) | `Processor` implementations (e.g. `MeshletProcessor`) registered via `EnginePlugin` | IR types, `CookCtx`, scheduling, caching, `AssetChanged` for their runtime reload |
+| [renderer](../rendering/renderer.md), [physics](../simulation/physics.md), all runtime consumers | — | `AssetChanged` event for hot reload |
+| [editor-shell](../editor/editor-shell.md) | — | Import dialogs data, cook status, key explanations |
+| [generative-content](../ai-tooling/generative-content.md) | — | Import path for generated sources; conformance (budget) checks |
+| [build-system](../build-ops/build-system.md) | — | `xtask cook` entry point, cook reports as CI artifacts |
+| [packaging-deployment](../build-ops/packaging-deployment.md) | — | `CookedArtifact`s and manifests for ship packaging |
+| [verification](../ai-tooling/verification.md) | — | Determinism double-cook results, golden cooked artifacts |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `pipeline.*` commands |
+
+**Interface requests**
+
+- **Brief §8 dependency list**: add the peer edge `asset-pipeline → io-streaming` (L1 → L1,
+  one-directional). Needed for `MountSource` (DDC mount), `PackageFormat` (dev packages) and
+  `Vfs::invalidate` (hot reload). Mirrors the request in [io-streaming](io-streaming.md).
+- **Brief §8 dependency list**: the pipeline uses `mer_ecs` only to publish `AssetChanged` and
+  compile entity templates; this is within "core/*" but worth noting for the dependency map.
+- **asset-database**: needs `CookTargetKey` (defined there) and batched `set_cooked` for farm
+  results (thousands per second).
+- **memory**: add `MemTag::AssetPipeline`.
+- **runtime-kernel**: `EnginePlugin` must support tools-only registration (processors are
+  registered only when the `tools` feature is on).
+
+## Performance budgets
+
+Measured on the dev workstation reference (16 cores, 64 GB, NVMe, discrete GPU) for local
+rows, and on the reference farm (200 workers × 32 cores, 20 GPU workers) for farm rows.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Hot reload, 4K texture edit → visible in editor | ≤ 0.6 s | 1 s | `e2e_hot_reload_texture` |
+| Hot reload, material parameter change | ≤ 0.3 s | 1 s | `e2e_hot_reload_material` |
+| Hot reload, 100k-triangle mesh edit | ≤ 2 s | 3 s | `e2e_hot_reload_mesh` |
+| DDC local lookup (manifest) | ≤ 0.2 ms | 1 ms | `bench_ddc_local` |
+| DDC remote lookup, batched 1k keys, same region | ≤ 20 ms | 60 ms | `bench_ddc_remote_batch` |
+| Cache key computation per step | ≤ 20 µs | 100 µs | `bench_cache_key` |
+| Graph build for 1M assets (closure + keys, warm DB) | ≤ 30 s | 90 s | `bench_graph_1m` |
+| glTF import, 100k triangles, 10 materials | ≤ 300 ms | 1 s | `bench_import_gltf` |
+| BC7 compression, 4K texture with mips (CPU, 16 cores) | ≤ 1.5 s | 4 s | `bench_bc7_4k` |
+| Full flagship world cook, warm shared DDC (≤ 5% misses) | ≤ 40 min | 60 min | nightly farm cook |
+| Full flagship world cook, cold DDC | ≤ 8 h | 12 h | weekly cold cook |
+| Farm scheduling overhead per step | ≤ 5 ms | 20 ms | coordinator metrics |
+| Shared DDC hit rate for developer machines | ≥ 95% | 85% | `ddc.hit_rate` metric |
+| Determinism mismatches | 0 | 0 | nightly double-cook |
+| Editor UI impact of background cooking | ≤ 0.5 ms per frame on main thread | 1 ms | editor frame-time gate |
+
+Engine-level context: README §2.5 sets hot reload < 1 s for textures/materials and < 3 s for
+meshes, and a full world cook < 1 hour with a warm cache. The database share of hot reload is
+≤ 20 ms ([asset-database](asset-database.md)); IO invalidation and reload ≤ 100 ms
+([io-streaming](io-streaming.md)).
+
+## Open-source starting points
+
+Verify current versions and licences at implementation time. Every library is wrapped behind
+an `Importer` or `Processor` implementation, so replacing one never touches the cook graph.
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `gltf` (MIT/Apache-2.0) | latest stable 1.x | 0 → 1 | glTF 2.0 import (primary interchange format) | Loads whole documents in memory; extension coverage varies | Tier 1 by P4: streaming accessor reads for multi-GB scenes, add extensions we need (KHR material variants, mesh quantisation). Why: generated and scanned content is often huge |
+| `ufbx` (MIT, C library with Rust bindings) | latest stable | 1 | FBX (and OBJ) import in a subprocess | C code: crash isolation needed; FBX is a moving proprietary target | Run isolated; fuzz continuously; prefer FBX → glTF/USD conversion at the DCC side long-term. Why: FBX remains common in outsourcing pipelines |
+| Autodesk FBX SDK | — | Avoid (proprietary) | — | Proprietary licence, C++ | Not used unless a human approves; `ufbx` covers our needs |
+| OpenUSD (Tomorrow Open Source Technology License, Apache-2.0-derived; flag for review) | latest stable | 1 | USD scene import (layouts, set dressing from DCC tools) | Large C++ dependency; build complexity | Subprocess importer via a C++ bridge in v1; evaluate pure-Rust USD readers (e.g. `openusd` crate) for `usdc`/`usda` subsets by P5. Why: drop the C++ toolchain from cook workers |
+| `tobj` (MIT) | latest stable | 0 | OBJ import | Basic | Keep |
+| `image` (MIT/Apache-2.0), `exr` (BSD-3-Clause), `ktx2` (Apache-2.0/MIT) | latest stable | 0 | PNG/JPEG/HDR decode, EXR (HDR and multi-layer), KTX2/DDS reading | `image` decodes to full memory; EXR deep data unsupported | Keep; tile large textures in the importer. Why: virtual textures need tiled IR anyway |
+| `intel_tex_2` (ISPC texture compressor; MIT) or `bc7enc_rdo` (MIT/public domain) | latest stable | 1 | BC1–BC7, BC6H CPU encoding | CPU-bound; quality/speed presets limited | Add RDO (rate-distortion optimised) encoding to improve zstd ratios; GPU encoder as a `PerGpuClass` processor in v2. Why: texture compression is the largest share of cook time |
+| `astc-encoder` (Apache-2.0, C++) | 4.x/5.x line | 0 | ASTC for mobile/handheld/console targets that use it | C++ FFI | Keep behind processor; subprocess not needed (well fuzzed) |
+| `basis-universal` (Apache-2.0) | latest | Optional | Supercompressed transcodable textures for UGC/mods | Lower quality than native BC7/ASTC | Use for mod packages only. Why: one file for every platform |
+| `meshopt` (meshoptimizer bindings; MIT) | latest stable | 0 → 1 | Vertex cache/overdraw/fetch optimisation, simplification, meshlet build reference | Simplifier is not attribute-aware enough for hero assets | Keep for base passes; geometry module owns the in-house cluster builder. Why: Nanite-class hierarchies need custom error metrics |
+| `parry3d` (Apache-2.0) + CoACD (MIT) or V-HACD (BSD-3-Clause) | latest stable | 1 | Convex hulls, convex decomposition, trimesh BVH for collision cook | Decomposition is slow and non-deterministic across threads in some versions | Pin thread count and seed; verify determinism in double-cook; in-house decomposition by v3 if needed. Why: deterministic cooks are mandatory |
+| `symphonia` (MPL-2.0, file-level; allowed), `hound` (Apache-2.0), `claxon` (Apache-2.0) | latest stable | 0 | Audio decode (Ogg/FLAC/WAV and more) | None significant for import | Keep |
+| libopus via `audiopus`/`opus` bindings (BSD-3-Clause) | latest stable | 0 | Opus encoding for music and dialogue | FFI | Keep; audio module owns encoder settings |
+| Alembic (BSD-3-Clause, C++) | 1.8 line | 1 | Cached simulation import (cloth, destruction, VFX) | C++ dependency | Subprocess importer; convert to engine IR once. Why: rare format, isolate cost |
+| `notify` (permissive; verify) | latest stable | 0 | File watching (through `PlatformFs`) | Event storms on branch switch | Debounce and fall back to rescans |
+| `blake3` (CC0/Apache-2.0) | 1.x | 0 | All cache keys and content hashes | None | Keep |
+| `tonic` + `prost` (MIT/Apache-2.0) | latest stable | 0 | Farm and remote DDC gRPC | None significant | Keep |
+| Bazel Remote Execution API (Apache-2.0 spec) with `bazel-remote` / Buildbarn (Apache-2.0) servers | latest | 0 (server side) | Shared CAS + action cache backend that ops teams already know | Generic; no game-specific eviction or regional pinning | Use as v1 shared DDC server; in-house cache service in v2 with release pinning and regional replication. Why: flagship DDC holds tens of TB |
+| `sccache` (Apache-2.0), Unreal DDC / Zen server (study) | — | Reference | Design references for layered caches | — | Ideas only |
+
+## Everything needed to be fully operational
+
+- **Importer and processor plugins** from all content modules (see Processor plugins table),
+  each with fixtures and golden outputs.
+- **Asset type registrations** in the [asset-database](asset-database.md) for every IR and cooked kind.
+- **Budget tables** per asset class and tier, agreed with rendering, audio and animation owners.
+- **Cook farm infrastructure**: coordinator service, worker container image (CPU and GPU
+  variants), shared DDC server (REAPI-compatible in v1), regional replica near the farm,
+  dashboards (queue length, hit rate, step failures) and alerting.
+- **Developer setup**: `xtask cook` CLI (`import`, `cook`, `explain`, `report`, `ddc stats`,
+  `ddc gc`), automatic shared-DDC configuration from the project file.
+- **Editor UI**: import dialog with reflected settings and preview, drag-and-drop import,
+  re-import, cook status panel with live progress, budget violation list, "why re-cook" key
+  diff view, DDC usage panel.
+- **CI**: per-PR incremental cook of affected assets; nightly full cook with double-cook
+  sampling; weekly cold cook.
+- **Fixture corpus** for every importer (valid, edge-case, malformed), and synthetic P4/P7 corpora.
+- **Docs**: rustdoc with examples; `AGENT.md`; a "how to write a processor" guide with the
+  determinism rules.
+- **Licence review** of OpenUSD and any optional proprietary SDKs by a human.
+
+### Definition of done (v1, P2)
+
+- [ ] Items 1–9, 12–14, 16–20 of "What to build" exist behind this API (farm, double-cook harness and dev packages may follow in v2).
+- [ ] The full P2 platformer cooks for PC client, PC server and editor targets from a clean checkout with one command.
+- [ ] Re-running the cook with no changes executes zero steps (100% cache hits).
+- [ ] Hot reload meets the README budgets for textures, materials and meshes in the editor.
+- [ ] Two machines cooking the same revision produce identical artifact hashes.
+- [ ] Every importer passes its fuzz job for 1 CPU-hour without crashes.
+- [ ] Agent surface registered with contract tests.
+
+v2 (P4) adds: cook farm, shared DDC with write policy, double-cook harness, dev `.mpak`
+packages, GPU processors, P4 world cook within budget. v3 (P7) adds: flagship cook < 1 h warm,
+in-house cache service, processors for ML-based steps with per-GPU-class determinism.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Cache key composition (every field changes the key; paths and timestamps do not), graph expansion, admission control, write policy | 100% of listed behaviours; line coverage ≥ 90% for graph, key and DDC modules |
+| Property (`proptest`) | Random asset graphs + random edit sequences: incremental cook result equals clean cook result | 10k cases per CI run; zero divergences |
+| Property | Key sensitivity: mutating any declared input changes the key; mutating undeclared data does not change output (undeclared-read detector) | Zero violations |
+| Determinism | Double-cook sample across worker classes (x86, ARM, GPU classes) | 0 mismatches; any mismatch blocks release |
+| Golden | Cooked artifacts for the fixture corpus per target | Byte-identical; changes require a processor version bump and human-approved golden update |
+| Integration | Hot reload end to end in a headless editor (edit texture, material, mesh) | Within budget table limits |
+| Integration | Farm: kill 10% of workers mid-cook | Cook completes; identical output to an undisturbed run |
+| Fuzz | `cargo fuzz` on each importer (glTF, FBX via ufbx, EXR, PNG, WAV, FLAC, Ogg, KTX2) and on manifest parsing | 1 CPU-hour per importer nightly; zero crashes in-process; subprocess importers report errors without killing the parent |
+| Perf | Bench suite above | Hard limits block merge; > 5% regression needs approval |
+| Scale | Nightly full cook of the largest available world | Within budget; hit rate ≥ 95% on second run |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **API skeleton**: public types from this doc as stubs, compile-only. Context: API sketch, asset-database API, workspace conventions.
+2. **IR types**: `MeshIr`, `TextureIr`, `AudioIr`, `AnimIr`, `SceneIr` with reflection and unit/axis conventions. Gate: round-trip tests; schema export.
+3. **Cache keys and local DDC** (`mer_ddc` local CAS). Gate: key unit tests, DDC benches, corruption tests.
+4. **Cook graph builder and local scheduler** with admission control. Gate: incremental-equals-clean property test.
+5. **Built-in importers**, one agent per format (glTF, OBJ, images, EXR, KTX2, audio; then FBX/USD/Alembic in subprocesses). Gate: fixtures, goldens, fuzz job per importer.
+6. **Built-in processors**: texture (mips, BC/ASTC), mesh optimisation, audio encode, collision cook, data tables, entity templates. Gate: goldens, benches.
+7. **Determinism harness**: `CookCtx` restrictions, lints, double-cook job. Gate: deliberately non-deterministic test processor is caught.
+8. **Hot reload service and DDC mount** (needs the io-streaming peer edge). Gate: end-to-end hot reload tests within budget.
+9. **Asset-database integration**: references, cooked hashes, validation and budget results. Gate: P2 corpus incremental cook test.
+10. **Reports, CLI and agent surface**. Gate: contract tests.
+11. **Remote DDC client** (REAPI/object store). Gate: remote benches, write-policy tests.
+12. **Cook farm** coordinator and worker mode. Gate: farm fault-injection test, scheduling overhead budget.
+13. **Editor panels** (separate task in editor crates, consuming the agent surface).
+
+Processor plugins owned by other modules are separate tasks in those modules' crates; they need
+only the `Processor` trait, the IR types and the determinism rules from this doc.
+
+### Context to give agents
+
+- This doc (especially "Cook graph and cache keys" and "Determinism rules" verbatim), the
+  asset-database API, the `mer_reflect` canonical serialiser API, the crate's `AGENT.md`.
+- For importer tasks: the IR type definitions, the format spec, and the fixture folder.
+- For farm tasks: the farm protocol section and the fault-injection test.
+
+### Invariants to put in every prompt
+
+1. A cook step's output depends only on its declared inputs, settings, target and tool versions.
+2. Cache keys never include paths, timestamps, user, machine or environment data.
+3. Any change to a processor's output requires a `version()` bump.
+4. Processors never touch the file system, clock or environment; they use `CookCtx` only.
+5. Developer and agent machines never write to the shared DDC unless explicitly configured.
+6. Third-party C/C++ parsers of untrusted files run in an isolated subprocess.
+7. The pipeline never mutates runtime state; it publishes `AssetChanged` and consumers reload.
+8. No `HashMap`/`HashSet` iteration order reaches cooked output.
+
+### Known traps for agents
+
+- Fixing a golden mismatch by regenerating the golden without bumping the processor version.
+- Reading a texture referenced by a material without declaring it as an input (works locally from cache, breaks on the farm).
+- Using `rayon` or threads inside a processor, bypassing `CookCtx::par_map` and its ordering.
+- Adding `SystemTime::now()` to cooked headers "for debugging".
+- Swallowing importer errors to make fixture tests pass (malformed fixtures must fail with a clear error).
+- Writing large intermediate data to temp files instead of the DDC, which breaks hermetic farm execution.
+
+### Human review required
+
+- Cache key composition, determinism rules, DDC write policy, farm security (worker
+  credentials, sandbox), new third-party SDKs and licences (FBX SDK, OpenUSD), golden updates
+  for shipping targets, and budget table changes.
+
+## Agent surface
+
+Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `pipeline.` namespace.
+Commands that cook or import need the `assets.write` scope; farm commands need `pipeline.farm`.
+All are audit-logged.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `pipeline.importers` | — | `[{name, version, extensions, settings_schema}]` | None |
+| `pipeline.processors` | — | `[{name, version, input, outputs, deterministic, settings_schema}]` | None |
+| `pipeline.import` | `{path, settings?, provenance}` | `{ids: [AssetId], warnings}` | Writes `.meta`, IR to DDC |
+| `pipeline.cook` | `CookRequest` JSON | `{job_id}` | Runs cook (local or farm) |
+| `pipeline.job` | `{job_id}` | `CookProgress` / `CookReport` | None |
+| `pipeline.cancel` | `{job_id}` | `{ok}` | Cancels job |
+| `pipeline.explain` | `{id, target}` | `KeyExplanation` (components, which changed since last cook) | None |
+| `pipeline.artifact` | `{id, target, kind}` | Manifest JSON (header decoded via reflection) | None |
+| `pipeline.budgets` | `{id? \| query?}` | `[{asset, rule, actual, limit}]` | None |
+| `pipeline.verify_determinism` | `{ids, targets, worker_classes}` | `{mismatches: []}` | Double-cooks sample |
+| `pipeline.ddc_stats` | — | `DdcStats` (hit rates, sizes, bytes up/down) | None |
+| `pipeline.reload` | `{ids}` | `{changed: n}` | Forces hot reload of assets |
+
+Invariants exposed to agents (`pipeline.invariants`): the eight invariants above, plus the
+determinism rules table as structured data.
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P2–P3 | Local cooking, local DDC, built-in importers/processors, hot reload, DDC mount, database integration, reports, agent surface | P4 world cook > 2 h locally, or team > 20 machines (shared cache needed) |
+| v2 | P4–P5 | Shared DDC (REAPI), cook farm, double-cook harness, GPU processors, dev `.mpak`, RDO texture encoding, streaming glTF import | Flagship warm cook > 1 h, DDC > 50 TB, or regional teams see remote latency > budget |
+| v3 | P6–P7 | In-house cache service (release pinning, regional replication, tiered storage), ML processors (learned texture compression, neural LOD) with per-GPU-class determinism, predictive pre-cook (cook what agents are about to need from task plans), cook-graph-aware CI sharding | — (10-year target) |
+
+10-year notes: agents will import and regenerate content in bulk, so the pipeline must treat
+"10,000 assets changed in the last minute" as normal. Content addressing and determinism are
+what make that cheap: unchanged outputs are free, and every output is reproducible and auditable.
+
+## Risks and open questions
+
+- **Third-party parser crashes and exploits** on untrusted or generated files. Mitigation:
+  subprocess isolation, continuous fuzzing, resource limits on importer processes.
+- **Hidden non-determinism** (thread-count-dependent results, CPU-specific float paths).
+  Mitigation: double-cook across worker classes nightly; deterministic float mode; `par_map`.
+- **Cache poisoning** of the shared DDC. Mitigation: only CI/farm write; blob hashes verified on
+  read; signed manifests from farm workers in v2.
+- **Processor version discipline**: forgetting a version bump silently serves stale output.
+  Mitigation: golden tests fail on output change without a bump; CI checks that any diff in a
+  processor crate either bumps `version()` or leaves goldens unchanged.
+- **DDC size growth** across many targets and tiers. Mitigation: per-target retention policies,
+  shared blobs across actions, measure in P4.
+- **Peer-edge request** (`asset-pipeline → io-streaming`) not yet in the brief's §8. If rejected,
+  the alternative is to move `MountSource` and `PackageFormat` into a tiny L1 crate both depend on;
+  flagged for the integration pass.
+- **Proposed: cook farm and shared cache service ownership.** The coordinator and cache servers
+  are deployable services; they could belong to [build-system](../build-ops/build-system.md) as
+  infrastructure. Current lean: code lives here (`apps/` binaries), operations in build-ops.
+- **Open question**: should procedural generation bakes run as processors (cached, farm-able)
+  or as a separate offline tool? Current lean: processors, so they get caching and determinism checks.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| PIPE-D1 | Separate import (to IR) and process (IR to cooked) stages, both cached | Settings changes skip re-parsing; IR is a stable contract for processor plugins | Monolithic import-and-cook (re-parse on every change) |
+| PIPE-D2 | Content-addressed cache keys over declared inputs only | Shareable cache across machines; reproducible cooks; no timestamp bugs | Timestamp-based incremental builds |
+| PIPE-D3 | Strict determinism enforced by `CookCtx`, lints and double-cook | Required for shared caches, goldens and certification | Best-effort determinism |
+| PIPE-D4 | Processor plugins registered by owning modules via `EnginePlugin` | Keeps L1 independent of L3; domain experts own their processors | Pipeline depending on renderer/audio/animation crates |
+| PIPE-D5 | Untrusted C/C++ parsers run in subprocesses | Crash isolation for the editor and farm | In-process FFI only |
+| PIPE-D6 | REAPI-compatible remote cache and execution for v1 farm | Proven protocol and server implementations; ops familiarity | Custom protocol from day one |
+| PIPE-D7 | Only CI and farm write to the shared DDC by default | Prevents poisoning from broken local toolchains or experimental agent branches | All machines write |
+| PIPE-D8 | Cooked artifacts carry explicit levels mapped to io-streaming residency levels | Partial residency is designed in at cook time, not retrofitted | Single-blob artifacts |

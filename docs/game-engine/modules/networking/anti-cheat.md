@@ -1,0 +1,434 @@
+# Anti-cheat (`mer_anticheat`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Grok 4.7 Extra High |
+| Last updated | 2026-10-14 |
+| Updated by | Grok 4.7 Extra High |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | networking |
+| Layer | L4 Gameplay |
+| Crate(s) | `mer_anticheat` (server validators, detection, review); `mer_anticheat_integrity` (client plugin trait, off in dedicated-server builds) |
+| Depends on | [replication](replication.md), [prediction-lag-compensation](prediction-lag-compensation.md), [gameplay-framework](../gameplay/gameplay-framework.md), [diagnostics](../core/diagnostics.md); downward extras: [physics](../simulation/physics.md), [destruction](../simulation/destruction.md), [transport](transport.md) |
+| Used by | [online-services](online-services.md) (enforcement), [telemetry-liveops](../build-ops/telemetry-liveops.md) (event export), [verification](../ai-tooling/verification.md) (exploit-hunter cases) |
+| Phase first needed | P3 (v1 server validation); v2 at P6; v3 at P7 |
+| Status | Design |
+
+## Purpose and scope
+
+`mer_anticheat` is the competitive-integrity layer. The server already decides hits, movement
+and damage ([prediction-lag-compensation](prediction-lag-compensation.md),
+[gameplay-framework](../gameplay/gameplay-framework.md)). This crate checks that those results
+are physically plausible, hides state the client should not have, scores suspicious play for
+review, and checks that the client build is the one we shipped. It does not replace authority.
+
+P3 ships rule checks for 16 players. P6 adds statistical and model-based detection, a review
+queue and an integrity plugin for 150-player matches. P7 hardens the same pipeline for 128 Hz
+late circles and a persistent world.
+
+**In scope**
+
+- Server validators: movement envelope, fire rate, line of sight, impossible inputs.
+- A `RelevancyPolicy` that drops entities the client is not allowed to see.
+- Statistical detection and a small model on server telemetry (aim, reaction, tracking).
+- Replay review: open a `ReplayLog`, annotate a `ReviewCase`, record a verdict.
+- Client integrity behind `IntegrityProvider` (signed build, optional vendor plugin).
+- Player reports and enforcement *events*. Bans and account state live in online services.
+- Budgets so checks stay inside the server tick (see Performance budgets).
+
+**Out of scope (owned elsewhere)**
+
+- Hit rewind and `HitVerdict`: [prediction-lag-compensation](prediction-lag-compensation.md). This crate reads `HitResolved`.
+- What is replicated and how: [replication](replication.md). This crate supplies a `RelevancyPolicy` and an `RpcValidator`.
+- Weapon numbers, movement limits, `DamageLog`: [gameplay-framework](../gameplay/gameplay-framework.md).
+- Collider history: [physics](../simulation/physics.md) `RewindBuffer`. Destroyed cover: [destruction](../simulation/destruction.md) `DestructionRewind::removed_since`.
+- Sockets, encryption, IP rate limits: [transport](transport.md). This crate consumes ban-list and malformed-packet counters.
+- Account bans, matchmaking, and the player record: [online-services](online-services.md).
+- Dashboards and upload: [telemetry-liveops](../build-ops/telemetry-liveops.md).
+- Mod sandbox: [scripting](../gameplay/scripting.md). Loaded-module hashes arrive in the replication handshake (scripting's existing workaround). This crate does not depend on `mer_script`.
+- Writing or testing cheat software. The docs and the code describe checks and review, not bypasses.
+
+## What to build
+
+1. **`ServerValidator` trait**: a named check with a cadence in ticks and a pure `inspect` over server state. The scheduler runs due validators in a job and collects `ViolationEvent`s.
+2. **Movement validator**: compare the pawn's server displacement to the mode's speed envelope (walk, sprint, vehicle, falling). Teleports only through authored warps. Uses a sweep when the displacement exceeds the envelope.
+3. **Fire-rate validator**: token bucket from `WeaponStats`. A claim that exceeds the bucket becomes `ViolationEvent::FireRate` and is rejected if netcode has not already rejected it (`HitRejectReason::FireRate`).
+4. **Line-of-sight validator**: for a sample of confirmed hits, re-trace at the claim's view time through `RewindBuffer` and treat cover removed after that time as still present (`DestructionRewind::removed_since`). Disagreement raises a violation; it does not change the verdict the player already received.
+5. **Input validator**: analogue magnitude ≤ 1 after the dead zone, view angular speed under the mode cap, and `InputSynthesized` rate. A client that is synthesized too often is flagged for lag-switch review, not instantly removed.
+6. **RPC and spawn validators**: `RpcValidator` implementations for rate and argument ranges. Rejected RPCs are the replication `RpcRejected` event, counted here.
+7. **Information hiding**: a `RelevancyPolicy` that drops entities outside fog, team rules and line of sight, with hysteresis so targets do not flicker. Cadence is the policy's `cadence_ticks` (default 4).
+8. **`DetectionModel` trait**: offline-to-the-tick scoring. Input is a feature row (hit rate by distance, angle error, time-to-acquire, tracking jerk). Output is a score in \[0, 1\] plus a reason code. v1 is empty. v2 ships one gradient-boosted model.
+9. **Feature extractor**: builds those rows from `HitResolved`, `DamageLog` and view deltas, on a job, at most once per player per second.
+10. **`ReviewCase`**: a case file (player id, match id, score, rule hits, replay span). Analysts and agents open it through the agent surface. Actions are `Dismiss`, `Watch`, `Restrict`, `BanRequest`.
+11. **Report pipeline**: a client report becomes a case with low priority. Reports alone never ban.
+12. **`IntegrityProvider` trait**: `attest` at connect, `heartbeat` every 30 s, `module_digest`. Implementations: `DevNull` (editor, PIE), `SignedBuild` (hash of the executable and allow-listed modules versus a manifest), `VendorPlugin` (optional, not linked unless the platform feature is on).
+13. **Enforcement events**: `EnforcementRequest` emitted for online services. This crate does not store bans.
+14. **Obfuscation of client-only secrets**: no unreleased loot tables, no unrevealed objective locations, no other players' inventory in replicated state. This is a checklist on replication registrations, enforced by a test that fails if a component marked `Hidden` is relevant.
+15. **Metrics**: violations per minute, false-positive rate on the clean bot set, validator CPU, model latency. Spans `mer.anticheat.<check>`.
+16. **Agent surface**: list cases, run a validator on a replay slice, explain a score (see Agent surface).
+
+## How it works
+
+```mermaid
+flowchart TD
+  TICK[Server tick] --> VAL[Validator scheduler<br/>due checks only]
+  VAL --> PHYS[Movement, fire rate, input]
+  VAL --> LOS[LoS sample<br/>RewindBuffer + DestructionRewind]
+  HIT[HitResolved] --> FEAT[Feature extractor<br/>job, ≤ 1 Hz per player]
+  DMG[DamageLog] --> FEAT
+  FEAT --> MODEL[DetectionModel<br/>off the tick]
+  PHYS --> EV[ViolationEvent]
+  LOS --> EV
+  MODEL --> EV
+  EV --> CASE[ReviewCase queue]
+  REP[Player report] --> CASE
+  CASE --> ENF[EnforcementRequest]
+  ENF --> ONLINE[mer_online]
+  EV --> TEL[mer_telemetry export]
+  POL[Visibility RelevancyPolicy] --> REPL[mer_replication]
+  INT[IntegrityProvider heartbeat] --> EV
+```
+
+### What runs on the tick
+
+Validators are budgeted. Each declares `cadence_ticks`. Movement and fire rate run every tick for
+the connections that sent input or a shot. Line of sight runs on a sample: every confirmed hit
+in P3 (≤ 40 shots), one in four confirmed hits in a 150-player match, always on a hit whose
+client claim disagreed with the server. The sample cap is a cvar so a busy tick sheds LoS checks
+before it sheds the simulation.
+
+A validator returns findings. It does not mutate gameplay state, except the visibility policy,
+which only vetoes replication candidates. Damage the server already applied stays applied.
+Sanctions happen later, through `EnforcementRequest`, so a bad check cannot corrupt the match.
+
+### Movement and fire rate
+
+Movement uses the gameplay envelope for the current mode (speed, acceleration, slope). The
+check is `displacement ≤ envelope * dt * slack` with slack 1.05 to absorb a single tick of
+collision resolution. Over the slack, a `SceneQuery` sweep must show a legal path (launch pad,
+vehicle exit, authored teleport). Vehicle occupants use `VehicleNetState` limits, not the
+on-foot envelope.
+
+Fire rate is a token bucket filled from `WeaponStats` rounds per second. The bucket lives on
+the server weapon, not on the client claim. Netcode's `HitRejectReason::FireRate` and this
+validator share that bucket so they cannot disagree.
+
+### Line of sight
+
+The trace is the same `SceneQuery` the lag compensator used, at the claim's view time, plus
+cover that `DestructionRewind::removed_since` says was removed *after* that time (the client
+could not have seen through it yet). A miss on a shot the server already confirmed is a
+violation, not a damage undo. Undo-on-cheat is a P7 open question; v1 and v2 record only.
+
+### Detection off the tick
+
+The feature row is fixed-width and versioned: shots, hits, headshot fraction, median angle
+error, time from first visibility to first shot, and a smoothness term (mean absolute jerk of
+the view, in rad/s³). The v2 model is a gradient-boosted tree (depth ≤ 6, ≤ 200 trees) loaded
+as a data asset, scored on a worker job. A score over the mode threshold opens or updates a
+`ReviewCase`. It does not ban. Auto-`Restrict` is allowed only for rules with a measured
+false-positive rate under 0.1% on the clean bot set (speed, fire rate). Model scores never
+auto-ban in v2.
+
+### Information hiding
+
+The policy implements `RelevancyPolicy::filter`. Candidates the client cannot perceive (fog,
+no line of sight, wrong team for hidden objectives) are `Drop`. A candidate that was relevant
+stays relevant for `anticheat.visibility_hysteresis_ms` (default 150) so a target stepping
+behind a post does not vanish for a single tick. The policy is pure: it only reads
+`ClientView` and the world. Cost is bounded by the candidate list replication already built,
+not by a scan of every entity.
+
+### Integrity
+
+At connect the client sends `SignedBuild`'s digest (executable hash, allow-listed module
+hashes, manifest id). The server compares it to the manifest published with that build. A
+mismatch is a violation and a disconnect in competitive modes. `VendorPlugin` is a dyn trait
+loaded only when the platform feature is compiled in; the default PC and server builds do not
+link a kernel component. Heartbeats that stop for 60 s in a competitive match disconnect the
+client. Editor and PIE use `DevNull` and stamp the session `integrity: dev` so those sessions
+cannot enter ranked matchmaking (online services reads the stamp).
+
+### Tick budget fit
+
+P6 150-player matches are 60 Hz with a 12 ms server budget. Validators aim at ≤ 0.5 ms of that.
+128 Hz within 6 ms is only for modes of ≤ 48 players, and the validator budget there is ≤ 0.25 ms.
+150 players at 128 Hz is a P7 requirement; the validator budget stays ≤ 0.35 ms so the 6 ms tick
+still has room for simulation. Model scoring is never inside these numbers.
+
+## Public API sketch
+
+Signatures only. Canonical names: `ServerValidator`, `ViolationEvent`, `DetectionModel`,
+`IntegrityProvider`, `ReviewCase`.
+
+```rust
+use mer_ecs::{Event, Resource, World};
+use mer_netcode::{HitResolved, HitRejectReason};
+use mer_replication::{ClientView, RelevancyCandidate, RelevancyPolicy, RelevancyVerdicts, ReplayLog, RpcValidator};
+
+/// A pure server-side check. Must not allocate on the hot path; must not change the match.
+pub trait ServerValidator: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+    fn cadence_ticks(&self) -> u32;
+    fn inspect(&self, ctx: &InspectCtx, out: &mut Vec<ViolationEvent>);
+}
+
+pub struct InspectCtx<'a> { /* world, tick, connections due this tick, budgets */ }
+
+#[derive(Clone, Debug)]
+pub struct ViolationEvent {
+    pub at_tick: u64,
+    pub subject: SubjectId,          // connection or account id, never a raw IP
+    pub kind: ViolationKind,         // Movement, FireRate, LineOfSight, Input, Rpc, Integrity, Report
+    pub severity: Severity,          // Info, Review, Restrict
+    pub detail: ViolationDetail,     // small structured payload, no screenshots
+}
+
+/// Off-tick scorer. Implementations live behind the `server` feature.
+pub trait DetectionModel: Send + Sync + 'static {
+    fn version(&self) -> ModelVersion;
+    fn score(&self, row: &FeatureRow) -> ModelScore; // score 0..=1, reason code
+}
+
+#[derive(Clone, Copy)]
+pub struct FeatureRow { /* fixed fields listed in How it works; versioned */ }
+
+#[derive(Clone, Debug)]
+pub struct ModelScore { pub value: f32, pub reason: u16 }
+
+/// Client build check. `VendorPlugin` is a separate impl, feature-gated, not the default.
+pub trait IntegrityProvider: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+    fn attest(&self) -> Attestation;          // digest + manifest id
+    fn heartbeat(&self) -> Result<(), IntegrityError>;
+    fn module_digest(&self) -> ContentHash;
+}
+
+#[derive(Clone, Debug)]
+pub struct ReviewCase {
+    pub id: CaseId,
+    pub subject: SubjectId,
+    pub match_id: MatchId,
+    pub status: CaseStatus,          // Open, Dismissed, Watching, RestrictRequested, BanRequested
+    pub events: Vec<ViolationEvent>,
+    pub score: Option<ModelScore>,
+    pub replay: ReplaySpan,          // tick range into a ReplayLog, not a copy of the log
+}
+
+#[derive(Resource)]
+pub struct AntiCheatServer { /* validators, cases, caps */ }
+
+impl AntiCheatServer {
+    pub fn register_validator(&mut self, v: Box<dyn ServerValidator>);
+    pub fn register_model(&mut self, m: Box<dyn DetectionModel>);
+    /// Run due validators. Returns how many microseconds were used.
+    pub fn tick(&mut self, world: &World, tick: u64) -> u32;
+    pub fn open_case(&mut self, case: ReviewCase) -> CaseId;
+}
+
+/// Visibility policy. Registered with replication; does not live in the tick scheduler.
+pub struct VisibilityPolicy { pub hysteresis_ms: u32 }
+
+impl RelevancyPolicy for VisibilityPolicy {
+    fn name(&self) -> &'static str { "anticheat.visibility" }
+    fn filter(&self, client: &ClientView, world: &World, candidates: &mut [RelevancyCandidate],
+              out: &mut RelevancyVerdicts);
+    fn cadence_ticks(&self) -> u32 { 4 }
+}
+
+/// Online services consumes this. This crate does not apply it.
+#[derive(Clone, Debug)]
+pub struct EnforcementRequest { pub case_id: CaseId, pub action: EnforcementAction, pub expires_s: Option<u64> }
+
+pub enum EnforcementAction { RestrictMatchmaking, BanRequest }
+
+/// Client plugin registration. Server builds do not call this.
+pub fn install_integrity(provider: Box<dyn IntegrityProvider>);
+```
+
+`RpcValidator` implementations for gameplay RPCs are ordinary impls of the replication trait
+in this crate. They share rate-limit state with `AntiCheatServer`.
+
+## Data formats and schemas
+
+- **`ViolationEvent` log**: append-only per match, binary, zstd chunks. Fields as in the API. No IP addresses, no device names. Subject is the account id once online services has bound the connection; until then it is the connection id.
+- **`FeatureRow` v1**: 32 bytes, little-endian, version byte. A version bump is a new model asset, not a silent layout change.
+- **Model asset (`.acmodel`)**: header `{magic "ACM1", feature_version, model_version}`, then a gradient-boosted tree blob. Signed with the build key. The server refuses an unsigned model in competitive modes.
+- **Build manifest**: `{build_id, executable ContentHash, modules: [(name, ContentHash)]}`. Published next to the dedicated-server image. Clients send the same hashes at attest.
+- **`ReviewCase` file**: RON for analyst tools, plus a `ReplaySpan { replay_id, tick_start, tick_end }` into replication's `ReplayLog`. The case does not embed the replay.
+- **Match id**: `MatchId(u128)` defined in this crate. Online services stores the same guid on `Session`. This crate does not depend on `mer_online` (that would be an upward edge).
+- **CVars owned**: `anticheat.movement_slack` (1.05), `anticheat.los_sample_n` (1 = every hit at ≤ 40 shots, 4 = one in four above that), `anticheat.visibility_hysteresis_ms` (150), `anticheat.model_threshold` (0.97), `anticheat.heartbeat_s` (30), `anticheat.integrity_required` (true in competitive), `anticheat.auto_restrict` (true for rule checks only).
+
+## Integration points
+
+| Module | Anti-cheat consumes | Anti-cheat provides |
+|---|---|---|
+| [replication](replication.md) | `RelevancyPolicy` slot, `ClientView`, `RpcValidator`, `RpcRejected`, `ReplayLog`, handshake module hashes | `VisibilityPolicy`, RPC validators, per-client violation counts |
+| [prediction-lag-compensation](prediction-lag-compensation.md) | `HitResolved`, `HitRejectReason`, synthesized-input counts, view-time clamps | — (does not change verdicts) |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | Movement envelopes, `WeaponStats`, interaction ranges, `DamageLog` | `ViolationEvent`s gameplay may show as a server log line |
+| [physics](../simulation/physics.md) | `RewindBuffer`, `SceneQuery` | — |
+| [destruction](../simulation/destruction.md) | `DestructionRewind::removed_since` | — |
+| [transport](transport.md) | Malformed-packet and rate-limit counters; IP ban list is *applied* by transport | Account-level ban requests go to online services, not to the IP list, except a short transport ban on packet floods the transport already detected |
+| [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor` | Spans `mer.anticheat.*`, violation counters |
+| [online-services](online-services.md) | — (L5 depends downward on this crate) | `EnforcementRequest`, `ReviewCase` ids, integrity stamp `dev` / `signed` |
+| [telemetry-liveops](../build-ops/telemetry-liveops.md) | — | `ViolationEvent` and model scores as export rows. No crate edge upward |
+| [scripting](../gameplay/scripting.md) | Handshake `ContentHash` list via replication | Allow-list check. No dependency on `mer_script` |
+| [post-upscaling](../rendering/post-upscaling.md) | — | Interface request: a profile hash to include in attest |
+| [verification](../ai-tooling/verification.md) | Exploit-hunter findings as candidate cases | Validator fixtures and the clean-bot false-positive set |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `anticheat.*` commands |
+
+**Interface requests**
+
+- **post-upscaling**: `PostStack` should expose `integrity_hash() -> ContentHash` of the active competitive post profile (no frame generation, no hidden zoom). Anti-cheat will put it in the attestation. Until that exists, attest covers the executable and modules only.
+- **transport**: a read-only counter API for malformed packets and rate-limit drops per `ConnectionId`, if it is not already on `TransportStats`. This crate must not own the IP ban list.
+- **replication**: handshake field for the scripting module-hash list (already the scripting doc's workaround). This crate only reads it.
+
+## Performance budgets
+
+Server CPU for *this crate*, inside the phase tick budget. Model scoring is excluded from the tick numbers.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| P3: validators per 60 Hz tick, 16 players, ≤ 40 shots | ≤ 0.15 ms | 0.30 ms | `bench_ac_16` (tick budget ≤ 3 ms) |
+| P6: validators per 60 Hz tick, 150 players | ≤ 0.50 ms | 0.80 ms | `bench_ac_150x60` (tick budget ≤ 12 ms) |
+| P6: validators per 128 Hz tick, ≤ 48 players | ≤ 0.25 ms | 0.40 ms | `bench_ac_48x128` (tick budget ≤ 6 ms) |
+| P7: validators per 128 Hz tick, 150 players, late circles | ≤ 0.35 ms | 0.50 ms | `bench_ac_150x128` (tick budget ≤ 6 ms). Not a P6 gate |
+| Feature extract, per player, off tick | ≤ 0.05 ms | 0.10 ms | job timer, ≤ 1 Hz |
+| Model score, one row, off tick | ≤ 0.20 ms | 0.50 ms | `bench_ac_model` |
+| Visibility policy, per client, per cadence | ≤ 0.02 ms | 0.05 ms | replication relevancy bench |
+| False positives on the clean bot set (rule checks) | ≤ 0.1% of player-hours | 0.5% | nightly clean soak |
+| False positives on the clean bot set (model, watch-only) | ≤ 1% | 2% | labelled replay set |
+| Case open to durable log | ≤ 1 s | 5 s | integration test |
+
+150 players at 128 Hz is not a P6 target. A P6 build that only meets the 150-player budget at 60 Hz is acceptable.
+
+## Open-source starting points
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `lightgbm` data format, or `catboost` model export, scored by a small in-house walker | train offline; verify at implementation time | 1 | v2 detection model | Training is Python, not in the server tick | Ship only the scored trees. Replace the walker if score time exceeds 0.5 ms |
+| `ed25519-dalek` (BSD-3-Clause) | latest stable | 0 | Sign model assets and build manifests | None | Keep. BSD-3 is acceptable; flag in `cargo-deny` |
+| Platform integrity SDKs (vendor, proprietary) | platform current | 2 | Optional `VendorPlugin` | Proprietary, kernel component, certification cost | Behind a feature. Default builds use `SignedBuild` only. Why a plugin: we will not fork a kernel driver |
+| EasyAntiCheat / BattlEye / similar | — | Reference | What a vendor plugin must cover (attest, heartbeat) | Closed source, not a crate | Do not link them in engine CI. A game may opt into `VendorPlugin` |
+
+Rule checks, the visibility policy and the case file are in-house. There is no permissive crate that knows our movement envelopes or our rewind buffer.
+
+## Everything needed to be fully operational
+
+- **Gameplay numbers**: envelopes and `WeaponStats` filled for every shipped weapon and movement mode. A missing envelope fails the match start, not the check (fail closed).
+- **Manifest pipeline**: the build publishes the manifest next to the server image. Ranked rejects `integrity: dev`.
+- **Replay store**: `ReplayLog` retained for matches that produced a case, for the review window (14 days at P6, longer only by policy).
+- **Clean bot set**: the verification soak with no injected faults, used as the false-positive baseline.
+- **Labelled set**: analyst-labelled replays for the model. Humans label; agents may propose labels.
+- **Analyst tool**: the agent surface plus a small editor panel that opens a `ReviewCase` and seeks the replay. The panel lives in the editor crate.
+- **Enforcement path**: online services applies `EnforcementRequest` and records the outcome on the account.
+- **Privacy review**: logs contain account ids and match ids, not IPs or voice.
+
+### Definition of done
+
+- [ ] P3: movement, fire rate, input and visibility policy on for 16-player matches. Tick budget met. Dev sessions cannot queue ranked.
+- [ ] P6: model, review cases, signed manifests, report pipeline. 150-player tick at 60 Hz meets the validator hard limit. 128 Hz gate is the ≤ 48-player bench only.
+- [ ] Clean-bot false-positive bars met for 7 nights.
+- [ ] A competitive client with a mismatched manifest is disconnected. PIE is not.
+- [ ] No validator mutates health, position or inventory.
+- [ ] Agent surface contract tests green. Model assets rejected when unsigned.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Token bucket, movement slack, hysteresis, sample cap | All branches |
+| Integration | Speed and fire-rate faults injected by the exploit bot | 100% become `ViolationEvent`s; match state unchanged |
+| Negative | Clean bot soak | False-positive bars in the budget table |
+| Replay | Known-bad and known-clean labelled set | Model watch-list recall ≥ 80% on the bad set at the 1% false-positive cap on the clean set |
+| Integrity | Tampered manifest, missing heartbeat | Disconnect in competitive; no disconnect in PIE |
+| Perf | Phase benches | Hard limits block merge |
+| Policy | Hidden component marked relevant | Test fails the build |
+| Soak | 150 bots, 60 Hz, 1 hour | Validator p99 under the hard limit; no case file corruption |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **Event and case types**, metrics, cvars. Gate: unit tests for the case state machine.
+2. **Movement and fire-rate validators** against gameplay fixtures. Gate: injected-fault integration.
+3. **Visibility policy** as a `RelevancyPolicy`. Gate: a client never receives an entity the policy drops (replication test).
+4. **Input and RPC validators**. Gate: flood does not move server tick by more than 2%.
+5. **LoS sampler** using `RewindBuffer` and `DestructionRewind`. Gate: destroyed-cover fixture.
+6. **`SignedBuild` attest and heartbeat**. Gate: integrity tests. `VendorPlugin` is a later task with human review.
+7. **Feature rows and the model walker**. Gate: score bench and the labelled set.
+8. **Agent surface and review open**. Gate: contract tests.
+9. **Enforcement event** consumed by online services (that crate's task).
+
+### Invariants
+
+1. Validators do not change health, position, inventory or hit verdicts.
+2. Model output never auto-bans. Auto-restrict is only for rule kinds listed in the cvar.
+3. Logs and cases store account or connection ids, not IP addresses.
+4. Visibility policy is pure and cadence-bounded.
+5. Server builds do not link `VendorPlugin`.
+6. A missing movement envelope refuses match start.
+7. P6 does not claim a 150-player 128 Hz budget.
+
+### Known traps
+
+- "Fixing" a cheat by deleting the offending pawn inside a validator. That races the sim and hides bugs.
+- Scoring the model on the tick "because the row is small".
+- Logging raw IPs in the violation detail.
+- Tightening `max_rewind_ms`. That cvar belongs to netcode.
+- Adding a dependency on `mer_online` or `mer_script`.
+
+### Human review required
+
+New validator kinds, model updates, the auto-restrict list, any `VendorPlugin` change, retention of replays, and sanction policy.
+
+## Agent surface
+
+Registered under `anticheat.`. Case mutations need `anticheat.review` permission and an audit entry. Tools follow `AgentSurface`.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `anticheat.cases` | `{status?, limit}` | Case summaries | None |
+| `anticheat.case` | `{id}` | Case JSON and replay span | None |
+| `anticheat.decide` | `{id, action, note}` | `{status}` | Writes the decision; may emit `EnforcementRequest` |
+| `anticheat.run_validator` | `{replay_span, validator}` | `[ViolationEvent]` | None (read-only replay) |
+| `anticheat.score` | `{feature_row}` | `ModelScore` | None |
+| `anticheat.budgets` | — | Last tick's validator microseconds | None |
+
+Invariants exposed to agents: the seven invariants above.
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P3–P5 | Movement, fire rate, input, visibility, RPC limits, signed-build digest optional | P6 ranked and 150-player public tests |
+| v2 | P6 | Model, review cases, required manifests, reports, enforcement events. 150 players at 60 Hz; 128 Hz only for ≤ 48 players | Persistent world or 150 players at 128 Hz (P7) |
+| v3 | P7 | Same checks inside the 6 ms / 150-player / 128 Hz tick; mesh-wide case identity; sanction consistency across shards | — |
+
+## Risks and open questions
+
+- **False positives on high-skill players.** Mitigation: model is watch-only until the labelled set says otherwise; humans decide bans.
+- **Validator cost at 150 players.** Mitigation: LoS sampling and cadence. If `bench_ac_150x60` fails, drop the sample rate before touching simulation.
+- **Kernel vendor SDK.** Mitigation: not in the default build. A game opts in per platform with legal and certification review.
+- **Undo of already-applied damage** when LoS later disagrees. Open. v1–v2 record only, so a late check cannot rewrite the killfeed.
+- **Handshake hashes.** Depends on the replication handshake field the scripting doc already asked for. Until it exists, integrity covers the executable only.
+- **Proposed:** no new module. Enforcement stays in online services.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| AC-D1 | Authority stays in gameplay and netcode | Checks that also mutate state become a second, disagreeing sim | Rolling back damage inside the validator |
+| AC-D2 | Models do not auto-ban | False positives on legitimate play are worse than a delayed ban | Score threshold bans the account |
+| AC-D3 | Visibility is a `RelevancyPolicy` | Replication already has the candidate list and the cadence | A second interest system in this crate |
+| AC-D4 | `MatchId` is a local newtype | Avoids an L4 → L5 dependency | Depending on `mer_online` |
+| AC-D5 | `VendorPlugin` is feature-gated and off by default | Kernel components are a certification and privacy decision | Linking a vendor SDK in every PC build |
+| AC-D6 | P6 128 Hz budgets are for ≤ 48 players | Matches the roadmap and README §2.4 | Treating 150 players at 128 Hz as a P6 exit bar |
+| AC-D7 | No dependency on `mer_script` | Module hashes ride the replication handshake | An L4 peer edge the spec does not list |
+

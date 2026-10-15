@@ -1,0 +1,615 @@
+# Terrain and foliage (`mer_terrain`)
+
+| | |
+|---|---|
+| Created | 2026-10-14 |
+| Author | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-14 |
+| Updated by | Claude Opus 5.5 (high) |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | world |
+| Layer | L3 World and systems |
+| Crate(s) | `mer_terrain` (runtime), `mer_terrain_cook` (tile, virtual-texture and scatter bake processors, feature `tools`) |
+| Depends on | [core/*](../core/ecs.md), [assets/*](../assets/asset-pipeline.md), [world-partition](world-partition.md), [renderer](../rendering/renderer.md) (render features, via traits), [physics](../simulation/physics.md) (heightfield colliders) |
+| Used by | [procedural-generation](procedural-generation.md), [navigation](../game-ai/navigation.md), [vehicles](../simulation/vehicles.md) (surface types via physics materials), [environment](../rendering/environment.md), [population](../game-ai/population.md), [world-editor](../editor/world-editor.md), [audio-engine](../audio/audio-engine.md) (surface types) |
+| Phase first needed | P4 (v1), v2 by P6, v3 by P7 |
+| Status | Design |
+
+## Purpose and scope
+
+Terrain and foliage is the ground and everything that grows on it: a streamed heightfield
+spanning the whole world with virtual-texture shading, mesh patches for caves, cliffs and
+overhangs, splines (roads, rivers, rail) that cut into and conform to the ground, and a
+GPU-driven scatter system that places everything from grass blades to whole forests. It owns the
+data model artists and generators write to, the cooked runtime tiles, the render features that
+draw them, and the exports other systems need (colliders, nav input, surface types).
+
+**In scope**
+
+- Heightfield tiles (per world-partition cell) with quadtree/clipmap LOD and seamless stitching.
+- Terrain virtual texture (RVT-class): runtime-composited material layers cached in a page atlas.
+- Sculpt/paint data model: height, layer weights, holes, with an undoable brush-stroke log.
+- Layered terrain materials (up to 16 layers per world, 4–8 blended per pixel) with height-based blending.
+- Holes and mesh patches for caves, tunnels, overhangs and cliff faces.
+- Spline roads, rivers and paths conformed to terrain (height flattening, layer painting, mesh extrusion, junctions).
+- Foliage types and scatter: instanced, GPU-driven, from grass (dense, procedural at runtime) to trees (authored placements, HLOD impostors).
+- Procedural placement rules for density (slope, height, layer weight, distance to roads, biome mask, noise).
+- Interaction: trampling/bending of grass by characters and vehicles, cut/burned foliage state.
+- Exports: heightfield colliders, nav-mesh input geometry and area flags, surface-type maps for audio, VFX and tyres.
+
+**Out of scope (owned elsewhere)**
+
+- Terrain shading internals (BSDF, shader permutations): [materials-shaders](../rendering/materials-shaders.md); we supply a terrain material domain's inputs.
+- Collision engine: [physics](../simulation/physics.md) consumes our `HeightfieldTile` data as heightfield colliders.
+- Cell streaming decisions: [world-partition](world-partition.md); terrain registers a `CellPayloadKind`.
+- Macro terrain shape, erosion and biome generation: [procedural-generation](procedural-generation.md) writes into our data model.
+- Water surfaces and rendering of rivers/lakes: [environment](../rendering/environment.md); we carve beds and provide river splines.
+- Wind simulation: [time-weather](time-weather.md) owns `WindField`; we consume it on the GPU through environment rendering (see Integration points).
+- Editor brush UI: [world-editor](../editor/world-editor.md).
+
+## What to build
+
+1. **Heightfield tile format**: 129 × 129 `u16` heights per 128 m cell (1 m spacing, 1 sample shared on edges) with a per-tile height offset and scale (`f32`), giving 1.5 mm vertical precision over a 100 m range; finer 0.25 m detail tiles (513²) for authored hero areas.
+2. **Terrain LOD**: GPU quadtree selection over tiles with continuous geomorphing (CDLOD, Strugar 2010) and crack-free edges; far terrain from merged HLOD heightfields at 4/16/64 m spacing.
+3. **Terrain virtual texture**: material layers composited on the GPU into a page cache (albedo, normal, ORM, 128² pages with 4-texel borders), feedback-driven page requests, invalidation when paint/decals/roads change.
+4. **Layer system**: `TerrainLayer` assets (material reference, physical material, surface type, tiling, height-blend params); weight maps per tile (up to 8 layers per tile, packed 4 per RGBA8 texture, sorted by weight).
+5. **Holes and mesh patches**: hole mask bit per quad; `TerrainPatch` mesh assets (cave mouths, overhangs) that blend normals and material at the seam using the virtual texture.
+6. **Spline roads** (`SplineRoad`): centripetal Catmull-Rom/Bezier splines with width profile, banking, kerbs, lanes metadata; deformation of heights (flatten with falloff), layer painting along the road, mesh extrusion from road profile assets, intersections from junction templates.
+7. **River and path splines**: same spline core; rivers carve beds and emit `WaterBody` input to environment rendering; footpaths paint layers only.
+8. **Foliage types**: `FoliageType` assets (mesh LOD chain or procedural grass card, density, scale range, alignment to normal, wind response, collision class, cull distance, shadow mode, interaction response).
+9. **Scatter rules**: `ScatterRule` assets mapping per-layer weight, slope, altitude, biome mask, distance-to-spline, noise and exclusion zones to a density; evaluated at cook time for persistent foliage and at runtime on the GPU for grass/ground cover.
+10. **GPU scatter (runtime)**: compute pass that generates ground-cover instances per visible tile from `ScatterRule`s with blue-noise point sets (Poisson-disc tiles), stable across frames and machines (seeded by tile ID), written into indirect draw buffers.
+11. **Persistent foliage instances**: cooked per-cell instance lists (trees, bushes, rocks) with stable IDs, used for collision, destruction (felling), replication of removed instances and HLOD impostors.
+12. **Interaction field**: low-resolution displacement texture around players and vehicles (64 m window, 0.25 m texels) that bends grass and records trails; decays over 20 s.
+13. **Collision export**: `HeightfieldTile` → physics heightfield collider per cell with per-quad physical material indices and holes; foliage collision classes (trees solid, bushes soft, grass none).
+14. **Nav export**: per-cell terrain triangles plus area flags (road, sidewalk, grass, steep, water) for [navigation](../game-ai/navigation.md) tile builds.
+15. **Surface-type map**: per-quad dominant surface (asphalt, dirt, grass, mud, snow...) queryable by tyres, footsteps, impacts and AI.
+16. **Edit data model**: brush stroke log (sculpt, smooth, flatten, erode-lite, paint, hole) applied to source tiles, stored as patches for undo and collaboration; region re-cook on change.
+17. **Cook processors** (`mer_terrain_cook`): tile cook (heights, weights, holes, normals), HLOD heightfields, foliage instance bake, virtual-texture source prep, collision/nav exports.
+18. **Render features**: terrain, ground-cover and foliage `RenderFeature` implementations registered with the renderer.
+19. **Diagnostics**: tile/page residency, VT feedback misses, instance counts per type, scatter GPU time, debug views (LOD levels, layer weights, surface types, density heatmap).
+20. **Agent surface**: sample height/normal/surface, list layers and foliage types, apply brush strokes and scatter rule edits in editor sessions, request region re-cook, density reports.
+
+## How it works
+
+### Data flow
+
+```mermaid
+flowchart LR
+    subgraph Authoring
+      PG[procgen: macro shape,<br/>erosion, biomes] --> SRC[Source tiles<br/>height, weights, holes]
+      ED[world-editor brushes] --> SRC
+      SP[Spline roads/rivers] --> SRC
+      SR[ScatterRules + FoliageTypes]
+    end
+    SRC --> CK[mer_terrain_cook]
+    SR --> CK
+    CK --> TT[Cooked tile payloads<br/>per cell]
+    CK --> FI[Persistent foliage<br/>instance lists]
+    CK --> HL[HLOD heightfields<br/>+ impostors]
+    TT -->|CellPayloadKind| WP[world-partition streaming]
+    FI --> WP
+    WP --> RT[Runtime: GPU tile pool,<br/>VT page cache, instance buffers]
+    RT --> RF[Render features]
+    RT --> PH[Physics heightfield colliders]
+    RT --> NV[Nav tile input]
+    RT --> SQ[Height and surface sampling]
+```
+
+### Heightfield and LOD
+
+Each world-partition L0 cell owns one heightfield tile. Cooked tiles hold quantised heights,
+packed layer weights, a hole bitmask and a precomputed normal map (oct-encoded RG8). On the GPU,
+tiles live in a **tile pool** texture array (default 1,024 slots of 129² R16) indexed by a tile
+table, so the terrain draw is one indirect dispatch regardless of tile count.
+
+Rendering uses **CDLOD**: a quadtree over the resident tiles is traversed on the GPU each frame
+per view (main, shadow cascades/VSM pages); nodes are selected by distance ranges with a morph
+zone where vertices blend to the parent grid, so no cracks or popping appear. Leaf nodes draw a
+shared 32 × 32 grid mesh that samples height in the vertex (or mesh) shader. Beyond the L0 load
+radius, merged HLOD heightfields (4, 16, 64 m spacing) from L2–L7 cells continue the quadtree to
+the horizon, so mountains 30 km away are still geometry, not a skybox.
+
+Camera-relative rendering: tile origins are `WorldPos`; per frame the renderer receives tile
+origins relative to the local origin (`f32`), so precision holds anywhere in the world.
+
+### Terrain virtual texture
+
+Blending 8 layers with height-blend per pixel at 4K is too expensive to repeat every frame, so
+terrain shading reads from a **runtime virtual texture**: a page cache (default 8,192² per
+channel group: albedo+height, normal, ORM) indexed by a page table covering the world at 1–2
+texels per cm near the camera down to 1 texel per metre far away.
+
+1. The terrain pass writes VT feedback (page ID and mip) into a low-resolution buffer (1/16 screen).
+2. A compute pass compacts unique requests; the CPU (or GPU in v2) ranks by mip and age.
+3. Missing pages are **composited on the GPU**: draw the layers' materials with weight maps,
+   decals, road and path paint for that page's world rectangle into the cache (≤ 64 pages per frame).
+4. Page table updates are applied before the next frame's terrain pass; missing pages fall back to the
+   nearest resident coarser mip.
+
+Paint, decal or road edits invalidate the affected page rectangle. The VT itself
+(`VirtualTexture`) is owned by the [renderer](../rendering/renderer.md); terrain is a producer
+that implements the page composition callback.
+
+### Splines
+
+Roads, rivers and paths share one spline core: a sequence of control points in `WorldPos` with
+per-point width, bank and profile. Cooking a road:
+
+1. Sample the spline at 0.5 m intervals; compute a ribbon with width + shoulder falloff.
+2. **Height conform**: write target heights into affected source tiles with a smoothstep
+   blend over the falloff (road always wins over sculpt; order by road priority at junctions).
+3. **Paint**: write the road's layer (asphalt) and shoulder layer (gravel) weights.
+4. **Mesh**: extrude the road profile asset along the spline for kerbs, markings and barriers,
+   chunked per cell; junction templates are placed at spline intersections and stitched.
+5. **Metadata**: lane count, speed, direction and surface go into the cell payload for
+   [navigation](../game-ai/navigation.md)'s `LaneGraph` build and [population](../game-ai/population.md)'s traffic.
+
+Splines are re-cooked incrementally: only cells whose ribbon bounds changed are rebuilt.
+
+### Foliage and scatter
+
+Two tiers with one data model (`FoliageType` + `ScatterRule`):
+
+| Tier | Examples | Where placed | Persistence | Collision |
+|---|---|---|---|---|
+| Ground cover | Grass, flowers, small stones, leaf litter | Runtime GPU scatter per visible tile | None (regenerated, deterministic) | None |
+| Persistent | Trees, bushes, rocks, hedges | Cook-time scatter + hand placement | Stable instance IDs per cell | Physics colliders per collision class |
+
+**Ground cover** is generated per frame-visible tile into GPU instance buffers: a compute pass
+reads a precomputed Poisson-disc point tile (64 × 64 m, ~16k points, toroidal), jitters by tile
+seed, evaluates each rule's density function from layer weights, slope and biome mask, and
+keeps a point if `hash(point_id, rule) < density`. Results are cached per tile until the tile
+leaves a ring, then regenerated when it re-enters. Because the inputs are the cooked tile and a
+seed, two machines produce the same grass, which matters for competitive fairness (grass that hides
+a player must exist on every client). Distance-based density thinning fades instances out
+(scale-down plus dither) between 60 % and 100 % of cull distance.
+
+**Persistent foliage** is cooked: the cook runs the same rules (CPU, deterministic) plus artist
+placements, removes overlaps with a per-type radius, and stores per-cell instance lists
+(position offset `f32` from cell centre, quantised rotation and scale, type index, stable
+`u32` ID). At runtime each instance list is uploaded to the GPU scene as instance data handled
+by [geometry](../rendering/geometry.md)'s instancing and culling; distant trees switch to
+octahedral impostors and then to the cell HLOD.
+
+**Interaction**: an interaction field (R8G8 displacement, 256² texels centred on the camera) is
+written each frame by character and vehicle footprints; grass vertex shaders bend by it and it
+decays over ~20 s. Felled trees and cut bushes are recorded as removed instance IDs in the cell's
+persistence patches and, in multiplayer, replicated as server events.
+
+### Collision, nav and surface exports
+
+- **Collision**: on cell activation, the terrain payload kind creates a physics heightfield
+  collider from the cooked tile (same quantised heights, holes as missing quads, per-quad
+  physical material index) through [physics](../simulation/physics.md)'s `Collider` API. Trees and
+  rocks get capsule/convex colliders by collision class. Server builds load only these exports.
+- **Navigation input**: per-cell triangle soup (terrain + patches + road meshes) with area flags
+  is exposed through a query the nav tile builder calls; we never build nav ourselves.
+- **Surface types**: the dominant layer per 1 m quad maps to a `SurfaceType` id; physical
+  materials (friction, restitution) come from the layer's `PhysicsMaterial`.
+
+### Height sampling on CPU
+
+Many systems need ground height without physics (population spawn, AI, camera, procgen
+validation). `Terrain::sample` reads resident cooked tiles with bilinear interpolation (exact
+match to the rendered triangle interpolation at LOD 0); for non-resident cells it falls back to
+the HLOD heightfield and reports the reduced precision in the result.
+
+### Threading and memory
+
+- Tile activation (GPU upload staging, collider creation) runs as `Bulk` jobs from the cell
+  payload callbacks; GPU-side work is render-graph passes (`terrain.cdlod_select`,
+  `terrain.vt_compose`, `foliage.scatter`, `foliage.cull` via geometry).
+- CPU memory tag `MemTag::Terrain`; GPU memory accounted through the renderer's budget.
+- No per-frame CPU allocation: VT requests and scatter dispatch use frame arenas.
+
+## Public API sketch
+
+Canonical names from the brief: `Terrain`, `HeightfieldTile`, `TerrainLayer`, `FoliageType`,
+`ScatterRule`, `SplineRoad`. Others are local to `mer_terrain`.
+
+```rust
+// ---------- Terrain resource ----------
+/// World-level resource: resident tiles, layer table, foliage type table, spline set.
+pub struct Terrain { /* tile table, layer registry, GPU handles via render feature */ }
+impl Resource for Terrain {}
+
+impl Terrain {
+    /// Bilinear height at a world position. Never blocks; reports precision used.
+    pub fn sample(&self, pos: WorldPos) -> TerrainSample;
+    /// Batched variant for AI, population and procgen; writes NaN-free results or `Missing`.
+    pub fn sample_batch(&self, positions: &[WorldPos], out: &mut [TerrainSample]);
+    pub fn surface_at(&self, pos: WorldPos) -> Option<SurfaceType>;
+    pub fn tile(&self, cell: CellId) -> Option<&HeightfieldTile>;
+    pub fn layers(&self) -> &[TerrainLayer];
+    pub fn foliage_types(&self) -> &[FoliageType];
+    /// Mark a foliage instance removed (felled tree); recorded in cell persistence.
+    pub fn remove_foliage_instance(&mut self, id: FoliageInstanceId, cmds: &mut Commands);
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TerrainSample {
+    pub height_m: f64,
+    pub normal: Vec3,
+    pub layer: Option<TerrainLayerId>,
+    pub precision: SamplePrecision, // Tile, Hlod(spacing_m), Missing
+}
+
+// ---------- Tiles ----------
+/// Cooked, immutable at runtime. 129x129 quantised heights for an L0 cell.
+pub struct HeightfieldTile {
+    pub cell: CellId,
+    pub resolution: u16,             // 129 or 513 (hero detail)
+    pub height_offset_m: f32,        // relative to cell base height (f64 in CellRecord)
+    pub height_scale_m: f32,         // metres per u16 step
+    pub heights: Box<[u16]>,
+    pub weights: Box<[[u8; 4]]>,     // up to 8 layers via 2 planes
+    pub layer_ids: [TerrainLayerId; 8],
+    pub holes: BitBox,               // one bit per quad
+    pub quad_material: Box<[u8]>,    // index into layer physical materials
+}
+
+impl HeightfieldTile {
+    pub fn height_at_local(&self, x_m: f32, z_m: f32) -> f32;
+    /// Collider description handed to mer_physics (no physics types stored here).
+    pub fn collider_desc(&self) -> HeightfieldColliderDesc<'_>;
+    pub fn nav_input(&self, out: &mut NavInputGeometry);
+}
+
+// ---------- Layers ----------
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub struct TerrainLayerId(u16);
+
+#[derive(Asset, Reflect)]
+pub struct TerrainLayer {
+    pub id: TerrainLayerId,
+    pub name: String,
+    pub material: AssetRef<Material>,        // terrain material domain (mer_materials)
+    pub physics: AssetRef<PhysicsMaterial>,
+    pub surface: SurfaceType,
+    pub tiling_m: f32,
+    pub height_blend_contrast: f32,
+    pub accepts_wetness: bool,
+    pub accepts_snow: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub enum SurfaceType { Asphalt, Concrete, Dirt, Gravel, Grass, Mud, Sand, Rock, Snow, Ice, Wood, Metal, Water, Custom(u16) }
+
+// ---------- Foliage ----------
+#[derive(Asset, Reflect)]
+pub struct FoliageType {
+    pub name: String,
+    pub tier: FoliageTier,                   // GroundCover, Persistent
+    pub mesh: FoliageMesh,                   // LodChain(AssetId) or GrassCard { .. }
+    pub scale_range: (f32, f32),
+    pub align_to_normal: f32,                // 0 = upright, 1 = fully aligned
+    pub cull_distance_m: f32,
+    pub collision: CollisionClass,           // None, Soft, Solid
+    pub wind: WindResponse,                  // stiffness, branch/leaf frequencies
+    pub shadows: ShadowMode,
+    pub interaction: bool,                   // bends in interaction field
+    pub min_spacing_m: f32,
+}
+
+#[derive(Asset, Reflect)]
+pub struct ScatterRule {
+    pub foliage: AssetRef<FoliageType>,
+    pub density_per_m2: f32,
+    pub layer_weights: SmallVec<[(TerrainLayerId, Curve); 4]>,
+    pub slope_deg: Curve,
+    pub altitude_m: Curve,
+    pub biome_mask: Option<AssetId>,
+    pub spline_distance: Option<(SplineKind, Curve)>, // e.g. no trees within 6 m of roads
+    pub noise: Option<NoiseDesc>,                      // mer_math noise parameters
+    pub seed: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub struct FoliageInstanceId { pub cell: CellId, pub index: u32 }
+
+// ---------- Splines ----------
+#[derive(Asset, Reflect)]
+pub struct SplineRoad {
+    pub kind: SplineKind,                    // Road, River, Path, Rail
+    pub points: Vec<SplinePoint>,
+    pub profile: AssetId,                    // extrusion profile mesh
+    pub lanes: SmallVec<[LaneDesc; 6]>,
+    pub surface_layer: TerrainLayerId,
+    pub shoulder_layer: Option<TerrainLayerId>,
+    pub flatten_falloff_m: f32,
+    pub priority: i16,
+}
+
+#[derive(Reflect, Clone, Copy)]
+pub struct SplinePoint { pub pos: WorldPos, pub width_m: f32, pub bank_rad: f32 }
+
+// ---------- Editing (feature "editor") ----------
+#[cfg(feature = "editor")]
+pub trait TerrainEditor {
+    fn apply_stroke(&mut self, stroke: &BrushStroke) -> Result<Patch, TerrainError>;
+    fn undo(&mut self, patch: &Patch) -> Result<(), TerrainError>;
+    fn recook_region(&mut self, bounds: Aabb) -> CookRequest;
+}
+
+#[derive(Reflect, Clone)]
+pub struct BrushStroke {
+    pub op: BrushOp,                          // Raise, Lower, Smooth, Flatten{h}, Paint{layer}, Hole{on}, Erode
+    pub samples: Vec<(WorldPos, f32)>,        // centre + pressure along the stroke
+    pub radius_m: f32,
+    pub falloff: f32,
+    pub strength: f32,
+}
+
+// ---------- Plugin ----------
+/// Registers the CellPayloadKind, render features and cook processors.
+pub struct TerrainPlugin { pub server: bool }
+impl EnginePlugin for TerrainPlugin { /* build(&self, app: &mut App) */ }
+
+#[derive(thiserror::Error, Debug)]
+pub enum TerrainError {
+    #[error("tile for cell {0:?} not resident or not editable")]
+    TileUnavailable(CellId),
+    #[error("too many layers in tile {cell:?}: {count} > 8")]
+    TooManyLayers { cell: CellId, count: usize },
+    #[error("invalid spline {0}: {1}")]
+    BadSpline(AssetId, String),
+}
+```
+
+## Data formats and schemas
+
+- **Source tiles** (version control): per cell, `height.r32f.zst` (32-bit float heights, 129² or
+  513²), `weights.layers.zst` (one `u8` plane per used layer plus layer ID list), `holes.bits`,
+  and `meta.ron` (`{cell, layers, procgen_source?, last_stroke_hash}`). Float source avoids
+  re-quantisation drift across edits; quantisation happens only at cook.
+- **Brush stroke log**: RON list of `BrushStroke` per editing session, kept for collaboration
+  replay and as the undo stack's persistent form; squashed into source tiles on save.
+- **Cooked tile payload** (`CellPayloadKind` name `"terrain"`): `{magic "MTRT", version u16,
+  cell, resolution u16, height_offset f32, height_scale f32}` + heights (`u16`, row-major),
+  normals (oct RG8), weights (2× RGBA8 planes), layer ids `[u16; 8]`, holes bitmask, quad material
+  indices; ≈ 165 KB per 129² tile before zstd, ≈ 60 KB after.
+- **Foliage payload** (`"foliage"`): per cell, sorted by type then Morton order:
+  `{type u16, offset [f32;3], rot QuantizedQuat (u32), scale u8 (log-encoded), flags u8}`
+  = 20 B per instance. A dense forest cell (128 m, ~8,000 trees and bushes) ≈ 160 KB.
+- **HLOD heightfields**: per L2+ cell, 129² at that level's spacing plus a baked albedo/normal
+  thumbnail (VT mip tail); impostor atlases per persistent foliage type (octahedral, 8×8 views).
+- **Spline assets**: RON source; cooked into per-cell mesh chunks (cluster meshes for geometry)
+  and lane metadata `{lane_id, spline_id, s_start, s_end, width, direction, speed_limit_mps, kind}`.
+- **Network**: removed foliage instances `FoliageRemoved {id: FoliageInstanceId}` as a reliable
+  server event via [replication](../networking/replication.md); terrain shape is never networked
+  (both sides load the same cooked data; content hash checked at join).
+
+CVars owned:
+
+| CVar | Default | Notes |
+|---|---|---|
+| `terrain.lod_ranges_m` | [32, 64, 128, 256, 512, 1024, 2048] | CDLOD ranges, scaled by quality tier |
+| `terrain.morph_ratio` | 0.3 | Fraction of range used for geomorphing |
+| `terrain.vt_pages_per_frame` | 64 | Composition cap |
+| `terrain.vt_cache_size` | 8192 | Texels per side per channel group |
+| `foliage.groundcover_distance_m` | 80 | Scaled by quality tier (40 Low, 120 Ultra) |
+| `foliage.groundcover_density_scale` | 1.0 | Competitive mode clamps to fixed 1.0 for fairness |
+| `foliage.interaction_window_m` | 64 | Interaction field size |
+| `foliage.impostor_distance_m` | 400 | Persistent trees switch to impostors |
+
+## Integration points
+
+| Module | Terrain consumes | Terrain provides |
+|---|---|---|
+| [world-partition](world-partition.md) | `CellId`, `CellPayloadKind` (registers `"terrain"`, `"foliage"`, `"terrain_hlod"`), `OriginShift`, `SpatialQuery` | Per-cell payloads, HLOD heightfields for L2+ cells |
+| [renderer](../rendering/renderer.md) | `RenderFeature` trait, `RenderGraph`/`PassBuilder`, `VirtualTexture`, `View`, `GpuScene` | Terrain, ground-cover and foliage render features; VT page composer |
+| [geometry](../rendering/geometry.md) | Instancing and `CullingPass` for persistent foliage; `ClusterMesh` for road meshes and patches | Instance data (`RenderInstance`) for trees/rocks |
+| [materials-shaders](../rendering/materials-shaders.md) | `Material`, `MaterialDomain::Terrain`, `ShaderModule` | Layer inputs for the terrain domain and grass card shaders |
+| [physics](../simulation/physics.md) | `Collider` (heightfield, capsule, convex), `PhysicsMaterial` | `HeightfieldColliderDesc` on cell activation |
+| [navigation](../game-ai/navigation.md) | — | `NavInputGeometry` with area flags; road lane metadata for `LaneGraph` |
+| [procedural-generation](procedural-generation.md) | — (procgen depends on us) | Writable source tiles, `ScatterRule` evaluation API, `SplineRoad` creation |
+| [environment](../rendering/environment.md) | `WaterBody` (river beds feed it), global wind texture (see request) | River splines and bed heights; `accepts_wetness`/`accepts_snow` per layer |
+| [vehicles](../simulation/vehicles.md), [audio-engine](../audio/audio-engine.md), [vfx](../rendering/vfx.md) | — | `SurfaceType` via `Terrain::surface_at` and physics materials (`ImpactTable` keys) |
+| [population](../game-ai/population.md), [behavior](../game-ai/behavior.md) | — | `sample_batch` heights, surface types |
+| [replication](../networking/replication.md) | Server events | `FoliageRemoved` events |
+| [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookRequest`, `DerivedDataCache` | `mer_terrain_cook` processors |
+| [world-editor](../editor/world-editor.md) | `EditorTool` hosts our brushes | `TerrainEditor`, `BrushStroke`, debug views |
+
+**Interface requests**
+
+- `mer_env_render`: upload `WindField` (from time-weather) to a global wind texture bound per
+  frame (e.g. 3D texture 128 × 16 × 128 over 1 km around the camera), so foliage shaders read wind
+  without `mer_terrain` depending on time-weather. Terrain and time-weather are L3 peers with no
+  listed edge.
+- `mer_env_render`: snow and wetness accumulation from `SurfaceWetness` is applied in the terrain
+  material domain by environment rendering's global parameters; terrain only exposes
+  `accepts_wetness`/`accepts_snow` per layer.
+- `mer_memory`: add `MemTag::Terrain`.
+- `mer_renderer`: `VirtualTexture` must support a producer callback (`compose_pages`) owned by
+  another crate; terrain is the first producer, decals second.
+- `mer_physics`: heightfield collider accepting quantised `u16` heights with scale/offset, a hole
+  bitmask and per-quad material indices without copying to `f32`.
+- `mer_nav`: define `NavInputGeometry` (triangles + area flags) in the nav crate's public API;
+  this doc uses the name as a placeholder.
+
+## Performance budgets
+
+Console baseline, 4K output with upscaling from 1440p internal unless stated.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Terrain GPU (CDLOD select + draw, main view) | ≤ 0.6 ms | 1.0 ms | GPU timestamp `terrain.draw` |
+| VT feedback + composition | ≤ 0.4 ms | 0.8 ms | `terrain.vt_compose` |
+| Ground-cover scatter + draw (80 m radius, dense meadow) | ≤ 1.2 ms | 2.0 ms | `foliage.scatter` + `foliage.draw` |
+| Persistent foliage (trees) culling + draw, dense forest | ≤ 1.5 ms | 2.5 ms | via geometry passes, tagged `foliage` |
+| Shadow passes share (terrain + foliage) | ≤ 1.0 ms | 1.5 ms | VSM page timestamps |
+| CPU per frame (render feature extract + VT requests) | ≤ 0.2 ms | 0.4 ms | `mer.terrain.extract` span |
+| Tile activation (upload staging + collider), per cell | ≤ 0.15 ms worker | 0.3 ms | `mer.terrain.activate` span |
+| `Terrain::sample` | ≤ 30 ns | 60 ns | `bench_sample` |
+| `sample_batch` 10k points | ≤ 0.15 ms | 0.3 ms | `bench_sample_batch` |
+| VT pages missing at 300 km/h (blurry terrain) | ≤ 1% of screen pixels for > 3 frames | 3% | `terrain.vt_miss_ratio` in `drive_300` |
+| GPU memory (tile pool + VT cache + instance buffers) | ≤ 1.2 GB | 1.6 GB | renderer budget report |
+| CPU memory (`MemTag::Terrain`, resident) | ≤ 300 MB | 450 MB | memory report |
+| Visible persistent foliage instances | 2M at target cost | — | `foliage.instances_visible` |
+| Brush stroke apply (radius 50 m, 513² hero tile) | ≤ 8 ms | 16 ms | editor bench |
+| Region re-cook after stroke (one cell, incl. VT invalidation) | ≤ 1 s | 3 s | editor bench |
+
+Engine context: README §2.3 gives a 16 ms GPU frame at 60 fps; terrain + foliage together
+(excluding shadows) target ≤ 3.7 ms, hard 6.3 ms, in the worst-case dense forest view.
+
+## Open-source starting points
+
+| Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
+|---|---|---|---|---|---|
+| `bevy_terrain` / community wgpu terrain renderers (study) | latest | Reference | Reading clipmap/quadtree and VT-style terrain on wgpu | Not built for streamed 200 km² worlds; no VT composition; API churn | Reference only; in-house CDLOD + VT from v1 because terrain is tightly bound to our tile pool and VT |
+| `noise` (noise-rs) | latest stable (0.x) | 0 → 2 | Noise in scatter rule prototypes and editor brushes | Scalar, slow; not SIMD; not guaranteed bit-identical across platforms | Move to `mer_math` SIMD deterministic noise in v2 (needed for deterministic ground cover) |
+| `fast_poisson` / in-house Bridson sampler | latest stable | 0 → 2 | Generating Poisson-disc point tiles at cook time | Fine for offline | Replace with in-house tileable blue-noise generator (toroidal, multi-class) in v2 for multi-type scatter |
+| `rapier` heightfield (via `mer_physics`) | latest stable | 0 | Heightfield colliders in v1 (through physics wrapper) | Copies to `f32`; no per-quad material indices in older versions | Physics team adds quantised heightfield (interface request); terrain unchanged |
+| `image`, `exr`, `tiff` | latest stable | 0 | Importing heightmaps (16-bit PNG, EXR, GeoTIFF) from external tools | Large GeoTIFFs load fully into memory | Add tiled streaming import in `mer_terrain_cook` for > 16k² inputs |
+| `gdal` (bindings) | latest stable | 1 (tools only) | Real-world DEM/GIS import (reference terrain, road networks from OSM) | C++ dependency; MIT/X licence, large install | Keep tools-only behind a feature; never in runtime |
+| `meshopt` | latest stable | 0 | Simplifying patches and road meshes | — | Keep |
+| Gaea / World Machine / Houdini heightfields (external DCC) | current | External | Optional artist pipelines feeding source tiles | Commercial, not shipped | Import only; our procgen replaces most uses by P5 |
+| Strugar CDLOD paper, Unreal RVT, Far Cry 5 terrain talks (GDC 2018) | — | Reference | Algorithms | — | Implement in-house |
+
+Licences: all permissive (MIT/Apache-2.0/BSD/zlib); GDAL MIT/X, tools-only.
+
+## Everything needed to be fully operational
+
+- **Render features** registered with the renderer, with shadow-view support and debug views.
+- **Terrain material domain** in [materials-shaders](../rendering/materials-shaders.md), plus grass card and impostor shaders.
+- **Cook processors** for tiles, HLOD heightfields, foliage bakes, road meshes, VT source prep, collision and nav exports, all incremental by `ContentHash`.
+- **Editor tools** (in [world-editor](../editor/world-editor.md)): sculpt, smooth, flatten, paint, hole brushes; spline road/river editing; foliage paint and erase; scatter rule preview with live density heatmap.
+- **Content**: starter layer library (12 layers: asphalt, concrete, dirt, gravel, grass ×2, mud, sand, rock ×2, snow, forest floor), 20 foliage types (grass ×4, flowers ×2, shrubs ×4, trees ×8, rocks ×2), road profiles (2-lane, 4-lane, dirt track, footpath), junction templates (T, cross, roundabout).
+- **Test terrains**: `terrain_flat` (validation), `terrain_alpine` (steep slopes, caves), `terrain_city_roads` (dense road network), `forest_dense` (worst-case foliage), each 4 km² and deterministic from procgen seeds.
+- **Server build** loading only collision, nav and surface data (`server` feature).
+- **Docs**: rustdoc, `AGENT.md`, a guide for adding layers and foliage types.
+
+### Definition of done (v1, P4)
+
+- [ ] All 20 "What to build" items implemented behind the API in this doc.
+- [ ] P4 driving sandbox (16 km²) uses this terrain with roads conformed and 2M visible foliage instances at target cost.
+- [ ] No cracks or popping visible in `drive_300` and `fly_500` golden captures.
+- [ ] Physics heightfield collision matches rendered LOD 0 surface within 1 cm.
+- [ ] Ground cover is bit-identical across two machines with the same build (competitive fairness).
+- [ ] Editor brushes, splines and foliage tools work with undo and re-cook within budget.
+- [ ] Agent surface registered and covered by contract tests.
+- [ ] All perf budgets at hard-limit level.
+
+## Testing and acceptance criteria
+
+| Kind | What | Pass threshold |
+|---|---|---|
+| Unit | Tile quantisation round-trip, bilinear sampling, holes, layer packing, spline sampling, brush ops | Height round-trip error ≤ 0.5 × quantisation step; coverage ≥ 90% |
+| Property | Random tiles: `sample` equals rendered LOD-0 triangle interpolation; edges of adjacent tiles agree | Max error ≤ 0.1 mm at shared edges; zero mismatches |
+| Property | Random brush strokes then undo → source tile bit-identical to original | 10k cases, zero diffs |
+| Property | Road conform: height under road centreline equals spline height; bank within tolerance | Error ≤ 1 cm |
+| Determinism | Ground-cover instance buffers for 100 tiles on two GPU vendors (and wgpu backends) | Identical instance sets (positions within 1e-4 m, same counts) |
+| Determinism | Cook of `terrain_alpine` twice, 1 vs 8 machines | Bit-identical payloads |
+| Integration | Physics: drop 1k spheres on random terrain points; rest height vs `sample` | Error ≤ 1 cm |
+| Integration | Nav input from `terrain_city_roads` builds a nav mesh with road/sidewalk areas | Nav build succeeds; area flags present on ≥ 99% of road triangles |
+| Golden | 30 fixed views across test terrains (incl. night with wetness) | Perceptual diff ≤ 0.5% |
+| Perf | GPU and CPU budgets on `forest_dense` and `terrain_city_roads` | Hard limits block merge; > 5% regression blocks merge |
+| Soak | 1-hour `drive_300`/`fly_500` loop | VT miss ratio within limit; no GPU memory growth > 1% |
+| Fuzz | Cooked tile and foliage payload deserialisation, source tile import (PNG/EXR/GeoTIFF) | 1 CPU-hour per night, zero crashes |
+
+## Implementing with AI
+
+### Task slicing (in order)
+
+1. **API skeleton**: types from this doc, compile-only.
+2. **Tile format and sampling**: quantisation, cooked payload writer/reader, `sample`/`sample_batch`. Gate: unit + edge-agreement property tests; fuzz target.
+3. **Cell payload kinds** (`terrain`, `foliage`, `terrain_hlod`) with world-partition fake IO. Gate: activation budget bench.
+4. **Physics collider export**. Gate: sphere-drop integration test.
+5. **CDLOD render feature** (tile pool, GPU quadtree, morphing). Gate: crack-free golden views, GPU budget.
+6. **Layers and weight maps**, direct shading first (no VT). Gate: golden views.
+7. **Virtual texture composer** on the renderer's `VirtualTexture`. Gate: VT budgets and miss ratio in `drive_300`.
+8. **Splines**: core sampling, height conform, paint, mesh extrusion, junctions, lane metadata. Gate: road conform property test.
+9. **Persistent foliage**: cook-time scatter, instance payloads, geometry instancing, impostors. Gate: `forest_dense` perf.
+10. **Ground-cover GPU scatter** with deterministic hashing. Gate: cross-vendor determinism test.
+11. **Interaction field and foliage removal** (+ replication event).
+12. **Nav and surface exports**. Gate: nav integration test.
+13. **Editor data model** (strokes, undo, re-cook) then editor tools (separate world-editor tasks).
+14. **Agent surface and debug views**.
+
+### Context to give agents
+
+- This doc; world-partition `CellPayloadKind` and `OriginShift`; renderer `RenderFeature`,
+  `VirtualTexture`; geometry instancing API; physics `Collider` API; materials terrain domain.
+- For GPU tasks: the "Heightfield and LOD" and "Terrain virtual texture" subsections verbatim plus
+  the CDLOD paper summary from the knowledge index.
+
+### Invariants to put in every prompt
+
+1. CPU `sample` at LOD 0, the physics collider and the rendered LOD-0 surface agree within 1 cm.
+2. Ground cover is a pure function of cooked tile data, rule assets and tile seed (no frame time, no camera-dependent RNG).
+3. Tile edges are bit-identical between neighbours (shared edge samples are written once at cook).
+4. Source tiles stay `f32`; quantisation happens only in the cook.
+5. No per-frame CPU allocation in render features; scatter and VT requests use frame arenas.
+6. Competitive modes never let a quality setting remove foliage that can hide a player (density and distance clamps).
+7. `mer_terrain` never stores physics or renderer types; it hands over descriptors.
+
+### Known traps for agents
+
+- Using `f32` world positions for tiles far from the origin (precision loss at 50 km); always `WorldPos` plus local offsets.
+- Floating-point ops in GPU scatter that differ across vendors (fused multiply-add, `pow`, transcendental functions); use integer hashing and fixed-point for the keep/discard decision.
+- Recomputing VT pages every frame because invalidation rectangles are too large.
+- Painting more than 8 layers into a tile silently; must error (`TooManyLayers`) and the editor must show it.
+- Testing only on flat terrain; slope- and cave-specific bugs only appear on `terrain_alpine`.
+
+### Human review required
+
+- Tile and payload format changes, scatter determinism rules, competitive foliage clamps, budget changes.
+
+## Agent surface
+
+Registered under `terrain.` and `foliage.`. Edit commands require `world.write` and an editor or headless session.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `terrain.sample` | `{points: [[f64;3]]}` | `[{height_m, normal, layer, surface, precision}]` | None |
+| `terrain.layers` | — | `[{id, name, material, surface, physics}]` | None |
+| `terrain.tile_info` | `{cell}` | `{resolution, layers, holes_count, bytes, resident}` | None |
+| `terrain.apply_stroke` | `BrushStroke` JSON | `{patch_id}` | Edits source tiles (undoable) |
+| `terrain.undo` | `{patch_id}` | `{ok}` | Reverts patch |
+| `terrain.spline_create` | `SplineRoad` JSON | `{asset_id}` | Creates spline asset, queues re-cook |
+| `terrain.recook` | `{bounds}` | `{cook_request_id}` | Queues cook |
+| `foliage.types` | — | `[{name, tier, cull_distance_m, collision}]` | None |
+| `foliage.density_report` | `{bounds, resolution_m}` | Grid of instances/m² per type | None |
+| `foliage.rule_preview` | `{rule: ScatterRule JSON, bounds}` | Instance count and heatmap image ref | None |
+| `foliage.remove` | `{id}` | `{ok}` | Removes instance (server-authoritative in multiplayer) |
+| `terrain.capture_debug_view` | `{view: "lod" or "weights" or "surface" or "density", camera}` | Image artifact ref | Renders an image |
+
+Invariants exposed via `terrain.invariants`: the seven invariants above.
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P4 | CDLOD tiles, 8-layer weights, VT composition, splines with junction templates, persistent and GPU ground-cover foliage, impostors, collision/nav/surface exports, editor data model | P5/P6 worlds exceed GPU budget in dense forests, or GPU scatter determinism fails cross-vendor |
+| v2 | P5–P6 | Mesh-shader terrain path, GPU-driven VT request ranking, deterministic SIMD noise in `mer_math`, procedural road networks from procgen, fully virtualised foliage via geometry clusters (Nanite-style foliage with alpha-free geometry), snow/mud deformation fields (persistent tyre tracks) | Flagship world (200 km²) exceeds tile pool or VT memory; need for voxel caves |
+| v3 | P7 | Sparse voxel/SDF terrain patches for caves and destruction-carved craters, streaming hero-detail displacement (micro-displacement on GPU), ML-assisted material layer synthesis from generative content, seasonal foliage states driven by time-weather | — (10-year target) |
+
+## Risks and open questions
+
+- **Cross-vendor GPU determinism** of ground cover. Mitigation: integer hashing and fixed-point
+  decisions; if still not identical, competitive modes generate gameplay-relevant ground cover
+  (tall grass that hides players) on the CPU at cook time as persistent foliage.
+- **VT thrash at high speed.** Mitigation: velocity-aware mip bias and prefetch of pages along the predicted path from world-partition sources.
+- **8-layer-per-tile limit** may be too low for artists. Mitigation: editor warning plus automatic merge of weakest layer; measure in P4 content.
+- **Heightfields cannot represent overhangs.** Mitigation: mesh patches in v1, SDF patches in v3.
+- **Road junction complexity** (ramps, multi-level interchanges). Mitigation: junction templates and hand-authored overrides; procgen road networks in v2.
+- **Open question**: should river and lake water bodies be authored here (as splines) or in environment rendering? Lean: splines here, `WaterBody` there, linked by asset ID.
+- **Proposed: a decal/surface-paint subsystem** shared by terrain VT and roads (tyre marks, blood, scorch). Currently split between vfx decals and terrain VT; integration pass should decide ownership.
+
+## Design decisions
+
+| ID | Decision | Rationale | Alternatives rejected |
+|---|---|---|---|
+| TERRAIN-D1 | One heightfield tile per L0 cell, 1 m spacing, `u16` quantised | Streams with world partition; 1.5 mm precision over 100 m; small payloads | Global clipmap from one huge heightmap (not streamable at 200 km²) |
+| TERRAIN-D2 | CDLOD with geomorphing | Crack-free, pop-free, simple GPU traversal | Geo-clipmaps (wasteful for non-square streaming), ROAM (CPU heavy) |
+| TERRAIN-D3 | Runtime virtual texture for layer shading | Constant shading cost regardless of layer count; roads and decals baked in | Per-pixel blending of all layers every frame (too costly at 4K) |
+| TERRAIN-D4 | Two foliage tiers with one data model | Ground cover can be infinite and free of storage; trees need IDs for collision, destruction and networking | All foliage cooked (huge payloads); all procedural (no persistence) |
+| TERRAIN-D5 | Deterministic integer-hash scatter | Same grass on every client for fairness and replays | Per-frame random scatter |
+| TERRAIN-D6 | Splines modify source tiles at cook, not runtime | Runtime stays simple; roads and terrain always agree | Runtime road deformation (costly, collision mismatches) |
+| TERRAIN-D7 | Descriptors to physics/renderer, not owned types | Keeps peer L3 dependencies trait-only, as the brief requires | Storing physics handles in tiles |

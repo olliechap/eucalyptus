@@ -1,0 +1,16 @@
+[package]
+name = "mer_kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mer_math = { workspace = true }
+mer_memory = { workspace = true }
+mer_platform = { workspace = true }
+mer_reflect = { workspace = true }
+thiserror = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
