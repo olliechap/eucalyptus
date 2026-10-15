@@ -10,6 +10,12 @@ use std::sync::Arc;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use thiserror::Error;
 
+mod sprites;
+
+pub use sprites::{render_offscreen as render_sprites_offscreen, SpriteDraw, SpriteVertex};
+
+use sprites::SpriteGpu;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClearColor {
     pub r: f64,
@@ -20,10 +26,20 @@ pub struct ClearColor {
 
 impl ClearColor {
     /// Night fill behind the studio panels.
-    pub const STUDIO_NIGHT: Self = Self { r: 0.047, g: 0.055, b: 0.071, a: 1.0 };
+    pub const STUDIO_NIGHT: Self = Self {
+        r: 0.047,
+        g: 0.055,
+        b: 0.071,
+        a: 1.0,
+    };
 
     pub fn to_wgpu(self) -> wgpu::Color {
-        wgpu::Color { r: self.r, g: self.g, b: self.b, a: self.a }
+        wgpu::Color {
+            r: self.r,
+            g: self.g,
+            b: self.b,
+            a: self.a,
+        }
     }
 }
 
@@ -43,6 +59,8 @@ pub struct Gpu {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     renderer: egui_wgpu::Renderer,
+    sprite_gpu: Option<SpriteGpu>,
+    sprites: Option<SpriteDraw>,
 }
 
 impl Gpu {
@@ -116,7 +134,21 @@ impl Gpu {
                 predictable_texture_filtering: true,
             },
         );
-        Ok(Self { surface, device, queue, config, renderer })
+        Ok(Self {
+            surface,
+            device,
+            queue,
+            config,
+            renderer,
+            sprite_gpu: None,
+            sprites: None,
+        })
+    }
+
+    /// Optional sprite list drawn after the clear and before the studio overlay.
+    /// `None` leaves the frame as a clear plus egui, which is what the studio uses.
+    pub fn set_sprites(&mut self, draw: Option<SpriteDraw>) {
+        self.sprites = draw;
     }
 
     pub fn resize(&mut self, size: (u32, u32)) {
@@ -145,7 +177,8 @@ impl Gpu {
         let free: Vec<_> = full_output.textures_delta.free.drain().collect();
         for (id, images) in &set {
             for image in images {
-                self.renderer.update_texture(&self.device, &self.queue, *id, image);
+                self.renderer
+                    .update_texture(&self.device, &self.queue, *id, image);
             }
         }
         let primitives = ctx.tessellate(std::mem::take(&mut full_output.shapes), pixels_per_point);
@@ -155,17 +188,40 @@ impl Gpu {
         };
 
         let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             other => return Err(RhiError::Surface(format!("swapchain: {other:?}"))),
         };
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("mer_rhi.frame"),
-        });
-        let extra = self.renderer.update_buffers(&self.device, &self.queue, &mut encoder, &primitives, &screen);
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("mer_rhi.frame"),
+            });
+        if self.sprites.is_some() {
+            let format = self.config.format;
+            if self
+                .sprite_gpu
+                .as_ref()
+                .is_none_or(|gpu| gpu.format() != format)
+            {
+                self.sprite_gpu = Some(SpriteGpu::new(&self.device, format));
+            }
+        }
+        let sprite_gpu = self.sprite_gpu.clone();
+        let sprites = self.sprites.clone();
+        let extra = self.renderer.update_buffers(
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            &primitives,
+            &screen,
+        );
 
         {
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mer_rhi.clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
@@ -181,10 +237,15 @@ impl Gpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.renderer.render(&mut pass.forget_lifetime(), &primitives, &screen);
+            if let (Some(gpu), Some(draw)) = (&sprite_gpu, &sprites) {
+                gpu.draw(&self.device, &self.queue, &mut pass, draw);
+            }
+            self.renderer
+                .render(&mut pass.forget_lifetime(), &primitives, &screen);
         }
 
-        self.queue.submit(std::iter::once(encoder.finish()).chain(extra));
+        self.queue
+            .submit(std::iter::once(encoder.finish()).chain(extra));
         self.queue.present(frame);
 
         for id in &free {

@@ -31,7 +31,7 @@ pub fn studio_window_attributes() -> winit::window::WindowAttributes {
         .with_inner_size(winit::dpi::LogicalSize::new(desc.width, desc.height))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KeyCode {
     W,
     A,
@@ -81,7 +81,10 @@ pub enum InputEvent {
 pub fn is_sidebar_toggle(event: &InputEvent) -> bool {
     matches!(
         event,
-        InputEvent::KeyDown { key: KeyCode::B, mods: Modifiers { ctrl: true, .. } }
+        InputEvent::KeyDown {
+            key: KeyCode::B,
+            mods: Modifiers { ctrl: true, .. }
+        }
     )
 }
 
@@ -91,7 +94,9 @@ pub struct Timer {
 
 impl Timer {
     pub fn start() -> Self {
-        Self { start: Instant::now() }
+        Self {
+            start: Instant::now(),
+        }
     }
 
     pub fn elapsed_secs(&self) -> f64 {
@@ -155,7 +160,11 @@ mod tests {
     fn sidebar_toggle_is_ctrl_b() {
         let event = InputEvent::KeyDown {
             key: KeyCode::from_name("B"),
-            mods: Modifiers { ctrl: true, shift: false, alt: false },
+            mods: Modifiers {
+                ctrl: true,
+                shift: false,
+                alt: false,
+            },
         };
         assert!(is_sidebar_toggle(&event));
         assert!(!is_sidebar_toggle(&InputEvent::KeyUp { key: KeyCode::B }));

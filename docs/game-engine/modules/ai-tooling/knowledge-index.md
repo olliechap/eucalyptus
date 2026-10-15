@@ -20,6 +20,12 @@
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 The knowledge index is what agents know about Meridian before they touch it. It indexes code

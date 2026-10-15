@@ -20,6 +20,12 @@
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** The Cargo workspace, the Rust 1.99 pin, and `xtask` layer checks. There is no `mer_build` crate yet.
+
+**Still to do.** CI, `cargo-deny`, the `mer_build` crate, and the rest of this spec.
+
 ## Purpose and scope
 
 The build system is how a change becomes a binary, a cook and a gate run. It owns the Cargo

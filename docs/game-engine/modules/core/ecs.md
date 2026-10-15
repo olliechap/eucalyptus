@@ -22,6 +22,12 @@
 
 > Reference example: this doc shows the depth, structure and tone every module spec should match.
 
+## Implementation status
+
+**Done.** Generational `Entity`, `Component`, `Resource`, and `World` spawn, insert, get, despawn, resources, and a named schedule.
+
+**Still to do.** Archetype storage, and the rest of the ECS definition of done.
+
 ## Purpose and scope
 
 The ECS is the runtime data model of Meridian. All game state (characters, vehicles, props,

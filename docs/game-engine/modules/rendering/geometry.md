@@ -20,6 +20,12 @@
 | Phase first needed | P2 (v1 meshlets + GPU culling), v2 virtualised geometry by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Geometry makes the cost of drawing the world proportional to the pixels on screen rather than to

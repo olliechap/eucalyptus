@@ -21,6 +21,12 @@
 | Phase first needed | P4 (v1), v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Time and weather is the simulation of the world's environment state: what time and date it is,

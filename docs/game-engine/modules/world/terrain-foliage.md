@@ -20,6 +20,12 @@
 | Phase first needed | P4 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Terrain and foliage is the ground and everything that grows on it: a streamed heightfield

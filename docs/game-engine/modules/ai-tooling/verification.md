@@ -21,6 +21,12 @@
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Verification is the quality bar for everything agents produce. "Gates, not trust" (README §4.2)

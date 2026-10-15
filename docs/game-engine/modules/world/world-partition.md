@@ -20,6 +20,12 @@
 | Phase first needed | P4 (v1), v2 by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 World partition turns a world of hundreds of km² and 50M+ placed instances into a bounded working

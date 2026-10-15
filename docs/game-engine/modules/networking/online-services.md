@@ -20,6 +20,12 @@
 | Phase first needed | P3 (v1); co-op sessions at P4; v2 at P6; v3 at P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 `mer_online` is the control plane around matches: who plays with whom, which server they join,

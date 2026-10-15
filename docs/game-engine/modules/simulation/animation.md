@@ -20,6 +20,12 @@
 | Phase first needed | P2 (v1 skeletal playback and graphs), net sync by P3, v2 motion matching and crowd LOD by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Animation turns authored motion into a pose each tick: compressed clips, graphs, motion matching,

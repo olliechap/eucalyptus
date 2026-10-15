@@ -20,6 +20,12 @@
 | Phase first needed | P1 (v1), editor hints by P2, replication attributes by P3, v2 by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** `to_ron` / `from_ron`, `CVarRegistry`, and a small `json_schema` export.
+
+**Still to do.** `Reflect` derive, binary serialisation, and the rest of this spec.
+
 ## Purpose and scope
 
 `mer_reflect` is the single description of every component, asset, cvar and command payload.

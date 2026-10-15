@@ -20,6 +20,12 @@
 | Phase first needed | P4 (v1 sky, clouds, fog, lakes/ocean), v2 by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 `mer_env_render` draws everything between the camera and the ground that is not an object: the

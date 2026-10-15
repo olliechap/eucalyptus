@@ -20,6 +20,12 @@
 | Phase first needed | P2 (v1 direct + shadows), v2 by P5 (real-time GI), v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 `mer_lighting` turns the GPU scene, material G-buffer/visibility data and light entities into lit

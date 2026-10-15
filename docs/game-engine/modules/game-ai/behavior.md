@@ -20,6 +20,12 @@
 | Phase first needed | P2 (stub), v1 combat bots by P3, v2 by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Behaviour is the NPC brain framework. It decides what every non-player character wants and does

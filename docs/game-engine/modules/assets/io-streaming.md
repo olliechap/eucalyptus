@@ -20,6 +20,12 @@
 | Phase first needed | P2 (v1: loose files + simple packages), v2 by P4 (streaming open world), v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** `Vfs`, `MountSource`, `DirMount`, `MemoryMount`, and a synchronous `read` for boot loads.
+
+**Still to do.** Async `Io`, packages, compression, residency, and the rest of this spec. zstd and the DirectStorage SDK are not dependencies yet. When zstd is added, the expected licence is BSD-3. DirectStorage, if added, is an optional Windows backend, and the portable path stays the default.
+
 ## Purpose and scope
 
 `mer_io` gets bytes from storage into memory before they are needed, without ever stalling a
@@ -731,7 +737,7 @@ traces without touching consumers.
   layout ordering is data (`LocalityKey`) produced by the cook, not hard-coded here.
 - **Console SDK constraints** (NDA, file system limits) may force format variants. Mitigation:
   `platform` field in the header; per-platform writer options.
-- **Licence of the zstd binding** (BSD/GPL dual licence) is still a human decision. BSL-1.0
+- **zstd.** Not a dependency yet. When it is added, the expected choice is BSD-3. BSL-1.0
   (`xxhash-rust`) is on the README §7.2 allow-list.
 - **Open question**: should virtual texture and geometry page streaming bypass `StreamHandle`
   and use raw `IoRequest` ranges only? Current lean: yes; the renderer owns GPU page residency

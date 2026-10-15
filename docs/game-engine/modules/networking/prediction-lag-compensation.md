@@ -21,6 +21,12 @@
 | Phase first needed | P3 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Netcode makes a server-authoritative game feel local. The client simulates its own pawn,

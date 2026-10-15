@@ -21,6 +21,12 @@
 | Phase first needed | P4 (v1 light traffic), v2 by P5 (dense city), v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Population makes the city live. It decides how many people and vehicles exist where and when,

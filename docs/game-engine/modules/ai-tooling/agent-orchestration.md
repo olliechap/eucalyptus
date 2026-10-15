@@ -20,6 +20,12 @@
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Stub intake, a recorded plan, a sandbox note, and an approval line. No model call and no network.
+
+**Still to do.** The agent-loop product.
+
 ## Purpose and scope
 
 Agent orchestration is the production system that turns intent into merged, verified engine and

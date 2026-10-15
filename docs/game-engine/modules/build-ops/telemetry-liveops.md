@@ -20,6 +20,12 @@
 | Phase first needed | P1 (local crash reports); v1 at P3; v2 at P6; v3 at P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 `mer_telemetry` carries operational data off the machine and pushes live configuration back.

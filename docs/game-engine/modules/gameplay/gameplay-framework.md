@@ -20,6 +20,12 @@
 | Phase first needed | P1 (stub), v1 by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 `mer_gameplay` is the set of reusable game rules every Meridian game builds on: who the players

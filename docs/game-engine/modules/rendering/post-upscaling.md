@@ -20,6 +20,12 @@
 | Phase first needed | P2 (v1 TAA, tonemap, bloom, LUT), v2 by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 `mer_post` turns the lit, jittered, internal-resolution HDR scene into the final display image:

@@ -11,9 +11,9 @@ Do not implement `docs/game/11-open.md`.
 Do not mark an Open section Decided. The bible is not written yet.
 Record a recommended engine change in `engine/games/two-up/docs/engine-improvements.md`. Do not invent a row.
 
-## Licences still open
+## Licences
 
-Do not pick a licence for zstd (BSD/GPL dual), OpenUSD, or the DirectStorage SDK.
+zstd, OpenUSD, and the DirectStorage SDK are not dependencies yet. Decide each one when that dependency is added. The expected choices are BSD-3 for zstd, glTF until an OpenUSD licence read passes, and DirectStorage as an optional Windows backend with the portable path as the default.
 
 ## Secrets
 

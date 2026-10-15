@@ -20,6 +20,12 @@
 | Phase first needed | P2 (v1: material and animation graphs), v2 by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Meridian has at least seven kinds of node graph: materials, animation graphs and state machines,

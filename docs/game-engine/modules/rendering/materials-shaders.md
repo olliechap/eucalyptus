@@ -21,6 +21,12 @@
 | Phase first needed | P1 (stub sprite shaders), v1 material graph by P2, PSO precompile by P3, terrain domain by P4, v2 layered BSDF by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 This module owns everything between "an artist, designer or agent describes a surface" and "the

@@ -21,6 +21,12 @@
 | Phase first needed | P1 (stub), v1 by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** `UiTree` with a column, text, buttons, layout rects, and click hit-testing.
+
+**Still to do.** The `Widget` trait, localisation, focus, controller navigation, accessibility, screens, and the rest of this spec. Ring screens are not in this crate.
+
 ## Purpose and scope
 
 `mer_ui` is the in-game UI framework: HUDs, menus, inventory screens, maps, phone screens,

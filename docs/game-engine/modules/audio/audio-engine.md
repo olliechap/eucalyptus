@@ -21,6 +21,12 @@
 | Phase first needed | P1 (v1 mixer, events, 2D), competitive-cue bar by P3, v2 acoustics and adaptive music by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** `AudioEngine` with a master bus, child buses, volume in dB, `play` of a PCM buffer, `stop`, and `mix` into a sample block.
+
+**Still to do.** An output device, banks, spatial audio, music, and the rest of this spec. Toss, call, and crowd sounds are game content and are not in this crate.
+
 ## Purpose and scope
 
 `mer_audio` is the complete runtime audio system: a real-time mixer on its own thread, an

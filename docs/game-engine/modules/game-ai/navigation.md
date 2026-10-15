@@ -20,6 +20,12 @@
 | Phase first needed | P2 (stub), v1 bots by P3, v2 by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Navigation answers "how does this character or vehicle get from A to B, and how does it move

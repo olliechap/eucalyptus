@@ -20,6 +20,12 @@
 | Phase first needed | P2 (spike), v1 by P4, v2 by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Generative content is the pipeline that turns a text or image prompt into source assets the rest

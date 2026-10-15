@@ -20,6 +20,12 @@
 | Phase first needed | P1 (v1 on `wgpu`), v2 native backends by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** A `wgpu` device, swapchain clear, egui overlay, and an optional sprite pass (`SpriteDraw`) on that same device. The studio calls the clear and the overlay. Sprites are off unless something calls `Gpu::set_sprites`.
+
+**Still to do.** The general buffer, texture, and pipeline API, and the rest of this spec.
+
 ## Purpose and scope
 
 The RHI (render hardware interface) is the only crate family that talks to a graphics API. It

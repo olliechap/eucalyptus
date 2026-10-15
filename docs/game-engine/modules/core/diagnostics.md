@@ -20,6 +20,12 @@
 | Phase first needed | P1 (v1), GPU spans by P2, net metrics by P3, v2 by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** `init_tracing`, `Metrics`, `BudgetMonitor`, `DebugDraw`, and `CrashCapture`.
+
+**Still to do.** Tracy, and the rest of this spec.
+
 ## Purpose and scope
 
 `mer_diagnostics` is how the engine proves it is inside its budgets. It owns structured logging,

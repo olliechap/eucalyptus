@@ -20,6 +20,12 @@
 | Phase first needed | P1 (stub hot reload), v1 visual scripting by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 `mer_script` is how game logic gets into the engine quickly and safely. It has three execution

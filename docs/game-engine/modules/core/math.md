@@ -20,6 +20,12 @@
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** `Vec2`, `Vec3`, `DVec3`, `Quat`, `Transform`, `WorldPos`, `Aabb`, `StreamId`, and PCG `Rng` (`stream`, `split`, `next_u32`, `next_u64`, `range_u32`, `f32`), with determinism tests.
+
+**Still to do.** SIMD lanes, noise, quantisation, and the rest of this spec.
+
 ## Purpose and scope
 
 `mer_math` is the shared numeric vocabulary of the engine: vectors, matrices, quaternions,

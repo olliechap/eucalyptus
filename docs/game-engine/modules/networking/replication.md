@@ -20,6 +20,12 @@
 | Phase first needed | P3 (v1), v2 by P6, v3 (server meshing) by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Replication keeps every client's view of the world consistent with the authoritative server

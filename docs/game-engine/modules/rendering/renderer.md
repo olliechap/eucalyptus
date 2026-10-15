@@ -20,6 +20,12 @@
 | Phase first needed | P1 (stub 2D), v1 render graph by P2, v2 by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** `Camera2d` and `SpriteBatch`, which build a `mer_rhi::SpriteDraw` for the sprite pass on the existing `wgpu` device. The sprite shader lives in `mer_rhi` for this stub.
+
+**Still to do.** The render graph, text and post passes, virtual textures, and the rest of this spec.
+
 ## Purpose and scope
 
 The renderer turns the simulated world into frames. It owns the per-frame **render graph** (the DAG

@@ -20,6 +20,12 @@
 | Phase first needed | P2 (v1: Git + LFS, changelists, locks), v2 real-time multi-user by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 A GTA-scale game is built by hundreds of people and, in Meridian's model, thousands of agents.

@@ -17,7 +17,7 @@ architecture, crate layout, dependency rules, cross-cutting concerns, and an ind
 module spec. The phased plan of games we build along the way lives in the
 [roadmap](roadmap/README.md).
 
-Status: **Design**. Nothing here is implemented yet.
+Status: **Design**. Each module doc has an implementation status that says what this repo has built and what is still to do.
 
 ## Contents
 

@@ -20,6 +20,12 @@
 | Phase first needed | P2 (v1), v2 by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** The three-pane studio, sidebar tuck, module map, and a stub ask/task that does not call a model and does not use the network.
+
+**Still to do.** Launcher, inspector, cvars, play-in-editor, and the rest of this spec.
+
 ## Purpose and scope
 
 The editor shell is the application that people open to make games with Meridian. It owns the

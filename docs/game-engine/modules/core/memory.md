@@ -20,6 +20,12 @@
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** `MemTag`, bump `Arena`, `Pool`, and a `MemorySystem` budget report.
+
+**Still to do.** The global allocator, and the rest of this spec.
+
 ## Purpose and scope
 
 `mer_memory` decides where every byte of CPU memory comes from and who it is charged to. A GTA-scale

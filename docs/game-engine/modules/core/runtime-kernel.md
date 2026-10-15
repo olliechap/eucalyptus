@@ -20,6 +20,12 @@
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** `JobSystem`, fixed `TickClock` (10–240 Hz, default 120), frame phases, `EnginePlugin`, `App::add_plugin`, `step_frames`, and `step_ticks`.
+
+**Still to do.** Work-stealing, pipelined frames, `#[plugin]` and `job!`, and the rest of this spec.
+
 ## Purpose and scope
 
 The kernel is the heartbeat of Meridian. It owns every worker thread, turns all parallel work

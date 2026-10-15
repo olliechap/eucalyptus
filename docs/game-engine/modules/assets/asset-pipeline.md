@@ -20,6 +20,12 @@
 | Phase first needed | P2 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Synchronous decode of PNG, 16-bit and float WAV, and RON, from bytes or a `Vfs` path, with an `AssetId` recorded in `AssetDb`.
+
+**Still to do.** Cook, atlas packing, hot reload, importers, and the rest of this spec. OpenUSD is not a dependency yet. Until an OpenUSD licence read passes, the expected interchange is glTF.
+
 ## Purpose and scope
 
 The asset pipeline turns source content (glTF meshes, EXR textures, WAV recordings, motion
@@ -585,7 +591,7 @@ an `Importer` or `Processor` implementation, so replacing one never touches the 
 - **Fixture corpus** for every importer (valid, edge-case, malformed), and synthetic P4/P7 corpora.
 - **Docs**: rustdoc with examples; `AGENT.md`; a "how to write a processor" guide with the
   determinism rules.
-- **Licence review** of OpenUSD and any optional proprietary SDKs by a human.
+- **OpenUSD.** Not a dependency yet. Use glTF until a read of the OpenUSD licence passes.
 
 ### Definition of done (v1, P2)
 

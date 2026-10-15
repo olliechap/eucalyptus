@@ -20,6 +20,12 @@
 | Phase first needed | P2 (v1), v2 by P5, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** `AssetId` (`from_path`, `derive`, bytes), `AssetDb` assign and lookup by path, and `ContentHash::of` as a stable stub hash.
+
+**Still to do.** UUIDv7, blake3, `AssetRef`, the runtime registry, provenance, and the rest of this spec.
+
 ## Purpose and scope
 
 The asset database is the engine's catalogue of content. It answers four questions for every

@@ -20,6 +20,12 @@
 | Phase first needed | P2 (hero mesh on the skinned path), v1 player models by P3, v2 skin/hair/crowds by P5, 150-player LOD by P6, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Characters are the pixels players judge the engine by: skin, eyes, teeth, hair, cloth and a city

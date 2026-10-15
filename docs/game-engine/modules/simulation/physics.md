@@ -20,6 +20,12 @@
 | Phase first needed | P2 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 `mer_physics` is the rigid-body, collision and scene-query service for every simulated world in

@@ -9,7 +9,14 @@ members = [
     "crates/core/mer_kernel",
     "crates/core/mer_diagnostics",
     "crates/core/mer_ecs",
+    "crates/assets/mer_asset_db",
+    "crates/assets/mer_io",
+    "crates/assets/mer_asset_pipeline",
     "crates/rendering/mer_rhi",
+    "crates/rendering/mer_renderer",
+    "crates/audio/mer_audio",
+    "crates/gameplay/mer_input",
+    "crates/gameplay/mer_ui",
     "crates/ai-tooling/mer_agents",
     "crates/editor/mer_editor",
     "games/two-up",
@@ -29,7 +36,14 @@ mer_reflect = { path = "crates/core/mer_reflect" }
 mer_kernel = { path = "crates/core/mer_kernel" }
 mer_diagnostics = { path = "crates/core/mer_diagnostics" }
 mer_ecs = { path = "crates/core/mer_ecs" }
+mer_asset_db = { path = "crates/assets/mer_asset_db" }
+mer_io = { path = "crates/assets/mer_io" }
+mer_asset_pipeline = { path = "crates/assets/mer_asset_pipeline" }
 mer_rhi = { path = "crates/rendering/mer_rhi" }
+mer_renderer = { path = "crates/rendering/mer_renderer" }
+mer_audio = { path = "crates/audio/mer_audio" }
+mer_input = { path = "crates/gameplay/mer_input" }
+mer_ui = { path = "crates/gameplay/mer_ui" }
 mer_agents = { path = "crates/ai-tooling/mer_agents" }
 
 thiserror = "2"
@@ -45,3 +59,4 @@ pollster = "1"
 egui = "0.36"
 egui-winit = "0.36"
 egui-wgpu = "0.36"
+image = { version = "0.25", default-features = false, features = ["png"] }

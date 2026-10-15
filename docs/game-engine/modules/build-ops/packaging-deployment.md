@@ -20,6 +20,12 @@
 | Phase first needed | P1 (desktop archive spike), v1 by P2, v2 by P6, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Packaging turns a cooked, profile-built game into something a store, a console, a server fleet

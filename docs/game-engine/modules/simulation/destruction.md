@@ -20,6 +20,12 @@
 | Phase first needed | P5 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 `mer_destruction` makes the world breakable: windows shatter, walls get holed, cover erodes under

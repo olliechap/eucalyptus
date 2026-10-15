@@ -21,6 +21,12 @@
 | Phase first needed | P1 (v1 desktop), raw high-poll by P3, first console by P5, v3 all platforms by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** `WindowDesc`, the studio window, `KeyCode` (including `Hash`), `InputEvent`, the sidebar toggle, `Timer`, and `DynLib`.
+
+**Still to do.** Mouse buttons, gamepad, files, and the rest of this spec.
+
 ## Purpose and scope
 
 `mer_platform` is the only place in Meridian that talks to the operating system (graphics APIs

@@ -10,7 +10,7 @@
 | Reviewed by | — |
 | Status | Milestone 1 skeleton |
 
-This tree is the Milestone 1 skeleton of Meridian: foundation crates, a `wgpu` clear, and the studio window. Games extend the engine through plugins, components, and editor panels. They do not fork these crates.
+The public name of this engine is Eucalyptus. This tree is the skeleton: foundation crates, a `wgpu` clear, and the studio window. Design notes in `docs/game-engine/` still say Meridian. Crate names stay `mer_*`. Games extend the engine through plugins, components, and editor panels. They do not fork these crates.
 
 The Two-Up plugin is `games/two-up`. It loads and does nothing else. The game is not written yet: no ring, no coins, no art, and no rules. The design is `docs/game-engine/roadmap/phase-1-two-up.md`.
 
@@ -46,8 +46,15 @@ cargo run -p xtask -- check-deps
 | `mer_kernel` | L0 | Job pool, 120 Hz tick clock, plugins, frame step |
 | `mer_diagnostics` | L0 | Tracing init, counters, budget check, debug lines, crash note |
 | `mer_ecs` | L0 | Generational entities, columns, resources, a schedule |
-| `mer_rhi` | L2 | `wgpu` device, swapchain clear, egui overlay |
+| `mer_asset_db` | L1 | `AssetId` assignment and lookup by path |
+| `mer_io` | L1 | Synchronous `Vfs` reads |
+| `mer_asset_pipeline` | L1 | PNG, WAV, and RON load |
+| `mer_rhi` | L2 | `wgpu` device, swapchain clear, egui overlay, optional sprite pass |
+| `mer_audio` | L2 | Mixer, buses, PCM playback into a buffer |
+| `mer_input` | L2 | Actions, contexts, rebinding, event replay |
+| `mer_renderer` | L3 | 2D camera and sprite batch |
+| `mer_ui` | L4 | Text, buttons, vertical layout |
 | `mer_agents` | L6 | Stub intake, planner record, sandbox note, approval line |
 | `mer_editor` | L6 | Studio window |
 
-Later milestones (the sprite renderer, the ring, netcode, the crane, the city) are not started.
+Each module doc under `docs/game-engine/modules/` has an implementation status. The ring, netcode, the crane, and the city are not started.

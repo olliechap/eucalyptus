@@ -20,6 +20,12 @@
 | Phase first needed | P1 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** `ActionId`, actions, contexts, button triggers (`Down`, `Pressed`, `Released`), rebinding from the next key, and `InputRecorder` replay of the raw events. `InputPlugin` registers the input sample phase.
+
+**Still to do.** Axes, gamepad, bit-packed `InputFrame`, aim assist, haptics, and the rest of this spec.
+
 ## Purpose and scope
 
 `mer_input` turns raw device events from [platform](../core/platform.md) into the game-level

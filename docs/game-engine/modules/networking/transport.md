@@ -20,6 +20,12 @@
 | Phase first needed | P3 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
+## Implementation status
+
+**Done.** Not started.
+
+**Still to do.** This module, as specified below.
+
 ## Purpose and scope
 
 Transport moves bytes between game processes with the lowest possible latency and a predictable
