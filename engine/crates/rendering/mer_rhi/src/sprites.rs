@@ -325,15 +325,7 @@ fn request_adapter(instance: &wgpu::Instance) -> Option<wgpu::Adapter> {
 }
 
 fn device_from(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RhiError> {
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("mer_rhi.sprite"),
-        required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::downlevel_webgl2_defaults(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        memory_hints: wgpu::MemoryHints::Performance,
-        trace: wgpu::Trace::Off,
-    }))
-    .map_err(|err| RhiError::Device(err.to_string()))
+    super::request_device(adapter, "mer_rhi.sprite")
 }
 
 fn pad_rows(width: u32, height: u32, rgba: &[u8]) -> (Vec<u8>, u32) {

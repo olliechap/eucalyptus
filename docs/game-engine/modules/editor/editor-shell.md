@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 Extra High |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** The studio window (sidebar, module map, Ask/Task assistant, output log). The project section shows the launcher, entity inspector, cvars, PIE, and the ECS system graph. The window title is Eucalyptus. With nothing selected the inspector says Nothing selected. The middle pane shows a perspective view of the loaded box above the prompt. Dragging in that view orbits the camera and redraws a different face. A Light row under the view moves the one editor light, and the bright face follows it. The output pane lists a template name, content paths, the loaded `meshes/box.gltf` vertex and triangle counts, undo, and one top-down placement line. Opening a path pushes `open {path}` onto the undo stack.
+**Done.** With a project open, the sidebar lists New Chat and Search, then a Studio heading over Game Settings and Wiki, then a Game heading over World, Content, and Changes. The project name is a selector at the bottom of that sidebar, beside a local user row. There is no sign-in, so the row says Local. A gear on that row opens Game Settings. The header keeps the sidebar toggle, Engine, and Play. New Chat starts a thread tab named for the chat. Search covers threads, wiki headings, content files, and world entries. Game Settings shows the pin, display, audio, and controls. Wiki lists `docs/game/`, writes markdown edits back to that file, and a highlighted passage starts a thread with the passage quoted. No model is called. World says the play space is not built yet. Content lists files under `engine/content/`. Changes reads `engine/games/two-up/docs/engine-improvements.md` and shows no rows while that table is empty. The box view, orbit, and the one editor light stay in a view tab named Box. The module map opens as a view tab named Engine. Play is a toolbar button. Ask versus Task is a control on the composer. The window title is Eucalyptus. With nothing selected the inspector says Nothing selected. Opening a content path pushes `open {path}` onto the undo stack.
 
-**Still to do.** Free docking. The content list is text in the output pane, not a docked browser. The template is a name, not a project generator. The assistant pane still does not call a model. The module map stays Stub.
+**Still to do.** Free docking. The assistant still does not call a model. The template is a name, not a project generator. PIE is a play toggle, not a client/server session. The module map stays Stub. The phase-table sentence is not met.
 
 ## Purpose and scope
 
