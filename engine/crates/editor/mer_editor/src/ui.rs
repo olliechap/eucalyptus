@@ -527,18 +527,20 @@ fn project_shell(ui: &mut egui::Ui, studio: &mut Studio) {
     }
     ui.add_space(8.0);
     ui.label(RichText::new("Inspector").size(12.0).color(MUTED));
-    let bits = studio
+    let selected = studio
         .inspector
         .entity_bits
-        .map(|bits| format!("{bits}"))
-        .unwrap_or_else(|| "none".into());
+        .and_then(mer_ecs::Entity::from_bits)
+        .is_some();
     ui.label(
-        RichText::new(format!("Entity {bits}"))
+        RichText::new(studio.inspector.selection_label())
             .size(13.0)
-            .color(TEXT),
+            .color(if selected { TEXT } else { MUTED }),
     );
-    for component in &studio.inspector.components {
-        ui.label(RichText::new(component).size(13.0).color(TEXT));
+    if selected {
+        for component in &studio.inspector.components {
+            ui.label(RichText::new(component).size(13.0).color(TEXT));
+        }
     }
     ui.add_space(8.0);
     ui.label(RichText::new("Cvars").size(12.0).color(MUTED));
@@ -781,6 +783,18 @@ fn content_browser(ui: &mut egui::Ui, studio: &mut Studio) {
         if ui.selectable_label(false, path).clicked() {
             studio.open_content(index);
         }
+    }
+    if let Some(mesh) = &studio.content_mesh {
+        ui.label(
+            RichText::new(format!(
+                "{}  {} vertices  {} triangles",
+                mesh.name,
+                mesh.positions.len(),
+                mesh.triangle_count()
+            ))
+            .size(12.0)
+            .color(TEXT),
+        );
     }
     if ui.selectable_label(false, "Undo").clicked() {
         studio.undo.undo();

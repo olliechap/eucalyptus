@@ -1,6 +1,8 @@
 //! Launcher, inspector, cvar list, and play-in-editor state.
 //! These are the shell's data. The window layout stays in `ui`.
 
+use mer_ecs::Entity;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launcher {
     pub projects: Vec<String>,
@@ -21,6 +23,16 @@ impl Launcher {
 pub struct Inspector {
     pub entity_bits: Option<u64>,
     pub components: Vec<String>,
+}
+
+impl Inspector {
+    /// Empty when nothing is selected. A selected entity is shown by index.
+    pub fn selection_label(&self) -> String {
+        match self.entity_bits.and_then(Entity::from_bits) {
+            Some(entity) => format!("Entity {}", entity.index()),
+            None => "Nothing selected".into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -110,10 +122,15 @@ mod tests {
         };
         assert!(launcher.select(0));
         assert!(!launcher.select(3));
-        let mut inspector = Inspector::default();
-        inspector.entity_bits = Some(1);
-        inspector.components.push("Transform".into());
-        assert_eq!(inspector.components, vec!["Transform".to_string()]);
+        let inspector = Inspector::default();
+        assert_eq!(inspector.selection_label(), "Nothing selected");
+        assert!(inspector.components.is_empty());
+        let selected = Inspector {
+            entity_bits: Some(((1u64) << 32) | 7),
+            components: vec!["Transform".into()],
+        };
+        assert_eq!(selected.selection_label(), "Entity 7");
+        assert_eq!(selected.components, vec!["Transform".to_string()]);
         let mut cvars = CvarPanel::default();
         cvars.set("audio.volume", "0.5");
         cvars.set("audio.volume", "0.2");

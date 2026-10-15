@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** PNG, WAV, and RON decode, row atlas packing, content-watch hot reload, glTF JSON `VEC3` positions, an in-memory derived cache, `weld_positions`, and `mesh_bounds`.
+**Done.** PNG, WAV, and RON decode, row atlas packing, content-watch hot reload, `weld_positions`, `mesh_bounds`, and an in-memory derived cache. `SourceLoader::load_mesh` reads `meshes/box.gltf` (JSON, a base64 buffer or a relative buffer) into positions and indices, records the asset id, and stores an `MSH1` blob in the cache. The studio loads that box.
 
-**Still to do.** FBX, EXR, block compression, animation compression, and a cook farm. The studio map stays Stub. OpenUSD is not a dependency. Its licence is not chosen.
+**Still to do.** FBX, EXR, block compression, animation compression, and a cook farm. Those are the rest of the phase-table sentence, so the studio map stays Stub. OpenUSD is not a dependency. Its licence is not chosen. GLB is not loaded.
 
 ## Purpose and scope
 

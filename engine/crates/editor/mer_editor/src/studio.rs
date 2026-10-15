@@ -1,6 +1,8 @@
 use mer_agents::{IntentKind, Orchestrator, StubTurn};
+use mer_asset_pipeline::{engine_content_dir, ImportedMesh, SourceLoader};
 use mer_diagnostics::init_tracing;
 use mer_ecs::{SystemDesc, World, WorldDesc};
+use mer_io::{DirMount, Vfs};
 use mer_kernel::{App, AppDesc, AppMode};
 
 use mer_editor_world::Viewport;
@@ -43,7 +45,7 @@ pub struct Studio {
     pub content: ContentBrowser,
     pub undo: UndoStack,
     pub viewport: Viewport,
-    demo_entity: u64,
+    pub content_mesh: Option<ImportedMesh>,
     ecs: World,
 }
 
@@ -58,7 +60,6 @@ impl Studio {
         .expect("kernel app");
         app.step_frames(1, 1.0 / 120.0);
         let mut ecs = World::new(WorldDesc::default());
-        let demo = ecs.spawn();
         ecs.add_system_with(
             SystemDesc {
                 name: "simulate",
@@ -88,10 +89,7 @@ impl Studio {
             selected: None,
         };
         launcher.select(0);
-        let inspector = Inspector {
-            entity_bits: Some(demo.to_bits()),
-            components: vec!["Visible".into()],
-        };
+        let inspector = Inspector::default();
         let mut cvars = CvarPanel::default();
         cvars.set("tick.rate", "120");
         Self {
@@ -119,7 +117,7 @@ impl Studio {
             },
             undo: UndoStack::default(),
             viewport: Viewport::box_preview(),
-            demo_entity: demo.to_bits(),
+            content_mesh: load_content_mesh(),
             ecs,
         }
     }
@@ -136,7 +134,6 @@ impl Studio {
         }
         self.ecs.run_schedule();
         self.pie.step(1);
-        self.inspector.entity_bits = Some(self.demo_entity);
         self.system_names = self.ecs.system_names().map(str::to_string).collect();
         self.system_graph = self.ecs.system_graph_json();
     }
@@ -179,6 +176,16 @@ impl Studio {
         self.latest = Some(turn);
         self.section = SidebarSection::Log;
     }
+}
+
+fn load_content_mesh() -> Option<ImportedMesh> {
+    let vfs = Vfs::new();
+    vfs.mount(Box::new(DirMount::new(engine_content_dir())), 1);
+    let mut loader = SourceLoader::new();
+    loader
+        .load_mesh(&vfs, "meshes/box.gltf")
+        .ok()
+        .map(|(_, mesh)| mesh)
 }
 
 impl Default for Studio {
@@ -235,8 +242,13 @@ mod tests {
         let mut studio = Studio::new();
         assert_eq!(studio.launcher.projects, vec!["Eucalyptus".to_string()]);
         assert_eq!(studio.launcher.selected, Some(0));
-        assert!(studio.inspector.entity_bits.is_some());
-        assert_eq!(studio.inspector.components, vec!["Visible".to_string()]);
+        assert!(studio.inspector.entity_bits.is_none());
+        assert!(studio.inspector.components.is_empty());
+        assert_eq!(studio.inspector.selection_label(), "Nothing selected");
+        let mesh = studio.content_mesh.as_ref().unwrap();
+        assert_eq!(mesh.name, "box");
+        assert_eq!(mesh.positions.len(), 8);
+        assert_eq!(mesh.triangle_count(), 12);
         assert_eq!(studio.cvars.rows, vec![("tick.rate".into(), "120".into())]);
         assert!(!studio.pie.running);
         assert_eq!(
@@ -249,6 +261,7 @@ mod tests {
         studio.pie.start();
         studio.step_pie();
         assert_eq!(studio.pie.ticks, 1);
+        assert!(studio.inspector.entity_bits.is_none());
         studio.pie.stop();
         studio.step_pie();
         assert_eq!(studio.pie.ticks, 1);
