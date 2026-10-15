@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** A `wgpu` device, low-latency present when the surface allows it, the sprite pass, and headless buffer, texture, and pipeline creation.
+**Done.** A `wgpu` device that requests the adapter's limits, at least `Limits::default()` when the adapter allows them, instead of the downlevel 2048 texture cap. Swapchain width and height are clamped to `max_texture_dimension_2d` (minimum 1) on create and on resize. Low-latency present when the surface allows it, the sprite pass, and headless buffer, texture, and pipeline creation.
 
-**Still to do.** Multiple backends and the rest of this spec.
+**Still to do.** Multiple backends and the rest of this spec. A downlevel adapter still cannot show a surface larger than its texture limit; the size is clamped instead of panicking.
 
 ## Purpose and scope
 

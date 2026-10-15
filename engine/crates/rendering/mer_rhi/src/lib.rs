@@ -100,15 +100,7 @@ impl Gpu {
         })
         .map_err(|_| RhiError::NoAdapter)?;
 
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("mer_rhi"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_webgl2_defaults(),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            trace: wgpu::Trace::Off,
-        }))
-        .map_err(|err| RhiError::Device(err.to_string()))?;
+        let (device, queue) = request_device(&adapter, "mer_rhi")?;
 
         let caps = surface.get_capabilities(&adapter);
         let format = caps
@@ -124,7 +116,13 @@ impl Gpu {
         } else {
             caps.present_modes[0]
         };
-        let config = surface_config(&caps, format, present, size);
+        let config = surface_config(
+            &caps,
+            format,
+            present,
+            size,
+            device.limits().max_texture_dimension_2d,
+        );
         surface.configure(&device, &config);
         let renderer = egui_wgpu::Renderer::new(
             &device,
@@ -154,7 +152,8 @@ impl Gpu {
     }
 
     pub fn resize(&mut self, size: (u32, u32)) {
-        let (width, height) = (size.0.max(1), size.1.max(1));
+        let (width, height) =
+            clamp_surface_extent(size, self.device.limits().max_texture_dimension_2d);
         if width == self.config.width && height == self.config.height {
             return;
         }
@@ -257,18 +256,57 @@ impl Gpu {
     }
 }
 
+pub(crate) fn request_device(
+    adapter: &wgpu::Adapter,
+    label: &str,
+) -> Result<(wgpu::Device, wgpu::Queue), RhiError> {
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some(label),
+        required_features: wgpu::Features::empty(),
+        required_limits: device_limits(&adapter.limits()),
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        memory_hints: wgpu::MemoryHints::Performance,
+        trace: wgpu::Trace::Off,
+    }))
+    .map_err(|err| RhiError::Device(err.to_string()))
+}
+
+/// Limits for a new device.
+///
+/// `Limits::downlevel_webgl2_defaults` caps `max_texture_dimension_2d` at 2048.
+/// A 2560×1600 window then panics in `Surface::configure`. When the adapter
+/// supports [`wgpu::Limits::default`], request those or the adapter's higher
+/// values. Otherwise request the adapter's own limits.
+fn device_limits(supported: &wgpu::Limits) -> wgpu::Limits {
+    let defaults = wgpu::Limits::default();
+    if defaults.check_limits(supported) {
+        defaults.or_better_values_from(supported)
+    } else {
+        supported.clone()
+    }
+}
+
+/// Fit a swapchain size to the device limit. Each side is at least 1 and at
+/// most `max_texture_dimension_2d`.
+fn clamp_surface_extent(size: (u32, u32), max_texture_dimension_2d: u32) -> (u32, u32) {
+    let max_dim = max_texture_dimension_2d.max(1);
+    (size.0.clamp(1, max_dim), size.1.clamp(1, max_dim))
+}
+
 fn surface_config(
     caps: &wgpu::SurfaceCapabilities,
     format: wgpu::TextureFormat,
     present: wgpu::PresentMode,
     size: (u32, u32),
+    max_texture_dimension_2d: u32,
 ) -> wgpu::SurfaceConfiguration {
+    let (width, height) = clamp_surface_extent(size, max_texture_dimension_2d);
     wgpu::SurfaceConfiguration {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         format,
         color_space: wgpu::SurfaceColorSpace::Auto,
-        width: size.0.max(1),
-        height: size.1.max(1),
+        width,
+        height,
         present_mode: present,
         alpha_mode: caps.alpha_modes[0],
         view_formats: vec![],
@@ -287,5 +325,39 @@ mod tests {
         assert_eq!(color.a, 1.0);
         let wgpu_color = color.to_wgpu();
         assert_eq!(wgpu_color.a, 1.0);
+    }
+
+    #[test]
+    fn surface_extent_clamps_to_the_texture_limit() {
+        // The Windows studio asked for 2560×1600. Downlevel limits allow 2048.
+        assert_eq!(clamp_surface_extent((2560, 1600), 2048), (2048, 1600));
+        assert_eq!(clamp_surface_extent((4096, 4096), 2048), (2048, 2048));
+        assert_eq!(clamp_surface_extent((2560, 1600), 8192), (2560, 1600));
+        assert_eq!(clamp_surface_extent((0, 0), 2048), (1, 1));
+        assert_eq!(clamp_surface_extent((3000, 0), 0), (1, 1));
+    }
+
+    #[test]
+    fn device_limits_use_the_adapter_when_it_allows_the_defaults() {
+        let defaults = wgpu::Limits::default();
+        let chosen = device_limits(&defaults);
+        assert!(chosen.check_limits(&defaults));
+        assert!(chosen.max_texture_dimension_2d >= defaults.max_texture_dimension_2d);
+        assert!(chosen.max_texture_dimension_2d >= 8192);
+        let (width, height) = clamp_surface_extent((2560, 1600), chosen.max_texture_dimension_2d);
+        assert_eq!((width, height), (2560, 1600));
+
+        let downlevel = wgpu::Limits::downlevel_webgl2_defaults();
+        assert!(!defaults.check_limits(&downlevel));
+        let chosen = device_limits(&downlevel);
+        assert_eq!(
+            chosen.max_texture_dimension_2d,
+            downlevel.max_texture_dimension_2d
+        );
+        assert!(chosen.check_limits(&downlevel));
+        assert_eq!(
+            clamp_surface_extent((2560, 1600), chosen.max_texture_dimension_2d),
+            (2048, 1600)
+        );
     }
 }

@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 Extra High |
+| Updated by | Grok 4.7 |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** The studio window (sidebar, module map, Ask/Task assistant, output log). The project section shows the launcher, entity inspector, cvars, PIE, and the ECS system graph. The window title is Eucalyptus. With nothing selected the inspector says Nothing selected. The middle pane shows a perspective view of the loaded box above the prompt. Dragging in that view orbits the camera and redraws a different face. A Light row under the view moves the one editor light, and the bright face follows it. The output pane lists a template name, content paths, the loaded `meshes/box.gltf` vertex and triangle counts, undo, and one top-down placement line. Opening a path pushes `open {path}` onto the undo stack.
+**Done.** With a project open, the sidebar is the Mira sidebar: a header with the sidebar toggle, New Chat as its own row, and Search, a Game group (World, Content, Interface, Story, Changes), Wiki as that project's file tree, then the chat history in its own group. World, Interface, Story, and Wiki expand. Content has a + and does not list the library. Changes has neither. The chevron and the + on those rows show when the pointer is on the row. Nested places, screens, chapters, and files are submenu rows. Search is a command bar over the window, not a tab. The footer is the project selector and a settings cog. The header has no Engine button and no Play button. Chat fills the left panel only on a chat tab, with one composer and space above the first message and below the composer. There is no Ask or Task control. Play is a filled button on the World page and reads Stop while running. Play with bots sits beside it. The cog opens Settings and the sidebar becomes that page's list: Back, a search field, Game (General, Display, Audio, Controls, Gameplay, World, Physics, Graphics, Network, Accessibility, Publishing), and Eucalyptus (Editor, Account, Engine, Agents). The engine pin and the module map are on Engine. Display stores size and fullscreen. The right panel stays closed until the active tab has one detail: an asset, the play log, or a link chosen in a wiki file. Content groups files under `engine/content/`, and `meshes/box.gltf` opens in that detail with the box preview. Closing a tab returns to the previous one. Selecting another project loads that project's wiki tree and changes. No model is called. Places, screens, and chapters start empty. The window title is Eucalyptus. With nothing selected the inspector says Nothing selected. Opening a content path pushes `open {path}` onto the undo stack.
 
-**Still to do.** Free docking. The content list is text in the output pane, not a docked browser. The template is a name, not a project generator. The assistant pane still does not call a model. The module map stays Stub.
+**Still to do.** Free docking. The assistant still does not call a model. The template is a name, not a project generator. PIE is a play toggle, not a client/server session. The module map stays Stub. The phase-table sentence is not met.
 
 ## Purpose and scope
 

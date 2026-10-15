@@ -105,8 +105,16 @@ impl ApplicationHandler for EditorLoop {
                 state
                     .egui
                     .handle_platform_output(&window, full.platform_output.clone());
+                let repaint_now = full
+                    .viewport_output
+                    .values()
+                    .any(|output| output.repaint_delay.is_zero());
                 if let Err(err) = state.gpu.render(ClearColor::STUDIO_NIGHT, &state.ctx, full) {
                     eprintln!("mer_editor: frame: {err}");
+                } else if repaint_now {
+                    // A menu's first frame only measures itself. egui asks for
+                    // another frame; draw it without waiting for the next input.
+                    window.request_redraw();
                 }
             }
             WindowEvent::CursorMoved { .. }

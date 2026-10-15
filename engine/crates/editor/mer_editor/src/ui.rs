@@ -1,589 +1,1126 @@
-use egui::{
-    pos2, vec2, Align, Align2, Color32, CornerRadius, Frame, Layout, Pos2, Rect, RichText,
-    ScrollArea, Sense, Stroke, Vec2,
+//! The window, composed from the Mira sidebar, buttons, and command dialog.
+//! Chat fills the left panel only on a chat tab. The right panel stays closed
+//! until that tab has one detail.
+
+use egui::{pos2, vec2, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+
+use crate::components::theme::MAIN;
+use crate::components::{
+    apply, chevron_down, chevron_left, chevron_right, command_overlay, dropdown, empty, file_icon,
+    folder_icon, gear, menu_action, menu_button, menu_item, menu_sub, menu_sub_button, paint_close,
+    panel, plus, scroll_x, scroll_y, search_icon, sidebar_content, sidebar_context, sidebar_footer,
+    sidebar_group, sidebar_header, sidebar_menu, sidebar_rail, sidebar_regions, sidebar_separator,
+    text_input, textarea, tip, toggle, Button, ButtonSize, ButtonVariant, CommandEvent, CommandRow,
+    SidebarCtx,
 };
-
-use mer_agents::{IntentKind, StubTurn};
-
-use crate::module_map::{depended_on_by, depends_on, modules, Layer, Module, Progress};
-use crate::studio::{LogLine, SidebarSection, Studio};
-
-/// Calm dark surfaces. One near-white primary, 1px borders, a single radius.
-const CANVAS: Color32 = Color32::from_rgb(14, 15, 17);
-const SURFACE: Color32 = Color32::from_rgb(20, 21, 24);
-const RAISED: Color32 = Color32::from_rgb(30, 32, 36);
-const BORDER: Color32 = Color32::from_rgb(42, 44, 49);
-const BORDER_STRONG: Color32 = Color32::from_rgb(78, 82, 90);
-const TEXT: Color32 = Color32::from_rgb(232, 233, 236);
-const MUTED: Color32 = Color32::from_rgb(138, 142, 150);
-const DIM: Color32 = Color32::from_rgb(98, 102, 110);
-const PRIMARY: Color32 = Color32::from_rgb(236, 236, 238);
-const PRIMARY_HOVER: Color32 = Color32::from_rgb(255, 255, 255);
-const ON_PRIMARY: Color32 = Color32::from_rgb(17, 17, 19);
-const STUB: Color32 = Color32::from_rgb(186, 152, 96);
-const RING_V1: Color32 = Color32::from_rgb(198, 202, 208);
-
-const RADIUS: f32 = 6.0;
-/// shadcn sidebar: 16rem expanded, 3rem icon rail, h-8 rows, p-2, p-4 content.
-const SIDEBAR_W: f32 = 256.0;
-const RAIL_W: f32 = 48.0;
-const ROW_H: f32 = 32.0;
-const PAD: f32 = 8.0;
-const CONTENT: f32 = 16.0;
-const ACCENT: Color32 = Color32::from_rgb(38, 40, 46);
-const FOCUS: Color32 = Color32::from_rgb(168, 172, 180);
+use crate::settings_page::{self, visible};
+use crate::shell::{
+    file_kind, markdown_links, FileKind, SettingsSection, SidebarEntry, SidebarItem, ViewTab,
+    WikiNode, CHANGES_EMPTY, SIDEBAR_GROUPS, WORLD_EMPTY,
+};
+use crate::studio::{LogLine, Studio};
+use crate::theme::{CONTENT, MUTED, RADIUS, TEXT};
 
 pub fn show(ui: &mut egui::Ui, studio: &mut Studio) {
     let ctx = ui.ctx().clone();
-    apply_theme(&ctx);
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && studio.map_open {
+    apply(&ctx);
+    let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    if escape && studio.search_open && !studio.map_open {
+        studio.close_search();
+    } else if escape && studio.map_open {
         studio.close_map();
     }
-    // Consume the chords so a focused prompt does not insert the letter.
     if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
         studio.toggle_sidebar();
     }
-    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::J)) {
-        studio.toggle_right();
+    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+        studio.open_search();
     }
 
-    egui::Panel::top("toolbar")
-        .exact_size(48.0)
-        .frame(bar_frame())
-        .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = PAD;
-                ui.add_space(PAD);
-                if panel_button(ui, "Toggle sidebar (Ctrl+B)", false).clicked() {
-                    studio.toggle_sidebar();
-                }
-                ui.label(RichText::new("Eucalyptus").size(16.0).strong().color(TEXT));
-                ui.add_space(PAD);
-                ui.label(RichText::new("Workspace").size(12.0).color(DIM));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(PAD);
-                    mode_switch(ui, studio);
-                });
-            });
-        });
-
-    egui::Panel::bottom("status")
-        .exact_size(32.0)
-        .frame(bar_frame())
-        .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.add_space(CONTENT);
-                let side = if studio.sidebar_tucked { "tucked" } else { "open" };
-                let right_name = if studio.map_open { "detail" } else { "output" };
-                let right = if studio.right_open { "open" } else { "hidden" };
-                ui.label(
-                    RichText::new(format!(
-                        "Ready  ·  kernel {} tick  ·  sidebar {side}  ·  {right_name} {right}  ·  stub, no network",
-                        studio.kernel_ticks
-                    ))
-                    .color(MUTED)
-                    .size(12.0),
-                );
-            });
-        });
-
-    let side_w = if studio.sidebar_tucked {
-        RAIL_W
-    } else {
-        SIDEBAR_W
-    };
-    egui::Panel::left("sidebar")
-        .exact_size(side_w)
-        .resizable(false)
-        .frame(pane_frame())
-        .show(ui, |ui| {
-            sidebar(ui, studio);
-        });
-
-    if studio.map_open {
-        right_panel(ui, studio);
-        egui::CentralPanel::default()
-            .frame(pane_frame())
-            .show(ui, |ui| {
-                map_view(ui, studio);
-            });
-    } else if studio.right_open {
-        egui::Panel::left("intent")
-            .exact_size(448.0)
-            .resizable(false)
-            .frame(pane_frame())
-            .show(ui, |ui| {
-                intent(ui, studio);
-            });
-        egui::CentralPanel::default()
-            .frame(pane_frame())
-            .show(ui, |ui| {
-                results(ui, studio);
-            });
-    } else {
-        right_panel(ui, studio);
-        egui::CentralPanel::default()
-            .frame(pane_frame())
-            .show(ui, |ui| {
-                intent(ui, studio);
-            });
-    }
-}
-
-fn right_panel(ui: &mut egui::Ui, studio: &mut Studio) {
-    if studio.right_open {
-        egui::Panel::right("map-detail")
-            .exact_size(320.0)
-            .resizable(false)
-            .frame(pane_frame())
-            .show(ui, |ui| {
-                detail(ui, studio);
-            });
-    } else {
-        egui::Panel::right("right-rail")
-            .exact_size(RAIL_W)
-            .resizable(false)
-            .frame(pane_frame())
-            .show(ui, |ui| {
-                right_rail(ui, studio);
-            });
-    }
-}
-
-fn bar_frame() -> Frame {
-    Frame::new().fill(SURFACE).inner_margin(0)
-}
-
-fn pane_frame() -> Frame {
-    Frame::new().fill(SURFACE).inner_margin(0)
-}
-
-fn apply_theme(ctx: &egui::Context) {
-    ctx.all_styles_mut(|style| {
-        let visuals = &mut style.visuals;
-        *visuals = egui::Visuals::dark();
-        visuals.window_fill = SURFACE;
-        visuals.panel_fill = SURFACE;
-        visuals.extreme_bg_color = CANVAS;
-        visuals.faint_bg_color = CANVAS;
-        visuals.code_bg_color = CANVAS;
-        visuals.window_stroke = Stroke::new(1.0, BORDER);
-        visuals.window_corner_radius = CornerRadius::same(8);
-        visuals.menu_corner_radius = CornerRadius::same(6);
-        let widget_radius = CornerRadius::same(6);
-        for widget in [
-            &mut visuals.widgets.noninteractive,
-            &mut visuals.widgets.inactive,
-            &mut visuals.widgets.hovered,
-            &mut visuals.widgets.active,
-            &mut visuals.widgets.open,
-        ] {
-            widget.corner_radius = widget_radius;
-            widget.bg_stroke = Stroke::new(1.0, BORDER);
-            widget.fg_stroke.color = TEXT;
-        }
-        visuals.widgets.noninteractive.bg_fill = SURFACE;
-        visuals.widgets.noninteractive.fg_stroke.color = MUTED;
-        visuals.widgets.inactive.bg_fill = CANVAS;
-        visuals.widgets.inactive.fg_stroke.color = TEXT;
-        visuals.widgets.hovered.bg_fill = RAISED;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
-        visuals.widgets.active.bg_fill = RAISED;
-        visuals.widgets.active.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
-        visuals.widgets.open.bg_fill = RAISED;
-        visuals.selection.bg_fill = RAISED;
-        visuals.selection.stroke = Stroke::new(1.0, BORDER_STRONG);
-        visuals.hyperlink_color = TEXT;
-        visuals.override_text_color = Some(TEXT);
-        style.spacing.item_spacing = vec2(PAD, PAD);
-        style.spacing.button_padding = vec2(12.0, PAD);
-        style.spacing.interact_size = vec2(ROW_H, ROW_H);
-        style.spacing.indent = CONTENT;
-        style
-            .text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Small, egui::FontId::proportional(12.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Heading, egui::FontId::proportional(16.0));
+    let tucked = studio.sidebar_tucked;
+    let settings = matches!(studio.active_view(), Some(ViewTab::Settings));
+    let (side_rect, main_rect) = sidebar_regions(ui, tucked);
+    ui.painter().rect_filled(main_rect, 0.0, MAIN);
+    let side_ctx = sidebar_context(tucked);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(side_rect), |ui| {
+        ui.set_clip_rect(side_rect);
+        side(ui, &side_ctx, studio, settings);
     });
-}
-
-fn mode_switch(ui: &mut egui::Ui, studio: &mut Studio) {
-    let previous = ui.spacing().item_spacing.x;
-    ui.spacing_mut().item_spacing.x = 4.0;
-    // Parent layout is right-to-left, so Task is placed first and Ask sits to its left.
-    if mode_button(ui, "Task", studio.kind == IntentKind::Task).clicked() {
-        studio.kind = IntentKind::Task;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(main_rect), |ui| {
+        ui.set_clip_rect(main_rect);
+        inset(ui, studio, settings);
+    });
+    if sidebar_rail(ui, side_rect).clicked() {
+        studio.toggle_sidebar();
     }
-    if mode_button(ui, "Ask", studio.kind == IntentKind::Ask).clicked() {
-        studio.kind = IntentKind::Ask;
+    if studio.search_open {
+        command_bar(&ctx, studio);
     }
-    ui.spacing_mut().item_spacing.x = previous;
 }
 
-fn mode_button(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
-    let text = RichText::new(label)
-        .size(14.0)
-        .color(if on { TEXT } else { MUTED });
-    let fill = if on { RAISED } else { SURFACE };
-    let stroke = Stroke::new(1.0, if on { BORDER_STRONG } else { BORDER });
-    ui.add(
-        egui::Button::new(text)
-            .fill(fill)
-            .stroke(stroke)
-            .min_size(vec2(64.0, ROW_H))
-            .corner_radius(RADIUS as u8),
-    )
-}
-
-fn hairline(ui: &mut egui::Ui) {
-    let y = ui.cursor().top();
-    let clip = ui.clip_rect();
-    ui.painter()
-        .hline(clip.x_range(), y, Stroke::new(1.0, BORDER));
-    ui.add_space(1.0);
-}
-
-fn pane_header(ui: &mut egui::Ui, title: &str, meta: &str) {
-    let _ = pane_header_bar(ui, title, meta, None);
-}
-
-fn pane_header_bar(ui: &mut egui::Ui, title: &str, meta: &str, hide_tip: Option<&str>) -> bool {
-    let mut hide = false;
-    // item_spacing sits after a row, which made the gap under the title larger than the gap above it.
-    let saved_y = ui.spacing().item_spacing.y;
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let header_h = PAD + ROW_H + PAD;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), header_h), Sense::hover());
-    let row = Rect::from_min_max(
-        pos2(rect.left(), rect.top() + PAD),
-        pos2(rect.right(), rect.bottom() - PAD),
+fn side(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio, settings: bool) {
+    let full = ui.max_rect();
+    // Header is `p-2` plus the icon-sm trigger (24). Footer is `p-2` plus a menu row (32).
+    let header_h = 40.0;
+    let footer_h = if ctx.collapsed { 80.0 } else { 48.0 };
+    let header = Rect::from_min_size(full.min, vec2(full.width(), header_h));
+    let foot = Rect::from_min_max(
+        pos2(full.left(), full.bottom() - footer_h),
+        full.right_bottom(),
     );
-    let mut row_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(row)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    row_ui.spacing_mut().item_spacing.x = PAD;
-    row_ui.add_space(CONTENT);
-    row_ui.label(RichText::new(title).size(14.0).strong().color(TEXT));
-    row_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = PAD;
-        ui.add_space(PAD);
-        if let Some(tip) = hide_tip {
-            if panel_button(ui, tip, true).clicked() {
-                hide = true;
-            }
-        }
-        if !meta.is_empty() {
-            ui.label(RichText::new(meta).size(12.0).color(MUTED));
-        }
+    let body = Rect::from_min_max(header.left_bottom(), pos2(full.right(), foot.top()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(header), |ui| {
+        ui.set_clip_rect(header);
+        sidebar_trigger(ui, studio);
     });
-    ui.painter()
-        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, BORDER));
-    ui.add_space(CONTENT);
-    ui.spacing_mut().item_spacing.y = saved_y;
-    hide
-}
-
-fn panel_button(ui: &mut egui::Ui, tip: &str, bar_on_right: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ROW_H, ROW_H), Sense::click());
-    paint_menu_state(ui, rect, &response, false);
-    let color = if response.hovered() || response.has_focus() {
-        TEXT
-    } else {
-        MUTED
-    };
-    paint_panel_glyph(ui, rect, color, bar_on_right);
-    response.on_hover_text(tip)
-}
-
-fn paint_panel_glyph(ui: &egui::Ui, rect: Rect, color: Color32, bar_on_right: bool) {
-    let icon = Rect::from_center_size(rect.center(), vec2(14.0, 14.0));
-    ui.painter()
-        .rect_stroke(icon, 2.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
-    let x = if bar_on_right {
-        icon.right() - 4.0
-    } else {
-        icon.left() + 4.0
-    };
-    ui.painter()
-        .vline(x, icon.y_range().shrink(3.0), Stroke::new(1.0, color));
-}
-
-fn paint_menu_state(ui: &egui::Ui, rect: Rect, response: &egui::Response, active: bool) {
-    let fill = if active || response.hovered() {
-        ACCENT
-    } else {
-        Color32::TRANSPARENT
-    };
-    let stroke = if response.has_focus() {
-        Stroke::new(2.0, FOCUS)
-    } else {
-        Stroke::NONE
-    };
-    if fill != Color32::TRANSPARENT || stroke != Stroke::NONE {
-        paint_round(ui, rect, fill, stroke);
-    }
-}
-
-fn right_rail(ui: &mut egui::Ui, studio: &mut Studio) {
-    let name = if studio.map_open { "Detail" } else { "Output" };
-    let tip = format!("Show {name} (Ctrl+J)");
-    ui.add_space(PAD);
-    let inset = ((ui.available_width() - ROW_H) * 0.5).max(0.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        ui.add_space(inset);
-        if panel_button(ui, &tip, true).clicked() {
-            studio.toggle_right();
-        }
-    });
-}
-
-fn sidebar(ui: &mut egui::Ui, studio: &mut Studio) {
-    let full = ui.available_rect_before_wrap();
-    let footer_h = PAD + ROW_H + PAD;
-    let split = (full.bottom() - footer_h).max(full.top());
-    let body = Rect::from_min_max(full.left_top(), pos2(full.right(), split));
-    let footer = Rect::from_min_max(pos2(full.left(), split), full.right_bottom());
     ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-        ui.set_clip_rect(ui.max_rect());
-        let inner = inset_rect(ui.available_rect_before_wrap(), PAD);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            if !studio.sidebar_tucked {
-                let (rect, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
-                ui.painter().text(
-                    pos2(rect.left() + PAD, rect.center().y),
-                    Align2::LEFT_CENTER,
-                    "Studio",
-                    egui::FontId::proportional(12.0),
-                    MUTED,
-                );
-            }
-            if studio.sidebar_tucked {
-                nav_row(ui, studio, "P", "Project", SidebarSection::Project);
-                nav_row(ui, studio, "L", "Log", SidebarSection::Log);
-                nav_row(ui, studio, "!", "Problems", SidebarSection::Problems);
+        ui.set_clip_rect(body);
+        sidebar_content(ui, "sidebar", |ui| {
+            if settings {
+                settings_nav(ui, ctx, studio);
             } else {
-                nav_row(ui, studio, "Project", "Project", SidebarSection::Project);
-                nav_row(ui, studio, "Log", "Log", SidebarSection::Log);
-                nav_row(ui, studio, "Problems", "Problems", SidebarSection::Problems);
-                ui.add_space(PAD);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(PAD);
-                    ui.vertical(|ui| {
-                        ui.set_width((ui.available_width() - PAD).max(40.0));
-                        sidebar_section(ui, studio);
-                    });
-                });
+                game_nav(ui, ctx, studio);
             }
         });
     });
-    ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
-        let rect = ui.max_rect();
-        ui.painter().hline(
-            (rect.left() + PAD)..=(rect.right() - PAD),
-            rect.top(),
-            Stroke::new(1.0, BORDER),
-        );
-        let row = Rect::from_min_max(
-            pos2(rect.left() + PAD, rect.top() + PAD),
-            pos2(rect.right() - PAD, rect.top() + PAD + ROW_H),
-        );
-        let mut row_ui = ui.new_child(egui::UiBuilder::new().max_rect(row));
-        info_button(&mut row_ui, studio);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(foot), |ui| {
+        ui.set_clip_rect(foot);
+        project_footer(ui, ctx, studio);
     });
 }
 
-fn sidebar_section(ui: &mut egui::Ui, studio: &mut Studio) {
-    match studio.section {
-        SidebarSection::Project => project_shell(ui, studio),
-        SidebarSection::Log => {
-            if studio.log.is_empty() {
-                empty_state(
-                    ui,
-                    "Transcript is on the right",
-                    "Send a prompt. Each prompt and stub reply is listed in the results pane.",
-                );
-            } else {
-                empty_state(
-                    ui,
-                    "Transcript is on the right",
-                    "Each prompt and stub reply is listed in the results pane.",
-                );
+fn sidebar_trigger(ui: &mut egui::Ui, studio: &mut Studio) {
+    sidebar_header(ui, |ui| {
+        let response = Button::new("")
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::IconSm)
+            .show_leading(ui, panel);
+        if response.clicked() {
+            studio.toggle_sidebar();
+        }
+        tip(response, "Sidebar");
+    });
+}
+
+fn game_nav(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio) {
+    for (group_index, group) in SIDEBAR_GROUPS.iter().enumerate() {
+        sidebar_group(ui, |ui, _group| {
+            if let Some(heading) = group.heading {
+                group_label_row(ui, ctx, heading);
+            }
+            sidebar_menu(ui, |ui| {
+                for entry in group.entries {
+                    row(ui, ctx, studio, group_index, entry);
+                }
+            });
+        });
+        if group_index + 1 != SIDEBAR_GROUPS.len() {
+            sidebar_separator(ui);
+        }
+    }
+    chat_history(ui, ctx, studio);
+}
+
+fn group_label_row(ui: &mut egui::Ui, ctx: &SidebarCtx, text: &str) {
+    crate::components::group_label(ui, ctx, text);
+}
+
+fn row(
+    ui: &mut egui::Ui,
+    ctx: &SidebarCtx,
+    studio: &mut Studio,
+    salt: usize,
+    entry: &SidebarEntry,
+) {
+    let expanded = entry.disclosure && studio.nav == entry.item;
+    let active = studio.nav == entry.item
+        && entry.item != SidebarItem::Search
+        && entry.item != SidebarItem::Chat;
+    let hit = menu_button(
+        ui,
+        ctx,
+        (salt, entry.label),
+        entry.label,
+        active,
+        false,
+        32.0,
+        |ui, at, color, row_hot| {
+            leading_icon(
+                ui,
+                at,
+                color,
+                entry.item,
+                expanded,
+                row_hot || ctx.collapsed,
+            )
+        },
+    );
+    let action = if entry.action {
+        menu_action(ui, ctx, hit.rect, true, (salt, entry.label, "plus"), plus)
+    } else {
+        None
+    };
+    if action.as_ref().is_some_and(|response| response.clicked()) {
+        run_action(studio, entry.item);
+    } else if hit.response.clicked() {
+        if entry.item == SidebarItem::Search {
+            studio.open_search();
+        } else if entry.item == SidebarItem::Chat {
+            studio.new_chat();
+        } else {
+            studio.enter(entry.item);
+        }
+    }
+    if expanded {
+        children(ui, ctx, studio, entry.item);
+    }
+}
+
+fn leading_icon(
+    ui: &egui::Ui,
+    at: Pos2,
+    color: Color32,
+    item: SidebarItem,
+    expanded: bool,
+    show_chevron: bool,
+) {
+    match item {
+        SidebarItem::Search => search_icon(ui, at, color),
+        SidebarItem::Content | SidebarItem::Changes => file_icon(ui, at, color),
+        SidebarItem::Chat => plus(ui, at, color),
+        SidebarItem::World | SidebarItem::Interface | SidebarItem::Story | SidebarItem::Wiki => {
+            if show_chevron {
+                if expanded {
+                    chevron_down(ui, at, color);
+                } else {
+                    chevron_right(ui, at, color);
+                }
             }
         }
-        SidebarSection::Problems => empty_state(
-            ui,
-            "No problems",
-            "When a check fails, it will be listed here. Nothing is failing.",
-        ),
     }
 }
 
-fn nav_row(
-    ui: &mut egui::Ui,
-    studio: &mut Studio,
-    label: &str,
-    tip: &str,
-    section: SidebarSection,
-) {
-    let on = studio.section == section;
-    let tucked = studio.sidebar_tucked;
-    let width = if tucked {
-        ROW_H
-    } else {
-        ui.available_width().max(ROW_H)
-    };
-    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
-    paint_menu_state(ui, rect, &response, on);
-    let text_color = if on || response.hovered() || response.has_focus() {
-        TEXT
-    } else {
-        MUTED
-    };
-    let (pos, align) = if tucked {
-        (rect.center(), Align2::CENTER_CENTER)
-    } else {
-        (
-            pos2(rect.left() + PAD, rect.center().y),
-            Align2::LEFT_CENTER,
-        )
-    };
-    ui.painter().text(
-        pos,
-        align,
-        label,
-        egui::FontId::proportional(14.0),
-        text_color,
-    );
-    if response.clicked() {
-        studio.section = section;
+fn run_action(studio: &mut Studio, item: SidebarItem) {
+    match item {
+        SidebarItem::Chat => {
+            studio.new_chat();
+        }
+        SidebarItem::World => studio.add_place(),
+        SidebarItem::Content => studio.add_asset(),
+        SidebarItem::Interface => studio.add_screen(),
+        SidebarItem::Story => studio.add_chapter(),
+        SidebarItem::Wiki => {
+            studio.add_wiki_file();
+        }
+        SidebarItem::Search | SidebarItem::Changes => {}
     }
-    response.on_hover_text(tip);
 }
 
-fn info_button(ui: &mut egui::Ui, studio: &mut Studio) {
-    let tucked = studio.sidebar_tucked;
-    let width = ui.available_width().max(ROW_H);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
-    paint_menu_state(ui, rect, &response, studio.map_open);
-    let color = if studio.map_open || response.hovered() || response.has_focus() {
-        TEXT
-    } else {
-        MUTED
-    };
-    let mark = if tucked {
-        rect.center()
-    } else {
-        pos2(rect.left() + PAD + 7.0, rect.center().y)
-    };
-    ui.painter()
-        .circle_stroke(mark, 6.0, Stroke::new(1.0, color));
-    ui.painter().text(
-        mark,
-        Align2::CENTER_CENTER,
-        "i",
-        egui::FontId::proportional(12.0),
-        color,
-    );
-    if !tucked {
-        ui.painter().text(
-            pos2(rect.left() + PAD + 20.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            "Module map",
-            egui::FontId::proportional(14.0),
-            if studio.map_open { TEXT } else { MUTED },
-        );
+/// Threads sit under Wiki, in their own group. They are not children of New Chat.
+fn chat_history(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio) {
+    if ctx.collapsed || studio.threads.is_empty() {
+        return;
     }
-    if response.clicked() {
-        studio.toggle_map();
-    }
-    response.on_hover_text(if studio.map_open {
-        "Close the module map"
-    } else {
-        "Open the module map"
+    sidebar_separator(ui);
+    let titles: Vec<String> = studio
+        .threads
+        .iter()
+        .map(|thread| thread.title.clone())
+        .collect();
+    sidebar_group(ui, |ui, _| {
+        group_label_row(ui, ctx, "Chats");
+        sidebar_menu(ui, |ui| {
+            for (index, title) in titles.iter().enumerate() {
+                let on = studio.active_view() == Some(&ViewTab::Chat(index));
+                let hit = menu_button(
+                    ui,
+                    ctx,
+                    ("history", index),
+                    title,
+                    on,
+                    false,
+                    8.0,
+                    |_, _, _, _| {},
+                );
+                if hit.response.clicked() {
+                    studio.select_thread(index);
+                    studio.open_view(ViewTab::Chat(index));
+                }
+            }
+        });
     });
 }
 
-fn project_shell(ui: &mut egui::Ui, studio: &mut Studio) {
-    ui.label(RichText::new("Launcher").size(12.0).color(MUTED));
-    for index in 0..studio.launcher.projects.len() {
-        let name = studio.launcher.projects[index].clone();
-        let on = studio.launcher.selected == Some(index);
-        if ui.selectable_label(on, name).clicked() {
-            studio.launcher.select(index);
+fn children(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio, item: SidebarItem) {
+    menu_sub(ui, ctx, |ui| match item {
+        SidebarItem::World => {
+            let names: Vec<String> = studio
+                .places
+                .iter()
+                .map(|place| place.name.clone())
+                .collect();
+            for (index, name) in names.iter().enumerate() {
+                let on = studio.open_place == Some(index);
+                if menu_sub_button(ui, ("place", index), name, on, dot).clicked() {
+                    studio.select_place(index);
+                }
+            }
         }
-    }
-    ui.add_space(8.0);
-    ui.label(RichText::new("Inspector").size(12.0).color(MUTED));
-    let selected = studio
-        .inspector
-        .entity_bits
-        .and_then(mer_ecs::Entity::from_bits)
-        .is_some();
-    ui.label(
-        RichText::new(studio.inspector.selection_label())
-            .size(13.0)
-            .color(if selected { TEXT } else { MUTED }),
-    );
-    if selected {
-        for component in &studio.inspector.components {
-            ui.label(RichText::new(component).size(13.0).color(TEXT));
+        SidebarItem::Interface => {
+            let names: Vec<String> = studio
+                .screens
+                .iter()
+                .map(|screen| screen.name.clone())
+                .collect();
+            for (index, name) in names.iter().enumerate() {
+                let on = studio.open_screen == Some(index);
+                if menu_sub_button(ui, ("screen", index), name, on, dot).clicked() {
+                    studio.select_screen(index);
+                }
+            }
         }
-    }
-    ui.add_space(8.0);
-    ui.label(RichText::new("Cvars").size(12.0).color(MUTED));
-    for (name, value) in &studio.cvars.rows {
-        ui.label(
-            RichText::new(format!("{name}  {value}"))
-                .size(13.0)
-                .color(TEXT),
-        );
-    }
-    ui.add_space(8.0);
-    ui.label(RichText::new("PIE").size(12.0).color(MUTED));
-    let pie = if studio.pie.running {
-        format!("running · {} ticks", studio.pie.ticks)
-    } else {
-        format!("stopped · {} ticks", studio.pie.ticks)
-    };
-    ui.label(RichText::new(pie).size(13.0).color(TEXT));
-    let play = if studio.pie.running { "Stop" } else { "Play" };
-    if ui.selectable_label(studio.pie.running, play).clicked() {
-        if studio.pie.running {
-            studio.pie.stop();
+        SidebarItem::Story => {
+            let names: Vec<String> = studio
+                .chapters
+                .iter()
+                .map(|chapter| chapter.name.clone())
+                .collect();
+            for (index, name) in names.iter().enumerate() {
+                let on = studio.open_chapter == Some(index);
+                if menu_sub_button(ui, ("chapter", index), name, on, dot).clicked() {
+                    studio.select_chapter(index);
+                }
+            }
+        }
+        SidebarItem::Wiki => {
+            let tree = studio.wiki_tree.clone();
+            wiki_nodes(ui, ctx, studio, &tree);
+        }
+        _ => {}
+    });
+}
+
+fn wiki_nodes(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio, nodes: &[WikiNode]) {
+    for node in nodes {
+        if node.dir {
+            let open = studio
+                .wiki_open_dirs
+                .iter()
+                .any(|dir| dir == &node.relative);
+            let name = node.name.clone();
+            let relative = node.relative.clone();
+            let hit = menu_button(
+                ui,
+                ctx,
+                ("dir", relative.clone()),
+                &name,
+                false,
+                false,
+                56.0,
+                |ui, at, color, _| {
+                    if open {
+                        chevron_down(ui, at, color);
+                    } else {
+                        chevron_right(ui, at, color);
+                    }
+                    folder_icon(ui, pos2(at.x + 24.0, at.y), color);
+                },
+            );
+            if hit.response.clicked() {
+                studio.toggle_wiki_dir(&relative);
+                if !open {
+                    studio.wiki_folder = relative.clone();
+                }
+            }
+            if open {
+                menu_sub(ui, ctx, |ui| wiki_nodes(ui, ctx, studio, &node.children));
+            }
         } else {
-            studio.pie.start();
+            let on = studio.wiki_open.as_deref() == Some(node.relative.as_str());
+            let name = node.name.clone();
+            let relative = node.relative.clone();
+            if menu_sub_button(ui, ("file", relative.clone()), &name, on, file_icon).clicked() {
+                studio.open_wiki_file(&relative);
+            }
         }
-    }
-    if ui.selectable_label(false, "Step").clicked() {
-        studio.step_pie();
-    }
-    ui.add_space(8.0);
-    ui.label(RichText::new("Systems").size(12.0).color(MUTED));
-    for name in &studio.system_names {
-        ui.label(RichText::new(name).size(13.0).color(TEXT));
-    }
-    for conflict in &studio.system_conflicts {
-        ui.label(RichText::new(conflict).size(12.0).color(MUTED));
     }
 }
 
-fn empty_state(ui: &mut egui::Ui, title: &str, body: &str) {
-    ui.label(RichText::new(title).size(14.0).color(TEXT));
+fn dot(ui: &egui::Ui, at: Pos2, color: Color32) {
+    ui.painter().circle_filled(at, 2.0, color);
+}
+
+fn settings_nav(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio) {
+    sidebar_menu(ui, |ui| {
+        let back = menu_button(
+            ui,
+            ctx,
+            "settings-back",
+            "Back",
+            false,
+            false,
+            32.0,
+            |ui, at, color, _| chevron_left(ui, at, color),
+        );
+        if back.response.clicked() {
+            leave_settings(studio);
+        }
+    });
+    ui.add_space(8.0);
+    sidebar_group(ui, |ui, _| {
+        sidebar_input_row(ui, studio);
+        ui.add_space(8.0);
+        let visible = visible(studio);
+        if visible
+            .iter()
+            .any(|section| SettingsSection::GAME.contains(section))
+        {
+            group_label_row(ui, ctx, "Game");
+        }
+        sidebar_menu(ui, |ui| {
+            for section in visible
+                .iter()
+                .copied()
+                .filter(|section| SettingsSection::GAME.contains(section))
+            {
+                section_row(ui, ctx, studio, section);
+            }
+        });
+        if visible
+            .iter()
+            .any(|section| SettingsSection::APP.contains(section))
+        {
+            group_label_row(ui, ctx, "Eucalyptus");
+        }
+        sidebar_menu(ui, |ui| {
+            for section in visible
+                .iter()
+                .copied()
+                .filter(|section| SettingsSection::APP.contains(section))
+            {
+                section_row(ui, ctx, studio, section);
+            }
+        });
+    });
+}
+
+fn sidebar_input_row(ui: &mut egui::Ui, studio: &mut Studio) {
+    crate::components::sidebar_input(ui, &mut studio.settings_query, "Search settings");
+}
+
+fn section_row(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio, section: SettingsSection) {
+    let on = studio.settings_section == section;
+    let hit = menu_button(
+        ui,
+        ctx,
+        ("settings", section.label()),
+        section.label(),
+        on,
+        false,
+        32.0,
+        |ui, at, color, _| dot(ui, at, color),
+    );
+    if hit.response.clicked() {
+        studio.settings_section = section;
+        if section == SettingsSection::Engine {
+            studio.map_open = true;
+        } else {
+            studio.map_open = false;
+            studio.selected_module = None;
+        }
+    }
+}
+
+fn leave_settings(studio: &mut Studio) {
+    if let Some(index) = studio
+        .views
+        .iter()
+        .position(|view| matches!(view, ViewTab::Settings))
+    {
+        studio.close_view(index);
+    }
+}
+
+fn project_footer(ui: &mut egui::Ui, ctx: &SidebarCtx, studio: &mut Studio) {
+    sidebar_footer(ui, |ui| {
+        if ctx.collapsed {
+            let hit = menu_button(
+                ui,
+                ctx,
+                "project",
+                studio.project_name(),
+                false,
+                false,
+                32.0,
+                |ui, at, color, _| folder_icon(ui, at, color),
+            );
+            project_menu(&hit.response, studio);
+            let gear_hit = Button::new("")
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::IconSm)
+                .show_leading(ui, gear);
+            if gear_hit.clicked() {
+                studio.open_settings();
+            }
+            tip(gear_hit, "Settings");
+            return;
+        }
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let name = studio.project_name().to_string();
+            let width = (ui.available_width() - 28.0).max(32.0);
+            ui.allocate_ui_with_layout(
+                vec2(width, 32.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    let hit = menu_button(
+                        ui,
+                        ctx,
+                        "project",
+                        &name,
+                        false,
+                        false,
+                        32.0,
+                        |ui, at, color, _| {
+                            folder_icon(ui, at, color);
+                        },
+                    );
+                    project_menu(&hit.response, studio);
+                },
+            );
+            let gear_hit = Button::new("")
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::IconSm)
+                .show_leading(ui, gear);
+            if gear_hit.clicked() {
+                studio.open_settings();
+            }
+            tip(gear_hit, "Settings");
+        });
+    });
+}
+
+fn project_menu(response: &egui::Response, studio: &mut Studio) {
+    let mut chosen = None;
+    let _ = dropdown(response, egui::RectAlign::TOP_START, 180.0, |ui| {
+        let count = studio.launcher.projects.len();
+        for index in 0..count {
+            let label = studio.launcher.projects[index].name.clone();
+            let on = studio.launcher.selected == Some(index);
+            if menu_item(ui, &label, on).clicked() {
+                chosen = Some(index);
+            }
+        }
+    });
+    if let Some(index) = chosen {
+        studio.select(index);
+    }
+}
+
+fn inset(ui: &mut egui::Ui, studio: &mut Studio, settings: bool) {
+    let full = ui.max_rect();
+    let detail = studio.detail_open();
+    let right_w = if detail { 340.0 } else { 0.0 };
+    let main = Rect::from_min_max(full.min, pos2(full.right() - right_w, full.bottom()));
+    let side = Rect::from_min_max(pos2(main.right(), full.top()), full.max);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(main), |ui| {
+        ui.set_clip_rect(main);
+        tab_strip(ui, studio);
+        let body = ui.available_rect_before_wrap();
+        ui.allocate_rect(body, Sense::hover());
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            ui.set_clip_rect(body);
+            if settings {
+                settings_page::show(ui, studio);
+            } else {
+                page(ui, studio);
+            }
+        });
+    });
+    if detail {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(side), |ui| {
+            ui.set_clip_rect(side);
+            ui.painter().vline(
+                side.left(),
+                side.y_range(),
+                Stroke::new(1.0, crate::theme::BORDER),
+            );
+            detail_panel(ui, studio);
+        });
+    }
+}
+
+fn tab_strip(ui: &mut egui::Ui, studio: &mut Studio) {
+    let titles = studio.view_titles();
+    let active = studio.active_view;
+    let mut select = None;
+    let mut close = None;
+    ui.add_space(8.0);
+    scroll_x(ui, "tabs", |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            for (index, title) in titles.iter().enumerate() {
+                let variant = if index == active {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Ghost
+                };
+                let hit = Button::new(title)
+                    .variant(variant)
+                    .size(ButtonSize::Xs)
+                    .show_trailing(ui, paint_close);
+                if hit.trailing {
+                    close = Some(index);
+                } else if hit.response.clicked() {
+                    select = Some(index);
+                }
+            }
+        });
+    });
     ui.add_space(4.0);
-    ui.label(RichText::new(body).size(12.0).color(MUTED));
+    if let Some(index) = close {
+        studio.close_view(index);
+    } else if let Some(index) = select {
+        studio.select_view(index);
+    }
+}
+
+fn page(ui: &mut egui::Ui, studio: &mut Studio) {
+    let view = studio.active_view().cloned();
+    let Some(view) = view else {
+        pad(ui, |ui| empty(ui, "No tab open.", ""));
+        return;
+    };
+    match view {
+        ViewTab::Chat(index) => chat_page(ui, studio, index),
+        ViewTab::World => world_page(ui, studio),
+        ViewTab::Content => content_page(ui, studio),
+        ViewTab::Interface => interface_page(ui, studio),
+        ViewTab::Story => story_page(ui, studio),
+        ViewTab::Changes => changes_page(ui, studio),
+        ViewTab::WikiPage(relative) => wiki_page(ui, studio, &relative),
+        ViewTab::Settings => {}
+    }
+}
+
+fn pad(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(CONTENT);
+    ui.horizontal(|ui| {
+        ui.add_space(CONTENT);
+        ui.vertical(|ui| {
+            ui.set_width((ui.available_width() - CONTENT).max(40.0));
+            body(ui);
+        });
+    });
+}
+
+fn chat_page(ui: &mut egui::Ui, studio: &mut Studio, index: usize) {
+    if studio.active_thread != Some(index) {
+        studio.select_thread(index);
+    }
+    let area = ui.max_rect();
+    let left = area.left() + CONTENT;
+    let right = area.right() - CONTENT;
+    let button = Rect::from_min_size(pos2(left, area.top() + 8.0), vec2(120.0, 28.0));
+    let composer = Rect::from_min_max(
+        pos2(left, area.bottom() - 40.0 - 36.0),
+        pos2(right, area.bottom() - 40.0),
+    );
+    let messages = Rect::from_min_max(
+        pos2(left, button.bottom() + 40.0),
+        pos2(right, composer.top() - 8.0),
+    );
+    let mut created = false;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
+        if Button::new("New chat")
+            .variant(ButtonVariant::Outline)
+            .size(ButtonSize::Sm)
+            .show(ui)
+            .clicked()
+        {
+            created = true;
+        }
+    });
+    if created {
+        studio.new_chat();
+        return;
+    }
+    let transcript: Vec<_> = studio
+        .threads
+        .get(index)
+        .map(|thread| thread.messages.clone())
+        .unwrap_or_default();
+    let related = studio
+        .threads
+        .get(index)
+        .and_then(|thread| thread.related.clone());
+    if messages.height() > 24.0 {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(messages), |ui| {
+            scroll_y(ui, "chat-messages", |ui| {
+                for message in &transcript {
+                    let who = if message.person { "You" } else { "Agent" };
+                    ui.label(RichText::new(who).size(12.0).color(MUTED));
+                    ui.label(RichText::new(&message.text).size(14.0).color(TEXT));
+                    ui.add_space(12.0);
+                }
+                if related.is_some()
+                    && Button::new("Open detail")
+                        .variant(ButtonVariant::Link)
+                        .size(ButtonSize::Sm)
+                        .show(ui)
+                        .clicked()
+                {
+                    if let Some(thread) = studio.threads.get_mut(index) {
+                        thread.show_detail = true;
+                    }
+                }
+            });
+        });
+    }
+    ui.scope_builder(egui::UiBuilder::new().max_rect(composer), |ui| {
+        let response = text_input(ui, &mut studio.draft, "Message");
+        if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            studio.submit();
+        }
+    });
+}
+
+fn world_page(ui: &mut egui::Ui, studio: &mut Studio) {
+    pad(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (tool, label) in [
+                (crate::shell::WorldTool::Select, "Select"),
+                (crate::shell::WorldTool::Move, "Move"),
+                (crate::shell::WorldTool::Terrain, "Terrain"),
+            ] {
+                if toggle(ui, label, studio.world_tool == tool).clicked() {
+                    studio.world_tool = tool;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if studio.pie.running { "Stop" } else { "Play" };
+                if Button::new(label).show(ui).clicked() {
+                    studio.play(false);
+                }
+                if !studio.pie.running
+                    && Button::new("Play with bots")
+                        .variant(ButtonVariant::Outline)
+                        .show(ui)
+                        .clicked()
+                {
+                    studio.play(true);
+                }
+            });
+        });
+        ui.add_space(12.0);
+        if studio.world_tool == crate::shell::WorldTool::Terrain {
+            ui.label(
+                RichText::new("Terrain is not built yet.")
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            ui.add_space(8.0);
+        }
+        ui.label(RichText::new("Time of day").size(12.0).color(MUTED));
+        studio.time_of_day = crate::components::slider(ui, studio.time_of_day);
+        ui.label(
+            RichText::new("This does not light a scene.")
+                .size(12.0)
+                .color(MUTED),
+        );
+        ui.add_space(16.0);
+        if studio.places.is_empty() {
+            empty(ui, WORLD_EMPTY, "Add a place from the sidebar.");
+            return;
+        }
+        let name = studio
+            .open_place
+            .and_then(|index| studio.places.get(index))
+            .map(|place| place.name.clone())
+            .unwrap_or_else(|| "Place".into());
+        ui.label(RichText::new(name).size(14.0).color(TEXT));
+        ui.add_space(8.0);
+        empty(
+            ui,
+            "No objects in this place.",
+            "Cameras and lights would be listed here.",
+        );
+    });
+}
+
+fn content_page(ui: &mut egui::Ui, studio: &mut Studio) {
+    pad(ui, |ui| {
+        ui.label(
+            RichText::new(format!("Template  {}", studio.content.template))
+                .size(12.0)
+                .color(MUTED),
+        );
+        ui.add_space(12.0);
+        let paths = studio.content.paths.clone();
+        let mut chosen = None;
+        for group in [
+            "Meshes",
+            "Pictures",
+            "Sounds",
+            "Animation",
+            "Materials",
+            "Data",
+        ] {
+            let rows: Vec<(usize, String)> = paths
+                .iter()
+                .enumerate()
+                .filter(|(_, path)| asset_group(path) == group)
+                .map(|(index, path)| (index, path.clone()))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            ui.label(RichText::new(group).size(12.0).color(MUTED));
+            ui.add_space(4.0);
+            for (index, path) in rows {
+                let name = path.rsplit('/').next().unwrap_or(path.as_str()).to_string();
+                if Button::new(&name)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .show(ui)
+                    .clicked()
+                {
+                    chosen = Some(index);
+                }
+            }
+            ui.add_space(8.0);
+        }
+        if let Some(index) = chosen {
+            studio.open_content(index);
+            studio.open_view(ViewTab::Content);
+        }
+    });
+}
+
+fn asset_group(path: &str) -> &'static str {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "gltf" | "glb" | "fbx" | "obj" => "Meshes",
+        "png" | "jpg" | "jpeg" | "webp" | "exr" | "tga" => "Pictures",
+        "wav" | "ogg" | "mp3" | "flac" => "Sounds",
+        "anim" => "Animation",
+        "mat" | "material" => "Materials",
+        _ => "Data",
+    }
+}
+
+fn interface_page(ui: &mut egui::Ui, studio: &mut Studio) {
+    pad(ui, |ui| {
+        if studio.screens.is_empty() {
+            empty(ui, "No screens yet.", "Add a screen from the sidebar.");
+            return;
+        }
+        let name = studio
+            .open_screen
+            .and_then(|index| studio.screens.get(index))
+            .map(|screen| screen.name.clone())
+            .unwrap_or_else(|| "Screen".into());
+        empty(ui, &name, "This screen is not built yet.");
+    });
+}
+
+fn story_page(ui: &mut egui::Ui, studio: &mut Studio) {
+    pad(ui, |ui| {
+        if studio.chapters.is_empty() {
+            empty(ui, "No chapters yet.", "Add a chapter from the sidebar.");
+            return;
+        }
+        let name = studio
+            .open_chapter
+            .and_then(|index| studio.chapters.get(index))
+            .map(|chapter| chapter.name.clone())
+            .unwrap_or_else(|| "Chapter".into());
+        empty(
+            ui,
+            &name,
+            "Beats, objectives, and dialogue are not laid out yet.",
+        );
+    });
+}
+
+fn changes_page(ui: &mut egui::Ui, studio: &mut Studio) {
+    pad(ui, |ui| {
+        if studio.changes.is_empty() {
+            empty(
+                ui,
+                CHANGES_EMPTY,
+                "Generated batches and engine-improvements rows show up here.",
+            );
+            return;
+        }
+        let rows: Vec<_> = studio
+            .changes
+            .iter()
+            .map(|change| {
+                (
+                    change.area.clone(),
+                    change.recommendation.clone(),
+                    change.status.clone(),
+                )
+            })
+            .collect();
+        let mut chosen = None;
+        for (index, (area, recommendation, status)) in rows.iter().enumerate() {
+            let on = studio.selected_change == Some(index);
+            let label = format!("{area}  {recommendation}  {status}");
+            if Button::new(&label)
+                .variant(if on {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .size(ButtonSize::Sm)
+                .show(ui)
+                .clicked()
+            {
+                chosen = Some(index);
+            }
+        }
+        if let Some(index) = chosen {
+            studio.select_change(index);
+        }
+    });
+}
+
+fn wiki_page(ui: &mut egui::Ui, studio: &mut Studio, relative: &str) {
+    if studio.wiki_open.as_deref() != Some(relative) {
+        studio.load_wiki_file(relative);
+    }
+    let kind = file_kind(relative);
+    pad(ui, |ui| {
+        ui.label(RichText::new(relative).size(12.0).color(MUTED));
+        ui.add_space(8.0);
+        match kind {
+            FileKind::Graph => empty(ui, "This graph is not built yet.", ""),
+            FileKind::Timeline => empty(ui, "This timeline is not built yet.", ""),
+            FileKind::Markdown | FileKind::Text => markdown_page(ui, studio, relative),
+        }
+    });
+}
+
+fn markdown_page(ui: &mut egui::Ui, studio: &mut Studio, relative: &str) {
+    ui.label(
+        RichText::new("Highlight a passage to quote it in a new chat. Nothing is sent to a model.")
+            .size(12.0)
+            .color(MUTED),
+    );
+    ui.add_space(8.0);
+    let links = markdown_links(&studio.wiki_text);
+    let mut open_link = None;
+    for (label, target) in &links {
+        if Button::new(label)
+            .variant(ButtonVariant::Link)
+            .size(ButtonSize::Sm)
+            .show(ui)
+            .clicked()
+        {
+            open_link = Some(target.clone());
+        }
+    }
+    if let Some(target) = open_link {
+        studio.open_wiki_target(&target);
+    }
+    ui.add_space(8.0);
+    let mut text = studio.wiki_text.clone();
+    let output = textarea(
+        ui,
+        &mut text,
+        "Write",
+        220.0,
+        Some(egui::Id::new(("wiki-editor", relative))),
+    );
+    if output.response.changed() {
+        studio.set_wiki_text(text.clone());
+    }
+    if output.response.drag_stopped() {
+        if let Some(range) = output.cursor_range {
+            if !range.is_empty() {
+                let chars = range.as_sorted_char_range();
+                let quote = slice_chars(&text, chars.start.0, chars.end.0);
+                studio.quote_wiki_passage_once(relative, chars.start.0, chars.end.0, &quote);
+            }
+        }
+    }
+}
+
+fn slice_chars(text: &str, start: usize, end: usize) -> String {
+    text.chars()
+        .skip(start)
+        .take(end.saturating_sub(start))
+        .collect()
+}
+
+fn detail_panel(ui: &mut egui::Ui, studio: &mut Studio) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Detail").size(14.0).color(TEXT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if Button::new("")
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::IconSm)
+                .show_leading(ui, paint_close)
+                .clicked()
+            {
+                studio.close_detail();
+            }
+        });
+    });
+    ui.add_space(8.0);
+    let view = studio.active_view().cloned();
+    pad(ui, |ui| match view {
+        Some(ViewTab::Content) => asset_detail(ui, studio),
+        Some(ViewTab::World) => log_detail(ui, studio),
+        Some(ViewTab::Changes) => change_detail(ui, studio),
+        Some(ViewTab::WikiPage(_)) => wiki_detail(ui, studio),
+        Some(ViewTab::Chat(index)) => {
+            let related = studio
+                .threads
+                .get(index)
+                .and_then(|thread| thread.related.clone())
+                .unwrap_or_default();
+            empty(ui, "This thread", &related);
+        }
+        _ => {}
+    });
+}
+
+fn asset_detail(ui: &mut egui::Ui, studio: &mut Studio) {
+    let path = studio.side_asset.clone().unwrap_or_default();
+    ui.label(RichText::new(&path).size(12.0).color(MUTED));
+    ui.add_space(8.0);
+    if path == "meshes/box.gltf" {
+        ensure_mesh_texture(ui.ctx(), studio);
+        let drag = mesh_view_image(ui, studio);
+        if drag.camera.x != 0.0 || drag.camera.y != 0.0 {
+            studio.orbit_view(drag.camera.x, drag.camera.y);
+        }
+        if drag.light.x != 0.0 {
+            studio.move_view_light(drag.light.x);
+        }
+    } else {
+        let name = path.rsplit('/').next().unwrap_or(path.as_str());
+        empty(ui, name, "This file has no preview yet.");
+    }
+}
+
+fn log_detail(ui: &mut egui::Ui, studio: &Studio) {
+    if studio.play_bots {
+        ui.label(
+            RichText::new("Play with bots is on. No bots are connected.")
+                .size(12.0)
+                .color(MUTED),
+        );
+        ui.add_space(8.0);
+    }
+    if studio.log.is_empty() {
+        empty(
+            ui,
+            "The log is empty.",
+            "Prompts and local replies are listed here.",
+        );
+        return;
+    }
+    for line in &studio.log {
+        let (who, text) = match line {
+            LogLine::Person(text) => ("You", text.as_str()),
+            LogLine::Agent(text) => ("Agent", text.as_str()),
+        };
+        ui.label(RichText::new(who).size(12.0).color(MUTED));
+        ui.label(RichText::new(text).size(12.0).color(TEXT));
+        ui.add_space(8.0);
+    }
+}
+
+fn change_detail(ui: &mut egui::Ui, studio: &Studio) {
+    let Some(change) = studio
+        .selected_change
+        .and_then(|index| studio.changes.get(index))
+    else {
+        return;
+    };
+    ui.label(RichText::new(&change.area).size(14.0).color(TEXT));
+    ui.add_space(6.0);
+    ui.label(RichText::new(&change.recommendation).size(12.0).color(TEXT));
+    ui.add_space(6.0);
+    ui.label(RichText::new(&change.why).size(12.0).color(MUTED));
+    ui.add_space(8.0);
+    empty(
+        ui,
+        &change.status,
+        "This is the recommendation, not a diff.",
+    );
+}
+
+fn wiki_detail(ui: &mut egui::Ui, studio: &mut Studio) {
+    let Some(target) = studio.wiki_target.clone() else {
+        return;
+    };
+    if studio.content.paths.iter().any(|path| path == &target) {
+        ui.label(RichText::new(&target).size(12.0).color(MUTED));
+        ui.add_space(8.0);
+        if target == "meshes/box.gltf" {
+            ensure_mesh_texture(ui.ctx(), studio);
+            let _ = mesh_view_image(ui, studio);
+        } else {
+            empty(ui, &target, "This file has no preview yet.");
+        }
+        return;
+    }
+    if let Some(page) = studio
+        .wiki_pages
+        .iter()
+        .find(|page| page.relative == target)
+    {
+        empty(ui, &page.title, "That file is in the project tree.");
+        return;
+    }
+    if studio.places.iter().any(|place| place.name == target)
+        || studio.world_entries.iter().any(|entry| entry == &target)
+    {
+        empty(ui, &target, "That place is in this project.");
+        return;
+    }
+    empty(ui, "Not in this project.", &target);
+}
+
+fn command_bar(ctx: &egui::Context, studio: &mut Studio) {
+    let hits = studio.search(&studio.search_query);
+    let rows: Vec<CommandRow> = hits
+        .iter()
+        .map(|hit| CommandRow {
+            group: match hit {
+                crate::shell::SearchHit::Thread { .. } => "Threads",
+                crate::shell::SearchHit::Wiki { .. } => "Files",
+                crate::shell::SearchHit::Content { .. } => "Assets",
+                crate::shell::SearchHit::World { .. } => "Places",
+            },
+            label: hit.label().to_string(),
+        })
+        .collect();
+    let event = command_overlay(
+        ctx,
+        &mut studio.search_query,
+        &rows,
+        &mut studio.search_cursor,
+    );
+    if let Some(event) = event {
+        match event {
+            CommandEvent::Close => studio.close_search(),
+            CommandEvent::Pick(index) => {
+                if let Some(hit) = hits.get(index).cloned() {
+                    studio.open_hit(&hit);
+                }
+            }
+        }
+    }
 }
 
 struct MeshDrags {
@@ -603,8 +1140,6 @@ fn mesh_view_image(ui: &mut egui::Ui, studio: &Studio) -> MeshDrags {
         .as_ref()
         .map(|frame| (frame.width as f32, frame.height as f32))
         .unwrap_or((1.0, 1.0));
-    ui.label(RichText::new("View").size(12.0).color(MUTED));
-    ui.add_space(4.0);
     let width = ui.available_width();
     let height = (width * frame_h / frame_w).min(ui.available_height() * 0.62);
     let response = ui.add(
@@ -639,10 +1174,6 @@ fn light_row(ui: &mut egui::Ui) -> egui::Response {
     response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
 }
 
-/// Motion since the last frame while this view is orbiting.
-///
-/// A release can land in the same frame as the last motion. `drag_delta`
-/// is empty on that frame, so the release still counts the pointer motion.
 fn view_drag_delta(ui: &egui::Ui, response: &egui::Response) -> Vec2 {
     if response.dragged() {
         return response.drag_delta();
@@ -665,637 +1196,4 @@ fn ensure_mesh_texture(ctx: &egui::Context, studio: &mut Studio) {
         &frame.rgba,
     );
     studio.mesh_texture = Some(ctx.load_texture("mesh-view", image, egui::TextureOptions::NEAREST));
-}
-
-fn intent(ui: &mut egui::Ui, studio: &mut Studio) {
-    let title = match studio.kind {
-        IntentKind::Ask => "Ask",
-        IntentKind::Task => "Task",
-    };
-    let meta = "Assistant";
-    pane_header(ui, title, meta);
-
-    let full = ui.available_rect_before_wrap();
-    let dock_h = 148.0;
-    let split = (full.bottom() - dock_h).max(full.top() + 72.0);
-    // A horizontal row starts only one control tall, which clips the scroll area.
-    let body = Rect::from_min_max(
-        pos2(full.left() + 16.0, full.top()),
-        pos2(full.right() - 16.0, split),
-    );
-    let dock = Rect::from_min_max(pos2(full.left(), split), full.right_bottom());
-
-    ensure_mesh_texture(ui.ctx(), studio);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-        let drag = mesh_view_image(ui, studio);
-        if drag.camera.x != 0.0 || drag.camera.y != 0.0 {
-            studio.orbit_view(drag.camera.x, drag.camera.y);
-        }
-        if drag.light.x != 0.0 {
-            studio.move_view_light(drag.light.x);
-        }
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                if let Some(turn) = &studio.latest {
-                    turn_card(ui, turn);
-                } else {
-                    empty_state(
-                        ui,
-                        "Start with a prompt",
-                        "Ask a question, or switch to Task and describe a change. Send records a local stub: intake, a plan, a sandbox note, and an approval line.",
-                    );
-                }
-            });
-    });
-
-    ui.scope_builder(egui::UiBuilder::new().max_rect(dock), |ui| {
-        hairline(ui);
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.add_space(16.0);
-            ui.vertical(|ui| {
-                let inner = (ui.available_width() - 16.0).max(40.0);
-                ui.set_width(inner);
-                Frame::new()
-                    .fill(CANVAS)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .corner_radius(RADIUS as u8)
-                    .inner_margin(12.0)
-                    .show(ui, |ui| {
-                        let hint = match studio.kind {
-                            IntentKind::Ask => "Ask about the studio",
-                            IntentKind::Task => "Describe the change",
-                        };
-                        let response = ui.add(
-                            egui::TextEdit::multiline(&mut studio.draft)
-                                .hint_text(hint)
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(3)
-                                .frame(Frame::NONE)
-                                .margin(egui::Margin::same(0)),
-                        );
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("Local only. No model, no network.")
-                                    .size(12.0)
-                                    .color(MUTED),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let ready = !studio.draft.trim().is_empty();
-                                let clicked = primary_button(ui, "Send", ready).clicked();
-                                let enter = response.has_focus()
-                                    && ui.input(|input| {
-                                        input.key_pressed(egui::Key::Enter)
-                                            && !input.modifiers.shift
-                                    });
-                                if clicked || enter {
-                                    while studio.draft.ends_with('\n') {
-                                        studio.draft.pop();
-                                    }
-                                    studio.submit();
-                                }
-                            });
-                        });
-                    });
-            });
-        });
-    });
-}
-
-fn turn_card(ui: &mut egui::Ui, turn: &StubTurn) {
-    caption(ui, "You");
-    ui.label(
-        RichText::new(turn.intake.prompt.as_str())
-            .size(14.0)
-            .color(TEXT),
-    );
-    ui.add_space(12.0);
-    caption(ui, "Agent");
-    ui.label(
-        RichText::new("Recorded locally. Nothing was sent to a model.")
-            .size(14.0)
-            .color(TEXT),
-    );
-    ui.add_space(10.0);
-    Frame::new()
-        .fill(CANVAS)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(RADIUS as u8)
-        .inner_margin(12.0)
-        .show(ui, |ui| {
-            scan_row(ui, "Plan", turn.plan.rationale.as_str());
-            ui.add_space(8.0);
-            scan_row(ui, "Sandbox", turn.sandbox.note.as_str());
-            ui.add_space(8.0);
-            scan_row(ui, "Approval", turn.approval.line.as_str());
-        });
-}
-
-fn caption(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.0).color(MUTED));
-    ui.add_space(2.0);
-}
-
-fn scan_row(ui: &mut egui::Ui, label: &str, value: &str) {
-    ui.label(RichText::new(label).size(12.0).color(MUTED));
-    ui.label(RichText::new(value).size(14.0).color(TEXT));
-}
-
-fn primary_button(ui: &mut egui::Ui, label: &str, ready: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(84.0, 32.0), Sense::click());
-    let fill = if !ready {
-        RAISED
-    } else if response.hovered() || response.has_focus() {
-        PRIMARY_HOVER
-    } else {
-        PRIMARY
-    };
-    let fg = if ready { ON_PRIMARY } else { MUTED };
-    let stroke = if response.has_focus() {
-        Stroke::new(2.0, FOCUS)
-    } else {
-        Stroke::NONE
-    };
-    paint_round(ui, rect, fill, stroke);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        egui::FontId::proportional(14.0),
-        fg,
-    );
-    response.on_hover_text("Record a local stub reply")
-}
-
-fn results(ui: &mut egui::Ui, studio: &mut Studio) {
-    let meta = if studio.log.is_empty() { "Empty" } else { "" };
-    if pane_header_bar(ui, "Output", meta, Some("Hide output (Ctrl+J)")) {
-        studio.toggle_right();
-    }
-    let area = content_rect(ui);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-        content_browser(ui, studio);
-        if studio.log.is_empty() {
-            empty_state(
-                ui,
-                "Output log",
-                "Write a prompt in the middle pane and press Send. The prompt and the stub reply will show up here.",
-            );
-            return;
-        }
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                for line in &studio.log {
-                    match line {
-                        LogLine::Person(text) => log_block(ui, "You", text),
-                        LogLine::Agent(text) => log_block(ui, "Agent", text),
-                    }
-                    ui.add_space(12.0);
-                }
-            });
-    });
-}
-
-fn content_browser(ui: &mut egui::Ui, studio: &mut Studio) {
-    ui.label(
-        RichText::new(format!("Template  {}", studio.content.template))
-            .size(12.0)
-            .color(MUTED),
-    );
-    for index in 0..studio.content.paths.len() {
-        let path = studio.content.paths[index].clone();
-        if ui.selectable_label(false, path).clicked() {
-            studio.open_content(index);
-        }
-    }
-    if let Some(mesh) = &studio.content_mesh {
-        ui.label(
-            RichText::new(format!(
-                "{}  {} vertices  {} triangles",
-                mesh.name,
-                mesh.positions.len(),
-                mesh.triangle_count()
-            ))
-            .size(12.0)
-            .color(TEXT),
-        );
-    }
-    if ui.selectable_label(false, "Undo").clicked() {
-        studio.undo.undo();
-    }
-    for placed in &studio.viewport.placed {
-        let (x, z) = mer_editor_world::project_top(placed.position);
-        let lights = mer_editor_world::lights_at(&studio.viewport.lights, placed.position);
-        ui.label(
-            RichText::new(format!(
-                "{}  {:.0}, {:.0}  lights {}",
-                placed.name,
-                x,
-                z,
-                lights.len()
-            ))
-            .size(12.0)
-            .color(TEXT),
-        );
-    }
-    ui.add_space(8.0);
-}
-
-fn log_block(ui: &mut egui::Ui, who: &str, text: &str) {
-    ui.label(RichText::new(who).size(12.0).color(MUTED));
-    ui.add_space(2.0);
-    for line in text.lines() {
-        if line.is_empty() {
-            ui.add_space(6.0);
-        } else {
-            ui.label(RichText::new(line).size(14.0).color(TEXT));
-        }
-    }
-}
-
-fn content_rect(ui: &egui::Ui) -> Rect {
-    let area = ui.available_rect_before_wrap();
-    Rect::from_min_max(
-        pos2(area.left() + CONTENT, area.top()),
-        pos2(area.right() - CONTENT, area.bottom() - PAD),
-    )
-}
-
-fn inset_rect(rect: Rect, pad: f32) -> Rect {
-    Rect::from_min_max(
-        pos2(rect.left() + pad, rect.top() + pad),
-        pos2(rect.right() - pad, rect.bottom() - pad),
-    )
-}
-
-fn paint_round(ui: &egui::Ui, rect: Rect, fill: Color32, stroke: Stroke) {
-    ui.painter().rect_filled(rect, RADIUS, fill);
-    if stroke != Stroke::NONE {
-        ui.painter()
-            .rect_stroke(rect, RADIUS, stroke, egui::StrokeKind::Inside);
-    }
-}
-
-struct Placed {
-    id: &'static str,
-    rect: Rect,
-}
-
-struct Band {
-    layer: Layer,
-    rect: Rect,
-}
-
-fn map_view(ui: &mut egui::Ui, studio: &mut Studio) {
-    pane_header(ui, "Module map", "Foundation at the bottom");
-    let area = ui.available_rect_before_wrap();
-    let area = Rect::from_min_max(
-        pos2(area.left() + 16.0, area.top()),
-        pos2(area.right() - 16.0, area.bottom() - 8.0),
-    );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-            ui.label(
-                RichText::new("Seven layers. A line is a dependency. Hover brightens those lines. The ring is what this tree has built.")
-                    .color(MUTED)
-                    .size(12.0),
-            );
-            ui.add_space(8.0);
-            ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                let width = ui.available_width().max(720.0);
-                let (placed, bands, height) = layout(width);
-                let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-                let origin = rect.min;
-                let mut hover: Option<&'static str> = None;
-                for node in &placed {
-                    let screen = shift(node.rect, origin);
-                    let response = ui.interact(screen, ui.id().with(node.id), Sense::click());
-                    if response.hovered() {
-                        hover = Some(node.id);
-                    }
-                    if response.clicked() {
-                        studio.select_module(node.id);
-                    }
-                }
-                let painter = ui.painter_at(rect);
-                for band in &bands {
-                    let fill = if band.layer.rank() % 2 == 0 { CANVAS } else { SURFACE };
-                    painter.rect_filled(shift(band.rect, origin), 0.0, fill);
-                    painter.text(
-                        origin + band.rect.min.to_vec2() + vec2(12.0, 6.0),
-                        Align2::LEFT_TOP,
-                        band.layer.label(),
-                        egui::FontId::proportional(12.0),
-                        MUTED,
-                    );
-                }
-                let selected = studio.selected_module.as_deref();
-                let focus = hover.or(selected);
-                let edge_list = crate::edges();
-                for &(from, to) in &edge_list {
-                    let Some(a) = placed.iter().find(|node| node.id == from) else { continue };
-                    let Some(b) = placed.iter().find(|node| node.id == to) else { continue };
-                    let hot = focus.is_some_and(|id| id == from || id == to);
-                    let alpha = if focus.is_none() { 42 } else if hot { 200 } else { 14 };
-                    let color = Color32::from_rgba_unmultiplied(186, 190, 196, alpha);
-                    let start = origin + a.rect.center_bottom().to_vec2();
-                    let end = origin + b.rect.center_top().to_vec2();
-                    stroke_curve(&painter, start, end, color);
-                }
-                for node in &placed {
-                    let module = crate::module_map::module(node.id).expect("node");
-                    let screen = shift(node.rect, origin);
-                    let hot = focus.is_some_and(|id| id == node.id);
-                    let selected_node = selected == Some(node.id);
-                    let linked = focus.is_some_and(|id| {
-                        id == node.id
-                            || edge_list.iter().any(|(from, to)| {
-                                (*from == id && *to == node.id) || (*to == id && *from == node.id)
-                            })
-                    });
-                    let faded = focus.is_some() && !linked && !hot;
-                    let fill = if faded { CANVAS } else { RAISED };
-                    let stroke_color = if selected_node || hot { BORDER_STRONG } else { BORDER };
-                    painter.rect_filled(screen, RADIUS, fill);
-                    painter.rect_stroke(screen, RADIUS, Stroke::new(1.0, stroke_color), egui::StrokeKind::Inside);
-                    let ring_center = pos2(screen.left() + 16.0, screen.center().y);
-                    paint_ring(&painter, ring_center, module.status, faded);
-                    let name_color = if faded { DIM } else { TEXT };
-                    painter.text(
-                        pos2(screen.left() + 30.0, screen.center().y),
-                        Align2::LEFT_CENTER,
-                        module.name,
-                        egui::FontId::proportional(13.0),
-                        name_color,
-                    );
-                }
-                legend(&painter, origin + vec2(12.0, height - 28.0));
-            });
-    });
-}
-
-fn layout(width: f32) -> (Vec<Placed>, Vec<Band>, f32) {
-    let node_w = 150.0;
-    let node_h = 40.0;
-    let gap_x = 8.0;
-    let gap_y = 8.0;
-    let pad = 12.0;
-    let label_h = 24.0;
-    let usable = (width - pad * 2.0).max(node_w);
-    let cols = ((usable + gap_x) / (node_w + gap_x)).floor().max(1.0) as usize;
-    let mut y = 4.0;
-    let mut placed = Vec::new();
-    let mut bands = Vec::new();
-    for layer in Layer::top_to_bottom() {
-        let band_top = y;
-        y += label_h;
-        let nodes: Vec<_> = modules()
-            .iter()
-            .filter(|module| module.layer == layer)
-            .collect();
-        for (index, module) in nodes.iter().enumerate() {
-            let col = index % cols;
-            let row = index / cols;
-            let x = pad + col as f32 * (node_w + gap_x);
-            let ny = y + row as f32 * (node_h + gap_y);
-            placed.push(Placed {
-                id: module.id,
-                rect: Rect::from_min_size(pos2(x, ny), vec2(node_w, node_h)),
-            });
-        }
-        let rows = nodes.len().div_ceil(cols).max(1);
-        y += rows as f32 * (node_h + gap_y) + 8.0;
-        bands.push(Band {
-            layer,
-            rect: Rect::from_min_max(pos2(0.0, band_top), pos2(width, y)),
-        });
-    }
-    let height = y + 36.0;
-    (placed, bands, height)
-}
-
-fn shift(rect: Rect, origin: Pos2) -> Rect {
-    rect.translate(origin.to_vec2())
-}
-
-fn stroke_curve(painter: &egui::Painter, start: Pos2, end: Pos2, color: Color32) {
-    let dy = (end.y - start.y).abs().max(24.0) * 0.45;
-    let c1 = if end.y >= start.y {
-        pos2(start.x, start.y + dy)
-    } else {
-        pos2(start.x, start.y - dy)
-    };
-    let c2 = if end.y >= start.y {
-        pos2(end.x, end.y - dy)
-    } else {
-        pos2(end.x, end.y + dy)
-    };
-    let steps = 16;
-    let mut prev = start;
-    for step in 1..=steps {
-        let t = step as f32 / steps as f32;
-        let next = cubic(start, c1, c2, end, t);
-        painter.line_segment([prev, next], Stroke::new(1.0, color));
-        prev = next;
-    }
-}
-
-fn cubic(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
-    let u = 1.0 - t;
-    let b0 = u * u * u;
-    let b1 = 3.0 * u * u * t;
-    let b2 = 3.0 * u * t * t;
-    let b3 = t * t * t;
-    pos2(
-        b0 * p0.x + b1 * p1.x + b2 * p2.x + b3 * p3.x,
-        b0 * p0.y + b1 * p1.y + b2 * p2.y + b3 * p3.y,
-    )
-}
-
-fn paint_ring(painter: &egui::Painter, center: Pos2, progress: Progress, faded: bool) {
-    let track = if faded {
-        Color32::from_rgb(42, 44, 48)
-    } else {
-        Color32::from_rgb(72, 76, 82)
-    };
-    painter.circle_stroke(center, 7.0, Stroke::new(1.5, track));
-    let color = match progress {
-        Progress::NotStarted => return,
-        Progress::Stub => {
-            if faded {
-                Color32::from_rgb(92, 78, 56)
-            } else {
-                STUB
-            }
-        }
-        Progress::V1 => {
-            if faded {
-                Color32::from_rgb(70, 74, 78)
-            } else {
-                RING_V1
-            }
-        }
-    };
-    let sweep = match progress {
-        Progress::Stub => 3.4,
-        Progress::V1 => std::f32::consts::TAU,
-        Progress::NotStarted => 0.0,
-    };
-    stroke_arc(
-        painter,
-        center,
-        7.0,
-        -std::f32::consts::FRAC_PI_2,
-        sweep,
-        Stroke::new(1.5, color),
-    );
-}
-
-fn stroke_arc(
-    painter: &egui::Painter,
-    center: Pos2,
-    radius: f32,
-    start: f32,
-    sweep: f32,
-    stroke: Stroke,
-) {
-    let steps = 20;
-    let mut prev = center + Vec2::new(radius * start.cos(), radius * start.sin());
-    for step in 1..=steps {
-        let t = start + sweep * (step as f32 / steps as f32);
-        let next = center + Vec2::new(radius * t.cos(), radius * t.sin());
-        painter.line_segment([prev, next], stroke);
-        prev = next;
-    }
-}
-
-fn legend(painter: &egui::Painter, origin: Pos2) {
-    painter.text(
-        origin,
-        Align2::LEFT_CENTER,
-        "Not started",
-        egui::FontId::proportional(12.0),
-        MUTED,
-    );
-    paint_ring(
-        painter,
-        origin + vec2(92.0, 0.0),
-        Progress::NotStarted,
-        false,
-    );
-    painter.text(
-        origin + vec2(112.0, 0.0),
-        Align2::LEFT_CENTER,
-        "Stub",
-        egui::FontId::proportional(12.0),
-        MUTED,
-    );
-    paint_ring(painter, origin + vec2(156.0, 0.0), Progress::Stub, false);
-    painter.text(
-        origin + vec2(176.0, 0.0),
-        Align2::LEFT_CENTER,
-        "v1",
-        egui::FontId::proportional(12.0),
-        MUTED,
-    );
-    paint_ring(painter, origin + vec2(204.0, 0.0), Progress::V1, false);
-}
-
-fn detail(ui: &mut egui::Ui, studio: &mut Studio) {
-    if pane_header_bar(ui, "Detail", "", Some("Hide detail (Ctrl+J)")) {
-        studio.toggle_right();
-    }
-    let area = content_rect(ui);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let Some(id) = studio.selected_module.as_deref() else {
-                    empty_state(
-                        ui,
-                        "No module selected",
-                        "Click a module. Esc closes the map. The ring is the work in this tree, not the maturity a later phase still plans.",
-                    );
-                    return;
-                };
-                let Some(module) = crate::module_map::module(id) else {
-                    return;
-                };
-                ui.label(RichText::new(module.name).strong().size(16.0).color(TEXT));
-                ui.label(
-                    RichText::new(module.crate_name)
-                        .size(12.0)
-                        .color(MUTED)
-                        .monospace(),
-                );
-                ui.add_space(PAD);
-                ui.label(RichText::new(module.summary).size(14.0).color(TEXT));
-                ui.add_space(12.0);
-                row(ui, "Layer", module.layer.label());
-                row(ui, "Progress", module.status.label());
-                let plan = module
-                    .phase1_plan
-                    .map(Progress::label)
-                    .unwrap_or("Not in this phase");
-                row(ui, "Phase 1 plan", plan);
-                if let Some(note) = module.depends_note {
-                    ui.add_space(PAD);
-                    ui.label(RichText::new(note).size(12.0).color(MUTED));
-                }
-                ui.add_space(12.0);
-                caption(ui, "Depends on");
-                let deps = depends_on(id);
-                if deps.is_empty() {
-                    ui.label(
-                        RichText::new("Nothing. This sits on the bottom of the graph.")
-                            .size(14.0)
-                            .color(TEXT),
-                    );
-                } else {
-                    for dep in deps {
-                        dep_line(ui, dep);
-                    }
-                }
-                ui.add_space(PAD);
-                caption(ui, "Depended on by");
-                let users = depended_on_by(id);
-                if users.is_empty() {
-                    ui.label(
-                        RichText::new("Nothing in the map uses this yet.")
-                            .size(14.0)
-                            .color(TEXT),
-                    );
-                } else {
-                    for dep in users {
-                        dep_line(ui, dep);
-                    }
-                }
-            });
-    });
-}
-
-fn row(ui: &mut egui::Ui, label: &str, value: &str) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(12.0).color(MUTED));
-        ui.label(RichText::new(value).size(14.0).color(TEXT));
-    });
-}
-
-fn dep_line(ui: &mut egui::Ui, module: &Module) {
-    ui.horizontal(|ui| {
-        let color = match module.status {
-            Progress::NotStarted => DIM,
-            Progress::Stub => STUB,
-            Progress::V1 => RING_V1,
-        };
-        let (rect, _) = ui.allocate_exact_size(vec2(14.0, 22.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 3.5, color);
-        ui.label(RichText::new(module.name).size(14.0).color(TEXT));
-        ui.label(RichText::new(module.status.label()).size(12.0).color(MUTED));
-    });
 }
