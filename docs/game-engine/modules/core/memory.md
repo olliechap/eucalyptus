@@ -22,9 +22,10 @@
 
 ## Implementation status
 
-**Done.** `Arena`, `Pool`, tagged budgets, `FrameArena`, and `CountingAllocator` (opt-in `GlobalAlloc`; this crate does not install it).
+**Done.** `Arena` with a fixed capacity: `alloc` takes `&self` and aligns the address, not the offset, so many allocations can be live at once and over-aligned types are safe. `Pool`, tagged budgets that also work before `MemorySystem::init`, `FrameArena`, and `CountingAllocator` (opt-in `GlobalAlloc`; this crate does not install it).
 
 **Still to do.** Virtual-memory commits and the rest of this spec.
+
 
 ## Purpose and scope
 

@@ -24,7 +24,7 @@
 
 **Done.** Actions, contexts, rebinding, recording, replay, gamepad buttons, an axis curve, and a haptic queue.
 
-**Still to do.** Bit-packed frames, aim assist, and a real haptic device.
+**Still to do.** The kernel plugin that samples devices each frame, axis actions, bit-packed frames, aim assist, and a real haptic device.
 
 ## Purpose and scope
 

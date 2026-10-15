@@ -1,6 +1,7 @@
 //! Archetype tables and sparse sets.
 //!
-//! Table components live in 16 KiB SoA chunks. Each chunk allocation is 64-byte aligned.
+//! Table components live in 16 KiB SoA chunks. Each chunk is a `Vec<T>`, so its alignment is
+//! `T`'s own; 64-byte chunk alignment needs an aligned allocator from `mer_memory`.
 //! Sparse components stay on a dense/sparse index and do not move an entity between tables.
 
 use std::any::{Any, TypeId};
@@ -9,26 +10,19 @@ use super::Entity;
 
 pub(crate) const SPARSE_EMPTY: u32 = u32::MAX;
 
+/// Rows per 16 KiB chunk. Zero-sized types get 1024 rows per chunk.
 pub(crate) fn chunk_capacity<T>() -> usize {
-    let size = std::mem::size_of::<T>();
-    if size == 0 {
-        1024
-    } else {
-        (16 * 1024 / size).max(1)
-    }
+    (16 * 1024usize)
+        .checked_div(std::mem::size_of::<T>())
+        .map_or(1024, |rows| rows.max(1))
 }
 
-pub(crate) fn chunk_alignment() -> usize {
-    std::mem::align_of::<AlignedChunk<u8>>()
-}
-
-#[repr(align(64))]
-struct AlignedChunk<T> {
+struct Chunk<T> {
     items: Vec<T>,
 }
 
 pub(crate) struct TypedCol<T> {
-    chunks: Vec<AlignedChunk<T>>,
+    chunks: Vec<Chunk<T>>,
     cap: usize,
     len: usize,
 }
@@ -53,8 +47,8 @@ impl<T> TypedCol<T> {
     }
 
     fn push(&mut self, value: T) {
-        if self.len % self.cap == 0 {
-            self.chunks.push(AlignedChunk {
+        if self.len.is_multiple_of(self.cap) {
+            self.chunks.push(Chunk {
                 items: Vec::with_capacity(self.cap),
             });
         }

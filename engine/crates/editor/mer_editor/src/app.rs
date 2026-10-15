@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use mer_editor::{show, Studio};
-use mer_platform::studio_window_attributes;
+use mer_editor::{show, studio_window, Studio};
+use mer_platform::window_attributes;
 use mer_rhi::{ClearColor, Gpu};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
@@ -36,7 +36,7 @@ impl ApplicationHandler for EditorLoop {
         if self.window.is_some() {
             return;
         }
-        let window = match event_loop.create_window(studio_window_attributes()) {
+        let window = match event_loop.create_window(window_attributes(&studio_window())) {
             Ok(window) => Arc::new(window),
             Err(err) => {
                 eprintln!("mer_editor: could not open a window: {err}");

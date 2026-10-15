@@ -40,7 +40,7 @@ pub fn glow(pixels: &mut [u8], width: u32, height: u32, radius: i32) {
 
 pub fn tonemap(pixels: &mut [u8], exposure: f32) {
     let exposure = exposure.max(0.0);
-    for chunk in pixels.chunks_exact_mut(4) {
+    for chunk in pixels.as_chunks_mut::<4>().0 {
         for channel in &mut chunk[..3] {
             let x = (*channel as f32 / 255.0) * exposure;
             let mapped = x / (1.0 + x);
@@ -51,7 +51,7 @@ pub fn tonemap(pixels: &mut [u8], exposure: f32) {
 
 pub fn grade(pixels: &mut [u8], lift: f32, gamma: f32, gain: f32) {
     let gamma = gamma.max(0.01);
-    for chunk in pixels.chunks_exact_mut(4) {
+    for chunk in pixels.as_chunks_mut::<4>().0 {
         for channel in &mut chunk[..3] {
             let mut x = *channel as f32 / 255.0;
             x = (x + lift).clamp(0.0, 1.0);

@@ -333,7 +333,7 @@ pub struct GameSettings {
 
 impl GameSettings {
     pub(crate) fn studio() -> Self {
-        let window = mer_platform::studio_window();
+        let window = crate::studio_window();
         Self {
             pin: "Not pinned".into(),
             width: window.width,

@@ -22,9 +22,10 @@
 
 ## Implementation status
 
-**Done.** `derive_reflect!`, RON, a binary `Value` codec, cvars, and JSON Schema export.
+**Done.** `derive_reflect!`, RON, a binary `Value` codec that rejects hostile input (bounded nesting, bounded preallocation), typed cvars (a cvar keeps the type it was first set with), and JSON Schema export built with `serde_json`.
 
 **Still to do.** A proc-macro derive, migrations, and the rest of this spec.
+
 
 ## Purpose and scope
 

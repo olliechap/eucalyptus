@@ -23,9 +23,10 @@
 
 ## Implementation status
 
-**Done.** Window description, keyboard, mouse, gamepad events, a timer, and dynamic libraries.
+**Done.** Window description and winit attributes, keyboard, mouse, and gamepad events, a timer, and dynamic libraries. Apps own their window settings. Nothing studio-specific lives here.
 
 **Still to do.** Raw input devices, file dialogs, and the rest of this spec.
+
 
 ## Purpose and scope
 

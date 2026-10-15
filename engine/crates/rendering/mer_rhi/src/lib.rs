@@ -70,16 +70,6 @@ impl Gpu {
     where
         W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
     {
-        let _layer = (
-            mer_kernel::TaskPriority::Normal,
-            mer_memory::MemTag::Tools,
-            mer_math::Vec3::ZERO,
-            mer_platform::studio_window().title,
-            mer_reflect::reflect_tag(),
-        );
-        let metrics = mer_diagnostics::Metrics::new();
-        metrics.inc("mer.rhi.devices", 1);
-
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance
             .create_surface(window)
@@ -191,6 +181,18 @@ impl Gpu {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            // Minimised, hidden, or mid-resize: skip this frame. Textures are already uploaded.
+            skipped @ (wgpu::CurrentSurfaceTexture::Timeout
+            | wgpu::CurrentSurfaceTexture::Occluded
+            | wgpu::CurrentSurfaceTexture::Outdated) => {
+                if matches!(skipped, wgpu::CurrentSurfaceTexture::Outdated) {
+                    self.surface.configure(&self.device, &self.config);
+                }
+                for id in &free {
+                    self.renderer.free_texture(id);
+                }
+                return Ok(());
+            }
             other => return Err(RhiError::Surface(format!("swapchain: {other:?}"))),
         };
         let view = frame

@@ -1,62 +1,85 @@
-# Meridian engine (Milestone 1)
+# Eucalyptus engine
 
-| | |
-|---|---|
-| Created | 2026-10-14 |
-| Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
-| Review date | — |
-| Reviewed by | — |
-| Status | Milestone 1 skeleton |
+The engine workspace. Crates use the `mer_` prefix from the design codename, Meridian. Games
+extend the engine through plugins, components, and editor panels. They do not fork these crates.
 
-The public name of this engine is Eucalyptus. This tree is the skeleton: foundation crates, a `wgpu` clear, and the studio window. Design notes in `docs/game-engine/` still say Meridian. Crate names stay `mer_*`. Games extend the engine through plugins, components, and editor panels. They do not fork these crates.
+The design lives in [`docs/game-engine/`](../docs/game-engine/README.md). Each module spec there
+has an **Implementation status** that says what this tree has built and what is still to do.
 
-The Two-Up plugin is `games/two-up`. It loads and does nothing else. The game is not written yet: no ring, no coins, no art, and no rules. The design is `docs/game-engine/roadmap/phase-1-two-up.md`.
+## Build and check
 
-## Build and run
-
-From this directory, with Rust 1.99 (see `rust-toolchain.toml`). Build artifacts go to `target/`:
+From this directory, with Rust 1.99 (`rust-toolchain.toml` selects it). These are the CI checks:
 
 ```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --exclude mer_editor --all-targets -- -D warnings
 cargo test
-cargo build
-cargo run -p mer_editor
 cargo run -p xtask -- check-deps
 ```
 
-`cargo run -p mer_editor` opens the studio. The frame clears to a night color, then draws the shell.
+`cargo run -p mer_editor` opens the studio. `cargo test -p two_up` checks that the empty Two-Up
+plugin loads; the game itself is not written yet (see
+[phase 1](../docs/game-engine/roadmap/phase-1-two-up.md)).
 
-## What the window does
+`xtask check-deps` enforces the layer rules: a crate depends only on lower layers or on a
+same-layer peer listed in `xtask/src/layers.rs`, and every `mer_*` crate must have a layer there.
 
-- Left sidebar: Project, Log, Problems. It tucks with the sidebar button area or with Ctrl+B / Cmd+B.
-- An info button at the bottom of the sidebar opens the module map. Esc or the info button closes it.
-- Middle intent pane: Ask or Task, a text field, and the latest stub reply (intake, recorded plan, sandbox note, approval line).
-- Right results pane: a log of prompts and stub replies.
-- The agent loop does not call a model and does not use the network.
+## Layout
+
+```text
+engine/
+├── crates/<group>/<crate>/   one crate per module, grouped like docs/game-engine/modules/
+├── games/two-up/             the first game (a plugin crate)
+├── content/                  engine sample content (meshes/box.gltf)
+└── xtask/                    workspace checks
+```
 
 ## Crates
 
-| Crate | Layer | In this tree |
+What each crate does today. L0 is the foundation; L6 is tooling that never ships in a game.
+
+| Crate | Layer | Today |
 |---|---|---|
-| `mer_math` | L0 | Vectors, transforms, AABBs, world positions, PCG streams |
-| `mer_memory` | L0 | Tags, bump arena, pool, budget report |
-| `mer_platform` | L0 | Window description, keys, timer, dynamic library loader |
-| `mer_reflect` | L0 | RON, cvars, a small JSON Schema export |
-| `mer_kernel` | L0 | Job pool, 120 Hz tick clock, plugins, frame step |
-| `mer_diagnostics` | L0 | Tracing init, counters, budget check, debug lines, crash note |
-| `mer_ecs` | L0 | Generational entities, columns, resources, a schedule |
-| `mer_asset_db` | L1 | `AssetId` assignment and lookup by path |
-| `mer_io` | L1 | Synchronous `Vfs` reads |
-| `mer_asset_pipeline` | L1 | PNG, WAV, and RON load |
-| `mer_rhi` | L2 | `wgpu` device, swapchain clear, egui overlay, optional sprite pass |
-| `mer_audio` | L2 | Mixer, buses, PCM playback into a buffer |
-| `mer_input` | L2 | Actions, contexts, rebinding, event replay |
-| `mer_renderer` | L3 | 2D camera and sprite batch |
-| `mer_ui` | L4 | Text, buttons, vertical layout |
-| `mer_agents` | L6 | Stub intake, planner record, sandbox note, approval line |
-| `mer_editor` | L6 | Studio window |
+| `mer_math` | L0 | Vectors, quaternions, transforms, AABBs, `f64` world positions, PCG streams |
+| `mer_memory` | L0 | Memory tags, a bump arena, generational pools, tag budgets, a counting allocator |
+| `mer_platform` | L0 | Window description, keyboard, mouse and gamepad events, a timer, dynamic libraries |
+| `mer_reflect` | L0 | RON, typed cvars, JSON Schema export, a `Value` tree with a hardened binary codec |
+| `mer_kernel` | L0 | Priority job pool, fixed tick clock, plugins, frame loop with phase callbacks |
+| `mer_diagnostics` | L0 | Tracing, metrics, histograms, budget monitors, checks, Tracy spans, crash notes |
+| `mer_ecs` | L0 | Archetype ECS: entities, tables, sparse sets, schedules, events, snapshots |
+| `mer_asset_db` | L1 | Stable asset ids and lookup by path |
+| `mer_io` | L1 | Virtual file system, async reads, `.mpak` packages, residency, read priority |
+| `mer_asset_pipeline` | L1 | PNG, WAV, RON, and glTF mesh import, atlas packing, hot reload, a derived cache |
+| `mer_rhi` | L2 | `wgpu` device and swapchain, egui overlay, a sprite pass, headless resources |
+| `mer_audio` | L2 | Mixer, buses, PCM playback into a buffer, spatial gains (no output device) |
+| `mer_input` | L2 | Actions, contexts, rebinding, recording and replay |
+| `mer_physics` | L2 | Planar and 3D bodies, a capsule move, scene queries |
+| `mer_renderer` | L3 | 2D camera and sprite batch, a CPU mesh view with one light |
+| `mer_materials` | L3 | Sprite WGSL, shader reload, a small material graph, a PSO key cache |
+| `mer_post` | L3 | CPU glow, tonemap, grade, and history blend |
+| `mer_vfx` | L3 | CPU 2D particles |
+| `mer_geometry` | L3 | Instances, frustum tests, a CPU depth-pyramid reject, discrete LODs |
+| `mer_char_render` | L3 | Linear-blend skinning for one point |
+| `mer_lighting` | L3 | CPU light clustering, cascade splits, an occlusion factor |
+| `mer_env_render` | L3 | Analytic sky colour, height fog, wind |
+| `mer_animation` | L3 | Clips, a blend, a state machine, a foot-reach clamp |
+| `mer_nav` | L3 | A triangle navmesh: containment, nearest point, vertex paths |
+| `mer_behavior` | L3 | A crowd score |
+| `mer_ui` | L4 | Text, buttons, a vertical layout |
+| `mer_gameplay` | L4 | Game mode, movement modes, checkpoints, a save blob |
+| `mer_script` | L4 | Gameplay dylib hot reload that keeps the ECS snapshot, visual-script gates |
+| `mer_narrative` | L4 | A timed camera beat |
+| `mer_telemetry` | L5 | A local crash report (nothing is uploaded) |
+| `mer_build` | L5 | The names of the checks the workspace runs |
+| `mer_agents` | L6 | Agent task records: intake, plan, sandbox, approval (no model call) |
+| `mer_engine_mcp` | L6 | Headless engine session for agents |
+| `mer_knowledge` | L6 | Spec excerpts and a symbol index |
+| `mer_verify` | L6 | Golden bytes, a perf gate, replay comparison, a traversal cursor |
+| `mer_genai` | L6 | A review queue for generated source |
+| `mer_editor` | L6 | The studio app |
+| `mer_editor_world` | L6 | Snapping, placement, an outliner, prefabs, the viewport camera and light |
+| `mer_editor_graph` | L6 | One node-graph document for materials, animation, and visual scripts |
+| `mer_collab` | L6 | Git status parsing, file locks, review notes |
 
-Phase 1 and phase 2 add plugin-callable crates beside those: `mer_materials`, `mer_post`, `mer_vfx`, `mer_geometry`, `mer_char_render`, `mer_lighting`, `mer_env_render`, `mer_physics`, `mer_animation`, `mer_gameplay`, `mer_script`, `mer_narrative`, `mer_nav`, `mer_behavior`, `mer_engine_mcp`, `mer_knowledge`, `mer_verify`, `mer_genai`, `mer_telemetry`, `mer_build`, `mer_collab`, `mer_editor_world`, and `mer_editor_graph`. What each one actually does is the implementation status in its module doc. `mer_package` is not started. Three-OS signed archives and PC store packages are not built.
-
-Each module doc under `docs/game-engine/modules/` has an implementation status. The ring, netcode, the crane, and the city are not started.
+Not started: world partition, terrain, procedural generation, time and weather, vehicles,
+destruction, population, networking, player settings, and packaging.

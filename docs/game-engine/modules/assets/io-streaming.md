@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** Synchronous `Vfs` reads, `read_async`, `order_reads` (higher priority first, ties keep order), uncompressed `.mpak` packages, and a residency budget.
+**Done.** Synchronous `Vfs` reads, `read_async`, `order_reads` (higher priority first, ties keep order), uncompressed `.mpak` packages (a hostile entry count errors without over-allocating), and a residency budget.
 
 **Still to do.** Compression, deadlines, and GPU decompression. zstd and the DirectStorage SDK are not dependencies. Their licences are not chosen.
 

@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** A `wgpu` device that requests the adapter's limits, at least `Limits::default()` when the adapter allows them, instead of the downlevel 2048 texture cap. Swapchain width and height are clamped to `max_texture_dimension_2d` (minimum 1) on create and on resize. Low-latency present when the surface allows it, the sprite pass, and headless buffer, texture, and pipeline creation.
+**Done.** A `wgpu` device that requests the adapter's limits, at least `Limits::default()` when the adapter allows them, instead of the downlevel 2048 texture cap. Swapchain width and height are clamped to `max_texture_dimension_2d` (minimum 1) on create and on resize. Low-latency present when the surface allows it, the sprite pass, and headless buffer, texture, and pipeline creation. A minimised, hidden, or outdated swapchain skips the frame, and an outdated one is reconfigured, instead of returning an error.
 
 **Still to do.** Multiple backends and the rest of this spec. A downlevel adapter still cannot show a surface larger than its texture limit; the size is clamped instead of panicking.
 

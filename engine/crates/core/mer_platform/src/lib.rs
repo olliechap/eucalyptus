@@ -1,12 +1,11 @@
 //! Milestone 1 slice of `mer_platform`: window description, keyboard names, a timer, and dynamic libraries.
 //!
-//! The studio event loop lives in `mer_editor` because winit 0.30 creates the window inside
-//! the application handler. The size and title still come from [`studio_window`].
+//! Event loops live in the apps because winit 0.30 creates windows inside the application
+//! handler. Apps describe their window with [`WindowDesc`] and build it with
+//! [`window_attributes`].
 
 use std::path::Path;
 use std::time::Instant;
-
-use mer_memory::MemTag;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowDesc {
@@ -15,19 +14,10 @@ pub struct WindowDesc {
     pub height: u32,
 }
 
-pub fn studio_window() -> WindowDesc {
-    WindowDesc {
-        title: "Eucalyptus".to_string(),
-        width: 1280,
-        height: 800,
-    }
-}
-
-/// winit attributes for [`studio_window`]. This is the only place the editor should build them.
-pub fn studio_window_attributes() -> winit::window::WindowAttributes {
-    let desc = studio_window();
+/// winit attributes for a window. Sizes are logical pixels.
+pub fn window_attributes(desc: &WindowDesc) -> winit::window::WindowAttributes {
     winit::window::Window::default_attributes()
-        .with_title(desc.title)
+        .with_title(desc.title.clone())
         .with_inner_size(winit::dpi::LogicalSize::new(desc.width, desc.height))
 }
 
@@ -127,16 +117,6 @@ pub enum InputEvent {
     },
 }
 
-pub fn is_sidebar_toggle(event: &InputEvent) -> bool {
-    matches!(
-        event,
-        InputEvent::KeyDown {
-            key: KeyCode::B,
-            mods: Modifiers { ctrl: true, .. }
-        }
-    )
-}
-
 pub struct Timer {
     start: Instant,
 }
@@ -200,36 +180,20 @@ impl DynLib {
     }
 }
 
-pub fn platform_tag() -> MemTag {
-    MemTag::Platform
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn studio_window_is_a_desktop_size() {
-        let window = studio_window();
-        assert_eq!(window.title, "Eucalyptus");
-        assert!(window.width >= 960);
-        assert!(window.height >= 600);
-        let attrs = studio_window_attributes();
-        assert_eq!(attrs.title, "Eucalyptus");
-    }
-
-    #[test]
-    fn sidebar_toggle_is_ctrl_b() {
-        let event = InputEvent::KeyDown {
-            key: KeyCode::from_name("B"),
-            mods: Modifiers {
-                ctrl: true,
-                shift: false,
-                alt: false,
-            },
+    fn window_attributes_carry_the_title() {
+        let desc = WindowDesc {
+            title: "Eucalyptus".into(),
+            width: 1280,
+            height: 800,
         };
-        assert!(is_sidebar_toggle(&event));
-        assert!(!is_sidebar_toggle(&InputEvent::KeyUp { key: KeyCode::B }));
+        assert_eq!(window_attributes(&desc).title, "Eucalyptus");
+        assert_eq!(KeyCode::from_name("b"), KeyCode::B);
+        assert_eq!(KeyCode::from_name("F13"), KeyCode::Unknown);
     }
 
     #[test]
@@ -284,6 +248,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn libm_exposes_cos() {
         let lib = DynLib::open("libm.so.6").expect("libm");
         assert!(lib.contains(b"cos"));

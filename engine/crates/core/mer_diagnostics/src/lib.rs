@@ -313,11 +313,6 @@ pub fn write_crash_report(
     std::fs::write(path, body)
 }
 
-/// Names a kernel job the way diagnostics expects, without this crate depending upward.
-pub fn job_span_name(desc: &mer_kernel::JobDesc) -> &'static str {
-    desc.name
-}
-
 /// Copy a crash tail into `dst` with no allocation.
 /// The copy stops at 32 KiB, which is the tail cap.
 pub fn copy_crash_tail(src: &[u8], dst: &mut [u8]) -> usize {
@@ -333,6 +328,7 @@ struct TraceEvent {
 }
 
 pub struct ProfilerHooks {
+    start: std::time::Instant,
     events: Vec<TraceEvent>,
     tracy_names: Vec<&'static str>,
 }
@@ -341,9 +337,14 @@ impl ProfilerHooks {
     pub fn new() -> Self {
         let _client = tracy_client::Client::start();
         Self {
+            start: std::time::Instant::now(),
             events: Vec::new(),
             tracy_names: Vec::new(),
         }
+    }
+
+    fn micros(&self) -> u128 {
+        self.start.elapsed().as_micros()
     }
 
     pub fn job(&mut self, name: &'static str, work: impl FnOnce()) {
@@ -355,16 +356,18 @@ impl ProfilerHooks {
             0,
         );
         self.tracy_names.push(name);
+        let ts_us = self.micros();
         self.events.push(TraceEvent {
             name,
             phase: "B",
-            ts_us: micros(),
+            ts_us,
         });
         work();
+        let ts_us = self.micros();
         self.events.push(TraceEvent {
             name,
             phase: "E",
-            ts_us: micros(),
+            ts_us,
         });
         drop(span);
     }
@@ -400,13 +403,6 @@ impl Default for ProfilerHooks {
     }
 }
 
-fn micros() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_micros())
-        .unwrap_or(0)
-}
-
 pub fn frame_tax_ns(samples: u32) -> u128 {
     let mut hooks = ProfilerHooks::new();
     let start = std::time::Instant::now();
@@ -417,14 +413,28 @@ pub fn frame_tax_ns(samples: u32) -> u128 {
     start.elapsed().as_nanos() / u128::from(samples)
 }
 
-static CHECKS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+/// Failed checks kept for inspection. Older failures are dropped past this many.
+const MAX_CHECK_FAILURES: usize = 256;
+
+static CHECKS: Mutex<std::collections::VecDeque<&'static str>> =
+    Mutex::new(std::collections::VecDeque::new());
 
 pub fn record_check_failure(message: &'static str) {
-    CHECKS.lock().expect("checks").push(message);
+    let mut checks = CHECKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if checks.len() == MAX_CHECK_FAILURES {
+        checks.pop_front();
+    }
+    checks.push_back(message);
 }
 
+/// The most recent failed checks, oldest first.
 pub fn check_failures() -> Vec<&'static str> {
-    CHECKS.lock().expect("checks").clone()
+    let checks = CHECKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    checks.iter().copied().collect()
 }
 
 #[macro_export]

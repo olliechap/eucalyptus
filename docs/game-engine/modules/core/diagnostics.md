@@ -22,9 +22,10 @@
 
 ## Implementation status
 
-**Done.** Tracing init, a log ring that drops Debug before Warn, counters, gauges, histograms, `profile_scope!`, `mer_check!` / `mer_invariant!`, budget monitors including `assert_clean`, debug lines, a crash report, and a crash-tail copy with no allocation. `ProfilerHooks` names kernel jobs in `trace.json` and submits those names to the Tracy client. Tracy types stay inside this crate.
+**Done.** Tracing init, a log ring that drops Debug before Warn, counters, gauges, histograms, `profile_scope!`, `mer_check!` / `mer_invariant!` (the failure log keeps the latest 256), budget monitors including `assert_clean`, debug lines, a crash report, and a crash-tail copy with no allocation. `ProfilerHooks` writes job spans to `trace.json` with monotonic timestamps and submits the names to the Tracy client. Tracy types stay inside this crate. This crate does not depend on the kernel.
 
 **Still to do.** A Tracy GUI capture needs a connected profiler. The 0.08 ms shipping tax is not measured here. GPU spans, minidumps, and the arcade overlay are still to do.
+
 
 ## Purpose and scope
 

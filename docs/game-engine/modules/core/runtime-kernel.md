@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Jobs, a fixed `TickClock` (default 120 Hz), `App` plugins, `step_frames`, `FramePacer` (caller-supplied time), and ordered `for_each_chunk`.
+**Done.** A priority job pool: four FIFO lanes, most urgent first. `JobHandle::wait` runs queued jobs while it waits, so nested waits cannot starve the pool, and a job that panics reaches its waiter while the worker survives. A fixed `TickClock` (default 120 Hz) that produces at most eight ticks per frame and counts the ticks it drops. `App` plugins with missing-dependency and duplicate checks. A `FrameLoop` that runs phase callbacks in phase order each frame, with `Tick` callbacks once per fixed tick. `FramePacer` (caller-supplied time) and ordered `for_each_chunk`.
 
-**Still to do.** Work-stealing, pipelined frames, `#[plugin]`, `job!`, and the rest of this spec.
+**Still to do.** Work-stealing deques, a borrow-safe `scope`, `spawn_after`, async jobs, pipelined frames, the network and render phases, `#[plugin]`, `job!`, and the rest of this spec.
 
 ## Purpose and scope
 

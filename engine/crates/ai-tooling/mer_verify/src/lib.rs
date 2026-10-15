@@ -41,8 +41,12 @@ impl Traversal {
     pub fn new(points: Vec<[f32; 3]>) -> Self {
         Self { points, cursor: 0 }
     }
+}
 
-    pub fn next(&mut self) -> Option<[f32; 3]> {
+impl Iterator for Traversal {
+    type Item = [f32; 3];
+
+    fn next(&mut self) -> Option<[f32; 3]> {
         let point = self.points.get(self.cursor).copied()?;
         self.cursor += 1;
         Some(point)
