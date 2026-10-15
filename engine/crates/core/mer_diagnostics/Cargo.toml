@@ -11,6 +11,7 @@ mer_memory = { workspace = true }
 mer_math = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+tracy-client = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** `JobSystem`, fixed `TickClock` (10–240 Hz, default 120), frame phases, `EnginePlugin`, `App::add_plugin`, `step_frames`, and `step_ticks`.
+**Done.** Jobs, a fixed `TickClock` (default 120 Hz), `App` plugins, `step_frames`, `FramePacer` (caller-supplied time), and ordered `for_each_chunk`.
 
-**Still to do.** Work-stealing, pipelined frames, `#[plugin]` and `job!`, and the rest of this spec.
+**Still to do.** Work-stealing, pipelined frames, `#[plugin]`, `job!`, and the rest of this spec.
 
 ## Purpose and scope
 

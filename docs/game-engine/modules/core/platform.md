@@ -23,9 +23,9 @@
 
 ## Implementation status
 
-**Done.** `WindowDesc`, the studio window, `KeyCode` (including `Hash`), `InputEvent`, the sidebar toggle, `Timer`, and `DynLib`.
+**Done.** Window description, keyboard, mouse, gamepad events, a timer, and dynamic libraries.
 
-**Still to do.** Mouse buttons, gamepad, files, and the rest of this spec.
+**Still to do.** Raw input devices, file dialogs, and the rest of this spec.
 
 ## Purpose and scope
 

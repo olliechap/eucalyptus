@@ -1,6 +1,13 @@
 use mer_agents::{IntentKind, Orchestrator, StubTurn};
+use mer_asset_pipeline::{engine_content_dir, ImportedMesh, SourceLoader};
 use mer_diagnostics::init_tracing;
+use mer_ecs::{SystemDesc, World, WorldDesc};
+use mer_io::{DirMount, Vfs};
 use mer_kernel::{App, AppDesc, AppMode};
+
+use mer_editor_world::Viewport;
+
+use crate::session::{ContentBrowser, CvarPanel, Inspector, Launcher, PieSession, UndoStack};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarSection {
@@ -28,6 +35,18 @@ pub struct Studio {
     pub latest: Option<StubTurn>,
     pub agents: Orchestrator,
     pub kernel_ticks: u64,
+    pub launcher: Launcher,
+    pub inspector: Inspector,
+    pub cvars: CvarPanel,
+    pub pie: PieSession,
+    pub system_graph: String,
+    pub system_names: Vec<String>,
+    pub system_conflicts: Vec<String>,
+    pub content: ContentBrowser,
+    pub undo: UndoStack,
+    pub viewport: Viewport,
+    pub content_mesh: Option<ImportedMesh>,
+    ecs: World,
 }
 
 impl Studio {
@@ -40,6 +59,39 @@ impl Studio {
         })
         .expect("kernel app");
         app.step_frames(1, 1.0 / 120.0);
+        let mut ecs = World::new(WorldDesc::default());
+        ecs.add_system_with(
+            SystemDesc {
+                name: "simulate",
+                reads: &[],
+                writes: &["Visible"],
+            },
+            |_| {},
+        );
+        ecs.add_system_with(
+            SystemDesc {
+                name: "draw",
+                reads: &["Visible"],
+                writes: &[],
+            },
+            |_| {},
+        );
+        ecs.set_executor(mer_ecs::ExecutorMode::Parallel);
+        let system_names: Vec<String> = ecs.system_names().map(str::to_string).collect();
+        let system_graph = ecs.system_graph_json();
+        let system_conflicts = ecs
+            .conflicts()
+            .into_iter()
+            .map(|(left, right)| format!("{left} × {right}"))
+            .collect();
+        let mut launcher = Launcher {
+            projects: vec!["Eucalyptus".into()],
+            selected: None,
+        };
+        launcher.select(0);
+        let inspector = Inspector::default();
+        let mut cvars = CvarPanel::default();
+        cvars.set("tick.rate", "120");
         Self {
             kind: IntentKind::Ask,
             draft: String::new(),
@@ -52,7 +104,38 @@ impl Studio {
             latest: None,
             agents: Orchestrator::new(),
             kernel_ticks: app.clock().tick().0,
+            launcher,
+            inspector,
+            cvars,
+            pie: PieSession::default(),
+            system_graph,
+            system_names,
+            system_conflicts,
+            content: ContentBrowser {
+                paths: vec!["meshes/box.gltf".into()],
+                template: "Empty".into(),
+            },
+            undo: UndoStack::default(),
+            viewport: Viewport::box_preview(),
+            content_mesh: load_content_mesh(),
+            ecs,
         }
+    }
+
+    pub fn open_content(&mut self, index: usize) {
+        if let Some(path) = self.content.paths.get(index) {
+            self.undo.push(format!("open {path}"));
+        }
+    }
+
+    pub fn step_pie(&mut self) {
+        if !self.pie.running {
+            return;
+        }
+        self.ecs.run_schedule();
+        self.pie.step(1);
+        self.system_names = self.ecs.system_names().map(str::to_string).collect();
+        self.system_graph = self.ecs.system_graph_json();
     }
 
     pub fn toggle_sidebar(&mut self) {
@@ -93,6 +176,16 @@ impl Studio {
         self.latest = Some(turn);
         self.section = SidebarSection::Log;
     }
+}
+
+fn load_content_mesh() -> Option<ImportedMesh> {
+    let vfs = Vfs::new();
+    vfs.mount(Box::new(DirMount::new(engine_content_dir())), 1);
+    let mut loader = SourceLoader::new();
+    loader
+        .load_mesh(&vfs, "meshes/box.gltf")
+        .ok()
+        .map(|(_, mesh)| mesh)
 }
 
 impl Default for Studio {
@@ -142,5 +235,47 @@ mod tests {
         studio.close_map();
         assert!(!studio.map_open);
         assert!(studio.selected_module.is_none());
+    }
+
+    #[test]
+    fn project_shell_lists_launcher_inspector_cvars_and_the_system_graph() {
+        let mut studio = Studio::new();
+        assert_eq!(studio.launcher.projects, vec!["Eucalyptus".to_string()]);
+        assert_eq!(studio.launcher.selected, Some(0));
+        assert!(studio.inspector.entity_bits.is_none());
+        assert!(studio.inspector.components.is_empty());
+        assert_eq!(studio.inspector.selection_label(), "Nothing selected");
+        let mesh = studio.content_mesh.as_ref().unwrap();
+        assert_eq!(mesh.name, "box");
+        assert_eq!(mesh.positions.len(), 8);
+        assert_eq!(mesh.triangle_count(), 12);
+        assert_eq!(studio.cvars.rows, vec![("tick.rate".into(), "120".into())]);
+        assert!(!studio.pie.running);
+        assert_eq!(
+            studio.system_names,
+            vec!["simulate".to_string(), "draw".to_string()]
+        );
+        assert!(studio.system_graph.contains("simulate"));
+        assert!(studio.system_graph.contains("draw"));
+        assert_eq!(studio.system_conflicts, vec!["simulate × draw".to_string()]);
+        studio.pie.start();
+        studio.step_pie();
+        assert_eq!(studio.pie.ticks, 1);
+        assert!(studio.inspector.entity_bits.is_none());
+        studio.pie.stop();
+        studio.step_pie();
+        assert_eq!(studio.pie.ticks, 1);
+        assert_eq!(studio.content.paths, vec!["meshes/box.gltf".to_string()]);
+        assert_eq!(studio.content.template, "Empty");
+        studio.open_content(0);
+        assert_eq!(studio.undo.undo().as_deref(), Some("open meshes/box.gltf"));
+        assert_eq!(studio.viewport.placed.len(), 1);
+        assert_eq!(
+            mer_editor_world::lights_at(
+                &studio.viewport.lights,
+                studio.viewport.placed[0].position
+            ),
+            vec![0]
+        );
     }
 }

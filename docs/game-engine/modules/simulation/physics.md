@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Claude Opus 5.5 (high) |
 | Review date | — |
 | Reviewed by | — |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** Planar rigid bodies, overlap separation, raycast, overlap query, and a character move. `Scene3` steps spheres under gravity, separates them in index order, raycasts spheres, and pushes a capsule out of spheres. The same inputs stay ordered.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Joints, cooking, and rewind. Capsule `half_height` is stored and is not part of the contact.
 
 ## Purpose and scope
 

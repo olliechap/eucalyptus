@@ -13,8 +13,15 @@ use serde::Serialize;
 #[derive(Debug)]
 pub enum ReflectError {
     Ron(String),
-    Missing { name: String },
-    Type { name: String, expected: String, found: String },
+    Missing {
+        name: String,
+    },
+    Type {
+        name: String,
+        expected: String,
+        found: String,
+    },
+    Binary(String),
 }
 
 impl std::fmt::Display for ReflectError {
@@ -22,9 +29,14 @@ impl std::fmt::Display for ReflectError {
         match self {
             Self::Ron(msg) => write!(f, "ron: {msg}"),
             Self::Missing { name } => write!(f, "no cvar named {name}"),
-            Self::Type { name, expected, found } => {
+            Self::Type {
+                name,
+                expected,
+                found,
+            } => {
                 write!(f, "cvar {name} is {found}, not {expected}")
             }
+            Self::Binary(msg) => write!(f, "binary: {msg}"),
         }
     }
 }
@@ -63,12 +75,15 @@ impl CVarRegistry {
         value: &T,
     ) -> Result<(), ReflectError> {
         let ron = to_ron(value)?;
-        self.values.insert(name.into(), CVarEntry { type_name, ron });
+        self.values
+            .insert(name.into(), CVarEntry { type_name, ron });
         Ok(())
     }
 
     pub fn get<T: DeserializeOwned>(&self, name: &str) -> Result<T, ReflectError> {
-        let entry = self.values.get(name).ok_or_else(|| ReflectError::Missing { name: name.to_string() })?;
+        let entry = self.values.get(name).ok_or_else(|| ReflectError::Missing {
+            name: name.to_string(),
+        })?;
         from_ron(&entry.ron)
     }
 
@@ -114,6 +129,264 @@ pub fn json_schema(type_name: &str, fields: &[FieldSchema]) -> String {
     )
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Unit,
+    Bool(bool),
+    I32(i32),
+    F32(f32),
+    Str(String),
+    List(Vec<Value>),
+    Struct {
+        name: String,
+        fields: Vec<(String, Value)>,
+    },
+}
+
+pub trait Reflect: Sized {
+    fn type_name(&self) -> &'static str;
+    fn to_value(&self) -> Value;
+    fn from_value(value: &Value) -> Result<Self, ReflectError>;
+}
+
+impl Reflect for bool {
+    fn type_name(&self) -> &'static str {
+        "bool"
+    }
+    fn to_value(&self) -> Value {
+        Value::Bool(*self)
+    }
+    fn from_value(value: &Value) -> Result<Self, ReflectError> {
+        match value {
+            Value::Bool(v) => Ok(*v),
+            _ => Err(ReflectError::Binary("expected bool".into())),
+        }
+    }
+}
+
+impl Reflect for i32 {
+    fn type_name(&self) -> &'static str {
+        "i32"
+    }
+    fn to_value(&self) -> Value {
+        Value::I32(*self)
+    }
+    fn from_value(value: &Value) -> Result<Self, ReflectError> {
+        match value {
+            Value::I32(v) => Ok(*v),
+            _ => Err(ReflectError::Binary("expected i32".into())),
+        }
+    }
+}
+
+impl Reflect for f32 {
+    fn type_name(&self) -> &'static str {
+        "f32"
+    }
+    fn to_value(&self) -> Value {
+        Value::F32(*self)
+    }
+    fn from_value(value: &Value) -> Result<Self, ReflectError> {
+        match value {
+            Value::F32(v) => Ok(*v),
+            _ => Err(ReflectError::Binary("expected f32".into())),
+        }
+    }
+}
+
+impl Reflect for String {
+    fn type_name(&self) -> &'static str {
+        "String"
+    }
+    fn to_value(&self) -> Value {
+        Value::Str(self.clone())
+    }
+    fn from_value(value: &Value) -> Result<Self, ReflectError> {
+        match value {
+            Value::Str(v) => Ok(v.clone()),
+            _ => Err(ReflectError::Binary("expected string".into())),
+        }
+    }
+}
+
+/// Implements [`Reflect`] for a struct whose fields already implement it.
+#[macro_export]
+macro_rules! derive_reflect {
+    ($ty:ident { $($field:ident),+ $(,)? }) => {
+        impl $crate::Reflect for $ty {
+            fn type_name(&self) -> &'static str {
+                stringify!($ty)
+            }
+
+            fn to_value(&self) -> $crate::Value {
+                $crate::Value::Struct {
+                    name: stringify!($ty).to_string(),
+                    fields: vec![
+                        $(
+                            (stringify!($field).to_string(), $crate::Reflect::to_value(&self.$field))
+                        ),+
+                    ],
+                }
+            }
+
+            fn from_value(value: &$crate::Value) -> Result<Self, $crate::ReflectError> {
+                let $crate::Value::Struct { fields, .. } = value else {
+                    return Err($crate::ReflectError::Binary("expected struct".into()));
+                };
+                Ok(Self {
+                    $(
+                        $field: {
+                            let found = fields.iter().find(|(name, _)| name == stringify!($field)).ok_or_else(|| {
+                                $crate::ReflectError::Missing { name: stringify!($field).into() }
+                            })?;
+                            $crate::Reflect::from_value(&found.1)?
+                        }
+                    ),+
+                })
+            }
+        }
+    };
+}
+
+pub fn to_binary(value: &Value) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_value(&mut out, value);
+    out
+}
+
+pub fn from_binary(bytes: &[u8]) -> Result<Value, ReflectError> {
+    let (value, used) = read_value(bytes, 0)?;
+    if used != bytes.len() {
+        return Err(ReflectError::Binary("trailing bytes".into()));
+    }
+    Ok(value)
+}
+
+fn write_str(out: &mut Vec<u8>, text: &str) {
+    let bytes = text.as_bytes();
+    out.extend((bytes.len() as u32).to_le_bytes());
+    out.extend(bytes);
+}
+
+fn write_value(out: &mut Vec<u8>, value: &Value) {
+    match value {
+        Value::Unit => out.push(0),
+        Value::Bool(v) => {
+            out.push(1);
+            out.push(u8::from(*v));
+        }
+        Value::I32(v) => {
+            out.push(2);
+            out.extend(v.to_le_bytes());
+        }
+        Value::F32(v) => {
+            out.push(3);
+            out.extend(v.to_le_bytes());
+        }
+        Value::Str(text) => {
+            out.push(4);
+            write_str(out, text);
+        }
+        Value::List(items) => {
+            out.push(5);
+            out.extend((items.len() as u32).to_le_bytes());
+            for item in items {
+                write_value(out, item);
+            }
+        }
+        Value::Struct { name, fields } => {
+            out.push(6);
+            write_str(out, name);
+            out.extend((fields.len() as u32).to_le_bytes());
+            for (field, value) in fields {
+                write_str(out, field);
+                write_value(out, value);
+            }
+        }
+    }
+}
+
+fn read_u32(bytes: &[u8], at: usize) -> Result<(u32, usize), ReflectError> {
+    let end = at + 4;
+    let slice = bytes
+        .get(at..end)
+        .ok_or_else(|| ReflectError::Binary("truncated".into()))?;
+    Ok((u32::from_le_bytes(slice.try_into().expect("4")), end))
+}
+
+fn read_str(bytes: &[u8], at: usize) -> Result<(String, usize), ReflectError> {
+    let (len, at) = read_u32(bytes, at)?;
+    let end = at + len as usize;
+    let slice = bytes
+        .get(at..end)
+        .ok_or_else(|| ReflectError::Binary("truncated string".into()))?;
+    let text = std::str::from_utf8(slice).map_err(|err| ReflectError::Binary(err.to_string()))?;
+    Ok((text.to_string(), end))
+}
+
+fn read_value(bytes: &[u8], at: usize) -> Result<(Value, usize), ReflectError> {
+    let tag = *bytes
+        .get(at)
+        .ok_or_else(|| ReflectError::Binary("truncated".into()))?;
+    let at = at + 1;
+    match tag {
+        0 => Ok((Value::Unit, at)),
+        1 => {
+            let bit = *bytes
+                .get(at)
+                .ok_or_else(|| ReflectError::Binary("truncated bool".into()))?;
+            Ok((Value::Bool(bit != 0), at + 1))
+        }
+        2 => {
+            let end = at + 4;
+            let slice = bytes
+                .get(at..end)
+                .ok_or_else(|| ReflectError::Binary("truncated i32".into()))?;
+            Ok((
+                Value::I32(i32::from_le_bytes(slice.try_into().expect("4"))),
+                end,
+            ))
+        }
+        3 => {
+            let end = at + 4;
+            let slice = bytes
+                .get(at..end)
+                .ok_or_else(|| ReflectError::Binary("truncated f32".into()))?;
+            Ok((
+                Value::F32(f32::from_le_bytes(slice.try_into().expect("4"))),
+                end,
+            ))
+        }
+        4 => {
+            let (text, at) = read_str(bytes, at)?;
+            Ok((Value::Str(text), at))
+        }
+        5 => {
+            let (len, mut at) = read_u32(bytes, at)?;
+            let mut items = Vec::with_capacity(len as usize);
+            for _ in 0..len {
+                let (item, next) = read_value(bytes, at)?;
+                items.push(item);
+                at = next;
+            }
+            Ok((Value::List(items), at))
+        }
+        6 => {
+            let (name, at) = read_str(bytes, at)?;
+            let (len, mut at) = read_u32(bytes, at)?;
+            let mut fields = Vec::with_capacity(len as usize);
+            for _ in 0..len {
+                let (field, next) = read_str(bytes, at)?;
+                let (value, next) = read_value(bytes, next)?;
+                fields.push((field, value));
+                at = next;
+            }
+            Ok((Value::Struct { name, fields }, at))
+        }
+        other => Err(ReflectError::Binary(format!("unknown tag {other}"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,7 +400,10 @@ mod tests {
 
     #[test]
     fn ron_round_trip() {
-        let value = Volume { value: 0.5, muted: false };
+        let value = Volume {
+            value: 0.5,
+            muted: false,
+        };
         let text = to_ron(&value).unwrap();
         let back: Volume = from_ron(&text).unwrap();
         assert_eq!(back, value);
@@ -148,12 +424,39 @@ mod tests {
         let schema = json_schema(
             "Volume",
             &[
-                FieldSchema { name: "value", ty: "f32" },
-                FieldSchema { name: "muted", ty: "bool" },
+                FieldSchema {
+                    name: "value",
+                    ty: "f32",
+                },
+                FieldSchema {
+                    name: "muted",
+                    ty: "bool",
+                },
             ],
         );
         assert!(schema.contains("\"title\":\"Volume\""));
         assert!(schema.contains("\"value\":{\"type\":\"number\"}"));
         assert!(schema.contains("\"muted\":{\"type\":\"boolean\"}"));
+    }
+
+    struct Gain {
+        value: f32,
+        muted: bool,
+    }
+    crate::derive_reflect!(Gain { value, muted });
+
+    #[test]
+    fn reflect_and_binary_round_trip() {
+        let value = Gain {
+            value: 0.25,
+            muted: true,
+        };
+        assert_eq!(value.type_name(), "Gain");
+        let encoded = to_binary(&value.to_value());
+        let decoded = from_binary(&encoded).unwrap();
+        let back = Gain::from_value(&decoded).unwrap();
+        assert_eq!(back.value, 0.25);
+        assert!(back.muted);
+        assert!(from_binary(&[9]).is_err());
     }
 }

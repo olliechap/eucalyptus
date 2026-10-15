@@ -52,7 +52,10 @@ impl JobHandle {
 }
 
 enum Message {
-    Job { job: Box<dyn FnOnce() + Send>, done: Arc<AtomicBool> },
+    Job {
+        job: Box<dyn FnOnce() + Send>,
+        done: Arc<AtomicBool>,
+    },
     Shutdown,
 }
 
@@ -95,7 +98,10 @@ impl JobSystem {
                 completed: Arc::new(AtomicU64::new(0)),
             };
         }
-        let queue = Arc::new(JobQueue { jobs: Mutex::new(VecDeque::new()), cv: Condvar::new() });
+        let queue = Arc::new(JobQueue {
+            jobs: Mutex::new(VecDeque::new()),
+            cv: Condvar::new(),
+        });
         let completed = Arc::new(AtomicU64::new(0));
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
@@ -103,7 +109,12 @@ impl JobSystem {
             let completed = Arc::clone(&completed);
             handles.push(std::thread::spawn(move || worker_loop(queue, completed)));
         }
-        Self { queue: Some(queue), workers: handles, submitted: AtomicU64::new(0), completed }
+        Self {
+            queue: Some(queue),
+            workers: handles,
+            submitted: AtomicU64::new(0),
+            completed,
+        }
     }
 
     pub fn worker_count(&self) -> usize {
@@ -120,7 +131,10 @@ impl JobSystem {
             self.completed.fetch_add(1, Ordering::Relaxed);
             return JobHandle { done };
         }
-        self.queue.as_ref().expect("pool").push(Message::Job { job: Box::new(job), done: Arc::clone(&done) });
+        self.queue.as_ref().expect("pool").push(Message::Job {
+            job: Box::new(job),
+            done: Arc::clone(&done),
+        });
         JobHandle { done }
     }
 
@@ -129,6 +143,56 @@ impl JobSystem {
             submitted: self.submitted.load(Ordering::Relaxed),
             completed: self.completed.load(Ordering::Relaxed),
         }
+    }
+
+    /// Run `f` over owned chunks. `deterministic` keeps chunk order on the caller.
+    /// Otherwise each chunk is a job and the results are concatenated in chunk order.
+    pub fn for_each_chunk<T, R, F>(
+        &self,
+        mut items: Vec<T>,
+        chunk: usize,
+        deterministic: bool,
+        f: F,
+    ) -> Vec<R>
+    where
+        T: Send + 'static,
+        R: Send + 'static,
+        F: Fn(Vec<T>) -> Vec<R> + Send + Sync + 'static,
+    {
+        let chunk = chunk.max(1);
+        let mut parts = Vec::new();
+        while !items.is_empty() {
+            let take = chunk.min(items.len());
+            parts.push(items.drain(..take).collect::<Vec<_>>());
+        }
+        let f = Arc::new(f);
+        if deterministic || self.workers.is_empty() {
+            return parts.into_iter().flat_map(|part| f(part)).collect();
+        }
+        let mut slots_vec = Vec::with_capacity(parts.len());
+        slots_vec.resize_with(parts.len(), || None);
+        let slots = Arc::new(Mutex::new(slots_vec));
+        let mut handles = Vec::new();
+        for (index, part) in parts.into_iter().enumerate() {
+            let f = Arc::clone(&f);
+            let slots = Arc::clone(&slots);
+            handles.push(self.spawn(
+                JobDesc {
+                    name: "for_each_chunk",
+                    priority: TaskPriority::Normal,
+                    tag: MemTag::Kernel,
+                },
+                move || {
+                    let value = f(part);
+                    slots.lock().expect("chunk")[index] = Some(value);
+                },
+            ));
+        }
+        for handle in handles {
+            handle.wait();
+        }
+        let mut guard = slots.lock().expect("chunk");
+        guard.drain(..).flatten().flatten().collect()
     }
 }
 
@@ -175,7 +239,13 @@ impl TickClock {
         if !(10..=240).contains(&hz) {
             return Err(KernelError::BadTickRate(hz));
         }
-        Ok(Self { rate: hz, tick: 0, accumulator: 0.0, alpha: 0.0, time_scale: 1.0 })
+        Ok(Self {
+            rate: hz,
+            tick: 0,
+            accumulator: 0.0,
+            alpha: 0.0,
+            time_scale: 1.0,
+        })
     }
 
     pub fn tick(&self) -> Tick {
@@ -222,6 +292,44 @@ impl TickClock {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PacedFrame {
+    pub dt: f64,
+    pub sleep_secs: f64,
+}
+
+/// Variable render pacing. The caller supplies time so tests do not sleep.
+pub struct FramePacer {
+    target_dt: f64,
+    last: Option<f64>,
+}
+
+impl FramePacer {
+    pub fn new(hz: f64) -> Self {
+        let hz = if hz < 1.0 { 1.0 } else { hz };
+        Self {
+            target_dt: 1.0 / hz,
+            last: None,
+        }
+    }
+
+    pub fn target_dt(&self) -> f64 {
+        self.target_dt
+    }
+
+    pub fn pace(&mut self, now_secs: f64) -> PacedFrame {
+        let dt = match self.last {
+            Some(last) => (now_secs - last).max(0.0),
+            None => self.target_dt,
+        };
+        self.last = Some(now_secs);
+        PacedFrame {
+            dt,
+            sleep_secs: (self.target_dt - dt).max(0.0),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameTime {
     pub frame: u64,
     pub dt: f64,
@@ -249,12 +357,16 @@ pub struct FrameLoop {
 
 impl FrameLoop {
     pub fn new() -> Self {
-        Self { callbacks: Vec::new(), frame: 0 }
+        Self {
+            callbacks: Vec::new(),
+            frame: 0,
+        }
     }
 
     pub fn add_phase_callback(&mut self, phase: FramePhase, order: i32, name: &'static str) {
         self.callbacks.push((phase, order, name));
-        self.callbacks.sort_by_key(|item| (phase_ord(item.0), item.1));
+        self.callbacks
+            .sort_by_key(|item| (phase_ord(item.0), item.1));
     }
 
     pub fn frame(&self) -> u64 {
@@ -304,7 +416,11 @@ pub struct AppDesc {
 
 impl Default for AppDesc {
     fn default() -> Self {
-        Self { mode: AppMode::Headless, workers: Some(0), tick_rate: 120 }
+        Self {
+            mode: AppMode::Headless,
+            workers: Some(0),
+            tick_rate: 120,
+        }
     }
 }
 
@@ -320,7 +436,10 @@ pub struct App {
 impl App {
     pub fn new(desc: AppDesc) -> Result<Self, KernelError> {
         let workers = desc.workers.unwrap_or(0);
-        let _peers = (mer_platform::platform_tag(), mer_reflect::json_schema("Tick", &[]));
+        let _peers = (
+            mer_platform::platform_tag(),
+            mer_reflect::json_schema("Tick", &[]),
+        );
         Ok(Self {
             mode: desc.mode,
             jobs: JobSystem::new(workers),
@@ -334,7 +453,10 @@ impl App {
     pub fn add_plugin(&mut self, plugin: &dyn EnginePlugin) -> Result<(), KernelError> {
         for dep in plugin.dependencies() {
             if !self.plugins.contains(dep) {
-                return Err(KernelError::MissingPlugin { missing: dep, by: plugin.name() });
+                return Err(KernelError::MissingPlugin {
+                    missing: dep,
+                    by: plugin.name(),
+                });
             }
         }
         if self.plugins.contains(&plugin.name()) {
@@ -369,10 +491,17 @@ impl App {
         for _ in 0..n {
             self.frames.frame += 1;
             let ticks = self.clock.advance(frame_dt);
-            let frame = FrameTime { frame: self.frames.frame, dt: frame_dt };
+            let frame = FrameTime {
+                frame: self.frames.frame,
+                dt: frame_dt,
+            };
             let names: Vec<&'static str> = self.frames.callback_names().collect();
             self.phase_log.extend(names.iter().copied());
-            let _ctx = PhaseContext { frame: &frame, clock: &self.clock, ticks_this_frame: ticks };
+            let _ctx = PhaseContext {
+                frame: &frame,
+                clock: &self.clock,
+                ticks_this_frame: ticks,
+            };
             let _ = _ctx;
         }
     }
@@ -397,7 +526,10 @@ pub enum KernelError {
     #[error("plugin dependency cycle: {0:?}")]
     PluginCycle(Vec<&'static str>),
     #[error("missing plugin dependency {missing} required by {by}")]
-    MissingPlugin { missing: &'static str, by: &'static str },
+    MissingPlugin {
+        missing: &'static str,
+        by: &'static str,
+    },
 }
 
 #[cfg(test)]
@@ -413,7 +545,11 @@ mod tests {
         for _ in 0..8 {
             let counter = Arc::clone(&counter);
             handles.push(jobs.spawn(
-                JobDesc { name: "mer.kernel.test", priority: TaskPriority::Normal, tag: MemTag::Kernel },
+                JobDesc {
+                    name: "mer.kernel.test",
+                    priority: TaskPriority::Normal,
+                    tag: MemTag::Kernel,
+                },
                 move || {
                     counter.fetch_add(1, Ordering::SeqCst);
                 },
@@ -447,7 +583,8 @@ mod tests {
             self.1
         }
         fn build(&self, app: &mut App) {
-            app.frame_loop_mut().add_phase_callback(FramePhase::Tick, 0, self.0);
+            app.frame_loop_mut()
+                .add_phase_callback(FramePhase::Tick, 0, self.0);
         }
     }
 
@@ -462,5 +599,31 @@ mod tests {
         assert_eq!(app.phase_log(), &["kernel", "render"]);
         app.step_ticks(3);
         assert_eq!(app.clock().tick(), Tick(4));
+    }
+
+    #[test]
+    fn frame_pacer_reports_dt_and_slack() {
+        let mut pacer = FramePacer::new(120.0);
+        let first = pacer.pace(1.0);
+        assert!((first.dt - (1.0 / 120.0)).abs() < 1e-9);
+        assert_eq!(first.sleep_secs, 0.0);
+        let early = pacer.pace(1.0 + (1.0 / 240.0));
+        assert!(early.sleep_secs > 0.0);
+        let late = pacer.pace(1.0 + (1.0 / 240.0) + (1.0 / 60.0));
+        assert_eq!(late.sleep_secs, 0.0);
+        assert!(late.dt > pacer.target_dt());
+    }
+
+    #[test]
+    fn chunked_jobs_keep_order() {
+        let jobs = JobSystem::new(2);
+        let inline = jobs.for_each_chunk(vec![1, 2, 3, 4], 2, true, |chunk| {
+            chunk.into_iter().map(|n| n + 1).collect()
+        });
+        let parallel = jobs.for_each_chunk(vec![1, 2, 3, 4], 2, false, |chunk| {
+            chunk.into_iter().map(|n| n + 1).collect()
+        });
+        assert_eq!(inline, vec![2, 3, 4, 5]);
+        assert_eq!(parallel, inline);
     }
 }

@@ -57,4 +57,6 @@ cargo run -p xtask -- check-deps
 | `mer_agents` | L6 | Stub intake, planner record, sandbox note, approval line |
 | `mer_editor` | L6 | Studio window |
 
+Phase 1 and phase 2 add plugin-callable crates beside those: `mer_materials`, `mer_post`, `mer_vfx`, `mer_geometry`, `mer_char_render`, `mer_lighting`, `mer_env_render`, `mer_physics`, `mer_animation`, `mer_gameplay`, `mer_script`, `mer_narrative`, `mer_nav`, `mer_behavior`, `mer_engine_mcp`, `mer_knowledge`, `mer_verify`, `mer_genai`, `mer_telemetry`, `mer_build`, `mer_collab`, `mer_editor_world`, and `mer_editor_graph`. What each one actually does is the implementation status in its module doc. `mer_package` is not started. Three-OS signed archives and PC store packages are not built.
+
 Each module doc under `docs/game-engine/modules/` has an implementation status. The ring, netcode, the crane, and the city are not started.

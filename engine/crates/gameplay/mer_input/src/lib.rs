@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use mer_kernel::{App, EnginePlugin, FramePhase};
 use mer_math::Vec2;
-use mer_platform::{InputEvent, KeyCode};
+use mer_platform::{GamepadButton, InputEvent, KeyCode};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ActionId(pub u32);
@@ -85,6 +85,7 @@ impl ActionState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Control {
     Key(KeyCode),
+    Gamepad(GamepadButton),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +159,69 @@ struct KeyTrack {
     released: bool,
 }
 
+fn press<K: Eq + std::hash::Hash>(map: &mut HashMap<K, KeyTrack>, key: K, down: bool) {
+    let track = map.entry(key).or_insert(KeyTrack {
+        down: false,
+        pressed: false,
+        released: false,
+    });
+    if down {
+        if !track.down {
+            track.pressed = true;
+        }
+        track.down = true;
+    } else {
+        if track.down {
+            track.released = true;
+        }
+        track.down = false;
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AxisCurve {
+    pub deadzone: f32,
+    pub exponent: f32,
+}
+
+impl AxisCurve {
+    pub fn apply(self, raw: f32) -> f32 {
+        let sign = if raw < 0.0 { -1.0 } else { 1.0 };
+        let mag = raw.abs();
+        if mag <= self.deadzone || self.deadzone >= 1.0 {
+            return 0.0;
+        }
+        let scaled = ((mag - self.deadzone) / (1.0 - self.deadzone)).clamp(0.0, 1.0);
+        sign * scaled.powf(self.exponent.max(0.01))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HapticPulse {
+    pub low_freq: f32,
+    pub high_freq: f32,
+    pub seconds: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HapticQueue {
+    pulses: Vec<HapticPulse>,
+}
+
+impl HapticQueue {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, pulse: HapticPulse) {
+        self.pulses.push(pulse);
+    }
+
+    pub fn drain(&mut self) -> Vec<HapticPulse> {
+        std::mem::take(&mut self.pulses)
+    }
+}
+
 struct PendingRebind {
     ticket: RebindTicket,
     player: PlayerSlot,
@@ -170,6 +234,7 @@ pub struct ActionMap {
     stack: ContextStack,
     overrides: HashMap<(PlayerSlot, ActionId), Control>,
     keys: HashMap<(PlayerSlot, KeyCode), KeyTrack>,
+    pads: HashMap<(PlayerSlot, GamepadButton), KeyTrack>,
     states: HashMap<(PlayerSlot, ActionId), ActionState>,
     rebind: Option<PendingRebind>,
     captured: HashMap<RebindTicket, Control>,
@@ -187,6 +252,7 @@ impl ActionMap {
             stack: ContextStack::default(),
             overrides: HashMap::new(),
             keys: HashMap::new(),
+            pads: HashMap::new(),
             states: HashMap::new(),
             rebind: None,
             captured: HashMap::new(),
@@ -274,40 +340,36 @@ impl ActionMap {
             track.pressed = false;
             track.released = false;
         }
+        for track in self.pads.values_mut() {
+            track.pressed = false;
+            track.released = false;
+        }
         for event in events {
             match event {
                 InputEvent::KeyDown { key, .. } => {
-                    if self.capture_rebind(player, *key) {
+                    if self.capture_rebind(player, Control::Key(*key)) {
                         continue;
                     }
-                    let track = self.keys.entry((player, *key)).or_insert(KeyTrack {
-                        down: false,
-                        pressed: false,
-                        released: false,
-                    });
-                    if !track.down {
-                        track.pressed = true;
-                    }
-                    track.down = true;
+                    press(&mut self.keys, (player, *key), true);
                 }
-                InputEvent::KeyUp { key } => {
-                    let track = self.keys.entry((player, *key)).or_insert(KeyTrack {
-                        down: false,
-                        pressed: false,
-                        released: false,
-                    });
-                    if track.down {
-                        track.released = true;
+                InputEvent::KeyUp { key } => press(&mut self.keys, (player, *key), false),
+                InputEvent::GamepadDown { button } => {
+                    if self.capture_rebind(player, Control::Gamepad(*button)) {
+                        continue;
                     }
-                    track.down = false;
+                    press(&mut self.pads, (player, *button), true);
                 }
-                InputEvent::Pointer { .. } => {}
+                InputEvent::GamepadUp { button } => press(&mut self.pads, (player, *button), false),
+                InputEvent::Pointer { .. }
+                | InputEvent::MouseDown { .. }
+                | InputEvent::MouseUp { .. }
+                | InputEvent::GamepadAxis { .. } => {}
             }
         }
         self.eval(player, dt);
     }
 
-    fn capture_rebind(&mut self, player: PlayerSlot, key: KeyCode) -> bool {
+    fn capture_rebind(&mut self, player: PlayerSlot, control: Control) -> bool {
         let Some(pending) = &self.rebind else {
             return false;
         };
@@ -316,7 +378,6 @@ impl ActionMap {
         }
         let ticket = pending.ticket;
         let action = pending.action;
-        let control = Control::Key(key);
         self.overrides.insert((player, action), control.clone());
         self.captured.insert(ticket, control);
         self.rebind = None;
@@ -340,12 +401,23 @@ impl ActionMap {
                 .get(&(player, binding.action))
                 .cloned()
                 .unwrap_or(binding.control);
-            let Control::Key(key) = control;
-            let track = self.keys.get(&(player, key)).cloned().unwrap_or(KeyTrack {
-                down: false,
-                pressed: false,
-                released: false,
-            });
+            let track = match control {
+                Control::Key(key) => self.keys.get(&(player, key)).copied().unwrap_or(KeyTrack {
+                    down: false,
+                    pressed: false,
+                    released: false,
+                }),
+                Control::Gamepad(button) => {
+                    self.pads
+                        .get(&(player, button))
+                        .copied()
+                        .unwrap_or(KeyTrack {
+                            down: false,
+                            pressed: false,
+                            released: false,
+                        })
+                }
+            };
             let previous = self.state(player, binding.action);
             let state = match binding.trigger {
                 Trigger::Pressed if track.pressed => ActionState {
@@ -538,5 +610,42 @@ mod tests {
         app.add_plugin(&InputPlugin)?;
         assert_eq!(app.plugins(), &["input"]);
         Ok(())
+    }
+
+    #[test]
+    fn gamepad_binding_and_axis_curve() {
+        let mut map = ActionMap::new(&actions());
+        let action = ActionId::from_name("toss");
+        map.push_context(InputContext {
+            name: "pad",
+            priority: 0,
+            bindings: vec![Binding {
+                action,
+                control: Control::Gamepad(GamepadButton::South),
+                trigger: Trigger::Pressed,
+            }],
+        });
+        let player = PlayerSlot(0);
+        map.sample(
+            player,
+            &[InputEvent::GamepadDown {
+                button: GamepadButton::South,
+            }],
+            0.0,
+        );
+        assert!(map.pressed(player, action));
+        let curve = AxisCurve {
+            deadzone: 0.2,
+            exponent: 1.0,
+        };
+        assert_eq!(curve.apply(0.1), 0.0);
+        assert!(curve.apply(1.0) > 0.9);
+        let mut haptics = HapticQueue::new();
+        haptics.push(HapticPulse {
+            low_freq: 0.2,
+            high_freq: 0.0,
+            seconds: 0.05,
+        });
+        assert_eq!(haptics.drain().len(), 1);
     }
 }

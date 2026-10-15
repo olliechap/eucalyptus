@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** Instances, frustum culling, a CPU depth-pyramid reject, and discrete LODs.
 
-**Still to do.** This module, as specified below.
+**Still to do.** GPU occlusion and mesh shading.
 
 ## Purpose and scope
 

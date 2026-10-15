@@ -1,0 +1,90 @@
+//! CPU post: glow, tonemap, grade, and a history blend.
+//! GPU TAA and upscalers are still to do. This crate does not draw coins or a ring.
+
+#![forbid(unsafe_code)]
+
+pub fn glow(pixels: &mut [u8], width: u32, height: u32, radius: i32) {
+    if radius <= 0 || width == 0 || height == 0 {
+        return;
+    }
+    let w = width as i32;
+    let h = height as i32;
+    let src = pixels.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0u32; 3];
+            let mut count = 0u32;
+            for oy in -radius..=radius {
+                for ox in -radius..=radius {
+                    let sx = x + ox;
+                    let sy = y + oy;
+                    if sx < 0 || sy < 0 || sx >= w || sy >= h {
+                        continue;
+                    }
+                    let i = ((sy as u32 * width + sx as u32) * 4) as usize;
+                    sum[0] += src[i] as u32;
+                    sum[1] += src[i + 1] as u32;
+                    sum[2] += src[i + 2] as u32;
+                    count += 1;
+                }
+            }
+            let i = ((y as u32 * width + x as u32) * 4) as usize;
+            if count > 0 && i + 3 < pixels.len() {
+                pixels[i] = (sum[0] / count) as u8;
+                pixels[i + 1] = (sum[1] / count) as u8;
+                pixels[i + 2] = (sum[2] / count) as u8;
+            }
+        }
+    }
+}
+
+pub fn tonemap(pixels: &mut [u8], exposure: f32) {
+    let exposure = exposure.max(0.0);
+    for chunk in pixels.chunks_exact_mut(4) {
+        for channel in &mut chunk[..3] {
+            let x = (*channel as f32 / 255.0) * exposure;
+            let mapped = x / (1.0 + x);
+            *channel = (mapped.clamp(0.0, 1.0) * 255.0) as u8;
+        }
+    }
+}
+
+pub fn grade(pixels: &mut [u8], lift: f32, gamma: f32, gain: f32) {
+    let gamma = gamma.max(0.01);
+    for chunk in pixels.chunks_exact_mut(4) {
+        for channel in &mut chunk[..3] {
+            let mut x = *channel as f32 / 255.0;
+            x = (x + lift).clamp(0.0, 1.0);
+            x = x.powf(1.0 / gamma) * gain;
+            *channel = (x.clamp(0.0, 1.0) * 255.0) as u8;
+        }
+    }
+}
+
+pub fn taa_blend(current: &[u8], history: &[u8], alpha: f32) -> Vec<u8> {
+    let alpha = alpha.clamp(0.0, 1.0);
+    let n = current.len().min(history.len());
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let mixed = current[i] as f32 * alpha + history[i] as f32 * (1.0 - alpha);
+        out.push(mixed.clamp(0.0, 255.0) as u8);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glow_spreads_a_pixel_and_tonemap_compresses() {
+        let mut pixels = vec![0, 0, 0, 255, 255, 0, 0, 255];
+        glow(&mut pixels, 2, 1, 1);
+        assert!(pixels[0] > 0);
+        let mut bright = vec![255, 255, 255, 255];
+        tonemap(&mut bright, 1.0);
+        assert!(bright[0] < 255);
+        let blended = taa_blend(&[0, 0, 0, 255], &[255, 255, 255, 255], 0.5);
+        assert_eq!(blended[0], 127);
+    }
+}

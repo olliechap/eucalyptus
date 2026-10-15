@@ -17,7 +17,7 @@ pub struct WindowDesc {
 
 pub fn studio_window() -> WindowDesc {
     WindowDesc {
-        title: "Meridian Studio".to_string(),
+        title: "Eucalyptus".to_string(),
         width: 1280,
         height: 800,
     }
@@ -71,11 +71,60 @@ pub struct Modifiers {
     pub alt: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GamepadButton {
+    South,
+    East,
+    West,
+    North,
+    Start,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GamepadAxis {
+    LeftX,
+    LeftY,
+    RightX,
+    RightY,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputEvent {
-    KeyDown { key: KeyCode, mods: Modifiers },
-    KeyUp { key: KeyCode },
-    Pointer { x: i32, y: i32 },
+    KeyDown {
+        key: KeyCode,
+        mods: Modifiers,
+    },
+    KeyUp {
+        key: KeyCode,
+    },
+    Pointer {
+        x: i32,
+        y: i32,
+    },
+    MouseDown {
+        button: MouseButton,
+    },
+    MouseUp {
+        button: MouseButton,
+    },
+    GamepadDown {
+        button: GamepadButton,
+    },
+    GamepadUp {
+        button: GamepadButton,
+    },
+    /// Axis in thousandths, from -1000 to 1000. Kept as an integer so events stay comparable.
+    GamepadAxis {
+        axis: GamepadAxis,
+        thousandths: i16,
+    },
 }
 
 pub fn is_sidebar_toggle(event: &InputEvent) -> bool {
@@ -136,6 +185,19 @@ impl DynLib {
         // SAFETY: we only test for the symbol's presence and immediately drop the symbol.
         unsafe { self.lib.get::<*mut ()>(name).is_ok() }
     }
+
+    /// Calls a nullary `extern "C"` symbol that returns `u32`.
+    pub fn symbol_u32(&self, name: &[u8]) -> Result<u32, PlatformError> {
+        // SAFETY: the symbol is invoked as the declared C ABI and the result is copied out.
+        // The library stays loaded for the lifetime of `self`.
+        unsafe {
+            let symbol: libloading::Symbol<unsafe extern "C" fn() -> u32> = self
+                .lib
+                .get(name)
+                .map_err(|err| PlatformError::Load(err.to_string()))?;
+            Ok(symbol())
+        }
+    }
 }
 
 pub fn platform_tag() -> MemTag {
@@ -149,11 +211,11 @@ mod tests {
     #[test]
     fn studio_window_is_a_desktop_size() {
         let window = studio_window();
-        assert_eq!(window.title, "Meridian Studio");
+        assert_eq!(window.title, "Eucalyptus");
         assert!(window.width >= 960);
         assert!(window.height >= 600);
         let attrs = studio_window_attributes();
-        assert_eq!(attrs.title, "Meridian Studio");
+        assert_eq!(attrs.title, "Eucalyptus");
     }
 
     #[test]
@@ -168,6 +230,42 @@ mod tests {
         };
         assert!(is_sidebar_toggle(&event));
         assert!(!is_sidebar_toggle(&InputEvent::KeyUp { key: KeyCode::B }));
+    }
+
+    #[test]
+    fn mouse_and_gamepad_events_round_trip() {
+        let mouse = InputEvent::MouseDown {
+            button: MouseButton::Left,
+        };
+        let pad = InputEvent::GamepadAxis {
+            axis: GamepadAxis::LeftX,
+            thousandths: -250,
+        };
+        assert_eq!(
+            mouse,
+            InputEvent::MouseDown {
+                button: MouseButton::Left
+            }
+        );
+        assert_ne!(
+            mouse,
+            InputEvent::MouseUp {
+                button: MouseButton::Left
+            }
+        );
+        assert_eq!(
+            pad,
+            InputEvent::GamepadAxis {
+                axis: GamepadAxis::LeftX,
+                thousandths: -250
+            }
+        );
+        assert!(matches!(
+            InputEvent::GamepadDown {
+                button: GamepadButton::South
+            },
+            InputEvent::GamepadDown { .. }
+        ));
     }
 
     #[test]

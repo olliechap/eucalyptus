@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** `MemTag`, bump `Arena`, `Pool`, and a `MemorySystem` budget report.
+**Done.** `Arena`, `Pool`, tagged budgets, `FrameArena`, and `CountingAllocator` (opt-in `GlobalAlloc`; this crate does not install it).
 
-**Still to do.** The global allocator, and the rest of this spec.
+**Still to do.** Virtual-memory commits and the rest of this spec.
 
 ## Purpose and scope
 

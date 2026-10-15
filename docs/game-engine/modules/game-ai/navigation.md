@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Grok 4.7 Extra High |
 | Review date | — |
 | Reviewed by | — |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** A triangle navmesh query: point inside, nearest vertex, and `path`. A segment that stays inside the mesh is a straight line. Otherwise the path is a vertex BFS. A disconnected mesh returns empty.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Corridors, crowds, and dynamic obstacles. The studio map stays Stub.
 
 ## Purpose and scope
 

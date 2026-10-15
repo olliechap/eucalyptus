@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** Clip sampling, a blend, a state machine, and a foot-reach clamp.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Motion matching, full-body IK, and authored clips.
 
 ## Purpose and scope
 

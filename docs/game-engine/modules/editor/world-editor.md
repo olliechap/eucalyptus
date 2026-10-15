@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Grok 4.7 Extra High |
 | Review date | — |
 | Reviewed by | — |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** Snap, a gizmo axis, surface placement, an outliner list, a prefab list, `project_top` (x, z), and `lights_at` by radius. `Viewport::box_preview` places one box under one light.
 
-**Still to do.** This module, as specified below.
+**Still to do.** A lit 3D camera. The studio prints the projection as text. The module map stays Stub.
 
 ## Purpose and scope
 

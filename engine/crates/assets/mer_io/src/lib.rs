@@ -1,7 +1,7 @@
-//! Phase 1 slice of `mer_io`: a virtual file system with synchronous reads.
+//! Virtual file system, async reads, uncompressed packages, residency, and read priority.
 //!
-//! Async streaming, packages, and compression are still to do. zstd and the
-//! DirectStorage SDK are not dependencies here.
+//! Compression is still to do. zstd and the DirectStorage SDK are not dependencies here.
+//! Their licences are not chosen.
 
 #![forbid(unsafe_code)]
 
@@ -21,6 +21,10 @@ pub enum IoError {
     EscapesMount(String),
     #[error("read {path}: {message}")]
     Read { path: String, message: String },
+    #[error("residency budget exceeded")]
+    OverBudget,
+    #[error("package: {0}")]
+    Package(String),
 }
 
 /// A source of files. The first mount that has `path` wins, highest priority first.
@@ -156,6 +160,122 @@ impl Default for Vfs {
     }
 }
 
+pub struct PendingRead {
+    handle: Option<std::thread::JoinHandle<Result<Vec<u8>, IoError>>>,
+}
+
+impl PendingRead {
+    pub fn wait(mut self) -> Result<Vec<u8>, IoError> {
+        match self.handle.take() {
+            Some(handle) => handle.join().unwrap_or_else(|_| {
+                Err(IoError::Read {
+                    path: "async".into(),
+                    message: "worker panicked".into(),
+                })
+            }),
+            None => Err(IoError::NotFound("async".into())),
+        }
+    }
+}
+
+/// Higher priority first. Equal priorities keep their original order.
+pub fn order_reads(requests: &[(i32, &str)]) -> Vec<String> {
+    let mut indexed: Vec<(usize, i32, &str)> = requests
+        .iter()
+        .enumerate()
+        .map(|(index, (priority, path))| (index, *priority, *path))
+        .collect();
+    indexed.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
+    indexed
+        .into_iter()
+        .map(|(_, _, path)| path.to_string())
+        .collect()
+}
+
+pub fn read_async(vfs: std::sync::Arc<Vfs>, path: impl Into<String>) -> PendingRead {
+    let path = path.into();
+    let handle = std::thread::spawn(move || vfs.read(&path));
+    PendingRead {
+        handle: Some(handle),
+    }
+}
+
+pub fn pack_mpak(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::from(b"MPAK");
+    out.extend((files.len() as u32).to_le_bytes());
+    for (name, bytes) in files {
+        let name = name.as_bytes();
+        out.extend((name.len() as u32).to_le_bytes());
+        out.extend(name);
+        out.extend((bytes.len() as u32).to_le_bytes());
+        out.extend(*bytes);
+    }
+    out
+}
+
+pub fn unpack_mpak(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, IoError> {
+    if bytes.len() < 8 || &bytes[..4] != b"MPAK" {
+        return Err(IoError::Package("bad header".into()));
+    }
+    let count = u32::from_le_bytes(bytes[4..8].try_into().expect("4")) as usize;
+    let mut at = 8;
+    let mut files = Vec::with_capacity(count);
+    for _ in 0..count {
+        let name_len = read_u32(bytes, &mut at)?;
+        let name = read_slice(bytes, &mut at, name_len as usize)?;
+        let name =
+            String::from_utf8(name.to_vec()).map_err(|err| IoError::Package(err.to_string()))?;
+        let data_len = read_u32(bytes, &mut at)?;
+        let data = read_slice(bytes, &mut at, data_len as usize)?.to_vec();
+        files.push((name, data));
+    }
+    Ok(files)
+}
+
+fn read_u32(bytes: &[u8], at: &mut usize) -> Result<u32, IoError> {
+    let slice = read_slice(bytes, at, 4)?;
+    Ok(u32::from_le_bytes(slice.try_into().expect("4")))
+}
+
+fn read_slice<'a>(bytes: &'a [u8], at: &mut usize, len: usize) -> Result<&'a [u8], IoError> {
+    let end = at
+        .checked_add(len)
+        .ok_or_else(|| IoError::Package("overflow".into()))?;
+    let slice = bytes
+        .get(*at..end)
+        .ok_or_else(|| IoError::Package("truncated".into()))?;
+    *at = end;
+    Ok(slice)
+}
+
+#[derive(Clone, Debug)]
+pub struct Residency {
+    budget: u64,
+    used: u64,
+}
+
+impl Residency {
+    pub fn new(budget: u64) -> Self {
+        Self { budget, used: 0 }
+    }
+
+    pub fn try_charge(&mut self, bytes: u64) -> Result<(), IoError> {
+        if self.used.saturating_add(bytes) > self.budget {
+            return Err(IoError::OverBudget);
+        }
+        self.used += bytes;
+        Ok(())
+    }
+
+    pub fn release(&mut self, bytes: u64) {
+        self.used = self.used.saturating_sub(bytes);
+    }
+
+    pub fn used(&self) -> u64 {
+        self.used
+    }
+}
+
 fn join_under(root: &Path, path: &str) -> Option<PathBuf> {
     if path.is_empty() || path.starts_with('/') || path.starts_with('\\') {
         return None;
@@ -206,5 +326,34 @@ mod tests {
         assert!(vfs.unmount(id));
         assert!(vfs.read("note.txt").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn async_read_package_and_residency() {
+        let vfs = std::sync::Arc::new(Vfs::new());
+        let mount = MemoryMount::new("boot");
+        mount.insert("a.bin", b"abc");
+        vfs.mount(Box::new(mount), 1);
+        let pending = read_async(std::sync::Arc::clone(&vfs), "a.bin");
+        assert_eq!(pending.wait().unwrap(), b"abc");
+        let packed = pack_mpak(&[("a.bin", b"abc")]);
+        assert_eq!(
+            unpack_mpak(&packed).unwrap(),
+            vec![("a.bin".into(), b"abc".to_vec())]
+        );
+        let mut residency = Residency::new(4);
+        residency.try_charge(4).unwrap();
+        assert_eq!(residency.try_charge(1), Err(IoError::OverBudget));
+        residency.release(4);
+        assert_eq!(residency.used(), 0);
+        assert_eq!(
+            order_reads(&[(1, "low"), (5, "first"), (5, "second"), (0, "last")]),
+            vec![
+                "first".to_string(),
+                "second".to_string(),
+                "low".to_string(),
+                "last".to_string()
+            ]
+        );
     }
 }

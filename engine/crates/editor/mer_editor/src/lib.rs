@@ -6,10 +6,12 @@
 #![forbid(unsafe_code)]
 
 mod module_map;
+mod session;
 mod studio;
 mod ui;
 
 pub use module_map::{edges, modules, Layer, Module, Progress};
+pub use session::{CvarPanel, Inspector, Launcher, PieSession, UndoStack};
 pub use studio::{LogLine, SidebarSection, Studio};
 
 /// Draw one studio frame into the root [`egui::Ui`] from `Context::run_ui`.

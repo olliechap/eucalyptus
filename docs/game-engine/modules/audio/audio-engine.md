@@ -23,9 +23,9 @@
 
 ## Implementation status
 
-**Done.** `AudioEngine` with a master bus, child buses, volume in dB, `play` of a PCM buffer, `stop`, and `mix` into a sample block.
+**Done.** Mixer, buses, PCM playback into a buffer, volume in dB, constant-power stereo gains, and `spatial_gains` with a height shelf. There is no output device.
 
-**Still to do.** An output device, banks, spatial audio, music, and the rest of this spec. Toss, call, and crowd sounds are game content and are not in this crate.
+**Still to do.** An output device, banks, and acoustics. Wind, crowd, and landing samples are game content.
 
 ## Purpose and scope
 

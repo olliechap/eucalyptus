@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** Linear-blend skinning of one point.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Hair, eyes, crowds, and authored characters.
 
 ## Purpose and scope
 

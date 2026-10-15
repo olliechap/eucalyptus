@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Claude Opus 5.5 (high) |
 | Review date | — |
 | Reviewed by | — |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** CPU 2D particles that integrate, expire, and `burst` on an even ring.
 
-**Still to do.** This module, as specified below.
+**Still to do.** GPU particles and authored effects. The studio map stays Stub. Splash and dust are game content.
 
 ## Purpose and scope
 

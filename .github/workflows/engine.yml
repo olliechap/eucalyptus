@@ -1,0 +1,24 @@
+name: engine
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.0
+      - name: test
+        run: cargo test
+      - name: layer check
+        run: cargo run -p xtask -- check-deps
+      - name: cargo deny
+        run: |
+          cargo install cargo-deny --locked --version 0.18.9
+          cargo deny check licenses sources

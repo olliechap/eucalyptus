@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** One document for material, animation, and visual-script nodes, with links.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Drawing the graph in the studio.
 
 ## Purpose and scope
 

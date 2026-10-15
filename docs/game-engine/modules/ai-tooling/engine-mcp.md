@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** A headless session: spawn, frame bytes, input replay, metrics, place, edit-asset notes, and PIE ticks. `listening` is false.
 
-**Still to do.** This module, as specified below.
+**Still to do.** A real MCP transport. No port is opened.
 
 ## Purpose and scope
 

@@ -23,9 +23,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** Golden byte compare, a perf gate, sequence compare, and a traversal cursor.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Image review of a rendered game, and CI perf history.
 
 ## Purpose and scope
 

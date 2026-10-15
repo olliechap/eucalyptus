@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** `ActionId`, actions, contexts, button triggers (`Down`, `Pressed`, `Released`), rebinding from the next key, and `InputRecorder` replay of the raw events. `InputPlugin` registers the input sample phase.
+**Done.** Actions, contexts, rebinding, recording, replay, gamepad buttons, an axis curve, and a haptic queue.
 
-**Still to do.** Axes, gamepad, bit-packed `InputFrame`, aim assist, haptics, and the rest of this spec.
+**Still to do.** Bit-packed frames, aim assist, and a real haptic device.
 
 ## Purpose and scope
 

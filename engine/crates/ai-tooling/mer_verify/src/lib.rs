@@ -1,0 +1,72 @@
+//! Golden bytes, a perf gate, replay comparison, and a traversal cursor.
+//! Image diffing of a rendered tier is the caller's pixels. This crate does not play a game.
+
+#![forbid(unsafe_code)]
+
+pub fn golden_bytes(actual: &[u8], expected: &[u8]) -> Result<(), String> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "golden mismatch: {} bytes vs {}",
+            actual.len(),
+            expected.len()
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PerfGate {
+    pub name: &'static str,
+    pub limit_ns: u128,
+}
+
+impl PerfGate {
+    pub fn allow(self, elapsed_ns: u128) -> bool {
+        elapsed_ns <= self.limit_ns
+    }
+}
+
+pub fn sequences_match<T: PartialEq>(left: &[T], right: &[T]) -> bool {
+    left == right
+}
+
+#[derive(Clone, Debug)]
+pub struct Traversal {
+    points: Vec<[f32; 3]>,
+    cursor: usize,
+}
+
+impl Traversal {
+    pub fn new(points: Vec<[f32; 3]>) -> Self {
+        Self { points, cursor: 0 }
+    }
+
+    pub fn next(&mut self) -> Option<[f32; 3]> {
+        let point = self.points.get(self.cursor).copied()?;
+        self.cursor += 1;
+        Some(point)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn golden_perf_replay_and_traversal() {
+        assert!(golden_bytes(&[1, 2], &[1, 2]).is_ok());
+        assert!(golden_bytes(&[1], &[2]).is_err());
+        let gate = PerfGate {
+            name: "frame",
+            limit_ns: 1_000,
+        };
+        assert!(gate.allow(10));
+        assert!(!gate.allow(2_000));
+        assert!(sequences_match(&[1, 2], &[1, 2]));
+        let mut path = Traversal::new(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+        assert_eq!(path.next(), Some([0.0, 0.0, 0.0]));
+        assert_eq!(path.next(), Some([1.0, 0.0, 0.0]));
+        assert_eq!(path.next(), None);
+    }
+}

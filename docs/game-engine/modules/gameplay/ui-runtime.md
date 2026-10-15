@@ -23,9 +23,9 @@
 
 ## Implementation status
 
-**Done.** `UiTree` with a column, text, buttons, layout rects, and click hit-testing.
+**Done.** Text, buttons, vertical layout, controller focus, menus, HUD values, and `Bindings::resolve` (a bound string, or the HUD text when the key is unset).
 
-**Still to do.** The `Widget` trait, localisation, focus, controller navigation, accessibility, screens, and the rest of this spec. Ring screens are not in this crate.
+**Still to do.** Localisation, rich layout, and game screens.
 
 ## Purpose and scope
 

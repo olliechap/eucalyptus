@@ -4,8 +4,10 @@
 //! skeleton. Callers allocate through [`Arena`] and [`Pool`] and record reservations on
 //! [`MemorySystem`].
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(transparent)]
@@ -39,15 +41,26 @@ impl MemTag {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryError {
-    OutOfMemory { tag: &'static str, needed: usize, available: usize },
+    OutOfMemory {
+        tag: &'static str,
+        needed: usize,
+        available: usize,
+    },
     BadHandle,
 }
 
 impl std::fmt::Display for MemoryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::OutOfMemory { tag, needed, available } => {
-                write!(f, "out of memory for {tag}: need {needed}, have {available}")
+            Self::OutOfMemory {
+                tag,
+                needed,
+                available,
+            } => {
+                write!(
+                    f,
+                    "out of memory for {tag}: need {needed}, have {available}"
+                )
             }
             Self::BadHandle => write!(f, "stale pool handle"),
         }
@@ -67,7 +80,11 @@ pub struct Arena {
 impl Arena {
     pub fn with_reserve(tag: MemTag, reserve_bytes: usize) -> Result<Self, MemoryError> {
         if reserve_bytes == 0 {
-            return Err(MemoryError::OutOfMemory { tag: tag.name(), needed: 1, available: 0 });
+            return Err(MemoryError::OutOfMemory {
+                tag: tag.name(),
+                needed: 1,
+                available: 0,
+            });
         }
         Ok(Self {
             buf: Vec::with_capacity(reserve_bytes),
@@ -180,11 +197,18 @@ impl<T> Pool<T> {
             slot
         } else {
             let slot = self.slots.len() as u32;
-            self.slots.push(Slot { generation: 1, value: Some(value) });
+            self.slots.push(Slot {
+                generation: 1,
+                value: Some(value),
+            });
             slot
         };
         self.live += 1;
-        Ok(PoolHandle { slot, generation: self.slots[slot as usize].generation, _t: PhantomData })
+        Ok(PoolHandle {
+            slot,
+            generation: self.slots[slot as usize].generation,
+            _t: PhantomData,
+        })
     }
 
     pub fn release(&mut self, handle: PoolHandle<T>) -> Result<T, MemoryError> {
@@ -334,6 +358,93 @@ impl MemorySystem {
     }
 }
 
+/// Bump arena that a frame resets. Outstanding borrows end before [`FrameArena::begin_frame`].
+pub struct FrameArena {
+    arena: Arena,
+    generation: u64,
+}
+
+impl FrameArena {
+    pub fn with_reserve(tag: MemTag, reserve_bytes: usize) -> Result<Self, MemoryError> {
+        Ok(Self {
+            arena: Arena::with_reserve(tag, reserve_bytes)?,
+            generation: 0,
+        })
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.arena.reset();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn alloc<T>(&mut self, value: T) -> Result<&mut T, MemoryError> {
+        self.arena.alloc(value)
+    }
+
+    pub fn used_bytes(&self) -> usize {
+        self.arena.used_bytes()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllocReport {
+    pub allocations: u64,
+    pub frees: u64,
+    pub live_bytes: u64,
+}
+
+/// Counts bytes while forwarding to the system allocator.
+///
+/// A game binary can install it with
+/// `#[global_allocator] static GLOBAL: CountingAllocator = CountingAllocator::new();`.
+/// This crate does not install a process allocator.
+pub struct CountingAllocator {
+    allocations: AtomicU64,
+    frees: AtomicU64,
+    live_bytes: AtomicU64,
+}
+
+impl CountingAllocator {
+    pub const fn new() -> Self {
+        Self {
+            allocations: AtomicU64::new(0),
+            frees: AtomicU64::new(0),
+            live_bytes: AtomicU64::new(0),
+        }
+    }
+
+    pub fn report(&self) -> AllocReport {
+        AllocReport {
+            allocations: self.allocations.load(Ordering::Relaxed),
+            frees: self.frees.load(Ordering::Relaxed),
+            live_bytes: self.live_bytes.load(Ordering::Relaxed),
+        }
+    }
+}
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            self.allocations.fetch_add(1, Ordering::Relaxed);
+            self.live_bytes
+                .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) };
+        self.frees.fetch_add(1, Ordering::Relaxed);
+        self.live_bytes
+            .fetch_sub(layout.size() as u64, Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,7 +486,11 @@ mod tests {
 
     #[test]
     fn budgets_report_soft_and_hard_pressure() {
-        MemorySystem::init(vec![MemoryBudget { tag: MemTag::Editor, soft_bytes: 10, hard_bytes: 20 }]);
+        MemorySystem::init(vec![MemoryBudget {
+            tag: MemTag::Editor,
+            soft_bytes: 10,
+            hard_bytes: 20,
+        }]);
         assert_eq!(MemorySystem::pressure(), PressureLevel::Ok);
         MemorySystem::try_reserve(MemTag::Editor, 12).unwrap();
         assert_eq!(MemorySystem::pressure(), PressureLevel::Soft);
@@ -385,5 +500,31 @@ mod tests {
         assert!(!report.tags[0].over_hard);
         MemorySystem::release(MemTag::Editor, 12);
         assert_eq!(MemorySystem::pressure(), PressureLevel::Ok);
+    }
+
+    #[test]
+    fn frame_arena_resets_each_frame() {
+        let mut frame = FrameArena::with_reserve(MemTag::Kernel, 64).unwrap();
+        assert_eq!(*frame.alloc(3u32).unwrap(), 3);
+        assert!(frame.used_bytes() >= 4);
+        frame.begin_frame();
+        assert_eq!(frame.generation(), 1);
+        assert_eq!(frame.used_bytes(), 0);
+        assert_eq!(*frame.alloc(4u32).unwrap(), 4);
+    }
+
+    #[test]
+    fn counting_allocator_tracks_one_block() {
+        let allocator = CountingAllocator::new();
+        let layout = Layout::from_size_align(32, 8).unwrap();
+        let ptr = unsafe { GlobalAlloc::alloc(&allocator, layout) };
+        assert!(!ptr.is_null());
+        let mid = allocator.report();
+        assert_eq!(mid.allocations, 1);
+        assert!(mid.live_bytes >= 32);
+        unsafe { GlobalAlloc::dealloc(&allocator, ptr, layout) };
+        let end = allocator.report();
+        assert_eq!(end.frees, 1);
+        assert_eq!(end.live_bytes, 0);
     }
 }

@@ -10,8 +10,10 @@ use std::sync::Arc;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use thiserror::Error;
 
+mod resources;
 mod sprites;
 
+pub use resources::{GpuBuffer, GpuPipeline, GpuResources, GpuTexture};
 pub use sprites::{render_offscreen as render_sprites_offscreen, SpriteDraw, SpriteVertex};
 
 use sprites::SpriteGpu;
