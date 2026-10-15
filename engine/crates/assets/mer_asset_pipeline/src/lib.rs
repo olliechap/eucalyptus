@@ -1,7 +1,8 @@
 //! Import PNG, WAV, RON, and glTF meshes.
 //!
 //! `SourceLoader::load_mesh` is what a plugin calls to turn `meshes/box.gltf` into a mesh.
-//! FBX, EXR, block compression, and animation compression are not imported here.
+//! A later call in the same process sees the file if it changed on disk.
+//! FBX, EXR, BC7/BC5, and animation compression are not imported here.
 //! OpenUSD is not a dependency. Its licence is not chosen.
 
 #![forbid(unsafe_code)]
@@ -156,6 +157,8 @@ impl SourceLoader {
     /// Buffer URIs may be base64 `data:` URIs or paths relative to the glTF file.
     /// The source bytes are stored in [`DerivedCache`] under [`mer_asset_db::ContentHash`].
     /// A plugin mounts the engine content directory and calls this with `meshes/box.gltf`.
+    /// Each call reads the current bytes. When that file changes on disk, the next
+    /// call returns the new vertex count. The process does not restart.
     pub fn load_mesh(
         &mut self,
         vfs: &Vfs,
@@ -887,5 +890,44 @@ mod tests {
             .load_mesh(&vfs, "meshes/bad.gltf")
             .unwrap_err();
         assert!(err.to_string().contains("escapes"), "{err}");
+    }
+
+    #[test]
+    fn changed_box_gltf_reloads_in_the_same_process() {
+        let dir = std::env::temp_dir().join(format!("mer-box-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let meshes = dir.join("meshes");
+        std::fs::create_dir_all(&meshes).unwrap();
+        let path = meshes.join("box.gltf");
+        std::fs::copy(engine_content_dir().join("meshes/box.gltf"), &path).unwrap();
+
+        let vfs = Vfs::new();
+        vfs.mount(Box::new(mer_io::DirMount::new(&dir)), 1);
+        let mut loader = SourceLoader::new();
+        let (id, mesh) = loader.load_mesh(&vfs, "meshes/box.gltf").unwrap();
+        assert_eq!(mesh.positions.len(), 8);
+
+        let mut watch = FileWatch::new(vec![path.clone()]);
+        assert!(watch.poll().is_empty());
+        let replacement = r#"{"buffers":[{"uri":"data:application/octet-stream;base64,AACAPwAAAEAAAEBAAACAQAAAoEAAAMBAAADgQAAAAEEAABBB","byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],"meshes":[{"name":"box","primitives":[{"attributes":{"POSITION":0}}]}]}"#;
+        std::fs::write(&path, replacement).unwrap();
+        assert_eq!(watch.poll(), vec![path]);
+
+        let (again, mesh) = loader.load_mesh(&vfs, "meshes/box.gltf").unwrap();
+        assert_eq!(again, id);
+        assert_eq!(mesh.positions.len(), 3);
+        assert_eq!(
+            mesh.positions,
+            vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]
+        );
+        let cached = ImportedMesh::from_bytes(
+            loader
+                .cache
+                .get(mer_asset_db::ContentHash::of(replacement.as_bytes()))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cached.positions.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
