@@ -1,6 +1,13 @@
-//! Spec excerpts and a symbol index. Context packs are plain text, not a model call.
+//! Spec excerpts, a symbol index, and the module catalogue.
+//!
+//! Context packs are plain text, not a model call. [`load_modules`] reads the module specs
+//! so the studio and agents see the same engine map.
 
 #![forbid(unsafe_code)]
+
+mod modules;
+
+pub use modules::{load_modules, ModuleSpec, MODULES_DIR};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Symbol {

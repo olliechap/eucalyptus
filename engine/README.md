@@ -21,6 +21,10 @@ cargo run -p xtask -- check-deps
 plugin loads; the game itself is not written yet (see
 [phase 1](../docs/game-engine/roadmap/phase-1-two-up.md)).
 
+Agents drive the engine through `eucalyptus-mcp`, the MCP server in `mer_engine_mcp`.
+`cargo run -p mer_engine_mcp --bin eucalyptus-mcp -- tools --root ..` lists its tools; setup for
+Claude Code and other harnesses is in [`docs/agents.md`](../docs/agents.md).
+
 `xtask check-deps` enforces the layer rules: a crate depends only on lower layers or on a
 same-layer peer listed in `xtask/src/layers.rs`, and every `mer_*` crate must have a layer there.
 
@@ -47,6 +51,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_kernel` | L0 | Priority job pool, fixed tick clock, plugins, frame loop with phase callbacks |
 | `mer_diagnostics` | L0 | Tracing, metrics, histograms, budget monitors, checks, Tracy spans, crash notes |
 | `mer_ecs` | L0 | Archetype ECS: entities, tables, sparse sets, schedules, events, snapshots |
+| `mer_agent_surface` | L0 (exempt) | The agent tool surface: `AgentSurface`, a registry with permission and input checks, an audit log |
 | `mer_asset_db` | L1 | Stable asset ids and lookup by path |
 | `mer_io` | L1 | Virtual file system, async reads, `.mpak` packages, residency, read priority |
 | `mer_asset_pipeline` | L1 | PNG, WAV, RON, and glTF mesh import, atlas packing, hot reload, a derived cache |
@@ -71,9 +76,9 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_narrative` | L4 | A timed camera beat |
 | `mer_telemetry` | L5 | A local crash report (nothing is uploaded) |
 | `mer_build` | L5 | The names of the checks the workspace runs |
-| `mer_agents` | L6 | Agent task records: intake, plan, sandbox, approval (no model call) |
-| `mer_engine_mcp` | L6 | Headless engine session for agents |
-| `mer_knowledge` | L6 | Spec excerpts and a symbol index |
+| `mer_agents` | L6 | The task board people and agents share, and how each agent harness connects (no model call) |
+| `mer_engine_mcp` | L6 | The MCP server `eucalyptus-mcp`: engine, asset, session, ECS and task tools for any agent harness |
+| `mer_knowledge` | L6 | Spec excerpts, a symbol index, and the module catalogue |
 | `mer_verify` | L6 | Golden bytes, a perf gate, replay comparison, a traversal cursor |
 | `mer_genai` | L6 | A review queue for generated source |
 | `mer_editor` | L6 | The studio app |

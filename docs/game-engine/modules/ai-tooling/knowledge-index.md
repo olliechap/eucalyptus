@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** A doc and symbol index, search, and a context pack.
+**Done.** A doc and symbol index, search, and a context pack. `load_modules` reads every module spec's field table and implementation status into a `ModuleSpec`, which the engine MCP tools (`engine_modules`, `engine_module`) serve.
 
 **Still to do.** Freshness against the compiler and embeddings.
 

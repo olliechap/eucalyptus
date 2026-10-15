@@ -49,6 +49,13 @@ fn spawn_insert_query_and_despawn() {
     let reused = world.spawn();
     assert_ne!(reused.generation(), entity.generation());
     assert!(Entity::from_bits(entity.to_bits()).is_some());
+    assert!(
+        !world.is_alive(entity),
+        "a stale handle to a reused slot is dead"
+    );
+    assert!(world.is_alive(reused));
+    let other = world.spawn();
+    assert_eq!(world.entities().collect::<Vec<_>>(), [reused, other]);
 }
 
 #[test]

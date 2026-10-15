@@ -1,0 +1,202 @@
+# Agents
+
+Eucalyptus is built to be driven by AI agents. The engine does not run a model. An agent harness,
+such as Claude Code, runs the model and uses the engine's tools over the
+[Model Context Protocol](https://modelcontextprotocol.io) (MCP). Any harness that speaks MCP gets
+the same tools, so a new model or harness needs no engine change.
+
+```mermaid
+flowchart LR
+    H[Claude Code, Codex CLI,<br/>Gemini CLI, Cursor, VS Code ...] -- MCP over stdio --> S[eucalyptus-mcp]
+    S --> R[Registry<br/>permissions, input checks, audit]
+    R --> T[engine, asset, session,<br/>ecs, tasks tools]
+    T --> E[Engine crates]
+    R -. audit.jsonl .-> F[(.eucalyptus/)]
+    T -. tasks/*.json .-> F
+    F -.-> U[Studio]
+```
+
+## Quick start with Claude Code
+
+This repository ships `.mcp.json`, so Claude Code finds the server on its own.
+
+1. Build the server once. The first build compiles the engine and takes a few minutes; later
+   starts take about a second.
+
+   ```bash
+   cargo build --manifest-path engine/Cargo.toml -p mer_engine_mcp
+   ```
+
+2. Run `claude` from the repository root. Approve the `eucalyptus` server when Claude Code asks.
+   `/mcp` should list it as connected.
+3. Ask something only the engine knows: "What has the engine built so far?" or "Show me the box
+   mesh from a different angle."
+4. To pick up a task from the board, run `/mcp__eucalyptus__task 3`, or say "Work on Eucalyptus
+   task 3."
+
+The server runs through `cargo run`, so it rebuilds itself when the engine changes.
+
+## Other harnesses
+
+`eucalyptus-mcp setup <harness>` prints the config each harness needs, with the same command:
+
+| Harness | Config | Print it with |
+|---|---|---|
+| Claude Code | `.mcp.json` (shipped) | `setup claude-code` |
+| Codex CLI | `~/.codex/config.toml` | `setup codex` |
+| Gemini CLI | `.gemini/settings.json` | `setup gemini` |
+| Cursor | `.cursor/mcp.json` | `setup cursor` |
+| VS Code | `.vscode/mcp.json` | `setup vscode` |
+
+For any other MCP client, start this stdio server from the project root:
+
+```bash
+cargo run --quiet --manifest-path engine/Cargo.toml -p mer_engine_mcp --bin eucalyptus-mcp -- serve --root .
+```
+
+`eucalyptus-mcp` below means that command, or `engine/target/debug/eucalyptus-mcp` once built.
+Codex starts servers with a 10 second timeout by default, so its snippet raises
+`startup_timeout_sec` for the first build.
+
+## What agents can do
+
+| Namespace | Tools | Permission |
+|---|---|---|
+| `surface` | `surface_namespaces`, `surface_describe`, `surface_search`: find tools | `catalogue.read` |
+| `engine` | `engine_status`, `engine_modules`, `engine_module`: what each module has built and still needs, from its spec | `catalogue.read` |
+| `asset` | `asset_list`, `asset_inspect`: PNG, WAV, glTF and RON facts | `asset.read` |
+| | `asset_preview`: a PNG of a mesh (CPU preview renderer) or an image, which the model can see | `capture` |
+| `session` | `session_open`, `session_step`, `session_snapshot`, `session_restore`, `session_close`: throwaway headless worlds | `session.manage` |
+| `ecs` | `ecs_spawn`, `ecs_set`, `ecs_despawn` | `world.write` |
+| | `ecs_query`, `ecs_schedule` | `world.read` |
+| `tasks` | `tasks_list`, `tasks_get` | `catalogue.read` |
+| | `tasks_create`, `tasks_update` | `task.write` |
+
+Sessions start paused at tick 0 and advance only when stepped, 60 ticks per simulated second.
+`session_step` returns a state hash; equal hashes mean equal state, which makes determinism easy
+to check. Until games register their own components, sessions have `Name`, `Transform` and
+`Velocity`, and a `motion` system that moves transforms by their velocity.
+
+Every tool checks its arguments against its JSON Schema first. Errors name the field and say what
+to do next, for example ``invalid input at `/components/Health`: unknown field; expected one of:
+Name, Transform, Velocity``.
+
+## The task board
+
+Tasks are how people and agents share work. Each task is a JSON file in `.eucalyptus/tasks/`, so
+the studio, every agent, and a person with a text editor see the same board.
+
+| State | Who sets it |
+|---|---|
+| `todo` | Whoever files the task |
+| `in_progress` | The agent, when it starts |
+| `review` | The agent, when it finishes, with a note on what changed and how to check it |
+| `done` | A person, after review. Agents cannot set it |
+| `cancelled` | Anyone |
+
+Every state change and note is kept in the task's history with its author: `studio` for a
+person, or the harness's name, such as `claude-code`. The `task` prompt
+(`/mcp__eucalyptus__task 3` in Claude Code) hands the whole task and its history to the model.
+
+`.eucalyptus/` is git-ignored. A team that wants a shared board can commit `.eucalyptus/tasks/`.
+
+## Permissions
+
+A server grants every permission unless it starts with `--read-only`. Read-only servers hide the
+tools that change the project (`tasks_create`, `tasks_update`). Sessions stay available because
+they live in memory and never touch the project.
+
+| Permission | Allows |
+|---|---|
+| `catalogue.read` | Discovery, engine status, module specs, reading tasks |
+| `asset.read` | Reading and decoding project files |
+| `capture` | Rendering preview images |
+| `session.manage` | Opening, stepping, snapshotting and closing sessions |
+| `world.read` / `world.write` | Querying and changing worlds inside sessions |
+| `task.write` | Filing and updating tasks |
+| `asset.write`, `editor.drive` | Reserved; no tool uses them yet |
+
+Paths are relative to the project root and cannot leave it.
+
+## The audit log
+
+Every call, allowed or not, adds one line to `.eucalyptus/audit.jsonl`: the time, the client,
+the tool, the arguments, the outcome and the duration. The file moves to `audit.1.jsonl` at 4 MiB. It is a record, not tamper evidence; hash chaining and
+signed segments are still to do.
+
+## Without an agent
+
+The same tools work from a shell, which is handy for checking a result by hand:
+
+```bash
+eucalyptus-mcp tools
+eucalyptus-mcp call engine_status
+eucalyptus-mcp call asset_preview '{"path": "engine/content/meshes/box.gltf", "yaw": 30}'
+```
+
+Images from `call` are saved under `.eucalyptus/captures/`.
+
+## Adding tools
+
+A module adds tools by implementing `AgentSurface` from `mer_agent_surface`, and
+`mer_engine_mcp::engine_registry` registers it. The registry checks names, permissions and
+arguments, and writes the audit log, so a surface only describes its tools and runs them.
+
+```rust
+use mer_agent_surface::{AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput};
+use serde_json::json;
+
+pub struct PhysicsSurface;
+
+impl AgentSurface for PhysicsSurface {
+    fn namespace(&self) -> &'static str {
+        "physics"
+    }
+
+    fn summary(&self) -> &'static str {
+        "Rays and overlaps against the physics world."
+    }
+
+    fn tools(&self) -> Vec<ToolDesc> {
+        vec![ToolDesc::new(
+            "physics_raycast",
+            "Cast a ray",
+            "Returns the first body a ray hits, or null.",
+            Permission::WorldRead,
+        )
+        .input(json!({
+            "type": "object",
+            "properties": { "origin": { "type": "array", "items": { "type": "number" } } },
+            "required": ["origin"],
+            "additionalProperties": false
+        }))]
+    }
+
+    fn call(&mut self, tool: &str, _args: Args<'_>, _: &CallContext) -> Result<ToolOutput, ToolError> {
+        match tool {
+            "physics_raycast" => Ok(json!({ "hit": null }).into()),
+            _ => Err(ToolError::failed(format!("`{tool}` has no handler"))),
+        }
+    }
+}
+```
+
+Rules that keep tools easy for models:
+
+- Name tools `<namespace>_<verb>` in lower case. Some model APIs reject dots.
+- Give each tool one permission, and an input schema with `additionalProperties: false`.
+- Keep results small. Claude Code warns above about 10,000 tokens. Page long lists with
+  `limit` and `offset`.
+- Write errors as next steps: name the field, and list the valid choices.
+- Return pictures as PNG with `ToolOutput::with_image`.
+
+## Not built yet
+
+- **A live studio link.** Agents work in their own sessions and on the task board. Driving the open
+  studio (selection, panels, the viewport) needs the reserved `editor.drive` permission.
+- **Game sessions.** Sessions load the sandbox components, not a game's plugin.
+- **Starting a harness from the studio.** Harnesses start from a terminal. The engine does not
+  start processes that call models.
+- **Scale and trust features from the spec:** capability tokens, signed audit segments,
+  `mer://` resources for large results, tool profiles, and an HTTP transport. See
+  [engine-mcp](game-engine/modules/ai-tooling/engine-mcp.md).

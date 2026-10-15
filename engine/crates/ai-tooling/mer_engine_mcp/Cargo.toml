@@ -1,13 +1,28 @@
 [package]
 name = "mer_engine_mcp"
+description = "The engine's MCP server: every agent surface, served to any harness over stdio."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "eucalyptus-mcp"
+path = "src/bin/eucalyptus-mcp.rs"
+
 [dependencies]
+mer_agent_surface = { workspace = true }
+mer_agents = { workspace = true }
+mer_knowledge = { workspace = true }
 mer_ecs = { workspace = true }
-mer_platform = { workspace = true }
+mer_io = { workspace = true }
+mer_asset_db = { workspace = true }
+mer_asset_pipeline = { workspace = true }
+mer_math = { workspace = true }
+mer_renderer = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

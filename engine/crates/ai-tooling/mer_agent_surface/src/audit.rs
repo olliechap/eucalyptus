@@ -1,0 +1,159 @@
+//! The audit log: one JSON line per tool call, allowed or not.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// How a call ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Ok,
+    Error,
+    Denied,
+}
+
+/// One line of the audit log.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    /// Unix time in milliseconds.
+    pub at_ms: u64,
+    /// The harness or person that made the call, such as `claude-code`.
+    pub client: String,
+    pub tool: String,
+    /// The arguments, or `{"truncated": <bytes>}` when they were large.
+    pub args: Value,
+    pub outcome: Outcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub duration_us: u64,
+}
+
+/// Arguments larger than this are recorded by size only.
+const MAX_ARGS_BYTES: usize = 2048;
+
+impl AuditEntry {
+    pub fn new(client: &str, tool: &str, args: &Value) -> Self {
+        let size = args.to_string().len();
+        let args = if size > MAX_ARGS_BYTES {
+            serde_json::json!({ "truncated": size })
+        } else {
+            args.clone()
+        };
+        Self {
+            at_ms: unix_ms(),
+            client: client.to_string(),
+            tool: tool.to_string(),
+            args,
+            outcome: Outcome::Ok,
+            error: None,
+            duration_us: 0,
+        }
+    }
+}
+
+/// An append-only JSON Lines file of tool calls, normally `<project>/.eucalyptus/audit.jsonl`.
+///
+/// The studio reads it to show what agents are doing. Several servers may append to the same
+/// file; each entry is one `write` of one line. At 4 MiB the file moves to `audit.1.jsonl`,
+/// replacing the previous one.
+///
+/// The log is a record, not tamper evidence. Hash chaining and signed segments (EMCP-D5)
+/// are still to do.
+#[derive(Clone, Debug)]
+pub struct AuditLog {
+    path: PathBuf,
+    max_bytes: u64,
+}
+
+impl AuditLog {
+    pub const FILE: &'static str = ".eucalyptus/audit.jsonl";
+
+    pub fn for_project(root: &Path) -> Self {
+        Self::at(root.join(Self::FILE))
+    }
+
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            max_bytes: 4 * 1024 * 1024,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn append(&self, entry: &AuditEntry) -> io::Result<()> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if fs::metadata(&self.path).is_ok_and(|meta| meta.len() >= self.max_bytes) {
+            fs::rename(&self.path, self.path.with_extension("1.jsonl"))?;
+        }
+        let mut line = serde_json::to_string(entry).map_err(io::Error::other)?;
+        line.push('\n');
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?
+            .write_all(line.as_bytes())
+    }
+
+    /// The last `count` entries, oldest first. Lines that do not parse are skipped.
+    pub fn tail(&self, count: usize) -> Vec<AuditEntry> {
+        let Ok(text) = fs::read_to_string(&self.path) else {
+            return Vec::new();
+        };
+        let mut entries: Vec<AuditEntry> = text
+            .lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .take(count)
+            .collect();
+        entries.reverse();
+        entries
+    }
+}
+
+pub(crate) fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appends_reads_back_and_rolls_over() {
+        let dir = std::env::temp_dir().join(format!("mer_audit_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut log = AuditLog::at(dir.join("audit.jsonl"));
+        log.max_bytes = 400;
+        for index in 0..6 {
+            let mut entry =
+                AuditEntry::new("test", "asset_list", &serde_json::json!({ "n": index }));
+            if index == 5 {
+                entry.outcome = Outcome::Denied;
+                entry.error = Some("no".into());
+            }
+            log.append(&entry).unwrap();
+        }
+        let tail = log.tail(2);
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[1].args["n"], 5);
+        assert_eq!(tail[1].outcome, Outcome::Denied);
+        assert!(dir.join("audit.1.jsonl").is_file());
+        let big = "x".repeat(MAX_ARGS_BYTES + 1);
+        let entry = AuditEntry::new("test", "t", &serde_json::json!({ "big": big }));
+        assert!(entry.args["truncated"].as_u64().unwrap() > MAX_ARGS_BYTES as u64);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

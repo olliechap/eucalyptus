@@ -1,0 +1,411 @@
+//! The engine's agent surface: one tool catalogue that any agent harness can drive.
+//!
+//! A module describes what an agent may do with it as tools ([`ToolDesc`]) on an
+//! [`AgentSurface`]. A [`Registry`] collects the surfaces, checks each call's
+//! [`Permission`] and arguments, runs it, and writes it to the [`AuditLog`].
+//!
+//! Protocols sit on top. `mer_engine_mcp` serves a registry over the Model Context
+//! Protocol, which Claude Code, Codex CLI, Gemini CLI, Cursor and most other harnesses
+//! speak. Nothing in this crate knows about a protocol, a model, or the network, so a new
+//! harness or protocol is an adapter over the same registry.
+//!
+//! Tool names are `<namespace>_<verb>` in lower case (`asset_inspect`). That shape is a
+//! valid tool name for every model API, including those that reject dots.
+//!
+//! This crate is layer-exempt (EMCP-D1 in `docs/game-engine/modules/ai-tooling/engine-mcp.md`):
+//! a module at any layer may implement [`AgentSurface`] without depending on tooling crates.
+
+#![forbid(unsafe_code)]
+
+mod audit;
+mod registry;
+mod schema;
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use serde_json::Value;
+
+pub use audit::{AuditEntry, AuditLog, Outcome};
+pub use registry::{NamespaceInfo, Registry, RegistryError};
+pub use schema::validate;
+
+/// What a tool needs before it may run. Scopes are coarse so a person can reason about them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Permission {
+    /// Discovery, engine status, and module specs.
+    CatalogueRead,
+    /// Read project files and decode assets.
+    AssetRead,
+    /// Render images of assets and sessions.
+    Capture,
+    /// Open, step, snapshot and close headless sessions.
+    SessionManage,
+    /// Query worlds in open sessions.
+    WorldRead,
+    /// Change worlds in open sessions. Sessions live in memory, so the project is untouched.
+    WorldWrite,
+    /// Create and update tasks on the project's task board.
+    TaskWrite,
+    /// Reserved: write assets in the project. No tool uses it yet.
+    AssetWrite,
+    /// Reserved: drive a running studio. No tool uses it yet.
+    EditorDrive,
+}
+
+impl Permission {
+    pub const ALL: [Permission; 9] = [
+        Permission::CatalogueRead,
+        Permission::AssetRead,
+        Permission::Capture,
+        Permission::SessionManage,
+        Permission::WorldRead,
+        Permission::WorldWrite,
+        Permission::TaskWrite,
+        Permission::AssetWrite,
+        Permission::EditorDrive,
+    ];
+
+    /// The scope name used in docs, logs and protocol metadata: `asset.read`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Permission::CatalogueRead => "catalogue.read",
+            Permission::AssetRead => "asset.read",
+            Permission::Capture => "capture",
+            Permission::SessionManage => "session.manage",
+            Permission::WorldRead => "world.read",
+            Permission::WorldWrite => "world.write",
+            Permission::TaskWrite => "task.write",
+            Permission::AssetWrite => "asset.write",
+            Permission::EditorDrive => "editor.drive",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.as_str() == name)
+    }
+
+    /// True when a tool with this permission only observes.
+    pub fn is_read(self) -> bool {
+        matches!(
+            self,
+            Permission::CatalogueRead
+                | Permission::AssetRead
+                | Permission::Capture
+                | Permission::WorldRead
+        )
+    }
+
+    /// True when a tool with this permission changes the project or the person's studio.
+    pub fn changes_project(self) -> bool {
+        matches!(
+            self,
+            Permission::TaskWrite | Permission::AssetWrite | Permission::EditorDrive
+        )
+    }
+}
+
+impl fmt::Display for Permission {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The permissions a registry hands out to its callers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grants(BTreeSet<Permission>);
+
+impl Grants {
+    pub fn all() -> Self {
+        Self(Permission::ALL.into_iter().collect())
+    }
+
+    /// Everything that leaves the project unchanged. Agents may still use throwaway sessions.
+    pub fn read_only() -> Self {
+        Self(
+            Permission::ALL
+                .into_iter()
+                .filter(|p| !p.changes_project())
+                .collect(),
+        )
+    }
+
+    pub fn only(permissions: impl IntoIterator<Item = Permission>) -> Self {
+        Self(permissions.into_iter().collect())
+    }
+
+    pub fn allows(&self, permission: Permission) -> bool {
+        self.0.contains(&permission)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = Permission> + '_ {
+        self.0.iter().copied()
+    }
+}
+
+/// One tool: its name, what it does, its input schema, and the permission it needs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolDesc {
+    /// `<namespace>_<verb>`, lower case: `asset_inspect`.
+    pub name: &'static str,
+    /// A short title for people: "Inspect an asset".
+    pub title: &'static str,
+    /// What the tool does and when to use it, written for a model.
+    pub summary: &'static str,
+    /// JSON Schema of the arguments (an object schema; see [`validate`] for the keywords).
+    pub input: Value,
+    pub permission: Permission,
+}
+
+impl ToolDesc {
+    /// A tool that takes no arguments. Add them with [`ToolDesc::input`].
+    pub fn new(
+        name: &'static str,
+        title: &'static str,
+        summary: &'static str,
+        permission: Permission,
+    ) -> Self {
+        Self {
+            name,
+            title,
+            summary,
+            input: serde_json::json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            permission,
+        }
+    }
+
+    pub fn input(mut self, schema: Value) -> Self {
+        self.input = schema;
+        self
+    }
+
+    /// The part of the name before the first `_`.
+    pub fn namespace(&self) -> &'static str {
+        self.name.split('_').next().unwrap_or(self.name)
+    }
+}
+
+/// What a tool returns: JSON for the model, plus images for clients that can show them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolOutput {
+    pub value: Value,
+    pub images: Vec<Image>,
+}
+
+impl ToolOutput {
+    pub fn new(value: Value) -> Self {
+        Self {
+            value,
+            images: Vec::new(),
+        }
+    }
+
+    pub fn with_image(mut self, image: Image) -> Self {
+        self.images.push(image);
+        self
+    }
+}
+
+impl From<Value> for ToolOutput {
+    fn from(value: Value) -> Self {
+        Self::new(value)
+    }
+}
+
+/// An encoded image, such as a PNG. Protocol adapters choose the transport encoding.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+impl Image {
+    pub fn png(bytes: Vec<u8>) -> Self {
+        Self {
+            mime: "image/png",
+            bytes,
+        }
+    }
+}
+
+/// Why a call failed. Every message is written for a model, so it says what to do next.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum ToolError {
+    #[error("unknown tool `{name}`. {hint}")]
+    UnknownTool { name: String, hint: String },
+    #[error("invalid input{}: {message}", at(.pointer))]
+    InvalidInput { pointer: String, message: String },
+    #[error("`{tool}` needs the `{permission}` permission, which this server does not grant")]
+    PermissionDenied {
+        tool: String,
+        permission: Permission,
+    },
+    #[error("{what} not found. {hint}")]
+    NotFound { what: String, hint: String },
+    #[error("{0}")]
+    Failed(String),
+}
+
+fn at(pointer: &str) -> String {
+    if pointer.is_empty() {
+        String::new()
+    } else {
+        format!(" at `{pointer}`")
+    }
+}
+
+impl ToolError {
+    /// `pointer` is a JSON Pointer into the arguments, such as `/components/Name`.
+    pub fn invalid(pointer: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::InvalidInput {
+            pointer: pointer.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn not_found(what: impl Into<String>, hint: impl Into<String>) -> Self {
+        Self::NotFound {
+            what: what.into(),
+            hint: hint.into(),
+        }
+    }
+
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self::Failed(message.into())
+    }
+
+    /// A stable code for logs: `invalid_input`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            ToolError::UnknownTool { .. } => "unknown_tool",
+            ToolError::InvalidInput { .. } => "invalid_input",
+            ToolError::PermissionDenied { .. } => "permission_denied",
+            ToolError::NotFound { .. } => "not_found",
+            ToolError::Failed(_) => "failed",
+        }
+    }
+}
+
+/// Who is calling. Protocol adapters fill it in (MCP sends the client's name).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallContext {
+    /// The harness or person, such as `claude-code` or `studio`.
+    pub client: String,
+}
+
+impl CallContext {
+    pub fn new(client: impl Into<String>) -> Self {
+        Self {
+            client: client.into(),
+        }
+    }
+}
+
+/// Read access to arguments that already passed the tool's input schema.
+#[derive(Clone, Copy, Debug)]
+pub struct Args<'a>(pub &'a Value);
+
+impl<'a> Args<'a> {
+    pub fn get(&self, key: &str) -> Option<&'a Value> {
+        self.0.get(key).filter(|value| !value.is_null())
+    }
+
+    pub fn str(&self, key: &str) -> Option<&'a str> {
+        self.get(key)?.as_str()
+    }
+
+    /// Accepts `3` and `3.0`, as JSON Schema's `integer` does.
+    pub fn u64(&self, key: &str) -> Option<u64> {
+        let value = self.get(key)?;
+        value.as_u64().or_else(|| {
+            let float = value.as_f64()?;
+            (float >= 0.0 && float.fract() == 0.0 && float <= u64::MAX as f64)
+                .then_some(float as u64)
+        })
+    }
+
+    pub fn f64(&self, key: &str) -> Option<f64> {
+        self.get(key)?.as_f64()
+    }
+
+    pub fn bool(&self, key: &str) -> Option<bool> {
+        self.get(key)?.as_bool()
+    }
+
+    /// For a key the schema marks required. A missing key means the schema and the
+    /// handler disagree, which is reported instead of panicking.
+    pub fn required_str(&self, key: &str) -> Result<&'a str, ToolError> {
+        self.str(key)
+            .ok_or_else(|| ToolError::invalid(format!("/{key}"), "expected a string"))
+    }
+
+    pub fn required_u64(&self, key: &str) -> Result<u64, ToolError> {
+        self.u64(key)
+            .ok_or_else(|| ToolError::invalid(format!("/{key}"), "expected an integer"))
+    }
+}
+
+/// A module's tools. Register it with [`Registry::register`].
+pub trait AgentSurface: Send {
+    /// The prefix of every tool name on this surface: `asset`. Lower-case letters and digits.
+    fn namespace(&self) -> &'static str;
+
+    /// One line about the namespace, shown by discovery.
+    fn summary(&self) -> &'static str;
+
+    /// The tools. Called once, when the surface is registered.
+    fn tools(&self) -> Vec<ToolDesc>;
+
+    /// Runs `tool`. The registry has already checked its permission and input schema.
+    fn call(
+        &mut self,
+        tool: &str,
+        args: Args<'_>,
+        ctx: &CallContext,
+    ) -> Result<ToolOutput, ToolError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_names_round_trip_and_read_only_keeps_the_project_unchanged() {
+        for permission in Permission::ALL {
+            assert_eq!(Permission::parse(permission.as_str()), Some(permission));
+        }
+        let read_only = Grants::read_only();
+        assert!(read_only.allows(Permission::AssetRead));
+        assert!(read_only.allows(Permission::WorldWrite));
+        assert!(!read_only.allows(Permission::TaskWrite));
+        assert!(!read_only.allows(Permission::EditorDrive));
+        assert!(Grants::all().allows(Permission::TaskWrite));
+    }
+
+    #[test]
+    fn errors_read_as_next_steps() {
+        let error = ToolError::invalid("/path", "expected a string");
+        assert_eq!(
+            error.to_string(),
+            "invalid input at `/path`: expected a string"
+        );
+        assert_eq!(ToolError::invalid("", "x").to_string(), "invalid input: x");
+        let denied = ToolError::PermissionDenied {
+            tool: "tasks_create".into(),
+            permission: Permission::TaskWrite,
+        };
+        assert!(denied.to_string().contains("`task.write`"));
+        assert_eq!(denied.code(), "permission_denied");
+    }
+
+    #[test]
+    fn args_accept_integral_floats() {
+        let value = serde_json::json!({ "n": 3.0, "m": 2, "s": "x", "z": null });
+        let args = Args(&value);
+        assert_eq!(args.u64("n"), Some(3));
+        assert_eq!(args.u64("m"), Some(2));
+        assert_eq!(args.str("s"), Some("x"));
+        assert_eq!(args.get("z"), None);
+        assert!(args.required_str("missing").is_err());
+    }
+}
