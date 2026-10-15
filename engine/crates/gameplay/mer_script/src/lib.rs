@@ -83,8 +83,20 @@ pub trait GamePlugin {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScriptNode {
-    Gate { name: String, open: bool },
-    SetNumber { name: String, value: f32 },
+    Gate {
+        name: String,
+        open: bool,
+    },
+    SetNumber {
+        name: String,
+        value: f32,
+    },
+    /// Writes `height * per_metre` while the gate is open. This is not a place.
+    Wind {
+        name: String,
+        height: f32,
+        per_metre: f32,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -101,6 +113,12 @@ impl VisualScript {
                 ScriptNode::Gate { open: gate, .. } => open = *gate,
                 ScriptNode::SetNumber { name, value } if open => out.push((name.clone(), *value)),
                 ScriptNode::SetNumber { .. } => {}
+                ScriptNode::Wind {
+                    name,
+                    height,
+                    per_metre,
+                } if open => out.push((name.clone(), height * per_metre)),
+                ScriptNode::Wind { .. } => {}
             }
         }
         out
@@ -146,6 +164,20 @@ mod tests {
             ],
         };
         assert_eq!(script.eval(), vec![("speed".into(), 4.0)]);
+        let wind = VisualScript {
+            nodes: vec![
+                ScriptNode::Gate {
+                    name: "open".into(),
+                    open: true,
+                },
+                ScriptNode::Wind {
+                    name: "gust".into(),
+                    height: 10.0,
+                    per_metre: 0.2,
+                },
+            ],
+        };
+        assert_eq!(wind.eval(), vec![("gust".into(), 2.0)]);
     }
 
     #[test]

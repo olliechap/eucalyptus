@@ -25,6 +25,19 @@ impl Particles {
         self.items.push(particle);
     }
 
+    /// Evenly spaced directions. The count is the particle count, not a GPU dispatch.
+    pub fn burst(&mut self, origin: Vec2, count: usize, speed: f32, life: f32) {
+        let count = count.max(1);
+        for index in 0..count {
+            let angle = index as f32 / count as f32 * std::f32::consts::TAU;
+            self.emit(Particle {
+                position: origin,
+                velocity: Vec2::new(angle.cos() * speed, angle.sin() * speed),
+                life,
+            });
+        }
+    }
+
     pub fn step(&mut self, dt: f32) {
         let dt = dt.max(0.0);
         for particle in &mut self.items {
@@ -51,5 +64,10 @@ mod tests {
         assert!((particles.items[0].position.x - 0.25).abs() < 1e-5);
         particles.step(0.3);
         assert!(particles.items.is_empty());
+        let mut burst = Particles::new();
+        burst.burst(Vec2::ZERO, 4, 1.0, 1.0);
+        assert_eq!(burst.items.len(), 4);
+        burst.step(0.5);
+        assert!(burst.items.iter().any(|particle| particle.position.x > 0.0));
     }
 }

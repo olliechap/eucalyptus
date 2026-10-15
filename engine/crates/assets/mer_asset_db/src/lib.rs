@@ -123,6 +123,34 @@ impl AssetDb {
             .map(|(path, _)| path.clone())
             .collect()
     }
+
+    /// Empty paths, and dependencies that were never assigned.
+    pub fn validate(&self) -> Vec<ValidationIssue> {
+        let mut issues = Vec::new();
+        let known: std::collections::BTreeSet<AssetId> = self.by_path.values().copied().collect();
+        for path in self.by_path.keys() {
+            if path.is_empty() {
+                issues.push(ValidationIssue::EmptyPath);
+            }
+        }
+        for (parent, meta) in &self.meta {
+            for missing in &meta.dependencies {
+                if !known.contains(missing) {
+                    issues.push(ValidationIssue::MissingDependency {
+                        parent: *parent,
+                        missing: *missing,
+                    });
+                }
+            }
+        }
+        issues
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValidationIssue {
+    EmptyPath,
+    MissingDependency { parent: AssetId, missing: AssetId },
 }
 
 fn hash128(bytes: &[u8]) -> u128 {
@@ -178,6 +206,14 @@ mod tests {
         db.set_provenance(parent, "imported");
         assert_eq!(db.dependencies(parent), &[child]);
         assert_eq!(db.provenance(parent), "imported");
+        assert!(db.validate().is_empty());
+        db.set_dependencies(parent, vec![AssetId(99)]);
+        assert!(matches!(
+            db.validate().as_slice(),
+            [ValidationIssue::MissingDependency { .. }]
+        ));
+        db.assign_path("");
+        assert!(db.validate().contains(&ValidationIssue::EmptyPath));
         assert_eq!(
             db.search("box"),
             vec!["meshes/box.bin".to_string(), "meshes/box.gltf".to_string()]

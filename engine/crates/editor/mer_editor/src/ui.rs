@@ -746,6 +746,7 @@ fn results(ui: &mut egui::Ui, studio: &mut Studio) {
     }
     let area = content_rect(ui);
     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+        content_browser(ui, studio);
         if studio.log.is_empty() {
             empty_state(
                 ui,
@@ -767,6 +768,39 @@ fn results(ui: &mut egui::Ui, studio: &mut Studio) {
                 }
             });
     });
+}
+
+fn content_browser(ui: &mut egui::Ui, studio: &mut Studio) {
+    ui.label(
+        RichText::new(format!("Template  {}", studio.content.template))
+            .size(12.0)
+            .color(MUTED),
+    );
+    for index in 0..studio.content.paths.len() {
+        let path = studio.content.paths[index].clone();
+        if ui.selectable_label(false, path).clicked() {
+            studio.open_content(index);
+        }
+    }
+    if ui.selectable_label(false, "Undo").clicked() {
+        studio.undo.undo();
+    }
+    for placed in &studio.viewport.placed {
+        let (x, z) = mer_editor_world::project_top(placed.position);
+        let lights = mer_editor_world::lights_at(&studio.viewport.lights, placed.position);
+        ui.label(
+            RichText::new(format!(
+                "{}  {:.0}, {:.0}  lights {}",
+                placed.name,
+                x,
+                z,
+                lights.len()
+            ))
+            .size(12.0)
+            .color(TEXT),
+        );
+    }
+    ui.add_space(8.0);
 }
 
 fn log_block(ui: &mut egui::Ui, who: &str, text: &str) {

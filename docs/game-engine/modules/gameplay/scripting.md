@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Claude Opus 5.5 (high) |
 | Review date | — |
 | Reviewed by | — |
@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** Visual-script gates and numbers. `ScriptHost` loads a gameplay cdylib that exports `mer_game_version` and reloads it while an ECS RON snapshot is restored.
+**Done.** Visual-script gates, numbers, and a `Wind` node that writes `height * per_metre` while the gate is open. `ScriptHost` loads a gameplay cdylib that exports `mer_game_version` and reloads it while an ECS RON snapshot is restored.
 
 **Still to do.** WASM, type migration across a real game crate, and the under-2s reload on the P1 game.
 

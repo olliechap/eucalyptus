@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Claude Opus 5.5 (high) |
 | Review date | — |
 | Reviewed by | — |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Synchronous `Vfs` reads, `read_async`, uncompressed `.mpak` packages, and a residency budget.
+**Done.** Synchronous `Vfs` reads, `read_async`, `order_reads` (higher priority first, ties keep order), uncompressed `.mpak` packages, and a residency budget.
 
-**Still to do.** Compression, priority deadlines, and GPU decompression. zstd and the DirectStorage SDK are not dependencies. Their licences are not chosen.
+**Still to do.** Compression, deadlines, and GPU decompression. zstd and the DirectStorage SDK are not dependencies. Their licences are not chosen.
 
 ## Purpose and scope
 

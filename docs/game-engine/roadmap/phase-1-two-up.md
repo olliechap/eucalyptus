@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Grok 4.7 Extra High |
 | Review date | — |
 | Reviewed by | — |
@@ -87,7 +87,7 @@ A game plugin can call the rows above from `engine/`. The studio module map show
 - **Telemetry crash-rate.** `mer_telemetry` writes a local report with symbol names. It does not compute a crash rate and it does not upload.
 - **Player-ship.** There is no release channel.
 
-ECS archetypes, sparse sets, schedules, snapshots, and the system graph are callable. Diagnostics links the Tracy client behind `ProfilerHooks` and writes `trace.json`. Scripting can swap a gameplay cdylib and keep an ECS snapshot. The studio project section shows the launcher, inspector, cvars, PIE, and that graph. Miri has not been run, and the ECS hard-limit benches stay ignored. zstd, OpenUSD, and DirectStorage are not dependencies, and their licences are not chosen.
+ECS archetypes, sparse sets, schedules, snapshots, and the system graph are callable. Diagnostics links the Tracy client behind `ProfilerHooks` and writes `trace.json`. Scripting can swap a gameplay cdylib and keep an ECS snapshot. The studio project section shows the launcher, inspector, cvars, PIE, and that graph. The Miri component is not published for toolchain 1.99.0, so it was not run. The ECS hard-limit benches stay ignored. zstd, OpenUSD, and DirectStorage are not dependencies, and their licences are not chosen.
 
 Modules not listed are not needed in P1.
 

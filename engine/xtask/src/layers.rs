@@ -73,6 +73,7 @@ const PEERS: &[(&str, &str)] = &[
     ("mer_renderer", "mer_post"),
     ("mer_renderer", "mer_materials"),
     ("mer_editor", "mer_agents"),
+    ("mer_editor", "mer_editor_world"),
 ];
 
 pub fn check_layers(root: &Path) -> Result<(), String> {

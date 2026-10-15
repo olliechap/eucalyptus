@@ -3,7 +3,9 @@ use mer_diagnostics::init_tracing;
 use mer_ecs::{SystemDesc, World, WorldDesc};
 use mer_kernel::{App, AppDesc, AppMode};
 
-use crate::session::{CvarPanel, Inspector, Launcher, PieSession};
+use mer_editor_world::Viewport;
+
+use crate::session::{ContentBrowser, CvarPanel, Inspector, Launcher, PieSession, UndoStack};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarSection {
@@ -38,6 +40,9 @@ pub struct Studio {
     pub system_graph: String,
     pub system_names: Vec<String>,
     pub system_conflicts: Vec<String>,
+    pub content: ContentBrowser,
+    pub undo: UndoStack,
+    pub viewport: Viewport,
     demo_entity: u64,
     ecs: World,
 }
@@ -108,8 +113,20 @@ impl Studio {
             system_graph,
             system_names,
             system_conflicts,
+            content: ContentBrowser {
+                paths: vec!["meshes/box.gltf".into()],
+                template: "Empty".into(),
+            },
+            undo: UndoStack::default(),
+            viewport: Viewport::box_preview(),
             demo_entity: demo.to_bits(),
             ecs,
+        }
+    }
+
+    pub fn open_content(&mut self, index: usize) {
+        if let Some(path) = self.content.paths.get(index) {
+            self.undo.push(format!("open {path}"));
         }
     }
 
@@ -235,5 +252,17 @@ mod tests {
         studio.pie.stop();
         studio.step_pie();
         assert_eq!(studio.pie.ticks, 1);
+        assert_eq!(studio.content.paths, vec!["meshes/box.gltf".to_string()]);
+        assert_eq!(studio.content.template, "Empty");
+        studio.open_content(0);
+        assert_eq!(studio.undo.undo().as_deref(), Some("open meshes/box.gltf"));
+        assert_eq!(studio.viewport.placed.len(), 1);
+        assert_eq!(
+            mer_editor_world::lights_at(
+                &studio.viewport.lights,
+                studio.viewport.placed[0].position
+            ),
+            vec![0]
+        );
     }
 }

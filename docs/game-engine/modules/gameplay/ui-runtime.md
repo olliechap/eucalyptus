@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Grok 4.7 Extra High |
 | Review date | — |
 | Reviewed by | — |
@@ -23,7 +23,7 @@
 
 ## Implementation status
 
-**Done.** Text, buttons, vertical layout, controller focus, menus, and HUD values.
+**Done.** Text, buttons, vertical layout, controller focus, menus, HUD values, and `Bindings::resolve` (a bound string, or the HUD text when the key is unset).
 
 **Still to do.** Localisation, rich layout, and game screens.
 

@@ -280,6 +280,36 @@ pub fn import_gltf(json: &str, bin: &[u8]) -> Result<ImportedMesh, AssetError> {
     Ok(ImportedMesh { name, positions })
 }
 
+/// Drops later positions that sit within `epsilon` of an earlier one.
+pub fn weld_positions(positions: &[[f32; 3]], epsilon: f32) -> Vec<[f32; 3]> {
+    let mut kept = Vec::new();
+    for position in positions {
+        let duplicate = kept.iter().any(|earlier: &[f32; 3]| {
+            (earlier[0] - position[0]).abs() <= epsilon
+                && (earlier[1] - position[1]).abs() <= epsilon
+                && (earlier[2] - position[2]).abs() <= epsilon
+        });
+        if !duplicate {
+            kept.push(*position);
+        }
+    }
+    kept
+}
+
+pub fn mesh_bounds(positions: &[[f32; 3]]) -> Option<([f32; 3], [f32; 3])> {
+    let mut positions = positions.iter();
+    let first = *positions.next()?;
+    let mut min = first;
+    let mut max = first;
+    for position in positions {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(position[axis]);
+            max[axis] = max[axis].max(position[axis]);
+        }
+    }
+    Some((min, max))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DerivedCache {
     entries: std::collections::BTreeMap<mer_asset_db::ContentHash, Vec<u8>>,
@@ -392,6 +422,14 @@ mod tests {
         let mesh = import_gltf(json, &bin).unwrap();
         assert_eq!(mesh.name, "box");
         assert_eq!(mesh.positions, vec![[1.0, 2.0, 3.0]]);
+        let welded = weld_positions(
+            &[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0001], [1.0, 0.0, 0.0]],
+            0.001,
+        );
+        assert_eq!(welded.len(), 2);
+        let (min, max) = mesh_bounds(&mesh.positions).unwrap();
+        assert_eq!(min, [1.0, 2.0, 3.0]);
+        assert_eq!(max, min);
         let mut cache = DerivedCache::new();
         let hash = mer_asset_db::ContentHash::of(b"box");
         cache.put(hash, b"cooked".to_vec());

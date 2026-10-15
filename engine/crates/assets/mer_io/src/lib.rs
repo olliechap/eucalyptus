@@ -1,7 +1,7 @@
-//! Phase 1 slice of `mer_io`: a virtual file system with synchronous reads.
+//! Virtual file system, async reads, uncompressed packages, residency, and read priority.
 //!
-//! Async streaming, packages, and compression are still to do. zstd and the
-//! DirectStorage SDK are not dependencies here.
+//! Compression is still to do. zstd and the DirectStorage SDK are not dependencies here.
+//! Their licences are not chosen.
 
 #![forbid(unsafe_code)]
 
@@ -178,6 +178,20 @@ impl PendingRead {
     }
 }
 
+/// Higher priority first. Equal priorities keep their original order.
+pub fn order_reads(requests: &[(i32, &str)]) -> Vec<String> {
+    let mut indexed: Vec<(usize, i32, &str)> = requests
+        .iter()
+        .enumerate()
+        .map(|(index, (priority, path))| (index, *priority, *path))
+        .collect();
+    indexed.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
+    indexed
+        .into_iter()
+        .map(|(_, _, path)| path.to_string())
+        .collect()
+}
+
 pub fn read_async(vfs: std::sync::Arc<Vfs>, path: impl Into<String>) -> PendingRead {
     let path = path.into();
     let handle = std::thread::spawn(move || vfs.read(&path));
@@ -332,5 +346,14 @@ mod tests {
         assert_eq!(residency.try_charge(1), Err(IoError::OverBudget));
         residency.release(4);
         assert_eq!(residency.used(), 0);
+        assert_eq!(
+            order_reads(&[(1, "low"), (5, "first"), (5, "second"), (0, "last")]),
+            vec![
+                "first".to_string(),
+                "second".to_string(),
+                "low".to_string(),
+                "last".to_string()
+            ]
+        );
     }
 }

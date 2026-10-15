@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Grok 4.7 Extra High |
 | Review date | — |
 | Reviewed by | — |
@@ -23,9 +23,9 @@
 
 ## Implementation status
 
-**Done.** Mixer, buses, PCM playback into a buffer, volume in dB, and constant-power stereo gains.
+**Done.** Mixer, buses, PCM playback into a buffer, volume in dB, constant-power stereo gains, and `spatial_gains` with a height shelf. There is no output device.
 
-**Still to do.** An output device, banks, and acoustics. Toss, call, and crowd sounds are game content.
+**Still to do.** An output device, banks, and acoustics. Wind, crowd, and landing samples are game content.
 
 ## Purpose and scope
 

@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Grok 4.7 Extra High |
 | Review date | — |
 | Reviewed by | — |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** The studio window (sidebar, module map, Ask/Task assistant, output log). The project section shows the launcher, entity inspector, cvars, PIE, and the ECS system graph. The window title is Eucalyptus. Undo remains a model.
+**Done.** The studio window (sidebar, module map, Ask/Task assistant, output log). The project section shows the launcher, entity inspector, cvars, PIE, and the ECS system graph. The window title is Eucalyptus. The output pane lists a template name, content paths, undo, and one top-down placement line. Opening a path pushes `open {path}` onto the undo stack.
 
-**Still to do.** Docking in the window, a content browser view, and project templates. The assistant pane still does not call a model.
+**Still to do.** Free docking. The content list is text in the output pane, not a docked browser. The template is a name, not a project generator. The assistant pane still does not call a model. The module map stays Stub.
 
 ## Purpose and scope
 

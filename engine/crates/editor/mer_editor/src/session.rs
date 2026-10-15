@@ -61,6 +61,12 @@ impl PieSession {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContentBrowser {
+    pub paths: Vec<String>,
+    pub template: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UndoStack {
     actions: Vec<String>,

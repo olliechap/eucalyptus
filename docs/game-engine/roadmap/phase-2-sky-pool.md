@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Grok 4.7 Extra High |
 | Review date | — |
 | Reviewed by | — |
@@ -85,7 +85,11 @@ Everything from P1 carries forward. New or hardened in P2:
 
 Phase 1 behaviour stays. This phase adds engine modules only. Sky Pool Drop is not written: no crane, pool, Troy, or landing content.
 
-Callable on top of phase 1: glTF JSON positions and an in-memory derived cache; async `Vfs` reads, uncompressed `.mpak` packages, and a residency budget; asset metadata, dependencies, search, and provenance; render-graph order, text quads, and transient alias slots; frustum culling, a CPU depth-pyramid test, instances, and discrete LODs; a material graph that emits WGSL and a PSO key cache; linear-blend skinning; light cluster bins, cascade splits, and an occlusion factor; analytic sky, height fog, and wind; tonemap, grade, bloom, and a history blend; clips, blend, a state machine, and foot reach; stereo gains; a triangle navmesh query; a crowd score with combat off; gamepad curves and haptics; movement modes, checkpoints, and a save blob; visual-script gates; menus, HUD values, and controller focus; a camera beat; git porcelain, file locks, and review notes; one graph document for three kinds; snap and surface placement; a generative review queue that does not generate files; golden bytes, a perf gate, and a traversal cursor. Content suggestions and headless place / edit / PIE ticks are recorded locally. They do not call a model and they do not open a port.
+Callable on top of phase 1: glTF JSON positions, `weld_positions`, `mesh_bounds`, and an in-memory derived cache; async `Vfs` reads, `order_reads`, uncompressed `.mpak` packages, and a residency budget; asset metadata, dependencies, search, provenance, and `validate`; render-graph order, text quads, and transient alias slots; frustum culling, a CPU depth-pyramid test, instances, and discrete LODs; a material graph that emits WGSL and a PSO key cache; linear-blend skinning; light cluster bins, cascade splits, and an occlusion factor; analytic sky, height fog, and wind; tonemap, grade, bloom, and a history blend; a CPU particle `burst`; 3D spheres, a capsule push, and a sphere raycast on a fixed step; clips, blend, a state machine, and foot reach; stereo gains, `spatial_gains`, and a height shelf; a triangle navmesh query and a vertex `path`; a crowd score with combat off; gamepad curves and haptics; movement modes, checkpoints, and a save blob; visual-script gates and a `Wind` node; menus, HUD values, `Bindings::resolve`, and controller focus; a camera beat; git porcelain, file locks, and review notes; one graph document for three kinds; snap, surface placement, `project_top`, and `lights_at`; a template name, content paths, and undo in the studio output pane; a generative review queue that does not generate files; golden bytes, a perf gate, and a traversal cursor. Content suggestions and headless place / edit / PIE ticks are recorded locally. They do not call a model and they do not open a port.
+
+The studio module map does not move a ring. Asset pipeline, renderer, VFX, character rendering, lighting, environment, navigation, behaviour, narrative, the editor shell, the world editor, and generative content stay Stub. Packaging stays not started. S in the phase table is Stub. A row is v1 only when the sentence in the table above is met.
+
+The Miri component is not published for toolchain 1.99.0, so the ECS tests were not run under Miri. Hard-limit benches stay ignored.
 
 Still outside this tree: GPU deferred shading, GPU particles, GPU occlusion, GPU TAA, FBX, EXR, block compression, animation compression, Git LFS transfer, and PC store packages. zstd, OpenUSD, and DirectStorage are not dependencies, and their licences are not chosen.
 

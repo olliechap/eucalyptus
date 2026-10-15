@@ -1,5 +1,5 @@
-//! Snap, a gizmo axis, surface placement, an outliner, and a prefab list.
-//! The viewport that draws these is still the studio shell's later work.
+//! Snap, a gizmo axis, surface placement, an outliner, prefabs, and a top-down preview.
+//! A lit 3D camera in the studio is still to do.
 
 #![forbid(unsafe_code)]
 
@@ -32,6 +32,54 @@ pub struct Prefab {
     pub parts: Vec<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct Placed {
+    pub name: String,
+    pub position: Vec3,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PreviewLight {
+    pub position: Vec3,
+    pub radius: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Viewport {
+    pub placed: Vec<Placed>,
+    pub lights: Vec<PreviewLight>,
+}
+
+impl Viewport {
+    pub fn box_preview() -> Self {
+        Self {
+            placed: vec![Placed {
+                name: "box".into(),
+                position: Vec3::new(1.0, 0.0, 2.0),
+            }],
+            lights: vec![PreviewLight {
+                position: Vec3::new(1.0, 3.0, 2.0),
+                radius: 5.0,
+            }],
+        }
+    }
+}
+
+pub fn project_top(point: Vec3) -> (f32, f32) {
+    (point.x, point.z)
+}
+
+pub fn lights_at(lights: &[PreviewLight], point: Vec3) -> Vec<usize> {
+    lights
+        .iter()
+        .enumerate()
+        .filter_map(|(index, light)| {
+            let reach = light.radius.max(0.0);
+            ((light.position - point).length() <= reach).then_some(index)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,5 +98,13 @@ mod tests {
         assert_eq!(outliner.names.len(), 1);
         assert_eq!(prefab.parts.len(), 1);
         let _axis = GizmoAxis { direction: Vec3::X };
+        let point = Vec3::new(1.0, 0.0, 2.0);
+        assert_eq!(project_top(point), (1.0, 2.0));
+        let lights = [PreviewLight {
+            position: Vec3::new(1.0, 3.0, 2.0),
+            radius: 4.0,
+        }];
+        assert_eq!(lights_at(&lights, point), vec![0]);
+        assert!(lights_at(&lights, Vec3::new(20.0, 0.0, 0.0)).is_empty());
     }
 }

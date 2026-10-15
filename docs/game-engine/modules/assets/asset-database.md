@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Claude Opus 5.5 (high) |
 | Review date | — |
 | Reviewed by | — |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** `AssetId` lookup by path, dependencies, provenance, and path search.
+**Done.** `AssetId` lookup by path, dependencies, provenance, path search, and `validate` (empty paths and dependencies that were never assigned).
 
-**Still to do.** Redirects, validation rules, and the rest of this spec. `ContentHash` is not blake3.
+**Still to do.** Redirects and the rest of this spec. `ContentHash` is not blake3.
 
 ## Purpose and scope
 

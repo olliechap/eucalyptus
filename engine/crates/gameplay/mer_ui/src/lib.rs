@@ -312,6 +312,29 @@ pub struct HudValue {
     pub text: String,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Bindings {
+    values: std::collections::BTreeMap<String, String>,
+}
+
+impl Bindings {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set(&mut self, key: impl Into<String>, value: impl Into<String>) {
+        self.values.insert(key.into(), value.into());
+    }
+
+    /// The bound string when `hud.key` is set, otherwise the value's own text.
+    pub fn resolve(&self, hud: &HudValue) -> String {
+        self.values
+            .get(&hud.key)
+            .cloned()
+            .unwrap_or_else(|| hud.text.clone())
+    }
+}
+
 #[cfg(test)]
 mod menu_tests {
     use super::*;
@@ -326,5 +349,9 @@ mod menu_tests {
             text: "12".into(),
         };
         assert_eq!(hud.key, "height");
+        let mut bindings = Bindings::new();
+        assert_eq!(bindings.resolve(&hud), "12");
+        bindings.set("height", "40");
+        assert_eq!(bindings.resolve(&hud), "40");
     }
 }

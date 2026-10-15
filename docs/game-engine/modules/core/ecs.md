@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Claude Opus 5.5 (high) |
 | Review date | — |
 | Reviewed by | — |
@@ -26,7 +26,7 @@
 
 **Done.** Archetype tables (16 KB chunks, 64-byte alignment, add/remove edges), sparse sets, generational entities with lock-free id reservation, resources, change ticks, deferred commands, double-buffered events, the seven schedules, deterministic and parallel plans on kernel jobs, `ChildOf` cascade, RON snapshots and an uncompressed `MSNP` binary snapshot, the system graph in the studio and on `World::agent_surface`, loom on reservation, and the unit, property, schedule, and snapshot tests named in the definition of done.
 
-**Still to do.** The arcade game. Miri has not been run. Hard-limit benches are ignored and are not proven on the console-baseline machine. Parallel waves do not overlap `&mut World`. The binary snapshot is uncompressed RON because the zstd licence is not chosen. Typed query parameters, per-job command buffers, and `Relation<R>` are still the function-shaped API above.
+**Still to do.** The arcade game. The Miri component is not published for toolchain 1.99.0, so it was not run. Hard-limit benches are ignored and are not proven on the console-baseline machine. Parallel waves do not overlap `&mut World`. The binary snapshot is uncompressed RON because the zstd licence is not chosen. Typed query parameters, per-job command buffers, and `Relation<R>` are still the function-shaped API above.
 
 ## Purpose and scope
 

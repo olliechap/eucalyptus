@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
+| Last updated | 2026-10-15 |
 | Updated by | Claude Opus 5.5 (high) |
 | Review date | — |
 | Reviewed by | — |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** PNG, WAV, and RON decode, row atlas packing, content-watch hot reload, glTF JSON `VEC3` positions, and an in-memory derived cache.
+**Done.** PNG, WAV, and RON decode, row atlas packing, content-watch hot reload, glTF JSON `VEC3` positions, an in-memory derived cache, `weld_positions`, and `mesh_bounds`.
 
-**Still to do.** FBX, EXR, block compression, animation compression, and a cook farm. OpenUSD is not a dependency. Its licence is not chosen.
+**Still to do.** FBX, EXR, block compression, animation compression, and a cook farm. The studio map stays Stub. OpenUSD is not a dependency. Its licence is not chosen.
 
 ## Purpose and scope
 

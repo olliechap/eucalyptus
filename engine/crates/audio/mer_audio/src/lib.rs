@@ -1,7 +1,7 @@
-//! Phase 1 slice of `mer_audio`: a mixer, buses, and PCM playback.
+//! Mixer, buses, PCM playback, and 3D spatial gains.
 //!
-//! There is no output device. Banks, spatial audio, and music are still to do.
-//! Toss, call, and crowd sounds are game content and do not live here.
+//! There is no output device. Banks and music are still to do.
+//! Toss, call, and crowd samples are game content and do not live here.
 
 #![forbid(unsafe_code)]
 
@@ -181,6 +181,24 @@ impl AudioEngine {
     }
 }
 
+/// Gain shelf for a vertical gap. Same height is 1. A large gap falls toward 0.25.
+pub fn height_gain(listener_y: f32, source_y: f32) -> f32 {
+    let gap = (source_y - listener_y).abs();
+    (1.0 / (1.0 + gap)).clamp(0.25, 1.0)
+}
+
+/// Stereo gains from a 3D listener and source. Distance includes height.
+/// The height shelf is applied on top of the horizontal pan.
+pub fn spatial_gains(listener: [f32; 3], source: [f32; 3]) -> (f32, f32) {
+    let dx = source[0] - listener[0];
+    let dy = source[1] - listener[1];
+    let dz = source[2] - listener[2];
+    let distance = (dx * dx + dy * dy + dz * dz).sqrt().max(0.05);
+    let (left, right) = stereo_gains(listener[0], source[0], distance);
+    let shelf = height_gain(listener[1], source[1]);
+    (left * shelf, right * shelf)
+}
+
 /// Constant-power pan from a listener to a source on the horizontal axis.
 /// `distance` is in the same units as the positions. There is no output device.
 pub fn stereo_gains(listener_x: f32, source_x: f32, distance: f32) -> (f32, f32) {
@@ -235,5 +253,11 @@ mod tests {
         assert!((left - right).abs() < 0.001);
         let (left, right) = stereo_gains(0.0, 2.0, 2.0);
         assert!(right > left);
+        let level = spatial_gains([0.0, 0.0, 0.0], [4.0, 0.0, 0.0]);
+        let above = spatial_gains([0.0, 0.0, 0.0], [0.0, 4.0, 0.0]);
+        let level_sum = level.0 + level.1;
+        let above_sum = above.0 + above.1;
+        assert!(level_sum > above_sum);
+        assert!(height_gain(0.0, 0.0) > height_gain(0.0, 8.0));
     }
 }
