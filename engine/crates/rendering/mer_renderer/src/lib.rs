@@ -1,7 +1,8 @@
 //! A 2D camera, a sprite batch, and a perspective mesh view.
 //!
 //! `draw_mesh` paints positions and indices from `load_mesh` into an RGBA image.
-//! GPU deferred shading is still to do.
+//! `MeshCamera::orbit` turns that view around the box. GPU deferred shading,
+//! a visibility buffer, and device barriers are still to do.
 
 #![forbid(unsafe_code)]
 
@@ -178,6 +179,26 @@ impl MeshCamera {
             target: Vec3::new(0.5, 0.5, 0.5),
             up: Vec3::Y,
             fov_y: 0.9,
+        }
+    }
+
+    /// Turn around the unit box. `yaw` and `pitch` are radians added to the
+    /// home offset, so `(0, 0)` matches [`Self::on_unit_box`]. The home eye
+    /// sits in front of the +Z face. A yaw of π/2 puts it in front of +X.
+    /// Pitch stays inside ±1.2 so the camera does not roll over the box.
+    pub fn orbit(yaw: f32, pitch: f32) -> Self {
+        let home = Self::on_unit_box();
+        let offset = home.eye - home.target;
+        let radius = offset.length();
+        let horizontal = (offset.x * offset.x + offset.z * offset.z).sqrt();
+        let yaw = offset.x.atan2(offset.z) + yaw;
+        let pitch = (offset.y.atan2(horizontal) + pitch).clamp(-1.2, 1.2);
+        let hyp = radius * pitch.cos();
+        Self {
+            eye: home.target + Vec3::new(hyp * yaw.sin(), radius * pitch.sin(), hyp * yaw.cos()),
+            target: home.target,
+            up: home.up,
+            fov_y: home.fov_y,
         }
     }
 }
@@ -464,5 +485,32 @@ mod tests {
         assert!(lit < 96 * 72 / 2, "lit {lit}");
         let center = &frame.rgba[(36 * 96 + 48) * 4..(36 * 96 + 48) * 4 + 4];
         assert_ne!(center, MESH_CLEAR);
+    }
+
+    #[test]
+    fn orbit_to_the_side_shows_a_different_face() {
+        let home = MeshCamera::orbit(0.0, 0.0);
+        let fixed = MeshCamera::on_unit_box();
+        assert!((home.eye - fixed.eye).length() < 1e-4);
+        let home_offset = home.eye - home.target;
+        assert!(home_offset.z.abs() > home_offset.x.abs());
+
+        let side = MeshCamera::orbit(std::f32::consts::FRAC_PI_2, 0.0);
+        let side_offset = side.eye - side.target;
+        assert!(side_offset.x > side_offset.z.abs());
+
+        let vfs = mer_io::Vfs::new();
+        vfs.mount(
+            Box::new(mer_io::DirMount::new(
+                mer_asset_pipeline::engine_content_dir(),
+            )),
+            1,
+        );
+        let (_, mesh) = mer_asset_pipeline::SourceLoader::new()
+            .load_mesh(&vfs, "meshes/box.gltf")
+            .unwrap();
+        let front = draw_mesh(&mesh.positions, &mesh.indices, home, 96, 72);
+        let turned = draw_mesh(&mesh.positions, &mesh.indices, side, 96, 72);
+        assert_ne!(front.rgba, turned.rgba);
     }
 }

@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** A 2D camera, sprite batch, render-graph pass order (sprite, text, post, and a deferred order), text quads, CPU glow, and transient alias slots. `draw_mesh` paints the positions and indices from `load_mesh` into a perspective RGBA view with depth and a lambert shade. The studio shows that view of `meshes/box.gltf`.
+**Done.** A 2D camera, sprite batch, render-graph pass order (sprite, text, post, and a deferred order), text quads, CPU glow, and transient alias slots. `draw_mesh` paints the positions and indices from `load_mesh` into a perspective RGBA view with depth and a lambert shade. `MeshCamera::orbit` turns that camera around the box. The studio shows that view of `meshes/box.gltf`, and a sideways drag redraws a different face.
 
 **Still to do.** GPU deferred shading, a visibility buffer, barriers on the device, and virtual texturing. The studio map stays Stub.
 

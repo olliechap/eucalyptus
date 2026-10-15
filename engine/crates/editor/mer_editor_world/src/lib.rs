@@ -1,5 +1,6 @@
 //! Snap, a gizmo axis, surface placement, an outliner, prefabs, and a top-down preview.
-//! The studio draws the loaded mesh in a perspective view. Gizmos are not in that view.
+//! The studio draws the loaded mesh in a perspective view. Dragging that view
+//! orbits the camera. Gizmos and editor lights are not in that view.
 
 #![forbid(unsafe_code)]
 

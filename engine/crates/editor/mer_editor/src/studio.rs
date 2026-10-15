@@ -49,6 +49,9 @@ pub struct Studio {
     pub content_mesh: Option<ImportedMesh>,
     pub mesh_view: Option<MeshFrame>,
     pub mesh_texture: Option<egui::TextureHandle>,
+    /// Radians added to the home view. Zero looks at the +Z face of the box.
+    pub orbit_yaw: f32,
+    pub orbit_pitch: f32,
     ecs: World,
 }
 
@@ -94,7 +97,7 @@ impl Studio {
         launcher.select(0);
         let inspector = Inspector::default();
         let content_mesh = load_content_mesh();
-        let mesh_view = content_mesh.as_ref().map(view_of);
+        let mesh_view = content_mesh.as_ref().map(|mesh| view_of(mesh, 0.0, 0.0));
         let mut cvars = CvarPanel::default();
         cvars.set("tick.rate", "120");
         Self {
@@ -125,6 +128,8 @@ impl Studio {
             content_mesh,
             mesh_view,
             mesh_texture: None,
+            orbit_yaw: 0.0,
+            orbit_pitch: 0.0,
             ecs,
         }
     }
@@ -183,6 +188,25 @@ impl Studio {
         self.latest = Some(turn);
         self.section = SidebarSection::Log;
     }
+
+    /// Drag in the mesh view, in pixels. A sideways drag turns the camera
+    /// onto another face and redraws the view.
+    pub fn orbit_view(&mut self, dx: f32, dy: f32) {
+        self.orbit_yaw += dx * 0.01;
+        self.orbit_pitch = (self.orbit_pitch + dy * 0.01).clamp(-1.2, 1.2);
+        let Some(mesh) = &self.content_mesh else {
+            return;
+        };
+        let frame = view_of(mesh, self.orbit_yaw, self.orbit_pitch);
+        if let Some(texture) = &mut self.mesh_texture {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [frame.width as usize, frame.height as usize],
+                &frame.rgba,
+            );
+            texture.set(image, egui::TextureOptions::NEAREST);
+        }
+        self.mesh_view = Some(frame);
+    }
 }
 
 fn load_content_mesh() -> Option<ImportedMesh> {
@@ -195,11 +219,11 @@ fn load_content_mesh() -> Option<ImportedMesh> {
         .map(|(_, mesh)| mesh)
 }
 
-fn view_of(mesh: &ImportedMesh) -> MeshFrame {
+fn view_of(mesh: &ImportedMesh, yaw: f32, pitch: f32) -> MeshFrame {
     draw_mesh(
         &mesh.positions,
         &mesh.indices,
-        MeshCamera::on_unit_box(),
+        MeshCamera::orbit(yaw, pitch),
         480,
         320,
     )
@@ -298,5 +322,16 @@ mod tests {
             ),
             vec![0]
         );
+    }
+
+    #[test]
+    fn sideways_drag_redraws_a_different_face() {
+        let mut studio = Studio::new();
+        let before = studio.mesh_view.as_ref().unwrap().rgba.clone();
+        studio.orbit_view(200.0, 0.0);
+        let after = studio.mesh_view.as_ref().unwrap();
+        assert!(studio.orbit_yaw > 1.5);
+        assert_eq!((after.width, after.height), (480, 320));
+        assert_ne!(after.rgba, before);
     }
 }

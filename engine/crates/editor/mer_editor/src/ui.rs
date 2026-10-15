@@ -586,6 +586,44 @@ fn empty_state(ui: &mut egui::Ui, title: &str, body: &str) {
     ui.label(RichText::new(body).size(12.0).color(MUTED));
 }
 
+fn mesh_view_image(ui: &mut egui::Ui, studio: &Studio) -> Vec2 {
+    let Some(handle) = &studio.mesh_texture else {
+        return Vec2::ZERO;
+    };
+    let (frame_w, frame_h) = studio
+        .mesh_view
+        .as_ref()
+        .map(|frame| (frame.width as f32, frame.height as f32))
+        .unwrap_or((1.0, 1.0));
+    ui.label(RichText::new("View").size(12.0).color(MUTED));
+    ui.add_space(4.0);
+    let width = ui.available_width();
+    let height = (width * frame_h / frame_w).min(ui.available_height() * 0.62);
+    let response = ui.add(
+        egui::Image::new(handle)
+            .fit_to_exact_size(vec2(width, height.max(32.0)))
+            .corner_radius(RADIUS as u8)
+            .sense(Sense::drag()),
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::Grab);
+    ui.add_space(12.0);
+    view_drag_delta(ui, &response)
+}
+
+/// Motion since the last frame while this view is orbiting.
+///
+/// A release can land in the same frame as the last motion. `drag_delta`
+/// is empty on that frame, so the release still counts the pointer motion.
+fn view_drag_delta(ui: &egui::Ui, response: &egui::Response) -> Vec2 {
+    if response.dragged() {
+        return response.drag_delta();
+    }
+    if response.drag_stopped() {
+        return ui.input(|input| input.pointer.delta());
+    }
+    Vec2::ZERO
+}
+
 fn ensure_mesh_texture(ctx: &egui::Context, studio: &mut Studio) {
     if studio.mesh_texture.is_some() {
         return;
@@ -620,22 +658,9 @@ fn intent(ui: &mut egui::Ui, studio: &mut Studio) {
 
     ensure_mesh_texture(ui.ctx(), studio);
     ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-        if let Some(handle) = &studio.mesh_texture {
-            let (frame_w, frame_h) = studio
-                .mesh_view
-                .as_ref()
-                .map(|frame| (frame.width as f32, frame.height as f32))
-                .unwrap_or((1.0, 1.0));
-            ui.label(RichText::new("View").size(12.0).color(MUTED));
-            ui.add_space(4.0);
-            let width = ui.available_width();
-            let height = (width * frame_h / frame_w).min(ui.available_height() * 0.62);
-            ui.add(
-                egui::Image::new(handle)
-                    .fit_to_exact_size(vec2(width, height.max(32.0)))
-                    .corner_radius(RADIUS as u8),
-            );
-            ui.add_space(12.0);
+        let drag = mesh_view_image(ui, studio);
+        if drag.x != 0.0 || drag.y != 0.0 {
+            studio.orbit_view(drag.x, drag.y);
         }
         ScrollArea::vertical()
             .auto_shrink([false, false])
