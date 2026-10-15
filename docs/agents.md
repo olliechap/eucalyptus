@@ -18,7 +18,8 @@ flowchart LR
 
 ## Quick start with Claude Code
 
-This repository ships `.mcp.json`, so Claude Code finds the server on its own.
+This repository ships `.mcp.json`, so Claude Code finds the server on its own. The quickest way
+in is the studio: file a task and press **Run** ([below](#start-from-the-studio)). By hand:
 
 1. Build the server once. The first build compiles the engine and takes a few minutes; later
    starts take about a second.
@@ -34,7 +35,9 @@ This repository ships `.mcp.json`, so Claude Code finds the server on its own.
 4. To pick up a task from the board, run `/mcp__eucalyptus__task 3`, or say "Work on Eucalyptus
    task 3."
 
-The server runs through `cargo run`, so it rebuilds itself when the engine changes.
+The server runs through `cargo run`, so it rebuilds itself when the engine changes. The
+repository root holds the same `rust-toolchain.toml` as `engine/`, so commands run from the root
+build with the engine's pinned Rust.
 
 If `/mcp` lists the server as failed, it was still compiling when Claude Code stopped waiting
 (30 seconds by default). Finish step 1, then reconnect it from `/mcp`. `MCP_TIMEOUT=120000 claude`
@@ -104,9 +107,29 @@ person, or the harness's name, such as `claude-code`. The `task` prompt
 
 `.eucalyptus/` is git-ignored. A team that wants a shared board can commit `.eucalyptus/tasks/`.
 
-In the [studio](studio.md), Home files tasks and Tasks is the board, where each task has a
-**Copy command** that starts Claude Code on it. The Agents page shows each harness, every tool
-call, and a playground that runs any tool as `studio` with the same checks an agent gets.
+In the [studio](studio.md), Home files tasks and Tasks is the board, where **Run** starts an
+agent on a task. The Agents page shows each harness, every tool call, and a playground that runs
+any tool as `studio` with the same checks an agent gets.
+
+## Start from the studio
+
+**Run** on a task opens a terminal at the project with a harness working on that task. **Launch**
+on the Agents page opens one with a harness and no task. The harness runs the model under your own
+account, in a window you can watch and type into; the engine still never calls a model.
+
+Run uses Claude Code, or else the first command-line harness that is installed and set up (Codex
+CLI, then Gemini CLI). Cursor and VS Code have no command line, so open them yourself.
+
+Each start writes a short script to `.eucalyptus/launch/` and hands it to the terminal. The
+script builds the server, so the harness finds it ready, then starts the harness, for example
+`claude "Work on Eucalyptus task 5."`, and leaves a shell open in the project when the harness
+exits.
+
+| System | Terminal |
+|---|---|
+| macOS | Terminal |
+| Windows | A new console window, through `cmd /c start` |
+| Linux | `$TERMINAL` if set, else the first found of `xdg-terminal-exec`, `x-terminal-emulator`, Ptyxis, GNOME Terminal, Console, Konsole, Xfce Terminal, MATE Terminal, Ghostty, kitty, Alacritty, WezTerm, foot and xterm |
 
 ## Permissions
 
@@ -203,8 +226,6 @@ Rules that keep tools easy for models:
 - **A live studio link.** Agents work in their own sessions and on the task board. Driving the open
   studio (selection, panels, the viewport) needs the reserved `editor.drive` permission.
 - **Game sessions.** Sessions load the sandbox components, not a game's plugin.
-- **Starting a harness from the studio.** Harnesses start from a terminal. The engine does not
-  start processes that call models.
 - **Scale and trust features from the spec:** capability tokens, signed audit segments,
   `mer://` resources for large results, tool profiles, and an HTTP transport. See
   [engine-mcp](game-engine/modules/ai-tooling/engine-mcp.md).

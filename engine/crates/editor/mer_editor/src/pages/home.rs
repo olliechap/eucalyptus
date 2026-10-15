@@ -218,15 +218,20 @@ fn filed(ui: &mut Ui, studio: &mut Studio, id: u64, title: &str) {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                 icons::paint(ui.painter(), rect, Icon::Check, p.accent);
+                let runner = studio.project.runner();
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     widgets::strong(ui, &format!("#{id} {title}"), size::BODY);
-                    widgets::text(
-                        ui,
-                        "Start it in Claude Code with the command, or leave it for any agent.",
-                        size::SMALL,
-                        p.text2,
-                    );
+                    let next = match runner {
+                        Some(harness) => {
+                            format!("Run it in {} now, or leave it for any agent.", harness.name)
+                        }
+                        None => {
+                            "Start it in Claude Code with the command, or leave it for any agent."
+                                .to_string()
+                        }
+                    };
+                    widgets::text(ui, &next, size::SMALL, p.text2);
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if widgets::icon_button(ui, Icon::Close, "Dismiss").clicked() {
@@ -235,14 +240,26 @@ fn filed(ui: &mut Ui, studio: &mut Studio, id: u64, title: &str) {
                     if widgets::button(ui, Tone::Secondary, None, "Open").clicked() {
                         studio.run(Command::OpenTask(id));
                     }
-                    let command = HARNESSES_FIRST
-                        .start_command(&task_prompt(id))
-                        .unwrap_or_else(|| task_prompt(id));
-                    if widgets::button(ui, Tone::Primary, Some(Icon::Terminal), "Copy command")
-                        .on_hover_text(&command)
-                        .clicked()
-                    {
-                        studio.run(Command::Copy(command, "the Claude Code command"));
+                    if let Some(harness) = runner {
+                        if widgets::button(ui, Tone::Primary, Some(Icon::Play), "Run")
+                            .on_hover_text(format!(
+                                "Opens a terminal at the project with {} working on this task.",
+                                harness.name
+                            ))
+                            .clicked()
+                        {
+                            studio.run(Command::Launch(harness, Some(id)));
+                        }
+                    } else {
+                        let command = HARNESSES_FIRST
+                            .start_command(&task_prompt(id))
+                            .unwrap_or_else(|| task_prompt(id));
+                        if widgets::button(ui, Tone::Primary, Some(Icon::Terminal), "Copy command")
+                            .on_hover_text(&command)
+                            .clicked()
+                        {
+                            studio.run(Command::Copy(command, "the Claude Code command"));
+                        }
                     }
                 });
             });

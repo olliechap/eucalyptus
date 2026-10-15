@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use egui::{Context, Key, KeyboardShortcut, Modifiers};
+use mer_agents::{Harness, Launch};
 use serde::{Deserialize, Serialize};
 
 use crate::pages;
@@ -111,12 +112,22 @@ pub enum Command {
     ToggleTheme,
     Refresh,
     Copy(String, &'static str),
+    /// Open a terminal at the project with this harness in it, on a task when there is one.
+    Launch(&'static Harness, Option<u64>),
 }
 
 /// A short message at the bottom of the window.
 pub struct Toast {
     pub text: String,
     pub at: Instant,
+    /// True when something went wrong. It stays up longer.
+    pub failed: bool,
+}
+
+impl Toast {
+    pub fn life(&self) -> Duration {
+        Duration::from_millis(if self.failed { 6000 } else { 2600 })
+    }
 }
 
 /// The command palette's state.
@@ -143,6 +154,8 @@ pub struct Studio {
     pub agents: pages::agents::State,
     pub engine: pages::engine::State,
     commands: Vec<Command>,
+    /// Terminals Run and Launch opened, until their program exits.
+    launches: Vec<Launch>,
 }
 
 impl Studio {
@@ -167,6 +180,7 @@ impl Studio {
             agents: Default::default(),
             engine: Default::default(),
             commands: Vec::new(),
+            launches: Vec::new(),
         };
         studio.apply_settings(ctx);
         studio
@@ -185,6 +199,15 @@ impl Studio {
         self.toasts.push(Toast {
             text: text.into(),
             at: Instant::now(),
+            failed: false,
+        });
+    }
+
+    pub fn toast_failure(&mut self, text: impl Into<String>) {
+        self.toasts.push(Toast {
+            text: text.into(),
+            at: Instant::now(),
+            failed: true,
         });
     }
 
@@ -218,8 +241,20 @@ impl Studio {
         for command in std::mem::take(&mut self.commands) {
             self.execute(&ctx, command);
         }
+        let mut failures = Vec::new();
+        self.launches.retain_mut(|launch| match launch.poll() {
+            None => true,
+            Some(Ok(())) => false,
+            Some(Err(error)) => {
+                failures.push(error);
+                false
+            }
+        });
+        for error in failures {
+            self.toast_failure(format!("The terminal did not open. {error}"));
+        }
         self.toasts
-            .retain(|toast| toast.at.elapsed() < Duration::from_millis(2600));
+            .retain(|toast| toast.at.elapsed() < toast.life());
         // Agents change files while the studio is open; look again soon.
         ctx.request_repaint_after(Duration::from_millis(1000));
     }
@@ -305,6 +340,18 @@ impl Studio {
             Command::Copy(text, what) => {
                 ctx.copy_text(text);
                 self.toast(format!("Copied {what}"));
+            }
+            Command::Launch(harness, task) => {
+                match mer_agents::open_terminal(&self.project.root, harness, task) {
+                    Ok(launch) => {
+                        self.launches.push(launch);
+                        self.toast(match task {
+                            Some(id) => format!("Opening {} on task #{id}", harness.name),
+                            None => format!("Opening {}", harness.name),
+                        });
+                    }
+                    Err(error) => self.toast_failure(error),
+                }
             }
         }
     }

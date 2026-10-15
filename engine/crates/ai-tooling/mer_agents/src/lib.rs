@@ -7,16 +7,21 @@
 //! - [`TaskStore`]: tasks on disk in `.eucalyptus/tasks/`. People file them in the studio,
 //!   agents read and update them over MCP, and both see the same history.
 //! - [`HARNESSES`]: how to connect Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code.
+//! - [`open_terminal`]: the studio's Run and Launch, which open a terminal at the project with
+//!   a harness running in it.
 //!
-//! This crate does not open a socket and does not call a model.
+//! This crate does not open a socket and does not call a model. A harness it starts in a
+//! terminal calls the model, in the person's own window and account.
 
 #![forbid(unsafe_code)]
 
 mod harness;
+mod launch;
 mod tasks;
 
 pub use harness::{
-    find_program, task_prompt, ConfigFormat, Harness, HARNESSES, SERVER_ARGS, SERVER_NAME,
-    SERVER_PROGRAM,
+    find_program, task_prompt, ConfigFormat, Harness, BUILD_ARGS, HARNESSES, SERVER_ARGS,
+    SERVER_NAME, SERVER_PROGRAM,
 };
+pub use launch::{open_terminal, Launch, LaunchPlan, Os, LAUNCH_DIR, LINUX_TERMINALS};
 pub use tasks::{Task, TaskChange, TaskKind, TaskNote, TaskState, TaskStore};

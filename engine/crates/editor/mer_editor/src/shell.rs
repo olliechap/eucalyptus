@@ -598,7 +598,8 @@ fn toasts(ctx: &egui::Context, studio: &Studio) {
         return;
     };
     let age = toast.at.elapsed().as_secs_f32();
-    let fade = (1.0 - ((age - 2.2) / 0.4).clamp(0.0, 1.0)) * (age / 0.12).clamp(0.0, 1.0);
+    let fading_from = toast.life().as_secs_f32() - 0.4;
+    let fade = (1.0 - ((age - fading_from) / 0.4).clamp(0.0, 1.0)) * (age / 0.12).clamp(0.0, 1.0);
     egui::Area::new(egui::Id::new("toast"))
         .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -28.0 + (1.0 - fade) * 8.0))
         .order(egui::Order::Tooltip)
@@ -608,13 +609,25 @@ fn toasts(ctx: &egui::Context, studio: &Studio) {
             Frame::new()
                 .fill(p.surface)
                 .stroke(Stroke::new(1.0, p.border_strong))
-                .corner_radius(radius::PILL)
+                // A failure can run to a few lines, so it gets card corners and wraps.
+                .corner_radius(if toast.failed {
+                    radius::CARD
+                } else {
+                    radius::PILL
+                })
                 .shadow(p.float_shadow())
                 .inner_margin(Margin::symmetric(16, 9))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.set_max_width(480.0);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    ui.horizontal_top(|ui| {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        icons::paint(ui.painter(), rect, Icon::Check, p.accent);
+                        let (icon, color) = if toast.failed {
+                            (Icon::Info, p.danger)
+                        } else {
+                            (Icon::Check, p.accent)
+                        };
+                        icons::paint(ui.painter(), rect, icon, color);
                         widgets::text(ui, &toast.text, size::SMALL + 0.5, p.text);
                     });
                 });
