@@ -7,6 +7,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::path::{Path, PathBuf};
+
 use mer_asset_db::{AssetDb, AssetId};
 use mer_io::{IoError, Vfs};
 use serde::de::DeserializeOwned;
@@ -232,9 +234,87 @@ impl SourceLoader {
 }
 
 /// `engine/content`, where `meshes/box.gltf` lives.
-pub fn engine_content_dir() -> std::path::PathBuf {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../content");
+pub fn engine_content_dir() -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../content");
     path.canonicalize().unwrap_or(path)
+}
+
+/// The source files this pipeline reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AssetKind {
+    Image,
+    Audio,
+    Mesh,
+    Data,
+}
+
+impl AssetKind {
+    pub const ALL: [AssetKind; 4] = [
+        AssetKind::Mesh,
+        AssetKind::Image,
+        AssetKind::Audio,
+        AssetKind::Data,
+    ];
+
+    /// The kind for a file extension: `.png`, `.wav`, `.gltf` or `.ron`.
+    pub fn of(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "png" => Some(AssetKind::Image),
+            "wav" => Some(AssetKind::Audio),
+            "gltf" => Some(AssetKind::Mesh),
+            "ron" => Some(AssetKind::Data),
+            _ => None,
+        }
+    }
+
+    /// The wire name: `mesh`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AssetKind::Image => "image",
+            AssetKind::Audio => "audio",
+            AssetKind::Mesh => "mesh",
+            AssetKind::Data => "data",
+        }
+    }
+}
+
+/// Folders that never hold source assets.
+const SKIPPED_DIRS: [&str; 3] = ["target", "node_modules", "build"];
+/// A search stops after this many entries, so a huge tree cannot stall it.
+const MAX_WALK: usize = 50_000;
+
+/// Every asset file under `dir`, sorted. Skips hidden folders and build output.
+pub fn find_assets(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    walk(dir, &mut found, &mut 0);
+    found.retain(|path| AssetKind::of(path).is_some());
+    found.sort();
+    found
+}
+
+fn walk(dir: &Path, found: &mut Vec<PathBuf>, seen: &mut usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        *seen += 1;
+        if *seen > MAX_WALK {
+            return;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            if !name.starts_with('.') && !SKIPPED_DIRS.contains(&name.as_ref()) {
+                walk(&entry.path(), found, seen);
+            }
+        } else if file_type.is_file() {
+            found.push(entry.path());
+        }
+    }
 }
 
 impl Default for SourceLoader {
@@ -297,18 +377,18 @@ pub fn pack_atlas(images: &[ImageRgba], padding: u32) -> Result<Atlas, AssetErro
 
 #[derive(Clone, Debug)]
 pub struct FileWatch {
-    files: Vec<(std::path::PathBuf, Option<Vec<u8>>)>,
+    files: Vec<(PathBuf, Option<Vec<u8>>)>,
 }
 
 impl FileWatch {
-    pub fn new(paths: Vec<std::path::PathBuf>) -> Self {
+    pub fn new(paths: Vec<PathBuf>) -> Self {
         Self {
             files: paths.into_iter().map(|path| (path, None)).collect(),
         }
     }
 
     /// The first poll records bytes and reports nothing. Later polls report paths whose bytes changed.
-    pub fn poll(&mut self) -> Vec<std::path::PathBuf> {
+    pub fn poll(&mut self) -> Vec<PathBuf> {
         let mut changed = Vec::new();
         for (path, previous) in &mut self.files {
             let next = std::fs::read(path.as_path()).ok();
@@ -767,6 +847,17 @@ impl DerivedCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_engine_assets_by_kind() {
+        assert_eq!(AssetKind::of(Path::new("a/B.GLTF")), Some(AssetKind::Mesh));
+        assert_eq!(AssetKind::of(Path::new("notes.md")), None);
+        let content = engine_content_dir();
+        let found = find_assets(&content);
+        assert!(found.iter().any(|path| path.ends_with("meshes/box.gltf")));
+        assert!(found.iter().all(|path| AssetKind::of(path).is_some()));
+        assert!(found.windows(2).all(|pair| pair[0] <= pair[1]), "sorted");
+    }
 
     #[test]
     fn png_encode_round_trips() {

@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** With a project open, the sidebar is the Mira sidebar: a header with the sidebar toggle, New Chat as its own row, and Search, a Game group (World, Content, Interface, Story, Changes), Wiki as that project's file tree, then the chat history in its own group. World, Interface, Story, and Wiki expand. Content has a + and does not list the library. Changes has neither. The chevron and the + on those rows show when the pointer is on the row. Nested places, screens, chapters, and files are submenu rows. Search is a command bar over the window, not a tab. The footer is the project selector and a settings cog. The header has no Engine button and no Play button. Chat fills the left panel only on a chat tab, with one composer and space above the first message and below the composer. There is no Ask or Task control. Play is a filled button on the World page and reads Stop while running. Play with bots sits beside it. The cog opens Settings and the sidebar becomes that page's list: Back, a search field, Game (General, Display, Audio, Controls, Gameplay, World, Physics, Graphics, Network, Accessibility, Publishing), and Eucalyptus (Editor, Account, Engine, Agents). The engine pin and the module map are on Engine. Display stores size and fullscreen. The right panel stays closed until the active tab has one detail: an asset, the play log, or a link chosen in a wiki file. Content groups files under `engine/content/`, and `meshes/box.gltf` opens in that detail with the box preview. Closing a tab returns to the previous one. Selecting another project loads that project's wiki tree and changes. No model is called. Places, screens, and chapters start empty. The window title is Eucalyptus. With nothing selected the inspector says Nothing selected. Opening a content path pushes `open {path}` onto the undo stack.
+**Done.** The studio (`mer_editor`) is one window: a sidebar with the pages (Home, Tasks, World, Content, Changes, Agents, Engine), the open tasks and the last agent seen, which collapses to an icon rail (`Ctrl B`); a page header with the page's actions; and a detail panel for the selection that `Esc` closes. `Ctrl K` searches actions, pages, tasks, assets, modules and changed files. Home files tasks on the board in `.eucalyptus/tasks/`, and Tasks is the board, where a person approves work in review or sends it back. World previews a glTF mesh with an orbit camera, ground grid and axis gizmo through the CPU preview renderer. Content lists assets with thumbnails. Changes shows `git` status and diffs. Agents shows harness setup, every audited tool call, and a playground that runs registry tools as `studio`. Engine maps every module spec by layer. Dark and light themes and the interface size persist in `.eucalyptus/studio.json`. Actions that are not built yet are disabled, with a tooltip that says what they wait on. The studio does not call a model. Design: [gui/README.md](../../gui/README.md).
 
-**Still to do.** Free docking. The assistant still does not call a model. The template is a name, not a project generator. PIE is a play toggle, not a client/server session. The module map stays Stub. The phase-table sentence is not met.
+**Still to do.** The command dispatcher with transactions and undo, docking and workspaces, the `EditorPlugin` API, PIE, the GPU viewport, levels and transform tools, the `editor.*` agent surface, onboarding, high contrast and screen-reader support, crash recovery, and the performance HUD.
 
 ## Purpose and scope
 
@@ -57,7 +57,7 @@ The shell has two audiences with equal weight:
 - Output log, notifications, problem list (validation errors with "fix" actions).
 - Settings: editor preferences, project settings, cvar browser.
 - PIE orchestration (`PieSession`): client/server worlds, multi-client local testing with simulated latency, simulate-in-editor, eject/possess.
-- AI assistant panel: chat with agents, plan preview, diff review, accept/reject, provenance display.
+- Agent work and review: file tasks with context, follow an agent's plan and progress, review its diff, accept or reject, provenance display. The harness runs the model and holds the conversation.
 - Onboarding: guided tutorials, contextual help, empty-state guidance, sample projects.
 - Theming, high-DPI, accessibility (screen reader, keyboard-only use, colour-blind safe palettes, text scaling).
 - Editor-side profiling HUD (editor's own frame cost, panel costs).
@@ -67,7 +67,7 @@ The shell has two audiences with equal weight:
 - 3D viewports, gizmos, outliner, terrain and placement tools: [world-editor](world-editor.md).
 - Node-graph editing UI: [graph-tools](graph-tools.md).
 - Multi-user sessions, presence, locking, version control: [collaboration](collaboration.md) (the shell provides the hooks and UI slots).
-- The agent runtime, planning and model routing: [agent-orchestration](../ai-tooling/agent-orchestration.md); the shell only hosts the assistant panel.
+- The agent runtime, planning and model routing: [agent-orchestration](../ai-tooling/agent-orchestration.md); the shell only hosts task review.
 - The machine interface itself: [engine-mcp](../ai-tooling/engine-mcp.md); the shell registers editor commands with it.
 - In-game UI widgets and HUD: [ui-runtime](../gameplay/ui-runtime.md) (shares `mer_ui_core` with the editor in v2).
 - Asset importing and cooking logic: [asset-pipeline](../assets/asset-pipeline.md); the shell triggers it and shows progress.
@@ -95,8 +95,8 @@ The shell has two audiences with equal weight:
 18. **Settings and cvar browser**: editor preferences, project settings, per-platform overrides, and a searchable cvar browser (all `#[cvar]`s) with live editing in PIE and "save as project default".
 19. **PIE orchestration (`PieSession`)**: play in the active viewport or new windows; modes: standalone, listen server + N clients, dedicated server + N clients; per-client simulated latency/loss via `NetConditioner`; eject (free camera) and possess; pause/step tick; "keep changes made during play" per property.
 20. **Simulate-in-editor**: run simulation schedules on a copy of the `EditorWorld` without a player, for physics/AI/population tuning.
-21. **AI assistant panel**: chat with role agents, attach context (selection, asset, panel, log lines), show the agent's plan, live progress, resulting changes as a reviewable diff (property diffs, viewport before/after, graph diffs, code diffs), accept/reject per change, and provenance.
-22. **Diff review UI**: shared component that renders a `Transaction` or `Changelist` as a reviewable diff, used by the assistant panel and [collaboration](collaboration.md).
+21. **Agent work and review**: file a task with context attached (selection, asset, panel, log lines), show the agent's plan, live progress, resulting changes as a reviewable diff (property diffs, viewport before/after, graph diffs, code diffs), accept/reject per change, and provenance. The conversation with the model stays in the harness, which the studio can start but never replaces.
+22. **Diff review UI**: shared component that renders a `Transaction` or `Changelist` as a reviewable diff, used by task review and [collaboration](collaboration.md).
 23. **Onboarding and help**: first-run tour per workspace, interactive tutorials as data (steps bound to commands and UI anchors), empty-state guidance in every panel, contextual help (`F1`) linking to docs, "show me" (assistant performs the step while highlighting UI).
 24. **Theming and accessibility**: light/dark/high-contrast themes, colour-blind-safe palettes for state colours, UI scale 75–250%, full keyboard navigation, screen-reader tree via AccessKit-class bridge, reduced-motion option.
 25. **Crash safety**: auto-save every 2 minutes and on PIE start; transaction journal for crash recovery; panel isolation so a faulty panel is disabled rather than taking down the editor.
@@ -108,49 +108,39 @@ The shell has two audiences with equal weight:
 
 ### Default layout
 
-The default *Level design* workspace is the three-pane studio shell specified in
-[the GUI plan](../../gui/README.md): left sidebar, middle intent, right results, and a
-working-set tab strip above the panes. Panels still move, tab, and float inside a pane.
-`DockArea::Center` is the intent pane. The viewport docks in `DockArea::Right` (results),
-not in the center. The assistant is that center pane, not a bottom tab.
+The studio shell is specified in [the GUI design](../../gui/README.md): a sidebar of pages, the
+page in the middle, and a detail panel on the right for the selection. Tools that later modules
+add open as pages (a graph page) or inside one (World's tool options and viewport). The
+inspector is always the detail panel.
 
 ```text
-+----------------------------------------------------------------------------------------------+
-| [Meridian] File Edit View Play Build Help | Workspace: Level design v | [> Play] [||] [>|]  |
-| [Select][Move][Rotate][Scale] snap:0.5m | Search or ask (Ctrl+P) ..... | Bookmarks  [Ask|Task]|
-| Working set   (o) Ask · lamps    (●) Task · market · running    (!) Task · asphalt · needs you |
-+------------------+-----------------------------------------------------+---------------------+
-| Sidebar          | Intent                                              | Results             |
-|  World           |  Task · street market on Block_A                    |  Viewport           |
-|   v Downtown     |  Plan  1. Find stall assets                         |   staged, highlighted |
-|     Block_A      |        2. Place 12 stalls                           |  [Before | After]     |
-|  Content         |        3. Warm lights, 2700K                        |---------------------|
-|  History         |  [Run] [Edit plan] [Cancel]                         | Inspector           |
-|  Problems (2)    |  step 2/3 · 9 stalls placed                         |  Stall_09           |
-+------------------+-----------------------------------------------------+---------------------+
-| Ready | Cells loaded 42/1,204 | PIE: off | 2 collaborators | Agent "lighting-1" running...    |
-+----------------------------------------------------------------------------------------------+
++---------------+-----------------------------------------------+------------------+
+| [leaf] game   | World          [Select][Move][Rotate]  [Play] | Inspector        |
+| + New task    +--------+--------------------------------------+  Stall_09        |
+| ⌕ Search      | Tools  |                                      |  Transform       |
+| Home          | Place  |   Viewport                           |  Mesh            |
+| Tasks       3 | Paint  |   staged agent edits highlighted     |                  |
+| World         |        |                                      |                  |
+| Content       |        |                                      |                  |
+| Changes    12 |        |                                      |                  |
+| ● Claude Code |        |                                      |                  |
++---------------+--------+--------------------------------------+------------------+
 ```
 
 Layout rules that make it usable:
 
-- **Sidebar** holds the tree and the history (outliner, content folders, past runs, bookmarks,
-  problems). It collapses to an icon rail so the results pane can take the width.
-- **Intent** is the open tab: an Ask (no writes) or a Task (staged writes), with the plan,
-  the trace, and any question the run is blocked on. The tab strip stays visible when the
-  sidebar or the intent body is hidden, and each tab shows an icon, a color, and a status
-  (running, done, needs input).
-- **Results** hold the viewport, inspector, content grid, graph, diff review, log, and PIE
-  views. Agent edits stay highlighted here until accepted.
-- **One search box for everything** at the top centre: commands, assets, entities, settings,
-  docs, and plain-language requests that become an intent tab.
-- **Play controls always visible** in the same place across all workspaces.
-- **Inspector follows selection** everywhere (viewport, outliner, content browser, graph nodes)
-  and lives in the results pane.
-- **Status bar** shows background work (cooks, streaming, agents, collaborators) so nothing
-  long-running needs a modal dialog.
-- **Empty states teach**: an empty outliner says "Drag an asset here or press `Shift+A` to add";
-  an empty intent pane lists five example requests relevant to the current workspace.
+- **The sidebar is navigation**: the pages with live badges, and the open tasks. It collapses to
+  an icon rail so the page can take the width.
+- **One job per page**, and the page header says where its data comes from.
+- **The inspector follows selection** everywhere and lives in the detail panel.
+- **One search for everything** (`Ctrl K`): actions, pages, tasks, assets, modules and changed
+  files now; entities, settings and docs as they arrive.
+- **Review is a state, not a dialog.** Agent work waits In review on the board, with its diff on
+  Changes, until a person approves it.
+- **Background work shows where it lives** (the board, the activity list, the sidebar footer),
+  so nothing long-running needs a modal.
+- **Empty states teach**: an empty view says what will fill it and how.
+- **Not built yet means disabled, not hidden**, with a tooltip that says what it waits on.
 
 ### Process and data architecture
 
@@ -158,7 +148,7 @@ Layout rules that make it usable:
 flowchart LR
     subgraph EditorProcess[meridian-editor process]
         UI[Shell UI<br/>docking, panels, palette] --> CMD[Command dispatcher]
-        AIP[Assistant panel] --> CMD
+        AIP[Task board and review] --> CMD
         MCP[mer_engine_mcp<br/>editor.* tools] --> CMD
         CMD --> TX[Transaction manager<br/>undo/redo, journal]
         TX --> EW[(EditorWorld<br/>mer_ecs)]
@@ -282,10 +272,10 @@ flowchart TB
 - **Pause and step**: pause stops `Tick` schedules; step runs exactly one tick across all PIE
   worlds; used heavily for netcode debugging together with the network inspector panel.
 
-### AI assistant panel workflow
+### Agent work and review workflow
 
 ```text
- User: "Add a street market to Block_A with 12 stalls and evening lighting"
+ Person, on Home: "Add a street market to Block_A with 12 stalls and evening lighting"
    |
    v
  [Plan card]  1. Find stall assets (content search)       <- agent plan, editable
@@ -303,14 +293,14 @@ flowchart TB
               [Accept all] [Accept selected] [Reject all]  (reject = undo the agent group)
 ```
 
-- The assistant never edits silently: changes land in a **staging transaction group** visible in
+- An agent never edits silently: changes land in a **staging transaction group** visible in
   the viewport with an "AI change" highlight until accepted. Accepting commits the group to the
   normal undo history; rejecting undoes it.
 - **Context chips**: the user attaches the current selection, a log line, a problem, or a panel
-  ("use what I'm looking at"). The panel sends IDs, not screenshots, plus an optional viewport
+  ("use what I'm looking at"). The task carries IDs, not screenshots, plus an optional viewport
   capture when the agent role requests it.
 - **Permission prompts**: if an agent requests a scope it does not have (for example editing
-  code or a protected asset), the panel asks the user inline; approvals are recorded as
+  code or a protected asset), the studio asks the person on the task; approvals are recorded as
   `ApprovalGate` decisions in [agent-orchestration](../ai-tooling/agent-orchestration.md).
 - **Code changes** proposed by agents (gameplay Rust or scripts) open as a diff with test results
   attached; accepting hot-reloads via [scripting](../gameplay/scripting.md) and records provenance.
@@ -325,7 +315,7 @@ test (see Testing) with a time target for a first-time user who has watched a 3-
 | W1 | Create a project and play | Launcher → template "Third-person" → Create → Play | ≤ 2 min, no docs needed |
 | W2 | Find, place and tune an object | Search "lamp" in content browser → drag into viewport → change light colour in inspector → undo/redo | ≤ 1 min |
 | W3 | Test multiplayer locally | Play dropdown → "2 clients + server, 80 ms" → Play → shoot each other → Stop | ≤ 1 min |
-| W4 | Ask the assistant for a change and review it | Type request → read plan → Run → toggle before/after → reject one change → accept rest | ≤ 3 min |
+| W4 | Ask an agent for a change and review it | Describe it on Home → read the plan on the task → Run → toggle before/after → reject one change → accept rest | ≤ 3 min |
 | W5 | Fix a problem | Problems panel shows "Missing texture on Barrel_03" → click → "Fix: replace with default" or pick asset | ≤ 30 s |
 
 ### UI stack and editor frame
@@ -632,7 +622,7 @@ impl EditorPlugin for LightingPlugin {
 | [graph-tools](graph-tools.md) | `GraphEditorWidget` as document panels | Document tabs, per-document undo stacks, diff review component |
 | [collaboration](collaboration.md) | `CollabSession`, `Presence`, `Operation`, `ParticipantKind`, `Changelist`, `LockRequest` | Committed `Transaction` stream; `apply_remote`; presence UI slots in outliner, inspector, tabs |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface`, `ToolDesc`, `Scope`/`Permission`, `AuditEntry` | `editor.*` tools; every `EditorCommand` auto-exposed as a tool |
-| [agent-orchestration](../ai-tooling/agent-orchestration.md) | `Task`, `TaskPlan`, `AgentRun`, `ApprovalGate`, `ChangeProvenance` | Assistant panel; approval prompts; human accept/reject decisions |
+| [agent-orchestration](../ai-tooling/agent-orchestration.md) | `Task`, `TaskPlan`, `AgentRun`, `ApprovalGate`, `ChangeProvenance` | Task board and review; approval prompts; human accept/reject decisions |
 | [verification](../ai-tooling/verification.md) | `TestSuite`, `Finding` | Problems panel shows findings; UI tests run through headless editor |
 | [packaging-deployment](../build-ops/packaging-deployment.md), [build-system](../build-ops/build-system.md) | `PlatformTarget`, `PackageManifest`, `BuildProfile`, `xtask` commands | "Build and publish" dialog, build progress |
 
@@ -727,7 +717,7 @@ docking, matching, dialogs and accessibility only.
 - [ ] Every edit made through the GUI is an `EditorCommand` inside a `Transaction`; a lint/test fails if a panel mutates world or assets directly.
 - [ ] Undo/redo is correct for all P2 content types (entities, components, assets, settings) in the property test below.
 - [ ] PIE works in standalone and listen-server + 2 clients modes with conditioner presets.
-- [ ] Assistant panel can run a plan, stage changes, show before/after, and accept/reject per change.
+- [ ] Task review shows an agent's plan and staged changes, before and after, and accepts or rejects each change.
 - [ ] Workflows W1–W5 pass usability targets with ≥ 80% of 10 first-time users.
 - [ ] All hard-limit performance budgets met; targets tracked.
 - [ ] Screen reader can reach and operate launcher, palette, inspector and play controls.
@@ -769,7 +759,7 @@ with incremental review; usability targets met for 90% of first-time users.
 6. **Content browser + import UI** over asset-database. Gate: scroll and search budgets with 100k synthetic assets.
 7. **Output log, problems, notifications**. Gate: log virtualisation bench (1M lines).
 8. **PIE**: snapshot start, standalone, then listen + N, then dedicated + N with conditioners; keep-changes diff. Gate: PIE start budgets; W3 UI test.
-9. **Assistant panel + diff review**: staging groups, plan card, before/after, accept/reject. Context: agent-orchestration `AgentRun`/`ApprovalGate` APIs. Gate: W4 UI test with a scripted fake agent.
+9. **Task review with per-change diffs**: staging groups, plan card, before/after, accept/reject. Context: agent-orchestration `AgentRun`/`ApprovalGate` APIs. Gate: W4 UI test with a scripted fake agent.
 10. **Launcher, templates, onboarding, tutorials**. Gate: W1 UI test; tutorial step anchors resolve.
 11. **Accessibility and themes**. Gate: accessibility audit test.
 12. **Agent surface** (`editor.*`) and parity test. Gate: agent parity test for 100% of commands.
@@ -844,7 +834,7 @@ Invariants exposed (`editor.invariants`): the seven invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P4 | `egui`-based shell, docking, commands, transactions, inspector, content browser, PIE (standalone, listen + N), assistant panel with staging and review, launcher and templates | Inspector or outliner over budget on P4 world sizes; accessibility gaps block usability targets; multi-window docking needs |
+| v1 | P2–P4 | `egui`-based shell, docking, commands, transactions, inspector, content browser, PIE (standalone, listen + N), task review with staging, launcher and templates | Inspector or outliner over budget on P4 world sizes; accessibility gaps block usability targets; multi-window docking needs |
 | v2 | P5–P6 | Retained UI on `mer_ui_core`, dedicated-server PIE with 4+ clients, crash-safe journal, localisation, keymap presets, problem auto-fixes | Flagship content team size (100+ concurrent users and agents) or multi-hour agent runs strain review UX |
 | v3 | P7 | Review at scale (agent runs summarised by intent, risk-ranked changes), voice and natural-language driving of any command, adaptive layouts that learn per user, remote/cloud editor sessions streaming the viewport, usability ≥ 90% | — (10-year target) |
 

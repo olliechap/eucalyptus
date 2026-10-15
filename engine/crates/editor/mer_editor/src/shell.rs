@@ -1,580 +1,640 @@
-use std::path::{Path, PathBuf};
+//! The window's frame: sidebar, detail panel, page area, the finder (Ctrl K) and toasts.
 
-pub const WORLD_EMPTY: &str = "The play space is not built yet.";
-pub const CHANGES_EMPTY: &str = "Nothing waiting to accept.";
+use egui::{
+    pos2, vec2, Align, Align2, Color32, CursorIcon, Frame, Key, Layout, Margin, Panel, Rect, Sense,
+    Stroke, StrokeKind, Ui, Vec2,
+};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SidebarItem {
-    Chat,
-    Search,
-    World,
-    Content,
-    Interface,
-    Story,
-    Changes,
-    Wiki,
+use crate::icons::{self, Icon};
+use crate::pages;
+use crate::studio::{Command, Page, Studio};
+use crate::theme::{self, radius, size};
+use crate::widgets::{self, Tone};
+
+const RAIL: f32 = 60.0;
+const SIDEBAR: f32 = 252.0;
+
+pub fn show(ui: &mut Ui, studio: &mut Studio) {
+    let p = studio.palette;
+    let sidebar_frame = Frame::new()
+        .fill(p.sidebar)
+        .inner_margin(Margin::symmetric(10, 12));
+    let mut open = studio.settings.sidebar_open;
+    Panel::show_switched(
+        ui,
+        &mut open,
+        Panel::left("rail")
+            .resizable(false)
+            .exact_size(RAIL)
+            .frame(sidebar_frame),
+        Panel::left("sidebar")
+            .resizable(true)
+            .default_size(SIDEBAR)
+            .size_range(220.0..=340.0)
+            .frame(sidebar_frame),
+        |ui, expanded| sidebar(ui, studio, !expanded),
+    );
+    if open != studio.settings.sidebar_open {
+        studio.run(Command::ToggleSidebar);
+    }
+
+    if pages::has_detail(studio) {
+        Panel::right("detail")
+            .resizable(true)
+            .default_size(380.0)
+            .size_range(320.0..=600.0)
+            .frame(
+                Frame::new()
+                    .fill(p.surface)
+                    .inner_margin(Margin::symmetric(20, 16)),
+            )
+            .show(ui, |ui| {
+                // Long text wraps here; it never widens the panel past its edge.
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                pages::detail(ui, studio)
+            });
+    }
+
+    egui::CentralPanel::default()
+        .frame(Frame::new().fill(p.canvas))
+        .show(ui, |ui| pages::show(ui, studio));
+
+    finder(ui.ctx(), studio);
+    toasts(ui.ctx(), studio);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SidebarEntry {
-    pub label: &'static str,
-    pub item: SidebarItem,
-    /// Chevron and `SidebarMenuSub`. A row you are not in stays collapsed.
-    pub disclosure: bool,
-    /// `SidebarMenuAction` on the right of the row. Content has one and does not expand.
-    pub action: bool,
-}
+fn sidebar(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
+    let p = studio.palette;
+    ui.spacing_mut().item_spacing.y = 2.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SidebarGroup {
-    pub heading: Option<&'static str>,
-    pub entries: &'static [SidebarEntry],
-}
-
-pub(crate) const SIDEBAR_GROUPS: &[SidebarGroup] = &[
-    SidebarGroup {
-        heading: None,
-        entries: &[
-            SidebarEntry {
-                label: "New Chat",
-                item: SidebarItem::Chat,
-                disclosure: false,
-                action: false,
-            },
-            SidebarEntry {
-                label: "Search",
-                item: SidebarItem::Search,
-                disclosure: false,
-                action: false,
-            },
-        ],
-    },
-    SidebarGroup {
-        heading: Some("Game"),
-        entries: &[
-            SidebarEntry {
-                label: "World",
-                item: SidebarItem::World,
-                disclosure: true,
-                action: true,
-            },
-            SidebarEntry {
-                label: "Content",
-                item: SidebarItem::Content,
-                disclosure: false,
-                action: true,
-            },
-            SidebarEntry {
-                label: "Interface",
-                item: SidebarItem::Interface,
-                disclosure: true,
-                action: true,
-            },
-            SidebarEntry {
-                label: "Story",
-                item: SidebarItem::Story,
-                disclosure: true,
-                action: true,
-            },
-            SidebarEntry {
-                label: "Changes",
-                item: SidebarItem::Changes,
-                disclosure: false,
-                action: false,
-            },
-        ],
-    },
-    SidebarGroup {
-        heading: None,
-        entries: &[SidebarEntry {
-            label: "Wiki",
-            item: SidebarItem::Wiki,
-            disclosure: true,
-            action: true,
-        }],
-    },
-];
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ViewTab {
-    Chat(usize),
-    World,
-    Content,
-    Interface,
-    Story,
-    Changes,
-    WikiPage(String),
-    Settings,
-}
-
-impl ViewTab {
-    pub fn title(&self, threads: &[ChatThread], pages: &[WikiPage]) -> String {
-        match self {
-            ViewTab::Chat(index) => threads
-                .get(*index)
-                .map(|thread| thread.title.clone())
-                .unwrap_or_else(|| "New chat".into()),
-            ViewTab::Settings => "Settings".into(),
-            ViewTab::WikiPage(relative) => pages
-                .iter()
-                .find(|page| &page.relative == relative)
-                .map(|page| page.title.clone())
-                .unwrap_or_else(|| "Wiki".into()),
-            ViewTab::World => "World".into(),
-            ViewTab::Content => "Content".into(),
-            ViewTab::Interface => "Interface".into(),
-            ViewTab::Story => "Story".into(),
-            ViewTab::Changes => "Changes".into(),
+    // Project header.
+    ui.horizontal(|ui| {
+        ui.set_min_height(36.0);
+        let (tile, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+        ui.painter().rect_filled(tile, 9, p.accent_soft);
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(tile.center(), Vec2::splat(20.0)),
+            Icon::Leaf,
+            p.accent,
+        );
+        if !collapsed {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(1.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&studio.project.name)
+                            .font(theme::strong(size::BODY))
+                            .color(p.text),
+                    )
+                    .truncate(),
+                );
+                let game = studio
+                    .project
+                    .games
+                    .first()
+                    .map_or("Eucalyptus".to_string(), |game| {
+                        format!("Eucalyptus · {game}")
+                    });
+                widgets::text(ui, &game, size::TINY, p.text3);
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::icon_button(ui, Icon::Sidebar, "Hide sidebar (Ctrl B)").clicked() {
+                    studio.run(Command::ToggleSidebar);
+                }
+            });
         }
+    });
+    if collapsed && widgets::icon_button(ui, Icon::Sidebar, "Show sidebar (Ctrl B)").clicked() {
+        studio.run(Command::ToggleSidebar);
     }
-}
+    ui.add_space(12.0);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChatMessage {
-    pub person: bool,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChatThread {
-    pub title: String,
-    pub messages: Vec<ChatMessage>,
-    pub(crate) rename_on_first: bool,
-    /// File, asset, or change this thread is about. The right panel stays closed until opened.
-    pub related: Option<String>,
-    pub show_detail: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WikiPage {
-    pub relative: String,
-    pub title: String,
-    pub headings: Vec<String>,
-}
-
-/// One file or directory in the open project's tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WikiNode {
-    pub name: String,
-    pub relative: String,
-    pub dir: bool,
-    pub children: Vec<WikiNode>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SettingsSection {
-    General,
-    Display,
-    Audio,
-    Controls,
-    Gameplay,
-    World,
-    Physics,
-    Graphics,
-    Network,
-    Accessibility,
-    Publishing,
-    Editor,
-    Account,
-    Engine,
-    Agents,
-}
-
-impl SettingsSection {
-    pub const GAME: [SettingsSection; 11] = [
-        SettingsSection::General,
-        SettingsSection::Display,
-        SettingsSection::Audio,
-        SettingsSection::Controls,
-        SettingsSection::Gameplay,
-        SettingsSection::World,
-        SettingsSection::Physics,
-        SettingsSection::Graphics,
-        SettingsSection::Network,
-        SettingsSection::Accessibility,
-        SettingsSection::Publishing,
-    ];
-
-    pub const APP: [SettingsSection; 4] = [
-        SettingsSection::Editor,
-        SettingsSection::Account,
-        SettingsSection::Engine,
-        SettingsSection::Agents,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            SettingsSection::General => "General",
-            SettingsSection::Display => "Display",
-            SettingsSection::Audio => "Audio",
-            SettingsSection::Controls => "Controls",
-            SettingsSection::Gameplay => "Gameplay",
-            SettingsSection::World => "World",
-            SettingsSection::Physics => "Physics",
-            SettingsSection::Graphics => "Graphics",
-            SettingsSection::Network => "Network",
-            SettingsSection::Accessibility => "Accessibility",
-            SettingsSection::Publishing => "Publishing",
-            SettingsSection::Editor => "Editor",
-            SettingsSection::Account => "Account",
-            SettingsSection::Engine => "Engine",
-            SettingsSection::Agents => "Agents",
+    // New task and search.
+    if collapsed {
+        if widgets::icon_button(ui, Icon::Plus, "New task (Ctrl N)").clicked() {
+            studio.run(Command::NewTask);
         }
-    }
-
-    pub fn matches(self, query: &str) -> bool {
-        let query = query.trim().to_lowercase();
-        query.is_empty() || self.label().to_lowercase().contains(&query)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WorldTool {
-    Select,
-    Move,
-    Terrain,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Named {
-    pub name: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FileKind {
-    Markdown,
-    Graph,
-    Timeline,
-    Text,
-}
-
-pub fn file_kind(relative: &str) -> FileKind {
-    let ext = relative
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "md" | "markdown" => FileKind::Markdown,
-        "timeline" | "cine" | "seq" => FileKind::Timeline,
-        "graph" | "mat" | "material" | "vscript" | "anim" => FileKind::Graph,
-        _ => FileKind::Text,
-    }
-}
-
-pub fn markdown_links(text: &str) -> Vec<(String, String)> {
-    let mut links = Vec::new();
-    let chars: Vec<char> = text.chars().collect();
-    let mut index = 0;
-    while index < chars.len() {
-        if chars[index] != '[' {
-            index += 1;
-            continue;
+        if widgets::icon_button(ui, Icon::Search, "Search (Ctrl K)").clicked() {
+            studio.finder.open = true;
         }
-        let Some(end_label) = chars[index + 1..].iter().position(|ch| *ch == ']') else {
-            break;
-        };
-        let end_label = index + 1 + end_label;
-        if end_label + 1 >= chars.len() || chars[end_label + 1] != '(' {
-            index += 1;
-            continue;
-        }
-        let Some(end_target) = chars[end_label + 2..].iter().position(|ch| *ch == ')') else {
-            break;
-        };
-        let end_target = end_label + 2 + end_target;
-        let label: String = chars[index + 1..end_label].iter().collect();
-        let target: String = chars[end_label + 2..end_target].iter().collect();
-        if !label.is_empty() && !target.is_empty() {
-            links.push((label, target));
-        }
-        index = end_target + 1;
-    }
-    links
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChangeRow {
-    pub area: String,
-    pub recommendation: String,
-    pub why: String,
-    pub status: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SearchHit {
-    Thread { index: usize, label: String },
-    Wiki { relative: String, label: String },
-    Content { path: String },
-    World { label: String },
-}
-
-impl SearchHit {
-    pub fn label(&self) -> &str {
-        match self {
-            SearchHit::Thread { label, .. }
-            | SearchHit::Wiki { label, .. }
-            | SearchHit::World { label } => label,
-            SearchHit::Content { path } => path,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GameSettings {
-    pub pin: String,
-    pub width: u32,
-    pub height: u32,
-    pub fullscreen: bool,
-    pub volume: u32,
-    pub confirm: String,
-    pub back: String,
-}
-
-impl GameSettings {
-    pub(crate) fn studio() -> Self {
-        let window = crate::studio_window();
-        Self {
-            pin: "Not pinned".into(),
-            width: window.width,
-            height: window.height,
-            fullscreen: false,
-            volume: 100,
-            confirm: "Enter".into(),
-            back: "Escape".into(),
-        }
-    }
-
-    pub fn summary(&self) -> String {
-        format!(
-            "Pin {}\nDisplay {}×{} fullscreen {}\nAudio volume {}\nConfirm {}\nBack {}",
-            self.pin,
-            self.width,
-            self.height,
-            if self.fullscreen { "on" } else { "off" },
-            self.volume,
-            self.confirm,
-            self.back
-        )
-    }
-}
-
-pub(crate) fn section_for(tab: &ViewTab) -> Option<SidebarItem> {
-    match tab {
-        ViewTab::Chat(_) => Some(SidebarItem::Chat),
-        ViewTab::World => Some(SidebarItem::World),
-        ViewTab::Content => Some(SidebarItem::Content),
-        ViewTab::Interface => Some(SidebarItem::Interface),
-        ViewTab::Story => Some(SidebarItem::Story),
-        ViewTab::Changes => Some(SidebarItem::Changes),
-        ViewTab::WikiPage(_) => Some(SidebarItem::Wiki),
-        ViewTab::Settings => None,
-    }
-}
-
-pub fn chat_title(text: &str) -> String {
-    let line = text.lines().next().unwrap_or("").trim();
-    let title: String = line.chars().take(24).collect();
-    let title = title.trim();
-    if title.is_empty() {
-        "New chat".into()
     } else {
-        title.to_string()
+        if action_row(ui, Icon::Plus, "New task", "Ctrl N", true).clicked() {
+            studio.run(Command::NewTask);
+        }
+        if action_row(ui, Icon::Search, "Search", "Ctrl K", false).clicked() {
+            studio.finder.open = true;
+        }
+    }
+    ui.add_space(14.0);
+
+    // Places.
+    let [todo, running, review] = studio.project.open_counts();
+    for page in Page::MAIN {
+        let badge = match page {
+            Page::Tasks if review > 0 => Some((review.to_string(), p.review)),
+            Page::Tasks if todo + running > 0 => Some(((todo + running).to_string(), p.text3)),
+            Page::Changes if !studio.project.changes.files.is_empty() => {
+                Some((studio.project.changes.files.len().to_string(), p.text3))
+            }
+            _ => None,
+        };
+        if widgets::nav_item(
+            ui,
+            page_icon(page),
+            page.label(),
+            studio.page == page,
+            badge,
+            collapsed,
+        )
+        .clicked()
+        {
+            studio.run(Command::Go(page));
+        }
+    }
+
+    // Open tasks, newest first.
+    let mut open: Vec<_> = studio
+        .project
+        .tasks
+        .iter()
+        .filter(|task| task.state.is_open())
+        .map(|task| (task.updated_ms, task.id, task.state, task.title.clone()))
+        .collect();
+    open.sort_by_key(|task| std::cmp::Reverse(task.0));
+    if !collapsed && !open.is_empty() {
+        ui.add_space(18.0);
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            widgets::section(ui, "OPEN TASKS");
+        });
+        ui.add_space(4.0);
+        for (_, id, state, title) in open.into_iter().take(8) {
+            let selected = studio.page == Page::Tasks && studio.tasks.selected == Some(id);
+            let (rect, response) = widgets::row(ui, 30.0, selected);
+            ui.painter().circle_filled(
+                pos2(rect.left() + 18.0, rect.center().y),
+                3.5,
+                p.state(state),
+            );
+            widgets::paint_truncated_centered(
+                ui.painter(),
+                pos2(rect.left() + 32.0, rect.center().y),
+                &title,
+                theme::body(size::SMALL + 0.5),
+                if selected { p.text } else { p.text2 },
+                rect.width() - 38.0,
+            );
+            if response.on_hover_text(state.label()).clicked() {
+                studio.run(Command::OpenTask(id));
+            }
+        }
+    }
+
+    // Footer: who is working, then settings.
+    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        if widgets::nav_item(
+            ui,
+            Icon::Settings,
+            "Settings",
+            studio.page == Page::Settings,
+            None,
+            collapsed,
+        )
+        .clicked()
+        {
+            studio.run(Command::Go(Page::Settings));
+        }
+        ui.add_space(4.0);
+        presence(ui, studio, collapsed);
+    });
+}
+
+/// A full-width row for New task and Search, with its shortcut.
+fn action_row(ui: &mut Ui, icon: Icon, label: &str, keys: &str, strong: bool) -> egui::Response {
+    let p = theme::palette(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, radius::CONTROL, p.hover);
+    }
+    if strong {
+        ui.painter().rect_stroke(
+            rect,
+            radius::CONTROL,
+            Stroke::new(1.0, p.border_strong),
+            StrokeKind::Inside,
+        );
+    }
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), Vec2::splat(16.0)),
+        icon,
+        if strong { p.text } else { p.text2 },
+    );
+    ui.painter().text(
+        pos2(rect.left() + 38.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        if strong {
+            theme::strong(size::BODY)
+        } else {
+            theme::body(size::BODY)
+        },
+        if strong { p.text } else { p.text2 },
+    );
+    ui.painter().text(
+        pos2(rect.right() - 10.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        keys,
+        theme::body(size::TINY),
+        p.text3,
+    );
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The agent that called a tool most recently, so a person can see work happening.
+fn presence(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
+    let p = studio.palette;
+    let last = studio.project.agents_seen().first().map(|entry| {
+        let fresh = widgets::ago(entry.at_ms);
+        let active = !fresh.ends_with(" h ago") && !fresh.ends_with(" d ago");
+        (entry.client.clone(), fresh, active)
+    });
+    let (title, detail, color) = match &last {
+        Some((client, fresh, active)) => (
+            harness_name(client),
+            format!("Last tool call {fresh}"),
+            if *active { p.accent } else { p.text3 },
+        ),
+        None if studio
+            .project
+            .harnesses
+            .iter()
+            .any(|status| status.configured) =>
+        {
+            (
+                "No agent yet".to_string(),
+                "Claude Code is set up".to_string(),
+                p.text3,
+            )
+        }
+        None => (
+            "No agent yet".to_string(),
+            "Set one up in Agents".to_string(),
+            p.text3,
+        ),
+    };
+    let height = if collapsed { 34.0 } else { 48.0 };
+    let (rect, response) = widgets::row(ui, height, false);
+    let dot = pos2(rect.left() + 18.0, rect.center().y);
+    ui.painter().circle_filled(dot, 4.0, color);
+    if last.as_ref().is_some_and(|(_, _, active)| *active) {
+        ui.painter()
+            .circle_stroke(dot, 7.0, Stroke::new(1.5, color.gamma_multiply(0.35)));
+    }
+    if !collapsed {
+        ui.painter().text(
+            pos2(rect.left() + 34.0, rect.center().y - 8.0),
+            Align2::LEFT_CENTER,
+            &title,
+            theme::strong(size::SMALL + 0.5),
+            p.text,
+        );
+        ui.painter().text(
+            pos2(rect.left() + 34.0, rect.center().y + 9.0),
+            Align2::LEFT_CENTER,
+            &detail,
+            theme::body(size::TINY),
+            p.text3,
+        );
+    }
+    if response
+        .on_hover_text(format!("{title}: {detail}"))
+        .clicked()
+    {
+        studio.run(Command::Go(Page::Agents));
     }
 }
 
-pub fn parse_change_rows(markdown: &str) -> Vec<ChangeRow> {
-    let mut rows = Vec::new();
-    for line in markdown.lines() {
-        let line = line.trim();
-        if !line.starts_with('|') {
-            continue;
-        }
-        let cells: Vec<String> = line
-            .trim_matches('|')
-            .split('|')
-            .map(|cell| cell.trim().to_string())
-            .collect();
-        if cells.is_empty() || cells.iter().all(|cell| cell.is_empty()) {
-            continue;
-        }
-        if cells
-            .iter()
-            .all(|cell| cell.chars().all(|ch| matches!(ch, '-' | ':' | ' ')))
-        {
-            continue;
-        }
-        if cells
-            .first()
-            .is_some_and(|cell| cell.eq_ignore_ascii_case("area"))
-        {
-            continue;
-        }
-        let cell = |index: usize| cells.get(index).cloned().unwrap_or_default();
-        rows.push(ChangeRow {
-            area: cell(0),
-            recommendation: cell(1),
-            why: cell(2),
-            status: cell(3),
+/// `claude-code` reads as Claude Code.
+pub fn harness_name(client: &str) -> String {
+    mer_agents::Harness::find(client)
+        .map(|harness| harness.name.to_string())
+        .unwrap_or_else(|| client.to_string())
+}
+
+pub fn page_icon(page: Page) -> Icon {
+    match page {
+        Page::Home => Icon::Home,
+        Page::Tasks => Icon::Tasks,
+        Page::World => Icon::World,
+        Page::Content => Icon::Content,
+        Page::Changes => Icon::Changes,
+        Page::Agents => Icon::Agents,
+        Page::Engine => Icon::Engine,
+        Page::Settings => Icon::Settings,
+    }
+}
+
+/// A page's title row: title, a muted line under it, and actions on the right.
+pub fn header(ui: &mut Ui, title: &str, subtitle: &str, actions: impl FnOnce(&mut Ui)) {
+    let p = theme::palette(ui.ctx());
+    Frame::new()
+        .inner_margin(Margin {
+            left: 28,
+            right: 20,
+            top: 18,
+            bottom: 14,
+        })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(40.0);
+                // Actions first, from the right, so the title takes what is left and truncates
+                // instead of running under them in a narrow window.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    actions(ui);
+                    ui.add_space(16.0);
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(title)
+                                    .font(theme::strong(size::TITLE))
+                                    .color(p.text),
+                            )
+                            .truncate(),
+                        );
+                        if !subtitle.is_empty() {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(subtitle)
+                                        .font(theme::body(size::SMALL + 0.5))
+                                        .color(p.text2),
+                                )
+                                .truncate(),
+                            );
+                        }
+                    });
+                });
+            });
+        });
+}
+
+/// One result in the finder.
+struct Found {
+    icon: Icon,
+    title: String,
+    kind: &'static str,
+    command: Command,
+}
+
+fn found(studio: &Studio) -> Vec<Found> {
+    let mut all = vec![Found {
+        icon: Icon::Plus,
+        title: "New task".into(),
+        kind: "Action",
+        command: Command::NewTask,
+    }];
+    for page in Page::MAIN.into_iter().chain([Page::Settings]) {
+        all.push(Found {
+            icon: page_icon(page),
+            title: page.label().into(),
+            kind: "Go to",
+            command: Command::Go(page),
         });
     }
-    rows
+    all.extend([
+        Found {
+            icon: Icon::Sidebar,
+            title: "Show or hide the sidebar".into(),
+            kind: "Action",
+            command: Command::ToggleSidebar,
+        },
+        Found {
+            icon: Icon::Contrast,
+            title: "Switch light and dark".into(),
+            kind: "Action",
+            command: Command::ToggleTheme,
+        },
+        Found {
+            icon: Icon::Refresh,
+            title: "Refresh everything".into(),
+            kind: "Action",
+            command: Command::Refresh,
+        },
+    ]);
+    let project = &studio.project;
+    all.extend(project.tasks.iter().rev().map(|task| Found {
+        icon: Icon::Tasks,
+        title: format!("#{} {}", task.id, task.title),
+        kind: "Task",
+        command: Command::OpenTask(task.id),
+    }));
+    all.extend(project.assets.iter().map(|asset| Found {
+        icon: pages::content::kind_icon(asset.kind),
+        title: asset.path.clone(),
+        kind: "Asset",
+        command: Command::OpenAsset(asset.path.clone()),
+    }));
+    all.extend(project.modules.iter().map(|spec| Found {
+        icon: Icon::Engine,
+        title: format!("{} ({})", spec.title, spec.group),
+        kind: "Module",
+        command: Command::OpenModule(spec.name.clone()),
+    }));
+    all.extend(project.changes.files.iter().map(|file| Found {
+        icon: Icon::Changes,
+        title: file.path.clone(),
+        kind: "Change",
+        command: Command::OpenChange(file.path.clone()),
+    }));
+    all
 }
 
-pub(crate) fn load_wiki(root: &Path) -> Vec<WikiPage> {
-    let mut pages = Vec::new();
-    if root.as_os_str().is_empty() || !root.is_dir() {
-        return pages;
+/// Every word of `query` appears in `text`, ignoring case.
+pub fn matches(text: &str, query: &str) -> bool {
+    let text = text.to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| text.contains(word))
+}
+
+fn finder(ctx: &egui::Context, studio: &mut Studio) {
+    if !studio.finder.open {
+        return;
     }
-    collect_pages(root, root, &mut pages);
-    pages.sort_by(|left, right| left.relative.cmp(&right.relative));
-    pages
+    let p = studio.palette;
+    let query = studio.finder.query.clone();
+    let mut results: Vec<Found> = found(studio)
+        .into_iter()
+        .filter(|item| matches(&format!("{} {}", item.title, item.kind), &query))
+        .collect();
+    if !query.is_empty() {
+        let lower = query.to_lowercase();
+        results.sort_by_key(|item| !item.title.to_lowercase().starts_with(&lower));
+    }
+    results.truncate(60);
+    let count = results.len();
+    // Taken before the search field sees them: a focused field would keep Escape for itself.
+    let (up, down, enter, escape) = ctx.input_mut(|i| {
+        (
+            i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
+            i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
+            i.consume_key(egui::Modifiers::NONE, Key::Enter),
+            i.consume_key(egui::Modifiers::NONE, Key::Escape),
+        )
+    });
+    if escape {
+        studio.finder.open = false;
+        return;
+    }
+    let selected = &mut studio.finder.selected;
+    if down {
+        *selected = (*selected + 1).min(count.saturating_sub(1));
+    }
+    if up {
+        *selected = selected.saturating_sub(1);
+    }
+    *selected = (*selected).min(count.saturating_sub(1));
+    let mut chosen = enter
+        .then(|| results.get(*selected).map(|item| item.command.clone()))
+        .flatten();
+
+    let screen = ctx.content_rect();
+    let width = 600.0f32.min(screen.width() - 40.0);
+    let modal = egui::Modal::new(egui::Id::new("finder"))
+        .backdrop_color(Color32::from_black_alpha(if p.dark { 120 } else { 60 }))
+        .frame(
+            Frame::new()
+                .fill(p.surface)
+                .stroke(Stroke::new(1.0, p.border_strong))
+                .corner_radius(14)
+                .shadow(p.float_shadow())
+                .inner_margin(Margin::same(8)),
+        )
+        .area(
+            egui::Modal::default_area(egui::Id::new("finder-area"))
+                .anchor(Align2::CENTER_TOP, vec2(0.0, screen.height() * 0.14)),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            let field = widgets::search_field(
+                ui,
+                &mut studio.finder.query,
+                "Search tasks, assets, modules and actions",
+                width,
+            );
+            field.request_focus();
+            if field.changed() {
+                studio.finder.selected = 0;
+            }
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .max_height(380.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    if results.is_empty() {
+                        ui.add_space(12.0);
+                        ui.vertical_centered(|ui| {
+                            widgets::text(ui, "Nothing matches", size::BODY, p.text3);
+                        });
+                        ui.add_space(12.0);
+                    }
+                    for (index, item) in results.iter().enumerate() {
+                        let on = index == studio.finder.selected;
+                        let (rect, response) = widgets::row(ui, 36.0, on);
+                        if on && (up || down) {
+                            ui.scroll_to_rect(rect, None);
+                        }
+                        icons::paint(
+                            ui.painter(),
+                            Rect::from_center_size(
+                                pos2(rect.left() + 20.0, rect.center().y),
+                                Vec2::splat(16.0),
+                            ),
+                            item.icon,
+                            if on { p.accent } else { p.text2 },
+                        );
+                        widgets::paint_truncated_centered(
+                            ui.painter(),
+                            pos2(rect.left() + 40.0, rect.center().y),
+                            &item.title,
+                            theme::body(size::BODY),
+                            p.text,
+                            rect.width() - 120.0,
+                        );
+                        ui.painter().text(
+                            pos2(rect.right() - 12.0, rect.center().y),
+                            Align2::RIGHT_CENTER,
+                            item.kind,
+                            theme::body(size::TINY),
+                            p.text3,
+                        );
+                        if response.clicked() {
+                            chosen = Some(item.command.clone());
+                        }
+                    }
+                });
+        });
+    if let Some(command) = chosen {
+        studio.finder.open = false;
+        studio.run(command);
+    } else if modal.should_close() {
+        studio.finder.open = false;
+    }
 }
 
-fn collect_pages(root: &Path, dir: &Path, pages: &mut Vec<WikiPage>) {
-    let Ok(read) = std::fs::read_dir(dir) else {
+fn toasts(ctx: &egui::Context, studio: &Studio) {
+    let p = studio.palette;
+    let Some(toast) = studio.toasts.last() else {
         return;
     };
-    let mut entries: Vec<_> = read.filter_map(|entry| entry.ok()).collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let path = entry.path();
-        if skip_tree_entry(&path) {
-            continue;
-        }
-        if path.is_dir() {
-            collect_pages(root, &path, pages);
-            continue;
-        }
-        if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
-            continue;
-        }
-        let Ok(relative) = path.strip_prefix(root) else {
-            continue;
-        };
-        let relative = relative.to_string_lossy().replace('\\', "/");
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let headings = markdown_headings(&text);
-        let title = headings.first().cloned().unwrap_or_else(|| {
-            path.file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("Wiki")
-                .to_string()
+    let age = toast.at.elapsed().as_secs_f32();
+    let fade = (1.0 - ((age - 2.2) / 0.4).clamp(0.0, 1.0)) * (age / 0.12).clamp(0.0, 1.0);
+    egui::Area::new(egui::Id::new("toast"))
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -28.0 + (1.0 - fade) * 8.0))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.set_opacity(fade);
+            Frame::new()
+                .fill(p.surface)
+                .stroke(Stroke::new(1.0, p.border_strong))
+                .corner_radius(radius::PILL)
+                .shadow(p.float_shadow())
+                .inner_margin(Margin::symmetric(16, 9))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        icons::paint(ui.painter(), rect, Icon::Check, p.accent);
+                        widgets::text(ui, &toast.text, size::SMALL + 0.5, p.text);
+                    });
+                });
         });
-        pages.push(WikiPage {
-            relative,
-            title,
-            headings,
-        });
-    }
+    ctx.request_repaint();
 }
 
-pub(crate) fn load_wiki_tree(root: &Path) -> Vec<WikiNode> {
-    if root.as_os_str().is_empty() || !root.is_dir() {
-        return Vec::new();
-    }
-    read_tree(root, root)
-}
-
-fn read_tree(root: &Path, dir: &Path) -> Vec<WikiNode> {
-    let Ok(read) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut entries: Vec<_> = read.filter_map(|entry| entry.ok()).collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    let mut nodes = Vec::new();
-    for entry in entries {
-        let path = entry.path();
-        if skip_tree_entry(&path) {
-            continue;
-        }
-        let Ok(relative) = path.strip_prefix(root) else {
-            continue;
-        };
-        let relative = relative.to_string_lossy().replace('\\', "/");
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if path.is_dir() {
-            nodes.push(WikiNode {
-                name: name.to_string(),
-                relative,
-                dir: true,
-                children: read_tree(root, &path),
-            });
-        } else {
-            nodes.push(WikiNode {
-                name: name.to_string(),
-                relative,
-                dir: false,
-                children: Vec::new(),
-            });
-        }
-    }
-    nodes.sort_by(|left, right| match (left.dir, right.dir) {
-        (true, false) => std::cmp::Ordering::Less,
-        (false, true) => std::cmp::Ordering::Greater,
-        _ => left.name.cmp(&right.name),
+/// A button that cannot be used yet. The tooltip says what it is waiting on.
+pub fn soon(ui: &mut Ui, tone: Tone, icon: Option<Icon>, label: &str, reason: &str) {
+    ui.add_enabled_ui(false, |ui| {
+        widgets::button(ui, tone, icon, label).on_disabled_hover_text(reason);
     });
-    nodes
 }
 
-fn skip_tree_entry(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return true;
-    };
-    name.starts_with('.') || name == "target"
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn markdown_headings(text: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.starts_with('#') {
-                let heading = line.trim_start_matches('#').trim();
-                if heading.is_empty() {
-                    None
-                } else {
-                    Some(heading.to_string())
-                }
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-pub(crate) fn list_files(root: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in read.filter_map(|entry| entry.ok()) {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if let Ok(relative) = path.strip_prefix(root) {
-                out.push(relative.to_string_lossy().replace('\\', "/"));
-            }
-        }
+    #[test]
+    fn every_word_must_match() {
+        assert!(matches("engine/content/meshes/box.gltf", "box mesh"));
+        assert!(matches("#3 Fix the Box", "fix BOX"));
+        assert!(!matches("Tasks", "task board"));
+        assert!(matches("anything", ""));
     }
-    out.sort();
-    out
-}
-
-pub(crate) fn safe_join(root: &Path, relative: &str) -> Option<PathBuf> {
-    if relative.is_empty() || relative.contains('\0') {
-        return None;
-    }
-    let relative_path = Path::new(relative);
-    if relative_path.is_absolute()
-        || relative_path
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
-        return None;
-    }
-    Some(root.join(relative_path))
 }

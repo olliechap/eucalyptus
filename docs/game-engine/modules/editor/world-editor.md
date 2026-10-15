@@ -196,23 +196,23 @@ stateDiagram-v2
 
 ### Tool mode layout (terrain example)
 
-When a tool is active, its options, the viewport, and the inspector are panels inside the
-results pane of the [studio shell](../../gui/README.md). The sidebar and the intent pane stay
-up. The viewport shows the brush and a heads-up strip so the essentials stay on the world.
+When a tool is active, its options and the viewport fill the World page of the
+[studio](../../gui/README.md), and the inspector is the detail panel on the right. The sidebar
+stays up, and collapses to an icon rail (`Ctrl B`) when the viewport needs the width. The
+viewport shows the brush and a heads-up strip so the essentials stay on the world.
 
 ```text
-+----------------------------------------------------------------------------------------------+
-| Working set   (●) Task · river bank · running                                                |
-+------------------+------------------------+--------------------------------------------------+
-| Sidebar          | Intent                 | Results                                          |
-|  World           |  Sculpt the bank       | +--------+---------------------------+---------+ |
-|   v Downtown     |  r=40m  str=0.35       | | Tools  | [Sculpt][Smooth][Flatten] | Inspector| |
-|  Content         |  stroke not saved      | | Sculpt |        ( brush )          | tile     | |
-|  History         |                        | | Paint  |  Viewport                 | Layers   | |
-|  Problems        |                        | | Size ==|  HUD: size, Ctrl invert   | Grass [x]| |
-|                  |                        | | Str == |  Minimap: region, locks   | Sand  [ ]| |
-|                  |                        | +--------+---------------------------+---------+ |
-+------------------+------------------------+--------------------------------------------------+
++---------------+-------------------------------------------------+----------------+
+| [leaf] game   | World      [Sculpt][Smooth][Flatten]     [Play] | Inspector      |
+| + New task    | Downtown, tile 4,7 · stroke not saved           |  tile 4,7      |
+| ⌕ Search      +--------+----------------------------------------+  Layers        |
+| Home          | Tools  |                                        |   Grass  [x]   |
+| Tasks       1 | Sculpt |              ( brush )                 |   Sand   [ ]   |
+| World         | Paint  |  Viewport                              |                |
+| Content       | Size ==|  HUD: size, Ctrl inverts               |                |
+| Changes     4 | Str  ==|  Minimap: region, locks                |                |
+| ● Claude Code |        |                                        |                |
++---------------+--------+----------------------------------------+----------------+
 ```
 
 ### Usability rules for this module

@@ -1,0 +1,86 @@
+# Studio
+
+The studio is the Eucalyptus desktop app. You describe what you want, an agent builds it, and you
+review the result, all in one window. The studio never runs a model itself: agents such as Claude
+Code work through the engine's MCP server ([agents.md](agents.md)), and the studio shows what they
+did. The design behind it is in [gui/README.md](game-engine/gui/README.md).
+
+## Open it
+
+From `engine/`:
+
+```bash
+cargo run -p mer_editor                     # the project around this folder
+cargo run -p mer_editor -- --root <folder>  # another project
+```
+
+It needs a GPU through Vulkan, Metal or DirectX 12. The root [README](../README.md) lists the
+Linux packages.
+
+## How work flows
+
+1. **Describe it.** Type on Home and press Enter. It becomes a task on the board, such as `#5`.
+2. **Hand it to an agent.** Press **Copy command** and run it in a terminal at the project root.
+   For Claude Code that is `claude "Work on Eucalyptus task 5."` Any harness from
+   [agents.md](agents.md) can take a task.
+3. **Watch.** The agent moves the task to In progress and adds notes. Each tool call it makes
+   shows on Agents and in Home's activity list.
+4. **Review.** The agent moves the task to In review. Read the diff on Changes, then open the task
+   and press **Approve** to finish it, or **Request changes** with a note to send it back.
+
+Only a person can mark a task done.
+
+## Pages
+
+| Page | Use it to |
+|---|---|
+| Home `Ctrl 1` | File a task, see what waits for your review, and see recent agent activity. |
+| Tasks `Ctrl 2` | Work the board: approve, send back, add notes, cancel, reopen. |
+| World `Ctrl 3` | Look at a mesh from any angle. Drag to orbit, scroll to zoom, double-click to reset. |
+| Content `Ctrl 4` | Browse every asset by kind and folder, with thumbnails and facts. |
+| Changes `Ctrl 5` | Read what changed since the last commit, file by file. |
+| Agents `Ctrl 6` | Set up a harness, see every tool call, and try any tool yourself. |
+| Engine `Ctrl 7` | See what each engine module has built and what is next, and file a task for it. |
+| Settings `Ctrl ,` | Theme, interface size, and where the project keeps its files. |
+
+`Ctrl K` searches tasks, assets, modules, changed files and actions. On a Mac, `Ctrl` is `Cmd`.
+
+| Keys | Does |
+|---|---|
+| `Ctrl K` | Search everything |
+| `Ctrl N` | New task |
+| `Ctrl B` | Show or hide the sidebar |
+| `Ctrl 1` to `Ctrl 7` | Go to a page |
+| `Ctrl ,` | Settings |
+| `Enter`, `Shift Enter` | Add the task; new line in the composer |
+| `Esc` | Close the detail panel or the search |
+| `F5` | Look for changes on disk now |
+
+## Where it keeps things
+
+All of it is in `.eucalyptus/` at the project root, which git ignores.
+
+| Path | Holds |
+|---|---|
+| `.eucalyptus/tasks/<id>.json` | One file per task, written by the studio and by agents |
+| `.eucalyptus/audit.jsonl` | Every tool call, from agents and from the studio's tool playground |
+| `.eucalyptus/studio.json` | Theme, interface size, and whether the sidebar is open |
+
+The studio looks for changes every second, so a task an agent moves shows up on its own.
+
+## Not built yet
+
+Greyed-out controls are features the layout is ready for. Hover one to see what it waits on:
+starting a harness from the studio (Run, Launch), Play, levels and the transform tools, Import
+and Generate, Commit, switching projects, collaboration, packaging, and a high-contrast theme.
+[gui/README.md](game-engine/gui/README.md) says when each arrives.
+
+## If something is wrong
+
+- **The window does not open.** `wgpu` found no GPU. On Linux, install a Vulkan driver such as
+  `mesa-vulkan-drivers`.
+- **The text looks plain.** The studio uses the system font. It prefers SF Pro, Segoe UI or
+  Inter; Settings shows which font it found.
+- **Claude Code lists the `eucalyptus` server as failed.** The server was still compiling when
+  Claude Code gave up waiting. Build it once (see [agents.md](agents.md)), then run `/mcp` in
+  Claude Code to reconnect.

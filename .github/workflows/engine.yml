@@ -22,7 +22,7 @@ jobs:
       - name: format
         run: cargo fmt --all -- --check
       - name: clippy
-        run: cargo clippy --workspace --exclude mer_editor --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test
         run: cargo test
       - name: layer check

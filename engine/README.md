@@ -12,7 +12,7 @@ From this directory, with Rust 1.99 (`rust-toolchain.toml` selects it). These ar
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --exclude mer_editor --all-targets -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test
 cargo run -p xtask -- check-deps
 ```
@@ -81,7 +81,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_knowledge` | L6 | Spec excerpts, a symbol index, and the module catalogue |
 | `mer_verify` | L6 | Golden bytes, a perf gate, replay comparison, a traversal cursor |
 | `mer_genai` | L6 | A review queue for generated source |
-| `mer_editor` | L6 | The studio app |
+| `mer_editor` | L6 | The studio: task board and review, World, Content, Changes, agent activity and the module map ([guide](../docs/studio.md)) |
 | `mer_editor_world` | L6 | Snapping, placement, an outliner, prefabs, the viewport camera and light |
 | `mer_editor_graph` | L6 | One node-graph document for materials, animation, and visual scripts |
 | `mer_collab` | L6 | Git status parsing, file locks, review notes |

@@ -36,6 +36,10 @@ This repository ships `.mcp.json`, so Claude Code finds the server on its own.
 
 The server runs through `cargo run`, so it rebuilds itself when the engine changes.
 
+If `/mcp` lists the server as failed, it was still compiling when Claude Code stopped waiting
+(30 seconds by default). Finish step 1, then reconnect it from `/mcp`. `MCP_TIMEOUT=120000 claude`
+waits longer.
+
 ## Other harnesses
 
 `eucalyptus-mcp setup <harness>` prints the config each harness needs, with the same command:
@@ -99,6 +103,10 @@ person, or the harness's name, such as `claude-code`. The `task` prompt
 (`/mcp__eucalyptus__task 3` in Claude Code) hands the whole task and its history to the model.
 
 `.eucalyptus/` is git-ignored. A team that wants a shared board can commit `.eucalyptus/tasks/`.
+
+In the [studio](studio.md), Home files tasks and Tasks is the board, where each task has a
+**Copy command** that starts Claude Code on it. The Agents page shows each harness, every tool
+call, and a playground that runs any tool as `studio` with the same checks an agent gets.
 
 ## Permissions
 

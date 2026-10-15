@@ -34,4 +34,4 @@ cargo test -p two_up
 cargo run -p mer_editor
 ```
 
-`cargo run -p mer_editor` opens the studio. The agent loop does not call a model and does not use the network.
+`cargo run -p mer_editor` opens the studio ([guide](docs/studio.md)). The studio does not call a model and does not use the network.

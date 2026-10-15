@@ -18,7 +18,6 @@ mer_ecs = { workspace = true }
 mer_io = { workspace = true }
 mer_asset_db = { workspace = true }
 mer_asset_pipeline = { workspace = true }
-mer_math = { workspace = true }
 mer_renderer = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }

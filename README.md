@@ -14,7 +14,7 @@ On Linux, the studio window needs these packages:
 - `libxkbcommon-x11-0` to open the window
 - a Vulkan driver, such as `mesa-vulkan-drivers`
 
-Without `libxkbcommon-x11-0` the window fails at startup. Without a Vulkan driver, `wgpu` cannot create a device. Windows and macOS need a Vulkan driver and the usual Rust linker.
+Without `libxkbcommon-x11-0` the window fails at startup. Without a Vulkan driver, `wgpu` cannot create a device. Windows draws with DirectX 12 or Vulkan and macOS with Metal; both need only the usual Rust linker.
 
 ## Run
 
@@ -29,12 +29,7 @@ cargo run -p mer_editor
 
 `cargo test -p two_up` checks that the empty game plugin loads. Build artifacts go to `engine/target/`.
 
-`cargo run -p mer_editor` opens the studio. The frame clears to a night color, then the shell draws on top.
-
-- The left sidebar is Project, Log, and Problems. Ctrl+B or Cmd+B tucks it.
-- The info button at the bottom of the sidebar opens the module map. Esc closes it.
-- The middle pane is Ask or Task. The reply is recorded locally. It does not call a model and it does not use the network.
-- The right pane is the result log. Ctrl+J tucks it.
+`cargo run -p mer_editor` opens the studio: describe work on Home, an agent builds it, and you review it on Tasks and Changes. World previews meshes, Content browses assets, Agents shows every tool call, and Engine maps the modules. The studio does not call a model or use the network. [`docs/studio.md`](docs/studio.md) is the guide.
 
 ## Agents
 

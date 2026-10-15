@@ -29,7 +29,7 @@ use std::path::Path;
 
 use mer_agent_surface::{AuditLog, Grants, Registry, RegistryError};
 
-pub use assets::{kind_of, AssetSurface};
+pub use assets::AssetSurface;
 pub use engine::EngineSurface;
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
 pub use sessions::{

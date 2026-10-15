@@ -16,13 +16,13 @@
 | Layer | L6 Tooling |
 | Crate(s) | `mer_agents` (task model, planner, run state machine, approval gates, provenance), `mer_agents_runtime` (workspaces, sandboxes, model router adapters), `mer_agents_service` (orchestrator daemon, API, dashboards) |
 | Depends on | [engine-mcp](engine-mcp.md), [knowledge-index](knowledge-index.md), [verification](verification.md), [collaboration](../editor/collaboration.md) (agents as participants, VCS); [build-system](../build-ops/build-system.md) (`xtask`, CI pipelines) |
-| Used by | [editor-shell](../editor/editor-shell.md) (intent pane), [generative-content](generative-content.md), [telemetry-liveops](../build-ops/telemetry-liveops.md) (files regression tasks through a data contract), every human who files work |
+| Used by | [editor-shell](../editor/editor-shell.md) (task board and review), [generative-content](generative-content.md), [telemetry-liveops](../build-ops/telemetry-liveops.md) (files regression tasks through a data contract), every human who files work |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** The task board: `TaskStore` keeps one JSON file per `Task` in `.eucalyptus/tasks/`, with the spec's `TaskKind`s, a state (`todo`, `in_progress`, `review`, `done`, `cancelled`), and a history of notes and state changes by author. Agents reach it through the engine MCP `tasks_*` tools and cannot mark a task done; a person does. The harness catalogue (`HARNESSES`) says how Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code connect, finds their programs on `PATH`, and builds a start command for a task (AGT-D11). The milestone 1 intake stub (`Orchestrator`) remains for the old studio.
+**Done.** The task board: `TaskStore` keeps one JSON file per `Task` in `.eucalyptus/tasks/`, with the spec's `TaskKind`s, a state (`todo`, `in_progress`, `review`, `done`, `cancelled`), and a history of notes and state changes by author. Agents reach it through the engine MCP `tasks_*` tools and cannot mark a task done; a person does. The harness catalogue (`HARNESSES`) says how Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code connect, finds their programs on `PATH`, and builds a start command for a task (AGT-D11). The studio files tasks, shows the board, and is where a person approves work in review or sends it back.
 
 **Still to do.** Plans, roles, the run loop, workspaces and sandboxes, model routing, approval gates computed from diffs, the merge queue, and provenance. In v1 the external harness is the run loop. This crate does not call a model or use the network.
 
@@ -60,14 +60,14 @@ slogan: its outputs are commits, and its quality bar is the [verification](verif
 - Engine access (sessions, tool calls, audit): [engine-mcp](engine-mcp.md).
 - Version-control backends, locks, presence, changelists: [collaboration](../editor/collaboration.md).
 - CI runners, build caches, `xtask`: [build-system](../build-ops/build-system.md).
-- The intent pane, and the diff in the results pane: [editor-shell](../editor/editor-shell.md).
+- The studio's task board, review and diff views: [editor-shell](../editor/editor-shell.md).
 - Content generation models and conformance: [generative-content](generative-content.md) (this module schedules content tasks; that one executes them).
 - NPC brains: [behavior](../game-ai/behavior.md). "Agent" in this doc always means an AI developer.
 
 ## What to build
 
 1. **Task model**: `Task`, `TaskKind`, `TaskPlan` (DAG), `RiskClass`, `TaskBudget`, write set and read set, acceptance spec; persisted as an event-sourced record.
-2. **Intake adapters**: editor intent pane, CLI (`xtask agent new`), issue tracker import, roadmap milestone import (from `docs/game-engine/roadmap/`), telemetry regression feed, verification nightly findings, knowledge-index staleness reports. Each normalises to a `TaskRequest`.
+2. **Intake adapters**: the studio's task composer, CLI (`xtask agent new`), issue tracker import, roadmap milestone import (from `docs/game-engine/roadmap/`), telemetry regression feed, verification nightly findings, knowledge-index staleness reports. Each normalises to a `TaskRequest`.
 3. **Triage**: dedupe against open tasks (signature + semantic similarity via the knowledge index), classify kind and risk, attach spec references, reject or ask for clarification when intent is underspecified.
 4. **Planner**: architect-role agent plus deterministic validators that turn a `TaskRequest` into a `TaskPlan` satisfying the plan rules (size, disjoint write sets, interface-first, test-first).
 5. **Plan validator**: static checks on every plan (crate layer rules, write-set overlap, every leaf has gates, budgets sum within request budget, no leaf touches protected areas without an approval gate).
@@ -85,7 +85,7 @@ slogan: its outputs are commits, and its quality bar is the [verification](verif
 17. **Provenance recorder**: `ChangeProvenance` for each commit (task, run, role, models, prompts, context pack hash, audit range, gates, approvers), stored as commit trailers plus a provenance DB.
 18. **Metrics and evaluation**: first-pass gate rate, attempts, review rejection rate, escaped defects, cost, latency and human minutes per change, per role/model/crate; an offline evaluation suite of historical tasks for comparing models and prompts.
 19. **Orchestrator service**: durable daemon with an API used by the editor panel, CLI and dashboards; survives restarts mid-run.
-20. **Editor integration**: data and commands behind the intent pane: chat-to-task, plan review, live run view, approval inbox. Accept/reject of a diff is the results pane.
+20. **Studio integration**: data and commands behind the studio's task board: describe-to-task, plan review, live run view, approval inbox, and accept/reject of a diff in task review.
 21. **Budget and quota controls**: per-project, per-phase and per-task spend caps; kill switch that pauses all agent work.
 
 ## How it works
@@ -95,7 +95,7 @@ slogan: its outputs are commits, and its quality bar is the [verification](verif
 ```mermaid
 flowchart TB
     subgraph Intake
-        H[Editor intent pane / CLI / issues]
+        H[Studio task composer / CLI / issues]
         R[Roadmap milestones]
         T[Telemetry regressions]
         F[Verification findings]
@@ -598,7 +598,7 @@ pub enum AgentsError {
 | [build-system](../build-ops/build-system.md) | `xtask` commands, CI pipeline definitions, `BuildProfile`, warm workspace snapshots, layer map | — |
 | [generative-content](generative-content.md) | Content pipeline status, `ReviewItem` outcomes | `Task` (kind `Content`) and run context for `GenerationRequest`s |
 | [asset-database](../assets/asset-database.md) | `AssetRecord`, `Provenance` | Task/run IDs written into asset `Provenance` |
-| [editor-shell](../editor/editor-shell.md) | `EditorCommand` hooks, intent pane | `Orchestrator` API: requests, plans, live runs, approval inbox. The diff is the results pane |
+| [editor-shell](../editor/editor-shell.md) | `EditorCommand` hooks, the task composer | `Orchestrator` API: requests, plans, live runs, approval inbox. The diff shows in task review |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | Regression task requests (HTTP data contract) | Task status links back to the alert |
 | [scripting](../gameplay/scripting.md) | `WasmModule`, `HostCapability` for the trial path | — |
 
@@ -665,9 +665,9 @@ provenance at this scale; the core is in-house from v1, with commodity infrastru
   webhook delivery to the orchestrator.
 - **Config as data**: roles, model policies, protected-area map, prompt templates, tool profiles,
   budgets per phase; all versioned in the repo and changed only through human-approved tasks.
-- **Editor UI** ([editor-shell](../editor/editor-shell.md)): intent pane (chat → request),
+- **Studio** ([editor-shell](../editor/editor-shell.md)): task composer (description → request),
   plan review with per-task cost estimates, live run view (state, current step, tool
-  calls, sessions), approval inbox, provenance viewer, kill switch. The diff is the results pane.
+  calls, sessions), approval inbox (the board's In review column), provenance viewer, kill switch. The diff shows in task review.
 - **CLI**: `xtask agent new|plan|status|approve|cancel|pause|provenance`.
 - **Evaluation**: `agents-bench` suite, weekly report, A/B harness for prompts and models.
 - **Runbooks**: provider outage, runaway cost, bad model release (pin previous), compromised

@@ -13,12 +13,10 @@
 #![forbid(unsafe_code)]
 
 mod harness;
-mod orchestrator;
 mod tasks;
 
 pub use harness::{
     find_program, task_prompt, ConfigFormat, Harness, HARNESSES, SERVER_ARGS, SERVER_NAME,
     SERVER_PROGRAM,
 };
-pub use orchestrator::*;
 pub use tasks::{Task, TaskChange, TaskKind, TaskNote, TaskState, TaskStore};
