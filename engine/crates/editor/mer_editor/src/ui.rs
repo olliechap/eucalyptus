@@ -586,9 +586,17 @@ fn empty_state(ui: &mut egui::Ui, title: &str, body: &str) {
     ui.label(RichText::new(body).size(12.0).color(MUTED));
 }
 
-fn mesh_view_image(ui: &mut egui::Ui, studio: &Studio) -> Vec2 {
+struct MeshDrags {
+    camera: Vec2,
+    light: Vec2,
+}
+
+fn mesh_view_image(ui: &mut egui::Ui, studio: &Studio) -> MeshDrags {
     let Some(handle) = &studio.mesh_texture else {
-        return Vec2::ZERO;
+        return MeshDrags {
+            camera: Vec2::ZERO,
+            light: Vec2::ZERO,
+        };
     };
     let (frame_w, frame_h) = studio
         .mesh_view
@@ -606,8 +614,29 @@ fn mesh_view_image(ui: &mut egui::Ui, studio: &Studio) -> Vec2 {
             .sense(Sense::drag()),
     );
     let response = response.on_hover_cursor(egui::CursorIcon::Grab);
+    ui.add_space(8.0);
+    let light = light_row(ui);
     ui.add_space(12.0);
-    view_drag_delta(ui, &response)
+    MeshDrags {
+        camera: view_drag_delta(ui, &response),
+        light: view_drag_delta(ui, &light),
+    }
+}
+
+fn light_row(ui: &mut egui::Ui) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), Sense::drag());
+    let swatch = Rect::from_center_size(pos2(rect.left() + 6.0, rect.center().y), vec2(8.0, 8.0));
+    ui.painter()
+        .rect_filled(swatch, 2.0, Color32::from_rgb(236, 186, 96));
+    ui.painter().text(
+        pos2(rect.left() + 18.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "Light",
+        egui::FontId::proportional(12.0),
+        MUTED,
+    );
+    response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
 }
 
 /// Motion since the last frame while this view is orbiting.
@@ -659,8 +688,11 @@ fn intent(ui: &mut egui::Ui, studio: &mut Studio) {
     ensure_mesh_texture(ui.ctx(), studio);
     ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
         let drag = mesh_view_image(ui, studio);
-        if drag.x != 0.0 || drag.y != 0.0 {
-            studio.orbit_view(drag.x, drag.y);
+        if drag.camera.x != 0.0 || drag.camera.y != 0.0 {
+            studio.orbit_view(drag.camera.x, drag.camera.y);
+        }
+        if drag.light.x != 0.0 {
+            studio.move_view_light(drag.light.x);
         }
         ScrollArea::vertical()
             .auto_shrink([false, false])

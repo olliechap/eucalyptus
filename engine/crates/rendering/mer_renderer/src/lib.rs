@@ -1,7 +1,8 @@
 //! A 2D camera, a sprite batch, and a perspective mesh view.
 //!
 //! `draw_mesh` paints positions and indices from `load_mesh` into an RGBA image.
-//! `MeshCamera::orbit` turns that view around the box. GPU deferred shading,
+//! `MeshCamera::orbit` turns that view around the box. One point light shades
+//! the faces; moving it changes which face is bright. GPU deferred shading,
 //! a visibility buffer, and device barriers are still to do.
 
 #![forbid(unsafe_code)]
@@ -203,6 +204,28 @@ impl MeshCamera {
     }
 }
 
+/// A point light. The face that points at it is the bright one.
+#[derive(Clone, Copy, Debug)]
+pub struct MeshLight {
+    pub position: Vec3,
+}
+
+impl MeshLight {
+    /// In front of the unit box, above its centre, so the +Z face is bright.
+    pub fn in_front_of_unit_box() -> Self {
+        Self {
+            position: Vec3::new(0.5, 1.6, 2.2),
+        }
+    }
+}
+
+/// Lambert shade at `point` for a face with `normal`. Unlit faces stay at 0.18
+/// so the box is still visible. Lit faces rise toward 1.
+pub fn mesh_shade(normal: Vec3, point: Vec3, light: MeshLight) -> f32 {
+    let toward = (light.position - point).normalize_or_zero();
+    0.18 + 0.82 * normal.dot(toward).max(0.0)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MeshFrame {
     pub width: u32,
@@ -210,12 +233,17 @@ pub struct MeshFrame {
     pub rgba: Vec<u8>,
 }
 
+/// Warm mark painted where the editor light sits in the view.
+const LIGHT_MARK: [u8; 4] = [236, 186, 96, 255];
+
 /// Perspective draw of a triangle mesh. Indices address `positions`. An empty
 /// index list treats `positions` as a triangle list. Depth keeps the near face.
+/// `light` is one point light; the face pointing at it is brightest.
 pub fn draw_mesh(
     positions: &[[f32; 3]],
     indices: &[u32],
     camera: MeshCamera,
+    light: MeshLight,
     width: u32,
     height: u32,
 ) -> MeshFrame {
@@ -229,7 +257,6 @@ pub fn draw_mesh(
     let up = forward.cross(right);
     let aspect = width as f32 / height as f32;
     let scale = (camera.fov_y * 0.5).tan().max(0.05);
-    let light = Vec3::new(0.35, 0.85, 0.4).normalize_or_zero();
     let index_count = if indices.is_empty() {
         positions.len() / 3 * 3
     } else {
@@ -268,7 +295,8 @@ pub fn draw_mesh(
         let normal = (world[1] - world[0])
             .cross(world[2] - world[0])
             .normalize_or_zero();
-        let shade = 0.28 + 0.72 * normal.dot(light).abs();
+        let centroid = (world[0] + world[1] + world[2]) * (1.0 / 3.0);
+        let shade = mesh_shade(normal, centroid, light);
         let color = [
             (214.0 * shade) as u8,
             (218.0 * shade) as u8,
@@ -276,6 +304,19 @@ pub fn draw_mesh(
             255,
         ];
         fill_triangle(&mut rgba, &mut depth, width, height, a, b, c, color);
+    }
+    if let Some((x, y, _)) = project(
+        light.position,
+        camera.eye,
+        right,
+        up,
+        forward,
+        scale,
+        aspect,
+        width,
+        height,
+    ) {
+        paint_light(&mut rgba, width, height, x, y);
     }
     MeshFrame {
         width,
@@ -357,6 +398,25 @@ fn fill_triangle(
 
 fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
     (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+}
+
+fn paint_light(rgba: &mut [u8], width: u32, height: u32, x: f32, y: f32) {
+    let cx = x.round() as i32;
+    let cy = y.round() as i32;
+    for dy in -3..=3 {
+        for dx in -3..=3 {
+            if dx * dx + dy * dy > 10 {
+                continue;
+            }
+            let px = cx + dx;
+            let py = cy + dy;
+            if px < 0 || py < 0 || px >= width as i32 || py >= height as i32 {
+                continue;
+            }
+            let at = ((py as u32 * width + px as u32) * 4) as usize;
+            rgba[at..at + 4].copy_from_slice(&LIGHT_MARK);
+        }
+    }
 }
 
 pub fn layout_text(text: &str, origin: Vec2, scale: f32) -> Vec<Sprite> {
@@ -467,6 +527,7 @@ mod tests {
             &mesh.positions,
             &mesh.indices,
             MeshCamera::on_unit_box(),
+            MeshLight::in_front_of_unit_box(),
             96,
             72,
         );
@@ -509,8 +570,79 @@ mod tests {
         let (_, mesh) = mer_asset_pipeline::SourceLoader::new()
             .load_mesh(&vfs, "meshes/box.gltf")
             .unwrap();
-        let front = draw_mesh(&mesh.positions, &mesh.indices, home, 96, 72);
-        let turned = draw_mesh(&mesh.positions, &mesh.indices, side, 96, 72);
+        let light = MeshLight::in_front_of_unit_box();
+        let front = draw_mesh(&mesh.positions, &mesh.indices, home, light, 96, 72);
+        let turned = draw_mesh(&mesh.positions, &mesh.indices, side, light, 96, 72);
         assert_ne!(front.rgba, turned.rgba);
+    }
+
+    #[test]
+    fn moving_the_light_changes_which_face_is_bright() {
+        let z_light = MeshLight::in_front_of_unit_box();
+        let z_face = Vec3::new(0.5, 0.5, 1.0);
+        let x_face = Vec3::new(1.0, 0.5, 0.5);
+        assert!(mesh_shade(Vec3::Z, z_face, z_light) > mesh_shade(Vec3::X, x_face, z_light));
+
+        let around = Vec3::new(0.5, 0.5, 0.5);
+        let offset = z_light.position - around;
+        let yaw = offset.x.atan2(offset.z) + std::f32::consts::FRAC_PI_2;
+        let horizontal = (offset.x * offset.x + offset.z * offset.z).sqrt();
+        let x_light = MeshLight {
+            position: around + Vec3::new(horizontal * yaw.sin(), offset.y, horizontal * yaw.cos()),
+        };
+        assert!(mesh_shade(Vec3::X, x_face, x_light) > mesh_shade(Vec3::Z, z_face, x_light));
+
+        let vfs = mer_io::Vfs::new();
+        vfs.mount(
+            Box::new(mer_io::DirMount::new(
+                mer_asset_pipeline::engine_content_dir(),
+            )),
+            1,
+        );
+        let (_, mesh) = mer_asset_pipeline::SourceLoader::new()
+            .load_mesh(&vfs, "meshes/box.gltf")
+            .unwrap();
+        let camera = MeshCamera::on_unit_box();
+        let from_z = draw_mesh(&mesh.positions, &mesh.indices, camera, z_light, 128, 96);
+        let from_x = draw_mesh(&mesh.positions, &mesh.indices, camera, x_light, 128, 96);
+        assert_ne!(from_z.rgba, from_x.rgba);
+        let z_at_front = sample_luma(&from_z, camera, z_face);
+        let x_at_front = sample_luma(&from_z, camera, x_face);
+        let z_at_side = sample_luma(&from_x, camera, z_face);
+        let x_at_side = sample_luma(&from_x, camera, x_face);
+        assert!(
+            z_at_front > x_at_front + 20,
+            "front {z_at_front} side {x_at_front}"
+        );
+        assert!(
+            x_at_side > z_at_side + 20,
+            "front {z_at_side} side {x_at_side}"
+        );
+    }
+
+    fn sample_luma(frame: &MeshFrame, camera: MeshCamera, point: Vec3) -> i32 {
+        let forward = (camera.target - camera.eye).normalize_or_zero();
+        let right = camera.up.cross(forward).normalize_or_zero();
+        let up = forward.cross(right);
+        let aspect = frame.width as f32 / frame.height as f32;
+        let scale = (camera.fov_y * 0.5).tan().max(0.05);
+        let (x, y, _) = project(
+            point,
+            camera.eye,
+            right,
+            up,
+            forward,
+            scale,
+            aspect,
+            frame.width,
+            frame.height,
+        )
+        .unwrap();
+        let px = (x as i32).clamp(0, frame.width as i32 - 1) as u32;
+        let py = (y as i32).clamp(0, frame.height as i32 - 1) as u32;
+        let at = ((py * frame.width + px) * 4) as usize;
+        let pixel = &frame.rgba[at..at + 4];
+        assert_ne!(pixel, LIGHT_MARK, "face sample landed on the light mark");
+        pixel[0] as i32 + pixel[1] as i32 + pixel[2] as i32
     }
 }

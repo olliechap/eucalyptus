@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Snap, a gizmo axis, surface placement, an outliner list, a prefab list, `project_top` (x, z), and `lights_at` by radius. `Viewport::box_preview` places one box under one light. The studio draws the loaded mesh in a perspective view. Dragging that view orbits the camera around the box.
+**Done.** Snap, a gizmo axis, surface placement, an outliner list, a prefab list, `project_top` (x, z), and `lights_at` by radius. `Viewport::box_preview` places one box under one light. The studio draws the loaded mesh in a perspective view. Dragging that view orbits the camera around the box. One editor light sits in that view. Moving the light changes which face is bright.
 
-**Still to do.** Gizmos and these editor lights inside that view. The module map stays Stub.
+**Still to do.** Gizmos in that view. Shadows, and a second editor light. The module map stays Stub.
 
 ## Purpose and scope
 

@@ -1,6 +1,7 @@
 //! Snap, a gizmo axis, surface placement, an outliner, prefabs, and a top-down preview.
 //! The studio draws the loaded mesh in a perspective view. Dragging that view
-//! orbits the camera. Gizmos and editor lights are not in that view.
+//! orbits the camera. One editor light sits in that view; moving it changes
+//! which face is bright. Gizmos are not in that view.
 
 #![forbid(unsafe_code)]
 
@@ -70,6 +71,32 @@ pub fn project_top(point: Vec3) -> (f32, f32) {
     (point.x, point.z)
 }
 
+/// The editor light for the unit box. It starts in front of the +Z face.
+pub fn unit_box_light() -> PreviewLight {
+    PreviewLight {
+        position: Vec3::new(0.5, 1.6, 2.2),
+        radius: 4.0,
+    }
+}
+
+/// Swing `light` around `around` on the horizontal plane. `yaw` is radians
+/// added to where the light already sits, and the height stays put. A light
+/// in front of +Z moves to the +X side when `yaw` is π/2.
+/// Move [`unit_box_light`] around the unit box. `yaw` is radians.
+pub fn move_unit_box_light(light: PreviewLight, yaw: f32) -> PreviewLight {
+    move_light(light, yaw, Vec3::new(0.5, 0.5, 0.5))
+}
+
+pub fn move_light(light: PreviewLight, yaw: f32, around: Vec3) -> PreviewLight {
+    let offset = light.position - around;
+    let horizontal = (offset.x * offset.x + offset.z * offset.z).sqrt().max(0.05);
+    let yaw = offset.x.atan2(offset.z) + yaw;
+    PreviewLight {
+        position: around + Vec3::new(horizontal * yaw.sin(), offset.y, horizontal * yaw.cos()),
+        radius: light.radius,
+    }
+}
+
 pub fn lights_at(lights: &[PreviewLight], point: Vec3) -> Vec<usize> {
     lights
         .iter()
@@ -107,5 +134,13 @@ mod tests {
         }];
         assert_eq!(lights_at(&lights, point), vec![0]);
         assert!(lights_at(&lights, Vec3::new(20.0, 0.0, 0.0)).is_empty());
+        let around = Vec3::new(0.5, 0.5, 0.5);
+        let light = unit_box_light();
+        let home = light.position - around;
+        assert!(home.z.abs() > home.x.abs());
+        let moved = move_light(light, std::f32::consts::FRAC_PI_2, around);
+        let side = moved.position - around;
+        assert!(side.x > side.z.abs());
+        assert!((moved.position.y - light.position.y).abs() < 1e-4);
     }
 }

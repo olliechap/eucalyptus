@@ -4,9 +4,9 @@ use mer_diagnostics::init_tracing;
 use mer_ecs::{SystemDesc, World, WorldDesc};
 use mer_io::{DirMount, Vfs};
 use mer_kernel::{App, AppDesc, AppMode};
-use mer_renderer::{draw_mesh, MeshCamera, MeshFrame};
+use mer_renderer::{draw_mesh, MeshCamera, MeshFrame, MeshLight};
 
-use mer_editor_world::Viewport;
+use mer_editor_world::{move_unit_box_light, unit_box_light, PreviewLight, Viewport};
 
 use crate::session::{ContentBrowser, CvarPanel, Inspector, Launcher, PieSession, UndoStack};
 
@@ -52,6 +52,8 @@ pub struct Studio {
     /// Radians added to the home view. Zero looks at the +Z face of the box.
     pub orbit_yaw: f32,
     pub orbit_pitch: f32,
+    /// The one light in the perspective view. It starts in front of +Z.
+    pub view_light: PreviewLight,
     ecs: World,
 }
 
@@ -97,7 +99,17 @@ impl Studio {
         launcher.select(0);
         let inspector = Inspector::default();
         let content_mesh = load_content_mesh();
-        let mesh_view = content_mesh.as_ref().map(|mesh| view_of(mesh, 0.0, 0.0));
+        let view_light = unit_box_light();
+        let mesh_view = content_mesh.as_ref().map(|mesh| {
+            view_of(
+                mesh,
+                0.0,
+                0.0,
+                MeshLight {
+                    position: view_light.position,
+                },
+            )
+        });
         let mut cvars = CvarPanel::default();
         cvars.set("tick.rate", "120");
         Self {
@@ -130,6 +142,7 @@ impl Studio {
             mesh_texture: None,
             orbit_yaw: 0.0,
             orbit_pitch: 0.0,
+            view_light,
             ecs,
         }
     }
@@ -194,10 +207,28 @@ impl Studio {
     pub fn orbit_view(&mut self, dx: f32, dy: f32) {
         self.orbit_yaw += dx * 0.01;
         self.orbit_pitch = (self.orbit_pitch + dy * 0.01).clamp(-1.2, 1.2);
+        self.paint_view();
+    }
+
+    /// Drag the editor light sideways, in pixels. The light swings around
+    /// the box and the view redraws, so a different face becomes bright.
+    pub fn move_view_light(&mut self, dx: f32) {
+        self.view_light = move_unit_box_light(self.view_light, dx * 0.01);
+        self.paint_view();
+    }
+
+    fn paint_view(&mut self) {
         let Some(mesh) = &self.content_mesh else {
             return;
         };
-        let frame = view_of(mesh, self.orbit_yaw, self.orbit_pitch);
+        let frame = view_of(
+            mesh,
+            self.orbit_yaw,
+            self.orbit_pitch,
+            MeshLight {
+                position: self.view_light.position,
+            },
+        );
         if let Some(texture) = &mut self.mesh_texture {
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 [frame.width as usize, frame.height as usize],
@@ -219,11 +250,12 @@ fn load_content_mesh() -> Option<ImportedMesh> {
         .map(|(_, mesh)| mesh)
 }
 
-fn view_of(mesh: &ImportedMesh, yaw: f32, pitch: f32) -> MeshFrame {
+fn view_of(mesh: &ImportedMesh, yaw: f32, pitch: f32, light: MeshLight) -> MeshFrame {
     draw_mesh(
         &mesh.positions,
         &mesh.indices,
         MeshCamera::orbit(yaw, pitch),
+        light,
         480,
         320,
     )
@@ -332,6 +364,21 @@ mod tests {
         let after = studio.mesh_view.as_ref().unwrap();
         assert!(studio.orbit_yaw > 1.5);
         assert_eq!((after.width, after.height), (480, 320));
+        assert_ne!(after.rgba, before);
+    }
+
+    #[test]
+    fn moving_the_light_changes_the_bright_face() {
+        let mut studio = Studio::new();
+        let before = studio.mesh_view.as_ref().unwrap().rgba.clone();
+        let home_x = studio.view_light.position.x - 0.5;
+        let home_z = studio.view_light.position.z - 0.5;
+        assert!(home_z.abs() > home_x.abs());
+        studio.move_view_light(200.0);
+        let after = studio.mesh_view.as_ref().unwrap();
+        let moved_x = studio.view_light.position.x - 0.5;
+        let moved_z = studio.view_light.position.z - 0.5;
+        assert!(moved_x > moved_z.abs());
         assert_ne!(after.rgba, before);
     }
 }
