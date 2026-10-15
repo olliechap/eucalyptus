@@ -49,8 +49,11 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                     .inner_margin(Margin::symmetric(20, 16)),
             )
             .show(ui, |ui| {
-                // Long text wraps here; it never widens the panel past its edge.
+                // Long text wraps here; it never widens the panel past its edge. The panel
+                // keeps the size of its content, so fill it, or a narrow page shrinks it for
+                // every page after.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.set_min_width(ui.available_width());
                 pages::detail(ui, studio)
             });
     }

@@ -178,12 +178,8 @@ fn card(ui: &mut Ui, studio: &Studio, task: &Task) -> bool {
                 .notes
                 .last()
                 .map_or(task.created_by.as_str(), |note| note.author.as_str());
-            widgets::text(
-                ui,
-                &format!("{} · {}", harness_name(who), widgets::ago(task.updated_ms)),
-                size::SMALL,
-                p.text3,
-            );
+            let (who, when) = (harness_name(who), widgets::ago(task.updated_ms));
+            widgets::meta(ui, &[who.as_str(), when.as_str()], p.text3);
         })
         .response;
     let response = ui
@@ -359,22 +355,37 @@ fn history(ui: &mut Ui, studio: &Studio, task: &Task) {
         )
     }));
     let count = entries.len();
+    let x = ui.max_rect().left() + 7.0;
+    let mut dots = Vec::with_capacity(count);
     for (index, (at, author, state, text)) in entries.into_iter().rev().enumerate() {
-        let top = ui.cursor().top();
+        let mut dot = ui.cursor().top() + 9.0;
         ui.horizontal(|ui| {
             ui.add_space(22.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
+                let what = match (index + 1 == count, state) {
+                    (true, _) => "filed it".to_string(),
+                    (false, Some(state)) => format!("moved it to {}", state.label()),
+                    (false, None) => "added a note".to_string(),
+                };
+                // The time first, so it keeps one line and the words wrap beside it.
                 ui.horizontal(|ui| {
-                    widgets::strong(ui, &harness_name(&author), size::SMALL + 0.5);
-                    let what = match (index + 1 == count, state) {
-                        (true, _) => "filed it".to_string(),
-                        (false, Some(state)) => format!("moved it to {}", state.label()),
-                        (false, None) => "added a note".to_string(),
-                    };
-                    widgets::text(ui, &what, size::SMALL + 0.5, p.text2);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        widgets::text(ui, &widgets::ago(at), size::SMALL, p.text3);
+                        let time = ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(widgets::ago(at))
+                                    .font(theme::body(size::SMALL))
+                                    .color(p.text3),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                        );
+                        dot = time.rect.center().y;
+                        ui.add_space(8.0);
+                        let words = Layout::left_to_right(Align::Center).with_main_wrap(true);
+                        ui.with_layout(words, |ui| {
+                            widgets::strong(ui, &harness_name(&author), size::SMALL + 0.5);
+                            widgets::text(ui, &what, size::SMALL + 0.5, p.text2);
+                        });
                     });
                 });
                 if !text.is_empty() {
@@ -382,17 +393,18 @@ fn history(ui: &mut Ui, studio: &Studio, task: &Task) {
                 }
             });
         });
-        let bottom = ui.cursor().top();
-        let x = ui.max_rect().left() + 7.0;
-        let color = state.map_or(p.text3, |state| p.state(state));
-        ui.painter().circle_filled(pos2(x, top + 9.0), 4.0, color);
-        if index + 1 < count {
-            ui.painter().vline(
-                x,
-                (top + 17.0)..=(bottom + 1.0),
-                Stroke::new(1.0, p.border_strong),
-            );
-        }
+        dots.push((dot, state.map_or(p.text3, |state| p.state(state))));
         ui.add_space(10.0);
+    }
+    // A line joins each dot to the next; the dots sit level with their first line.
+    for pair in dots.windows(2) {
+        ui.painter().vline(
+            x,
+            (pair[0].0 + 8.0)..=(pair[1].0 - 8.0),
+            Stroke::new(1.0, p.border_strong),
+        );
+    }
+    for (y, color) in dots {
+        ui.painter().circle_filled(pos2(x, y), 4.0, color);
     }
 }

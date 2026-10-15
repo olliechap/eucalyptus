@@ -358,6 +358,33 @@ pub fn paragraph(ui: &mut Ui, text: &str, color: Color32) -> Response {
     )
 }
 
+/// Small words joined with " · " on one line, or one part per line when they do not fit, so a
+/// part such as "5 min ago" never breaks in the middle.
+pub fn meta(ui: &mut Ui, parts: &[&str], color: Color32) {
+    let font = theme::body(size::SMALL);
+    let line = parts.join(" · ");
+    let width = ui
+        .painter()
+        .layout_no_wrap(line.clone(), font.clone(), color)
+        .size()
+        .x;
+    let lines = if width <= ui.available_width() {
+        vec![line]
+    } else {
+        parts.iter().map(|part| part.to_string()).collect()
+    };
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for line in lines {
+            ui.add(
+                egui::Label::new(egui::RichText::new(line).font(font.clone()).color(color))
+                    .truncate()
+                    .selectable(false),
+            );
+        }
+    });
+}
+
 /// A centred icon, title and hint for a view with nothing in it yet.
 pub fn empty_state(ui: &mut Ui, icon: Icon, title: &str, hint: &str) {
     let p = palette(ui.ctx());
