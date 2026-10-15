@@ -1,0 +1,86 @@
+//! Spec excerpts and a symbol index. Context packs are plain text, not a model call.
+
+#![forbid(unsafe_code)]
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Symbol {
+    pub crate_name: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextPack {
+    pub crate_name: String,
+    pub excerpts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct KnowledgeIndex {
+    docs: Vec<(String, String)>,
+    symbols: Vec<Symbol>,
+}
+
+impl KnowledgeIndex {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add_doc(&mut self, path: impl Into<String>, text: impl Into<String>) {
+        self.docs.push((path.into(), text.into()));
+    }
+
+    pub fn add_symbol(&mut self, crate_name: impl Into<String>, name: impl Into<String>) {
+        self.symbols.push(Symbol {
+            crate_name: crate_name.into(),
+            name: name.into(),
+        });
+    }
+
+    pub fn search(&self, needle: &str) -> Vec<String> {
+        self.docs
+            .iter()
+            .filter(|(_, text)| text.contains(needle) || needle.is_empty())
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    pub fn context_pack(&self, crate_name: &str, limit: usize) -> ContextPack {
+        let mut excerpts = Vec::new();
+        for (path, text) in &self.docs {
+            if excerpts.len() >= limit {
+                break;
+            }
+            if path.contains(crate_name) || text.contains(crate_name) {
+                excerpts.push(format!("{path}: {text}"));
+            }
+        }
+        for symbol in &self.symbols {
+            if excerpts.len() >= limit {
+                break;
+            }
+            if symbol.crate_name == crate_name {
+                excerpts.push(format!("symbol {}", symbol.name));
+            }
+        }
+        ContextPack {
+            crate_name: crate_name.to_string(),
+            excerpts,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_and_context_pack() {
+        let mut index = KnowledgeIndex::new();
+        index.add_doc("docs/mer_kernel.md", "fixed tick");
+        index.add_symbol("mer_kernel", "TickClock");
+        assert_eq!(index.search("tick"), vec!["docs/mer_kernel.md".to_string()]);
+        let pack = index.context_pack("mer_kernel", 4);
+        assert_eq!(pack.excerpts.len(), 2);
+        assert!(pack.excerpts[1].contains("TickClock"));
+    }
+}

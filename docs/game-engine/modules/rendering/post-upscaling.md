@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** CPU glow, Reinhard tonemap, lift/gamma/gain, and a history blend.
 
-**Still to do.** This module, as specified below.
+**Still to do.** GPU TAA, upscalers, and HDR display.
 
 ## Purpose and scope
 

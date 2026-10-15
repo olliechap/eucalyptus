@@ -81,6 +81,14 @@ Everything from P1 carries forward. New or hardened in P2:
 | [Verification](../modules/ai-tooling/verification.md) | ↑ | Golden images per tier, a traversal bot that lands each round |
 | [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | v1 | PC store packages, install-time PSO cache warm-up |
 
+## Engine call surface
+
+Phase 1 behaviour stays. This phase adds engine modules only. Sky Pool Drop is not written: no crane, pool, Troy, or landing content.
+
+Callable on top of phase 1: glTF JSON positions and an in-memory derived cache; async `Vfs` reads, uncompressed `.mpak` packages, and a residency budget; asset metadata, dependencies, search, and provenance; render-graph order, text quads, and transient alias slots; frustum culling, a CPU depth-pyramid test, instances, and discrete LODs; a material graph that emits WGSL and a PSO key cache; linear-blend skinning; light cluster bins, cascade splits, and an occlusion factor; analytic sky, height fog, and wind; tonemap, grade, bloom, and a history blend; clips, blend, a state machine, and foot reach; stereo gains; a triangle navmesh query; a crowd score with combat off; gamepad curves and haptics; movement modes, checkpoints, and a save blob; visual-script gates; menus, HUD values, and controller focus; a camera beat; git porcelain, file locks, and review notes; one graph document for three kinds; snap and surface placement; a generative review queue that does not generate files; golden bytes, a perf gate, and a traversal cursor. Content suggestions and headless place / edit / PIE ticks are recorded locally. They do not call a model and they do not open a port.
+
+Still outside this tree: GPU deferred shading, GPU particles, GPU occlusion, GPU TAA, FBX, EXR, block compression, animation compression, Git LFS transfer, and PC store packages. zstd, OpenUSD, and DirectStorage are not dependencies, and their licences are not chosen.
+
 ## 4. Milestones
 
 | Milestone | Deliverables | Done when |

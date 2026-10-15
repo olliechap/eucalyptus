@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** A game mode, movement modes (walk, jump, vault, climb, ladder, slide), checkpoints, and a save blob.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Abilities, inventory, and game rules. Pots and stakes are not here.
 
 ## Purpose and scope
 

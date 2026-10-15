@@ -24,9 +24,9 @@
 
 ## Implementation status
 
-**Done.** Generational `Entity`, `Component`, `Resource`, and `World` spawn, insert, get, despawn, resources, and a named schedule.
+**Done.** Generational entities, columns, resources, schedules, deferred commands, change ticks, access conflicts, RON entity and column snapshots, and `map_parallel` on kernel chunks.
 
-**Still to do.** Archetype storage, and the rest of the ECS definition of done.
+**Still to do.** The definition of done is not met: archetype storage, the 19 build items, Miri, loom, perf benches, and a system graph in the studio.
 
 ## Purpose and scope
 

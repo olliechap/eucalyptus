@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+use mer_materials::SPRITE_WGSL;
 use mer_math::Vec2;
 use mer_rhi::{SpriteDraw, SpriteVertex};
 
@@ -82,6 +83,94 @@ impl SpriteBatch {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphPass {
+    Sprite,
+    Text,
+    Post,
+    Geometry,
+    Lighting,
+}
+
+#[derive(Clone, Debug)]
+pub struct RenderGraph {
+    passes: Vec<GraphPass>,
+}
+
+impl RenderGraph {
+    pub fn standard_2d() -> Self {
+        Self {
+            passes: vec![GraphPass::Sprite, GraphPass::Text, GraphPass::Post],
+        }
+    }
+
+    pub fn deferred() -> Self {
+        Self {
+            passes: vec![GraphPass::Geometry, GraphPass::Lighting, GraphPass::Post],
+        }
+    }
+
+    pub fn passes(&self) -> &[GraphPass] {
+        &self.passes
+    }
+
+    pub fn sprite_shader(&self) -> &'static str {
+        SPRITE_WGSL
+    }
+
+    pub fn run_post(&self, pixels: &mut [u8], width: u32, height: u32) {
+        if self.passes.contains(&GraphPass::Post) {
+            mer_post::glow(pixels, width, height, 1);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Transient {
+    pub name: &'static str,
+    pub bytes: u64,
+    pub first_pass: u32,
+    pub last_pass: u32,
+}
+
+/// Assigns a slot to each transient. Ranges that do not overlap share a slot.
+pub fn alias_slots(resources: &[Transient]) -> Vec<u32> {
+    let mut slots: Vec<(u32, u32, u32)> = Vec::new();
+    let mut assigned = Vec::with_capacity(resources.len());
+    for resource in resources {
+        let slot = slots.iter().position(|(_, first, last)| {
+            resource.last_pass < *first || resource.first_pass > *last
+        });
+        let index = match slot {
+            Some(index) => {
+                let entry = &mut slots[index];
+                entry.1 = entry.1.min(resource.first_pass);
+                entry.2 = entry.2.max(resource.last_pass);
+                index as u32
+            }
+            None => {
+                let index = slots.len() as u32;
+                slots.push((index, resource.first_pass, resource.last_pass));
+                index
+            }
+        };
+        assigned.push(index);
+    }
+    assigned
+}
+
+pub fn layout_text(text: &str, origin: Vec2, scale: f32) -> Vec<Sprite> {
+    text.chars()
+        .enumerate()
+        .map(|(index, _)| Sprite {
+            pos: Vec2::new(origin.x + index as f32 * scale, origin.y),
+            size: Vec2::new(scale, scale),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            color: [1.0, 1.0, 1.0, 1.0],
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,5 +203,46 @@ mod tests {
             .all(|vertex| vertex.pos[0].abs() <= 1.0 + 1e-4));
         let pixels = mer_rhi::render_sprites_offscreen(&draw, 4, 4).expect("sprite pass");
         assert_eq!(&pixels[0..4], &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn graph_orders_text_and_aliases_transients() {
+        let graph = RenderGraph::standard_2d();
+        assert_eq!(
+            graph.passes(),
+            &[GraphPass::Sprite, GraphPass::Text, GraphPass::Post]
+        );
+        assert!(graph.sprite_shader().contains("fn vs"));
+        let quads = layout_text("ab", Vec2::ZERO, 8.0);
+        assert_eq!(quads.len(), 2);
+        assert!((quads[1].pos.x - 8.0).abs() < 1e-4);
+        let mut pixels = vec![0, 0, 0, 255, 255, 0, 0, 255];
+        graph.run_post(&mut pixels, 2, 1);
+        assert!(pixels[0] > 0);
+        let slots = alias_slots(&[
+            Transient {
+                name: "a",
+                bytes: 4,
+                first_pass: 0,
+                last_pass: 1,
+            },
+            Transient {
+                name: "b",
+                bytes: 4,
+                first_pass: 2,
+                last_pass: 3,
+            },
+            Transient {
+                name: "c",
+                bytes: 4,
+                first_pass: 1,
+                last_pass: 2,
+            },
+        ]);
+        assert_eq!(slots[0], slots[1]);
+        assert_ne!(slots[0], slots[2]);
+        assert!(RenderGraph::deferred()
+            .passes()
+            .contains(&GraphPass::Lighting));
     }
 }

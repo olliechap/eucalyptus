@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Stub intake, a recorded plan, a sandbox note, and an approval line. No model call and no network.
+**Done.** Intake, a recorded plan, implementer/reviewer/tester notes, a sandbox with network off, an approval line, and a content suggestion record.
 
-**Still to do.** The agent-loop product.
+**Still to do.** A model call. This crate does not use the network.
 
 ## Purpose and scope
 

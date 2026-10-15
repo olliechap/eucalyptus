@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** Analytic sky colour, height fog, and a wind vector.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Clouds, water, and authored skies.
 
 ## Purpose and scope
 

@@ -23,9 +23,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** Sprite WGSL, shader reload generations, a material graph that emits WGSL, and an in-memory PSO key cache.
 
-**Still to do.** This module, as specified below.
+**Still to do.** The GPU PSO object, shader permutations, and the rest of this spec.
 
 ## Purpose and scope
 

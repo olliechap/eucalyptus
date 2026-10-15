@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** `AssetId` (`from_path`, `derive`, bytes), `AssetDb` assign and lookup by path, and `ContentHash::of` as a stable stub hash.
+**Done.** `AssetId` lookup by path, dependencies, provenance, and path search.
 
-**Still to do.** UUIDv7, blake3, `AssetRef`, the runtime registry, provenance, and the rest of this spec.
+**Still to do.** Redirects, validation rules, and the rest of this spec. `ContentHash` is not blake3.
 
 ## Purpose and scope
 

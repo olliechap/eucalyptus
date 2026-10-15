@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** `init_tracing`, `Metrics`, `BudgetMonitor`, `DebugDraw`, and `CrashCapture`.
+**Done.** Tracing init, counters, budget monitors, debug lines, local zones, and a crash report file with symbol names.
 
-**Still to do.** Tracy, and the rest of this spec.
+**Still to do.** The Tracy client is not linked. GPU captures and minidumps are still to do.
 
 ## Purpose and scope
 

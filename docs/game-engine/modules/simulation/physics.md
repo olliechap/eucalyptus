@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** Planar rigid bodies, overlap separation, raycast, overlap query, and a character move. The same inputs stay ordered.
 
-**Still to do.** This module, as specified below.
+**Still to do.** 3D contacts, joints, cooking, and rewind.
 
 ## Purpose and scope
 

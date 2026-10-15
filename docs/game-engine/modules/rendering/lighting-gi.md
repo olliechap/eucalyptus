@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** Light cluster bins, cascade split distances, and an occlusion factor.
 
-**Still to do.** This module, as specified below.
+**Still to do.** GPU clustered shading, cascaded shadow maps, and screen-space GI.
 
 ## Purpose and scope
 

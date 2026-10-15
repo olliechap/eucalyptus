@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** `Vec2`, `Vec3`, `DVec3`, `Quat`, `Transform`, `WorldPos`, `Aabb`, `StreamId`, and PCG `Rng` (`stream`, `split`, `next_u32`, `next_u64`, `range_u32`, `f32`), with determinism tests.
+**Done.** 2D and 3D vectors, quaternions, transforms, AABBs, world positions, and `Rng` streams.
 
-**Still to do.** SIMD lanes, noise, quantisation, and the rest of this spec.
+**Still to do.** SIMD kernels and the rest of this spec.
 
 ## Purpose and scope
 

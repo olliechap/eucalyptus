@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** CPU 2D particles that integrate and expire.
 
-**Still to do.** This module, as specified below.
+**Still to do.** GPU particles and authored effects.
 
 ## Purpose and scope
 

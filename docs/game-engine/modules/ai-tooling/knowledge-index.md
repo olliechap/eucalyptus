@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** A doc and symbol index, search, and a context pack.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Freshness against the compiler and embeddings.
 
 ## Purpose and scope
 

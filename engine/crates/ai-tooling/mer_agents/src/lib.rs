@@ -45,10 +45,31 @@ pub struct ApprovalLine {
     pub line: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Planner,
+    Implementer,
+    Reviewer,
+    Tester,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleNote {
+    pub role: Role,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContentNote {
+    pub kind: &'static str,
+    pub suggestion: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StubTurn {
     pub intake: TaskRequest,
     pub plan: TaskPlan,
+    pub roles: Vec<RoleNote>,
     pub sandbox: SandboxNote,
     pub approval: ApprovalLine,
     pub reply: String,
@@ -58,6 +79,7 @@ pub struct StubTurn {
 pub struct Orchestrator {
     next_id: u64,
     turns: Vec<StubTurn>,
+    content: Vec<ContentNote>,
 }
 
 impl Orchestrator {
@@ -80,12 +102,38 @@ impl Orchestrator {
         0
     }
 
+    /// Records a content suggestion. Nothing is generated and nothing is sent.
+    pub fn suggest_content(
+        &mut self,
+        kind: &'static str,
+        suggestion: impl Into<String>,
+    ) -> ContentNote {
+        let note = ContentNote {
+            kind,
+            suggestion: suggestion.into(),
+        };
+        self.content.push(note.clone());
+        note
+    }
+
+    pub fn content(&self) -> &[ContentNote] {
+        &self.content
+    }
+
     fn record(&mut self, prompt: &str, kind: IntentKind) -> StubTurn {
         self.next_id += 1;
         let id = self.next_id;
         let prompt = prompt.trim().to_string();
-        let intake = TaskRequest { id, prompt: prompt.clone(), kind };
-        let task = RecordedTask { id, intent: prompt.clone(), kind };
+        let intake = TaskRequest {
+            id,
+            prompt: prompt.clone(),
+            kind,
+        };
+        let task = RecordedTask {
+            id,
+            intent: prompt.clone(),
+            kind,
+        };
         let plan = TaskPlan {
             rationale: format!(
                 "Planner recorded task {id} ({kind:?}). The text is stored here. It was not sent to a model."
@@ -101,19 +149,52 @@ impl Orchestrator {
             IntentKind::Ask => ApprovalLine {
                 gate: "none",
                 approved: false,
-                line: "Approval: Ask is read-only. There is no gate, and nothing is written.".to_string(),
+                line: "Approval: Ask is read-only. There is no gate, and nothing is written."
+                    .to_string(),
             },
             IntentKind::Task => ApprovalLine {
                 gate: "human-required",
                 approved: false,
-                line: "Approval: human required before anything can land. Nothing is approved.".to_string(),
+                line: "Approval: human required before anything can land. Nothing is approved."
+                    .to_string(),
             },
+        };
+        let roles = match kind {
+            IntentKind::Ask => vec![RoleNote {
+                role: Role::Planner,
+                note: "Planner recorded the question. No model was called.".into(),
+            }],
+            IntentKind::Task => vec![
+                RoleNote {
+                    role: Role::Planner,
+                    note: "Planner recorded the task.".into(),
+                },
+                RoleNote {
+                    role: Role::Implementer,
+                    note: "Implementer is recorded. No edit was made.".into(),
+                },
+                RoleNote {
+                    role: Role::Reviewer,
+                    note: "Reviewer is recorded. No diff was sent.".into(),
+                },
+                RoleNote {
+                    role: Role::Tester,
+                    note: "Tester is recorded. No suite was launched.".into(),
+                },
+            ],
         };
         let reply = format!(
             "Intake accepted prompt {id} from the intent pane.\n{}\n{}\n{}",
             plan.rationale, sandbox.note, approval.line
         );
-        StubTurn { intake, plan, sandbox, approval, reply }
+        StubTurn {
+            intake,
+            plan,
+            roles,
+            sandbox,
+            approval,
+            reply,
+        }
     }
 }
 
@@ -133,6 +214,10 @@ mod tests {
         assert!(turn.sandbox.note.contains("No network"));
         assert_eq!(turn.approval.gate, "human-required");
         assert!(!turn.approval.approved);
+        assert!(turn.roles.iter().any(|role| role.role == Role::Tester));
+        let note = agents.suggest_content("placement", "move the prop");
+        assert_eq!(note.kind, "placement");
+        assert_eq!(agents.network_calls(), 0);
         assert_eq!(agents.network_calls(), 0);
         assert_eq!(agents.turns().len(), 1);
         assert!(turn.reply.contains("Intake"));

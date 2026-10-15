@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** `to_ron` / `from_ron`, `CVarRegistry`, and a small `json_schema` export.
+**Done.** `derive_reflect!`, RON, a binary `Value` codec, cvars, and JSON Schema export.
 
-**Still to do.** `Reflect` derive, binary serialisation, and the rest of this spec.
+**Still to do.** A proc-macro derive, migrations, and the rest of this spec.
 
 ## Purpose and scope
 

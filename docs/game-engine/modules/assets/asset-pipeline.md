@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Synchronous decode of PNG, 16-bit and float WAV, and RON, from bytes or a `Vfs` path, with an `AssetId` recorded in `AssetDb`.
+**Done.** PNG, WAV, and RON decode, row atlas packing, content-watch hot reload, glTF JSON `VEC3` positions, and an in-memory derived cache.
 
-**Still to do.** Cook, atlas packing, hot reload, importers, and the rest of this spec. OpenUSD is not a dependency yet. Until an OpenUSD licence read passes, the expected interchange is glTF.
+**Still to do.** FBX, EXR, block compression, animation compression, and a cook farm. OpenUSD is not a dependency. Its licence is not chosen.
 
 ## Purpose and scope
 

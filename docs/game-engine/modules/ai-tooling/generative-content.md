@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** A review queue that approves or rejects a label.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Generating meshes, textures, or audio. Nothing is generated here.
 
 ## Purpose and scope
 

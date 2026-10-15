@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** `Camera2d` and `SpriteBatch`, which build a `mer_rhi::SpriteDraw` for the sprite pass on the existing `wgpu` device. The sprite shader lives in `mer_rhi` for this stub.
+**Done.** A 2D camera, sprite batch, render-graph pass order (sprite, text, post, and a deferred order), text quads, CPU glow, and transient alias slots.
 
-**Still to do.** The render graph, text and post passes, virtual textures, and the rest of this spec.
+**Still to do.** GPU deferred shading, barriers on the device, and virtual texturing.
 
 ## Purpose and scope
 

@@ -11,6 +11,8 @@ mer_memory = { workspace = true }
 mer_reflect = { workspace = true }
 mer_diagnostics = { workspace = true }
 thiserror = { workspace = true }
+serde = { workspace = true }
+ron = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

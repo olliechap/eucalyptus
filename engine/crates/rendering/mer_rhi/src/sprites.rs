@@ -296,7 +296,7 @@ pub fn render_offscreen(draw: &SpriteDraw, width: u32, height: u32) -> Result<Ve
     Ok(rgba)
 }
 
-fn headless_device() -> Result<(wgpu::Device, wgpu::Queue), RhiError> {
+pub(crate) fn headless_device() -> Result<(wgpu::Device, wgpu::Queue), RhiError> {
     let mut instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     if let Some(adapter) = request_adapter(&instance) {
         return device_from(&adapter);

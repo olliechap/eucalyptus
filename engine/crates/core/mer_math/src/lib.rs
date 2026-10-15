@@ -74,13 +74,37 @@ pub struct Vec3 {
 }
 
 impl Vec3 {
-    pub const ZERO: Self = Self { x: 0.0, y: 0.0, z: 0.0 };
-    pub const ONE: Self = Self { x: 1.0, y: 1.0, z: 1.0 };
-    pub const X: Self = Self { x: 1.0, y: 0.0, z: 0.0 };
-    pub const Y: Self = Self { x: 0.0, y: 1.0, z: 0.0 };
-    pub const Z: Self = Self { x: 0.0, y: 0.0, z: 1.0 };
+    pub const ZERO: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    pub const ONE: Self = Self {
+        x: 1.0,
+        y: 1.0,
+        z: 1.0,
+    };
+    pub const X: Self = Self {
+        x: 1.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    pub const Y: Self = Self {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0,
+    };
+    pub const Z: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 1.0,
+    };
     pub const UP: Self = Self::Y;
-    pub const FORWARD: Self = Self { x: 0.0, y: 0.0, z: -1.0 };
+    pub const FORWARD: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: -1.0,
+    };
 
     pub const fn new(x: f32, y: f32, z: f32) -> Self {
         Self { x, y, z }
@@ -174,13 +198,23 @@ impl Default for Quat {
 }
 
 impl Quat {
-    pub const IDENTITY: Self = Self { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
+    pub const IDENTITY: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 1.0,
+    };
 
     pub fn from_axis_angle(axis: Vec3, radians: f32) -> Self {
         let axis = axis.normalize_or_zero();
         let half = radians * 0.5;
         let s = half.sin();
-        Self { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: half.cos() }
+        Self {
+            x: axis.x * s,
+            y: axis.y * s,
+            z: axis.z * s,
+            w: half.cos(),
+        }
     }
 
     pub fn rotate(self, v: Vec3) -> Vec3 {
@@ -190,7 +224,12 @@ impl Quat {
     }
 
     pub fn inverse(self) -> Self {
-        Self { x: -self.x, y: -self.y, z: -self.z, w: self.w }
+        Self {
+            x: -self.x,
+            y: -self.y,
+            z: -self.z,
+            w: self.w,
+        }
     }
 
     pub fn is_normalized(self) -> bool {
@@ -226,9 +265,21 @@ impl Transform {
 
     pub fn inverse(&self) -> Self {
         let inv_scale = Vec3::new(
-            if self.scale.x.abs() > f32::EPSILON { 1.0 / self.scale.x } else { 0.0 },
-            if self.scale.y.abs() > f32::EPSILON { 1.0 / self.scale.y } else { 0.0 },
-            if self.scale.z.abs() > f32::EPSILON { 1.0 / self.scale.z } else { 0.0 },
+            if self.scale.x.abs() > f32::EPSILON {
+                1.0 / self.scale.x
+            } else {
+                0.0
+            },
+            if self.scale.y.abs() > f32::EPSILON {
+                1.0 / self.scale.y
+            } else {
+                0.0
+            },
+            if self.scale.z.abs() > f32::EPSILON {
+                1.0 / self.scale.z
+            } else {
+                0.0
+            },
         );
         let inv_rot = self.rotation.inverse();
         let inv_trans = inv_rot.rotate(self.translation * -1.0);
@@ -250,7 +301,11 @@ impl Transform {
 pub struct WorldPos(pub DVec3);
 
 impl WorldPos {
-    pub const ORIGIN: Self = Self(DVec3 { x: 0.0, y: 0.0, z: 0.0 });
+    pub const ORIGIN: Self = Self(DVec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    });
     pub const MAX_LOCAL_RANGE: f32 = 4096.0;
 
     pub fn relative_to(self, origin: WorldPos) -> Vec3 {
@@ -292,7 +347,10 @@ impl Aabb {
             (max.y - min.y) * 0.5,
             (max.z - min.z) * 0.5,
         );
-        Self { center, half_extents }
+        Self {
+            center,
+            half_extents,
+        }
     }
 
     pub fn min(self) -> Vec3 {
@@ -374,9 +432,7 @@ impl Rng {
 
     pub fn next_u32(&mut self) -> u32 {
         let old = self.state;
-        self.state = old
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(self.inc);
+        self.state = old.wrapping_mul(6364136223846793005).wrapping_add(self.inc);
         let xorshifted = (((old >> 18) ^ old) >> 27) as u32;
         let rot = (old >> 59) as u32;
         xorshifted.rotate_right(rot)

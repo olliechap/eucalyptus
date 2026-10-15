@@ -79,6 +79,16 @@
 | [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | S | Desktop archives with signed binaries |
 | [Telemetry and live ops](../modules/build-ops/telemetry-liveops.md) | S | Local crash reports with symbols |
 
+## Engine call surface
+
+A game plugin can call the rows above from `engine/`. The studio module map shows that status. These rows are not in the tree, because they need the game:
+
+- **Packaging.** Three-OS signed archives are not built. `mer_package` is not started.
+- **Telemetry crash-rate.** `mer_telemetry` writes a local report with symbol names. It does not compute a crash rate and it does not upload.
+- **Player-ship.** There is no release channel.
+
+ECS commands, change ticks, RON snapshots, and ordered job chunks are callable. The ECS definition of done (archetype storage, Miri, loom, perf benches, a system graph in the studio) is not met, so that node stays a stub. Diagnostics records local zones; the Tracy client is not linked. zstd, OpenUSD, and DirectStorage are not dependencies, and their licences are not chosen.
+
 Modules not listed are not needed in P1.
 
 ## 4. Milestones

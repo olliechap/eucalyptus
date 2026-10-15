@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** A timed camera beat with a look-at point.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Dialogue, missions, and authored shots.
 
 ## Purpose and scope
 

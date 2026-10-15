@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** A crowd score. Combat is off.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Perception, tactics, and any combat brain.
 
 ## Purpose and scope
 

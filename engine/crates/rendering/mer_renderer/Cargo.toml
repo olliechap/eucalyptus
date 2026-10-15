@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 mer_math = { workspace = true }
 mer_rhi = { workspace = true }
+mer_post = { workspace = true }
+mer_materials = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

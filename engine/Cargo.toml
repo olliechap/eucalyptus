@@ -14,11 +14,34 @@ members = [
     "crates/assets/mer_asset_pipeline",
     "crates/rendering/mer_rhi",
     "crates/rendering/mer_renderer",
+    "crates/rendering/mer_materials",
+    "crates/rendering/mer_post",
+    "crates/rendering/mer_vfx",
+    "crates/rendering/mer_geometry",
+    "crates/rendering/mer_char_render",
+    "crates/rendering/mer_lighting",
+    "crates/rendering/mer_env_render",
+    "crates/simulation/mer_physics",
+    "crates/simulation/mer_animation",
     "crates/audio/mer_audio",
     "crates/gameplay/mer_input",
     "crates/gameplay/mer_ui",
+    "crates/gameplay/mer_gameplay",
+    "crates/gameplay/mer_script",
+    "crates/gameplay/mer_narrative",
+    "crates/game-ai/mer_nav",
+    "crates/game-ai/mer_behavior",
     "crates/ai-tooling/mer_agents",
+    "crates/ai-tooling/mer_engine_mcp",
+    "crates/ai-tooling/mer_knowledge",
+    "crates/ai-tooling/mer_verify",
+    "crates/ai-tooling/mer_genai",
+    "crates/build-ops/mer_telemetry",
+    "crates/build-ops/mer_build",
     "crates/editor/mer_editor",
+    "crates/editor/mer_collab",
+    "crates/editor/mer_editor_world",
+    "crates/editor/mer_editor_graph",
     "games/two-up",
 ]
 
@@ -41,10 +64,33 @@ mer_io = { path = "crates/assets/mer_io" }
 mer_asset_pipeline = { path = "crates/assets/mer_asset_pipeline" }
 mer_rhi = { path = "crates/rendering/mer_rhi" }
 mer_renderer = { path = "crates/rendering/mer_renderer" }
+mer_materials = { path = "crates/rendering/mer_materials" }
+mer_post = { path = "crates/rendering/mer_post" }
+mer_vfx = { path = "crates/rendering/mer_vfx" }
+mer_geometry = { path = "crates/rendering/mer_geometry" }
+mer_char_render = { path = "crates/rendering/mer_char_render" }
+mer_lighting = { path = "crates/rendering/mer_lighting" }
+mer_env_render = { path = "crates/rendering/mer_env_render" }
+mer_physics = { path = "crates/simulation/mer_physics" }
+mer_animation = { path = "crates/simulation/mer_animation" }
 mer_audio = { path = "crates/audio/mer_audio" }
 mer_input = { path = "crates/gameplay/mer_input" }
 mer_ui = { path = "crates/gameplay/mer_ui" }
+mer_gameplay = { path = "crates/gameplay/mer_gameplay" }
+mer_script = { path = "crates/gameplay/mer_script" }
+mer_narrative = { path = "crates/gameplay/mer_narrative" }
+mer_nav = { path = "crates/game-ai/mer_nav" }
+mer_behavior = { path = "crates/game-ai/mer_behavior" }
 mer_agents = { path = "crates/ai-tooling/mer_agents" }
+mer_engine_mcp = { path = "crates/ai-tooling/mer_engine_mcp" }
+mer_knowledge = { path = "crates/ai-tooling/mer_knowledge" }
+mer_verify = { path = "crates/ai-tooling/mer_verify" }
+mer_genai = { path = "crates/ai-tooling/mer_genai" }
+mer_telemetry = { path = "crates/build-ops/mer_telemetry" }
+mer_build = { path = "crates/build-ops/mer_build" }
+mer_collab = { path = "crates/editor/mer_collab" }
+mer_editor_world = { path = "crates/editor/mer_editor_world" }
+mer_editor_graph = { path = "crates/editor/mer_editor_graph" }
 
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
@@ -60,3 +106,4 @@ egui = "0.36"
 egui-winit = "0.36"
 egui-wgpu = "0.36"
 image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"

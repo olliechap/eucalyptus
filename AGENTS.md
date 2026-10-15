@@ -1,6 +1,6 @@
 # Eucalyptus
 
-Meridian lives in `engine/`. The first game lives in `engine/games/two-up/`. That game is not written yet: no rules, coins, art, kip, pot, or ring screens. Read the design in `docs/game-engine/roadmap/phase-1-two-up.md`. Do not invent past it.
+Eucalyptus lives in `engine/`. Crate names stay `mer_*`. The first game lives in `engine/games/two-up/`. That game is not written yet: no rules, coins, art, kip, pot, or ring screens. Read the design in `docs/game-engine/roadmap/phase-1-two-up.md`. Do not invent past it.
 
 The shared engine install stays as released. Do not fork `mer_*` crates. Game code stays in `games/two-up/`. An engine change for this game would be a patch set in `.meridian/patches/`, named from `docs/game/10-technical.md`. Patches are not in use yet. Do not apply any.
 

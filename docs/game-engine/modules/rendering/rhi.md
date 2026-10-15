@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** A `wgpu` device, swapchain clear, egui overlay, and an optional sprite pass (`SpriteDraw`) on that same device. The studio calls the clear and the overlay. Sprites are off unless something calls `Gpu::set_sprites`.
+**Done.** A `wgpu` device, low-latency present when the surface allows it, the sprite pass, and headless buffer, texture, and pipeline creation.
 
-**Still to do.** The general buffer, texture, and pipeline API, and the rest of this spec.
+**Still to do.** Multiple backends and the rest of this spec.
 
 ## Purpose and scope
 

@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** The Cargo workspace, the Rust 1.99 pin, and `xtask` layer checks. There is no `mer_build` crate yet.
+**Done.** The Cargo workspace, `xtask` layer check, `engine/deny.toml`, and `.github/workflows/engine.yml`.
 
-**Still to do.** CI, `cargo-deny`, the `mer_build` crate, and the rest of this spec.
+**Still to do.** A build farm. `cargo deny` is the CI step, not a crate dependency.
 
 ## Purpose and scope
 

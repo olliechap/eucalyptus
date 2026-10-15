@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** A local crash report file with symbol names.
 
-**Still to do.** This module, as specified below.
+**Still to do.** A crash-rate figure, upload, and remote config. Nothing is sent.
 
 ## Purpose and scope
 

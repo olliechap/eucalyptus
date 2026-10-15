@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** The three-pane studio, sidebar tuck, module map, and a stub ask/task that does not call a model and does not use the network.
+**Done.** The studio window (sidebar, module map, Ask/Task, result log), plus launcher, inspector, cvar, PIE, and undo models.
 
-**Still to do.** Launcher, inspector, cvars, play-in-editor, and the rest of this spec.
+**Still to do.** Docking in the window, a content browser view, and project templates. The agent pane still does not call a model.
 
 ## Purpose and scope
 

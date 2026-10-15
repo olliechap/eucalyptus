@@ -1,0 +1,12 @@
+[package]
+name = "mer_script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mer_ecs = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"

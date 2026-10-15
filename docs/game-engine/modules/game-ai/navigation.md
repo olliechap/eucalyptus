@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** A triangle navmesh query: point inside, and nearest vertex.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Path corridors, crowds, and dynamic obstacles.
 
 ## Purpose and scope
 

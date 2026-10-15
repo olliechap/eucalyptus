@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** `Vfs`, `MountSource`, `DirMount`, `MemoryMount`, and a synchronous `read` for boot loads.
+**Done.** Synchronous `Vfs` reads, `read_async`, uncompressed `.mpak` packages, and a residency budget.
 
-**Still to do.** Async `Io`, packages, compression, residency, and the rest of this spec. zstd and the DirectStorage SDK are not dependencies yet. When zstd is added, the expected licence is BSD-3. DirectStorage, if added, is an optional Windows backend, and the portable path stays the default.
+**Still to do.** Compression, priority deadlines, and GPU decompression. zstd and the DirectStorage SDK are not dependencies. Their licences are not chosen.
 
 ## Purpose and scope
 

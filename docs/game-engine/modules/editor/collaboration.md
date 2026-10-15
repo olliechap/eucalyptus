@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** `git status --porcelain` parsing, in-memory file locks, and review notes.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Git LFS transfer and multi-user presence.
 
 ## Purpose and scope
 

@@ -41,7 +41,12 @@ impl Metrics {
     }
 
     pub fn get(&self, name: &str) -> u64 {
-        self.counters.lock().expect("metrics").get(name).copied().unwrap_or(0)
+        self.counters
+            .lock()
+            .expect("metrics")
+            .get(name)
+            .copied()
+            .unwrap_or(0)
     }
 }
 
@@ -61,7 +66,11 @@ pub struct BudgetMonitor {
 
 impl BudgetMonitor {
     pub fn status(&self) -> BudgetStatus {
-        if self.value > self.limit { BudgetStatus::Over } else { BudgetStatus::Within }
+        if self.value > self.limit {
+            BudgetStatus::Over
+        } else {
+            BudgetStatus::Within
+        }
     }
 }
 
@@ -111,6 +120,76 @@ impl CrashCapture {
     pub fn last(&self) -> Option<String> {
         self.last.lock().expect("crash note").clone()
     }
+
+    pub fn write_report(&self, path: &std::path::Path, symbols: &[&str]) -> std::io::Result<()> {
+        let message = self.last().unwrap_or_else(|| "no note".to_string());
+        write_crash_report(path, &message, symbols)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoneSample {
+    pub name: &'static str,
+    pub nanos: u128,
+}
+
+#[derive(Default)]
+pub struct ZoneLog {
+    samples: Mutex<Vec<ZoneSample>>,
+}
+
+pub struct ZoneGuard<'a> {
+    name: &'static str,
+    start: std::time::Instant,
+    log: &'a ZoneLog,
+}
+
+impl ZoneLog {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn begin(&self, name: &'static str) -> ZoneGuard<'_> {
+        ZoneGuard {
+            name,
+            start: std::time::Instant::now(),
+            log: self,
+        }
+    }
+
+    pub fn samples(&self) -> Vec<ZoneSample> {
+        self.samples.lock().expect("zones").clone()
+    }
+}
+
+impl Drop for ZoneGuard<'_> {
+    fn drop(&mut self) {
+        let nanos = self.start.elapsed().as_nanos();
+        self.log.samples.lock().expect("zones").push(ZoneSample {
+            name: self.name,
+            nanos,
+        });
+    }
+}
+
+/// Local crash report with the symbol names the caller captured.
+/// This does not upload anything and it does not compute a crash rate.
+pub fn write_crash_report(
+    path: &std::path::Path,
+    message: &str,
+    symbols: &[&str],
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let mut body = format!("eucalyptus crash report\n{message}\nsymbols:\n");
+    for symbol in symbols {
+        body.push_str(symbol);
+        body.push('\n');
+    }
+    std::fs::write(path, body)
 }
 
 /// Names a kernel job the way diagnostics expects, without this crate depending upward.
@@ -128,8 +207,18 @@ mod tests {
         metrics.inc("mer.editor.prompts", 1);
         metrics.inc("mer.editor.prompts", 2);
         assert_eq!(metrics.get("mer.editor.prompts"), 3);
-        let ok = BudgetMonitor { name: "frame", limit: 8.3, value: 1.0, tag: MemTag::Diagnostics };
-        let over = BudgetMonitor { name: "frame", limit: 1.0, value: 2.0, tag: MemTag::Diagnostics };
+        let ok = BudgetMonitor {
+            name: "frame",
+            limit: 8.3,
+            value: 1.0,
+            tag: MemTag::Diagnostics,
+        };
+        let over = BudgetMonitor {
+            name: "frame",
+            limit: 1.0,
+            value: 2.0,
+            tag: MemTag::Diagnostics,
+        };
         assert_eq!(ok.status(), BudgetStatus::Within);
         assert_eq!(over.status(), BudgetStatus::Over);
     }
@@ -145,6 +234,20 @@ mod tests {
         assert!(crash.last().is_none());
         crash.note("studio closed the log");
         assert_eq!(crash.last().as_deref(), Some("studio closed the log"));
+        let path = std::env::temp_dir().join(format!("mer-crash-{}.txt", std::process::id()));
+        crash
+            .write_report(&path, &["mer_diagnostics::tests"])
+            .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("studio closed the log"));
+        assert!(text.contains("mer_diagnostics::tests"));
+        let _ = std::fs::remove_file(&path);
+        let zones = ZoneLog::new();
+        {
+            let _zone = zones.begin("mer.frame");
+        }
+        assert_eq!(zones.samples().len(), 1);
+        assert_eq!(zones.samples()[0].name, "mer.frame");
     }
 
     #[test]

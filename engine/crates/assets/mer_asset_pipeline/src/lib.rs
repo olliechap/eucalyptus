@@ -34,6 +34,10 @@ pub enum AssetError {
     Wav(String),
     #[error("ron: {0}")]
     Ron(String),
+    #[error("gltf: {0}")]
+    Gltf(String),
+    #[error("atlas: {0}")]
+    Atlas(String),
 }
 
 pub fn decode_png(bytes: &[u8]) -> Result<ImageRgba, AssetError> {
@@ -148,6 +152,153 @@ impl Default for SourceLoader {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AtlasRect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Atlas {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub rects: Vec<AtlasRect>,
+}
+
+/// Places each image on its own row. Padding is added on the left and top of each image.
+pub fn pack_atlas(images: &[ImageRgba], padding: u32) -> Result<Atlas, AssetError> {
+    if images.is_empty() {
+        return Err(AssetError::Atlas("no images".into()));
+    }
+    let width = images.iter().map(|image| image.width).max().unwrap_or(0) + padding;
+    let mut height = padding;
+    let mut rects = Vec::new();
+    for image in images {
+        rects.push(AtlasRect {
+            x: padding,
+            y: height,
+            w: image.width,
+            h: image.height,
+        });
+        height += image.height + padding;
+    }
+    let mut rgba = vec![0u8; (width * height) as usize * 4];
+    for (image, rect) in images.iter().zip(&rects) {
+        for row in 0..image.height {
+            let src = (row * image.width * 4) as usize;
+            let dst = ((rect.y + row) * width + rect.x) as usize * 4;
+            let end = src + (image.width as usize * 4);
+            if end <= image.rgba.len() && dst + (image.width as usize * 4) <= rgba.len() {
+                rgba[dst..dst + (image.width as usize * 4)].copy_from_slice(&image.rgba[src..end]);
+            }
+        }
+    }
+    Ok(Atlas {
+        width,
+        height,
+        rgba,
+        rects,
+    })
+}
+
+#[derive(Clone, Debug)]
+pub struct FileWatch {
+    files: Vec<(std::path::PathBuf, Option<Vec<u8>>)>,
+}
+
+impl FileWatch {
+    pub fn new(paths: Vec<std::path::PathBuf>) -> Self {
+        Self {
+            files: paths.into_iter().map(|path| (path, None)).collect(),
+        }
+    }
+
+    /// The first poll records bytes and reports nothing. Later polls report paths whose bytes changed.
+    pub fn poll(&mut self) -> Vec<std::path::PathBuf> {
+        let mut changed = Vec::new();
+        for (path, previous) in &mut self.files {
+            let next = std::fs::read(path.as_path()).ok();
+            if previous.is_some() && next != *previous {
+                changed.push(path.clone());
+            }
+            *previous = next;
+        }
+        changed
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportedMesh {
+    pub name: String,
+    pub positions: Vec<[f32; 3]>,
+}
+
+/// Reads a glTF JSON document and little-endian `VEC3` `FLOAT` positions from `bin`.
+/// FBX, EXR, and block compression are not imported here.
+pub fn import_gltf(json: &str, bin: &[u8]) -> Result<ImportedMesh, AssetError> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|err| AssetError::Gltf(err.to_string()))?;
+    let name = value["meshes"][0]["name"]
+        .as_str()
+        .unwrap_or("mesh")
+        .to_string();
+    let accessor = value["meshes"][0]["primitives"][0]["attributes"]["POSITION"]
+        .as_u64()
+        .ok_or_else(|| AssetError::Gltf("missing POSITION".into()))? as usize;
+    let accessors = value["accessors"]
+        .as_array()
+        .ok_or_else(|| AssetError::Gltf("no accessors".into()))?;
+    let accessor = accessors
+        .get(accessor)
+        .ok_or_else(|| AssetError::Gltf("accessor".into()))?;
+    if accessor["type"].as_str() != Some("VEC3") {
+        return Err(AssetError::Gltf("POSITION is not VEC3".into()));
+    }
+    let count = accessor["count"].as_u64().unwrap_or(0) as usize;
+    let view = accessor["bufferView"].as_u64().unwrap_or(0) as usize;
+    let views = value["bufferViews"]
+        .as_array()
+        .ok_or_else(|| AssetError::Gltf("no views".into()))?;
+    let offset = views
+        .get(view)
+        .and_then(|view| view["byteOffset"].as_u64())
+        .unwrap_or(0) as usize;
+    let mut positions = Vec::with_capacity(count);
+    for index in 0..count {
+        let at = offset + index * 12;
+        let bytes = bin
+            .get(at..at + 12)
+            .ok_or_else(|| AssetError::Gltf("buffer short".into()))?;
+        let x = f32::from_le_bytes(bytes[0..4].try_into().expect("4"));
+        let y = f32::from_le_bytes(bytes[4..8].try_into().expect("4"));
+        let z = f32::from_le_bytes(bytes[8..12].try_into().expect("4"));
+        positions.push([x, y, z]);
+    }
+    Ok(ImportedMesh { name, positions })
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DerivedCache {
+    entries: std::collections::BTreeMap<mer_asset_db::ContentHash, Vec<u8>>,
+}
+
+impl DerivedCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn put(&mut self, hash: mer_asset_db::ContentHash, bytes: Vec<u8>) {
+        self.entries.insert(hash, bytes);
+    }
+
+    pub fn get(&self, hash: mer_asset_db::ContentHash) -> Option<&[u8]> {
+        self.entries.get(&hash).map(Vec::as_slice)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,5 +362,39 @@ mod tests {
         }
         let (_, cfg) = loader.load_ron::<Cfg>(&vfs, "cfg.ron").unwrap();
         assert_eq!(cfg, Cfg { n: 4 });
+    }
+
+    #[test]
+    fn atlas_watch_gltf_and_cache() {
+        let image = ImageRgba {
+            width: 1,
+            height: 1,
+            rgba: vec![9, 8, 7, 255],
+        };
+        let atlas = pack_atlas(&[image.clone(), image], 1).unwrap();
+        assert_eq!(atlas.rects.len(), 2);
+        assert_eq!(atlas.rects[1].y, atlas.rects[0].y + 2);
+        let dir = std::env::temp_dir().join(format!("mer-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.txt");
+        std::fs::write(&path, b"one").unwrap();
+        let mut watch = FileWatch::new(vec![path.clone()]);
+        assert!(watch.poll().is_empty());
+        std::fs::write(&path, b"two").unwrap();
+        assert_eq!(watch.poll(), vec![path]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let json = r#"{"meshes":[{"name":"box","primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"count":1,"type":"VEC3"}],"bufferViews":[{"byteOffset":0}]}"#;
+        let mut bin = Vec::new();
+        bin.extend(1f32.to_le_bytes());
+        bin.extend(2f32.to_le_bytes());
+        bin.extend(3f32.to_le_bytes());
+        let mesh = import_gltf(json, &bin).unwrap();
+        assert_eq!(mesh.name, "box");
+        assert_eq!(mesh.positions, vec![[1.0, 2.0, 3.0]]);
+        let mut cache = DerivedCache::new();
+        let hash = mer_asset_db::ContentHash::of(b"box");
+        cache.put(hash, b"cooked".to_vec());
+        assert_eq!(cache.get(hash), Some(b"cooked".as_slice()));
     }
 }

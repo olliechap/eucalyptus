@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** Not started. Three-OS signed archives and PC store packages are skipped until a game exists.
 
 **Still to do.** This module, as specified below.
 

@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** A reload generation that keeps an ECS snapshot string, and a visual-script runtime of gates and numbers.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Swapping a real dynamic library, and WASM.
 
 ## Purpose and scope
 

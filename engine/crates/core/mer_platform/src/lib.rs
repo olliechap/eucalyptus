@@ -71,11 +71,60 @@ pub struct Modifiers {
     pub alt: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GamepadButton {
+    South,
+    East,
+    West,
+    North,
+    Start,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GamepadAxis {
+    LeftX,
+    LeftY,
+    RightX,
+    RightY,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputEvent {
-    KeyDown { key: KeyCode, mods: Modifiers },
-    KeyUp { key: KeyCode },
-    Pointer { x: i32, y: i32 },
+    KeyDown {
+        key: KeyCode,
+        mods: Modifiers,
+    },
+    KeyUp {
+        key: KeyCode,
+    },
+    Pointer {
+        x: i32,
+        y: i32,
+    },
+    MouseDown {
+        button: MouseButton,
+    },
+    MouseUp {
+        button: MouseButton,
+    },
+    GamepadDown {
+        button: GamepadButton,
+    },
+    GamepadUp {
+        button: GamepadButton,
+    },
+    /// Axis in thousandths, from -1000 to 1000. Kept as an integer so events stay comparable.
+    GamepadAxis {
+        axis: GamepadAxis,
+        thousandths: i16,
+    },
 }
 
 pub fn is_sidebar_toggle(event: &InputEvent) -> bool {
@@ -168,6 +217,42 @@ mod tests {
         };
         assert!(is_sidebar_toggle(&event));
         assert!(!is_sidebar_toggle(&InputEvent::KeyUp { key: KeyCode::B }));
+    }
+
+    #[test]
+    fn mouse_and_gamepad_events_round_trip() {
+        let mouse = InputEvent::MouseDown {
+            button: MouseButton::Left,
+        };
+        let pad = InputEvent::GamepadAxis {
+            axis: GamepadAxis::LeftX,
+            thousandths: -250,
+        };
+        assert_eq!(
+            mouse,
+            InputEvent::MouseDown {
+                button: MouseButton::Left
+            }
+        );
+        assert_ne!(
+            mouse,
+            InputEvent::MouseUp {
+                button: MouseButton::Left
+            }
+        );
+        assert_eq!(
+            pad,
+            InputEvent::GamepadAxis {
+                axis: GamepadAxis::LeftX,
+                thousandths: -250
+            }
+        );
+        assert!(matches!(
+            InputEvent::GamepadDown {
+                button: GamepadButton::South
+            },
+            InputEvent::GamepadDown { .. }
+        ));
     }
 
     #[test]

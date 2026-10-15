@@ -181,6 +181,16 @@ impl AudioEngine {
     }
 }
 
+/// Constant-power pan from a listener to a source on the horizontal axis.
+/// `distance` is in the same units as the positions. There is no output device.
+pub fn stereo_gains(listener_x: f32, source_x: f32, distance: f32) -> (f32, f32) {
+    let distance = distance.max(0.05);
+    let atten = (1.0 / distance).min(1.0);
+    let pan = ((source_x - listener_x) / distance).clamp(-1.0, 1.0);
+    let angle = (pan + 1.0) * 0.25 * std::f32::consts::PI;
+    (angle.cos() * atten, angle.sin() * atten)
+}
+
 fn bus_gain(buses: &[Bus], id: BusId) -> f32 {
     let Some(bus) = buses.iter().find(|bus| bus.id == id) else {
         return 0.0;
@@ -217,5 +227,13 @@ mod tests {
         audio.play(&[0.25, -0.25], audio.master(), 1.0).unwrap();
         assert_eq!(audio.mix(2), vec![0.25, -0.25]);
         assert_eq!(audio.mix(1), vec![0.0]);
+    }
+
+    #[test]
+    fn centered_source_pans_evenly() {
+        let (left, right) = stereo_gains(0.0, 0.0, 1.0);
+        assert!((left - right).abs() < 0.001);
+        let (left, right) = stereo_gains(0.0, 2.0, 2.0);
+        assert!(right > left);
     }
 }

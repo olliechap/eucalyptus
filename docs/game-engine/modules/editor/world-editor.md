@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** Snap, a gizmo axis, surface placement, an outliner list, and a prefab list.
 
-**Still to do.** This module, as specified below.
+**Still to do.** A 3D viewport and lighting preview in the studio.
 
 ## Purpose and scope
 
