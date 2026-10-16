@@ -1,0 +1,650 @@
+//! Scene queries over an immutable snapshot of collider poses.
+//!
+//! [`crate::PhysicsWorld::query`] hands out an `Arc<SceneQuery>`. A snapshot is published after
+//! every step and rebuilt on demand after bodies or colliders change, so queries work before the
+//! first step and never see a half-finished step. Static colliders live in their own tree, which
+//! is rebuilt only when statics change.
+
+use std::sync::Arc;
+
+use mer_ecs::Entity;
+use mer_kernel::JobSystem;
+use mer_math::{Quat, Vec3, WorldPos};
+use rapier3d::math::{Pose, Vector};
+use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
+use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
+use rapier3d::parry::query::{self as pq, Ray as PRay, ShapeCastOptions, ShapeCastStatus};
+use rapier3d::parry::shape::{FeatureId, Shape, SharedShape};
+
+use crate::convert::{m3, pose, v3};
+use crate::types::{
+    BodyHandle, BodyKind, ColliderHandle, CollisionLayer, LayerMask, PhysicsError,
+    PhysicsMaterialId, ShapeRef,
+};
+
+/// A ray in world space. `dir` need not be unit length; it is normalised.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ray {
+    pub origin: WorldPos,
+    pub dir: Vec3,
+    pub max_dist: f32,
+}
+
+impl Ray {
+    pub fn new(origin: WorldPos, dir: Vec3, max_dist: f32) -> Self {
+        Self {
+            origin,
+            dir,
+            max_dist,
+        }
+    }
+}
+
+/// Which colliders a query may hit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QueryFilter {
+    pub layers: LayerMask,
+    /// Bodies to ignore, such as the querying character's own body.
+    pub exclude: [Option<BodyHandle>; 4],
+    /// Include trigger volumes.
+    pub sensors: bool,
+    /// Include solid colliders.
+    pub solids: bool,
+    /// When non-zero, only colliders whose `user_tag` shares a bit with this mask.
+    pub any_tags: u32,
+}
+
+impl Default for QueryFilter {
+    /// Every layer, solids only.
+    fn default() -> Self {
+        Self {
+            layers: LayerMask::ALL,
+            exclude: [None; 4],
+            sensors: false,
+            solids: true,
+            any_tags: 0,
+        }
+    }
+}
+
+impl QueryFilter {
+    pub fn layers(mut self, layers: LayerMask) -> Self {
+        self.layers = layers;
+        self
+    }
+
+    /// Ignores `body`. Up to four bodies; a fifth replaces the last.
+    pub fn exclude_body(mut self, body: BodyHandle) -> Self {
+        let slot = self.exclude.iter().position(Option::is_none).unwrap_or(3);
+        self.exclude[slot] = Some(body);
+        self
+    }
+
+    pub fn with_sensors(mut self) -> Self {
+        self.sensors = true;
+        self
+    }
+
+    pub fn sensors_only(mut self) -> Self {
+        self.sensors = true;
+        self.solids = false;
+        self
+    }
+
+    pub fn any_tags(mut self, tags: u32) -> Self {
+        self.any_tags = tags;
+        self
+    }
+
+    fn passes(&self, e: &QueryEntry) -> bool {
+        if !self.layers.contains(e.layer) {
+            return false;
+        }
+        if e.sensor && !self.sensors || !e.sensor && !self.solids {
+            return false;
+        }
+        if self.any_tags != 0 && e.user_tag & self.any_tags == 0 {
+            return false;
+        }
+        !self.exclude.contains(&Some(e.body))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayHit {
+    pub position: WorldPos,
+    pub normal: Vec3,
+    pub distance: f32,
+    pub body: BodyHandle,
+    pub collider: ColliderHandle,
+    pub entity: Option<Entity>,
+    pub material: PhysicsMaterialId,
+    /// The backend's feature id: a triangle index for meshes, a face, edge or vertex otherwise.
+    pub feature: u32,
+    pub user_tag: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SweepHit {
+    /// The contact point on the surface that was hit.
+    pub position: WorldPos,
+    /// Unit normal of the hit surface, pointing towards the moving shape.
+    pub normal: Vec3,
+    /// How far the shape travels before it touches (or reaches the skin distance).
+    pub distance: f32,
+    pub body: BodyHandle,
+    pub collider: ColliderHandle,
+    pub entity: Option<Entity>,
+    pub material: PhysicsMaterialId,
+    pub user_tag: u32,
+    /// The shape already overlapped (or was within the skin distance) at the start.
+    pub penetrating: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlapHit {
+    pub body: BodyHandle,
+    pub collider: ColliderHandle,
+    pub entity: Option<Entity>,
+    pub user_tag: u32,
+    pub sensor: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointHit {
+    pub position: WorldPos,
+    pub distance: f32,
+    pub body: BodyHandle,
+    pub collider: ColliderHandle,
+    pub entity: Option<Entity>,
+    pub user_tag: u32,
+    /// The point is inside the collider; `distance` is 0.
+    pub inside: bool,
+}
+
+/// What a query can learn about one collider without touching the live world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColliderInfo {
+    pub body: BodyHandle,
+    pub body_kind: BodyKind,
+    pub entity: Option<Entity>,
+    pub layer: CollisionLayer,
+    pub sensor: bool,
+    pub user_tag: u32,
+    pub material: PhysicsMaterialId,
+    pub position: WorldPos,
+    pub rotation: Quat,
+    /// World-space bounding box corners.
+    pub min: WorldPos,
+    pub max: WorldPos,
+}
+
+#[derive(Clone)]
+pub(crate) struct QueryEntry {
+    pub collider: ColliderHandle,
+    pub body: BodyHandle,
+    pub kind: BodyKind,
+    pub entity: Option<Entity>,
+    pub shape: SharedShape,
+    pub pose: Pose,
+    pub aabb: Aabb,
+    pub layer: CollisionLayer,
+    pub sensor: bool,
+    pub user_tag: u32,
+    pub material: PhysicsMaterialId,
+}
+
+pub(crate) struct QueryTree {
+    entries: Vec<QueryEntry>,
+    bvh: Option<Bvh>,
+}
+
+impl QueryTree {
+    pub(crate) fn new(mut entries: Vec<QueryEntry>) -> Self {
+        entries.sort_by_key(|e| e.collider);
+        let bvh = if entries.is_empty() {
+            None
+        } else {
+            Some(Bvh::from_iter(
+                BvhBuildStrategy::Binned,
+                entries.iter().enumerate().map(|(i, e)| (i, e.aabb)),
+            ))
+        };
+        Self { entries, bvh }
+    }
+
+    fn by_aabb<'a>(&'a self, aabb: &'a Aabb) -> impl Iterator<Item = &'a QueryEntry> + 'a {
+        self.bvh
+            .iter()
+            .flat_map(move |bvh| bvh.intersect_aabb(aabb))
+            .filter_map(move |i| self.entries.get(i as usize))
+    }
+
+    fn by_ray<'a>(&'a self, ray: &'a PRay, max: f32) -> impl Iterator<Item = &'a QueryEntry> + 'a {
+        self.bvh
+            .iter()
+            .flat_map(move |bvh| bvh.leaves(move |node| node.cast_ray(ray, max) <= max))
+            .filter_map(move |i| self.entries.get(i as usize))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// An immutable view of every collider at one tick. Cheap to clone; safe to share across jobs.
+#[derive(Clone)]
+pub struct SceneQuery {
+    pub(crate) origin: WorldPos,
+    pub(crate) tick: u64,
+    pub(crate) statics: Arc<QueryTree>,
+    pub(crate) dynamics: Arc<QueryTree>,
+    pub(crate) batch_bucket: usize,
+}
+
+/// Options for crate-internal sweeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SweepOptions {
+    /// Report a hit when the shape comes within this distance. Character controllers keep a
+    /// small skin so they never rest exactly on a surface.
+    pub skin: f32,
+    /// When false, a start in contact that moves away (or along) the surface is not a hit.
+    pub stop_at_penetration: bool,
+}
+
+impl Default for SweepOptions {
+    fn default() -> Self {
+        Self {
+            skin: 0.0,
+            stop_at_penetration: true,
+        }
+    }
+}
+
+impl SceneQuery {
+    /// The world origin that local `f32` coordinates are relative to.
+    pub fn origin(&self) -> WorldPos {
+        self.origin
+    }
+
+    /// The tick this snapshot was published at.
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    pub fn collider_count(&self) -> usize {
+        self.statics.len() + self.dynamics.len()
+    }
+
+    pub(crate) fn local(&self, p: WorldPos) -> Vector {
+        v3(p.relative_to(self.origin))
+    }
+
+    pub(crate) fn world(&self, v: Vector) -> WorldPos {
+        self.origin.offset(m3(v))
+    }
+
+    fn trees(&self) -> [&QueryTree; 2] {
+        [&self.statics, &self.dynamics]
+    }
+
+    fn entry(&self, collider: ColliderHandle) -> Option<&QueryEntry> {
+        self.trees().into_iter().find_map(|t| {
+            t.entries
+                .binary_search_by_key(&collider, |e| e.collider)
+                .ok()
+                .map(|i| &t.entries[i])
+        })
+    }
+
+    /// Body, layer, tag and pose of a collider in this snapshot.
+    pub fn collider_info(&self, collider: ColliderHandle) -> Option<ColliderInfo> {
+        self.entry(collider).map(|e| ColliderInfo {
+            body: e.body,
+            body_kind: e.kind,
+            entity: e.entity,
+            layer: e.layer,
+            sensor: e.sensor,
+            user_tag: e.user_tag,
+            material: e.material,
+            position: self.world(e.pose.translation),
+            rotation: crate::convert::mquat(e.pose.rotation),
+            min: self.world(e.aabb.mins),
+            max: self.world(e.aabb.maxs),
+        })
+    }
+
+    fn local_ray(&self, ray: &Ray) -> Option<(PRay, f32)> {
+        let dir = ray.dir.normalize_or_zero();
+        let finite = ray.origin.0.x.is_finite()
+            && ray.origin.0.y.is_finite()
+            && ray.origin.0.z.is_finite()
+            && ray.max_dist.is_finite();
+        if !finite || ray.max_dist < 0.0 || dir.length() < 0.5 {
+            return None;
+        }
+        Some((PRay::new(self.local(ray.origin), v3(dir)), ray.max_dist))
+    }
+
+    fn ray_hit(&self, e: &QueryEntry, ray: &PRay, max: f32) -> Option<RayHit> {
+        let hit = e.shape.cast_ray_and_get_normal(&e.pose, ray, max, true)?;
+        let feature = match hit.feature {
+            FeatureId::Vertex(i) | FeatureId::Edge(i) | FeatureId::Face(i) => i,
+            _ => 0,
+        };
+        Some(RayHit {
+            position: self.world(ray.point_at(hit.time_of_impact)),
+            normal: m3(hit.normal),
+            distance: hit.time_of_impact,
+            body: e.body,
+            collider: e.collider,
+            entity: e.entity,
+            material: e.material,
+            feature,
+            user_tag: e.user_tag,
+        })
+    }
+
+    /// The closest hit along the ray. Ties go to the lower collider handle.
+    pub fn raycast(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
+        let (r, max) = self.local_ray(ray)?;
+        let mut best: Option<RayHit> = None;
+        for tree in self.trees() {
+            for e in tree.by_ray(&r, max) {
+                if !filter.passes(e) {
+                    continue;
+                }
+                if let Some(hit) = self.ray_hit(e, &r, max) {
+                    let better = match &best {
+                        None => true,
+                        Some(b) => {
+                            (hit.distance, hit.collider.to_bits())
+                                < (b.distance, b.collider.to_bits())
+                        }
+                    };
+                    if better {
+                        best = Some(hit);
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Every hit along the ray, nearest first.
+    pub fn raycast_all(&self, ray: &Ray, filter: &QueryFilter, out: &mut Vec<RayHit>) {
+        out.clear();
+        let Some((r, max)) = self.local_ray(ray) else {
+            return;
+        };
+        for tree in self.trees() {
+            for e in tree.by_ray(&r, max) {
+                if filter.passes(e) {
+                    out.extend(self.ray_hit(e, &r, max));
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then(a.collider.cmp(&b.collider))
+        });
+    }
+
+    /// Many rays at once on kernel jobs, `physics.batch_ray_bucket` rays per job. Results are
+    /// written in input order and do not depend on the worker count. Slots past `rays.len()`
+    /// are set to `None`.
+    pub fn batch_raycast(
+        &self,
+        jobs: &JobSystem,
+        rays: &[Ray],
+        filter: &QueryFilter,
+        out: &mut [Option<RayHit>],
+    ) {
+        let view = Arc::new(self.clone());
+        let filter = *filter;
+        let items: Vec<Ray> = rays.iter().copied().take(out.len()).collect();
+        let results = jobs.for_each_chunk(items, self.batch_bucket.max(1), false, move |chunk| {
+            chunk
+                .iter()
+                .map(|ray| view.raycast(ray, &filter))
+                .collect::<Vec<_>>()
+        });
+        for (slot, value) in out
+            .iter_mut()
+            .zip(results.into_iter().map(Some).chain(std::iter::repeat(None)))
+        {
+            *slot = value.flatten();
+        }
+    }
+
+    /// Moves `shape` from `from` along `dir` up to `dist` and reports the first hit.
+    pub fn sweep(
+        &self,
+        shape: &ShapeRef,
+        from: WorldPos,
+        rot: Quat,
+        dir: Vec3,
+        dist: f32,
+        filter: &QueryFilter,
+    ) -> Option<SweepHit> {
+        let shape = crate::convert::shared_shape(shape).ok()?;
+        self.sweep_shape(
+            &*shape,
+            from,
+            rot,
+            dir,
+            dist,
+            filter,
+            SweepOptions::default(),
+        )
+        .ok()
+        .flatten()
+    }
+
+    /// Like [`Self::sweep`] for a shape built once by the caller, with a skin distance.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sweep_shape(
+        &self,
+        shape: &dyn Shape,
+        from: WorldPos,
+        rotation: Quat,
+        dir: Vec3,
+        dist: f32,
+        filter: &QueryFilter,
+        options: SweepOptions,
+    ) -> Result<Option<SweepHit>, PhysicsError> {
+        let start = pose(from.relative_to(self.origin), rotation);
+        Ok(self.sweep_local(shape, &start, v3(dir), dist, filter, options))
+    }
+
+    pub(crate) fn sweep_local(
+        &self,
+        shape: &dyn Shape,
+        start: &Pose,
+        dir: Vector,
+        dist: f32,
+        filter: &QueryFilter,
+        options: SweepOptions,
+    ) -> Option<SweepHit> {
+        let dir = dir.normalize_or_zero();
+        if dir == Vector::ZERO || !dist.is_finite() || dist < 0.0 {
+            return None;
+        }
+        let end = Pose::from_parts(start.translation + dir * dist, start.rotation);
+        let swept = shape
+            .compute_aabb(start)
+            .merged(&shape.compute_aabb(&end))
+            .loosened(options.skin + 1e-3);
+        let opts = ShapeCastOptions {
+            max_time_of_impact: dist,
+            target_distance: options.skin,
+            stop_at_penetration: options.stop_at_penetration,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let mut best: Option<(f32, ColliderHandle, SweepHit)> = None;
+        for tree in self.trees() {
+            for e in tree.by_aabb(&swept) {
+                if !filter.passes(e) {
+                    continue;
+                }
+                let Ok(Some(hit)) =
+                    pq::cast_shapes(start, dir, shape, &e.pose, Vector::ZERO, &*e.shape, opts)
+                else {
+                    continue;
+                };
+                let better = match &best {
+                    None => true,
+                    Some((toi, c, _)) => {
+                        (hit.time_of_impact, e.collider.to_bits()) < (*toi, c.to_bits())
+                    }
+                };
+                if !better {
+                    continue;
+                }
+                let normal = (e.pose.rotation * hit.normal2).normalize_or_zero();
+                let point = e.pose * hit.witness2;
+                best = Some((
+                    hit.time_of_impact,
+                    e.collider,
+                    SweepHit {
+                        position: self.world(point),
+                        normal: m3(normal),
+                        distance: hit.time_of_impact,
+                        body: e.body,
+                        collider: e.collider,
+                        entity: e.entity,
+                        material: e.material,
+                        user_tag: e.user_tag,
+                        penetrating: hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist,
+                    },
+                ));
+            }
+        }
+        best.map(|(_, _, hit)| hit)
+    }
+
+    /// Colliders that overlap `shape` at `at`, in collider-handle order.
+    pub fn overlap(
+        &self,
+        shape: &ShapeRef,
+        at: WorldPos,
+        rot: Quat,
+        filter: &QueryFilter,
+        out: &mut Vec<OverlapHit>,
+    ) {
+        out.clear();
+        let Ok(shape) = crate::convert::shared_shape(shape) else {
+            return;
+        };
+        let p = pose(at.relative_to(self.origin), rot);
+        self.overlap_local(&*shape, &p, filter, out);
+    }
+
+    pub(crate) fn overlap_local(
+        &self,
+        shape: &dyn Shape,
+        at: &Pose,
+        filter: &QueryFilter,
+        out: &mut Vec<OverlapHit>,
+    ) {
+        out.clear();
+        let aabb = shape.compute_aabb(at);
+        for tree in self.trees() {
+            for e in tree.by_aabb(&aabb) {
+                if !filter.passes(e) {
+                    continue;
+                }
+                let hit = pq::intersection_test(at, shape, &e.pose, &*e.shape);
+                if hit.is_ok_and(|h| h.intersecting) {
+                    out.push(OverlapHit {
+                        body: e.body,
+                        collider: e.collider,
+                        entity: e.entity,
+                        user_tag: e.user_tag,
+                        sensor: e.sensor,
+                    });
+                }
+            }
+        }
+        out.sort_by_key(|h| h.collider);
+    }
+
+    /// Penetration depth and push-out normal of `shape` against solids, deepest first.
+    pub(crate) fn contacts_local(
+        &self,
+        shape: &dyn Shape,
+        at: &Pose,
+        prediction: f32,
+        filter: &QueryFilter,
+    ) -> Vec<(f32, Vector, ColliderHandle)> {
+        let aabb = shape.compute_aabb(at).loosened(prediction);
+        let mut out = Vec::new();
+        for tree in self.trees() {
+            for e in tree.by_aabb(&aabb) {
+                if !filter.passes(e) {
+                    continue;
+                }
+                if let Ok(Some(c)) = pq::contact(at, shape, &e.pose, &*e.shape, prediction) {
+                    // In world space; normal2 points out of the obstacle, towards the shape.
+                    let n = c.normal2.normalize_or_zero();
+                    out.push((c.dist, n, e.collider));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        out
+    }
+
+    /// The nearest point on any collider within `max_dist` of `at`.
+    pub fn closest_point(
+        &self,
+        at: WorldPos,
+        max_dist: f32,
+        filter: &QueryFilter,
+    ) -> Option<PointHit> {
+        if !max_dist.is_finite() || max_dist < 0.0 {
+            return None;
+        }
+        let p = self.local(at);
+        if !p.is_finite() {
+            return None;
+        }
+        let aabb = Aabb::new(p, p).loosened(max_dist);
+        let mut best: Option<PointHit> = None;
+        for tree in self.trees() {
+            for e in tree.by_aabb(&aabb) {
+                if !filter.passes(e) {
+                    continue;
+                }
+                let proj = e.shape.project_point(&e.pose, p, true);
+                let distance = if proj.is_inside {
+                    0.0
+                } else {
+                    proj.point.distance(p)
+                };
+                if distance > max_dist {
+                    continue;
+                }
+                let better = match &best {
+                    None => true,
+                    Some(b) => {
+                        (distance, e.collider.to_bits()) < (b.distance, b.collider.to_bits())
+                    }
+                };
+                if better {
+                    best = Some(PointHit {
+                        position: self.world(proj.point),
+                        distance,
+                        body: e.body,
+                        collider: e.collider,
+                        entity: e.entity,
+                        user_tag: e.user_tag,
+                        inside: proj.is_inside,
+                    });
+                }
+            }
+        }
+        best
+    }
+}

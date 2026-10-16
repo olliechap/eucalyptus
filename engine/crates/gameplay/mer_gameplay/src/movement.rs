@@ -1,0 +1,924 @@
+//! Character movement: a kinematic controller over `mer_physics` scene queries.
+//!
+//! [`step_movement`] is pure: it reads a [`SceneQuery`], the params and the intent, and returns
+//! the new feet position. The movement system runs it for every pawn through the job system and
+//! writes the results back in entity order, so replays match on any worker count.
+
+use mer_ecs::Component;
+use mer_math::{Quat, Transform, Vec3, WorldPos};
+use mer_physics::{
+    move_and_slide, serde_math, CharacterShape, Collider, MoveResult, OverlapHit, QueryFilter, Ray,
+    SceneQuery, ShapeRef,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{MoveIntent, MovementParams};
+
+const UP: Vec3 = Vec3::UP;
+const DOWN: Vec3 = Vec3::new(0.0, -1.0, 0.0);
+/// Steepest surface normal (as `|n.y|`) that still counts as a wall to climb or vault.
+const WALL_NORMAL_Y: f32 = 0.35;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MovementMode {
+    Walking,
+    Sprinting,
+    Crouching,
+    Sliding,
+    Falling,
+    /// Following a vault or mantle path.
+    Mantling,
+    Climbing,
+    Ladder,
+}
+
+impl MovementMode {
+    pub fn is_grounded(self) -> bool {
+        matches!(
+            self,
+            Self::Walking | Self::Sprinting | Self::Crouching | Self::Sliding
+        )
+    }
+}
+
+/// A vault or mantle path: up from `from` to `mid`, then across to `to`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mantle {
+    #[serde(with = "serde_math::world_pos")]
+    pub from: WorldPos,
+    #[serde(with = "serde_math::world_pos")]
+    pub mid: WorldPos,
+    #[serde(with = "serde_math::world_pos")]
+    pub to: WorldPos,
+    pub duration: f32,
+    pub elapsed: f32,
+    /// Velocity when the path ends: forward after a vault, zero after a mantle.
+    #[serde(with = "serde_math::vec3")]
+    pub exit_velocity: Vec3,
+    pub vault: bool,
+}
+
+impl Mantle {
+    /// The point at `t` in 0..=1, at constant speed along both legs.
+    pub fn at(&self, t: f32) -> WorldPos {
+        let a = self.mid.relative_to(self.from);
+        let b = self.to.relative_to(self.mid);
+        let (la, lb) = (a.length(), b.length());
+        let s = t.clamp(0.0, 1.0) * (la + lb);
+        if s <= la && la > 0.0 {
+            self.from.offset(a * (s / la))
+        } else if lb > 0.0 {
+            self.mid.offset(b * ((s - la) / lb))
+        } else {
+            self.to
+        }
+    }
+}
+
+/// The wall a climbing pawn holds. `normal` is horizontal and points out of the wall.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WallGrip {
+    #[serde(with = "serde_math::vec3")]
+    pub normal: Vec3,
+}
+
+/// The ladder a pawn is on. `out` is horizontal and points from the ladder to the climber.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LadderGrip {
+    #[serde(with = "serde_math::vec3")]
+    pub out: Vec3,
+    pub anchor_x: f64,
+    pub anchor_z: f64,
+    pub bottom: f64,
+    pub top: f64,
+    pub snap_left: f32,
+}
+
+/// Per-pawn movement state. Positions are the feet, on the pawn's `WorldTransform`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CharacterMovement {
+    pub mode: MovementMode,
+    #[serde(with = "serde_math::vec3")]
+    pub velocity: Vec3,
+    pub grounded: bool,
+    #[serde(with = "serde_math::vec3")]
+    pub ground_normal: Vec3,
+    /// Seconds in the current mode.
+    pub mode_time: f32,
+    pub stamina: f32,
+    /// On a climb wall with no stamina: holding on, not moving, not falling.
+    pub hanging: bool,
+    pub crouched: bool,
+    pub facing_yaw: f32,
+    pub coyote_left: f32,
+    pub jump_buffer_left: f32,
+    pub wall: Option<WallGrip>,
+    pub ladder: Option<LadderGrip>,
+    pub mantle: Option<Mantle>,
+    pub prev_jump: bool,
+    pub prev_crouch: bool,
+}
+
+impl Component for CharacterMovement {}
+
+impl CharacterMovement {
+    pub fn new(params: &MovementParams, facing_yaw: f32) -> Self {
+        Self {
+            mode: MovementMode::Falling,
+            velocity: Vec3::ZERO,
+            grounded: false,
+            ground_normal: UP,
+            mode_time: 0.0,
+            stamina: params.stamina_max,
+            hanging: false,
+            crouched: false,
+            facing_yaw,
+            coyote_left: 0.0,
+            jump_buffer_left: 0.0,
+            wall: None,
+            ladder: None,
+            mantle: None,
+            prev_jump: false,
+            prev_crouch: false,
+        }
+    }
+
+    /// Clears motion and holds for a respawn at a new place.
+    pub fn reset(&mut self, params: &MovementParams, facing_yaw: f32) {
+        *self = Self {
+            prev_jump: self.prev_jump,
+            prev_crouch: self.prev_crouch,
+            ..Self::new(params, facing_yaw)
+        };
+    }
+}
+
+/// Animation-driven displacement for one tick, in metres. Movement adds it to this tick's move
+/// (collision-checked) in every mode except a vault or mantle path, then zeroes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RootMotion {
+    #[serde(with = "serde_math::vec3")]
+    pub displacement: Vec3,
+}
+
+impl Component for RootMotion {}
+
+/// The capsule collider a pawn carries for its kinematic body.
+pub fn pawn_capsule(params: &MovementParams, crouched: bool) -> Collider {
+    let shape = params.shape(crouched);
+    Collider {
+        local: Transform {
+            translation: Vec3::new(0.0, shape.center_height(), 0.0),
+            ..Transform::IDENTITY
+        },
+        ..Collider::new(ShapeRef::capsule(shape.half_height, shape.radius))
+    }
+}
+
+/// What one pawn's movement step reads besides its own state.
+pub struct PawnStep<'a> {
+    pub query: &'a SceneQuery,
+    pub params: &'a MovementParams,
+    /// Solids to collide with; excludes the pawn's own body.
+    pub filter: QueryFilter,
+    pub dt: f32,
+}
+
+/// Advances one pawn by one tick and returns its new feet position.
+pub fn step_movement(
+    s: &PawnStep,
+    m: &mut CharacterMovement,
+    feet: WorldPos,
+    intent: &MoveIntent,
+    root_motion: Vec3,
+) -> WorldPos {
+    let intent = intent.sanitized();
+    let rm = if finite(root_motion) {
+        root_motion
+    } else {
+        Vec3::ZERO
+    };
+    let edges = Edges {
+        jump: intent.jump && !m.prev_jump,
+        crouch: intent.crouch && !m.prev_crouch,
+    };
+    m.prev_jump = intent.jump;
+    m.prev_crouch = intent.crouch;
+    if edges.jump {
+        m.jump_buffer_left = s.params.jump_buffer.max(s.dt * 0.5);
+    }
+    let before = m.mode;
+    let pos = match m.mode {
+        MovementMode::Walking | MovementMode::Sprinting | MovementMode::Crouching => {
+            ground_tick(s, m, feet, &intent, edges, rm)
+        }
+        MovementMode::Sliding => slide_tick(s, m, feet, &intent, rm),
+        MovementMode::Falling => air_tick(s, m, feet, &intent, rm),
+        MovementMode::Mantling => mantle_tick(s, m, feet),
+        MovementMode::Climbing => climb_tick(s, m, feet, &intent, edges, rm),
+        MovementMode::Ladder => ladder_tick(s, m, feet, &intent, edges, rm),
+    };
+    if m.mode == before {
+        m.mode_time += s.dt;
+    } else {
+        m.mode_time = 0.0;
+    }
+    m.jump_buffer_left = (m.jump_buffer_left - s.dt).max(0.0);
+    pos
+}
+
+#[derive(Clone, Copy)]
+struct Edges {
+    jump: bool,
+    crouch: bool,
+}
+
+fn finite(v: Vec3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+fn flat(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, 0.0, v.z)
+}
+
+fn approach(cur: Vec3, target: Vec3, max_delta: f32) -> Vec3 {
+    let d = target - cur;
+    let len = d.length();
+    if len <= max_delta || len < 1e-9 {
+        target
+    } else {
+        cur + d * (max_delta / len)
+    }
+}
+
+/// Rate that covers `amount` in `time`; instant when `time` is 0.
+fn rate(amount: f32, time: f32) -> f32 {
+    if time > 0.0 {
+        amount / time
+    } else {
+        f32::INFINITY
+    }
+}
+
+fn yaw_of(dir: Vec3) -> f32 {
+    (-dir.x).atan2(-dir.z)
+}
+
+fn with_y(p: WorldPos, y: f64) -> WorldPos {
+    let mut p = p;
+    p.0.y = y;
+    p
+}
+
+fn center_of(feet: WorldPos, shape: &CharacterShape) -> WorldPos {
+    feet.offset(UP * shape.center_height())
+}
+
+/// True when a capsule a skin thinner than `shape` overlaps no solid at `feet`.
+fn clear_at(s: &PawnStep, shape: &CharacterShape, feet: WorldPos) -> bool {
+    let probe = ShapeRef::capsule(shape.half_height, shape.radius - shape.skin);
+    let mut out: Vec<OverlapHit> = Vec::new();
+    s.query.overlap(
+        &probe,
+        center_of(feet, shape),
+        Quat::IDENTITY,
+        &s.filter,
+        &mut out,
+    );
+    out.is_empty()
+}
+
+fn path_clear(s: &PawnStep, shape: &CharacterShape, from: WorldPos, to: WorldPos) -> bool {
+    let d = to.relative_to(from);
+    let steps = ((d.length() / (shape.radius * 0.5)).ceil() as usize).clamp(1, 64);
+    (0..=steps).all(|i| clear_at(s, shape, from.offset(d * (i as f32 / steps as f32))))
+}
+
+fn headroom(s: &PawnStep, feet: WorldPos) -> bool {
+    clear_at(s, &s.params.shape(false), feet.offset(UP * s.params.skin))
+}
+
+/// The move's end position, set down onto the ground it found so the gap is one skin.
+fn landed(r: &MoveResult, skin: f32) -> WorldPos {
+    match &r.grounded {
+        Some(g) if g.distance > skin => r.position.offset(DOWN * (g.distance - skin)),
+        _ => r.position,
+    }
+}
+
+/// Takes the part of `v` that moves into any hit surface away.
+fn clip_velocity(v: Vec3, r: &MoveResult) -> Vec3 {
+    let mut v = v;
+    for hit in r.hits.iter() {
+        let d = v.dot(hit.normal);
+        if d < 0.0 {
+            v = v - hit.normal * d;
+        }
+    }
+    v
+}
+
+fn ground_mode(m: &CharacterMovement, intent: &MoveIntent) -> MovementMode {
+    if m.crouched {
+        MovementMode::Crouching
+    } else if intent.sprint && intent.move_axis.length() > 1e-3 {
+        MovementMode::Sprinting
+    } else {
+        MovementMode::Walking
+    }
+}
+
+fn ground_tick(
+    s: &PawnStep,
+    m: &mut CharacterMovement,
+    feet: WorldPos,
+    intent: &MoveIntent,
+    edges: Edges,
+    rm: Vec3,
+) -> WorldPos {
+    let p = s.params;
+    let dt = s.dt;
+    m.crouched = intent.crouch || (m.crouched && !headroom(s, feet));
+    let h = flat(m.velocity);
+    let speed = h.length();
+    if edges.crouch && m.mode == MovementMode::Sprinting && speed >= p.slide_min_speed {
+        m.velocity = h * ((speed + p.slide_boost) / speed);
+        m.crouched = true;
+        m.mode = MovementMode::Sliding;
+        return slide_tick(s, m, feet, intent, rm);
+    }
+    if m.jump_buffer_left > 0.0 {
+        if !m.crouched {
+            let wish = intent.wish();
+            let dir = if wish.length() > 1e-3 {
+                wish
+            } else {
+                intent.forward()
+            };
+            if let Some(plan) = plan_ledge(s, feet, dir, Ledge::Vault) {
+                return start_mantle(s, m, plan, dir);
+            }
+        }
+        return jump(s, m, feet, intent, rm);
+    }
+    m.mode = ground_mode(m, intent);
+    let max_speed = match m.mode {
+        MovementMode::Crouching => p.crouch_speed,
+        MovementMode::Sprinting => p.sprint_speed,
+        _ => p.walk_speed,
+    };
+    let target = intent.wish() * max_speed;
+    let step = if target.length() < 1e-6 {
+        rate(p.sprint_speed, p.stop_time)
+    } else if h.dot(target) < 0.0 {
+        rate(2.0 * p.sprint_speed, p.turn_time)
+    } else {
+        rate(p.sprint_speed, p.accel_time)
+    } * dt;
+    m.velocity = approach(h, target, step);
+    if intent.wish().length() > 1e-3 {
+        m.facing_yaw = yaw_of(intent.wish());
+    }
+    let r = move_and_slide(
+        s.query,
+        &p.shape(m.crouched),
+        feet,
+        m.velocity * dt + rm,
+        &p.ground_settings(),
+        &s.filter,
+    );
+    m.velocity = flat(clip_velocity(m.velocity, &r));
+    after_ground_move(s, m, &r, intent)
+}
+
+/// Shared by walking and sliding: grab a wall or ladder, keep ground contact or start falling.
+fn after_ground_move(
+    s: &PawnStep,
+    m: &mut CharacterMovement,
+    r: &MoveResult,
+    intent: &MoveIntent,
+) -> WorldPos {
+    let p = s.params;
+    if try_grab(s, m, r, intent) {
+        return r.position;
+    }
+    match r.grounded {
+        Some(g) => {
+            m.grounded = true;
+            m.ground_normal = g.normal;
+            m.coyote_left = p.coyote_time;
+            m.hanging = false;
+            m.stamina = (m.stamina + p.stamina_ground_regen * s.dt).min(p.stamina_max);
+        }
+        None => {
+            m.grounded = false;
+            m.mode = MovementMode::Falling;
+            m.coyote_left = p.coyote_time;
+            m.velocity.y = 0.0;
+        }
+    }
+    r.position
+}
+
+fn jump(
+    s: &PawnStep,
+    m: &mut CharacterMovement,
+    feet: WorldPos,
+    intent: &MoveIntent,
+    rm: Vec3,
+) -> WorldPos {
+    let p = s.params;
+    m.jump_buffer_left = 0.0;
+    m.coyote_left = 0.0;
+    if m.crouched && headroom(s, feet) {
+        m.crouched = false;
+    }
+    m.velocity = flat(m.velocity) + UP * (2.0 * p.gravity * p.jump_height).sqrt();
+    m.mode = MovementMode::Falling;
+    m.grounded = false;
+    air_move(s, m, feet, intent, rm)
+}
+
+fn air_tick(
+    s: &PawnStep,
+    m: &mut CharacterMovement,
+    feet: WorldPos,
+    intent: &MoveIntent,
+    rm: Vec3,
+) -> WorldPos {
+    if m.jump_buffer_left > 0.0 && m.coyote_left > 0.0 {
+        return jump(s, m, feet, intent, rm);
+    }
+    m.coyote_left = (m.coyote_left - s.dt).max(0.0);
+    air_move(s, m, feet, intent, rm)
+}
+
+fn air_move(
+    s: &PawnStep,
+    m: &mut CharacterMovement,
+    feet: WorldPos,
+    intent: &MoveIntent,
+    rm: Vec3,
+) -> WorldPos {
+    let p = s.params;
+    let dt = s.dt;
+    let h = flat(m.velocity);
+    let wish = intent.wish();
+    let air_rate = p.air_control * rate(p.sprint_speed, p.accel_time);
+    let h = if wish.length() > 1e-3 {
+        approach(h, wish * p.walk_speed.max(h.length()), air_rate * dt)
+    } else {
+        approach(h, Vec3::ZERO, air_rate * dt)
+    };
+    if wish.length() > 1e-3 {
+        m.facing_yaw = yaw_of(wish);
+    }
+    let vy0 = m.velocity.y;
+    let vy1 = (vy0 - p.gravity * dt).max(-p.max_fall_speed);
+    m.velocity = Vec3::new(h.x, vy1, h.z);
+    // Average of the old and new vertical speed, so the apex matches the jump height.
+    let desired = Vec3::new(h.x * dt, (vy0 + vy1) * 0.5 * dt, h.z * dt) + rm;
+    let r = move_and_slide(
+        s.query,
+        &p.shape(m.crouched),
+        feet,
+        desired,
+        &p.free_settings(),
+        &s.filter,
+    );
+    m.velocity = clip_velocity(m.velocity, &r);
+    if try_grab(s, m, &r, intent) {
+        return r.position;
+    }
+    if m.velocity.y <= 0.0 {
+        if let Some(g) = r.grounded {
+            m.velocity.y = 0.0;
+            m.grounded = true;
+            m.ground_normal = g.normal;
+            m.coyote_left = p.coyote_time;
+            let pos = landed(&r, p.skin);
+            m.crouched = intent.crouch || (m.crouched && !headroom(s, pos));
+            m.mode = ground_mode(m, intent);
+            return pos;
+        }
+    }
+    m.grounded = false;
+    r.position
+}
+
+fn slide_tick(
+    s: &PawnStep,
+    m: &mut CharacterMovement,
+    feet: WorldPos,
+    intent: &MoveIntent,
+    rm: Vec3,
+) -> WorldPos {
+    let p = s.params;
+    let h = flat(m.velocity);
+    let speed = h.length();
+    if m.jump_buffer_left > 0.0 {
+        return jump(s, m, feet, intent, rm);
+    }
+    if !intent.crouch || speed <= p.slide_end_speed || m.mode_time >= p.slide_max_time {
+        m.mode = MovementMode::Crouching;
+        return ground_tick(
+            s,
+            m,
+            feet,
+            intent,
+            Edges {
+                jump: false,
+                crouch: false,
+            },
+            rm,
+        );
+    }
+    m.crouched = true;
+    m.velocity = h * ((speed - p.slide_friction * s.dt).max(0.0) / speed.max(1e-6));
+    let r = move_and_slide(
+        s.query,
+        &p.shape(true),
+        feet,
+        m.velocity * s.dt + rm,
+        &p.ground_settings(),
+        &s.filter,
+    );
+    m.velocity = flat(clip_velocity(m.velocity, &r));
+    after_ground_move(s, m, &r, intent)
+}
+
+/// Starts climbing or a ladder if this move touched one and the input points at it.
+fn try_grab(s: &PawnStep, m: &mut CharacterMovement, r: &MoveResult, intent: &MoveIntent) -> bool {
+    let p = s.params;
+    let wish = intent.wish();
+    if m.crouched || wish.length() < 0.5 {
+        return false;
+    }
+    let wish = wish.normalize_or_zero();
+    if p.climbable_tag != 0 && m.stamina > 0.0 {
+        for hit in r.hits.iter() {
+            let nh = flat(hit.normal).normalize_or_zero();
+            if hit.user_tag & p.climbable_tag == 0
+                || hit.normal.y.abs() > WALL_NORMAL_Y
+                || wish.dot(nh) > -0.5
+            {
+                continue;
+            }
+            m.mode = MovementMode::Climbing;
+            m.wall = Some(WallGrip { normal: nh });
+            m.velocity = Vec3::ZERO;
+            m.grounded = false;
+            m.hanging = false;
+            m.facing_yaw = yaw_of(nh * -1.0);
+            return true;
+        }
+    }
+    if let Some(grip) = find_ladder(s, r.position, wish) {
+        m.mode = MovementMode::Ladder;
+        m.ladder = Some(grip);
+        m.velocity = Vec3::ZERO;
+        m.grounded = false;
+        m.facing_yaw = yaw_of(grip.out * -1.0);
+        return true;
+    }
+    false
+}
+
+fn find_ladder(s: &PawnStep, feet: WorldPos, wish: Vec3) -> Option<LadderGrip> {
+    let p = s.params;
+    if p.ladder_tag == 0 {
+        return None;
+    }
+    let shape = p.shape(false);
+    let probe = ShapeRef::capsule(shape.half_height, shape.radius + 2.0 * shape.skin);
+    let filter = s.filter.sensors_only().any_tags(p.ladder_tag);
+    let mut hits = Vec::new();
+    s.query.overlap(
+        &probe,
+        center_of(feet, &shape),
+        Quat::IDENTITY,
+        &filter,
+        &mut hits,
+    );
+    hits.iter().find_map(|hit| {
+        let info = s.query.collider_info(hit.collider)?;
+        let out = flat(info.rotation.rotate(Vec3::Z)).normalize_or_zero();
+        if out.length() < 0.5 || wish.dot(out) > -0.5 {
+            return None;
+        }
+        let half_x = ((info.max.0.x - info.min.0.x) * 0.5) as f32;
+        let half_z = ((info.max.0.z - info.min.0.z) * 0.5) as f32;
+        let off = out.x.abs() * half_x + out.z.abs() * half_z + p.radius + p.skin;
+        let anchor = info.position.offset(out * off);
+        Some(LadderGrip {
+            out,
+            anchor_x: anchor.0.x,
+            anchor_z: anchor.0.z,
+            bottom: info.min.0.y,
+            top: info.max.0.y,
+            snap_left: p.ladder_snap_time,
+        })
+    })
+}
+
+fn let_go(m: &mut CharacterMovement, velocity: Vec3) {
+    m.mode = MovementMode::Falling;
+    m.wall = None;
+    m.ladder = None;
+    m.hanging = false;
+    m.coyote_left = 0.0;
+    m.jump_buffer_left = 0.0;
+    m.velocity = velocity;
+}
+
+fn climb_tick(
+    s: &PawnStep,
+    m: &mut CharacterMovement,
+    feet: WorldPos,
+    intent: &MoveIntent,
+    edges: Edges,
+    rm: Vec3,
+) -> WorldPos {
+    let p = s.params;
+    let dt = s.dt;
+    let Some(wall) = m.wall else {
+        let_go(m, Vec3::ZERO);
+        return air_move(s, m, feet, intent, rm);
+    };
+    let n = wall.normal;
+    let into = n * -1.0;
+    if edges.crouch {
+        let_go(m, Vec3::ZERO);
+        return air_move(s, m, feet, intent, rm);
+    }
+    if edges.jump {
+        let_go(m, n * 2.5 + UP * 3.0);
+        return air_move(s, m, feet, intent, rm);
+    }
+    // Stamina: drains while holding on, hang when it runs out, climb again after a rest.
+    let moving = intent.move_axis.length() > 1e-3;
+    if m.hanging {
+        m.stamina = (m.stamina + p.hang_regen * dt).min(p.stamina_max);
+        if m.stamina >= p.stamina_resume.min(p.stamina_max) && p.hang_regen > 0.0 {
+            m.hanging = false;
+        }
+    } else {
+        let drain = if moving {
+            p.stamina_drain_moving
+        } else {
+            p.stamina_drain_idle
+        };
+        m.stamina = (m.stamina - drain * dt).max(0.0);
+        if m.stamina <= 0.0 {
+            m.hanging = true;
+        }
+    }
+    let (mut up_in, side_in) = if m.hanging {
+        (0.0, 0.0)
+    } else {
+        (intent.move_axis.y, intent.move_axis.x)
+    };
+    let shape = p.shape(false);
+    let reach = p.radius + p.skin + 0.4;
+    let climbable = |hit: &mer_physics::RayHit| {
+        hit.user_tag & p.climbable_tag != 0 && hit.normal.y.abs() <= WALL_NORMAL_Y
+    };
+    let chest = s
+        .query
+        .raycast(&Ray::new(center_of(feet, &shape), into, reach), &s.filter)
+        .filter(climbable);
+    let Some(chest) = chest else {
+        let_go(m, Vec3::ZERO);
+        return air_move(s, m, feet, intent, rm);
+    };
+    let n = flat(chest.normal).normalize_or_zero();
+    let into = n * -1.0;
+    m.wall = Some(WallGrip { normal: n });
+    m.facing_yaw = yaw_of(into);
+    if up_in > 0.0 {
+        let hands = feet.offset(UP * (shape.height() + 0.05));
+        if s.query
+            .raycast(&Ray::new(hands, into, reach), &s.filter)
+            .is_none()
+        {
+            if let Some(plan) = plan_ledge(s, feet, into, Ledge::Over) {
+                m.wall = None;
+                m.hanging = false;
+                return start_mantle(s, m, plan, into);
+            }
+            up_in = 0.0;
+        }
+    }
+    let right = into.cross(UP);
+    let gap = chest.distance - (p.radius + p.skin);
+    let desired = UP * (up_in * p.climb_speed * dt)
+        + right * (side_in * p.climb_lateral_speed * dt)
+        + into * gap
+        + rm;
+    let r = move_and_slide(
+        s.query,
+        &shape,
+        feet,
+        desired,
+        &p.free_settings(),
+        &s.filter,
+    );
+    m.velocity = r.displacement * (1.0 / dt);
+    if up_in < 0.0 && r.grounded.is_some() {
+        m.mode = MovementMode::Walking;
+        m.wall = None;
+        m.hanging = false;
+        m.grounded = true;
+        m.velocity = Vec3::ZERO;
+        return landed(&r, p.skin);
+    }
+    r.position
+}
+
+fn ladder_tick(
+    s: &PawnStep,
+    m: &mut CharacterMovement,
+    feet: WorldPos,
+    intent: &MoveIntent,
+    edges: Edges,
+    rm: Vec3,
+) -> WorldPos {
+    let p = s.params;
+    let dt = s.dt;
+    let Some(mut grip) = m.ladder else {
+        let_go(m, Vec3::ZERO);
+        return air_move(s, m, feet, intent, rm);
+    };
+    if edges.jump {
+        let_go(m, grip.out * 3.0 + UP * 2.0);
+        return air_move(s, m, feet, intent, rm);
+    }
+    let into = grip.out * -1.0;
+    let mut up_in = intent.move_axis.y;
+    let exit_y = grip.top - f64::from(p.ladder_exit_margin);
+    if up_in > 0.0 && feet.0.y >= exit_y - 1e-4 {
+        if let Some(plan) = plan_ledge(s, feet, into, Ledge::Over) {
+            m.ladder = None;
+            return start_mantle(s, m, plan, into);
+        }
+        up_in = 0.0;
+    }
+    let frac = if grip.snap_left > dt {
+        dt / grip.snap_left
+    } else {
+        1.0
+    };
+    grip.snap_left = (grip.snap_left - dt).max(0.0);
+    let mut dy = up_in * p.ladder_speed * dt;
+    if dy > 0.0 {
+        dy = dy.min((exit_y - feet.0.y).max(0.0) as f32);
+    }
+    let desired = Vec3::new(
+        ((grip.anchor_x - feet.0.x) as f32) * frac,
+        dy,
+        ((grip.anchor_z - feet.0.z) as f32) * frac,
+    ) + rm;
+    let r = move_and_slide(
+        s.query,
+        &p.shape(false),
+        feet,
+        desired,
+        &p.free_settings(),
+        &s.filter,
+    );
+    m.velocity = r.displacement * (1.0 / dt);
+    m.facing_yaw = yaw_of(into);
+    m.ladder = Some(grip);
+    if up_in < 0.0 && r.grounded.is_some() {
+        m.mode = MovementMode::Walking;
+        m.ladder = None;
+        m.grounded = true;
+        m.velocity = Vec3::ZERO;
+        return landed(&r, p.skin);
+    }
+    if r.position.0.y < grip.bottom - 0.5 {
+        let_go(m, Vec3::ZERO);
+    }
+    r.position
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ledge {
+    /// A jump into a low obstacle: over it when thin, onto it when deep.
+    Vault,
+    /// Over the top edge of a climb wall or off the top of a ladder.
+    Over,
+}
+
+/// Plans a path over or onto the obstacle ahead along `dir`, or `None` when there is no
+/// obstacle of the right height or the path is blocked.
+fn plan_ledge(s: &PawnStep, feet: WorldPos, dir: Vec3, use_: Ledge) -> Option<Mantle> {
+    let p = s.params;
+    let dir = flat(dir).normalize_or_zero();
+    if dir.length() < 0.5 {
+        return None;
+    }
+    let shape = p.shape(false);
+    let (min_rise, max_rise, probe) = match use_ {
+        Ledge::Vault => (
+            p.vault_min_height,
+            p.vault_max_height,
+            p.vault_probe_distance,
+        ),
+        Ledge::Over => (0.0, shape.height() + 0.3, 1.0),
+    };
+    let low = feet.offset(UP * (min_rise * 0.5).max(0.05));
+    let face = s
+        .query
+        .raycast(&Ray::new(low, dir, p.radius + p.skin + probe), &s.filter)?;
+    if face.normal.y.abs() > WALL_NORMAL_Y {
+        return None;
+    }
+    let drop_from = f64::from(max_rise + 0.05);
+    let above = with_y(face.position, feet.0.y + drop_from).offset(dir * 0.05);
+    let top = s
+        .query
+        .raycast(&Ray::new(above, DOWN, max_rise + 0.1), &s.filter)?;
+    if top.distance < 1e-3 || top.normal.y < p.max_slope_deg.to_radians().cos() {
+        return None;
+    }
+    let y_top = top.position.0.y;
+    let rise = (y_top - feet.0.y) as f32;
+    if rise < min_rise || rise > max_rise {
+        return None;
+    }
+    let face_d = face.position.relative_to(feet).dot(dir);
+    let mut across = face_d + p.radius + p.skin + 0.05;
+    let mut vault = false;
+    if use_ == Ledge::Vault {
+        let mut d = 0.1;
+        while d <= p.vault_max_depth + 0.1 + 1e-4 {
+            let q = with_y(face.position, y_top + 0.3).offset(dir * d);
+            let edge = match s.query.raycast(&Ray::new(q, DOWN, 0.55), &s.filter) {
+                Some(h) => (h.position.0.y - y_top).abs() > 0.2,
+                None => true,
+            };
+            if edge {
+                vault = true;
+                across = face_d + d + p.radius + p.skin + 0.05;
+                break;
+            }
+            d += 0.1;
+        }
+    }
+    let lift = rise + p.vault_clearance + p.skin;
+    let a = feet.offset(UP * lift);
+    let b = a.offset(dir * across);
+    if !path_clear(s, &shape, feet.offset(UP * p.skin), a) || !path_clear(s, &shape, a, b) {
+        return None;
+    }
+    Some(Mantle {
+        from: feet,
+        mid: a,
+        to: b,
+        duration: if vault {
+            p.vault_duration
+        } else {
+            p.mantle_duration
+        },
+        elapsed: 0.0,
+        exit_velocity: if vault {
+            dir * p.walk_speed
+        } else {
+            Vec3::ZERO
+        },
+        vault,
+    })
+}
+
+fn start_mantle(s: &PawnStep, m: &mut CharacterMovement, plan: Mantle, dir: Vec3) -> WorldPos {
+    m.mode = MovementMode::Mantling;
+    m.mantle = Some(plan);
+    m.wall = None;
+    m.ladder = None;
+    m.crouched = false;
+    m.grounded = false;
+    m.jump_buffer_left = 0.0;
+    m.coyote_left = 0.0;
+    m.facing_yaw = yaw_of(dir);
+    mantle_tick(s, m, plan.from)
+}
+
+fn mantle_tick(s: &PawnStep, m: &mut CharacterMovement, feet: WorldPos) -> WorldPos {
+    let Some(mut plan) = m.mantle else {
+        let_go(m, Vec3::ZERO);
+        return feet;
+    };
+    plan.elapsed += s.dt;
+    let t = plan.elapsed / plan.duration;
+    let pos = plan.at(t);
+    m.velocity = pos.relative_to(feet) * (1.0 / s.dt);
+    if t >= 1.0 {
+        m.mantle = None;
+        m.mode = MovementMode::Falling;
+        m.velocity = plan.exit_velocity;
+    } else {
+        m.mantle = Some(plan);
+    }
+    pos
+}
