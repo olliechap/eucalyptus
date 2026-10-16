@@ -56,7 +56,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_io` | L1 | Virtual file system, async reads, `.mpak` packages, residency, read priority |
 | `mer_asset_pipeline` | L1 | PNG, WAV, RON, and glTF mesh import, atlas packing, hot reload, a derived cache |
 | `mer_rhi` | L2 | `wgpu` device and swapchain, egui overlay, a sprite pass, headless resources |
-| `mer_audio` | L2 | Mixer, buses, PCM playback into a buffer, spatial gains (no output device) |
+| `mer_audio` | L2 | Sound events with variations, 3D panning and attenuation, voice limits and stealing, parameters that drive buses, an allocation-free mixer on a device thread (cpal) or headless |
 | `mer_input` | L2 | Actions, contexts, rebinding, recording and replay |
 | `mer_physics` | L2 | Planar and 3D bodies, a capsule move, scene queries |
 | `mer_renderer` | L3 | 2D camera and sprite batch, a CPU mesh view with one light |
@@ -66,14 +66,15 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_geometry` | L3 | Instances, frustum tests, a CPU depth-pyramid reject, discrete LODs |
 | `mer_char_render` | L3 | Linear-blend skinning for one point |
 | `mer_lighting` | L3 | CPU light clustering, cascade splits, an occlusion factor |
-| `mer_env_render` | L3 | Analytic sky colour, height fog, wind |
+| `mer_env_render` | L3 | Analytic sky colour, height fog, wind read from the weather wind field |
 | `mer_animation` | L3 | Clips, a blend, a state machine, a foot-reach clamp |
-| `mer_nav` | L3 | A triangle navmesh: containment, nearest point, vertex paths |
-| `mer_behavior` | L3 | A crowd score |
+| `mer_weather` | L3 | A wind field that rises with height, with seeded gusts |
+| `mer_nav` | L3 | An offline navmesh bake from 3D triangles, saved `.mnav` files, nearest point, funnel paths, random points |
+| `mer_behavior` | L3 | A crowd score with response curves (no combat) |
 | `mer_ui` | L4 | Text, buttons, a vertical layout |
 | `mer_gameplay` | L4 | Game mode, movement modes, checkpoints, a save blob |
-| `mer_script` | L4 | Gameplay dylib hot reload that keeps the ECS snapshot, visual-script gates |
-| `mer_narrative` | L4 | A timed camera beat |
+| `mer_script` | L4 | Visual-script graphs (`.mgraph`) compiled and type-checked to an IR, run on the fixed tick with budgets, host bindings, a wind node, hot reload; gameplay dylib reload |
+| `mer_narrative` | L4 | Camera sequences from RON with shots, cuts and checkpoints; a timed camera beat |
 | `mer_telemetry` | L5 | A local crash report (nothing is uploaded) |
 | `mer_build` | L5 | The names of the checks the workspace runs |
 | `mer_package` | L5 | Desktop archives with a signed manifest and a notices file, store depot layouts, install-time PSO warm-up bookkeeping (`cargo run -p xtask -- package`) |
@@ -86,5 +87,5 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_editor_graph` | L6 | One node-graph document for materials, animation, and visual scripts |
 | `mer_collab` | L6 | Git status parsing, file locks, review notes |
 
-Not started: world partition, terrain, procedural generation, time and weather, vehicles,
+Not started: world partition, terrain, procedural generation, vehicles,
 destruction, population, networking, and player settings.
