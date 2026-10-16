@@ -36,10 +36,11 @@ impl Scene {
         let lighting = feature.handle();
         r.add_feature(Box::new(feature)).expect("lighting feature");
         lighting.request_capture(&[LIT_HDR, LINEAR_DEPTH]);
-        let mut settings = LightingSettings::default();
-        settings.ao = AoMethod::Off;
-        settings.gi_method = GiMethod::Baked;
-        lighting.set_settings(settings);
+        lighting.set_settings(LightingSettings {
+            ao: AoMethod::Off,
+            gi_method: GiMethod::Baked,
+            ..LightingSettings::default()
+        });
         let mesh = r
             .scene_mut()
             .meshes_mut()

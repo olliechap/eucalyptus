@@ -19,6 +19,7 @@
 //! The resolve writes `scene.hdr` from a clear, so the renderer's basic lighting pass has no
 //! reader and the graph culls it.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -798,8 +799,7 @@ impl RenderFeature for LightingFeature {
             device,
             ctx.shaders,
             "lighting.prepare",
-            "",
-            PREPARE_WGSL,
+            &[PREPARE_WGSL],
             "fs_prepare",
             vec![view, prepare_layout],
             Format::R32Float,
@@ -808,8 +808,7 @@ impl RenderFeature for LightingFeature {
             device,
             ctx.shaders,
             "lighting.gtao",
-            "",
-            GTAO_WGSL,
+            &[GTAO_WGSL],
             "fs_gtao",
             vec![view, tex2_layout, uniform_layout],
             hdr,
@@ -818,8 +817,7 @@ impl RenderFeature for LightingFeature {
             device,
             ctx.shaders,
             "lighting.ssgi",
-            AMBIENT_WGSL,
-            SSGI_WGSL,
+            &[AMBIENT_WGSL, SSGI_WGSL],
             "fs_ssgi",
             vec![view, tex4_layout, ssgi_layout],
             hdr,
@@ -828,8 +826,7 @@ impl RenderFeature for LightingFeature {
             device,
             ctx.shaders,
             "lighting.resolve",
-            AMBIENT_WGSL,
-            RESOLVE_WGSL,
+            &[AMBIENT_WGSL, RESOLVE_WGSL],
             "fs_resolve",
             vec![view, tex6_layout, data_layout, shadow_layout],
             hdr,
@@ -1116,12 +1113,9 @@ impl LightingFeature {
         };
         let gi_screen = settings.gi_method == GiMethod::Screen;
         let ao_on = settings.ao == AoMethod::Gtao;
-        if !self.views.contains_key(&view.id) {
-            let state = ViewState::new(device, ctx.frame)?;
-            self.views.insert(view.id, state);
-        }
-        let Some(state) = self.views.get_mut(&view.id) else {
-            return Ok(());
+        let state = match self.views.entry(view.id) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(ViewState::new(device, ctx.frame)?),
         };
         state.last_frame = ctx.frame;
 
@@ -1459,12 +1453,12 @@ impl LightingFeature {
             }
         }
         for i in 0..MAX_CASCADES as usize {
-            match cascades.get(i) {
-                Some(map) => {
+            match (cascades.get(i), splits.get(i)) {
+                (Some(map), Some(split)) => {
                     u.mat(&map.view_proj);
-                    u.f([map.texel_m, map.depth_m, splits[i], 0.0]);
+                    u.f([map.texel_m, map.depth_m, *split, 0.0]);
                 }
-                None => {
+                _ => {
                     u.mat(&Mat4::IDENTITY);
                     u.f([0.0; 4]);
                 }

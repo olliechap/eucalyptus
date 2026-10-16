@@ -318,7 +318,7 @@ impl ProbeVolume {
         for _ in 0..count {
             let raw = take(SH_COEFFS * 3 * 2)?;
             let mut sh = ShL2::default();
-            for (k, pair) in raw.chunks_exact(2).enumerate() {
+            for (k, pair) in raw.as_chunks::<2>().0.iter().enumerate() {
                 sh.coeffs[k / 3][k % 3] = f16_to_f32(u16::from_le_bytes([pair[0], pair[1]]));
             }
             probes.push(sh);
@@ -380,7 +380,8 @@ pub fn bake_probes(
     desc: &ProbeBakeDesc,
 ) -> Result<ProbeVolume, LightingError> {
     let count = desc.dims.iter().map(|d| *d as u64).product::<u64>();
-    if count == 0 || count > MAX_PROBES as u64 || !(desc.spacing_m > 0.0) {
+    let positive = desc.spacing_m > 0.0;
+    if count == 0 || count > MAX_PROBES as u64 || !positive {
         return Err(LightingError::BadProbeVolume(
             "a bake needs at least one probe, at most 2^20, and a positive spacing".into(),
         ));

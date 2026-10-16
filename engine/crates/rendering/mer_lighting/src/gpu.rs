@@ -26,18 +26,20 @@ pub(crate) fn layout(
     Ok(device.create_bind_group_layout(&BindGroupLayoutDesc::new(label, entries))?)
 }
 
-/// A fullscreen-triangle pipeline: the view prelude, [`COMMON_WGSL`], `extra` and `body`.
+/// A fullscreen-triangle pipeline: the view prelude, [`COMMON_WGSL`] and then `parts`.
 pub(crate) fn fullscreen_pipeline(
     device: &Device,
     shaders: &ShaderLibrary,
     label: &str,
-    extra: &str,
-    body: &str,
+    parts: &[&str],
     entry: &str,
     layouts: Vec<BindGroupLayout>,
     target: Format,
 ) -> Result<PipelineHandle, RenderError> {
-    let source = format!("{VIEW_WGSL}{FULLSCREEN_WGSL}{COMMON_WGSL}{extra}{body}");
+    let source = format!(
+        "{VIEW_WGSL}{FULLSCREEN_WGSL}{COMMON_WGSL}{}",
+        parts.concat()
+    );
     let mut desc = GraphicsPipelineDesc::new(label, shaders.stage(&source, "vs_fullscreen"));
     desc.fragment = Some(shaders.stage(&source, entry));
     desc.color_targets = vec![ColorTarget::new(target)];
