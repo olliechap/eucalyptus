@@ -8,7 +8,7 @@ Recommended changes to the shared engine for this game. Add a row only when a la
 | New-game flow (`mer_knowledge`, `mer_editor` new-game page) | Optional systems in the new-game questions: wind, crowds and cutscenes | The flow could not make a game that needed the weather, behaviour or narrative modules | Done, fd46ed4 |
 | Wind (`mer_weather`) | A gust boost a game sets on the wind field, felt everywhere at once | The game runs its own gust schedule, so the warning and the push line up for every reader of the field | Done, a386114 |
 | Animation parameters (`mer_gameplay`) | An `external` animation parameter for the `External` movement mode | The anim parameters must cover every movement mode, or the merged animation code does not build | Done, cf07d6a |
-| Moving platforms (`mer_physics`, `mer_gameplay`) | Carry a grounded pawn with the kinematic body it stands on | The hoist cage and the trolley move; the game rides the cage in `External` mode and places Troy itself | Needed |
+| Moving platforms (`mer_physics`, `mer_gameplay`) | Carry a grounded pawn with the kinematic body it stands on | The hoist cage and the trolley move; the game rides the cage in `External` mode and places Troy itself | Done, 0f10556 |
 | New-game template text (`mer_knowledge`) | Drop the template's "starter code arrives with gameplay framework v1" and "design notes are all Open" lines once a game has code and a decided design | The generated README went stale as soon as the game was written | Done, 00db7f4 |
 | Studio guide (`docs/studio.md`) | Describe the new-game Systems step | The guide does not mention the step fd46ed4 added | Done, 00db7f4 |
 | UI text (`mer_ui`) | Text shadow, `font-family`, descendant selectors and a ring meter | `07-look.md` asks for white type with a soft shadow and no panels, and a stamina ring; the HUD uses faint panels and the meter bar until then | Done, 5cef0dd |
@@ -36,6 +36,8 @@ The phase-2 merge brought animation parameters that name each movement mode. `ex
 ### Moving platforms
 
 Character movement does not move a pawn with the body under it. The game works around it for the hoist; a general carry would let any game ride lifts and trolleys.
+
+Done: physics records how each kinematic body moved in the last step (`SceneQuery::body_move`). A grounded pawn remembers the body under it (`CharacterMovement::ground_body`) and the next tick moves and turns with it, swept so a wall holds the pawn while the body slides on. Walking velocity is relative to the body; a jump or a walk off the edge keeps the body's velocity, and landing on a moving body takes it away. The pawn follows a tick behind the body, because movement runs before the physics step. Saves leave the handle out and `External` mode forgets it. The game still rides the hoist in `External` mode; a cage or trolley with a kinematic `RigidBody` would now carry Troy in walking mode. Tests are in `mer_physics/tests/physics.rs` and `mer_gameplay/tests/movement.rs`.
 
 ### New-game template text
 
