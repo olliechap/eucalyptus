@@ -7,6 +7,15 @@ publish.workspace = true
 
 [dependencies]
 mer_math = { workspace = true }
+mer_ecs = { workspace = true }
+mer_kernel = { workspace = true }
+mer_reflect = { workspace = true }
+mer_physics = { workspace = true }
+mer_input = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+blake3 = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -1,104 +1,59 @@
-//! Game mode, movement modes, checkpoints, and a saved blob.
-//! Stakes, pots, and night rules are game content and do not live here.
+//! Gameplay framework v1: players and pawns, character movement, checkpoints and saves.
+//!
+//! - [`PlayerController`] links a player to the [`Pawn`] it possesses. Its [`ControllerInput`]
+//!   holds one plain [`MoveIntent`] per tick, from [`intent_from_actions`] (the `mer_input`
+//!   adapter), a bot, a replay or a test script.
+//! - [`CharacterMovement`] is a kinematic controller over `mer_physics` scene queries. Modes:
+//!   walk, sprint, crouch, slide, jump and fall (with coyote time and a jump buffer), vault and
+//!   mantle, climb (stamina, hang when empty, over the top edge) and ladder.
+//! - Every feel number is a field of [`MovementParams`]: a RON asset (`.move.ron`), cvars named
+//!   `gameplay.move.<field>` and the `gameplay.move.step_height_m` setting. The numbers in
+//!   `Default` are engine template defaults from the feel spec, not rules.
+//! - The third-person camera (and the optional first-person mode) lives in this crate for now,
+//!   in [`camera`]. It moves to its own crate when the camera module is built.
+//! - Root motion is a per-tick displacement on [`RootMotion`], consumed by movement.
+//! - [`Checkpoint`] trigger volumes set a pawn's [`RespawnPoint`]; pawns respawn on request or
+//!   below the kill height in [`RespawnRules`].
+//! - [`SaveGame`] files are versioned, migrated, checksummed with blake3 and written atomically.
+//! - [`harness`] is a public scripted-input harness and greybox builder for movement tests.
+//!
+//! Install [`GameplayPlugin`] after `mer_physics::PhysicsPlugin`. Stakes, pots and other game
+//! rules are game content and do not live here.
 
 #![forbid(unsafe_code)]
 
-use mer_math::Vec2;
+pub mod camera;
+mod checkpoint;
+mod error;
+pub mod harness;
+mod intent;
+mod movement;
+mod params;
+mod player;
+mod plugin;
+mod save;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MovementMode {
-    Walk,
-    Jump,
-    Vault,
-    Climb,
-    Ladder,
-    Slide,
-}
-
-#[derive(Clone, Debug)]
-pub struct Pawn {
-    pub mode: MovementMode,
-    pub position: Vec2,
-    pub velocity: Vec2,
-}
-
-impl Pawn {
-    pub fn step(&mut self, dt: f32) {
-        let scale = match self.mode {
-            MovementMode::Walk | MovementMode::Jump => 1.0,
-            MovementMode::Vault | MovementMode::Climb | MovementMode::Ladder => 0.6,
-            MovementMode::Slide => 1.4,
-        };
-        self.position = self.position + self.velocity * dt.max(0.0) * scale;
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Checkpoint {
-    pub id: u32,
-    pub position: Vec2,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct SaveBlob {
-    bytes: Vec<u8>,
-}
-
-impl SaveBlob {
-    pub fn write(&mut self, bytes: &[u8]) {
-        self.bytes = bytes.to_vec();
-    }
-
-    pub fn read(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct GameMode {
-    pub name: String,
-    pub pawn: Pawn,
-    pub checkpoint: Option<Checkpoint>,
-    pub save: SaveBlob,
-}
-
-impl GameMode {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            pawn: Pawn {
-                mode: MovementMode::Walk,
-                position: Vec2::ZERO,
-                velocity: Vec2::ZERO,
-            },
-            checkpoint: None,
-            save: SaveBlob::default(),
-        }
-    }
-
-    pub fn reach_checkpoint(&mut self, checkpoint: Checkpoint) {
-        self.checkpoint = Some(checkpoint);
-        self.pawn.position = checkpoint.position;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mode_steps_and_saves_a_blob() {
-        let mut mode = GameMode::new("session");
-        mode.pawn.mode = MovementMode::Slide;
-        mode.pawn.velocity = Vec2::new(1.0, 0.0);
-        mode.pawn.step(1.0);
-        assert!((mode.pawn.position.x - 1.4).abs() < 1e-4);
-        mode.reach_checkpoint(Checkpoint {
-            id: 3,
-            position: Vec2::new(2.0, 0.0),
-        });
-        assert_eq!(mode.pawn.position.x, 2.0);
-        mode.save.write(&[1, 2, 3]);
-        assert_eq!(mode.save.read(), &[1, 2, 3]);
-    }
-}
+pub use camera::{CameraMode, CameraParams, CameraRig, CameraView};
+pub use checkpoint::{
+    Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
+};
+pub use error::GameplayError;
+pub use intent::{intent_from_actions, IntentBindings, MoveIntent};
+pub use movement::{
+    pawn_capsule, step_movement, CharacterMovement, LadderGrip, Mantle, MovementMode, PawnStep,
+    RootMotion, WallGrip,
+};
+pub use params::{MovementParams, SETTING_KEYS};
+pub use player::{
+    possess, spawn_player, unpossess, ActiveGameMode, ControllerInput, ControllerKind, FreeRoam,
+    GameMode, MatchState, Pawn, PawnInput, PawnKind, PlayerController, PlayerId,
+};
+pub use plugin::{
+    GameplayPlugin, CAMERA, CHECKPOINTS, CONTROLLERS, GAMEPLAY_ACCESS, MOVEMENT, RESPAWN, SAVES,
+};
+pub use save::{
+    capture_save, restore_save, CellDelta, DirSaveStorage, GlobalSave, MemorySaveStorage,
+    Migration, PawnSave, Persistent, SaveCodec, SaveError, SaveGame, SaveHeader, SaveKind,
+    SaveOutcome, SaveParticipant, SaveStorage, SaveTicket, Saves, SubsystemBlob, SAVE_FORMAT,
+    SAVE_SCHEMA,
+};
