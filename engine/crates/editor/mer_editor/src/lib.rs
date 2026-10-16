@@ -380,6 +380,52 @@ mod tests {
         assert_eq!(studio.editing.focus.as_str(), "settings");
     }
 
+    /// A material graph opens from its file, validates clean, and draws in the preview panel.
+    /// Changing a parameter's default redraws without a compile. Without a GPU adapter the
+    /// panel says so and the rest still works.
+    #[test]
+    fn a_material_graph_opens_and_previews() {
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let mut studio = Studio::new(&ctx, &root);
+        let asset = "engine/content/graphs/banded_paint.mgraph";
+        crate::pages::graphs::open(&mut studio, asset);
+        assert_eq!(studio.page, Page::Graphs);
+        let graph = studio.graphs.docs.graph(asset).unwrap().clone();
+        assert_eq!(graph.doc.domain, mer_editor_graph::GraphDomain::Material);
+        assert!(mer_editor_graph::GraphModel::validate(&graph).is_empty());
+        let frame = |studio: &mut Studio, after: u64| {
+            for _ in 0..600 {
+                test_frame(&ctx, studio, vec![]);
+                if let Some(frame) = studio.graphs.preview.frame().filter(|f| f.ticket > after) {
+                    return frame.clone();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("the preview never answered");
+        };
+        let first = frame(&mut studio, 0);
+        if let Some(problem) = &first.problem {
+            assert!(problem.contains("GPU"), "{problem}");
+            return;
+        }
+        assert!(first.recompiled);
+        assert!(!first.rgba.is_empty());
+        studio
+            .edit(
+                None,
+                "graph.edit",
+                serde_json::json!({"asset": asset, "ops": [
+                    {"op": "set_extra", "path": "/parameters/1/default/Float", "value": 3.0},
+                ]}),
+            )
+            .unwrap();
+        let second = frame(&mut studio, first.ticket);
+        assert_eq!(second.problem, None);
+        assert!(!second.recompiled, "a parameter value needs no compile");
+        assert_ne!(second.rgba, first.rgba);
+    }
+
     /// Dragging a wire on the canvas: a fitting pin links, a pin that needs a conversion links
     /// through a new conversion node and says so, and a pin that does not fit is refused with
     /// the reason. Each link is one undo step.

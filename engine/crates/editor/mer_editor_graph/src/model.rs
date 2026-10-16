@@ -90,7 +90,7 @@ pub trait GraphDomainAdapter: Send + Sync + 'static {
         None
     }
     /// The values a text or enum parameter may take, for a drop-down. Empty for free text.
-    fn param_choices(&self, _node: &DocNode, _param: &str) -> Vec<String> {
+    fn param_choices(&self, _doc: &GraphDoc, _node: &DocNode, _param: &str) -> Vec<String> {
         Vec::new()
     }
     /// The parameters a new link starts with, such as a transition's duration.

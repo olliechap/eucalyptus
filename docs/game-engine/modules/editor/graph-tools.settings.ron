@@ -15,6 +15,7 @@
             default: 0.35,
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Canvas rendering",
         ),
         (
@@ -27,6 +28,7 @@
             unit: "wires",
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -77,6 +79,7 @@
             unit: "ms",
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -92,6 +95,7 @@
             default: "sphere",
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Everything needed to be fully operational",
         ),
         (

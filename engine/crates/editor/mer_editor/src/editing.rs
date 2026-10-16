@@ -60,6 +60,7 @@ impl Default for Editing {
         if let Err(error) = core.add_plugin(&mer_editor_graph::GraphPlugin) {
             tracing::error!(target: "mer.editor", %error, "The graph commands did not register");
         }
+        mer_editor_graph_domains::register();
         Self {
             core,
             focus: settings_document(),

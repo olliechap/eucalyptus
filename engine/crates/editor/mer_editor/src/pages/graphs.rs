@@ -7,14 +7,16 @@
 
 mod canvas;
 mod overlay;
+mod preview;
 mod values;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use egui::{pos2, vec2, Align2, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder};
+use egui::{pos2, vec2, Align2, Key, Modifiers, Rect, Sense, Ui, UiBuilder};
 use mer_editor_graph::commands::NodeRef;
 use mer_editor_graph::json::value_to_json;
 use mer_editor_graph::palette::{self, UsageStats};
+use mer_editor_graph::settings as keys;
 use mer_editor_graph::{
     graph_document, EditOp, GraphDiagnostic, GraphDocs, GraphEdit, NodeDesc, NodeId, Severity,
 };
@@ -49,6 +51,8 @@ pub struct State {
     /// Each node's description under it, for reviewers (`graph.documentation_mode`).
     pub documentation: bool,
     pub detail_hidden: bool,
+    /// The material preview at the top of the detail panel.
+    pub(crate) preview: preview::Panel,
 }
 
 impl Default for State {
@@ -64,6 +68,7 @@ impl Default for State {
             overlay: None,
             documentation: false,
             detail_hidden: false,
+            preview: preview::Panel::default(),
         }
     }
 }
@@ -702,8 +707,8 @@ fn palette_row(
 }
 
 fn draw_canvas(ui: &mut Ui, studio: &mut Studio, asset: &str) {
-    let lod = float_setting(studio, "graph.lod_zoom_threshold", 0.35) as f32;
-    let max_wires = float_setting(studio, "graph.max_visible_wires", 20_000.0).max(1.0) as usize;
+    let lod = float_setting(studio, keys::LOD_ZOOM_THRESHOLD, 0.35) as f32;
+    let max_wires = float_setting(studio, keys::MAX_VISIBLE_WIRES, 20_000.0).max(1.0) as usize;
     let usage = studio.graphs.usage.clone().unwrap_or_default();
     let overlay = studio
         .graphs
@@ -849,6 +854,7 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
         return;
     };
     let graph = cache.graph.clone();
+    let generation = cache.generation;
     let subgraph = cache.subgraph.clone();
     let diagnostics = cache.diagnostics.clone();
     let selection: Vec<NodeId> = view.selection.iter().copied().collect();
@@ -864,7 +870,7 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
         studio.graphs.detail_hidden = true;
         return;
     }
-    preview(ui, studio, &asset, &graph);
+    preview(ui, studio, &asset, generation, &graph);
     ui.add_space(12.0);
     let mut edits = Vec::new();
     egui::ScrollArea::vertical()
@@ -944,7 +950,7 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
                     }
                 }
             }
-            ([], None) => graph_facts(ui, &graph, &asset, &diagnostics, &p),
+            ([], None) => graph_facts(ui, &graph, &asset, &diagnostics, &mut edits, &p),
             (many, _) => {
                 widgets::section(ui, "Selection");
                 widgets::text(
@@ -973,28 +979,38 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
 }
 
 /// The preview area. Domains with a preview fill it in their own module.
-fn preview(ui: &mut Ui, studio: &mut Studio, _asset: &str, graph: &mer_editor_graph::Graph) {
-    let p = studio.palette;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 180.0), Sense::hover());
-    ui.painter().rect(
-        rect,
-        theme::radius::CARD,
-        p.raised,
-        Stroke::new(1.0, p.border),
-        StrokeKind::Inside,
+/// The preview panel; a shape picked there is saved as the person's setting.
+fn preview(
+    ui: &mut Ui,
+    studio: &mut Studio,
+    asset: &str,
+    generation: u64,
+    graph: &mer_editor_graph::Graph,
+) {
+    let shape = setting(studio, SHAPE)
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let debounce = float_setting(studio, DEBOUNCE, 150.0).max(0.0);
+    let debounce = std::time::Duration::from_millis(debounce as u64);
+    let picked = preview::show(
+        ui,
+        &mut studio.graphs.preview,
+        asset,
+        generation,
+        graph,
+        &shape,
+        debounce,
     );
-    let text = match graph.adapter().preview() {
-        mer_editor_graph::PreviewKind::None => "This kind of graph has no preview.",
-        _ => "The preview shows here.",
-    };
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        theme::body(size::SMALL),
-        p.text3,
-    );
+    if let Some(shape) = picked {
+        let args = json!({"key": SHAPE, "value": shape, "label": "Set material preview shape"});
+        if let Err(error) = studio.edit(Some(ui.ctx()), "settings.set", args) {
+            studio.toast_failure(format!("The preview shape was not saved. {error}"));
+        }
+    }
 }
+
+const SHAPE: &str = keys::PREVIEW_MATERIAL_SHAPE;
+const DEBOUNCE: &str = keys::PREVIEW_DEBOUNCE_MS;
 
 #[allow(clippy::too_many_arguments)]
 fn node_details(
@@ -1057,7 +1073,7 @@ fn node_details(
             widgets::section(ui, "Settings");
             for (name, value) in fields {
                 let mut value = value.clone();
-                let choices = graph.adapter().param_choices(node, name);
+                let choices = graph.adapter().param_choices(&graph.doc, node, name);
                 let mut changed = false;
                 ui.horizontal(|ui| {
                     ui.add_sized(
@@ -1160,11 +1176,93 @@ fn node_details(
     widgets::fact(ui, "Links", &linked.to_string());
 }
 
+/// The defaults of the graph's named values: every list in the graph's own sections whose
+/// items have a `name` and a `default`, such as a material's parameters and static switches.
+/// A change is a `set_extra` edit; a drag is one undo step.
+fn named_defaults(
+    ui: &mut Ui,
+    graph: &mer_editor_graph::Graph,
+    asset: &str,
+    edits: &mut Vec<GraphEdit>,
+    p: &Palette,
+) {
+    let Value::Struct { fields, .. } = &graph.doc.extra else {
+        return;
+    };
+    for (section, items) in fields {
+        let Value::List(items) = items else {
+            continue;
+        };
+        let named: Vec<(usize, &str, &Value, bool)> = items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                let Value::Str(name) = item.field("name")? else {
+                    return None;
+                };
+                let colour = item.field("ty").is_some_and(
+                    |ty| matches!(ty, Value::Str(ty) if ty.eq_ignore_ascii_case("color")),
+                );
+                Some((i, name.as_str(), item.field("default")?, colour))
+            })
+            .collect();
+        if named.is_empty() {
+            continue;
+        }
+        ui.add_space(10.0);
+        widgets::section(ui, &upper_first(&section.replace('_', " ")));
+        for (i, name, default, colour) in named {
+            // A serde enum reads as a struct with one field, the variant: edit what it holds.
+            let (path, mut value) = match default {
+                Value::Struct { fields, .. } if fields.len() == 1 => (
+                    format!("/{section}/{i}/default/{}", fields[0].0),
+                    fields[0].1.clone(),
+                ),
+                other => (format!("/{section}/{i}/default"), other.clone()),
+            };
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    vec2(96.0, 22.0),
+                    egui::Label::new(
+                        egui::RichText::new(name.replace('_', " "))
+                            .color(p.text2)
+                            .size(size::SMALL),
+                    )
+                    .truncate(),
+                );
+                let hint = if colour { "colour" } else { name };
+                changed = values::edit(
+                    ui,
+                    egui::Id::new(("graph-default", asset, path.as_str())),
+                    hint,
+                    &mut value,
+                    &[],
+                );
+            });
+            if changed {
+                edits.push(
+                    GraphEdit::new(
+                        asset,
+                        vec![EditOp::SetExtra {
+                            path: path.clone(),
+                            value: value_to_json(&value),
+                        }],
+                    )
+                    .labelled(format!("Set {} default", name.replace('_', " ")))
+                    .merging(&["extra", &path]),
+                );
+            }
+        }
+    }
+}
+
 fn graph_facts(
     ui: &mut Ui,
     graph: &mer_editor_graph::Graph,
     asset: &str,
     diagnostics: &[GraphDiagnostic],
+    edits: &mut Vec<GraphEdit>,
     p: &Palette,
 ) {
     widgets::section(ui, "Graph");
@@ -1180,6 +1278,7 @@ fn graph_facts(
         .filter(|d| d.severity == Severity::Error)
         .count();
     widgets::fact(ui, "Errors", &errors.to_string());
+    named_defaults(ui, graph, asset, edits, p);
     ui.add_space(10.0);
     widgets::paragraph(
         ui,
