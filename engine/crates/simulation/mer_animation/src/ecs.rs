@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 
-use mer_ecs::{Entity, Event, Resource, ScheduleLabel, SystemDesc, World};
+use mer_ecs::{Component, Entity, Event, Resource, ScheduleLabel, SystemDesc, World};
 use mer_kernel::JobSystem;
 use mer_math::WorldPos;
 use mer_physics::{
@@ -43,6 +43,13 @@ pub struct AnimNotifyEvent {
 }
 
 impl Event for AnimNotifyEvent {}
+
+/// The notifies an entity's graph emitted on the last tick. Unlike [`AnimNotifyEvent`]s,
+/// which a schedule run clears, these stay until the next evaluation.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AnimNotifies(pub Vec<AnimNotify>);
+
+impl Component for AnimNotifies {}
 
 /// Counters from the last `anim.evaluate`, for debug views and tests.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -241,9 +248,13 @@ fn evaluate_system(world: &mut World) {
         }
         let _ = world.insert(entity, e.job.instance);
         let _ = world.insert(entity, delta);
-        for notify in e.notifies {
-            world.send_event(AnimNotifyEvent { entity, notify });
+        for notify in &e.notifies {
+            world.send_event(AnimNotifyEvent {
+                entity,
+                notify: *notify,
+            });
         }
+        let _ = world.insert(entity, AnimNotifies(e.notifies));
     }
     world.insert_resource(stats);
 }
