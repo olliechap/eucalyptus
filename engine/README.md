@@ -65,7 +65,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_vfx` | L3 | CPU 2D particles |
 | `mer_geometry` | L3 | GPU culling (frustum and last frame's HZB), the HZB build, discrete LOD selection, indirect draw args, CPU mirrors for tools |
 | `mer_char_render` | L3 | Linear-blend skinning for one point |
-| `mer_lighting` | L3 | CPU light clustering, cascade splits, an occlusion factor |
+| `mer_lighting` | L3 | Point, spot, directional and sky lights in physical units; GPU clustered light lists, a deferred PBR resolve, stabilised sun cascades and spot and point shadows with PCF, GTAO, one-bounce screen-space GI with a temporal denoiser, and baked SH probe volumes |
 | `mer_env_render` | L3 | Analytic sky colour, height fog, wind read from the weather wind field |
 | `mer_animation` | L3 | Skeletons from imported skins, sampled and compressed clips, RON blend trees and state machines with crossfades and notifies, two-bone foot IK, root motion, skinning palettes, deterministic on the fixed tick |
 | `mer_weather` | L3 | A wind field that rises with height, with seeded gusts |
