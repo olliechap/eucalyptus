@@ -22,8 +22,8 @@ use std::path::Path;
 use std::time::Instant;
 
 pub use display::{
-    monitors, DisplaySettings, MonitorInfo, VideoMode, WindowMode, MONITOR_KEY, REFRESH_KEY,
-    RESOLUTION_KEY, WINDOW_MODE_KEY,
+    monitors, parse_resolution, pick_mode, DisplaySettings, MonitorInfo, VideoMode, WindowMode,
+    MONITOR_KEY, REFRESH_KEY, RESOLUTION_KEY, WINDOW_MODE_KEY,
 };
 pub use input::{
     now_ns, DeviceDesc, DeviceEvent, DeviceId, DeviceInfo, DeviceKind, GamepadBackend,

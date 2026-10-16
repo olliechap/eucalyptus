@@ -471,7 +471,7 @@ impl SettingsStore {
     pub fn tick_display(&mut self, dt_s: f32) -> Option<DisplaySettings> {
         let change = self.display.as_mut()?;
         change.remaining_s -= dt_s.max(0.0);
-        if change.remaining_s > 0.0 {
+        if change.remaining_s > 1e-3 {
             return None;
         }
         self.display.take().map(|c| c.previous)
