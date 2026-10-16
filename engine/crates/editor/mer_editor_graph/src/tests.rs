@@ -439,3 +439,131 @@ fn files_round_trip_through_the_adapter() {
     s.docs.mark_saved(ASSET);
     assert!(!s.docs.is_dirty(ASSET));
 }
+
+/// Random edit sequences on random graphs: undoing every step gives back the original bytes,
+/// and redoing every step gives back the edited bytes. Edits that are refused change nothing.
+#[test]
+fn random_edit_sequences_undo_to_the_original_bytes() {
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            if n == 0 {
+                0
+            } else {
+                (self.0 % n as u64) as usize
+            }
+        }
+        fn float(&mut self) -> f32 {
+            self.below(4001) as f32 * 0.5 - 1000.0
+        }
+    }
+    let kinds = [
+        "math.constant",
+        "math.int",
+        "math.vector",
+        "math.add",
+        "math.length",
+        "math.split",
+    ];
+    let pins = [
+        "value", "a", "b", "v", "sum", "length", "x", "result", "vector",
+    ];
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let mut total = 0;
+    for case in 0..250 {
+        let mut s = Session::new();
+        // A random starting graph, built before any transaction.
+        let mut start = s.graph().doc;
+        for at in 0..rng.below(6) {
+            start.nodes.push(
+                DocNode::new(
+                    NodeId(100 + at as u64),
+                    kinds[rng.below(kinds.len())],
+                    [rng.float(), rng.float()],
+                )
+                .with_params(Value::Unit),
+            );
+        }
+        start.nodes.retain(|n| n.kind != "math.constant");
+        s.docs.insert(ASSET, &start);
+        let original = s.bytes();
+        let mut steps = 0;
+        for _ in 0..12 {
+            let doc = s.graph().doc;
+            let any = |rng: &mut Rng| doc.nodes.get(rng.below(doc.nodes.len())).map(|n| n.id.0);
+            let args = match rng.below(8) {
+                0 | 1 => Some(("graph.add_node", json!({"kind": kinds[rng.below(kinds.len())], "pos": [rng.float(), rng.float()]}))),
+                2 => any(&mut rng).map(|id| ("graph.remove", json!({"nodes": [id]}))),
+                3 | 4 => match (any(&mut rng), any(&mut rng)) {
+                    (Some(a), Some(b)) => Some(("graph.link", json!({"from": a, "from_pin": pins[rng.below(pins.len())], "to": b, "to_pin": pins[rng.below(pins.len())]}))),
+                    _ => None,
+                },
+                5 => any(&mut rng).map(|id| ("graph.move", json!({"node": id, "pos": [rng.float(), rng.float()]}))),
+                6 => any(&mut rng).map(|id| ("graph.set_value", json!({"node": id, "path": "/comment", "value": format!("note {}", rng.below(5))}))),
+                _ => Some(("graph.comment", json!({"text": "box", "rect": [rng.float(), rng.float(), 200.0, 100.0]}))),
+            };
+            let Some((id, args)) = args else { continue };
+            let before = s.bytes();
+            match s.run(id, args) {
+                Ok(invoked) if invoked.tx.is_some() => steps += 1,
+                Ok(_) => {}
+                Err(_) => assert_eq!(
+                    s.bytes(),
+                    before,
+                    "case {case}: a refused {id} changed nothing"
+                ),
+            }
+        }
+        total += steps;
+        let edited = s.bytes();
+        let mut undone = 0;
+        while s
+            .run("edit.undo", json!({}))
+            .is_ok_and(|i| i.undone.is_some())
+        {
+            undone += 1;
+            assert!(undone <= steps, "case {case}: more undo steps than edits");
+        }
+        assert_eq!(
+            s.bytes(),
+            original,
+            "case {case}: undo-all gives back the original bytes"
+        );
+        while s
+            .run("edit.redo", json!({}))
+            .is_ok_and(|i| i.undone.is_some())
+        {}
+        assert_eq!(
+            s.bytes(),
+            edited,
+            "case {case}: redo-all gives back the edited bytes"
+        );
+    }
+    assert!(total > 1000, "the sequences made {total} edits");
+}
+
+/// `graph.diff` compares the open graph with its file, or two graph files.
+#[test]
+fn graph_diff_reports_changes_since_saved() {
+    let mut s = Session::new();
+    let none = s.ok("graph.diff", json!({}));
+    assert_eq!(none["summary"], "no changes");
+    let a = s.add("math.constant", [0.0, 0.0]);
+    let out = s.output();
+    s.link(a, "value", out, "result");
+    let result = s.ok("graph.diff", json!({}));
+    assert_eq!(result["added"].as_array().unwrap().len(), 1);
+    assert_eq!(result["links_added"].as_array().unwrap().len(), 1);
+    assert!(result["summary"]
+        .as_str()
+        .unwrap()
+        .contains("1 nodes added"));
+    let other = "content/graphs/other.mtestgraph";
+    s.docs.insert(other, &math::MathAdapter::new().starter());
+    let between = s.ok("graph.diff", json!({"asset_a": other, "asset_b": ASSET}));
+    assert!(between["summary"].as_str().unwrap().contains("nodes added"));
+    assert!(s.run("graph.diff", json!({"asset_a": other})).is_err());
+}

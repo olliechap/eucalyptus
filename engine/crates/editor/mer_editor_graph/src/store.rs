@@ -166,10 +166,20 @@ impl GraphDocs {
         self.open.borrow_mut().remove(asset);
     }
 
-    /// True for a target this store holds: an asset that is a graph file.
+    /// True for a target this store holds: an asset that is a graph file, or its saved
+    /// version ([`saved_target_id`]).
     pub fn handles(target: &TxTarget) -> bool {
-        matches!(target, TxTarget::Asset { id } if crate::registry::is_graph_path(id))
+        matches!(target, TxTarget::Asset { id }
+            if crate::registry::is_graph_path(id.strip_prefix(SAVED).unwrap_or(id)))
     }
+}
+
+const SAVED: &str = "saved:";
+
+/// The read-only target id of a graph's saved version: what its file held at the last load or
+/// save.
+pub fn saved_target_id(asset: &str) -> String {
+    format!("{SAVED}{asset}")
 }
 
 impl TxStore for GraphDocs {
@@ -177,6 +187,13 @@ impl TxStore for GraphDocs {
         let TxTarget::Asset { id } = target else {
             return Err(EditorError::Store(format!("{target} is not a graph")));
         };
+        if let Some(asset) = id.strip_prefix(SAVED) {
+            self.load(asset)
+                .map_err(|e| EditorError::Store(e.to_string()))?;
+            return self
+                .saved(asset)
+                .ok_or_else(|| EditorError::Store(format!("{asset} is not open")));
+        }
         self.value(id)
             .map_err(|e| EditorError::Store(e.to_string()))
     }
@@ -185,6 +202,11 @@ impl TxStore for GraphDocs {
         let TxTarget::Asset { id } = target else {
             return Err(EditorError::Store(format!("{target} is not a graph")));
         };
+        if id.starts_with(SAVED) {
+            return Err(EditorError::Store(format!(
+                "{id} is a saved version and cannot change"
+            )));
+        }
         GraphDoc::from_value(&value).map_err(|e| EditorError::Store(e.to_string()))?;
         let generation = self.bump();
         let mut open = self.open.borrow_mut();

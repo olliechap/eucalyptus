@@ -5,8 +5,9 @@
 use std::collections::BTreeMap;
 
 use egui::{Align2, Color32, Pos2, Shape, Stroke};
-use mer_editor_graph::geometry::{node_shape, Rect2};
+use mer_editor_graph::geometry::{node_shape, value_text, Rect2};
 use mer_editor_graph::{Graph, Link, NodeId, PinDir};
+use mer_reflect::PatchOp;
 
 use crate::theme::{self, size, Palette};
 
@@ -42,57 +43,63 @@ pub struct Overlay {
     pub links: Vec<(Link, Tint)>,
     pub ghosts: Vec<Ghost>,
     pub ghost_links: Vec<GhostLink>,
+    /// Each changed node's field changes, one line each: `params/alpha: 0.3 → 0.6`.
+    pub changes: BTreeMap<NodeId, Vec<String>>,
 }
 
 impl Overlay {
-    /// Compares `before` and `after` by node id and link ends.
+    /// Compares `before` and `after` by node id and link ends ([`mer_editor_graph::diff`]).
     pub fn between(before: &Graph, after: &Graph) -> Self {
+        let d = mer_editor_graph::diff(&before.doc, &after.doc);
         let mut overlay = Overlay::default();
-        for node in &after.doc.nodes {
-            match before.doc.node(node.id) {
-                None => {
-                    overlay.nodes.insert(node.id, Tint::Added);
-                }
-                Some(old) if old == node => {}
-                Some(old) => {
-                    let mut moved = old.clone();
-                    moved.pos = node.pos;
-                    let tint = if &moved == node {
-                        Tint::Moved
-                    } else {
-                        Tint::Changed
-                    };
-                    overlay.nodes.insert(node.id, tint);
-                }
-            }
+        for node in &d.added {
+            overlay.nodes.insert(node.id, Tint::Added);
         }
-        for node in &before.doc.nodes {
-            if after.doc.node(node.id).is_none() {
-                overlay.ghosts.push(Ghost {
-                    rect: node_shape(before, node).rect,
-                    title: before.title(node),
-                    graph: node.graph.clone(),
-                });
-            }
+        for moved in &d.moved {
+            overlay.nodes.insert(moved.id, Tint::Moved);
         }
-        for link in &after.doc.links {
-            match before
-                .doc
-                .links
+        for change in &d.changed {
+            overlay.nodes.insert(change.id, Tint::Changed);
+            let old = before.doc.node(change.id).map(|n| n.to_value());
+            let lines = change
+                .patch
+                .ops
                 .iter()
-                .find(|old| old.matches(&link.link()))
-            {
-                None => overlay.links.push((link.link(), Tint::Added)),
-                Some(old) if old.params != link.params => {
-                    overlay.links.push((link.link(), Tint::Changed))
-                }
-                Some(_) => {}
-            }
+                .map(|op| {
+                    let path = op.path().to_string();
+                    let was = old
+                        .as_ref()
+                        .and_then(|v| op.path().get(v))
+                        .map_or("nothing".into(), shown);
+                    match op {
+                        PatchOp::Set { value, .. } | PatchOp::Replace { value, .. } => {
+                            format!("{}: {was} → {}", &path[1..], shown(value))
+                        }
+                        PatchOp::Insert { value, .. } => {
+                            format!("{}: added {}", &path[1..], shown(value))
+                        }
+                        PatchOp::Remove { index, .. } => {
+                            format!("{}: removed item {index}", &path[1..])
+                        }
+                    }
+                })
+                .collect();
+            overlay.changes.insert(change.id, lines);
         }
-        for link in &before.doc.links {
-            if after.doc.link_index(&link.link()).is_some() {
-                continue;
-            }
+        for node in &d.removed {
+            overlay.ghosts.push(Ghost {
+                rect: node_shape(before, node).rect,
+                title: before.title(node),
+                graph: node.graph.clone(),
+            });
+        }
+        for link in &d.links_added {
+            overlay.links.push((link.link(), Tint::Added));
+        }
+        for change in &d.links_changed {
+            overlay.links.push((change.link.clone(), Tint::Changed));
+        }
+        for link in &d.links_removed {
             let (Some(a), Some(b)) = (before.doc.node(link.from), before.doc.node(link.to)) else {
                 continue;
             };
@@ -139,6 +146,16 @@ impl Overlay {
             && self.links.is_empty()
             && self.ghosts.is_empty()
             && self.ghost_links.is_empty()
+    }
+}
+
+/// A value for a change line; empty text reads as `empty`.
+fn shown(value: &mer_reflect::Value) -> String {
+    let text = value_text(value);
+    if text.is_empty() {
+        "empty".into()
+    } else {
+        text
     }
 }
 
@@ -233,5 +250,9 @@ mod tests {
             Some(Tint::Added)
         );
         assert_eq!(overlay.counts(), (2, 2, 1));
+        assert_eq!(
+            overlay.changes[&NodeId(2)],
+            vec!["comment: empty → two".to_string()]
+        );
     }
 }

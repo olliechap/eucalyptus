@@ -18,6 +18,7 @@
 
 pub mod clipboard;
 pub mod commands;
+pub mod diff;
 pub mod doc;
 pub mod editor_section;
 pub mod geometry;
@@ -30,12 +31,13 @@ mod store;
 mod types;
 
 pub use commands::{graph_document, graph_target, EditOp, GraphEdit, GraphPlugin};
+pub use diff::{apply, diff, GraphDiff};
 pub use doc::{DocComment, DocLink, DocNode, GraphDoc, Subgraph, REROUTE, TOP};
 pub use model::{
     rebase, reroute_desc, CompatCache, Graph, GraphDomainAdapter, GraphModel, NodeView,
 };
 pub use registry::{adapter_for, adapter_for_file, is_graph_path, register_domain, registered};
-pub use store::GraphDocs;
+pub use store::{saved_target_id, GraphDocs};
 pub use types::{
     Compat, GraphDiagnostic, GraphDomain, GraphError, GraphStyle, Link, NodeDesc, NodeFlags,
     NodeId, NodeKindId, NodePins, PinDesc, PinDir, PinName, PinRef, PinShape, PinType, PreviewKind,

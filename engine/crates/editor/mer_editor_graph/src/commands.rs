@@ -292,6 +292,70 @@ impl CommandSpec for DescribeGraph {
     }
 }
 
+/// `graph.diff`: how one graph differs from another, or from its saved file.
+pub struct DiffGraphs {
+    /// The graph before; for one asset, its saved file.
+    pub before: String,
+    pub after: String,
+}
+
+impl EditorCommand for DiffGraphs {
+    fn id(&self) -> &'static str {
+        Self::ID
+    }
+    fn label(&self) -> String {
+        format!("Compare {} with {}", self.after, self.before)
+    }
+    fn required_permission(&self) -> Permission {
+        Permission::AssetRead
+    }
+    fn execute(&self, ctx: &mut CommandCtx<'_>) -> Result<Undo, CommandError> {
+        let before = GraphDoc::from_value(&ctx.read(&TxTarget::Asset {
+            id: self.before.clone(),
+        })?)
+        .map_err(fail)?;
+        let after = load(ctx, &self.after)?.doc;
+        ctx.set_result(crate::diff::diff(&before, &after).to_json());
+        Ok(Undo::ReadOnly)
+    }
+}
+
+impl CommandSpec for DiffGraphs {
+    const ID: &'static str = "graph.diff";
+    fn info() -> CommandInfo {
+        CommandInfo::new(
+            Self::ID,
+            "Compare graphs",
+            "How a graph differs from another, by node id: nodes added, removed, moved and changed (as patches), links and comment boxes. Pass asset_a and asset_b, or asset alone to compare the open graph with its saved file.",
+        )
+        .args(json!({
+            "type": "object",
+            "properties": {
+                "asset": asset_schema(),
+                "asset_a": {"type": "string", "description": "The graph before, a project path."},
+                "asset_b": {"type": "string", "description": "The graph after, a project path."}
+            },
+            "additionalProperties": false
+        }))
+        .undo(Undo::ReadOnly)
+        .permission(Permission::AssetRead)
+    }
+    fn from_args(args: &Json) -> Result<Self, CommandError> {
+        let text = |name: &str| args.get(name).and_then(Json::as_str).map(str::to_string);
+        match (text("asset_a"), text("asset_b"), text("asset")) {
+            (Some(before), Some(after), _) => Ok(Self { before, after }),
+            (Some(_), None, _) | (None, Some(_), _) => {
+                Err(arg_err("asset_a and asset_b go together"))
+            }
+            (None, None, Some(asset)) => Ok(Self {
+                before: crate::store::saved_target_id(&asset),
+                after: asset,
+            }),
+            (None, None, None) => Err(arg_err("asset, or asset_a and asset_b, is required")),
+        }
+    }
+}
+
 /// `graph.catalogue`: a domain's node kinds.
 pub struct Catalogue {
     pub domain: String,
@@ -1099,7 +1163,8 @@ impl EditorPlugin for GraphPlugin {
             .command::<SetValue>()
             .command::<MoveNodes>()
             .command::<CommentBox>()
-            .command::<PasteNodes>();
+            .command::<PasteNodes>()
+            .command::<DiffGraphs>();
     }
 }
 

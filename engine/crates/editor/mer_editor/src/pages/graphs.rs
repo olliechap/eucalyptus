@@ -853,6 +853,13 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
     let diagnostics = cache.diagnostics.clone();
     let selection: Vec<NodeId> = view.selection.iter().copied().collect();
     let selected_link = view.selected_link.clone();
+    let changes = studio
+        .graphs
+        .overlay
+        .as_ref()
+        .filter(|(known, _, _)| *known == asset)
+        .map(|(_, _, overlay)| overlay.changes.clone())
+        .unwrap_or_default();
     if crate::pages::detail_header(ui, "Preview and details", &graph.subgraph_title(&subgraph)) {
         studio.graphs.detail_hidden = true;
         return;
@@ -866,7 +873,17 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
         .show(ui, |ui| match (selection.as_slice(), &selected_link) {
             ([id], _) => {
                 if let Some(node) = graph.doc.node(*id) {
-                    node_details(ui, &graph, node, &diagnostics, &asset, &mut edits, &p);
+                    let changes = changes.get(id).map(Vec::as_slice);
+                    node_details(
+                        ui,
+                        &graph,
+                        node,
+                        &diagnostics,
+                        changes,
+                        &asset,
+                        &mut edits,
+                        &p,
+                    );
                 } else if let Some(comment) = graph.doc.comments.iter().find(|c| c.id == *id) {
                     widgets::section(ui, "Comment");
                     let mut text = comment.text.clone();
@@ -985,6 +1002,7 @@ fn node_details(
     graph: &mer_editor_graph::Graph,
     node: &mer_editor_graph::DocNode,
     diagnostics: &[GraphDiagnostic],
+    changes: Option<&[String]>,
     asset: &str,
     edits: &mut Vec<GraphEdit>,
     p: &Palette,
@@ -1003,6 +1021,13 @@ fn node_details(
         .iter()
         .filter(|d| d.node == Some(node.id))
         .collect();
+    if let Some(changes) = changes.filter(|c| !c.is_empty()) {
+        ui.add_space(10.0);
+        widgets::section(ui, "Changed since saved");
+        for line in changes {
+            widgets::text(ui, line, size::SMALL, p.review);
+        }
+    }
     if !mine.is_empty() {
         ui.add_space(8.0);
         for diagnostic in mine {
