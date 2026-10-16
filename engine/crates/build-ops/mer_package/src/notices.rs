@@ -228,7 +228,8 @@ fn count(n: usize, one: &str, many: &str) -> String {
 /// with no source are first-party. Licence texts come from `licence_texts/<name>-<version>.txt`
 /// or `licence_texts/<name>.txt` when present, else the crate's `license-file`, else every
 /// `LICENSE*`, `LICENCE*`, `COPYING*`, `COPYRIGHT*`, `NOTICE*` and `UNLICENSE*` file beside
-/// its `Cargo.toml`.
+/// its `Cargo.toml`, else, when the crate ships none, the standard text of each licence its
+/// manifest names, with its authors as the copyright line ([`STANDARD_TEXTS`]).
 pub fn crates_from_metadata(
     metadata_json: &str,
     root_package: &str,
@@ -299,7 +300,7 @@ pub fn crates_from_metadata(
         let text = if first_party {
             None
         } else {
-            licence_text(package, licence_texts)?
+            licence_text(package, licence_texts)?.or_else(|| standard_text(package))
         };
         out.push(CrateNotice {
             name: package.name.clone(),
@@ -386,6 +387,119 @@ fn licence_text(
         }
     }
     Ok((!parts.is_empty()).then(|| parts.join("\n\n") + "\n"))
+}
+
+/// Standard licence texts, without a copyright line, for crates that publish no licence file.
+pub const STANDARD_TEXTS: &[(&str, &str)] = &[
+    ("Apache-2.0", include_str!("../licences/Apache-2.0.txt")),
+    ("BSD-3-Clause", include_str!("../licences/BSD-3-Clause.txt")),
+    ("MIT", include_str!("../licences/MIT.txt")),
+    ("OFL-1.1", include_str!("../licences/OFL-1.1.txt")),
+    (
+        "Ubuntu-font-1.0",
+        include_str!("../licences/Ubuntu-font-1.0.txt"),
+    ),
+    ("Zlib", include_str!("../licences/Zlib.txt")),
+];
+
+/// The standard texts a crate's SPDX expression needs, or `None` when it names a licence this
+/// crate does not hold (an exception, a custom licence). Of an `OR`, the first choice whose
+/// texts are all held is taken; an `AND` needs every part.
+fn standard_text(package: &Package) -> Option<String> {
+    let expression = package.license.as_deref()?;
+    let spaced = expression
+        .replace('(', " ( ")
+        .replace(')', " ) ")
+        .replace('/', " OR ");
+    let tokens: Vec<&str> = spaced.split_whitespace().collect();
+    let mut pos = 0;
+    let mut ids = spdx_or(&tokens, &mut pos)?;
+    if pos != tokens.len() {
+        return None;
+    }
+    ids.dedup();
+    let texts: Vec<String> = ids
+        .iter()
+        .map(|id| {
+            let (_, text) = STANDARD_TEXTS.iter().find(|(known, _)| known == id)?;
+            Some(format!(
+                "== {id} ==\n\n{}",
+                text.trim_end().replace("\r\n", "\n")
+            ))
+        })
+        .collect::<Option<_>>()?;
+    let holders = if package.authors.is_empty() {
+        format!("the {} authors", package.name)
+    } else {
+        package.authors.join(", ")
+    };
+    Some(format!(
+        "{} {} publishes no licence file. Its manifest declares {expression}; the standard \
+         text of each licence that applies follows.\n\nCopyright (c) {holders}\n\n{}\n",
+        package.name,
+        package.version,
+        texts.join("\n\n")
+    ))
+}
+
+/// `a OR b OR ...`: the ids of the first alternative whose texts are all held.
+fn spdx_or<'a>(tokens: &[&'a str], pos: &mut usize) -> Option<Vec<&'a str>> {
+    let mut chosen = None;
+    loop {
+        let alternative = spdx_and(tokens, pos);
+        if chosen.is_none() {
+            chosen = alternative;
+        }
+        if tokens.get(*pos) == Some(&"OR") {
+            *pos += 1;
+        } else {
+            return chosen;
+        }
+    }
+}
+
+/// `a AND b AND ...`: every part's ids, or `None` if any part is not held. Always consumes
+/// the whole term so the caller can carry on after it.
+fn spdx_and<'a>(tokens: &[&'a str], pos: &mut usize) -> Option<Vec<&'a str>> {
+    let mut ids = Some(Vec::new());
+    loop {
+        let part = match tokens.get(*pos) {
+            Some(&"(") => {
+                *pos += 1;
+                let inner = spdx_or(tokens, pos);
+                if tokens.get(*pos) == Some(&")") {
+                    *pos += 1;
+                }
+                inner
+            }
+            Some(&id) if id != ")" && id != "AND" && id != "OR" => {
+                *pos += 1;
+                let id = id.trim_end_matches('+');
+                if tokens.get(*pos) == Some(&"WITH") {
+                    *pos += 2;
+                    None
+                } else {
+                    STANDARD_TEXTS
+                        .iter()
+                        .any(|(known, _)| *known == id)
+                        .then(|| vec![id])
+                }
+            }
+            _ => None,
+        };
+        ids = match (ids, part) {
+            (Some(mut ids), Some(part)) => {
+                ids.extend(part);
+                Some(ids)
+            }
+            _ => None,
+        };
+        if tokens.get(*pos) == Some(&"AND") {
+            *pos += 1;
+        } else {
+            return ids;
+        }
+    }
 }
 
 fn is_licence_name(path: &Path) -> bool {
@@ -619,6 +733,76 @@ pub(crate) mod tests {
             .contains("content sounds/wind.wav has no licence"));
         assert!(crates_from_metadata(&fixture(&dir, true), "alpha", None).is_err());
         assert!(crates_from_metadata("{}", "game", None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_crate_with_no_licence_file_gets_the_standard_texts_of_its_licences() {
+        let dir = temp_dir("standard");
+        let json = fixture(&dir, false).replace(
+            r#""license": null,
+      "license_file": "COPYING.txt""#,
+            r#""license": "MIT OR Apache-2.0", "authors": ["Beta Dev"],
+      "license_file": null"#,
+        );
+        let crates = crates_from_metadata(&json, "game", None).unwrap();
+        let beta = crates.iter().find(|c| c.name == "beta").unwrap();
+        let text = beta.text.as_deref().unwrap();
+        assert!(
+            text.starts_with("beta 0.3.1 publishes no licence file."),
+            "{text}"
+        );
+        assert!(text.contains("Copyright (c) Beta Dev\n"));
+        assert!(text.contains("== MIT ==") && text.contains("Permission is hereby granted"));
+        assert!(
+            !text.contains("== Apache-2.0 =="),
+            "the first held choice of an OR"
+        );
+        Notices::new("game", crates, Vec::new()).unwrap();
+
+        let mixed = json.replace(
+            "MIT OR Apache-2.0\", \"authors\": [\"Beta Dev\"]",
+            "(MIT OR Apache-2.0) AND OFL-1.1\", \"authors\": [\"Beta Dev\"]",
+        );
+        let crates = crates_from_metadata(&mixed, "game", None).unwrap();
+        let text = crates
+            .iter()
+            .find(|c| c.name == "beta")
+            .unwrap()
+            .text
+            .clone()
+            .unwrap();
+        assert!(text.contains("== MIT ==") && text.contains("== OFL-1.1 =="));
+        assert!(
+            !text.contains("== Apache-2.0 =="),
+            "one choice of an OR is enough"
+        );
+        let either = json.replace(
+            "MIT OR Apache-2.0\", \"authors\": [\"Beta Dev\"]",
+            "Unlicense OR MIT\", \"authors\": [\"Beta Dev\"]",
+        );
+        let crates = crates_from_metadata(&either, "game", None).unwrap();
+        let text = crates
+            .iter()
+            .find(|c| c.name == "beta")
+            .unwrap()
+            .text
+            .clone()
+            .unwrap();
+        assert!(text.contains("== MIT ==") && !text.contains("Unlicense =="));
+
+        let custom = json.replace(
+            "MIT OR Apache-2.0\", \"authors\": [\"Beta Dev\"]",
+            "LicenseRef-Beta\", \"authors\": [\"Beta Dev\"]",
+        );
+        let crates = crates_from_metadata(&custom, "game", None).unwrap();
+        assert!(Notices::new("game", crates, Vec::new()).is_err());
+        let exception = json.replace(
+            "MIT OR Apache-2.0\", \"authors\": [\"Beta Dev\"]",
+            "Apache-2.0 WITH LLVM-exception\", \"authors\": [\"Beta Dev\"]",
+        );
+        let crates = crates_from_metadata(&exception, "game", None).unwrap();
+        assert!(Notices::new("game", crates, Vec::new()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

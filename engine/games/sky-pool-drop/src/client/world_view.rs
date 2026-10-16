@@ -14,7 +14,11 @@ use mer_renderer::{
     GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData, Renderer, FLAG_HIDDEN,
 };
 
+use mer_char_render::{CharacterDesc, CharacterId, CharacterMeshId, Characters};
+
+use super::anim::{Animator, Rig};
 use super::figure::{load_figure, srgb, FigurePart, Pose, Tint};
+use crate::clips::{loops, state_for, ClipMap, CrowdClipMap};
 use crate::crowd::Mood;
 use crate::round::{Phase, Round};
 use crate::scene::{Piece, Shape, Surface};
@@ -208,6 +212,23 @@ struct Figure {
     parts: Vec<InstanceId>,
     /// A box standing in for a model that did not load.
     boxed: bool,
+    /// GPU-skinned instead: one character per part, posed by an animator on `rigs[rig]`.
+    skinned: Option<SkinnedFigure>,
+}
+
+struct SkinnedFigure {
+    chars: Vec<CharacterId>,
+    rig: usize,
+    anim: Animator,
+    /// The model's lowest point in the bind pose, lifted to the feet.
+    feet_y: f32,
+}
+
+/// A skinned model loaded once: its rig, parts on the GPU and lowest point.
+struct SkinnedModel {
+    rig: usize,
+    parts: Vec<(CharacterMeshId, MaterialId)>,
+    feet_y: f32,
 }
 
 /// Instances, materials and lights for one session.
@@ -219,6 +240,10 @@ pub struct WorldView {
     troy: Figure,
     troy_parts_capsule: bool,
     crowd: Vec<(Figure, InstanceId)>,
+    characters: Option<Characters>,
+    rigs: Vec<Rig>,
+    troy_clips: ClipMap,
+    crowd_clips: CrowdClipMap,
     sky: Vec<InstanceId>,
     sky_mat: MaterialId,
     pub light: RoundLight,
@@ -240,6 +265,7 @@ impl WorldView {
     pub fn new(
         r: &mut Renderer,
         runtime: SharedRuntime,
+        characters: Option<Characters>,
         s: &Session,
         content: &Path,
     ) -> Result<Self, ViewError> {
@@ -257,9 +283,14 @@ impl WorldView {
             troy: Figure {
                 parts: Vec::new(),
                 boxed: false,
+                skinned: None,
             },
             troy_parts_capsule: false,
             crowd: Vec::new(),
+            characters,
+            rigs: Vec::new(),
+            troy_clips: ClipMap::shipped()?,
+            crowd_clips: CrowdClipMap::shipped()?,
             sky: Vec::new(),
             sky_mat: MaterialId::DEFAULT,
             light: round_light(None),
@@ -551,8 +582,75 @@ impl WorldView {
         Ok(out)
     }
 
+    /// Loads a model for GPU skinning: its rig with `clips`, and each part as a character mesh.
+    fn skinned_model<'a>(
+        &mut self,
+        r: &mut Renderer,
+        path: &Path,
+        tint: Tint,
+        clips: impl IntoIterator<Item = &'a str>,
+    ) -> Result<SkinnedModel, ViewError> {
+        let characters = self.characters.clone().ok_or("no character feature")?;
+        let rig = Rig::load(path, clips)?;
+        let runtime = self.runtime.clone();
+        let (parts, feet_y) = load_figure(path, tint, Pose::Skinned, &runtime).map_err(err)?;
+        let device = r.device().clone();
+        let mut out = Vec::new();
+        for part in parts {
+            let mesh = characters
+                .add_mesh(&device, r.scene_mut(), &part.mesh)
+                .map_err(err)?;
+            let material = self.add_pbr(r, part.name.clone(), part.material.clone())?;
+            out.push((mesh, material));
+        }
+        self.rigs.push(rig);
+        Ok(SkinnedModel {
+            rig: self.rigs.len() - 1,
+            parts: out,
+            feet_y,
+        })
+    }
+
+    /// One posed figure of a skinned model, hidden until placed.
+    fn spawn_skinned(
+        &mut self,
+        r: &mut Renderer,
+        model: &SkinnedModel,
+    ) -> Result<SkinnedFigure, ViewError> {
+        let characters = self.characters.clone().ok_or("no character feature")?;
+        let mut chars = Vec::new();
+        for (mesh, material) in &model.parts {
+            let mut desc = CharacterDesc::new(*mesh, *material, WorldPos::ORIGIN);
+            desc.scale = Vec3::ZERO;
+            chars.push(characters.spawn(r.scene_mut(), desc).map_err(err)?);
+        }
+        Ok(SkinnedFigure {
+            chars,
+            rig: model.rig,
+            anim: Animator::new(&self.rigs[model.rig]),
+            feet_y: model.feet_y,
+        })
+    }
+
     fn build_troy(&mut self, r: &mut Renderer, content: &Path) -> Result<(), ViewError> {
         let path = content.join("meshes/troy/troy_standin.glb");
+        if self.characters.is_some() {
+            let map = self.troy_clips.clone();
+            let clips = map
+                .states
+                .keys()
+                .filter_map(|state| map.clip(state))
+                .chain([PROCEDURAL_STAND_IN]);
+            match self.skinned_model(r, &path, Tint::Troy, clips) {
+                Ok(model) => {
+                    self.troy.skinned = Some(self.spawn_skinned(r, &model)?);
+                    return Ok(());
+                }
+                Err(e) => {
+                    eprintln!("sky-pool-drop: Troy does not animate ({e}); drawing him still")
+                }
+            }
+        }
         let runtime = self.runtime.clone();
         match load_figure(&path, Tint::Troy, Pose::Standing, &runtime) {
             Ok((parts, _)) => {
@@ -598,16 +696,33 @@ impl WorldView {
             "crowd_m_suit",
             "crowd_w_suit",
         ];
-        let mut models: Vec<Option<Vec<(GeometryId, MaterialId)>>> = Vec::new();
+        // Each model is skinned when it can be, else drawn still, else a box.
+        enum Model {
+            Skinned(SkinnedModel),
+            Still(Vec<(GeometryId, MaterialId)>),
+            Boxed,
+        }
+        let clip_names: Vec<String> = self.crowd_clips.clips().map(str::to_string).collect();
+        let mut models = Vec::new();
         for file in FILES {
             let path = content.join(format!("meshes/crowd/{file}.glb"));
+            if self.characters.is_some() {
+                let clips = clip_names.iter().map(String::as_str);
+                match self.skinned_model(r, &path, Tint::Materials, clips) {
+                    Ok(model) => {
+                        models.push(Model::Skinned(model));
+                        continue;
+                    }
+                    Err(e) => eprintln!("sky-pool-drop: {file} does not animate ({e})"),
+                }
+            }
             let runtime = self.runtime.clone();
             models.push(
                 match load_figure(&path, Tint::Materials, Pose::Standing, &runtime) {
-                    Ok((parts, _)) => Some(self.figure_parts(r, &parts)?),
+                    Ok((parts, _)) => Model::Still(self.figure_parts(r, &parts)?),
                     Err(e) => {
                         eprintln!("sky-pool-drop: {file} did not load ({e}); drawing a box");
-                        None
+                        Model::Boxed
                     }
                 },
             );
@@ -615,30 +730,34 @@ impl WorldView {
         // As many figures as the night crowd can hold; hidden until placed.
         let most = (s.tuning.crowd.night_people as usize).max(s.crowd.people.len());
         for i in 0..most {
-            let boxed = models[i % models.len()].is_none();
-            let parts = match &models[i % models.len()] {
-                Some(parts) => parts
-                    .iter()
-                    .map(|(geometry, material)| {
+            let mut figure = Figure {
+                parts: Vec::new(),
+                boxed: false,
+                skinned: None,
+            };
+            match &models[i % models.len()] {
+                Model::Skinned(model) => figure.skinned = Some(self.spawn_skinned(r, model)?),
+                Model::Still(parts) => {
+                    for (geometry, material) in parts {
                         let mut desc = InstanceDesc::new(*geometry, WorldPos::ORIGIN);
                         desc.material = *material;
                         desc.flags |= FLAG_HIDDEN;
-                        r.scene_mut().spawn(desc)
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(err)?,
-                None => {
+                        figure.parts.push(r.scene_mut().spawn(desc).map_err(err)?);
+                    }
+                }
+                Model::Boxed => {
                     let mut desc = InstanceDesc::new(self.cube, WorldPos::ORIGIN);
                     desc.material = self.mat(Mat::Crowd(i as u8));
                     desc.flags |= FLAG_HIDDEN;
-                    vec![r.scene_mut().spawn(desc).map_err(err)?]
+                    figure.boxed = true;
+                    figure.parts.push(r.scene_mut().spawn(desc).map_err(err)?);
                 }
-            };
+            }
             let mut card = InstanceDesc::new(self.cube, WorldPos::ORIGIN);
             card.material = self.mat(Mat::Card);
             card.flags |= FLAG_HIDDEN;
             let card = r.scene_mut().spawn(card).map_err(err)?;
-            self.crowd.push((Figure { parts, boxed }, card));
+            self.crowd.push((figure, card));
         }
         Ok(())
     }
@@ -815,6 +934,16 @@ impl WorldView {
             }
         }
         let hidden = matches!(s.phase, Phase::Landed { .. }) || s.round.is_none();
+        if let Some(fig) = self.troy.skinned.as_mut() {
+            let state = state_for(s.phase, m);
+            let clip = self.troy_clips.clip(state).unwrap_or(PROCEDURAL_STAND_IN);
+            fig.anim
+                .play(&self.rigs[fig.rig], clip, loops(clip), game_time(s), 0.0);
+            let scale = if hidden { Vec3::ZERO } else { Vec3::ONE };
+            let pos = feet.offset(Vec3::new(0.0, -fig.feet_y, 0.0));
+            pose_figure(r, self.characters.as_ref(), fig, pos, rotation, scale);
+            return;
+        }
         let (pos, scale) = if self.troy_parts_capsule {
             let h = if crouched { 1.2 } else { 1.8 };
             (
@@ -840,40 +969,60 @@ impl WorldView {
 
     fn sync_crowd(&mut self, r: &mut Renderer, s: &Session) {
         let show = s.round.is_some();
-        for (i, (figure, card)) in self.crowd.iter().enumerate() {
+        let night = s.round == Some(Round::NightRun);
+        let now = game_time(s);
+        for (i, (figure, card)) in self.crowd.iter_mut().enumerate() {
             let person = s.crowd.people.get(i).filter(|_| show);
             let Some(p) = person else {
-                for id in figure.parts.iter().chain(std::iter::once(card)) {
+                for id in figure.parts.iter().chain(std::iter::once(&*card)) {
                     let _ = r.scene_mut().set_flags(*id, FLAG_HIDDEN);
+                }
+                if let Some(fig) = figure.skinned.as_mut() {
+                    let rig = &self.rigs[fig.rig];
+                    fig.anim.play(rig, "", false, now, 0.0);
+                    pose_figure(
+                        r,
+                        self.characters.as_ref(),
+                        fig,
+                        WorldPos::ORIGIN,
+                        Quat::IDENTITY,
+                        Vec3::ZERO,
+                    );
                 }
                 continue;
             };
             let rot = Quat::from_axis_angle(Vec3::UP, p.facing_yaw + std::f32::consts::PI);
-            let hop = if p.mood == Mood::Cheering {
-                ((s.tick as f32 * 0.25 + i as f32).sin().abs()) * 0.12
+            if let Some(fig) = figure.skinned.as_mut() {
+                let clip = self.crowd_clips.clip(p.mood, p.card.is_some(), night, i);
+                let rig = &self.rigs[fig.rig];
+                fig.anim.play(rig, clip, true, now, i as f32 * 0.37);
+                let pos = p.position.offset(Vec3::new(0.0, -fig.feet_y, 0.0));
+                pose_figure(r, self.characters.as_ref(), fig, pos, rot, Vec3::ONE);
             } else {
-                0.0
-            };
-            let pos = p.position.offset(Vec3::new(0.0, hop, 0.0));
-            for id in &figure.parts {
-                let scale = if figure.boxed {
-                    Vec3::new(0.5, 1.7, 0.35)
+                let hop = if p.mood == Mood::Cheering {
+                    ((s.tick as f32 * 0.25 + i as f32).sin().abs()) * 0.12
                 } else {
-                    Vec3::ONE
+                    0.0
                 };
-                let at = if figure.boxed {
-                    pos.offset(Vec3::new(0.0, 0.85, 0.0))
-                } else {
-                    pos
-                };
-                let _ = r.scene_mut().set_transform(*id, at, rot, scale);
-                let _ = r.scene_mut().set_flags(*id, mer_renderer::FLAG_CAST_SHADOW);
+                let pos = p.position.offset(Vec3::new(0.0, hop, 0.0));
+                for id in &figure.parts {
+                    let (at, scale) = if figure.boxed {
+                        (
+                            pos.offset(Vec3::new(0.0, 0.85, 0.0)),
+                            Vec3::new(0.5, 1.7, 0.35),
+                        )
+                    } else {
+                        (pos, Vec3::ONE)
+                    };
+                    let _ = r.scene_mut().set_transform(*id, at, rot, scale);
+                    let _ = r.scene_mut().set_flags(*id, mer_renderer::FLAG_CAST_SHADOW);
+                }
             }
             // A judge holds a card over their head after a landing.
             match p.card {
                 Some(_) => {
                     let fwd = rot.rotate(Vec3::new(0.0, 0.0, 1.0));
-                    let at = pos.offset(Vec3::new(0.0, 2.15, 0.0) + fwd * 0.1);
+                    let at = p.position.offset(Vec3::new(0.0, 2.15, 0.0) + fwd * 0.1);
                     let _ =
                         r.scene_mut()
                             .set_transform(*card, at, rot, Vec3::new(0.45, 0.35, 0.03));
@@ -884,6 +1033,33 @@ impl WorldView {
                 }
             }
         }
+    }
+}
+
+/// Troy's procedural states (the ladder climb and the hang) hold this clip until they are
+/// posed by code: his hands forward on a rail reads as holding the rungs.
+const PROCEDURAL_STAND_IN: &str = "Idle_Rail_Loop";
+
+/// Game time for animation, from the session's fixed ticks.
+fn game_time(s: &Session) -> f64 {
+    s.tick as f64 * f64::from(s.dt)
+}
+
+/// Uploads a skinned figure's pose and places each of its parts.
+fn pose_figure(
+    r: &mut Renderer,
+    characters: Option<&Characters>,
+    fig: &SkinnedFigure,
+    pos: WorldPos,
+    rotation: Quat,
+    scale: Vec3,
+) {
+    let Some(characters) = characters else {
+        return;
+    };
+    for id in &fig.chars {
+        let _ = characters.set_pose_rows(r.scene_mut(), *id, &fig.anim.rows);
+        let _ = characters.set_transform(r.scene_mut(), *id, pos, rotation, scale);
     }
 }
 

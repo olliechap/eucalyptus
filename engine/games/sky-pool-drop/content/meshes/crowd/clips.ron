@@ -1,0 +1,11 @@
+// What the crowd plays, by mood, from each crowd model's own clips (all eight share the same
+// 15 clip names; content/CREDITS.md lists them). People pick from a list by their index, so a
+// crowd does not move in step. `card` is a judge holding up a score.
+(
+    idle: ["Idle", "Talk", "Fold_Arms", "Idle_Neutral", "Phone"],
+    night_idle: ["Dance", "Talk", "Idle", "Dance", "Fold_Arms"],
+    walking: ["Walk"],
+    watching: ["Idle_Neutral", "Point", "Fold_Arms"],
+    cheering: ["Cheer", "Yes", "Cheer"],
+    card: ["Cheer"],
+)
