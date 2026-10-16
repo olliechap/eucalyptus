@@ -74,6 +74,7 @@
             default: 2,
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -109,6 +110,7 @@
             default: 0.01,
             scope: Project,
             phase: 2,
+            live: true,
             spec: "Goldens",
         ),
         (
@@ -120,6 +122,7 @@
             default: 0.1,
             scope: Project,
             phase: 2,
+            live: true,
             spec: "Goldens",
         ),
         (
@@ -467,6 +470,7 @@
             unit: "lines",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Findings",
         ),
         (

@@ -5,6 +5,9 @@
 //! - [`runner`]: [`GateRunner`] runs them as processes and writes a [`GateReport`].
 //! - [`finding`]: every failure becomes a [`Finding`], deduplicated by signature, with a
 //!   repro command that [`repro::repro`] reruns (`cargo run -p xtask -- repro F-2026-0001`).
+//! - [`image`]: PNG images and [`flip`], a FLIP-like perceptual difference with a heatmap.
+//! - [`golden`]: [`GoldenStore`]: approved goldens under `goldens/` (a protected path) and
+//!   the proposals that change them, approved only by a person through the task board.
 //! - [`VerifyError`]: every failure, as a value.
 //!
 //! The `mer-verify` binary is the command line over all of it (`mer-verify help`).
@@ -18,7 +21,9 @@
 mod error;
 pub mod finding;
 pub mod gate;
+pub mod golden;
 pub mod graph;
+pub mod image;
 pub mod report;
 pub mod repro;
 pub mod runner;
@@ -28,7 +33,12 @@ pub mod suite;
 pub use error::VerifyError;
 pub use finding::{Finding, FindingDraft, FindingKind, FindingStore, Severity};
 pub use gate::{Gate, GateId, GateKind, GateRegistry, GateRun, PathSet, Trigger};
+pub use golden::{
+    Artefact, Comparator, Comparison, FsGoldenStore, GoldenEntry, GoldenKey, GoldenStore,
+    Principal, Proposal, TaskBoard,
+};
 pub use graph::CrateGraph;
+pub use image::{flip, FlipResult, Image, Rect};
 pub use report::{BuildRef, GateOutcome, GateReport, GateResult, Verdict};
 pub use runner::GateRunner;
 pub use settings::VerifySettings;

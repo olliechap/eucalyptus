@@ -490,13 +490,25 @@ impl Renderer {
         Ok(self.device.read_texture(texture, 0, 0)?)
     }
 
-    /// Renders one frame of `views` and reads `capture`'s output back.
+    /// Renders one frame of `views` at time 0 and reads `capture`'s output back.
     pub fn render_and_capture(
         &mut self,
         views: &[View],
         capture: ViewId,
     ) -> Result<TextureData, RenderError> {
-        self.render(&FrameInput { views, time: 0.0 })?;
+        self.render_and_capture_at(views, capture, 0.0)
+    }
+
+    /// Renders one frame of `views` at `time` seconds (what features see as the frame time,
+    /// for animated materials and effects) and reads `capture`'s output back. Golden shots use
+    /// it to capture a fixed moment.
+    pub fn render_and_capture_at(
+        &mut self,
+        views: &[View],
+        capture: ViewId,
+        time: f32,
+    ) -> Result<TextureData, RenderError> {
+        self.render(&FrameInput { views, time })?;
         self.capture(capture)
     }
 

@@ -8,8 +8,9 @@ use std::process::ExitCode;
 use mer_verify::finding::FindingStatus;
 use mer_verify::suite::changed_paths;
 use mer_verify::{
-    BuildRef, ChangedPath, FindingStore, GateRegistry, GateReport, GateRunner, ImpactHints,
-    TestSuite, Trigger, Verdict, VerifyError, VerifySettings,
+    Artefact, BuildRef, ChangedPath, Comparator, FindingStore, FsGoldenStore, GateRegistry,
+    GateReport, GateRunner, GoldenKey, GoldenStore, Image, ImpactHints, Principal, TestSuite,
+    Trigger, Verdict, VerifyError, VerifySettings,
 };
 
 const USAGE: &str = "usage: mer-verify <command> [options]
@@ -20,6 +21,14 @@ commands:
   run     the same options; run the suite, write the report and exit 1 if it fails
   findings [--open]   list findings, newest last
   repro ID            rerun the command finding ID carries (exit 1 if it fails again)
+  golden proposals            list golden proposals and where they stand
+  golden propose KEY --image PNG --task T [--by NAME]
+          store PNG as a proposal for KEY on task T; the golden changes only when a person
+          approves it in the studio after marking T done
+  golden compare KEY --image PNG
+          compare PNG with KEY's approved golden (exit 1 when it fails); writes the heatmap
+          beside PNG
+          KEY is --test T --variant V --platform P [--gpu CLASS] --config C
   schema  print the gate report's JSON Schema
   help    this text
 
@@ -197,6 +206,7 @@ fn run(args: Args) -> Result<ExitCode, VerifyError> {
                 Ok(ExitCode::SUCCESS)
             }
         }
+        "golden" => golden(&args, &root),
         "schema" => {
             println!(
                 "{}",
@@ -210,6 +220,105 @@ fn run(args: Args) -> Result<ExitCode, VerifyError> {
         }
         other => {
             eprintln!("unknown command {other}\n{USAGE}");
+            Ok(ExitCode::from(2))
+        }
+    }
+}
+
+/// The value after `--name` in the command's own arguments.
+fn option<'a>(rest: &'a [String], name: &str) -> Option<&'a str> {
+    rest.iter()
+        .position(|arg| arg == name)
+        .and_then(|i| rest.get(i + 1))
+        .map(String::as_str)
+}
+
+fn golden(args: &Args, root: &Path) -> Result<ExitCode, VerifyError> {
+    use mer_verify::golden::NoTasksDone;
+    let rest = &args.rest;
+    let settings = VerifySettings::load(root);
+    // The command line never approves, so it needs no task board.
+    let store = FsGoldenStore::new(root, NoTasksDone).with_settings(settings);
+    let key = || -> Result<GoldenKey, VerifyError> {
+        let need = |name: &str| {
+            option(rest, name)
+                .map(str::to_string)
+                .ok_or_else(|| VerifyError::Golden(format!("{name} is required")))
+        };
+        let key = GoldenKey {
+            test: need("--test")?,
+            variant: need("--variant")?,
+            platform: need("--platform")?,
+            gpu_class: option(rest, "--gpu").map(str::to_string),
+            build_config: need("--config")?,
+        };
+        key.validate()?;
+        Ok(key)
+    };
+    let image = || -> Result<(PathBuf, Image), VerifyError> {
+        let path = PathBuf::from(
+            option(rest, "--image")
+                .ok_or_else(|| VerifyError::Golden("--image is required".into()))?,
+        );
+        let image = Image::load_png(&path)?;
+        Ok((path, image))
+    };
+    match rest.first().map(String::as_str) {
+        Some("proposals") => {
+            for proposal in store.proposals()? {
+                println!(
+                    "{} {} task {} by {} {:?}",
+                    proposal.id,
+                    proposal.key.label(),
+                    proposal.task,
+                    proposal.proposed_by.name(),
+                    proposal.status
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("propose") => {
+            let key = key()?;
+            let (_, image) = image()?;
+            let task = option(rest, "--task")
+                .ok_or_else(|| VerifyError::Golden("--task is required".into()))?;
+            let by = Principal::Agent(option(rest, "--by").unwrap_or("mer-verify").to_string());
+            let id = store.propose(&key, &Artefact::Image(image), &by, task)?;
+            println!(
+                "{id}: proposed for {} on task {task}; {}",
+                key.label(),
+                store.proposal_dir(&id)?.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("compare") => {
+            let key = key()?;
+            let (path, image) = image()?;
+            let actual = Artefact::Image(image);
+            let comparison =
+                store.compare(&key, &actual, &Comparator::image(&settings, Vec::new()))?;
+            if let Some(heatmap) = &comparison.heatmap {
+                let out = path.with_extension("heatmap.png");
+                heatmap.save_png(&out)?;
+                println!("heatmap: {}", out.display());
+            }
+            println!(
+                "{}: {}",
+                if comparison.passed {
+                    "passed"
+                } else {
+                    "failed"
+                },
+                comparison.detail
+            );
+            Ok(if comparison.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        _ => {
+            eprintln!("golden needs proposals, propose or compare\n{USAGE}");
             Ok(ExitCode::from(2))
         }
     }

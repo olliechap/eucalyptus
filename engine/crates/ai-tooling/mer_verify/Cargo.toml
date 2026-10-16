@@ -12,6 +12,7 @@ path = "src/bin/mer-verify.rs"
 
 [dependencies]
 mer_agent_surface = { workspace = true }
+mer_asset_pipeline = { workspace = true }
 mer_knowledge = { workspace = true }
 mer_reflect = { workspace = true }
 blake3 = { workspace = true }
@@ -22,6 +23,8 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 mer_math = { workspace = true }
+mer_renderer = { workspace = true }
+mer_rhi = { workspace = true }
 mer_verify_harness = { workspace = true }
 
 [lints.rust]
