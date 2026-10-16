@@ -136,6 +136,7 @@ fn hero(ui: &mut Ui, studio: &mut Studio) {
             );
             if std::mem::take(&mut state.focus) {
                 edit.request_focus();
+                edit.scroll_to_me(Some(Align::Center));
             }
             if edit.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
                 submit = true;

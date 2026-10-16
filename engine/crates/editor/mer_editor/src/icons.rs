@@ -51,11 +51,8 @@ pub enum Icon {
     Lock,
     #[allow(dead_code)]
     Pause,
-    #[allow(dead_code)]
     Stop,
-    #[allow(dead_code)]
     Map,
-    #[allow(dead_code)]
     Flag,
 }
 
