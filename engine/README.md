@@ -71,7 +71,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_weather` | L3 | A wind field that rises with height, with seeded gusts |
 | `mer_nav` | L3 | An offline navmesh bake from 3D triangles, saved `.mnav` files, nearest point, funnel paths, random points |
 | `mer_behavior` | L3 | A crowd score with response curves (no combat) |
-| `mer_ui` | L4 | A retained widget tree with flex and grid layout (taffy), shaped text in a glyph atlas (swash), menu and HUD widgets, signals for data binding, controller focus navigation, a screen stack; outputs a draw list |
+| `mer_ui` | L4 | A retained widget tree with flex and grid layout (taffy), shaped text in a glyph atlas (swash), menu and HUD widgets, signals for data binding, controller focus navigation, a screen stack, HUD prompts, meters, toasts, subtitles and a compass; a GPU render pass at the renderer's UI point, with a CPU rasteriser as its reference |
 | `mer_settings` | L4 | Player settings: machine and profile documents, presets, display confirm and revert, a GPU-based preset suggestion, the settings menu model, the one-time phase 1 import |
 | `mer_gameplay` | L4 | Pawns and controllers, movement modes (walk, sprint, crouch, slide, jump, vault, climb with stamina, ladder), a third-person camera rig, checkpoints and respawn, checked saves, a greybox traversal harness |
 | `mer_script` | L4 | Visual-script graphs (`.mgraph`) compiled and type-checked to an IR, run on the fixed tick with budgets, host bindings, a wind node, hot reload; gameplay dylib reload |
