@@ -18,6 +18,10 @@ use crate::document::{
 use crate::probe::{recommend, AdapterFacts};
 use crate::SettingsError;
 
+/// The quality preset row (`settings.preset`), declared by this module and defined in
+/// reflection so the studio can preview presets.
+pub const QUALITY_PRESET_KEY: &str = PRESET_KEY;
+
 /// Seconds a new display mode waits for confirmation before it reverts.
 pub const CONFIRM_TIMEOUT_KEY: &str = "settings.confirm_timeout_s";
 /// Boot with safe video (a session flag, never saved).

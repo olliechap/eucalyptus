@@ -97,6 +97,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -109,6 +110,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -135,6 +137,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -150,6 +153,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -163,6 +167,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -176,6 +181,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -189,6 +195,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -202,6 +209,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -215,6 +223,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -232,6 +241,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -246,6 +256,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -495,6 +506,7 @@
             scope: Game,
             player: Profile,
             phase: 1,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -569,6 +581,7 @@
             unit: "s",
             scope: Game,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

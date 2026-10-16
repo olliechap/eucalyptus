@@ -17,6 +17,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -30,6 +31,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
