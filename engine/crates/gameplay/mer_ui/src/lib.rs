@@ -3,21 +3,78 @@
 //! A retained widget tree ([`UiTree`]) with style sheets, flex and grid layout (taffy),
 //! shaped text with a glyph atlas (swash), signals that update only the widgets bound to
 //! them, spatial controller navigation with explicit overrides, pointer input, a screen
-//! stack (HUD, menus, modals) and string tables keyed by [`LocKey`].
+//! stack (HUD, menus, modals), string tables keyed by [`LocKey`] and HUD widgets ([`Prompt`],
+//! [`Meter`], [`Toast`], [`Subtitle`], [`Compass`]).
 //!
-//! A frame produces a [`DrawList`] of boxes, rounded boxes, images, glyph quads with atlas
-//! UVs and clip rectangles. This crate does not depend on the renderer: a render feature
-//! draws the list, and [`Canvas`] rasterises it on the CPU for tests and tools.
+//! A frame produces a [`DrawList`] of boxes, rounded boxes, circles, images, glyph quads with
+//! atlas UVs and clip rectangles. [`UiFeature`] draws it on the GPU at the renderer's `Ui`
+//! insertion point, after post-processing; [`UiRenderer`] draws it into any texture without
+//! the 3D renderer; [`Canvas`] rasterises it on the CPU for tests and tools.
 //!
 //! ```text
 //! signals changed -> bound widgets only -> style -> layout (dirty) -> paint (dirty nodes)
+//!   -> draw list -> UiFrameHandle::submit -> UI feature (GPU) after post
+//! ```
+//!
+//! # Showing the UI in a window
+//!
+//! Each frame the game updates its tree, then hands the frame to the feature through the
+//! [`UiFrameHandle`] it kept. Only changed glyph pages and images are copied and uploaded.
+//!
+//! ```no_run
+//! use mer_math::WorldPos;
+//! use mer_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId};
+//! use mer_ui::{ReactiveCx, ScreenLayer, UiFeature, UiFrameInput, UiRootDesc, UiTree};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let mut renderer = Renderer::headless(RendererDesc::default())?;
+//! let feature = UiFeature::new();
+//! let ui_frame = feature.handle();
+//! renderer.add_feature(Box::new(feature))?;
+//!
+//! let mut ui = UiTree::new(UiRootDesc { width: 1280.0, height: 720.0, scale: 1.0 });
+//! let mut cx = ReactiveCx::new();
+//! let (_, hud) = ui.push_screen(ScreenLayer::Hud);
+//! // Insert widgets under `hud` and bind them to signals here.
+//! # let _ = hud;
+//! // A window's view targets its swapchain image: `.with_target(ViewTarget::Texture(..))`.
+//! let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, 1280, 720);
+//! loop {
+//!     ui.update(&mut cx, &UiFrameInput::default());
+//!     ui_frame.submit(&ui);
+//!     renderer.render(&FrameInput { views: std::slice::from_ref(&view), time: 0.0 })?;
+//! #   break;
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A menu-only screen does not need the 3D renderer. [`UiRenderer::render`] draws the tree
+//! straight into a swapchain image:
+//!
+//! ```no_run
+//! # fn frame(
+//! #     device: &mer_rhi::Device,
+//! #     swapchain: &mut mer_rhi::Swapchain,
+//! #     ui: &mer_ui::UiTree,
+//! # ) -> Result<(), Box<dyn std::error::Error>> {
+//! let mut gpu = mer_ui::UiRenderer::new(device, swapchain.format())?;
+//! if let Some(image) = swapchain.acquire()? {
+//!     gpu.render(ui, image.texture(), Some(mer_ui::Color::BLACK))?;
+//!     swapchain.present(image);
+//! }
+//! # Ok(())
+//! # }
 //! ```
 
 #![forbid(unsafe_code)]
 
 mod bridge;
 mod draw;
+mod feature;
 mod geom;
+mod gpu;
+mod hud;
 mod loc;
 mod raster;
 mod reactive;
@@ -31,7 +88,13 @@ pub use bridge::{
     UI_NAVIGATE, UI_POINT,
 };
 pub use draw::{DrawCmd, DrawList, ImageId, ImageStore, UiImage};
+pub use feature::UiFeature;
 pub use geom::{Color, Dir, Edges, Rect, Size};
+pub use gpu::{UiDraw, UiFrameHandle, UiRenderError, UiRenderStats, UiRenderer, INSTANCE_BYTES};
+pub use hud::{
+    control_label, Compass, CompassMark, Fade, Meter, Prompt, Subtitle, SubtitleSettings, Toast,
+    ToastFeed,
+};
 pub use loc::{LocArg, PseudoLoc, StringTable, Strings, LOCALE_KEY};
 pub use mer_reflect::LocKey;
 pub use raster::Canvas;
@@ -56,6 +119,8 @@ pub use widgets::{
 
 /// The UI scale setting.
 pub const SCALE_KEY: &str = "ui.scale";
+/// The layout debug view setting.
+pub const DEBUG_LAYOUT_KEY: &str = "ui.debug.layout";
 
 /// Errors at the crate boundary.
 #[derive(thiserror::Error, Debug, Clone, PartialEq)]
@@ -83,6 +148,8 @@ pub struct UiSettings {
     pub locale: String,
     /// `ui.scale`, clamped to 0.5..=2.0.
     pub scale: f32,
+    /// `ui.debug.layout`: outline every widget's box.
+    pub debug_layout: bool,
 }
 
 impl Default for UiSettings {
@@ -90,6 +157,7 @@ impl Default for UiSettings {
         Self {
             locale: String::new(),
             scale: 1.0,
+            debug_layout: false,
         }
     }
 }
@@ -106,14 +174,19 @@ impl UiSettings {
         if let Some(v) = get(SCALE_KEY).and_then(|v| v.as_f64()) {
             s.scale = (v as f32).clamp(0.5, 2.0);
         }
+        if let Some(v) = get(DEBUG_LAYOUT_KEY).and_then(|v| v.as_bool()) {
+            s.debug_layout = v;
+        }
         s
     }
 
-    /// Applies the settings to a tree: the scale (times the display's own `display_scale`)
-    /// and the locale. An unknown locale is an error and leaves the locale unchanged.
+    /// Applies the settings to a tree: the scale (times the display's own `display_scale`),
+    /// the layout debug view and the locale. An unknown locale is an error and leaves the
+    /// locale unchanged.
     pub fn apply(&self, ui: &mut UiTree, display_scale: f32) -> Result<(), UiError> {
         let d = ui.desc();
         ui.set_viewport(d.width, d.height, self.scale * display_scale.max(0.1));
+        ui.set_debug_layout(self.debug_layout);
         ui.strings_mut().set_locale(&self.locale)
     }
 }

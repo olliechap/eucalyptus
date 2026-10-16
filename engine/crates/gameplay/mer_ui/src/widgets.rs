@@ -136,19 +136,19 @@ pub struct MeasureCx<'a> {
 impl MeasureCx<'_> {
     /// The size of `text` at the style's font size, wrapped to `max_width`.
     pub fn text_size(&mut self, text: &TextSource, max_width: Option<f32>) -> Size {
+        let size = self.style.font_size * self.scale;
+        self.text_size_px(text, max_width, size)
+    }
+
+    /// The size of `text` at `size_px` pixels, wrapped to `max_width`.
+    pub fn text_size_px(&mut self, text: &TextSource, max_width: Option<f32>, size_px: f32) -> Size {
         let resolved = text.resolve(self.strings);
-        let layout = self.text.layout(
-            &resolved,
-            self.style.font_size * self.scale,
-            max_width,
-            TextAlign::Start,
-        );
+        let layout = self
+            .text
+            .layout(&resolved, size_px, max_width, TextAlign::Start);
         Size {
             w: layout.width.ceil(),
-            h: layout
-                .height
-                .max(self.text.line_height(self.style.font_size * self.scale))
-                .ceil(),
+            h: layout.height.max(self.text.line_height(size_px)).ceil(),
         }
     }
 }
@@ -198,6 +198,19 @@ impl PaintCx<'_> {
         color: Color,
     ) -> f32 {
         let size = self.style.font_size * self.scale;
+        self.text_px(text, area, align, wrap, color, size)
+    }
+
+    /// Draws a resolved string at `size` pixels. Returns the drawn width.
+    pub fn text_px(
+        &mut self,
+        text: &str,
+        area: Rect,
+        align: TextAlign,
+        wrap: bool,
+        color: Color,
+        size: f32,
+    ) -> f32 {
         let max = Some(area.w.max(1.0));
         let layout = self
             .text

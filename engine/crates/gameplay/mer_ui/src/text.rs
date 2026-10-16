@@ -90,6 +90,7 @@ pub struct AtlasPage {
     pub size: u32,
     pub pixels: Vec<u8>,
     shelves: Vec<(u32, u32, u32)>,
+    revision: u64,
 }
 
 impl AtlasPage {
@@ -98,7 +99,14 @@ impl AtlasPage {
             size,
             pixels: vec![0; (size * size) as usize],
             shelves: Vec::new(),
+            revision: 0,
         }
+    }
+
+    /// The atlas revision at which this page's pixels last changed. A renderer uploads the
+    /// page again when it moves.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Finds room for a `w` by `h` box with a one-texel border.
@@ -184,6 +192,7 @@ impl GlyphAtlas {
             page.pixels[at..at + w as usize].copy_from_slice(src);
         }
         self.revision += 1;
+        page.revision = self.revision;
         Some((i as u16, x, y))
     }
 }

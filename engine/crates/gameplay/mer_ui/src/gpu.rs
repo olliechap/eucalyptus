@@ -1,0 +1,976 @@
+//! The UI on the GPU.
+//!
+//! [`UiFrameHandle`] is how a game hands a frame over: the draw list, plus copies of only the
+//! glyph atlas pages and images that changed since the last frame. [`UiRenderer`] draws it with
+//! the RHI as instanced quads, one instance per draw command, in one instance buffer that is
+//! rewritten only when the draw list changes. Shapes are signed-distance boxes and discs with
+//! the same one pixel of anti-aliasing as [`crate::Canvas`], glyphs read the coverage atlas,
+//! images read their own textures, and clip rectangles are tested per pixel in the shader.
+//! Atlas pages and images are uploaded only when they change.
+//!
+//! Colours in the draw list are straight-alpha sRGB. On an sRGB or float target the shader
+//! writes linear values, so the stored colour is the one the UI asked for; on a plain `Unorm`
+//! target it writes the sRGB values as they are, and blending then matches `Canvas` exactly.
+//!
+//! [`crate::UiFeature`] runs a `UiRenderer` inside the renderer. [`UiRenderer::render`] draws a
+//! tree straight into a texture, such as a swapchain image, without the 3D renderer.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use mer_rhi::{
+    BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorAttachment,
+    ColorTarget, CommandEncoder, Device, Format, FormatClass, GraphicsPipelineDesc, PipelineDesc,
+    PipelineHandle, PipelineStatus, RenderPassDesc, RhiError, ShaderLibrary, ShaderStages,
+    Texture, TextureDesc, TextureRegion, TextureUsage, TimestampPool, VertexAttribute,
+    VertexBufferLayout, VertexFormat, VertexStepMode,
+};
+
+use crate::draw::{DrawCmd, DrawList, ImageId, ImageStore, UiImage};
+use crate::geom::{Color, Rect};
+use crate::text::GlyphAtlas;
+use crate::tree::UiTree;
+
+const SHADER: &str = include_str!("ui.wgsl");
+
+/// Bytes per instance: six `vec4<f32>`.
+pub const INSTANCE_BYTES: u64 = 96;
+
+const KIND_RECT: f32 = 0.0;
+const KIND_ROUNDED: f32 = 1.0;
+const KIND_CIRCLE: f32 = 2.0;
+const KIND_GLYPH: f32 = 3.0;
+const KIND_IMAGE: f32 = 4.0;
+
+/// The clip before any `PushClip`: larger than any target.
+const NO_CLIP: Rect = Rect::new(0.0, 0.0, 65_536.0, 65_536.0);
+
+/// Errors from the GPU path.
+#[derive(Debug, thiserror::Error)]
+pub enum UiRenderError {
+    #[error(transparent)]
+    Rhi(#[from] RhiError),
+    #[error("the target texture does not exist")]
+    UnknownTarget,
+    #[error("the target is {target:?} but the UI renderer was made for {pipeline:?}")]
+    FormatMismatch { target: Format, pipeline: Format },
+}
+
+/// What the GPU path did, for tests, overlays and budgets.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UiRenderStats {
+    /// Frames synced from a [`UiFrameHandle`].
+    pub frames: u64,
+    /// Quads in the current instance buffer.
+    pub instances: u32,
+    /// Draw calls per target: one per run of quads that share a glyph page and an image.
+    pub draw_calls: u32,
+    /// Glyph atlas pages uploaded, ever.
+    pub page_uploads: u64,
+    /// Images uploaded, ever.
+    pub image_uploads: u64,
+    /// Times the instance buffer was rebuilt, ever. Unchanged frames reuse it.
+    pub instance_uploads: u64,
+    /// GPU time of the last timed UI pass, when timing is on and the adapter has timestamps.
+    pub gpu_ms: Option<f64>,
+}
+
+/// A glyph page waiting for upload.
+struct PageUpload {
+    index: u16,
+    size: u32,
+    pixels: Vec<u8>,
+}
+
+#[derive(Default)]
+struct FrameSlot {
+    draw: DrawList,
+    /// Bumps when the draw list changes.
+    revision: u64,
+    // What the game side has handed over.
+    sent_generation: Option<u64>,
+    sent_atlas_revision: Option<u64>,
+    sent_pages: Vec<Option<u64>>,
+    sent_images_revision: Option<u64>,
+    sent_images: Vec<Option<u64>>,
+    /// A new renderer took the handle over: send every page and image again.
+    resend: bool,
+    // What waits for the renderer.
+    generation: u64,
+    pages: Vec<PageUpload>,
+    images: Vec<(ImageId, UiImage)>,
+    stats: UiRenderStats,
+}
+
+/// The shared handle a game hands its UI frames to. Clone it freely; one renderer or
+/// [`crate::UiFeature`] reads it.
+///
+/// Each frame, after [`UiTree::update`], call [`UiFrameHandle::submit`]. It copies the draw
+/// list (only when it changed) and the atlas pages and images that changed since the last
+/// submit. The renderer uploads them on its next frame.
+#[derive(Clone, Default)]
+pub struct UiFrameHandle(Arc<Mutex<FrameSlot>>);
+
+impl std::fmt::Debug for UiFrameHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UiFrameHandle")
+            .field("stats", &self.stats())
+            .finish()
+    }
+}
+
+impl UiFrameHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, FrameSlot> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Hands over this frame of `ui`: its draw list, glyph atlas and images.
+    pub fn submit(&self, ui: &UiTree) {
+        self.submit_parts(ui.draw_list(), ui.text().atlas(), ui.images());
+    }
+
+    /// Hands over a draw list with the atlas and images it refers to.
+    pub fn submit_parts(&self, list: &DrawList, atlas: &GlyphAtlas, images: &ImageStore) {
+        let mut slot = self.lock();
+        let s = &mut *slot;
+        if s.resend {
+            s.resend = false;
+            s.sent_generation = None;
+            s.sent_images_revision = None;
+            s.sent_images.clear();
+        }
+        // Glyph pages: all of them after the atlas was cleared, otherwise the changed ones.
+        if s.sent_generation != Some(atlas.generation()) {
+            s.sent_generation = Some(atlas.generation());
+            s.sent_atlas_revision = None;
+            s.sent_pages.clear();
+            s.pages.clear();
+            s.generation = atlas.generation();
+        }
+        if s.sent_atlas_revision != Some(atlas.revision()) {
+            s.sent_atlas_revision = Some(atlas.revision());
+            for (i, page) in atlas.pages().iter().enumerate() {
+                if s.sent_pages.len() <= i {
+                    s.sent_pages.resize(i + 1, None);
+                }
+                if s.sent_pages[i] == Some(page.revision()) {
+                    continue;
+                }
+                s.sent_pages[i] = Some(page.revision());
+                let index = i as u16;
+                match s.pages.iter_mut().find(|p| p.index == index) {
+                    Some(pending) => pending.pixels.clone_from(&page.pixels),
+                    None => s.pages.push(PageUpload {
+                        index,
+                        size: page.size,
+                        pixels: page.pixels.clone(),
+                    }),
+                }
+            }
+        }
+        if s.sent_images_revision != Some(images.revision()) {
+            s.sent_images_revision = Some(images.revision());
+            for i in 0..images.len() {
+                let id = ImageId(i as u32);
+                let revision = images.image_revision(id);
+                if s.sent_images.len() <= i {
+                    s.sent_images.resize(i + 1, None);
+                }
+                if s.sent_images[i] == revision {
+                    continue;
+                }
+                s.sent_images[i] = revision;
+                let Some(image) = images.get(id) else {
+                    continue;
+                };
+                match s.images.iter_mut().find(|(pending, _)| *pending == id) {
+                    Some((_, pending)) => pending.clone_from(image),
+                    None => s.images.push((id, image.clone())),
+                }
+            }
+        }
+        if s.draw != *list {
+            s.draw.cmds.clone_from(&list.cmds);
+            s.draw.atlas_generation = list.atlas_generation;
+            s.revision += 1;
+        }
+    }
+
+    /// Draws nothing from the next frame on.
+    pub fn clear(&self) {
+        let mut slot = self.lock();
+        if !slot.draw.is_empty() {
+            slot.draw.clear();
+            slot.revision += 1;
+        }
+    }
+
+    /// What the renderer reading this handle did, as of its last frame.
+    pub fn stats(&self) -> UiRenderStats {
+        self.lock().stats
+    }
+}
+
+/// One draw call: a run of instances that share a glyph page and an image.
+#[derive(Clone, Copy, Debug)]
+struct DrawBatch {
+    first: u32,
+    count: u32,
+    group: BindGroup,
+}
+
+/// A batch while the instance list is built.
+#[derive(Clone, Copy, Debug)]
+struct OpenBatch {
+    first: u32,
+    count: u32,
+    page: Option<u16>,
+    image: Option<u32>,
+}
+
+/// Everything needed to record one frame's UI into an open render pass. Cheap to clone and
+/// `Send`, so a render-graph pass can carry it.
+#[derive(Clone, Debug)]
+pub struct UiDraw {
+    pipeline: PipelineHandle,
+    globals: BindGroup,
+    instances: Option<Buffer>,
+    batches: Arc<[DrawBatch]>,
+    timing: Option<TimestampPool>,
+}
+
+impl UiDraw {
+    /// Records the draws into the open render pass.
+    pub fn record(&self, encoder: &mut CommandEncoder) {
+        let Some(instances) = self.instances else {
+            return;
+        };
+        if self.batches.is_empty() {
+            return;
+        }
+        encoder.set_pipeline(self.pipeline);
+        encoder.set_bind_group(0, self.globals);
+        for batch in self.batches.iter() {
+            encoder.set_bind_group(1, batch.group);
+            encoder.set_vertex_buffer(0, instances, u64::from(batch.first) * INSTANCE_BYTES);
+            encoder.draw(6, batch.count, 0, 0);
+        }
+    }
+
+    /// Writes the start timestamp, outside a render pass, when this draw is timed.
+    pub fn begin_timing(&self, encoder: &mut CommandEncoder) {
+        if let Some(pool) = self.timing {
+            encoder.write_timestamp(pool.at(0));
+        }
+    }
+
+    /// Writes the end timestamp and resolves both, outside a render pass.
+    pub fn end_timing(&self, encoder: &mut CommandEncoder) {
+        if let Some(pool) = self.timing {
+            encoder.write_timestamp(pool.at(1));
+            encoder.resolve_timestamps(pool, 0, 2);
+        }
+    }
+
+    /// Draw calls [`Self::record`] makes.
+    pub fn draw_calls(&self) -> usize {
+        if self.instances.is_some() {
+            self.batches.len()
+        } else {
+            0
+        }
+    }
+}
+
+struct ImageTexture {
+    texture: Texture,
+    width: u32,
+    height: u32,
+}
+
+/// Draws UI frames with the RHI for one target format.
+pub struct UiRenderer {
+    device: Device,
+    format: Format,
+    linear: bool,
+    pipeline: PipelineHandle,
+    globals_layout: BindGroupLayout,
+    textures_layout: BindGroupLayout,
+    /// Uniforms per target size: width, height, buffer, group.
+    globals: Vec<(u32, u32, Buffer, BindGroup)>,
+    generation: u64,
+    pages: Vec<Option<Texture>>,
+    images: HashMap<u32, ImageTexture>,
+    blank_page: Texture,
+    blank_image: Texture,
+    groups: HashMap<(Option<u16>, Option<u32>), BindGroup>,
+    instances: Option<Buffer>,
+    capacity: u64,
+    bytes: Vec<u8>,
+    clips: Vec<Rect>,
+    open: Vec<OpenBatch>,
+    batches: Arc<[DrawBatch]>,
+    drawn_revision: Option<u64>,
+    handle: Option<usize>,
+    local: UiFrameHandle,
+    timing: Option<TimestampPool>,
+    timing_handed_out: bool,
+    timing_pending: bool,
+    stats: UiRenderStats,
+}
+
+impl UiRenderer {
+    /// A renderer for targets of `format`.
+    pub fn new(device: &Device, format: Format) -> Result<Self, UiRenderError> {
+        let globals_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "mer_ui.globals",
+            vec![BindGroupLayoutEntry::new(
+                0,
+                ShaderStages::VERTEX_FRAGMENT,
+                BindingType::UniformBuffer,
+            )],
+        ))?;
+        let textures_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "mer_ui.textures",
+            vec![
+                BindGroupLayoutEntry::new(0, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
+                BindGroupLayoutEntry::new(1, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
+            ],
+        ))?;
+        let library = ShaderLibrary::new();
+        let mut desc = GraphicsPipelineDesc::new("mer_ui.quads", library.stage(SHADER, "vs"));
+        desc.fragment = Some(library.stage(SHADER, "fs"));
+        desc.vertex_buffers = vec![VertexBufferLayout {
+            stride: INSTANCE_BYTES,
+            step: VertexStepMode::Instance,
+            attributes: (0..6)
+                .map(|i| VertexAttribute {
+                    location: i,
+                    format: VertexFormat::Float32x4,
+                    offset: u64::from(i) * 16,
+                })
+                .collect(),
+        }];
+        desc.color_targets = vec![ColorTarget::blended(format, BlendMode::Alpha)];
+        desc.layouts = vec![globals_layout, textures_layout];
+        let cache = device.pipeline_cache();
+        let pipeline = cache.get_or_create_blocking(&PipelineDesc::Graphics(desc), &library);
+        if cache.status(pipeline) != PipelineStatus::Ready {
+            return Err(UiRenderError::Rhi(RhiError::Pipeline(
+                cache
+                    .error(pipeline)
+                    .unwrap_or_else(|| "UI pipeline failed".into()),
+            )));
+        }
+        let blank = |label: &str, format: Format, texel: &[u8]| -> Result<Texture, RhiError> {
+            let texture = device.create_texture(&TextureDesc::d2(
+                label,
+                1,
+                1,
+                format,
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+            ))?;
+            device.write_texture(texture, &TextureRegion::full(1, 1), texel, None)?;
+            Ok(texture)
+        };
+        let blank_page = blank("mer_ui.blank_page", Format::R8Unorm, &[0])?;
+        let blank_image = blank("mer_ui.blank_image", Format::Rgba8Unorm, &[0; 4])?;
+        let linear = format.is_srgb() || matches!(format.class(), FormatClass::Float16 | FormatClass::Float32);
+        Ok(Self {
+            device: device.clone(),
+            format,
+            linear,
+            pipeline,
+            globals_layout,
+            textures_layout,
+            globals: Vec::new(),
+            generation: 0,
+            pages: Vec::new(),
+            images: HashMap::new(),
+            blank_page,
+            blank_image,
+            groups: HashMap::new(),
+            instances: None,
+            capacity: 0,
+            bytes: Vec::new(),
+            clips: Vec::new(),
+            open: Vec::new(),
+            batches: Arc::from(Vec::new()),
+            drawn_revision: None,
+            handle: None,
+            local: UiFrameHandle::new(),
+            timing: None,
+            timing_handed_out: false,
+            timing_pending: false,
+            stats: UiRenderStats::default(),
+        })
+    }
+
+    pub fn format(&self) -> Format {
+        self.format
+    }
+
+    pub fn stats(&self) -> UiRenderStats {
+        self.stats
+    }
+
+    /// Times the UI pass with GPU timestamps. Reading them waits for the previous frame, so
+    /// leave it off outside profiling. Returns false when the adapter has no timestamps.
+    pub fn set_gpu_timing(&mut self, on: bool) -> bool {
+        if !on {
+            if let Some(pool) = self.timing.take() {
+                self.device.destroy_timestamp_pool(pool);
+            }
+            self.stats.gpu_ms = None;
+            return true;
+        }
+        if self.timing.is_some() {
+            return true;
+        }
+        if !self.device.caps().timestamps_in_encoders {
+            return false;
+        }
+        match self.device.create_timestamp_pool(2) {
+            Ok(pool) => {
+                self.timing = Some(pool);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// The clear value for `color` on this renderer's target.
+    pub fn clear_value(&self, color: Color) -> [f64; 4] {
+        let c = if self.linear {
+            [linear(color.r), linear(color.g), linear(color.b)]
+        } else {
+            [color.r, color.g, color.b]
+        };
+        [
+            f64::from(c[0]),
+            f64::from(c[1]),
+            f64::from(c[2]),
+            f64::from(color.a),
+        ]
+    }
+
+    /// Draws `ui`'s current frame into `target` (a swapchain image or any texture of this
+    /// renderer's format with `COLOR_TARGET` usage), cleared to `clear` first or drawn over
+    /// what is there. Submits the work; present or read the target afterwards.
+    pub fn render(
+        &mut self,
+        ui: &UiTree,
+        target: Texture,
+        clear: Option<Color>,
+    ) -> Result<(), UiRenderError> {
+        let local = self.local.clone();
+        local.submit(ui);
+        self.render_frame(&local, target, clear)
+    }
+
+    /// Like [`Self::render`], for a frame handed over through a [`UiFrameHandle`].
+    pub fn render_frame(
+        &mut self,
+        frame: &UiFrameHandle,
+        target: Texture,
+        clear: Option<Color>,
+    ) -> Result<(), UiRenderError> {
+        let desc = self
+            .device
+            .texture_desc(target)
+            .ok_or(UiRenderError::UnknownTarget)?;
+        if desc.format != self.format {
+            return Err(UiRenderError::FormatMismatch {
+                target: desc.format,
+                pipeline: self.format,
+            });
+        }
+        self.sync(frame)?;
+        let draw = self.draw_for(desc.extent[0], desc.extent[1])?;
+        let attachment = match clear {
+            Some(color) => ColorAttachment::clear(target, self.clear_value(color)),
+            None => ColorAttachment::load(target),
+        };
+        self.device.submit_with("mer_ui.render", |encoder| {
+            draw.begin_timing(encoder);
+            encoder.begin_render_pass(&RenderPassDesc {
+                label: "mer_ui.render".into(),
+                color: vec![attachment],
+                ..RenderPassDesc::default()
+            });
+            draw.record(encoder);
+            encoder.end_render_pass();
+            draw.end_timing(encoder);
+        });
+        frame.lock().stats = self.stats;
+        Ok(())
+    }
+
+    /// Takes the frame waiting in `frame`: uploads changed atlas pages and images, and
+    /// rebuilds the instance buffer when the draw list changed.
+    pub fn sync(&mut self, frame: &UiFrameHandle) -> Result<(), UiRenderError> {
+        self.read_timing();
+        self.timing_handed_out = false;
+        let mut slot = frame.lock();
+        let id = Arc::as_ptr(&frame.0) as usize;
+        if self.handle != Some(id) {
+            // A handle this renderer has not read: start from nothing, and ask the game side
+            // for every page and image again if it already sent some elsewhere.
+            if self.handle.is_some() {
+                self.reset_textures();
+            }
+            self.handle = Some(id);
+            if slot.sent_generation.is_some() || slot.sent_images_revision.is_some() {
+                slot.resend = true;
+            }
+            self.drawn_revision = None;
+        }
+        let mut textures_changed = false;
+        if slot.generation != self.generation {
+            self.generation = slot.generation;
+            for texture in self.pages.drain(..).flatten() {
+                self.device.destroy_texture(texture);
+            }
+            self.clear_groups();
+            textures_changed = true;
+        }
+        let uploads = std::mem::take(&mut slot.pages);
+        for page in &uploads {
+            textures_changed |= self.upload_page(page)?;
+        }
+        let images = std::mem::take(&mut slot.images);
+        for (id, image) in &images {
+            textures_changed |= self.upload_image(*id, image)?;
+        }
+        if textures_changed || self.drawn_revision != Some(slot.revision) {
+            self.drawn_revision = Some(slot.revision);
+            self.rebuild(&slot.draw)?;
+        }
+        self.stats.frames += 1;
+        slot.stats = self.stats;
+        Ok(())
+    }
+
+    /// The draws for a `width`×`height` target, ready to record.
+    pub fn draw_for(&mut self, width: u32, height: u32) -> Result<UiDraw, UiRenderError> {
+        let globals = self.globals(width.max(1), height.max(1))?;
+        let timing = if self.timing_handed_out {
+            None
+        } else {
+            self.timing
+        };
+        if timing.is_some() {
+            self.timing_handed_out = true;
+            self.timing_pending = true;
+        }
+        Ok(UiDraw {
+            pipeline: self.pipeline,
+            globals,
+            instances: self.instances,
+            batches: self.batches.clone(),
+            timing,
+        })
+    }
+
+    fn read_timing(&mut self) {
+        if !self.timing_pending {
+            return;
+        }
+        self.timing_pending = false;
+        let Some(pool) = self.timing else {
+            return;
+        };
+        if let Ok(times) = self.device.read_timestamps(pool, 0, 2) {
+            if let [start, end] = times[..] {
+                self.stats.gpu_ms = Some((end - start).max(0.0) / 1.0e6);
+            }
+        }
+    }
+
+    fn globals(&mut self, width: u32, height: u32) -> Result<BindGroup, UiRenderError> {
+        if let Some((_, _, _, group)) = self
+            .globals
+            .iter()
+            .find(|(w, h, _, _)| *w == width && *h == height)
+        {
+            return Ok(*group);
+        }
+        // Keep a few sizes (views and windows); drop the oldest.
+        if self.globals.len() >= 4 {
+            let (_, _, buffer, group) = self.globals.remove(0);
+            self.device.destroy_bind_group(group);
+            self.device.destroy_buffer(buffer);
+        }
+        let mut bytes = Vec::with_capacity(16);
+        bytes.extend((width as f32).to_le_bytes());
+        bytes.extend((height as f32).to_le_bytes());
+        bytes.extend(u32::from(self.linear).to_le_bytes());
+        bytes.extend(0_u32.to_le_bytes());
+        let buffer = self.device.create_buffer_init(
+            &BufferDesc::new("mer_ui.globals", 16, BufferUsage::UNIFORM),
+            &bytes,
+        )?;
+        let group = self.device.create_bind_group(&BindGroupDesc::sequential(
+            "mer_ui.globals",
+            self.globals_layout,
+            vec![BindingResource::buffer(buffer)],
+        ))?;
+        self.globals.push((width, height, buffer, group));
+        Ok(group)
+    }
+
+    fn upload_page(&mut self, page: &PageUpload) -> Result<bool, UiRenderError> {
+        let index = usize::from(page.index);
+        let texels = page.size as usize * page.size as usize;
+        if page.size == 0 || page.pixels.len() < texels {
+            return Ok(false);
+        }
+        if self.pages.len() <= index {
+            self.pages.resize(index + 1, None);
+        }
+        let mut created = false;
+        let texture = match self.pages[index] {
+            Some(texture) => texture,
+            None => {
+                let texture = self.device.create_texture(&TextureDesc::d2(
+                    "mer_ui.glyph_page",
+                    page.size,
+                    page.size,
+                    Format::R8Unorm,
+                    TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+                ))?;
+                self.pages[index] = Some(texture);
+                created = true;
+                texture
+            }
+        };
+        self.device.write_texture(
+            texture,
+            &TextureRegion::full(page.size, page.size),
+            &page.pixels[..texels],
+            None,
+        )?;
+        self.stats.page_uploads += 1;
+        Ok(created)
+    }
+
+    fn upload_image(&mut self, id: ImageId, image: &UiImage) -> Result<bool, UiRenderError> {
+        let texels = image.width as usize * image.height as usize * 4;
+        if image.width == 0 || image.height == 0 || image.rgba.len() < texels {
+            return Ok(false);
+        }
+        let mut created = false;
+        let same = self
+            .images
+            .get(&id.0)
+            .is_some_and(|t| t.width == image.width && t.height == image.height);
+        if !same {
+            if let Some(old) = self.images.remove(&id.0) {
+                self.device.destroy_texture(old.texture);
+                self.clear_groups();
+            }
+            let texture = self.device.create_texture(&TextureDesc::d2(
+                "mer_ui.image",
+                image.width,
+                image.height,
+                Format::Rgba8Unorm,
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+            ))?;
+            self.images.insert(
+                id.0,
+                ImageTexture {
+                    texture,
+                    width: image.width,
+                    height: image.height,
+                },
+            );
+            created = true;
+        }
+        if let Some(t) = self.images.get(&id.0) {
+            self.device.write_texture(
+                t.texture,
+                &TextureRegion::full(image.width, image.height),
+                &image.rgba[..texels],
+                None,
+            )?;
+        }
+        self.stats.image_uploads += 1;
+        Ok(created)
+    }
+
+    fn clear_groups(&mut self) {
+        for (_, group) in self.groups.drain() {
+            self.device.destroy_bind_group(group);
+        }
+    }
+
+    fn reset_textures(&mut self) {
+        for texture in self.pages.drain(..).flatten() {
+            self.device.destroy_texture(texture);
+        }
+        for (_, image) in self.images.drain() {
+            self.device.destroy_texture(image.texture);
+        }
+        self.clear_groups();
+    }
+
+    /// Turns the draw list into instances and batches and uploads them.
+    fn rebuild(&mut self, list: &DrawList) -> Result<(), UiRenderError> {
+        self.bytes.clear();
+        self.open.clear();
+        self.clips.clear();
+        self.clips.push(NO_CLIP);
+        let mut count = 0_u32;
+        for cmd in &list.cmds {
+            let clip = self.clips.last().copied().unwrap_or(NO_CLIP);
+            match cmd {
+                DrawCmd::PushClip(rect) => {
+                    self.clips.push(clip.intersect(*rect));
+                    continue;
+                }
+                DrawCmd::PopClip => {
+                    if self.clips.len() > 1 {
+                        self.clips.pop();
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let Some(quad) = self.quad(cmd) else {
+                continue;
+            };
+            let region = clip.intersect(quad.area);
+            if region.is_empty() {
+                continue;
+            }
+            let fits = self.open.last().is_some_and(|b| {
+                (quad.page.is_none() || b.page.is_none() || b.page == quad.page)
+                    && (quad.image.is_none() || b.image.is_none() || b.image == quad.image)
+            });
+            if !fits {
+                self.open.push(OpenBatch {
+                    first: count,
+                    count: 0,
+                    page: None,
+                    image: None,
+                });
+            }
+            if let Some(batch) = self.open.last_mut() {
+                batch.count += 1;
+                batch.page = batch.page.or(quad.page);
+                batch.image = batch.image.or(quad.image);
+            }
+            let region = [region.x, region.y, region.right(), region.bottom()];
+            let c = quad.color;
+            let c2 = quad.color2;
+            for v in quad
+                .a
+                .into_iter()
+                .chain(quad.b)
+                .chain(region)
+                .chain([c.r, c.g, c.b, c.a])
+                .chain([c2.r, c2.g, c2.b, c2.a])
+                .chain(quad.params)
+            {
+                self.bytes.extend(v.to_le_bytes());
+            }
+            count += 1;
+        }
+
+        let needed = self.bytes.len() as u64;
+        if needed > self.capacity {
+            if let Some(old) = self.instances.take() {
+                self.device.destroy_buffer(old);
+            }
+            let capacity = needed.next_power_of_two().max(INSTANCE_BYTES * 64);
+            self.instances = Some(self.device.create_buffer(&BufferDesc::new(
+                "mer_ui.instances",
+                capacity,
+                BufferUsage::VERTEX,
+            ))?);
+            self.capacity = capacity;
+        }
+        if let (Some(buffer), false) = (self.instances, self.bytes.is_empty()) {
+            self.device.write_buffer(buffer, 0, &self.bytes)?;
+        }
+
+        let mut batches = Vec::with_capacity(self.open.len());
+        for i in 0..self.open.len() {
+            let open = self.open[i];
+            let group = self.group(open.page, open.image)?;
+            batches.push(DrawBatch {
+                first: open.first,
+                count: open.count,
+                group,
+            });
+        }
+        self.batches = Arc::from(batches);
+        self.stats.instances = count;
+        self.stats.draw_calls = self.batches.len() as u32;
+        self.stats.instance_uploads += 1;
+        Ok(())
+    }
+
+    fn group(&mut self, page: Option<u16>, image: Option<u32>) -> Result<BindGroup, UiRenderError> {
+        if let Some(group) = self.groups.get(&(page, image)) {
+            return Ok(*group);
+        }
+        let page_texture = page
+            .and_then(|p| self.pages.get(usize::from(p)).copied().flatten())
+            .unwrap_or(self.blank_page);
+        let image_texture = image
+            .and_then(|i| self.images.get(&i).map(|t| t.texture))
+            .unwrap_or(self.blank_image);
+        let group = self.device.create_bind_group(&BindGroupDesc::sequential(
+            "mer_ui.textures",
+            self.textures_layout,
+            vec![
+                BindingResource::Texture(page_texture),
+                BindingResource::Texture(image_texture),
+            ],
+        ))?;
+        self.groups.insert((page, image), group);
+        Ok(group)
+    }
+
+    /// The instance for one command, or `None` when it draws nothing (as in `Canvas`).
+    fn quad(&self, cmd: &DrawCmd) -> Option<Quad> {
+        let rect4 = |r: &Rect| [r.x, r.y, r.w, r.h];
+        Some(match cmd {
+            DrawCmd::Rect { rect, color } => Quad {
+                area: *rect,
+                a: rect4(rect),
+                b: [0.0; 4],
+                color: *color,
+                color2: Color::TRANSPARENT,
+                params: [KIND_RECT, 0.0, 0.0, 0.0],
+                page: None,
+                image: None,
+            },
+            DrawCmd::RoundedRect {
+                rect,
+                radius,
+                color,
+                border_width,
+                border_color,
+            } => {
+                let radius = radius.clamp(0.0, rect.w.min(rect.h) * 0.5);
+                let inner = rect.inset(border_width.max(0.0));
+                let inner_radius = (radius - border_width).max(0.0);
+                Quad {
+                    area: *rect,
+                    a: rect4(rect),
+                    b: rect4(&inner),
+                    color: *color,
+                    color2: *border_color,
+                    params: [KIND_ROUNDED, radius, inner_radius, *border_width],
+                    page: None,
+                    image: None,
+                }
+            }
+            DrawCmd::Circle {
+                center,
+                radius,
+                color,
+                stroke,
+            } => {
+                let r = radius + stroke * 0.5 + 1.0;
+                Quad {
+                    area: Rect::new(center.0 - r, center.1 - r, r * 2.0, r * 2.0),
+                    a: [center.0, center.1, *radius, *stroke],
+                    b: [0.0; 4],
+                    color: *color,
+                    color2: Color::TRANSPARENT,
+                    params: [KIND_CIRCLE, 0.0, 0.0, 0.0],
+                    page: None,
+                    image: None,
+                }
+            }
+            DrawCmd::Glyph {
+                rect,
+                page,
+                uv,
+                color,
+            } => {
+                self.pages.get(usize::from(*page)).copied().flatten()?;
+                if rect.w <= 0.0 || rect.h <= 0.0 {
+                    return None;
+                }
+                Quad {
+                    area: *rect,
+                    a: rect4(rect),
+                    b: rect4(uv),
+                    color: *color,
+                    color2: Color::TRANSPARENT,
+                    params: [KIND_GLYPH, 0.0, 0.0, 0.0],
+                    page: Some(*page),
+                    image: None,
+                }
+            }
+            DrawCmd::Image {
+                rect,
+                image,
+                uv,
+                tint,
+            } => {
+                if !self.images.contains_key(&image.0) || rect.w <= 0.0 || rect.h <= 0.0 {
+                    return None;
+                }
+                Quad {
+                    area: *rect,
+                    a: rect4(rect),
+                    b: rect4(uv),
+                    color: *tint,
+                    color2: Color::TRANSPARENT,
+                    params: [KIND_IMAGE, 0.0, 0.0, 0.0],
+                    page: None,
+                    image: Some(image.0),
+                }
+            }
+            DrawCmd::PushClip(_) | DrawCmd::PopClip => return None,
+        })
+    }
+}
+
+impl Drop for UiRenderer {
+    fn drop(&mut self) {
+        self.reset_textures();
+        for (_, _, buffer, group) in self.globals.drain(..) {
+            self.device.destroy_bind_group(group);
+            self.device.destroy_buffer(buffer);
+        }
+        if let Some(buffer) = self.instances.take() {
+            self.device.destroy_buffer(buffer);
+        }
+        if let Some(pool) = self.timing.take() {
+            self.device.destroy_timestamp_pool(pool);
+        }
+        self.device.destroy_texture(self.blank_page);
+        self.device.destroy_texture(self.blank_image);
+    }
+}
+
+struct Quad {
+    /// The area `Canvas` shades for this command, before clipping.
+    area: Rect,
+    a: [f32; 4],
+    b: [f32; 4],
+    color: Color,
+    color2: Color,
+    params: [f32; 4],
+    page: Option<u16>,
+    image: Option<u32>,
+}
+
+fn linear(c: f32) -> f32 {
+    if c <= 0.040_45 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}

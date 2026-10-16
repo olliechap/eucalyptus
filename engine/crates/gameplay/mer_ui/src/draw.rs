@@ -155,9 +155,13 @@ impl UiImage {
 }
 
 /// Images by id. Content loading fills it; widgets refer to images by [`ImageId`].
+///
+/// Every change bumps a revision, so a renderer uploads only the images that changed.
 #[derive(Clone, Debug, Default)]
 pub struct ImageStore {
     images: Vec<UiImage>,
+    revisions: Vec<u64>,
+    revision: u64,
 }
 
 impl ImageStore {
@@ -175,7 +179,26 @@ impl ImageStore {
             height,
             rgba,
         });
+        self.revision += 1;
+        self.revisions.push(self.revision);
         Some(ImageId(self.images.len() as u32 - 1))
+    }
+
+    /// Replaces an image's pixels (and size). Returns false for an unknown id or pixel data
+    /// that does not match the size.
+    pub fn set(&mut self, id: ImageId, width: u32, height: u32, rgba: Vec<u8>) -> bool {
+        let i = id.0 as usize;
+        if i >= self.images.len() || rgba.len() != width as usize * height as usize * 4 {
+            return false;
+        }
+        self.images[i] = UiImage {
+            width,
+            height,
+            rgba,
+        };
+        self.revision += 1;
+        self.revisions[i] = self.revision;
+        true
     }
 
     pub fn get(&self, id: ImageId) -> Option<&UiImage> {
@@ -188,5 +211,15 @@ impl ImageStore {
 
     pub fn is_empty(&self) -> bool {
         self.images.is_empty()
+    }
+
+    /// Bumps whenever any image is added or replaced.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The revision at which `id` last changed, or `None` for an unknown id.
+    pub fn image_revision(&self, id: ImageId) -> Option<u64> {
+        self.revisions.get(id.0 as usize).copied()
     }
 }
