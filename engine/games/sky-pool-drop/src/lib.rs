@@ -7,8 +7,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod progress;
+pub mod round;
 pub mod scene;
+pub mod score;
+pub mod scripts;
+pub mod troy;
 pub mod tuning;
+pub mod wind;
 
 /// Plugin entry. `build` registers the name; the game state lives in a session.
 pub struct SkyPoolDropPlugin;
