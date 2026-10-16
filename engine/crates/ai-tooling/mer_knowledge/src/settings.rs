@@ -192,7 +192,8 @@ pub fn save_value(
 /// Everything wrong with the project's settings: files that do not read, declarations that
 /// break the catalogue's checks, a spec heading a setting cites that the spec lacks, a spec
 /// with no settings file, a preset whose defaults break a rule, a live setting no crate of its
-/// module reads, and saved values that do not fit their declarations.
+/// module reads, saved values that do not fit their declarations, and the new-game questions
+/// file ([`crate::new_game::check`]).
 pub fn check_project(root: &Path) -> io::Result<Vec<Problem>> {
     let loaded = load_catalogue(root)?;
     let catalogue = &loaded.catalogue;
@@ -251,6 +252,7 @@ pub fn check_project(root: &Path) -> io::Result<Vec<Problem>> {
             });
         }
     }
+    problems.extend(crate::new_game::check(root, catalogue, &specs));
     let mut saved = vec![(Scope::Project, None)];
     saved.extend(
         games(root)

@@ -1,0 +1,386 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use mer_reflect::settings::SettingValue;
+
+use super::check::check_data;
+use super::*;
+
+fn engine_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..")
+}
+
+fn new_game() -> NewGame {
+    NewGame::load(&engine_root()).unwrap()
+}
+
+fn module_names(modules: &[PlannedModule]) -> Vec<&str> {
+    modules.iter().map(|module| module.name.as_str()).collect()
+}
+
+fn setting<'a>(plan: &'a Plan, key: &str) -> Option<&'a PlannedSetting> {
+    plan.settings.iter().find(|setting| setting.key == key)
+}
+
+#[test]
+fn the_questions_file_is_sound() {
+    let game = new_game();
+    let problems = check_data(&engine_root(), &game.data, &game.catalogue, &game.modules);
+    let listed: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    assert!(problems.is_empty(), "{}", listed.join("\n"));
+    let steps = game.data.steps();
+    let firsts: Vec<&str> = steps.iter().map(|step| step[0].step_id()).collect();
+    assert_eq!(
+        firsts,
+        [
+            "name",
+            "dimension",
+            "camera",
+            "players",
+            "world",
+            "machines",
+            "description"
+        ]
+    );
+    assert!(combinations(&game.data).len() > 100);
+}
+
+#[test]
+fn recommended_answers_make_a_third_person_3d_game() {
+    let game = new_game();
+    let plan = game.plan(&Answers::new("  Sky Pool Drop ")).unwrap();
+    assert_eq!(plan.name, "Sky Pool Drop");
+    assert_eq!(plan.slug, "sky-pool-drop");
+    assert_eq!(plan.crate_name, "sky_pool_drop");
+    assert_eq!(plan.plugin, "SkyPoolDropPlugin");
+    assert_eq!(plan.folder, "engine/games/sky-pool-drop");
+    assert_eq!(plan.choices["dimension"], ["3d"]);
+    assert_eq!(plan.choices["camera"], ["third_person"]);
+    assert_eq!(plan.choices["platforms"], ["windows", "linux", "macos"]);
+    assert!(plan.answers.iter().all(|effect| effect.recommended));
+    assert_eq!(plan.template.id, "3d_third_person");
+    assert_eq!(plan.preset, "medium");
+    assert_eq!(plan.platforms, ["windows", "linux", "macos"]);
+    let used = module_names(&plan.modules);
+    for module in [
+        "runtime-kernel",
+        "geometry",
+        "character-rendering",
+        "lighting-gi",
+    ] {
+        assert!(used.contains(&module), "{module} in {used:?}");
+    }
+    assert!(!used.contains(&"transport"));
+    assert!(!used.contains(&"editor-shell"));
+    let transport = plan
+        .left_out
+        .iter()
+        .find(|m| m.name == "transport")
+        .unwrap();
+    assert_eq!(transport.phase, Some(3));
+    assert!(module_names(&plan.tooling).contains(&"editor-shell"));
+    assert!(plan.crates.contains(&"mer_kernel".to_string()));
+    assert!(plan.crates.contains(&"mer_char_render".to_string()));
+    assert!(!plan
+        .crates
+        .iter()
+        .any(|name| name.starts_with("mer_editor")));
+    let preset = setting(&plan, "settings.preset").unwrap();
+    assert_eq!(preset.value, SettingValue::Text("medium".into()));
+    assert!(!preset.live, "the preset is not read yet, so it waits");
+    assert_eq!(preset.file, "engine/games/sky-pool-drop/game.ron");
+    assert!(plan.blocked.is_none());
+    let titles: Vec<&str> = plan.tasks.iter().map(|task| task.title.as_str()).collect();
+    assert!(titles.contains(&"Write the promise for Sky Pool Drop"));
+    assert!(titles.contains(&"Greybox the first scene of Sky Pool Drop"));
+    let promise = &plan.tasks[0];
+    assert!(promise
+        .intent
+        .contains("engine/games/sky-pool-drop/docs/00-promise.md"));
+    assert!(promise.intent.contains("nothing yet"));
+    assert!(plan.tasks.iter().all(|task| !task.intent.contains('{')));
+    let paths: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
+    assert!(paths.contains(&"engine/games/sky-pool-drop/Cargo.toml"));
+    assert!(paths.contains(&"engine/games/sky-pool-drop/docs/11-open.md"));
+    assert!(paths.contains(&"engine/Cargo.toml"));
+}
+
+#[test]
+fn a_2d_laptop_game_sets_the_2d_pipeline_and_the_low_preset() {
+    let game = new_game();
+    let answers = Answers {
+        name: "Paper Boats".into(),
+        description: "Fold boats and race them down the gutter.".into(),
+        ..Answers::default()
+    }
+    .choose("dimension", &["2d"])
+    .choose("camera", &["side_scrolling"])
+    .choose("target", &["laptops"])
+    .choose("platforms", &["linux", "windows"]);
+    let plan = game.plan(&answers).unwrap();
+    assert_eq!(plan.template.id, "2d_side");
+    assert_eq!(plan.preset, "low");
+    assert_eq!(
+        plan.platforms,
+        ["windows", "linux"],
+        "kept in the file's order"
+    );
+    assert_eq!(
+        setting(&plan, "r.pipeline").unwrap().value,
+        SettingValue::Text("forward2d".into())
+    );
+    assert!(setting(&plan, "snd.propagation").is_some());
+    let used = module_names(&plan.modules);
+    assert!(!used.contains(&"geometry"));
+    assert!(!used.contains(&"character-rendering"));
+    assert!(used.contains(&"vfx"));
+    let dimension = plan
+        .answers
+        .iter()
+        .find(|a| a.question == "dimension")
+        .unwrap();
+    assert!(!dimension.recommended);
+    assert!(dimension.settings.contains(&"r.pipeline".to_string()));
+    assert!(plan.tasks[0]
+        .intent
+        .contains("\"Fold boats and race them down the gutter.\""));
+    let greybox = plan
+        .tasks
+        .iter()
+        .find(|t| t.title.starts_with("Greybox"))
+        .unwrap();
+    assert!(greybox.intent.contains("side-on"), "{}", greybox.intent);
+    assert_eq!(plan.answer("platforms"), "Windows, Linux");
+}
+
+#[test]
+fn several_levels_for_gaming_pcs_use_the_high_preset() {
+    let game = new_game();
+    let answers = Answers::new("Night Kerb")
+        .choose("camera", &["first_person"])
+        .choose("players", &["local"])
+        .choose("world", &["levels"])
+        .choose("target", &["gaming"])
+        .choose("platforms", &["windows"]);
+    let plan = game.plan(&answers).unwrap();
+    assert_eq!(plan.template.id, "3d_first_person");
+    assert_eq!(plan.preset, "high");
+    let players = plan
+        .answers
+        .iter()
+        .find(|a| a.question == "players")
+        .unwrap();
+    assert!(players.kept_only(), "no setting holds the player count yet");
+}
+
+#[test]
+fn bad_answers_say_what_is_wrong() {
+    let game = new_game();
+    let err = |answers: Answers| game.plan(&answers).unwrap_err().to_string();
+    assert!(err(Answers::new("")).contains("needs a name"));
+    assert!(err(Answers::new("!!!")).contains("letter or a digit"));
+    assert!(err(Answers::new("mer tools")).contains("kept for the engine"));
+    assert!(err(Answers::new("A").choose("colour", &["red"])).contains("no such question"));
+    assert!(err(Answers::new("A").choose("camera", &["sideways"])).contains("not an option"));
+    let wrong_camera = Answers::new("A")
+        .choose("dimension", &["2d"])
+        .choose("camera", &["third_person"]);
+    assert!(err(wrong_camera).contains("offered only when dimension is 3d"));
+    let online = err(Answers::new("A").choose("players", &["online"]));
+    assert!(online.contains("arrives in phase 3"), "{online}");
+    let two = err(Answers::new("A").choose("dimension", &["2d", "3d"]));
+    assert!(two.contains("pick exactly one"), "{two}");
+}
+
+#[test]
+fn names_make_folders() {
+    assert_eq!(slug("Sky Pool Drop").unwrap(), "sky-pool-drop");
+    assert_eq!(slug("Café Ölé!").unwrap(), "cafe-ole");
+    assert_eq!(slug("1942: Again").unwrap(), "game-1942-again");
+    assert_eq!(slug("  --Two  Up--  ").unwrap(), "two-up");
+    let long = slug("The Quite Extraordinarily Long Name Of A Small Game").unwrap();
+    assert!(long.len() <= 40 && !long.ends_with('-'), "{long}");
+    assert!(slug("std").is_err());
+    assert!(slug("Mer Kernel").is_err());
+    assert_eq!(plugin_name("game-1942-again"), "Game1942AgainPlugin");
+    assert_eq!(first_phase("P2 (stub), v1 by P3"), Some(2));
+    assert_eq!(first_phase("Phase P4 (v1)"), Some(4));
+    assert_eq!(layer_number("L3 World and systems"), 3);
+}
+
+#[test]
+fn the_check_finds_mistakes() {
+    let game = new_game();
+    let mut data = game.data.clone();
+    let question = data
+        .questions
+        .iter_mut()
+        .find(|q| q.id == "dimension")
+        .unwrap();
+    let option = question.options.iter_mut().find(|o| o.id == "2d").unwrap();
+    option.modules.push("hover-boards".into());
+    option
+        .settings
+        .insert("r.pipeline".into(), SettingValue::Text("sideways".into()));
+    option
+        .settings
+        .insert("no.such_key".into(), SettingValue::Bool(true));
+    option.recommended = true;
+    option.template = Some("2d_side".into());
+    data.tasks[0].intent.push_str(" {mood}");
+    data.tasks[0].kind = "chore".into();
+    data.base_modules.push("editor-shell".into());
+    let problems: Vec<String> =
+        check_data(Path::new("/nowhere"), &data, &game.catalogue, &game.modules)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+    let has = |text: &str| problems.iter().any(|problem| problem.contains(text));
+    assert!(has("no module is called hover-boards"), "{problems:#?}");
+    assert!(has("r.pipeline"), "{problems:#?}");
+    assert!(has("no module declares no.such_key"), "{problems:#?}");
+    assert!(has("needs one recommended option"), "{problems:#?}");
+    assert!(has("pick 2 templates"), "{problems:#?}");
+    assert!(has("{mood} is not filled in"), "{problems:#?}");
+    assert!(has("chore is not a task kind"), "{problems:#?}");
+    assert!(
+        has("editor-shell is in base_modules and tooling"),
+        "{problems:#?}"
+    );
+}
+
+#[test]
+fn the_check_finds_answers_that_break_a_rule() {
+    let game = new_game();
+    let mut data = game.data.clone();
+    let question = data.questions.iter_mut().find(|q| q.id == "world").unwrap();
+    let option = question
+        .options
+        .iter_mut()
+        .find(|o| o.id == "levels")
+        .unwrap();
+    option
+        .settings
+        .insert("kernel.deterministic".into(), SettingValue::Bool(true));
+    option
+        .settings
+        .insert("math.strict".into(), SettingValue::Bool(false));
+    let problems = check_data(Path::new("/nowhere"), &data, &game.catalogue, &game.modules);
+    let broken: Vec<String> = problems
+        .iter()
+        .map(ToString::to_string)
+        .filter(|problem| problem.contains("break a rule"))
+        .collect();
+    assert!(!broken.is_empty(), "{problems:#?}");
+    assert!(broken[0].contains("world levels"), "{}", broken[0]);
+}
+
+/// A copy of what Create reads: the specs, the questions file and a workspace manifest.
+fn temp_project(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("mer_new_game_{name}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let real = engine_root();
+    copy_dir(
+        &real.join("docs/game-engine"),
+        &root.join("docs/game-engine"),
+    );
+    fs::create_dir_all(root.join("engine/games/two-up")).unwrap();
+    fs::write(root.join("engine/games/two-up/Cargo.toml"), "").unwrap();
+    fs::copy(
+        real.join("engine/Cargo.toml"),
+        root.join("engine/Cargo.toml"),
+    )
+    .unwrap();
+    root
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_dir(&path, &target);
+        } else {
+            fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn create_writes_the_game_and_refuses_it_twice() {
+    let root = temp_project("create");
+    let game = NewGame::load(&root).unwrap();
+    let answers = Answers {
+        name: "Sky Pool Drop".into(),
+        description: "Drop into the pool from the sky.\nLand clean.".into(),
+        ..Answers::default()
+    };
+    let created = game.create(&answers, "test").unwrap();
+    let folder = root.join("engine/games/sky-pool-drop");
+    let cargo = fs::read_to_string(folder.join("Cargo.toml")).unwrap();
+    assert!(
+        cargo.starts_with("[package]\nname = \"sky_pool_drop\"\n"),
+        "{cargo}"
+    );
+    assert!(
+        cargo.contains("mer_kernel = { workspace = true }\n"),
+        "{cargo}"
+    );
+    assert!(cargo.contains("unsafe_code = \"forbid\""));
+    for line in cargo
+        .lines()
+        .filter(|line| line.contains("workspace = true }"))
+    {
+        let name = line.split(' ').next().unwrap();
+        assert!(
+            game.crates.contains(&name.to_string()),
+            "{name} is not an engine crate"
+        );
+    }
+    let lib = fs::read_to_string(folder.join("src/lib.rs")).unwrap();
+    assert!(lib.contains("pub struct SkyPoolDropPlugin;"));
+    assert!(lib.contains("\"sky-pool-drop\""));
+    let manifest = load_manifest(&root, "sky-pool-drop").unwrap().unwrap();
+    assert_eq!(manifest, created.manifest);
+    assert_eq!(manifest.template, "3d_third_person");
+    assert_eq!(manifest.preset, "medium");
+    assert!(manifest.waiting.contains(&"settings.preset".to_string()));
+    assert_eq!(manifest.created_by, "test");
+    let promise = fs::read_to_string(folder.join("docs/00-promise.md")).unwrap();
+    assert!(
+        promise.starts_with("# Promise\n\nStatus: Open\n"),
+        "{promise}"
+    );
+    assert!(promise.contains("> Drop into the pool from the sky.\n> Land clean."));
+    let open = fs::read_to_string(folder.join("docs/11-open.md")).unwrap();
+    assert!(open.contains("- `00-promise.md`") && !open.contains("- `11-open.md`"));
+    assert!(folder.join("docs/engine-improvements.md").is_file());
+    assert!(folder.join("content/.gitkeep").is_file());
+    assert!(
+        folder.join("config/.gitkeep").is_file(),
+        "nothing live to save"
+    );
+    assert!(folder.join("README.md").is_file());
+    let workspace = fs::read_to_string(root.join("engine/Cargo.toml")).unwrap();
+    assert!(workspace.contains("    \"games/two-up\",\n    \"games/sky-pool-drop\",\n]"));
+    assert!(created.files.contains(&"engine/Cargo.toml".to_string()));
+    assert!(crate::settings::games(&root).contains(&"sky-pool-drop".to_string()));
+
+    // The project's checks still pass with the new game in it.
+    let catalogue = crate::settings::load_catalogue(&root).unwrap().catalogue;
+    let (values, problems) = crate::settings::load_values(&folder.join("config"), &catalogue);
+    assert!(problems.is_empty() && values.is_empty());
+    assert!(super::check(&root, &catalogue, &game.modules).is_empty());
+
+    let again = game.plan(&answers).unwrap();
+    assert!(again.blocked.is_some());
+    let err = game.create(&answers, "test").unwrap_err();
+    assert!(matches!(err, NewGameError::Exists(_)), "{err}");
+    assert_eq!(
+        fs::read_to_string(root.join("engine/Cargo.toml")).unwrap(),
+        workspace,
+        "a refused game changes nothing"
+    );
+    let _ = fs::remove_dir_all(&root);
+}

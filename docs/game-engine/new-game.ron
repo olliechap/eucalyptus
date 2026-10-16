@@ -1,0 +1,336 @@
+// New game: the questions the studio asks when a person makes a new game, and what each answer
+// does. The studio's New game flow and the engine MCP server's games_questions, games_plan and
+// games_create tools read this file, so people and agents get the same questions and the same
+// result. It drives the module settings files beside the specs (settings.md); it is not a
+// settings system of its own.
+//
+// Questions are asked in order. Questions that share a `step` are asked on one screen.
+//   kind: Name      the game's name; the folder and crate are made from it
+//   kind: One       pick one option
+//   kind: Many(min) pick at least `min` options
+//   kind: Text      free text, optional
+// Each option says in one line what choosing it does (`says`). An option with a `phase` above
+// `engine_phase` is shown greyed out with that phase and cannot be picked yet. An option with
+// `when: ("question", "option")` is offered only when that earlier answer was given.
+// `recommended` marks the default: one per question in each case for One, the default picks
+// for Many.
+//
+// What an answer does:
+//   modules   modules the game uses, beside `base_modules`; their crates go in the game's Cargo.toml
+//   settings  game setting values, by key, checked against the module settings files. A value is
+//             saved in engine/games/<game>/config/<module>.ron only when it differs from the
+//             default and the engine reads the setting (live). Values the engine does not read
+//             yet wait in game.ron
+//   template  the starter template; its gameplay code arrives with gameplay framework v1
+//
+// Where an answer has no setting to set (no module declares a camera mode or a local player
+// count yet), the answer is kept in game.ron and the template, and no key is invented.
+//
+// `cargo run -p xtask -- check-settings` checks this file: every module and key exists, every
+// value fits its setting, and every combination of answers that can be picked today gives values
+// that break no settings rule at any quality preset.
+#![enable(implicit_some)]
+(
+    // The roadmap phase the engine is building now. Options from a later phase are greyed out.
+    engine_phase: 2,
+
+    // Modules every game uses, whatever the answers.
+    base_modules: [
+        "runtime-kernel", "memory", "math", "ecs", "platform", "reflection", "diagnostics",
+        "asset-pipeline", "io-streaming", "asset-database",
+        "rhi", "renderer", "materials-shaders", "post-upscaling",
+        "physics", "audio-engine", "input",
+        "gameplay-framework", "scripting", "ui-runtime", "player-settings",
+        "telemetry-liveops",
+    ],
+
+    // Modules that make games rather than ship in them. Every game has them, and no game crate
+    // depends on them.
+    tooling: [
+        "editor-shell", "world-editor", "graph-tools", "collaboration",
+        "agent-orchestration", "engine-mcp", "verification", "build-system",
+        "packaging-deployment",
+    ],
+
+    questions: [
+        (
+            id: "name",
+            kind: Name,
+            title: "What is the game called?",
+            help: "The game's folder and crate are named after it. The title can change later.",
+        ),
+        (
+            id: "dimension",
+            kind: One,
+            title: "Is it 2D or 3D?",
+            help: "This picks the render path and the modules the game starts with.",
+            options: [
+                (
+                    id: "2d",
+                    name: "2D",
+                    says: "Sprites on a flat plane: the forward 2D render path, 2D particles, and sound without room acoustics.",
+                    modules: ["vfx"],
+                    settings: {
+                        "r.pipeline": "forward2d",
+                        "snd.propagation": "direct",
+                    },
+                ),
+                (
+                    id: "3d",
+                    name: "3D",
+                    says: "Meshes, lights and shadows in a 3D world, on the visibility-buffer render path, with sky, particles and animation.",
+                    recommended: true,
+                    modules: ["geometry", "lighting-gi", "environment", "vfx", "animation"],
+                ),
+            ],
+        ),
+        (
+            id: "camera",
+            kind: One,
+            title: "How does the camera see the game?",
+            help: "The camera picks the starter template. No module has a camera setting yet, so the choice is kept in game.ron.",
+            options: [
+                (
+                    id: "fixed_scene",
+                    name: "Fixed scene",
+                    says: "The whole scene in one frame, like a board or a ring. Nothing scrolls.",
+                    when: ("dimension", "2d"),
+                    recommended: true,
+                    template: "2d_fixed",
+                ),
+                (
+                    id: "side_scrolling",
+                    name: "Side-scrolling",
+                    says: "Seen from the side, with a camera that follows the player along a level.",
+                    when: ("dimension", "2d"),
+                    template: "2d_side",
+                ),
+                (
+                    id: "top_down_2d",
+                    name: "Top-down",
+                    says: "Seen from above, with a camera that follows the player around a map.",
+                    when: ("dimension", "2d"),
+                    template: "2d_top_down",
+                ),
+                (
+                    id: "third_person",
+                    name: "Third person",
+                    says: "The camera follows behind the player's character, so their body is always on screen.",
+                    when: ("dimension", "3d"),
+                    recommended: true,
+                    modules: ["character-rendering"],
+                    template: "3d_third_person",
+                ),
+                (
+                    id: "first_person",
+                    name: "First person",
+                    says: "The camera is the player's eyes. Their hands and arms are drawn up close.",
+                    when: ("dimension", "3d"),
+                    modules: ["character-rendering"],
+                    template: "3d_first_person",
+                ),
+                (
+                    id: "top_down_3d",
+                    name: "Top-down",
+                    says: "A camera above the action, looking down at an angle.",
+                    when: ("dimension", "3d"),
+                    template: "3d_top_down",
+                ),
+                (
+                    id: "fixed_3d",
+                    name: "Fixed",
+                    says: "Set camera angles that cut as the player moves, or one view of an arena.",
+                    when: ("dimension", "3d"),
+                    template: "3d_fixed",
+                ),
+            ],
+        ),
+        (
+            id: "players",
+            kind: One,
+            title: "Who plays it?",
+            help: "Online play needs the networking modules, which arrive in phase 3.",
+            options: [
+                (
+                    id: "single",
+                    name: "One player",
+                    says: "One person plays on their own machine.",
+                    recommended: true,
+                ),
+                (
+                    id: "local",
+                    name: "Local, on one screen",
+                    says: "Two or more people share one screen, each with a controller. Split-screen views arrive in phase 6.",
+                ),
+                (
+                    id: "online",
+                    name: "Online sessions",
+                    says: "Players join sessions a server runs, over the internet.",
+                    phase: 3,
+                    modules: ["transport", "replication", "prediction-lag-compensation", "anti-cheat", "online-services"],
+                ),
+                (
+                    id: "persistent",
+                    name: "Persistent online world",
+                    says: "One shared world that keeps running and remembers what players do.",
+                    phase: 7,
+                    modules: ["transport", "replication", "prediction-lag-compensation", "anti-cheat", "online-services"],
+                ),
+            ],
+        ),
+        (
+            id: "world",
+            kind: One,
+            title: "How big is the world?",
+            help: "Streamed worlds need world partition, which arrives in phase 4.",
+            options: [
+                (
+                    id: "one_scene",
+                    name: "One scene",
+                    says: "Everything happens in one place that loads once, like a ring or an arena.",
+                    recommended: true,
+                ),
+                (
+                    id: "levels",
+                    name: "Several levels",
+                    says: "Separate levels or rounds that load one at a time.",
+                ),
+                (
+                    id: "open_world",
+                    name: "Streamed open world",
+                    says: "One large world that streams in around the player, with terrain and weather.",
+                    phase: 4,
+                    modules: ["world-partition", "terrain-foliage", "time-weather"],
+                ),
+                (
+                    id: "city",
+                    name: "A city",
+                    says: "A streamed city with traffic, crowds and generated blocks.",
+                    phase: 5,
+                    modules: ["world-partition", "terrain-foliage", "time-weather", "procedural-generation", "population", "navigation", "behavior", "vehicles"],
+                ),
+            ],
+        ),
+        (
+            id: "target",
+            kind: One,
+            step: "machines",
+            title: "What should it run well on?",
+            help: "This sets the quality preset players start at. They can change it in the game's settings menu.",
+            options: [
+                (
+                    id: "laptops",
+                    name: "Laptops with integrated graphics",
+                    says: "Thin laptops without a graphics card. Starts at the Low preset.",
+                    settings: { "settings.preset": "low" },
+                ),
+                (
+                    id: "mid_range",
+                    name: "Mid-range PCs",
+                    says: "A desktop or gaming laptop a few years old. Starts at the Medium preset.",
+                    recommended: true,
+                    settings: { "settings.preset": "medium" },
+                ),
+                (
+                    id: "gaming",
+                    name: "Gaming PCs",
+                    says: "Recent graphics cards with ray tracing. Starts at the High preset.",
+                    settings: { "settings.preset": "high" },
+                ),
+            ],
+        ),
+        (
+            id: "platforms",
+            kind: Many(min: 1),
+            step: "machines",
+            title: "Which platforms?",
+            help: "Builds are packaged for each one.",
+            options: [
+                (id: "windows", name: "Windows", says: "Windows 10 and 11.", recommended: true),
+                (id: "linux", name: "Linux", says: "Desktop Linux with a Vulkan driver.", recommended: true),
+                (id: "macos", name: "macOS", says: "Macs with Apple silicon.", recommended: true),
+                (
+                    id: "consoles",
+                    name: "Consoles",
+                    says: "Console builds need each platform holder's kit and approval.",
+                    phase: 5,
+                ),
+            ],
+        ),
+        (
+            id: "description",
+            kind: Text,
+            title: "Describe the game in a sentence",
+            help: "Optional. It goes into the design notes, and a starter task asks an agent to turn it into the game's promise. The studio does not call a model.",
+        ),
+    ],
+
+    // Starter templates. A template's gameplay code arrives with `module` at version `version`;
+    // until then the game's plugin loads and does nothing.
+    templates: [
+        (id: "2d_fixed", name: "2D fixed scene", starter: "A 2D camera that frames the whole scene.", module: "gameplay-framework", version: "v1"),
+        (id: "2d_side", name: "2D side-scrolling", starter: "A 2D side-on scene with a camera that follows the player.", module: "gameplay-framework", version: "v1"),
+        (id: "2d_top_down", name: "2D top-down", starter: "A 2D map seen from above with a follow camera.", module: "gameplay-framework", version: "v1"),
+        (id: "3d_third_person", name: "Third-person 3D", starter: "A third-person pawn and a follow camera.", module: "gameplay-framework", version: "v1"),
+        (id: "3d_first_person", name: "First-person 3D", starter: "A first-person pawn and camera.", module: "gameplay-framework", version: "v1"),
+        (id: "3d_top_down", name: "Top-down 3D", starter: "A pawn and a camera above it.", module: "gameplay-framework", version: "v1"),
+        (id: "3d_fixed", name: "Fixed-camera 3D", starter: "A pawn and a set camera.", module: "gameplay-framework", version: "v1"),
+    ],
+
+    // The design notes a new game starts with, in engine/games/<game>/docs/: the same sections
+    // as docs/game/, each Status: Open.
+    design_docs: [
+        ("00-promise.md", "Promise"),
+        ("01-scope.md", "Scope"),
+        ("02-pillars.md", "Pillars"),
+        ("03-player.md", "Player"),
+        ("04-loop.md", "Loop"),
+        ("05-mechanics.md", "Mechanics"),
+        ("06-feel.md", "Feel"),
+        ("07-look.md", "Look"),
+        ("08-world.md", "World"),
+        ("09-fiction.md", "Fiction"),
+        ("10-technical.md", "Technical"),
+        ("11-open.md", "Open"),
+        ("decisions.md", "Decisions"),
+    ],
+
+    // Tasks filed on the board for the new game. {name}, {slug}, {folder}, {description},
+    // {template} and {waiting} are filled in. `when` is Always, Waiting (some answers set values
+    // the engine does not read yet) or Answer("question", "option").
+    tasks: [
+        (
+            title: "Write the promise for {name}",
+            kind: "doc",
+            intent: "Turn what was said when {name} was made into its promise, in {folder}/docs/00-promise.md: what the player does and why it is worth doing, in a few plain sentences a player would recognise. What its maker said: {description} Keep the section's Status: Open; a person decides it.",
+            write_set: ["{folder}/docs/00-promise.md"],
+        ),
+        (
+            title: "Greybox the first scene of {name}",
+            kind: "content",
+            when: Answer("dimension", "3d"),
+            intent: "Block out the first scene of {name} with plain boxes at real size in metres, as a glTF file in {folder}/content/, so the World page shows it. Shapes and scale only: no art and no gameplay.",
+            write_set: ["{folder}/content/**"],
+        ),
+        (
+            title: "Greybox the first scene of {name}",
+            kind: "content",
+            when: Answer("dimension", "2d"),
+            intent: "Block out the first scene of {name} with flat placeholder shapes at the size they will have on screen, as PNG and glTF files in {folder}/content/, so the World page shows it side-on. Shapes and scale only: no art and no gameplay.",
+            write_set: ["{folder}/content/**"],
+        ),
+        (
+            title: "Plan the first milestone of {name}",
+            kind: "doc",
+            intent: "In {folder}/docs/01-scope.md, describe the first playable milestone of {name}: what a person can do in it, and the check that says it is done. It starts from the {template} template, whose starter code arrives with gameplay framework v1. Keep the section's Status: Open.",
+            write_set: ["{folder}/docs/01-scope.md"],
+        ),
+        (
+            title: "Save the waiting settings of {name}",
+            kind: "feature",
+            when: Waiting,
+            intent: "The answers given when {name} was made set values the engine does not read yet: {waiting}. They wait in {folder}/game.ron. When a module reads one of them (live: true in its settings file), save it for game {slug} with settings_set or on the studio's Settings page, and remove it from waiting in game.ron.",
+            write_set: ["{folder}/config/*.ron", "{folder}/game.ron"],
+        ),
+    ],
+)
