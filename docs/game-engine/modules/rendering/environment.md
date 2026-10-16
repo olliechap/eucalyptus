@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Analytic sky colour, height fog, and a wind vector.
+**Done.** Analytic sky colour and height fog. Wind comes from time-weather's `WindField`: `wind_at` samples it, and `WindVolume` fills a camera-centred grid of wind and gust values on the CPU.
 
-**Still to do.** The Hillaire sky LUTs, volumetric clouds and fog, water with `WaterQuery` in `mer_env_water`, weather surface effects, the global wind texture, reading wind from time-weather's `WindField` instead of the local wind vector, and the `r.env.*` surface. Nothing runs on the GPU yet.
+**Still to do.** The Hillaire sky LUTs, volumetric clouds and fog, water with `WaterQuery` in `mer_env_water`, weather surface effects, uploading the wind volume as a GPU texture, and the `r.env.*` surface. Nothing runs on the GPU yet.
 
 ## Purpose and scope
 

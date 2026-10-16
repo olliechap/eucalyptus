@@ -1,9 +1,10 @@
-//! Analytic sky colour, height fog, and a wind vector.
-//! Clouds, water, and hero shots are not authored here.
+//! Analytic sky colour, height fog, and wind read from time-weather's [`WindField`].
+//! Clouds, water, and hero shots are not authored here. Nothing runs on the GPU yet.
 
 #![forbid(unsafe_code)]
 
-use mer_math::Vec2;
+use mer_math::{DVec3, Vec3, WorldPos};
+use mer_weather::{WindField, WindQuery, WindSample};
 
 pub fn sky_rgb(sun_elevation: f32) -> [f32; 3] {
     let t = sun_elevation.clamp(-1.0, 1.0) * 0.5 + 0.5;
@@ -22,15 +23,136 @@ pub fn fog_amount(fog: HeightFog, eye_y: f32, distance: f32) -> f32 {
     1.0 - (-density * distance.max(0.0)).exp()
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct Wind {
-    pub speed: f32,
-    pub direction: Vec2,
+/// Wind velocity in m/s for an environment effect at `pos`, `altitude_m` above the ground.
+///
+/// A thin read of [`WindField::sample`], so effects and gameplay see the same wind.
+pub fn wind_at(field: &WindField, pos: WorldPos, altitude_m: f32, t_game_s: f64) -> Vec3 {
+    field.sample(pos, altitude_m, t_game_s).velocity_m_s
 }
 
-impl Wind {
-    pub fn vector(self) -> Vec2 {
-        self.direction.normalize_or_zero() * self.speed.max(0.0)
+/// CPU reference for the global wind volume: the wind field on a grid around the camera.
+///
+/// Each texel holds `[x, y, z, gust]`, the layout the GPU texture will use. The GPU upload and
+/// the `env_wind()` shader function come later.
+#[derive(Clone, Debug)]
+pub struct WindVolume {
+    size: [u32; 3],
+    extent_m: Vec3,
+    min_corner: WorldPos,
+    ground_y: f64,
+    texels: Vec<[f32; 4]>,
+    queries: Vec<WindQuery>,
+    samples: Vec<WindSample>,
+}
+
+impl WindVolume {
+    /// The specified size: 128 × 16 × 128 texels.
+    pub const SIZE: [u32; 3] = [128, 16, 128];
+    /// The specified extent: 1 km across. The height is a stub choice.
+    pub const EXTENT_M: Vec3 = Vec3::new(1000.0, 256.0, 1000.0);
+
+    /// An empty volume of `size` texels covering `extent_m` metres. Zero sizes become one.
+    pub fn new(size: [u32; 3], extent_m: Vec3) -> Self {
+        let size = size.map(|s| s.max(1));
+        let count = size.iter().map(|&s| s as usize).product();
+        Self {
+            size,
+            extent_m,
+            min_corner: WorldPos::ORIGIN,
+            ground_y: 0.0,
+            texels: vec![[0.0; 4]; count],
+            queries: Vec::with_capacity(count),
+            samples: vec![WindSample::default(); count],
+        }
+    }
+
+    /// Resamples the field around `camera`. The grid's bottom sits on `ground_y`, and texel
+    /// heights above it are the altitude passed to the field.
+    pub fn rebuild(&mut self, field: &WindField, camera: WorldPos, ground_y: f64, t_game_s: f64) {
+        let cell = self.cell_m();
+        self.ground_y = ground_y;
+        self.min_corner = WorldPos(DVec3::new(
+            camera.0.x - f64::from(self.extent_m.x) * 0.5,
+            ground_y,
+            camera.0.z - f64::from(self.extent_m.z) * 0.5,
+        ));
+        self.queries.clear();
+        for z in 0..self.size[2] {
+            for y in 0..self.size[1] {
+                for x in 0..self.size[0] {
+                    let local = Vec3::new(
+                        (x as f32 + 0.5) * cell.x,
+                        (y as f32 + 0.5) * cell.y,
+                        (z as f32 + 0.5) * cell.z,
+                    );
+                    self.queries.push(WindQuery {
+                        pos: self.min_corner.offset(local),
+                        altitude_m: local.y,
+                        t_game_s,
+                    });
+                }
+            }
+        }
+        field.sample_batch(&self.queries, &mut self.samples);
+        for (texel, sample) in self.texels.iter_mut().zip(&self.samples) {
+            let v = sample.velocity_m_s;
+            *texel = [v.x, v.y, v.z, sample.gust];
+        }
+    }
+
+    pub fn size(&self) -> [u32; 3] {
+        self.size
+    }
+
+    /// Size of one texel in metres.
+    pub fn cell_m(&self) -> Vec3 {
+        Vec3::new(
+            self.extent_m.x / self.size[0] as f32,
+            self.extent_m.y / self.size[1] as f32,
+            self.extent_m.z / self.size[2] as f32,
+        )
+    }
+
+    /// World position of the grid's minimum corner after the last rebuild.
+    pub fn min_corner(&self) -> WorldPos {
+        self.min_corner
+    }
+
+    /// All texels, x fastest, then y, then z.
+    pub fn texels(&self) -> &[[f32; 4]] {
+        &self.texels
+    }
+
+    /// One texel, or `None` outside the grid.
+    pub fn texel(&self, x: u32, y: u32, z: u32) -> Option<[f32; 4]> {
+        if x >= self.size[0] || y >= self.size[1] || z >= self.size[2] {
+            return None;
+        }
+        let index =
+            (z as usize * self.size[1] as usize + y as usize) * self.size[0] as usize + x as usize;
+        self.texels.get(index).copied()
+    }
+
+    /// Wind from the nearest texel to `pos`, clamped to the grid.
+    pub fn lookup(&self, pos: WorldPos) -> Vec3 {
+        let local = pos.relative_to(self.min_corner);
+        let cell = self.cell_m();
+        let index = |v: f32, c: f32, n: u32| -> u32 {
+            let i = (v / c).floor();
+            if i.is_nan() || i < 0.0 {
+                0
+            } else {
+                (i as u32).min(n - 1)
+            }
+        };
+        let texel = self
+            .texel(
+                index(local.x, cell.x, self.size[0]),
+                index(local.y, cell.y, self.size[1]),
+                index(local.z, cell.z, self.size[2]),
+            )
+            .unwrap_or([0.0; 4]);
+        Vec3::new(texel[0], texel[1], texel[2])
     }
 }
 
@@ -39,7 +161,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sky_fog_and_wind() {
+    fn sky_and_fog() {
         let day = sky_rgb(1.0);
         let night = sky_rgb(-1.0);
         assert!(day[2] > night[2]);
@@ -52,11 +174,38 @@ mod tests {
             2.0,
         );
         assert!(fog > 0.0 && fog < 1.0);
-        let wind = Wind {
-            speed: 2.0,
-            direction: Vec2::new(1.0, 0.0),
-        }
-        .vector();
-        assert!((wind.x - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn wind_comes_from_the_wind_field_and_picks_up_with_height() {
+        let field = WindField::default();
+        let pos = WorldPos(DVec3::new(20.0, 0.0, -5.0));
+        let low = wind_at(&field, pos, 2.0, 10.0);
+        let high = wind_at(&field, pos, 60.0, 10.0);
+        assert_eq!(low, field.sample(pos, 2.0, 10.0).velocity_m_s);
+        assert!(high.length() > low.length());
+        assert_eq!(wind_at(&WindField::calm(), pos, 60.0, 10.0), Vec3::ZERO);
+    }
+
+    #[test]
+    fn wind_volume_matches_field_samples() {
+        let field = WindField::default();
+        let mut volume = WindVolume::new([8, 4, 8], Vec3::new(80.0, 40.0, 80.0));
+        let camera = WorldPos(DVec3::new(100.0, 12.0, 50.0));
+        volume.rebuild(&field, camera, 2.0, 3.5);
+        assert_eq!(volume.texels().len(), 8 * 4 * 8);
+        let corner = volume.min_corner();
+        assert_eq!(corner.0.y, 2.0);
+        // Texel (1, 2, 3) centre, with 10 m cells.
+        let pos = corner.offset(Vec3::new(15.0, 25.0, 35.0));
+        let expect = field.sample(pos, 25.0, 3.5);
+        let texel = volume.texel(1, 2, 3).unwrap();
+        assert_eq!(texel[0], expect.velocity_m_s.x);
+        assert_eq!(texel[3], expect.gust);
+        assert_eq!(volume.lookup(pos), expect.velocity_m_s);
+        assert!(volume.texel(8, 0, 0).is_none());
+        let top = volume.lookup(corner.offset(Vec3::new(40.0, 39.0, 40.0)));
+        let bottom = volume.lookup(corner.offset(Vec3::new(40.0, 1.0, 40.0)));
+        assert!(top.length() > bottom.length());
     }
 }

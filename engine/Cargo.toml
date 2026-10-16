@@ -21,6 +21,7 @@ members = [
     "crates/rendering/mer_char_render",
     "crates/rendering/mer_lighting",
     "crates/rendering/mer_env_render",
+    "crates/world/mer_weather",
     "crates/simulation/mer_physics",
     "crates/simulation/mer_animation",
     "crates/audio/mer_audio",
@@ -72,6 +73,7 @@ mer_geometry = { path = "crates/rendering/mer_geometry" }
 mer_char_render = { path = "crates/rendering/mer_char_render" }
 mer_lighting = { path = "crates/rendering/mer_lighting" }
 mer_env_render = { path = "crates/rendering/mer_env_render" }
+mer_weather = { path = "crates/world/mer_weather" }
 mer_physics = { path = "crates/simulation/mer_physics" }
 mer_animation = { path = "crates/simulation/mer_animation" }
 mer_audio = { path = "crates/audio/mer_audio" }
@@ -115,3 +117,4 @@ ed25519-dalek = "3"
 fastcdc = "5"
 getrandom = "0.4"
 zip = { version = "9.0.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+cpal = { version = "0.18", default-features = false }

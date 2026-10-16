@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** A timed camera beat with a look-at point.
+**Done.** A camera `Sequence` loads from versioned RON with shots, blends and hard cuts, and checkpoints. `Sequencer` plays it on the tick, skips to checkpoints and exposes the `CinematicCamera`. `CameraBeat` still holds a single look-at shot and can become a sequence.
 
-**Still to do.** Triggers, missions and the journal, dialogue, the sequencer with authored shots, and the agent surface.
+**Still to do.** Other tracks (animation, audio, subtitles, events), spline cameras and the streaming source, triggers, missions and the journal, dialogue, and the agent surface.
 
 ## Purpose and scope
 
