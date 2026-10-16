@@ -214,7 +214,9 @@ across folders. An owner or approver is a role name or a person's name.
 
 **Approve.** A task needs its own `approvers`, plus the owners of every protected area its files
 or write set touch. Approve is enabled only for a person in one of those; for anyone else it is
-disabled with a tooltip naming the roles that can and the people in them.
+disabled with a tooltip naming the roles that can and the people in them. A role nobody holds
+yet (declared empty, or an area owner `people.ron` does not declare) gates nothing: any named
+person may approve until someone takes the role, so a small team is never locked out.
 Work that names approvers, touches a protected area or is `human_required` cannot be approved
 without a name. Work that needs none of these can be approved by anyone at the studio.
 

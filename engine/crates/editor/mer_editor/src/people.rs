@@ -100,6 +100,18 @@ impl People {
         }
     }
 
+    /// True when `approver` is a role nobody holds: declared with no people, or a protected
+    /// area's owner that `agents/people.ron` does not declare.
+    pub fn unassigned(&self, approver: &str) -> bool {
+        match self.roles.get(approver) {
+            Some(people) => people.is_empty(),
+            None => self
+                .areas
+                .iter()
+                .any(|area| area.owners.iter().any(|owner| owner == approver)),
+        }
+    }
+
     /// The protected area `path` falls in, when it falls in one.
     pub fn protected(&self, path: &str) -> Option<&ProtectedArea> {
         self.areas.iter().find(|area| glob(&area.path, path))
@@ -136,7 +148,9 @@ impl People {
         let allowed = needed
             .iter()
             .any(|approver| self.members(approver).iter().any(|name| same(name, person)));
-        if allowed {
+        // A role nobody holds yet must not lock a small team out of its own work: any named
+        // person may approve it until someone takes the role. `unassigned` says so.
+        if allowed || needed.iter().all(|approver| self.unassigned(approver)) {
             return Ok(());
         }
         let who: Vec<String> = needed
@@ -248,6 +262,16 @@ mod tests {
         let refused = people.may_approve(&open, &files, "Ollie").unwrap_err();
         assert!(refused.contains("network-lead (Sam)"), "{refused}");
         assert!(people.may_approve(&open, &files, "sam").is_ok());
+        let nobody = People {
+            roles: Default::default(),
+            ..people.clone()
+        };
+        assert!(nobody.unassigned("network-lead"));
+        assert!(
+            nobody.may_approve(&open, &files, "Ollie").is_ok(),
+            "a role nobody holds lets any named person approve"
+        );
+        assert!(nobody.may_approve(&open, &files, "").is_err());
         let named = task(TaskMeta {
             approvers: vec!["Jo".into()],
             ..TaskMeta::default()

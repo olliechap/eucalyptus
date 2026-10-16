@@ -4,8 +4,8 @@
 //
 // Each role maps to the people in it, by the name each person types in the studio's Settings
 // (case does not matter). A task's `approvers` and a protected area's `owners` name these roles,
-// or people directly. Work guarded by a role nobody holds cannot be approved in the studio, so
-// add yourself to the roles agents/protected-areas.ron names before relying on them.
+// or people directly. While nobody holds a role, any person who has given their name may approve
+// work it guards; once someone holds it, only they can. Add people here when the team grows.
 //
 // This is not a login: it keeps honest people from approving what is not theirs, and every
 // approval is written under the name of the person who made it.

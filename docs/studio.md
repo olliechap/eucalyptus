@@ -178,7 +178,8 @@ each arrives.
 - **The text looks plain.** The studio uses the system font. It prefers SF Pro, Segoe UI or
   Inter; Settings shows which font it found.
 - **Approve is greyed out.** Hover it. The task needs a named person (set your name in
-  Settings) or a role you do not hold (`agents/people.ron`).
+  Settings) or a role someone else holds (`agents/people.ron`). A role nobody holds yet lets
+  anyone with a name approve.
 - **Claude Code lists the `eucalyptus` server as failed.** The server was still compiling when
   Claude Code gave up waiting. Build it once (see [agents.md](agents.md)), then run `/mcp` in
   Claude Code to reconnect. Run builds it before it starts Claude Code, so this only happens when
