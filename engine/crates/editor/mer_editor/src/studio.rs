@@ -229,6 +229,8 @@ pub enum Command {
     OpenChange(String),
     /// Show a setting, by key, on the Settings page.
     OpenSetting(String),
+    /// Open a page with its filter set to this text: the finder's "Show all".
+    Search(Page, String),
     /// Show this game across the studio.
     SetGame(String),
     ToggleSidebar,
@@ -259,6 +261,8 @@ pub struct Finder {
     pub open: bool,
     pub query: String,
     pub selected: usize,
+    /// What it searches, rebuilt only when the project's data changes.
+    pub cache: crate::shell::FinderCache,
 }
 
 pub struct Studio {
@@ -423,6 +427,10 @@ impl Studio {
             self.finder.query.clear();
             self.finder.selected = 0;
         }
+        // The finder has the keyboard while it is open.
+        if self.finder.open {
+            return;
+        }
         if pressed(command(Key::B)) {
             self.run(Command::ToggleSidebar);
         }
@@ -456,6 +464,39 @@ impl Studio {
         }
     }
 
+    /// Makes sure the board shows task `id`: clears a filter that hides it, and shows cancelled
+    /// tasks when it is one. Says so when it clears the filter.
+    fn reveal_task(&mut self, id: u64) {
+        use crate::pages::tasks::model::{haystack, Filter, GameFilter, Query};
+        let Some(task) = self.project.task(id) else {
+            return;
+        };
+        let filter = &self.tasks.filter;
+        let hidden_by_filter = !filter.keeps(
+            task,
+            &haystack(task),
+            &Query::parse(&filter.text),
+            self.game(),
+        );
+        let other_game = !task.meta.game.is_empty() && Some(task.meta.game.as_str()) != self.game();
+        let cancelled =
+            task.state == mer_agents::TaskState::Cancelled && !self.tasks.show_cancelled;
+        if hidden_by_filter {
+            self.tasks.filter = Filter {
+                game: if other_game {
+                    GameFilter::All
+                } else {
+                    GameFilter::Active
+                },
+                ..Filter::default()
+            };
+            self.toast(format!("Cleared the Tasks filter to show #{id}"));
+        }
+        if cancelled {
+            self.tasks.show_cancelled = true;
+        }
+    }
+
     fn execute(&mut self, ctx: &Context, command: Command) {
         match command {
             Command::Go(page) => self.page = page,
@@ -466,6 +507,7 @@ impl Studio {
             Command::OpenTask(id) => {
                 self.page = Page::Tasks;
                 self.tasks.selected = Some(id);
+                self.reveal_task(id);
             }
             Command::OpenAsset(path) => {
                 self.page = Page::Content;
@@ -484,6 +526,25 @@ impl Studio {
                     let group = module.group.clone();
                     self.page = Page::Settings;
                     self.settings_page.open(&group, key);
+                }
+            }
+            Command::Search(page, text) => {
+                self.page = page;
+                match page {
+                    Page::Tasks => {
+                        self.tasks.filter.text = text;
+                        self.tasks.selected = None;
+                    }
+                    Page::Content => {
+                        self.content.filter = text;
+                        self.content.shelf = None;
+                        self.content.folder = None;
+                        self.content.only_in_folder = false;
+                    }
+                    Page::Changes => self.changes.filter = text,
+                    // Settings and Engine keep their filters to themselves for now, so those
+                    // pages open unfiltered.
+                    _ => {}
                 }
             }
             Command::SetGame(game) => {

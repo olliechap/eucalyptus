@@ -12,7 +12,7 @@ use mer_agents::{
     Harness, Task, TaskChange, TaskKind, TaskMeta, TaskRun, TaskState, TaskStore, HARNESSES,
     SERVER_NAME,
 };
-use mer_asset_pipeline::{find_assets, AssetKind};
+use mer_asset_pipeline::{scan_assets as scan_files, AssetFormat, AssetKind};
 use mer_knowledge::settings::{config_dir, load_catalogue, load_values};
 use mer_knowledge::{load_modules, ModuleSpec};
 use mer_reflect::settings::{Catalogue, Problem, Scope, SettingValue, Values};
@@ -44,6 +44,11 @@ impl Asset {
 
     pub fn folder(&self) -> &str {
         self.path.rsplit_once('/').map_or("", |(dir, _)| dir)
+    }
+
+    /// The file format, from the extension. Every scanned asset has one.
+    pub fn format(&self) -> Option<AssetFormat> {
+        AssetFormat::of(Path::new(&self.path))
     }
 }
 
@@ -96,6 +101,9 @@ pub struct Project {
     /// Saved values for each game, from `engine/games/<game>/config/`.
     pub game_values: BTreeMap<String, Values>,
     pub assets: Vec<Asset>,
+    /// True when the asset scan stopped at [`mer_asset_pipeline::MAX_WALK`] entries, so
+    /// `assets` is only the first part of the project.
+    pub assets_truncated: bool,
     pub changes: Changes,
     pub tools: Vec<ToolDesc>,
     pub harnesses: Vec<HarnessStatus>,
@@ -115,7 +123,7 @@ pub struct Project {
     activity_keep: usize,
     pending_activity: Option<Receiver<(Vec<AuditEntry>, usize)>>,
     people_stamp: Vec<Option<SystemTime>>,
-    pending_assets: Option<Receiver<Vec<Asset>>>,
+    pending_assets: Option<Receiver<(Vec<Asset>, bool)>>,
     pending_changes: Option<Receiver<Changes>>,
     last_poll: Instant,
     last_assets: Instant,
@@ -151,6 +159,7 @@ impl Project {
             project_values: Values::new(),
             game_values: BTreeMap::new(),
             assets: Vec::new(),
+            assets_truncated: false,
             changes: Changes::default(),
             tools,
             harnesses: Vec::new(),
@@ -185,8 +194,9 @@ impl Project {
     /// Reloads what changed on disk. Cheap to call every frame: it checks file stamps once a
     /// second, and scans assets and git in the background.
     pub fn poll(&mut self, watch: Watch) {
-        if let Some(assets) = take(&mut self.pending_assets) {
+        if let Some((assets, truncated)) = take(&mut self.pending_assets) {
             self.assets = assets;
+            self.assets_truncated = truncated;
             self.generation += 1;
         }
         if let Some(changes) = take(&mut self.pending_changes) {
@@ -623,11 +633,14 @@ pub fn find_project_root(start: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-fn scan_assets(root: &Path) -> Vec<Asset> {
-    find_assets(root)
+/// Every asset file and whether the scan stopped at its cap.
+fn scan_assets(root: &Path) -> (Vec<Asset>, bool) {
+    let scan = scan_files(root);
+    let assets = scan
+        .files
         .into_iter()
         .filter_map(|path| {
-            let kind = AssetKind::of(&path)?;
+            let kind = AssetFormat::of(&path)?.kind();
             let meta = std::fs::metadata(&path).ok();
             Some(Asset {
                 path: path
@@ -640,7 +653,8 @@ fn scan_assets(root: &Path) -> Vec<Asset> {
                 modified: meta.and_then(|meta| meta.modified().ok()),
             })
         })
-        .collect()
+        .collect();
+    (assets, scan.truncated)
 }
 
 fn games(root: &Path) -> Vec<String> {

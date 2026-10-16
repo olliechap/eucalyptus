@@ -256,16 +256,13 @@ impl AssetKind {
         AssetKind::Data,
     ];
 
-    /// The kind for a file extension: `.png`, `.wav`, `.gltf` or `.ron`.
+    /// The kind for a file this pipeline imports: `.png`, `.wav`, `.gltf` or `.ron`. Other
+    /// formats a project lists, such as quests or terrain tiles, have an [`AssetFormat`] but no
+    /// import kind, so code that imports by kind never meets them.
     pub fn of(path: &Path) -> Option<Self> {
-        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        match ext.as_str() {
-            "png" => Some(AssetKind::Image),
-            "wav" => Some(AssetKind::Audio),
-            "gltf" => Some(AssetKind::Mesh),
-            "ron" => Some(AssetKind::Data),
-            _ => None,
-        }
+        AssetFormat::of(path)
+            .filter(|format| format.imported())
+            .map(AssetFormat::kind)
     }
 
     /// The wire name: `mesh`.
@@ -279,42 +276,230 @@ impl AssetKind {
     }
 }
 
-/// Folders that never hold source assets.
-const SKIPPED_DIRS: [&str; 3] = ["target", "node_modules", "build"];
-/// A search stops after this many entries, so a huge tree cannot stall it.
-const MAX_WALK: usize = 50_000;
+/// Every file format a project's asset list shows: the four this pipeline imports, and the
+/// formats other modules' specs define, listed as data until their modules read them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AssetFormat {
+    /// `.png`
+    Png,
+    /// `.wav`
+    Wav,
+    /// `.gltf`
+    Gltf,
+    /// `.ron`
+    Ron,
+    /// `.mquest`: a quest graph source in RON (narrative-cinematics).
+    Quest,
+    /// `.mdlg`: dialogue lines and choices in RON (narrative-cinematics).
+    Dialogue,
+    /// `.mseq`: a cinematic sequence in RON (narrative-cinematics).
+    Sequence,
+    /// `.mnetcap`: the last seconds of a networked session (prediction-lag-compensation).
+    NetCapture,
+    /// `.mrec`: an input recording that replays a session (input).
+    InputRecording,
+    /// `.zst`: zstd-compressed data, such as a world cell's terrain tile (terrain-foliage).
+    Compressed,
+    /// `.mfi`: one world cell's foliage instances (world-editor).
+    Foliage,
+    /// `.mwi`: the world index the outliner reads (world-editor).
+    WorldIndex,
+}
 
-/// Every asset file under `dir`, sorted. Skips hidden folders and build output.
+impl AssetFormat {
+    pub const ALL: [AssetFormat; 12] = [
+        AssetFormat::Png,
+        AssetFormat::Wav,
+        AssetFormat::Gltf,
+        AssetFormat::Ron,
+        AssetFormat::Quest,
+        AssetFormat::Dialogue,
+        AssetFormat::Sequence,
+        AssetFormat::NetCapture,
+        AssetFormat::InputRecording,
+        AssetFormat::Compressed,
+        AssetFormat::Foliage,
+        AssetFormat::WorldIndex,
+    ];
+
+    /// The format for a file's extension, ignoring case.
+    pub fn of(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?;
+        Self::ALL
+            .into_iter()
+            .find(|format| format.extension().eq_ignore_ascii_case(ext))
+    }
+
+    /// The extension without its dot: `mquest`.
+    pub fn extension(self) -> &'static str {
+        match self {
+            AssetFormat::Png => "png",
+            AssetFormat::Wav => "wav",
+            AssetFormat::Gltf => "gltf",
+            AssetFormat::Ron => "ron",
+            AssetFormat::Quest => "mquest",
+            AssetFormat::Dialogue => "mdlg",
+            AssetFormat::Sequence => "mseq",
+            AssetFormat::NetCapture => "mnetcap",
+            AssetFormat::InputRecording => "mrec",
+            AssetFormat::Compressed => "zst",
+            AssetFormat::Foliage => "mfi",
+            AssetFormat::WorldIndex => "mwi",
+        }
+    }
+
+    /// The import kind. Formats this pipeline does not import yet are data.
+    pub fn kind(self) -> AssetKind {
+        match self {
+            AssetFormat::Png => AssetKind::Image,
+            AssetFormat::Wav => AssetKind::Audio,
+            AssetFormat::Gltf => AssetKind::Mesh,
+            _ => AssetKind::Data,
+        }
+    }
+
+    /// True for the formats [`SourceLoader`] imports.
+    pub fn imported(self) -> bool {
+        matches!(
+            self,
+            AssetFormat::Png | AssetFormat::Wav | AssetFormat::Gltf | AssetFormat::Ron
+        )
+    }
+
+    /// True when the file is RON text, so it can be read and checked as RON.
+    pub fn is_ron(self) -> bool {
+        matches!(
+            self,
+            AssetFormat::Ron | AssetFormat::Quest | AssetFormat::Dialogue | AssetFormat::Sequence
+        )
+    }
+
+    /// What people call it: `Quest`, `Network capture`.
+    pub fn label(self) -> &'static str {
+        match self {
+            AssetFormat::Png => "PNG image",
+            AssetFormat::Wav => "WAV audio",
+            AssetFormat::Gltf => "glTF mesh",
+            AssetFormat::Ron => "RON data",
+            AssetFormat::Quest => "Quest",
+            AssetFormat::Dialogue => "Dialogue",
+            AssetFormat::Sequence => "Sequence",
+            AssetFormat::NetCapture => "Network capture",
+            AssetFormat::InputRecording => "Input recording",
+            AssetFormat::Compressed => "Compressed tile",
+            AssetFormat::Foliage => "Foliage instances",
+            AssetFormat::WorldIndex => "World index",
+        }
+    }
+}
+
+/// Folders skipped wherever they sit: Cargo's build output and npm packages.
+const SKIPPED_DIRS: [&str; 2] = ["target", "node_modules"];
+/// Files build tools leave in their output folder. A folder named `build` is skipped when it
+/// holds one of these, or when it sits at the top of the scan (the project root), where it is
+/// build output by convention. Deeper in the tree a `build` folder can hold source assets,
+/// such as a building's build-out stages, so it is walked.
+const BUILD_MARKERS: [&str; 5] = [
+    "CMakeCache.txt",
+    "CMakeFiles",
+    "build.ninja",
+    ".ninja_log",
+    "CACHEDIR.TAG",
+];
+/// A scan stops after this many folder entries, so a huge tree cannot stall it.
+/// [`AssetScan::truncated`] says when it stopped early.
+pub const MAX_WALK: usize = 50_000;
+
+/// What [`scan_assets`] found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AssetScan {
+    /// Every file with an [`AssetFormat`], sorted.
+    pub files: Vec<PathBuf>,
+    /// True when the walk stopped at [`MAX_WALK`] entries, so files after that point in name
+    /// order are missing.
+    pub truncated: bool,
+}
+
+/// Every file under `dir` with an [`AssetFormat`], sorted, and whether the walk was cut
+/// short. Skips hidden folders and build output (see [`BUILD_MARKERS`]).
+pub fn scan_assets(dir: &Path) -> AssetScan {
+    scan_with_limit(dir, MAX_WALK)
+}
+
+/// Every file under `dir` this pipeline imports ([`AssetKind::of`]), sorted. Skips hidden
+/// folders and build output. [`scan_assets`] also says whether the walk was cut short.
 pub fn find_assets(dir: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    walk(dir, &mut found, &mut 0);
+    let mut found = scan_assets(dir).files;
     found.retain(|path| AssetKind::of(path).is_some());
-    found.sort();
     found
 }
 
-fn walk(dir: &Path, found: &mut Vec<PathBuf>, seen: &mut usize) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+fn scan_with_limit(dir: &Path, limit: usize) -> AssetScan {
+    let mut walk = Walk {
+        files: Vec::new(),
+        seen: 0,
+        limit,
+        truncated: false,
     };
-    for entry in entries.filter_map(Result::ok) {
-        *seen += 1;
-        if *seen > MAX_WALK {
+    walk.dir(dir, true);
+    let mut files = walk.files;
+    files.retain(|path| AssetFormat::of(path).is_some());
+    files.sort();
+    AssetScan {
+        files,
+        truncated: walk.truncated,
+    }
+}
+
+/// A walk over a folder tree that counts the entries it reads.
+struct Walk {
+    files: Vec<PathBuf>,
+    seen: usize,
+    limit: usize,
+    truncated: bool,
+}
+
+impl Walk {
+    /// Walks `dir` in name order, so a scan cut short keeps the same first files each time.
+    fn dir(&mut self, dir: &Path, top: bool) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
             return;
-        }
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let Ok(file_type) = entry.file_type() else {
-            continue;
         };
-        if file_type.is_dir() {
-            if !name.starts_with('.') && !SKIPPED_DIRS.contains(&name.as_ref()) {
-                walk(&entry.path(), found, seen);
+        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            if self.truncated {
+                return;
             }
-        } else if file_type.is_file() {
-            found.push(entry.path());
+            self.seen += 1;
+            if self.seen > self.limit {
+                self.truncated = true;
+                return;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                let path = entry.path();
+                if !skipped(&path, &entry.file_name().to_string_lossy(), top) {
+                    self.dir(&path, false);
+                }
+            } else if file_type.is_file() {
+                self.files.push(entry.path());
+            }
         }
     }
+}
+
+/// True for folders that never hold source assets: hidden ones and build output.
+fn skipped(path: &Path, name: &str, top: bool) -> bool {
+    name.starts_with('.')
+        || SKIPPED_DIRS.contains(&name)
+        || (name == "build"
+            && (top
+                || BUILD_MARKERS
+                    .iter()
+                    .any(|marker| path.join(marker).exists())))
 }
 
 impl Default for SourceLoader {
@@ -857,6 +1042,84 @@ mod tests {
         assert!(found.iter().any(|path| path.ends_with("meshes/box.gltf")));
         assert!(found.iter().all(|path| AssetKind::of(path).is_some()));
         assert!(found.windows(2).all(|pair| pair[0] <= pair[1]), "sorted");
+    }
+
+    #[test]
+    fn spec_formats_are_listed_as_data_but_not_imported() {
+        let format = |name: &str| AssetFormat::of(Path::new(name));
+        assert_eq!(format("story/a/quest.MQUEST"), Some(AssetFormat::Quest));
+        assert_eq!(format("x.mdlg"), Some(AssetFormat::Dialogue));
+        assert_eq!(format("x.mseq"), Some(AssetFormat::Sequence));
+        assert_eq!(format("x.mnetcap"), Some(AssetFormat::NetCapture));
+        assert_eq!(format("x.mrec"), Some(AssetFormat::InputRecording));
+        assert_eq!(format("height.r32f.zst"), Some(AssetFormat::Compressed));
+        assert_eq!(format("saltbush.mfi"), Some(AssetFormat::Foliage));
+        assert_eq!(format("notes.md"), None);
+        for format in AssetFormat::ALL {
+            let path = PathBuf::from(format!("a.{}", format.extension()));
+            assert_eq!(AssetFormat::of(&path), Some(format));
+            // Import code matches on `AssetKind::of`; it only ever sees the four it reads.
+            assert_eq!(AssetKind::of(&path).is_some(), format.imported());
+            if !format.imported() {
+                assert_eq!(format.kind(), AssetKind::Data);
+            }
+        }
+        assert!(AssetFormat::Dialogue.is_ron() && !AssetFormat::NetCapture.is_ron());
+    }
+
+    #[test]
+    fn the_scan_reports_its_cap_and_skips_only_build_output() {
+        let dir = std::env::temp_dir().join(format!("mer-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = [
+            "art/a.png",
+            "art/build/tier-2.gltf",
+            "story/ch1/quest.mquest",
+            "world/cells/0_0/height.r32f.zst",
+            "notes.md",
+            "build/out.png",
+            "engine/target/debug/x.png",
+            "tools/build/CMakeCache.txt",
+            "tools/build/y.png",
+            ".git/z.png",
+        ];
+        for file in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        let scan = scan_assets(&dir);
+        let names: Vec<String> = scan
+            .files
+            .iter()
+            .map(|path| {
+                path.strip_prefix(&dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "art/a.png",
+                "art/build/tier-2.gltf",
+                "story/ch1/quest.mquest",
+                "world/cells/0_0/height.r32f.zst",
+            ]
+        );
+        assert!(!scan.truncated);
+        assert_eq!(find_assets(&dir).len(), 2, "import code sees png and gltf");
+
+        let cut = scan_with_limit(&dir, 3);
+        assert!(cut.truncated);
+        assert!(cut.files.len() < scan.files.len());
+        assert_eq!(
+            scan_with_limit(&dir, 3),
+            cut,
+            "the same first files each time"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

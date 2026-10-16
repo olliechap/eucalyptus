@@ -46,16 +46,10 @@ pub enum Icon {
     Book,
     Chart,
     Signal,
-    // Drawn by pages that are still being filled in.
-    #[allow(dead_code)]
     Lock,
-    #[allow(dead_code)]
     Pause,
-    #[allow(dead_code)]
     Stop,
-    #[allow(dead_code)]
     Map,
-    #[allow(dead_code)]
     Flag,
 }
 
