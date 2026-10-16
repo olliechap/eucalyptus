@@ -1,12 +1,13 @@
 //! Spec excerpts, a symbol index, the module catalogue and the settings catalogue.
 //!
 //! Context packs are plain text, not a model call. [`load_modules`] reads the module specs
-//! so the studio and agents see the same engine map, and [`settings`] reads the settings each
-//! module declares beside its spec.
+//! so the studio and agents see the same engine map, [`settings`] reads the settings each
+//! module declares beside its spec, and [`new_game`] turns a few answers into a new game.
 
 #![forbid(unsafe_code)]
 
 mod modules;
+pub mod new_game;
 pub mod settings;
 
 pub use modules::{load_modules, ModuleSpec, MODULES_DIR};

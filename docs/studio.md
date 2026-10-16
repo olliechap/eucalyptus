@@ -98,6 +98,19 @@ honest people from approving what is not theirs, and the history shows who did w
 `Ctrl K` searches tasks, assets, modules, settings, changed files and actions. On a Mac, `Ctrl` is
 `Cmd`.
 
+### New game
+
+Pick New game in the game switcher under the project name, on Home, or in `Ctrl K`. It asks one
+short question per step: the name, 2D or 3D, the camera, who plays, how big the world is, the
+machines and platforms it should run on, and an optional sentence about it. Each answer says what
+it does; answers from a later phase are greyed out with the phase. The last step lists the
+modules the game uses and leaves out, every setting value that differs from the engine's (hover a
+name for its key), the quality preset, the files and the starter tasks. Nothing is written until
+Create. Create makes `engine/games/<name>/` as a plugin crate in the workspace with `game.ron`,
+`config/`, `content/` and design notes that are all Open, files the starter tasks, and shows the
+new game. Values the engine does not read yet wait in `game.ron`. The questions are data in
+`docs/game-engine/new-game.ron`, and agents get the same flow from the `games_*` tools.
+
 | Keys | Does |
 |---|---|
 | `Ctrl K` | Search everything |

@@ -76,6 +76,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_narrative` | L4 | A timed camera beat |
 | `mer_telemetry` | L5 | A local crash report (nothing is uploaded) |
 | `mer_build` | L5 | The names of the checks the workspace runs |
+| `mer_package` | L5 | Desktop archives with a signed manifest and a notices file, store depot layouts, install-time PSO warm-up bookkeeping (`cargo run -p xtask -- package`) |
 | `mer_agents` | L6 | The task board people and agents share, how each agent harness connects, and opening a terminal with one at work (no model call) |
 | `mer_engine_mcp` | L6 | The MCP server `eucalyptus-mcp`: engine, asset, session, ECS and task tools for any agent harness |
 | `mer_knowledge` | L6 | The module catalogue reader, spec excerpts and a symbol index (part of the engine MCP module) |
@@ -86,4 +87,4 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_collab` | L6 | Git status parsing, file locks, review notes |
 
 Not started: world partition, terrain, procedural generation, time and weather, vehicles,
-destruction, population, networking, player settings, and packaging.
+destruction, population, networking, and player settings.

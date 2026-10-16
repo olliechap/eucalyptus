@@ -27,6 +27,9 @@ pub enum Page {
     Builds,
     Live,
     Settings,
+    /// The new-game questions. Not in the sidebar: the game switcher, Home and the finder
+    /// open it.
+    NewGame,
 }
 
 impl Page {
@@ -79,6 +82,7 @@ impl Page {
             Page::Builds => "Builds",
             Page::Live => "Live",
             Page::Settings => "Settings",
+            Page::NewGame => "New game",
         }
     }
 
@@ -233,6 +237,8 @@ pub enum Command {
     Search(Page, String),
     /// Show this game across the studio.
     SetGame(String),
+    /// Ask the new-game questions.
+    NewGame,
     ToggleSidebar,
     ToggleTheme,
     Refresh,
@@ -287,6 +293,7 @@ pub struct Studio {
     pub builds: pages::builds::State,
     pub live: pages::live::State,
     pub settings_page: pages::settings::State,
+    pub new_game: pages::new_game::State,
     commands: Vec<Command>,
     /// Terminals Run and Launch opened, until their program exits.
     launches: Vec<Launch>,
@@ -322,6 +329,7 @@ impl Studio {
             builds: Default::default(),
             live: Default::default(),
             settings_page: Default::default(),
+            new_game: Default::default(),
             commands: Vec::new(),
             launches: Vec::new(),
         };
@@ -552,6 +560,10 @@ impl Studio {
                     self.prefs.game = Some(game);
                     self.prefs.save(&self.project.root);
                 }
+            }
+            Command::NewGame => {
+                self.new_game.start(&self.project.root, self.page);
+                self.page = Page::NewGame;
             }
             Command::ToggleSidebar => self.change_settings(ctx, |settings| {
                 settings.sidebar_open = !settings.sidebar_open
