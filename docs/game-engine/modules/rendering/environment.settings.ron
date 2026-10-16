@@ -2,8 +2,8 @@
 //
 // Tiers follow "What to build" 14: cloud raymarch steps, fog froxel depth, ocean cascades,
 // ripple resolution and caustics scale with the preset. The spec gives only the High values; the
-// other tiers are placeholders to review when the module is built. Competitive play uses the
-// flat cloud layer and Low fog ("Risks and open questions", "Performance budgets").
+// other tiers were chosen here. Competitive play uses the flat cloud layer and Low fog ("Risks and
+// open questions", "Performance budgets").
 // Ray tracing has no environment setting: water reflections reuse lighting's reflection result,
 // so they follow `r.gi.reflections`.
 (
@@ -26,7 +26,7 @@
             spec: "Risks and open questions",
         ),
         (
-            // 64 at High is the spec's value. Low, Medium and Ultra are placeholders.
+            // 64 at High is the spec's value. Low, Medium and Ultra were chosen here.
             key: "r.env.cloud_steps",
             name: "Cloud quality",
             help: "Raymarch steps through the cloud layer per pixel. Fewer steps are cheaper and show more banding.",
@@ -67,7 +67,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // 64 at High is the spec's value. Low, Medium and Ultra are placeholders.
+            // 64 at High is the spec's value. Low, Medium and Ultra were chosen here.
             key: "r.env.fog_slices",
             name: "Volumetric fog quality",
             help: "Depth slices in the volumetric fog grid. Fewer slices are cheaper and blur fog and light shafts along the view.",
@@ -96,7 +96,7 @@
         ),
         (
             // Named in the spec's risks with no value; 0.01 per metre (about 300 m visibility) is
-            // a placeholder to review with the fairness review and bot visibility tests.
+            // the chosen default. The spec's fairness review and bot visibility tests still apply.
             key: "r.env.competitive_max_extinction",
             name: "Competitive fog limit",
             help: "Most fog extinction allowed in competitive modes, so fog cannot hide players more on one tier than another.",
@@ -109,7 +109,7 @@
             spec: "Risks and open questions",
         ),
         (
-            // 3 at High is the spec's value and its maximum. Low and Medium are placeholders.
+            // 3 at High is the spec's value and its maximum. Low and Medium were chosen here.
             key: "r.env.ocean_cascades",
             name: "Ocean wave cascades",
             help: "FFT wave layers drawn on the ocean, at 250 m, 37 m and 5 m. Fewer layers lose small waves.",
@@ -123,8 +123,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec names the cvar with no default; on is a placeholder to review when
-            // ripples are built.
+            // The spec names the cvar with no default; on is the chosen default.
             key: "r.env.ripples",
             name: "Water ripples",
             help: "Simulates ripples and wakes from bodies, boats and explosions around the camera. Visual only, so water queries do not change.",
@@ -137,7 +136,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // 256 at High is the spec's value. Low, Medium and Ultra are placeholders.
+            // 256 at High is the spec's value. Low, Medium and Ultra were chosen here.
             key: "r.env.ripple_res",
             name: "Ripple resolution",
             help: "Cells per side of the ripple simulation grid that follows the camera over 64 m.",
@@ -152,8 +151,8 @@
             spec: "Public API sketch",
         ),
         (
-            // The spec makes caustics a tier switch with no values; off below High is a
-            // placeholder to review when caustics are built.
+            // The spec makes caustics a tier switch with no values; off below High was chosen
+            // here.
             key: "r.env.caustics",
             name: "Water caustics",
             help: "Draws screen-space light patterns that water focuses onto surfaces below it.",

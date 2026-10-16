@@ -120,8 +120,8 @@
             spec: "Voice",
         ),
         (
-            // Player-settings lists an open-mic threshold row with no value. -40 dB is a
-            // placeholder to review when voice chat is built.
+            // Player-settings lists an open-mic threshold row with no value. -40 dB is the chosen
+            // default.
             key: "online.voice_threshold_db",
             name: "Open mic threshold",
             help: "Microphone level above which open mic starts sending.",

@@ -73,7 +73,7 @@ late-latched just before render extraction.
 7. **Rebinding service**: listen-for-next-input capture, conflict detection within and across contexts, reset to defaults, preset profiles (default, southpaw, legacy, one-handed), persisted to the player profile as a RON/JSON `BindingProfile`.
 8. **Sub-tick timestamping**: every raw event carries a platform high-resolution timestamp; the mapper converts it to `(tick, sub_tick_fraction: u8 or u16)` against `TickClock` so gameplay and the server know when within a tick a shot was fired.
 9. **`InputFrame` assembler**: per local player per tick, a compact struct of button bits, edge events with sub-tick times, quantised axes, absolute view angles and aim-assist contribution; bit-packed serialiser with schema version.
-10. **Input buffer**: ring of recent edge events with timestamps per action (default 250 ms); gameplay queries "was Jump pressed within the last 120 ms and not consumed"; consumption is explicit so one press fires one ability.
+10. **Input buffer**: ring of recent edge events with timestamps per action (default window 0.15 s, `input.buffer_secs_default`); gameplay queries "was Jump pressed within the last 120 ms and not consumed"; consumption is explicit so one press fires one ability.
 11. **Late-latch look path**: accumulate high-rate mouse/gyro deltas after the last tick; just before `Extract`, apply them to the local camera's view rotation (cosmetic, not simulation) and feed the same deltas into the next tick's `InputFrame`, so photon latency of look is ≈ one frame regardless of tick rate.
 12. **Aim assist framework**: `AimAssist` trait plus the built-in pipeline (target scoring → slowdown/friction → magnetism/rotation assist → clamping); outputs are a separate `AimAssistDelta` in `InputFrame` so the server can audit them; all parameters are cvars with per-mode presets.
 13. **Gyro**: calibration (stationary bias, auto-recalibration), local/player/world space conversion, flick stick, ratcheting button, gyro-only-when-aiming toggle; sensitivity in real-world units (in-game degrees per real degree).
@@ -479,7 +479,7 @@ fn fire_weapon(mut actions: Actions<ShooterActions>, q: Query<(&PlayerSlotRef, &
   Typical frame: 50–90 bits; worst case ≤ 200 bits.
 - **`InputRecording` (`.mrec`)**: header `{magic "MREC", version u16, input_schema_hash u64, seed u64, start_tick u64, players u8}`, then per player zstd-compressed frame streams using the wire encoding; optional raw-event stream. Text export (RON) for golden tests.
 - **`HapticEffect` asset**: envelopes per motor (low/high frequency), trigger effect (`Off`, `Feedback {start, strength}`, `Weapon {start, end, strength}`, `Vibration {freq, amplitude}`), duration; platform fallbacks.
-- **CVars owned**: `input.buffer_secs_default` (0.15), `input.late_latch` (true), `input.mouse_raw` (true), `input.gyro.auto_calibrate` (true), `input.aim_assist.*` (per-mode presets), `input.smoothing_allowed` (false in competitive playlists), `input.max_edges_per_frame` (3), `input.latency_markers` (true in dev).
+- **CVars owned**: `input.buffer_secs_default` (0.15), `input.late_latch` (true), `input.mouse_raw` (true, needs the platform's `plat.mouse_raw`), `input.gyro.auto_calibrate` (true), `input.aim_assist.*` (per-mode presets), `input.smoothing_allowed` (false in competitive playlists), `input.max_edges_per_frame` (3), `input.latency_markers` (true in dev).
 
 ## Integration points
 

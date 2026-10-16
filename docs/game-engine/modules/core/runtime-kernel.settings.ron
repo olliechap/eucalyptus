@@ -75,10 +75,10 @@
         (
             key: "kernel.tick_rate",
             name: "Tick rate",
-            help: "Fixed simulation rate. Servers run 60 or 128 Hz.",
+            help: "Fixed simulation rate offline. A networked session runs at the server's rate, `netcode.tick_hz`, from the moment it connects.",
             section: "Time",
             kind: Int(min: 10, max: 240),
-            default: 60,
+            default: 120,
             unit: "Hz",
             scope: Game,
             cost: [Cpu],
@@ -91,7 +91,7 @@
             help: "Most fixed ticks one frame may run to catch up. Past that, game time runs slow instead of spiralling.",
             section: "Time",
             kind: Int(min: 1, max: 16),
-            default: 4,
+            default: 8,
             unit: "ticks",
             scope: Game,
             phase: 1,
@@ -152,7 +152,7 @@
         ),
         (
             // PacingMode carries a rate for frame cap and low latency with no default. 0 (follow
-            // the display) is a placeholder to review when the pacer is built.
+            // the display) is the chosen default.
             key: "kernel.pacing_hz",
             name: "Pacing rate",
             help: "Target rate for frame cap and low-latency pacing. 0 follows the display's refresh rate.",

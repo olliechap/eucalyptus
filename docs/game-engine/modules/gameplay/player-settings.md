@@ -71,7 +71,7 @@ These are the rules the menu is built to. The decision log records the ones that
 
 **Presets.** Low, Medium, High, Ultra, and Custom. A short GPU probe (a few hundred milliseconds of a canned pass) plus dedicated VRAM picks Recommended. A GPU-name table treats a laptop part as a desktop part, so it is not the source. Changing one row sets the label to Custom and leaves the other rows. The probe result is cached on the machine document and rerun when the GPU name changes.
 
-**Upscaling is one control.** Native, Quality (67% each axis), Balanced (58%), Performance (50%), Ultra Performance (33%). DLSS, FSR, XeSS and in-house TAAU share those names. The vendor plugin is chosen from what the device actually has, with TAAU as the fallback. Sharpen is one slider. If the upscaler sharpens, post does not sharpen again.
+**Upscaling is one control.** Native, Quality (67% each axis), Balanced (58%), Performance (50%), Ultra Performance (33%). DLSS, FSR, XeSS and in-house TAAU share those names. The default, Automatic, picks the vendor plugin from what the device actually has, with TAAU as the fallback. A player can also pick TAAU or a vendor plugin by name, and the in-house ML upscaler once a person has approved it. Sharpen is one slider. If the upscaler sharpens, post does not sharpen again.
 
 **Frame generation.** Off by default. The row shows `added_latency_ms` from post. It is refused when the measured base rate is under 40 fps, and the competitive profile forbids it. The HUD stays on the present path post already specifies.
 
@@ -170,10 +170,10 @@ Rows appear when the owning module has registered a player cvar. A later phase d
 | Page and rows | Phase | Effect owner |
 |---|---|---|
 | Master, music, effects. Key rebinding as in P1 above | P1, without this crate | [audio](../audio/audio-engine.md), [input](input.md) |
-| Display page, confirm and revert, safe video, brightness. Presets, probe, Recommended. Anisotropy, textures, shadows, lighting, effects, post. Motion blur, depth of field, grain, chromatic aberration, vignette default off. UI scale. Mute on focus loss. Dead-zone visualizer, curves, invert, haptics intensity, hold or toggle. Handheld only changes Recommended | P2 | platform, RHI, renderer, lighting, post, UI, input, audio |
-| cm/360, DPI, aim ratios, zoom ratios, monitor-distance default 0%. Aim assist tiers. Raw input stated in the description. Low-latency mode, upscaler, dynamic resolution, frame cap. Locks visible, including the competitive post profile. Subtitles for speech. Profile roaming, graphics excluded. `settings.applied` | P3 | input, post, RHI, UI, online, telemetry |
-| View distance, foliage, volumetrics, shadow distance. Wheel rows only if a wheel is connected. Camera shake if the game registers it | P4 | geometry, terrain, environment, lighting, input |
-| Accessibility page complete: palettes, caption track, text scale, high contrast, reduced motion, menu narration. Speech language separate from text. HDR calibration when the display reports HDR. Ray tracing master, default off on PC min. Console Performance / Quality | P5 | UI, post, lighting, platform |
+| Display page, confirm and revert, safe video, brightness. Presets, probe, Recommended. Anisotropy, textures, shadows, lighting, effects, post. Grain, chromatic aberration, vignette default off. UI scale. Mute on focus loss. Dead-zone visualizer, curves, invert, haptics intensity, hold or toggle. Handheld only changes Recommended | P2 | platform, RHI, renderer, lighting, post, UI, input, audio |
+| cm/360, DPI, aim ratios, zoom ratios, monitor-distance default 0%. Aim assist tiers. Raw input stated in the description. Low-latency mode, upscaler, frame cap. Locks visible, including the competitive post profile. Subtitles for speech. Profile roaming, graphics excluded. `settings.applied` | P3 | input, post, RHI, UI, online, telemetry |
+| View distance, foliage, volumetrics, shadow distance. Motion blur and depth of field, default off. Dynamic resolution. HDR output and HDR calibration when the display reports HDR. Wheel rows only if a wheel is connected. Camera shake if the game registers it | P4 | geometry, terrain, environment, lighting, post, input |
+| Accessibility page complete: palettes, caption track, text scale, high contrast, reduced motion, menu narration. Speech language separate from text. Ray tracing master, default off on PC min. Console Performance / Quality | P5 | UI, post, lighting, platform |
 | Voice bus, push-to-talk default, open mic, threshold. Session lock reasons on races and Count Night. Dashboards may chart the allow-listed event | P6 | audio, online, telemetry |
 | User switch reloads that user's profile and leaves the machine document. Suspend and resume keep the last confirmed mode. Certification uses the same pages | P7 | platform, online |
 
@@ -198,7 +198,7 @@ pub struct MachineSettings {
     pub paper_white_nits: f32,
     pub brightness: f32,
     pub preset: QualityPreset,            // Low, Medium, High, Ultra, Custom
-    pub upscaler: UpscalerChoice,         // Taau, Fsr, Dlss, Xess — absent vendors fall back to Taau
+    pub upscaler: UpscalerChoice,         // Auto, Taau, Fsr, Dlss, Xess, Ml; absent vendors fall back to Taau
     pub upscaler_quality: UpscaleQuality, // Native, Quality, Balanced, Performance, UltraPerformance
     pub sharpen: f32,
     pub dynamic_resolution: bool,
@@ -304,7 +304,7 @@ No crate covers machine-versus-profile, session locks and a confirm timeout toge
 - [ ] Custom survives editing one row.
 - [ ] Agent surface contract-tested.
 
-There is no v2 step. Hardening at P5 adds the accessibility page, HDR calibration, ray tracing row, language split, and the console preset pair.
+There is no v2 step. Hardening at P5 adds the accessibility page, ray tracing row, language split, and the console preset pair.
 v3 (P7) adds user-switch, suspend restore, and certification of the same pages on each platform.
 
 ## Testing and acceptance criteria
@@ -358,7 +358,7 @@ Registered under `settings.`. Writes need `world.write`.
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
 | — | P1 | No crate. Volume and key rebinding follow the P1 rules | The crane needs display, presets and a stick visualizer |
-| v1 | P2–P6 | P2: documents, presets, display transaction, controls. Then the rows in the phase table: locks, cm/360 and roaming (P3); distance and foliage (P4); accessibility, HDR, ray tracing and console presets (P5); voice and telemetry in dashboards (P6) | User switch and certification |
+| v1 | P2–P6 | P2: documents, presets, display transaction, controls. Then the rows in the phase table: locks, cm/360 and roaming (P3); distance, foliage, motion blur, depth of field, dynamic resolution and HDR (P4); accessibility, ray tracing and console presets (P5); voice and telemetry in dashboards (P6) | User switch and certification |
 | v3 | P7 | Per-user profile on a shared machine, suspend restore, certification on every platform | — |
 
 ## Risks and open questions

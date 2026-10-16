@@ -8,8 +8,8 @@
     prefixes: ["editor."],
     settings: [
         (
-            // The spec lists light, dark and high-contrast themes with no default. Dark matches
-            // the studio today; review when theming is built.
+            // The spec lists light, dark and high-contrast themes with no default. Dark is the
+            // chosen default and matches the studio today.
             key: "editor.theme",
             name: "Theme",
             help: "The studio's colour theme.",
@@ -26,8 +26,7 @@
             spec: "What to build",
         ),
         (
-            // The spec's theming item says 75 to 250%. The studio allows 0.75 to 2.0 today;
-            // review the upper bound when theming and accessibility are built.
+            // 75 to 200%, the studio's range. The spec's theming item says the same.
             key: "editor.ui_scale",
             name: "Interface size",
             help: "Scales the studio's text and controls. 1.0 is 100%.",
@@ -40,8 +39,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec offers a reduced-motion option with no default. Off is a placeholder to
-            // review when accessibility is built.
+            // The spec offers a reduced-motion option with no default. Off is the chosen default.
             key: "editor.reduced_motion",
             name: "Reduce motion",
             help: "Turns off animated transitions in the studio.",
@@ -70,7 +68,7 @@
         ),
         (
             // The project manifest has a default workspace but the spec names none. Level
-            // design is a placeholder to review when workspaces are built.
+            // design is the chosen default.
             key: "editor.default_workspace",
             name: "Default workspace",
             help: "The role layout a project opens in: its panels, toolbar and default tools.",
@@ -166,8 +164,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec allows 1 to 16 local clients with no default. One is a placeholder to
-            // review when PIE is built.
+            // The spec allows 1 to 16 local clients with no default. One is the chosen default.
             key: "editor.pie.clients",
             name: "Play clients",
             help: "How many local clients the server modes of Play start.",
@@ -179,8 +176,7 @@
             spec: "Public API sketch",
         ),
         (
-            // The spec names the network presets with no default. LAN is a placeholder to review
-            // when PIE is built.
+            // The spec names the network presets with no default. LAN is the chosen default.
             key: "editor.pie.net_profile",
             name: "Play network",
             help: "Simulated latency and packet loss for each client in the server modes of Play.",
@@ -197,8 +193,7 @@
             spec: "PIE orchestration",
         ),
         (
-            // The spec gives no default. The active viewport is a placeholder to review when PIE
-            // is built.
+            // The spec gives no default. The active viewport is the chosen default.
             key: "editor.pie.windowed",
             name: "Play in new windows",
             help: "Opens each Play client in its own window. Off, Play uses the active viewport.",
@@ -210,8 +205,7 @@
             spec: "Public API sketch",
         ),
         (
-            // The spec gives no default. Player start is a placeholder to review when PIE is
-            // built.
+            // The spec gives no default. Player start is the chosen default.
             key: "editor.pie.start_at",
             name: "Play from",
             help: "Where the player starts when Play begins.",

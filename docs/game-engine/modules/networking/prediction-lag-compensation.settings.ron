@@ -14,7 +14,7 @@
         (
             key: "netcode.tick_hz",
             name: "Server tick rate",
-            help: "The tick rate a mode's server runs and clients predict at. 128 Hz is for modes of 48 players or fewer.",
+            help: "The tick rate a mode's server runs and clients predict at. The server announces it when a client connects, and the client's kernel switches to it. 128 Hz is for modes of 48 players or fewer.",
             section: "Tick and clock",
             kind: Choice([
                 (value: "60", name: "60 Hz"),
@@ -219,8 +219,8 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec caps the rollback window at 8 frames and gives no default. 8 is a
-            // placeholder to review when rollback mode is built.
+            // The spec caps the rollback window at 8 frames and gives no default. 8 is the chosen
+            // default.
             key: "netcode.rollback.max_frames",
             name: "Rollback window",
             help: "Most frames rollback mode restores and re-simulates when a late input arrives.",
@@ -245,8 +245,8 @@
             spec: "Rollback mode (small deterministic games)",
         ),
         (
-            // The spec allows peer-to-peer or relayed and names no default. Relayed is a
-            // placeholder to review when rollback mode is built.
+            // The spec allows peer-to-peer or relayed and names no default. Relayed is the chosen
+            // default.
             key: "netcode.rollback.topology",
             name: "Rollback connection",
             help: "How rollback players exchange inputs. Relayed goes through a server that forwards and checksums them.",
@@ -292,11 +292,6 @@
             when: On("gameplay.competitive"),
             then: AtMost("netcode.input_delay_ticks", 0),
             why: "Competitive modes add no input delay to movement and firing.",
-        ),
-        (
-            when: Is("netcode.tick_hz", "128"),
-            then: Is("kernel.tick_rate", 128),
-            why: "Clients predict at the server's tick rate, so a 128 Hz mode needs a 128 Hz kernel tick.",
         ),
         (
             then: NoMoreThan("netcode.interp_delay_min_ms", "netcode.interp_delay_max_ms"),

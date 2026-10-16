@@ -104,8 +104,7 @@
             spec: "What to build",
         ),
         (
-            // The spec has grid snapping with no step. 0.1 m is a placeholder to review when
-            // gizmos are built.
+            // The spec has grid snapping with no step. 0.1 m is the chosen default.
             key: "world_editor.snap.grid_m",
             name: "Grid snap",
             help: "Grid spacing that moved objects snap to. 0 turns grid snapping off.",
@@ -118,8 +117,7 @@
             spec: "Public API sketch",
         ),
         (
-            // The spec has angle snapping with no step. 15 degrees is a placeholder to review
-            // when gizmos are built.
+            // The spec has angle snapping with no step. 15 degrees is the chosen default.
             key: "world_editor.snap.angle_deg",
             name: "Rotation snap",
             help: "Step that rotations snap to. 0 turns rotation snapping off.",
@@ -132,8 +130,7 @@
             spec: "Public API sketch",
         ),
         (
-            // The spec has scale snapping with no step. 0.1 is a placeholder to review when
-            // gizmos are built.
+            // The spec has scale snapping with no step. 0.1 is the chosen default.
             key: "world_editor.snap.scale_step",
             name: "Scale snap",
             help: "Step that scaling snaps to. 0 turns scale snapping off.",
@@ -145,7 +142,7 @@
             spec: "Public API sketch",
         ),
         (
-            // The spec gives no default. Off is a placeholder to review when gizmos are built.
+            // The spec gives no default. Off is the chosen default.
             key: "world_editor.snap.surface",
             name: "Snap to surfaces",
             help: "Drops moved objects onto the surface under them, using physics colliders or the depth buffer.",
@@ -157,7 +154,7 @@
             spec: "Public API sketch",
         ),
         (
-            // The spec gives no default. Off is a placeholder to review when gizmos are built.
+            // The spec gives no default. Off is the chosen default.
             key: "world_editor.snap.align_to_normal",
             name: "Align to surface",
             help: "Turns surface-snapped objects to match the slope of the surface.",
@@ -169,7 +166,7 @@
             spec: "Public API sketch",
         ),
         (
-            // The spec gives no default. Off is a placeholder to review when gizmos are built.
+            // The spec gives no default. Off is the chosen default.
             key: "world_editor.snap.vertex",
             name: "Snap to vertices",
             help: "Snaps a dragged object to the nearest vertex or edge of other geometry.",

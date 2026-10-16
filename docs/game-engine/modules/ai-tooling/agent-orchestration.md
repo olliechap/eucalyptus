@@ -49,7 +49,7 @@ Its outputs are tasks and commits, and its quality bar is the [verification](ver
 - `ApprovalGate`s computed from the diff and the human-in-the-loop table, shown on the task in review.
 - Merge queue integration, post-merge monitoring, automatic rollback tasks.
 - `ChangeProvenance` for every change.
-- Engine MCP capability tokens per run (EMCP-D4); v1 servers grant permissions per process instead (EMCP-D10).
+- Engine MCP capability tokens per run (EMCP-D4); until tokens arrive in P1, servers grant permissions per process (EMCP-D10).
 - Links from other review records: collaboration changelist review, verification golden proposals and asset review each point at a task, and the task's `done` state is the approval.
 - Agent quality metrics per harness and crate, for people to read.
 
@@ -611,8 +611,8 @@ Invariants exposed (`surface.invariants {namespace: "agents"}`): the eight invar
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P1–P3 | Task board and harness launch; person-planned tasks with harness runs; git worktrees; deterministic plan validator; approval gate engine; provenance; 8–30 concurrent runs | P3 multiplayer work needs parallel plans across 10+ crates; human planning time > 30% of human minutes |
-| v2 | P4–P6 | Plans from harnesses by default; test-first by default; merge-queue bisect; post-merge rollback; 100 concurrent runs | Throughput limited by review (human minutes per change > 3); P6 live-ops needs telemetry-driven tasks at hours-scale latency |
+| v1 | P1–P3 | Task board and harness launch; person-planned tasks with harness runs; git worktrees; deterministic plan validator; approval gate engine; provenance; post-merge rollback; 8–30 concurrent runs | P3 multiplayer work needs parallel plans across 10+ crates; human planning time > 30% of human minutes |
+| v2 | P4–P6 | Plans from harnesses by default; test-first by default; merge-queue bisect; 100 concurrent runs | Throughput limited by review (human minutes per change > 3); P6 live-ops needs telemetry-driven tasks at hours-scale latency |
 | v3 | P7 | 500 concurrent runs; autonomous revert; telemetry-to-fix loop for live games (with human gates for live config); agents propose spec changes from playtest findings | — (10-year target) |
 
 10-year notes: the bottleneck moves from writing code to deciding what to build and reviewing

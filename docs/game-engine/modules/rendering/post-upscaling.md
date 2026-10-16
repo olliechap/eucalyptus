@@ -62,7 +62,7 @@ default there; see POST-D3).
 ## What to build
 
 1. **Jitter and history contract**: Halton(2,3) sequence (8 or 16 phases scaled by upscale ratio), published per view in `FrameContext`; history reset on camera cut, resolution change and teleport.
-2. **TAA/TAAU** (in-house): reprojection with motion vectors, variance clipping in YCoCg (Salvi 2016), Catmull-Rom history sampling, reactive/transparency masks, disocclusion detection; upscales from 50–100% internal resolution.
+2. **TAA/TAAU** (in-house): reprojection with motion vectors, variance clipping in YCoCg (Salvi 2016), Catmull-Rom history sampling, reactive/transparency masks, disocclusion detection; upscales from 33–100% internal resolution (Ultra Performance is 33%).
 3. **`Upscaler` trait and plugins**: FSR (open source), DLSS and XeSS (vendor SDK plugins, optional), and our TAAU, all behind one trait with identical inputs (colour, depth, motion, exposure, reactive mask, jitter).
 4. **In-house ML upscaler** (`mer_post_ml`): a small convolutional network (≈ 1–2 GFLOP at 4K output) run through `mer_inference`, trained outside the engine on our own path-traced and supersampled captures; v2 target. It ships only when a person approves the feature, and it is off in deterministic and competitive modes (README D13).
 5. **Frame generation**: plugin interface for vendor frame generation and an in-house interpolator (v3); requires UI-less scene buffer, HUD composited on generated frames, and latency accounting.
@@ -386,7 +386,7 @@ well-documented techniques and must behave identically across backends.
 
 ### Definition of done (v1, P2)
 
-- [ ] Jitter contract and TAA at native resolution; TAAU at 50–100% scale.
+- [ ] Jitter contract and TAA at native resolution; TAAU at 33–100% scale.
 - [ ] Auto exposure, bloom, grading LUT, tonemapping, SDR output.
 - [ ] Post volumes and per-camera overrides.
 - [ ] Accessibility filters and flash limiter.

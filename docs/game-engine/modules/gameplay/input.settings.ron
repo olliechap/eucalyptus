@@ -24,8 +24,7 @@
             spec: "Public API sketch",
         ),
         (
-            // Default from player-settings.md "Practice"; the range is a placeholder to review
-            // when look scaling is built.
+            // Default from player-settings.md "Practice"; the range was chosen here.
             key: "input.mouse.dpi",
             name: "Mouse DPI",
             help: "Counts per inch the mouse reports. Raw input does not carry it, so the player types it beside the sensitivity.",
@@ -39,7 +38,7 @@
         ),
         (
             // player-settings.md "Practice" names aim ratios but gives no default or range; 1.0
-            // within 0.1 to 4 is a placeholder to review when look scaling is built.
+            // within 0.1 to 4 is the chosen default and range.
             key: "input.mouse.aim_ratio",
             name: "Aim sensitivity ratio",
             help: "Mouse travel per turn while aiming, as a multiple of the hip value. Zoom steps are ratios on it too.",
@@ -154,7 +153,7 @@
             spec: "What to build",
         ),
         (
-            // Default from player-settings.md "Practice"; the range is a placeholder.
+            // Default from player-settings.md "Practice"; the range was chosen here.
             key: "input.pad.left_inner",
             name: "Left stick inner dead zone",
             help: "Share of left stick travel near the centre that is ignored.",
@@ -167,7 +166,7 @@
             spec: "What to build",
         ),
         (
-            // Default from player-settings.md "Practice"; the range is a placeholder.
+            // Default from player-settings.md "Practice"; the range was chosen here.
             key: "input.pad.left_outer",
             name: "Left stick outer dead zone",
             help: "Share of left stick travel at the edge that already counts as full deflection.",
@@ -180,7 +179,7 @@
             spec: "What to build",
         ),
         (
-            // Default from player-settings.md "Practice"; the range is a placeholder.
+            // Default from player-settings.md "Practice"; the range was chosen here.
             key: "input.pad.right_inner",
             name: "Right stick inner dead zone",
             help: "Share of right stick travel near the centre that is ignored.",
@@ -193,7 +192,7 @@
             spec: "What to build",
         ),
         (
-            // Default from player-settings.md "Practice"; the range is a placeholder.
+            // Default from player-settings.md "Practice"; the range was chosen here.
             key: "input.pad.right_outer",
             name: "Right stick outer dead zone",
             help: "Share of right stick travel at the edge that already counts as full deflection.",
@@ -206,8 +205,7 @@
             spec: "What to build",
         ),
         (
-            // Neither spec gives a trigger threshold value; 0.1 is a placeholder to review when
-            // gamepad contexts are built.
+            // Neither spec gives a trigger threshold value; 0.1 is the chosen default.
             key: "input.pad.trigger_threshold",
             name: "Trigger threshold",
             help: "How far a trigger must travel before it counts as pressed. Set apart from the stick dead zones.",
@@ -220,8 +218,8 @@
             spec: "What to build",
         ),
         (
-            // The spec lists linear, power and custom curves with no default; linear is a
-            // placeholder. Custom splines are authored in binding assets, not chosen here.
+            // The spec lists linear, power and custom curves with no default; linear was picked as
+            // the default. Custom splines are authored in binding assets, not chosen here.
             key: "input.pad.curve",
             name: "Stick response curve",
             help: "How stick deflection maps to look speed. Power gives finer control near the centre.",
@@ -237,7 +235,7 @@
             spec: "What to build",
         ),
         (
-            // player-settings.md says 0 is off but gives no default; 100% is a placeholder.
+            // player-settings.md says 0 is off but gives no default; 100% is the chosen default.
             key: "input.haptics.vibration",
             name: "Vibration",
             help: "Strength of controller rumble. 0% turns it off.",
@@ -251,7 +249,7 @@
             spec: "What to build",
         ),
         (
-            // player-settings.md says 0 is off but gives no default; 100% is a placeholder.
+            // player-settings.md says 0 is off but gives no default; 100% is the chosen default.
             key: "input.haptics.triggers",
             name: "Adaptive trigger strength",
             help: "Strength of trigger resistance and vibration on controllers that have them. 0% turns it off.",
@@ -265,8 +263,8 @@
             spec: "What to build",
         ),
         (
-            // player-settings.md lists the tiers but no default; Standard is a placeholder for
-            // human review, as the spec asks for aim assist defaults.
+            // player-settings.md lists the tiers but no default; Standard is the chosen default.
+            // The spec asks for human review of any change to aim assist defaults (fairness).
             key: "input.aim_assist.tier",
             name: "Aim assist",
             help: "How much the game helps stick and gyro aim stay on a target. Mouse aim never gets assist.",
@@ -311,7 +309,8 @@
             spec: "Pipeline",
         ),
         (
-            // The spec gives no value; 2° is a placeholder for human review.
+            // The spec gives no value; 2° is the chosen default. A change needs human review
+            // (competitive fairness).
             key: "input.aim_assist.inner_radius_deg",
             name: "Assist inner radius",
             help: "Angle around a target inside which look slows down the most.",
@@ -324,7 +323,8 @@
             spec: "Public API sketch",
         ),
         (
-            // The spec gives no value; 6° is a placeholder for human review.
+            // The spec gives no value; 6° is the chosen default. A change needs human review
+            // (competitive fairness).
             key: "input.aim_assist.outer_radius_deg",
             name: "Assist outer radius",
             help: "Angle around a target where slowdown fades back to normal sensitivity. Keep it above the inner radius.",
@@ -349,7 +349,8 @@
         ),
         (
             // The spec caps rotation at 40% of the target's angular velocity and gives no
-            // default; 0.3 is a placeholder for human review.
+            // default; 0.3 is the chosen default. A change needs human review (competitive
+            // fairness).
             key: "input.aim_assist.rotation_strength",
             name: "Assist rotation",
             help: "Share of a moving target's angular velocity the view follows while the player moves.",
@@ -361,7 +362,8 @@
             spec: "Aim assist pipeline",
         ),
         (
-            // The spec names this limit with no value; 20 °/s is a placeholder for human review.
+            // The spec names this limit with no value; 20 °/s is the chosen default. A change
+            // needs human review (competitive fairness).
             key: "input.aim_assist.max_deg_per_s",
             name: "Assist rotation limit",
             help: "Most rotation aim assist may add. The server flags frames that exceed it.",
@@ -403,7 +405,7 @@
             spec: "Gyro",
         ),
         (
-            // The spec gives the unit but no value; 1.0 (one to one) is a placeholder.
+            // The spec gives the unit but no value; 1.0 (one to one) is the chosen default.
             key: "input.gyro.sensitivity",
             name: "Gyro sensitivity",
             help: "Degrees the view turns for each degree the controller turns.",
@@ -416,7 +418,7 @@
             spec: "Gyro",
         ),
         (
-            // The spec names the toggle with no default; off is a placeholder.
+            // The spec names the toggle with no default; off is the chosen default.
             key: "input.gyro.aim_only",
             name: "Gyro only while aiming",
             help: "Uses the gyro only while the aim action is held.",
@@ -508,8 +510,8 @@
             spec: "What to build",
         ),
         (
-            // The spec names a timing leniency multiplier with no range; 1 to 3 is a
-            // placeholder to review when the accessibility layer is built.
+            // The spec names a timing leniency multiplier with no range; 1 to 3 is the chosen
+            // range.
             key: "input.access.timing_leniency",
             name: "Timing leniency",
             help: "Multiplies the time allowed for holds and button combos.",

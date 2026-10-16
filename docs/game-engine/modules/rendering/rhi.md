@@ -566,7 +566,7 @@ pub enum RhiError {
 | `rhi.validate` | `true` in debug, `false` in release | Enable our validation layer |
 | `rhi.validate_bindless_gpu` | `false` | GPU-side bindless index checks (slow) |
 | `rhi.api_validation` | `false` | Enable driver validation layers (Vulkan/D3D12 debug layer) |
-| `rhi.max_frames_in_flight` | `2` (competitive profile: `1`) | CPU/GPU pipelining depth |
+| `rhi.max_frames_in_flight` | `2` (competitive profile: `1`) | CPU/GPU pipelining depth. Equals the kernel's `kernel.frames_in_flight` |
 | `rhi.present_mode` | `vrr` | `fifo`, `mailbox`, `immediate`, `vrr`, `low_latency` |
 | `rhi.low_latency` | `auto` | `off`, `on`, `boost`, `auto` (on in competitive) |
 | `rhi.async_compute` | `true` | Allow the async compute queue |

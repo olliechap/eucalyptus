@@ -28,7 +28,7 @@
         ),
         (
             // The spec gives 256 MB at High (hard limit 384 MB). The Low, Medium and Ultra values
-            // are placeholders to review when the particle heap is built.
+            // were chosen here.
             key: "vfx.heap_mb",
             name: "Particle memory",
             help: "GPU memory for live particles, handed out in pages of 4,096 particles.",
@@ -44,8 +44,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec names the cvar with no default; on is a placeholder to review when
-            // low-resolution translucency is built.
+            // The spec names the cvar with no default; on is the chosen default.
             key: "vfx.lowres_translucency",
             name: "Low-resolution smoke",
             help: "Draws large smoke at half or quarter resolution and upsamples it, which cuts overdraw at 4K.",
@@ -99,7 +98,7 @@
         ),
         (
             // Per-category particle budgets: the spec names the cvar pattern and a 2M live total
-            // at High but no split. The six values below are placeholders that add up to 2M.
+            // at High but no split. The six values below were chosen here and add up to 2M.
             key: "vfx.budget.weapons.particles",
             name: "Weapon particle budget",
             help: "Most live particles for muzzle flashes, tracers and shell ejects. Over budget, the lowest-scoring effects drop to a cheaper LOD, then are culled.",

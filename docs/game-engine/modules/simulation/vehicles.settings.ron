@@ -87,8 +87,7 @@
             spec: "Tyre model",
         ),
         (
-            // The spec gives the range (0 to 1) but no default. 0 is a placeholder to review when
-            // vehicles is built.
+            // The spec gives the range (0 to 1) but no default. 0 is the chosen default.
             key: "vehicles.arcade_blend",
             name: "Arcade blend",
             help: "Blends every vehicle's handling toward an assisted arcade feel. 0 keeps each vehicle's authored handling.",
@@ -111,8 +110,8 @@
             spec: "What to build",
         ),
         (
-            // The spec says the assist default is mode-dependent. On is a placeholder to review
-            // when vehicles is built; each game mode sets its own.
+            // The spec says the assist default is mode-dependent. On is the chosen default; each
+            // game mode sets its own.
             key: "vehicles.assists_default.abs",
             name: "ABS",
             help: "Anti-lock brakes on by default. Game modes may turn it off.",
@@ -124,7 +123,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // Placeholder, as for ABS.
+            // On is the chosen default, as for ABS.
             key: "vehicles.assists_default.tcs",
             name: "Traction control",
             help: "Traction control on by default. Game modes may turn it off.",
@@ -136,7 +135,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // Placeholder, as for ABS.
+            // On is the chosen default, as for ABS.
             key: "vehicles.assists_default.esc",
             name: "Stability control",
             help: "Electronic stability control on by default. Game modes may turn it off.",
@@ -148,7 +147,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // Placeholder, as for ABS.
+            // On is the chosen default, as for ABS.
             key: "vehicles.assists_default.steering",
             name: "Steering assist",
             help: "Steering assist on by default. Game modes may turn it off.",
@@ -160,7 +159,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // Placeholder, as for ABS.
+            // On is the chosen default, as for ABS.
             key: "vehicles.assists_default.countersteer",
             name: "Counter-steer helper",
             help: "Counter-steers to catch slides, on by default. Game modes may turn it off.",

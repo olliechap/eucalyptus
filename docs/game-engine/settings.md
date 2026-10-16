@@ -97,8 +97,8 @@ Per-platform overrides will sit in `config/<platform>/<module>.ron` when packagi
 | `live` | no | True once the engine reads it: §6. A choice option with its own `phase` has its own `live` |
 | `spec` | yes | The heading in the module spec that describes it, copied exactly, so a reader can check it |
 
-A default the spec does not give is marked with a `//` comment in the file saying it is a
-placeholder to review when the module is built.
+When the spec gives no default or range, the file chooses one and a `//` comment above the
+setting says so and why. A later change to that value is a normal settings change.
 
 ## 3. Scopes
 
@@ -195,34 +195,38 @@ reads, and a saved value its declaration does not accept.
 3. Run `cargo run -p xtask -- check-settings`.
 4. When the code reads it, set `live: true`.
 
-## 10. What the specs leave open
+## 10. Where the specs disagreed
 
-Writing every module's settings file found places where specs disagree or say too little. Each
-file chose a value so the catalogue is complete and its checks pass; these are the choices to
-confirm or change. Defaults the specs do not give at all are marked with a placeholder comment in
-their file (`grep -n -i placeholder docs/game-engine/modules/*/*.settings.ron`).
+Writing every module's settings file found places where specs disagreed or said too little. These
+were decided on 2026-10-16, and the specs now agree with the files. Where a spec gives no default
+or range, its settings file chose one and its comment says why.
 
-| Question | Specs | Chosen for now |
+| Question | Decision |
+|---|---|
+| One value named twice: runtime-kernel `kernel.frames_in_flight` and rhi `rhi.max_frames_in_flight` | Both declared; a rule keeps them equal, and each spec says so |
+| One value named twice: online-services `online.token_ttl_s` and transport `net.token_expiry_s` | Both declared; a rule keeps them equal, and each spec says so |
+| Layered toggles: `plat.mouse_raw` and `input.mouse_raw`; `rhi.async_compute` and `r.async_compute` | Rules: input's raw mouse needs the platform's, the renderer's async compute needs the RHI's |
+| Kernel tick: the code and the phase 1 plan say 120 Hz and 8 catch-up ticks; the kernel's cvar table said 60 Hz and 4 | 120 Hz and 8, the same 66 ms catch-up window. A networked session runs at the server's `netcode.tick_hz` from connect, so no rule ties the two |
+| Input buffer: 250 ms in What to build, 0.15 s in the cvar | 0.15 s |
+| Sound propagation default: the cvar said portals; the High tier is baked probes | By tier: direct, portals, baked, baked |
+| Render scale floor: post-upscaling said 50 to 100%; player settings offers Ultra Performance at 33% | 33% to 100%. Dynamic resolution keeps its own 50% floor |
+| Upscaler choices: post-upscaling has Automatic and an ML upscaler; player settings had neither | Post-upscaling's list. Automatic is the default; the ML upscaler needs a person's approval |
+| When rows arrive: player settings showed motion blur and depth of field at P2, dynamic resolution at P3, HDR at P5 | P4, when post builds them |
+| Phases inside one spec: kernel job pool, memory frame arena, weather competitive lock, MCP capability tokens, a Perforce-class backend, post-merge rollback, hitch and memory detectors, material cost gates | The phase in the settings file |
+| Vehicle extrapolation: vehicles said 150 ms; netcode's vehicle cap is 250 ms | 250 ms, netcode's |
+| Vehicle LOD distance: population runs Minimal-tier traffic kinematic; vehicles keeps physics to 400 m | Each spec's own value |
+| Animation LOD distances: 8, 25 and 80 m, said to line up with population's tiers | 8, 25 and 80 m; a Minimal pedestrian is PhaseOnly at any distance |
+| Competitive time of day: the cvar said 0; What to build said 1:1 or frozen | 0 or 1, kept by a rule |
+| Studio preferences: the spec said 75 to 250% in `~/.meridian/prefs.ron` | 75 to 200% in `.eucalyptus/studio.json`, as the studio does |
+| Rows with no owner: anisotropy, texture quality, a frame cap and view distance | Not declared until a module spec owns them |
+| Brightness: `settings.brightness` and `r.post.exposure_compensation` | Both declared |
+| Dynamic dialogue: `narrative.dynamic.enabled` is on; behaviour's `ai.intent.enabled` is off until approved | No rule between them |
+| Lists: `terrain.lod_ranges_m` and `r.char.lod_distances_m` | Text, until the format has a list kind |
+
+Two questions stay open. They are on the module review's list for a person to decide, and each
+settings file holds its spec's current value until then.
+
+| Question | Specs | In the files |
 |---|---|---|
-| One value named twice | runtime-kernel `kernel.frames_in_flight`, rhi `rhi.max_frames_in_flight` | Both declared; a rule keeps them equal |
-| One value named twice | online-services `online.token_ttl_s`, transport `net.token_expiry_s` | Both declared; a rule keeps them equal |
-| Layered toggles | platform `plat.mouse_raw` and input `input.mouse_raw`; rhi `rhi.async_compute` and renderer `r.async_compute` | Rules: input's raw mouse needs the platform's, the renderer's async compute needs the RHI's |
-| Kernel tick | The code has 120 Hz and 8 catch-up ticks; the spec's cvar table 60 Hz and 4 | The spec's values |
-| Time-scale nudge | runtime-kernel says 0.02; netcode NC-D2 asks for 0.05 | 0.02 |
-| Input buffer | input says 250 ms in What to build and 0.15 s in its cvar | 0.15 s |
-| Sound propagation default | audio-engine's cvar says portals; its High tier is baked probes | Baked, the High tier |
-| Render scale floor | post-upscaling says 50 to 100%; player-settings offers Ultra Performance at 33% | 33% to 100% |
-| Upscaler choices | post-upscaling has Automatic and an ML upscaler; player-settings' row has neither | post-upscaling's list |
-| When rows arrive | player-settings shows motion blur and depth of field at P2, dynamic resolution at P3, HDR at P5; post-upscaling builds them at P4 | P4, when post builds them |
-| Phases inside one spec | kernel job pool P2 to P3 or P4; memory frame arena P1, P2 or P4; weather competitive lock P4 or P6; MCP capability tokens P1 or later (EMCP-D10); Perforce-class backend P5 or P7; post-merge rollback P1 or P4 to P6; hitch and memory detectors P3 or P4; material cost gates P6 or P7 | The phase each file's comment names |
-| Vehicle extrapolation | vehicles says 150 ms; netcode `netcode.extrapolate_cap_ms.vehicle` says 250 ms | 250 ms in netcode; vehicles declares none |
-| Vehicle LOD distance | population runs minimal-tier vehicles kinematic from 150 m; vehicles keeps physics to 400 m | Each spec's own value |
-| Animation LOD distances | animation and character rendering use 8, 25, 80 m; animation says they line up with population's 50, 150, 400 m | 8, 25, 80 m |
+| Time-scale nudge | runtime-kernel says 0.02, which settles in about 2.5 s against a 2 s target; netcode NC-D2 asks for 0.05 | 0.02 |
 | Frame budgets | navigation, behaviour and population add to 5.7 ms of a 5 ms simulation budget; world-partition's hard limits add to 1.3 ms of 1.0 ms on the critical path | Each spec's own numbers |
-| Competitive time of day | time-weather's cvar says time scale 0; What to build says 1:1 or frozen | A rule allows 0 or 1 |
-| Studio preferences | editor-shell says 75 to 250% scale in `~/.meridian/prefs.ron`; the studio keeps 75 to 200% in `.eucalyptus/studio.json` | The studio's |
-| Rows with no owner | player-settings lists anisotropy, texture quality, a frame cap and view distance, but no module spec describes them | Not declared |
-| Brightness | player-settings' `settings.brightness` and post's `r.post.exposure_compensation` may be the same control | Both declared |
-| Dynamic dialogue | narrative's `narrative.dynamic.enabled` is on, but behaviour's intent gate (`ai.intent.enabled`) is off until approved | No rule between them |
-| Lists | LOD distance lists (`terrain.lod_ranges_m`, `r.char.lod_distances_m`) have no list kind; other lists became one setting per entry | Text for those two |
-

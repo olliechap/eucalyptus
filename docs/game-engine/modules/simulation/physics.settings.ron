@@ -23,7 +23,7 @@
         ),
         (
             // PhysicsWorldDesc has a gravity vector with no value given. This is its downward
-            // size; 9.81 is a placeholder to review when physics is built.
+            // size; 9.81 is the chosen default.
             key: "physics.gravity",
             name: "Gravity",
             help: "Downward acceleration on every dynamic body with a gravity scale of 1.",

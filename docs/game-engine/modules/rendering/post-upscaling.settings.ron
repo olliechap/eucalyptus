@@ -69,8 +69,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec names the cvar as a toggle with no default; on is a placeholder to review
-            // when dynamic resolution is built.
+            // The spec names the cvar as a toggle with no default; on is the chosen default.
             key: "r.post.drs",
             name: "Dynamic resolution",
             help: "Lowers the internal resolution when the GPU frame runs long and raises it again when there is room. Reacts within 2 frames.",
@@ -142,8 +141,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec names the cvar with no default; on is a placeholder to review when bloom
-            // is built.
+            // The spec names the cvar with no default; on is the chosen default.
             key: "r.post.bloom",
             name: "Bloom",
             help: "Glow around bright light, from an energy-conserving downsample and upsample chain.",
@@ -235,8 +233,7 @@
             spec: "What to build",
         ),
         (
-            // The spec lists lens flare with no default; off is a placeholder to review when lens
-            // effects are built.
+            // The spec lists lens flare with no default; off is the chosen default.
             key: "r.post.lens_flare",
             name: "Lens flare",
             help: "Draws flare sprites and screen-space ghosts from bright lights.",
@@ -249,8 +246,7 @@
             spec: "What to build",
         ),
         (
-            // The spec lists lens dirt with no default; off is a placeholder to review when lens
-            // effects are built.
+            // The spec lists lens dirt with no default; off is the chosen default.
             key: "r.post.lens_dirt",
             name: "Lens dirt",
             help: "Shows smudges on the lens where bright light hits it.",
@@ -262,8 +258,7 @@
             spec: "What to build",
         ),
         (
-            // The spec gives no default compensation; 0 EV is a placeholder to review when
-            // exposure is built.
+            // The spec gives no default compensation; 0 EV is the chosen default.
             key: "r.post.exposure_compensation",
             name: "Exposure compensation",
             help: "Brightens or darkens the auto-exposed image by this many stops.",
@@ -307,8 +302,8 @@
             spec: "Exposure and colour",
         ),
         (
-            // The spec names the cvar with no default; SDR is a placeholder to review with HDR
-            // output, following its "conservative defaults" for HDR.
+            // The spec names the cvar with no default; SDR is the chosen default, following its
+            // "conservative defaults" for HDR.
             key: "r.post.hdr_mode",
             name: "HDR output",
             help: "How the final image is sent to the display. HDR needs a display that reports HDR. The grade is the same in every mode.",
@@ -339,7 +334,7 @@
         ),
         (
             // The spec reads peak brightness from the display and gives no override value; 0
-            // (use the display's report) is a placeholder to review with HDR calibration.
+            // (use the display's report) is the chosen default.
             key: "r.post.hdr_peak_nits",
             name: "HDR peak brightness",
             help: "Brightest value the HDR tone curve maps to. 0 uses the peak the display reports.",
@@ -382,8 +377,8 @@
             spec: "What to build",
         ),
         (
-            // The spec gives the filter a strength but no default; full strength is a placeholder
-            // to review with the accessibility thresholds.
+            // The spec gives the filter a strength but no default; full strength is the chosen
+            // default. The spec asks for human review of accessibility thresholds.
             key: "r.post.colorblind_strength",
             name: "Colour-blind filter strength",
             help: "How strongly the colour-blind filter corrects the image.",

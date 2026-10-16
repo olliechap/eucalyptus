@@ -28,8 +28,8 @@
             spec: "Practice",
         ),
         (
-            // The spec fixes the countdown at 15 s and gives no range; 5 to 60 s is a placeholder
-            // to review when the display transaction is built.
+            // The spec fixes the countdown at 15 s and gives no range; 5 to 60 s is the chosen
+            // range.
             key: "settings.confirm_timeout_s",
             name: "Display confirm time",
             help: "How long the game waits for the player to keep a resolution, mode, refresh, monitor or HDR change before it reverts.",
@@ -55,7 +55,7 @@
         ),
         (
             // The spec names the brightness row and its first-launch pattern but gives no range
-            // or default; 0 to 1 with 0.5 is a placeholder to review when the crate is built.
+            // or default; 0 to 1 with 0.5 is the chosen range and default.
             key: "settings.brightness",
             name: "Brightness",
             help: "Display brightness for SDR output. The first-launch card sets it from two dark squares, one only just visible.",
@@ -80,8 +80,8 @@
             spec: "Pages by phase",
         ),
         (
-            // The spec says the profile may roam from P3 but gives no default; on is a
-            // placeholder to review when roaming is built.
+            // The spec says the profile may roam from P3 but gives no default; on is the chosen
+            // default.
             key: "settings.roaming",
             name: "Sync profile with account",
             help: "Keeps controls, audio, accessibility and interface choices with the player's account. Display and graphics never leave this machine.",

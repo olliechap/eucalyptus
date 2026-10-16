@@ -212,8 +212,9 @@ and calls `step_vehicle` for each re-simulated tick. Requirements this module gu
 - Quantised state round-trips: simulating from a decoded state and from the original state
   diverge by < 5 cm after 1 s (fits the README misprediction target).
 
-Remote vehicles are interpolated, with extrapolation up to 150 ms using velocity, angular
-velocity and steering angle for wheel visuals.
+Remote vehicles are interpolated, with extrapolation up to netcode's vehicle cap
+(`netcode.extrapolate_cap_ms.vehicle`, 250 ms) using velocity, angular velocity and steering angle
+for wheel visuals.
 
 ### Telemetry and events
 

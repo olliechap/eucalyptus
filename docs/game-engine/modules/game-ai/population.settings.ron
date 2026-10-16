@@ -7,14 +7,14 @@
 // Tiers: the spec scales spawn budgets per platform (`SpawnBudget`) and says the tier distances
 // scale with that budget. High is the spec's values. Low and Medium scale density and the three
 // near tier distances down. Ultra keeps High, because the spec's figures are the flagship target.
-// The Low and Medium values are placeholders to review when population is built.
+// The spec gives no Low or Medium figures, so the Low and Medium values were chosen here.
 (
     module: "population",
     prefixes: ["pop."],
     settings: [
         (
             // The spec lists P5, P7 and Server for the cvar and P4 in `SpawnBudget::for_phase`,
-            // with no default. P7, the end-state budget, is a placeholder to review.
+            // with no default. P7, the end-state budget, is the chosen default.
             key: "pop.budget_preset",
             name: "Spawn budget",
             help: "Caps on spawned agents per tier, spawns per tick and CPU, by roadmap phase. Server is for online sessions.",
@@ -58,7 +58,7 @@
             spec: "Public API sketch",
         ),
         (
-            // Low and Medium are placeholders, as the header says.
+            // Low and Medium were chosen here, as the header says.
             key: "pop.density_scale",
             name: "Population density",
             help: "Scales how many people and vehicles the city spawns around the player.",
@@ -72,7 +72,7 @@
             spec: "Density and spawning",
         ),
         (
-            // Low and Medium are placeholders, as the header says.
+            // Low and Medium were chosen here, as the header says.
             key: "pop.tier_distances_m.active",
             name: "Active tier distance",
             help: "Agents within this distance get a full brain and full animation. Agents on screen stay one tier higher than distance gives.",
@@ -87,7 +87,7 @@
             spec: "Fidelity tiers",
         ),
         (
-            // Low and Medium are placeholders, as the header says.
+            // Low and Medium were chosen here, as the header says.
             key: "pop.tier_distances_m.reduced",
             name: "Reduced tier distance",
             help: "Agents within this distance get a reduced brain and reduced animation.",
@@ -102,7 +102,7 @@
             spec: "Fidelity tiers",
         ),
         (
-            // Low and Medium are placeholders, as the header says.
+            // Low and Medium were chosen here, as the header says.
             key: "pop.tier_distances_m.minimal",
             name: "Minimal tier distance",
             help: "Agents within this distance follow scripted motion as crowd impostors. Beyond it they become virtual records.",

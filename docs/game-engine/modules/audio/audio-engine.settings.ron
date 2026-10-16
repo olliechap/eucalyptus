@@ -14,9 +14,9 @@
     prefixes: ["snd."],
     settings: [
         (
-            // No default volume is given. 0 dB (100%) is a placeholder to review when the mixer
-            // is built. The spec stores 1% as -80 dB and mutes at 0% without naming a stored
-            // value, so -100 dB as the muted end of the range is also a placeholder.
+            // No default volume is given. 0 dB (100%) is the chosen default. The spec stores 1% as
+            // -80 dB and mutes at 0% without naming a stored value, so -100 dB was chosen as the
+            // muted end of the range.
             key: "snd.master_db",
             name: "Master volume",
             help: "Volume of all sound. The menu's 0 to 100 slider sets (percent / 100)² as gain, so 50% is -12 dB and 0 is silence.",
@@ -30,7 +30,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // Placeholder default (100%), to review when the mixer is built.
+            // The spec gives no default; 100% is the chosen default.
             key: "snd.music_db",
             name: "Music volume",
             help: "Volume of the music bus. The menu shows it as a 0 to 100 slider.",
@@ -44,7 +44,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // Placeholder default (100%), to review when the mixer is built.
+            // The spec gives no default; 100% is the chosen default.
             key: "snd.sfx_db",
             name: "Effects volume",
             help: "Volume of the sound effects bus. The menu shows it as a 0 to 100 slider.",
@@ -58,7 +58,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // Placeholder default (100%), to review when the mixer is built.
+            // The spec gives no default; 100% is the chosen default.
             key: "snd.dialogue_db",
             name: "Dialogue volume",
             help: "Volume of the dialogue bus. The row is hidden while nothing plays through it.",
@@ -72,7 +72,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // Placeholder default (100%), to review when the mixer is built.
+            // The spec gives no default; 100% is the chosen default.
             key: "snd.ui_db",
             name: "Interface volume",
             help: "Volume of menu and HUD sounds. The row is hidden while nothing plays through it.",
@@ -86,7 +86,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // Placeholder default (100%), to review when the mixer is built.
+            // The spec gives no default; 100% is the chosen default.
             key: "snd.ambience_db",
             name: "Ambience volume",
             help: "Volume of the ambience bus. The row is hidden while nothing plays through it.",
@@ -100,7 +100,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // Placeholder default (100%), to review when voice chat is built.
+            // The spec gives no default; 100% is the chosen default.
             key: "snd.voice_db",
             name: "Voice chat volume",
             help: "Volume of other players' voices. Each player can still be turned down or muted on their own.",
@@ -140,8 +140,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // No default is given. Stereo speakers is a placeholder to review when the device
-            // layer is built.
+            // No default is given. Stereo speakers is the chosen default.
             key: "snd.output",
             name: "Speakers or headphones",
             help: "How sound is laid out for the listener. Speaker layouts pan across the speakers, and headphones can use HRTF.",
@@ -159,8 +158,8 @@
             spec: "Public API sketch",
         ),
         (
-            // No default is given. Off is a placeholder to review with the cue tests. It must stay
-            // off while the default output is speakers, by the rule below.
+            // No default is given. Off is the chosen default. It must stay off while the default
+            // output is speakers, by the rule below.
             key: "snd.hrtf",
             name: "HRTF",
             help: "Renders sound for headphones so direction and height are easier to hear. Only for headphones.",
@@ -174,7 +173,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // No default is given. Off is a placeholder to review when the mixer is built.
+            // No default is given. Off is the chosen default.
             key: "snd.mono",
             name: "Mono audio",
             help: "Mixes all sound to one channel, so nothing is lost when only one ear or speaker is heard.",
@@ -187,7 +186,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // No default is given. Full is a placeholder to review when the mixer is built.
+            // No default is given. Full is the chosen default.
             key: "snd.dynamic_range",
             name: "Dynamic range",
             help: "Night narrows the gap between quiet and loud sounds for low-volume listening. It does not lift the competitive limit on how much your own weapon ducks enemy cues.",

@@ -65,8 +65,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec gives 300 s and no range; 60 to 3600 s is a placeholder to review when
-            // saves are built.
+            // The spec gives 300 s and no range; 60 to 3600 s is the chosen range.
             key: "gameplay.save.autosave_interval_secs",
             name: "Autosave interval",
             help: "Time between single-player autosaves.",

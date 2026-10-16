@@ -347,7 +347,7 @@ pub enum AudioError {
 - **Music**: segments with tempo maps (`{bpm, signature, markers}`) and layer stems, streamed.
 - **Lipsync timing**: per dialogue line `{phonemes: [(t_ms, viseme_id)]}` exported for animation.
 - **Network**: none owned. Networked sounds are gameplay events that carry `SoundEventId` + tick; `post_at_tick` schedules them.
-- **CVars** (prefix `snd.`): `snd.buffer_frames` (256), `snd.max_voices` (256), `snd.hrtf` (bool), `snd.hrtf_voices` (64), `snd.occlusion_rate_hz` (30), `snd.propagation` (`portals`), `snd.speed_of_sound_cap_ms` (300), `snd.competitive_mix` (bool), `snd.master_db`, per-bus volume cvars. Per-bus volumes, `snd.hrtf`, mono and dynamic range are profile settings. The output device is a machine setting. The menu is [player settings](../gameplay/player-settings.md). Night dynamic range must not lift the competitive duck cap.
+- **CVars** (prefix `snd.`): `snd.buffer_frames` (256), `snd.max_voices` (256), `snd.hrtf` (bool), `snd.hrtf_voices` (64), `snd.occlusion_rate_hz` (30), `snd.propagation` (by tier: `direct` Low, `portals` Medium, `baked` High and Ultra), `snd.speed_of_sound_cap_ms` (300), `snd.competitive_mix` (bool), `snd.master_db`, per-bus volume cvars. Per-bus volumes, `snd.hrtf`, mono and dynamic range are profile settings. The output device is a machine setting. The menu is [player settings](../gameplay/player-settings.md). Night dynamic range must not lift the competitive duck cap.
 
 ## Integration points
 

@@ -153,8 +153,7 @@
             spec: "Public API sketch",
         ),
         (
-            // The spec says 0 is hard shadows and gives no default; 4 is a placeholder to review
-            // when shadows are built.
+            // The spec says 0 is hard shadows and gives no default; 4 is the chosen default.
             key: "r.shadow.smrt_samples",
             name: "Soft shadow samples",
             help: "Samples per pixel for soft shadows from virtual shadow maps. 0 draws hard shadows.",
@@ -204,8 +203,8 @@
             spec: "Night city",
         ),
         (
-            // Named in the spec's risks with no value; 0.05 is a placeholder to review with the
-            // bot visibility tests.
+            // Named in the spec's risks with no value; 0.05 is the chosen default. The spec's bot
+            // visibility tests still verify it.
             key: "r.light.competitive_ambient_floor",
             name: "Competitive ambient floor",
             help: "Least ambient light on characters in competitive modes, so no lighting tier hides a player.",

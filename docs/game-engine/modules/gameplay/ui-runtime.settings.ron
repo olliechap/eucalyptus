@@ -20,8 +20,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec gives 1.0 and no range; 0.5 to 2 is a placeholder to review when layout
-            // scaling is built.
+            // The spec gives 1.0 and no range; 0.5 to 2 is the chosen range.
             key: "ui.scale",
             name: "Interface scale",
             help: "Scales menus and the HUD. 1 is the reference size at 1080p.",
@@ -99,8 +98,7 @@
             spec: "What to build",
         ),
         (
-            // The spec names subtitle visibility but gives no default; on is a placeholder to
-            // review when subtitles are built.
+            // The spec names subtitle visibility but gives no default; on is the chosen default.
             key: "ui.subtitles.enabled",
             name: "Subtitles",
             help: "Shows subtitles for speech.",
@@ -126,7 +124,7 @@
             spec: "Accessibility",
         ),
         (
-            // The spec names background opacity but gives no default; 50% is a placeholder.
+            // The spec names background opacity but gives no default; 50% is the chosen default.
             key: "ui.subtitles.background",
             name: "Subtitle background",
             help: "Opacity of the box behind subtitles. 0% draws no box.",
@@ -140,7 +138,7 @@
             spec: "Accessibility",
         ),
         (
-            // The spec names speaker names but gives no default; on is a placeholder.
+            // The spec names speaker names but gives no default; on is the chosen default.
             key: "ui.subtitles.speaker_names",
             name: "Speaker names",
             help: "Shows who is speaking before each subtitle.",
@@ -153,7 +151,8 @@
             spec: "Accessibility",
         ),
         (
-            // The spec calls speaker colour optional and gives no default; off is a placeholder.
+            // The spec calls speaker colour optional and gives no default; off is the chosen
+            // default.
             key: "ui.subtitles.speaker_colors",
             name: "Speaker colours",
             help: "Gives each speaker's subtitles their own colour.",
@@ -166,7 +165,7 @@
             spec: "Accessibility",
         ),
         (
-            // The spec names sound captions but gives no default; off is a placeholder.
+            // The spec names sound captions but gives no default; off is the chosen default.
             key: "ui.subtitles.captions",
             name: "Sound captions",
             help: "Captions important sounds with their direction, such as [gunfire, left].",
@@ -179,7 +178,7 @@
             spec: "What to build",
         ),
         (
-            // The spec gives 17 and no range; 10 to 30 is a placeholder.
+            // The spec gives 17 and no range; 10 to 30 is the chosen range.
             key: "ui.subtitles.chars_per_second",
             name: "Subtitle reading speed",
             help: "Most characters per second a subtitle may ask the player to read.",
@@ -202,8 +201,8 @@
             spec: "Accessibility",
         ),
         (
-            // The spec names a maximum line length with no value; 42 characters is a
-            // placeholder to review when subtitles are built.
+            // The spec names a maximum line length with no value; 42 characters is the chosen
+            // default.
             key: "ui.subtitles.max_line_chars",
             name: "Subtitle line length",
             help: "Most characters on one subtitle line before it wraps.",
@@ -215,7 +214,7 @@
             spec: "What to build",
         ),
         (
-            // The spec gives 64 and no range; 0 to 512 is a placeholder.
+            // The spec gives 64 and no range; 0 to 512 is the chosen range.
             key: "ui.nameplates.max",
             name: "Visible nameplates",
             help: "Most nameplates and world prompts drawn at once.",
@@ -228,7 +227,7 @@
             spec: "World-space UI",
         ),
         (
-            // The spec gives 24 px and no range; 8 to 64 px is a placeholder.
+            // The spec gives 24 px and no range; 8 to 64 px is the chosen range.
             key: "ui.msdf.min_px",
             name: "Sharp text threshold",
             help: "Text at or above this size uses distance-field glyphs that stay sharp at any scale. Smaller text uses hinted bitmaps.",

@@ -72,7 +72,7 @@ late as possible. GTA-scale throughput is the other half: millions of entities p
 6. **Async executor**: lightweight task executor polled by workers (`spawn_async`), with wakers that re-enqueue at the task's priority; used for multi-frame workflows such as cell loading. No blocking IO inside tasks.
 7. **Waiting without blocking**: `wait` on the main or worker thread runs other jobs (help-while-waiting) of equal or higher priority; idle workers park on a futex-style event with spin-then-park tuning.
 8. **Thread topology**: query core layout from [platform](platform.md), pin workers to physical cores, keep `Critical` work on P-cores, put `Background` overflow on E-cores; name threads for profilers.
-9. **`TickClock`**: fixed tick rate (60/128 Hz), accumulator with max catch-up (`kernel.max_catchup_ticks`, default 4), interpolation alpha for rendering, tick counter as `u64`, time scale for slow-motion and server clock nudging.
+9. **`TickClock`**: fixed tick rate (120 Hz offline; a networked session takes the server's 60 or 128 Hz), accumulator with max catch-up (`kernel.max_catchup_ticks`, default 8), interpolation alpha for rendering, tick counter as `u64`, time scale for slow-motion and server clock nudging.
 10. **`FrameLoop`**: the frame orchestrator that runs `FramePhase`s in order, hands extracted data to render, and overlaps frame N render recording with frame N+1 simulation; configurable frames-in-flight (1 competitive, 2 default).
 11. **Frame pacer**: targets display refresh or a frame cap; computes a late-sample deadline so input is read as close to simulation start as possible; supports VRR and low-latency present hooks provided by [rhi](../rendering/rhi.md).
 12. **Latency markers**: per-frame `LatencyMarker` timestamps (input sample, sim start/end, render submit, present, photon if the platform reports it) exposed as metrics and to vendor low-latency SDK hooks.
@@ -160,7 +160,7 @@ the kernel only orders them and enforces frames-in-flight.
 ```text
 acc += min(frame_dt, max_frame_dt)        // max_frame_dt = 0.25 s, avoids spiral after a hitch
 k = 0
-while acc >= tick_dt and k < max_catchup:  // max_catchup default 4
+while acc >= tick_dt and k < max_catchup:  // max_catchup default 8
     run Tick; tick += 1; acc -= tick_dt; k += 1
 if k == max_catchup: acc = min(acc, tick_dt)   // drop excess, time runs slow instead of spiralling
 alpha = acc / tick_dt                       // render interpolation factor in [0, 1)
@@ -432,10 +432,10 @@ fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u
 | CVar | Default | Notes |
 |---|---|---|
 | `kernel.workers` | `cores − 2` | Restart required |
-| `kernel.tick_rate` | 60 (client), 60 or 128 (server mode) | 10–240 |
-| `kernel.max_catchup_ticks` | 4 | Fixed-step catch-up limit before time slows |
+| `kernel.tick_rate` | 120 offline; the server's 60 or 128 in a networked session | 10–240 |
+| `kernel.max_catchup_ticks` | 8 | Fixed-step catch-up limit before time slows: about 66 ms at 120 Hz |
 | `kernel.max_frame_dt` | 0.25 s | Clamp for frame delta after hitches/breakpoints |
-| `kernel.frames_in_flight` | 2 (1 in competitive) | 1–3 |
+| `kernel.frames_in_flight` | 2 (1 in competitive) | 1–3. Equals the RHI's `rhi.max_frames_in_flight` |
 | `kernel.pacing` | `LowLatency` competitive, `Vsync` otherwise | |
 | `kernel.background_aging_ms` | 8 | Promotion interval for starving background jobs |
 | `kernel.spin_before_park_us` | 2 | Idle worker spin time |
@@ -512,7 +512,7 @@ competitive frame (0.25 ms), and the pacer is responsible for keeping input-samp
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `rayon` / `rayon-core` | 1.x (verify at implementation time) | 1 | Bootstrap `scope`, `join` and `for_each_chunk` in P1 behind `JobSystem` | No priority classes; no help-while-waiting by priority; global pool assumptions; no deterministic mode; no affinity control | Wrap only behind `mer_kernel` (no `rayon` types in public API). Replace in P2–P3 with in-house deques so `Critical` jobs cannot queue behind bulk work. Why: competitive latency needs priority preemption at job granularity |
+| `rayon` / `rayon-core` | 1.x (verify at implementation time) | 1 | Bootstrap `scope`, `join` and `for_each_chunk` in P1 behind `JobSystem` | No priority classes; no help-while-waiting by priority; global pool assumptions; no deterministic mode; no affinity control | Wrap only behind `mer_kernel` (no `rayon` types in public API). Replace in P4 with in-house deques so `Critical` jobs cannot queue behind bulk work. Why: competitive latency needs priority preemption at job granularity |
 | `crossbeam-deque`, `crossbeam-utils` | 0.8.x | 0 → 1 | Chase-Lev deques and injector for the v2 in-house pool; `CachePadded` | Generic; no per-priority layout; epoch reclamation adds overhead | Use as-is for v2; fork in v3 if profiling shows reclamation cost, moving to fixed-capacity ring deques |
 | `async-task` | 4.x | 0 | Task allocation and waker plumbing for `spawn_async` | None significant for our use | Keep; executor loop is ours |
 | `futures-lite` / `pin-project-lite` | latest stable | 0 | Small async utilities inside kernel | — | Keep |
@@ -545,7 +545,7 @@ Licences: all MIT/Apache-2.0. If wrapping `rayon` makes the v1 API awkward, skip
 ### Definition of done (v1, P1)
 
 - [ ] All 20 "What to build" items exist behind the API in this doc (v1 job pool may wrap `rayon`).
-- [ ] P1 game runs on `App` + `FrameLoop` with fixed 60 Hz tick and render interpolation.
+- [ ] P1 game runs on `App` + `FrameLoop` with fixed 120 Hz tick and render interpolation.
 - [ ] Priority classes exist in the API; v1 may map `Critical`/`High` to a separate small pool if the wrapped crate cannot preempt.
 - [ ] Deterministic mode gives bit-identical ECS snapshot hashes across 1, 4 and 14 workers.
 - [ ] Latency markers recorded every frame and visible in the overlay.
@@ -586,7 +586,7 @@ v3 (P7) adds: hybrid-core aware scheduling tuned per console, fiber-backed waits
 5. **ProfilerHooks + diagnostics wiring** (pairs with the diagnostics task). Gate: Tracy capture shows named jobs.
 6. **Deterministic and shuffle modes**. Gate: determinism test across worker counts (with the ECS team).
 7. **Agent surface**. Gate: contract tests.
-8. **v2 pool** (P2–P3): per-priority Chase-Lev deques, injector, aging, help-while-waiting, park/unpark. One agent per sub-part (deques, counters, parking, topology), integrated by a lead agent. Gate: loom suite + all priority/starvation tests + perf targets.
+8. **v2 pool** (P4): per-priority Chase-Lev deques, injector, aging, help-while-waiting, park/unpark. One agent per sub-part (deques, counters, parking, topology), integrated by a lead agent. Gate: loom suite + all priority/starvation tests + perf targets.
 9. **Pacer and latency markers** (P3), paired with the rhi low-latency adapter. Gate: pacing soak, input-sample budget.
 10. **Server loop** (P3): tick-deadline sleep, CPU accounting. Gate: server tick soak.
 
@@ -672,7 +672,7 @@ frame, and why) is exported to agents so they can restructure systems automatica
 | KERNEL-D2 | Four priority classes with background aging | Input and netcode never wait behind streaming; streaming never starves | Unbounded numeric priorities (hard to reason about, inflation) |
 | KERNEL-D3 | No fibers in v1; async tasks for multi-frame work | Fibers conflict with Rust thread-local and borrow assumptions; async is idiomatic | Stackful fibers everywhere (Naughty Dog model) |
 | KERNEL-D4 | Atomic counters with help-while-waiting | Zero-allocation waits; no blocked cores | OS condition variables per job (slow, parks cores) |
-| KERNEL-D5 | Fixed-step accumulator with max catch-up 4 and time slowdown | Avoids spiral of death; keeps sim deterministic | Variable step (breaks netcode); unlimited catch-up (hitch cascades) |
+| KERNEL-D5 | Fixed-step accumulator with max catch-up 8 and time slowdown | Avoids spiral of death; keeps sim deterministic | Variable step (breaks netcode); unlimited catch-up (hitch cascades) |
 | KERNEL-D6 | Reflex-style late-start pacer in the kernel | Pacing must coordinate input, sim and present; only the kernel sees all three | Leaving pacing to the swapchain (adds a frame of latency) |
 | KERNEL-D7 | Plugin DAG with stable name tie-break | Deterministic boot, reproducible bugs | Registration-order boot (order bugs) |
 | KERNEL-D8 | `tokio` excluded from runtime crates | Second thread pool fights workers for cores | `tokio` for async work |

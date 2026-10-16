@@ -217,8 +217,8 @@ Detectors run every tick on bot sessions:
 | Physics explosion | Non-vehicle body speed > 100 m/s, or kinetic energy jump > 50× in one tick |
 | Soft-lock | Active objective has no reachable completion (nav query) for 120 s |
 | Economy anomaly | Currency/item count delta per minute > 10× scenario baseline |
-| Hitch | Frame or tick > 2× budget |
-| Memory | Growth > 1% per 10 min after warm-up |
+| Hitch (from P4) | Frame or tick > 2× budget |
+| Memory (from P4) | Growth > 1% per 10 min after warm-up |
 | Crash / assert / error log | Any |
 
 Explorer coverage (cells visited / navigable cells) is tracked per map; maps below 95% coverage

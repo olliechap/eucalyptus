@@ -24,8 +24,8 @@
             spec: "What to build",
         ),
         (
-            // The spec has a monitor id but no text form or default. Empty (primary monitor) is a
-            // placeholder to review when the Display page is built.
+            // The spec has a monitor id but no text form or default. Empty (primary monitor) is
+            // the chosen default.
             key: "plat.monitor",
             name: "Monitor",
             help: "Which monitor the game opens on. Empty uses the primary monitor.",
@@ -39,7 +39,7 @@
         ),
         (
             // The machine document stores a width and height with no default. Empty (the
-            // monitor's current mode) is a placeholder to review when the Display page is built.
+            // monitor's current mode) is the chosen default.
             key: "plat.resolution",
             name: "Resolution",
             help: "Output size in pixels, written as width x height such as 2560x1440. Empty uses the monitor's current mode.",
@@ -54,7 +54,7 @@
         ),
         (
             // The spec stores the refresh rate in millihertz with no default. 0 (the monitor's
-            // current rate) is a placeholder to review when the Display page is built.
+            // current rate) is the chosen default.
             key: "plat.refresh_hz",
             name: "Refresh rate",
             help: "Display refresh rate in exclusive fullscreen. 0 uses the monitor's current rate.",

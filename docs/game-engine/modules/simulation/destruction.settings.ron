@@ -27,7 +27,7 @@
         ),
         (
             // The spec gives 20 s as the default and says it depends on the tier. Low 5, Medium 10
-            // and Ultra 30 are placeholders to review when destruction is built.
+            // and Ultra 30 were chosen here.
             key: "destruction.cosmetic_lifetime_s",
             name: "Debris lifetime",
             help: "How long cosmetic debris stays before it fades. Pieces that matter to gameplay never fade during a match.",

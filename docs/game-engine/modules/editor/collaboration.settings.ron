@@ -23,7 +23,7 @@
         ),
         (
             // The spec lists these patterns as examples of the lock policy, with defaults set per
-            // template. A placeholder to review when hard locks are built.
+            // template. The examples are the chosen default.
             key: "collab.hard_lock_patterns",
             name: "Hard-lock patterns",
             help: "Files matching these comma-separated patterns need an exclusive version-control lock before anyone edits them.",
@@ -35,8 +35,8 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec makes whole-cell hard locks a policy choice with no default. Off is a
-            // placeholder to review when hard locks are built.
+            // The spec makes whole-cell hard locks a policy choice with no default. Off is the
+            // chosen default.
             key: "collab.lock_whole_cells",
             name: "Lock whole cells",
             help: "Takes an exclusive version-control lock on a cell's folder before anyone edits the cell.",

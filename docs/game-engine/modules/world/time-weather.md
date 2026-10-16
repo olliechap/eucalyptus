@@ -421,7 +421,7 @@ pub enum EnvError {
 
 | CVar | Default | Notes |
 |---|---|---|
-| `env.time_scale` | 120 in single-player (1 real second = 2 game minutes), 0 in competitive | 0 freezes the clock |
+| `env.time_scale` | 120 in single-player (1 real second = 2 game minutes); 0 or 1 in competitive | 0 freezes the clock; 1 runs it 1:1 |
 | `env.cell_m` | 2048 | Weather region edge (one world-partition L4 cell) |
 | `env.snapshot_hz` | 1 | Server. Plus an immediate send on override, front spawn, strike |
 | `env.wetness_hz` | 2 | Clipmap. Coarse region wetness always runs at the region rate |
@@ -515,10 +515,9 @@ S (P2): `WindField::sample` is pure and its speed rises with height; environment
 - [ ] `WindField::sample` is pure: two processes, one seed, bit-identical `Vec3` for 10k queries.
 - [ ] Server emits `EnvironmentSnapshot` at 1 Hz under the 2 KB cap. A second sim from that snapshot stays within the blend window.
 - [ ] Coarse wetness accumulates and dries. Clipmap is not required for this checkbox.
-- [ ] `env.competitive_lock` ignores a client-side `set_region`.
 - [ ] The P4 *Scrub Derby* world runs a day/night cycle, the Derby night round and a storm front with no weather code outside this crate.
 
-P5 (↑) adds the clipmap, shelter masks, seasons, and data-layer switches, and meets the wetness budget. P6 adds strike events and the competitive fog lock in sessions. v3 (P7) is the 10k-region grid, altitude wind used by clouds, and local sources (rotor, blast) inside the 0.5 ms server cap.
+P5 (↑) adds the clipmap, shelter masks, seasons, and data-layer switches, and meets the wetness budget. P6 adds strike events and the competitive fog lock in sessions: `env.competitive_lock` ignores a client-side `set_region`. v3 (P7) is the 10k-region grid, altitude wind used by clouds, and local sources (rotor, blast) inside the 0.5 ms server cap.
 
 ## Testing and acceptance criteria
 

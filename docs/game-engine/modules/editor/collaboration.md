@@ -557,8 +557,8 @@ Invariants exposed as `surface.invariants {namespace: "collab"}`: the five items
 | S | P1 | Git only, no editor locks | Designers need changelists inside the editor |
 | v1 | P2 | `VcsProvider` Git + LFS, changelists, hard locks, agent provenance | One file per actor is in place and a city team is editing together |
 | ↑ | P3–P4 | Multi-client PIE stays in the editor shell; P4 stores one file per actor | Real-time multi-user editing is the city workflow |
-| v2 | P5 | Live sessions: sequenced ops, presence, soft locks, conflict resolvers | Flagship team size and console cert need the same flow at larger scale |
-| v3 | P7 | Sessions and the depot at flagship team size, including the proprietary backend if a human approved it | — |
+| v2 | P5 | Live sessions: sequenced ops, presence, soft locks, conflict resolvers; the Perforce-class backend if a human approved its licence | Flagship team size and console cert need the same flow at larger scale |
+| v3 | P7 | Sessions and the depot at flagship team size | — |
 
 Roadmap §4 puts real-time multi-user at P5 (v2), not at P4. P4 is the one-file-per-actor increment.
 

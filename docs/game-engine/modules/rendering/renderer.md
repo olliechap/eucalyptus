@@ -489,7 +489,7 @@ impl RenderFeature for SelectionOutline {
 |---|---|---|
 | `r.pipeline` | `visbuffer` (P2+) | `forward2d`, `forward3d`, `visbuffer` |
 | `r.quality` | platform preset | `low`..`cinematic` |
-| `r.async_compute` | `true` | Allow async compute scheduling |
+| `r.async_compute` | `true` | Allow async compute scheduling. Needs the RHI's `rhi.async_compute` |
 | `r.graph.alias_transients` | `true` | Transient aliasing (off for debugging) |
 | `r.graph.validate` | `true` in debug | Hazard checks at build time |
 | `r.vt.feedback_scale` | `16` | Feedback buffer downscale |

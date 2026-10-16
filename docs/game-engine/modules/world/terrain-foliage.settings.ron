@@ -10,8 +10,8 @@
     settings: [
         (
             // The spec scales these ranges by quality tier but gives no factors. Low, Medium and
-            // Ultra use the ground-cover distance's factors (0.5, 0.75, 1.5) as placeholders to
-            // review when terrain is built. The schema has no list kind, so the list is text.
+            // Ultra use the ground-cover distance's factors (0.5, 0.75, 1.5), chosen here. The
+            // schema has no list kind, so the list is text.
             key: "terrain.lod_ranges_m",
             name: "Terrain LOD ranges",
             help: "Distance at which each terrain detail level ends, nearest first. Longer ranges keep detail further out at more GPU cost.",
@@ -84,7 +84,7 @@
         ),
         (
             // Low (40 m), High (80 m, the default) and Ultra (120 m) are the spec's. Medium is not
-            // given: 60 m is a placeholder to review when foliage is built.
+            // given: 60 m is the chosen value.
             key: "foliage.groundcover_distance_m",
             name: "Ground cover distance",
             help: "How far grass, flowers and small stones are drawn around the camera. Competitive modes clamp it.",
@@ -164,7 +164,7 @@
         ),
         (
             // The spec names a competitive distance clamp but gives no value. 80 m, the default,
-            // is a placeholder to review with the competitive foliage clamps.
+            // is the chosen clamp. Competitive foliage clamps need human review, as the spec asks.
             when: On("gameplay.competitive"),
             then: AtLeast("foliage.groundcover_distance_m", 80),
             why: "Competitive modes keep ground cover drawn at least as far as the default, so a lower preset cannot remove grass that hides a player.",

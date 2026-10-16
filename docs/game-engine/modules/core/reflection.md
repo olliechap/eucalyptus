@@ -73,7 +73,7 @@ for math, their cvars written in this crate. Memory's cvars are mirrored by
 6. **Binary format (`MERF`)**: little-endian, packed, versioned, prefixed by the type's schema hash. POD structs marked `#[reflect(plain)]` memcpy. Others write a presence bitset keyed by `field_id`.
 7. **Text adapters**: RON for assets and golden files (diff-friendly), JSON for agents and MCP. Both go through `Value`, not through a second derive. `Serializer` and `Deserializer` are the traits those adapters implement.
 8. **`Migration`**: a function from version N to N+1 on `Value`. Loading version N applies the chain up to current. A missing step is a hard error. Adding a field with a default needs no migration; removing or renaming does.
-9. **`CVar<T>`**: typed, ranged, with a restart flag. `#[cvar(name = "kernel.tick_rate", default = 60)]` on a static. Math cvars (`math.strict`, `math.assert_fp_env`) are registered by hand in this crate and call `det::set_strict` / the assert flag. Memory cvars are not registered here.
+9. **`CVar<T>`**: typed, ranged, with a restart flag. `#[cvar(name = "kernel.tick_rate", default = 120)]` on a static. Math cvars (`math.strict`, `math.assert_fp_env`) are registered by hand in this crate and call `det::set_strict` / the assert flag. Memory cvars are not registered here.
 10. **`Patch`**: a list of ops (`Set`, `Insert`, `Remove`, `Replace`) addressed by field id or list index. `diff(a, b)` and `apply`. Inverse patches for undo. Apply validates against `FieldAttr` ranges and returns `ReflectError` on a bad value; it does not panic.
 11. **`SchemaExport`**: JSON Schema 2020-12. `$id` is `mer://schema/<type_name>/<version>`. Numeric fields emit `minimum`/`maximum` from `range` and `x-mer-unit` from `unit`. Editor hints are `x-mer-hint`. This is the contract [engine-mcp](../ai-tooling/engine-mcp.md) asked for.
 12. **`Value`**: a owned JSON-like tree (`Null`, `Bool`, `I64`, `U64`, `F64`, `String`, `Array`, `Map`, `Enum { variant, payload }`) used by migrations, patches and the agent surface. Not used on the replication hot path.
@@ -332,7 +332,7 @@ impl<T: Reflect + Clone> CVar<T> {
 }
 pub enum CVarChange { Applied, PendingRestart }
 
-/// `#[cvar(name = "kernel.tick_rate", default = 60, range = 10.0..=240.0, restart)]`
+/// `#[cvar(name = "kernel.tick_rate", default = 120, range = 10.0..=240.0, restart)]`
 /// on a `static`.
 pub struct CVarRegistry;
 impl CVarRegistry {
