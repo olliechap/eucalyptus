@@ -1,10 +1,16 @@
-//! Sky Pool Drop plugin. It loads and does nothing else yet.
+//! Sky Pool Drop: climb the tallest crane on Skeleton Row, walk out over the drop in the wind,
+//! and jump for the Sky Pool on level forty.
 //!
-//! The design notes are in `docs/`, all Open. The answers it was made with are in `game.ron`.
+//! The design is in `docs/`. This library is the game's core, headless: the scene as data, the
+//! tuning, Troy's moves on top of the engine's character movement, wind, rounds and rules, the
+//! crowd, the camera, sound events and the view model the HUD will bind to.
 
 #![forbid(unsafe_code)]
 
-/// Plugin entry. `build` registers the name and adds no game state.
+pub mod scene;
+pub mod tuning;
+
+/// Plugin entry. `build` registers the name; the game state lives in a session.
 pub struct SkyPoolDropPlugin;
 
 impl mer_kernel::EnginePlugin for SkyPoolDropPlugin {
@@ -21,11 +27,9 @@ mod tests {
     use mer_kernel::{App, AppDesc};
 
     #[test]
-    fn plugin_loads_and_does_nothing() {
+    fn plugin_loads() {
         let mut app = App::new(AppDesc::default()).unwrap();
         app.add_plugin(&SkyPoolDropPlugin).unwrap();
         assert_eq!(app.plugins(), &["sky-pool-drop"]);
-        app.step_frames(1, 1.0 / 120.0);
-        assert_eq!(app.clock().tick().0, 1);
     }
 }

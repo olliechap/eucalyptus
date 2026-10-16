@@ -10,6 +10,7 @@ mer_animation = { workspace = true }
 mer_asset_db = { workspace = true }
 mer_asset_pipeline = { workspace = true }
 mer_audio = { workspace = true }
+mer_behavior = { workspace = true }
 mer_char_render = { workspace = true }
 mer_diagnostics = { workspace = true }
 mer_ecs = { workspace = true }
@@ -22,6 +23,8 @@ mer_kernel = { workspace = true }
 mer_lighting = { workspace = true }
 mer_materials = { workspace = true }
 mer_math = { workspace = true }
+mer_narrative = { workspace = true }
+mer_nav = { workspace = true }
 mer_memory = { workspace = true }
 mer_physics = { workspace = true }
 mer_platform = { workspace = true }
@@ -33,6 +36,14 @@ mer_script = { workspace = true }
 mer_telemetry = { workspace = true }
 mer_ui = { workspace = true }
 mer_vfx = { workspace = true }
+mer_weather = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[[bin]]
+name = "sky-pool-drop"
+path = "src/main.rs"
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -23,6 +23,11 @@
         "players": [
             "single",
         ],
+        "systems": [
+            "wind",
+            "crowds",
+            "cutscenes",
+        ],
         "target": [
             "mid_range",
         ],
@@ -55,6 +60,10 @@
         "renderer",
         "vfx",
         "animation",
+        "time-weather",
+        "navigation",
+        "behavior",
+        "narrative-cinematics",
         "gameplay-framework",
         "player-settings",
         "scripting",
