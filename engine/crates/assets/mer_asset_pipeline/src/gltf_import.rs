@@ -1182,3 +1182,181 @@ pub(crate) fn percent_decode(uri: &str) -> Result<String, AssetError> {
     }
     String::from_utf8(out).map_err(|e| err(e.to_string()))
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::ir::{Pixels, TextureSource};
+
+    /// A binary buffer under construction, with 4-byte aligned views.
+    #[derive(Default)]
+    struct Bin {
+        bytes: Vec<u8>,
+        views: Vec<String>,
+    }
+
+    impl Bin {
+        fn view(&mut self, data: &[u8]) -> usize {
+            while !self.bytes.len().is_multiple_of(4) {
+                self.bytes.push(0);
+            }
+            self.views.push(format!(
+                r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#,
+                self.bytes.len(),
+                data.len()
+            ));
+            self.bytes.extend(data);
+            self.views.len() - 1
+        }
+        fn f32s(&mut self, values: &[f32]) -> usize {
+            self.view(
+                &values
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect::<Vec<_>>(),
+            )
+        }
+    }
+
+    /// A skinned, animated, textured glTF scene as GLB bytes: two joints listed child first,
+    /// a mesh node, a material with an embedded PNG, a STEP translation and a LINEAR rotation.
+    pub(crate) fn skinned_glb() -> Vec<u8> {
+        let mut bin = Bin::default();
+        let positions = bin.f32s(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        let uvs = bin.f32s(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+        let joints = bin.view(&[0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+        let weights = bin.f32s(&[0.5, 0.5, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let indices = bin.view(&[0, 0, 1, 0, 2, 0, 0, 0]);
+        let mut ibm = Vec::new();
+        for y in [-1.0f32, 0.0] {
+            ibm.extend([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+            ibm.extend([0.0, y, 0.0, 1.0]);
+        }
+        let ibm = bin.f32s(&ibm);
+        let times = bin.f32s(&[0.0, 1.0]);
+        let rotations = bin.f32s(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.70710677, 0.0, 0.70710677]);
+        let translations = bin.f32s(&[0.0, 0.0, 0.0, 0.0, 2.0, 0.0]);
+        let png = crate::encode_png(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
+        let image = bin.view(&png);
+        let json = format!(
+            r#"{{
+  "asset": {{"version": "2.0"}},
+  "scene": 0,
+  "scenes": [{{"nodes": [0, 2]}}],
+  "nodes": [
+    {{"name": "hips", "children": [1], "translation": [0, 0, 0]}},
+    {{"name": "spine", "translation": [0, 1, 0]}},
+    {{"name": "body", "mesh": 0, "skin": 0}}
+  ],
+  "skins": [{{"joints": [1, 0], "inverseBindMatrices": 6}}],
+  "meshes": [{{"name": "body", "primitives": [{{
+    "attributes": {{"POSITION": 0, "TEXCOORD_0": 1, "JOINTS_0": 2, "WEIGHTS_0": 3}},
+    "indices": 4, "material": 0}}]}}],
+  "materials": [{{
+    "name": "skin",
+    "pbrMetallicRoughness": {{"baseColorFactor": [1, 0.5, 0.25, 1], "baseColorTexture": {{"index": 0}},
+      "metallicFactor": 0.25, "roughnessFactor": 0.75}},
+    "alphaMode": "MASK", "alphaCutoff": 0.3, "doubleSided": true}}],
+  "textures": [{{"source": 0}}],
+  "images": [{{"bufferView": {image}, "mimeType": "image/png"}}],
+  "animations": [{{"name": "wave",
+    "channels": [{{"sampler": 0, "target": {{"node": 1, "path": "rotation"}}}},
+                 {{"sampler": 1, "target": {{"node": 0, "path": "translation"}}}}],
+    "samplers": [{{"input": 5, "output": 7, "interpolation": "LINEAR"}},
+                 {{"input": 5, "output": 8, "interpolation": "STEP"}}]}}],
+  "accessors": [
+    {{"bufferView": {positions}, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}},
+    {{"bufferView": {uvs}, "componentType": 5126, "count": 3, "type": "VEC2"}},
+    {{"bufferView": {joints}, "componentType": 5121, "count": 3, "type": "VEC4"}},
+    {{"bufferView": {weights}, "componentType": 5126, "count": 3, "type": "VEC4"}},
+    {{"bufferView": {indices}, "componentType": 5123, "count": 3, "type": "SCALAR"}},
+    {{"bufferView": {times}, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]}},
+    {{"bufferView": {ibm}, "componentType": 5126, "count": 2, "type": "MAT4"}},
+    {{"bufferView": {rotations}, "componentType": 5126, "count": 2, "type": "VEC4"}},
+    {{"bufferView": {translations}, "componentType": 5126, "count": 2, "type": "VEC3"}}
+  ],
+  "bufferViews": [{views}],
+  "buffers": [{{"byteLength": {len}}}]
+}}"#,
+            views = bin.views.join(","),
+            len = bin.bytes.len(),
+        );
+        make_glb(json.as_bytes(), &bin.bytes)
+    }
+
+    #[test]
+    fn skinned_animated_glb_imports_everything() {
+        let scene = import_gltf_scene("chars/rig.glb", &skinned_glb(), &mut |p| {
+            Err(err(format!("unexpected read {p}")))
+        })
+        .unwrap();
+        assert_eq!(scene.name, "rig");
+        assert_eq!(scene.roots, [0, 2]);
+        assert_eq!(scene.nodes[1].parent, Some(0));
+        assert_eq!(scene.nodes[1].transform.translation, [0.0, 1.0, 0.0]);
+
+        // Joints are reordered parent first; mesh joint indices follow.
+        let skin = &scene.skins[0];
+        let names: Vec<&str> = skin.joints.iter().map(|j| j.name.as_str()).collect();
+        assert_eq!(names, ["hips", "spine"]);
+        assert_eq!(skin.joints[1].parent, Some(0));
+        assert_eq!(skin.inverse_bind[0][3][1], 0.0, "hips keeps its matrix");
+        assert_eq!(skin.inverse_bind[1][3][1], -1.0, "spine keeps its matrix");
+        let mesh = &scene.meshes[0];
+        assert_eq!(mesh.joints[0], [1, 0, 1, 1]);
+        assert_eq!(
+            mesh.weights[1],
+            [1.0, 0.0, 0.0, 0.0],
+            "weights are normalised"
+        );
+        assert_eq!(scene.nodes[2].skin, Some(0));
+
+        // Generated normals and tangents.
+        assert_eq!(mesh.normals[0], [0.0, 0.0, 1.0]);
+        assert!((mesh.tangents[0][0] - 1.0).abs() < 1e-6);
+        assert_eq!(mesh.submeshes[0].material, Some(0));
+        assert_eq!(mesh.indices, [0, 1, 2]);
+
+        // Material and embedded texture.
+        let material = &scene.materials[0];
+        assert_eq!(material.base_color, [1.0, 0.5, 0.25, 1.0]);
+        assert_eq!(material.metallic, 0.25);
+        assert_eq!(material.alpha_mode, AlphaMode::Mask(0.3));
+        assert!(material.double_sided);
+        let texture = &scene.textures[material.base_color_texture.unwrap().texture as usize];
+        assert_eq!(texture.usage, TextureUsage::Color);
+        let TextureSource::Embedded(image) = &texture.source else {
+            panic!("embedded")
+        };
+        assert_eq!(
+            image.pixels,
+            Pixels::Rgba8(vec![255, 0, 0, 255, 0, 0, 255, 255])
+        );
+
+        // Animation channels.
+        let clip = &scene.animations[0];
+        assert_eq!(clip.name, "wave");
+        assert_eq!(clip.duration, 1.0);
+        assert_eq!(clip.channels[0].path, AnimPath::Rotation);
+        assert_eq!(clip.channels[1].interpolation, Interpolation::Step);
+        assert_eq!(clip.channels[1].sample(0.9), [0.0, 0.0, 0.0]);
+        assert_eq!(clip.channels[1].sample(1.0), [0.0, 2.0, 0.0]);
+
+        // The IR survives its own encoding.
+        assert_eq!(SceneIr::decode(&scene.encode()).unwrap(), scene);
+    }
+
+    #[test]
+    fn hostile_documents_are_refused() {
+        let glb = skinned_glb();
+        for cut in [0, 11, 20, glb.len() / 2, glb.len() - 1] {
+            assert!(import_gltf_scene("a.glb", &glb[..cut], &mut |_| Ok(Vec::new())).is_err());
+        }
+        let cycle = br#"{"asset":{"version":"2.0"},"nodes":[{"children":[1]},{"children":[0]}]}"#;
+        assert!(import_gltf_scene("a.gltf", cycle, &mut |_| Ok(Vec::new())).is_err());
+        let external =
+            br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"../x.bin","byteLength":4}]}"#;
+        let e = import_gltf_scene("a/b.gltf", external, &mut |_| Ok(vec![0; 4])).unwrap_err();
+        assert!(e.to_string().contains("escapes"), "{e}");
+    }
+}

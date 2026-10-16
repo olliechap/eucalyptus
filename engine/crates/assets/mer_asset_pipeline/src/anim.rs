@@ -1,0 +1,479 @@
+//! Animation compression: clips are resampled at a fixed rate, and each component of each
+//! track is range-quantised with the fewest bits that keep it within a tolerance. Constant
+//! components take no bits. Decoding is one multiply and one add in f32 per value, so it gives
+//! the same bits on every platform. The cooked format is `MANI`.
+
+use crate::codec::{Reader, Wire, Writer};
+use crate::ir::{AnimPath, AnimationIr};
+use crate::AssetError;
+
+/// The animation processor's version. Bump it on any change to cooked clip bytes.
+pub const ANIM_PROCESSOR_VERSION: u32 = 1;
+
+const MANI_MAGIC: &[u8; 4] = b"MANI";
+const MANI_VERSION: u16 = 1;
+/// Raw f32 storage, used when 24 bits cannot meet the tolerance.
+const RAW_BITS: u8 = 32;
+
+/// Error tolerances for compression, per component.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnimSettings {
+    /// Frames per second the clip is resampled at.
+    pub sample_rate: f32,
+    /// Metres.
+    pub translation_tolerance: f32,
+    /// Quaternion component units (about 2x this in radians).
+    pub rotation_tolerance: f32,
+    pub scale_tolerance: f32,
+    pub weight_tolerance: f32,
+}
+
+impl Default for AnimSettings {
+    fn default() -> Self {
+        Self {
+            sample_rate: 30.0,
+            translation_tolerance: 1e-4,
+            rotation_tolerance: 1e-4,
+            scale_tolerance: 1e-4,
+            weight_tolerance: 1e-3,
+        }
+    }
+}
+
+impl AnimSettings {
+    pub fn tolerance(&self, path: AnimPath) -> f32 {
+        match path {
+            AnimPath::Translation => self.translation_tolerance,
+            AnimPath::Rotation => self.rotation_tolerance,
+            AnimPath::Scale => self.scale_tolerance,
+            AnimPath::Weights => self.weight_tolerance,
+        }
+    }
+}
+
+/// One quantised component over every frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuantChannel {
+    pub min: f32,
+    pub step: f32,
+    /// 0 for a constant, 1 to 24 for quantised values, 32 for raw f32.
+    pub bits: u8,
+    pub data: Vec<u8>,
+}
+
+impl QuantChannel {
+    fn value(&self, frame: usize) -> f32 {
+        match self.bits {
+            0 => self.min,
+            RAW_BITS => {
+                let at = frame * 4;
+                f32::from_le_bytes(self.data[at..at + 4].try_into().expect("4"))
+            }
+            bits => {
+                self.min + read_bits(&self.data, frame * bits as usize, bits) as f32 * self.step
+            }
+        }
+    }
+}
+
+/// A node's animated property.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    /// Scene node index.
+    pub node: u32,
+    pub path: AnimPath,
+    pub channels: Vec<QuantChannel>,
+}
+
+/// A compressed clip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompressedClip {
+    pub name: String,
+    pub duration: f32,
+    pub sample_rate: f32,
+    pub frame_count: u32,
+    pub tracks: Vec<Track>,
+}
+
+/// Resamples and quantises a clip.
+pub fn compress_clip(
+    clip: &AnimationIr,
+    settings: &AnimSettings,
+) -> Result<CompressedClip, AssetError> {
+    if !(settings.sample_rate > 0.0 && settings.sample_rate <= 1000.0) {
+        return Err(AssetError::Anim("sample rate must be in (0, 1000]".into()));
+    }
+    if !clip.duration.is_finite() || clip.duration < 0.0 || clip.duration > 3600.0 {
+        return Err(AssetError::Anim(format!(
+            "{}: duration {} is not between 0 and an hour",
+            clip.name, clip.duration
+        )));
+    }
+    let frame_count = (clip.duration * settings.sample_rate).ceil() as u32 + 1;
+    let time = |frame: u32| (frame as f32 / settings.sample_rate).min(clip.duration);
+    let mut tracks = Vec::new();
+    for channel in &clip.channels {
+        let components = channel.components as usize;
+        if components == 0 || channel.times.is_empty() {
+            continue;
+        }
+        // Rows of sampled values, one per frame.
+        let mut rows: Vec<Vec<f32>> = (0..frame_count).map(|f| channel.sample(time(f))).collect();
+        if rows.iter().any(|r| r.len() != components) {
+            return Err(AssetError::Anim(format!(
+                "{}: bad channel values",
+                clip.name
+            )));
+        }
+        if channel.path == AnimPath::Rotation {
+            // Keep each quaternion in the hemisphere of the one before it.
+            for f in 1..rows.len() {
+                let dot: f32 = (0..4).map(|c| rows[f][c] * rows[f - 1][c]).sum();
+                if dot < 0.0 {
+                    for v in &mut rows[f] {
+                        *v = -*v;
+                    }
+                }
+            }
+        }
+        let tolerance = settings.tolerance(channel.path);
+        let channels = (0..components)
+            .map(|c| quantise(&rows.iter().map(|r| r[c]).collect::<Vec<_>>(), tolerance))
+            .collect();
+        tracks.push(Track {
+            node: channel.node,
+            path: channel.path,
+            channels,
+        });
+    }
+    Ok(CompressedClip {
+        name: clip.name.clone(),
+        duration: clip.duration,
+        sample_rate: settings.sample_rate,
+        frame_count,
+        tracks,
+    })
+}
+
+fn quantise(values: &[f32], tolerance: f32) -> QuantChannel {
+    let min = values.iter().copied().fold(f32::INFINITY, f32::min);
+    let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let extent = max - min;
+    if extent <= tolerance {
+        // Every value is within the tolerance of the midpoint.
+        return QuantChannel {
+            min: min + extent * 0.5,
+            step: 0.0,
+            bits: 0,
+            data: Vec::new(),
+        };
+    }
+    let start = ((extent / (2.0 * tolerance) + 1.0).log2().ceil() as u8).clamp(1, 24);
+    for bits in start..=24 {
+        let levels = ((1u32 << bits) - 1) as f32;
+        let step = extent / levels;
+        let codes: Vec<u32> = values
+            .iter()
+            .map(|v| (((v - min) / step).round().clamp(0.0, levels)) as u32)
+            .collect();
+        let ok = values
+            .iter()
+            .zip(&codes)
+            .all(|(v, q)| (min + *q as f32 * step - v).abs() <= tolerance);
+        if ok {
+            let mut data = vec![0u8; (values.len() * bits as usize).div_ceil(8)];
+            for (i, q) in codes.iter().enumerate() {
+                write_bits(&mut data, i * bits as usize, bits, *q);
+            }
+            return QuantChannel {
+                min,
+                step,
+                bits,
+                data,
+            };
+        }
+    }
+    QuantChannel {
+        min: 0.0,
+        step: 0.0,
+        bits: RAW_BITS,
+        data: values.iter().flat_map(|v| v.to_le_bytes()).collect(),
+    }
+}
+
+fn write_bits(data: &mut [u8], at: usize, bits: u8, value: u32) {
+    for b in 0..bits as usize {
+        if value >> b & 1 == 1 {
+            let bit = at + b;
+            data[bit / 8] |= 1 << (bit % 8);
+        }
+    }
+}
+
+fn read_bits(data: &[u8], at: usize, bits: u8) -> u32 {
+    let mut out = 0;
+    for b in 0..bits as usize {
+        let bit = at + b;
+        if data[bit / 8] >> (bit % 8) & 1 == 1 {
+            out |= 1 << b;
+        }
+    }
+    out
+}
+
+impl CompressedClip {
+    /// The values of track `track` at frame `frame` (clamped). Rotations are renormalised.
+    pub fn frame(&self, track: usize, frame: u32) -> Vec<f32> {
+        let frame = frame.min(self.frame_count.saturating_sub(1)) as usize;
+        let t = &self.tracks[track];
+        let mut out: Vec<f32> = t.channels.iter().map(|c| c.value(frame)).collect();
+        if t.path == AnimPath::Rotation {
+            let len = out.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if len > 0.0 {
+                for v in &mut out {
+                    *v /= len;
+                }
+            }
+        }
+        out
+    }
+
+    /// The values of a track at `time` seconds, interpolated between frames (normalised lerp
+    /// for rotations).
+    pub fn sample(&self, track: usize, time: f32) -> Vec<f32> {
+        let at = (time.max(0.0) * self.sample_rate).min((self.frame_count - 1) as f32);
+        let f0 = at.floor() as u32;
+        let s = at - f0 as f32;
+        let (a, b) = (self.frame(track, f0), self.frame(track, f0 + 1));
+        let mut out: Vec<f32> = a.iter().zip(&b).map(|(x, y)| x + (y - x) * s).collect();
+        if self.tracks[track].path == AnimPath::Rotation {
+            let len = out.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if len > 0.0 {
+                for v in &mut out {
+                    *v /= len;
+                }
+            }
+        }
+        out
+    }
+
+    /// Bytes of quantised data, for reports.
+    pub fn data_bytes(&self) -> usize {
+        self.tracks
+            .iter()
+            .flat_map(|t| &t.channels)
+            .map(|c| c.data.len() + 9)
+            .sum()
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::with_magic(MANI_MAGIC, MANI_VERSION);
+        w.str(&self.name);
+        w.f32(self.duration);
+        w.f32(self.sample_rate);
+        w.u32(self.frame_count);
+        w.len(self.tracks.len());
+        for t in &self.tracks {
+            w.u32(t.node);
+            w.put(&t.path);
+            w.len(t.channels.len());
+            for c in &t.channels {
+                w.f32(c.min);
+                w.f32(c.step);
+                w.u8(c.bits);
+                w.blob(&c.data);
+            }
+        }
+        w.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, AssetError> {
+        let (mut r, _) = Reader::with_magic(bytes, MANI_MAGIC, MANI_VERSION, "cooked clip")?;
+        let name = r.str()?;
+        let duration = r.f32()?;
+        let sample_rate = r.f32()?;
+        let frame_count = r.u32()?;
+        if frame_count == 0
+            || sample_rate.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+            || !duration.is_finite()
+        {
+            return Err(r.err("bad clip header"));
+        }
+        let track_count = r.len(9)?;
+        let mut tracks = Vec::with_capacity(track_count);
+        for _ in 0..track_count {
+            let node = r.u32()?;
+            let path: AnimPath = r.get()?;
+            let n = r.len(13)?;
+            let mut channels = Vec::with_capacity(n);
+            for _ in 0..n {
+                let min = r.f32()?;
+                let step = r.f32()?;
+                let bits = r.u8()?;
+                let data = r.blob()?;
+                let need = match bits {
+                    0 => 0,
+                    RAW_BITS => frame_count as usize * 4,
+                    1..=24 => (frame_count as usize * bits as usize).div_ceil(8),
+                    _ => return Err(r.err("bad bit width")),
+                };
+                if data.len() != need {
+                    return Err(r.err("channel data does not match its frames"));
+                }
+                channels.push(QuantChannel {
+                    min,
+                    step,
+                    bits,
+                    data,
+                });
+            }
+            tracks.push(Track {
+                node,
+                path,
+                channels,
+            });
+        }
+        r.end()?;
+        Ok(Self {
+            name,
+            duration,
+            sample_rate,
+            frame_count,
+            tracks,
+        })
+    }
+}
+
+impl Wire for CompressedClip {
+    fn put(&self, w: &mut Writer) {
+        w.blob(&self.encode());
+    }
+    fn get(r: &mut Reader<'_>) -> Result<Self, AssetError> {
+        Self::decode(&r.blob()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{AnimChannelIr, Interpolation};
+
+    fn clip() -> AnimationIr {
+        let times: Vec<f32> = (0..=40).map(|i| i as f32 * 0.05).collect();
+        let translation: Vec<f32> = times
+            .iter()
+            .flat_map(|t| [t.sin() * 2.0, 1.5, (t * 3.0).cos() * 0.25])
+            .collect();
+        let rotation: Vec<f32> = times
+            .iter()
+            .flat_map(|t| {
+                let half = t * 1.7;
+                // Flip sign every other key to check hemisphere handling.
+                let s = if (t * 20.0) as i32 % 2 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                [0.0, half.sin() * s, 0.0, half.cos() * s]
+            })
+            .collect();
+        AnimationIr {
+            name: "walk".into(),
+            duration: 2.0,
+            channels: vec![
+                AnimChannelIr {
+                    node: 3,
+                    path: AnimPath::Translation,
+                    interpolation: Interpolation::Linear,
+                    times: times.clone(),
+                    values: translation,
+                    components: 3,
+                },
+                AnimChannelIr {
+                    node: 4,
+                    path: AnimPath::Rotation,
+                    interpolation: Interpolation::Linear,
+                    times: times.clone(),
+                    values: rotation,
+                    components: 4,
+                },
+                AnimChannelIr {
+                    node: 4,
+                    path: AnimPath::Scale,
+                    interpolation: Interpolation::Step,
+                    times: vec![0.0],
+                    values: vec![1.0, 1.0, 1.0],
+                    components: 3,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn compression_meets_its_error_bound() {
+        let clip = clip();
+        let settings = AnimSettings::default();
+        let packed = compress_clip(&clip, &settings).unwrap();
+        assert_eq!(packed.frame_count, 61);
+        for (index, track) in packed.tracks.iter().enumerate() {
+            let source = &clip.channels[index];
+            let tolerance = settings.tolerance(track.path);
+            for f in 0..packed.frame_count {
+                let t = (f as f32 / settings.sample_rate).min(clip.duration);
+                let mut want = source.sample(t);
+                let got = packed.frame(index, f);
+                if track.path == AnimPath::Rotation {
+                    let dot: f32 = want.iter().zip(&got).map(|(a, b)| a * b).sum();
+                    if dot < 0.0 {
+                        want.iter_mut().for_each(|v| *v = -*v);
+                    }
+                    let dot = dot.abs().min(1.0);
+                    let angle = 2.0 * dot.acos();
+                    assert!(angle <= 4.0 * tolerance + 1e-3, "frame {f}: {angle} rad");
+                } else {
+                    for (a, b) in want.iter().zip(&got) {
+                        assert!((a - b).abs() <= tolerance * 1.0001, "frame {f}: {a} vs {b}");
+                    }
+                }
+            }
+        }
+        // The constant scale takes no bits.
+        assert!(packed.tracks[2].channels.iter().all(|c| c.bits == 0));
+        let raw = clip
+            .channels
+            .iter()
+            .map(|c| c.values.len() * 4)
+            .sum::<usize>();
+        assert!(
+            packed.data_bytes() < raw,
+            "{} vs {raw}",
+            packed.data_bytes()
+        );
+    }
+
+    #[test]
+    fn decoding_is_bit_stable_and_hostile_clips_error() {
+        let settings = AnimSettings::default();
+        let a = compress_clip(&clip(), &settings).unwrap();
+        let b = compress_clip(&clip(), &settings).unwrap();
+        let bytes = a.encode();
+        assert_eq!(bytes, b.encode(), "compression is deterministic");
+        let back = CompressedClip::decode(&bytes).unwrap();
+        assert_eq!(back, a);
+        for track in 0..a.tracks.len() {
+            for f in 0..a.frame_count {
+                let x: Vec<u32> = a.frame(track, f).iter().map(|v| v.to_bits()).collect();
+                let y: Vec<u32> = back.frame(track, f).iter().map(|v| v.to_bits()).collect();
+                assert_eq!(x, y);
+            }
+        }
+        let mid = a.sample(1, 0.51);
+        assert!((mid.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 1e-5);
+        for cut in [0, 6, bytes.len() / 2, bytes.len() - 1] {
+            assert!(CompressedClip::decode(&bytes[..cut]).is_err());
+        }
+        let mut long = clip();
+        long.duration = f32::INFINITY;
+        assert!(compress_clip(&long, &settings).is_err());
+    }
+}

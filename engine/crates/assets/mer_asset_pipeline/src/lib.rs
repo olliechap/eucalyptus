@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod anim;
 mod codec;
 mod fbx_import;
 mod gltf_import;
@@ -16,6 +17,7 @@ mod mesh;
 mod raster;
 mod texture;
 
+pub use anim::{compress_clip, AnimSettings, CompressedClip, ANIM_PROCESSOR_VERSION};
 pub use codec::{f16_to_f32, f32_to_f16};
 pub use fbx_import::{
     import_fbx, run_fbx_worker, FbxWorker, FBX_IMPORTER_VERSION, MAX_FBX_BYTES, WORKER_PROGRAM,
@@ -687,15 +689,33 @@ pub struct ImportedMesh {
 }
 
 impl ImportedMesh {
-    /// The scene's first mesh, as positions and a triangle list.
+    /// The scene's first mesh, as positions and a triangle list, placed by the first node
+    /// that uses it (FBX axis and unit conversion live on nodes).
     pub fn from_scene(scene: &SceneIr) -> Result<Self, AssetError> {
         let mesh = scene
             .meshes
             .first()
             .ok_or_else(|| AssetError::Gltf("the file has no mesh".into()))?;
+        let placed = scene
+            .nodes
+            .iter()
+            .position(|n| n.mesh == Some(0))
+            .map(|node| scene.world_matrix(node as u32));
+        let positions = match placed {
+            Some(m) => mesh
+                .positions
+                .iter()
+                .map(|p| {
+                    std::array::from_fn(|r| {
+                        m[0][r] * p[0] + m[1][r] * p[1] + m[2][r] * p[2] + m[3][r]
+                    })
+                })
+                .collect(),
+            None => mesh.positions.clone(),
+        };
         Ok(Self {
             name: mesh.name.clone(),
-            positions: mesh.positions.clone(),
+            positions,
             indices: mesh.indices.clone(),
         })
     }
