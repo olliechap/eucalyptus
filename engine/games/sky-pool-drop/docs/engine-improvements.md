@@ -11,7 +11,7 @@ Recommended changes to the shared engine for this game. Add a row only when a la
 | Moving platforms (`mer_physics`, `mer_gameplay`) | Carry a grounded pawn with the kinematic body it stands on | The hoist cage and the trolley move; the game rides the cage in `External` mode and places Troy itself | Needed |
 | New-game template text (`mer_knowledge`) | Drop the template's "starter code arrives with gameplay framework v1" and "design notes are all Open" lines once a game has code and a decided design | The generated README went stale as soon as the game was written | Needed |
 | Studio guide (`docs/studio.md`) | Describe the new-game Systems step | The guide does not mention the step fd46ed4 added | Needed |
-| UI text (`mer_ui`) | Text shadow, `font-family`, descendant selectors and a ring meter | `07-look.md` asks for white type with a soft shadow and no panels, and a stamina ring; the HUD uses faint panels and the meter bar until then | Needed |
+| UI text (`mer_ui`) | Text shadow, `font-family`, descendant selectors and a ring meter | `07-look.md` asks for white type with a soft shadow and no panels, and a stamina ring; the HUD uses faint panels and the meter bar until then | Done, 5cef0dd |
 | Static mesh tangents (`mer_renderer`, `mer_materials`) | Tangents in the static vertex format, so glTF normal maps can draw | The figures and props import with normal maps that the client has to leave off | Needed |
 | Sky backdrop (`mer_env_render`, `mer_lighting`) | A sky the deferred path draws behind the scene that matches the `SkyLight` | The client draws the sky as emissive walls far out | Needed |
 
@@ -48,6 +48,8 @@ The template README says the game has no gameplay code and that the design is Op
 ### UI text
 
 The theme has no text shadow or font family, and selectors match one element only, so each button carries its own class. There is no ring widget for stamina.
+
+Done: `text-shadow: <x> <y> [blur] <colour>` draws a soft shadow under every glyph of a run (`DrawCmd::GlyphShadow`, a tent blur on the CPU canvas and the GPU). `font-family` (names in order, generic names skipped) and `font-weight` pick a loaded font by full name, the name it was added under or its family, nearest weight first, so `font-family: "Barlow Condensed"; font-weight: bold` picks the bold file. Selectors take descendant (`.hud Text`) and child (`.hud > Text`) combinators, and `UiTree::find` accepts them. `RingMeter` is the stamina ring: `value` and `threshold` like `Meter`, filled clockwise from 12 o'clock in `accent-color` (`alert-color` when low) over a `border-color` track, `stroke-width` wide. Tests are in `mer_ui/tests/hud.rs`, `tests/ui.rs` and the GPU match in `tests/gpu.rs`.
 
 ### Static mesh tangents
 
