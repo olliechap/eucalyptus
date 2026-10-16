@@ -85,6 +85,8 @@ pub struct Plan {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct AnswerEffect {
     pub question: String,
+    /// The question's label: `Camera`.
+    pub label: String,
     pub title: String,
     pub chosen: Vec<String>,
     /// The chosen options' names.
@@ -552,6 +554,7 @@ impl NewGame {
             .iter()
             .map(|(question, options)| AnswerEffect {
                 question: question.id.clone(),
+                label: question.label.clone(),
                 title: question.title.clone(),
                 chosen: options.iter().map(|option| option.id.clone()).collect(),
                 names: options.iter().map(|option| option.name.clone()).collect(),

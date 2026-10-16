@@ -147,8 +147,11 @@ fn check_questions(
         if !ids.insert(question.id.as_str()) {
             problems.at(&question.id, "two questions have this id".into());
         }
-        if question.title.trim().is_empty() || question.help.trim().is_empty() {
-            problems.at(&question.id, "needs a title and a help line".into());
+        if question.label.trim().is_empty()
+            || question.title.trim().is_empty()
+            || question.help.trim().is_empty()
+        {
+            problems.at(&question.id, "needs a label, a title and a help line".into());
         }
     }
     let named = data

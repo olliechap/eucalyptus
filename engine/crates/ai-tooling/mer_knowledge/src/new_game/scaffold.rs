@@ -214,7 +214,7 @@ impl NewGame {
         }
         out.push_str("## Answers\n\n");
         for effect in &plan.answers {
-            out.push_str(&format!("- {} {}\n", effect.title, effect.names.join(", ")));
+            out.push_str(&format!("- {}: {}\n", effect.label, effect.names.join(", ")));
         }
         out.push_str(&format!(
             "\n## Template\n\n{}: {}. Its starter code arrives with {}. Until then the game has no gameplay code.\n",

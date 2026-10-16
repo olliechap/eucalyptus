@@ -50,6 +50,8 @@ pub struct Question {
     /// Questions that share a step are asked on one screen. Empty means a step of its own.
     #[serde(default)]
     pub step: Option<String>,
+    /// A word or two for the step list and the summary: `Camera`.
+    pub label: String,
     pub title: String,
     pub help: String,
     #[serde(default)]
@@ -210,6 +212,41 @@ impl NewGameData {
             .filter(|option| option.recommended && self.available(option))
             .map(|option| option.id.clone())
             .collect()
+    }
+
+    /// An answer for every choice question: each one given that can still be picked after the
+    /// answers before it, else the recommended one. The studio calls this after every click, so
+    /// changing 2D to 3D also moves the camera to a 3D one.
+    pub fn settle(&self, given: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, Vec<String>> {
+        let mut settled = BTreeMap::new();
+        for question in self.questions.iter().filter(|question| question.is_choice()) {
+            let offered = self.offered(question, &settled);
+            let mut picks: Vec<String> = given
+                .get(&question.id)
+                .into_iter()
+                .flatten()
+                .filter(|id| {
+                    offered
+                        .iter()
+                        .any(|option| &option.id == *id && self.available(option))
+                })
+                .cloned()
+                .collect();
+            picks.dedup();
+            let enough = match question.kind {
+                QuestionKind::One => {
+                    picks.truncate(1);
+                    picks.len() == 1
+                }
+                QuestionKind::Many { min } => picks.len() >= min,
+                _ => true,
+            };
+            if !enough {
+                picks = self.recommended(question, &settled);
+            }
+            settled.insert(question.id.clone(), picks);
+        }
+        settled
     }
 
     /// The questions grouped by step, in order.

@@ -126,6 +126,7 @@ impl GamesSurface {
                             .collect();
                         let mut row = json!({
                             "id": question.id,
+                            "label": question.label,
                             "title": question.title,
                             "help": question.help,
                             "options": options,

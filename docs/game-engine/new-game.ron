@@ -4,7 +4,8 @@
 // result. It drives the module settings files beside the specs (settings.md); it is not a
 // settings system of its own.
 //
-// Questions are asked in order. Questions that share a `step` are asked on one screen.
+// Questions are asked in order. Questions that share a `step` are asked on one screen. `label`
+// names the question in the step list and the summary.
 //   kind: Name      the game's name; the folder and crate are made from it
 //   kind: One       pick one option
 //   kind: Many(min) pick at least `min` options
@@ -55,12 +56,14 @@
     questions: [
         (
             id: "name",
+            label: "Name",
             kind: Name,
             title: "What is the game called?",
             help: "The game's folder and crate are named after it. The title can change later.",
         ),
         (
             id: "dimension",
+            label: "2D or 3D",
             kind: One,
             title: "Is it 2D or 3D?",
             help: "This picks the render path and the modules the game starts with.",
@@ -86,6 +89,7 @@
         ),
         (
             id: "camera",
+            label: "Camera",
             kind: One,
             title: "How does the camera see the game?",
             help: "The camera picks the starter template. No module has a camera setting yet, so the choice is kept in game.ron.",
@@ -147,6 +151,7 @@
         ),
         (
             id: "players",
+            label: "Players",
             kind: One,
             title: "Who plays it?",
             help: "Online play needs the networking modules, which arrive in phase 3.",
@@ -160,7 +165,7 @@
                 (
                     id: "local",
                     name: "Local, on one screen",
-                    says: "Two or more people share one screen, each with a controller. Split-screen views arrive in phase 6.",
+                    says: "Two or more people play side by side on one screen, each with a controller.",
                 ),
                 (
                     id: "online",
@@ -180,6 +185,7 @@
         ),
         (
             id: "world",
+            label: "World size",
             kind: One,
             title: "How big is the world?",
             help: "Streamed worlds need world partition, which arrives in phase 4.",
@@ -213,6 +219,7 @@
         ),
         (
             id: "target",
+            label: "Machines",
             kind: One,
             step: "machines",
             title: "What should it run well on?",
@@ -241,6 +248,7 @@
         ),
         (
             id: "platforms",
+            label: "Platforms",
             kind: Many(min: 1),
             step: "machines",
             title: "Which platforms?",
@@ -259,6 +267,7 @@
         ),
         (
             id: "description",
+            label: "Description",
             kind: Text,
             title: "Describe the game in a sentence",
             help: "Optional. It goes into the design notes, and a starter task asks an agent to turn it into the game's promise. The studio does not call a model.",
