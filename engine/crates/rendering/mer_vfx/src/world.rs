@@ -1,0 +1,811 @@
+//! The CPU side of the runtime: live effects, the particle page heap, budgets, significance and
+//! the fixed-step spawn schedule. The GPU feature reads a [`StepJob`] list per step.
+
+use mer_math::{Quat, Rng, StreamId, WorldPos};
+use mer_renderer::mesh::RangeAllocator;
+
+use crate::asset::{CompiledSystem, VfxAssetError, VfxCategory, VfxSystem, EMITTER_PARAMS_BYTES};
+use crate::settings::VfxSettings;
+use crate::VfxError;
+
+/// Particles per heap page. Each emitter instance owns whole pages.
+pub const PAGE_PARTICLES: u32 = 4096;
+/// GPU bytes of one particle (position and age, velocity and lifetime, size and a random value).
+pub const PARTICLE_BYTES: u64 = 48;
+/// Heap bytes per particle: the particle plus its free-list entry.
+pub const BYTES_PER_PARTICLE: u64 = PARTICLE_BYTES + 4;
+/// Most emitter instances alive at once.
+pub const MAX_RECORDS: u32 = 4096;
+
+/// A loaded effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct VfxSystemId(pub u32);
+
+/// A spawned effect. Stale ids are ignored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct VfxInstanceId {
+    index: u32,
+    generation: u32,
+}
+
+/// The seed of one effect instance. Particles take every random value from it and their spawn
+/// order, so the same seed gives the same particles on every client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct VfxSeed(pub u64);
+
+impl VfxSeed {
+    /// Derives a seed from replicated identifiers so all clients agree without extra bandwidth.
+    /// `entity_bits` is the entity's raw id.
+    pub fn from_event(event_id: u64, tick: u64, entity_bits: u64) -> VfxSeed {
+        let mixed = event_id ^ tick.rotate_left(21) ^ entity_bits.rotate_left(42);
+        VfxSeed(Rng::stream(mixed, StreamId::from_name("vfx.event")).next_u64())
+    }
+
+    /// The two-word GPU key of one emitter of the instance.
+    pub fn emitter_key(self, emitter: usize) -> [u32; 2] {
+        let mut rng = Rng::stream(self.0, StreamId::from_name("vfx.emitter"));
+        for _ in 0..emitter {
+            rng.next_u64();
+        }
+        [rng.next_u32(), rng.next_u32()]
+    }
+}
+
+/// How much an effect matters when budgets are tight.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VfxImportance {
+    #[default]
+    Normal,
+    LocalPlayer,
+    /// Made cheaper over budget but never culled, such as gameplay smoke.
+    Critical,
+}
+
+impl VfxImportance {
+    fn weight(self) -> f64 {
+        match self {
+            VfxImportance::Normal => 1.0,
+            VfxImportance::LocalPlayer => 4.0,
+            VfxImportance::Critical => 16.0,
+        }
+    }
+}
+
+/// How [`VfxWorld::stop`] ends an effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopMode {
+    /// Remove it and its particles now.
+    Immediate,
+    /// Spawn no more; it ends when its particles have died.
+    StopSpawning,
+}
+
+/// A request to spawn an effect.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpawnVfx {
+    pub system: VfxSystemId,
+    pub position: WorldPos,
+    pub rotation: Quat,
+    pub seed: VfxSeed,
+    pub importance: VfxImportance,
+    /// The gameplay tick of the event, kept for seeding and logs.
+    pub tick: u64,
+}
+
+impl SpawnVfx {
+    pub fn new(system: VfxSystemId, position: WorldPos, seed: VfxSeed) -> Self {
+        Self {
+            system,
+            position,
+            rotation: Quat::IDENTITY,
+            seed,
+            importance: VfxImportance::Normal,
+            tick: 0,
+        }
+    }
+}
+
+/// Where an effect is in its life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VfxState {
+    Running,
+    /// Refused or removed to keep a budget.
+    Culled,
+    Finished,
+}
+
+/// What [`VfxWorld::instance`] reports.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VfxInstanceInfo {
+    pub state: VfxState,
+    /// 0 is full detail; 1 halves capacity and spawn counts.
+    pub lod: u8,
+    /// Particle capacity per emitter.
+    pub capacity: Vec<u32>,
+    /// Fixed steps simulated so far.
+    pub age_steps: u32,
+}
+
+/// Counts for tools and tests.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VfxStats {
+    pub running: u32,
+    pub lod1: u32,
+    /// Effects culled since start.
+    pub culled: u64,
+    pub pages_used: u32,
+    pub pages_total: u32,
+    /// Particle capacity in use per category, by [`VfxCategory::index`].
+    pub category_particles: [u32; 7],
+    /// Fixed steps simulated since start.
+    pub steps: u64,
+}
+
+/// The limits in force.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VfxBudgets {
+    pub heap_pages: u32,
+    pub category_particles: [Option<u32>; 7],
+    pub tier_scale: f64,
+}
+
+/// One emitter instance's work for one fixed step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StepJob {
+    /// Index of the emitter instance's counters.
+    pub record: u32,
+    /// First particle slot in the heap.
+    pub base: u32,
+    pub capacity: u32,
+    /// Index of the emitter's parameter block.
+    pub params: u32,
+    /// Particles to spawn this step.
+    pub spawn: u32,
+    /// The first step of this emitter instance: its slots need clearing.
+    pub fresh: bool,
+    pub position: WorldPos,
+    pub rotation: Quat,
+    pub key: [u32; 2],
+    /// Particles spawned before this step, which numbers this step's particles.
+    pub serial: u32,
+}
+
+#[derive(Clone, Debug)]
+struct Run {
+    record: u32,
+    page_first: u32,
+    pages: u32,
+    capacity: u32,
+    key: [u32; 2],
+    serial: u32,
+    last_spawn: Option<u32>,
+    fresh: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Instance {
+    spawn: SpawnVfx,
+    lod: u8,
+    score: f64,
+    start: Option<u64>,
+    stopped: bool,
+    runs: Vec<Run>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Slot {
+    generation: u32,
+    live: Option<Instance>,
+    ended: Option<VfxState>,
+}
+
+/// Live effects and the particle heap.
+pub struct VfxWorld {
+    settings: VfxSettings,
+    systems: Vec<CompiledSystem>,
+    param_base: Vec<u32>,
+    slots: Vec<Slot>,
+    free_slots: Vec<u32>,
+    pages: RangeAllocator,
+    free_records: Vec<u32>,
+    category_use: [u64; 7],
+    camera: WorldPos,
+    step: u64,
+    culled: u64,
+    last_jobs: Vec<StepJob>,
+    heap_generation: u64,
+    page_limit: u32,
+}
+
+impl Default for VfxWorld {
+    fn default() -> Self {
+        Self::new(VfxSettings::default())
+    }
+}
+
+impl VfxWorld {
+    pub fn new(settings: VfxSettings) -> Self {
+        let pages = RangeAllocator::new(settings.heap_pages());
+        Self {
+            settings,
+            systems: Vec::new(),
+            param_base: Vec::new(),
+            slots: Vec::new(),
+            free_slots: Vec::new(),
+            pages,
+            free_records: (0..MAX_RECORDS).rev().collect(),
+            category_use: [0; 7],
+            camera: WorldPos::ORIGIN,
+            step: 0,
+            culled: 0,
+            last_jobs: Vec::new(),
+            heap_generation: 0,
+            page_limit: u32::MAX,
+        }
+    }
+
+    pub fn settings(&self) -> &VfxSettings {
+        &self.settings
+    }
+
+    /// Replaces the settings. A new heap size culls every live effect and rebuilds the heap.
+    pub fn set_settings(&mut self, settings: VfxSettings) {
+        self.settings = settings;
+        self.rebuild_heap_if_resized();
+    }
+
+    /// Caps the heap below what the settings ask for, such as the GPU's largest buffer binding.
+    pub fn set_page_limit(&mut self, pages: u32) {
+        self.page_limit = pages.max(1);
+        self.rebuild_heap_if_resized();
+    }
+
+    fn rebuild_heap_if_resized(&mut self) {
+        let pages = self.settings.heap_pages().min(self.page_limit);
+        if pages == self.pages.capacity() {
+            return;
+        }
+        for index in 0..self.slots.len() {
+            self.release(index, VfxState::Culled);
+        }
+        self.pages = RangeAllocator::new(pages);
+        self.heap_generation += 1;
+    }
+
+    /// Bumped each time the heap is rebuilt, so the GPU side reallocates.
+    pub fn heap_generation(&self) -> u64 {
+        self.heap_generation
+    }
+
+    pub fn heap_pages(&self) -> u32 {
+        self.pages.capacity()
+    }
+
+    /// Checks and loads an effect.
+    pub fn load(&mut self, system: &VfxSystem) -> Result<VfxSystemId, VfxAssetError> {
+        let compiled = system.compile()?;
+        let base = self.param_base.last().copied().unwrap_or(0)
+            + self.systems.last().map_or(0, |s| s.emitters.len() as u32);
+        self.param_base.push(base);
+        self.systems.push(compiled);
+        Ok(VfxSystemId(self.systems.len() as u32 - 1))
+    }
+
+    /// Every loaded emitter's parameter block, in parameter-index order.
+    pub fn emitter_params(&self) -> Vec<[f32; EMITTER_PARAMS_BYTES / 4]> {
+        self.systems
+            .iter()
+            .flat_map(|s| s.emitters.iter().map(|e| e.params))
+            .collect()
+    }
+
+    /// Where significance is measured from: the main camera.
+    pub fn set_camera(&mut self, position: WorldPos) {
+        self.camera = position;
+    }
+
+    /// Spawns an effect. Over budget it may start at LOD 1, cull cheaper effects, or be culled
+    /// itself; [`VfxWorld::instance`] reports which.
+    pub fn spawn(&mut self, spawn: SpawnVfx) -> Result<VfxInstanceId, VfxError> {
+        if self.systems.get(spawn.system.0 as usize).is_none() {
+            return Err(VfxError::UnknownSystem(spawn.system));
+        }
+        let index = match self.free_slots.pop() {
+            Some(index) => {
+                let slot = &mut self.slots[index as usize];
+                slot.generation = slot.generation.wrapping_add(1);
+                index
+            }
+            None => {
+                self.slots.push(Slot::default());
+                self.slots.len() as u32 - 1
+            }
+        };
+        let distance = spawn.position.distance(self.camera);
+        let score = spawn.importance.weight() / (1.0 + distance.max(0.0));
+        let mut instance = Instance {
+            spawn,
+            lod: 0,
+            score,
+            start: None,
+            stopped: false,
+            runs: Vec::new(),
+        };
+        let slot = &mut self.slots[index as usize];
+        slot.ended = None;
+        let id = VfxInstanceId {
+            index,
+            generation: slot.generation,
+        };
+        if self.admit(&mut instance) {
+            self.slots[index as usize].live = Some(instance);
+        } else {
+            self.culled += 1;
+            self.slots[index as usize].ended = Some(VfxState::Culled);
+            self.free_slots.push(index);
+        }
+        Ok(id)
+    }
+
+    pub fn stop(&mut self, id: VfxInstanceId, mode: StopMode) {
+        let Some(index) = self.live_index(id) else {
+            return;
+        };
+        match mode {
+            StopMode::Immediate => self.release(index, VfxState::Finished),
+            StopMode::StopSpawning => {
+                if let Some(instance) = self.slots[index].live.as_mut() {
+                    instance.stopped = true;
+                }
+            }
+        }
+    }
+
+    /// Moves an effect. Particles already spawned stay in world space.
+    pub fn set_transform(&mut self, id: VfxInstanceId, position: WorldPos, rotation: Quat) {
+        if let Some(index) = self.live_index(id) {
+            if let Some(instance) = self.slots[index].live.as_mut() {
+                instance.spawn.position = position;
+                instance.spawn.rotation = rotation;
+            }
+        }
+    }
+
+    pub fn instance(&self, id: VfxInstanceId) -> Option<VfxInstanceInfo> {
+        let slot = self.slots.get(id.index as usize)?;
+        if slot.generation != id.generation {
+            return None;
+        }
+        if let Some(state) = slot.ended {
+            return Some(VfxInstanceInfo {
+                state,
+                lod: 0,
+                capacity: Vec::new(),
+                age_steps: 0,
+            });
+        }
+        let instance = slot.live.as_ref()?;
+        Some(VfxInstanceInfo {
+            state: VfxState::Running,
+            lod: instance.lod,
+            capacity: instance.runs.iter().map(|r| r.capacity).collect(),
+            age_steps: instance.start.map_or(0, |s| (self.step - s) as u32),
+        })
+    }
+
+    /// `(record, first slot, capacity)` per emitter of a running effect.
+    pub fn records(&self, id: VfxInstanceId) -> Option<Vec<(u32, u32, u32)>> {
+        let index = self.live_index(id)?;
+        let instance = self.slots[index].live.as_ref()?;
+        Some(
+            instance
+                .runs
+                .iter()
+                .map(|r| (r.record, r.page_first * PAGE_PARTICLES, r.capacity))
+                .collect(),
+        )
+    }
+
+    pub fn stats(&self) -> VfxStats {
+        let live = self.slots.iter().filter_map(|s| s.live.as_ref());
+        let (mut running, mut lod1) = (0, 0);
+        for instance in live {
+            running += 1;
+            lod1 += (instance.lod == 1) as u32;
+        }
+        VfxStats {
+            running,
+            lod1,
+            culled: self.culled,
+            pages_used: self.pages.capacity() - self.pages.free_units(),
+            pages_total: self.pages.capacity(),
+            category_particles: self.category_use.map(|v| v.min(u32::MAX as u64) as u32),
+            steps: self.step,
+        }
+    }
+
+    pub fn budgets(&self) -> VfxBudgets {
+        VfxBudgets {
+            heap_pages: self.pages.capacity(),
+            category_particles: self.settings.budgets,
+            tier_scale: self.settings.tier.scale(),
+        }
+    }
+
+    /// Fixed steps simulated since start.
+    pub fn step_count(&self) -> u64 {
+        self.step
+    }
+
+    /// Jumps the step counter forward without simulating, when a frame falls too far behind.
+    pub fn skip_to(&mut self, step: u64) {
+        self.step = self.step.max(step);
+    }
+
+    /// The jobs of the last planned step, which is what the renderer draws.
+    pub fn last_jobs(&self) -> &[StepJob] {
+        &self.last_jobs
+    }
+
+    /// Plans one fixed step: what each live emitter spawns, and which effects have ended.
+    pub fn plan_step(&mut self) -> Vec<StepJob> {
+        let scale_tier = self.settings.tier.scale();
+        let mut jobs = Vec::new();
+        let mut ended = Vec::new();
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            let Some(instance) = slot.live.as_mut() else {
+                continue;
+            };
+            let system = &self.systems[instance.spawn.system.0 as usize];
+            let params = self.param_base[instance.spawn.system.0 as usize];
+            let start = *instance.start.get_or_insert(self.step);
+            let step = (self.step - start).min(u32::MAX as u64) as u32;
+            let scale = scale_tier * if instance.lod == 1 { 0.5 } else { 1.0 };
+            let mut done = true;
+            for (k, (run, emitter)) in instance.runs.iter_mut().zip(&system.emitters).enumerate() {
+                let spawn = if instance.stopped {
+                    0
+                } else {
+                    emitter.spawn_count(step, scale)
+                };
+                if spawn > 0 {
+                    run.last_spawn = Some(step);
+                }
+                let spawning =
+                    !instance.stopped && emitter.last_spawn_step().is_none_or(|last| step < last);
+                let alive = run
+                    .last_spawn
+                    .is_some_and(|last| step <= last + emitter.max_life_steps + 1);
+                done &= !spawning && !alive;
+                jobs.push(StepJob {
+                    record: run.record,
+                    base: run.page_first * PAGE_PARTICLES,
+                    capacity: run.capacity,
+                    params: params + k as u32,
+                    spawn,
+                    fresh: run.fresh,
+                    position: instance.spawn.position,
+                    rotation: instance.spawn.rotation,
+                    key: run.key,
+                    serial: run.serial,
+                });
+                run.fresh = false;
+                run.serial = run.serial.wrapping_add(spawn);
+            }
+            if done {
+                ended.push(index);
+            }
+        }
+        self.step += 1;
+        self.last_jobs = jobs.clone();
+        for index in ended {
+            self.release(index, VfxState::Finished);
+        }
+        jobs
+    }
+
+    fn live_index(&self, id: VfxInstanceId) -> Option<usize> {
+        let slot = self.slots.get(id.index as usize)?;
+        (slot.generation == id.generation && slot.live.is_some()).then_some(id.index as usize)
+    }
+
+    /// Frees an effect's pages and records and ends it.
+    fn release(&mut self, index: usize, state: VfxState) {
+        let Some(slot) = self.slots.get_mut(index) else {
+            return;
+        };
+        let Some(instance) = slot.live.take() else {
+            return;
+        };
+        // The id still reads the end state until the slot is reused.
+        slot.ended = Some(state);
+        self.free_slots.push(index as u32);
+        let category = self.systems[instance.spawn.system.0 as usize]
+            .category
+            .index();
+        for run in &instance.runs {
+            self.pages.free(run.page_first, run.pages);
+            self.free_records.push(run.record);
+            self.category_use[category] -= run.capacity as u64;
+        }
+        let records: Vec<u32> = instance.runs.iter().map(|r| r.record).collect();
+        self.last_jobs.retain(|j| !records.contains(&j.record));
+        if state == VfxState::Culled {
+            self.culled += 1;
+        }
+    }
+
+    fn capacities(&self, system: &CompiledSystem, lod: u8) -> Vec<u32> {
+        let scale = self.settings.tier.scale() * if lod == 1 { 0.5 } else { 1.0 };
+        system
+            .emitters
+            .iter()
+            .map(|e| ((e.max_particles as f64 * scale).floor() as u32).max(1))
+            .collect()
+    }
+
+    fn over_budget(&self, category: VfxCategory, extra: u64) -> bool {
+        self.settings.budgets[category.index()]
+            .is_some_and(|cap| self.category_use[category.index()] + extra > cap as u64)
+    }
+
+    /// Allocates pages and records for every emitter, or nothing.
+    fn try_allocate(&mut self, capacities: &[u32]) -> Option<Vec<(u32, u32, u32)>> {
+        let mut got: Vec<(u32, u32, u32)> = Vec::new();
+        for &capacity in capacities {
+            let pages = capacity.div_ceil(PAGE_PARTICLES);
+            let page = self.pages.alloc(pages);
+            let record = self.free_records.pop();
+            match (page, record) {
+                (Some(page), Some(record)) => got.push((page, pages, record)),
+                (page, record) => {
+                    if let Some(page) = page {
+                        self.pages.free(page, pages);
+                    }
+                    if let Some(record) = record {
+                        self.free_records.push(record);
+                    }
+                    for (page, pages, record) in got {
+                        self.pages.free(page, pages);
+                        self.free_records.push(record);
+                    }
+                    return None;
+                }
+            }
+        }
+        Some(got)
+    }
+
+    fn admit(&mut self, instance: &mut Instance) -> bool {
+        let system = self.systems[instance.spawn.system.0 as usize].clone();
+        let critical = instance.spawn.importance == VfxImportance::Critical;
+        loop {
+            for lod in [0u8, 1] {
+                let capacities = self.capacities(&system, lod);
+                let total: u64 = capacities.iter().map(|c| *c as u64).sum();
+                // Critical effects ignore the category budget at LOD 1 but never at LOD 0.
+                let exempt = critical && lod == 1;
+                if !exempt && self.over_budget(system.category, total) {
+                    continue;
+                }
+                if let Some(got) = self.try_allocate(&capacities) {
+                    self.category_use[system.category.index()] += total;
+                    instance.lod = lod;
+                    instance.runs = got
+                        .into_iter()
+                        .zip(capacities)
+                        .enumerate()
+                        .map(|(k, ((page_first, pages, record), capacity))| Run {
+                            record,
+                            page_first,
+                            pages,
+                            capacity,
+                            key: instance.spawn.seed.emitter_key(k),
+                            serial: 0,
+                            last_spawn: None,
+                            fresh: true,
+                        })
+                        .collect();
+                    return true;
+                }
+            }
+            // Make room: cull the lowest-scoring effect that may be culled. A budget problem
+            // only culls the same category; a full heap culls any category.
+            let capacities = self.capacities(&system, 1);
+            let total: u64 = capacities.iter().map(|c| *c as u64).sum();
+            let same_category = !critical && self.over_budget(system.category, total);
+            let victims: Vec<(usize, f64, u64, u32)> = self
+                .slots
+                .iter()
+                .enumerate()
+                .filter_map(|(index, slot)| Some((index, slot.live.as_ref()?)))
+                .filter(|(_, other)| other.spawn.importance != VfxImportance::Critical)
+                .filter(|(_, other)| critical || other.score < instance.score)
+                .filter(|(_, other)| {
+                    !same_category
+                        || self.systems[other.spawn.system.0 as usize].category == system.category
+                })
+                .map(|(index, other)| {
+                    let particles = other.runs.iter().map(|r| r.capacity as u64).sum();
+                    let pages = other.runs.iter().map(|r| r.pages).sum();
+                    (index, other.score, particles, pages)
+                })
+                .collect();
+            // Cull nothing unless culling every candidate would make room.
+            let pages_needed: u32 = capacities.iter().map(|c| c.div_ceil(PAGE_PARTICLES)).sum();
+            let freeable_pages: u32 = victims.iter().map(|v| v.3).sum();
+            let freeable_particles: u64 = victims.iter().map(|v| v.2).sum();
+            let used = self.category_use[system.category.index()] + total;
+            let budget_ok = !same_category
+                || self.settings.budgets[system.category.index()]
+                    .is_none_or(|cap| used.saturating_sub(freeable_particles) <= cap as u64);
+            let heap_ok = self.pages.free_units() + freeable_pages >= pages_needed
+                && self.free_records.len() + victims.len() >= capacities.len();
+            let lowest = victims
+                .iter()
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|v| v.0);
+            match lowest {
+                Some(index) if budget_ok && heap_ok => self.release(index, VfxState::Culled),
+                _ => return false,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asset::EXAMPLE_EFFECT;
+    use mer_math::DVec3;
+
+    fn world_with(settings: VfxSettings, text: &str) -> (VfxWorld, VfxSystemId) {
+        let mut world = VfxWorld::new(settings);
+        let id = world.load(&VfxSystem::from_ron(text).unwrap()).unwrap();
+        (world, id)
+    }
+
+    fn at(x: f64) -> WorldPos {
+        WorldPos(DVec3::new(x, 0.0, 0.0))
+    }
+
+    #[test]
+    fn seeds_are_stable_and_differ_by_event() {
+        let a = VfxSeed::from_event(7, 100, 3);
+        assert_eq!(a, VfxSeed::from_event(7, 100, 3));
+        assert_ne!(a, VfxSeed::from_event(8, 100, 3));
+        assert_ne!(a, VfxSeed::from_event(7, 101, 3));
+        assert_ne!(a.emitter_key(0), a.emitter_key(1));
+        assert_eq!(a.emitter_key(1), a.emitter_key(1));
+    }
+
+    #[test]
+    fn an_effect_runs_its_schedule_then_ends() {
+        let (mut world, system) = world_with(VfxSettings::default(), EXAMPLE_EFFECT);
+        let id = world
+            .spawn(SpawnVfx::new(system, at(0.0), VfxSeed(1)))
+            .unwrap();
+        let mut spawned = 0;
+        let mut steps = 0;
+        while world.instance(id).unwrap().state == VfxState::Running {
+            let jobs = world.plan_step();
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0].fresh, steps == 0);
+            assert_eq!(jobs[0].serial, spawned);
+            spawned += jobs[0].spawn;
+            steps += 1;
+            assert!(steps < 1000);
+        }
+        assert_eq!(spawned, 64 + 120);
+        // The rate stops after step 59; the last particles die by 72 steps later.
+        assert_eq!(steps, 59 + 72 + 2 + 1);
+        assert_eq!(world.instance(id).unwrap().state, VfxState::Finished);
+        assert_eq!(world.stats().pages_used, 0);
+    }
+
+    #[test]
+    fn no_pages_leak_over_many_spawns_and_stops() {
+        let (mut world, system) = world_with(VfxSettings::default(), EXAMPLE_EFFECT);
+        for i in 0..100_000u64 {
+            let id = world
+                .spawn(SpawnVfx::new(system, at(0.0), VfxSeed(i)))
+                .unwrap();
+            if i % 3 == 0 {
+                world.plan_step();
+            }
+            world.stop(id, StopMode::Immediate);
+        }
+        let stats = world.stats();
+        assert_eq!(stats.pages_used, 0);
+        assert_eq!(stats.running, 0);
+        assert_eq!(stats.category_particles, [0; 7]);
+        assert_eq!(world.free_records.len(), MAX_RECORDS as usize);
+    }
+
+    #[test]
+    fn budgets_drop_to_lod1_then_cull_but_never_critical() {
+        let mut settings = VfxSettings::default();
+        // Room for one full example (2048) plus one at LOD 1 (1024).
+        settings.budgets[VfxCategory::Ambient.index()] = Some(3072);
+        let (mut world, system) = world_with(settings, EXAMPLE_EFFECT);
+        world.set_camera(at(0.0));
+        let near = world
+            .spawn(SpawnVfx::new(system, at(1.0), VfxSeed(1)))
+            .unwrap();
+        assert_eq!(world.instance(near).unwrap().lod, 0);
+        let far = world
+            .spawn(SpawnVfx::new(system, at(50.0), VfxSeed(2)))
+            .unwrap();
+        assert_eq!(world.instance(far).unwrap().lod, 1);
+        assert_eq!(world.instance(far).unwrap().capacity, vec![1024]);
+        // A farther effect scores lower than both and is culled itself.
+        let farther = world
+            .spawn(SpawnVfx::new(system, at(90.0), VfxSeed(3)))
+            .unwrap();
+        assert_eq!(world.instance(farther).unwrap().state, VfxState::Culled);
+        // A nearer one culls the lowest-scoring running effect.
+        let nearer = world
+            .spawn(SpawnVfx::new(system, at(0.5), VfxSeed(4)))
+            .unwrap();
+        assert_eq!(world.instance(nearer).unwrap().state, VfxState::Running);
+        assert_eq!(world.instance(far).unwrap().state, VfxState::Culled);
+        assert!(world.stats().category_particles[VfxCategory::Ambient.index()] <= 3072);
+        // Critical effects are never culled, even far away and over budget.
+        let mut critical = Vec::new();
+        for i in 0..3 {
+            let mut spawn = SpawnVfx::new(system, at(500.0), VfxSeed(10 + i));
+            spawn.importance = VfxImportance::Critical;
+            critical.push(world.spawn(spawn).unwrap());
+        }
+        let normal = world
+            .spawn(SpawnVfx::new(system, at(0.1), VfxSeed(20)))
+            .unwrap();
+        for id in &critical {
+            assert_eq!(world.instance(*id).unwrap().state, VfxState::Running);
+        }
+        // The criticals hold the whole budget, so culling cannot make room: nothing else goes.
+        assert_eq!(world.instance(normal).unwrap().state, VfxState::Culled);
+        assert_eq!(world.instance(near).unwrap().state, VfxState::Running);
+        assert_eq!(world.instance(nearer).unwrap().state, VfxState::Running);
+        assert_eq!(world.stats().culled, 3);
+    }
+
+    #[test]
+    fn a_full_heap_culls_lower_scores_across_categories() {
+        let settings = VfxSettings {
+            heap_mb: 1, // four pages
+            ..VfxSettings::default()
+        };
+        let big = EXAMPLE_EFFECT.replace("max_particles: 2048", "max_particles: 8192");
+        let (mut world, system) = world_with(settings, &big);
+        assert_eq!(world.heap_pages(), 4);
+        let a = world
+            .spawn(SpawnVfx::new(system, at(1.0), VfxSeed(1)))
+            .unwrap();
+        let b = world
+            .spawn(SpawnVfx::new(system, at(2.0), VfxSeed(2)))
+            .unwrap();
+        assert_eq!(world.stats().pages_used, 4);
+        let c = world
+            .spawn(SpawnVfx::new(system, at(1.5), VfxSeed(3)))
+            .unwrap();
+        assert_eq!(world.instance(b).unwrap().state, VfxState::Culled);
+        assert_eq!(world.instance(a).unwrap().state, VfxState::Running);
+        // Culling one effect freed two pages, so the newcomer runs at full detail.
+        assert_eq!(world.instance(c).unwrap().lod, 0);
+    }
+
+    #[test]
+    fn tiers_scale_capacity_and_spawns() {
+        let settings = VfxSettings {
+            tier: crate::VfxTier::Low,
+            ..VfxSettings::default()
+        };
+        let (mut world, system) = world_with(settings, EXAMPLE_EFFECT);
+        let id = world
+            .spawn(SpawnVfx::new(system, at(0.0), VfxSeed(1)))
+            .unwrap();
+        assert_eq!(world.instance(id).unwrap().capacity, vec![512]);
+        assert_eq!(world.plan_step()[0].spawn, 16);
+    }
+}
