@@ -392,7 +392,11 @@ fn menu_lists_live_player_rows_and_draws_with_ui_widgets() {
         "the mixer reads the volume rows"
     );
     assert!(
-        !all.contains(&"vfx.tier"),
+        all.contains(&"vfx.tier"),
+        "the VFX feature reads the effects quality row"
+    );
+    assert!(
+        !all.contains(&"rhi.present_mode"),
         "graphics rows the engine does not read stay hidden"
     );
     assert!(!all.contains(&"r.quality"), "not a player setting");
@@ -423,12 +427,12 @@ fn menu_lists_live_player_rows_and_draws_with_ui_widgets() {
             max_phase: 2,
         },
     );
-    let vfx = greyed
+    let present = greyed
         .iter()
         .flat_map(|p| &p.rows)
-        .find(|r| r.key == "vfx.tier")
+        .find(|r| r.key == "rhi.present_mode")
         .unwrap();
-    assert_eq!(vfx.state, RowState::Unbuilt);
+    assert_eq!(present.state, RowState::Unbuilt);
 
     // The game draws a page with UI widgets, names from the string table.
     use mer_ui::{

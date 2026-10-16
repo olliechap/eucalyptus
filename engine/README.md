@@ -60,12 +60,12 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_input` | L2 | Actions (button, 1D, 2D), a context stack with priorities and consumption, gamepad dead zones and curves, haptics, rebinding, bit-identical recording and replay |
 | `mer_physics` | L2 | Rigid bodies, colliders, joints and collision layers on rapier with deterministic fixed-tick stepping; raycasts, sweeps and overlaps; `move_and_slide` for characters |
 | `mer_renderer` | L3 | Render graph (`.mgraph`), GPU scene with skinned palettes, deferred 3D path with a thin G-buffer, debug views, 2D camera and sprite batch |
-| `mer_materials` | L3 | Sprite WGSL, shader reload, a small material graph, a PSO key cache |
+| `mer_materials` | L3 | Material graphs compiled to WGSL, material instances with parameter buffers, a standard PBR material for imported glTF materials, G-buffer drawing for opaque and masked surfaces, a PSO cache and the cooked PSO manifest, hot reload that keeps the last good pipeline, sprite WGSL |
 | `mer_post` | L3 | CPU glow, tonemap, grade, and history blend |
-| `mer_vfx` | L3 | CPU 2D particles |
+| `mer_vfx` | L3 | Versioned particle effect assets (`.mvfx`) checked on compile, GPU simulation at a fixed 60 Hz step with depth collision, sorted sprites drawn into the HDR scene, seeded spawns from game code, per-category budgets with significance culling, CPU 2D particles |
 | `mer_geometry` | L3 | GPU culling (frustum and last frame's HZB), the HZB build, discrete LOD selection, indirect draw args, CPU mirrors for tools |
-| `mer_char_render` | L3 | Linear-blend skinning for one point |
-| `mer_lighting` | L3 | CPU light clustering, cascade splits, an occlusion factor |
+| `mer_char_render` | L3 | GPU linear-blend skinning with motion vectors, skinned characters drawn into the G-buffer and shadow views with standard materials, a skin profile mapped to the standard material, CPU skinning as the test oracle |
+| `mer_lighting` | L3 | Point, spot, directional and sky lights in physical units; GPU clustered light lists, a deferred PBR resolve, stabilised sun cascades and spot and point shadows with PCF, GTAO, one-bounce screen-space GI with a temporal denoiser, and baked SH probe volumes |
 | `mer_env_render` | L3 | Analytic sky colour, height fog, wind read from the weather wind field |
 | `mer_animation` | L3 | Skeletons from imported skins, sampled and compressed clips, RON blend trees and state machines with crossfades and notifies, two-bone foot IK, root motion, skinning palettes, deterministic on the fixed tick |
 | `mer_weather` | L3 | A wind field that rises with height, with seeded gusts |

@@ -2312,6 +2312,57 @@ mod tests {
     }
 
     #[test]
+    fn a_transient_target_loaded_then_sampled_needs_no_storage_usage() {
+        let mut graph = RenderGraph::new();
+        graph.create_texture(
+            "albedo",
+            GraphTextureDesc::new(64, 64, Format::Rgba8UnormSrgb),
+        );
+        let out = graph.create_texture("out", desc());
+        graph.export_texture(out, TextureState::ShaderRead);
+        graph.add_pass(
+            "clear",
+            InsertionPoint::VisibilityBuffer,
+            PassKind::Raster,
+            |pb| {
+                let t = pb.texture("albedo").unwrap();
+                pb.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                noop()
+            },
+        );
+        graph.add_pass(
+            "load",
+            InsertionPoint::MaterialResolve,
+            PassKind::Raster,
+            |pb| {
+                let t = pb.texture("albedo").unwrap();
+                pb.color_target(0, t, LoadOp::Load, StoreOp::Store);
+                noop()
+            },
+        );
+        graph.add_pass("read", InsertionPoint::Lighting, PassKind::Raster, |pb| {
+            let t = pb.texture("albedo").unwrap();
+            pb.read_texture(t, TextureRead::Sampled);
+            let out = pb.texture("out").unwrap();
+            pb.color_target(0, out, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+            noop()
+        });
+        let compiled = graph.compile(&options()).unwrap();
+        assert_eq!(compiled.execution_order(), ["clear", "load", "read"]);
+        let slot = compiled
+            .slots
+            .iter()
+            .find(|s| s.desc.format == Format::Rgba8UnormSrgb)
+            .unwrap();
+        assert!(slot.usage.contains(TextureUsage::COLOR_TARGET));
+        assert!(
+            !slot.usage.contains(TextureUsage::STORAGE),
+            "{:?}",
+            slot.usage
+        );
+    }
+
+    #[test]
     fn barriers_follow_state_changes_and_split_across_unrelated_passes() {
         let compiled = deferred_graph().compile(&options()).unwrap();
         let lighting = compiled.barriers_for("lighting");
@@ -2614,5 +2665,35 @@ mod tests {
                 )),
             "the previous history keeps its contents"
         );
+    }
+
+    #[test]
+    fn drawing_over_an_srgb_target_needs_no_barrier_or_storage_usage() {
+        // A second pass drawing over an sRGB target must not ask for storage usage, which sRGB
+        // formats do not allow.
+        let mut graph = RenderGraph::new();
+        let target = graph.create_texture(
+            "albedo",
+            GraphTextureDesc::new(16, 16, Format::Rgba8UnormSrgb),
+        );
+        graph.export_texture(target, TextureState::ShaderRead);
+        for (name, load) in [("clear", LoadOp::Clear([0.0; 4])), ("over", LoadOp::Load)] {
+            graph.add_pass(
+                name,
+                InsertionPoint::VisibilityBuffer,
+                PassKind::Raster,
+                move |pb| {
+                    let t = pb.texture("albedo").unwrap();
+                    pb.color_target(0, t, load, StoreOp::Store);
+                    noop()
+                },
+            );
+        }
+        let compiled = graph.compile(&options()).unwrap();
+        assert_eq!(compiled.execution_order(), vec!["clear", "over"]);
+        let albedo = &compiled.resources()[0];
+        assert!(albedo.texture_usage.contains(TextureUsage::COLOR_TARGET));
+        assert!(!albedo.texture_usage.contains(TextureUsage::STORAGE));
+        assert!(compiled.barriers_for("over").is_empty());
     }
 }

@@ -20,6 +20,10 @@
 //! `mer_geometry` replaces it with GPU culling and LOD selection.
 //!
 //! This is the deferred path. The visibility buffer is not built.
+//!
+//! Instances whose material has [`crate::MATERIAL_FLAG_FEATURE_DRAWN`] are left out of the
+//! G-buffer pass (shadow depth and overdraw still draw them): a material feature such as
+//! `mer_materials` draws them into the G-buffer at [`InsertionPoint::MaterialResolve`].
 
 use std::sync::{Arc, Mutex};
 
@@ -287,9 +291,16 @@ impl ScenePipelines {
                     targets: Vec<ColorTarget>,
                     depth: Option<DepthState>,
                     cull: CullMode| {
+            // The G-buffer pipelines skip instances whose material a feature draws.
+            let vertex = match (skinned, fragment == Some("fs_gbuffer")) {
+                (false, false) => "vs_static",
+                (false, true) => "vs_static_default",
+                (true, false) => "vs_skinned",
+                (true, true) => "vs_skinned_default",
+            };
             let mut desc = GraphicsPipelineDesc::new(
                 format!("{label}.{}", if skinned { "skinned" } else { "static" }),
-                shaders.stage(&source, if skinned { "vs_skinned" } else { "vs_static" }),
+                shaders.stage(&source, vertex),
             );
             desc.fragment = fragment.map(|entry| shaders.stage(&source, entry));
             desc.vertex_buffers = vec![vertex_layout(skinned)];
