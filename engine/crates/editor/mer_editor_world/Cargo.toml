@@ -11,6 +11,11 @@ mer_reflect = { workspace = true }
 mer_platform = { workspace = true }
 mer_physics = { workspace = true }
 mer_editor_core = { workspace = true }
+mer_renderer = { workspace = true }
+mer_rhi = { workspace = true }
+mer_lighting = { workspace = true }
+mer_materials = { workspace = true }
+mer_asset_pipeline = { workspace = true }
 thiserror = { workspace = true }
 
 [lints.rust]

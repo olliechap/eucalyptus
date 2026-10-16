@@ -642,7 +642,7 @@ impl Light {
         Self {
             kind: LightKind::Directional,
             color: [1.0, 0.98, 0.95],
-            intensity: 3.0,
+            intensity: 20_000.0,
             range: 0.0,
             cone_deg: 0.0,
             shadows: true,

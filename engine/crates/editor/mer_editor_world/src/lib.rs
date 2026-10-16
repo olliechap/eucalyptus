@@ -8,17 +8,21 @@
 #![forbid(unsafe_code)]
 
 pub mod actor;
+pub mod camera;
 pub mod component;
 pub mod document;
 pub mod error;
 mod legacy;
 pub mod math;
+pub mod meshes;
 pub mod physics;
 pub mod prefab;
 pub mod ron_value;
 pub mod sample;
+pub mod viewport;
 
 pub use actor::{fresh_guid, guid_text, parse_guid, Actor, MemberOf, Override, PrefabLink};
+pub use camera::{Camera, FlyInput};
 pub use component::{
     Collider, ColliderShape, ComponentRegistry, ComponentType, Light, LightKind, Marker,
     MaterialTint, MeshShape, StaticMesh, Transform, COLLIDER, LIGHT, MARKER, MATERIAL_TINT,
@@ -36,3 +40,4 @@ pub use legacy::{
 pub use math::{Quatd, Ray, Vec3d, Xform};
 pub use physics::{LevelPhysics, QueryOptions, SurfaceHit};
 pub use prefab::Prefab;
+pub use viewport::{Frame, LevelViewport, LightingPreview, LitBy, ViewMode, ViewportOptions};
