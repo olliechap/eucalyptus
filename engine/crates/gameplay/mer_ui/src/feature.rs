@@ -94,24 +94,29 @@ impl RenderFeature for UiFeature {
             return;
         };
         let clear = gpu.clear_value(self.clear);
-        graph.add_pass(Self::NAME, InsertionPoint::Ui, PassKind::Raster, move |pass| {
-            if let Some(output) = pass.texture(OUTPUT) {
-                let load = if pass.has_contents(output) {
-                    LoadOp::Load
-                } else {
-                    LoadOp::Clear(clear)
-                };
-                pass.color_target(0, output, load, StoreOp::Store);
-            }
-            Box::new(move |ctx| {
-                draw.begin_timing(ctx.encoder);
-                if ctx.begin_render_pass() {
-                    draw.record(ctx.encoder);
-                    ctx.end_render_pass();
+        graph.add_pass(
+            Self::NAME,
+            InsertionPoint::Ui,
+            PassKind::Raster,
+            move |pass| {
+                if let Some(output) = pass.texture(OUTPUT) {
+                    let load = if pass.has_contents(output) {
+                        LoadOp::Load
+                    } else {
+                        LoadOp::Clear(clear)
+                    };
+                    pass.color_target(0, output, load, StoreOp::Store);
                 }
-                draw.end_timing(ctx.encoder);
-            })
-        });
+                Box::new(move |ctx| {
+                    draw.begin_timing(ctx.encoder);
+                    if ctx.begin_render_pass() {
+                        draw.record(ctx.encoder);
+                        ctx.end_render_pass();
+                    }
+                    draw.end_timing(ctx.encoder);
+                })
+            },
+        );
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {

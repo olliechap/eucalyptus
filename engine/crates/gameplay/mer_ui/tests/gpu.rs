@@ -5,14 +5,12 @@ use std::path::Path;
 
 use mer_math::WorldPos;
 use mer_renderer::{
-    FrameInput, PipelineKind, Renderer, RendererDesc, RendererSettings, SpriteFeature, View,
-    ViewId,
+    FrameInput, PipelineKind, Renderer, RendererDesc, RendererSettings, SpriteFeature, View, ViewId,
 };
 use mer_rhi::{Device, Format, Texture, TextureDesc, TextureUsage};
 use mer_ui::{
-    Canvas, Color, DrawCmd, DrawList, ImageStore, ReactiveCx, Rect, ScreenLayer, Text,
-    TextSource, UiFeature, UiFrameHandle, UiFrameInput, UiRenderError, UiRenderer, UiRootDesc,
-    UiTree,
+    Canvas, Color, DrawCmd, DrawList, ImageStore, ReactiveCx, Rect, ScreenLayer, Text, TextSource,
+    UiFeature, UiFrameHandle, UiFrameInput, UiRenderError, UiRenderer, UiRootDesc, UiTree,
 };
 
 const W: u32 = 128;
@@ -181,7 +179,11 @@ fn the_gpu_matches_the_canvas_at_every_pixel() {
     assert_eq!(over, 0, "pixels more than 2 levels off; worst {worst}");
     assert!(worst <= 2, "worst {worst}");
     let stats = gpu.stats();
-    assert_eq!(stats.instances as usize, list.len() - 4, "one quad per shape");
+    assert_eq!(
+        stats.instances as usize,
+        list.len() - 4,
+        "one quad per shape"
+    );
     assert!(
         stats.draw_calls <= 3,
         "shapes, the image and the glyph page batch: {}",
@@ -229,12 +231,32 @@ fn clips_hide_what_they_should() {
     let image = device.read_texture_rgba8(out).unwrap();
 
     assert_eq!(pixel(&image, 35, 20), [255, 0, 0, 255], "inside both clips");
-    assert_eq!(pixel(&image, 20, 20), [0, 0, 0, 255], "outside the inner clip");
-    assert_eq!(pixel(&image, 55, 20), [0, 0, 0, 255], "outside the outer clip");
-    assert_eq!(pixel(&image, 35, 45), [0, 0, 0, 255], "below the outer clip");
-    assert_eq!(pixel(&image, 12, 12), [255, 255, 255, 255], "the outer clip again");
+    assert_eq!(
+        pixel(&image, 20, 20),
+        [0, 0, 0, 255],
+        "outside the inner clip"
+    );
+    assert_eq!(
+        pixel(&image, 55, 20),
+        [0, 0, 0, 255],
+        "outside the outer clip"
+    );
+    assert_eq!(
+        pixel(&image, 35, 45),
+        [0, 0, 0, 255],
+        "below the outer clip"
+    );
+    assert_eq!(
+        pixel(&image, 12, 12),
+        [255, 255, 255, 255],
+        "the outer clip again"
+    );
     assert_eq!(pixel(&image, 5, 5), [0, 0, 0, 255], "the disc is clipped");
-    assert_eq!(pixel(&image, 105, 85), [255, 0, 0, 255], "after the last pop");
+    assert_eq!(
+        pixel(&image, 105, 85),
+        [255, 0, 0, 255],
+        "after the last pop"
+    );
     let (worst, over) = compare(&image, &canvas, 1);
     assert_eq!((worst, over), (0, 0), "clip edges match the canvas exactly");
 }
@@ -268,7 +290,10 @@ fn uploads_happen_once_for_repeated_frames() {
     assert_eq!(pages, 1);
     assert_eq!(s.page_uploads, pages, "the atlas page once");
     assert_eq!(s.image_uploads, 1, "the image once");
-    assert_eq!(s.instance_uploads, 1, "unchanged frames reuse the instance buffer");
+    assert_eq!(
+        s.instance_uploads, 1,
+        "unchanged frames reuse the instance buffer"
+    );
 
     // New glyphs change the page: it uploads again, once.
     ui.set_prop(

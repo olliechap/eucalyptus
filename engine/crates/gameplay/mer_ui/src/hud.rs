@@ -116,10 +116,18 @@ impl Widget for Prompt {
         let cap_text = cx.text.layout(&control, font, None, TextAlign::Start).width;
         let cap_w = (cap_text + pad * 2.0).ceil().max(line);
         let cap_h = (line + pad).min(area.h.max(line));
-        let cap = Rect::new(area.x, area.y + ((area.h - cap_h) * 0.5).round(), cap_w, cap_h);
+        let cap = Rect::new(
+            area.x,
+            area.y + ((area.h - cap_h) * 0.5).round(),
+            cap_w,
+            cap_h,
+        );
         let opacity = cx.style.opacity;
         let fill = cx.style.accent.with_alpha(cx.style.accent.a * opacity);
-        let outline = cx.style.border_color.with_alpha(cx.style.border_color.a * opacity);
+        let outline = cx
+            .style
+            .border_color
+            .with_alpha(cx.style.border_color.a * opacity);
         cx.list.rounded(
             cap,
             (font * 0.25).round(),
@@ -129,7 +137,12 @@ impl Widget for Prompt {
         );
         let color = cx.style.color;
         cx.raw_text(&control, cap, TextAlign::Center, false, color);
-        let label = Rect::new(cap.right() + gap, area.y, (area.right() - cap.right() - gap).max(0.0), area.h);
+        let label = Rect::new(
+            cap.right() + gap,
+            area.y,
+            (area.right() - cap.right() - gap).max(0.0),
+            area.h,
+        );
         cx.label(&self.action, label, TextAlign::Start, false);
     }
     fn set_prop(&mut self, name: &str, value: PropValue) -> bool {
@@ -187,7 +200,8 @@ impl Widget for Meter {
         };
         let radius = cx.style.radius * cx.scale;
         let color = color.with_alpha(color.a * cx.style.opacity);
-        cx.list.rounded(fill, radius, color, 0.0, Color::TRANSPARENT);
+        cx.list
+            .rounded(fill, radius, color, 0.0, Color::TRANSPARENT);
     }
     fn set_prop(&mut self, name: &str, value: PropValue) -> bool {
         match (name, value) {
@@ -388,7 +402,9 @@ impl ToastFeed {
     pub fn bind(&self, ui: &mut UiTree, cx: &ReactiveCx, toast: UiNodeId) -> Result<(), UiError> {
         let (text, alpha) = (self.text, self.alpha);
         ui.bind(cx, toast, "text", move |cx| PropValue::Text(text.get(cx)))?;
-        ui.bind(cx, toast, "alpha", move |cx| PropValue::Float(alpha.get(cx)))
+        ui.bind(cx, toast, "alpha", move |cx| {
+            PropValue::Float(alpha.get(cx))
+        })
     }
 }
 
@@ -452,8 +468,16 @@ impl SubtitleSettings {
         ui.set_prop(subtitle, "enabled", PropValue::Bool(self.enabled));
         ui.set_prop(subtitle, "size", PropValue::Float(self.size));
         ui.set_prop(subtitle, "background", PropValue::Float(self.background));
-        ui.set_prop(subtitle, "speaker-names", PropValue::Bool(self.speaker_names));
-        ui.set_prop(subtitle, "speaker-colors", PropValue::Bool(self.speaker_colors));
+        ui.set_prop(
+            subtitle,
+            "speaker-names",
+            PropValue::Bool(self.speaker_names),
+        );
+        ui.set_prop(
+            subtitle,
+            "speaker-colors",
+            PropValue::Bool(self.speaker_colors),
+        );
     }
 }
 
@@ -516,8 +540,11 @@ impl Widget for Subtitle {
             return;
         }
         let s = cx.style;
-        let bg = s.background.with_alpha(self.settings.background * s.opacity);
-        cx.list.rounded(cx.rect, s.radius * cx.scale, bg, 0.0, Color::TRANSPARENT);
+        let bg = s
+            .background
+            .with_alpha(self.settings.background * s.opacity);
+        cx.list
+            .rounded(cx.rect, s.radius * cx.scale, bg, 0.0, Color::TRANSPARENT);
         let px = s.font_size * cx.scale * self.settings.size;
         let mut area = cx.content;
         let align = s.text_align;
@@ -527,7 +554,10 @@ impl Widget for Subtitle {
                 _ => s.accent,
             };
             let name = self.speaker.resolve(cx.strings);
-            let h = cx.text.layout(&name, px, Some(area.w.max(1.0)), align).height;
+            let h = cx
+                .text
+                .layout(&name, px, Some(area.w.max(1.0)), align)
+                .height;
             cx.text_px(&name, area, align, true, color, px);
             let step = h + s.gap * cx.scale;
             area = Rect::new(area.x, area.y + step, area.w, (area.h - step).max(0.0));
@@ -631,7 +661,10 @@ impl Compass {
         let t = self.target?;
         let (cx, _) = area.center();
         let x = cx + self.offset(t) * area.w;
-        let (lo, hi) = (area.x + radius, (area.right() - radius).max(area.x + radius));
+        let (lo, hi) = (
+            area.x + radius,
+            (area.right() - radius).max(area.x + radius),
+        );
         let clamped = x.clamp(lo, hi);
         Some((clamped, clamped != x))
     }
@@ -647,7 +680,10 @@ impl Widget for Compass {
         let (mid, _) = area.center();
         let line = (1.0 * cx.scale).max(1.0).round();
         let opacity = cx.style.opacity;
-        let tick = cx.style.border_color.with_alpha(cx.style.border_color.a * opacity);
+        let tick = cx
+            .style
+            .border_color
+            .with_alpha(cx.style.border_color.a * opacity);
         cx.list.push(DrawCmd::PushClip(cx.rect));
         if self.tick_step > 0.0 {
             let first = ((self.heading - self.span * 0.5) / self.tick_step).floor() as i32;
@@ -689,7 +725,12 @@ impl Widget for Compass {
         }
         let centre = cx.style.color.with_alpha(cx.style.color.a * opacity);
         cx.list.push(DrawCmd::Rect {
-            rect: Rect::new((mid - line * 0.5).round(), area.y, line, (area.h * 0.25).round()),
+            rect: Rect::new(
+                (mid - line * 0.5).round(),
+                area.y,
+                line,
+                (area.h * 0.25).round(),
+            ),
             color: centre,
         });
         let radius = (area.h * 0.2).max(2.0);

@@ -23,9 +23,9 @@ use mer_rhi::{
     BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
     BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorAttachment,
     ColorTarget, CommandEncoder, Device, Format, FormatClass, GraphicsPipelineDesc, PipelineDesc,
-    PipelineHandle, PipelineStatus, RenderPassDesc, RhiError, ShaderLibrary, ShaderStages,
-    Texture, TextureDesc, TextureRegion, TextureUsage, TimestampPool, VertexAttribute,
-    VertexBufferLayout, VertexFormat, VertexStepMode,
+    PipelineHandle, PipelineStatus, RenderPassDesc, RhiError, ShaderLibrary, ShaderStages, Texture,
+    TextureDesc, TextureRegion, TextureUsage, TimestampPool, VertexAttribute, VertexBufferLayout,
+    VertexFormat, VertexStepMode,
 };
 
 use crate::draw::{DrawCmd, DrawList, ImageId, ImageStore, UiImage};
@@ -131,7 +131,9 @@ impl UiFrameHandle {
     }
 
     fn lock(&self) -> MutexGuard<'_, FrameSlot> {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Hands over this frame of `ui`: its draw list, glyph atlas and images.
@@ -387,7 +389,8 @@ impl UiRenderer {
         };
         let blank_page = blank("mer_ui.blank_page", Format::R8Unorm, &[0])?;
         let blank_image = blank("mer_ui.blank_image", Format::Rgba8Unorm, &[0; 4])?;
-        let linear = format.is_srgb() || matches!(format.class(), FormatClass::Float16 | FormatClass::Float32);
+        let linear = format.is_srgb()
+            || matches!(format.class(), FormatClass::Float16 | FormatClass::Float32);
         Ok(Self {
             device: device.clone(),
             format,

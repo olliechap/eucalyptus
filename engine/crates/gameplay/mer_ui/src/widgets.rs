@@ -141,7 +141,12 @@ impl MeasureCx<'_> {
     }
 
     /// The size of `text` at `size_px` pixels, wrapped to `max_width`.
-    pub fn text_size_px(&mut self, text: &TextSource, max_width: Option<f32>, size_px: f32) -> Size {
+    pub fn text_size_px(
+        &mut self,
+        text: &TextSource,
+        max_width: Option<f32>,
+        size_px: f32,
+    ) -> Size {
         let resolved = text.resolve(self.strings);
         let layout = self
             .text

@@ -77,7 +77,10 @@ fn prompt_shows_the_bound_control_and_follows_a_rebind() {
     // A rebind shows at once.
     bound.set(&mut cx, vec![Control::Gamepad(PadButton::North)]);
     frame(&mut ui, &mut cx);
-    assert_eq!(ui.widget_as::<Prompt>(prompt).unwrap().control, raw("North"));
+    assert_eq!(
+        ui.widget_as::<Prompt>(prompt).unwrap().control,
+        raw("North")
+    );
 
     let wasd = Control::Composite2D {
         up: Box::new(Control::Key(KeyCode::W)),
@@ -113,14 +116,22 @@ fn meter_switches_colour_below_its_threshold() {
     assert_eq!((r.w, r.h), (100.0, 10.0));
     let c = canvas(&ui, 200, 40);
     let y = (r.y + 5.0) as u32;
-    assert_eq!(c.pixel(r.x as u32 + 10, y), [0, 255, 0, 255], "full: accent");
+    assert_eq!(
+        c.pixel(r.x as u32 + 10, y),
+        [0, 255, 0, 255],
+        "full: accent"
+    );
     assert_eq!(c.pixel(r.x as u32 + 90, y), [32, 32, 32, 255], "the track");
 
     let before = ui.stats();
     stamina.set(&mut cx, 0.1);
     frame(&mut ui, &mut cx);
     assert!(ui.widget_as::<Meter>(meter).unwrap().is_low());
-    assert_eq!(ui.stats().layouts, before.layouts, "a value does not lay out");
+    assert_eq!(
+        ui.stats().layouts,
+        before.layouts,
+        "a value does not lay out"
+    );
     assert_eq!(ui.stats().nodes_painted - before.nodes_painted, 1);
     let c = canvas(&ui, 200, 40);
     assert_eq!(c.pixel(r.x as u32 + 5, y), [255, 0, 0, 255], "low: alert");
@@ -192,8 +203,10 @@ fn subtitle_follows_the_player_settings() {
     let subtitle = ui
         .insert(screen, Subtitle::new(raw("Lachie"), raw("")))
         .unwrap();
-    ui.bind(&cx, subtitle, "text", move |cx| PropValue::Text(line.get(cx)))
-        .unwrap();
+    ui.bind(&cx, subtitle, "text", move |cx| {
+        PropValue::Text(line.get(cx))
+    })
+    .unwrap();
     ui.set_prop(subtitle, "speaker-color", PropValue::Color(Color::WHITE));
     frame(&mut ui, &mut cx);
     let with_name = ui.layout_rect(subtitle).unwrap();
@@ -201,8 +214,10 @@ fn subtitle_follows_the_player_settings() {
     assert_eq!(boxes, 1, "the background box");
     assert_eq!(glyphs, "LachieHoldontotherail.".len());
 
-    let mut no_names = SubtitleSettings::default();
-    no_names.speaker_names = false;
+    let no_names = SubtitleSettings {
+        speaker_names: false,
+        ..SubtitleSettings::default()
+    };
     no_names.apply(&mut ui, subtitle);
     frame(&mut ui, &mut cx);
     let small = ui.layout_rect(subtitle).unwrap();
@@ -226,8 +241,10 @@ fn subtitle_follows_the_player_settings() {
     assert_eq!(glyphs, "Holdontotherail.".len(), "no speaker name");
 
     // Speaker colours: the name takes the speaker's colour.
-    let mut colours = SubtitleSettings::default();
-    colours.speaker_colors = true;
+    let colours = SubtitleSettings {
+        speaker_colors: true,
+        ..SubtitleSettings::default()
+    };
     colours.apply(&mut ui, subtitle);
     frame(&mut ui, &mut cx);
     let first_glyph = ui.draw_list().cmds.iter().find_map(|c| match c {
@@ -294,7 +311,11 @@ fn compass_moves_marks_with_heading_and_clamps_the_target() {
     assert_eq!(marker(&ui), Some(x));
     assert_eq!(w.value().as_deref(), Some("90"));
     let clip = ui.draw_list().cmds.get(1);
-    assert_eq!(clip, Some(&DrawCmd::PushClip(area)), "after the background, a clip");
+    assert_eq!(
+        clip,
+        Some(&DrawCmd::PushClip(area)),
+        "after the background, a clip"
+    );
     ui.set_prop(node, "has-target", PropValue::Bool(false));
     frame(&mut ui, &mut cx);
     assert_eq!(marker(&ui), None);
