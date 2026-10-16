@@ -1,0 +1,613 @@
+//! The effect asset: a versioned RON file (`.mvfx`) of emitters, each a list of modules.
+//!
+//! [`VfxSystem::compile`] checks the modules and packs each emitter into one fixed parameter
+//! block that a single shared GPU kernel reads. A graph compiler that emits fused kernels per
+//! effect is still to do.
+
+use serde::Deserialize;
+
+/// The asset version this build reads. Older versions need a migration, which is still to do.
+pub const ASSET_VERSION: u32 = 1;
+
+/// The neutral example effect, for tests and docs. It is not game content.
+pub const EXAMPLE_EFFECT: &str = include_str!("../assets/example_fountain.mvfx");
+
+/// Most particles one emitter may ask for.
+pub const MAX_EMITTER_PARTICLES: u32 = 1 << 20;
+
+/// Most keys in a colour or size curve.
+pub const MAX_KEYS: usize = 4;
+
+/// Bytes of one emitter's GPU parameter block.
+pub const EMITTER_PARAMS_BYTES: usize = 256;
+
+/// Fixed simulation steps per second. Every `Cosmetic` effect steps at this rate whatever the
+/// frame rate, so two clients agree.
+pub const STEP_HZ: u32 = 60;
+
+/// Errors from reading or checking an effect asset.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum VfxAssetError {
+    #[error("effect parse failed: {0}")]
+    Parse(String),
+    #[error("effect version {found} is not supported; this build reads version {ASSET_VERSION}")]
+    UnsupportedVersion { found: u32 },
+    #[error("effect has no name")]
+    NoName,
+    #[error("effect {0} has no emitters")]
+    NoEmitters(String),
+    #[error("emitter {emitter} asks for {asked} particles; the most is {MAX_EMITTER_PARTICLES}")]
+    TooManyParticles { emitter: String, asked: u32 },
+    #[error("emitter {emitter} has no {module} module")]
+    MissingModule {
+        emitter: String,
+        module: &'static str,
+    },
+    #[error("emitter {emitter} has more than one {module} module")]
+    DuplicateModule {
+        emitter: String,
+        module: &'static str,
+    },
+    #[error("emitter {emitter} never spawns: add SpawnRate or SpawnBurst")]
+    NeverSpawns { emitter: String },
+    #[error("emitter {emitter}: {module} has a bad value: {reason}")]
+    BadValue {
+        emitter: String,
+        module: &'static str,
+        reason: &'static str,
+    },
+}
+
+/// Which budget an effect counts against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+pub enum VfxCategory {
+    Weapons,
+    Impacts,
+    Explosions,
+    Ambient,
+    Weather,
+    Cinematic,
+    Ui,
+}
+
+impl VfxCategory {
+    pub const ALL: [VfxCategory; 7] = [
+        VfxCategory::Weapons,
+        VfxCategory::Impacts,
+        VfxCategory::Explosions,
+        VfxCategory::Ambient,
+        VfxCategory::Weather,
+        VfxCategory::Cinematic,
+        VfxCategory::Ui,
+    ];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The setting that caps this category's live particles. UI effects have none.
+    pub fn budget_key(self) -> Option<&'static str> {
+        match self {
+            VfxCategory::Weapons => Some("vfx.budget.weapons.particles"),
+            VfxCategory::Impacts => Some("vfx.budget.impacts.particles"),
+            VfxCategory::Explosions => Some("vfx.budget.explosions.particles"),
+            VfxCategory::Ambient => Some("vfx.budget.ambient.particles"),
+            VfxCategory::Weather => Some("vfx.budget.weather.particles"),
+            VfxCategory::Cinematic => Some("vfx.budget.cinematic.particles"),
+            VfxCategory::Ui => None,
+        }
+    }
+}
+
+/// `Cosmetic` effects are seeded and sub-stepped so every client draws the same particles.
+/// `Free` effects use the same path today; they may later trade that for cheaper stepping.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum VfxDeterminism {
+    #[default]
+    Cosmetic,
+    Free,
+}
+
+/// How a sprite blends into the scene colour. All three draw in one premultiplied pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum SpriteBlend {
+    #[default]
+    Alpha,
+    Additive,
+    Premultiplied,
+}
+
+/// One module of an emitter. Each kind may appear once per emitter, except `SpawnBurst`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub enum EmitterModule {
+    /// Particles per second while the emitter spawns.
+    SpawnRate { per_second: f32 },
+    /// `count` particles at `at_s` seconds after the effect starts.
+    SpawnBurst { at_s: f32, count: u32 },
+    /// The rate stops after this many seconds. Without it, the rate runs until stopped.
+    SpawnDuration { seconds: f32 },
+    /// Each particle lives a random time in the range.
+    Lifetime { min_s: f32, max_s: f32 },
+    /// Start positions in a ball around the effect origin.
+    ShapeSphere { radius_m: f32 },
+    /// Start positions in a box around the effect origin, in effect space.
+    ShapeBox { half_extents_m: [f32; 3] },
+    /// Start velocity inside a cone around `direction`, in effect space.
+    VelocityCone {
+        direction: [f32; 3],
+        angle_deg: f32,
+        min_mps: f32,
+        max_mps: f32,
+    },
+    /// Start velocity away from the effect origin.
+    VelocityRadial { min_mps: f32, max_mps: f32 },
+    /// Start diameter.
+    InitSize { min_m: f32, max_m: f32 },
+    /// Constant acceleration in world space.
+    Gravity { acceleration: [f32; 3] },
+    /// Fraction of velocity lost per second.
+    Drag { per_second: f32 },
+    /// Bounce off the main view's depth buffer. Off-screen particles do not collide.
+    CollideDepth { bounce: f32, friction: f32 },
+    /// Linear colour and alpha over normalised age, up to four keys.
+    ColorOverLife { keys: Vec<(f32, [f32; 4])> },
+    /// Size multiplier over normalised age, up to four keys.
+    SizeOverLife { keys: Vec<(f32, f32)> },
+    /// Camera-facing sprite. `soft_m` fades it where it nears opaque surfaces.
+    Sprite { blend: SpriteBlend, soft_m: f32 },
+}
+
+impl EmitterModule {
+    pub fn name(&self) -> &'static str {
+        match self {
+            EmitterModule::SpawnRate { .. } => "SpawnRate",
+            EmitterModule::SpawnBurst { .. } => "SpawnBurst",
+            EmitterModule::SpawnDuration { .. } => "SpawnDuration",
+            EmitterModule::Lifetime { .. } => "Lifetime",
+            EmitterModule::ShapeSphere { .. } => "ShapeSphere",
+            EmitterModule::ShapeBox { .. } => "ShapeBox",
+            EmitterModule::VelocityCone { .. } => "VelocityCone",
+            EmitterModule::VelocityRadial { .. } => "VelocityRadial",
+            EmitterModule::InitSize { .. } => "InitSize",
+            EmitterModule::Gravity { .. } => "Gravity",
+            EmitterModule::Drag { .. } => "Drag",
+            EmitterModule::CollideDepth { .. } => "CollideDepth",
+            EmitterModule::ColorOverLife { .. } => "ColorOverLife",
+            EmitterModule::SizeOverLife { .. } => "SizeOverLife",
+            EmitterModule::Sprite { .. } => "Sprite",
+        }
+    }
+
+    /// Modules that set the same thing share a group; one per group is allowed.
+    fn group(&self) -> &'static str {
+        match self {
+            EmitterModule::ShapeSphere { .. } | EmitterModule::ShapeBox { .. } => "Shape",
+            EmitterModule::VelocityCone { .. } | EmitterModule::VelocityRadial { .. } => "Velocity",
+            other => other.name(),
+        }
+    }
+}
+
+/// One emitter of an effect.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmitterDesc {
+    pub name: String,
+    pub max_particles: u32,
+    pub modules: Vec<EmitterModule>,
+}
+
+/// An effect asset: what `SpawnVfx` names.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VfxSystem {
+    pub version: u32,
+    pub name: String,
+    pub category: VfxCategory,
+    #[serde(default)]
+    pub determinism: VfxDeterminism,
+    /// Radius around the origin that holds the effect, for culling and significance.
+    pub bounds_m: f32,
+    pub emitters: Vec<EmitterDesc>,
+}
+
+impl VfxSystem {
+    /// Parses and checks an `.mvfx` file.
+    pub fn from_ron(text: &str) -> Result<Self, VfxAssetError> {
+        let system: VfxSystem =
+            mer_reflect::from_ron(text).map_err(|err| VfxAssetError::Parse(err.to_string()))?;
+        system.validate()?;
+        Ok(system)
+    }
+
+    /// The neutral example effect.
+    pub fn example() -> Result<Self, VfxAssetError> {
+        Self::from_ron(EXAMPLE_EFFECT)
+    }
+
+    /// Checks the version, names, counts and every module's values.
+    pub fn validate(&self) -> Result<(), VfxAssetError> {
+        self.compile().map(|_| ())
+    }
+
+    /// Checks the asset and packs each emitter for the GPU.
+    pub fn compile(&self) -> Result<CompiledSystem, VfxAssetError> {
+        if self.version != ASSET_VERSION {
+            return Err(VfxAssetError::UnsupportedVersion {
+                found: self.version,
+            });
+        }
+        if self.name.trim().is_empty() {
+            return Err(VfxAssetError::NoName);
+        }
+        if self.emitters.is_empty() {
+            return Err(VfxAssetError::NoEmitters(self.name.clone()));
+        }
+        let emitters = self
+            .emitters
+            .iter()
+            .map(compile_emitter)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(CompiledSystem {
+            name: self.name.clone(),
+            category: self.category,
+            determinism: self.determinism,
+            bounds_m: self.bounds_m.max(0.0),
+            emitters,
+        })
+    }
+}
+
+/// A checked effect, ready for the runtime.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompiledSystem {
+    pub name: String,
+    pub category: VfxCategory,
+    pub determinism: VfxDeterminism,
+    pub bounds_m: f32,
+    pub emitters: Vec<CompiledEmitter>,
+}
+
+/// One emitter's spawn schedule and GPU parameter block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompiledEmitter {
+    pub name: String,
+    pub max_particles: u32,
+    /// Particles per second; zero when the emitter only bursts.
+    pub rate_per_s: f64,
+    /// `(step, count)` pairs, sorted by step.
+    pub bursts: Vec<(u32, u32)>,
+    /// Steps the rate runs for; `None` runs until stopped.
+    pub rate_steps: Option<u32>,
+    /// The longest a particle lives, in steps.
+    pub max_life_steps: u32,
+    pub blend: SpriteBlend,
+    pub params: [f32; EMITTER_PARAMS_BYTES / 4],
+}
+
+impl CompiledEmitter {
+    /// Particles to spawn on local step `step`, with spawn counts scaled by `scale` (tier and
+    /// LOD). The count depends only on the step, never on frame timing.
+    pub fn spawn_count(&self, step: u32, scale: f64) -> u32 {
+        let mut count = 0u64;
+        for (at, n) in &self.bursts {
+            if *at == step {
+                count += (*n as f64 * scale).round() as u64;
+            }
+        }
+        if self.rate_per_s > 0.0 && self.rate_steps.is_none_or(|steps| step < steps) {
+            let per_step = self.rate_per_s * scale / STEP_HZ as f64;
+            let before = (step as f64 * per_step).floor() as u64;
+            let after = ((step as f64 + 1.0) * per_step).floor() as u64;
+            count += after - before;
+        }
+        count.min(u32::MAX as u64) as u32
+    }
+
+    /// The step after which this emitter spawns no more, or `None` while a rate runs forever.
+    pub fn last_spawn_step(&self) -> Option<u32> {
+        let burst = self.bursts.last().map(|(step, _)| *step);
+        if self.rate_per_s > 0.0 {
+            let rate_end = self.rate_steps?.saturating_sub(1);
+            Some(burst.map_or(rate_end, |b| b.max(rate_end)))
+        } else {
+            Some(burst.unwrap_or(0))
+        }
+    }
+}
+
+fn bad(emitter: &EmitterDesc, module: &EmitterModule, reason: &'static str) -> VfxAssetError {
+    VfxAssetError::BadValue {
+        emitter: emitter.name.clone(),
+        module: module.name(),
+        reason,
+    }
+}
+
+fn finite(values: &[f32]) -> bool {
+    values.iter().all(|v| v.is_finite())
+}
+
+fn steps(seconds: f32) -> u32 {
+    (seconds as f64 * STEP_HZ as f64)
+        .round()
+        .clamp(0.0, u32::MAX as f64) as u32
+}
+
+fn range(e: &EmitterDesc, m: &EmitterModule, min: f32, max: f32) -> Result<(), VfxAssetError> {
+    if !finite(&[min, max]) {
+        return Err(bad(e, m, "not a finite number"));
+    }
+    if min < 0.0 || max < min {
+        return Err(bad(e, m, "needs 0 <= min <= max"));
+    }
+    Ok(())
+}
+
+// Parameter block layout, in vec4 slots (the WGSL `Emitter` struct matches it).
+const SHAPE: usize = 0;
+const VELOCITY: usize = 4;
+const DIRECTION: usize = 8;
+const LIFE: usize = 12;
+const FORCES: usize = 16;
+const COLLIDE: usize = 20;
+const COLORS: usize = 24;
+const COLOR_T: usize = 40;
+const SIZES: usize = 44;
+const SIZE_T: usize = 48;
+const RENDER: usize = 52;
+
+fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
+    if e.name.trim().is_empty() {
+        return Err(VfxAssetError::NoName);
+    }
+    if e.max_particles == 0 || e.max_particles > MAX_EMITTER_PARTICLES {
+        return Err(VfxAssetError::TooManyParticles {
+            emitter: e.name.clone(),
+            asked: e.max_particles,
+        });
+    }
+    let mut seen: Vec<&'static str> = Vec::new();
+    let mut p = [0.0f32; EMITTER_PARAMS_BYTES / 4];
+    // Defaults: a point, no velocity, 10 cm white dots that keep their size.
+    p[LIFE + 2] = 0.1;
+    p[LIFE + 3] = 0.1;
+    p[VELOCITY] = 2.0;
+    p[COLORS..COLORS + 4].copy_from_slice(&[1.0; 4]);
+    p[SIZES] = 1.0;
+    p[RENDER + 2] = 1.0;
+    p[RENDER + 3] = 1.0;
+    let mut rate = 0.0f64;
+    let mut bursts = Vec::new();
+    let mut rate_steps = None;
+    let mut lifetime = None;
+    let mut blend = SpriteBlend::Alpha;
+    for m in &e.modules {
+        let group = m.group();
+        if !matches!(m, EmitterModule::SpawnBurst { .. }) {
+            if seen.contains(&group) {
+                return Err(VfxAssetError::DuplicateModule {
+                    emitter: e.name.clone(),
+                    module: m.name(),
+                });
+            }
+            seen.push(group);
+        }
+        match m {
+            EmitterModule::SpawnRate { per_second } => {
+                range(e, m, 0.0, *per_second)?;
+                rate = *per_second as f64;
+            }
+            EmitterModule::SpawnBurst { at_s, count } => {
+                range(e, m, 0.0, *at_s)?;
+                bursts.push((steps(*at_s), *count));
+            }
+            EmitterModule::SpawnDuration { seconds } => {
+                range(e, m, 0.0, *seconds)?;
+                rate_steps = Some(steps(*seconds));
+            }
+            EmitterModule::Lifetime { min_s, max_s } => {
+                range(e, m, *min_s, *max_s)?;
+                if *max_s <= 0.0 {
+                    return Err(bad(e, m, "particles must live longer than zero"));
+                }
+                p[LIFE] = *min_s;
+                p[LIFE + 1] = *max_s;
+                lifetime = Some(*max_s);
+            }
+            EmitterModule::ShapeSphere { radius_m } => {
+                range(e, m, 0.0, *radius_m)?;
+                p[SHAPE..SHAPE + 4].copy_from_slice(&[0.0, *radius_m, 0.0, 0.0]);
+            }
+            EmitterModule::ShapeBox { half_extents_m: h } => {
+                range(e, m, 0.0, h[0].min(h[1]).min(h[2]))?;
+                p[SHAPE..SHAPE + 4].copy_from_slice(&[1.0, h[0], h[1], h[2]]);
+            }
+            EmitterModule::VelocityCone {
+                direction: d,
+                angle_deg,
+                min_mps,
+                max_mps,
+            } => {
+                range(e, m, *min_mps, *max_mps)?;
+                let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if !finite(&[len, *angle_deg]) || len < 1e-6 {
+                    return Err(bad(e, m, "direction must be a non-zero vector"));
+                }
+                if !(0.0..=180.0).contains(angle_deg) {
+                    return Err(bad(e, m, "angle_deg must be 0 to 180"));
+                }
+                let cos = angle_deg.to_radians().cos();
+                p[VELOCITY..VELOCITY + 4].copy_from_slice(&[0.0, *min_mps, *max_mps, cos]);
+                p[DIRECTION..DIRECTION + 3].copy_from_slice(&[d[0] / len, d[1] / len, d[2] / len]);
+            }
+            EmitterModule::VelocityRadial { min_mps, max_mps } => {
+                range(e, m, *min_mps, *max_mps)?;
+                p[VELOCITY..VELOCITY + 4].copy_from_slice(&[1.0, *min_mps, *max_mps, 0.0]);
+            }
+            EmitterModule::InitSize { min_m, max_m } => {
+                range(e, m, *min_m, *max_m)?;
+                p[LIFE + 2] = *min_m;
+                p[LIFE + 3] = *max_m;
+            }
+            EmitterModule::Gravity { acceleration: a } => {
+                if !finite(a) {
+                    return Err(bad(e, m, "not a finite number"));
+                }
+                p[FORCES..FORCES + 3].copy_from_slice(a);
+            }
+            EmitterModule::Drag { per_second } => {
+                range(e, m, 0.0, *per_second)?;
+                p[FORCES + 3] = *per_second;
+            }
+            EmitterModule::CollideDepth { bounce, friction } => {
+                range(e, m, 0.0, *bounce)?;
+                range(e, m, 0.0, *friction)?;
+                if *bounce > 1.0 || *friction > 1.0 {
+                    return Err(bad(e, m, "bounce and friction must be 0 to 1"));
+                }
+                p[COLLIDE..COLLIDE + 3].copy_from_slice(&[1.0, *bounce, *friction]);
+            }
+            EmitterModule::ColorOverLife { keys } => {
+                check_keys(e, m, keys.iter().map(|k| k.0))?;
+                for (i, (t, c)) in keys.iter().enumerate() {
+                    if !finite(c) || c.iter().any(|v| *v < 0.0) {
+                        return Err(bad(e, m, "colours must be finite and not negative"));
+                    }
+                    p[COLORS + i * 4..COLORS + i * 4 + 4].copy_from_slice(c);
+                    p[COLOR_T + i] = *t;
+                }
+                p[RENDER + 2] = keys.len() as f32;
+            }
+            EmitterModule::SizeOverLife { keys } => {
+                check_keys(e, m, keys.iter().map(|k| k.0))?;
+                for (i, (t, s)) in keys.iter().enumerate() {
+                    if !s.is_finite() || *s < 0.0 {
+                        return Err(bad(e, m, "sizes must be finite and not negative"));
+                    }
+                    p[SIZES + i] = *s;
+                    p[SIZE_T + i] = *t;
+                }
+                p[RENDER + 3] = keys.len() as f32;
+            }
+            EmitterModule::Sprite {
+                blend: b, soft_m, ..
+            } => {
+                range(e, m, 0.0, *soft_m)?;
+                blend = *b;
+                p[RENDER + 1] = *soft_m;
+            }
+        }
+    }
+    let Some(max_life) = lifetime else {
+        return Err(VfxAssetError::MissingModule {
+            emitter: e.name.clone(),
+            module: "Lifetime",
+        });
+    };
+    if rate <= 0.0 && bursts.iter().all(|(_, count)| *count == 0) {
+        return Err(VfxAssetError::NeverSpawns {
+            emitter: e.name.clone(),
+        });
+    }
+    bursts.sort_unstable();
+    p[RENDER] = match blend {
+        SpriteBlend::Alpha => 0.0,
+        SpriteBlend::Additive => 1.0,
+        SpriteBlend::Premultiplied => 2.0,
+    };
+    Ok(CompiledEmitter {
+        name: e.name.clone(),
+        max_particles: e.max_particles,
+        rate_per_s: rate,
+        bursts,
+        rate_steps,
+        max_life_steps: steps(max_life).max(1),
+        blend,
+        params: p,
+    })
+}
+
+fn check_keys(
+    e: &EmitterDesc,
+    m: &EmitterModule,
+    times: impl ExactSizeIterator<Item = f32>,
+) -> Result<(), VfxAssetError> {
+    if times.len() == 0 || times.len() > MAX_KEYS {
+        return Err(bad(e, m, "needs one to four keys"));
+    }
+    let mut last = -1.0f32;
+    for t in times {
+        if !t.is_finite() || !(0.0..=1.0).contains(&t) || t < last {
+            return Err(bad(e, m, "key times must rise from 0 to 1"));
+        }
+        last = t;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_example_effect_compiles() {
+        let system = VfxSystem::example().unwrap();
+        let compiled = system.compile().unwrap();
+        let dots = &compiled.emitters[0];
+        assert_eq!(compiled.category, VfxCategory::Ambient);
+        assert_eq!(dots.bursts, vec![(0, 64)]);
+        assert_eq!(dots.rate_steps, Some(60));
+        assert_eq!(dots.max_life_steps, 72);
+        assert_eq!(dots.last_spawn_step(), Some(59));
+        // 64 from the burst plus 120 per second for one second.
+        let total: u32 = (0..200).map(|s| dots.spawn_count(s, 1.0)).sum();
+        assert_eq!(total, 64 + 120);
+        let half: u32 = (0..200).map(|s| dots.spawn_count(s, 0.5)).sum();
+        assert_eq!(half, 32 + 60);
+    }
+
+    #[test]
+    fn bad_assets_are_refused_with_a_reason() {
+        let text = EXAMPLE_EFFECT.replace("version: 1", "version: 2");
+        assert_eq!(
+            VfxSystem::from_ron(&text),
+            Err(VfxAssetError::UnsupportedVersion { found: 2 })
+        );
+        let text = EXAMPLE_EFFECT.replace("Lifetime(min_s: 0.8, max_s: 1.2),", "");
+        assert!(matches!(
+            VfxSystem::from_ron(&text),
+            Err(VfxAssetError::MissingModule {
+                module: "Lifetime",
+                ..
+            })
+        ));
+        let text = EXAMPLE_EFFECT.replace("min_s: 0.8", "min_s: 2.0");
+        assert!(matches!(
+            VfxSystem::from_ron(&text),
+            Err(VfxAssetError::BadValue { .. })
+        ));
+        let text = EXAMPLE_EFFECT.replace(
+            "ShapeSphere(radius_m: 0.1),",
+            "ShapeSphere(radius_m: 0.1), ShapeBox(half_extents_m: (1.0, 1.0, 1.0)),",
+        );
+        assert!(matches!(
+            VfxSystem::from_ron(&text),
+            Err(VfxAssetError::DuplicateModule {
+                module: "ShapeBox",
+                ..
+            })
+        ));
+        assert!(matches!(
+            VfxSystem::from_ron("(version: 1"),
+            Err(VfxAssetError::Parse(_))
+        ));
+        let text = EXAMPLE_EFFECT
+            .replace("SpawnBurst(at_s: 0.0, count: 64),", "")
+            .replace("SpawnRate(per_second: 120.0),", "");
+        assert!(matches!(
+            VfxSystem::from_ron(&text),
+            Err(VfxAssetError::NeverSpawns { .. })
+        ));
+    }
+}
