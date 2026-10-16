@@ -19,7 +19,7 @@
                 (value: "deferred", name: "Deferred", phase: 2, live: true),
                 (value: "visbuffer", name: "Visibility buffer", phase: 2),
             ]),
-            default: "visbuffer",
+            default: "deferred",
             scope: Game,
             restart: true,
             phase: 1,
