@@ -332,14 +332,33 @@ fn action_row(ui: &mut Ui, icon: Icon, label: &str, keys: &str, strong: bool) ->
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// The agent that called a tool most recently, so a person can see work happening.
+/// Who is working: every agent with a tool call in the last few minutes, as stacked dots, a
+/// count and, on hover, each one with its task. Otherwise the agent seen last, or how to set
+/// one up.
 fn presence(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
     let p = studio.palette;
-    let last = studio.project.agents_seen().first().map(|entry| {
-        let fresh = widgets::ago(entry.at_ms);
-        let active = !fresh.ends_with(" h ago") && !fresh.ends_with(" d ago");
-        (entry.client.clone(), fresh, active)
-    });
+    pages::agents::refresh_fleet(studio, studio.page == Page::Agents);
+    let working = pages::agents::working(studio);
+    if !working.is_empty() {
+        pages::agents::working_now(ui, studio, &working, collapsed);
+        return;
+    }
+    let last = studio
+        .agents
+        .fleet
+        .rows
+        .first()
+        .map(|row| (row.client.clone(), row.last_at))
+        .into_iter()
+        .chain(
+            studio
+                .project
+                .agents_seen()
+                .first()
+                .map(|entry| (entry.client.clone(), entry.at_ms)),
+        )
+        .max_by_key(|(_, at)| *at)
+        .map(|(client, at)| (client, widgets::ago(at), false));
     let (title, detail, color) = match &last {
         Some((client, fresh, active)) => (
             harness_name(client),
