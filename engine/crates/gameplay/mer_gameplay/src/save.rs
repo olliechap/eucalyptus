@@ -360,7 +360,12 @@ pub fn capture_save(
             Some(PawnSave {
                 save_id: world.get::<Persistent>(e)?.save_id,
                 transform: *world.get::<WorldTransform>(e)?,
-                movement: world.get::<CharacterMovement>(e).cloned(),
+                movement: world
+                    .get::<CharacterMovement>(e)
+                    .map(|m| CharacterMovement {
+                        ground_body: None,
+                        ..m.clone()
+                    }),
                 respawn: world.get::<RespawnPoint>(e).copied(),
             })
         })
@@ -403,7 +408,12 @@ pub fn restore_save(
         };
         let _ = world.insert(e, saved.transform);
         if let Some(m) = &saved.movement {
-            let _ = world.insert(e, m.clone());
+            // A body handle from another physics world means nothing here.
+            let m = CharacterMovement {
+                ground_body: None,
+                ..m.clone()
+            };
+            let _ = world.insert(e, m);
         }
         if let Some(r) = saved.respawn {
             let _ = world.insert(e, r);
