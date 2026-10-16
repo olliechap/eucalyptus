@@ -1,35 +1,71 @@
-//! Git status parsing, in-memory file locks, and review notes.
-//! Git LFS transfers are not performed here.
+//! Collaboration for the editor: version control behind [`VcsProvider`], hard locks on binary
+//! files, changelists with pre-submit validation, provenance trailers for agents' work, and the
+//! source-control state the studio draws as badges.
+//!
+//! The trait and its data live here; backends live in their own crates, so the editor calls one
+//! trait (COLLAB-D3). `mer_collab_vcs` holds the Git and LFS backend. Live sessions (operations,
+//! presence, soft locks, claims) are v2 and not built.
 
 #![forbid(unsafe_code)]
 
-use std::path::Path;
-use std::process::Command;
+pub mod changelist;
+pub mod locks;
+pub mod paths;
+pub mod policy;
+pub mod state;
+pub mod trailers;
+pub mod validate;
+pub mod vcs;
 
+use std::path::PathBuf;
+
+pub use changelist::{
+    arrange, Changelist, ChangelistId, ChangelistStore, Finding, Home, Participant, ParticipantId,
+    ParticipantKind, ReviewState, Severity, Validation, ValidationState,
+};
+pub use locks::{
+    FileLock, LocalLocks, LocalWhy, LockEntry, LockInfo, LockKind, LockMode, LockOutcome, LockTable,
+};
+pub use policy::{Backend, CollabPolicy};
+pub use state::{check_write, write_guarded, LockState, SourceState, SourceStates};
+pub use trailers::Provenance;
+pub use validate::{standard_checks, validate, Check, CheckContext};
+pub use vcs::{
+    Change, ChangeRef, DiffLine, EventCursor, FileDiff, FileStatus, ForgeEvent, HeadInfo, LineKind,
+    MergeStatus, RevisionInfo, ShelfId, SyncReport, SyncScope, VcsCaps, VcsError, VcsProvider,
+    VcsRevision,
+};
+
+/// Why a collaboration step did not happen.
+#[derive(thiserror::Error, Debug)]
+pub enum CollabError {
+    #[error("not connected to a live session")]
+    Offline,
+    #[error("{} is locked by {owner} ({})", .path.display(), .kind.label())]
+    LockedBy {
+        path: PathBuf,
+        owner: String,
+        kind: LockKind,
+    },
+    #[error("{0}")]
+    Invalid(String),
+    #[error(transparent)]
+    Vcs(#[from] VcsError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// One line of `git status --porcelain`: the two-letter code and the path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusLine {
     pub code: String,
     pub path: String,
 }
 
-#[derive(Debug)]
-pub enum CollabError {
-    Git(String),
-}
-
-impl std::fmt::Display for CollabError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Git(msg) => write!(f, "git: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for CollabError {}
-
+/// Parses `git status --porcelain` text, one file per line.
 pub fn parse_porcelain(text: &str) -> Vec<StatusLine> {
     text.lines()
-        .filter(|line| line.len() >= 4)
+        .filter(|line| line.len() >= 4 && line.is_char_boundary(3))
         .map(|line| StatusLine {
             code: line[..2].to_string(),
             path: line[3..].to_string(),
@@ -37,63 +73,7 @@ pub fn parse_porcelain(text: &str) -> Vec<StatusLine> {
         .collect()
 }
 
-pub fn git_status(repo: &Path) -> Result<Vec<StatusLine>, CollabError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["status", "--porcelain"])
-        .output()
-        .map_err(|err| CollabError::Git(err.to_string()))?;
-    if !output.status.success() {
-        return Err(CollabError::Git(
-            String::from_utf8_lossy(&output.stderr).to_string(),
-        ));
-    }
-    Ok(parse_porcelain(&String::from_utf8_lossy(&output.stdout)))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileLock {
-    pub path: String,
-    pub owner: String,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct LockTable {
-    locks: Vec<FileLock>,
-}
-
-impl LockTable {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn lock(&mut self, path: impl Into<String>, owner: impl Into<String>) -> bool {
-        let path = path.into();
-        if self.locks.iter().any(|lock| lock.path == path) {
-            return false;
-        }
-        self.locks.push(FileLock {
-            path,
-            owner: owner.into(),
-        });
-        true
-    }
-
-    pub fn unlock(&mut self, path: &str) -> bool {
-        let before = self.locks.len();
-        self.locks.retain(|lock| lock.path != path);
-        self.locks.len() != before
-    }
-
-    pub fn owner(&self, path: &str) -> Option<&str> {
-        self.locks
-            .iter()
-            .find(|lock| lock.path == path)
-            .map(|lock| lock.owner.as_str())
-    }
-}
-
+/// A person's note on a file under review.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewNote {
     pub path: String,
@@ -105,15 +85,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn porcelain_locks_and_notes() {
+    fn porcelain_and_notes() {
         let lines = parse_porcelain(" M engine/Cargo.toml\n?? notes.md\n");
         assert_eq!(lines[0].code, " M");
         assert_eq!(lines[1].path, "notes.md");
-        let mut locks = LockTable::new();
-        assert!(locks.lock("mesh.bin", "ollie"));
-        assert!(!locks.lock("mesh.bin", "other"));
-        assert_eq!(locks.owner("mesh.bin"), Some("ollie"));
-        assert!(locks.unlock("mesh.bin"));
         let note = ReviewNote {
             path: "mesh.bin".into(),
             body: "check the scale".into(),
@@ -122,19 +97,12 @@ mod tests {
     }
 
     #[test]
-    fn git_status_reads_a_temp_repo() {
-        let dir = std::env::temp_dir().join(format!("mer-collab-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let init = Command::new("git")
-            .arg("init")
-            .current_dir(&dir)
-            .output()
-            .unwrap();
-        assert!(init.status.success());
-        std::fs::write(dir.join("note.txt"), b"hello").unwrap();
-        let status = git_status(&dir).unwrap();
-        assert!(status.iter().any(|line| line.path == "note.txt"));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn a_lock_error_names_the_holder() {
+        let err = CollabError::LockedBy {
+            path: "art/rock.mtex".into(),
+            owner: "Sam".into(),
+            kind: LockKind::Lfs,
+        };
+        assert_eq!(err.to_string(), "art/rock.mtex is locked by Sam (LFS lock)");
     }
 }

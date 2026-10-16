@@ -40,6 +40,7 @@ members = [
     "crates/build-ops/mer_build",
     "crates/editor/mer_editor",
     "crates/editor/mer_collab",
+    "crates/editor/mer_collab_vcs",
     "crates/editor/mer_editor_world",
     "crates/editor/mer_editor_graph",
     "games/two-up",
@@ -89,6 +90,7 @@ mer_verify = { path = "crates/ai-tooling/mer_verify" }
 mer_telemetry = { path = "crates/build-ops/mer_telemetry" }
 mer_build = { path = "crates/build-ops/mer_build" }
 mer_collab = { path = "crates/editor/mer_collab" }
+mer_collab_vcs = { path = "crates/editor/mer_collab_vcs" }
 mer_editor_world = { path = "crates/editor/mer_editor_world" }
 mer_editor_graph = { path = "crates/editor/mer_editor_graph" }
 
