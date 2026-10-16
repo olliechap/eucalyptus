@@ -257,7 +257,9 @@ fn environments(ui: &mut Ui, studio: &Studio, files: &LiveFiles) {
         ui.set_width(ui.available_width());
         let label_w = 90.0;
         let cell_w = ((ui.available_width() - label_w) / regions.len() as f32).max(160.0);
+        // Cells are sized to fill the card exactly, so no spacing between them.
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(label_w);
             for region in &regions {
                 widgets::cell(ui, region, cell_w, theme::strong(size::SMALL), p.text2);
@@ -267,11 +269,13 @@ fn environments(ui: &mut Ui, studio: &Studio, files: &LiveFiles) {
         for env in ENVIRONMENTS {
             widgets::divider(ui);
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 ui.set_min_height(72.0);
                 widgets::cell(ui, env, label_w, theme::strong(size::BODY), p.text);
                 for region in &regions {
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(cell_w - 8.0, 64.0), Sense::hover());
+                    ui.add_space(8.0);
                     ui.painter().rect(
                         rect,
                         radius::CONTROL,

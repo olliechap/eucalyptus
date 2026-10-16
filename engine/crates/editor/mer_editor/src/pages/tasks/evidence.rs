@@ -9,6 +9,7 @@ use mer_agents::{CheckOutcome, FileDecision, Task, TaskChange};
 use mer_asset_pipeline::AssetKind;
 
 use super::model::Standing;
+use crate::git::Status;
 use crate::icons::{self, Icon};
 use crate::pages::content::kind_icon;
 use crate::people::glob;
@@ -74,7 +75,10 @@ impl Evidence {
                 .files
                 .iter()
                 .find(|file| file.path == path)
-                .map(|file| file.status())
+                .map(|file| {
+                    let status = file.status();
+                    (letter(status), status.word())
+                })
         };
         let protected = |path: &str| {
             project
@@ -826,6 +830,18 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
+}
+
+/// One letter for a file's change, beside its name.
+fn letter(status: Status) -> &'static str {
+    match status {
+        Status::New => "A",
+        Status::Changed => "M",
+        Status::Deleted => "D",
+        Status::Renamed => "R",
+        Status::Copied => "C",
+        Status::Conflict => "!",
+    }
 }
 
 #[cfg(test)]

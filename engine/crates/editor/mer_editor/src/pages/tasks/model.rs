@@ -669,6 +669,7 @@ mod tests {
         let change = |path: &str| ChangedFile {
             code: " M".into(),
             path: path.into(),
+            from: None,
         };
         let files = [change("art/sprites/a.png"), change("src/lib.rs")];
         assert_eq!(touched(&t, &files), ["art/sprites/a.png"]);

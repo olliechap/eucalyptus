@@ -796,23 +796,30 @@ fn connect(ui: &mut Ui, studio: &mut Studio) {
             .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), Sense::hover());
-                    icons::paint(ui.painter(), rect, Icon::Info, p.review);
-                    widgets::text(
-                        ui,
-                        "The engine server is not built yet, so the first start compiles it and takes a few minutes.",
-                        size::SMALL + 0.5,
-                        p.text,
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let build = "cargo build --manifest-path engine/Cargo.toml -p mer_engine_mcp";
-                        if widgets::button(ui, Tone::Secondary, Some(Icon::Copy), "Copy build command")
-                            .on_hover_text(build)
-                            .clicked()
-                        {
-                            studio.run(Command::Copy(build.into(), "the build command"));
-                        }
+                // The button is laid out first so the words wrap in what is left.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let build = "cargo build --manifest-path engine/Cargo.toml -p mer_engine_mcp";
+                    if widgets::button(ui, Tone::Secondary, Some(Icon::Copy), "Copy build command")
+                        .on_hover_text(build)
+                        .clicked()
+                    {
+                        studio.run(Command::Copy(build.into(), "the build command"));
+                    }
+                    ui.add_space(12.0);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::Vec2::splat(16.0), Sense::hover());
+                        icons::paint(ui.painter(), rect, Icon::Info, p.review);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(
+                                    "The engine server is not built yet, so the first start compiles it and takes a few minutes.",
+                                )
+                                .font(theme::body(size::SMALL + 0.5))
+                                .color(p.text),
+                            )
+                            .wrap(),
+                        );
                     });
                 });
             });
