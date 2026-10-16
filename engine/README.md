@@ -58,7 +58,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_rhi` | L2 | `wgpu` device and swapchain, egui overlay, a sprite pass, headless resources |
 | `mer_audio` | L2 | Sound events with variations, 3D panning and attenuation, voice limits and stealing, parameters that drive buses, an allocation-free mixer on a device thread (cpal) or headless |
 | `mer_input` | L2 | Actions, contexts, rebinding, recording and replay |
-| `mer_physics` | L2 | Planar and 3D bodies, a capsule move, scene queries |
+| `mer_physics` | L2 | Rigid bodies, colliders, joints and collision layers on rapier with deterministic fixed-tick stepping; raycasts, sweeps and overlaps; `move_and_slide` for characters |
 | `mer_renderer` | L3 | 2D camera and sprite batch, a CPU mesh view with one light |
 | `mer_materials` | L3 | Sprite WGSL, shader reload, a small material graph, a PSO key cache |
 | `mer_post` | L3 | CPU glow, tonemap, grade, and history blend |
@@ -72,7 +72,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_nav` | L3 | An offline navmesh bake from 3D triangles, saved `.mnav` files, nearest point, funnel paths, random points |
 | `mer_behavior` | L3 | A crowd score with response curves (no combat) |
 | `mer_ui` | L4 | Text, buttons, a vertical layout |
-| `mer_gameplay` | L4 | Game mode, movement modes, checkpoints, a save blob |
+| `mer_gameplay` | L4 | Pawns and controllers, movement modes (walk, sprint, crouch, slide, jump, vault, climb with stamina, ladder), a third-person camera rig, checkpoints and respawn, checked saves, a greybox traversal harness |
 | `mer_script` | L4 | Visual-script graphs (`.mgraph`) compiled and type-checked to an IR, run on the fixed tick with budgets, host bindings, a wind node, hot reload; gameplay dylib reload |
 | `mer_narrative` | L4 | Camera sequences from RON with shots, cuts and checkpoints; a timed camera beat |
 | `mer_telemetry` | L5 | A local crash report (nothing is uploaded) |

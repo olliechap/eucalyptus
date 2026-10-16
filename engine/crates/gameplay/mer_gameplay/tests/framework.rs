@@ -1,0 +1,487 @@
+//! Saves, params, settings, cvars, camera and the input adapter.
+
+use std::sync::Arc;
+
+use mer_ecs::World;
+use mer_gameplay::harness::{Script, TraversalHarness, FACE_PLUS_X};
+use mer_gameplay::*;
+use mer_math::{Quat, Vec3};
+use mer_physics::WorldTransform;
+
+fn fwd() -> MoveIntent {
+    MoveIntent::forward_at(FACE_PLUS_X)
+}
+
+fn harness_with_saves() -> TraversalHarness {
+    let (mut h, _) = TraversalHarness::on_course(0, MovementParams::default(), |c| c.gap).unwrap();
+    h.world.insert(h.pawn, Persistent { save_id: 7 }).unwrap();
+    let mut saves = Saves::new(MemorySaveStorage::new());
+    saves.game_version = "test".into();
+    saves.autosave_interval_secs = 0.0;
+    h.world.insert_resource(saves);
+    h
+}
+
+#[test]
+fn save_and_load_round_trip() {
+    let mut h = harness_with_saves();
+    h.run(&Script::new().hold(90, fwd()));
+    Saves::save_now(&h.world, "slot1", SaveKind::Manual).unwrap();
+    let saved_at = h.position();
+    let saved_move = h.movement().unwrap().clone();
+    let saved_point = *h.world.get::<RespawnPoint>(h.pawn).unwrap();
+    assert_eq!(saved_point.checkpoint, Some(1));
+    h.run(&Script::new().hold(40, fwd().back()));
+    assert!(h.position().distance(saved_at) > 1.0);
+    Saves::load_now(&mut h.world, "slot1").unwrap();
+    assert_eq!(h.position(), saved_at);
+    assert_eq!(h.movement().unwrap(), &saved_move);
+    assert_eq!(h.world.get::<RespawnPoint>(h.pawn).unwrap(), &saved_point);
+    // It carries on from there.
+    h.run(&Script::new().hold(5, fwd()));
+    assert!(h.position().0.x > saved_at.0.x);
+}
+
+#[test]
+fn requests_autosave_and_checkpoint_saves_run_in_the_saves_system() {
+    let mut h = harness_with_saves();
+    {
+        let saves = h.world.resource_mut::<Saves>().unwrap();
+        saves.autosave_interval_secs = 1.0;
+    }
+    // The pawn walks through the checkpoint at x = 5 in about 1.3 s.
+    h.run(&Script::new().hold(100, fwd()));
+    let ticket = h
+        .world
+        .resource_mut::<Saves>()
+        .unwrap()
+        .request_save("manual", SaveKind::Manual);
+    h.step(fwd());
+    let saves = h.world.resource_mut::<Saves>().unwrap();
+    let outcomes = saves.take_outcomes();
+    let kinds: Vec<_> = outcomes.iter().map(|o| (o.slot.as_str(), o.kind)).collect();
+    assert!(
+        kinds.contains(&("autosave", Some(SaveKind::Auto))),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.contains(&("checkpoint", Some(SaveKind::Checkpoint))),
+        "{kinds:?}"
+    );
+    let manual = outcomes.iter().find(|o| o.ticket == ticket).unwrap();
+    assert_eq!(manual.result, Ok(()));
+    let bytes = saves.storage.read("checkpoint").unwrap();
+    let game = saves.codec.decode(&bytes).unwrap();
+    assert_eq!(game.header.kind, SaveKind::Checkpoint);
+    assert_eq!(game.global.pawns[0].respawn.unwrap().checkpoint, Some(1));
+    let missing = saves.request_load("nothing_here");
+    h.step(fwd());
+    let saves = h.world.resource_mut::<Saves>().unwrap();
+    let outcome = saves
+        .take_outcomes()
+        .into_iter()
+        .find(|o| o.ticket == missing);
+    assert_eq!(
+        outcome.unwrap().result,
+        Err(SaveError::NotFound("nothing_here".into()))
+    );
+}
+
+fn sample_game() -> SaveGame {
+    SaveGame {
+        header: SaveHeader {
+            game_version: "1.0".into(),
+            timestamp_unix_secs: 1_700_000_000,
+            playtime_secs: 12.5,
+            kind: SaveKind::Manual,
+        },
+        global: GlobalSave {
+            pawns: vec![PawnSave {
+                save_id: 3,
+                transform: WorldTransform::at(harness::wp(1.0, 2.0, 3.0)),
+                movement: None,
+                respawn: None,
+            }],
+        },
+        subsystems: vec![SubsystemBlob {
+            key: "narrative".into(),
+            version: 2,
+            data: vec![1, 2, 3],
+        }],
+        cells: Vec::new(),
+    }
+}
+
+#[test]
+fn damaged_and_newer_files_are_refused() {
+    let codec = SaveCodec::default();
+    let bytes = codec.encode(&sample_game()).unwrap();
+    assert_eq!(codec.decode(&bytes).unwrap(), sample_game());
+
+    let mut flipped = bytes.clone();
+    flipped[30] ^= 0x10;
+    assert_eq!(codec.decode(&flipped), Err(SaveError::ChecksumMismatch));
+    let mut bad_hash = bytes.clone();
+    let last = bad_hash.len() - 1;
+    bad_hash[last] ^= 1;
+    assert_eq!(codec.decode(&bad_hash), Err(SaveError::ChecksumMismatch));
+    assert_eq!(
+        codec.decode(&bytes[..bytes.len() - 5]),
+        Err(SaveError::Truncated)
+    );
+    assert_eq!(codec.decode(&bytes[..10]), Err(SaveError::Truncated));
+    assert_eq!(codec.decode(b"PNG"), Err(SaveError::Truncated));
+    assert_eq!(codec.decode(b"NOTASAVEFILE"), Err(SaveError::BadMagic));
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert!(matches!(codec.decode(&longer), Err(SaveError::Corrupt(_))));
+
+    let mut newer_format = bytes.clone();
+    newer_format[4..6].copy_from_slice(&(SAVE_FORMAT + 1).to_le_bytes());
+    assert_eq!(
+        codec.decode(&newer_format),
+        Err(SaveError::NewerFormat {
+            found: SAVE_FORMAT + 1,
+            supported: SAVE_FORMAT
+        })
+    );
+    let newer = SaveCodec::new(SAVE_SCHEMA + 1, Vec::new());
+    let from_newer = newer.encode(&sample_game()).unwrap();
+    assert_eq!(
+        codec.decode(&from_newer),
+        Err(SaveError::NewerSchema {
+            found: SAVE_SCHEMA + 1,
+            supported: SAVE_SCHEMA
+        })
+    );
+    // A good frame around a payload that is not a SaveGame.
+    let junk = codec
+        .encode_payload(SAVE_SCHEMA, b"{\"header\": 5}")
+        .unwrap();
+    assert!(matches!(codec.decode(&junk), Err(SaveError::Corrupt(_))));
+}
+
+/// Pretend schema 1 called the game version `build`; schema 2 renamed it.
+fn rename_build(value: &mut serde_json::Value) -> Result<(), String> {
+    let header = value
+        .get_mut("header")
+        .and_then(|h| h.as_object_mut())
+        .ok_or("no header")?;
+    let build = header.remove("build").ok_or("no build field")?;
+    header.insert("game_version".into(), build);
+    Ok(())
+}
+
+#[test]
+fn older_schemas_are_migrated() {
+    let v1 = SaveCodec::new(1, Vec::new());
+    let mut old = serde_json::to_value(sample_game()).unwrap();
+    let header = old["header"].as_object_mut().unwrap();
+    let version = header.remove("game_version").unwrap();
+    header.insert("build".into(), version);
+    let file = v1
+        .encode_payload(1, &serde_json::to_vec(&old).unwrap())
+        .unwrap();
+
+    let v2 = SaveCodec::new(
+        2,
+        vec![Migration {
+            from: 1,
+            apply: rename_build,
+        }],
+    );
+    assert_eq!(v2.decode(&file).unwrap(), sample_game());
+    let no_path = SaveCodec::new(2, Vec::new());
+    assert_eq!(no_path.decode(&file), Err(SaveError::MissingMigration(1)));
+    let current = v2.encode(&sample_game()).unwrap();
+    assert_eq!(v2.decode(&current).unwrap(), sample_game());
+}
+
+#[test]
+fn dir_storage_replaces_files_whole() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("mer_gameplay_saves");
+    let _ = std::fs::remove_dir_all(&root);
+    let storage = DirSaveStorage::new(&root);
+    let codec = SaveCodec::default();
+    let first = codec.encode(&sample_game()).unwrap();
+    storage.write("slot_a", &first).unwrap();
+    let mut game = sample_game();
+    game.header.playtime_secs = 99.0;
+    let second = codec.encode(&game).unwrap();
+    storage.write("slot_a", &second).unwrap();
+    assert_eq!(
+        codec.decode(&storage.read("slot_a").unwrap()).unwrap(),
+        game
+    );
+    let names: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["slot_a.msav".to_string()],
+        "temp file left behind"
+    );
+    for bad in ["", "../escape", "a/b", "dot.dot", &"x".repeat(65)] {
+        assert_eq!(
+            storage.write(bad, &first),
+            Err(SaveError::InvalidSlot(bad.to_string()))
+        );
+    }
+    assert_eq!(
+        storage.read("absent"),
+        Err(SaveError::NotFound("absent".into()))
+    );
+    std::fs::write(root.join("broken.msav"), &first[..first.len() / 2]).unwrap();
+    assert_eq!(
+        codec.decode(&storage.read("broken").unwrap()),
+        Err(SaveError::Truncated)
+    );
+}
+
+struct Counter;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Score(u32);
+
+impl mer_ecs::Resource for Score {}
+
+impl SaveParticipant for Counter {
+    fn key(&self) -> String {
+        "score".into()
+    }
+
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn save(&self, world: &World) -> Result<Vec<u8>, SaveError> {
+        Ok(world
+            .resource::<Score>()
+            .map_or(0, |s| s.0)
+            .to_le_bytes()
+            .to_vec())
+    }
+
+    fn load(&self, world: &mut World, _version: u32, data: &[u8]) -> Result<(), SaveError> {
+        let bytes: [u8; 4] = data.try_into().map_err(|_| SaveError::Participant {
+            key: "score".into(),
+            message: "wrong length".into(),
+        })?;
+        world.insert_resource(Score(u32::from_le_bytes(bytes)));
+        Ok(())
+    }
+}
+
+#[test]
+fn participants_save_their_own_blobs() {
+    let mut h = harness_with_saves();
+    h.world.insert_resource(Score(41));
+    h.world
+        .resource_mut::<Saves>()
+        .unwrap()
+        .participants
+        .push(Arc::new(Counter));
+    Saves::save_now(&h.world, "p", SaveKind::Manual).unwrap();
+    h.world.insert_resource(Score(0));
+    Saves::load_now(&mut h.world, "p").unwrap();
+    assert_eq!(h.world.resource::<Score>(), Some(&Score(41)));
+}
+
+#[test]
+fn movement_params_load_from_ron_and_match_the_template() {
+    let text = include_str!("../templates/default.move.ron");
+    assert_eq!(
+        MovementParams::from_ron(text).unwrap(),
+        MovementParams::default()
+    );
+    let tuned = MovementParams::from_ron("(climb_speed: 2.0, jump_height: 0.8)").unwrap();
+    assert_eq!(tuned.climb_speed, 2.0);
+    assert_eq!(tuned.jump_height, 0.8);
+    assert_eq!(tuned.walk_speed, MovementParams::default().walk_speed);
+    assert!(MovementParams::from_ron("(radius: -1.0)").is_err());
+    assert!(MovementParams::from_ron("(walk_speed: \"fast\")").is_err());
+    assert!(MovementParams::from_ron("(crouch_half_height: 2.0)").is_err());
+    let round = MovementParams::from_ron(&tuned.to_ron().unwrap()).unwrap();
+    assert_eq!(round, tuned);
+}
+
+#[test]
+fn settings_and_cvars_tune_movement() {
+    use mer_reflect::settings::{Catalogue, ModuleSettings, SettingValue, Values};
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../../docs/game-engine/modules/gameplay/gameplay-framework.settings.ron"
+    );
+    let module = ModuleSettings::from_ron(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let catalogue = Catalogue::new(vec![module]);
+    for key in SETTING_KEYS {
+        assert!(catalogue.setting(key).is_some(), "{key} is not declared");
+    }
+    let mut p = MovementParams::default();
+    p.apply_settings(&catalogue.resolve(&Values::new(), None));
+    assert_eq!(p.step_height_m, 0.45);
+    let mut values = Values::new();
+    values.set("gameplay.move.step_height_m", SettingValue::Float(0.3));
+    values.set(
+        "gameplay.save.autosave_interval_secs",
+        SettingValue::Int(120),
+    );
+    let resolved = catalogue.resolve(&values, None);
+    p.apply_settings(&resolved);
+    assert!((p.step_height_m - 0.3).abs() < 1e-6);
+    let mut saves = Saves::new(MemorySaveStorage::new());
+    assert_eq!(saves.autosave_interval_secs, 300.0);
+    saves.apply_settings(&resolved);
+    assert_eq!(saves.autosave_interval_secs, 120.0);
+
+    let mut cvars = mer_reflect::CVarRegistry::new();
+    cvars
+        .set("gameplay.move.climb_speed", "f64", &2.5f64)
+        .unwrap();
+    cvars.set("gameplay.move.ladder_tag", "i64", &4i64).unwrap();
+    cvars.set("gameplay.move.radius", "f64", &-1.0f64).unwrap();
+    let mut p = MovementParams::default();
+    // A bad value refuses the whole batch.
+    assert!(p.apply_cvars(&cvars).is_empty());
+    assert_eq!(p, MovementParams::default());
+    cvars.set("gameplay.move.radius", "f64", &0.4f64).unwrap();
+    let mut changed = p.apply_cvars(&cvars);
+    changed.sort();
+    assert_eq!(changed, vec!["climb_speed", "ladder_tag", "radius"]);
+    assert_eq!(p.climb_speed, 2.5);
+    assert_eq!(p.ladder_tag, 4);
+    assert_eq!(p.radius, 0.4);
+}
+
+#[test]
+fn camera_sits_behind_the_shoulder_with_no_lag() {
+    let (mut h, course) =
+        TraversalHarness::on_course(0, MovementParams::default(), |c| c.vault).unwrap();
+    let controller = h.controller;
+    h.world.insert(controller, CameraRig::default()).unwrap();
+    // Yaw 0 looks down -Z, so the camera is at +Z and +X (right shoulder).
+    h.run(&Script::new().hold(5, MoveIntent::idle_at(0.0)));
+    let view = *h.world.get::<CameraView>(controller).unwrap();
+    let rel = view.position.relative_to(h.position());
+    assert!((rel.x - 0.55).abs() < 1e-4, "{rel:?}");
+    assert!((rel.y - 1.6).abs() < 1e-4, "{rel:?}");
+    assert!((rel.z - 3.2).abs() < 1e-4, "{rel:?}");
+    assert_eq!(view.mode, CameraMode::ThirdPerson);
+    // No rotational lag: the view turns on the same tick as the input.
+    h.step(MoveIntent::idle_at(1.0));
+    let view = *h.world.get::<CameraView>(controller).unwrap();
+    let want = Quat::from_axis_angle(Vec3::UP, 1.0);
+    assert!((view.rotation.y - want.y).abs() < 1e-6 && (view.rotation.w - want.w).abs() < 1e-6);
+    // First person sits at the eye.
+    h.world
+        .insert(controller, CameraRig::first_person())
+        .unwrap();
+    h.step(MoveIntent::idle_at(0.0));
+    let view = *h.world.get::<CameraView>(controller).unwrap();
+    let rel = view.position.relative_to(h.position());
+    assert!(rel.x.abs() < 1e-5 && (rel.y - 1.65).abs() < 1e-5 && rel.z.abs() < 1e-5);
+    let _ = course;
+}
+
+#[test]
+fn camera_is_pulled_in_front_of_walls() {
+    let (mut h, _) = TraversalHarness::on_course(0, MovementParams::default(), |c| {
+        harness::wp(8.5, 0.0, c.tall_wall.0.z)
+    })
+    .unwrap();
+    let controller = h.controller;
+    h.world.insert(controller, CameraRig::default()).unwrap();
+    // Facing -X puts the camera's back direction into the wall at x = 10.
+    let face_minus_x = std::f32::consts::FRAC_PI_2;
+    h.run(&Script::new().hold(3, MoveIntent::idle_at(face_minus_x)));
+    let view = *h.world.get::<CameraView>(controller).unwrap();
+    assert!(view.position.0.x < 10.0 - 0.19, "{:?}", view.position);
+    assert!(view.position.0.x > h.position().0.x + 0.5);
+}
+
+#[test]
+fn camera_params_validate() {
+    assert!(CameraParams::default().validate().is_ok());
+    let bad = CameraParams {
+        fov_deg: 0.0,
+        ..CameraParams::default()
+    };
+    assert!(bad.validate().is_err());
+}
+
+#[test]
+fn intent_comes_from_input_actions() {
+    use mer_input::*;
+    use mer_platform::{InputEvent, KeyCode, Modifiers};
+    let b = IntentBindings::default();
+    let button = |id, name| InputAction {
+        id,
+        name,
+        kind: ActionValueKind::Button,
+    };
+    let mut map = ActionMap::new(&[
+        button(b.forward, "move_forward"),
+        button(b.left, "move_left"),
+        button(b.jump, "jump"),
+    ]);
+    let bind = |action, key| Binding {
+        action,
+        control: Control::Key(key),
+        trigger: Trigger::Down,
+    };
+    map.push_context(InputContext {
+        name: "walk",
+        priority: 0,
+        bindings: vec![
+            bind(b.forward, KeyCode::W),
+            bind(b.left, KeyCode::A),
+            bind(b.jump, KeyCode::Space),
+        ],
+    });
+    let mods = Modifiers {
+        ctrl: false,
+        shift: false,
+        alt: false,
+    };
+    let slot = PlayerSlot(0);
+    map.sample(
+        slot,
+        &[
+            InputEvent::KeyDown {
+                key: KeyCode::W,
+                mods,
+            },
+            InputEvent::KeyDown {
+                key: KeyCode::Space,
+                mods,
+            },
+        ],
+        1.0 / 60.0,
+    );
+    let intent = intent_from_actions(&map, slot, &b, 0.5, -0.1);
+    assert_eq!(intent.move_axis, mer_math::Vec2::new(0.0, 1.0));
+    assert!(intent.jump && !intent.crouch && !intent.sprint);
+    assert_eq!((intent.look_yaw, intent.look_pitch), (0.5, -0.1));
+    map.sample(
+        slot,
+        &[InputEvent::KeyDown {
+            key: KeyCode::A,
+            mods,
+        }],
+        1.0 / 60.0,
+    );
+    let intent = intent_from_actions(&map, slot, &b, 0.0, 0.0);
+    let len = intent.move_axis.length();
+    assert!((len - 1.0).abs() < 1e-6, "diagonal is clamped to 1");
+    assert!(intent.move_axis.x < 0.0 && intent.move_axis.y > 0.0);
+}
+
+#[test]
+fn plugin_needs_physics_first() {
+    let mut world = World::new(mer_ecs::WorldDesc::default());
+    assert_eq!(
+        GameplayPlugin::default().install(&mut world),
+        Err(GameplayError::PhysicsMissing)
+    );
+}
