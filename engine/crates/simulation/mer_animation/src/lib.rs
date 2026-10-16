@@ -1,8 +1,65 @@
-//! Clips, a blend, a state machine, and a foot reach clamp.
-//! Motion matching and authored performances are still to do.
+//! Animation v1: skeletons, clips, graphs, root motion, foot IK and the skinning palette.
+//!
+//! - [`Skeleton`] comes from the asset pipeline's imported skin ([`Skeleton::from_ir`],
+//!   [`Skeleton::from_scene`]): names, parents, rest pose, inverse binds.
+//! - [`AnimClip`] maps an imported clip ([`AnimClip::from_ir`], glTF step, linear and cubic
+//!   keys) or the pipeline's compressed clip ([`AnimClip::from_compressed`]) onto a skeleton
+//!   and samples per-joint TRS into a [`Pose`] without allocating.
+//! - [`AnimGraph`] is the `.magraph` RON asset: parameters, clip nodes, 1D and 2D blend
+//!   spaces, lerp, additive and layered blends, and state machines with conditions and timed
+//!   crossfades. [`AnimGraph::bind`] resolves it against a skeleton and clips;
+//!   [`AnimGraphInstance::evaluate`] advances it one fixed tick, a pure function of the graph,
+//!   parameters, phases and `dt`, and emits [`AnimNotify`]s and a [`RootMotionDelta`].
+//! - The capsule is authoritative. In-place clips follow it (speed-synced playback); clips
+//!   marked `root_motion` hold their root joint in place and hand the motion to gameplay as a
+//!   [`RootMotionDelta`], which gameplay applies inside its movement step.
+//! - [`TwoBoneIk`] and [`FootIk`] plant feet on ground hits gathered from physics before the
+//!   solve, lowering the pelvis when one foot is lower.
+//! - [`Pose::write_palette`] fills the [`SkinningPalette`]: `[Mat3x4]`, world times inverse
+//!   bind, camera-relative, current and previous. It is the only skinning output.
+//! - [`AnimationPlugin`] runs `anim.evaluate` after physics on the fixed tick and
+//!   `anim.palette` in extract.
+//!
+//! The scalar [`Clip`], [`blend`], [`AnimMachine`] and [`foot_reach`] from phase 1 remain.
 
 #![forbid(unsafe_code)]
 
+mod clip;
+mod ecs;
+mod error;
+pub mod fixture;
+mod graph;
+mod ik;
+mod instance;
+mod math;
+mod pose;
+mod settings;
+mod skeleton;
+
+pub use clip::{
+    notifies_crossed, AnimClip, AnimNotify, AnimTag, ClipNotify, RootMotionDelta, MAX_CLIP_SECONDS,
+    MAX_LOOPS_PER_TICK,
+};
+pub use ecs::{
+    AnimNotifyEvent, AnimStats, AnimationPlugin, PaletteCamera, ANIM_ACCESS, EVALUATE, PALETTE,
+};
+pub use error::AnimError;
+pub use graph::{
+    AnimGraph, BoundGraph, ClipNode, Condition, GraphNode, NodeDecl, NotifyDecl, NotifyKind,
+    ParamDecl, ParamKind, SpeedSync, StateDecl, StateMachine, TransitionDecl, Weight,
+    GRAPH_VERSION, MAX_BLEND_POINTS, MAX_SYNC_RATE,
+};
+pub use ik::{
+    FootIk, FootIkReport, FootIkSettings, FootProbe, GroundHit, IkCtx, IkGoal, IkSolver, LegChain,
+    TwoBoneIk,
+};
+pub use instance::{AnimGraphInstance, ParamBlock, ParamValue};
+pub use math::Mat3x4;
+pub use pose::{BoneFlag, Placement, Pose, SkinningPalette};
+pub use settings::{AnimConfig, SETTING_KEYS};
+pub use skeleton::{Skeleton, MAX_JOINTS};
+
+/// A scalar keyframe curve with linear sampling (phase 1).
 #[derive(Clone, Debug)]
 pub struct Clip {
     pub times: Vec<f32>,
@@ -28,11 +85,13 @@ impl Clip {
     }
 }
 
+/// `a` toward `b` by `t`, clamped to 0..=1 (phase 1).
 pub fn blend(a: f32, b: f32, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     a + (b - a) * t
 }
 
+/// A state list switched by index (phase 1). Graphs use [`StateMachine`].
 #[derive(Clone, Debug)]
 pub struct AnimMachine {
     pub states: Vec<&'static str>,
@@ -49,6 +108,7 @@ impl AnimMachine {
     }
 }
 
+/// Clamps a 1D reach from `hip` toward `target` to `leg_length` (phase 1). Use [`FootIk`].
 pub fn foot_reach(hip: f32, target: f32, leg_length: f32) -> f32 {
     let delta = target - hip;
     let limit = leg_length.abs();
