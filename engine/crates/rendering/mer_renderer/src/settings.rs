@@ -1,0 +1,102 @@
+//! The renderer's settings, read by key from the game's resolved values.
+
+use mer_reflect::settings::{Resolved, SettingValue};
+
+use crate::deferred::DebugView;
+use crate::renderer::PipelineKind;
+
+pub const PIPELINE: &str = "r.pipeline";
+pub const MAX_INSTANCES: &str = "r.max_instances";
+pub const TRANSIENT_HEAP_MB: &str = "r.graph.transient_heap_mb";
+pub const ALIAS_TRANSIENTS: &str = "r.graph.alias_transients";
+pub const VALIDATE_GRAPH: &str = "r.graph.validate";
+pub const DEBUG_VIEW: &str = "r.debug_view";
+
+/// Renderer settings. Missing or malformed values keep the defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RendererSettings {
+    /// `r.pipeline`. `visbuffer` and `forward3d` are not built and fall back to `deferred`.
+    pub pipeline: PipelineKind,
+    /// `r.max_instances`: the GPU scene refuses spawns past this.
+    pub max_instances: u32,
+    /// `r.graph.transient_heap_mb`: a frame whose transients need more fails to compile.
+    pub transient_heap_mb: u32,
+    /// `r.graph.alias_transients`.
+    pub alias_transients: bool,
+    /// `r.graph.validate`: hazard checks at compile.
+    pub validate_graph: bool,
+    /// `r.debug_view`.
+    pub debug_view: DebugView,
+}
+
+impl Default for RendererSettings {
+    fn default() -> Self {
+        Self {
+            pipeline: PipelineKind::Deferred,
+            max_instances: 16_000_000,
+            transient_heap_mb: 1200,
+            alias_transients: true,
+            validate_graph: false,
+            debug_view: DebugView::None,
+        }
+    }
+}
+
+impl RendererSettings {
+    /// Reads every key through `lookup`.
+    pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<SettingValue>) -> Self {
+        let mut s = Self::default();
+        if let Some(kind) = lookup(PIPELINE).and_then(|v| v.as_str().map(PipelineKind::parse)) {
+            s.pipeline = kind;
+        }
+        if let Some(n) = lookup(MAX_INSTANCES).and_then(|v| v.as_f64()) {
+            s.max_instances = n.clamp(1.0, u32::MAX as f64) as u32;
+        }
+        if let Some(mb) = lookup(TRANSIENT_HEAP_MB).and_then(|v| v.as_f64()) {
+            s.transient_heap_mb = mb.clamp(1.0, u32::MAX as f64) as u32;
+        }
+        if let Some(on) = lookup(ALIAS_TRANSIENTS).and_then(|v| v.as_bool()) {
+            s.alias_transients = on;
+        }
+        if let Some(on) = lookup(VALIDATE_GRAPH).and_then(|v| v.as_bool()) {
+            s.validate_graph = on;
+        }
+        if let Some(view) =
+            lookup(DEBUG_VIEW).and_then(|v| v.as_str().and_then(DebugView::from_key))
+        {
+            s.debug_view = view;
+        }
+        s
+    }
+
+    pub fn from_resolved(resolved: &Resolved) -> Self {
+        Self::from_lookup(&|key| resolved.get(key).cloned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_keys_and_keeps_defaults() {
+        let lookup = |key: &str| match key {
+            "r.pipeline" => Some(SettingValue::Text("forward2d".into())),
+            "r.max_instances" => Some(SettingValue::Int(5000)),
+            "r.graph.transient_heap_mb" => Some(SettingValue::Int(64)),
+            "r.debug_view" => Some(SettingValue::Text("normals".into())),
+            "r.graph.alias_transients" => Some(SettingValue::Text("bad".into())),
+            _ => None,
+        };
+        let s = RendererSettings::from_lookup(&lookup);
+        assert_eq!(s.pipeline, PipelineKind::Forward2d);
+        assert_eq!(s.max_instances, 5000);
+        assert_eq!(s.transient_heap_mb, 64);
+        assert_eq!(s.debug_view, DebugView::Normals);
+        assert!(s.alias_transients);
+        let s = RendererSettings::from_lookup(&|k: &str| {
+            (k == "r.pipeline").then(|| SettingValue::Text("visbuffer".into()))
+        });
+        assert_eq!(s.pipeline, PipelineKind::Deferred);
+    }
+}

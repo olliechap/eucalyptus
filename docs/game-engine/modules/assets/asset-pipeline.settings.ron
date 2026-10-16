@@ -28,6 +28,7 @@
             unit: "steps",
             scope: Project,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -55,6 +56,7 @@
             unit: "ms",
             scope: Project,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -79,6 +81,7 @@
             unit: "GB",
             scope: Project,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

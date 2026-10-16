@@ -1,0 +1,1789 @@
+//! Instance, adapters and the device: resource creation, uploads, readback and frame pacing.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Duration;
+
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+
+use crate::binding::{
+    BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindingResource, BindingType,
+    TextureView,
+};
+use crate::caps::{AdapterId, AdapterInfo, BackendKind, DeviceCaps, DeviceType};
+use crate::command::{CommandEncoder, TextureRegion};
+use crate::handle::{handle_type, Pool, RawHandle};
+use crate::pipeline::PipelineCache;
+use crate::query::{TimestampEntry, TimestampPool};
+use crate::queue::{Fence, Queue, QueueKind, Timeline};
+use crate::types::{
+    AddressMode, BufferDesc, BufferUsage, FilterMode, Format, FormatClass, MemoryLocation,
+    SamplerDesc, TextureAspect, TextureDesc, TextureDimension, TextureUsage, TextureViewDesc,
+    ViewDimension,
+};
+use crate::validation::{ErrorLog, RhiValidationError, ValidationKind};
+use crate::RhiError;
+
+handle_type!(
+    /// A GPU buffer.
+    Buffer
+);
+handle_type!(
+    /// A GPU texture.
+    Texture
+);
+handle_type!(
+    /// A texture sampler.
+    Sampler
+);
+
+/// Which native API the instance should use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum BackendPreference {
+    /// The platform's primary APIs (Vulkan, D3D12, Metal).
+    #[default]
+    Auto,
+    Vulkan,
+    Dx12,
+    Metal,
+    Gl,
+}
+
+impl BackendPreference {
+    fn backends(self) -> wgpu::Backends {
+        match self {
+            BackendPreference::Auto => wgpu::Backends::all(),
+            BackendPreference::Vulkan => wgpu::Backends::VULKAN,
+            BackendPreference::Dx12 => wgpu::Backends::DX12,
+            BackendPreference::Metal => wgpu::Backends::METAL,
+            BackendPreference::Gl => wgpu::Backends::GL,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct InstanceDesc {
+    pub backend: BackendPreference,
+    /// Turns on the native API's validation layer when it is installed.
+    pub api_validation: bool,
+}
+
+/// Settings for a new device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceDesc {
+    pub label: String,
+    /// Frames the CPU may record ahead of the GPU (1 to 3).
+    pub max_frames_in_flight: u8,
+}
+
+impl Default for DeviceDesc {
+    fn default() -> Self {
+        Self {
+            label: "mer_rhi".into(),
+            max_frames_in_flight: 2,
+        }
+    }
+}
+
+const LAVAPIPE_ICD: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";
+
+/// The backend instance and the adapters it found.
+pub struct Instance {
+    raw: wgpu::Instance,
+    adapters: Vec<wgpu::Adapter>,
+}
+
+impl Instance {
+    /// Creates the instance and lists adapters. When none are found and the lavapipe software
+    /// Vulkan driver is installed, it points the Vulkan loader at it once and tries again.
+    pub fn new(desc: &InstanceDesc) -> Result<Instance, RhiError> {
+        let make = || {
+            let mut raw_desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            raw_desc.backends = desc.backend.backends();
+            if desc.api_validation {
+                raw_desc.flags |= wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::DEBUG;
+            }
+            let raw = wgpu::Instance::new(raw_desc);
+            let adapters = pollster::block_on(raw.enumerate_adapters(desc.backend.backends()));
+            (raw, adapters)
+        };
+        let (mut raw, mut adapters) = make();
+        if adapters.is_empty() && software_fallback() {
+            (raw, adapters) = make();
+        }
+        Ok(Instance { raw, adapters })
+    }
+
+    /// Every adapter, in the order [`AdapterId`] numbers them.
+    pub fn adapters(&self) -> Vec<AdapterInfo> {
+        self.adapters
+            .iter()
+            .enumerate()
+            .map(|(i, adapter)| AdapterInfo::from_wgpu(AdapterId(i as u32), adapter))
+            .collect()
+    }
+
+    /// The adapter a game would pick: discrete, then integrated, then anything, then software.
+    pub fn best_adapter(&self) -> Option<AdapterId> {
+        let rank = |info: &AdapterInfo| match info.device_type {
+            DeviceType::Discrete => 0,
+            DeviceType::Integrated => 1,
+            DeviceType::Virtual | DeviceType::Other => 2,
+            DeviceType::Cpu => 3,
+        };
+        let backend = |info: &AdapterInfo| match info.backend {
+            BackendKind::Vulkan | BackendKind::Dx12 | BackendKind::Metal => 0,
+            _ => 1,
+        };
+        self.adapters()
+            .into_iter()
+            .min_by_key(|info| (rank(info), backend(info), info.id.0))
+            .map(|info| info.id)
+    }
+
+    /// The best adapter that can present to `surface`.
+    pub fn adapter_for_surface(&self, surface: &crate::Surface) -> Option<AdapterId> {
+        let infos = self.adapters();
+        let mut ranked: Vec<_> = infos
+            .iter()
+            .filter(|info| self.adapters[info.id.0 as usize].is_surface_supported(surface.raw()))
+            .collect();
+        ranked.sort_by_key(|info| {
+            (
+                info.device_type == DeviceType::Cpu,
+                info.backend == BackendKind::Gl,
+                info.id.0,
+            )
+        });
+        ranked.first().map(|info| info.id)
+    }
+
+    pub fn create_device(&self, adapter: AdapterId, desc: &DeviceDesc) -> Result<Device, RhiError> {
+        let adapter = self
+            .adapters
+            .get(adapter.0 as usize)
+            .ok_or(RhiError::NoAdapter)?
+            .clone();
+        Device::from_adapter(self.raw.clone(), adapter, desc)
+    }
+
+    /// A surface for a window, to create a [`crate::Swapchain`] on.
+    pub fn create_surface<W>(&self, window: Arc<W>) -> Result<crate::Surface, RhiError>
+    where
+        W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
+    {
+        self.raw
+            .create_surface(window)
+            .map(crate::Surface::new)
+            .map_err(|err| RhiError::Surface(err.to_string()))
+    }
+}
+
+/// Points the Vulkan loader at lavapipe once, when it is installed and nothing else was chosen.
+fn software_fallback() -> bool {
+    static DONE: OnceLock<bool> = OnceLock::new();
+    *DONE.get_or_init(|| {
+        if std::env::var_os("VK_DRIVER_FILES").is_none()
+            && std::env::var_os("VK_ICD_FILENAMES").is_none()
+            && std::path::Path::new(LAVAPIPE_ICD).exists()
+        {
+            std::env::set_var("VK_DRIVER_FILES", LAVAPIPE_ICD);
+            true
+        } else {
+            false
+        }
+    })
+}
+
+/// Optional features the device turns on when the adapter has them.
+fn wanted_features() -> wgpu::Features {
+    wgpu::Features::TIMESTAMP_QUERY
+        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
+        | wgpu::Features::INDIRECT_FIRST_INSTANCE
+        | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
+        | wgpu::Features::IMMEDIATES
+        | wgpu::Features::POLYGON_MODE_LINE
+        | wgpu::Features::TEXTURE_COMPRESSION_BC
+        | wgpu::Features::FLOAT32_FILTERABLE
+        | wgpu::Features::TEXTURE_BINDING_ARRAY
+        | wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY
+        | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+        | wgpu::Features::RG11B10UFLOAT_RENDERABLE
+        | wgpu::Features::CLEAR_TEXTURE
+}
+
+/// Limits for a new device.
+///
+/// `Limits::downlevel_webgl2_defaults` caps `max_texture_dimension_2d` at 2048.
+/// A 2560×1600 window then panics in `Surface::configure`. When the adapter
+/// supports [`wgpu::Limits::default`], request those or the adapter's higher
+/// values. Otherwise request the adapter's own limits.
+pub(crate) fn device_limits(supported: &wgpu::Limits) -> wgpu::Limits {
+    let defaults = wgpu::Limits::default();
+    if defaults.check_limits(supported) {
+        defaults.or_better_values_from(supported)
+    } else {
+        supported.clone()
+    }
+}
+
+// ---------- Resource tables ----------
+
+pub(crate) struct BufferEntry {
+    raw: wgpu::Buffer,
+    desc: BufferDesc,
+}
+
+pub(crate) struct TextureEntry {
+    raw: wgpu::Texture,
+    desc: TextureDesc,
+    view: wgpu::TextureView,
+    /// Owned by a swapchain, not by this device.
+    external: bool,
+}
+
+struct ViewEntry {
+    raw: wgpu::TextureView,
+    texture: Texture,
+}
+
+#[derive(Default)]
+struct Resources {
+    buffers: Pool<BufferEntry>,
+    textures: Pool<TextureEntry>,
+    samplers: Pool<(wgpu::Sampler, SamplerDesc)>,
+    views: Pool<ViewEntry>,
+    bind_groups: Pool<wgpu::BindGroup>,
+    timestamps: Pool<TimestampEntry>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Retired {
+    Buffer(RawHandle),
+    Texture(RawHandle),
+    Sampler(RawHandle),
+    View(RawHandle),
+    BindGroup(RawHandle),
+    Timestamps(RawHandle),
+}
+
+/// Layouts by handle; identical descriptions share one handle.
+#[derive(Default)]
+pub(crate) struct LayoutStore {
+    layouts: Mutex<Vec<(BindGroupLayoutDesc, wgpu::BindGroupLayout)>>,
+}
+
+impl LayoutStore {
+    pub(crate) fn get(&self, handle: BindGroupLayout) -> Option<wgpu::BindGroupLayout> {
+        let raw = handle.raw();
+        self.layouts
+            .lock()
+            .ok()?
+            .get(raw.index as usize)
+            .filter(|_| raw.generation == 1)
+            .map(|(_, layout)| layout.clone())
+    }
+
+    fn desc(&self, handle: BindGroupLayout) -> Option<BindGroupLayoutDesc> {
+        let raw = handle.raw();
+        self.layouts
+            .lock()
+            .ok()?
+            .get(raw.index as usize)
+            .filter(|_| raw.generation == 1)
+            .map(|(desc, _)| desc.clone())
+    }
+
+    fn len(&self) -> usize {
+        self.layouts.lock().map(|l| l.len()).unwrap_or(0)
+    }
+}
+
+/// GPU memory and object counts, from the device's own tables.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RhiMemoryReport {
+    pub buffers: u32,
+    pub buffer_bytes: u64,
+    pub textures: u32,
+    pub texture_bytes: u64,
+    pub samplers: u32,
+    pub views: u32,
+    pub bind_groups: u32,
+    pub bind_group_layouts: u32,
+    pub pipelines: u32,
+    /// Destroyed resources waiting for the GPU to finish with them.
+    pub pending_destroy: u32,
+}
+
+/// A texture read back to the CPU, rows tightly packed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextureData {
+    pub width: u32,
+    pub height: u32,
+    pub format: Format,
+    pub bytes: Vec<u8>,
+}
+
+impl TextureData {
+    fn texel_bytes(&self) -> usize {
+        self.format.block_bytes() as usize
+    }
+
+    /// Every texel as four floats: unorm formats in 0..1, float formats as stored, unsigned
+    /// integers converted, depth in `x`. Missing channels are 0, alpha 1.
+    pub fn to_f32(&self) -> Option<Vec<[f32; 4]>> {
+        let stride = self.texel_bytes();
+        let channels = self.format.channels() as usize;
+        let class = self.format.class();
+        if matches!(class, FormatClass::Compressed | FormatClass::Packed) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(self.bytes.len() / stride.max(1));
+        for texel in self.bytes.chunks_exact(stride) {
+            let mut value = [0.0, 0.0, 0.0, 1.0];
+            for (c, slot) in value.iter_mut().enumerate().take(channels) {
+                *slot = match class {
+                    FormatClass::Unorm8 => f32::from(texel[c]) / 255.0,
+                    FormatClass::Float16 => crate::types::f16_to_f32(u16::from_le_bytes([
+                        texel[c * 2],
+                        texel[c * 2 + 1],
+                    ])),
+                    FormatClass::Float32 | FormatClass::Depth => {
+                        if self.format == Format::Depth16Unorm {
+                            f32::from(u16::from_le_bytes([texel[0], texel[1]])) / 65535.0
+                        } else {
+                            f32::from_le_bytes([
+                                texel[c * 4],
+                                texel[c * 4 + 1],
+                                texel[c * 4 + 2],
+                                texel[c * 4 + 3],
+                            ])
+                        }
+                    }
+                    FormatClass::Uint => {
+                        if self.format == Format::R16Uint {
+                            f32::from(u16::from_le_bytes([texel[0], texel[1]]))
+                        } else {
+                            u32::from_le_bytes([
+                                texel[c * 4],
+                                texel[c * 4 + 1],
+                                texel[c * 4 + 2],
+                                texel[c * 4 + 3],
+                            ]) as f32
+                        }
+                    }
+                    FormatClass::Packed | FormatClass::Compressed => 0.0,
+                };
+            }
+            if matches!(self.format, Format::Bgra8Unorm | Format::Bgra8UnormSrgb) {
+                value.swap(0, 2);
+            }
+            out.push(value);
+        }
+        Some(out)
+    }
+
+    /// Every texel as RGBA bytes. 8-bit formats copy (BGRA swizzles); float formats clamp to
+    /// 0..1 and scale.
+    pub fn to_rgba8(&self) -> Option<Vec<u8>> {
+        if self.format.class() == FormatClass::Unorm8 && self.format.channels() == 4 {
+            let mut out = self.bytes.clone();
+            if matches!(self.format, Format::Bgra8Unorm | Format::Bgra8UnormSrgb) {
+                for texel in out.as_chunks_mut::<4>().0 {
+                    texel.swap(0, 2);
+                }
+            }
+            return Some(out);
+        }
+        let floats = self.to_f32()?;
+        Some(
+            floats
+                .iter()
+                .flat_map(|t| t.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8))
+                .collect(),
+        )
+    }
+
+    /// Unsigned-integer texels, `channels()` values each.
+    pub fn to_u32(&self) -> Option<Vec<u32>> {
+        if self.format.class() != FormatClass::Uint || self.format == Format::R16Uint {
+            return None;
+        }
+        Some(
+            self.bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| u32::from_le_bytes(*b))
+                .collect(),
+        )
+    }
+
+    /// The texel at `(x, y)` as four floats.
+    pub fn texel(&self, x: u32, y: u32) -> Option<[f32; 4]> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let stride = self.texel_bytes();
+        let start = (y as usize * self.width as usize + x as usize) * stride;
+        let single = TextureData {
+            width: 1,
+            height: 1,
+            format: self.format,
+            bytes: self.bytes.get(start..start + stride)?.to_vec(),
+        };
+        single.to_f32().and_then(|v| v.first().copied())
+    }
+}
+
+/// A buffer copy the GPU fills later; take it with [`Readback::try_take`].
+pub struct Readback {
+    staging: wgpu::Buffer,
+    size: u64,
+    serial: u64,
+    state: Arc<Mutex<Option<Result<(), String>>>>,
+    done: bool,
+}
+
+impl Readback {
+    /// The bytes, once the GPU has finished; `None` while it has not. Call
+    /// [`Device::poll`] (or [`Device::end_frame`]) between tries.
+    pub fn try_take(&mut self) -> Option<Result<Vec<u8>, RhiError>> {
+        if self.done {
+            return None;
+        }
+        let state = self.state.lock().ok()?.take()?;
+        self.done = true;
+        Some(match state {
+            Ok(()) => {
+                let bytes = match self.staging.slice(..self.size).get_mapped_range() {
+                    Ok(view) => Ok(view.to_vec()),
+                    Err(err) => Err(RhiError::Readback(err.to_string())),
+                };
+                self.staging.unmap();
+                bytes
+            }
+            Err(err) => Err(RhiError::Readback(err)),
+        })
+    }
+
+    /// The timeline serial the copy was submitted with.
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
+
+    /// Blocks until the bytes are ready.
+    pub fn wait(mut self, device: &Device) -> Result<Vec<u8>, RhiError> {
+        device.shared.timeline.wait(self.serial, None)?;
+        for _ in 0..1000 {
+            device.poll();
+            if let Some(result) = self.try_take() {
+                return result;
+            }
+            std::thread::yield_now();
+        }
+        Err(RhiError::Timeout)
+    }
+}
+
+pub(crate) struct Shared {
+    label: String,
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    info: AdapterInfo,
+    caps: DeviceCaps,
+    resources: RwLock<Resources>,
+    layouts: Arc<LayoutStore>,
+    pipelines: PipelineCache,
+    timeline: Arc<Timeline>,
+    errors: Arc<ErrorLog>,
+    retired: Mutex<Vec<(u64, Retired)>>,
+    frame_serials: Mutex<VecDeque<u64>>,
+    max_frames_in_flight: AtomicU32,
+    lost: Arc<AtomicBool>,
+    validate: AtomicBool,
+    /// Kept so surfaces made from it stay valid for the device's life.
+    _instance: wgpu::Instance,
+}
+
+/// The GPU device. Cheap to clone (`Arc` inside); every method is thread-safe.
+#[derive(Clone)]
+pub struct Device {
+    pub(crate) shared: Arc<Shared>,
+}
+
+impl Device {
+    /// A device without a window on the best adapter (lavapipe when nothing else is there).
+    pub fn headless() -> Result<Device, RhiError> {
+        Self::headless_with(&DeviceDesc::default())
+    }
+
+    pub fn headless_with(desc: &DeviceDesc) -> Result<Device, RhiError> {
+        let instance = Instance::new(&InstanceDesc::default())?;
+        let adapter = instance.best_adapter().ok_or(RhiError::NoAdapter)?;
+        instance.create_device(adapter, desc)
+    }
+
+    pub(crate) fn from_adapter(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        desc: &DeviceDesc,
+    ) -> Result<Device, RhiError> {
+        let features = adapter.features() & wanted_features();
+        let limits = device_limits(&adapter.limits());
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some(&desc.label),
+            required_features: features,
+            required_limits: limits,
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        }))
+        .map_err(|err| RhiError::Device(err.to_string()))?;
+        let errors = Arc::new(ErrorLog::default());
+        let sink = Arc::clone(&errors);
+        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+            let kind = match error {
+                wgpu::Error::OutOfMemory { .. } => ValidationKind::Backend,
+                _ => ValidationKind::Backend,
+            };
+            sink.report(kind, error.to_string());
+        }));
+        let lost = Arc::new(AtomicBool::new(false));
+        let lost_flag = Arc::clone(&lost);
+        let lost_sink = Arc::clone(&errors);
+        device.set_device_lost_callback(move |reason, message| {
+            if reason != wgpu::DeviceLostReason::Destroyed {
+                lost_flag.store(true, Ordering::Release);
+                lost_sink.report(ValidationKind::Backend, format!("device lost: {message}"));
+            }
+        });
+        let mut info = AdapterInfo::from_wgpu(AdapterId(0), &adapter);
+        let caps = DeviceCaps::from_wgpu(
+            device.features(),
+            &device.limits(),
+            &adapter.get_downlevel_capabilities(),
+            queue.get_timestamp_period(),
+        );
+        info.caps = caps.clone();
+        let layouts = Arc::new(LayoutStore::default());
+        let pipelines =
+            PipelineCache::new(device.clone(), Arc::clone(&layouts), Arc::clone(&errors));
+        let timeline = Arc::new(Timeline::new(
+            device.clone(),
+            queue.clone(),
+            Arc::clone(&errors),
+        ));
+        Ok(Device {
+            shared: Arc::new(Shared {
+                label: desc.label.clone(),
+                adapter,
+                device,
+                queue,
+                info,
+                caps,
+                resources: RwLock::new(Resources::default()),
+                layouts,
+                pipelines,
+                timeline,
+                errors,
+                retired: Mutex::new(Vec::new()),
+                frame_serials: Mutex::new(VecDeque::new()),
+                max_frames_in_flight: AtomicU32::new(u32::from(
+                    desc.max_frames_in_flight.clamp(1, 3),
+                )),
+                lost,
+                validate: AtomicBool::new(true),
+                _instance: instance,
+            }),
+        })
+    }
+
+    pub fn label(&self) -> &str {
+        &self.shared.label
+    }
+
+    pub fn info(&self) -> &AdapterInfo {
+        &self.shared.info
+    }
+
+    pub fn caps(&self) -> &DeviceCaps {
+        &self.shared.caps
+    }
+
+    /// True once the driver reported the device lost.
+    pub fn is_lost(&self) -> bool {
+        self.shared.lost.load(Ordering::Acquire)
+    }
+
+    pub fn queue(&self, kind: QueueKind) -> Queue {
+        Queue::new(
+            kind,
+            Arc::clone(&self.shared.timeline),
+            Arc::clone(&self.shared.errors),
+        )
+    }
+
+    pub fn encoder(&self, queue: QueueKind) -> CommandEncoder {
+        CommandEncoder::new(self.clone(), queue, "mer_rhi.encoder")
+    }
+
+    pub fn encoder_labeled(&self, queue: QueueKind, label: &str) -> CommandEncoder {
+        CommandEncoder::new(self.clone(), queue, label)
+    }
+
+    /// Records with `record` and submits on the graphics queue. Returns the timeline serial.
+    pub fn submit_with(&self, label: &str, record: impl FnOnce(&mut CommandEncoder)) -> u64 {
+        let mut encoder = self.encoder_labeled(QueueKind::Graphics, label);
+        record(&mut encoder);
+        let list = encoder.finish();
+        self.shared.timeline.submit_raw(vec![list.raw])
+    }
+
+    pub fn pipeline_cache(&self) -> &PipelineCache {
+        &self.shared.pipelines
+    }
+
+    pub fn create_fence(&self, initial: u64) -> Result<Fence, RhiError> {
+        Ok(Fence::new(initial, Arc::clone(&self.shared.timeline)))
+    }
+
+    /// Serial of the newest submit on the device timeline.
+    pub fn submitted_serial(&self) -> u64 {
+        self.shared.timeline.submitted()
+    }
+
+    /// Newest serial the GPU has finished.
+    pub fn completed_serial(&self) -> u64 {
+        self.shared.timeline.completed()
+    }
+
+    /// Turns the engine's recording checks (`rhi.validate`) on or off. Handle checks stay on.
+    pub fn set_validation(&self, on: bool) {
+        self.shared.validate.store(on, Ordering::Relaxed);
+    }
+
+    pub fn validation_enabled(&self) -> bool {
+        self.shared.validate.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn shared_timeline(&self) -> &Arc<Timeline> {
+        &self.shared.timeline
+    }
+
+    pub(crate) fn raw(&self) -> &wgpu::Device {
+        &self.shared.device
+    }
+
+    pub(crate) fn raw_queue(&self) -> &wgpu::Queue {
+        &self.shared.queue
+    }
+
+    pub(crate) fn raw_adapter(&self) -> &wgpu::Adapter {
+        &self.shared.adapter
+    }
+
+    pub(crate) fn report(&self, kind: ValidationKind, message: impl Into<String>) {
+        self.shared.errors.report(kind, message);
+    }
+
+    /// Validation errors since the last call, oldest first (at most 256 are kept).
+    pub fn take_validation_errors(&self) -> Vec<RhiValidationError> {
+        self.shared.errors.take()
+    }
+
+    /// Validation errors since the device was created.
+    pub fn validation_error_count(&self) -> u64 {
+        self.shared.errors.total()
+    }
+
+    fn scoped<T>(&self, create: impl FnOnce() -> T) -> Result<T, RhiError> {
+        let scope = self
+            .shared
+            .device
+            .push_error_scope(wgpu::ErrorFilter::Validation);
+        let oom = self
+            .shared
+            .device
+            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let value = create();
+        let oom = pollster::block_on(oom.pop());
+        let error = pollster::block_on(scope.pop());
+        if oom.is_some() {
+            return Err(RhiError::OutOfMemory {
+                heap: crate::HeapClass::DeviceLocal,
+                bytes: 0,
+            });
+        }
+        match error {
+            Some(error) => Err(RhiError::Validation(RhiValidationError::new(
+                ValidationKind::Backend,
+                error.to_string(),
+            ))),
+            None => Ok(value),
+        }
+    }
+
+    fn resources(&self) -> std::sync::RwLockReadGuard<'_, Resources> {
+        self.shared
+            .resources
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn resources_mut(&self) -> std::sync::RwLockWriteGuard<'_, Resources> {
+        self.shared
+            .resources
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    // ---------- Buffers ----------
+
+    pub fn create_buffer(&self, desc: &BufferDesc) -> Result<Buffer, RhiError> {
+        let mut usage = desc.usage;
+        match desc.memory {
+            MemoryLocation::Readback => {
+                if usage.bits() & !BufferUsage::COPY_DST.bits() != 0 {
+                    return Err(RhiError::Validation(RhiValidationError::new(
+                        ValidationKind::Unsupported,
+                        format!("readback buffer {} may only be a copy target", desc.label),
+                    )));
+                }
+                usage = BufferUsage::COPY_DST;
+            }
+            _ => usage |= BufferUsage::COPY_DST,
+        }
+        let mut raw_usage = usage.to_wgpu();
+        if desc.memory == MemoryLocation::Readback {
+            raw_usage |= wgpu::BufferUsages::MAP_READ;
+        }
+        let size = desc.size.max(4).div_ceil(4) * 4;
+        if size > self.shared.caps.max_buffer_size {
+            return Err(RhiError::OutOfMemory {
+                heap: crate::HeapClass::DeviceLocal,
+                bytes: size,
+            });
+        }
+        let raw = self.scoped(|| {
+            self.shared.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(&desc.label),
+                size,
+                usage: raw_usage,
+                mapped_at_creation: false,
+            })
+        })?;
+        let mut stored = desc.clone();
+        stored.usage = usage;
+        stored.size = size;
+        let handle = self
+            .resources_mut()
+            .buffers
+            .insert(BufferEntry { raw, desc: stored });
+        Ok(Buffer(handle))
+    }
+
+    /// A buffer filled with `data`.
+    pub fn create_buffer_init(&self, desc: &BufferDesc, data: &[u8]) -> Result<Buffer, RhiError> {
+        let mut desc = desc.clone();
+        desc.size = desc.size.max(data.len() as u64);
+        let buffer = self.create_buffer(&desc)?;
+        self.write_buffer(buffer, 0, data)?;
+        Ok(buffer)
+    }
+
+    /// Queues an upload that lands before the next submit. Short writes are padded to 4 bytes
+    /// when the buffer has room.
+    pub fn write_buffer(&self, buffer: Buffer, offset: u64, data: &[u8]) -> Result<(), RhiError> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let raw = self
+            .buffer_raw(buffer)
+            .ok_or(RhiError::InvalidHandle(buffer.raw()))?;
+        let size = raw.size();
+        if !offset.is_multiple_of(4) {
+            return Err(validation(format!(
+                "write_buffer offset {offset} is not a multiple of 4"
+            )));
+        }
+        let padded = (data.len() as u64).div_ceil(4) * 4;
+        if offset + padded > size {
+            return Err(validation(format!(
+                "write_buffer of {} bytes at {offset} overruns a {size}-byte buffer",
+                data.len()
+            )));
+        }
+        if padded == data.len() as u64 {
+            self.shared.queue.write_buffer(&raw, offset, data);
+        } else {
+            let mut bytes = data.to_vec();
+            bytes.resize(padded as usize, 0);
+            self.shared.queue.write_buffer(&raw, offset, &bytes);
+        }
+        Ok(())
+    }
+
+    /// Destroys the buffer once the GPU has finished the work submitted so far.
+    pub fn destroy_buffer(&self, buffer: Buffer) {
+        if self.resources_mut().buffers.retire(buffer.raw()) {
+            self.retire(Retired::Buffer(buffer.raw()));
+        } else {
+            self.report(
+                ValidationKind::InvalidHandle,
+                format!("destroy_buffer on stale handle {buffer:?}"),
+            );
+        }
+    }
+
+    pub fn buffer_desc(&self, buffer: Buffer) -> Option<BufferDesc> {
+        self.resources()
+            .buffers
+            .get(buffer.raw())
+            .map(|e| e.desc.clone())
+    }
+
+    pub(crate) fn buffer_raw(&self, buffer: Buffer) -> Option<wgpu::Buffer> {
+        self.resources()
+            .buffers
+            .get(buffer.raw())
+            .map(|e| e.raw.clone())
+    }
+
+    // ---------- Textures ----------
+
+    pub fn create_texture(&self, desc: &TextureDesc) -> Result<Texture, RhiError> {
+        let [w, h, d] = desc.extent;
+        if w == 0 || h == 0 || d == 0 {
+            return Err(validation(format!(
+                "texture {} has a zero extent",
+                desc.label
+            )));
+        }
+        let max_dim = self.shared.caps.max_texture_dimension_2d;
+        if w > max_dim || h > max_dim {
+            return Err(validation(format!(
+                "texture {} is {w}x{h}; this adapter allows {max_dim}",
+                desc.label
+            )));
+        }
+        if desc.usage.is_empty() {
+            return Err(validation(format!("texture {} has no usage", desc.label)));
+        }
+        if desc.mip_levels > TextureDesc::full_mip_count(w, h) {
+            return Err(validation(format!(
+                "texture {} asks for {} mips; {w}x{h} has {}",
+                desc.label,
+                desc.mip_levels,
+                TextureDesc::full_mip_count(w, h)
+            )));
+        }
+        if desc.format.is_compressed() && !self.shared.caps.texture_compression_bc {
+            return Err(RhiError::Unsupported("BC texture compression"));
+        }
+        let layers = u32::from(desc.array_layers.max(1));
+        let (dimension, depth) = match desc.dimension {
+            TextureDimension::D1 => (wgpu::TextureDimension::D1, 1),
+            TextureDimension::D2 => (wgpu::TextureDimension::D2, layers),
+            TextureDimension::Cube => (wgpu::TextureDimension::D2, layers.max(6)),
+            TextureDimension::D3 => (wgpu::TextureDimension::D3, d),
+        };
+        let raw = self.scoped(|| {
+            self.shared.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(&desc.label),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: depth,
+                },
+                mip_level_count: u32::from(desc.mip_levels.max(1)),
+                sample_count: u32::from(desc.samples.max(1)),
+                dimension,
+                format: desc.format.to_wgpu(),
+                usage: desc.usage.to_wgpu(),
+                view_formats: &[],
+            })
+        })?;
+        let view = raw.create_view(&wgpu::TextureViewDescriptor {
+            label: Some(&desc.label),
+            dimension: Some(default_view_dimension(desc).to_wgpu()),
+            ..Default::default()
+        });
+        let handle = self.resources_mut().textures.insert(TextureEntry {
+            raw,
+            desc: desc.clone(),
+            view,
+            external: false,
+        });
+        Ok(Texture(handle))
+    }
+
+    /// Uploads texels into one mip region. `data` rows are tightly packed unless
+    /// `bytes_per_row` says otherwise.
+    pub fn write_texture(
+        &self,
+        texture: Texture,
+        region: &TextureRegion,
+        data: &[u8],
+        bytes_per_row: Option<u32>,
+    ) -> Result<(), RhiError> {
+        let (raw, desc) = {
+            let resources = self.resources();
+            let entry = resources
+                .textures
+                .get(texture.raw())
+                .ok_or(RhiError::InvalidHandle(texture.raw()))?;
+            (entry.raw.clone(), entry.desc.clone())
+        };
+        let format = desc.format;
+        let (bw, bh) = format.block_size();
+        let row = bytes_per_row.unwrap_or(region.extent[0].div_ceil(bw) * format.block_bytes());
+        let rows = region.extent[1].div_ceil(bh);
+        let needed = u64::from(row) * u64::from(rows) * u64::from(region.extent[2].max(1));
+        if (data.len() as u64) < needed {
+            return Err(validation(format!(
+                "write_texture into {} needs {needed} bytes, got {}",
+                desc.label,
+                data.len()
+            )));
+        }
+        if region.mip >= u32::from(desc.mip_levels.max(1)) {
+            return Err(validation(format!(
+                "{} has no mip {}",
+                desc.label, region.mip
+            )));
+        }
+        self.scoped(|| {
+            self.shared.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &raw,
+                    mip_level: region.mip,
+                    origin: wgpu::Origin3d {
+                        x: region.origin[0],
+                        y: region.origin[1],
+                        z: region.origin[2],
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(rows),
+                },
+                wgpu::Extent3d {
+                    width: region.extent[0],
+                    height: region.extent[1],
+                    depth_or_array_layers: region.extent[2].max(1),
+                },
+            )
+        })
+    }
+
+    /// Destroys the texture once the GPU has finished the work submitted so far.
+    pub fn destroy_texture(&self, texture: Texture) {
+        if self.resources_mut().textures.retire(texture.raw()) {
+            self.retire(Retired::Texture(texture.raw()));
+        } else {
+            self.report(
+                ValidationKind::InvalidHandle,
+                format!("destroy_texture on stale handle {texture:?}"),
+            );
+        }
+    }
+
+    pub fn texture_desc(&self, texture: Texture) -> Option<TextureDesc> {
+        self.resources()
+            .textures
+            .get(texture.raw())
+            .map(|e| e.desc.clone())
+    }
+
+    pub(crate) fn texture_raw(&self, texture: Texture) -> Option<wgpu::Texture> {
+        self.resources()
+            .textures
+            .get(texture.raw())
+            .map(|e| e.raw.clone())
+    }
+
+    /// Adds a texture the device does not own (a swapchain image).
+    pub(crate) fn register_external(&self, raw: wgpu::Texture, desc: TextureDesc) -> Texture {
+        let view = raw.create_view(&wgpu::TextureViewDescriptor::default());
+        Texture(self.resources_mut().textures.insert(TextureEntry {
+            raw,
+            desc,
+            view,
+            external: true,
+        }))
+    }
+
+    /// Forgets an external texture at once; its owner keeps it alive.
+    pub(crate) fn forget_external(&self, texture: Texture) {
+        let mut resources = self.resources_mut();
+        let external = resources
+            .textures
+            .get(texture.raw())
+            .is_some_and(|entry| entry.external);
+        if external && resources.textures.retire(texture.raw()) {
+            resources.textures.free(texture.raw());
+        }
+    }
+
+    pub fn create_texture_view(
+        &self,
+        texture: Texture,
+        desc: &TextureViewDesc,
+    ) -> Result<TextureView, RhiError> {
+        let raw = self.make_view(texture, desc)?;
+        let handle = self
+            .resources_mut()
+            .views
+            .insert(ViewEntry { raw, texture });
+        Ok(TextureView(handle))
+    }
+
+    pub fn destroy_texture_view(&self, view: TextureView) {
+        if self.resources_mut().views.retire(view.raw()) {
+            self.retire(Retired::View(view.raw()));
+        }
+    }
+
+    /// The texture a view was made from.
+    pub fn view_texture(&self, view: TextureView) -> Option<Texture> {
+        self.resources().views.get(view.raw()).map(|e| e.texture)
+    }
+
+    pub(crate) fn view_raw(&self, view: TextureView) -> Option<wgpu::TextureView> {
+        let resources = self.resources();
+        let entry = resources.views.get(view.raw())?;
+        // A view of a destroyed texture is stale too.
+        resources.textures.get(entry.texture.raw())?;
+        Some(entry.raw.clone())
+    }
+
+    pub(crate) fn make_view(
+        &self,
+        texture: Texture,
+        desc: &TextureViewDesc,
+    ) -> Result<wgpu::TextureView, RhiError> {
+        let resources = self.resources();
+        let entry = resources
+            .textures
+            .get(texture.raw())
+            .ok_or(RhiError::InvalidHandle(texture.raw()))?;
+        let mips = u32::from(entry.desc.mip_levels.max(1));
+        if desc.base_mip >= mips || desc.base_mip + desc.mip_count.unwrap_or(1) > mips {
+            return Err(validation(format!(
+                "view of {} mip {} is out of range",
+                entry.desc.label, desc.base_mip
+            )));
+        }
+        let raw = entry.raw.clone();
+        drop(resources);
+        self.scoped(|| {
+            raw.create_view(&wgpu::TextureViewDescriptor {
+                label: None,
+                format: desc.format.map(Format::to_wgpu),
+                dimension: desc.dimension.map(ViewDimension::to_wgpu),
+                usage: None,
+                aspect: match desc.aspect {
+                    TextureAspect::All => wgpu::TextureAspect::All,
+                    TextureAspect::DepthOnly => wgpu::TextureAspect::DepthOnly,
+                    TextureAspect::StencilOnly => wgpu::TextureAspect::StencilOnly,
+                },
+                base_mip_level: desc.base_mip,
+                mip_level_count: desc.mip_count,
+                base_array_layer: desc.base_layer,
+                array_layer_count: desc.layer_count,
+            })
+        })
+    }
+
+    // ---------- Samplers ----------
+
+    pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler, RhiError> {
+        let filter = |mode| match mode {
+            FilterMode::Nearest => wgpu::FilterMode::Nearest,
+            FilterMode::Linear => wgpu::FilterMode::Linear,
+        };
+        let mip_filter = match desc.mip_filter {
+            FilterMode::Nearest => wgpu::MipmapFilterMode::Nearest,
+            FilterMode::Linear => wgpu::MipmapFilterMode::Linear,
+        };
+        let address = match desc.address {
+            AddressMode::ClampToEdge => wgpu::AddressMode::ClampToEdge,
+            AddressMode::Repeat => wgpu::AddressMode::Repeat,
+            AddressMode::MirrorRepeat => wgpu::AddressMode::MirrorRepeat,
+        };
+        let raw = self.scoped(|| {
+            self.shared.device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some(&desc.label),
+                address_mode_u: address,
+                address_mode_v: address,
+                address_mode_w: address,
+                mag_filter: filter(desc.mag_filter),
+                min_filter: filter(desc.min_filter),
+                mipmap_filter: mip_filter,
+                lod_min_clamp: 0.0,
+                lod_max_clamp: 32.0,
+                compare: desc.compare.map(|c| c.to_wgpu()),
+                anisotropy_clamp: desc.anisotropy.max(1),
+                border_color: None,
+            })
+        })?;
+        Ok(Sampler(
+            self.resources_mut().samplers.insert((raw, desc.clone())),
+        ))
+    }
+
+    pub fn destroy_sampler(&self, sampler: Sampler) {
+        if self.resources_mut().samplers.retire(sampler.raw()) {
+            self.retire(Retired::Sampler(sampler.raw()));
+        }
+    }
+
+    // ---------- Bind groups ----------
+
+    /// A layout. Identical descriptions return the same handle.
+    pub fn create_bind_group_layout(
+        &self,
+        desc: &BindGroupLayoutDesc,
+    ) -> Result<BindGroupLayout, RhiError> {
+        let Ok(mut layouts) = self.shared.layouts.layouts.lock() else {
+            return Err(RhiError::Device("layout table poisoned".into()));
+        };
+        let same = |(existing, _): &(BindGroupLayoutDesc, wgpu::BindGroupLayout)| {
+            existing.entries == desc.entries
+        };
+        if let Some(index) = layouts.iter().position(same) {
+            return Ok(BindGroupLayout::from_raw(RawHandle {
+                index: index as u32,
+                generation: 1,
+            }));
+        }
+        for entry in &desc.entries {
+            if entry.count.is_some() && !self.shared.caps.bindless {
+                return Err(RhiError::Unsupported("binding arrays"));
+            }
+        }
+        let entries: Vec<wgpu::BindGroupLayoutEntry> =
+            desc.entries.iter().map(|e| e.to_wgpu()).collect();
+        let raw = self.scoped(|| {
+            self.shared
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some(&desc.label),
+                    entries: &entries,
+                })
+        })?;
+        layouts.push((desc.clone(), raw));
+        Ok(BindGroupLayout::from_raw(RawHandle {
+            index: layouts.len() as u32 - 1,
+            generation: 1,
+        }))
+    }
+
+    pub fn create_bind_group(&self, desc: &BindGroupDesc) -> Result<BindGroup, RhiError> {
+        let raw = self.create_raw_bind_group(desc)?;
+        Ok(BindGroup(self.resources_mut().bind_groups.insert(raw)))
+    }
+
+    pub fn destroy_bind_group(&self, group: BindGroup) {
+        if self.resources_mut().bind_groups.retire(group.raw()) {
+            self.retire(Retired::BindGroup(group.raw()));
+        }
+    }
+
+    pub(crate) fn bind_group_raw(&self, group: BindGroup) -> Option<wgpu::BindGroup> {
+        self.resources().bind_groups.get(group.raw()).cloned()
+    }
+
+    pub(crate) fn create_raw_bind_group(
+        &self,
+        desc: &BindGroupDesc,
+    ) -> Result<wgpu::BindGroup, RhiError> {
+        let layout_desc = self
+            .shared
+            .layouts
+            .desc(desc.layout)
+            .ok_or(RhiError::InvalidHandle(desc.layout.raw()))?;
+        let layout = self
+            .shared
+            .layouts
+            .get(desc.layout)
+            .ok_or(RhiError::InvalidHandle(desc.layout.raw()))?;
+        enum Owned {
+            Buffer(wgpu::Buffer, u64, Option<u64>),
+            View(wgpu::TextureView),
+            Sampler(wgpu::Sampler),
+            Views(Vec<wgpu::TextureView>),
+        }
+        let mut owned = Vec::with_capacity(desc.entries.len());
+        {
+            let resources = self.resources();
+            for entry in &desc.entries {
+                let ty = layout_desc
+                    .entries
+                    .iter()
+                    .find(|e| e.binding == entry.binding)
+                    .map(|e| e.ty)
+                    .ok_or_else(|| {
+                        validation(format!(
+                            "bind group {} sets binding {} that its layout lacks",
+                            desc.label, entry.binding
+                        ))
+                    })?;
+                let texture_view =
+                    |texture: Texture, mip: Option<u32>| -> Result<wgpu::TextureView, RhiError> {
+                        let tex = resources
+                            .textures
+                            .get(texture.raw())
+                            .ok_or(RhiError::InvalidHandle(texture.raw()))?;
+                        let storage = matches!(ty, BindingType::StorageTexture { .. });
+                        let depth_only = tex.desc.format.has_stencil()
+                            && matches!(ty, BindingType::SampledTexture { .. });
+                        if mip.is_none() && !storage && !depth_only {
+                            return Ok(tex.view.clone());
+                        }
+                        let single = storage || mip.is_some();
+                        let mip = mip.unwrap_or(0);
+                        if mip >= u32::from(tex.desc.mip_levels.max(1)) {
+                            return Err(validation(format!(
+                                "bind group {} uses mip {mip} of {}",
+                                desc.label, tex.desc.label
+                            )));
+                        }
+                        Ok(tex.raw.create_view(&wgpu::TextureViewDescriptor {
+                            label: None,
+                            dimension: Some(default_view_dimension(&tex.desc).to_wgpu()),
+                            aspect: if tex.desc.format.is_depth() {
+                                wgpu::TextureAspect::DepthOnly
+                            } else {
+                                wgpu::TextureAspect::All
+                            },
+                            base_mip_level: mip,
+                            mip_level_count: if single { Some(1) } else { None },
+                            ..Default::default()
+                        }))
+                    };
+                owned.push(match &entry.resource {
+                    BindingResource::Buffer {
+                        buffer,
+                        offset,
+                        size,
+                    } => {
+                        let raw = resources
+                            .buffers
+                            .get(buffer.raw())
+                            .ok_or(RhiError::InvalidHandle(buffer.raw()))?;
+                        Owned::Buffer(raw.raw.clone(), *offset, *size)
+                    }
+                    BindingResource::Texture(texture) => Owned::View(texture_view(*texture, None)?),
+                    BindingResource::TextureMip { texture, mip } => {
+                        Owned::View(texture_view(*texture, Some(*mip))?)
+                    }
+                    BindingResource::View(view) => {
+                        let entry = resources
+                            .views
+                            .get(view.raw())
+                            .ok_or(RhiError::InvalidHandle(view.raw()))?;
+                        Owned::View(entry.raw.clone())
+                    }
+                    BindingResource::Sampler(sampler) => {
+                        let entry = resources
+                            .samplers
+                            .get(sampler.raw())
+                            .ok_or(RhiError::InvalidHandle(sampler.raw()))?;
+                        Owned::Sampler(entry.0.clone())
+                    }
+                    BindingResource::TextureArray(textures) => {
+                        let mut views = Vec::with_capacity(textures.len());
+                        for texture in textures {
+                            views.push(texture_view(*texture, None)?);
+                        }
+                        Owned::Views(views)
+                    }
+                });
+            }
+        }
+        let view_refs: Vec<Vec<&wgpu::TextureView>> = owned
+            .iter()
+            .map(|o| match o {
+                Owned::Views(views) => views.iter().collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        let entries: Vec<wgpu::BindGroupEntry> = desc
+            .entries
+            .iter()
+            .zip(owned.iter().zip(&view_refs))
+            .map(|(entry, (owned, refs))| wgpu::BindGroupEntry {
+                binding: entry.binding,
+                resource: match owned {
+                    Owned::Buffer(buffer, offset, size) => {
+                        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer,
+                            offset: *offset,
+                            size: size.and_then(std::num::NonZeroU64::new),
+                        })
+                    }
+                    Owned::View(view) => wgpu::BindingResource::TextureView(view),
+                    Owned::Sampler(sampler) => wgpu::BindingResource::Sampler(sampler),
+                    Owned::Views(_) => wgpu::BindingResource::TextureViewArray(refs),
+                },
+            })
+            .collect();
+        self.scoped(|| {
+            self.shared
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(&desc.label),
+                    layout: &layout,
+                    entries: &entries,
+                })
+        })
+    }
+
+    // ---------- Timestamps ----------
+
+    pub fn create_timestamp_pool(&self, count: u32) -> Result<TimestampPool, RhiError> {
+        if !self.shared.caps.timestamps {
+            return Err(RhiError::Unsupported("timestamp queries"));
+        }
+        let count = count.clamp(1, 4096);
+        let set = self
+            .shared
+            .device
+            .create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("mer_rhi.timestamps"),
+                ty: wgpu::QueryType::Timestamp,
+                count,
+            });
+        let resolve = self.shared.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mer_rhi.timestamps.resolve"),
+            size: u64::from(count) * 8,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        Ok(TimestampPool(self.resources_mut().timestamps.insert(
+            TimestampEntry {
+                set,
+                resolve,
+                count,
+            },
+        )))
+    }
+
+    pub fn destroy_timestamp_pool(&self, pool: TimestampPool) {
+        if self.resources_mut().timestamps.retire(pool.raw()) {
+            self.retire(Retired::Timestamps(pool.raw()));
+        }
+    }
+
+    pub(crate) fn query_set(&self, pool: TimestampPool) -> Option<(wgpu::QuerySet, u32)> {
+        self.resources()
+            .timestamps
+            .get(pool.raw())
+            .map(|e| (e.set.clone(), e.count))
+    }
+
+    pub(crate) fn query_resolve(
+        &self,
+        pool: TimestampPool,
+    ) -> Option<(wgpu::QuerySet, wgpu::Buffer, u32)> {
+        self.resources()
+            .timestamps
+            .get(pool.raw())
+            .map(|e| (e.set.clone(), e.resolve.clone(), e.count))
+    }
+
+    /// Reads resolved timestamps as nanoseconds on the GPU clock. Blocks.
+    pub fn read_timestamps(
+        &self,
+        pool: TimestampPool,
+        first: u32,
+        count: u32,
+    ) -> Result<Vec<f64>, RhiError> {
+        let (_, resolve, size) = self
+            .query_resolve(pool)
+            .ok_or(RhiError::InvalidHandle(pool.raw()))?;
+        if first + count > size || count == 0 {
+            return Err(validation("timestamp range out of the pool".to_string()));
+        }
+        let bytes = self.read_raw_buffer(&resolve, u64::from(first) * 8, u64::from(count) * 8)?;
+        let period = f64::from(self.shared.caps.timestamp_period_ns);
+        Ok(bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| u64::from_le_bytes(*b) as f64 * period)
+            .collect())
+    }
+
+    // ---------- Readback ----------
+
+    /// Copies a buffer range to the CPU. Blocks until the GPU has finished all submitted work.
+    pub fn read_buffer(&self, buffer: Buffer, offset: u64, size: u64) -> Result<Vec<u8>, RhiError> {
+        let raw = self
+            .buffer_raw(buffer)
+            .ok_or(RhiError::InvalidHandle(buffer.raw()))?;
+        self.read_raw_buffer(&raw, offset, size)
+    }
+
+    fn read_raw_buffer(
+        &self,
+        raw: &wgpu::Buffer,
+        offset: u64,
+        size: u64,
+    ) -> Result<Vec<u8>, RhiError> {
+        let readback = self.start_readback(raw, offset, size)?;
+        readback.wait(self)
+    }
+
+    /// Starts copying a buffer range to the CPU without waiting. Take the bytes later with
+    /// [`Readback::try_take`]; the GPU writes them after all work submitted before this call.
+    pub fn read_buffer_async(
+        &self,
+        buffer: Buffer,
+        offset: u64,
+        size: u64,
+    ) -> Result<Readback, RhiError> {
+        let raw = self
+            .buffer_raw(buffer)
+            .ok_or(RhiError::InvalidHandle(buffer.raw()))?;
+        self.start_readback(&raw, offset, size)
+    }
+
+    fn start_readback(
+        &self,
+        raw: &wgpu::Buffer,
+        offset: u64,
+        size: u64,
+    ) -> Result<Readback, RhiError> {
+        if !offset.is_multiple_of(4)
+            || !size.is_multiple_of(4)
+            || size == 0
+            || offset + size > raw.size()
+        {
+            return Err(validation(format!(
+                "readback of {size} bytes at {offset} from a {}-byte buffer (4-byte aligned)",
+                raw.size()
+            )));
+        }
+        if !raw.usage().contains(wgpu::BufferUsages::COPY_SRC) {
+            return Err(validation("readback needs a COPY_SRC buffer".to_string()));
+        }
+        let staging = self.shared.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mer_rhi.readback"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder =
+            self.shared
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("mer_rhi.readback"),
+                });
+        encoder.copy_buffer_to_buffer(raw, offset, &staging, 0, size);
+        let serial = self.shared.timeline.submit_raw(vec![encoder.finish()]);
+        Ok(self.map_staging(staging, size, serial))
+    }
+
+    fn map_staging(&self, staging: wgpu::Buffer, size: u64, serial: u64) -> Readback {
+        let state = Arc::new(Mutex::new(None));
+        let sink = Arc::clone(&state);
+        staging
+            .slice(..size)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                if let Ok(mut slot) = sink.lock() {
+                    *slot = Some(result.map_err(|err| err.to_string()));
+                }
+            });
+        Readback {
+            staging,
+            size,
+            serial,
+            state,
+            done: false,
+        }
+    }
+
+    /// Reads one mip and layer of a texture to the CPU. Blocks.
+    pub fn read_texture(
+        &self,
+        texture: Texture,
+        mip: u32,
+        layer: u32,
+    ) -> Result<TextureData, RhiError> {
+        let (raw, desc) = {
+            let resources = self.resources();
+            let entry = resources
+                .textures
+                .get(texture.raw())
+                .ok_or(RhiError::InvalidHandle(texture.raw()))?;
+            (entry.raw.clone(), entry.desc.clone())
+        };
+        if !desc.usage.contains(TextureUsage::COPY_SRC) {
+            return Err(validation(format!(
+                "{} cannot be read back without COPY_SRC",
+                desc.label
+            )));
+        }
+        if desc.format == Format::Depth24PlusStencil8 {
+            return Err(RhiError::Unsupported("reading back Depth24PlusStencil8"));
+        }
+        if desc.format.is_compressed() {
+            return Err(RhiError::Unsupported("reading back compressed textures"));
+        }
+        if mip >= u32::from(desc.mip_levels.max(1)) {
+            return Err(validation(format!("{} has no mip {mip}", desc.label)));
+        }
+        let [width, height] = desc.mip_extent(mip);
+        let texel = desc.format.block_bytes();
+        let unpadded = width * texel;
+        let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let size = u64::from(padded) * u64::from(height);
+        let staging = self.shared.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mer_rhi.readback.texture"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder =
+            self.shared
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("mer_rhi.readback.texture"),
+                });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &raw,
+                mip_level: mip,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
+                aspect: if desc.format.is_depth() {
+                    wgpu::TextureAspect::DepthOnly
+                } else {
+                    wgpu::TextureAspect::All
+                },
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let serial = self.scoped(|| self.shared.timeline.submit_raw(vec![encoder.finish()]))?;
+        let mapped = self.map_staging(staging, size, serial).wait(self)?;
+        let mut bytes = Vec::with_capacity((unpadded * height) as usize);
+        for row in 0..height {
+            let start = (row * padded) as usize;
+            bytes.extend_from_slice(&mapped[start..start + unpadded as usize]);
+        }
+        Ok(TextureData {
+            width,
+            height,
+            format: desc.format,
+            bytes,
+        })
+    }
+
+    /// Mip 0 of a texture as RGBA bytes.
+    pub fn read_texture_rgba8(&self, texture: Texture) -> Result<Vec<u8>, RhiError> {
+        let data = self.read_texture(texture, 0, 0)?;
+        data.to_rgba8()
+            .ok_or(RhiError::Unsupported("RGBA8 readback of this format"))
+    }
+
+    /// Mip 0 of a texture as four floats per texel.
+    pub fn read_texture_f32(&self, texture: Texture) -> Result<Vec<[f32; 4]>, RhiError> {
+        let data = self.read_texture(texture, 0, 0)?;
+        data.to_f32()
+            .ok_or(RhiError::Unsupported("float readback of this format"))
+    }
+
+    // ---------- Frames and lifetime ----------
+
+    fn retire(&self, item: Retired) {
+        let serial = self.shared.timeline.submitted();
+        if let Ok(mut retired) = self.shared.retired.lock() {
+            retired.push((serial, item));
+        }
+    }
+
+    /// Frees destroyed resources the GPU has finished with. Returns how many were freed.
+    pub fn collect_garbage(&self) -> usize {
+        self.shared.timeline.poll();
+        let done = self.shared.timeline.completed();
+        let ready: Vec<Retired> = match self.shared.retired.lock() {
+            Ok(mut retired) => {
+                let (ready, waiting): (Vec<_>, Vec<_>) =
+                    retired.drain(..).partition(|(serial, _)| *serial <= done);
+                *retired = waiting;
+                ready.into_iter().map(|(_, item)| item).collect()
+            }
+            Err(_) => return 0,
+        };
+        if ready.is_empty() {
+            return 0;
+        }
+        let mut resources = self.resources_mut();
+        for item in &ready {
+            match *item {
+                Retired::Buffer(h) => {
+                    if let Some(entry) = resources.buffers.free(h) {
+                        entry.raw.destroy();
+                    }
+                }
+                Retired::Texture(h) => {
+                    if let Some(entry) = resources.textures.free(h) {
+                        if !entry.external {
+                            entry.raw.destroy();
+                        }
+                    }
+                }
+                Retired::Sampler(h) => {
+                    resources.samplers.free(h);
+                }
+                Retired::View(h) => {
+                    resources.views.free(h);
+                }
+                Retired::BindGroup(h) => {
+                    resources.bind_groups.free(h);
+                }
+                Retired::Timestamps(h) => {
+                    resources.timestamps.free(h);
+                }
+            }
+        }
+        ready.len()
+    }
+
+    /// Checks for finished GPU work and runs readback callbacks, without blocking.
+    pub fn poll(&self) {
+        self.shared.timeline.poll();
+    }
+
+    /// Blocks until the GPU has finished everything submitted.
+    pub fn wait_idle(&self) -> Result<(), RhiError> {
+        self.shared.timeline.wait_idle()?;
+        self.collect_garbage();
+        Ok(())
+    }
+
+    /// Frames the CPU may record ahead of the GPU (`rhi.max_frames_in_flight`, 1 to 3).
+    pub fn set_max_frames_in_flight(&self, frames: u8) {
+        self.shared
+            .max_frames_in_flight
+            .store(u32::from(frames.clamp(1, 3)), Ordering::Relaxed);
+    }
+
+    pub fn max_frames_in_flight(&self) -> u8 {
+        self.shared.max_frames_in_flight.load(Ordering::Relaxed) as u8
+    }
+
+    /// Ends a frame: waits so no more than `max_frames_in_flight` frames are queued, then frees
+    /// destroyed resources the GPU has finished with.
+    pub fn end_frame(&self, _frame: u64) {
+        let serial = self.shared.timeline.submitted();
+        let limit = self.max_frames_in_flight() as usize;
+        let mut wait_for = Vec::new();
+        if let Ok(mut frames) = self.shared.frame_serials.lock() {
+            frames.push_back(serial);
+            while frames.len() >= limit {
+                match frames.pop_front() {
+                    Some(oldest) => wait_for.push(oldest),
+                    None => break,
+                }
+            }
+        }
+        if let Some(oldest) = wait_for.into_iter().max() {
+            if let Err(err) = self
+                .shared
+                .timeline
+                .wait(oldest, Some(Duration::from_secs(10)))
+            {
+                self.report(ValidationKind::Backend, format!("frame pacing wait: {err}"));
+            }
+        }
+        self.collect_garbage();
+    }
+
+    pub fn memory_report(&self) -> RhiMemoryReport {
+        let resources = self.resources();
+        let pending = self.shared.retired.lock().map(|r| r.len()).unwrap_or(0);
+        RhiMemoryReport {
+            buffers: resources.buffers.live() as u32,
+            buffer_bytes: resources.buffers.iter().map(|e| e.desc.size).sum(),
+            textures: resources.textures.iter().filter(|e| !e.external).count() as u32,
+            texture_bytes: resources
+                .textures
+                .iter()
+                .filter(|e| !e.external)
+                .map(|e| e.desc.size_bytes())
+                .sum(),
+            samplers: resources.samplers.live() as u32,
+            views: resources.views.live() as u32,
+            bind_groups: resources.bind_groups.live() as u32,
+            bind_group_layouts: self.shared.layouts.len() as u32,
+            pipelines: self.shared.pipelines.stats().entries,
+            pending_destroy: pending as u32,
+        }
+    }
+
+    /// The adapter and caps as JSON, for agents and crash reports.
+    pub fn info_json(&self) -> String {
+        self.shared.info.to_json()
+    }
+}
+
+fn validation(message: String) -> RhiError {
+    RhiError::Validation(RhiValidationError::new(
+        ValidationKind::EncoderState,
+        message,
+    ))
+}
+
+fn default_view_dimension(desc: &TextureDesc) -> ViewDimension {
+    match desc.dimension {
+        TextureDimension::D1 => ViewDimension::D1,
+        TextureDimension::D3 => ViewDimension::D3,
+        TextureDimension::Cube => {
+            if desc.array_layers > 6 {
+                ViewDimension::CubeArray
+            } else {
+                ViewDimension::Cube
+            }
+        }
+        TextureDimension::D2 => {
+            if desc.array_layers > 1 {
+                ViewDimension::D2Array
+            } else {
+                ViewDimension::D2
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _assert_send_sync() {
+    fn check<T: Send + Sync>() {}
+    check::<Device>();
+    check::<HashMap<u32, Buffer>>();
+}

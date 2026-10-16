@@ -1,11 +1,54 @@
-//! Import PNG, WAV, RON, and glTF meshes.
+//! The asset pipeline: import glTF and GLB, FBX (in a worker process), PNG, EXR, WAV and RON;
+//! optimise meshes, compress textures (BC7/BC5) and animation; keep derived data in an on-disk
+//! cache; cook for a target; and hot reload changed sources.
 //!
 //! `SourceLoader::load_mesh` is what a plugin calls to turn `meshes/box.gltf` into a mesh.
 //! A later call in the same process sees the file if it changed on disk.
-//! FBX, EXR, BC7/BC5, and animation compression are not imported here.
 //! OpenUSD is not a dependency. Its licence is not chosen.
 
 #![forbid(unsafe_code)]
+
+pub mod anim;
+mod codec;
+pub mod cook;
+pub mod ddc;
+mod fbx_import;
+mod gltf_import;
+pub mod hot_reload;
+pub mod ir;
+mod mesh;
+mod raster;
+mod settings;
+mod texture;
+
+pub use anim::{compress_clip, AnimSettings, CompressedClip, ANIM_PROCESSOR_VERSION};
+pub use codec::{f16_to_f32, f32_to_f16};
+pub use cook::{
+    decode_audio, encode_audio, importer_for, texture_preview, texture_usage, Artifact, CookMode,
+    CookReport, CookTarget, Cooker, SourceCook, COOKED_DIR,
+};
+pub use ddc::{CacheKey, DdcStats, DerivedDataCache, DDC_DIR};
+pub use fbx_import::{
+    import_fbx, run_fbx_worker, FbxWorker, FBX_IMPORTER_VERSION, MAX_FBX_BYTES, WORKER_PROGRAM,
+};
+pub use gltf_import::{encode_base64, import_gltf_scene, make_glb, GLTF_IMPORTER_VERSION};
+pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload};
+pub use ir::{
+    AnimationIr, MaterialIr, MeshIr, Pixels, SceneIr, SkeletonIr, TextureIr, TextureUsage,
+};
+pub use mesh::{
+    acmr, decode_cooked_mesh, encode_cooked_mesh, generate_normals, generate_tangents,
+    optimize_mesh, MeshStats, MESH_PROCESSOR_VERSION,
+};
+pub use raster::{
+    decode_exr, decode_png_texture, encode_exr, is_exr, linear_to_srgb8, srgb_decode, srgb_encode,
+    MAX_IMAGE_PIXELS,
+};
+pub use settings::PipelineSettings;
+pub use texture::{
+    bc4_decode_block, bc4_encode_block, bc7_decode_block, bc7_encode_block, cook_texture, psnr,
+    Compression, CookedTexture, TextureFormat, TEXTURE_PROCESSOR_VERSION,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -43,9 +86,42 @@ pub enum AssetError {
     Gltf(String),
     #[error("atlas: {0}")]
     Atlas(String),
+    #[error("exr: {0}")]
+    Exr(String),
+    #[error("fbx: {0}")]
+    Fbx(String),
+    #[error("format: {0}")]
+    Format(String),
+    #[error("mesh: {0}")]
+    Mesh(String),
+    #[error("texture: {0}")]
+    Texture(String),
+    #[error("animation: {0}")]
+    Anim(String),
+    #[error(transparent)]
+    Db(#[from] mer_asset_db::AssetDbError),
+    #[error("derived data cache: {0}")]
+    Ddc(String),
+    #[error("cook: {0}")]
+    Cook(String),
+    /// Validation blocked a cook; each line is one blocking result.
+    #[error("validation blocked the cook: {}", .0.join("; "))]
+    Blocked(Vec<String>),
 }
 
+/// Decodes a PNG to RGBA8. An EXR is decoded too, as an sRGB preview of its linear values.
 pub fn decode_png(bytes: &[u8]) -> Result<ImageRgba, AssetError> {
+    if is_exr(bytes) {
+        let texture = decode_exr(bytes)?;
+        let Pixels::RgbaF32(pixels) = &texture.pixels else {
+            return Err(AssetError::Exr("expected float pixels".into()));
+        };
+        return Ok(ImageRgba {
+            width: texture.width,
+            height: texture.height,
+            rgba: linear_to_srgb8(pixels),
+        });
+    }
     let image = image::load_from_memory(bytes).map_err(|err| AssetError::Png(err.to_string()))?;
     let rgba = image.to_rgba8();
     Ok(ImageRgba {
@@ -85,8 +161,14 @@ pub fn decode_wav(bytes: &[u8]) -> Result<PcmWav, AssetError> {
         let start = offset + 8;
         let end = start.saturating_add(size).min(bytes.len());
         if id == b"fmt " && end - start >= 16 {
+            let mut audio_format = u16::from_le_bytes(bytes[start..start + 2].try_into().unwrap());
+            if audio_format == 0xFFFE && end - start >= 26 {
+                // WAVE_FORMAT_EXTENSIBLE: the sub-format GUID starts with the real tag.
+                audio_format =
+                    u16::from_le_bytes(bytes[start + 24..start + 26].try_into().unwrap());
+            }
             format = Some(Fmt {
-                audio_format: u16::from_le_bytes(bytes[start..start + 2].try_into().unwrap()),
+                audio_format,
                 channels: u16::from_le_bytes(bytes[start + 2..start + 4].try_into().unwrap()),
                 sample_rate: u32::from_le_bytes(bytes[start + 4..start + 8].try_into().unwrap()),
                 bits: u16::from_le_bytes(bytes[start + 14..start + 16].try_into().unwrap()),
@@ -102,6 +184,22 @@ pub fn decode_wav(bytes: &[u8]) -> Result<PcmWav, AssetError> {
         return Err(AssetError::Wav("empty format".into()));
     }
     let samples = match (fmt.audio_format, fmt.bits) {
+        (1, 8) => data
+            .iter()
+            .map(|v| (f32::from(*v) - 128.0) / 128.0)
+            .collect(),
+        (1, 24) => data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|c| (i32::from_le_bytes([0, c[0], c[1], c[2]]) >> 8) as f32 / 8_388_608.0)
+            .collect(),
+        (1, 32) => data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| i32::from_le_bytes(*c) as f32 / 2_147_483_648.0)
+            .collect(),
         (1, 16) => data
             .as_chunks::<2>()
             .0
@@ -175,10 +273,12 @@ impl SourceLoader {
         Ok((self.db.assign_path(path), value))
     }
 
-    /// Reads a glTF JSON document from `path` and returns its first mesh.
+    /// Reads a glTF, GLB or FBX file from `path` and returns its first mesh.
     ///
-    /// Buffer URIs may be base64 `data:` URIs or paths relative to the glTF file.
-    /// The source bytes are stored in [`DerivedCache`] under [`mer_asset_db::ContentHash`].
+    /// glTF buffer URIs may be base64 `data:` URIs or paths relative to the glTF file. FBX
+    /// files import in the `eucalyptus-cook` worker process.
+    /// The mesh is stored in [`DerivedCache`] under the [`mer_asset_db::ContentHash`] of the
+    /// source bytes followed by the buffers it read.
     /// A plugin mounts the engine content directory and calls this with `meshes/box.gltf`.
     /// Each call reads the current bytes. When that file changes on disk, the next
     /// call returns the new vertex count. The process does not restart.
@@ -188,45 +288,29 @@ impl SourceLoader {
         path: &str,
     ) -> Result<(AssetId, ImportedMesh), AssetError> {
         let bytes = vfs.read(path)?;
-        if bytes.starts_with(b"glTF") {
-            return Err(AssetError::Gltf(
-                "glb is outside this importer; use a .gltf JSON document".into(),
-            ));
-        }
-        let (mesh, external_bytes, dependencies) = {
-            let json =
-                std::str::from_utf8(&bytes).map_err(|err| AssetError::Gltf(err.to_string()))?;
-            let uris = external_buffer_uris(json)?;
-            let mut external_bytes = Vec::new();
-            let mut by_uri = std::collections::BTreeMap::new();
-            let mut dependencies = Vec::new();
-            for uri in &uris {
-                let relative = join_gltf_uri(path, uri)?;
-                let file = vfs.read(&relative)?;
-                by_uri.insert(uri.clone(), file.clone());
-                external_bytes.push(file);
-                dependencies.push(relative);
-            }
-            let mesh = import_gltf_with(json, &[], |uri| {
-                by_uri
-                    .get(uri)
-                    .cloned()
-                    .ok_or_else(|| AssetError::Gltf(format!("missing buffer {uri}")))
-            })?;
-            (mesh, external_bytes, dependencies)
+        let mut extra = Vec::new();
+        let scene = if AssetFormat::of(Path::new(path)) == Some(AssetFormat::Fbx) {
+            FbxWorker::find()?.import(&bytes)?
+        } else {
+            let mut read = |relative: &str| -> Result<Vec<u8>, AssetError> {
+                let data = vfs.read(relative)?;
+                extra.extend_from_slice(&data);
+                Ok(data)
+            };
+            import_gltf_scene(path, &bytes, &mut read)?
         };
+        let mesh = ImportedMesh::from_scene(&scene)?;
         let id = self.db.assign_path(path);
-        if !dependencies.is_empty() {
-            let deps = dependencies
+        if !scene.references.is_empty() {
+            let deps = scene
+                .references
                 .iter()
                 .map(|dep| self.db.assign_path(dep))
                 .collect();
             self.db.set_dependencies(id, deps);
         }
         let mut hashed = bytes;
-        for extra in external_bytes {
-            hashed.extend(extra);
-        }
+        hashed.extend(extra);
         self.cache
             .put(mer_asset_db::ContentHash::of(&hashed), mesh.to_bytes());
         Ok((id, mesh))
@@ -256,7 +340,8 @@ impl AssetKind {
         AssetKind::Data,
     ];
 
-    /// The kind for a file this pipeline imports: `.png`, `.wav`, `.gltf` or `.ron`. Other
+    /// The kind for a file this pipeline imports: `.png`, `.exr`, `.wav`, `.gltf`, `.glb`,
+    /// `.fbx` or `.ron`. Other
     /// formats a project lists, such as quests or terrain tiles, have an [`AssetFormat`] but no
     /// import kind, so code that imports by kind never meets them.
     pub fn of(path: &Path) -> Option<Self> {
@@ -276,7 +361,7 @@ impl AssetKind {
     }
 }
 
-/// Every file format a project's asset list shows: the four this pipeline imports, and the
+/// Every file format a project's asset list shows: the formats this pipeline imports, and the
 /// formats other modules' specs define, listed as data until their modules read them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AssetFormat {
@@ -288,6 +373,12 @@ pub enum AssetFormat {
     Gltf,
     /// `.ron`
     Ron,
+    /// `.glb`: binary glTF.
+    Glb,
+    /// `.fbx`, imported in a worker process.
+    Fbx,
+    /// `.exr`: HDR or linear images.
+    Exr,
     /// `.mquest`: a quest graph source in RON (narrative-cinematics).
     Quest,
     /// `.mdlg`: dialogue lines and choices in RON (narrative-cinematics).
@@ -307,11 +398,14 @@ pub enum AssetFormat {
 }
 
 impl AssetFormat {
-    pub const ALL: [AssetFormat; 12] = [
+    pub const ALL: [AssetFormat; 15] = [
         AssetFormat::Png,
         AssetFormat::Wav,
         AssetFormat::Gltf,
         AssetFormat::Ron,
+        AssetFormat::Glb,
+        AssetFormat::Fbx,
+        AssetFormat::Exr,
         AssetFormat::Quest,
         AssetFormat::Dialogue,
         AssetFormat::Sequence,
@@ -337,6 +431,9 @@ impl AssetFormat {
             AssetFormat::Wav => "wav",
             AssetFormat::Gltf => "gltf",
             AssetFormat::Ron => "ron",
+            AssetFormat::Glb => "glb",
+            AssetFormat::Fbx => "fbx",
+            AssetFormat::Exr => "exr",
             AssetFormat::Quest => "mquest",
             AssetFormat::Dialogue => "mdlg",
             AssetFormat::Sequence => "mseq",
@@ -351,9 +448,9 @@ impl AssetFormat {
     /// The import kind. Formats this pipeline does not import yet are data.
     pub fn kind(self) -> AssetKind {
         match self {
-            AssetFormat::Png => AssetKind::Image,
+            AssetFormat::Png | AssetFormat::Exr => AssetKind::Image,
             AssetFormat::Wav => AssetKind::Audio,
-            AssetFormat::Gltf => AssetKind::Mesh,
+            AssetFormat::Gltf | AssetFormat::Glb | AssetFormat::Fbx => AssetKind::Mesh,
             _ => AssetKind::Data,
         }
     }
@@ -362,7 +459,13 @@ impl AssetFormat {
     pub fn imported(self) -> bool {
         matches!(
             self,
-            AssetFormat::Png | AssetFormat::Wav | AssetFormat::Gltf | AssetFormat::Ron
+            AssetFormat::Png
+                | AssetFormat::Wav
+                | AssetFormat::Gltf
+                | AssetFormat::Ron
+                | AssetFormat::Glb
+                | AssetFormat::Fbx
+                | AssetFormat::Exr
         )
     }
 
@@ -381,6 +484,9 @@ impl AssetFormat {
             AssetFormat::Wav => "WAV audio",
             AssetFormat::Gltf => "glTF mesh",
             AssetFormat::Ron => "RON data",
+            AssetFormat::Glb => "glTF binary mesh",
+            AssetFormat::Fbx => "FBX mesh",
+            AssetFormat::Exr => "EXR image",
             AssetFormat::Quest => "Quest",
             AssetFormat::Dialogue => "Dialogue",
             AssetFormat::Sequence => "Sequence",
@@ -594,6 +700,37 @@ pub struct ImportedMesh {
 }
 
 impl ImportedMesh {
+    /// The scene's first mesh, as positions and a triangle list, placed by the first node
+    /// that uses it (FBX axis and unit conversion live on nodes).
+    pub fn from_scene(scene: &SceneIr) -> Result<Self, AssetError> {
+        let mesh = scene
+            .meshes
+            .first()
+            .ok_or_else(|| AssetError::Gltf("the file has no mesh".into()))?;
+        let placed = scene
+            .nodes
+            .iter()
+            .position(|n| n.mesh == Some(0))
+            .map(|node| scene.world_matrix(node as u32));
+        let positions = match placed {
+            Some(m) => mesh
+                .positions
+                .iter()
+                .map(|p| {
+                    std::array::from_fn(|r| {
+                        m[0][r] * p[0] + m[1][r] * p[1] + m[2][r] * p[2] + m[3][r]
+                    })
+                })
+                .collect(),
+            None => mesh.positions.clone(),
+        };
+        Ok(Self {
+            name: mesh.name.clone(),
+            positions,
+            indices: mesh.indices.clone(),
+        })
+    }
+
     pub fn triangle_count(&self) -> usize {
         if self.indices.len() >= 3 {
             self.indices.len() / 3
@@ -653,313 +790,20 @@ impl ImportedMesh {
     }
 }
 
-/// Reads a glTF JSON document. `bin` is buffer 0 when that buffer has no URI.
+/// Reads a glTF JSON document. `bin` is the binary buffer for a buffer without a URI.
 /// External URIs are rejected here; [`SourceLoader::load_mesh`] resolves them.
 pub fn import_gltf(json: &str, bin: &[u8]) -> Result<ImportedMesh, AssetError> {
-    import_gltf_with(json, bin, |uri| {
+    let bytes = if bin.is_empty() {
+        json.as_bytes().to_vec()
+    } else {
+        make_glb(json.as_bytes(), bin)
+    };
+    let scene = import_gltf_scene("mesh.gltf", &bytes, &mut |uri| {
         Err(AssetError::Gltf(format!(
             "external buffer {uri} needs load_mesh"
         )))
-    })
-}
-
-fn import_gltf_with(
-    json: &str,
-    fallback_bin: &[u8],
-    mut read_external: impl FnMut(&str) -> Result<Vec<u8>, AssetError>,
-) -> Result<ImportedMesh, AssetError> {
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|err| AssetError::Gltf(err.to_string()))?;
-    let buffers = gather_buffers(&value, fallback_bin, &mut read_external)?;
-    let name = value["meshes"][0]["name"]
-        .as_str()
-        .unwrap_or("mesh")
-        .to_string();
-    let primitive = &value["meshes"][0]["primitives"][0];
-    let position_index = primitive["attributes"]["POSITION"]
-        .as_u64()
-        .ok_or_else(|| AssetError::Gltf("missing POSITION".into()))?
-        as usize;
-    let positions = read_vec3(&value, &buffers, position_index)?;
-    let indices = match primitive["indices"].as_u64() {
-        Some(index) => read_indices(&value, &buffers, index as usize)?,
-        None => Vec::new(),
-    };
-    if indices
-        .iter()
-        .any(|index| *index as usize >= positions.len())
-    {
-        return Err(AssetError::Gltf("index past the last position".into()));
-    }
-    Ok(ImportedMesh {
-        name,
-        positions,
-        indices,
-    })
-}
-
-fn external_buffer_uris(json: &str) -> Result<Vec<String>, AssetError> {
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|err| AssetError::Gltf(err.to_string()))?;
-    let mut uris = Vec::new();
-    let Some(buffers) = value["buffers"].as_array() else {
-        return Ok(uris);
-    };
-    for buffer in buffers {
-        let Some(uri) = buffer["uri"].as_str() else {
-            continue;
-        };
-        if uri.starts_with("data:") {
-            continue;
-        }
-        uris.push(percent_decode(uri)?);
-    }
-    Ok(uris)
-}
-
-fn gather_buffers(
-    value: &serde_json::Value,
-    fallback_bin: &[u8],
-    read_external: &mut impl FnMut(&str) -> Result<Vec<u8>, AssetError>,
-) -> Result<Vec<Vec<u8>>, AssetError> {
-    let Some(buffers) = value["buffers"].as_array() else {
-        return Ok(vec![fallback_bin.to_vec()]);
-    };
-    let mut out = Vec::with_capacity(buffers.len());
-    for buffer in buffers {
-        let expected = buffer["byteLength"].as_u64().unwrap_or(0) as usize;
-        let bytes = match buffer["uri"].as_str() {
-            Some(uri) if uri.starts_with("data:") => decode_data_uri(uri)?,
-            Some(uri) => read_external(&percent_decode(uri)?)?,
-            None => fallback_bin.to_vec(),
-        };
-        if expected > 0 && bytes.len() < expected {
-            return Err(AssetError::Gltf("buffer shorter than byteLength".into()));
-        }
-        out.push(bytes);
-    }
-    Ok(out)
-}
-
-fn join_gltf_uri(gltf_path: &str, uri: &str) -> Result<String, AssetError> {
-    if uri.contains(':') || uri.starts_with('/') || uri.starts_with('\\') {
-        return Err(AssetError::Gltf(format!("buffer uri {uri}")));
-    }
-    let dir = gltf_path
-        .rsplit_once(['/', '\\'])
-        .map(|(dir, _)| dir)
-        .unwrap_or("");
-    let mut parts = Vec::new();
-    if !dir.is_empty() {
-        parts.extend(dir.split(['/', '\\']).filter(|part| !part.is_empty()));
-    }
-    for part in uri.split(['/', '\\']) {
-        if part.is_empty() || part == "." {
-            continue;
-        }
-        if part == ".." {
-            return Err(AssetError::Gltf(format!("buffer escapes: {uri}")));
-        }
-        parts.push(part);
-    }
-    Ok(parts.join("/"))
-}
-
-fn read_vec3(
-    value: &serde_json::Value,
-    buffers: &[Vec<u8>],
-    accessor_index: usize,
-) -> Result<Vec<[f32; 3]>, AssetError> {
-    let accessor = accessor(value, accessor_index)?;
-    if accessor["type"].as_str() != Some("VEC3") {
-        return Err(AssetError::Gltf("POSITION is not VEC3".into()));
-    }
-    let component = accessor["componentType"].as_u64().unwrap_or(5126);
-    if component != 5126 {
-        return Err(AssetError::Gltf("POSITION is not FLOAT".into()));
-    }
-    let (bytes, offset, count, stride) = view_span(value, buffers, accessor, 12)?;
-    let mut positions = Vec::with_capacity(count.min(bytes.len() / 12));
-    for index in 0..count {
-        let raw = element(bytes, offset, index, stride, 12)?;
-        positions.push([
-            f32::from_le_bytes(raw[0..4].try_into().expect("4")),
-            f32::from_le_bytes(raw[4..8].try_into().expect("4")),
-            f32::from_le_bytes(raw[8..12].try_into().expect("4")),
-        ]);
-    }
-    Ok(positions)
-}
-
-fn read_indices(
-    value: &serde_json::Value,
-    buffers: &[Vec<u8>],
-    accessor_index: usize,
-) -> Result<Vec<u32>, AssetError> {
-    let accessor = accessor(value, accessor_index)?;
-    if accessor["type"].as_str() != Some("SCALAR") {
-        return Err(AssetError::Gltf("indices are not SCALAR".into()));
-    }
-    let component = accessor["componentType"].as_u64().unwrap_or(0);
-    let width = match component {
-        5121 => 1,
-        5123 => 2,
-        5125 => 4,
-        _ => {
-            return Err(AssetError::Gltf(
-                "indices are not UNSIGNED_BYTE, UNSIGNED_SHORT, or UNSIGNED_INT".into(),
-            ))
-        }
-    };
-    let (bytes, offset, count, stride) = view_span(value, buffers, accessor, width)?;
-    let mut indices = Vec::with_capacity(count.min(bytes.len() / width));
-    for index in 0..count {
-        let raw = element(bytes, offset, index, stride, width)?;
-        let value = match width {
-            1 => u32::from(raw[0]),
-            2 => u32::from(u16::from_le_bytes(raw.try_into().expect("2"))),
-            _ => u32::from_le_bytes(raw.try_into().expect("4")),
-        };
-        indices.push(value);
-    }
-    Ok(indices)
-}
-
-/// Bytes of element `index` in an accessor, with overflow-checked offsets.
-fn element(
-    bytes: &[u8],
-    offset: usize,
-    index: usize,
-    stride: usize,
-    width: usize,
-) -> Result<&[u8], AssetError> {
-    index
-        .checked_mul(stride)
-        .and_then(|at| at.checked_add(offset))
-        .and_then(|at| Some(at..at.checked_add(width)?))
-        .and_then(|range| bytes.get(range))
-        .ok_or_else(|| AssetError::Gltf("buffer short".into()))
-}
-
-fn accessor(value: &serde_json::Value, index: usize) -> Result<&serde_json::Value, AssetError> {
-    value["accessors"]
-        .as_array()
-        .ok_or_else(|| AssetError::Gltf("no accessors".into()))?
-        .get(index)
-        .ok_or_else(|| AssetError::Gltf("accessor".into()))
-}
-
-fn view_span<'a>(
-    value: &serde_json::Value,
-    buffers: &'a [Vec<u8>],
-    accessor: &serde_json::Value,
-    element: usize,
-) -> Result<(&'a [u8], usize, usize, usize), AssetError> {
-    let count = accessor["count"].as_u64().unwrap_or(0) as usize;
-    let view_index = accessor["bufferView"].as_u64().unwrap_or(0) as usize;
-    let views = value["bufferViews"]
-        .as_array()
-        .ok_or_else(|| AssetError::Gltf("no views".into()))?;
-    let view = views
-        .get(view_index)
-        .ok_or_else(|| AssetError::Gltf("buffer view".into()))?;
-    let buffer_index = view["buffer"].as_u64().unwrap_or(0) as usize;
-    let buffer = buffers
-        .get(buffer_index)
-        .ok_or_else(|| AssetError::Gltf("buffer".into()))?;
-    let view_offset = view["byteOffset"].as_u64().unwrap_or(0) as usize;
-    let accessor_offset = accessor["byteOffset"].as_u64().unwrap_or(0) as usize;
-    let stride = view["byteStride"]
-        .as_u64()
-        .map(|stride| stride as usize)
-        .unwrap_or(element);
-    if stride < element {
-        return Err(AssetError::Gltf(
-            "byteStride shorter than the element".into(),
-        ));
-    }
-    let offset = view_offset
-        .checked_add(accessor_offset)
-        .ok_or_else(|| AssetError::Gltf("byteOffset overflows".into()))?;
-    Ok((buffer.as_slice(), offset, count, stride))
-}
-
-fn decode_data_uri(uri: &str) -> Result<Vec<u8>, AssetError> {
-    let rest = uri
-        .strip_prefix("data:")
-        .ok_or_else(|| AssetError::Gltf("buffer data uri".into()))?;
-    let (meta, data) = rest
-        .split_once(',')
-        .ok_or_else(|| AssetError::Gltf("buffer data uri".into()))?;
-    if !meta.split(';').any(|part| part == "base64") {
-        return Err(AssetError::Gltf("buffer data uri is not base64".into()));
-    }
-    decode_base64(data)
-}
-
-fn decode_base64(input: &str) -> Result<Vec<u8>, AssetError> {
-    fn value(byte: u8) -> Option<u8> {
-        match byte {
-            b'A'..=b'Z' => Some(byte - b'A'),
-            b'a'..=b'z' => Some(byte - b'a' + 26),
-            b'0'..=b'9' => Some(byte - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes: Vec<u8> = input
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .collect();
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'=' {
-            break;
-        }
-        let b0 = value(bytes[index]).ok_or_else(|| AssetError::Gltf("base64".into()))?;
-        let b1 = value(
-            *bytes
-                .get(index + 1)
-                .ok_or_else(|| AssetError::Gltf("base64".into()))?,
-        )
-        .ok_or_else(|| AssetError::Gltf("base64".into()))?;
-        out.push((b0 << 2) | (b1 >> 4));
-        if bytes.get(index + 2).copied().unwrap_or(b'=') == b'=' {
-            break;
-        }
-        let b2 = value(bytes[index + 2]).ok_or_else(|| AssetError::Gltf("base64".into()))?;
-        out.push((b1 << 4) | (b2 >> 2));
-        if bytes.get(index + 3).copied().unwrap_or(b'=') == b'=' {
-            break;
-        }
-        let b3 = value(bytes[index + 3]).ok_or_else(|| AssetError::Gltf("base64".into()))?;
-        out.push((b2 << 6) | b3);
-        index += 4;
-    }
-    Ok(out)
-}
-
-fn percent_decode(uri: &str) -> Result<String, AssetError> {
-    let bytes = uri.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[index + 1..index + 3])
-                .ok()
-                .and_then(|text| u8::from_str_radix(text, 16).ok());
-            if let Some(byte) = hex {
-                out.push(byte);
-                index += 3;
-                continue;
-            }
-        }
-        out.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8(out).map_err(|err| AssetError::Gltf(err.to_string()))
+    })?;
+    ImportedMesh::from_scene(&scene)
 }
 
 fn write_u32(out: &mut Vec<u8>, value: u32) {
@@ -1030,6 +874,9 @@ impl DerivedCache {
 }
 
 #[cfg(test)]
+mod cook_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1058,7 +905,7 @@ mod tests {
         for format in AssetFormat::ALL {
             let path = PathBuf::from(format!("a.{}", format.extension()));
             assert_eq!(AssetFormat::of(&path), Some(format));
-            // Import code matches on `AssetKind::of`; it only ever sees the four it reads.
+            // Import code matches on `AssetKind::of`; it only ever sees the formats it reads.
             assert_eq!(AssetKind::of(&path).is_some(), format.imported());
             if !format.imported() {
                 assert_eq!(format.kind(), AssetKind::Data);
@@ -1200,15 +1047,38 @@ mod tests {
     fn hostile_meshes_error_without_panicking() {
         let bin: Vec<u8> = [0f32; 3].iter().flat_map(|v| v.to_le_bytes()).collect();
         // A count far past the buffer, and an offset that overflows.
-        let huge = r#"{"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"count":4000000000,"type":"VEC3"}],"bufferViews":[{"byteOffset":0}]}"#;
-        assert!(import_gltf(huge, &bin).is_err());
-        let overflow = r#"{"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"count":1,"type":"VEC3","byteOffset":18446744073709551615}],"bufferViews":[{"byteOffset":1}]}"#;
-        assert!(import_gltf(overflow, &bin).is_err());
+        let doc = |accessors: &str, views: &str| {
+            format!(
+                r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":24}}],"bufferViews":{views},"accessors":{accessors},"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}{}}}]}}]}}"#,
+                if accessors.contains("SCALAR") {
+                    r#","indices":1"#
+                } else {
+                    ""
+                }
+            )
+        };
+        let mut bin24 = bin.clone();
+        bin24.extend([0u8; 12]);
+        let huge = doc(
+            r#"[{"bufferView":0,"componentType":5126,"count":4000000000,"type":"VEC3"}]"#,
+            r#"[{"buffer":0,"byteLength":12}]"#,
+        );
+        let err = import_gltf(&huge, &bin24).unwrap_err();
+        assert!(err.to_string().contains("needs"), "{err}");
+        let overflow = doc(
+            r#"[{"bufferView":0,"componentType":5126,"count":1,"type":"VEC3","byteOffset":18446744073709551615}]"#,
+            r#"[{"buffer":0,"byteLength":12}]"#,
+        );
+        assert!(import_gltf(&overflow, &bin24).is_err());
         // An index that points past the only position.
         let mut with_index = bin.clone();
         with_index.extend([0u8, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0]);
-        let bad_index = r#"{"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"accessors":[{"bufferView":0,"count":1,"type":"VEC3"},{"bufferView":1,"count":3,"type":"SCALAR","componentType":5125}],"bufferViews":[{"byteOffset":0},{"byteOffset":12}]}"#;
-        assert!(import_gltf(bad_index, &with_index).is_err());
+        let bad_index = doc(
+            r#"[{"bufferView":0,"componentType":5126,"count":1,"type":"VEC3"},{"bufferView":1,"count":3,"type":"SCALAR","componentType":5125}]"#,
+            r#"[{"buffer":0,"byteLength":12},{"buffer":0,"byteOffset":12,"byteLength":12}]"#,
+        );
+        let err = import_gltf(&bad_index, &with_index).unwrap_err();
+        assert!(err.to_string().contains("past the last"), "{err}");
         // A mesh blob that claims four billion positions.
         let mut blob = b"MSH1".to_vec();
         blob.extend(0u32.to_le_bytes());
@@ -1236,7 +1106,7 @@ mod tests {
         std::fs::write(&path, b"two").unwrap();
         assert_eq!(watch.poll(), vec![path]);
         let _ = std::fs::remove_dir_all(&dir);
-        let json = r#"{"meshes":[{"name":"box","primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"count":1,"type":"VEC3"}],"bufferViews":[{"byteOffset":0}]}"#;
+        let json = r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":12}],"bufferViews":[{"buffer":0,"byteLength":12}],"meshes":[{"name":"box","primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"VEC3"}]}"#;
         let mut bin = Vec::new();
         bin.extend(1f32.to_le_bytes());
         bin.extend(2f32.to_le_bytes());
@@ -1289,7 +1159,7 @@ mod tests {
         bin.extend(1f32.to_le_bytes());
         bin.extend(0f32.to_le_bytes());
         bin.extend(0f32.to_le_bytes());
-        let json = r#"{"buffers":[{"uri":"box.bin","byteLength":12}],"bufferViews":[{"buffer":0,"byteLength":12}],"accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"VEC3"}],"meshes":[{"name":"ext","primitives":[{"attributes":{"POSITION":0}}]}]}"#;
+        let json = r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"box.bin","byteLength":12}],"bufferViews":[{"buffer":0,"byteLength":12}],"accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"VEC3"}],"meshes":[{"name":"ext","primitives":[{"attributes":{"POSITION":0}}]}]}"#;
         mount.insert("meshes/ext.gltf", json.as_bytes());
         mount.insert("meshes/box.bin", bin);
         let ext = Vfs::new();
@@ -1303,7 +1173,7 @@ mod tests {
         );
         assert!(loader.db.validate().is_empty());
 
-        let bad = r#"{"buffers":[{"uri":"../secret.bin","byteLength":1}],"bufferViews":[{"buffer":0}],"accessors":[{"bufferView":0,"count":1,"type":"VEC3"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#;
+        let bad = r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"../secret.bin","byteLength":1}],"bufferViews":[{"buffer":0,"byteLength":1}],"accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"VEC3"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#;
         let mount = MemoryMount::new("bad");
         mount.insert("meshes/bad.gltf", bad.as_bytes());
         let vfs = Vfs::new();
@@ -1331,7 +1201,7 @@ mod tests {
 
         let mut watch = FileWatch::new(vec![path.clone()]);
         assert!(watch.poll().is_empty());
-        let replacement = r#"{"buffers":[{"uri":"data:application/octet-stream;base64,AACAPwAAAEAAAEBAAACAQAAAoEAAAMBAAADgQAAAAEEAABBB","byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],"meshes":[{"name":"box","primitives":[{"attributes":{"POSITION":0}}]}]}"#;
+        let replacement = r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"data:application/octet-stream;base64,AACAPwAAAEAAAEBAAACAQAAAoEAAAMBAAADgQAAAAEEAABBB","byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],"meshes":[{"name":"box","primitives":[{"attributes":{"POSITION":0}}]}]}"#;
         std::fs::write(&path, replacement).unwrap();
         assert_eq!(watch.poll(), vec![path]);
 

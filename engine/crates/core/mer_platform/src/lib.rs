@@ -1,11 +1,38 @@
-//! Milestone 1 slice of `mer_platform`: window description, keyboard names, a timer, and dynamic libraries.
+//! `mer_platform`: window description and display modes, keyboard, mouse and gamepad input,
+//! rumble, a monotonic clock, save storage, and dynamic libraries.
 //!
 //! Event loops live in the apps because winit 0.30 creates windows inside the application
 //! handler. Apps describe their window with [`WindowDesc`] and build it with
-//! [`window_attributes`].
+//! [`window_attributes`], or with [`DisplaySettings::window_attributes`] to honour the player's
+//! display rows.
+//!
+//! Raw input goes through [`RawInput`]: apps push keyboard and mouse events from their window
+//! (see [`raw_from_window_event`]), gamepads arrive from the native backend (gilrs, wrapped here
+//! and nowhere else) or from injected events in headless runs, and every event carries a
+//! timestamp on the [`now_ns`] timeline.
+
+mod display;
+mod gamepad;
+mod input;
+mod keys;
+mod storage;
+mod winit_input;
 
 use std::path::Path;
 use std::time::Instant;
+
+pub use display::{
+    monitors, parse_resolution, pick_mode, DisplaySettings, MonitorInfo, VideoMode, WindowMode,
+    MONITOR_KEY, REFRESH_KEY, RESOLUTION_KEY, WINDOW_MODE_KEY,
+};
+pub use input::{
+    now_ns, DeviceDesc, DeviceEvent, DeviceId, DeviceInfo, DeviceKind, GamepadBackend,
+    HapticsCommand, PadAxis, PadButton, RawInput, RawInputDesc, RawInputEvent, RawInputKind,
+    RingStats, Side, INPUT_RING_KEY,
+};
+pub use keys::KeyCode;
+pub use storage::{known_dir, read_file, write_atomic, KnownDir};
+pub use winit_input::{raw_from_device_event, raw_from_window_event};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowDesc {
@@ -21,39 +48,6 @@ pub fn window_attributes(desc: &WindowDesc) -> winit::window::WindowAttributes {
         .with_inner_size(winit::dpi::LogicalSize::new(desc.width, desc.height))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum KeyCode {
-    W,
-    A,
-    S,
-    D,
-    Escape,
-    Space,
-    B,
-    Tab,
-    Enter,
-    Backslash,
-    Unknown,
-}
-
-impl KeyCode {
-    pub fn from_name(name: &str) -> Self {
-        match name {
-            "W" | "w" => Self::W,
-            "A" | "a" => Self::A,
-            "S" | "s" => Self::S,
-            "D" | "d" => Self::D,
-            "Escape" => Self::Escape,
-            "Space" => Self::Space,
-            "B" | "b" => Self::B,
-            "Tab" => Self::Tab,
-            "Enter" => Self::Enter,
-            "Backslash" => Self::Backslash,
-            _ => Self::Unknown,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Modifiers {
     pub ctrl: bool,
@@ -61,30 +55,46 @@ pub struct Modifiers {
     pub alt: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MouseButton {
     Left,
     Right,
     Middle,
+    Back,
+    Forward,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum GamepadButton {
-    South,
-    East,
-    West,
-    North,
-    Start,
+impl MouseButton {
+    pub const ALL: [MouseButton; 5] = [
+        MouseButton::Left,
+        MouseButton::Right,
+        MouseButton::Middle,
+        MouseButton::Back,
+        MouseButton::Forward,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            MouseButton::Left => "Left",
+            MouseButton::Right => "Right",
+            MouseButton::Middle => "Middle",
+            MouseButton::Back => "Back",
+            MouseButton::Forward => "Forward",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|button| button.name() == name)
+    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum GamepadAxis {
-    LeftX,
-    LeftY,
-    RightX,
-    RightY,
-}
+/// The phase 1 gamepad button name. [`PadButton`] is the full set.
+pub type GamepadButton = PadButton;
+/// The phase 1 gamepad axis name. [`PadAxis`] is the full set.
+pub type GamepadAxis = PadAxis;
 
+/// A device event without a timestamp or device, as phase 1 apps report them.
+/// [`InputEvent::to_raw`] turns one into a [`RawInputKind`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputEvent {
     KeyDown {
@@ -117,6 +127,61 @@ pub enum InputEvent {
     },
 }
 
+impl InputEvent {
+    /// The same event as a raw input kind.
+    pub fn to_raw(&self) -> RawInputKind {
+        match *self {
+            InputEvent::KeyDown { key, .. } => RawInputKind::Key {
+                key,
+                pressed: true,
+                repeat: false,
+            },
+            InputEvent::KeyUp { key } => RawInputKind::Key {
+                key,
+                pressed: false,
+                repeat: false,
+            },
+            InputEvent::Pointer { x, y } => RawInputKind::MousePosition {
+                x: x as f32,
+                y: y as f32,
+            },
+            InputEvent::MouseDown { button } => RawInputKind::MouseButton {
+                button,
+                pressed: true,
+            },
+            InputEvent::MouseUp { button } => RawInputKind::MouseButton {
+                button,
+                pressed: false,
+            },
+            InputEvent::GamepadDown { button } => RawInputKind::PadButton {
+                button,
+                pressed: true,
+            },
+            InputEvent::GamepadUp { button } => RawInputKind::PadButton {
+                button,
+                pressed: false,
+            },
+            InputEvent::GamepadAxis { axis, thousandths } => RawInputKind::PadAxis {
+                axis,
+                value: f32::from(thousandths.clamp(-1000, 1000)) / 1000.0,
+            },
+        }
+    }
+
+    /// The device a phase 1 event comes from: the keyboard, the mouse, or the first pad.
+    pub fn device(&self) -> DeviceId {
+        match self {
+            InputEvent::KeyDown { .. } | InputEvent::KeyUp { .. } => DeviceId::KEYBOARD,
+            InputEvent::Pointer { .. }
+            | InputEvent::MouseDown { .. }
+            | InputEvent::MouseUp { .. } => DeviceId::MOUSE,
+            InputEvent::GamepadDown { .. }
+            | InputEvent::GamepadUp { .. }
+            | InputEvent::GamepadAxis { .. } => DeviceId::FIRST_PAD,
+        }
+    }
+}
+
 pub struct Timer {
     start: Instant,
 }
@@ -133,20 +198,28 @@ impl Timer {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum PlatformError {
+    #[error("dynamic library: {0}")]
     Load(String),
+    #[error("platform feature unsupported on this backend: {0}")]
+    Unsupported(&'static str),
+    #[error("device {0:?} is not connected")]
+    DeviceGone(DeviceId),
+    #[error("gamepad backend: {0}")]
+    Gamepad(String),
+    #[error("io error on {path}: {message}")]
+    Io { path: String, message: String },
 }
 
-impl std::fmt::Display for PlatformError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Load(msg) => write!(f, "dynamic library: {msg}"),
+impl PlatformError {
+    pub(crate) fn io(path: &Path, err: impl std::fmt::Display) -> Self {
+        PlatformError::Io {
+            path: path.display().to_string(),
+            message: err.to_string(),
         }
     }
 }
-
-impl std::error::Error for PlatformError {}
 
 pub struct DynLib {
     lib: libloading::Library,
@@ -230,6 +303,35 @@ mod tests {
             },
             InputEvent::GamepadDown { .. }
         ));
+    }
+
+    #[test]
+    fn phase_one_events_become_raw_kinds() {
+        let pad = InputEvent::GamepadAxis {
+            axis: PadAxis::LeftX,
+            thousandths: -250,
+        };
+        assert_eq!(
+            pad.to_raw(),
+            RawInputKind::PadAxis {
+                axis: PadAxis::LeftX,
+                value: -0.25
+            }
+        );
+        assert_eq!(pad.device(), DeviceId::FIRST_PAD);
+        let key = InputEvent::KeyUp {
+            key: KeyCode::Space,
+        };
+        assert_eq!(key.device(), DeviceId::KEYBOARD);
+        assert_eq!(
+            key.to_raw(),
+            RawInputKind::Key {
+                key: KeyCode::Space,
+                pressed: false,
+                repeat: false
+            }
+        );
+        assert_eq!(MouseButton::from_name("Middle"), Some(MouseButton::Middle));
     }
 
     #[test]

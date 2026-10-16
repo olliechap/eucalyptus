@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Synchronous `Vfs` reads, `read_async`, `order_reads` (higher priority first, ties keep order), uncompressed `.mpak` packages (a hostile entry count errors without over-allocating), and a residency budget.
+**Done.** `Io` runs reads on worker threads with five priority classes, deadlines (earliest first, promoted when near), aging, a reserve for critical reads, cancellation, reprioritising and stats. `.mpak` v1 packages have 4 KiB aligned blocks, a sorted table of contents, an optional path table, xxh3 block hashes checked on first read or every read (`io.verify_blocks`) and a blake3 Merkle root; hostile headers error before anything is allocated. The `Vfs` mount stack orders package, loose, memory and mod mounts by priority, caches resolutions and forgets them on `invalidate`. `ResidencyManager` keeps per-category budgets from the settings, evicts least recently used levels finest first, honours pins and reacts to memory pressure.
 
-**Still to do.** Compression, deadlines, and GPU decompression. zstd and the DirectStorage SDK are not dependencies. Their licences are not chosen.
+**Still to do.** Compression (zstd, GDeflate), GPU decompression, the DirectStorage and io_uring backends, signing, patch and DLC packages, read coalescing, prefetch bandwidth limits, device simulation and the overlay. zstd and the DirectStorage SDK are not dependencies. Their licences are not chosen.
 
 ## Purpose and scope
 

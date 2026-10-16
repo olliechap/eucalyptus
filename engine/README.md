@@ -46,24 +46,24 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 |---|---|---|
 | `mer_math` | L0 | Vectors, quaternions, transforms, AABBs, `f64` world positions, PCG streams |
 | `mer_memory` | L0 | Memory tags, a bump arena, generational pools, tag budgets, a counting allocator |
-| `mer_platform` | L0 | Window description, keyboard, mouse and gamepad events, a timer, dynamic libraries |
+| `mer_platform` | L0 | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, a timer, dynamic libraries |
 | `mer_reflect` | L0 | RON, typed cvars, JSON Schema export, a `Value` tree with a hardened binary codec |
 | `mer_kernel` | L0 | Priority job pool, fixed tick clock, plugins, frame loop with phase callbacks |
 | `mer_diagnostics` | L0 | Tracing, metrics, histograms, budget monitors, checks, Tracy spans, crash notes |
 | `mer_ecs` | L0 | Archetype ECS: entities, tables, sparse sets, schedules, events, snapshots |
 | `mer_agent_surface` | L0 (exempt) | The agent tool surface: `AgentSurface`, a registry with permission and input checks, an audit log |
-| `mer_asset_db` | L1 | Stable asset ids and lookup by path |
-| `mer_io` | L1 | Virtual file system, async reads, `.mpak` packages, residency, read priority |
-| `mer_asset_pipeline` | L1 | PNG, WAV, RON, and glTF mesh import, atlas packing, hot reload, a derived cache |
-| `mer_rhi` | L2 | `wgpu` device and swapchain, egui overlay, a sprite pass, headless resources |
+| `mer_asset_db` | L1 | UUID asset ids in `.meta` sidecars, dependencies, search, provenance with approval, validation rules that block unapproved generated content from release |
+| `mer_io` | L1 | Virtual file system, async reads with five priorities and deadlines, `.mpak` v1 packages with block hashes, residency budgets |
+| `mer_asset_pipeline` | L1 | glTF/GLB (meshes, materials, skins, animations), FBX in a worker process, PNG, EXR and WAV import; mesh optimisation, BC7/BC5, animation compression, a local derived-data cache, hot reload, release cooks (`eucalyptus-cook`) |
+| `mer_rhi` | L2 | `wgpu` behind generational handles, adapter pick with software Vulkan fallback, async pipeline cache, render and compute passes with indirect draws, validated barriers, fences and readback, egui overlay, sprite pass |
 | `mer_audio` | L2 | Sound events with variations, 3D panning and attenuation, voice limits and stealing, parameters that drive buses, an allocation-free mixer on a device thread (cpal) or headless |
-| `mer_input` | L2 | Actions, contexts, rebinding, recording and replay |
+| `mer_input` | L2 | Actions (button, 1D, 2D), a context stack with priorities and consumption, gamepad dead zones and curves, haptics, rebinding, bit-identical recording and replay |
 | `mer_physics` | L2 | Rigid bodies, colliders, joints and collision layers on rapier with deterministic fixed-tick stepping; raycasts, sweeps and overlaps; `move_and_slide` for characters |
-| `mer_renderer` | L3 | 2D camera and sprite batch, a CPU mesh view with one light |
+| `mer_renderer` | L3 | Render graph (`.mgraph`), GPU scene with skinned palettes, deferred 3D path with a thin G-buffer, debug views, 2D camera and sprite batch |
 | `mer_materials` | L3 | Sprite WGSL, shader reload, a small material graph, a PSO key cache |
 | `mer_post` | L3 | CPU glow, tonemap, grade, and history blend |
 | `mer_vfx` | L3 | CPU 2D particles |
-| `mer_geometry` | L3 | Instances, frustum tests, a CPU depth-pyramid reject, discrete LODs |
+| `mer_geometry` | L3 | GPU culling (frustum and last frame's HZB), the HZB build, discrete LOD selection, indirect draw args, CPU mirrors for tools |
 | `mer_char_render` | L3 | Linear-blend skinning for one point |
 | `mer_lighting` | L3 | CPU light clustering, cascade splits, an occlusion factor |
 | `mer_env_render` | L3 | Analytic sky colour, height fog, wind read from the weather wind field |
@@ -71,7 +71,8 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_weather` | L3 | A wind field that rises with height, with seeded gusts |
 | `mer_nav` | L3 | An offline navmesh bake from 3D triangles, saved `.mnav` files, nearest point, funnel paths, random points |
 | `mer_behavior` | L3 | A crowd score with response curves (no combat) |
-| `mer_ui` | L4 | Text, buttons, a vertical layout |
+| `mer_ui` | L4 | A retained widget tree with flex and grid layout (taffy), shaped text in a glyph atlas (swash), menu and HUD widgets, signals for data binding, controller focus navigation, a screen stack; outputs a draw list |
+| `mer_settings` | L4 | Player settings: machine and profile documents, presets, display confirm and revert, a GPU-based preset suggestion, the settings menu model, the one-time phase 1 import |
 | `mer_gameplay` | L4 | Pawns and controllers, movement modes (walk, sprint, crouch, slide, jump, vault, climb with stamina, ladder), a third-person camera rig, checkpoints and respawn, checked saves, a greybox traversal harness |
 | `mer_script` | L4 | Visual-script graphs (`.mgraph`) compiled and type-checked to an IR, run on the fixed tick with budgets, host bindings, a wind node, hot reload; gameplay dylib reload |
 | `mer_narrative` | L4 | Camera sequences from RON with shots, cuts and checkpoints; a timed camera beat |
@@ -88,4 +89,4 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_collab` | L6 | Git status parsing, file locks, review notes |
 
 Not started: world partition, terrain, procedural generation, vehicles,
-destruction, population, networking, and player settings.
+destruction, population, and networking.

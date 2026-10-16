@@ -87,8 +87,11 @@ fn recommended_answers_make_a_third_person_3d_game() {
         .any(|name| name.starts_with("mer_editor")));
     let preset = setting(&plan, "settings.preset").unwrap();
     assert_eq!(preset.value, SettingValue::Text("medium".into()));
-    assert!(!preset.live, "the preset is not read yet, so it waits");
-    assert_eq!(preset.file, "engine/games/sky-pool-drop/game.ron");
+    assert!(preset.live, "player settings reads the preset");
+    assert_eq!(
+        preset.file,
+        "engine/games/sky-pool-drop/config/player-settings.ron"
+    );
     assert!(plan.blocked.is_none());
     let titles: Vec<&str> = plan.tasks.iter().map(|task| task.title.as_str()).collect();
     assert!(titles.contains(&"Write the promise for Sky Pool Drop"));
@@ -345,7 +348,9 @@ fn create_writes_the_game_and_refuses_it_twice() {
     assert_eq!(manifest, created.manifest);
     assert_eq!(manifest.template, "3d_third_person");
     assert_eq!(manifest.preset, "medium");
-    assert!(manifest.waiting.contains(&"settings.preset".to_string()));
+    assert!(!manifest.waiting.contains(&"settings.preset".to_string()));
+    let player = fs::read_to_string(folder.join("config/player-settings.ron")).unwrap();
+    assert!(player.contains("medium"), "{player}");
     assert_eq!(manifest.created_by, "test");
     let promise = fs::read_to_string(folder.join("docs/00-promise.md")).unwrap();
     assert!(
@@ -358,8 +363,8 @@ fn create_writes_the_game_and_refuses_it_twice() {
     assert!(folder.join("docs/engine-improvements.md").is_file());
     assert!(folder.join("content/.gitkeep").is_file());
     assert!(
-        folder.join("config/.gitkeep").is_file(),
-        "nothing live to save"
+        !folder.join("config/.gitkeep").is_file(),
+        "config/ holds the live values"
     );
     assert!(folder.join("README.md").is_file());
     let workspace = fs::read_to_string(root.join("engine/Cargo.toml")).unwrap();
@@ -370,7 +375,8 @@ fn create_writes_the_game_and_refuses_it_twice() {
     // The project's checks still pass with the new game in it.
     let catalogue = crate::settings::load_catalogue(&root).unwrap().catalogue;
     let (values, problems) = crate::settings::load_values(&folder.join("config"), &catalogue);
-    assert!(problems.is_empty() && values.is_empty());
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(!values.is_empty(), "the preset is saved");
     assert!(super::check(&root, &catalogue, &game.modules).is_empty());
 
     let again = game.plan(&answers).unwrap();

@@ -51,8 +51,8 @@ impl Shelf {
 
     pub fn of(format: AssetFormat) -> Shelf {
         match format {
-            AssetFormat::Gltf => Shelf::Meshes,
-            AssetFormat::Png => Shelf::Images,
+            AssetFormat::Gltf | AssetFormat::Glb | AssetFormat::Fbx => Shelf::Meshes,
+            AssetFormat::Png | AssetFormat::Exr => Shelf::Images,
             AssetFormat::Wav => Shelf::Audio,
             AssetFormat::Ron => Shelf::Data,
             AssetFormat::Quest | AssetFormat::Dialogue | AssetFormat::Sequence => Shelf::Story,

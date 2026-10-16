@@ -1,0 +1,220 @@
+//! PNG and EXR decoding into [`TextureIr`], with size limits checked before pixels are
+//! allocated.
+
+use std::io::Cursor;
+
+use crate::ir::{Pixels, TextureIr};
+use crate::AssetError;
+
+/// The largest image the importers accept, in pixels (16384 x 16384).
+pub const MAX_IMAGE_PIXELS: u64 = 16384 * 16384;
+
+/// True when the bytes start with the OpenEXR magic number.
+pub fn is_exr(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x76, 0x2f, 0x31, 0x01])
+}
+
+/// Decodes a PNG to 8-bit RGBA. Colour PNGs are sRGB.
+pub fn decode_png_texture(bytes: &[u8]) -> Result<TextureIr, AssetError> {
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_IMAGE_PIXELS * 4 + (64 << 20));
+    reader.limits(limits);
+    let (width, height) =
+        image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png)
+            .into_dimensions()
+            .map_err(|e| AssetError::Png(e.to_string()))?;
+    check_size(width as u64, height as u64)?;
+    let rgba = reader
+        .decode()
+        .map_err(|e| AssetError::Png(e.to_string()))?
+        .to_rgba8();
+    Ok(TextureIr {
+        name: String::new(),
+        width,
+        height,
+        pixels: Pixels::Rgba8(rgba.into_raw()),
+        srgb: true,
+    })
+}
+
+fn check_size(width: u64, height: u64) -> Result<(), AssetError> {
+    if width == 0 || height == 0 || width.saturating_mul(height) > MAX_IMAGE_PIXELS {
+        return Err(AssetError::Texture(format!(
+            "{width}x{height} is empty or larger than {MAX_IMAGE_PIXELS} pixels"
+        )));
+    }
+    Ok(())
+}
+
+/// Decodes the first RGBA layer of an EXR (half or float, scanline or tiled) at full
+/// resolution, as linear float RGBA. A missing alpha channel reads as 1.
+pub fn decode_exr(bytes: &[u8]) -> Result<TextureIr, AssetError> {
+    use exr::prelude::*;
+    let fail = |e: exr::error::Error| AssetError::Exr(e.to_string());
+    let meta = exr::meta::MetaData::read_from_buffered(Cursor::new(bytes), false).map_err(fail)?;
+    let header = meta
+        .headers
+        .first()
+        .ok_or_else(|| AssetError::Exr("no layers".into()))?;
+    if meta.headers.iter().any(|h| h.deep) {
+        return Err(AssetError::Exr("deep data is not supported".into()));
+    }
+    check_size(header.layer_size.0 as u64, header.layer_size.1 as u64)?;
+    for h in meta.headers.iter() {
+        check_size(h.layer_size.0 as u64, h.layer_size.1 as u64)?;
+    }
+    let image = read()
+        .no_deep_data()
+        .largest_resolution_level()
+        .rgba_channels(
+            |size, _| (size.0, vec![0.0f32; size.0 * size.1 * 4]),
+            |(width, pixels): &mut (usize, Vec<f32>), pos, (r, g, b, a): (f32, f32, f32, f32)| {
+                let at = (pos.1 * *width + pos.0) * 4;
+                pixels[at..at + 4].copy_from_slice(&[r, g, b, a]);
+            },
+        )
+        .first_valid_layer()
+        .all_attributes()
+        .from_buffered(Cursor::new(bytes))
+        .map_err(fail)?;
+    let size = image.layer_data.size;
+    let (_, pixels) = image.layer_data.channel_data.pixels;
+    let pixels = pixels
+        .into_iter()
+        .map(|v| if v.is_finite() { v } else { 0.0 })
+        .collect();
+    Ok(TextureIr {
+        name: String::new(),
+        width: size.0 as u32,
+        height: size.1 as u32,
+        pixels: Pixels::RgbaF32(pixels),
+        srgb: false,
+    })
+}
+
+/// Writes linear float RGBA as an EXR (half or full float), for tests and tools.
+pub fn encode_exr(
+    width: u32,
+    height: u32,
+    rgba: &[f32],
+    half: bool,
+) -> Result<Vec<u8>, AssetError> {
+    use exr::prelude::*;
+    let (w, h) = (width as usize, height as usize);
+    if rgba.len() != w * h * 4 || w == 0 || h == 0 {
+        return Err(AssetError::Exr(
+            "pixel count does not match the size".into(),
+        ));
+    }
+    let mut out = Cursor::new(Vec::new());
+    let at = |x: usize, y: usize, c: usize| rgba[(y * w + x) * 4 + c];
+    let result = if half {
+        Image::from_channels(
+            (w, h),
+            SpecificChannels::rgba(|p: Vec2<usize>| {
+                (
+                    f16::from_f32(at(p.0, p.1, 0)),
+                    f16::from_f32(at(p.0, p.1, 1)),
+                    f16::from_f32(at(p.0, p.1, 2)),
+                    f16::from_f32(at(p.0, p.1, 3)),
+                )
+            }),
+        )
+        .write()
+        .to_buffered(&mut out)
+    } else {
+        Image::from_channels(
+            (w, h),
+            SpecificChannels::rgba(|p: Vec2<usize>| {
+                (
+                    at(p.0, p.1, 0),
+                    at(p.0, p.1, 1),
+                    at(p.0, p.1, 2),
+                    at(p.0, p.1, 3),
+                )
+            }),
+        )
+        .write()
+        .to_buffered(&mut out)
+    };
+    result.map_err(|e| AssetError::Exr(e.to_string()))?;
+    Ok(out.into_inner())
+}
+
+/// sRGB-encoded 8-bit preview of linear float pixels (clamped, no tone curve).
+pub fn linear_to_srgb8(rgba: &[f32]) -> Vec<u8> {
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| {
+            [
+                srgb_encode(p[0]),
+                srgb_encode(p[1]),
+                srgb_encode(p[2]),
+                (p[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+            ]
+        })
+        .collect()
+}
+
+/// Linear 0..1 to an sRGB byte.
+pub fn srgb_encode(v: f32) -> u8 {
+    let v = v.clamp(0.0, 1.0);
+    let s = if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round() as u8
+}
+
+/// An sRGB byte to linear 0..1.
+pub fn srgb_decode(v: u8) -> f32 {
+    let s = f32::from(v) / 255.0;
+    if s <= 0.040_45 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exr_half_and_float_round_trip() {
+        let (w, h) = (5u32, 3u32);
+        let rgba: Vec<f32> = (0..w * h * 4).map(|i| i as f32 * 0.37 - 2.0).collect();
+        for half in [false, true] {
+            let bytes = encode_exr(w, h, &rgba, half).unwrap();
+            assert!(is_exr(&bytes));
+            let texture = decode_exr(&bytes).unwrap();
+            assert_eq!((texture.width, texture.height), (w, h));
+            let Pixels::RgbaF32(pixels) = texture.pixels else {
+                panic!("float pixels")
+            };
+            let tol = if half { 0.01 } else { 0.0 };
+            for (a, b) in pixels.iter().zip(&rgba) {
+                assert!((a - b).abs() <= tol * b.abs().max(1.0), "{a} vs {b}");
+            }
+        }
+        assert!(decode_exr(b"\x76\x2f\x31\x01garbage").is_err());
+        assert!(decode_exr(&[]).is_err());
+    }
+
+    #[test]
+    fn png_textures_decode_and_srgb_round_trips() {
+        let png = crate::encode_png(2, 1, &[255, 0, 0, 255, 0, 128, 0, 64]).unwrap();
+        let texture = decode_png_texture(&png).unwrap();
+        assert_eq!(
+            texture.pixels,
+            Pixels::Rgba8(vec![255, 0, 0, 255, 0, 128, 0, 64])
+        );
+        assert!(texture.srgb);
+        for v in 0..=255u8 {
+            assert_eq!(srgb_encode(srgb_decode(v)), v);
+        }
+    }
+}

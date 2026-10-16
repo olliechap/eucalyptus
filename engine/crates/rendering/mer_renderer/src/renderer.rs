@@ -1,0 +1,537 @@
+//! The renderer: owns the GPU scene, the features and the per-frame graph.
+
+use std::collections::HashMap;
+
+use mer_math::{Quat, WorldPos};
+use mer_reflect::settings::SettingValue;
+use mer_rhi::{
+    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingType, Buffer, BufferDesc,
+    BufferUsage, Device, Format, QueueKind, ShaderLibrary, ShaderStages, Texture, TextureData,
+    TextureState,
+};
+
+use crate::deferred::{DebugView, DeferredFeature, DirectDrawFeature, SpriteFeature, OUTPUT};
+use crate::feature::{BuildContext, PrepareContext, QualityTier, RenderFeature};
+use crate::graph::{AliasReport, CompileOptions, GraphTextureDesc, RenderGraph, ResourcePool};
+use crate::math::Mat4;
+use crate::scene::{GpuScene, SceneStats};
+use crate::settings::{self, RendererSettings};
+use crate::view::{Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
+use crate::{FrameContext, RenderError};
+
+/// Distance from the scene origin at which the renderer rebases to the main camera.
+pub const REBASE_DISTANCE_M: f64 = 2048.0;
+
+/// Which frame layout draws the game (`r.pipeline`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PipelineKind {
+    /// Sprites only.
+    Forward2d,
+    /// G-buffer, lighting, tonemap.
+    #[default]
+    Deferred,
+}
+
+impl PipelineKind {
+    /// Parses an `r.pipeline` value. `visbuffer` and `forward3d` are not built yet and give
+    /// [`PipelineKind::Deferred`].
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "forward2d" => PipelineKind::Forward2d,
+            _ => PipelineKind::Deferred,
+        }
+    }
+
+    /// The features this pipeline starts with.
+    fn features(self) -> Vec<Box<dyn RenderFeature>> {
+        match self {
+            PipelineKind::Forward2d => vec![Box::new(SpriteFeature::new())],
+            PipelineKind::Deferred => vec![
+                Box::new(DirectDrawFeature::new()),
+                Box::new(DeferredFeature::new()),
+            ],
+        }
+    }
+}
+
+/// How to make a renderer.
+#[derive(Clone, Copy, Debug)]
+pub struct RendererDesc {
+    pub settings: RendererSettings,
+    /// Format of each view's [`OUTPUT`].
+    pub output_format: Format,
+}
+
+impl Default for RendererDesc {
+    fn default() -> Self {
+        Self {
+            settings: RendererSettings::default(),
+            output_format: Format::Rgba8UnormSrgb,
+        }
+    }
+}
+
+/// One frame's input.
+#[derive(Clone, Debug, Default)]
+pub struct FrameInput<'a> {
+    pub views: &'a [View],
+    /// Seconds since start, passed to shaders.
+    pub time: f32,
+}
+
+/// What a frame did.
+#[derive(Clone, Debug, Default)]
+pub struct FrameReport {
+    pub frame: u64,
+    /// Executed passes, in order, with view prefixes (`view0/renderer.gbuffer`).
+    pub passes: Vec<String>,
+    /// Passes culled because nothing used their output.
+    pub culled: Vec<String>,
+    pub barriers: usize,
+    pub alias: AliasReport,
+    pub scene: SceneStats,
+    /// Submission serial of the frame's command list.
+    pub serial: u64,
+}
+
+struct FeatureSlot {
+    feature: Box<dyn RenderFeature>,
+    enabled: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Camera {
+    position: WorldPos,
+    rotation: Quat,
+    projection: Projection,
+    size: (u32, u32),
+}
+
+/// The renderer.
+pub struct Renderer {
+    device: Device,
+    shaders: ShaderLibrary,
+    scene: GpuScene,
+    features: Vec<FeatureSlot>,
+    pool: ResourcePool,
+    view_layout: BindGroupLayout,
+    view_buffers: HashMap<ViewId, Buffer>,
+    previous_cameras: HashMap<ViewId, Camera>,
+    outputs: HashMap<ViewId, Texture>,
+    settings: RendererSettings,
+    output_format: Format,
+    frame: u64,
+    last_graph: Option<String>,
+    last_report: FrameReport,
+}
+
+impl Renderer {
+    /// A renderer with the features of `desc.settings.pipeline`.
+    pub fn new(device: &Device, desc: RendererDesc) -> Result<Self, RenderError> {
+        let view_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "renderer.view",
+            vec![BindGroupLayoutEntry::new(
+                0,
+                ShaderStages::ALL,
+                BindingType::UniformBuffer,
+            )],
+        ))?;
+        let mut renderer = Self {
+            device: device.clone(),
+            shaders: ShaderLibrary::new(),
+            scene: GpuScene::new(device, desc.settings.max_instances)?,
+            features: Vec::new(),
+            pool: ResourcePool::new(),
+            view_layout,
+            view_buffers: HashMap::new(),
+            previous_cameras: HashMap::new(),
+            outputs: HashMap::new(),
+            settings: desc.settings,
+            output_format: desc.output_format,
+            frame: 0,
+            last_graph: None,
+            last_report: FrameReport::default(),
+        };
+        for feature in desc.settings.pipeline.features() {
+            renderer.add_feature(feature)?;
+        }
+        Ok(renderer)
+    }
+
+    /// A renderer on a new headless device, for tests and captures.
+    pub fn headless(desc: RendererDesc) -> Result<Self, RenderError> {
+        let device = Device::headless()?;
+        Self::new(&device, desc)
+    }
+
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
+    pub fn scene(&self) -> &GpuScene {
+        &self.scene
+    }
+
+    pub fn scene_mut(&mut self) -> &mut GpuScene {
+        &mut self.scene
+    }
+
+    /// The shader library features compile from.
+    pub fn shaders(&self) -> &ShaderLibrary {
+        &self.shaders
+    }
+
+    pub fn output_format(&self) -> Format {
+        self.output_format
+    }
+
+    pub fn settings(&self) -> RendererSettings {
+        self.settings
+    }
+
+    /// Registers a feature, removing the ones it [`RenderFeature::replaces`].
+    pub fn add_feature(&mut self, mut feature: Box<dyn RenderFeature>) -> Result<(), RenderError> {
+        if self
+            .features
+            .iter()
+            .any(|slot| slot.feature.name() == feature.name())
+        {
+            return Err(RenderError::DuplicateFeature(feature.name().to_string()));
+        }
+        let mut ctx = PrepareContext {
+            device: &self.device,
+            shaders: &self.shaders,
+            scene: &mut self.scene,
+            view_layout: self.view_layout,
+            output_format: self.output_format,
+            frame: self.frame,
+        };
+        feature.register(&mut ctx)?;
+        let replaced = feature.replaces();
+        self.features
+            .retain(|slot| !replaced.contains(&slot.feature.name()));
+        self.features.push(FeatureSlot {
+            feature,
+            enabled: true,
+        });
+        Ok(())
+    }
+
+    /// Removes a feature by name. Returns false when there was none.
+    pub fn remove_feature(&mut self, name: &str) -> bool {
+        let before = self.features.len();
+        self.features.retain(|slot| slot.feature.name() != name);
+        before != self.features.len()
+    }
+
+    /// Turns a feature on or off without removing it.
+    pub fn set_feature_enabled(&mut self, name: &str, enabled: bool) -> bool {
+        match self
+            .features
+            .iter_mut()
+            .find(|slot| slot.feature.name() == name)
+        {
+            Some(slot) => {
+                slot.enabled = enabled;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Feature names with whether each is enabled, in build order.
+    pub fn features(&self) -> Vec<(&'static str, bool)> {
+        self.features
+            .iter()
+            .map(|slot| (slot.feature.name(), slot.enabled))
+            .collect()
+    }
+
+    /// A feature's counters ([`RenderFeature::counters`]).
+    pub fn feature_counters(&self, name: &str) -> Vec<(&'static str, u64)> {
+        self.features
+            .iter()
+            .find(|slot| slot.feature.name() == name)
+            .map(|slot| slot.feature.counters())
+            .unwrap_or_default()
+    }
+
+    pub fn set_debug_view(&mut self, view: DebugView) {
+        self.settings.debug_view = view;
+    }
+
+    pub fn debug_view(&self) -> DebugView {
+        self.settings.debug_view
+    }
+
+    /// Passes the quality tier to every feature.
+    pub fn set_quality(&mut self, tier: QualityTier) {
+        for slot in &mut self.features {
+            slot.feature.set_quality(tier);
+        }
+    }
+
+    /// Applies settings by key: the renderer's own runtime ones (`r.debug_view`,
+    /// `r.graph.alias_transients`, `r.graph.validate`, `r.graph.transient_heap_mb`) and any a
+    /// feature declares. Returns the keys something used.
+    pub fn apply_settings(&mut self, lookup: &dyn Fn(&str) -> Option<SettingValue>) -> Vec<String> {
+        let mut used = Vec::new();
+        let read = RendererSettings::from_lookup(lookup);
+        for key in [
+            settings::DEBUG_VIEW,
+            settings::ALIAS_TRANSIENTS,
+            settings::VALIDATE_GRAPH,
+            settings::TRANSIENT_HEAP_MB,
+        ] {
+            if lookup(key).is_some() {
+                used.push(key.to_string());
+            }
+        }
+        self.settings.debug_view = read.debug_view;
+        self.settings.alias_transients = read.alias_transients;
+        self.settings.validate_graph = read.validate_graph;
+        self.settings.transient_heap_mb = read.transient_heap_mb;
+        for slot in &mut self.features {
+            for key in slot.feature.settings() {
+                if let Some(value) = lookup(key) {
+                    if slot.feature.apply_setting(key, &value) {
+                        used.push(key.to_string());
+                    }
+                }
+            }
+        }
+        used
+    }
+
+    /// Runs every enabled feature's extraction hook.
+    pub fn extract(&mut self, world: &mer_ecs::World) {
+        for slot in &mut self.features {
+            if slot.enabled {
+                slot.feature.extract(world, &mut self.scene);
+            }
+        }
+    }
+
+    /// Renders one frame of `input.views` and submits it.
+    pub fn render(&mut self, input: &FrameInput<'_>) -> Result<FrameReport, RenderError> {
+        let device = self.device.clone();
+        // Keep GPU positions near the main camera.
+        if let Some(main) = input.views.iter().find(|v| v.kind == ViewKind::Main) {
+            if main.position.distance(self.scene.origin()) > REBASE_DISTANCE_M {
+                self.scene.rebase(main.position);
+            }
+        }
+        let scene_stats = self.scene.upload(&device)?;
+        let scene_group = self.scene.bind_group(&device)?;
+        for slot in &mut self.features {
+            if slot.enabled {
+                let mut ctx = PrepareContext {
+                    device: &device,
+                    shaders: &self.shaders,
+                    scene: &mut self.scene,
+                    view_layout: self.view_layout,
+                    output_format: self.output_format,
+                    frame: self.frame,
+                };
+                slot.feature.prepare(&mut ctx)?;
+            }
+        }
+
+        // View uniforms, with last frame's camera for motion vectors.
+        let origin = self.scene.origin();
+        let mut view_buffers = Vec::new();
+        for view in input.views {
+            let buffer = match self.view_buffers.get(&view.id) {
+                Some(buffer) => *buffer,
+                None => {
+                    let buffer = device.create_buffer(&BufferDesc::new(
+                        format!("renderer.view{}", view.id.0),
+                        ViewUniforms::SIZE,
+                        BufferUsage::UNIFORM,
+                    ))?;
+                    self.view_buffers.insert(view.id, buffer);
+                    buffer
+                }
+            };
+            let previous = self.previous_cameras.get(&view.id).map(|camera| {
+                let mut prev = view.clone();
+                prev.position = camera.position;
+                prev.rotation = camera.rotation;
+                prev.projection = camera.projection;
+                (prev.width, prev.height) = camera.size;
+                prev.view_proj(origin)
+            });
+            let uniforms = ViewUniforms::new(
+                view,
+                origin,
+                previous,
+                self.frame,
+                input.time,
+                self.settings.debug_view.code(),
+            );
+            device.write_buffer(buffer, 0, &uniforms.to_bytes())?;
+            view_buffers.push((view.id, buffer));
+        }
+
+        // Build: every enabled feature adds passes for every view.
+        let names: Vec<&'static str> = self
+            .features
+            .iter()
+            .filter(|slot| slot.enabled)
+            .map(|slot| slot.feature.name())
+            .collect();
+        let mut graph = RenderGraph::new();
+        for view in input.views {
+            graph.begin_view(view.id);
+            if view.kind != ViewKind::Shadow {
+                let output = match view.target {
+                    ViewTarget::Offscreen => graph.create_texture(
+                        OUTPUT,
+                        GraphTextureDesc::new(view.width, view.height, self.output_format),
+                    ),
+                    ViewTarget::Texture(texture) => {
+                        graph.import_texture(OUTPUT, texture, TextureState::Undefined)
+                    }
+                };
+                let final_state = match view.target {
+                    ViewTarget::Offscreen => TextureState::CopySrc,
+                    ViewTarget::Texture(_) => TextureState::Present,
+                };
+                graph.export_texture(output, final_state);
+            }
+            let ctx = BuildContext {
+                device: &device,
+                shaders: &self.shaders,
+                scene: &self.scene,
+                view_layout: self.view_layout,
+                scene_group,
+                output_format: self.output_format,
+                debug_view: self.settings.debug_view,
+                frame: self.frame,
+                features: &names,
+            };
+            for slot in &mut self.features {
+                if slot.enabled {
+                    slot.feature.build(view, &mut graph, &ctx);
+                }
+            }
+            graph.end_view();
+        }
+        let options = CompileOptions {
+            alias_transients: self.settings.alias_transients,
+            validate: self.settings.validate_graph,
+            transient_budget_bytes: self.settings.transient_heap_mb as u64 * 1024 * 1024,
+        };
+        let compiled = graph.compile(&options)?;
+        self.last_graph = Some(compiled.to_json(self.frame));
+        let mut report = FrameReport {
+            frame: self.frame,
+            passes: compiled
+                .execution_order()
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            culled: compiled.culled().iter().map(|s| s.to_string()).collect(),
+            barriers: compiled.barrier_count(),
+            alias: compiled.alias_report().clone(),
+            scene: scene_stats,
+            serial: 0,
+        };
+        let mut frame_ctx = FrameContext::new(input.views.to_vec(), self.frame, view_buffers);
+        frame_ctx.time = input.time;
+        let mut encoder = device.encoder_labeled(
+            QueueKind::Graphics,
+            &format!("renderer.frame{}", self.frame),
+        );
+        let executed = compiled.execute(&device, &mut encoder, &mut self.pool, &frame_ctx, None)?;
+        report.serial =
+            device
+                .queue(QueueKind::Graphics)
+                .submit(vec![encoder.finish()], &[], &[])?;
+        self.outputs.clear();
+        for view in input.views {
+            if let Some(texture) = executed.exported(&format!("view{}/{OUTPUT}", view.id.0)) {
+                self.outputs.insert(view.id, texture);
+            }
+            if let Some(texture) =
+                executed.exported(&format!("view{}/{}", view.id.0, crate::SHADOW_DEPTH))
+            {
+                self.outputs.insert(view.id, texture);
+            }
+            self.previous_cameras.insert(
+                view.id,
+                Camera {
+                    position: view.position,
+                    rotation: view.rotation,
+                    projection: view.projection,
+                    size: (view.width, view.height),
+                },
+            );
+        }
+        self.pool.end_frame(&device);
+        device.end_frame(self.frame);
+        self.scene.end_frame();
+        self.frame += 1;
+        self.last_report = report.clone();
+        Ok(report)
+    }
+
+    /// The last frame's output for `view`: its [`OUTPUT`], or [`crate::SHADOW_DEPTH`] for a
+    /// shadow view. Valid until the next [`Self::render`].
+    pub fn output(&self, view: ViewId) -> Option<Texture> {
+        self.outputs.get(&view).copied()
+    }
+
+    /// Reads the last frame's output for `view` back to the CPU (waits for the GPU).
+    pub fn capture(&self, view: ViewId) -> Result<TextureData, RenderError> {
+        let texture = self
+            .output(view)
+            .ok_or_else(|| RenderError::UnknownHandle(format!("no output for view {}", view.0)))?;
+        Ok(self.device.read_texture(texture, 0, 0)?)
+    }
+
+    /// Renders one frame of `views` and reads `capture`'s output back.
+    pub fn render_and_capture(
+        &mut self,
+        views: &[View],
+        capture: ViewId,
+    ) -> Result<TextureData, RenderError> {
+        self.render(&FrameInput { views, time: 0.0 })?;
+        self.capture(capture)
+    }
+
+    /// The last compiled graph as JSON: passes, resources, lifetimes, aliasing and barriers.
+    pub fn graph_json(&self) -> Option<&str> {
+        self.last_graph.as_deref()
+    }
+
+    pub fn last_report(&self) -> &FrameReport {
+        &self.last_report
+    }
+
+    /// Frames rendered.
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+
+    /// The view uniform layout (group 0).
+    pub fn view_layout(&self) -> BindGroupLayout {
+        self.view_layout
+    }
+
+    /// Drops history textures (camera cut).
+    pub fn reset_history(&mut self) {
+        self.pool.reset_history(&self.device);
+        self.previous_cameras.clear();
+    }
+
+    /// The previous frame's clip-from-world for `view`, if it was drawn last frame.
+    pub fn previous_view_proj(&self, view: &View) -> Option<Mat4> {
+        let camera = self.previous_cameras.get(&view.id)?;
+        let mut prev = view.clone();
+        prev.position = camera.position;
+        prev.rotation = camera.rotation;
+        prev.projection = camera.projection;
+        Some(prev.view_proj(self.scene.origin()))
+    }
+}

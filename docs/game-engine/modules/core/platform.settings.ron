@@ -21,6 +21,7 @@
             scope: Game,
             player: Machine,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -35,6 +36,7 @@
             scope: Game,
             player: Machine,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -50,6 +52,7 @@
             player: Machine,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -65,6 +68,7 @@
             scope: Game,
             player: Machine,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -103,6 +107,7 @@
             scope: Game,
             restart: true,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
