@@ -1,15 +1,18 @@
 //! The greybox on the GPU: every scene piece as a box, the mast and jib as lattices, the
-//! ladders as rails and rungs, Troy and the crowd as figures, and the lights of each round.
+//! ladders as rails and rungs, Troy and the crowd as figures, and the light of each round: its
+//! sun and lamps, the sky and haze `mer_env_render` draws, and the exposure `mer_post` meters.
 
 use std::path::Path;
 
+use mer_env_render::{AnalyticSky, EnvironmentHandle, FogSettings, HeightFog};
 use mer_gameplay::camera::quat_mul;
-use mer_lighting::{LightDesc, LightingHandle, SkyLight};
+use mer_lighting::{LightDesc, LightingHandle};
 use mer_materials::material::EMISSIVE_FACTOR;
 use mer_materials::{ParameterValue, PbrMaterialData, SharedRuntime};
 use mer_math::{DVec3, Quat, Vec3, WorldPos};
 use mer_physics::WorldTransform;
-use mer_reflect::settings::SettingValue;
+use mer_post::exposure::exposure_from_ev100;
+use mer_post::{ExposureMode, ExposureSettings, PostHandle};
 use mer_renderer::{
     GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData, Renderer, FLAG_HIDDEN,
 };
@@ -147,12 +150,58 @@ pub struct RoundLight {
     pub sun_dir: Vec3,
     pub sun_lux: f32,
     pub sun_color: [f32; 3],
-    pub sky_upper: [f32; 3],
-    pub sky_lower: [f32; 3],
+    /// The analytic sky's daytime luminance in nits; it also lights the scene as ambient.
     pub sky_nits: f32,
-    /// `r.post.exposure`: scales nits to display.
-    pub exposure: f32,
+    /// Height-fog extinction per metre at street level, thinning with height.
+    pub haze: f32,
+    /// The round's key exposure in EV100. Auto exposure meters within `ev_below` stops under it
+    /// and `ev_above` over it; glows and particles are set against it.
+    pub ev100: f32,
+    pub ev_below: f32,
+    pub ev_above: f32,
+    /// The grade's white balance in kelvin: 6500 is neutral, lower is cooler.
+    pub white_balance_k: f32,
     pub night: bool,
+}
+
+impl RoundLight {
+    /// The exposure multiplier at the key EV: `1 / exposure()` nits read as white.
+    pub fn exposure(&self) -> f32 {
+        exposure_from_ev100(self.ev100, 0.0)
+    }
+
+    /// The sky `mer_env_render` draws, and hands lighting as ambient.
+    pub fn sky(&self) -> AnalyticSky {
+        AnalyticSky {
+            luminance_nits: self.sky_nits,
+            ..AnalyticSky::default()
+        }
+    }
+
+    /// Haze from the street up.
+    pub fn fog(&self) -> FogSettings {
+        FogSettings {
+            enabled: self.haze > 0.0,
+            height_fog: HeightFog {
+                density: self.haze,
+                height: 0.0,
+            },
+            ..FogSettings::default()
+        }
+    }
+
+    /// Auto exposure held near the key EV, so the night stays dark and noon stays bright.
+    pub fn exposure_settings(&self) -> ExposureSettings {
+        ExposureSettings {
+            mode: ExposureMode::Auto {
+                min_ev100: self.ev100 - self.ev_below,
+                max_ev100: self.ev100 + self.ev_above,
+                speed_up: 3.0,
+                speed_down: 1.0,
+            },
+            ..ExposureSettings::default()
+        }
+    }
 }
 
 /// Mid-morning, midday with haze, late gold afternoon, and night.
@@ -168,30 +217,37 @@ pub fn round_light(round: Option<Round>) -> RoundLight {
             sun_dir: sun(68.0, 160.0),
             sun_lux: 100_000.0,
             sun_color: [1.0, 0.98, 0.95],
-            sky_upper: [0.62, 0.74, 0.88],
-            sky_lower: [0.55, 0.55, 0.52],
-            sky_nits: 12_000.0,
-            exposure: 1.0 / 45_000.0,
+            sky_nits: 8500.0,
+            haze: 0.04,
+            ev100: 15.75,
+            ev_below: 1.0,
+            ev_above: 1.0,
+            white_balance_k: 6500.0,
             night: false,
         },
         Some(Round::TierThree) => RoundLight {
             sun_dir: sun(14.0, 285.0),
             sun_lux: 40_000.0,
             sun_color: [1.0, 0.72, 0.45],
-            sky_upper: [0.55, 0.62, 0.8],
-            sky_lower: [0.6, 0.5, 0.42],
-            sky_nits: 4500.0,
-            exposure: 1.0 / 16_000.0,
+            sky_nits: 3500.0,
+            haze: 0.02,
+            ev100: 14.25,
+            ev_below: 1.0,
+            ev_above: 1.0,
+            white_balance_k: 6500.0,
             night: false,
         },
         Some(Round::NightRun) => RoundLight {
             sun_dir: sun(40.0, 200.0),
             sun_lux: 0.3,
             sun_color: [0.7, 0.8, 1.0],
-            sky_upper: [0.05, 0.08, 0.2],
-            sky_lower: [0.06, 0.04, 0.08],
-            sky_nits: 2.0,
-            exposure: 1.0 / 40.0,
+            sky_nits: 1.5,
+            haze: 0.01,
+            // Never brighter than the key, so the dark stays dark; the lights can stop it down.
+            ev100: 5.85,
+            ev_below: 0.0,
+            ev_above: 3.0,
+            white_balance_k: 5000.0,
             night: true,
         },
         // Tier one and the menus: mid-morning, soft and clear.
@@ -199,13 +255,27 @@ pub fn round_light(round: Option<Round>) -> RoundLight {
             sun_dir: sun(38.0, 110.0),
             sun_lux: 80_000.0,
             sun_color: [1.0, 0.96, 0.9],
-            sky_upper: [0.48, 0.66, 0.92],
-            sky_lower: [0.5, 0.5, 0.48],
-            sky_nits: 10_000.0,
-            exposure: 1.0 / 38_000.0,
+            sky_nits: 7000.0,
+            haze: 0.01,
+            ev100: 15.5,
+            ev_below: 1.0,
+            ev_above: 1.0,
+            white_balance_k: 6500.0,
             night: false,
         },
     }
+}
+
+/// Contrast and saturation of the grade in every round: the analytic sky and AgX read flat
+/// and grey without a little of each.
+const GRADE_CONTRAST: f32 = 1.1;
+const GRADE_SATURATION: f32 = 1.2;
+
+/// The handles that set a round's look: lights, the sky and fog, and post.
+pub struct Look {
+    pub lighting: LightingHandle,
+    pub environment: EnvironmentHandle,
+    pub post: PostHandle,
 }
 
 struct Figure {
@@ -244,13 +314,10 @@ pub struct WorldView {
     rigs: Vec<Rig>,
     troy_clips: ClipMap,
     crowd_clips: CrowdClipMap,
-    sky: Vec<InstanceId>,
-    sky_mat: MaterialId,
     pub light: RoundLight,
     shown_round: Option<Option<Round>>,
     runtime: SharedRuntime,
     names: usize,
-    sky_index: usize,
 }
 
 /// A view error: a renderer or material failure, as text.
@@ -291,13 +358,10 @@ impl WorldView {
             rigs: Vec::new(),
             troy_clips: ClipMap::shipped()?,
             crowd_clips: CrowdClipMap::shipped()?,
-            sky: Vec::new(),
-            sky_mat: MaterialId::DEFAULT,
             light: round_light(None),
             shown_round: None,
             runtime,
             names: 0,
-            sky_index: 0,
         };
         let light = view.light;
         for m in [
@@ -331,7 +395,6 @@ impl WorldView {
         view.build_scene(r, s).map_err(err)?;
         view.build_troy(r, content)?;
         view.build_crowd(r, s, content)?;
-        view.build_sky(r)?;
         Ok(view)
     }
 
@@ -762,26 +825,8 @@ impl WorldView {
         Ok(())
     }
 
-    /// A far emissive dome, so the sky reads at every height and in every direction.
-    fn build_sky(&mut self, r: &mut Renderer) -> Result<(), ViewError> {
-        self.sky_mat = self.add_pbr(r, "sky".into(), sky_material(&self.light))?;
-        self.sky_index = self.names;
-        let device = r.device().clone();
-        let mesh = r
-            .scene_mut()
-            .meshes_mut()
-            .upload(&device, &sky_dome(1800.0, 32, 12))
-            .map_err(err)?;
-        let dome = r.scene_mut().meshes_mut().single(mesh).map_err(err)?;
-        let mut desc = InstanceDesc::new(dome, at(Vec3::new(16.0, 0.0, 0.0)));
-        desc.material = self.sky_mat;
-        desc.flags = 0;
-        self.sky.push(r.scene_mut().spawn(desc).map_err(err)?);
-        Ok(())
-    }
-
-    /// Sets the sun, sky, exposure and night lights for `round`, once per change.
-    pub fn set_round(&mut self, r: &mut Renderer, lighting: &LightingHandle, s: &Session) {
+    /// Sets the sun, sky, fog, exposure and night lights for `round`, once per change.
+    pub fn set_round(&mut self, look: &Look, s: &Session) {
         let round = s.round;
         if self.shown_round == Some(round) {
             return;
@@ -801,24 +846,24 @@ impl WorldView {
                 data.name = mat_name(m);
                 set(k + 1, data);
             }
-            let mut sky = sky_material(&light);
-            sky.name = "sky".into();
-            set(self.sky_index, sky);
         }
+        let lighting = &look.lighting;
         lighting.clear_lights();
         lighting.set_light(
             1,
             LightDesc::directional(light.sun_dir, light.sun_lux).with_color(light.sun_color),
         );
-        lighting.set_sky(SkyLight {
-            intensity_scale: light.sky_nits,
-            upper_hemisphere_color: light.sky_upper,
-            lower_hemisphere_color: light.sky_lower,
+        // The environment draws the sky and haze and hands lighting the sky's ambient.
+        look.environment.set_sky(light.sky());
+        look.environment.set_fog(light.fog());
+        look.post.update(|stack| {
+            stack.exposure = light.exposure_settings();
+            stack.grade.white_balance_k = light.white_balance_k;
+            stack.grade.contrast = GRADE_CONTRAST;
+            stack.grade.saturation = GRADE_SATURATION;
         });
-        let exposure = light.exposure as f64;
-        r.apply_settings(&|key| {
-            (key == "r.post.exposure").then_some(SettingValue::Float(exposure))
-        });
+        // A new round is a cut: exposure starts at its target and TAA drops its history.
+        look.post.reset_history();
         if light.night {
             let pool = s
                 .scene
@@ -1082,7 +1127,7 @@ fn mat_name(m: Mat) -> String {
 fn material(m: Mat, light: &RoundLight) -> PbrMaterialData {
     let (color, roughness, metallic, glow) = look(m);
     // Emission is a share of what reads as white at this round's exposure.
-    let white = 1.0 / light.exposure.max(1e-9);
+    let white = 1.0 / light.exposure().max(1e-9);
     let glow = if light.night && matches!(m, Mat::Lamp | Mat::Water | Mat::Neon) {
         glow * 1.6
     } else {
@@ -1106,52 +1151,6 @@ fn material(m: Mat, light: &RoundLight) -> PbrMaterialData {
         metallic,
         ..PbrMaterialData::default()
     }
-}
-
-fn sky_material(light: &RoundLight) -> PbrMaterialData {
-    let white = 1.0 / light.exposure.max(1e-9);
-    let c = light.sky_upper;
-    let k = if light.night { 0.35 } else { 0.85 };
-    PbrMaterialData {
-        base_color: [0.0, 0.0, 0.0, 1.0],
-        emissive: [c[0] * k * white, c[1] * k * white, c[2] * k * white],
-        roughness: 1.0,
-        metallic: 0.0,
-        double_sided: true,
-        ..PbrMaterialData::default()
-    }
-}
-
-/// A dome seen from inside: `segments` round, `rings` from a little below the horizon to the
-/// top, with its normals pointing in.
-fn sky_dome(radius: f32, segments: u32, rings: u32) -> MeshData {
-    let mut positions = Vec::new();
-    let mut normals = Vec::new();
-    let mut uvs = Vec::new();
-    let low = -0.25f32;
-    for ring in 0..=rings {
-        let e = low + (std::f32::consts::FRAC_PI_2 - low) * ring as f32 / rings as f32;
-        for seg in 0..=segments {
-            let a = std::f32::consts::TAU * seg as f32 / segments as f32;
-            let d = [e.cos() * a.cos(), e.sin(), e.cos() * a.sin()];
-            positions.push([d[0] * radius, d[1] * radius, d[2] * radius]);
-            normals.push([-d[0], -d[1], -d[2]]);
-            uvs.push([seg as f32 / segments as f32, ring as f32 / rings as f32]);
-        }
-    }
-    let row = segments + 1;
-    let mut indices = Vec::new();
-    for ring in 0..rings {
-        for seg in 0..segments {
-            let (a, b) = (ring * row + seg, (ring + 1) * row + seg);
-            // Wound to face the centre.
-            indices.extend_from_slice(&[a, a + 1, b, b, a + 1, b + 1]);
-        }
-    }
-    let mut mesh = MeshData::new(positions, indices);
-    mesh.normals = normals;
-    mesh.uvs = uvs;
-    mesh
 }
 
 /// A piece's box for drawing: centre, rotation and full size.
@@ -1190,5 +1189,40 @@ fn piece_box(piece: &Piece) -> (Vec3, Quat, Vec3) {
                 Vec3::new(d.length(), *depth, *width),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_exposure_stays_near_each_rounds_key() {
+        for round in [None].into_iter().chain(Round::ALL.map(Some)) {
+            let light = round_light(round);
+            let ExposureMode::Auto {
+                min_ev100,
+                max_ev100,
+                ..
+            } = light.exposure_settings().mode
+            else {
+                panic!("{round:?} is not on auto exposure");
+            };
+            assert!(min_ev100 <= light.ev100 && light.ev100 <= max_ev100);
+            assert!(max_ev100 - min_ev100 <= 3.0 + 1e-4, "{round:?} drifts too far");
+            assert!(light.sky().luminance_nits > 0.0);
+        }
+        let night = round_light(Some(Round::NightRun));
+        let ExposureMode::Auto { min_ev100, .. } = night.exposure_settings().mode else {
+            unreachable!()
+        };
+        // The night is never metered brighter than its key, so it stays dark.
+        assert_eq!(min_ev100, night.ev100);
+        assert!(night.white_balance_k < 6500.0);
+        // Glows are set against the key: white at noon is tens of thousands of nits.
+        let noon = round_light(Some(Round::TierTwo));
+        assert!(1.0 / noon.exposure() > 30_000.0);
+        assert!(1.0 / night.exposure() < 100.0);
+        assert!(noon.fog().height_fog.density > round_light(None).fog().height_fog.density);
     }
 }

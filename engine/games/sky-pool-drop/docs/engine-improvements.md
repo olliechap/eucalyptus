@@ -13,7 +13,7 @@ Recommended changes to the shared engine for this game. Add a row only when a la
 | Studio guide (`docs/studio.md`) | Describe the new-game Systems step | The guide does not mention the step fd46ed4 added | Needed |
 | UI text (`mer_ui`) | Text shadow, `font-family`, descendant selectors and a ring meter | `07-look.md` asks for white type with a soft shadow and no panels, and a stamina ring; the HUD uses faint panels and the meter bar until then | Needed |
 | Static mesh tangents (`mer_renderer`, `mer_materials`) | Tangents in the static vertex format, so glTF normal maps can draw | The figures and props import with normal maps that the client has to leave off | Needed |
-| Sky backdrop (`mer_env_render`, `mer_lighting`) | A sky the deferred path draws behind the scene that matches the `SkyLight` | The client draws the sky as emissive walls far out | Needed |
+| Sky backdrop (`mer_env_render`, `mer_lighting`) | A sky the deferred path draws behind the scene that matches the `SkyLight` | The client drew the sky as an emissive dome far out | Done, 9038877 |
 
 ## Details
 
@@ -55,4 +55,4 @@ The static vertex format has no tangent, so normal maps cannot be sampled. The c
 
 ### Sky backdrop
 
-Without a drawn sky, the far background is the clear colour. The client places large emissive boxes far out, tinted from each round's sky light.
+Without a drawn sky, the far background was the clear colour, so the client drew an emissive dome tinted from each round's sky light. `mer_env_render`'s sky and fog pass (9038877) now draws the analytic sky where nothing was drawn and hands lighting the sky's ambient. The client uses it and has dropped the dome.
