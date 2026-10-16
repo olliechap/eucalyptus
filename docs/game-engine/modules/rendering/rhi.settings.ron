@@ -106,6 +106,7 @@
             scope: Game,
             cost: [Latency],
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

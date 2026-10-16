@@ -1,0 +1,1154 @@
+//! The built-in features: direct draws, the deferred path (thin G-buffer, one directional light
+//! plus ambient into HDR, tonemap), shadow depth for shadow views, debug views and sprites.
+//!
+//! The G-buffer, at 32 bytes per pixel of colour targets plus depth:
+//!
+//! | Name | Format | Content |
+//! |---|---|---|
+//! | [`GBUFFER_ALBEDO`] | `Rgba8UnormSrgb` | base colour |
+//! | [`GBUFFER_NORMAL`] | `Rgba16Float` | octahedral normal (xy), roughness, metallic |
+//! | [`GBUFFER_EMISSIVE`] | `Rgba16Float` | emitted radiance |
+//! | [`GBUFFER_MOTION`] | `Rg16Float` | screen-UV motion since last frame |
+//! | [`GBUFFER_IDS`] | `R32Uint` | `slot + 1` in bits 0..28, LOD in bits 28..32 |
+//! | [`GBUFFER_DEPTH`] | `Depth32Float` | reverse-Z depth |
+//!
+//! Scene draws are indirect. Each view reads three buffers by name: [`DRAW_ARGS`] (indexed
+//! indirect args, 20 bytes each, bin `b` starting at entry `b * capacity`), [`DRAW_COUNTS`] (one
+//! `u32` per bin) and [`DRAW_VISIBLE`] (entry `first_instance + i` is `slot | lod << 28`).
+//! `capacity` is [`crate::GpuScene::capacity`]. Bin 0 draws static meshes, bin 1 skinned meshes.
+//! [`DirectDrawFeature`] fills them on the CPU with no culling, one instanced draw per mesh;
+//! `mer_geometry` replaces it with GPU culling and LOD selection.
+//!
+//! This is the deferred path. The visibility buffer is not built.
+
+use std::sync::{Arc, Mutex};
+
+use mer_math::Vec3;
+use mer_reflect::settings::SettingValue;
+use mer_rhi::{
+    AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc,
+    BindGroupLayoutEntry, BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage,
+    ColorTarget, CullMode, DepthState, Device, Format, GraphicsPipelineDesc, IndexFormat, LoadOp,
+    PipelineDesc, PipelineHandle, PipelineStatus, RasterState, RhiError, ShaderLibrary,
+    ShaderStages, SpriteDraw, SpriteRenderer, StoreOp, TextureState, VertexAttribute,
+    VertexBufferLayout, VertexFormat, VertexStepMode,
+};
+
+use crate::feature::{BuildContext, PrepareContext, RenderFeature};
+use crate::graph::{
+    BufferRead, GraphBuffer, GraphTextureDesc, InsertionPoint, PassBuilder, PassContext, PassKind,
+    RenderGraph, TextureRead,
+};
+use crate::mesh::{SKINNED_STRIDE, STATIC_STRIDE};
+use crate::scene::{GpuScene, FLAG_HIDDEN};
+use crate::shaders::{
+    DEBUG_WGSL, FULLSCREEN_WGSL, GBUFFER_WGSL, LIGHTING_WGSL, SCENE_WGSL, TONEMAP_WGSL, VIEW_WGSL,
+};
+use crate::view::{View, ViewKind};
+use crate::RenderError;
+
+pub const GBUFFER_ALBEDO: &str = "gbuffer.albedo";
+pub const GBUFFER_NORMAL: &str = "gbuffer.normal";
+pub const GBUFFER_EMISSIVE: &str = "gbuffer.emissive";
+pub const GBUFFER_MOTION: &str = "gbuffer.motion";
+pub const GBUFFER_IDS: &str = "gbuffer.ids";
+pub const GBUFFER_DEPTH: &str = "gbuffer.depth";
+/// Lit HDR colour, `Rgba16Float`.
+pub const SCENE_HDR: &str = "scene.hdr";
+/// The view's final image, in the renderer's output format.
+pub const OUTPUT: &str = "scene.output";
+/// Overdraw counts, `Rgba16Float` (red counts fragments).
+pub const OVERDRAW: &str = "debug.overdraw";
+/// A shadow view's depth, `Depth32Float`, exported.
+pub const SHADOW_DEPTH: &str = "shadow.depth";
+pub const DRAW_ARGS: &str = "geometry.draw_args";
+pub const DRAW_COUNTS: &str = "geometry.draw_counts";
+pub const DRAW_VISIBLE: &str = "geometry.visible";
+/// Draw bins: static and skinned.
+pub const DRAW_BINS: u32 = 2;
+/// Bytes per indexed indirect draw.
+pub const DRAW_ARGS_STRIDE: u64 = 20;
+
+/// What the debug pass shows (`r.debug_view`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DebugView {
+    #[default]
+    None,
+    Albedo,
+    Normals,
+    RoughnessMetal,
+    Depth,
+    MotionVectors,
+    Emissive,
+    InstanceIds,
+    LodIds,
+    MaterialIds,
+    Overdraw,
+}
+
+impl DebugView {
+    pub const ALL: [DebugView; 11] = [
+        DebugView::None,
+        DebugView::Albedo,
+        DebugView::Normals,
+        DebugView::RoughnessMetal,
+        DebugView::Depth,
+        DebugView::MotionVectors,
+        DebugView::Emissive,
+        DebugView::InstanceIds,
+        DebugView::LodIds,
+        DebugView::MaterialIds,
+        DebugView::Overdraw,
+    ];
+
+    /// The mode number shaders see in `u_view.info.x`.
+    pub fn code(self) -> u32 {
+        Self::ALL.iter().position(|v| *v == self).unwrap_or(0) as u32
+    }
+
+    /// The `r.debug_view` value.
+    pub fn key(self) -> &'static str {
+        match self {
+            DebugView::None => "none",
+            DebugView::Albedo => "albedo",
+            DebugView::Normals => "normals",
+            DebugView::RoughnessMetal => "roughness_metal",
+            DebugView::Depth => "depth",
+            DebugView::MotionVectors => "motion_vectors",
+            DebugView::Emissive => "emissive",
+            DebugView::InstanceIds => "instance_ids",
+            DebugView::LodIds => "lod_ids",
+            DebugView::MaterialIds => "material_ids",
+            DebugView::Overdraw => "overdraw",
+        }
+    }
+
+    /// Parses an `r.debug_view` value. Values for views not built yet return `None`.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.key() == key)
+    }
+}
+
+/// One directional light and ambient.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DirectionalLight {
+    /// The direction light travels in.
+    pub direction: Vec3,
+    pub color: [f32; 3],
+    /// Scales `color`.
+    pub illuminance: f32,
+    pub ambient: [f32; 3],
+    pub ambient_intensity: f32,
+    /// Radiance where nothing was drawn.
+    pub sky: [f32; 3],
+}
+
+impl Default for DirectionalLight {
+    fn default() -> Self {
+        Self {
+            direction: Vec3::new(-0.4, -1.0, -0.3),
+            color: [1.0, 0.98, 0.95],
+            illuminance: 3.0,
+            ambient: [0.6, 0.7, 0.9],
+            ambient_intensity: 0.15,
+            sky: [0.05, 0.06, 0.08],
+        }
+    }
+}
+
+impl DirectionalLight {
+    fn to_bytes(self) -> Vec<u8> {
+        let d = self.direction.normalize_or_zero();
+        let values = [
+            d.x,
+            d.y,
+            d.z,
+            0.0,
+            self.color[0],
+            self.color[1],
+            self.color[2],
+            self.illuminance,
+            self.ambient[0],
+            self.ambient[1],
+            self.ambient[2],
+            self.ambient_intensity,
+            self.sky[0],
+            self.sky[1],
+            self.sky[2],
+            1.0,
+        ];
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+}
+
+/// Creates a pipeline in the caller and reports a failed compile as an error.
+pub fn ready_pipeline(
+    device: &Device,
+    shaders: &ShaderLibrary,
+    desc: PipelineDesc,
+) -> Result<PipelineHandle, RenderError> {
+    let cache = device.pipeline_cache();
+    let handle = cache.get_or_create_blocking(&desc, shaders);
+    match cache.status(handle) {
+        PipelineStatus::Ready => Ok(handle),
+        _ => Err(RenderError::Rhi(RhiError::Pipeline(format!(
+            "{}: {}",
+            desc.label(),
+            cache.error(handle).unwrap_or_default()
+        )))),
+    }
+}
+
+fn layout(
+    device: &Device,
+    label: &str,
+    entries: Vec<(ShaderStages, BindingType)>,
+) -> Result<BindGroupLayout, RenderError> {
+    let entries = entries
+        .into_iter()
+        .enumerate()
+        .map(|(i, (stages, ty))| BindGroupLayoutEntry::new(i as u32, stages, ty))
+        .collect();
+    Ok(device.create_bind_group_layout(&BindGroupLayoutDesc::new(label, entries))?)
+}
+
+fn vertex_layout(skinned: bool) -> VertexBufferLayout {
+    let mut attributes = vec![
+        VertexAttribute {
+            location: 0,
+            format: VertexFormat::Float32x3,
+            offset: 0,
+        },
+        VertexAttribute {
+            location: 1,
+            format: VertexFormat::Float32x3,
+            offset: 12,
+        },
+        VertexAttribute {
+            location: 2,
+            format: VertexFormat::Float32x2,
+            offset: 24,
+        },
+    ];
+    if skinned {
+        attributes.push(VertexAttribute {
+            location: 3,
+            format: VertexFormat::Uint16x4,
+            offset: 32,
+        });
+        attributes.push(VertexAttribute {
+            location: 4,
+            format: VertexFormat::Float32x4,
+            offset: 40,
+        });
+    }
+    VertexBufferLayout {
+        stride: if skinned {
+            SKINNED_STRIDE
+        } else {
+            STATIC_STRIDE
+        },
+        step: VertexStepMode::Vertex,
+        attributes,
+    }
+}
+
+/// Pipelines that draw the GPU scene through the indirect draw buffers.
+#[derive(Clone, Copy, Debug)]
+pub struct ScenePipelines {
+    /// `[static, skinned]` G-buffer pipelines.
+    pub gbuffer: [PipelineHandle; 2],
+    /// Depth only, for shadow views.
+    pub depth: [PipelineHandle; 2],
+    /// Additive fragment counting into [`OVERDRAW`].
+    pub overdraw: [PipelineHandle; 2],
+    /// Group 2: the visible list.
+    pub draw_layout: BindGroupLayout,
+    pub view_layout: BindGroupLayout,
+}
+
+impl ScenePipelines {
+    pub fn new(
+        device: &Device,
+        shaders: &ShaderLibrary,
+        view_layout: BindGroupLayout,
+        scene_layout: BindGroupLayout,
+    ) -> Result<Self, RenderError> {
+        let draw_layout = layout(
+            device,
+            "renderer.visible",
+            vec![(ShaderStages::VERTEX, BindingType::STORAGE_READ)],
+        )?;
+        let source = format!("{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}");
+        let layouts = vec![view_layout, scene_layout, draw_layout];
+        let make = |label: &str,
+                    skinned: bool,
+                    fragment: Option<&str>,
+                    targets: Vec<ColorTarget>,
+                    depth: Option<DepthState>,
+                    cull: CullMode| {
+            let mut desc = GraphicsPipelineDesc::new(
+                format!("{label}.{}", if skinned { "skinned" } else { "static" }),
+                shaders.stage(&source, if skinned { "vs_skinned" } else { "vs_static" }),
+            );
+            desc.fragment = fragment.map(|entry| shaders.stage(&source, entry));
+            desc.vertex_buffers = vec![vertex_layout(skinned)];
+            desc.raster = RasterState {
+                cull,
+                ..RasterState::default()
+            };
+            desc.depth = depth;
+            desc.color_targets = targets;
+            desc.layouts = layouts.clone();
+            ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))
+        };
+        let gbuffer_targets = vec![
+            ColorTarget::new(Format::Rgba8UnormSrgb),
+            ColorTarget::new(Format::Rgba16Float),
+            ColorTarget::new(Format::Rgba16Float),
+            ColorTarget::new(Format::Rg16Float),
+            ColorTarget::new(Format::R32Uint),
+        ];
+        let depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
+        let gbuffer = [
+            make(
+                "renderer.gbuffer",
+                false,
+                Some("fs_gbuffer"),
+                gbuffer_targets.clone(),
+                depth,
+                CullMode::Back,
+            )?,
+            make(
+                "renderer.gbuffer",
+                true,
+                Some("fs_gbuffer"),
+                gbuffer_targets,
+                depth,
+                CullMode::Back,
+            )?,
+        ];
+        let depth_only = [
+            make(
+                "renderer.depth",
+                false,
+                None,
+                Vec::new(),
+                depth,
+                CullMode::None,
+            )?,
+            make(
+                "renderer.depth",
+                true,
+                None,
+                Vec::new(),
+                depth,
+                CullMode::None,
+            )?,
+        ];
+        let additive = vec![ColorTarget::blended(
+            Format::Rgba16Float,
+            BlendMode::Additive,
+        )];
+        let overdraw = [
+            make(
+                "renderer.overdraw",
+                false,
+                Some("fs_overdraw"),
+                additive.clone(),
+                None,
+                CullMode::None,
+            )?,
+            make(
+                "renderer.overdraw",
+                true,
+                Some("fs_overdraw"),
+                additive,
+                None,
+                CullMode::None,
+            )?,
+        ];
+        Ok(Self {
+            gbuffer,
+            depth: depth_only,
+            overdraw,
+            draw_layout,
+            view_layout,
+        })
+    }
+}
+
+/// Everything a pass needs to draw the scene: resolved in the executor.
+#[derive(Clone, Copy, Debug)]
+pub struct SceneDraw {
+    args: Option<GraphBuffer>,
+    counts: Option<GraphBuffer>,
+    visible: Option<GraphBuffer>,
+    capacity: u32,
+    vertices: [Buffer; 2],
+    indices: Buffer,
+    scene_group: BindGroup,
+    view_layout: BindGroupLayout,
+    draw_layout: BindGroupLayout,
+}
+
+impl SceneDraw {
+    /// Records the scene's draws with `pipelines` (`[static, skinned]`) inside the open render
+    /// pass. Draws nothing when the draw buffers were not provided.
+    pub fn record(&self, ctx: &mut PassContext<'_>, pipelines: [PipelineHandle; 2]) {
+        let (Some(args), Some(counts), Some(visible), Some(view)) = (
+            self.args.and_then(|b| ctx.buffer(b)),
+            self.counts.and_then(|b| ctx.buffer(b)),
+            self.visible.and_then(|b| ctx.buffer(b)),
+            ctx.view_uniforms(),
+        ) else {
+            return;
+        };
+        for bin in 0..DRAW_BINS {
+            ctx.encoder.set_pipeline(pipelines[bin as usize]);
+            ctx.encoder.bind_transient(
+                0,
+                &BindGroupDesc::sequential(
+                    "renderer.view",
+                    self.view_layout,
+                    vec![BindingResource::buffer(view)],
+                ),
+            );
+            ctx.encoder.set_bind_group(1, self.scene_group);
+            ctx.encoder.bind_transient(
+                2,
+                &BindGroupDesc::sequential(
+                    "renderer.visible",
+                    self.draw_layout,
+                    vec![BindingResource::buffer(visible)],
+                ),
+            );
+            ctx.encoder
+                .set_vertex_buffer(0, self.vertices[bin as usize], 0);
+            ctx.encoder
+                .set_index_buffer(self.indices, 0, IndexFormat::U32);
+            ctx.encoder.draw_indexed_indirect_count(
+                args,
+                bin as u64 * self.capacity as u64 * DRAW_ARGS_STRIDE,
+                counts,
+                bin as u64 * 4,
+                self.capacity,
+            );
+        }
+    }
+}
+
+/// Fills the draw buffers on the CPU with every visible instance at LOD 0: one instanced draw
+/// per mesh, no culling. `mer_geometry`'s culling feature replaces it.
+#[derive(Default)]
+pub struct DirectDrawFeature {
+    buffers: Option<(Buffer, Buffer, Buffer)>,
+    capacity: u32,
+    written: [u32; 2],
+    draws: [u32; 2],
+}
+
+impl DirectDrawFeature {
+    pub const NAME: &'static str = "renderer.direct_draws";
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl RenderFeature for DirectDrawFeature {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let device = ctx.device;
+        let scene = &*ctx.scene;
+        let capacity = scene.capacity();
+        if self.buffers.is_none() || self.capacity != capacity {
+            if let Some((a, c, v)) = self.buffers.take() {
+                device.destroy_buffer(a);
+                device.destroy_buffer(c);
+                device.destroy_buffer(v);
+            }
+            let usage = BufferUsage::STORAGE | BufferUsage::INDIRECT | BufferUsage::COPY_DST;
+            let bins = DRAW_BINS as u64 * capacity as u64;
+            self.buffers = Some((
+                device.create_buffer(&BufferDesc::new(
+                    "renderer.direct.args",
+                    bins * DRAW_ARGS_STRIDE,
+                    usage,
+                ))?,
+                device.create_buffer(&BufferDesc::new("renderer.direct.counts", 16, usage))?,
+                device.create_buffer(&BufferDesc::new(
+                    "renderer.direct.visible",
+                    bins * 4,
+                    usage,
+                ))?,
+            ));
+            self.capacity = capacity;
+            self.written = [capacity; 2];
+        }
+        let Some((args, counts, visible)) = self.buffers else {
+            return Ok(());
+        };
+        // (skinned, first_index, base_vertex, index_count, slot)
+        let mut items: Vec<(bool, u32, i32, u32, u32)> = scene
+            .draw_items()
+            .filter(|(_, _, flags)| flags & FLAG_HIDDEN == 0)
+            .filter_map(|(slot, geometry, _)| {
+                let range = scene.meshes().lod_range(geometry, 0)?;
+                Some((
+                    range.skinned,
+                    range.first_index,
+                    range.base_vertex,
+                    range.index_count,
+                    slot,
+                ))
+            })
+            .collect();
+        items.sort_unstable();
+        for bin in 0..DRAW_BINS as usize {
+            let skinned = bin == 1;
+            let base = bin as u32 * capacity;
+            let list: Vec<_> = items.iter().filter(|i| i.0 == skinned).collect();
+            let entries: Vec<u8> = list.iter().flat_map(|i| i.4.to_le_bytes()).collect();
+            let mut arg_bytes = Vec::new();
+            let mut start = 0;
+            let mut draws = 0u32;
+            while start < list.len() {
+                let key = (list[start].1, list[start].2, list[start].3);
+                let mut end = start + 1;
+                while end < list.len() && (list[end].1, list[end].2, list[end].3) == key {
+                    end += 1;
+                }
+                for word in [
+                    key.2,
+                    (end - start) as u32,
+                    key.0,
+                    key.1 as u32,
+                    base + start as u32,
+                ] {
+                    arg_bytes.extend(word.to_le_bytes());
+                }
+                draws += 1;
+                start = end;
+            }
+            // Zero what the last frame wrote past this frame's draws, for devices that draw
+            // `capacity` args without the count feature.
+            let stale = self.written[bin].saturating_sub(draws) as usize;
+            arg_bytes.resize(arg_bytes.len() + stale * DRAW_ARGS_STRIDE as usize, 0);
+            if !arg_bytes.is_empty() {
+                device.write_buffer(args, base as u64 * DRAW_ARGS_STRIDE, &arg_bytes)?;
+            }
+            if !entries.is_empty() {
+                device.write_buffer(visible, base as u64 * 4, &entries)?;
+            }
+            self.written[bin] = draws;
+            self.draws[bin] = draws;
+        }
+        let count_bytes: Vec<u8> = [self.draws[0], self.draws[1], 0, 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        device.write_buffer(counts, 0, &count_bytes)?;
+        Ok(())
+    }
+
+    fn build(&mut self, _view: &View, graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {
+        if let Some((args, counts, visible)) = self.buffers {
+            graph.import_buffer(DRAW_ARGS, args, AccessScope::COPY_DST);
+            graph.import_buffer(DRAW_COUNTS, counts, AccessScope::COPY_DST);
+            graph.import_buffer(DRAW_VISIBLE, visible, AccessScope::COPY_DST);
+        }
+    }
+
+    fn counters(&self) -> Vec<(&'static str, u64)> {
+        vec![
+            ("draws.static", self.draws[0] as u64),
+            ("draws.skinned", self.draws[1] as u64),
+        ]
+    }
+}
+
+struct DeferredGpu {
+    scene: ScenePipelines,
+    lighting: PipelineHandle,
+    tonemap: PipelineHandle,
+    debug: PipelineHandle,
+    lighting_layout: BindGroupLayout,
+    tonemap_layout: BindGroupLayout,
+    debug_layout: BindGroupLayout,
+    light_buffer: Buffer,
+    tonemap_buffer: Buffer,
+}
+
+/// The deferred path: G-buffer, lighting, tonemap and debug views for main, capture and editor
+/// views; depth only for shadow views.
+pub struct DeferredFeature {
+    gpu: Option<DeferredGpu>,
+    /// The light the lighting pass uses.
+    pub light: DirectionalLight,
+    /// Multiplies HDR colour before tonemapping.
+    pub exposure: f32,
+}
+
+impl Default for DeferredFeature {
+    fn default() -> Self {
+        Self {
+            gpu: None,
+            light: DirectionalLight::default(),
+            exposure: 1.0,
+        }
+    }
+}
+
+impl DeferredFeature {
+    pub const NAME: &'static str = "renderer.deferred";
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+fn fullscreen(
+    device: &Device,
+    shaders: &ShaderLibrary,
+    label: &str,
+    body: &str,
+    entry: &str,
+    layouts: Vec<BindGroupLayout>,
+    target: Format,
+) -> Result<PipelineHandle, RenderError> {
+    let source = format!("{VIEW_WGSL}{SCENE_WGSL}{FULLSCREEN_WGSL}{body}");
+    let mut desc = GraphicsPipelineDesc::new(label, shaders.stage(&source, "vs_fullscreen"));
+    desc.fragment = Some(shaders.stage(&source, entry));
+    desc.color_targets = vec![ColorTarget::new(target)];
+    desc.layouts = layouts;
+    ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))
+}
+
+impl RenderFeature for DeferredFeature {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let device = ctx.device;
+        let fragment = ShaderStages::FRAGMENT;
+        let float = BindingType::TEXTURE_2D_UNFILTERED;
+        let scene_layout = ctx.scene.layout();
+        let scene = ScenePipelines::new(device, ctx.shaders, ctx.view_layout, scene_layout)?;
+        let lighting_layout = layout(
+            device,
+            "renderer.lighting",
+            vec![
+                (fragment, float),
+                (fragment, float),
+                (fragment, float),
+                (fragment, BindingType::DEPTH_2D),
+                (fragment, BindingType::UniformBuffer),
+            ],
+        )?;
+        let tonemap_layout = layout(
+            device,
+            "renderer.tonemap",
+            vec![(fragment, float), (fragment, BindingType::UniformBuffer)],
+        )?;
+        let debug_layout = layout(
+            device,
+            "renderer.debug",
+            vec![
+                (fragment, float),
+                (fragment, float),
+                (fragment, float),
+                (fragment, float),
+                (fragment, BindingType::TEXTURE_2D_UINT),
+                (fragment, BindingType::DEPTH_2D),
+                (fragment, float),
+            ],
+        )?;
+        let view = ctx.view_layout;
+        let gpu = DeferredGpu {
+            lighting: fullscreen(
+                device,
+                ctx.shaders,
+                "renderer.lighting",
+                LIGHTING_WGSL,
+                "fs_lighting",
+                vec![view, lighting_layout],
+                Format::Rgba16Float,
+            )?,
+            tonemap: fullscreen(
+                device,
+                ctx.shaders,
+                "renderer.tonemap",
+                TONEMAP_WGSL,
+                "fs_tonemap",
+                vec![view, tonemap_layout],
+                ctx.output_format,
+            )?,
+            debug: fullscreen(
+                device,
+                ctx.shaders,
+                "renderer.debug",
+                DEBUG_WGSL,
+                "fs_debug",
+                vec![view, scene_layout, debug_layout],
+                ctx.output_format,
+            )?,
+            scene,
+            lighting_layout,
+            tonemap_layout,
+            debug_layout,
+            light_buffer: device.create_buffer(&BufferDesc::new(
+                "renderer.light",
+                64,
+                BufferUsage::UNIFORM,
+            ))?,
+            tonemap_buffer: device.create_buffer(&BufferDesc::new(
+                "renderer.tonemap",
+                16,
+                BufferUsage::UNIFORM,
+            ))?,
+        };
+        self.gpu = Some(gpu);
+        Ok(())
+    }
+
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        if let Some(gpu) = &self.gpu {
+            ctx.device
+                .write_buffer(gpu.light_buffer, 0, &self.light.to_bytes())?;
+            let tonemap: Vec<u8> = [self.exposure, 0.0, 0.0, 0.0]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            ctx.device.write_buffer(gpu.tonemap_buffer, 0, &tonemap)?;
+        }
+        Ok(())
+    }
+
+    fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let Some(gpu) = &self.gpu else { return };
+        let (w, h) = (view.width, view.height);
+        let scene_group = ctx.scene_group;
+        let pipelines = gpu.scene;
+        // The scene's buffers and capacity, captured now and declared in setup.
+        let draw_template = DrawTemplate::new(ctx.scene, scene_group, &pipelines);
+
+        if view.kind == ViewKind::Shadow {
+            let depth = graph.create_texture(
+                SHADOW_DEPTH,
+                GraphTextureDesc::new(w, h, Format::Depth32Float),
+            );
+            graph.export_texture(depth, TextureState::ShaderRead);
+            graph.add_pass(
+                "renderer.shadow_depth",
+                InsertionPoint::VisibilityBuffer,
+                PassKind::Raster,
+                move |pass| {
+                    let draw = draw_template.declare(pass);
+                    if let Some(depth) = pass.texture(SHADOW_DEPTH) {
+                        pass.depth_target(depth, LoadOp::Clear(0.0), StoreOp::Store);
+                    }
+                    Box::new(move |ctx| {
+                        if ctx.begin_render_pass() {
+                            draw.record(ctx, pipelines.depth);
+                            ctx.end_render_pass();
+                        }
+                    })
+                },
+            );
+            return;
+        }
+
+        let targets = [
+            (GBUFFER_ALBEDO, Format::Rgba8UnormSrgb),
+            (GBUFFER_NORMAL, Format::Rgba16Float),
+            (GBUFFER_EMISSIVE, Format::Rgba16Float),
+            (GBUFFER_MOTION, Format::Rg16Float),
+            (GBUFFER_IDS, Format::R32Uint),
+        ];
+        for (name, format) in targets {
+            graph.create_texture(name, GraphTextureDesc::new(w, h, format));
+        }
+        graph.create_texture(
+            GBUFFER_DEPTH,
+            GraphTextureDesc::new(w, h, Format::Depth32Float),
+        );
+        graph.create_texture(SCENE_HDR, GraphTextureDesc::new(w, h, Format::Rgba16Float));
+
+        graph.add_pass(
+            "renderer.gbuffer",
+            InsertionPoint::VisibilityBuffer,
+            PassKind::Raster,
+            move |pass| {
+                let draw = draw_template.declare(pass);
+                for (slot, (name, _)) in targets.iter().enumerate() {
+                    if let Some(t) = pass.texture(name) {
+                        pass.color_target(slot as u8, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                    }
+                }
+                if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
+                    pass.depth_target(depth, LoadOp::Clear(0.0), StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    if ctx.begin_render_pass() {
+                        draw.record(ctx, pipelines.gbuffer);
+                        ctx.end_render_pass();
+                    }
+                })
+            },
+        );
+
+        let (lighting, lighting_layout, light_buffer) =
+            (gpu.lighting, gpu.lighting_layout, gpu.light_buffer);
+        let view_layout = ctx.view_layout;
+        graph.add_pass(
+            "renderer.lighting",
+            InsertionPoint::Lighting,
+            PassKind::Raster,
+            move |pass| {
+                let inputs = sampled(
+                    pass,
+                    &[
+                        GBUFFER_ALBEDO,
+                        GBUFFER_NORMAL,
+                        GBUFFER_EMISSIVE,
+                        GBUFFER_DEPTH,
+                    ],
+                );
+                if let Some(hdr) = pass.texture(SCENE_HDR) {
+                    pass.color_target(0, hdr, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    let Some(mut resources) = resolve(ctx, &inputs) else {
+                        return;
+                    };
+                    resources.push(BindingResource::buffer(light_buffer));
+                    fullscreen_draw(
+                        ctx,
+                        lighting,
+                        view_layout,
+                        None,
+                        &[(1, lighting_layout, resources)],
+                    );
+                })
+            },
+        );
+
+        let (tonemap, tonemap_layout, tonemap_buffer) =
+            (gpu.tonemap, gpu.tonemap_layout, gpu.tonemap_buffer);
+        graph.add_pass(
+            "renderer.tonemap",
+            InsertionPoint::Post,
+            PassKind::Raster,
+            move |pass| {
+                let inputs = sampled(pass, &[SCENE_HDR]);
+                if let Some(output) = pass.texture(OUTPUT) {
+                    pass.color_target(
+                        0,
+                        output,
+                        LoadOp::Clear([0.0, 0.0, 0.0, 1.0]),
+                        StoreOp::Store,
+                    );
+                }
+                Box::new(move |ctx| {
+                    let Some(mut resources) = resolve(ctx, &inputs) else {
+                        return;
+                    };
+                    resources.push(BindingResource::buffer(tonemap_buffer));
+                    fullscreen_draw(
+                        ctx,
+                        tonemap,
+                        view_layout,
+                        None,
+                        &[(1, tonemap_layout, resources)],
+                    );
+                })
+            },
+        );
+
+        if ctx.debug_view == DebugView::None {
+            return;
+        }
+        let overdraw = ctx.debug_view == DebugView::Overdraw;
+        if overdraw {
+            graph.create_texture(OVERDRAW, GraphTextureDesc::new(w, h, Format::Rgba16Float));
+            graph.add_pass(
+                "renderer.overdraw",
+                InsertionPoint::PostOpaque,
+                PassKind::Raster,
+                move |pass| {
+                    let draw = draw_template.declare(pass);
+                    if let Some(t) = pass.texture(OVERDRAW) {
+                        pass.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                    }
+                    Box::new(move |ctx| {
+                        if ctx.begin_render_pass() {
+                            draw.record(ctx, pipelines.overdraw);
+                            ctx.end_render_pass();
+                        }
+                    })
+                },
+            );
+        }
+        let (debug, debug_layout) = (gpu.debug, gpu.debug_layout);
+        graph.add_pass(
+            "renderer.debug",
+            InsertionPoint::Debug,
+            PassKind::Raster,
+            move |pass| {
+                let last = if overdraw { OVERDRAW } else { GBUFFER_ALBEDO };
+                let inputs = sampled(
+                    pass,
+                    &[
+                        GBUFFER_ALBEDO,
+                        GBUFFER_NORMAL,
+                        GBUFFER_EMISSIVE,
+                        GBUFFER_MOTION,
+                        GBUFFER_IDS,
+                        GBUFFER_DEPTH,
+                        last,
+                    ],
+                );
+                if let Some(output) = pass.texture(OUTPUT) {
+                    pass.color_target(
+                        0,
+                        output,
+                        LoadOp::Clear([0.0, 0.0, 0.0, 1.0]),
+                        StoreOp::Store,
+                    );
+                }
+                Box::new(move |ctx| {
+                    let Some(resources) = resolve(ctx, &inputs) else {
+                        return;
+                    };
+                    fullscreen_draw(
+                        ctx,
+                        debug,
+                        view_layout,
+                        Some(scene_group),
+                        &[(2, debug_layout, resources)],
+                    );
+                })
+            },
+        );
+    }
+
+    fn settings(&self) -> &'static [&'static str] {
+        &["r.post.exposure"]
+    }
+
+    fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        if key == "r.post.exposure" {
+            if let Some(v) = value.as_f64() {
+                self.exposure = v as f32;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// The scene draw state a feature captures at build time and declares in pass setup.
+#[derive(Clone, Copy, Debug)]
+pub struct DrawTemplate {
+    capacity: u32,
+    vertices: [Buffer; 2],
+    indices: Buffer,
+    scene_group: BindGroup,
+    view_layout: BindGroupLayout,
+    draw_layout: BindGroupLayout,
+}
+
+impl DrawTemplate {
+    pub fn new(scene: &GpuScene, scene_group: BindGroup, pipelines: &ScenePipelines) -> Self {
+        Self {
+            capacity: scene.capacity(),
+            vertices: [
+                scene.meshes().static_vertices(),
+                scene.meshes().skinned_vertices(),
+            ],
+            indices: scene.meshes().indices(),
+            scene_group,
+            view_layout: pipelines.view_layout,
+            draw_layout: pipelines.draw_layout,
+        }
+    }
+
+    /// Declares the draw buffers as reads of the pass being set up.
+    pub fn declare(self, pass: &mut PassBuilder<'_>) -> SceneDraw {
+        let mut read =
+            |name: &str, usage: BufferRead| pass.buffer(name).map(|b| pass.read_buffer(b, usage));
+        SceneDraw {
+            args: read(DRAW_ARGS, BufferRead::Indirect),
+            counts: read(DRAW_COUNTS, BufferRead::Indirect),
+            visible: read(DRAW_VISIBLE, BufferRead::Storage),
+            capacity: self.capacity,
+            vertices: self.vertices,
+            indices: self.indices,
+            scene_group: self.scene_group,
+            view_layout: self.view_layout,
+            draw_layout: self.draw_layout,
+        }
+    }
+}
+
+fn sampled(pass: &mut PassBuilder<'_>, names: &[&str]) -> Vec<Option<crate::graph::GraphTexture>> {
+    names
+        .iter()
+        .map(|name| {
+            pass.texture(name)
+                .map(|t| pass.read_texture(t, TextureRead::Sampled))
+        })
+        .collect()
+}
+
+fn resolve(
+    ctx: &PassContext<'_>,
+    inputs: &[Option<crate::graph::GraphTexture>],
+) -> Option<Vec<BindingResource>> {
+    inputs
+        .iter()
+        .map(|t| t.and_then(|t| ctx.texture(t)).map(BindingResource::Texture))
+        .collect()
+}
+
+fn fullscreen_draw(
+    ctx: &mut PassContext<'_>,
+    pipeline: PipelineHandle,
+    view_layout: BindGroupLayout,
+    scene_group: Option<BindGroup>,
+    groups: &[(u32, BindGroupLayout, Vec<BindingResource>)],
+) {
+    let Some(view) = ctx.view_uniforms() else {
+        return;
+    };
+    if !ctx.begin_render_pass() {
+        return;
+    }
+    ctx.encoder.set_pipeline(pipeline);
+    ctx.encoder.bind_transient(
+        0,
+        &BindGroupDesc::sequential(
+            "renderer.view",
+            view_layout,
+            vec![BindingResource::buffer(view)],
+        ),
+    );
+    if let Some(group) = scene_group {
+        ctx.encoder.set_bind_group(1, group);
+    }
+    for (index, layout, resources) in groups {
+        ctx.encoder.bind_transient(
+            *index,
+            &BindGroupDesc::sequential("renderer.fullscreen", *layout, resources.clone()),
+        );
+    }
+    ctx.encoder.draw(3, 1, 0, 0);
+    ctx.end_render_pass();
+}
+
+/// Shared handle to the sprites [`SpriteFeature`] draws next frame.
+#[derive(Clone, Default)]
+pub struct SpriteQueue(Arc<Mutex<Option<SpriteDraw>>>);
+
+impl SpriteQueue {
+    /// Replaces the sprites to draw.
+    pub fn set(&self, draw: SpriteDraw) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some(draw);
+        }
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = None;
+        }
+    }
+}
+
+/// Draws a sprite batch over each main view's output at the UI insertion point. It is the whole
+/// frame in the `forward2d` pipeline.
+pub struct SpriteFeature {
+    sprites: Option<Arc<SpriteRenderer>>,
+    queue: SpriteQueue,
+    /// Clear colour when nothing drew the output before the sprites.
+    pub clear: [f64; 4],
+}
+
+impl Default for SpriteFeature {
+    fn default() -> Self {
+        Self {
+            sprites: None,
+            queue: SpriteQueue::default(),
+            clear: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
+impl SpriteFeature {
+    pub const NAME: &'static str = "renderer.sprites";
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The handle to set sprites through after the feature is added.
+    pub fn queue(&self) -> SpriteQueue {
+        self.queue.clone()
+    }
+}
+
+impl RenderFeature for SpriteFeature {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.sprites = Some(Arc::new(SpriteRenderer::new(
+            ctx.device,
+            ctx.output_format,
+        )?));
+        Ok(())
+    }
+
+    fn build(&mut self, view: &View, graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {
+        if view.kind == ViewKind::Shadow {
+            return;
+        }
+        let Some(sprites) = self.sprites.clone() else {
+            return;
+        };
+        let draw = self.queue.0.lock().ok().and_then(|d| d.clone());
+        let clear = self.clear;
+        graph.add_pass(
+            "renderer.sprites",
+            InsertionPoint::Ui,
+            PassKind::Raster,
+            move |pass| {
+                if let Some(output) = pass.texture(OUTPUT) {
+                    let load = if pass.has_contents(output) {
+                        LoadOp::Load
+                    } else {
+                        LoadOp::Clear(clear)
+                    };
+                    pass.color_target(0, output, load, StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    if ctx.begin_render_pass() {
+                        if let Some(draw) = &draw {
+                            if let Err(error) = sprites.record(ctx.encoder, draw) {
+                                ctx.encoder
+                                    .insert_marker(&format!("sprites failed: {error}"));
+                            }
+                        }
+                        ctx.end_render_pass();
+                    }
+                })
+            },
+        );
+    }
+}
