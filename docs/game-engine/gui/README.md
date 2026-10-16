@@ -149,7 +149,7 @@ The open seams, each a disabled control today:
 
 | Control | Needs | Where it plugs in |
 |---|---|---|
-| Let agents drive this studio | The reserved `editor.drive` permission and `editor.*` tools in the engine MCP server | `mer_agent_surface` registry |
+| Let agents drive this studio | Serving the `editor_*` tools (`mer_editor_core::EditorSurface`, built and tested) from the running studio to the engine MCP server | `mer_agent_surface` registry |
 | Play | The game runtime hosted in the studio: standalone at P1 | World page header |
 | Play modes: listen server and N clients, dedicated server and N clients | Replication and transport in Play (P2 listen, P3 dedicated) | Play's menu on World |
 | Network conditions | Transport's `NetConditioner`, one profile per Play client (P3) | Play's menu on World |
@@ -184,6 +184,9 @@ The open seams, each a disabled control today:
 | `src/people.rs` | `People`: roles from `agents/people.ron`, protected areas from `agents/protected-areas.ron`, and who may approve a task. |
 | `src/git.rs`, `src/viewport.rs` | Status and diffs; mesh rendering, thumbnails and the orbit view. |
 | `src/theme.rs`, `src/icons.rs`, `src/widgets.rs` | Palette, fonts, icons and controls. |
+| `src/editing.rs` | The studio's `mer_editor_core::EditorCore`: settings edits as commands (`settings.set`, `settings.reset`, `layout.reset`), the store that applies them, and `Studio::edit`. Every project-data edit goes through `Studio::edit` so it can be undone. |
+| `src/dock.rs` | Docked pages: the World layout and its panels, converted between `mer_editor_core::Layout` and `egui_dock`, saved per person, and the Panels menu. |
+| `src/panels/*.rs` | Docked panels: `inspector`, `content`, `log` (output log), `cvars`, `history` (edit history). |
 
 To add a page: add a `Page` variant with its label, its place in `Page::MAIN` and in one of
 `Page::SECTIONS`, and its phase in `Page::arrives` if it mostly waits on a later one; write
@@ -192,8 +195,8 @@ it an icon in `shell::page_icon`, and add it to `pages::show` (and to `has_detai
 `close_detail` if it has a detail panel). The sidebar, the shortcuts and the finder pick it up
 from `Page::MAIN`.
 
-`cargo test -p mer_editor` draws every page in both themes without a GPU and drives the finder
-from the keyboard.
+`cargo test -p mer_editor` draws every page in both themes without a GPU, drives the finder
+from the keyboard, undoes a studio setting with `Ctrl Z`, and draws every docked World panel.
 
 ## 7. Names, roles and approval
 

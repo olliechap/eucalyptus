@@ -490,6 +490,20 @@ impl Studio {
     }
 
     /// Applies the studio settings the editor core reads, after `studio.json` changed.
+    /// Starts this session's journal in `.eucalyptus/journal/`, keeping the newest 20. Tests
+    /// write none.
+    pub(crate) fn open_journal(&mut self) {
+        if cfg!(test) {
+            return;
+        }
+        let root = self.project.root.clone();
+        mer_editor_core::Journal::prune(&root, 19);
+        self.editing
+            .core
+            .transactions
+            .set_journal(mer_editor_core::Journal::for_session(&root));
+    }
+
     pub(crate) fn apply_core_settings(&mut self) {
         let prefs = studio_values(&self.settings);
         for key in [MERGE_WINDOW_SETTING, UNDO_BUDGET_SETTING, KEYMAP_SETTING] {

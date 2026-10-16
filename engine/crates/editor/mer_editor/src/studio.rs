@@ -367,6 +367,7 @@ impl Studio {
         };
         studio.apply_settings(ctx);
         studio.apply_core_settings();
+        studio.open_journal();
         tracing::info!(target: "mer.editor", root = %studio.project.root.display(), "Opened the project");
         studio
     }

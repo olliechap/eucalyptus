@@ -87,7 +87,7 @@ honest people from approving what is not theirs, and the history shows who did w
 | Changes `Ctrl 4` | Read what changed since the last commit, grouped by task, file by file. |
 | Agents `Ctrl 5` | Set up and launch a harness, see every agent working and every tool call, and try any tool yourself. |
 | Engine `Ctrl 6` | See what each engine module has built, how mature it is, what is next, and file a task for it. |
-| World `Ctrl 7` | Look at a mesh at its real size from any angle, or side-on for a 2D game. Drag to orbit, scroll to zoom, double-click to reset. |
+| World `Ctrl 7` | Look at a mesh at its real size from any angle, or side-on for a 2D game. Drag to orbit, scroll to zoom, double-click to reset. The page is docked: drag a panel's tab to move it, split beside another, or close it. **Panels** reopens a closed panel and resets the layout. |
 | Story `Ctrl 8` | Chapters, missions, dialogue and the cast. Arrives in phase 5. |
 | Content `Ctrl 9` | Browse every asset by kind and folder, with thumbnails and facts. |
 | Reports | See problems, soak and matrix trends, replays, captures and crash reports. |
@@ -123,6 +123,16 @@ new game. Values the engine does not read yet wait in `game.ron`. The questions 
 | `Esc` | Close the detail panel or the search |
 | `F5` | Look for changes on disk now |
 
+## Undo and the edit history
+
+Settings changes, inspector edits and cvar switches are edits: `Ctrl Z` takes back your last one,
+and `Ctrl Shift Z` or `Ctrl Y` does it again. Undo only takes back your own edits, never a
+collaborator's or an agent's. Edits made close together on one slider are one step. **Edit
+history** on the World page lists every edit with who made it and when; an agent's edits wait
+there for you to accept or reject while the project asks for review. The inspector edits several
+selected settings of one kind at once, and refuses a value outside a setting's range with the
+reason. **Output log** shows the studio's log, filtered by level and searched by text.
+
 ## Settings
 
 The Settings page draws every engine module's settings from the files beside the specs
@@ -150,7 +160,7 @@ with the `settings_set` tool.
 
 ## Where it keeps things
 
-Your own preferences (name, theme, interface size, the sidebar) are the same in every project.
+Your own preferences (name, theme, interface size, the sidebar, panel layouts) are the same in every project.
 They live in `studio.json` in your user settings folder:
 
 | System | Folder |
@@ -168,6 +178,7 @@ ignores, apart from the roles files in `agents/`.
 | `.eucalyptus/tasks/<id>.json` | One file per task, written by the studio and by agents |
 | `.eucalyptus/audit.jsonl` | Every tool call, from agents and from the studio's tool playground. Older calls roll into `audit.1.jsonl` to `audit.7.jsonl` |
 | `.eucalyptus/studio-project.json` | The game you picked for this project |
+| `.eucalyptus/journal/` | Every edit of each studio session, newest 20 sessions kept. The studio does not read it back yet |
 | `.eucalyptus/launch/` | The scripts Run and Launch give the terminal. Safe to delete. |
 | `agents/people.ron`, `agents/protected-areas.ron` | Roles and protected areas, shared through git |
 
