@@ -23,9 +23,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** `WindField` in `mer_weather`: a base direction and speed, a height profile that rises with height (a 1/7 power law by default), and deterministic gusts and turbulence that move with the wind. `sample` and `sample_batch` are pure functions of position, altitude and game time. `WindProfile` loads from versioned RON.
 
-**Still to do.** This module, as specified below.
+**Still to do.** The clock and calendar, sun and moon, weather states and fronts, wetness and snow cover, replication, and settings. There are no wind settings yet.
 
 ## Purpose and scope
 

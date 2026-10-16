@@ -23,9 +23,9 @@
 
 ## Implementation status
 
-**Done.** Mixer, buses, PCM playback into a buffer, volume in dB, constant-power stereo gains, and `spatial_gains` with a height shelf. There is no output device.
+**Done.** `AudioEngine` posts `SoundEvent`s from RON `SoundBank`s with random, sequence, layer and switch containers, variations that avoid repeats, instance limits, cooldowns and caption cues. Voices are spatialised from a listener and emitters: distance attenuation curves, air absorption as a low-pass, cones, Doppler, and panning for stereo, 5.1, 7.1.4 and headphones. Voice management keeps the most audible voices real up to `snd.max_voices`, steals with a 10 ms fade, and resumes virtual voices where they would be. Parameters drive event volume, pitch and low-pass, and global parameters drive bus volume and low-pass, for example by height. `post_at_tick` starts on the tick's sample. The `AudioRenderer` mixes on the device thread through cpal (feature `device`), or headless through `mix`. It takes commands through a lock-free queue and does not allocate or free; a test checks this with a counting allocator. Mono, night mode, mute when unfocused and the bus volume settings are applied.
 
-**Still to do.** The device and RT thread, `SoundEvent` and banks, voice management, HRTF and acoustics, caption cues, per-locale dialogue banks and microphone capture. `play` copies samples and `mix` allocates, so neither is RT-safe yet.
+**Still to do.** HRTF, occlusion and propagation, the music system, media decoding and streaming (media are PCM handed in by the caller), Ambisonic beds, `mer_audio_types`, per-locale dialogue banks, microphone capture, `snd.debug_view`, and asset-pipeline import of banks. The device thread runs without raised priority. The lock-free queue has unit tests but no Miri or loom run. cpal is 0.18, not the 0.15 the spec names.
 
 ## Purpose and scope
 

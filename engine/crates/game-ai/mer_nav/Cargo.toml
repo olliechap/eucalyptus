@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 mer_math = { workspace = true }
+thiserror = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

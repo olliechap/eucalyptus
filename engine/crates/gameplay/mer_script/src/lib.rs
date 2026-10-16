@@ -1,25 +1,201 @@
-//! Hot reload of a gameplay dynamic library, with the ECS snapshot kept across the swap.
+//! Scripting: the visual-script compiler and interpreter, and hot reload of a gameplay library.
 //!
-//! Visual-script gates stay here. WASM is not in this tree.
+//! A graph asset ([`ScriptGraph`], RON) is type-checked and lowered by [`GraphCompiler`] to a
+//! [`GraphProgram`], which [`ScriptHost`] runs on the fixed tick with an op budget per module.
+//! Games expose values and functions to graphs through [`HostBindings`]. The host also loads a
+//! gameplay cdylib and swaps it while an ECS snapshot is restored.
+//!
+//! The `#[script_api]` attribute and bindgen, the Rust and WASM graph back ends, the WASM
+//! sandbox and the debugger are later phases.
 
 #![forbid(unsafe_code)]
 
+pub mod api;
+pub mod compile;
+pub mod graph;
+mod host;
+pub mod interp;
+pub mod ir;
+pub mod nodes;
+
+use std::collections::VecDeque;
 use std::path::Path;
 
 use mer_ecs::World;
 use mer_platform::DynLib;
+use mer_reflect::settings::SettingValue;
 
-#[derive(Default)]
+pub use api::{ApiItem, ApiItemKind, ApiVersion, CompatReport, HostBindings, ScriptApi, Stability};
+pub use compile::{GraphCompiler, GraphDiagnostic, Severity};
+pub use graph::{
+    GraphLink, GraphNode, GraphVariable, Literal, NodeId, PinId, PinRef, PinType, ScriptGraph,
+    Value, GRAPH_EXTENSION, GRAPH_VERSION,
+};
+pub use host::{
+    variable_type, GraphReloadReport, ModuleInfo, ModuleKind, ModuleStats, ModuleStatus,
+    ScriptModuleId, TickReport,
+};
+pub use interp::{GraphState, ScriptEvent, SlotState, TickEnv};
+pub use ir::{CapabilitySet, GraphProgram, HostCapability};
+
+/// Setting key: hot reload on or off.
+pub const HOT_RELOAD_KEY: &str = "script.hot_reload";
+/// Setting key: what a reload does when a changed type has no migration.
+pub const MIGRATION_POLICY_KEY: &str = "script.migration_policy";
+/// Setting key: what happens to a module that faults.
+pub const FAULT_POLICY_KEY: &str = "script.fault_policy";
+/// Setting key: per-tick cost of one graph above which it counts as slow, in ms.
+pub const GRAPH_WARN_MS_KEY: &str = "script.graph.warn_ms";
+
+/// Errors from loading, compiling, reloading and running scripts.
+#[derive(Debug, thiserror::Error)]
+pub enum ScriptError {
+    #[error("API version {wanted:?} not supported (host supports {supported:?})")]
+    ApiVersion {
+        wanted: ApiVersion,
+        supported: Vec<ApiVersion>,
+    },
+    #[error("migration missing for {type_path}")]
+    MigrationMissing { type_path: String },
+    #[error("graph has {0} errors")]
+    Graph(usize),
+    #[error("graph version {0} is newer than this build reads")]
+    GraphVersion(u16),
+    #[error("graph does not parse: {0}")]
+    Parse(String),
+    #[error("bad host binding: {0}")]
+    Binding(String),
+    #[error("no script module {0:?}")]
+    UnknownModule(ScriptModuleId),
+    #[error("no graph variable named {0}")]
+    UnknownVariable(String),
+    #[error("{name} is {want}, not {found}")]
+    WrongType {
+        name: String,
+        want: &'static str,
+        found: &'static str,
+    },
+    #[error("hot reload is off (script.hot_reload)")]
+    HotReloadOff,
+    #[error("game library: {0}")]
+    Load(String),
+    #[error("world snapshot: {0}")]
+    Snapshot(String),
+}
+
+/// What a reload does when a changed type has no migration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MigrationPolicy {
+    /// Refuse the reload and keep the old code running.
+    Reject,
+    /// Reset the changed type to its default.
+    DefaultInit,
+}
+
+/// What happens to a module that faults or runs over its budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultPolicy {
+    DisableModule,
+    SkipThisTick,
+    ReloadLastGood,
+}
+
+/// Scripting settings the host reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptSettings {
+    pub hot_reload: bool,
+    pub migration_policy: MigrationPolicy,
+    pub fault_policy: FaultPolicy,
+    /// A graph tick costing more than this counts as slow in [`ModuleStats::slow_ticks`].
+    pub graph_warn_ms: f64,
+    /// Ops one graph module may run per tick before it faults. Not a player setting.
+    pub max_ops_per_tick: u64,
+}
+
+impl Default for ScriptSettings {
+    fn default() -> Self {
+        Self {
+            hot_reload: true,
+            migration_policy: MigrationPolicy::Reject,
+            fault_policy: FaultPolicy::DisableModule,
+            graph_warn_ms: 0.1,
+            max_ops_per_tick: 100_000,
+        }
+    }
+}
+
+impl ScriptSettings {
+    /// Reads the scripting settings through `get`, such as a resolved settings catalogue.
+    /// Missing or ill-typed values keep their defaults.
+    pub fn from_settings(get: impl Fn(&str) -> Option<SettingValue>) -> Self {
+        let mut settings = Self::default();
+        if let Some(v) = get(HOT_RELOAD_KEY).and_then(|v| v.as_bool()) {
+            settings.hot_reload = v;
+        }
+        match get(MIGRATION_POLICY_KEY).as_ref().and_then(|v| v.as_str()) {
+            Some("reject") => settings.migration_policy = MigrationPolicy::Reject,
+            Some("default_init") => settings.migration_policy = MigrationPolicy::DefaultInit,
+            _ => {}
+        }
+        match get(FAULT_POLICY_KEY).as_ref().and_then(|v| v.as_str()) {
+            Some("disable_module") => settings.fault_policy = FaultPolicy::DisableModule,
+            Some("skip_this_tick") => settings.fault_policy = FaultPolicy::SkipThisTick,
+            Some("reload_last_good") => settings.fault_policy = FaultPolicy::ReloadLastGood,
+            _ => {}
+        }
+        if let Some(v) = get(GRAPH_WARN_MS_KEY).and_then(|v| v.as_f64()) {
+            if v.is_finite() && v > 0.0 {
+                settings.graph_warn_ms = v;
+            }
+        }
+        settings
+    }
+}
+
+/// Runs script modules: graph programs on the fixed tick, and the native gameplay library.
 pub struct ScriptHost {
     generation: u64,
     preserved: Option<String>,
     loaded_version: Option<u32>,
     loaded: Option<DynLib>,
+    native: Option<ModuleInfo>,
+    settings: ScriptSettings,
+    next_id: u64,
+    graphs: Vec<host::GraphModule>,
+    queue: VecDeque<ScriptEvent>,
+}
+
+impl Default for ScriptHost {
+    fn default() -> Self {
+        Self::with_settings(ScriptSettings::default())
+    }
 }
 
 impl ScriptHost {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_settings(settings: ScriptSettings) -> Self {
+        Self {
+            generation: 0,
+            preserved: None,
+            loaded_version: None,
+            loaded: None,
+            native: None,
+            settings,
+            next_id: 0,
+            graphs: Vec::new(),
+            queue: VecDeque::new(),
+        }
+    }
+
+    pub fn settings(&self) -> &ScriptSettings {
+        &self.settings
+    }
+
+    pub fn set_settings(&mut self, settings: ScriptSettings) {
+        self.settings = settings;
     }
 
     pub fn capture(&mut self, entities_ron: &str) {
@@ -44,24 +220,55 @@ impl ScriptHost {
     }
 
     /// Load a gameplay cdylib that exports `mer_game_version() -> u32`.
-    pub fn load_game(&mut self, path: &Path) -> Result<u32, String> {
-        let lib = DynLib::open(path).map_err(|err| err.to_string())?;
+    pub fn load_game(&mut self, path: &Path) -> Result<u32, ScriptError> {
+        let lib = DynLib::open(path).map_err(|err| ScriptError::Load(err.to_string()))?;
         let version = lib
             .symbol_u32(b"mer_game_version")
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| ScriptError::Load(err.to_string()))?;
         self.loaded = Some(lib);
         self.loaded_version = Some(version);
         self.generation = self.generation.saturating_add(1);
+        let id = match &self.native {
+            Some(info) => info.id,
+            None => {
+                self.next_id += 1;
+                ScriptModuleId(self.next_id)
+            }
+        };
+        self.native = Some(ModuleInfo {
+            id,
+            name: path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            kind: ModuleKind::Native,
+            version,
+            api: ApiVersion::default(),
+            capabilities: CapabilitySet::default(),
+            deterministic: false,
+            status: ModuleStatus::Running,
+        });
         Ok(version)
     }
 
     /// Snapshot the world, swap the library, then restore the snapshot.
-    pub fn reload_preserving(&mut self, path: &Path, world: &mut World) -> Result<u32, String> {
-        let snap = world.snapshot_ron().map_err(|err| err.to_string())?;
+    pub fn reload_preserving(
+        &mut self,
+        path: &Path,
+        world: &mut World,
+    ) -> Result<u32, ScriptError> {
+        if !self.settings.hot_reload {
+            return Err(ScriptError::HotReloadOff);
+        }
+        let snap = world
+            .snapshot_ron()
+            .map_err(|err| ScriptError::Snapshot(err.to_string()))?;
         self.capture(&snap);
         self.loaded = None;
         let version = self.load_game(path)?;
-        world.restore_ron(&snap).map_err(|err| err.to_string())?;
+        world
+            .restore_ron(&snap)
+            .map_err(|err| ScriptError::Snapshot(err.to_string()))?;
         Ok(version)
     }
 }
@@ -71,162 +278,5 @@ pub trait GamePlugin {
     fn version(&self) -> u32;
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum ScriptNode {
-    Gate {
-        name: String,
-        open: bool,
-    },
-    SetNumber {
-        name: String,
-        value: f32,
-    },
-    /// Writes `height * per_metre` while the gate is open. This is not a place.
-    Wind {
-        name: String,
-        height: f32,
-        per_metre: f32,
-    },
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct VisualScript {
-    pub nodes: Vec<ScriptNode>,
-}
-
-impl VisualScript {
-    pub fn eval(&self) -> Vec<(String, f32)> {
-        let mut open = true;
-        let mut out = Vec::new();
-        for node in &self.nodes {
-            match node {
-                ScriptNode::Gate { open: gate, .. } => open = *gate,
-                ScriptNode::SetNumber { name, value } if open => out.push((name.clone(), *value)),
-                ScriptNode::SetNumber { .. } => {}
-                ScriptNode::Wind {
-                    name,
-                    height,
-                    per_metre,
-                } if open => out.push((name.clone(), height * per_metre)),
-                ScriptNode::Wind { .. } => {}
-            }
-        }
-        out
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use mer_ecs::{Component, WorldDesc};
-    use std::process::Command;
-
-    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-    struct Hit(i32);
-    impl Component for Hit {}
-
-    #[test]
-    fn reload_keeps_the_snapshot_and_gates_block_numbers() {
-        let world = World::new(WorldDesc::default());
-        let snap = world.snapshot_entities().unwrap();
-        let mut host = ScriptHost::new();
-        host.capture(&snap);
-        assert_eq!(host.reload(), 1);
-        assert_eq!(host.preserved(), Some(snap.as_str()));
-        let script = VisualScript {
-            nodes: vec![
-                ScriptNode::Gate {
-                    name: "gate".into(),
-                    open: false,
-                },
-                ScriptNode::SetNumber {
-                    name: "speed".into(),
-                    value: 2.0,
-                },
-                ScriptNode::Gate {
-                    name: "later".into(),
-                    open: true,
-                },
-                ScriptNode::SetNumber {
-                    name: "speed".into(),
-                    value: 4.0,
-                },
-            ],
-        };
-        assert_eq!(script.eval(), vec![("speed".into(), 4.0)]);
-        let wind = VisualScript {
-            nodes: vec![
-                ScriptNode::Gate {
-                    name: "open".into(),
-                    open: true,
-                },
-                ScriptNode::Wind {
-                    name: "gust".into(),
-                    height: 10.0,
-                    per_metre: 0.2,
-                },
-            ],
-        };
-        assert_eq!(wind.eval(), vec![("gust".into(), 2.0)]);
-    }
-
-    #[test]
-    fn hot_reload_swaps_the_dylib_and_keeps_ecs_state() {
-        let dir = std::env::temp_dir().join(format!("eucalyptus-script-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let v1 = dir.join("game_v1.rs");
-        let v2 = dir.join("game_v2.rs");
-        std::fs::write(
-            &v1,
-            "#[no_mangle]\npub extern \"C\" fn mer_game_version() -> u32 { 1 }\n",
-        )
-        .unwrap();
-        std::fs::write(
-            &v2,
-            "#[no_mangle]\npub extern \"C\" fn mer_game_version() -> u32 { 2 }\n",
-        )
-        .unwrap();
-        let lib1 = dir.join("libgame_v1.so");
-        let lib2 = dir.join("libgame_v2.so");
-        compile_cdylib(&v1, &lib1);
-        compile_cdylib(&v2, &lib2);
-
-        let mut world = World::new(WorldDesc::default());
-        world.register_reflected::<Hit>("Hit");
-        let entity = world.spawn();
-        world.insert(entity, Hit(7)).unwrap();
-        let mut host = ScriptHost::new();
-        assert_eq!(host.load_game(&lib1).unwrap(), 1);
-        assert_eq!(host.loaded_version(), Some(1));
-        assert_eq!(host.reload_preserving(&lib2, &mut world).unwrap(), 2);
-        assert_eq!(host.loaded_version(), Some(2));
-        assert_eq!(host.generation(), 2);
-        assert!(host.preserved().unwrap().contains("Hit"));
-        assert_eq!(world.get::<Hit>(entity).copied(), Some(Hit(7)));
-        struct Plug;
-        impl GamePlugin for Plug {
-            fn name(&self) -> &'static str {
-                "game"
-            }
-            fn version(&self) -> u32 {
-                2
-            }
-        }
-        let plug = Plug;
-        assert_eq!(plug.name(), "game");
-        assert_eq!(plug.version(), host.loaded_version().unwrap());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn compile_cdylib(src: &Path, out: &Path) {
-        let status = Command::new("rustc")
-            .arg("--crate-type")
-            .arg("cdylib")
-            .arg("-o")
-            .arg(out)
-            .arg(src)
-            .status()
-            .expect("rustc");
-        assert!(status.success(), "rustc cdylib failed");
-    }
-}
+mod tests;

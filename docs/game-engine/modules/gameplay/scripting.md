@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Visual-script gates, numbers, and a `Wind` node that writes `height * per_metre` while the gate is open, evaluated as a linear node list. `ScriptHost` loads a gameplay cdylib that exports `mer_game_version` and reloads it while an ECS RON snapshot is restored.
+**Done.** Visual-script graphs are versioned RON assets (`ScriptGraph`, `.mgraph`) with typed pins. `GraphCompiler` type-checks a graph, reports errors by node and pin, and lowers it to the `GraphProgram` IR. `ScriptHost` runs programs on the fixed tick with an op budget per tick. Nodes cover begin play, tick, trigger enter and exit, custom events, branch, sequence, gate, do-once, delay in ticks, variables, float, int, vector, compare and bool math, and host get, set and call through `HostBindings`. `world.wind` reads `mer_weather::WindField`. Reloading a graph keeps variables whose types match and follows `script.migration_policy`. Fault policies disable the module, skip the tick or roll back to the last good program. The cdylib `ScriptHost` reload with an ECS RON snapshot still works.
 
-**Still to do.** WASM, `#[script_api]` and bindgen, the `GraphProgram` IR with its type checker and back ends, the `register`/`unregister` plugin ABI, type migration across a real game crate, the agent surface, and the under-2 s reload on the P1 game.
+**Still to do.** WASM modules, the `#[script_api]` macro and bindgen, the `emit_rust` back end, the `register`/`unregister` plugin ABI, the graph debugger, type migration across a real game crate, the agent surface, and the under-2 s reload on the P1 game. `script.graph.interpret_in_pie` is not read. `GraphDiagnostic.node` is an `Option` so graph-level errors have no node.
 
 ## Purpose and scope
 
