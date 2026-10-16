@@ -3,6 +3,8 @@
 //! - [`gate`]: [`Gate`] definitions, read from `verify/gates/*.ron` (a protected path).
 //! - [`suite`]: [`TestSuite::impacted`] picks the gates a change must pass, and says why.
 //! - [`runner`]: [`GateRunner`] runs them as processes and writes a [`GateReport`].
+//! - [`finding`]: every failure becomes a [`Finding`], deduplicated by signature, with a
+//!   repro command that [`repro::repro`] reruns (`cargo run -p xtask -- repro F-2026-0001`).
 //! - [`VerifyError`]: every failure, as a value.
 //!
 //! The `mer-verify` binary is the command line over all of it (`mer-verify help`).
@@ -14,14 +16,17 @@
 #![forbid(unsafe_code)]
 
 mod error;
+pub mod finding;
 pub mod gate;
 pub mod graph;
 pub mod report;
+pub mod repro;
 pub mod runner;
 pub mod settings;
 pub mod suite;
 
 pub use error::VerifyError;
+pub use finding::{Finding, FindingDraft, FindingKind, FindingStore, Severity};
 pub use gate::{Gate, GateId, GateKind, GateRegistry, GateRun, PathSet, Trigger};
 pub use graph::CrateGraph;
 pub use report::{BuildRef, GateOutcome, GateReport, GateResult, Verdict};

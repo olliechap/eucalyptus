@@ -10,7 +10,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::gate::{Gate, GateRegistry, GateRun};
+use std::sync::{Mutex, PoisonError};
+
+use crate::finding::{
+    parse_test_failures, FindingDraft, FindingKind, FindingStore, Location, ReproBundle,
+};
+use crate::gate::{Gate, GateKind, GateRegistry, GateRun};
 use crate::report::{BuildRef, GateOutcome, GateReport, GateResult, REPORT_SCHEMA};
 use crate::settings::VerifySettings;
 use crate::suite::TestSuite;
@@ -42,6 +47,7 @@ pub struct GateRunner {
     registry: GateRegistry,
     settings: VerifySettings,
     runs_dir: PathBuf,
+    findings: Option<Mutex<FindingStore>>,
 }
 
 impl GateRunner {
@@ -51,7 +57,14 @@ impl GateRunner {
             registry,
             settings,
             runs_dir: project_root.join(RUNS_DIR),
+            findings: None,
         }
+    }
+
+    /// Files a finding for every failure, flake and failed test into `store`.
+    pub fn with_findings(mut self, store: FindingStore) -> Self {
+        self.findings = Some(Mutex::new(store));
+        self
     }
 
     /// Writes runs somewhere else than [`RUNS_DIR`].
@@ -82,7 +95,9 @@ impl GateRunner {
         let mut results = Vec::new();
         for id in &suite.gates {
             let gate = self.registry.get(id)?;
-            results.push(self.run_gate(gate, suite, &dir));
+            let mut result = self.run_gate(gate, suite, &dir);
+            result.findings = self.file_findings(gate, &result, &dir, build)?;
+            results.push(result);
         }
         let mut report = GateReport {
             schema: REPORT_SCHEMA.into(),
@@ -161,9 +176,6 @@ impl GateRunner {
             }
         };
         result.command = command.clone();
-        let log_name = format!("{}.log", gate.id);
-        let log = dir.join(&log_name);
-        result.log = Some(log_name);
         let retries = gate
             .flake_policy
             .retries
@@ -171,6 +183,13 @@ impl GateRunner {
         let mut failures = 0;
         for attempt in 0..=retries {
             result.attempts = attempt + 1;
+            // Each attempt gets its own log, so a retry does not mix with the failure before it.
+            let log_name = match attempt {
+                0 => format!("{}.log", gate.id),
+                n => format!("{}.retry{n}.log", gate.id),
+            };
+            let log = dir.join(&log_name);
+            result.log = Some(log_name);
             let tests = dir.join(format!("{}.tests.jsonl", gate.id));
             match self.attempt(&command, gate.timeout(), &log, &tests) {
                 Ok(run) if run.passed => {
@@ -210,7 +229,48 @@ impl GateRunner {
         result
     }
 
-    /// One process run with output appended to `log`.
+    /// Files findings for a gate that failed, timed out or flaked. Returns their ids.
+    fn file_findings(
+        &self,
+        gate: &Gate,
+        result: &GateResult,
+        dir: &Path,
+        build: &BuildRef,
+    ) -> Result<Vec<String>, VerifyError> {
+        let Some(store) = &self.findings else {
+            return Ok(Vec::new());
+        };
+        if matches!(result.outcome, GateOutcome::Pass | GateOutcome::Skipped) {
+            return Ok(Vec::new());
+        }
+        let log_path = result.log.as_ref().map(|name| dir.join(name));
+        let log_text = log_path
+            .as_ref()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        let evidence: Vec<String> = log_path.iter().map(|path| self.relative(path)).collect();
+        let drafts = findings_for(gate, result, &log_text, &self.registry, evidence);
+        let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ids = Vec::new();
+        for mut draft in drafts {
+            if let Some(repro) = &mut draft.repro {
+                repro.build = build.clone();
+            }
+            let (finding, _) = store.record(draft, build)?;
+            ids.push(finding.id);
+        }
+        Ok(ids)
+    }
+
+    /// `path` relative to the project root when it is inside it.
+    fn relative(&self, path: &Path) -> String {
+        path.strip_prefix(&self.project_root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
+    /// One process run with its output written to `log`.
     pub fn attempt(
         &self,
         command: &[String],
@@ -221,11 +281,7 @@ impl GateRunner {
         let (program, args) = command
             .split_first()
             .ok_or_else(|| VerifyError::tool("gate", "empty command"))?;
-        let out = File::options()
-            .create(true)
-            .append(true)
-            .open(log)
-            .map_err(|err| VerifyError::io(log, err))?;
+        let out = File::create(log).map_err(|err| VerifyError::io(log, err))?;
         let err = out.try_clone().map_err(|err| VerifyError::io(log, err))?;
         let mut child = Command::new(program)
             .args(args)
@@ -238,6 +294,108 @@ impl GateRunner {
             .spawn()
             .map_err(|err| VerifyError::tool(program, err))?;
         wait_with_timeout(&mut child, timeout, program)
+    }
+}
+
+/// The findings a finished gate files: one per failed test when the log names them, else one
+/// for the gate; a flake files a flake finding.
+pub fn findings_for(
+    gate: &Gate,
+    result: &GateResult,
+    log: &str,
+    registry: &GateRegistry,
+    evidence: Vec<String>,
+) -> Vec<FindingDraft> {
+    if result.outcome == GateOutcome::Flaky {
+        let mut draft = FindingDraft::new(
+            FindingKind::Flake,
+            format!("{} {}", gate.id, result.detail),
+            vec![gate.id.to_string()],
+        );
+        draft.gate = Some(gate.id.clone());
+        draft.evidence = evidence;
+        draft.repro = Some(rerun(&result.command, gate.timeout_s));
+        return vec![draft];
+    }
+    let packages: Vec<&str> = result
+        .command
+        .windows(2)
+        .filter(|pair| pair[0] == "-p")
+        .map(|pair| pair[1].as_str())
+        .collect();
+    let mut drafts = Vec::new();
+    if matches!(gate.kind, GateKind::Unit | GateKind::Property)
+        && result.outcome == GateOutcome::Fail
+    {
+        for test in parse_test_failures(log) {
+            let from_panic = test.panic_at.as_ref().and_then(|(file, _)| {
+                registry
+                    .crates()
+                    .crate_of(&format!("engine/{file}"))
+                    .map(str::to_string)
+            });
+            let krate = test
+                .package
+                .clone()
+                .or(from_panic)
+                .or_else(|| (packages.len() == 1).then(|| packages[0].to_string()));
+            let Some(krate) = krate else {
+                continue;
+            };
+            let cargo = match &gate.run {
+                GateRun::Cargo(_) => result.command.first().cloned(),
+                _ => None,
+            }
+            .unwrap_or_else(|| std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+            let mut command = vec![cargo, "test".into(), "-p".into(), krate.clone()];
+            command.extend(test.target.iter().cloned());
+            command.push("--".into());
+            command.push(test.name.clone());
+            if test.target.first().map(String::as_str) != Some("--doc") {
+                command.push("--exact".into());
+            }
+            let mut draft = FindingDraft::new(
+                FindingKind::TestFailure,
+                format!("{krate}: test {} failed", test.name),
+                vec![krate.clone(), test.target.join(" "), test.name.clone()],
+            );
+            draft.gate = Some(gate.id.clone());
+            draft.suspected_crates = vec![krate];
+            draft.locations = test
+                .panic_at
+                .iter()
+                .map(|(file, line)| Location {
+                    file: format!("engine/{file}"),
+                    line: *line,
+                })
+                .collect();
+            draft.log = test.output;
+            draft.evidence = evidence.clone();
+            draft.repro = Some(rerun(&command, 120));
+            drafts.push(draft);
+        }
+    }
+    if drafts.is_empty() {
+        let mut draft = FindingDraft::new(
+            FindingKind::GateFailure,
+            format!("{} failed: {}", gate.id, result.detail),
+            vec![gate.id.to_string()],
+        );
+        draft.gate = Some(gate.id.clone());
+        draft.suspected_crates = packages.iter().map(|p| p.to_string()).collect();
+        draft.log = log.lines().map(str::to_string).collect();
+        draft.evidence = evidence;
+        draft.repro = Some(rerun(&result.command, gate.timeout_s));
+        drafts.push(draft);
+    }
+    drafts
+}
+
+fn rerun(command: &[String], expected_runtime_s: u64) -> ReproBundle {
+    ReproBundle {
+        rerun: command.to_vec(),
+        expected_runtime_s,
+        ..ReproBundle::default()
     }
 }
 

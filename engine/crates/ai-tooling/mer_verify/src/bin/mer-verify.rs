@@ -5,10 +5,11 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use mer_verify::finding::FindingStatus;
 use mer_verify::suite::changed_paths;
 use mer_verify::{
-    BuildRef, ChangedPath, GateRegistry, GateReport, GateRunner, ImpactHints, TestSuite, Trigger,
-    Verdict, VerifyError, VerifySettings,
+    BuildRef, ChangedPath, FindingStore, GateRegistry, GateReport, GateRunner, ImpactHints,
+    TestSuite, Trigger, Verdict, VerifyError, VerifySettings,
 };
 
 const USAGE: &str = "usage: mer-verify <command> [options]
@@ -17,6 +18,8 @@ commands:
   suite   --trigger T [--base REV] [--changed-file PATH]... [--hint PATH]... [--all]
           print the gates a change must pass, with the reason for each, as JSON
   run     the same options; run the suite, write the report and exit 1 if it fails
+  findings [--open]   list findings, newest last
+  repro ID            rerun the command finding ID carries (exit 1 if it fails again)
   schema  print the gate report's JSON Schema
   help    this text
 
@@ -122,7 +125,9 @@ fn run(args: Args) -> Result<ExitCode, VerifyError> {
         }
         "run" => {
             let (suite, registry) = suite(&args, &root)?;
-            let runner = GateRunner::new(&root, registry, VerifySettings::load(&root));
+            let settings = VerifySettings::load(&root);
+            let store = FindingStore::for_project(&root, settings.finding_log_lines)?;
+            let runner = GateRunner::new(&root, registry, settings).with_findings(store);
             let report = runner.run(&suite, &BuildRef::current(&root))?;
             for result in &report.results {
                 println!(
@@ -131,6 +136,9 @@ fn run(args: Args) -> Result<ExitCode, VerifyError> {
                     result.outcome,
                     result.detail
                 );
+                for id in &result.findings {
+                    println!("    finding {id}: cargo run -p xtask -- repro {id}");
+                }
             }
             println!(
                 "{} {}: {}",
@@ -149,6 +157,45 @@ fn run(args: Args) -> Result<ExitCode, VerifyError> {
             } else {
                 ExitCode::FAILURE
             })
+        }
+        "findings" => {
+            let store = FindingStore::for_project(&root, 200)?;
+            let open_only = args.rest.iter().any(|arg| arg == "--open");
+            for finding in store.list()? {
+                if open_only && finding.status != FindingStatus::Open {
+                    continue;
+                }
+                println!(
+                    "{} {:?} {:?} x{} {}",
+                    finding.id,
+                    finding.severity,
+                    finding.kind,
+                    finding.occurrences,
+                    finding.message
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "repro" => {
+            let Some(id) = args.rest.first() else {
+                eprintln!("repro needs a finding id\n{USAGE}");
+                return Ok(ExitCode::from(2));
+            };
+            let store = FindingStore::for_project(&root, 200)?;
+            if let Some(finding) = store.get(id)? {
+                println!("{}: {}", finding.id, finding.message);
+                if let Some(repro) = &finding.repro {
+                    println!("rerunning: {}", repro.rerun.join(" "));
+                }
+            }
+            let outcome = mer_verify::repro::repro(&root, &store, id)?;
+            if outcome.reproduced() {
+                println!("{id} reproduced: the command failed again");
+                Ok(ExitCode::FAILURE)
+            } else {
+                println!("{id} did not reproduce: the command passed");
+                Ok(ExitCode::SUCCESS)
+            }
         }
         "schema" => {
             println!(
