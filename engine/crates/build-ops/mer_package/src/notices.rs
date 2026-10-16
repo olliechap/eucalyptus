@@ -128,7 +128,10 @@ impl Notices {
              attribution list. Do not edit by hand.\n",
         );
         let third: Vec<&CrateNotice> = self.third_party().collect();
-        out.push_str(&format!("\n== Code ({} crates) ==\n\n", third.len()));
+        out.push_str(&format!(
+            "\n== Code ({}) ==\n\n",
+            count(third.len(), "crate", "crates")
+        ));
         for krate in &third {
             out.push_str(&format!(
                 "{} {}  {}\n",
@@ -136,8 +139,8 @@ impl Notices {
             ));
         }
         out.push_str(&format!(
-            "\n== Content ({} assets) ==\n\n",
-            self.content.len()
+            "\n== Content ({}) ==\n\n",
+            count(self.content.len(), "asset", "assets")
         ));
         if self.content.is_empty() {
             out.push_str("No third-party content.\n");
@@ -215,8 +218,13 @@ impl Notices {
     }
 }
 
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 /// The crates `root_package` links, from `cargo metadata --format-version 1` output. Only
-/// normal dependency edges count: build scripts and dev-dependencies are not linked. Crates
+/// normal dependency edges count: build scripts and dev-dependencies are not linked, and
+/// neither are proc-macro crates or what only they depend on. Crates
 /// with no source are first-party. Licence texts come from `licence_texts/<name>-<version>.txt`
 /// or `licence_texts/<name>.txt` when present, else the crate's `license-file`, else every
 /// `LICENSE*`, `LICENCE*`, `COPYING*`, `COPYRIGHT*`, `NOTICE*` and `UNLICENSE*` file beside
@@ -255,6 +263,12 @@ pub fn crates_from_metadata(
     let mut linked = BTreeSet::new();
     let mut queue = VecDeque::from([root.id.as_str()]);
     while let Some(id) = queue.pop_front() {
+        if packages
+            .get(id)
+            .is_some_and(|package| package.is_proc_macro() && package.id != root.id)
+        {
+            continue;
+        }
         if !linked.insert(id) {
             continue;
         }
@@ -419,6 +433,23 @@ struct Package {
     source: Option<String>,
     #[serde(default)]
     authors: Vec<String>,
+    #[serde(default)]
+    targets: Vec<Target>,
+}
+
+impl Package {
+    /// A proc-macro crate runs inside the compiler and is not linked into the game.
+    fn is_proc_macro(&self) -> bool {
+        self.targets
+            .iter()
+            .any(|target| target.kind.iter().any(|kind| kind == "proc-macro"))
+    }
+}
+
+#[derive(Deserialize)]
+struct Target {
+    #[serde(default)]
+    kind: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -451,6 +482,7 @@ pub(crate) mod tests {
 
     /// A fixture workspace: `game` links `alpha` (MIT and Apache texts) and `beta` (a
     /// `license-file`), builds with `builder` and tests with `tester`, neither of which ships.
+    /// `alpha` uses the proc-macro `derive`, which pulls in `parser`; neither is linked.
     pub(crate) fn fixture(dir: &Path, beta_has_text: bool) -> String {
         let pkg = |name: &str, files: &[(&str, &str)]| {
             let root = dir.join(name);
@@ -490,7 +522,11 @@ pub(crate) mod tests {
     {{"name": "builder", "version": "2.0.0", "id": "builder-id", "license": null, "license_file": null,
       "manifest_path": {builder:?}, "source": {registry}}},
     {{"name": "tester", "version": "1.0.0", "id": "tester-id", "license": null, "license_file": null,
-      "manifest_path": {tester:?}, "source": {registry}}}
+      "manifest_path": {tester:?}, "source": {registry}}},
+    {{"name": "derive", "version": "1.0.0", "id": "derive-id", "license": null, "license_file": null,
+      "manifest_path": {tester:?}, "source": {registry}, "targets": [{{"kind": ["proc-macro"]}}]}},
+    {{"name": "parser", "version": "1.0.0", "id": "parser-id", "license": null, "license_file": null,
+      "manifest_path": {tester:?}, "source": {registry}, "targets": [{{"kind": ["lib"]}}]}}
   ],
   "workspace_members": ["game-id"],
   "resolve": {{"nodes": [
@@ -499,7 +535,12 @@ pub(crate) mod tests {
       {{"pkg": "builder-id", "dep_kinds": [{{"kind": "build", "target": null}}]}},
       {{"pkg": "tester-id", "dep_kinds": [{{"kind": "dev", "target": null}}]}}
     ]}},
-    {{"id": "alpha-id", "deps": [{{"pkg": "beta-id", "dep_kinds": [{{"kind": null, "target": null}}]}}]}},
+    {{"id": "alpha-id", "deps": [
+      {{"pkg": "beta-id", "dep_kinds": [{{"kind": null, "target": null}}]}},
+      {{"pkg": "derive-id", "dep_kinds": [{{"kind": null, "target": null}}]}}
+    ]}},
+    {{"id": "derive-id", "deps": [{{"pkg": "parser-id", "dep_kinds": [{{"kind": null, "target": null}}]}}]}},
+    {{"id": "parser-id", "deps": []}},
     {{"id": "beta-id", "deps": []}},
     {{"id": "builder-id", "deps": []}},
     {{"id": "tester-id", "deps": []}}

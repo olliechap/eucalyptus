@@ -311,6 +311,19 @@ fn package(args: &Args) -> Result<(), String> {
         Some(text) => PcStore::parse(text).ok_or_else(|| format!("unknown store {text:?}"))?,
         None => PcStore::Sideload,
     };
+    // Store inputs are checked before anything is built or packed.
+    let uploader: Option<Box<dyn StoreUploader>> = match store {
+        PcStore::Sideload => None,
+        PcStore::Steam => {
+            let config = args
+                .path("store-config")
+                .ok_or("--store steam needs --store-config <file> with the app and depot ids")?;
+            let config = SteamConfig::load(&config).map_err(|err| err.to_string())?;
+            Some(Box::new(SteamPipe::from_env(config)))
+        }
+        PcStore::FirstParty => Some(Box::new(FirstPartyDepot::from_env())),
+        PcStore::Epic => return Err("the Epic store adapter is not built yet".into()),
+    };
     let game = game(args, store)?;
     let out = PathBuf::from(args.require("out")?);
     let key_path = args
@@ -319,6 +332,9 @@ fn package(args: &Args) -> Result<(), String> {
         .ok_or_else(|| format!("give a signing key with --key or {ENV_KEY}"))?;
     let key = SigningKey::load(&key_path, Some(&game.project)).map_err(|err| err.to_string())?;
     let shipping = args.switch("shipping");
+    if shipping && key.kind() == KeyKind::Dev {
+        return Err("a dev signing key cannot sign a shipping package".into());
+    }
     let product = args.get("product").unwrap_or(&game.name).to_string();
     let version = args.get("version").unwrap_or(&game.version).to_string();
     let settings = PackageSettings::load(&game.project).map_err(|err| err.to_string())?;
@@ -400,51 +416,37 @@ fn package(args: &Args) -> Result<(), String> {
     } else {
         VerifyPolicy::DEV
     };
-    let uploader: Box<dyn StoreUploader> = match store {
-        PcStore::Sideload => {
-            let zip = out.join(format!("{}.zip", archive_stem(manifest)));
-            let summary =
-                write_archive(&packed.dir, manifest, &zip).map_err(|err| err.to_string())?;
-            verify_archive(&zip, &trusted, policy).map_err(|err| err.to_string())?;
-            for name in [NOTICES_TEXT_FILE, NOTICES_JSON_FILE] {
-                if let Some(file) = manifest
-                    .files
-                    .iter()
-                    .find(|file| file.path.rsplit('/').next() == Some(name))
-                {
-                    let target = out.join(name);
-                    std::fs::copy(packed.dir.join(&file.path), &target)
-                        .map_err(|err| format!("{}: {err}", target.display()))?;
-                }
+    let Some(uploader) = uploader else {
+        let zip = out.join(format!("{}.zip", archive_stem(manifest)));
+        let summary = write_archive(&packed.dir, manifest, &zip).map_err(|err| err.to_string())?;
+        verify_archive(&zip, &trusted, policy).map_err(|err| err.to_string())?;
+        for name in [NOTICES_TEXT_FILE, NOTICES_JSON_FILE] {
+            if let Some(file) = manifest
+                .files
+                .iter()
+                .find(|file| file.path.rsplit('/').next() == Some(name))
+            {
+                let target = out.join(name);
+                std::fs::copy(packed.dir.join(&file.path), &target)
+                    .map_err(|err| format!("{}: {err}", target.display()))?;
             }
-            println!(
-                "archive: {} ({} entries, {} bytes, blake3 {}), verified",
-                summary.path.display(),
-                summary.entries,
-                summary.bytes,
-                summary.hash
-            );
-            println!(
-                "notices: {} and {}",
-                out.join(NOTICES_TEXT_FILE).display(),
-                out.join(NOTICES_JSON_FILE).display()
-            );
-            if args.switch("upload") {
-                println!("upload: a sideload archive has no store");
-            }
-            return Ok(());
         }
-        PcStore::Steam => {
-            let config = args
-                .path("store-config")
-                .ok_or("--store steam needs --store-config <file> with the app and depot ids")?;
-            let config = SteamConfig::load(&config).map_err(|err| err.to_string())?;
-            Box::new(SteamPipe::from_env(config))
+        println!(
+            "archive: {} ({} entries, {} bytes, blake3 {}), verified",
+            summary.path.display(),
+            summary.entries,
+            summary.bytes,
+            summary.hash
+        );
+        println!(
+            "notices: {} and {}",
+            out.join(NOTICES_TEXT_FILE).display(),
+            out.join(NOTICES_JSON_FILE).display()
+        );
+        if args.switch("upload") {
+            println!("upload: a sideload archive has no store");
         }
-        PcStore::FirstParty => Box::new(FirstPartyDepot::from_env()),
-        PcStore::Epic => {
-            return Err("the Epic store adapter is not built yet".into());
-        }
+        return Ok(());
     };
     let build = uploader
         .prepare(&packed, &out)

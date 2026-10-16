@@ -178,7 +178,7 @@ impl PcStore {
             "sideload" => Some(Self::Sideload),
             "steam" => Some(Self::Steam),
             "epic" => Some(Self::Epic),
-            "firstparty" => Some(Self::FirstParty),
+            "first-party" | "firstparty" => Some(Self::FirstParty),
             _ => None,
         }
     }
@@ -188,7 +188,7 @@ impl PcStore {
             Self::Sideload => "sideload",
             Self::Steam => "steam",
             Self::Epic => "epic",
-            Self::FirstParty => "firstparty",
+            Self::FirstParty => "first-party",
         }
     }
 }
@@ -217,7 +217,7 @@ mod tests {
         for os in ["windows", "linux", "macos"] {
             assert_eq!(PcOs::parse(os).unwrap().as_str(), os);
         }
-        for store in ["sideload", "steam", "epic", "firstparty"] {
+        for store in ["sideload", "steam", "epic", "first-party"] {
             assert_eq!(PcStore::parse(store).unwrap().as_str(), store);
         }
         assert_eq!(Arch::parse("riscv64"), None);
