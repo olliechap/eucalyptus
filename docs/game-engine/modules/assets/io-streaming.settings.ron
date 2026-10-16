@@ -29,6 +29,7 @@
             unit: "reads",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -41,6 +42,7 @@
             unit: "%",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -53,6 +55,7 @@
             unit: "ms",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -65,6 +68,7 @@
             unit: "ms",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -90,6 +94,7 @@
             scope: Game,
             restart: true,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -103,6 +108,7 @@
             scope: Game,
             restart: true,
             phase: 2,
+            live: true,
             spec: "Residency",
         ),
         (
@@ -115,6 +121,7 @@
             unit: "MB",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Residency",
         ),
         (
@@ -127,6 +134,7 @@
             unit: "MB",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Residency",
         ),
         (
@@ -139,6 +147,7 @@
             unit: "MB",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Residency",
         ),
         (
@@ -151,6 +160,7 @@
             unit: "MB",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Residency",
         ),
         (
@@ -163,6 +173,7 @@
             unit: "MB",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Residency",
         ),
         (
@@ -175,6 +186,7 @@
             unit: "MB",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Residency",
         ),
         (
@@ -212,6 +224,7 @@
             default: "first_read",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
