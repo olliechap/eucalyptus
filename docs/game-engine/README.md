@@ -362,6 +362,10 @@ dev-dependencies) against the layer map in `engine/xtask/src/layers.rs`. Rule 5 
 - Every third-party crate is wrapped behind a Meridian API in exactly one crate, so it can be
   replaced without touching consumers (this is what makes the "start with open source, replace
   later" plan workable).
+- Exception: plain functions over bytes whose types never cross a crate's public API may be used
+  directly where needed. Today that is `blake3` (content hashes in `mer_asset_db`, `mer_gameplay`
+  saves and `mer_package` manifests; decided 2026-10-16 while merging phase 2), alongside helpers such as
+  `bytemuck`. Every such crate is still declared once in `[workspace.dependencies]`.
 - On-device ML inference goes through one crate, `mer_inference` (planned, L2, owned by
   [behaviour](modules/game-ai/behavior.md)), which wraps the ONNX runtime. `mer_behavior_intent`,
   `mer_post_ml` and verification's learned bots use it; none wraps `ort` itself. D13 limits when a
