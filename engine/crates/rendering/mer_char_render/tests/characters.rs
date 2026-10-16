@@ -1,0 +1,307 @@
+//! GPU tests of character skinning and drawing on whatever adapter is present (lavapipe here).
+//! Each test returns early when there is no adapter.
+
+use mer_char_render::{
+    skin_normal, skin_point, CharacterDesc, CharacterFeature, Characters, SkinProfile, SkinWeights,
+};
+use mer_math::{DVec3, Quat, Transform, Vec3, WorldPos};
+use mer_renderer::{DebugView, FrameInput, Mat4, MeshData, Renderer, RendererDesc, View, ViewId};
+use mer_rhi::Device;
+
+const SIZE: u32 = 64;
+
+fn at(x: f64, y: f64, z: f64) -> WorldPos {
+    WorldPos(DVec3::new(x, y, z))
+}
+
+fn setup() -> Option<(Renderer, Characters, mer_char_render::PassTimings)> {
+    let device = Device::headless().ok()?;
+    let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+    let feature = CharacterFeature::new();
+    let characters = feature.characters();
+    let timings = feature.timings();
+    r.add_feature(Box::new(feature)).expect("feature");
+    Some((r, characters, timings))
+}
+
+fn camera() -> View {
+    View::perspective(ViewId(0), at(0.0, 0.0, 4.0), 1.0, SIZE, SIZE).looking_at(WorldPos::ORIGIN)
+}
+
+fn pixel(image: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * SIZE + x) * 4) as usize;
+    [image[i], image[i + 1], image[i + 2]]
+}
+
+/// A bar 2 m tall: rings of four vertices at five heights. The lower rings follow joint 0, the
+/// middle ring is shared, the upper rings follow joint 1. Two extra rings test weights that do
+/// not sum to one and a joint the pose does not have.
+fn two_bone_bar() -> MeshData {
+    let mut mesh = MeshData::default();
+    let rings: [(f32, [u16; 4], [f32; 4]); 7] = [
+        (0.0, [0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+        (0.5, [0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+        (1.0, [0, 1, 0, 0], [0.5, 0.5, 0.0, 0.0]),
+        (1.25, [0, 1, 0, 0], [0.1, 0.3, 0.0, 0.0]),
+        (1.5, [1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+        (1.75, [1, 5, 0, 0], [0.5, 0.5, 0.0, 0.0]),
+        (2.0, [1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+    ];
+    for (y, joints, weights) in rings {
+        for (x, z) in [(-0.2, -0.2), (0.2, -0.2), (0.2, 0.2), (-0.2, 0.2)] {
+            mesh.positions.push([x, y, z]);
+            mesh.uvs.push([x + 0.5, y * 0.5]);
+            mesh.joints.push(joints);
+            mesh.weights.push(weights);
+        }
+    }
+    for ring in 0..rings.len() as u32 - 1 {
+        for side in 0..4 {
+            let a = ring * 4 + side;
+            let b = ring * 4 + (side + 1) % 4;
+            mesh.indices.extend([a, a + 4, b, b, a + 4, b + 4]);
+        }
+    }
+    mesh.normals = mesh.computed_normals();
+    mesh
+}
+
+fn pose(angle: f32) -> [Transform; 2] {
+    let pivot = Vec3::new(0.0, 1.0, 0.0);
+    let rotation = Quat::from_axis_angle(Vec3::Z, angle);
+    [
+        Transform {
+            translation: Vec3::new(0.1, 0.0, 0.0),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        },
+        Transform {
+            translation: pivot - rotation.rotate(pivot) + Vec3::new(0.0, 0.0, 0.05),
+            rotation,
+            scale: Vec3::ONE,
+        },
+    ]
+}
+
+fn matrices(joints: &[Transform]) -> Vec<Mat4> {
+    joints
+        .iter()
+        .map(|t| Mat4::from_transform(t, Vec3::ZERO))
+        .collect()
+}
+
+fn near(a: [f32; 3], b: Vec3, tolerance: f32) -> bool {
+    (a[0] - b.x).abs() <= tolerance
+        && (a[1] - b.y).abs() <= tolerance
+        && (a[2] - b.z).abs() <= tolerance
+}
+
+#[test]
+fn gpu_skinning_matches_the_cpu_skinning_for_a_two_bone_mesh() {
+    let Some((mut r, characters, timings)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let mesh = two_bone_bar();
+    let mesh_id = characters
+        .add_mesh(&device, r.scene_mut(), &mesh)
+        .expect("mesh");
+    let material = r
+        .scene_mut()
+        .add_material(SkinProfile::with_albedo([0.6, 0.45, 0.4]).standard_material());
+    let id = characters
+        .spawn(
+            r.scene_mut(),
+            CharacterDesc::new(mesh_id, material, WorldPos::ORIGIN),
+        )
+        .expect("spawn");
+    let first = pose(0.9);
+    characters
+        .set_pose(r.scene_mut(), id, &matrices(&first))
+        .unwrap();
+    r.render(&FrameInput {
+        views: &[camera()],
+        time: 0.0,
+    })
+    .expect("frame");
+    let skinned = characters.read_skinned(&device, id).expect("readback");
+    assert_eq!(skinned.len(), mesh.positions.len());
+    let weights = |i: usize| SkinWeights {
+        joints: mesh.joints[i],
+        weights: mesh.weights[i],
+    };
+    let point = |i: usize| {
+        let p = mesh.positions[i];
+        Vec3::new(p[0], p[1], p[2])
+    };
+    for (i, v) in skinned.iter().enumerate() {
+        let expected = skin_point(point(i), &first, weights(i));
+        assert!(
+            near(v.position, expected, 1e-4),
+            "vertex {i}: {v:?} vs {expected:?}"
+        );
+        let n = mesh.normals[i];
+        let expected_n = skin_normal(Vec3::new(n[0], n[1], n[2]), &first, weights(i));
+        assert!(
+            near(v.normal, expected_n, 1e-3),
+            "normal {i}: {v:?} vs {expected_n:?}"
+        );
+        assert_eq!(v.uv, mesh.uvs[i]);
+        // First frame: no motion.
+        assert_eq!(v.previous, v.position);
+    }
+    // The top ring really moves with joint 1.
+    let top = skin_point(point(24), &first, weights(24));
+    assert!((top - point(24)).length() > 0.5);
+
+    // A second pose: current follows it, previous holds the first.
+    let second = pose(-0.4);
+    characters
+        .set_pose(r.scene_mut(), id, &matrices(&second))
+        .unwrap();
+    r.render(&FrameInput {
+        views: &[camera()],
+        time: 0.1,
+    })
+    .expect("frame");
+    let skinned = characters.read_skinned(&device, id).expect("readback");
+    for (i, v) in skinned.iter().enumerate() {
+        let now = skin_point(point(i), &second, weights(i));
+        let before = skin_point(point(i), &first, weights(i));
+        assert!(near(v.position, now, 1e-4), "vertex {i}");
+        assert!(near(v.previous, before, 1e-4), "previous {i}");
+    }
+    let report = r.last_report();
+    for pass in ["view0/char.skin", "view0/char.gbuffer"] {
+        assert!(
+            report.passes.iter().any(|p| p == pass),
+            "{:?}",
+            report.passes
+        );
+    }
+    assert_eq!(
+        characters.stats().skinned_vertices,
+        mesh.positions.len() as u32
+    );
+    for (pass, ms) in timings.read(&device) {
+        println!("lavapipe GPU time {pass}: {ms:.3} ms");
+        assert!(ms >= 0.0);
+    }
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn a_skinned_character_renders_where_its_joint_puts_it() {
+    let Some((mut r, characters, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let mut cube = MeshData::cube(0.5);
+    cube.joints = vec![[0, 0, 0, 0]; cube.positions.len()];
+    cube.weights = vec![[1.0, 0.0, 0.0, 0.0]; cube.positions.len()];
+    let mesh = characters.add_mesh(&device, r.scene_mut(), &cube).unwrap();
+    let albedo = [0.2, 0.4, 0.6];
+    let material = r
+        .scene_mut()
+        .add_material(SkinProfile::with_albedo(albedo).standard_material());
+    let id = characters
+        .spawn(
+            r.scene_mut(),
+            CharacterDesc::new(mesh, material, WorldPos::ORIGIN),
+        )
+        .unwrap();
+    characters
+        .set_pose_rows(
+            r.scene_mut(),
+            id,
+            &[[1.0, 0.0, 0.0, 1.2, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]],
+        )
+        .unwrap();
+    r.set_debug_view(DebugView::Albedo);
+    // A shadow view looking down -Z at the moved box, drawn in the same frame.
+    let shadow = View::shadow(ViewId(1), at(1.2, 0.0, 5.0), 2.0, 10.0, 32);
+    let views = [camera(), shadow.clone()];
+    let image = r
+        .render_and_capture(&views, ViewId(0))
+        .unwrap()
+        .to_rgba8()
+        .unwrap();
+    // The joint moved the box 1.2 m right: the centre is empty, the right side has the albedo.
+    assert_eq!(pixel(&image, SIZE / 2 - 8, SIZE / 2), [0, 0, 0]);
+    let srgb = |linear: f32| {
+        let c = if linear <= 0.003_130_8 {
+            linear * 12.92
+        } else {
+            1.055 * linear.powf(1.0 / 2.4) - 0.055
+        };
+        (c * 255.0 + 0.5) as u8
+    };
+    let right = pixel(&image, 52, SIZE / 2);
+    for c in 0..3 {
+        assert!(right[c].abs_diff(srgb(albedo[c])) <= 2, "albedo {right:?}");
+    }
+    // The renderer's own skinned bin did not draw it a second time.
+    assert_eq!(
+        r.feature_counters("renderer.direct_draws"),
+        vec![("draws.static", 0), ("draws.skinned", 0)]
+    );
+    assert_eq!(
+        r.feature_counters(CharacterFeature::NAME),
+        vec![("characters", 1), ("skinned_vertices", 24)]
+    );
+    let depth = r.capture(ViewId(1)).unwrap().to_f32().unwrap();
+    assert!(
+        depth[16 * 32 + 16][0] > 0.0,
+        "the character casts into the shadow view"
+    );
+    assert!(r
+        .last_report()
+        .passes
+        .iter()
+        .any(|p| p == "view1/char.shadow_depth"));
+
+    // Lit, the box is brighter than the sky, and moving the joint shows as motion.
+    r.set_debug_view(DebugView::MotionVectors);
+    characters
+        .set_pose(
+            r.scene_mut(),
+            id,
+            &[Mat4::translation(Vec3::new(1.3, 0.0, 0.0))],
+        )
+        .unwrap();
+    let image = r
+        .render_and_capture(&views, ViewId(0))
+        .unwrap()
+        .to_rgba8()
+        .unwrap();
+    let motion = pixel(&image, 52, SIZE / 2);
+    assert!(motion[0] > srgb(0.5) + 5, "motion {motion:?}");
+    r.set_debug_view(DebugView::None);
+    let image = r
+        .render_and_capture(&views, ViewId(0))
+        .unwrap()
+        .to_rgba8()
+        .unwrap();
+    let lit = pixel(&image, 52, SIZE / 2);
+    let sky = pixel(&image, 2, 2);
+    let sum = |p: [u8; 3]| p.iter().map(|c| *c as u32).sum::<u32>();
+    assert!(sum(lit) > sum(sky) + 30, "lit {lit:?} sky {sky:?}");
+
+    // Despawning removes it.
+    characters.despawn(r.scene_mut(), id);
+    assert!(characters.is_empty());
+    assert!(r.scene().is_empty());
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn static_meshes_are_refused() {
+    let Some((mut r, characters, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let error = characters
+        .add_mesh(&device, r.scene_mut(), &MeshData::cube(0.5))
+        .unwrap_err();
+    assert!(matches!(error, mer_char_render::CharacterError::NotSkinned));
+}
