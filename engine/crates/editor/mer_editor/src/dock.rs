@@ -39,7 +39,7 @@ pub fn default_layout(page: &str) -> Option<Layout> {
             DockNode::tabs(&["world.outliner"]),
             DockNode::split(
                 Axis::Horizontal,
-                0.72,
+                0.66,
                 DockNode::split(
                     Axis::Vertical,
                     0.66,
@@ -401,8 +401,10 @@ pub fn show(ui: &mut Ui, studio: &mut Studio, page: &str) {
         let layout = from_dock(&state);
         let saved = studio.settings.layouts.get(page);
         let changed = match (&layout, saved) {
-            (Some(layout), Some(saved)) => layout != saved,
-            (Some(layout), None) => Some(layout) != default_layout(page).as_ref(),
+            (Some(layout), Some(saved)) => !layout.same_as(saved),
+            (Some(layout), None) => {
+                !default_layout(page).is_some_and(|default| layout.same_as(&default))
+            }
             (None, _) => false,
         };
         if changed {

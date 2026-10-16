@@ -92,13 +92,23 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                 let selected = selection.contains(&item);
                 let (rect, response) = widgets::row(ui, 40.0, selected);
                 let painter = ui.painter();
+                let value_width = painter
+                    .layout_no_wrap(
+                        line.shown.clone(),
+                        theme::body(size::SMALL),
+                        p.text2,
+                    )
+                    .size()
+                    .x
+                    .min(rect.width() * 0.45);
+                let name_width = (rect.width() - value_width - 34.0).max(40.0);
                 widgets::paint_truncated(
                     painter,
                     pos2(rect.left() + 10.0, rect.top() + 4.0),
                     &line.name,
                     theme::body(size::SMALL + 0.5),
                     p.text,
-                    rect.width() - 150.0,
+                    name_width,
                 );
                 widgets::paint_truncated(
                     painter,
@@ -106,7 +116,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                     &format!("{} \u{b7} {}", line.key, line.scope.label()),
                     theme::mono(size::TINY),
                     p.text3,
-                    rect.width() - 150.0,
+                    name_width,
                 );
                 painter.text(
                     pos2(rect.right() - 10.0, rect.center().y),

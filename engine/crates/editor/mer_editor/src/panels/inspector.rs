@@ -134,20 +134,20 @@ fn settings_inspector(ui: &mut Ui, studio: &mut Studio, keys: &[(String, Option<
             "An edit sets all of them, in one undo step",
         );
     }
-    let same_kind = schemas.iter().all(|schema| schema.kind == first.kind);
-    if !same_kind {
+    let Some(shared) = shared_kind(&schemas) else {
         widgets::paragraph(
             ui,
-            "These settings hold different kinds of value. Select settings of one kind to edit them together.",
+            "These settings hold different kinds of value, or ranges that do not overlap. Select settings of one kind to edit them together.",
             p.text3,
         );
         for schema in &schemas {
             widgets::fact(ui, &schema.label, &schema.name);
         }
         return;
-    }
-    // Several settings: one row, labelled for all of them.
+    };
+    // Several settings: one row, labelled for all of them, within the range they share.
     let mut schema = first.clone();
+    schema.kind = shared;
     if schemas.len() > 1 {
         schema.label = "Value".into();
         schema.help.clear();
@@ -184,6 +184,88 @@ fn settings_inspector(ui: &mut Ui, studio: &mut Studio, keys: &[(String, Option<
             }
             studio.run(Command::Edit("settings.reset".into(), args));
         }
+    } else if schemas.len() > 1 {
+        widgets::section(ui, "SELECTED");
+        ui.add_space(2.0);
+        for (schema, value) in schemas.iter().zip(&values) {
+            widgets::fact(ui, &schema.label, &display(&schema.kind, value));
+        }
+    }
+}
+
+/// The kind several fields share: the same kind, with numbers limited to the range all of
+/// them accept and a unit only when they agree. `None` when the kinds differ or the ranges do
+/// not overlap.
+fn shared_kind(schemas: &[FieldSchema]) -> Option<FieldKind> {
+    fn agree(units: Vec<&Option<String>>) -> Option<String> {
+        let first = units.first().and_then(|unit| (*unit).clone());
+        units
+            .iter()
+            .all(|u| **u == first)
+            .then_some(first)
+            .flatten()
+    }
+    let first = &schemas.first()?.kind;
+    match first {
+        FieldKind::Int { .. } => {
+            let mut lo: Option<i64> = None;
+            let mut hi: Option<i64> = None;
+            let mut units = Vec::new();
+            for schema in schemas {
+                let FieldKind::Int { min, max, unit } = &schema.kind else {
+                    return None;
+                };
+                lo = lo.max(*min);
+                hi = match (hi, max) {
+                    (Some(a), Some(b)) => Some(a.min(*b)),
+                    (a, b) => a.or(*b),
+                };
+                units.push(unit);
+            }
+            if let (Some(lo), Some(hi)) = (lo, hi) {
+                if lo > hi {
+                    return None;
+                }
+            }
+            Some(FieldKind::Int {
+                min: lo,
+                max: hi,
+                unit: agree(units),
+            })
+        }
+        FieldKind::Float { .. } => {
+            let mut lo: Option<f64> = None;
+            let mut hi: Option<f64> = None;
+            let mut units = Vec::new();
+            for schema in schemas {
+                let FieldKind::Float { min, max, unit } = &schema.kind else {
+                    return None;
+                };
+                lo = match (lo, min) {
+                    (Some(a), Some(b)) => Some(a.max(*b)),
+                    (a, b) => a.or(*b),
+                };
+                hi = match (hi, max) {
+                    (Some(a), Some(b)) => Some(a.min(*b)),
+                    (a, b) => a.or(*b),
+                };
+                units.push(unit);
+            }
+            if let (Some(lo), Some(hi)) = (lo, hi) {
+                if lo > hi {
+                    return None;
+                }
+            }
+            Some(FieldKind::Float {
+                min: lo,
+                max: hi,
+                unit: agree(units),
+            })
+        }
+        kind => schemas
+            .iter()
+            .all(|schema| schema.kind == *kind)
+            .then(|| kind.clone()),
     }
 }
 
@@ -365,6 +447,7 @@ fn draw_rows(
             continue;
         }
         let key = format!("{scope}{}", row.path);
+        let label_width = (ui.available_width() * 0.36).clamp(70.0, 120.0);
         ui.horizontal(|ui| {
             ui.set_min_height(28.0);
             ui.add_space(indent);
@@ -372,7 +455,7 @@ fn draw_rows(
             widgets::cell(
                 ui,
                 &row.schema.label,
-                120.0 - indent,
+                label_width - indent,
                 theme::body(size::SMALL),
                 p.text2,
             );
@@ -383,7 +466,7 @@ fn draw_rows(
         if let Some(error) = studio.panels.inspector.errors.get(&key) {
             let p = studio.palette;
             ui.horizontal(|ui| {
-                ui.add_space(indent + 124.0);
+                ui.add_space(label_width + 4.0);
                 ui.add(
                     egui::Label::new(
                         RichText::new(error)
@@ -411,11 +494,20 @@ fn field(ui: &mut Ui, studio: &mut Studio, row: &Row, key: &str) -> Option<Edit>
             .map_or(MIXED.to_string(), |v| display(&row.schema.kind, v));
         match (&row.schema.kind, &shown) {
             (FieldKind::Vec3 { .. }, Some(Value::List(items))) => {
+                let count = items.len().max(1) as f32;
+                let gap = ui.spacing().item_spacing.x;
+                let reserve = if matches!(&row.schema.kind, FieldKind::Vec3 { unit: Some(_) }) {
+                    24.0
+                } else {
+                    0.0
+                };
+                let width =
+                    ((ui.available_width() - reserve - gap * count) / count).clamp(28.0, 58.0);
                 for item in items {
                     let part = item
                         .as_f64()
                         .map_or("?".into(), mer_reflect::settings::trim_float);
-                    widgets::value_box(ui, &part, 58.0).on_hover_text(why);
+                    widgets::value_box(ui, &part, width).on_hover_text(why);
                 }
                 if let FieldKind::Vec3 { unit: Some(unit) } = &row.schema.kind {
                     widgets::text(ui, unit, size::SMALL, p.text3);
@@ -464,7 +556,7 @@ fn field(ui: &mut Ui, studio: &mut Studio, row: &Row, key: &str) -> Option<Edit>
             let mut picked = None;
             egui::ComboBox::from_id_salt(("inspector_choice", key))
                 .selected_text(current)
-                .width(180.0)
+                .width(ui.available_width().clamp(80.0, 180.0))
                 .show_ui(ui, |ui| {
                     for option in options {
                         let selected = matches!(&shown, Some(Value::Str(v)) if *v == option.value);
@@ -498,7 +590,7 @@ fn field(ui: &mut Ui, studio: &mut Studio, row: &Row, key: &str) -> Option<Edit>
             {
                 let mut at = now;
                 let response = ui.add_sized(
-                    vec2(120.0, 20.0),
+                    vec2((ui.available_width() - 90.0).clamp(40.0, 120.0), 20.0),
                     if whole {
                         egui::Slider::new(&mut at, lo..=hi)
                             .show_value(false)
@@ -535,7 +627,7 @@ fn field(ui: &mut Ui, studio: &mut Studio, row: &Row, key: &str) -> Option<Edit>
                 .or_insert_with(|| now_text.clone());
             let response = ui.add(
                 egui::TextEdit::singleline(draft)
-                    .desired_width(64.0)
+                    .desired_width(52.0)
                     .hint_text(if row.shown == Shown::Mixed { MIXED } else { "" }),
             );
             if let Some(unit) = &unit {
@@ -588,7 +680,7 @@ fn field(ui: &mut Ui, studio: &mut Studio, row: &Row, key: &str) -> Option<Edit>
                 .or_insert_with(|| now_text.clone());
             let response = ui.add(
                 egui::TextEdit::singleline(draft)
-                    .desired_width(180.0)
+                    .desired_width(ui.available_width().clamp(80.0, 180.0))
                     .hint_text(if row.shown == Shown::Mixed {
                         MIXED
                     } else {
@@ -615,8 +707,13 @@ fn field(ui: &mut Ui, studio: &mut Studio, row: &Row, key: &str) -> Option<Edit>
                 .map(|v| v.as_f64().unwrap_or_default())
                 .collect();
             let mut changed = false;
+            let count = parts.len().max(1) as f32;
+            let gap = ui.spacing().item_spacing.x;
+            let width = ((ui.available_width() - gap * (count - 1.0)) / count).clamp(28.0, 64.0);
             for part in &mut parts {
-                changed |= ui.add(egui::DragValue::new(part).speed(0.01)).changed();
+                changed |= ui
+                    .add_sized(vec2(width, 20.0), egui::DragValue::new(part).speed(0.01))
+                    .changed();
             }
             if changed {
                 let value = Value::List(parts.iter().map(|v| Value::F64(*v)).collect());

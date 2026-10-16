@@ -130,6 +130,38 @@ impl DockNode {
         }
     }
 
+    fn same_as(&self, other: &DockNode) -> bool {
+        match (self, other) {
+            (
+                DockNode::Tabs { panels, active },
+                DockNode::Tabs {
+                    panels: other_panels,
+                    active: other_active,
+                },
+            ) => panels == other_panels && active == other_active,
+            (
+                DockNode::Split {
+                    axis,
+                    fraction,
+                    first,
+                    second,
+                },
+                DockNode::Split {
+                    axis: other_axis,
+                    fraction: other_fraction,
+                    first: other_first,
+                    second: other_second,
+                },
+            ) => {
+                axis == other_axis
+                    && (fraction - other_fraction).abs() < Layout::FRACTION_TOLERANCE
+                    && first.same_as(other_first)
+                    && second.same_as(other_second)
+            }
+            _ => false,
+        }
+    }
+
     fn first_tabs(&mut self) -> &mut DockNode {
         match self {
             DockNode::Split { first, .. } => first.first_tabs(),
@@ -180,6 +212,9 @@ impl Layout {
     /// The format version this crate writes.
     pub const VERSION: u32 = 1;
 
+    /// Splits closer than this are the same: a docking toolkit rounds fractions as it lays out.
+    pub const FRACTION_TOLERANCE: f32 = 0.005;
+
     pub fn new(root: DockNode) -> Self {
         Self {
             version: Self::VERSION,
@@ -216,6 +251,11 @@ impl Layout {
             }
         }
         Ok(())
+    }
+
+    /// The same tree, tabs and versions, with splits within [`Self::FRACTION_TOLERANCE`].
+    pub fn same_as(&self, other: &Layout) -> bool {
+        self.version == other.version && self.root.same_as(&other.root)
     }
 
     /// The layout without `panel`. `None` when it was the only panel.
@@ -304,5 +344,16 @@ mod tests {
         assert!(back.contains("world.outliner"));
         let only = Layout::new(DockNode::tabs(&["a"]));
         assert!(only.without(&PanelId::new("a")).is_none());
+
+        let mut nudged = layout.clone();
+        if let DockNode::Split { fraction, .. } = &mut nudged.root {
+            *fraction += 0.001;
+        }
+        assert!(nudged.same_as(&layout));
+        assert_ne!(nudged, layout);
+        if let DockNode::Split { fraction, .. } = &mut nudged.root {
+            *fraction += 0.05;
+        }
+        assert!(!nudged.same_as(&layout));
     }
 }
