@@ -530,6 +530,12 @@ impl GpuScene {
             .map(|(slot, i)| (slot as u32, i.geometry, i.flags))
     }
 
+    /// World bounding sphere of the instance in `slot` (as [`Self::draw_items`] numbers them),
+    /// relative to the origin. Lighting culls shadow casters per shadow map with it.
+    pub fn slot_bounds(&self, slot: u32) -> Option<(Vec3, f32)> {
+        self.instances.get(slot as usize).map(|i| self.sphere(i))
+    }
+
     /// World bounding sphere of an instance, relative to the origin.
     pub fn bounds(&self, id: InstanceId) -> Option<(Vec3, f32)> {
         let slot = self.slot(id)?;

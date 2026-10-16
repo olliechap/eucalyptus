@@ -205,6 +205,46 @@ per 2–8 m adaptive) and optional lightmaps for static geometry, per cell and p
   All allocated through the RHI with `MemTag::Lighting` accounting and reported to the
   renderer's budget.
 
+### Phase 2 path
+
+Phase 2 runs on the `wgpu` backend with no ray tracing, so v1 lighting is one `RenderFeature`,
+`LightingFeature`, that replaces the renderer's basic lighting resolve. Its passes, per view:
+
+1. **Clustered light assignment** (compute): froxels of 64 px tiles and 32 log-depth slices
+   (near 0.1 m, far 500 m by default, the last slice open-ended) test each light's bounding
+   sphere (a cone's bounding sphere for spot lights) against the froxel's view-space box and
+   write a compact index list, at most `r.light.max_per_froxel` per froxel.
+2. **Shadow maps**: the sun gets `r.shadow.cascades` cascades out to `r.shadow.distance_m`,
+   split by the log split function, each `r.shadow.resolution` texels square. Cascades are
+   stabilised: each covers its slice's bounding sphere, so its size does not change as the
+   camera turns, and its centre snaps to whole texels in light space. Up to
+   `r.shadow.max_local_lights` point and spot lights near the camera get shadow maps of
+   `r.shadow.local_resolution`: one perspective map per spot light, six cube faces per point
+   light. Casters are culled per map on the CPU from instance bounding spheres. Lookups filter
+   with `r.shadow.pcf_samples` hardware-compared taps on a rotated disc, and each light's
+   `ShadowBias` offsets the receiver along its normal and towards the light, in shadow texels.
+3. **GTAO** (Jimenez et al. 2016) at full resolution: `r.gi.ao_directions` slice directions,
+   `r.gi.ao_steps` horizon samples per side, within `r.gi.ao_radius_m`.
+4. **Screen-space GI**: `r.gi.screen_rays` cosine-distributed rays per pixel march
+   `r.gi.screen_steps` steps through the depth buffer. A hit takes last frame's lit HDR at the
+   hit, reprojected with motion vectors, so bounces add up over frames; a miss takes the probe
+   volume's radiance in the ray's direction, or the sky light without probes.
+5. **Denoise**: the `Denoiser` v1 implementation accumulates GI and AO over time (history
+   reprojected with motion vectors and rejected on depth change), then runs
+   `r.gi.denoise_passes` à-trous passes with depth and normal edge stops.
+6. **Resolve** (fullscreen): a GGX and Lambert BRDF over the G-buffer for every directional
+   light and every light in the pixel's froxel, times shadows; plus emissive, diffuse indirect
+   times AO, and specular from the probes' radiance. It writes `scene.hdr`, the lit HDR target
+   post reads, and keeps a copy as next frame's GI input.
+
+**Light probes**: a `ProbeVolume` is a grid of L2 spherical-harmonic radiance probes, baked by
+rendering a small cube map at every probe through the full lighting path and projecting it,
+once per bounce. Without probes, ambient light comes from the `SkyLight`'s two hemispheres.
+
+`r.gi.method` `baked` lights with probes only; `screen` adds screen-space GI. Methods not built
+yet fall back to `screen`, `r.gi.ao` `from_gi` falls back to GTAO, and every shadow method uses
+cascaded shadow maps until virtual shadow maps arrive.
+
 ### Frame timeline (GPU, 60 fps High, 4K output, internal 1440p)
 
 ```text
@@ -366,7 +406,7 @@ pub enum LightingError {
 - **Mesh distance fields**: cooked 3D `R8_SNORM` bricks (8³) with a sparse brick index; ≤ 2% of mesh cooked size on average.
 - **Night light point cloud**: per cell `{count u32, points: [{pos_cell_local: [u16;3], intensity: f16, color: rgb9e5, schedule_id: u8}]}`, zstd-compressed.
 - **Baked GI**: per cell `ProbeVolume { origin, spacing, dims, sh_l2: [f16; 27] per probe, validity mask }` per time key; lightmaps as BC6H atlases.
-- **CVars owned** (prefix `r.light.`, `r.shadow.`, `r.gi.`): `r.gi.method`, `r.gi.probe_spacing`, `r.gi.rays_per_probe`, `r.gi.surface_cache_budget`, `r.shadow.method`, `r.shadow.vsm_pages`, `r.shadow.smrt_samples`, `r.light.max_per_froxel` (256), `r.light.restir` (bool), `r.light.night_cloud_far_m` (300), `r.gi.debug_view`.
+- **CVars owned** (prefix `r.light.`, `r.shadow.`, `r.gi.`): `r.gi.method`, `r.gi.probe_spacing`, `r.gi.rays_per_probe`, `r.gi.surface_cache_budget`, `r.shadow.method`, `r.shadow.vsm_pages`, `r.shadow.smrt_samples`, `r.light.max_per_froxel` (256), `r.light.restir` (bool), `r.light.night_cloud_far_m` (300), `r.gi.debug_view`; for the phase 2 path, `r.shadow.resolution`, `r.shadow.cascades`, `r.shadow.distance_m`, `r.shadow.pcf_samples`, `r.shadow.local_resolution`, `r.shadow.max_local_lights`, `r.gi.ao_directions`, `r.gi.ao_steps`, `r.gi.ao_radius_m`, `r.gi.screen_rays`, `r.gi.screen_steps` and `r.gi.denoise_passes`.
 
 ## Integration points
 
