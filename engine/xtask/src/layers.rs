@@ -82,6 +82,8 @@ const PEERS: &[(&str, &str)] = &[
     ("mer_editor", "mer_collab_vcs"),
     // The studio wraps the shell's toolkit-free core (EDSHELL-D10).
     ("mer_editor", "mer_editor_core"),
+    // Graph tools edit through the shell's commands and transactions (graph-tools.md).
+    ("mer_editor_graph", "mer_editor_core"),
 ];
 
 pub fn check_layers(root: &Path) -> Result<(), String> {
