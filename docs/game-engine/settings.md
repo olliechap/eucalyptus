@@ -28,7 +28,7 @@ the start and nothing pretends to work.
 | What each module offers | `docs/game-engine/modules/<group>/<module>.settings.ron` | People and agents, reviewed like the spec |
 | A game's values | `engine/games/<game>/config/<module>.ron`, only values that differ from the default | The studio, the `settings_set` tool, or by hand |
 | Project values (tools, agents, builds) | `config/<module>.ron` at the project root | The same |
-| A person's studio preferences | `.eucalyptus/studio.json` (not shared) | The studio |
+| A person's studio preferences | `studio.json` in the person's user settings folder, the same in every project (not shared; [gui/README.md](gui/README.md) §7) | The studio |
 | A player's choices | The player's machine and profile documents ([player settings](modules/gameplay/player-settings.md)) | The game's menu |
 
 Value files are RON maps, one per module, so two people changing different modules do not touch
@@ -217,11 +217,12 @@ or range, its settings file chose one and its comment says why.
 | Vehicle LOD distance: population runs Minimal-tier traffic kinematic; vehicles keeps physics to 400 m | Each spec's own value |
 | Animation LOD distances: 8, 25 and 80 m, said to line up with population's tiers | 8, 25 and 80 m; a Minimal pedestrian is PhaseOnly at any distance |
 | Competitive time of day: the cvar said 0; What to build said 1:1 or frozen | 0 or 1, kept by a rule |
-| Studio preferences: the spec said 75 to 250% in `~/.meridian/prefs.ron` | 75 to 200% in `.eucalyptus/studio.json`, as the studio does |
+| Studio preferences: the spec said 75 to 250% in `~/.meridian/prefs.ron` | 75 to 200% in `studio.json` in the user settings folder, as the studio does |
 | Rows with no owner: anisotropy, texture quality, a frame cap and view distance | Not declared until a module spec owns them |
 | Brightness: `settings.brightness` and `r.post.exposure_compensation` | Both declared |
 | Dynamic dialogue: `narrative.dynamic.enabled` is on; behaviour's `ai.intent.enabled` is off until approved | No rule between them |
 | Lists: `terrain.lod_ranges_m` and `r.char.lod_distances_m` | Text, until the format has a list kind |
+| Play modes: editor-shell put dedicated-server Play at v2 (P5); phase 3 M1 needs it, and phase 1 M4 needs Play | `editor.pie.default_mode` arrives at P1 with standalone; listen server and simulate only at P2; dedicated server at P3 |
 
 Two questions stay open. They are on the module review's list for a person to decide, and each
 settings file holds its spec's current value until then.

@@ -218,6 +218,21 @@
             spec: "Audit log",
         ),
         (
+            // The spec names retention with no value. 168 keeps a week of hourly segments, longer
+            // than agents.post_merge_window_h, so a regression traced to a merge still finds its
+            // audit range. The log today keeps seven 4 MiB segments until this is live.
+            key: "mcp.audit_keep_segments",
+            name: "Audit history kept",
+            help: "Older audit segments kept on disk beside the current one. Past this the oldest is exported to the provenance index and dropped.",
+            section: "Audit",
+            kind: Int(min: 1, max: 100000),
+            default: 168,
+            unit: "segments",
+            scope: Project,
+            phase: 1,
+            spec: "Audit log",
+        ),
+        (
             key: "mcp.audit_fsync_ms",
             name: "Audit flush interval",
             help: "How often buffered audit entries are written to disk. A crash loses at most this much of the log.",

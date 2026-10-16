@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-16 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -17,12 +17,12 @@
 | Crate(s) | `mer_editor` (the studio: shell, pages, panels framework, transactions, PIE; also the `mer_editor` binary), `mer_editor_macros` (panel/command derives) |
 | Depends on | All L0–L5 modules as needed; peers [engine-mcp](../ai-tooling/engine-mcp.md) and [agent-orchestration](../ai-tooling/agent-orchestration.md); UI core crate `mer_ui_core` from [ui-runtime](../gameplay/ui-runtime.md) (v2) |
 | Used by | [world-editor](world-editor.md), [graph-tools](graph-tools.md), [collaboration](collaboration.md), every module that contributes editor panels. The `editor.*` surface registers with [engine-mcp](../ai-tooling/engine-mcp.md) through `AgentSurface`, so there is no edge back |
-| Phase first needed | P1 (stub: launcher, log, inspector, agent Run and Launch), v1 by P2, v2 by P5, v3 by P7 |
+| Phase first needed | P1 (stub: launcher, output log, inspector, cvar panel, standalone PIE, agent Run and Launch), v1 by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** The studio (`mer_editor`) is one window: a sidebar with the pages (Home, Tasks, World, Content, Changes, Agents, Engine), the open tasks and the last agent seen, which collapses to an icon rail (`Ctrl B`); a page header with the page's actions; and a detail panel for the selection that `Esc` closes. `Ctrl K` searches actions, pages, tasks, assets, modules and changed files. Home files tasks on the board in `.eucalyptus/tasks/`, and Tasks is the board, where a person approves work in review or sends it back. World previews a glTF mesh with an orbit camera, ground grid and axis gizmo through the CPU preview renderer. Content lists assets with thumbnails. Changes shows `git` status and diffs. Agents shows harness setup, every audited tool call, and a playground that runs registry tools as `studio`. Engine maps every module spec by layer. Dark and light themes and the interface size persist in `.eucalyptus/studio.json`. Actions that are not built yet are disabled, with a tooltip that says what they wait on. The studio does not call a model. Design: [gui/README.md](../../gui/README.md).
+**Done.** The studio (`mer_editor`) is one window: a sidebar with the project, the game switcher and the pages in three groups (Home, Tasks, Review, Changes, Agents, Engine; World, Story, Content; Reports, Builds, Live), the open tasks and the agents seen, which collapses to an icon rail (`Ctrl B`); a page header with the page's actions; and a detail panel for the selection that `Esc` closes. `Ctrl K` searches actions, pages, tasks, assets, modules and changed files. Home files tasks on the board in `.eucalyptus/tasks/`, and Tasks is the board, where a person approves work in review or sends it back. World previews a glTF mesh with an orbit camera, ground grid and axis gizmo through the CPU preview renderer. Content lists assets with thumbnails. Changes shows `git` status and diffs. Agents shows harness setup, every audited tool call, and a playground that runs registry tools as `studio`. Engine maps every module spec by layer. Dark and light themes, the interface size and the person's name persist in `studio.json` in the user's settings folder; approvals are gated by the roles in `agents/people.ron` and the protected areas in `agents/protected-areas.ron`. Actions that are not built yet are disabled, with a tooltip that says what they wait on. The studio does not call a model. Design: [gui/README.md](../../gui/README.md).
 
 **Still to do.** The command dispatcher with transactions and undo, docking and workspaces, the `EditorPlugin` API, PIE, the GPU viewport, levels and transform tools, the `editor.*` agent surface, onboarding, high contrast and screen-reader support, crash recovery, and the performance HUD.
 
@@ -83,7 +83,7 @@ The shell has two audiences with equal weight:
 5. **Workspaces**: role presets that change layout, toolbar and default tools: *Level design*, *Art and lighting*, *Animation*, *Gameplay and scripting*, *Audio*, *Networking and playtest*, *Performance*. Users can clone and edit presets.
 6. **Panel framework (`Panel` trait)**: registration from any crate via `EditorPlugin`, lifecycle hooks, state persistence, per-panel frame-time accounting, lazy creation, and "panel failed" fallback that shows the error instead of crashing the editor.
 7. **Command system (`EditorCommand`)**: every user action is a named, reflected command with arguments, enablement condition, undo behaviour, keybinding and help text. Menus, toolbars, palette, keymaps, macros and agents all invoke commands; nothing performs edits directly from widget code.
-8. **Command palette**: `Ctrl+P`/`Cmd+P`; fuzzy search over commands, assets, entities, settings and docs; a request nothing matches ("make the sun set later") can be filed as a task for the person's harness.
+8. **Command palette**: `Ctrl K`/`Cmd K`, the studio's one search; fuzzy search over commands, assets, entities, settings and docs; a request nothing matches ("make the sun set later") can be filed as a task for the person's harness.
 9. **Keymaps**: default, plus importable presets (Unreal-like, Unity-like, Blender-like); conflict detection; per-context bindings (viewport vs graph vs text).
 10. **Transaction system (`Transaction`)**: groups `mer_reflect` `Patch`es plus structural ops (spawn/despawn/asset create/delete) into one undoable unit; merge rules for continuous drags; per-document and global undo stacks; persistent history across restarts.
 11. **Selection model (`Selection`)**: typed, multi-kind selection (entities, assets, graph nodes, keyframes, terrain regions) with primary item, change events, and selection sets; synchronised across panels and to collaborators.
@@ -586,8 +586,11 @@ impl EditorPlugin for LightingPlugin {
   Versioned through `mer_reflect` `Migration`; the upgrade wizard shows the migration diff before applying.
 - **Project settings**: reflected assets under `Config/` (one file per settings type), with
   per-platform override files `Config/<platform>/<Type>.ron`.
-- **Editor preferences** (per user, not in source control): `<project>/.eucalyptus/studio.json`
-  (theme, UI scale, keymap preset, recent projects, accessibility options).
+- **Editor preferences** (per user, not in source control): `studio.json` in the user's settings
+  folder, the same in every project (theme, UI scale, the person's name, keymap preset, recent
+  projects, accessibility options). The game the person picked in a project is kept in
+  `<project>/.eucalyptus/studio-project.json`; until they pick one, the studio opens the project's
+  `editor.default_game`, else the first game under `engine/games/`.
 - **Layouts**: `layouts/<workspace>.ron` per user, plus shipped presets in the editor bundle:
   `{ version, windows: [{rect, monitor, root: DockNode}], panel_states: {PanelId: reflected} }`.
   Unknown panels (plugin removed) are kept as placeholders so the layout survives plugin toggles.
@@ -718,6 +721,7 @@ docking, matching, dialogs and accessibility only.
 - [ ] Every edit made through the GUI is an `EditorCommand` inside a `Transaction`; a lint/test fails if a panel mutates world or assets directly.
 - [ ] Undo/redo is correct for all P2 content types (entities, components, assets, settings) in the property test below.
 - [ ] PIE works in standalone and listen-server + 2 clients modes with conditioner presets.
+- [ ] By P3 (phase 3 M1): dedicated server + N clients PIE, with a conditioner profile per client.
 - [ ] Task review shows an agent's plan and staged changes, before and after, and accepts or rejects each change.
 - [ ] Workflows W1–W5 pass usability targets with ≥ 80% of 10 first-time users.
 - [ ] All hard-limit performance budgets met; targets tracked.
@@ -726,7 +730,7 @@ docking, matching, dialogs and accessibility only.
 - [ ] *Sky Pool Drop* was built in this editor by designers using GUI tools only (no hand-written Rust for level content).
 
 v2 (P5) adds: `mer_ui_core` retained UI for outliner, inspector, content browser and log;
-dedicated server + 4 clients PIE; full keymap presets; 5 languages; crash recovery from journal.
+full keymap presets; 5 languages; crash recovery from journal.
 v3 (P7) adds: flagship-scale budgets on the P7 world; task review handles multi-hour agent runs
 with incremental review; usability targets met for 90% of first-time users.
 
@@ -836,8 +840,8 @@ Invariants exposed (`editor.invariants`): the seven invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P4 | `egui`-based shell, docking, commands, transactions, inspector, content browser, PIE (standalone, listen + N), task review with staging, launcher and templates | Inspector or outliner over budget on P4 world sizes; accessibility gaps block usability targets; multi-window docking needs |
-| v2 | P5–P6 | Retained UI on `mer_ui_core`, dedicated-server PIE with 4+ clients, crash-safe journal, localisation, keymap presets, problem auto-fixes | Flagship content team size (100+ concurrent users and agents) or multi-hour agent runs strain review UX |
+| v1 | P2–P4 | `egui`-based shell, docking, commands, transactions, inspector, content browser, PIE (standalone, listen + N, and dedicated + N from P3), task review with staging, launcher and templates | Inspector or outliner over budget on P4 world sizes; accessibility gaps block usability targets; multi-window docking needs |
+| v2 | P5–P6 | Retained UI on `mer_ui_core`, crash-safe journal, localisation, keymap presets, problem auto-fixes | Flagship content team size (100+ concurrent users and agents) or multi-hour agent runs strain review UX |
 | v3 | P7 | Review at scale (agent runs summarised by intent, risk-ranked changes), any command driven from the person's harness through `editor.drive`, adaptive layouts that learn per user, remote/cloud editor sessions streaming the viewport, usability ≥ 90% | — (10-year target) |
 
 10-year notes: most edits will be made by agents; the shell's main job becomes making those

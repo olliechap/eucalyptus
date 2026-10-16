@@ -1,0 +1,56 @@
+// Protected areas: paths only their owners may approve changes to. Read by the studio
+// (engine/crates/editor/mer_editor/src/people.rs), which badges these files in Changes and gates
+// Approve, and named by agent orchestration's protected-area gate
+// (docs/game-engine/modules/ai-tooling/agent-orchestration.md, "Approval gates").
+//
+// `path` is relative to the project root: with no wildcard it covers the path and everything
+// under it, `*` matches within one folder and `**` across folders. `owners` are roles from
+// agents/people.ron, or people's names; any one of them may approve. `why` is shown with the
+// badge.
+//
+// Several of these crates and folders do not exist yet. Their entries are here so the first
+// change that adds them already needs its owner.
+(
+    areas: [
+        (
+            path: "engine/crates/core/mer_memory",
+            owners: ["architect"],
+            why: "The allocator and memory budgets every crate relies on.",
+        ),
+        (
+            path: "engine/crates/*/mer_rhi*/**",
+            owners: ["architect"],
+            why: "The GPU abstraction and its backends: unsafe code under every renderer.",
+        ),
+        (
+            path: "engine/crates/*/mer_net_*/**",
+            owners: ["network-lead"],
+            why: "Transport and the network conditioner.",
+        ),
+        (
+            path: "engine/crates/*/mer_anticheat*/**",
+            owners: ["security"],
+            why: "Anti-cheat validators and client integrity.",
+        ),
+        (
+            path: "verify/gates",
+            owners: ["qa-lead"],
+            why: "Verification gate definitions and thresholds. Relaxing a gate needs a person.",
+        ),
+        (
+            path: "verify/baselines",
+            owners: ["qa-lead"],
+            why: "Performance baselines the perf gates compare against.",
+        ),
+        (
+            path: "goldens",
+            owners: ["qa-lead"],
+            why: "Approved golden images, sounds and state hashes.",
+        ),
+        (
+            path: ".github/workflows",
+            owners: ["architect", "qa-lead"],
+            why: "CI: which checks run before a change merges.",
+        ),
+    ],
+)

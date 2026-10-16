@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-16 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -216,7 +216,10 @@ Every call yields one `AuditEntry` with `prev_hash` (blake3 of the previous entr
 editing an entry breaks the chain. Entries record caller, token ID, tool and version, input hash
 (and the input itself unless the tool is flagged `redact_input`), status, side-effect summary
 (entities touched, assets written), duration, and result hash. Segments roll every 64 MB or hour;
-each segment head is signed. Provenance (`ChangeProvenance`) references audit ranges, which lets a
+each segment head is signed. The newest `mcp.audit_keep_segments` segments stay on disk; an older
+one is exported to the provenance index before it is dropped, so an audit range a commit names
+stays readable. Until segments are signed, the log in `mer_agent_surface` rolls at 4 MiB and keeps
+seven older files. Provenance (`ChangeProvenance`) references audit ranges, which lets a
 reviewer see exactly what an agent observed and changed before it wrote a patch.
 
 ### Large payloads and context economy
@@ -606,7 +609,8 @@ let `cargo-deny` enforce it.
 - [ ] Contract tests generated and green for every registered tool.
 - [ ] An agent fixes a seeded P1 bug end to end using only MCP tools plus workspace edits.
 
-v2 (P4) adds: `ProcessGpu` and `Networked` sessions, warm pools, tool profiles, generated validators.
+P3 adds: `Networked` sessions (one server + N clients on loopback with a conditioner per client), net stats and hit-registration traces.
+v2 (P4) adds: `ProcessGpu` sessions, warm pools, tool profiles, generated validators.
 v3 (P7) adds: multi-host session federation, 1,500-tool catalogue at full budgets, streaming state subscriptions.
 
 ## Testing and acceptance criteria
@@ -714,8 +718,8 @@ Invariants exposed (`surface.invariants {namespace: "mcp"}`): the eight invarian
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P1–P3 | Wrapped MCP SDK; stdio + HTTP; registry, router, sync lane; `InProcess`/`Process` sessions; tokens; audit; contract tests | P3 needs networked repros and GPU captures; cold starts dominate agent cycle time (> 20% of task wall time) |
-| v2 | P4–P6 | `ProcessGpu` and `Networked` sessions; warm pools; tool profiles; generated validators; GPU-side capture encode; state subscriptions (`resources/subscribe` for component changes) | Catalogue > 1,000 tools; > 500 concurrent sessions across hosts; P6 net soaks need 150-client sessions |
+| v1 | P1–P3 | Wrapped MCP SDK; stdio + HTTP; registry, router, sync lane; `InProcess`/`Process` sessions, and `Networked` sessions (one server + N clients) at P3; tokens; audit; contract tests | P4 needs GPU captures and streaming soaks; cold starts dominate agent cycle time (> 20% of task wall time) |
+| v2 | P4–P6 | `ProcessGpu` sessions; warm pools; tool profiles; generated validators; GPU-side capture encode; state subscriptions (`resources/subscribe` for component changes) | Catalogue > 1,000 tools; > 500 concurrent sessions across hosts; P6 net soaks need 150-client sessions |
 | v3 | P7 | Multi-host session federation; sessions as cheap forks of a snapshot (copy-on-write world memory) so agents branch experiments; compiled tool pipelines (agent submits a small typed plan executed server-side to save round trips); signed tool attestations for external marketplaces | — (10-year target) |
 
 10-year notes: agents will run thousands of experiments per task. The cost that matters is "fork
