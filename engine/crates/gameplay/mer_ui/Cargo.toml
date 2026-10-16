@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+taffy = { workspace = true }
+swash = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

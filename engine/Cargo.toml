@@ -26,6 +26,7 @@ members = [
     "crates/audio/mer_audio",
     "crates/gameplay/mer_input",
     "crates/gameplay/mer_ui",
+    "crates/gameplay/mer_settings",
     "crates/gameplay/mer_gameplay",
     "crates/gameplay/mer_script",
     "crates/gameplay/mer_narrative",
@@ -76,6 +77,7 @@ mer_animation = { path = "crates/simulation/mer_animation" }
 mer_audio = { path = "crates/audio/mer_audio" }
 mer_input = { path = "crates/gameplay/mer_input" }
 mer_ui = { path = "crates/gameplay/mer_ui" }
+mer_settings = { path = "crates/gameplay/mer_settings" }
 mer_gameplay = { path = "crates/gameplay/mer_gameplay" }
 mer_script = { path = "crates/gameplay/mer_script" }
 mer_narrative = { path = "crates/gameplay/mer_narrative" }
@@ -108,3 +110,6 @@ egui-wgpu = "0.36"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
 tracy-client = { version = "0.19", default-features = false, features = ["enable", "ondemand", "only-localhost"] }
+gilrs = "0.11"
+taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
+swash = { version = "0.2", default-features = false, features = ["scale", "render"] }
