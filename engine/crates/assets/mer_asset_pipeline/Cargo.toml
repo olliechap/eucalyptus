@@ -5,14 +5,25 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "eucalyptus-cook"
+path = "src/bin/eucalyptus-cook.rs"
+
 [dependencies]
 mer_asset_db = { workspace = true }
 mer_io = { workspace = true }
+mer_kernel = { workspace = true }
+mer_memory = { workspace = true }
+mer_reflect = { workspace = true }
 image = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+gltf = { workspace = true }
+exr = { workspace = true }
+ufbx = { workspace = true }
+meshopt = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
