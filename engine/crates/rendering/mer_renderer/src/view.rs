@@ -60,7 +60,9 @@ pub struct View {
     pub projection: Projection,
     pub width: u32,
     pub height: u32,
-    /// Sub-pixel jitter in pixels, passed to shaders for temporal effects.
+    /// Sub-pixel jitter in pixels (+x right, +y down). The view uniforms shift the projection
+    /// by it, so geometry lands `jitter` pixels away from where it would; motion vectors stay
+    /// free of it. A feature sets it each frame through [`crate::RenderFeature::jitter`].
     pub jitter: [f32; 2],
     pub target: ViewTarget,
 }
@@ -154,6 +156,16 @@ impl View {
         self.projection_matrix().mul(&self.view_matrix(origin))
     }
 
+    /// Clip-space shift for [`Self::jitter`]: left-multiplying a clip-from-world matrix by it moves
+    /// every projected point by the jitter in pixels.
+    pub fn jitter_matrix(&self) -> Mat4 {
+        let mut m = Mat4::IDENTITY;
+        // clip.x += jx_ndc * clip.w, clip.y += jy_ndc * clip.w (pixel +y is NDC -y).
+        m.cols[3][0] = 2.0 * self.jitter[0] / self.width.max(1) as f32;
+        m.cols[3][1] = -2.0 * self.jitter[1] / self.height.max(1) as f32;
+        m
+    }
+
     /// Pixels per metre at `distance` metres: the scale LOD selection and culling use.
     pub fn pixels_per_metre(&self, distance: f32) -> f32 {
         match self.projection {
@@ -171,7 +183,7 @@ pub struct ViewUniforms {
     pub view_proj: Mat4,
     pub inv_view_proj: Mat4,
     /// Last frame's clip-from-world, for motion vectors and HZB tests. Equal to `view_proj` on a
-    /// view's first frame.
+    /// view's first frame. It carries this frame's jitter, so motion vectors exclude jitter.
     pub prev_view_proj: Mat4,
     pub view: Mat4,
     pub proj: Mat4,
@@ -194,6 +206,9 @@ impl ViewUniforms {
     pub const SIZE: u64 = 496;
 
     /// Uniforms for `view` this frame.
+    ///
+    /// `view_proj` and `proj` include the view's jitter; `prev_view_proj` is given without
+    /// jitter and gets this frame's jitter too.
     pub fn new(
         view: &View,
         origin: WorldPos,
@@ -203,8 +218,10 @@ impl ViewUniforms {
         debug_view: u32,
     ) -> Self {
         let view_m = view.view_matrix(origin);
-        let proj = view.projection_matrix();
+        let jitter = view.jitter_matrix();
+        let proj = jitter.mul(&view.projection_matrix());
         let view_proj = proj.mul(&view_m);
+        let prev_view_proj = prev_view_proj.map(|m| jitter.mul(&m));
         let (near, far, perspective) = match view.projection {
             Projection::Perspective { near, far, .. } => (near, far.unwrap_or(0.0), 1.0),
             Projection::Orthographic { near, far, .. } => (near, far, 0.0),
@@ -292,6 +309,30 @@ mod tests {
         let clip = uniforms.view_proj.project_point(Vec3::new(0.0, 0.0, -10.0));
         assert!((clip[0] / clip[3]).abs() < 1e-5 && (clip[1] / clip[3]).abs() < 1e-5);
         assert_eq!(uniforms.prev_view_proj, uniforms.view_proj);
+    }
+
+    #[test]
+    fn jitter_shifts_the_projection_but_not_motion() {
+        let mut view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, 64, 32);
+        view.jitter = [0.25, -0.5];
+        let still = ViewUniforms::new(
+            &view,
+            WorldPos::ORIGIN,
+            Some(view.view_proj(WorldPos::ORIGIN)),
+            1,
+            0.0,
+            0,
+        );
+        let clip = still.view_proj.project_point(Vec3::new(0.0, 0.0, -10.0));
+        // Pixel offset of a point on the axis: +0.25 px right, -0.5 px down (so up).
+        let px = clip[0] / clip[3] * 32.0;
+        let py = -clip[1] / clip[3] * 16.0;
+        assert!(
+            (px - 0.25).abs() < 1e-4 && (py + 0.5).abs() < 1e-4,
+            "{px} {py}"
+        );
+        // A still camera has the same jittered matrix this frame and last: zero motion.
+        assert_eq!(still.prev_view_proj, still.view_proj);
     }
 
     #[test]

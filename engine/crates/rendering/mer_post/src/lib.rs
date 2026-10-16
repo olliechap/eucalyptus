@@ -1,7 +1,37 @@
-//! CPU post: glow, tonemap, grade, and a history blend.
-//! GPU TAA and upscalers are still to do. This crate does not draw coins or a ring.
+//! Post: auto exposure, TAA, bloom, colour grading and tonemapping on the GPU
+//! ([`PostFeature`]), with CPU references of each step. The CPU `glow`, `tonemap`, `grade` and
+//! `taa_blend` below are the original 8-bit references and stay as they were.
+//! This crate does not draw coins or a ring.
 
 #![forbid(unsafe_code)]
+
+pub mod color;
+pub mod exposure;
+mod feature;
+pub mod shaders;
+pub mod stack;
+pub mod timing;
+
+pub use color::{
+    aces_fitted, agx, bake_lut, grade_color, pbr_neutral, ColorGrade, CubeLut, Lut3d, Tonemapper,
+};
+pub use exposure::{ExposureMode, ExposureSettings, Metering, PhysicalCamera};
+pub use feature::{
+    ExposureReadout, PostFeature, PostHandle, PostStats, Stage, EXPOSURE, HISTOGRAM, POST_COLOR,
+    REACTIVE_MASK, TAA_DEPTH, TAA_HISTORY,
+};
+pub use stack::{halton, jitter, BloomSettings, PostDebug, PostProfile, PostStack, TaaSettings};
+
+/// Errors from post.
+#[derive(Debug, thiserror::Error)]
+pub enum PostError {
+    #[error("invalid LUT: {0}")]
+    InvalidLut(String),
+    #[error("capture: {0}")]
+    Capture(String),
+    #[error(transparent)]
+    Render(#[from] mer_renderer::RenderError),
+}
 
 pub fn glow(pixels: &mut [u8], width: u32, height: u32, radius: i32) {
     if radius <= 0 || width == 0 || height == 0 {

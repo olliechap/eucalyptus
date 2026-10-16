@@ -22,9 +22,17 @@
 
 ## Implementation status
 
-**Done.** CPU glow, Reinhard tonemap, lift/gamma/gain, and a history blend.
+**Done.** `PostFeature` in `mer_post` runs on the GPU at the Post insertion point, from the lit HDR (`scene.hdr`) to the view's output. Its write to the output culls the renderer's simple tonemap, so add it after the deferred path and lighting. `PostHandle` sets the `PostStack`, resets history, captures each `Stage` and reads exposure, counters and GPU pass timings.
 
-**Still to do.** The GPU `PostFeature` with the jitter contract, TAA and TAAU, auto exposure, bloom and the LUT grade; then DRS, `Upscaler` plugins, HDR output, and the `post.*` surface.
+- Jitter contract: `RenderFeature::jitter` lets one feature set each view's sub-pixel jitter, and the view uniforms shift the projection by it. Motion vectors stay free of jitter. Post uses Halton (2, 3) over 8 phases (`stack::jitter`).
+- TAA at native resolution: motion-vector reprojection from the closest depth in 3x3, Catmull-Rom history, variance clipping in YCoCg with `r.post.taa_gamma`, and history length in alpha. Disocclusion compares the closest depth with the stored history depth. The optional `post.reactive_mask` raises the current weight. A camera cut (`reset_history`), a teleport and a new size start a new history.
+- Exposure: a 256-bin histogram of EV100 from -10 to +20, average, centre-weighted and spot metering, percentile trimming, and adaptation at separate up and down speeds. Manual and physical-camera (`PhysicalCamera`) EV100 use the same mapping. `r.post.exposure_compensation` adds stops. `exposure` holds the CPU references.
+- Bloom: a 13-tap downsample chain and tent upsample with additive blending, then a composite. Threshold 0 blends toward the blur and keeps energy; a threshold adds a soft-kneed bright part. `r.post.bloom` turns it off.
+- Colour: the whole grade is baked on the CPU into a 33 or 65 cubed LUT (`r.post.lut_size`) over a log2 shaper, applied after exposure in the tonemap pass. The grade is white balance and tint, contrast, saturation, the tonemapper (`r.post.tonemapper`: AgX, ACES fitted, PBR Neutral), lift, gamma and gain as in the CPU `grade`, and an authored `.cube` LUT (`CubeLut::parse`) with a weight. `grade_color` is the CPU reference.
+- Debug: `PostDebug::History` shows TAA history length.
+- The CPU `glow`, `tonemap`, `grade` and `taa_blend` stay as references.
+
+**Still to do.** TAAU and `r.post.scale`, the `Upscaler` trait and plugins, the ML upscaler, frame generation and DRS. Depth of field, motion blur, lens and screen effects, sharpening and HDR output. Grading in a wider working space, a GPU LUT bake, and authored LUTs in log space (today they apply to the display-encoded image). Post volumes and per-camera overrides. Accessibility filters, the flash limiter and the competitive profile rules. The `post.*` agent surface and the DRS and latency overlays. On lavapipe a 64 by 64 view takes about 0.2 ms for the histogram, 0.7 ms for TAA, 1.4 ms for the bloom chain and 0.25 ms for the tonemap; these are not budgets.
 
 ## Purpose and scope
 
