@@ -44,8 +44,8 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec makes axial tilt a world setting and gives no default. Earth's 23.44 is a
-            // placeholder to review when the celestial model is built.
+            // The spec makes axial tilt a world setting and gives no default. Earth's 23.44 is the
+            // chosen default.
             key: "env.axial_tilt_deg",
             name: "Axial tilt",
             help: "Tilt of the world's axis, which sets how far the sun's path moves through the year.",

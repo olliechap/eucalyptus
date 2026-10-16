@@ -31,8 +31,8 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec shows 45 minutes as an example task budget, not a default. A placeholder
-            // to review when budgets are built.
+            // The spec shows 45 minutes as an example task budget, not a default. The example is
+            // the chosen default.
             key: "agents.task_max_wall_min",
             name: "Task time limit",
             help: "Wall time a task gets when its plan sets none. Changing it needs human review.",
@@ -45,8 +45,8 @@
             spec: "Tasks and plans",
         ),
         (
-            // The spec shows 3 as an example task budget, not a default. A placeholder to review
-            // when budgets are built.
+            // The spec shows 3 as an example task budget, not a default. The example is the
+            // chosen default.
             key: "agents.task_max_submissions",
             name: "Task submission limit",
             help: "Submissions to the gates a task gets when its plan sets none. Changing it needs human review.",

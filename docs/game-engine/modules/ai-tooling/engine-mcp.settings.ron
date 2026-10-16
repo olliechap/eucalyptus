@@ -79,8 +79,8 @@
             spec: "Large payloads and context economy",
         ),
         (
-            // The spec gives the resource store size caps with no value. 8192 MB is a placeholder
-            // to review when the resource store is built.
+            // The spec gives the resource store size caps with no value. 8192 MB is the chosen
+            // default.
             key: "mcp.resource_store_max_mb",
             name: "Resource store size",
             help: "Most disk space the store for large results such as frames, snapshots and traces may use.",
@@ -105,8 +105,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec has a session memory limit with no value. 4096 MB is a placeholder to
-            // review when sessions are built.
+            // The spec has a session memory limit with no value. 4096 MB is the chosen default.
             key: "mcp.session_default_memory_mb",
             name: "Session memory limit",
             help: "Memory a headless session may use when its config sets none.",
@@ -155,8 +154,7 @@
             spec: "Permissions and tokens",
         ),
         (
-            // The spec names a calls-per-minute quota with no value. 600 is a placeholder to
-            // review when tokens are built.
+            // The spec names a calls-per-minute quota with no value. 600 is the chosen default.
             key: "mcp.quota_calls_per_min",
             name: "Call quota",
             help: "Most tool calls one token may make per minute.",
@@ -169,8 +167,7 @@
             spec: "Call lifecycle",
         ),
         (
-            // The spec names a capture quota with no value. 2048 MB is a placeholder to review
-            // when tokens are built.
+            // The spec names a capture quota with no value. 2048 MB is the chosen default.
             key: "mcp.quota_capture_mb",
             name: "Capture quota",
             help: "Most frame, audio and trace capture one token may produce in total.",
@@ -183,8 +180,8 @@
             spec: "Call lifecycle",
         ),
         (
-            // The spec names a session CPU quota with no value. 3600 CPU-seconds is a
-            // placeholder to review when tokens are built.
+            // The spec names a session CPU quota with no value. 3600 CPU-seconds is the chosen
+            // default.
             key: "mcp.quota_session_cpu_s",
             name: "Session CPU quota",
             help: "Most CPU time one token's sessions may use in total.",

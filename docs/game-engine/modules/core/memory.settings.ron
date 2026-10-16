@@ -29,7 +29,7 @@
         ),
         (
             // MemoryConfig takes this limit beside the profile, but the spec gives no value of its
-            // own. 0 (use the profile's limit) is a placeholder to review when memory is built.
+            // own. 0 (use the profile's limit) is the chosen default.
             key: "mem.platform_limit_gb",
             name: "Platform memory limit",
             help: "Total memory the game may commit, which the pressure levels are measured against. 0 uses the budget profile's limit, such as 24 GB on console.",

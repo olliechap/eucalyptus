@@ -81,8 +81,8 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec lists header obfuscation as optional and gives no default. Off is a
-            // placeholder to review when transport is built.
+            // The spec lists header obfuscation as optional and gives no default. Off is the
+            // chosen default.
             key: "net.header_obfuscation",
             name: "Header obfuscation",
             help: "Obscures the plaintext part of each packet header. Both ends must use the same setting.",
@@ -144,7 +144,7 @@
         ),
         (
             // The spec gives a range of 1 to 10,000 connections per server and no default. 150,
-            // the largest session, is a placeholder to review when transport is built.
+            // the largest session, is the chosen default.
             key: "net.max_connections",
             name: "Connections per server",
             help: "The most connections one server process accepts. Further requests are refused as server full.",
@@ -187,8 +187,8 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec says buffer sizes are configurable and gives no value. 2048 KB is a
-            // placeholder to review when transport is built.
+            // The spec says buffer sizes are configurable and gives no value. 2048 KB is the
+            // chosen default.
             key: "net.socket_buffer_kb",
             name: "Socket buffer size",
             help: "Size of each UDP socket's send and receive buffers. Larger buffers absorb bursts on busy servers.",
@@ -202,8 +202,8 @@
             spec: "What to build",
         ),
         (
-            // The spec marks game traffic EF "where allowed" and gives no switch default. On is a
-            // placeholder to review when transport is built.
+            // The spec marks game traffic EF "where allowed" and gives no switch default. On is
+            // the chosen default.
             key: "net.dscp",
             name: "Priority marking",
             help: "Marks game packets for expedited forwarding (DSCP EF) on networks that allow it.",

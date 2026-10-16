@@ -26,7 +26,7 @@
         ),
         (
             // DiagnosticsDesc takes a log folder with no default. Empty (the platform's Logs
-            // folder) is a placeholder to review when diagnostics is built.
+            // folder) is the chosen default.
             key: "diag.log_dir",
             name: "Log folder",
             help: "Where log files are written. Empty uses the platform's Logs folder.",
@@ -81,7 +81,7 @@
         ),
         (
             // The spec gives a bitmask of channels with all channels on in dev, but no bit layout.
-            // The full 32-bit range is a placeholder to review when diagnostics is built.
+            // The full 32-bit range, with all bits set by default, is the chosen range.
             key: "diag.debug_draw_mask",
             name: "Debug draw channels",
             help: "Which debug-draw channels are shown, one bit per channel. All bits set shows every channel.",

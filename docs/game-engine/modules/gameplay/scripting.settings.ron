@@ -71,7 +71,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec gives 0.1 ms per tick and no range; 0.01 to 5 ms is a placeholder.
+            // The spec gives 0.1 ms per tick and no range; 0.01 to 5 ms is the chosen range.
             key: "script.graph.warn_ms",
             name: "Graph cost warning",
             help: "The editor warns when one visual script costs more than this per tick.",
@@ -84,7 +84,7 @@
             spec: "Risks and open questions",
         ),
         (
-            // The spec gives 64 and no range; 8 to 1024 MB is a placeholder.
+            // The spec gives 64 and no range; 8 to 1024 MB is the chosen range.
             key: "script.wasm.max_memory_mb",
             name: "Mod memory cap",
             help: "Most memory one WASM module may use. A mod's manifest may ask for a different cap.",
@@ -97,7 +97,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec gives 50 million and no range; 1 million to 1 billion is a placeholder.
+            // The spec gives 50 million and no range; 1 million to 1 billion is the chosen range.
             key: "script.wasm.fuel_per_call",
             name: "Fuel per call",
             help: "Instructions a deterministic WASM module may run in one call before it traps.",
@@ -109,7 +109,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec gives 2 ms and no range; 1 to 100 ms is a placeholder.
+            // The spec gives 2 ms and no range; 1 to 100 ms is the chosen range.
             key: "script.wasm.epoch_ms",
             name: "Call time limit",
             help: "Wall-clock limit on one call of a client-cosmetic WASM module. Deterministic modules use fuel instead.",
@@ -122,8 +122,8 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec has an `allow_simd` field with no default; on is a placeholder. Relaxed
-            // SIMD stays off whatever this says.
+            // The spec has an `allow_simd` field with no default; on is the chosen default.
+            // Relaxed SIMD stays off whatever this says.
             key: "script.wasm.simd",
             name: "WASM SIMD",
             help: "Lets WASM modules use SIMD instructions. Relaxed SIMD is always off.",
@@ -158,8 +158,7 @@
             spec: "WASM sandbox",
         ),
         (
-            // The spec says "minimal set" without listing it; "log" is a placeholder to review
-            // when the trial pipeline is built.
+            // The spec says "minimal set" without listing it; "log" is the chosen default.
             key: "script.trial.default_caps",
             name: "Trial capabilities",
             help: "Capabilities agent-generated trial modules get without approval, as a comma-separated list. Granting more needs admin approval.",

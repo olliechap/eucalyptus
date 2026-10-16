@@ -68,8 +68,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec calls far detail optional and gives no default. Off is a placeholder to
-            // review when runtime generation is built.
+            // The spec calls far detail optional and gives no default. Off is the chosen default.
             key: "procgen.runtime_far_detail",
             name: "Far detail",
             help: "Generates rocks and debris while playing in unauthored wilderness beyond authored content.",

@@ -30,8 +30,8 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec offers side-by-side and overlay diffs with no default. Overlay is a
-            // placeholder to review when the diff view is built.
+            // The spec offers side-by-side and overlay diffs with no default. Overlay is the
+            // chosen default.
             key: "graph.diff_view",
             name: "Diff view",
             help: "How graph changes are shown: drawn over one graph, or two graphs side by side.",
@@ -96,7 +96,7 @@
         ),
         (
             // The spec shows wire values as tooltips or inline bubbles with no default. Tooltips
-            // are a placeholder to review when live debugging is built.
+            // are the chosen default.
             key: "graph.debug_values",
             name: "Live wire values",
             help: "How values on wires show while the graph is attached to a running game.",

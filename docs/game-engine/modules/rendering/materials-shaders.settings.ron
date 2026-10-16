@@ -80,8 +80,7 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec says editor and tools only and gives no default; on is a placeholder to
-            // review when hot reload is built.
+            // The spec says editor and tools only and gives no default; on is the chosen default.
             key: "mat.hot_reload",
             name: "Shader hot reload",
             help: "Recompiles changed shaders, graphs and instances in the editor and swaps them in at the next frame boundary. Shipping builds have no compiler.",
