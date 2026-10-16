@@ -345,3 +345,151 @@ fn many_lights_land_in_the_right_froxels() {
     assert!(assigned > 300, "only {assigned} assignments");
     assert_eq!(differ, 0, "{differ} of {} froxels differ", cpu.len());
 }
+
+/// Floor luminance at `shadowed` and `lit` with a local light 4 m above a floating box.
+fn local_shadow_contrast(light: LightDesc) -> Option<(f32, f32, u32)> {
+    let mut s = Scene::new()?;
+    s.floor();
+    s.add_box(Vec3::new(0.0, 1.0, 0.0), Vec3::ONE, 0.5, 1.0);
+    s.lighting.set_light(7, light.with_shadows(true));
+    let view = camera(at(0.0, 6.0, 6.0), WorldPos::ORIGIN);
+    let frame = s.render(&view, 1);
+    let lum = |p: Vec3| {
+        let (x, y) = pixel_of(&view, p);
+        let w = world_at(&view, x, y, frame.depth(x, y));
+        assert!(w.y.abs() < 0.05, "{p:?} is not the floor: {w:?}");
+        luminance(frame.hdr(x, y))
+    };
+    let shadowed = lum(Vec3::new(0.85, 0.0, 0.0));
+    let lit = lum(Vec3::new(1.6, 0.0, 0.0));
+    Some((shadowed, lit, s.lighting.stats().local_shadow_layers))
+}
+
+#[test]
+fn spot_and_point_lights_cast_shadows() {
+    let down = Vec3::new(0.0, -1.0, 0.0);
+    let spot = LightDesc::spot(at(0.0, 4.0, 0.0), down, 3000.0, 15.0, 0.5, 0.7);
+    let Some((shadowed, lit, layers)) = local_shadow_contrast(spot) else {
+        return;
+    };
+    assert_eq!(layers, 1);
+    assert!(
+        lit > 0.0 && shadowed < lit * 0.2,
+        "spot: shadowed {shadowed}, lit {lit}"
+    );
+    let point = LightDesc::point(at(0.0, 4.0, 0.0), 3000.0, 15.0);
+    let Some((shadowed, lit, layers)) = local_shadow_contrast(point) else {
+        return;
+    };
+    assert_eq!(layers, 6);
+    assert!(
+        lit > 0.0 && shadowed < lit * 0.2,
+        "point: shadowed {shadowed}, lit {lit}"
+    );
+}
+
+#[test]
+fn ao_darkens_the_corner_between_wall_and_floor() {
+    let Some(mut s) = Scene::new() else { return };
+    s.floor();
+    s.add_box(
+        Vec3::new(0.0, 0.0, -1.0),
+        Vec3::new(8.0, 3.0, 0.4),
+        0.5,
+        1.0,
+    );
+    let mut settings = s.lighting.settings();
+    settings.ao = AoMethod::Gtao;
+    s.lighting.set_settings(settings);
+    s.lighting.set_sky(SkyLight {
+        intensity_scale: 1.0,
+        upper_hemisphere_color: [1000.0; 3],
+        lower_hemisphere_color: [1000.0; 3],
+    });
+    s.lighting.set_debug(LightingDebug::Ao);
+    let view = camera(at(0.0, 2.0, 3.0), at(0.0, 0.0, -0.8));
+    let frame = s.render(&view, 2);
+    let ao = |p: Vec3| {
+        let (x, y) = pixel_of(&view, p);
+        frame.hdr(x, y)[0]
+    };
+    let corner = ao(Vec3::new(0.0, 0.0, -0.7));
+    let open = ao(Vec3::new(0.0, 0.0, 1.5));
+    assert!(open > 0.85, "open floor AO {open}");
+    assert!(corner < open - 0.15, "corner {corner}, open {open}");
+}
+
+#[test]
+fn screen_space_gi_bounces_light_from_a_glowing_wall() {
+    let Some(mut s) = Scene::new() else { return };
+    s.floor();
+    let wall = s.r.scene_mut().add_material(MaterialParams {
+        base_color: [0.0, 0.0, 0.0, 1.0],
+        emissive: [400.0, 0.0, 0.0],
+        ..MaterialParams::default()
+    });
+    let mut desc = InstanceDesc::new(s.cube, at(0.0, 1.5, -1.0));
+    desc.scale = Vec3::new(8.0, 3.0, 0.4);
+    desc.material = wall;
+    s.r.scene_mut().spawn(desc).expect("wall");
+    let view = camera(at(0.0, 2.0, 3.0), at(0.0, 0.5, -0.8));
+    let near_wall = Vec3::new(0.0, 0.0, -0.5);
+    let (x, y) = pixel_of(&view, near_wall);
+    // Without GI the floor only sees the black sky.
+    let dark = s.render(&view, 1).hdr(x, y);
+    assert!(luminance(dark) < 1e-3, "{dark:?}");
+    let mut settings = s.lighting.settings();
+    settings.gi_method = GiMethod::Screen;
+    s.lighting.set_settings(settings);
+    let frame = s.render(&view, 6);
+    let bounced = frame.hdr(x, y);
+    assert!(bounced[0] > 1.0, "{bounced:?}");
+    assert!(bounced[0] > 10.0 * bounced[1].max(1e-3), "{bounced:?}");
+    let (fx, fy) = pixel_of(&view, Vec3::new(0.0, 0.0, 2.0));
+    let far = frame.hdr(fx, fy);
+    assert!(far[0] < bounced[0], "far {far:?} near {bounced:?}");
+    let timings = s.lighting.pass_timings(s.r.device());
+    eprintln!("lighting pass timings with SSGI (ms): {timings:?}");
+}
+
+#[test]
+fn baked_probes_hold_the_sky_irradiance() {
+    let Some(s) = Scene::new() else { return };
+    let Scene {
+        mut r, lighting, ..
+    } = s;
+    let up = [200.0, 300.0, 400.0];
+    let down = [50.0, 40.0, 30.0];
+    lighting.set_sky(SkyLight {
+        intensity_scale: 1.0,
+        upper_hemisphere_color: up,
+        lower_hemisphere_color: down,
+    });
+    let mut desc = mer_lighting::ProbeBakeDesc::new(at(-1.0, 1.0, 0.0), 2.0, [2, 1, 1]);
+    desc.face_size = 16;
+    desc.bounces = 1;
+    let volume = mer_lighting::bake_probes(&mut r, &lighting, &desc).expect("bake");
+    assert!(volume.valid.iter().all(|v| *v));
+    let pi = std::f32::consts::PI;
+    let side = [0, 1, 2].map(|i| pi * (up[i] + down[i]) * 0.5);
+    for probe in &volume.probes {
+        for (n, want) in [
+            (Vec3::Y, up.map(|c| c * pi)),
+            (Vec3::new(0.0, -1.0, 0.0), down.map(|c| c * pi)),
+            (Vec3::X, side),
+        ] {
+            let got = probe.irradiance(n);
+            for i in 0..3 {
+                assert!(rel(got[i], want[i]) < 0.05, "{n:?}: {got:?} vs {want:?}");
+            }
+        }
+    }
+    let back = mer_lighting::ProbeVolume::from_bytes(&volume.to_bytes()).expect("round trip");
+    assert_eq!(back.dims, volume.dims);
+    for (a, b) in back.probes.iter().zip(&volume.probes) {
+        let (ea, eb) = (a.irradiance(Vec3::Y), b.irradiance(Vec3::Y));
+        assert!((0..3).all(|i| rel(ea[i], eb[i]) < 0.01));
+    }
+    // The bake put the settings back.
+    assert_eq!(lighting.settings().ao, AoMethod::Off);
+}
