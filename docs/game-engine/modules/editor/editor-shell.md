@@ -99,7 +99,7 @@ The shell has two audiences with equal weight:
 21. **Agent work and review**: file a task with context attached (selection, asset, panel, log lines), show the agent's plan, live progress, resulting changes as a reviewable diff (property diffs, viewport before/after, graph diffs, code diffs), accept/reject per change, and provenance. Run and Launch open the person's harness in a terminal on the task (AGT-D12); the conversation with the model stays in the harness, which the studio can start but never replaces.
 22. **Diff review UI**: shared component that renders a `Transaction` or `Changelist` as a reviewable diff, used by task review and [collaboration](collaboration.md).
 23. **Onboarding and help**: first-run tour per workspace, interactive tutorials as data (steps bound to commands and UI anchors), empty-state guidance in every panel, contextual help (`F1`) linking to docs, "show me" (the tutorial runs the step's command while highlighting UI).
-24. **Theming and accessibility**: light/dark/high-contrast themes, colour-blind-safe palettes for state colours, UI scale 75–250%, full keyboard navigation, screen-reader tree via AccessKit-class bridge, reduced-motion option.
+24. **Theming and accessibility**: light/dark/high-contrast themes, colour-blind-safe palettes for state colours, UI scale 75–200%, full keyboard navigation, screen-reader tree via AccessKit-class bridge, reduced-motion option.
 25. **Crash safety**: auto-save every 2 minutes and on PIE start; transaction journal for crash recovery; panel isolation so a faulty panel is disabled rather than taking down the editor.
 26. **Editor performance HUD**: editor frame time, per-panel cost, PIE world costs, memory, and a "why is the editor slow?" report.
 27. **Editor plugin API (`EditorPlugin`)**: lets runtime modules and games register panels, commands, inspector widgets, asset actions, menus, tutorials and workspaces.
@@ -586,8 +586,8 @@ impl EditorPlugin for LightingPlugin {
   Versioned through `mer_reflect` `Migration`; the upgrade wizard shows the migration diff before applying.
 - **Project settings**: reflected assets under `Config/` (one file per settings type), with
   per-platform override files `Config/<platform>/<Type>.ron`.
-- **Editor preferences** (per user, not in source control): `~/.meridian/prefs.ron` (theme, UI
-  scale, keymap preset, recent projects, accessibility options).
+- **Editor preferences** (per user, not in source control): `<project>/.eucalyptus/studio.json`
+  (theme, UI scale, keymap preset, recent projects, accessibility options).
 - **Layouts**: `layouts/<workspace>.ron` per user, plus shipped presets in the editor bundle:
   `{ version, windows: [{rect, monitor, root: DockNode}], panel_states: {PanelId: reflected} }`.
   Unknown panels (plugin removed) are kept as placeholders so the layout survives plugin toggles.

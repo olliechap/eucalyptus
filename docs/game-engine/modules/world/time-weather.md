@@ -421,7 +421,7 @@ pub enum EnvError {
 
 | CVar | Default | Notes |
 |---|---|---|
-| `env.time_scale` | 120 in single-player (1 real second = 2 game minutes), 0 in competitive | 0 freezes the clock |
+| `env.time_scale` | 120 in single-player (1 real second = 2 game minutes); 0 or 1 in competitive | 0 freezes the clock; 1 runs it 1:1 |
 | `env.cell_m` | 2048 | Weather region edge (one world-partition L4 cell) |
 | `env.snapshot_hz` | 1 | Server. Plus an immediate send on override, front spawn, strike |
 | `env.wetness_hz` | 2 | Clipmap. Coarse region wetness always runs at the region rate |

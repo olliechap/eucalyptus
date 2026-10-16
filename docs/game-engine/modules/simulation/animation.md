@@ -77,7 +77,7 @@ aligned with [gameplay-framework](../gameplay/gameplay-framework.md).
 14. **`IkSolver`**: `TwoBone` (analytic), `Fabrik` (Aristidou and Lasenby), `LookAt` (clamped slerp), `FullBody` (damped least squares, ≤ 16 iterations, ≤ 20 joints). Foot IK raycasts through physics `SceneQuery`.
 15. **Physical animation**: on a blend weight, spawn or reuse a `Ragdoll`, set motor targets from the animated local pose, read body transforms back, blend into `Pose` per bone.
 16. **Facial and lipsync**: 52 blendshape channels (ARKit-compatible names). A viseme table (15 visemes) maps the `VisemeFrame` (viseme id and weight) to channels. Look-at of the eyes is a parameter, not a shader.
-17. **LOD policy**: Full (every tick), Half (every 2nd), Quarter, PhaseOnly (advance `phase`, no graph). Distances align with population tiers so a Minimal pedestrian is PhaseOnly.
+17. **LOD policy**: Full (every tick), Half (every 2nd), Quarter, PhaseOnly (advance `phase`, no graph). Distances are 8, 25 and 80 m (`anim.lod_distances_m`), set by animation's own budget rather than by population's tier distances. A Minimal pedestrian is PhaseOnly at any distance.
 18. **`AnimNetState`**: `graph_hash: u64`, `state: u16`, `phase: u16` (0..65535 around the state), up to four `i16` parameters. Remote characters interpolate phase. The owning client predicts by re-simulating the graph.
 19. **Retarget**: bone-map plus proportion scale for v1; IK retarget (copy hand and foot goals onto the destination skeleton) for v2 when proportions differ by more than 15%.
 20. **Cook and hot reload**: clip and graph processors; graph edit swaps at the next tick boundary without resetting phase if the state id still exists.

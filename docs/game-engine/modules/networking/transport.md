@@ -561,7 +561,7 @@ NetConditioner(
 | `net.reliable_unacked_cap_kb` | 64 | Per-connection unacked reliable bytes before `WouldBlock` |
 | `net.cc.enabled` | true | Delay-based congestion control |
 | `net.cc.queue_delay_ms` | 25 | Queuing delay that triggers backoff |
-| `net.token_expiry_s` | 30 | Connect token lifetime (enforced server side too) |
+| `net.token_expiry_s` | 30 | Connect token lifetime (enforced server side too). Equals online's `online.token_ttl_s` |
 | `net.io_threads` | auto (1 per 64 conns, ≤ 4) | Server network IO threads |
 | `net.allow_insecure` | false | Accept dev tokens (only compiled with `tools`) |
 | `net.packet_log` | server: true, client: false | Keep the 2 s packet log ring |
