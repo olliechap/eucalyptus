@@ -1,13 +1,16 @@
 //! Home: say what to build, see what needs you, and see what agents are doing.
 
+use std::time::{Duration, Instant};
+
 use egui::{
-    vec2, Align, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Rect, Sense, Stroke, Ui,
-    Vec2,
+    pos2, vec2, Align, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Rect, Sense,
+    Stroke, Ui, Vec2,
 };
 use mer_agent_surface::Outcome;
-use mer_agents::{task_prompt, Harness, TaskKind, TaskState};
+use mer_agents::{task_prompt, Harness, Task, TaskKind, TaskMeta, TaskState};
 
 use crate::icons::{self, Icon};
+use crate::pages::tasks::model::{count, rank, Standing};
 use crate::shell::harness_name;
 use crate::studio::{Command, Page, Studio};
 use crate::theme::{self, size};
@@ -17,10 +20,83 @@ use crate::widgets::{self, Tone};
 pub struct State {
     pub draft: String,
     pub kind: TaskKind,
-    /// Put the cursor in the composer on the next frame.
+    /// The milestone the next task is for. Optional.
+    pub milestone: String,
+    /// Put the cursor in the composer on the next frame, and scroll it into view.
     pub focus: bool,
-    /// The task this page just filed, to offer next steps.
-    pub filed: Option<u64>,
+    /// The task this page just filed and when, to offer next steps for a while.
+    pub filed: Option<(u64, Instant)>,
+    waiting: Option<Waiting>,
+}
+
+/// How long the "filed" card stays while its task waits to start.
+const FILED_FOR: Duration = Duration::from_secs(120);
+
+/// How many tasks waiting for review Home lists before "Review all".
+const WAITING_ROWS: usize = 8;
+
+/// The tasks waiting for review that Home lists, rebuilt when the tasks or the person change.
+struct Waiting {
+    key: (u64, String),
+    total: usize,
+    rows: Vec<WaitingRow>,
+}
+
+struct WaitingRow {
+    id: u64,
+    title: String,
+    by: String,
+    /// Who must approve it, when the person may not.
+    needs: Option<String>,
+    named: bool,
+    failing: bool,
+}
+
+impl Waiting {
+    fn build(studio: &Studio) -> Self {
+        let project = &studio.project;
+        let person = project.person.trim();
+        let mut found: Vec<(&Task, Standing)> = project
+            .tasks
+            .iter()
+            .filter(|task| task.state == TaskState::Review)
+            .map(|task| {
+                let standing = Standing::of(task, &project.people, &project.changes.files, person);
+                (task, standing)
+            })
+            .collect();
+        // Tasks this person may approve first, then the riskiest.
+        found.sort_by_key(|(task, standing)| (standing.refused.is_some(), rank(task, standing)));
+        let rows = found
+            .iter()
+            .take(WAITING_ROWS)
+            .map(|(task, standing)| WaitingRow {
+                id: task.id,
+                title: task.title.clone(),
+                by: task
+                    .notes
+                    .iter()
+                    .rev()
+                    .find(|note| note.state == Some(TaskState::Review))
+                    .map(|note| harness_name(&note.author))
+                    .unwrap_or_default(),
+                needs: standing.refused.as_ref().map(|_| {
+                    if standing.required.is_empty() {
+                        "a named person".to_string()
+                    } else {
+                        standing.required.join(" or ")
+                    }
+                }),
+                named: standing.needs_named(task),
+                failing: standing.failing > 0,
+            })
+            .collect();
+        Self {
+            key: (project.generation, person.to_string()),
+            total: found.len(),
+            rows,
+        }
+    }
 }
 
 /// `spec_change` reads as "Spec change".
@@ -33,23 +109,58 @@ pub fn kind_label(kind: TaskKind) -> String {
         .unwrap_or_default()
 }
 
-/// The first line, cut to a title.
+/// A title from what the person wrote: their first line, cut to 80 characters. A draft that
+/// starts with a place, as "Ask for a change" writes them (`In art/stall.png: brighter`), takes
+/// its title from the words after it, with the file's name.
 pub fn title_of(text: &str) -> String {
-    let line = text
-        .lines()
+    let Some((place, words)) = split_place(text) else {
+        return cut(first_line(text), 80);
+    };
+    let name = place.rsplit('/').next().unwrap_or(place);
+    let line = first_line(words);
+    if line.is_empty() {
+        return cut(&format!("Change {name}"), 80);
+    }
+    let mut chars = line.chars();
+    let first: String = chars
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect();
+    let line = format!("{first}{}", chars.as_str());
+    let room = 80usize.saturating_sub(name.chars().count() + 3);
+    format!("{} ({name})", cut(&line, room))
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines()
         .find(|line| !line.trim().is_empty())
         .unwrap_or("")
-        .trim();
-    if line.chars().count() <= 80 {
-        return line.to_string();
+        .trim()
+}
+
+/// `In <path>: <words>` split into the path and the words.
+fn split_place(text: &str) -> Option<(&str, &str)> {
+    let rest = text.trim_start().strip_prefix("In ")?;
+    let (place, words) = rest.split_once(':')?;
+    let place = place.trim();
+    let path = (place.contains('/') || place.contains('.')) && !place.contains(' ');
+    path.then_some((place, words))
+}
+
+/// `text` cut at a word to at most `max` characters, with "..." when cut.
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
     }
-    let cut: String = line.chars().take(77).collect();
+    let cut: String = text.chars().take(max.saturating_sub(3)).collect();
     let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
     format!("{cut}...")
 }
 
 pub fn show(ui: &mut Ui, studio: &mut Studio) {
     egui::ScrollArea::vertical()
+        .id_salt("home")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let width = (ui.available_width() - 64.0).clamp(320.0, 820.0);
@@ -94,10 +205,11 @@ fn hero(ui: &mut Ui, studio: &mut Studio) {
     });
     ui.add_space(22.0);
 
+    let game = studio.game().map(str::to_string);
     let state = &mut studio.home;
     let mut submit = false;
     let focused = ui.memory(|memory| memory.has_focus(egui::Id::new("composer")));
-    Frame::new()
+    let composer = Frame::new()
         .fill(p.surface)
         .stroke(Stroke::new(
             1.0,
@@ -134,8 +246,9 @@ fn hero(ui: &mut Ui, studio: &mut Studio) {
                     .font(theme::body(size::BODY + 1.0))
                     .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
             );
-            if std::mem::take(&mut state.focus) {
+            if state.focus {
                 edit.request_focus();
+                edit.scroll_to_me(Some(Align::Center));
             }
             if edit.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
                 submit = true;
@@ -155,6 +268,18 @@ fn hero(ui: &mut Ui, studio: &mut Studio) {
                     })
                     .response
                     .on_hover_text("What kind of work this is");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.milestone)
+                        .id(egui::Id::new("composer-milestone"))
+                        .hint_text(egui::RichText::new("Milestone (optional)").color(p.text3))
+                        .font(theme::body(size::SMALL + 0.5))
+                        .desired_width(150.0),
+                )
+                .on_hover_text("The roadmap milestone it is for, such as P1 M2");
+                if let Some(game) = &game {
+                    widgets::text(ui, &format!("for {game}"), size::SMALL, p.text3)
+                        .on_hover_text("Tasks go to the game picked in the sidebar");
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let ready = !state.draft.trim().is_empty();
                     let (rect, response) =
@@ -175,20 +300,32 @@ fn hero(ui: &mut Ui, studio: &mut Studio) {
                         submit = true;
                     }
                     ui.add_space(4.0);
-                    widgets::text(ui, "Shift Enter for a new line", size::TINY, p.text3);
+                    if ui.available_width() > 150.0 {
+                        widgets::text(ui, "Shift Enter for a new line", size::TINY, p.text3);
+                    }
                 });
             });
-        });
+        })
+        .response;
+    // Ctrl N and New task land here from anywhere: bring the composer into view.
+    if std::mem::take(&mut studio.home.focus) {
+        ui.scroll_to_rect(composer.rect, Some(Align::Center));
+    }
 
     if submit && !studio.home.draft.trim().is_empty() {
         let draft = std::mem::take(&mut studio.home.draft);
         let kind = studio.home.kind;
+        let meta = TaskMeta {
+            game: game.unwrap_or_default(),
+            milestone: studio.home.milestone.trim().to_string(),
+            ..TaskMeta::default()
+        };
         match studio
             .project
-            .create_task(&title_of(&draft), draft.trim(), kind)
+            .create_task_with(&title_of(&draft), draft.trim(), kind, meta)
         {
             Ok(id) => {
-                studio.home.filed = Some(id);
+                studio.home.filed = Some((id, Instant::now()));
                 studio.toast(format!("Task #{id} is on the board"));
             }
             Err(err) => {
@@ -198,16 +335,25 @@ fn hero(ui: &mut Ui, studio: &mut Studio) {
         }
     }
 
-    if let Some(id) = studio.home.filed {
-        if let Some(task) = studio.project.task(id) {
-            let title = task.title.clone();
-            ui.add_space(12.0);
-            filed(ui, studio, id, &title);
+    // The card stays while the task waits to start, for a couple of minutes.
+    if let Some((id, at)) = studio.home.filed {
+        let waiting = studio
+            .project
+            .task(id)
+            .filter(|task| matches!(task.state, TaskState::Todo | TaskState::InProgress))
+            .map(|task| task.title.clone());
+        match waiting {
+            Some(title) if at.elapsed() < FILED_FOR => {
+                ui.add_space(12.0);
+                filed(ui, studio, id, &title);
+            }
+            _ => studio.home.filed = None,
         }
     }
 }
 
-/// Next steps for a task this page just filed.
+/// Next steps for a task this page just filed. The buttons are laid out first, so the words
+/// take what is left and wrap there instead of running under them.
 fn filed(ui: &mut Ui, studio: &mut Studio, id: u64, title: &str) {
     let p = studio.palette;
     Frame::new()
@@ -215,24 +361,11 @@ fn filed(ui: &mut Ui, studio: &mut Studio, id: u64, title: &str) {
         .corner_radius(12)
         .inner_margin(Margin::symmetric(16, 12))
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                 icons::paint(ui.painter(), rect, Icon::Check, p.accent);
                 let runner = studio.project.runner();
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    widgets::strong(ui, &format!("#{id} {title}"), size::BODY);
-                    let next = match runner {
-                        Some(harness) => {
-                            format!("Run it in {} now, or leave it for any agent.", harness.name)
-                        }
-                        None => {
-                            "Start it in Claude Code with the command, or leave it for any agent."
-                                .to_string()
-                        }
-                    };
-                    widgets::text(ui, &next, size::SMALL, p.text2);
-                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if widgets::icon_button(ui, Icon::Close, "Dismiss").clicked() {
                         studio.home.filed = None;
@@ -261,6 +394,34 @@ fn filed(ui: &mut Ui, studio: &mut Studio, id: u64, title: &str) {
                             studio.run(Command::Copy(command, "the Claude Code command"));
                         }
                     }
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("#{id} {title}"))
+                                    .font(theme::strong(size::BODY))
+                                    .color(p.text),
+                            )
+                            .truncate(),
+                        );
+                        let next = match runner {
+                            Some(harness) => format!(
+                                "Run it in {} now, or leave it for any agent.",
+                                harness.name
+                            ),
+                            None => "Start it in Claude Code with the command, or leave it for any agent."
+                                .to_string(),
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(next)
+                                    .font(theme::body(size::SMALL))
+                                    .color(p.text2),
+                            )
+                            .wrap(),
+                        );
+                    });
                 });
             });
         });
@@ -322,12 +483,8 @@ fn overview(ui: &mut Ui, studio: &mut Studio) {
             height,
             |ui| {
                 for status in studio.project.harnesses.iter().take(3) {
-                    let (text, color) = match (status.configured, status.installed.is_some()) {
-                        (true, true) => ("Ready", p.accent),
-                        (true, false) => ("Set up, not installed", p.text3),
-                        (false, true) => ("Installed, not set up", p.review),
-                        (false, false) => ("Not set up", p.text3),
-                    };
+                    let state = crate::pages::agents::state_of(studio, status);
+                    let (text, color) = (state.label, state.tone.color(&p));
                     ui.horizontal(|ui| {
                         let (dot, _) = ui.allocate_exact_size(vec2(10.0, 18.0), Sense::hover());
                         ui.painter().circle_filled(dot.center(), 3.5, color);
@@ -415,46 +572,111 @@ fn link(ui: &mut Ui, label: &str) -> bool {
     widgets::button(ui, Tone::Ghost, Some(Icon::ChevronRight), label).clicked()
 }
 
+/// The first few tasks waiting for review: the ones this person may approve first, then the
+/// riskiest. "Review all" opens the Review page with the rest.
 fn review(ui: &mut Ui, studio: &mut Studio) {
     let p = studio.palette;
-    let waiting: Vec<(u64, String, String)> = studio
-        .project
-        .tasks
-        .iter()
-        .filter(|task| task.state == TaskState::Review)
-        .map(|task| {
-            let by = task
-                .notes
-                .iter()
-                .rev()
-                .find(|note| note.state == Some(TaskState::Review))
-                .map(|note| harness_name(&note.author))
-                .unwrap_or_default();
-            (task.id, task.title.clone(), by)
-        })
-        .collect();
-    if waiting.is_empty() {
+    let key = (
+        studio.project.generation,
+        studio.project.person.trim().to_string(),
+    );
+    if studio.home.waiting.as_ref().map(|w| &w.key) != Some(&key) {
+        studio.home.waiting = Some(Waiting::build(studio));
+    }
+    let Some(waiting) = studio.home.waiting.take() else {
+        return;
+    };
+    if waiting.total == 0 {
+        studio.home.waiting = Some(waiting);
         return;
     }
-    widgets::section(ui, "WAITING FOR YOUR REVIEW");
-    ui.add_space(4.0);
-    for (id, title, by) in waiting {
-        let (rect, response) = widgets::row(ui, 44.0, false);
-        let mut child =
-            ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 0.0))));
-        child.horizontal_centered(|ui| {
-            widgets::pill(ui, "In review", p.review);
-            widgets::text(ui, &format!("#{id}"), size::BODY, p.text3);
-            widgets::text(ui, &title, size::BODY, p.text);
-            if !by.is_empty() {
-                widgets::text(ui, &format!("from {by}"), size::SMALL, p.text3);
+    let mut go = None;
+    ui.horizontal(|ui| {
+        widgets::section(ui, "WAITING FOR YOUR REVIEW");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let label = if waiting.total > waiting.rows.len() {
+                format!("Review all {}", count(waiting.total))
+            } else {
+                "Open Review".to_string()
+            };
+            if widgets::button(ui, Tone::Ghost, Some(Icon::ChevronRight), &label)
+                .on_hover_text("Every task in review, grouped and riskiest first")
+                .clicked()
+            {
+                go = Some(Command::Go(Page::Review));
             }
         });
-        if response.clicked() {
-            studio.run(Command::OpenTask(id));
+    });
+    ui.add_space(2.0);
+    for row in &waiting.rows {
+        let (rect, response) = widgets::row(ui, 40.0, false);
+        let painter = ui.painter();
+        let y = rect.center().y;
+        painter.circle_filled(pos2(rect.left() + 14.0, y), 3.5, p.review);
+        let id = painter.layout_no_wrap(
+            format!("#{}", row.id),
+            theme::body(size::SMALL + 0.5),
+            p.text3,
+        );
+        let id_w = id.size().x;
+        painter.galley(pos2(rect.left() + 26.0, y - id.size().y / 2.0), id, p.text3);
+        // The right side first, so the title takes what is left and never runs off.
+        let mut right = rect.right() - 12.0;
+        let side = match &row.needs {
+            Some(who) => format!("needs {who}"),
+            None if !row.by.is_empty() => format!("from {}", row.by),
+            None => String::new(),
+        };
+        if !side.is_empty() {
+            let galley = widgets::truncated(
+                painter,
+                &side,
+                theme::body(size::SMALL),
+                p.text3,
+                (rect.width() * 0.32).max(60.0),
+            );
+            right -= galley.size().x;
+            painter.galley(pos2(right, y - galley.size().y / 2.0), galley, p.text3);
+            right -= 10.0;
+        }
+        if row.failing {
+            painter.circle_filled(pos2(right - 4.0, y), 3.5, p.danger);
+            right -= 14.0;
+        }
+        if row.named {
+            icons::paint(
+                painter,
+                Rect::from_center_size(pos2(right - 6.0, y), Vec2::splat(13.0)),
+                Icon::Lock,
+                p.review,
+            );
+            right -= 18.0;
+        }
+        let left = rect.left() + 26.0 + id_w + 8.0;
+        widgets::paint_truncated_centered(
+            painter,
+            pos2(left, y),
+            &row.title,
+            theme::body(size::BODY),
+            if row.needs.is_some() { p.text2 } else { p.text },
+            (right - left - 8.0).max(20.0),
+        );
+        let mut hint = row.title.clone();
+        if row.named {
+            hint.push_str("\nNeeds a named person.");
+        }
+        if row.failing {
+            hint.push_str("\nHas failing checks.");
+        }
+        if response.on_hover_text(hint).clicked() {
+            go = Some(Command::OpenTask(row.id));
         }
     }
     ui.add_space(24.0);
+    studio.home.waiting = Some(waiting);
+    if let Some(command) = go {
+        studio.run(command);
+    }
 }
 
 fn activity(ui: &mut Ui, studio: &mut Studio) {
@@ -519,5 +741,29 @@ mod tests {
             "{title}"
         );
         assert_eq!(kind_label(TaskKind::SpecChange), "Spec change");
+    }
+
+    #[test]
+    fn asked_changes_take_the_title_from_the_words() {
+        assert_eq!(
+            title_of("In engine/games/aus-vegas/city/facade.png: make the neon warmer"),
+            "Make the neon warmer (facade.png)"
+        );
+        assert_eq!(
+            title_of("In art/stall.png: \nbrighter coins\nand a sign"),
+            "Brighter coins (stall.png)"
+        );
+        assert_eq!(title_of("In art/stall.png: "), "Change stall.png");
+        assert_eq!(
+            title_of("In the morning: open the stall"),
+            "In the morning: open the stall",
+            "words, not a path"
+        );
+        let long = format!("In a/b.png: {}", "word ".repeat(30));
+        let title = title_of(&long);
+        assert!(
+            title.ends_with("... (b.png)") && title.chars().count() <= 80,
+            "{title}"
+        );
     }
 }

@@ -160,7 +160,7 @@ The open seams, each a disabled control today:
 | Stop, Pause all | The orchestrator's per-run control and the kill switch, `agents.paused` (agent orchestration) | Agents fleet panel |
 | Cost | Harness runs that report what they cost | Agents fleet panel |
 | Open in World | Replay playback in the World viewport (replication's `ReplayLog`, input's recordings) | Reports, on a replay |
-| Package | `mer_package`: the signed desktop archive first (P1 M5) | Builds page header |
+| Package | `mer_package`: the signed desktop archive first (P1 M5) | Builds, on each platform |
 | Certification report | `package.cert_report` (P6) | Builds, on a platform |
 | Roll back, Drain region | Live patches (packaging v2) and `online.drain_region`, a person only (P6) | Live |
 | Every greyed-out setting | The module's crate reading the key, then `live: true` in its settings file ([settings.md](../settings.md)) | Settings page, drawn from the file; nothing in the studio changes |

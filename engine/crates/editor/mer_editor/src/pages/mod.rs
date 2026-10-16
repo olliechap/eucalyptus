@@ -46,6 +46,10 @@ pub fn has_detail(studio: &Studio) -> bool {
             .tasks
             .selected
             .is_some_and(|id| studio.project.task(id).is_some()),
+        Page::Review => studio
+            .review
+            .selected
+            .is_some_and(|id| studio.project.task(id).is_some()),
         Page::World => true,
         Page::Content => studio.content.selected.is_some(),
         Page::Agents => studio.agents.tool.is_some(),
@@ -57,7 +61,7 @@ pub fn has_detail(studio: &Studio) -> bool {
 
 pub fn detail(ui: &mut Ui, studio: &mut Studio) {
     match studio.page {
-        Page::Tasks => tasks::detail(ui, studio),
+        Page::Tasks | Page::Review => tasks::detail(ui, studio),
         Page::World => world::detail(ui, studio),
         Page::Content => content::detail(ui, studio),
         Page::Agents => agents::detail(ui, studio),
@@ -70,7 +74,7 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
 /// Esc: let go of whatever the detail panel shows.
 pub fn close_detail(studio: &mut Studio) {
     match studio.page {
-        Page::Tasks => studio.tasks.selected = None,
+        Page::Tasks | Page::Review => tasks::close_detail(studio),
         Page::Content => studio.content.selected = None,
         Page::Agents => studio.agents.tool = None,
         Page::Engine => studio.engine.selected = None,
