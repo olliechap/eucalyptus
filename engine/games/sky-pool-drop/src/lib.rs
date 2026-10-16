@@ -7,11 +7,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bot;
+pub mod camera;
+pub mod crowd;
 pub mod progress;
 pub mod round;
 pub mod scene;
 pub mod score;
 pub mod scripts;
+pub mod session;
 pub mod troy;
 pub mod tuning;
 pub mod wind;

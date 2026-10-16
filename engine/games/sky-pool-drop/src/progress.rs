@@ -19,6 +19,9 @@ pub struct Progress {
     pub landings: [u32; 4],
     /// Landed the night run.
     pub finished: bool,
+    /// Tier one's prompts already learned: the ladder, the jump and the steer.
+    #[serde(default)]
+    pub taught: [bool; 3],
 }
 
 impl Default for Progress {
@@ -28,6 +31,7 @@ impl Default for Progress {
             best: [None; 4],
             landings: [0; 4],
             finished: false,
+            taught: [false; 3],
         }
     }
 }
