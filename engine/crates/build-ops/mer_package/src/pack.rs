@@ -279,6 +279,24 @@ impl Packager {
             &code_files,
             layout.bundle.as_deref(),
         )?;
+        if let Some(bundle) = &layout.bundle {
+            // codesign and stapler add files inside the bundle (`_CodeSignature/`, the
+            // notarisation ticket); they ship and are hashed like the rest.
+            let known: std::collections::BTreeSet<String> =
+                staged.iter().map(|file| file.rel.clone()).collect();
+            for rel in files_under(&image.join(bundle))? {
+                let rel = join_rel(bundle, &rel);
+                if !known.contains(&rel) {
+                    check_rel_path(&rel)?;
+                    let executable = is_executable(&image.join(&rel));
+                    staged.push(Staged {
+                        rel,
+                        role: FileRole::Bundle,
+                        executable,
+                    });
+                }
+            }
+        }
 
         let mut manifest = self.manifest(req, image, &layout, staged, pso_entries_count)?;
         let manifest_bytes = manifest.seal()?;
@@ -648,6 +666,48 @@ pub(crate) mod tests {
             crate::verify_install(&image.dir, &[key.public_key()], crate::VerifyPolicy::DEV)
                 .is_ok()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_codesign_adds_to_a_bundle_are_in_the_manifest() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("pack-codesign");
+        let tool = dir.join("fake-codesign");
+        // Like codesign: writes the signature into the bundle named by the last argument.
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\nfor last; do :; done\nmkdir -p \"$last/Contents/_CodeSignature\"\nprintf sealed > \"$last/Contents/_CodeSignature/CodeResources\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mac = PlatformTarget::pc(PcOs::Macos, Arch::Aarch64, PcStore::Sideload);
+        let request = fixture_request(&dir, mac);
+        let config = CodeSignConfig {
+            codesign: Some(tool),
+            macos_identity: Some("Developer ID Application: Fixture".into()),
+            ..CodeSignConfig::default()
+        };
+        let key = test_key(KeyKind::Dev, "codesign");
+        let packed = Packager::new(&PackageSettings::default())
+            .unwrap()
+            .pack(&request, &dir.join("image"), &key, &config)
+            .unwrap();
+        assert!(matches!(
+            packed.codesign.as_slice(),
+            [
+                CodeSignOutcome::Signed { .. },
+                CodeSignOutcome::Skipped { .. }
+            ]
+        ));
+        let signature = packed
+            .manifest
+            .file("fixture.app/Contents/_CodeSignature/CodeResources")
+            .unwrap();
+        assert_eq!(signature.role, FileRole::Bundle);
+        assert_eq!(signature.hash, Digest::of(b"sealed"));
+        crate::verify_install(&packed.dir, &[key.public_key()], crate::VerifyPolicy::DEV).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
