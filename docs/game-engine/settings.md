@@ -178,6 +178,12 @@ default or tier value outside its kind, a rule naming a setting that does not ex
 heading the spec does not have, a preset whose defaults break a rule, a live setting no crate
 reads, and a saved value its declaration does not accept.
 
+It also checks `docs/game-engine/new-game.ron`, the questions a new game is made from: every
+module and key it names exists, every value fits its setting and is a game setting, each question
+has a recommended answer that can be picked today, every answer set picks one template, and no
+answer set that can be picked today breaks a rule at any preset. A new game saves an answer's
+value in `config/<module>.ron` only when the setting is live; the others wait in its `game.ron`.
+
 ## 8. Who reads them
 
 | Reader | What it does |
