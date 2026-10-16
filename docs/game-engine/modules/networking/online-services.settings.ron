@@ -158,6 +158,31 @@
             phase: 3,
             spec: "What to build",
         ),
+        (
+            // The spec names a development, a staging and a live fleet. A list is Text until the
+            // settings format has a list kind.
+            key: "online.environments",
+            name: "Environments",
+            help: "The fleets a release moves through, in order, separated by commas. Tools such as the studio's Live page list them in this order.",
+            section: "Fleet",
+            kind: Text,
+            default: "dev, staging, live",
+            scope: Project,
+            phase: 3,
+            spec: "Fleet",
+        ),
+        (
+            // The spec names no regions. Empty is the chosen default until a project has a fleet.
+            key: "online.fleet_regions",
+            name: "Fleet regions",
+            help: "The regions every environment's fleet runs in, separated by commas, such as region ids from the fleet provider. Empty until the project has a fleet.",
+            section: "Fleet",
+            kind: Text,
+            default: "",
+            scope: Project,
+            phase: 3,
+            spec: "Fleet",
+        ),
     ],
     rules: [
         (

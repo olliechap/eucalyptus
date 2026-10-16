@@ -88,6 +88,19 @@
             spec: "Data formats and schemas",
         ),
         (
+            // The spec names no default game. Empty, the first game under engine/games/ by name,
+            // is the chosen default and matches the studio today.
+            key: "editor.default_game",
+            name: "Default game",
+            help: "The game the studio shows in this project until a person picks another under the project name. Empty opens the first game under engine/games/.",
+            section: "Workspaces and keys",
+            kind: Text,
+            default: "",
+            scope: Project,
+            phase: 1,
+            spec: "Data formats and schemas",
+        ),
+        (
             key: "editor.max_fps",
             name: "Frame rate cap",
             help: "Highest rate the studio redraws at while focused.",
@@ -154,13 +167,13 @@
             section: "Play in editor",
             kind: Choice([
                 (value: "standalone", name: "Standalone"),
-                (value: "listen_server", name: "Listen server and clients"),
-                (value: "dedicated_server", name: "Dedicated server and clients", phase: 5),
-                (value: "simulate_only", name: "Simulate only"),
+                (value: "listen_server", name: "Listen server and clients", phase: 2),
+                (value: "dedicated_server", name: "Dedicated server and clients", phase: 3),
+                (value: "simulate_only", name: "Simulate only", phase: 2),
             ]),
             default: "standalone",
             scope: Studio,
-            phase: 2,
+            phase: 1,
             spec: "Data formats and schemas",
         ),
         (

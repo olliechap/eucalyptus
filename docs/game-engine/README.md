@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-16 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -119,7 +119,7 @@ Final (P7, v3) targets unless a row says otherwise. Tick rate and server CPU are
 | Downstream per client | ≤ 64 KB/s average, ≤ 128 KB/s peak |
 | Upstream per client | ≤ 16 KB/s |
 | Lag compensation window | ≤ 250 ms rewind |
-| Hit registration | Server verdict for 99% of shots within one RTT + 1 tick |
+| Hit registration | Server verdict agrees with the client claim for ≥ 99% of shots at ≤ 150 ms RTT |
 | Misprediction correction | Imperceptible for ≥ 99% of corrections (< 5 cm visual snap) |
 
 ### 2.5 Production budgets

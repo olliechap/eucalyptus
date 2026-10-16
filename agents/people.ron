@@ -1,0 +1,25 @@
+// Roles: who may approve what. Read by the studio (engine/crates/editor/mer_editor/src/people.rs)
+// and named by agent orchestration's approval gates
+// (docs/game-engine/modules/ai-tooling/agent-orchestration.md).
+//
+// Each role maps to the people in it, by the name each person types in the studio's Settings
+// (case does not matter). A task's `approvers` and a protected area's `owners` name these roles,
+// or people directly. While nobody holds a role, any person who has given their name may approve
+// work it guards; once someone holds it, only they can. Add people here when the team grows.
+//
+// This is not a login: it keeps honest people from approving what is not theirs, and every
+// approval is written under the name of the person who made it.
+//
+// Example:
+//
+// (
+//     roles: {
+//         "architect": ["your-name"],
+//         "network-lead": ["your-name"],
+//         "security": ["your-name"],
+//         "qa-lead": ["your-name", "another-name"],
+//     },
+// )
+(
+    roles: {},
+)

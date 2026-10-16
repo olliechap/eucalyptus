@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-16 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -134,6 +134,15 @@ in dev. Rollout percent uses the same hash as experiments so a player stays in o
 An experiment does not change a cvar the competitive rules lock (`netcode.max_rewind_ms`,
 weapon damage). The registry marks those cvars `live_ops: locked`. The service rejects a
 document that sets them. Economy amounts are locked the same way; the ledger is not a cvar.
+
+### Turnover and dashboards
+
+A game with weekly live content (P6's Swing Sheet board, three headlines every Monday at half
+four) turns it over on a schedule, `telemetry.turnover`, set per game. Each turnover is a live
+change like any other: staged, approved by a named person, made live region by region, and rolled
+back on a metric regression. The dashboards and alert rules stay outside the engine (TEL-D7);
+`telemetry.dashboard_url` is the base address tools link to, such as the studio's Live page and a
+regression task's dashboard link. It is an address, never a token.
 
 ### From alert to task
 

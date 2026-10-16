@@ -210,7 +210,7 @@ impl AgentSurface for TaskSurface {
             ToolDesc::new(
                 "tasks_update",
                 "Update a task",
-                "Moves a task to a new state and/or adds a note. Set in_progress when you start and review when you finish, with a note on what changed and how to check it, write_set listing the files you changed, and checks with the gates and tests you ran. Plan fields given are set; null clears one. Only a person can mark a task done.",
+                "Moves a task to a new state and/or adds a note. Set in_progress when you start and review when you finish, with a note on what changed and how to check it, write_set listing the files you changed, and checks with the gates and tests you ran. Plan fields given are set; an empty string or list clears one. Only a person can mark a task done.",
                 Permission::TaskWrite,
             )
             .input({

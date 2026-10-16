@@ -82,6 +82,22 @@
             spec: "What to build",
         ),
         (
+            // The spec says lengths are metres and offers two ways to write them, with no
+            // default. By size is the chosen default.
+            key: "world_editor.units",
+            name: "Length display",
+            help: "How lengths are written in the inspector, the ruler and sizes. By size picks millimetres, centimetres, metres or kilometres; Metres always uses metres. Values are stored in metres either way.",
+            section: "Viewport",
+            kind: Choice([
+                (value: "auto", name: "By size"),
+                (value: "m", name: "Metres"),
+            ]),
+            default: "auto",
+            scope: Studio,
+            phase: 2,
+            spec: "Gizmos and precision",
+        ),
+        (
             key: "world_editor.preview.night",
             name: "Preview at night",
             help: "Shows the world at night in the editor without changing the level's time of day.",

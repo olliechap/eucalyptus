@@ -65,6 +65,31 @@
             phase: 3,
             spec: "Data formats and schemas",
         ),
+        (
+            // The spec gives the format but no engine default: a game without weekly live content
+            // has no turnover. P6's game sets its own Monday time in its config.
+            key: "telemetry.turnover",
+            name: "Weekly turnover",
+            help: "When the game's weekly live content turns over, as a day and a time in the game's home time zone, such as mon 16:30. Empty means no weekly turnover.",
+            section: "Live ops",
+            kind: Text,
+            default: "",
+            scope: Game,
+            phase: 6,
+            spec: "Turnover and dashboards",
+        ),
+        (
+            // The spec gives no address: dashboards run outside the engine. Empty is the default.
+            key: "telemetry.dashboard_url",
+            name: "Dashboards address",
+            help: "Base address of the project's dashboards and alerts, which tools link to. An address only: never put a token or key in it.",
+            section: "Live ops",
+            kind: Text,
+            default: "",
+            scope: Project,
+            phase: 6,
+            spec: "Turnover and dashboards",
+        ),
     ],
     rules: [
         (

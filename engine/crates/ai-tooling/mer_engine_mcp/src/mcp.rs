@@ -15,7 +15,7 @@ pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-2
 /// Sent at `initialize`. Harnesses show it to the model before any tool call.
 const INSTRUCTIONS: &str = "Tools for the Eucalyptus game engine in this project. Use them to read engine status and module specs (engine_*), inspect and preview assets such as meshes and images (asset_*), run throwaway headless worlds you can step, query, snapshot and restore (session_*, ecs_*), and read or update the project's task board (tasks_*). Start with engine_status. Tool names are <namespace>_<verb>; surface_search finds tools by keyword.
 
-The task board is shared with the people using the Eucalyptus studio. When asked to work on a task: read it with tasks_get, set it to in_progress with tasks_update, add short notes at milestones, and when you finish, set it to review with a note that says what changed and how to check it. A person marks it done after review.
+The task board is shared with the people using the Eucalyptus studio. When asked to work on a task: read it with tasks_get, set it to in_progress with tasks_update, add short notes at milestones, and when you finish, set it to review with a note that says what changed and how to check it, write_set with the files you changed, and checks with the gates and tests you ran. A person marks it done after review.
 
 Sessions live in memory and never change the project. Every call is recorded in .eucalyptus/audit.jsonl, which the studio shows.";
 
@@ -282,7 +282,7 @@ fn task_brief(task: &Value) -> String {
         }
     }
     brief.push_str(
-        "\nSet the task to in_progress with tasks_update before you start. Add a note at each milestone. When you finish, set it to review with a note that says what changed and how to check it.",
+        "\nSet the task to in_progress with tasks_update before you start. Add a note at each milestone. When you finish, set it to review with a note that says what changed and how to check it, write_set with the files you changed, and checks with the gates and tests you ran.",
     );
     brief
 }

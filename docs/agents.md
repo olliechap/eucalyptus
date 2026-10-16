@@ -76,8 +76,8 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 | `session` | `session_open`, `session_step`, `session_snapshot`, `session_restore`, `session_close`: throwaway headless worlds | `session.manage` |
 | `ecs` | `ecs_spawn`, `ecs_set`, `ecs_despawn` | `world.write` |
 | | `ecs_query`, `ecs_schedule` | `world.read` |
-| `tasks` | `tasks_list`, `tasks_get` | `catalogue.read` |
-| | `tasks_create`, `tasks_update` | `task.write` |
+| `tasks` | `tasks_list`, `tasks_get`: the board, filtered and paged | `catalogue.read` |
+| | `tasks_create`, `tasks_update`: file tasks, move them up to `review`, set plan fields and checks | `task.write` |
 | `settings` | `settings_list`, `settings_get`: every module's settings, a game's values, broken rules, a preset preview | `catalogue.read` |
 | | `settings_set`: save a game or project setting the engine reads, or reset it | `asset.write` |
 
@@ -108,15 +108,78 @@ the studio, every agent, and a person with a text editor see the same board.
 | `done` | A person, after review. Agents cannot set it |
 | `cancelled` | Anyone |
 
-Every state change and note is kept in the task's history with its author: `studio` for a
-person, or the harness's name, such as `claude-code`. The `task` prompt
-(`/mcp__eucalyptus__task 3` in Claude Code) hands the whole task and its history to the model.
+Every state change and note is kept in the task's history with its author: the person's name
+from the studio (or `studio` when they have not set one), or the harness's name, such as
+`claude-code`. The `task` prompt (`/mcp__eucalyptus__task 3` in Claude Code) hands the whole task
+and its history to the model.
 
 `.eucalyptus/` is git-ignored. A team that wants a shared board can commit `.eucalyptus/tasks/`.
 
-In the [studio](studio.md), Home files tasks and Tasks is the board, where **Run** starts an
-agent on a task. The Agents page shows each harness, every tool call, and a playground that runs
-any tool as `studio` with the same checks an agent gets.
+In the [studio](studio.md), Home files tasks, Tasks is the board, where **Run** starts an agent
+on a task, and Review lists everything waiting for a person. The Agents page shows each harness,
+every tool call, and a playground that runs any tool as `studio` with the same checks an agent
+gets.
+
+### Fields agents fill in
+
+Besides the title, intent and kind, a task carries plan fields. `tasks_create` and
+`tasks_update` take any of them; on `tasks_update` a field given is set, and an empty value (`""`
+or `[]`) clears it. Every field is optional and an empty one is left out of the file. The studio
+shows them on the card and in the task's detail, and uses them to group, rank and gate review.
+
+| Field | Type | Fill it with |
+|---|---|---|
+| `write_set` | list of paths | The files the work changes, relative to the project root; globs allowed. Set it before you move to `review`: the studio groups Changes by it and checks it against protected areas |
+| `checks` | list (`tasks_update` only) | The gates and tests you ran: `{name, outcome, detail?, link?}`, where `outcome` is `pass`, `fail`, `pending` or `skipped` and `link` is a report path or URL. A check with an existing name replaces it. The studio shows them as the task's evidence |
+| `attachments` | list | Replays, captures, reports or URLs that go with the task |
+| `milestone` | text | The roadmap milestone, such as `P1 M2` |
+| `area` | text | A place in the world: region, district, cell or level |
+| `chapter` | text | A place in the story: chapter or mission |
+| `risk` | `autonomous`, `review_required`, `human_required` | `human_required` when a named person must approve: protected areas, security, live changes |
+| `approvers` | list | Roles from `agents/people.ron`, or people's names, who may approve it. Empty means any person |
+| `spec_refs` | list | Spec sections the work answers to, such as `docs/game-engine/modules/core/kernel.md#ticks` |
+| `depends_on` | list of task ids | Tasks that must be done first |
+| `game` | text | The game under `engine/games/`, such as `two-up` |
+| `labels` | list | Free labels |
+| `priority` | `low`, `normal`, `high`, `urgent` | How soon; `normal` when left out |
+| `origin` | text | Where the task came from: a person, a milestone, a telemetry alert, a finding |
+| `assignee` | text | A person's name or a harness id |
+
+A typical hand-in:
+
+```json
+{
+  "id": 7,
+  "state": "review",
+  "note": "The coin glints on each toss. Run the replay test to check.",
+  "write_set": ["engine/games/two-up/src/coin.rs", "engine/games/two-up/assets/glint.png"],
+  "checks": [
+    { "name": "cargo test -p two_up", "outcome": "pass" },
+    { "name": "golden: coin glint", "outcome": "pending", "link": ".eucalyptus/captures/glint.png" }
+  ]
+}
+```
+
+A person decides each file of the change in the studio (accept or reject, with a note) and
+approves the task. Those decisions, and the runs the studio starts with **Run**, are recorded on
+the task as `decisions` and `runs`; agents read them with `tasks_get`.
+
+### Listing tasks
+
+`tasks_list` returns open tasks (`todo`, `in_progress`, `review`), newest first, 200 at a time.
+
+| Argument | Does |
+|---|---|
+| `state` | A state, `open` (the default) or `all` |
+| `kind`, `game`, `milestone`, `area`, `chapter`, `assignee` | Keep tasks whose field equals this, ignoring case |
+| `text` | Words that must all appear in the title or intent |
+| `limit` | Rows per page, 1 to 1,000 (default 200) |
+| `offset` | Rows to skip |
+
+The result has `count` (rows in this page), `total` (rows that match), `next_offset` (pass it as
+`offset` for the next page; `null` on the last one) and `tasks`, each with its id, title, kind,
+state, number of notes, last update and its game, milestone, area, chapter and assignee when set.
+Read one task in full with `tasks_get`.
 
 ## Start from the studio
 
@@ -160,8 +223,10 @@ Paths are relative to the project root and cannot leave it.
 ## The audit log
 
 Every call, allowed or not, adds one line to `.eucalyptus/audit.jsonl`: the time, the client,
-the tool, the arguments, the outcome and the duration. The file moves to `audit.1.jsonl` at 4 MiB. It is a record, not tamper evidence; hash chaining and
-signed segments are still to do.
+the tool, the arguments, the outcome and the duration. At 4 MiB the file moves to
+`audit.1.jsonl`, older segments move up one, and the oldest past `audit.7.jsonl` is dropped, so
+about 32 MiB of history stays readable. The studio reads back across every segment. It is a
+record, not tamper evidence; hash chaining and signed segments are still to do.
 
 ## Without an agent
 

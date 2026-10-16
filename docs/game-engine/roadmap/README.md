@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-16 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -199,7 +199,7 @@ wherever possible; the rest are human sign-offs.
 |---|---|
 | P1 → P2 | Agent loop proven: a scoped feature request goes from issue to merged, gated change with no human code edits. ECS, kernel and RHI APIs frozen at v1. |
 | P2 → P3 | Content round-trip in the editor: an artist imports, edits and hot-reloads assets without a programmer. Physics and animation deterministic in fixed tick. |
-| P3 → P4 | 16 clients on the Night Shift deck under 100 ms RTT, 1% loss feel responsive (blind playtest rating ≥ 4/5); hit-registration disagreement < 1%; bots run nightly net soaks. |
+| P3 → P4 | 16 clients on the Night Shift deck under 100 ms RTT, 1% loss feel responsive (blind playtest rating ≥ 4/5); hit registration agrees with the client claim ≥ 99% at ≤ 150 ms RTT; bots run nightly net soaks. |
 | P4 → P5 | A scripted run at the 300 km/h gate across the Zone frame with zero frames over 2× budget; streaming and memory budgets green. |
 | P5 → P6 | The Teeth and the Drag at the P5 population budgets; every Main playable start to finish; destruction and GI at v1+ budgets; Drink stage 1 fills. |
 | P6 → P7 | 150-participant sessions at 60 Hz (and 128 Hz sessions of 48 or fewer) in public tests, server CPU ≤ 12 ms/tick at 60 Hz and ≤ 6 ms/tick at 128 Hz; a weekly Swing Sheet turnover shipped with no downtime; anti-cheat v2 in production. |

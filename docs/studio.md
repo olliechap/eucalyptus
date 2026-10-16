@@ -18,33 +18,82 @@ cargo run -p mer_editor -- --root <folder>  # another project
 It needs a GPU through Vulkan, Metal or DirectX 12. The root [README](../README.md) lists the
 Linux packages.
 
+## First steps
+
+1. **Set your name.** Open Settings (`Ctrl ,`) and type your name under This studio. Tasks you
+   file, notes you add and changes you approve carry it. Without a name they say `studio`, and
+   work that needs a named person cannot be approved.
+2. **Pick the game.** The game the studio shows is under the project name at the top of the
+   sidebar. When the project has several games under `engine/games/`, click it to switch. Tasks,
+   Content, Changes and Story follow the game you pick, and the studio remembers it for this
+   project.
+
 ## How work flows
 
 1. **Describe it.** Type on Home and press Enter. It becomes a task on the board, such as `#5`.
 2. **Hand it to an agent.** Press **Run**. A terminal opens at the project with Claude Code
    working on the task. It builds the engine's tools first; the first build takes a few minutes.
    Run uses Claude Code, or else the first harness from [agents.md](agents.md) that is installed
-   and set up. **Copy command** gives the command to run yourself, such as
+   and set up. **Copy command** gives the command to run yourself for any set-up harness, such as
    `claude "Work on Eucalyptus task 5."`
 3. **Watch.** The agent moves the task to In progress and adds notes. Each tool call it makes
-   shows on Agents and in Home's activity list.
-4. **Review.** The agent moves the task to In review. Read the diff on Changes, then open the task
-   and press **Approve** to finish it, or **Request changes** with a note to send it back.
+   shows on Agents, in Home's activity list and in the sidebar footer.
+4. **Review.** The agent moves the task to In review with the files it changed and the checks it
+   ran. Review it file by file, then press **Approve** to finish it, or **Request changes** with a
+   note to send it back.
 
 Only a person can mark a task done.
+
+## Review
+
+Open a task in review from Home, the board or the Review page. Its detail shows:
+
+- **Evidence**: the files the agent changed, the checks it ran (gates, tests, replays, goldens)
+  with pass or fail and a link to each report, its runs, and anything attached.
+- **Files**: accept or reject each file on its own, with a note. A batch of sprites or sounds
+  can be mostly accepted: the task stays in review until every file is decided, and the rejected
+  ones go back to the agent with your notes.
+- **Who approves**: the people or roles the task names, plus the owners of any protected area
+  its files touch. If you are not one of them, Approve is greyed out and its tooltip says who can.
+
+The **Review** page (`Ctrl 3`) shows everything waiting, grouped by what it was for (game,
+milestone, area or chapter) with the riskiest work first: protected areas, work that needs a
+named person, failing checks and relaxed gates. Approve a group of low-risk tasks at once, and
+look at the spot-check sample the page draws from work that went through without review.
+
+**Changes** (`Ctrl 4`) shows the same files grouped by the task that claims them, with images
+before and after side by side and a lock badge on files in a protected area.
+
+## Roles
+
+Two files in the project, shared through git, say who may approve what:
+
+| File | Holds |
+|---|---|
+| `agents/people.ron` | Roles and the people in them, such as `"network-lead": ["your-name"]` |
+| `agents/protected-areas.ron` | Paths only certain roles may approve, such as the netcode crates for the network lead, with why |
+
+Settings shows the roles your name holds and says if either file does not load. The repository
+root has commented examples. A task can also name its own approvers. This is not a login: it keeps
+honest people from approving what is not theirs, and the history shows who did what.
 
 ## Pages
 
 | Page | Use it to |
 |---|---|
-| Home `Ctrl 1` | File a task, see what waits for your review, and see recent agent activity. |
-| Tasks `Ctrl 2` | Work the board: approve, send back, add notes, cancel, reopen. |
-| World `Ctrl 3` | Look at a mesh from any angle. Drag to orbit, scroll to zoom, double-click to reset. |
-| Content `Ctrl 4` | Browse every asset by kind and folder, with thumbnails and facts. |
-| Changes `Ctrl 5` | Read what changed since the last commit, file by file. |
-| Agents `Ctrl 6` | Set up and launch a harness, see every tool call, and try any tool yourself. |
-| Engine `Ctrl 7` | See what each engine module has built and what is next, and file a task for it. |
-| Settings `Ctrl ,` | Every module's settings, the game's player menu, and your own studio preferences. |
+| Home `Ctrl 1` | File a task, see what waits for you, and see recent agent activity. |
+| Tasks `Ctrl 2` | Work the board: filter by kind, game, milestone, area or chapter; review, approve, send back, add notes, cancel, reopen. |
+| Review `Ctrl 3` | Review everything waiting, grouped and riskiest first, and approve low-risk work in batches. |
+| Changes `Ctrl 4` | Read what changed since the last commit, grouped by task, file by file. |
+| Agents `Ctrl 5` | Set up and launch a harness, see every agent working and every tool call, and try any tool yourself. |
+| Engine `Ctrl 6` | See what each engine module has built, how mature it is, what is next, and file a task for it. |
+| World `Ctrl 7` | Look at a mesh at its real size from any angle, or side-on for a 2D game. Drag to orbit, scroll to zoom, double-click to reset. |
+| Story `Ctrl 8` | Chapters, missions, dialogue and the cast. Arrives in phase 5. |
+| Content `Ctrl 9` | Browse every asset by kind and folder, with thumbnails and facts. |
+| Reports | See problems, soak and matrix trends, replays, captures and crash reports. |
+| Builds | See each platform's package and its certification checklist. |
+| Live | See what players run, by environment and region. Arrives in phase 6. |
+| Settings `Ctrl ,` | Your name and preferences, every module's settings, and the game's player menu. |
 
 `Ctrl K` searches tasks, assets, modules, settings, changed files and actions. On a Mac, `Ctrl` is
 `Cmd`.
@@ -54,9 +103,10 @@ Only a person can mark a task done.
 | `Ctrl K` | Search everything |
 | `Ctrl N` | New task |
 | `Ctrl B` | Show or hide the sidebar |
-| `Ctrl 1` to `Ctrl 7` | Go to a page |
+| `Ctrl 1` to `Ctrl 9` | Home, Tasks, Review, Changes, Agents, Engine, World, Story, Content |
 | `Ctrl ,` | Settings |
 | `Enter`, `Shift Enter` | Add the task; new line in the composer |
+| `Tab`, `Space` | Move between controls; press the focused one |
 | `Esc` | Close the detail panel or the search |
 | `F5` | Look for changes on disk now |
 
@@ -67,7 +117,7 @@ The Settings page draws every engine module's settings from the files beside the
 
 | Place | Shows |
 |---|---|
-| This studio | Your preferences (theme, interface size, and the rest as the editor grows), the project's folders, shortcuts |
+| This studio | Your name and its roles, your preferences (theme, interface size, and the rest as the editor grows), the project's folders, shortcuts |
 | Player menu | Every row a player can change in the game's own menu, split into what is kept per machine and per player |
 | A module group | Every setting of Rendering, Audio, Networking and the rest, one card per module |
 
@@ -87,24 +137,39 @@ with the `settings_set` tool.
 
 ## Where it keeps things
 
-All of it is in `.eucalyptus/` at the project root, which git ignores.
+Your own preferences (name, theme, interface size, the sidebar) are the same in every project.
+They live in `studio.json` in your user settings folder:
+
+| System | Folder |
+|---|---|
+| Any, when set | `$EUCALYPTUS_CONFIG_DIR` |
+| Linux | `$XDG_CONFIG_HOME/eucalyptus`, else `~/.config/eucalyptus` |
+| Windows | `%APPDATA%\Eucalyptus` |
+| macOS | `~/.config/eucalyptus` |
+
+Settings shows the exact path. Everything else is in `.eucalyptus/` at the project root, which git
+ignores, apart from the roles files in `agents/`.
 
 | Path | Holds |
 |---|---|
 | `.eucalyptus/tasks/<id>.json` | One file per task, written by the studio and by agents |
-| `.eucalyptus/audit.jsonl` | Every tool call, from agents and from the studio's tool playground |
-| `.eucalyptus/studio.json` | Theme, interface size, and whether the sidebar is open |
+| `.eucalyptus/audit.jsonl` | Every tool call, from agents and from the studio's tool playground. Older calls roll into `audit.1.jsonl` to `audit.7.jsonl` |
+| `.eucalyptus/studio-project.json` | The game you picked for this project |
 | `.eucalyptus/launch/` | The scripts Run and Launch give the terminal. Safe to delete. |
+| `agents/people.ron`, `agents/protected-areas.ron` | Roles and protected areas, shared through git |
 
 The studio looks for changes every second, so a task an agent moves shows up on its own.
 
 ## Not built yet
 
-Greyed-out controls are features the layout is ready for. Hover one to see what it waits on:
-Play, levels and the transform tools, Import and Generate, Commit, switching projects,
-collaboration, packaging, the high-contrast theme, and every setting the engine does not read yet. Run and Launch are greyed out only until a
-harness is installed and set up.
-[gui/README.md](game-engine/gui/README.md) says when each arrives.
+Greyed-out controls are features the layout is ready for. Hover one to see what it waits on and
+the phase it arrives in: Play and its server modes, network conditions, levels and the transform
+tools, Measure, the world and city maps, audio playback, Import and Generate, Commit, the merge
+queue, landing an approved task, stopping or pausing agents and their cost, packaging and
+certification, roll back and drain region, the Story and Live pages, switching projects, the
+high-contrast theme, and every setting the engine does not read yet. Run and Launch are greyed out
+only until a harness is installed and set up. [gui/README.md](game-engine/gui/README.md) says when
+each arrives.
 
 ## If something is wrong
 
@@ -112,6 +177,9 @@ harness is installed and set up.
   `mesa-vulkan-drivers`.
 - **The text looks plain.** The studio uses the system font. It prefers SF Pro, Segoe UI or
   Inter; Settings shows which font it found.
+- **Approve is greyed out.** Hover it. The task needs a named person (set your name in
+  Settings) or a role someone else holds (`agents/people.ron`). A role nobody holds yet lets
+  anyone with a name approve.
 - **Claude Code lists the `eucalyptus` server as failed.** The server was still compiling when
   Claude Code gave up waiting. Build it once (see [agents.md](agents.md)), then run `/mcp` in
   Claude Code to reconnect. Run builds it before it starts Claude Code, so this only happens when
