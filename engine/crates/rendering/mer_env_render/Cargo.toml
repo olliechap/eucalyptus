@@ -6,7 +6,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+mer_lighting = { workspace = true }
 mer_math = { workspace = true }
+mer_renderer = { workspace = true }
+mer_rhi = { workspace = true }
 mer_weather = { workspace = true }
 
 [lints.rust]

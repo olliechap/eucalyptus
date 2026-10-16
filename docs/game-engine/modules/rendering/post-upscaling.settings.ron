@@ -66,6 +66,7 @@
             default: 1.0,
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -151,6 +152,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -268,6 +270,7 @@
             unit: "EV",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Public API sketch",
         ),
         (
@@ -283,6 +286,7 @@
             default: "agx",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Exposure and colour",
         ),
         (
@@ -299,6 +303,7 @@
             scope: Game,
             cost: [Vram],
             phase: 2,
+            live: true,
             spec: "Exposure and colour",
         ),
         (
