@@ -182,7 +182,12 @@ pub struct UiTree {
     strings_revision: u64,
     draw: DrawList,
     stats: UiStats,
+    /// `ui.debug.layout`: outline every visible widget's box.
+    debug_layout: bool,
 }
+
+/// Outline colour of the layout debug view.
+const DEBUG_OUTLINE: crate::geom::Color = crate::geom::Color::rgba(1.0, 0.0, 1.0, 0.8);
 
 fn idx(dir: Dir) -> usize {
     match dir {
@@ -220,6 +225,7 @@ impl UiTree {
             emit_dirty: true,
             strings_revision: 0,
             draw: DrawList::new(),
+            debug_layout: false,
             stats: UiStats::default(),
         };
         let root = tree.alloc(None, Box::new(crate::widgets::Panel));
@@ -1125,7 +1131,43 @@ impl UiTree {
         for s in self.visible_screens() {
             self.emit(s);
         }
+        if self.debug_layout {
+            for s in self.visible_screens() {
+                self.emit_outlines(s);
+            }
+        }
         true
+    }
+
+    /// Turns the layout debug view (`ui.debug.layout`) on or off.
+    pub fn set_debug_layout(&mut self, on: bool) {
+        if self.debug_layout != on {
+            self.debug_layout = on;
+            self.emit_dirty = true;
+        }
+    }
+
+    pub fn debug_layout(&self) -> bool {
+        self.debug_layout
+    }
+
+    fn emit_outlines(&mut self, i: u32) {
+        let node = &self.nodes[i as usize];
+        if node.style.display == Display::None {
+            return;
+        }
+        let rect = node.rect;
+        let children = node.children.clone();
+        self.draw.push(DrawCmd::RoundedRect {
+            rect,
+            radius: 0.0,
+            color: crate::geom::Color::TRANSPARENT,
+            border_width: 1.0,
+            border_color: DEBUG_OUTLINE,
+        });
+        for c in children {
+            self.emit_outlines(c);
+        }
     }
 
     fn paint_nodes(&mut self) -> bool {

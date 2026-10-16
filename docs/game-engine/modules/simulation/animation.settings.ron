@@ -70,6 +70,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -81,6 +82,7 @@
             default: false,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -92,6 +94,7 @@
             default: true,
             scope: Game,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
