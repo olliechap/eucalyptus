@@ -1,0 +1,620 @@
+//! `mer-package`: builds a game in release and packs it into a signed desktop archive with its
+//! notices, or a store build. Also verifies archives and makes signing keys.
+//!
+//! ```text
+//! mer-package package --game <crate> [--platform linux|windows|macos] [--arch x86_64|aarch64]
+//!     [--store sideload|steam|first-party] --out <dir> --key <file>
+//!     [--binary <file>] [--bin <name>] [--features <list>] [--content <dir>]
+//!     [--runtime <dir>] [--pso <dir>] [--content-licences <file>] [--licence-texts <dir>]
+//!     [--product <name>] [--version <text>] [--bundle-id <id>] [--shipping]
+//!     [--store-config <file>] [--upload] [--engine <dir>]
+//! mer-package verify <archive.zip> --trust <key.pub>... [--dev]
+//! mer-package keygen --out <file> [--release]
+//! mer-package notices --game <crate> --out <dir> [--platform ..] [--arch ..] [--features ..]
+//!     [--content-licences <file>] [--licence-texts <dir>]
+//! ```
+//!
+//! The signing key is a file outside the repo, given by `--key` or `MER_PACKAGE_KEY`. Code
+//! signing and store upload run only when their tools are configured in the environment; the
+//! packer says what it skipped.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use mer_package::archive::{archive_stem, verify_archive, write_archive};
+use mer_package::codesign::{CodeSignConfig, CodeSignOutcome};
+use mer_package::notices::{
+    cargo_metadata, crates_from_metadata, load_content_licences, Notices, NOTICES_JSON_FILE,
+    NOTICES_TEXT_FILE,
+};
+use mer_package::pack::{PackRequest, Packager};
+use mer_package::settings::PackageSettings;
+use mer_package::sign::SigningKey;
+use mer_package::store::{FirstPartyDepot, SteamConfig, SteamPipe, StoreUploader, UploadOutcome};
+use mer_package::{Arch, KeyKind, PcOs, PcStore, PlatformTarget, PublicKey, VerifyPolicy};
+
+const ENV_KEY: &str = "MER_PACKAGE_KEY";
+
+const USAGE: &str = "\
+Usage: mer-package package --game <crate> --out <dir> --key <file> [options]
+       mer-package verify <archive.zip> --trust <key.pub>... [--dev]
+       mer-package keygen --out <file> [--release]
+       mer-package notices --game <crate> --out <dir> [options]
+
+package options:
+  --platform linux|windows|macos   target OS (default: this machine's)
+  --arch x86_64|aarch64            target CPU (default: this machine's)
+  --store sideload|steam|first-party
+                                   what to produce (default: sideload zip)
+  --binary <file>                  a built binary to pack instead of building the game
+  --bin <name>                     the game's binary target (default: the crate name)
+  --features <a,b>                 the game crate's features for the build and the notices
+  --content <dir>                  cooked content: .mpak packages, the .mreg registry
+  --runtime <dir>                  files that sit beside the binary
+  --pso <dir>                      the PSO payload (pso_manifest.ron and its blobs)
+  --content-licences <file>        content attribution rows (RON or JSON)
+  --licence-texts <dir>            licence text overrides, <crate>-<version>.txt or <crate>.txt
+  --product <name>                 product name (default: the crate name)
+  --version <text>                 version (default: the crate version)
+  --bundle-id <id>                 macOS bundle identifier
+  --shipping                       a shipping package: a release key is required
+  --store-config <file>            store ids for --store steam
+  --upload                         hand the build to the store tool when it is configured
+  --engine <dir>                   the engine workspace (default: found from here)
+
+The signing key comes from --key or MER_PACKAGE_KEY and must live outside the repo.";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some((command, rest)) = args.split_first() else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let parsed = match Args::parse(rest) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            eprintln!("error: {err}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let result = match command.as_str() {
+        "package" => package(&parsed),
+        "verify" => verify(&parsed),
+        "keygen" => keygen(&parsed),
+        "notices" => notices_only(&parsed),
+        "help" | "--help" | "-h" => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        other => Err(format!("unknown command {other:?}")),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Flags with values, repeatable flags, bare switches and positional arguments.
+#[derive(Default)]
+struct Args {
+    values: Vec<(String, String)>,
+    switches: Vec<String>,
+    positional: Vec<String>,
+}
+
+const SWITCHES: &[&str] = &["shipping", "upload", "dev", "release"];
+
+impl Args {
+    fn parse(args: &[String]) -> Result<Self, String> {
+        let mut out = Self::default();
+        let mut iter = args.iter();
+        while let Some(arg) = iter.next() {
+            if let Some(flag) = arg.strip_prefix("--") {
+                if let Some((name, value)) = flag.split_once('=') {
+                    out.values.push((name.into(), value.into()));
+                } else if SWITCHES.contains(&flag) {
+                    out.switches.push(flag.into());
+                } else {
+                    let value = iter
+                        .next()
+                        .ok_or_else(|| format!("--{flag} needs a value"))?;
+                    out.values.push((flag.into(), value.clone()));
+                }
+            } else {
+                out.positional.push(arg.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    fn get(&self, name: &str) -> Option<&str> {
+        self.values
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn all(&self, name: &str) -> Vec<&str> {
+        self.values
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    fn path(&self, name: &str) -> Option<PathBuf> {
+        self.get(name).map(PathBuf::from)
+    }
+
+    fn require(&self, name: &str) -> Result<&str, String> {
+        self.get(name)
+            .ok_or_else(|| format!("--{name} is required"))
+    }
+
+    fn switch(&self, name: &str) -> bool {
+        self.switches.iter().any(|switch| switch == name)
+    }
+
+    fn check_known(&self, known: &[&str]) -> Result<(), String> {
+        for (name, _) in &self.values {
+            if !known.contains(&name.as_str()) {
+                return Err(format!("unknown option --{name}"));
+            }
+        }
+        for name in &self.switches {
+            if !known.contains(&name.as_str()) {
+                return Err(format!("unknown option --{name}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The game, target and notices inputs shared by `package` and `notices`.
+struct Game {
+    engine: PathBuf,
+    project: PathBuf,
+    name: String,
+    version: String,
+    has_bin: bool,
+    target: PlatformTarget,
+    features: Vec<String>,
+}
+
+fn game(args: &Args, store: PcStore) -> Result<Game, String> {
+    let name = args.require("game")?.to_string();
+    let engine = match args.path("engine") {
+        Some(path) => path,
+        None => find_engine()?,
+    };
+    let engine = engine
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", engine.display()))?;
+    let project = engine
+        .parent()
+        .ok_or("the engine folder has no parent")?
+        .to_path_buf();
+    let os = match args.get("platform") {
+        Some(text) => PcOs::parse(text).ok_or_else(|| format!("unknown platform {text:?}"))?,
+        None => PcOs::host().ok_or("this machine's OS is not a packaging target")?,
+    };
+    let arch = match args.get("arch") {
+        Some(text) => Arch::parse(text).ok_or_else(|| format!("unknown arch {text:?}"))?,
+        None => Arch::host().ok_or("this machine's CPU is not a packaging target")?,
+    };
+    let features: Vec<String> = args
+        .get("features")
+        .map(|list| {
+            list.split(',')
+                .map(str::trim)
+                .filter(|feature| !feature.is_empty())
+                .map(|feature| {
+                    if feature.contains('/') {
+                        feature.to_string()
+                    } else {
+                        format!("{name}/{feature}")
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let (version, has_bin) = package_info(&engine, &name)?;
+    Ok(Game {
+        engine,
+        project,
+        name,
+        version,
+        has_bin,
+        target: PlatformTarget::pc(os, arch, store),
+        features,
+    })
+}
+
+/// The game crate's version and whether it has a binary target, from `cargo metadata`.
+fn package_info(engine: &Path, name: &str) -> Result<(String, bool), String> {
+    let output = std::process::Command::new(cargo())
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--manifest-path",
+        ])
+        .arg(engine.join("Cargo.toml"))
+        .output()
+        .map_err(|err| format!("cargo metadata: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let meta: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|err| format!("cargo metadata: {err}"))?;
+    let package = meta["packages"]
+        .as_array()
+        .and_then(|packages| packages.iter().find(|package| package["name"] == name))
+        .ok_or_else(|| format!("{name} is not a crate in {}", engine.display()))?;
+    let version = package["version"].as_str().unwrap_or("0.0.0").to_string();
+    let has_bin = package["targets"].as_array().is_some_and(|targets| {
+        targets.iter().any(|target| {
+            target["kind"]
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin"))
+        })
+    });
+    Ok((version, has_bin))
+}
+
+fn notices(args: &Args, game: &Game, product: &str) -> Result<Notices, String> {
+    let metadata = cargo_metadata(&game.engine, Some(game.target.triple()), &game.features)
+        .map_err(|err| err.to_string())?;
+    let texts = args.path("licence-texts");
+    let crates = crates_from_metadata(&metadata, &game.name, texts.as_deref())
+        .map_err(|err| err.to_string())?;
+    let content = match args.path("content-licences") {
+        Some(path) => load_content_licences(&path).map_err(|err| err.to_string())?,
+        None => Vec::new(),
+    };
+    Notices::new(product, crates, content).map_err(|err| err.to_string())
+}
+
+fn package(args: &Args) -> Result<(), String> {
+    args.check_known(&[
+        "game",
+        "platform",
+        "arch",
+        "store",
+        "out",
+        "key",
+        "binary",
+        "bin",
+        "features",
+        "content",
+        "runtime",
+        "pso",
+        "content-licences",
+        "licence-texts",
+        "product",
+        "version",
+        "bundle-id",
+        "shipping",
+        "store-config",
+        "upload",
+        "engine",
+    ])?;
+    let store = match args.get("store") {
+        Some(text) => PcStore::parse(text).ok_or_else(|| format!("unknown store {text:?}"))?,
+        None => PcStore::Sideload,
+    };
+    // Store inputs are checked before anything is built or packed.
+    let uploader: Option<Box<dyn StoreUploader>> = match store {
+        PcStore::Sideload => None,
+        PcStore::Steam => {
+            let config = args
+                .path("store-config")
+                .ok_or("--store steam needs --store-config <file> with the app and depot ids")?;
+            let config = SteamConfig::load(&config).map_err(|err| err.to_string())?;
+            Some(Box::new(SteamPipe::from_env(config)))
+        }
+        PcStore::FirstParty => Some(Box::new(FirstPartyDepot::from_env())),
+        PcStore::Epic => return Err("the Epic store adapter is not built yet".into()),
+    };
+    let game = game(args, store)?;
+    let out = PathBuf::from(args.require("out")?);
+    let key_path = args
+        .path("key")
+        .or_else(|| std::env::var_os(ENV_KEY).map(PathBuf::from))
+        .ok_or_else(|| format!("give a signing key with --key or {ENV_KEY}"))?;
+    let key = SigningKey::load(&key_path, Some(&game.project)).map_err(|err| err.to_string())?;
+    let shipping = args.switch("shipping");
+    if shipping && key.kind() == KeyKind::Dev {
+        return Err("a dev signing key cannot sign a shipping package".into());
+    }
+    let product = args.get("product").unwrap_or(&game.name).to_string();
+    let version = args.get("version").unwrap_or(&game.version).to_string();
+    let settings = PackageSettings::load(&game.project).map_err(|err| err.to_string())?;
+
+    let binary = match args.path("binary") {
+        Some(path) => path,
+        None => build_release(args, &game)?,
+    };
+    println!(
+        "notices: reading cargo metadata for {}",
+        game.target.triple()
+    );
+    let notices = notices(args, &game, &product)?;
+    println!(
+        "notices: {} crates ({} third-party), {} content rows",
+        notices.crates.len(),
+        notices.third_party().count(),
+        notices.content.len()
+    );
+
+    let request = PackRequest {
+        product: product.clone(),
+        version: version.clone(),
+        target: game.target,
+        profile: "release".into(),
+        shipping,
+        build_id: None,
+        executable: binary,
+        runtime_dir: args.path("runtime"),
+        content_dir: args.path("content"),
+        pso_dir: args.path("pso"),
+        notices,
+        bundle_id: args.get("bundle-id").map(str::to_string),
+    };
+    std::fs::create_dir_all(&out).map_err(|err| format!("{}: {err}", out.display()))?;
+    let image = out.join(format!("{product}-{version}-{}.image", game.target.tag()));
+    if image.exists() {
+        return Err(format!(
+            "{} already exists; remove it or pick another --out",
+            image.display()
+        ));
+    }
+    let packager = Packager::new(&settings).map_err(|err| err.to_string())?;
+    println!(
+        "pack: {} workers, {} KiB average chunks",
+        settings.worker_count(),
+        settings.chunk_avg_kib
+    );
+    let packed = packager
+        .pack(&request, &image, &key, &CodeSignConfig::from_env())
+        .map_err(|err| err.to_string())?;
+    for outcome in &packed.codesign {
+        match outcome {
+            CodeSignOutcome::Signed { tool, what } => {
+                println!("codesign: {tool} signed {}", what.join(", "))
+            }
+            CodeSignOutcome::Skipped { step, reason } => {
+                println!("codesign: skipped {step}: {reason}")
+            }
+        }
+    }
+    let manifest = &packed.manifest;
+    println!(
+        "manifest: {} files, {} bytes, build {}, manifest hash {}, signed by {} key {}",
+        manifest.files.len(),
+        manifest.total_bytes(),
+        manifest.build_id,
+        manifest.manifest_hash,
+        match key.kind() {
+            KeyKind::Dev => "dev",
+            KeyKind::Release => "release",
+        },
+        key.public_key().key_id()
+    );
+
+    let trusted = [key.public_key()];
+    let policy = if shipping {
+        VerifyPolicy::STRICT
+    } else {
+        VerifyPolicy::DEV
+    };
+    let Some(uploader) = uploader else {
+        let zip = out.join(format!("{}.zip", archive_stem(manifest)));
+        let summary = write_archive(&packed.dir, manifest, &zip).map_err(|err| err.to_string())?;
+        verify_archive(&zip, &trusted, policy).map_err(|err| err.to_string())?;
+        for name in [NOTICES_TEXT_FILE, NOTICES_JSON_FILE] {
+            if let Some(file) = manifest
+                .files
+                .iter()
+                .find(|file| file.path.rsplit('/').next() == Some(name))
+            {
+                let target = out.join(name);
+                std::fs::copy(packed.dir.join(&file.path), &target)
+                    .map_err(|err| format!("{}: {err}", target.display()))?;
+            }
+        }
+        println!(
+            "archive: {} ({} entries, {} bytes, blake3 {}), verified",
+            summary.path.display(),
+            summary.entries,
+            summary.bytes,
+            summary.hash
+        );
+        println!(
+            "notices: {} and {}",
+            out.join(NOTICES_TEXT_FILE).display(),
+            out.join(NOTICES_JSON_FILE).display()
+        );
+        if args.switch("upload") {
+            println!("upload: a sideload archive has no store");
+        }
+        return Ok(());
+    };
+    let build = uploader
+        .prepare(&packed, &out)
+        .map_err(|err| err.to_string())?;
+    println!(
+        "store: {} build at {}, description {}",
+        store.as_str(),
+        build.root.display(),
+        build.description.display()
+    );
+    if args.switch("upload") {
+        match uploader.upload(&build).map_err(|err| err.to_string())? {
+            UploadOutcome::Uploaded { tool } => {
+                println!("upload: handed to {tool}; set the build live in the store's tools")
+            }
+            UploadOutcome::Skipped { reason } => println!("upload: skipped: {reason}"),
+        }
+    } else {
+        println!("upload: not asked for; pass --upload to hand the build to the store tool");
+    }
+    Ok(())
+}
+
+/// Builds the game's binary in release for the target and returns its path.
+fn build_release(args: &Args, game: &Game) -> Result<PathBuf, String> {
+    if !game.has_bin {
+        return Err(format!(
+            "{} has no binary target to build; pass a built binary with --binary",
+            game.name
+        ));
+    }
+    let host = PlatformTarget::host(PcStore::Sideload).ok_or("unknown host")?;
+    let cross = host.triple() != game.target.triple();
+    let bin = args.get("bin").unwrap_or(&game.name).to_string();
+    let mut command = std::process::Command::new(cargo());
+    command
+        .current_dir(&game.engine)
+        .args(["build", "--release", "-p", &game.name, "--bin", &bin]);
+    if cross {
+        command.args(["--target", game.target.triple()]);
+    }
+    if !game.features.is_empty() {
+        command.args(["--features", &game.features.join(",")]);
+    }
+    println!("build: cargo build --release -p {} --bin {bin}", game.name);
+    let status = command
+        .status()
+        .map_err(|err| format!("cargo build: {err}"))?;
+    if !status.success() {
+        return Err(format!("cargo build failed with {status}"));
+    }
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| game.engine.join("target"));
+    let mut dir = target_dir;
+    if cross {
+        dir.push(game.target.triple());
+    }
+    dir.push("release");
+    let path = dir.join(format!("{bin}{}", game.target.exe_suffix()));
+    if !path.is_file() {
+        return Err(format!("the build left no binary at {}", path.display()));
+    }
+    Ok(path)
+}
+
+fn notices_only(args: &Args) -> Result<(), String> {
+    args.check_known(&[
+        "game",
+        "platform",
+        "arch",
+        "features",
+        "out",
+        "content-licences",
+        "licence-texts",
+        "product",
+        "engine",
+    ])?;
+    let game = game(args, PcStore::Sideload)?;
+    let out = PathBuf::from(args.require("out")?);
+    let product = args.get("product").unwrap_or(&game.name).to_string();
+    let notices = notices(args, &game, &product)?;
+    std::fs::create_dir_all(&out).map_err(|err| format!("{}: {err}", out.display()))?;
+    let json = notices.to_json().map_err(|err| err.to_string())?;
+    for (name, text) in [
+        (NOTICES_TEXT_FILE, notices.to_text()),
+        (NOTICES_JSON_FILE, json),
+    ] {
+        let path = out.join(name);
+        std::fs::write(&path, text).map_err(|err| format!("{}: {err}", path.display()))?;
+        println!("wrote {}", path.display());
+    }
+    Ok(())
+}
+
+fn verify(args: &Args) -> Result<(), String> {
+    args.check_known(&["trust", "dev"])?;
+    let [archive] = args.positional.as_slice() else {
+        return Err("verify takes one archive".into());
+    };
+    let trusted = args
+        .all("trust")
+        .into_iter()
+        .map(|path| PublicKey::load(Path::new(path)).map_err(|err| format!("{path}: {err}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    if trusted.is_empty() {
+        return Err("give at least one --trust <key.pub>".into());
+    }
+    let policy = if args.switch("dev") {
+        VerifyPolicy::DEV
+    } else {
+        VerifyPolicy::STRICT
+    };
+    let verified =
+        verify_archive(Path::new(archive), &trusted, policy).map_err(|err| err.to_string())?;
+    println!(
+        "ok: {} {} {}, {} files, build {}, signed by key {}",
+        verified.manifest.product,
+        verified.manifest.version,
+        verified.manifest.target.tag(),
+        verified.manifest.files.len(),
+        verified.manifest.build_id,
+        verified.key.key_id()
+    );
+    Ok(())
+}
+
+fn keygen(args: &Args) -> Result<(), String> {
+    args.check_known(&["out", "release", "engine"])?;
+    let out = PathBuf::from(args.require("out")?);
+    let kind = if args.switch("release") {
+        KeyKind::Release
+    } else {
+        KeyKind::Dev
+    };
+    let project = match args.path("engine") {
+        Some(path) => Some(path),
+        None => find_engine().ok(),
+    }
+    .and_then(|engine| engine.canonicalize().ok())
+    .and_then(|engine| engine.parent().map(Path::to_path_buf));
+    let key = SigningKey::generate(kind).map_err(|err| err.to_string())?;
+    key.save(&out, project.as_deref())
+        .map_err(|err| err.to_string())?;
+    println!(
+        "wrote {} and its public half {}.pub (key {})",
+        out.display(),
+        out.display(),
+        key.public_key().key_id()
+    );
+    Ok(())
+}
+
+/// The engine workspace: the nearest folder above here with `Cargo.toml` and `xtask/`.
+fn find_engine() -> Result<PathBuf, String> {
+    let start = std::env::current_dir().map_err(|err| err.to_string())?;
+    for dir in start.ancestors() {
+        if dir.join("Cargo.toml").is_file() && dir.join("xtask").is_dir() {
+            return Ok(dir.to_path_buf());
+        }
+        let nested = dir.join("engine");
+        if nested.join("Cargo.toml").is_file() && nested.join("xtask").is_dir() {
+            return Ok(nested);
+        }
+    }
+    Err("no engine workspace above this folder; pass --engine".into())
+}
+
+fn cargo() -> std::ffi::OsString {
+    std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
+}

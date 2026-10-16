@@ -102,6 +102,13 @@ remembers it per project in `.eucalyptus/studio-project.json`.
 `Ctrl 1` to `Ctrl 9` reach the first nine pages in sidebar order. Reports, Builds and Live are
 one click or one finder entry away.
 
+New game is a page outside the sidebar, opened from the game switcher, Home and the finder. It
+shows one step at a time in a centred column: a progress bar, the step names, the question, and
+an option card per answer with its one-line effect and a Recommended or "From phase N" pill.
+Later-phase answers are drawn disabled with a tooltip. The summary lists answers (each with
+Change), modules used and left out by phase, setting values with their key on hover and Saved or
+Waits, files and starter tasks, then Create. It reads `docs/game-engine/new-game.ron`.
+
 The playground calls tools through the same registry, permission checks and audit log as an
 agent, so a person can see exactly what an agent sees.
 
@@ -160,7 +167,7 @@ The open seams, each a disabled control today:
 | Stop, Pause all | The orchestrator's per-run control and the kill switch, `agents.paused` (agent orchestration) | Agents fleet panel |
 | Cost | Harness runs that report what they cost | Agents fleet panel |
 | Open in World | Replay playback in the World viewport (replication's `ReplayLog`, input's recordings) | Reports, on a replay |
-| Package | `mer_package`: the signed desktop archive first (P1 M5) | Builds page header |
+| Package | `mer_package`: the signed desktop archive first (P1 M5) | Builds, on each platform |
 | Certification report | `package.cert_report` (P6) | Builds, on a platform |
 | Roll back, Drain region | Live patches (packaging v2) and `online.drain_region`, a person only (P6) | Live |
 | Every greyed-out setting | The module's crate reading the key, then `live: true` in its settings file ([settings.md](../settings.md)) | Settings page, drawn from the file; nothing in the studio changes |
@@ -172,7 +179,7 @@ The open seams, each a disabled control today:
 | `src/main.rs`, `src/app.rs` | Arguments, the window, the GPU, the event loop. Only the binary touches the GPU. |
 | `src/studio.rs` | `Studio`: pages and their groups, settings (per person) and project preferences (the active game), commands, shortcuts, toasts. Run and Launch call `mer_agents::open_terminal`. |
 | `src/shell.rs` | Sidebar with the game switcher, page header, detail panel, finder, toasts, and `Planned` cards for parts not built yet. |
-| `src/pages/*.rs` | One file per page: `home`, `tasks`, `review`, `changes`, `agents`, `engine`, `world`, `story`, `content`, `reports`, `builds`, `live`, `settings`. Each has its `State`, `show`, and `detail` for the panel. |
+| `src/pages/*.rs` | One file per page: `home`, `tasks`, `review`, `changes`, `agents`, `engine`, `world`, `story`, `content`, `reports`, `builds`, `live`, `settings`, `new_game`. Each has its `State`, `show`, and `detail` for the panel. |
 | `src/project.rs` | Reads the project: tasks (reloaded in the background), the audit log across its segments, specs and their settings, saved setting values, assets, git, people. Scans run on background threads. |
 | `src/people.rs` | `People`: roles from `agents/people.ron`, protected areas from `agents/protected-areas.ron`, and who may approve a task. |
 | `src/git.rs`, `src/viewport.rs` | Status and diffs; mesh rendering, thumbnails and the orbit view. |

@@ -79,6 +79,7 @@ pub fn button(ui: &mut Ui, tone: Tone, icon: Option<Icon>, label: &str) -> Respo
         galley,
         text,
     );
+    focus_ring(ui, &response, rect, radius::CONTROL);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -97,6 +98,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
         icon,
         color,
     );
+    focus_ring(ui, &response, rect, radius::CONTROL);
     response
         .on_hover_text(tooltip)
         .on_disabled_hover_text(tooltip)
@@ -111,19 +113,33 @@ pub fn nav_item(
     badge: Option<(String, Color32)>,
     collapsed: bool,
 ) -> Response {
+    nav_row(ui, icon, label, selected, badge, collapsed, 34.0)
+}
+
+/// [`nav_item`] at a given height, so a short window can fit every page.
+pub fn nav_row(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    selected: bool,
+    badge: Option<(String, Color32)>,
+    collapsed: bool,
+    height: f32,
+) -> Response {
     let p = palette(ui.ctx());
     let width = if collapsed {
         36.0
     } else {
         ui.available_width()
     };
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let painter = ui.painter();
     if selected {
         painter.rect_filled(rect, radius::CONTROL, p.selected);
     } else if response.hovered() {
         painter.rect_filled(rect, radius::CONTROL, p.hover);
     }
+    focus_ring(ui, &response, rect, radius::CONTROL);
     let color = if selected { p.text } else { p.text2 };
     let icon_center = egui::pos2(rect.left() + 18.0, rect.center().y);
     icons::paint(
@@ -136,9 +152,8 @@ pub fn nav_item(
         if let Some((_, color)) = &badge {
             painter.circle_filled(rect.right_top() + vec2(-7.0, 8.0), 3.5, *color);
         }
-        return response
-            .on_hover_text(label)
-            .on_hover_cursor(CursorIcon::PointingHand);
+        // The caller gives the rail its tooltip, with the shortcut.
+        return response.on_hover_cursor(CursorIcon::PointingHand);
     }
     painter.text(
         egui::pos2(rect.left() + 38.0, rect.center().y),
@@ -174,21 +189,46 @@ pub fn count_badge(ui: &Ui, right_center: egui::Pos2, text: &str, color: Color32
 
 /// A rounded label with a coloured dot, for states and kinds.
 pub fn pill(ui: &mut Ui, text: &str, color: Color32) -> Response {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), theme::strong(size::TINY), color);
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(galley.size().x + 24.0, 22.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, radius::PILL, color.gamma_multiply(0.14));
-    ui.painter()
-        .circle_filled(egui::pos2(rect.left() + 10.0, rect.center().y), 3.0, color);
-    ui.painter().galley(
+    let width = pill_width(ui.painter(), text);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+    paint_pill(ui.painter(), rect.right_center(), text, color);
+    response
+}
+
+/// How wide [`pill`] draws `text`.
+pub fn pill_width(painter: &egui::Painter, text: &str) -> f32 {
+    painter
+        .layout_no_wrap(
+            text.to_string(),
+            theme::strong(size::TINY),
+            Color32::PLACEHOLDER,
+        )
+        .size()
+        .x
+        + 24.0
+}
+
+/// Paints a [`pill`] ending at `right_center`, for rows that paint their own content. Returns
+/// its rect.
+pub fn paint_pill(
+    painter: &egui::Painter,
+    right_center: egui::Pos2,
+    text: &str,
+    color: Color32,
+) -> Rect {
+    let galley = painter.layout_no_wrap(text.to_string(), theme::strong(size::TINY), color);
+    let rect = Rect::from_min_size(
+        right_center - vec2(galley.size().x + 24.0, 11.0),
+        vec2(galley.size().x + 24.0, 22.0),
+    );
+    painter.rect_filled(rect, radius::PILL, color.gamma_multiply(0.14));
+    painter.circle_filled(egui::pos2(rect.left() + 10.0, rect.center().y), 3.0, color);
+    painter.galley(
         egui::pos2(rect.left() + 17.0, rect.center().y - galley.size().y / 2.0),
         galley,
         color,
     );
-    response
+    rect
 }
 
 /// A toggle chip for filters.
@@ -216,6 +256,7 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
         .rect(rect, radius::PILL, fill, stroke, StrokeKind::Inside);
     ui.painter()
         .galley(rect.center() - galley.size() / 2.0, galley, color);
+    focus_ring(ui, &response, rect, radius::PILL);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -243,6 +284,7 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T,
         let response = ui
             .interact(rect, ui.id().with(label), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
+        focus_ring(ui, &response, rect, radius::CONTROL - 2);
         let on = *value == *option;
         if on {
             ui.painter().rect(
@@ -283,6 +325,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
     let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
     ui.painter()
         .circle_filled(egui::pos2(x, rect.center().y), 8.0, p.surface);
+    focus_ring(ui, &response, rect, radius::PILL);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -347,6 +390,7 @@ pub fn choice_bar(
             color,
         );
         if usable {
+            focus_ring(ui, &option, rect, radius::CONTROL - 2);
             let option = option.on_hover_cursor(CursorIcon::PointingHand);
             if option.clicked() && !on {
                 clicked = Some(index);
@@ -363,13 +407,7 @@ pub fn choice_bar(
 pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
     let p = palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
-    ui.painter().rect(
-        rect,
-        radius::CONTROL,
-        p.raised,
-        Stroke::new(1.0, p.border),
-        StrokeKind::Inside,
-    );
+    ui.painter().rect_filled(rect, radius::CONTROL, p.raised);
     icons::paint(
         ui.painter(),
         Rect::from_center_size(
@@ -388,13 +426,22 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> R
     let mut field = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(
         egui::Layout::centered_and_justified(egui::Direction::TopDown),
     ));
-    field.add(
+    let response = field.add(
         egui::TextEdit::singleline(text)
             .hint_text(egui::RichText::new(hint).color(p.text3))
             .frame(Frame::NONE)
             .vertical_align(egui::Align::Center)
             .font(theme::body(size::BODY - 0.5)),
-    )
+    );
+    // A field shows where typing goes however it got focus, so its border is the ring.
+    let border = if response.has_focus() {
+        Stroke::new(1.5, p.accent)
+    } else {
+        Stroke::new(1.0, p.border)
+    };
+    ui.painter()
+        .rect_stroke(rect, radius::CONTROL, border, StrokeKind::Inside);
+    response
 }
 
 /// A card: a rounded surface with a hairline border.
@@ -653,7 +700,61 @@ pub fn row(ui: &mut Ui, height: f32, selected: bool) -> (Rect, Response) {
     } else if response.hovered() {
         ui.painter().rect_filled(rect, radius::CONTROL, p.hover);
     }
+    focus_ring(ui, &response, rect, radius::CONTROL);
     (rect, response.on_hover_cursor(CursorIcon::PointingHand))
+}
+
+/// Where [`track_focus`] keeps whether the keyboard moved focus last.
+fn keyboard_id() -> egui::Id {
+    egui::Id::new("studio-keyboard-focus")
+}
+
+/// Notes, once a frame, whether the person is moving through controls with the keyboard. Focus
+/// rings show after Tab, not after a click, so a mouse user never sees them.
+pub fn track_focus(ctx: &egui::Context) {
+    let (keys, pointer) = ctx.input(|i| {
+        let keys = i.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Tab
+                        | egui::Key::ArrowUp
+                        | egui::Key::ArrowDown
+                        | egui::Key::ArrowLeft
+                        | egui::Key::ArrowRight,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+        (keys, i.pointer.any_pressed())
+    });
+    if keys || pointer {
+        ctx.data_mut(|data| data.insert_temp(keyboard_id(), keys && !pointer));
+    }
+}
+
+/// True when `response` has focus and the keyboard put it there.
+pub fn focus_visible(ui: &Ui, response: &Response) -> bool {
+    response.has_focus()
+        && ui
+            .ctx()
+            .data(|data| data.get_temp::<bool>(keyboard_id()))
+            .unwrap_or(false)
+}
+
+/// An accent ring around `rect` when the keyboard focused `response`. Enter and Space then
+/// press it: egui clicks a focused control on either.
+pub fn focus_ring(ui: &Ui, response: &Response, rect: Rect, corner: impl Into<CornerRadius>) {
+    if focus_visible(ui, response) {
+        let p = palette(ui.ctx());
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            corner,
+            Stroke::new(2.0, p.accent),
+            StrokeKind::Outside,
+        );
+    }
 }
 
 /// A key and value on one line, for detail panels.
@@ -676,7 +777,7 @@ pub fn fact(ui: &mut Ui, key: &str, value: &str) {
 /// A text box in a raised well.
 pub fn text_box(ui: &mut Ui, text: &mut String, hint: &str, rows: usize) -> Response {
     let p = palette(ui.ctx());
-    Frame::new()
+    let shown = Frame::new()
         .fill(p.raised)
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(radius::CONTROL)
@@ -690,8 +791,16 @@ pub fn text_box(ui: &mut Ui, text: &mut String, hint: &str, rows: usize) -> Resp
                     .desired_width(f32::INFINITY)
                     .font(theme::body(size::BODY)),
             )
-        })
-        .inner
+        });
+    if shown.inner.has_focus() {
+        ui.painter().rect_stroke(
+            shown.response.rect,
+            radius::CONTROL,
+            Stroke::new(1.5, p.accent),
+            StrokeKind::Inside,
+        );
+    }
+    shown.inner
 }
 
 /// Paints a rounded fill behind `rect` in the palette's surface colour.
@@ -754,6 +863,100 @@ pub fn paint_truncated_centered(
     painter.galley(top_left, galley, color);
 }
 
+/// `text` cut in the middle until `fits` accepts it, keeping what follows the last `/` (a file
+/// name) whole while it fits: `engine/games/…/actors/a.ron`. A name too long on its own keeps
+/// its start and its last few characters, so the extension stays.
+pub fn middle_cut(text: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(text) {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let name_at = text.rfind('/').map_or(0, |at| text[..at].chars().count());
+    let tail: String = chars[name_at..].iter().collect();
+    let cut = |head: usize| -> String {
+        let mut out: String = chars[..head].iter().collect();
+        out.push('…');
+        out.push_str(&tail);
+        out
+    };
+    // The whole name, and as much of the folder as fits before it.
+    if name_at > 0 && fits(&cut(0)) {
+        return cut(largest(name_at, |head| fits(&cut(head))));
+    }
+    // The name alone is too long: keep its start and its last few characters.
+    let name_start = if name_at > 0 { name_at + 1 } else { 0 };
+    let name: Vec<char> = chars[name_start..].to_vec();
+    let end: String = name[name.len().saturating_sub(8)..].iter().collect();
+    let start = |count: usize| -> String {
+        let mut out: String = name[..count].iter().collect();
+        out.push('…');
+        out.push_str(&end);
+        out
+    };
+    let room = name.len().saturating_sub(end.chars().count());
+    let kept = largest(room, |count| fits(&start(count)));
+    if fits(&start(kept)) {
+        start(kept)
+    } else {
+        // Narrower than the extension: plain end truncation.
+        let count = largest(name.len(), |count| {
+            let mut out: String = name[..count].iter().collect();
+            out.push('…');
+            fits(&out)
+        });
+        let mut out: String = name[..count].iter().collect();
+        out.push('…');
+        out
+    }
+}
+
+/// The largest `n` in `0..=max` that `fits`, assuming it holds for every smaller `n`. 0 when
+/// none does.
+fn largest(max: usize, fits: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut high) = (0, max);
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        if fits(mid) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    low
+}
+
+/// One line of a path cut in the middle to `max_width`, so the file name stays readable.
+pub fn path_galley(
+    painter: &egui::Painter,
+    path: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let width = |text: &str| {
+        painter
+            .layout_no_wrap(text.to_string(), font.clone(), color)
+            .size()
+            .x
+    };
+    let text = middle_cut(path, |text| width(text) <= max_width);
+    painter.layout_no_wrap(text, font, color)
+}
+
+/// Paints [`path_galley`] centred vertically on `left_center`.
+pub fn paint_path(
+    painter: &egui::Painter,
+    left_center: egui::Pos2,
+    path: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_width: f32,
+) {
+    let galley = path_galley(painter, path, font, color, max_width);
+    let top_left = left_center - vec2(0.0, galley.size().y / 2.0);
+    painter.galley(top_left, galley, color);
+}
+
 /// "3 min ago" for a Unix time in milliseconds.
 pub fn ago(at_ms: u64) -> String {
     let now = SystemTime::now()
@@ -795,5 +998,25 @@ mod tests {
         assert_eq!(bytes(512), "512 B");
         assert_eq!(bytes(12_400), "12.4 KB");
         assert_eq!(bytes(3_200_000), "3.2 MB");
+    }
+
+    #[test]
+    fn paths_lose_their_middle_and_keep_the_file_name() {
+        let fits = |max: usize| move |text: &str| text.chars().count() <= max;
+        let path = "engine/games/sky-pool-drop/World/cells/actors/021662d6.ron";
+        assert_eq!(middle_cut(path, fits(200)), path);
+        let cut = middle_cut(path, fits(30));
+        assert!(cut.ends_with("/021662d6.ron"), "{cut}");
+        assert!(cut.starts_with("engine/"), "{cut}");
+        assert!(cut.contains('…') && cut.chars().count() <= 30, "{cut}");
+        let tight = middle_cut(path, fits(12));
+        assert_eq!(tight, "021…62d6.ron");
+        assert!(tight.chars().count() <= 12, "{tight}");
+        let narrow = middle_cut(path, fits(4));
+        assert!(narrow.chars().count() <= 4, "{narrow}");
+        assert_eq!(
+            middle_cut("no-folder-name.png", fits(12)).chars().count(),
+            12
+        );
     }
 }

@@ -8,6 +8,7 @@ pub mod content;
 pub mod engine;
 pub mod home;
 pub mod live;
+pub mod new_game;
 pub mod reports;
 pub mod review;
 pub mod settings;
@@ -37,6 +38,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         Page::Agents => agents::show(ui, studio),
         Page::Engine => engine::show(ui, studio),
         Page::Settings => settings::show(ui, studio),
+        Page::NewGame => new_game::show(ui, studio),
     }
 }
 
@@ -44,6 +46,10 @@ pub fn has_detail(studio: &Studio) -> bool {
     match studio.page {
         Page::Tasks => studio
             .tasks
+            .selected
+            .is_some_and(|id| studio.project.task(id).is_some()),
+        Page::Review => studio
+            .review
             .selected
             .is_some_and(|id| studio.project.task(id).is_some()),
         Page::World => true,
@@ -57,7 +63,7 @@ pub fn has_detail(studio: &Studio) -> bool {
 
 pub fn detail(ui: &mut Ui, studio: &mut Studio) {
     match studio.page {
-        Page::Tasks => tasks::detail(ui, studio),
+        Page::Tasks | Page::Review => tasks::detail(ui, studio),
         Page::World => world::detail(ui, studio),
         Page::Content => content::detail(ui, studio),
         Page::Agents => agents::detail(ui, studio),
@@ -70,7 +76,7 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
 /// Esc: let go of whatever the detail panel shows.
 pub fn close_detail(studio: &mut Studio) {
     match studio.page {
-        Page::Tasks => studio.tasks.selected = None,
+        Page::Tasks | Page::Review => tasks::close_detail(studio),
         Page::Content => studio.content.selected = None,
         Page::Agents => studio.agents.tool = None,
         Page::Engine => studio.engine.selected = None,

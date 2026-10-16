@@ -21,6 +21,7 @@ members = [
     "crates/rendering/mer_char_render",
     "crates/rendering/mer_lighting",
     "crates/rendering/mer_env_render",
+    "crates/world/mer_weather",
     "crates/simulation/mer_physics",
     "crates/simulation/mer_animation",
     "crates/audio/mer_audio",
@@ -38,6 +39,7 @@ members = [
     "crates/ai-tooling/mer_verify",
     "crates/build-ops/mer_telemetry",
     "crates/build-ops/mer_build",
+    "crates/build-ops/mer_package",
     "crates/editor/mer_editor",
     "crates/editor/mer_collab",
     "crates/editor/mer_editor_world",
@@ -71,6 +73,7 @@ mer_geometry = { path = "crates/rendering/mer_geometry" }
 mer_char_render = { path = "crates/rendering/mer_char_render" }
 mer_lighting = { path = "crates/rendering/mer_lighting" }
 mer_env_render = { path = "crates/rendering/mer_env_render" }
+mer_weather = { path = "crates/world/mer_weather" }
 mer_physics = { path = "crates/simulation/mer_physics" }
 mer_animation = { path = "crates/simulation/mer_animation" }
 mer_audio = { path = "crates/audio/mer_audio" }
@@ -88,6 +91,7 @@ mer_knowledge = { path = "crates/ai-tooling/mer_knowledge" }
 mer_verify = { path = "crates/ai-tooling/mer_verify" }
 mer_telemetry = { path = "crates/build-ops/mer_telemetry" }
 mer_build = { path = "crates/build-ops/mer_build" }
+mer_package = { path = "crates/build-ops/mer_package", default-features = false }
 mer_collab = { path = "crates/editor/mer_collab" }
 mer_editor_world = { path = "crates/editor/mer_editor_world" }
 mer_editor_graph = { path = "crates/editor/mer_editor_graph" }
@@ -108,3 +112,9 @@ egui-wgpu = "0.36"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
 tracy-client = { version = "0.19", default-features = false, features = ["enable", "ondemand", "only-localhost"] }
+blake3 = { version = "1.8", features = ["pure"] }
+ed25519-dalek = "3"
+fastcdc = "5"
+getrandom = "0.4"
+zip = { version = "9.0.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+cpal = { version = "0.18", default-features = false }

@@ -1,17 +1,77 @@
-//! Mixer, buses, PCM playback, and 3D spatial gains.
+//! Audio engine: sound events and banks, 3D spatialisation, voice management, parameters,
+//! a bus mixer, and a real-time output thread.
 //!
-//! There is no output device. Banks and music are still to do.
+//! The game thread owns an [`AudioEngine`]. Once a frame [`AudioEngine::update`] spatialises
+//! voices, picks the real ones and sends commands through a lock-free queue to the
+//! [`AudioRenderer`], which mixes without allocating or locking. The renderer runs inside the
+//! device callback (feature `device`), on the calling thread for headless use, or wherever the
+//! caller puts it ([`AudioEngine::with_renderer`]).
+//!
 //! Toss, call, and crowd samples are game content and do not live here.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+mod engine;
+mod event;
+mod ring;
+mod rt;
+mod spatial;
+
+#[cfg(feature = "device")]
+mod device;
+
+use mer_reflect::settings::SettingValue;
 use thiserror::Error;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub use engine::{
+    AudioEngine, AudioStats, BankHandle, CaptionCue, MediaId, MixSettings, OutputInfo,
+    STANDARD_BUSES, STEAL_FADE_MS,
+};
+pub use event::{
+    AttenuationCurve, AttenuationShape, ContainerNode, InstanceLimits, ParamBinding, ParamDesc,
+    ParamId, ParamTarget, SoundBank, SoundCone, SoundEvent, SoundEventId, SpatialMode, StealPolicy,
+    SwitchId, VoicePriority, BANK_VERSION,
+};
+pub use rt::{AudioRenderer, BLOCK, MAX_BUSES};
+pub use spatial::{
+    apparent_spread_deg, doppler_pitch, pan, ChannelGains, EmitterPose, ListenerPose,
+    OutputProfile, MAX_CHANNELS, SPEED_OF_SOUND_M_S,
+};
+
+#[cfg(feature = "device")]
+pub use device::list_output_devices;
+
+/// Settings keys this crate reads.
+pub const SETTING_MASTER_DB: &str = "snd.master_db";
+pub const SETTING_MUSIC_DB: &str = "snd.music_db";
+pub const SETTING_SFX_DB: &str = "snd.sfx_db";
+pub const SETTING_DIALOGUE_DB: &str = "snd.dialogue_db";
+pub const SETTING_UI_DB: &str = "snd.ui_db";
+pub const SETTING_AMBIENCE_DB: &str = "snd.ambience_db";
+pub const SETTING_MUTE_UNFOCUSED: &str = "snd.mute_unfocused";
+pub const SETTING_OUTPUT_DEVICE: &str = "snd.output_device";
+pub const SETTING_OUTPUT: &str = "snd.output";
+pub const SETTING_MONO: &str = "snd.mono";
+pub const SETTING_DYNAMIC_RANGE: &str = "snd.dynamic_range";
+pub const SETTING_BUFFER_FRAMES: &str = "snd.buffer_frames";
+pub const SETTING_MAX_VOICES: &str = "snd.max_voices";
+pub const SETTING_MAX_VIRTUAL_VOICES: &str = "snd.max_virtual_voices";
+pub const SETTING_MEMORY_BUDGET_MB: &str = "snd.memory_budget_mb";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BusId(pub u32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EventInstance(pub u64);
+
+impl EventInstance {
+    /// Returned when a post plays nothing.
+    pub const NONE: Self = Self(0);
+
+    pub fn is_none(self) -> bool {
+        self == Self::NONE
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Bus {
@@ -20,16 +80,114 @@ pub struct Bus {
     pub volume_db: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// Engine configuration. Most fields come from `snd.*` settings through
+/// [`AudioConfig::from_settings`].
+#[derive(Clone, Debug, PartialEq)]
 pub struct AudioConfig {
     pub sample_rate: u32,
+    /// Device buffer size asked for, in frames.
+    pub buffer_frames: u32,
+    /// Voices the audio thread mixes at once.
+    pub max_real_voices: u16,
+    /// Voices tracked in all, real and virtual.
+    pub max_virtual_voices: u32,
+    pub output: OutputProfile,
+    /// Loaded media may not exceed this.
+    pub memory_budget_bytes: u64,
+    /// Output device name; empty is the system default.
+    pub output_device: String,
+    pub media_slots: u32,
+    /// Seed for variation picks.
+    pub seed: u64,
+    /// Simulation tick rate, for [`AudioEngine::post_at_tick`].
+    pub tick_hz: u32,
+    pub mix: MixSettings,
 }
 
 impl Default for AudioConfig {
     fn default() -> Self {
         Self {
             sample_rate: 48_000,
+            buffer_frames: 256,
+            max_real_voices: 256,
+            max_virtual_voices: 8192,
+            output: OutputProfile::Stereo,
+            memory_budget_bytes: 312 * 1024 * 1024,
+            output_device: String::new(),
+            media_slots: 1024,
+            seed: 0x5eed,
+            tick_hz: 120,
+            mix: MixSettings::default(),
         }
+    }
+}
+
+impl AudioConfig {
+    /// Reads the `snd.*` settings this crate supports. Missing values keep the defaults and
+    /// out-of-range ones are clamped.
+    pub fn from_settings(get: impl Fn(&str) -> Option<SettingValue>) -> Self {
+        let mut config = Self::default();
+        let int = |key: &str, min: i64, max: i64| {
+            get(key)
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite())
+                .map(|v| (v as i64).clamp(min, max))
+        };
+        if let Some(v) = int(SETTING_BUFFER_FRAMES, 64, 1024) {
+            config.buffer_frames = v as u32;
+        }
+        if let Some(v) = int(SETTING_MAX_VOICES, 16, 1024) {
+            config.max_real_voices = v as u16;
+        }
+        if let Some(v) = int(SETTING_MAX_VIRTUAL_VOICES, 256, 8192) {
+            config.max_virtual_voices = v as u32;
+        }
+        if let Some(v) = int(SETTING_MEMORY_BUDGET_MB, 32, 2048) {
+            config.memory_budget_bytes = v as u64 * 1024 * 1024;
+        }
+        if let Some(name) = get(SETTING_OUTPUT_DEVICE).and_then(|v| v.as_str().map(str::to_string))
+        {
+            config.output_device = name;
+        }
+        if let Some(profile) = get(SETTING_OUTPUT)
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .and_then(OutputProfile::from_setting)
+        {
+            config.output = profile;
+        }
+        config.mix = MixSettings::from_settings(&get);
+        config
+    }
+}
+
+impl MixSettings {
+    /// Reads bus volumes, mono, night mode and mute when unfocused.
+    pub fn from_settings(get: impl Fn(&str) -> Option<SettingValue>) -> Self {
+        let mut mix = Self::default();
+        let keys = [
+            SETTING_MASTER_DB,
+            SETTING_MUSIC_DB,
+            SETTING_SFX_DB,
+            SETTING_DIALOGUE_DB,
+            SETTING_UI_DB,
+            SETTING_AMBIENCE_DB,
+        ];
+        for (i, key) in keys.iter().enumerate() {
+            if let Some(db) = get(key).and_then(|v| v.as_f64()).filter(|v| v.is_finite()) {
+                mix.bus_db[i] = db.clamp(-100.0, 0.0) as f32;
+            }
+        }
+        if let Some(v) = get(SETTING_MUTE_UNFOCUSED).and_then(|v| v.as_bool()) {
+            mix.mute_unfocused = v;
+        }
+        if let Some(v) = get(SETTING_MONO).and_then(|v| v.as_bool()) {
+            mix.mono = v;
+        }
+        if let Some(v) = get(SETTING_DYNAMIC_RANGE) {
+            mix.night = v.as_str() == Some("night");
+        }
+        mix
     }
 }
 
@@ -37,148 +195,30 @@ impl Default for AudioConfig {
 pub enum AudioError {
     #[error("unknown bus {0:?}")]
     UnknownBus(BusId),
-    #[error("audio engine has no output device in this slice")]
+    #[error("no output device is open")]
     NoDevice,
+    #[error("audio device: {0}")]
+    Device(String),
+    #[error("unknown sound event {0:?}")]
+    UnknownEvent(SoundEventId),
+    #[error("sound event {0:?} refused by its instance limits")]
+    Limited(SoundEventId),
+    #[error("loading media would exceed the audio memory budget")]
+    BudgetExceeded,
+    #[error("sound bank {0}: {1}")]
+    BankLoad(String, String),
+    #[error("audio config: {0}")]
+    Config(String),
+    #[error("this engine renders on a device or split renderer, not through mix")]
+    NotHeadless,
 }
 
-struct Voice {
-    instance: EventInstance,
-    bus: BusId,
-    volume: f32,
-    samples: Vec<f32>,
-    cursor: usize,
-    stopped: bool,
-}
-
-/// Mixes PCM voices onto buses. [`AudioEngine::mix`] returns the block. It does
-/// not open a device.
-pub struct AudioEngine {
-    config: AudioConfig,
-    buses: Vec<Bus>,
-    voices: Vec<Voice>,
-    next_instance: u64,
-}
-
-impl AudioEngine {
-    pub fn new(config: AudioConfig) -> Result<Self, AudioError> {
-        Ok(Self {
-            config,
-            buses: vec![Bus {
-                id: BusId(0),
-                parent: None,
-                volume_db: 0.0,
-            }],
-            voices: Vec::new(),
-            next_instance: 1,
-        })
+/// Decibels to linear gain. -100 dB and below is silence.
+pub fn db_to_gain(db: f32) -> f32 {
+    if !db.is_finite() || db <= -100.0 {
+        return 0.0;
     }
-
-    pub fn config(&self) -> AudioConfig {
-        self.config
-    }
-
-    /// This slice mixes in memory. Opening an output device is still to do.
-    pub fn output_device(&self) -> Result<(), AudioError> {
-        Err(AudioError::NoDevice)
-    }
-
-    pub fn master(&self) -> BusId {
-        BusId(0)
-    }
-
-    pub fn add_bus(&mut self, parent: Option<BusId>, volume_db: f32) -> Result<BusId, AudioError> {
-        if let Some(parent) = parent {
-            self.bus(parent)?;
-        }
-        let id = BusId(self.buses.len() as u32);
-        self.buses.push(Bus {
-            id,
-            parent,
-            volume_db,
-        });
-        Ok(id)
-    }
-
-    pub fn set_bus_volume_db(&mut self, bus: BusId, volume_db: f32) -> Result<(), AudioError> {
-        self.bus_mut(bus)?.volume_db = volume_db;
-        Ok(())
-    }
-
-    /// Play interleaved PCM. `volume` is linear, multiplied by the bus chain.
-    pub fn play(
-        &mut self,
-        samples: &[f32],
-        bus: BusId,
-        volume: f32,
-    ) -> Result<EventInstance, AudioError> {
-        self.bus(bus)?;
-        let instance = EventInstance(self.next_instance);
-        self.next_instance += 1;
-        self.voices.push(Voice {
-            instance,
-            bus,
-            volume,
-            samples: samples.to_vec(),
-            cursor: 0,
-            stopped: false,
-        });
-        Ok(instance)
-    }
-
-    pub fn stop(&mut self, instance: EventInstance) {
-        if let Some(voice) = self
-            .voices
-            .iter_mut()
-            .find(|voice| voice.instance == instance)
-        {
-            voice.stopped = true;
-        }
-    }
-
-    /// Mix the next `frames` of mono output and advance the voices.
-    pub fn mix(&mut self, frames: usize) -> Vec<f32> {
-        let mut out = vec![0.0f32; frames];
-        let gains: Vec<f32> = self
-            .voices
-            .iter()
-            .map(|voice| {
-                if voice.stopped {
-                    0.0
-                } else {
-                    voice.volume * bus_gain(&self.buses, voice.bus)
-                }
-            })
-            .collect();
-        for (voice, gain) in self.voices.iter_mut().zip(gains) {
-            if voice.stopped {
-                continue;
-            }
-            for sample in out.iter_mut() {
-                if voice.cursor >= voice.samples.len() {
-                    break;
-                }
-                *sample += voice.samples[voice.cursor] * gain;
-                voice.cursor += 1;
-            }
-        }
-        self.voices
-            .retain(|voice| !voice.stopped && voice.cursor < voice.samples.len());
-        out
-    }
-
-    fn bus(&self, id: BusId) -> Result<&Bus, AudioError> {
-        self.buses
-            .iter()
-            .find(|bus| bus.id == id)
-            .ok_or(AudioError::UnknownBus(id))
-    }
-
-    fn bus_mut(&mut self, id: BusId) -> Result<&mut Bus, AudioError> {
-        self.buses
-            .iter_mut()
-            .find(|bus| bus.id == id)
-            .ok_or(AudioError::UnknownBus(id))
-    }
+    10f32.powf(db / 20.0)
 }
 
 /// Gain shelf for a vertical gap. Same height is 1. A large gap falls toward 0.25.
@@ -200,7 +240,7 @@ pub fn spatial_gains(listener: [f32; 3], source: [f32; 3]) -> (f32, f32) {
 }
 
 /// Constant-power pan from a listener to a source on the horizontal axis.
-/// `distance` is in the same units as the positions. There is no output device.
+/// `distance` is in the same units as the positions.
 pub fn stereo_gains(listener_x: f32, source_x: f32, distance: f32) -> (f32, f32) {
     let distance = distance.max(0.05);
     let atten = (1.0 / distance).min(1.0);
@@ -209,55 +249,5 @@ pub fn stereo_gains(listener_x: f32, source_x: f32, distance: f32) -> (f32, f32)
     (angle.cos() * atten, angle.sin() * atten)
 }
 
-fn bus_gain(buses: &[Bus], id: BusId) -> f32 {
-    let Some(bus) = buses.iter().find(|bus| bus.id == id) else {
-        return 0.0;
-    };
-    let own = 10f32.powf(bus.volume_db / 20.0);
-    match bus.parent {
-        Some(parent) => own * bus_gain(buses, parent),
-        None => own,
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn playback_follows_bus_volume_and_stop() {
-        let mut audio = AudioEngine::new(AudioConfig::default()).unwrap();
-        let sfx = audio.add_bus(Some(audio.master()), -6.0206).unwrap();
-        let instance = audio.play(&[1.0, 1.0, 1.0, 1.0], sfx, 1.0).unwrap();
-        let mixed = audio.mix(2);
-        assert!((mixed[0] - 0.5).abs() < 0.02, "{}", mixed[0]);
-        assert!((mixed[1] - 0.5).abs() < 0.02);
-        audio.stop(instance);
-        assert_eq!(audio.mix(2), vec![0.0, 0.0]);
-    }
-
-    #[test]
-    fn master_plays_the_buffer() {
-        let mut audio = AudioEngine::new(AudioConfig {
-            sample_rate: 48_000,
-        })
-        .unwrap();
-        audio.play(&[0.25, -0.25], audio.master(), 1.0).unwrap();
-        assert_eq!(audio.mix(2), vec![0.25, -0.25]);
-        assert_eq!(audio.mix(1), vec![0.0]);
-    }
-
-    #[test]
-    fn centered_source_pans_evenly() {
-        let (left, right) = stereo_gains(0.0, 0.0, 1.0);
-        assert!((left - right).abs() < 0.001);
-        let (left, right) = stereo_gains(0.0, 2.0, 2.0);
-        assert!(right > left);
-        let level = spatial_gains([0.0, 0.0, 0.0], [4.0, 0.0, 0.0]);
-        let above = spatial_gains([0.0, 0.0, 0.0], [0.0, 4.0, 0.0]);
-        let level_sum = level.0 + level.1;
-        let above_sum = above.0 + above.1;
-        assert!(level_sum > above_sum);
-        assert!(height_gain(0.0, 0.0) > height_gain(0.0, 8.0));
-    }
-}
+mod tests;

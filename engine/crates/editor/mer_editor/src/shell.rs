@@ -5,6 +5,8 @@ use egui::{
     Stroke, StrokeKind, Ui, Vec2,
 };
 
+use mer_agents::TaskState;
+
 use crate::icons::{self, Icon};
 use crate::pages;
 use crate::studio::{Command, Page, Studio};
@@ -16,6 +18,18 @@ const SIDEBAR: f32 = 252.0;
 
 pub fn show(ui: &mut Ui, studio: &mut Studio) {
     let p = studio.palette;
+    widgets::track_focus(ui.ctx());
+    let keys = if studio.finder.open {
+        finder_keys(ui.ctx())
+    } else {
+        FinderKeys::default()
+    };
+    // While the finder is open the page under it sees no pointer, so no tooltip from it can
+    // stay up over the results. The finder gets the pointer back below.
+    let pointer = studio
+        .finder
+        .open
+        .then(|| ui.ctx().input_mut(|i| std::mem::take(&mut i.pointer)));
     let sidebar_frame = Frame::new()
         .fill(p.sidebar)
         .inner_margin(Margin::symmetric(10, 12));
@@ -62,7 +76,10 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         .frame(Frame::new().fill(p.canvas))
         .show(ui, |ui| pages::show(ui, studio));
 
-    finder(ui.ctx(), studio);
+    if let Some(pointer) = pointer {
+        ui.ctx().input_mut(|i| i.pointer = pointer);
+    }
+    finder(ui.ctx(), studio, keys);
     toasts(ui.ctx(), studio);
 }
 
@@ -105,7 +122,7 @@ fn sidebar(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
     if collapsed && widgets::icon_button(ui, Icon::Sidebar, "Show sidebar (Ctrl B)").clicked() {
         studio.run(Command::ToggleSidebar);
     }
-    ui.add_space(12.0);
+    ui.add_space(if collapsed { 8.0 } else { 12.0 });
 
     // New task and search.
     if collapsed {
@@ -123,110 +140,28 @@ fn sidebar(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
             studio.finder.open = true;
         }
     }
-    ui.add_space(14.0);
+    ui.add_space(if collapsed { 8.0 } else { 14.0 });
 
-    // Places, in their groups.
-    let [todo, running, review] = studio.project.open_counts();
-    for (heading, pages) in Page::SECTIONS {
-        if !heading.is_empty() {
-            if collapsed {
-                ui.add_space(6.0);
-                widgets::divider(ui);
-                ui.add_space(6.0);
-            } else {
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(10.0);
-                    widgets::section(ui, heading);
-                });
-                ui.add_space(2.0);
+    // Places, then open tasks, in what the footer leaves. Rows tighten in a short window, and
+    // the places scroll when even that is not enough, so nothing runs under the footer.
+    let room = (ui.available_height() - footer_height(collapsed)).max(0.0);
+    let row = place_row(collapsed, room);
+    egui::ScrollArea::vertical()
+        .id_salt(if collapsed {
+            "rail-places"
+        } else {
+            "sidebar-places"
+        })
+        .max_height(room)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            places(ui, studio, collapsed, row);
+            if !collapsed {
+                let left = room - ui.min_rect().height();
+                open_tasks(ui, studio, left);
             }
-        }
-        for &page in pages {
-            let badge = match page {
-                Page::Tasks if todo + running > 0 => Some(((todo + running).to_string(), p.text3)),
-                Page::Review if review > 0 => Some((review.to_string(), p.review)),
-                Page::Changes if !studio.project.changes.files.is_empty() => {
-                    Some((studio.project.changes.files.len().to_string(), p.text3))
-                }
-                _ => page.arrives().map(|phase| (phase.to_string(), p.text3)),
-            };
-            let response = widgets::nav_item(
-                ui,
-                page_icon(page),
-                page.label(),
-                studio.page == page,
-                badge,
-                collapsed,
-            );
-            let hint = match (page.shortcut(), page.arrives()) {
-                (Some(digit), _) => format!("{} (Ctrl {digit})", page.label()),
-                (None, Some(phase)) => format!("{}: mostly arrives in {phase}", page.label()),
-                (None, None) => page.label().to_string(),
-            };
-            if response.on_hover_text(hint).clicked() {
-                studio.run(Command::Go(page));
-            }
-        }
-    }
-
-    // Open tasks, newest first.
-    let mut open: Vec<_> = studio
-        .project
-        .tasks
-        .iter()
-        .filter(|task| task.state.is_open())
-        .map(|task| (task.updated_ms, task.id, task.state, task.title.clone()))
-        .collect();
-    open.sort_by_key(|task| std::cmp::Reverse(task.0));
-    // Only as many as fit above the footer, so the two never overlap.
-    const FOOTER: f32 = 120.0;
-    let room = ((ui.available_height() - FOOTER - 40.0) / 32.0)
-        .floor()
-        .max(0.0) as usize;
-    let total_open = open.len();
-    if !collapsed && !open.is_empty() && room > 0 {
-        ui.add_space(18.0);
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            widgets::section(ui, "OPEN TASKS");
         });
-        ui.add_space(4.0);
-        let shown = room.min(8);
-        for (_, id, state, title) in open.into_iter().take(shown) {
-            let selected = studio.page == Page::Tasks && studio.tasks.selected == Some(id);
-            let (rect, response) = widgets::row(ui, 30.0, selected);
-            ui.painter().circle_filled(
-                pos2(rect.left() + 18.0, rect.center().y),
-                3.5,
-                p.state(state),
-            );
-            widgets::paint_truncated_centered(
-                ui.painter(),
-                pos2(rect.left() + 32.0, rect.center().y),
-                &title,
-                theme::body(size::SMALL + 0.5),
-                if selected { p.text } else { p.text2 },
-                rect.width() - 38.0,
-            );
-            if response.on_hover_text(state.label()).clicked() {
-                studio.run(Command::OpenTask(id));
-            }
-        }
-        if total_open > shown {
-            let (rect, response) = widgets::row(ui, 26.0, false);
-            ui.painter().text(
-                pos2(rect.left() + 32.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                format!("{} more on the board", total_open - shown),
-                theme::body(size::SMALL),
-                p.text3,
-            );
-            if response.clicked() {
-                studio.run(Command::Go(Page::Tasks));
-            }
-        }
-    }
 
     // Footer: who is working, then settings.
     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -239,6 +174,7 @@ fn sidebar(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
             None,
             collapsed,
         )
+        .on_hover_text("Settings (Ctrl ,)")
         .clicked()
         {
             studio.run(Command::Go(Page::Settings));
@@ -248,46 +184,256 @@ fn sidebar(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
     });
 }
 
-/// The game the studio shows, under the project name. A menu when there are several.
+/// The height the sidebar footer takes: who is working, a gap and Settings.
+fn footer_height(collapsed: bool) -> f32 {
+    let presence = if collapsed { 34.0 } else { 48.0 };
+    presence + 4.0 + 34.0 + 2.0 * 2.0 + 8.0
+}
+
+/// The height of the places at `row` per page, headings included.
+fn places_height(collapsed: bool, row: f32) -> f32 {
+    let pages = Page::MAIN.len() as f32;
+    let headings = Page::SECTIONS
+        .iter()
+        .filter(|(heading, _)| !heading.is_empty())
+        .count() as f32;
+    pages * (row + 2.0) + headings * heading_height(collapsed, row)
+}
+
+/// A group heading's height: a divider on the rail, a gap and a label in the sidebar, with
+/// less gap when rows are tight.
+fn heading_height(collapsed: bool, row: f32) -> f32 {
+    match (collapsed, row < 34.0) {
+        (true, _) => 13.0,
+        (false, false) => 34.0,
+        (false, true) => 30.0,
+    }
+}
+
+/// The tallest row, from 34 down to 28 points, at which every page fits in `room`.
+fn place_row(collapsed: bool, room: f32) -> f32 {
+    (28..=34)
+        .rev()
+        .map(|row| row as f32)
+        .find(|row| places_height(collapsed, *row) <= room)
+        .unwrap_or(28.0)
+}
+
+/// The sidebar's pages in their groups, with counts and phase badges.
+fn places(ui: &mut Ui, studio: &mut Studio, collapsed: bool, row: f32) {
+    let p = studio.palette;
+    let [todo, running, review] = studio.project.open_counts();
+    for (heading, pages) in Page::SECTIONS {
+        if !heading.is_empty() {
+            if collapsed {
+                ui.add_space(4.0);
+                widgets::divider(ui);
+                ui.add_space(4.0);
+            } else {
+                // Painted at a fixed height, so the places measure what they draw.
+                ui.add_space(heading_height(false, row) - 22.0);
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+                ui.painter().text(
+                    pos2(rect.left() + 10.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    heading,
+                    theme::strong(size::TINY),
+                    p.text3,
+                );
+                ui.add_space(2.0);
+            }
+        }
+        for &page in pages {
+            let badge = match page {
+                Page::Tasks if todo + running > 0 => Some(((todo + running).to_string(), p.text3)),
+                Page::Review if review > 0 => Some((review.to_string(), p.review)),
+                Page::Changes if !studio.project.changes.files.is_empty() => {
+                    Some((studio.project.changes.files.len().to_string(), p.text3))
+                }
+                _ => page.arrives().map(|phase| (phase.to_string(), p.text3)),
+            };
+            let response = widgets::nav_row(
+                ui,
+                page_icon(page),
+                page.label(),
+                studio.page == page,
+                badge,
+                collapsed,
+                row,
+            );
+            let hint = match (page.shortcut(), page.arrives()) {
+                (Some(digit), _) => format!("{} (Ctrl {digit})", page.label()),
+                (None, Some(phase)) => format!("{}: mostly arrives in {phase}", page.label()),
+                (None, None) => page.label().to_string(),
+            };
+            if response.on_hover_text(hint).clicked() {
+                studio.run(Command::Go(page));
+            }
+        }
+    }
+}
+
+/// Open tasks, newest first: as many as fit in `room`, then how many more there are.
+fn open_tasks(ui: &mut Ui, studio: &mut Studio, room: f32) {
+    let p = studio.palette;
+    let mut open: Vec<_> = studio
+        .project
+        .tasks
+        .iter()
+        .filter(|task| task.state.is_open())
+        .map(|task| (task.updated_ms, task.id, task.state, task.title.clone()))
+        .collect();
+    open.sort_by_key(|task| std::cmp::Reverse(task.0));
+    // Heights as drawn below, each with the spacing egui puts after it.
+    let gap = ui.spacing().item_spacing.y;
+    let heading = 18.0 + 20.0 + 4.0 + 2.0 * gap;
+    let row = 30.0 + gap;
+    let more = 26.0 + gap;
+    let total = open.len();
+    let cap = total.min(8);
+    let rows = |room: f32| ((room - heading) / row).floor().max(0.0) as usize;
+    // Leave room for the "more" line when not every task is shown.
+    let shown = if rows(room) >= cap && (cap == total || rows(room - more) >= cap) {
+        cap
+    } else {
+        rows(room - more).min(cap)
+    };
+    if open.is_empty() || shown == 0 {
+        return;
+    }
+    ui.add_space(18.0);
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        widgets::section(ui, "OPEN TASKS");
+    });
+    ui.add_space(4.0);
+    for (_, id, state, title) in open.into_iter().take(shown) {
+        let selected = studio.page == Page::Tasks && studio.tasks.selected == Some(id);
+        let (rect, response) = widgets::row(ui, 30.0, selected);
+        ui.painter().circle_filled(
+            pos2(rect.left() + 18.0, rect.center().y),
+            3.5,
+            p.state(state),
+        );
+        widgets::paint_truncated_centered(
+            ui.painter(),
+            pos2(rect.left() + 32.0, rect.center().y),
+            &title,
+            theme::body(size::SMALL + 0.5),
+            if selected { p.text } else { p.text2 },
+            rect.width() - 38.0,
+        );
+        if response
+            .on_hover_text(format!("#{id} {title}\n{}", state.label()))
+            .clicked()
+        {
+            studio.run(Command::OpenTask(id));
+        }
+    }
+    if total > shown {
+        let (rect, response) = widgets::row(ui, 26.0, false);
+        ui.painter().text(
+            pos2(rect.left() + 32.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            format!("{} more on the board", count(total - shown)),
+            theme::body(size::SMALL),
+            p.text3,
+        );
+        if response.clicked() {
+            studio.run(Command::Go(Page::Tasks));
+        }
+    }
+}
+
+/// The game the studio shows, under the project name: a menu of the games and New game.
 fn game_switcher(ui: &mut Ui, studio: &mut Studio) {
     let p = studio.palette;
     let games = studio.project.games.clone();
     let current = studio.game().map(str::to_string);
-    match (games.len(), current) {
-        (0, _) | (_, None) => {
-            widgets::text(ui, "Eucalyptus · no game yet", size::TINY, p.text3);
+    let label = match (games.len(), &current) {
+        (0, _) | (_, None) => "Eucalyptus · no game yet".to_string(),
+        (1, Some(game)) => format!("Eucalyptus · {game}"),
+        (_, Some(game)) => format!("{game} · {} games", games.len()),
+    };
+    let mut picked = None;
+    let mut new_game = false;
+    // As wide as its words and the arrow, so the arrow sits beside the name.
+    let width = ui
+        .painter()
+        .layout_no_wrap(label.clone(), theme::body(size::TINY), p.text3)
+        .size()
+        .x
+        + 18.0;
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = vec2(0.0, 0.0);
+        ui.spacing_mut().icon_width = 10.0;
+        ui.spacing_mut().icon_spacing = 4.0;
+        let visuals = &mut ui.visuals_mut().widgets;
+        for state in [
+            &mut visuals.inactive,
+            &mut visuals.hovered,
+            &mut visuals.open,
+        ] {
+            state.weak_bg_fill = Color32::TRANSPARENT;
+            state.bg_stroke = Stroke::NONE;
+            state.fg_stroke.color = p.text3;
         }
-        (1, Some(game)) => {
-            widgets::text(ui, &format!("Eucalyptus · {game}"), size::TINY, p.text3);
-        }
-        (_, Some(game)) => {
-            let mut picked = None;
-            ui.scope(|ui| {
-                ui.spacing_mut().button_padding = vec2(0.0, 0.0);
-                ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
-                egui::ComboBox::from_id_salt("sidebar_game")
-                    .selected_text(
-                        egui::RichText::new(format!("{game} · {} games", games.len()))
-                            .font(theme::body(size::TINY))
-                            .color(p.text3),
+        visuals.hovered.fg_stroke.color = p.text;
+        egui::ComboBox::from_id_salt("sidebar_game")
+            .selected_text(
+                egui::RichText::new(label)
+                    .font(theme::body(size::TINY))
+                    .color(p.text3),
+            )
+            .width(width.min(ui.available_width()))
+            // Tall enough for every game and New game: a scrolling menu hides some.
+            .height(40.0 * (games.len() + 1) as f32 + 24.0)
+            .show_ui(ui, |ui| {
+                ui.set_min_width(180.0);
+                for name in &games {
+                    if ui
+                        .selectable_label(current.as_deref() == Some(name.as_str()), name)
+                        .clicked()
+                    {
+                        picked = Some(name.clone());
+                    }
+                }
+                if !games.is_empty() {
+                    ui.separator();
+                }
+                if ui
+                    .selectable_label(false, "New game...")
+                    .on_hover_text(
+                        "A few questions, then a game folder with its settings and modules",
                     )
-                    .width(150.0)
-                    .show_ui(ui, |ui| {
-                        for name in &games {
-                            if ui.selectable_label(*name == game, name).clicked() {
-                                picked = Some(name.clone());
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text("The game the studio shows: its settings, tasks and content");
-            });
-            if let Some(name) = picked {
-                studio.run(Command::SetGame(name));
-            }
-        }
+                    .clicked()
+                {
+                    new_game = true;
+                }
+            })
+            .response
+            .on_hover_text("The game the studio shows: its settings, tasks and content");
+    });
+    if let Some(name) = picked {
+        studio.run(Command::SetGame(name));
     }
+    if new_game {
+        studio.run(Command::NewGame);
+    }
+}
+
+/// `18338` reads as `18,338`.
+pub fn count(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// A full-width row for New task and Search, with its shortcut.
@@ -332,14 +478,33 @@ fn action_row(ui: &mut Ui, icon: Icon, label: &str, keys: &str, strong: bool) ->
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// The agent that called a tool most recently, so a person can see work happening.
+/// Who is working: every agent with a tool call in the last few minutes, as stacked dots, a
+/// count and, on hover, each one with its task. Otherwise the agent seen last, or how to set
+/// one up.
 fn presence(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
     let p = studio.palette;
-    let last = studio.project.agents_seen().first().map(|entry| {
-        let fresh = widgets::ago(entry.at_ms);
-        let active = !fresh.ends_with(" h ago") && !fresh.ends_with(" d ago");
-        (entry.client.clone(), fresh, active)
-    });
+    pages::agents::refresh_fleet(studio, studio.page == Page::Agents);
+    let working = pages::agents::working(studio);
+    if !working.is_empty() {
+        pages::agents::working_now(ui, studio, &working, collapsed);
+        return;
+    }
+    let last = studio
+        .agents
+        .fleet
+        .rows
+        .first()
+        .map(|row| (row.client.clone(), row.last_at))
+        .into_iter()
+        .chain(
+            studio
+                .project
+                .agents_seen()
+                .first()
+                .map(|entry| (entry.client.clone(), entry.at_ms)),
+        )
+        .max_by_key(|(_, at)| *at)
+        .map(|(client, at)| (client, widgets::ago(at), false));
     let (title, detail, color) = match &last {
         Some((client, fresh, active)) => (
             harness_name(client),
@@ -418,6 +583,7 @@ pub fn page_icon(page: Page) -> Icon {
         Page::Builds => Icon::Build,
         Page::Live => Icon::Signal,
         Page::Settings => Icon::Settings,
+        Page::NewGame => Icon::Plus,
     }
 }
 
@@ -466,135 +632,496 @@ pub fn header(ui: &mut Ui, title: &str, subtitle: &str, actions: impl FnOnce(&mu
         });
 }
 
-/// One result in the finder.
-struct Found {
-    icon: Icon,
-    title: String,
-    kind: &'static str,
-    command: Command,
+/// The kinds of result the finder lists, in the order it lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    Actions,
+    Tasks,
+    Assets,
+    Settings,
+    Modules,
+    Changes,
 }
 
-fn found(studio: &Studio) -> Vec<Found> {
-    let mut all = vec![Found {
-        icon: Icon::Plus,
-        title: "New task".into(),
-        kind: "Action",
-        command: Command::NewTask,
-    }];
+impl Group {
+    const ALL: [Group; 6] = [
+        Group::Actions,
+        Group::Tasks,
+        Group::Assets,
+        Group::Settings,
+        Group::Modules,
+        Group::Changes,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Group::Actions => "ACTIONS AND PAGES",
+            Group::Tasks => "TASKS",
+            Group::Assets => "ASSETS",
+            Group::Settings => "SETTINGS",
+            Group::Modules => "MODULES",
+            Group::Changes => "CHANGED FILES",
+        }
+    }
+
+    /// The page that lists every one of them.
+    fn page(self) -> Option<Page> {
+        match self {
+            Group::Actions => None,
+            Group::Tasks => Some(Page::Tasks),
+            Group::Assets => Some(Page::Content),
+            Group::Settings => Some(Page::Settings),
+            Group::Modules => Some(Page::Engine),
+            Group::Changes => Some(Page::Changes),
+        }
+    }
+
+    /// How many results a group shows before "Show all". Actions and pages are few, so they
+    /// all show.
+    fn cap(self, query: &str) -> usize {
+        match (self, query.trim().is_empty()) {
+            (Group::Actions, _) => usize::MAX,
+            (_, true) => 5,
+            (_, false) => 8,
+        }
+    }
+}
+
+/// One result in the finder.
+pub struct Found {
+    icon: Icon,
+    title: String,
+    /// Shown on the right: "Go to", "Action", a module's group.
+    kind: String,
+    group: Group,
+    command: Command,
+    /// A task's state, drawn as a pill instead of the kind.
+    state: Option<TaskState>,
+    /// A path, cut in the middle so its file name shows.
+    path: bool,
+    /// `title` folded for matching (see [`fold`]).
+    folded: String,
+    /// Other words that find it, folded: its kind, keywords, a task's intent.
+    extra: String,
+    /// A task's id, for `#123`.
+    task: Option<u64>,
+}
+
+impl Found {
+    fn new(group: Group, icon: Icon, title: String, kind: &str, command: Command) -> Self {
+        Self {
+            icon,
+            folded: fold(&title),
+            extra: fold(kind),
+            title,
+            kind: kind.to_string(),
+            group,
+            command,
+            state: None,
+            path: false,
+            task: None,
+        }
+    }
+
+    /// More words that find it, ranked after words in its title.
+    fn keywords(mut self, words: &str) -> Self {
+        self.extra.push(' ');
+        self.extra.push_str(&fold(words));
+        self
+    }
+
+    /// How well it matches: 0 for its exact title, 1 when its title starts with the query, 2
+    /// when every word is in its title, 3 when some are only in its keywords. `None` when a
+    /// word is missing. A query of `#123` finds task 123 first.
+    fn rank(&self, words: &[String], whole: &str, id: Option<u64>) -> Option<u8> {
+        if id.is_some() && self.task == id {
+            return Some(0);
+        }
+        let mut in_title = true;
+        for word in words {
+            if self.folded.contains(word.as_str()) {
+                continue;
+            }
+            if self.extra.contains(word.as_str()) {
+                in_title = false;
+            } else {
+                return None;
+            }
+        }
+        Some(if self.folded == whole {
+            0
+        } else if self.folded.starts_with(whole) {
+            1
+        } else if in_title {
+            2
+        } else {
+            3
+        })
+    }
+}
+
+/// Lowercase, with hyphens, underscores and spaces taken out, so "tier three" finds
+/// "tier-three" and "buildout" finds "Build-out".
+pub fn fold(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '-' | '_' | ' '))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Every word of `query` appears in `text`, ignoring case, hyphens, underscores and the spaces
+/// between words.
+pub fn matches(text: &str, query: &str) -> bool {
+    if query.trim().is_empty() {
+        return true;
+    }
+    let text = fold(text);
+    query
+        .split_whitespace()
+        .all(|word| text.contains(fold(word).as_str()))
+}
+
+/// Everything the finder can find, newest tasks first. Built once per [`Project::generation`].
+///
+/// [`Project::generation`]: crate::project::Project::generation
+fn index(studio: &Studio) -> Vec<Found> {
+    let project = &studio.project;
+    let mut all = vec![Found::new(
+        Group::Actions,
+        Icon::Plus,
+        "New task".into(),
+        "Action",
+        Command::NewTask,
+    )
+    .keywords("create add file write")];
+    all.push(
+        Found::new(
+            Group::Actions,
+            Icon::Plus,
+            "New game".into(),
+            "Action",
+            Command::NewGame,
+        )
+        .keywords("create start make project template 2d 3d camera players"),
+    );
     for page in Page::MAIN.into_iter().chain([Page::Settings]) {
-        all.push(Found {
-            icon: page_icon(page),
-            title: page.label().into(),
-            kind: "Go to",
-            command: Command::Go(page),
-        });
+        all.push(
+            Found::new(
+                Group::Actions,
+                page_icon(page),
+                page.label().into(),
+                "Go to",
+                Command::Go(page),
+            )
+            .keywords(page_keywords(page)),
+        );
     }
     all.extend([
-        Found {
-            icon: Icon::Sidebar,
-            title: "Show or hide the sidebar".into(),
-            kind: "Action",
-            command: Command::ToggleSidebar,
-        },
-        Found {
-            icon: Icon::Contrast,
-            title: "Switch light and dark".into(),
-            kind: "Action",
-            command: Command::ToggleTheme,
-        },
-        Found {
-            icon: Icon::Refresh,
-            title: "Refresh everything".into(),
-            kind: "Action",
-            command: Command::Refresh,
-        },
+        Found::new(
+            Group::Actions,
+            Icon::Sidebar,
+            "Show or hide the sidebar".into(),
+            "Action",
+            Command::ToggleSidebar,
+        )
+        .keywords("sidebar panel rail collapse expand"),
+        Found::new(
+            Group::Actions,
+            Icon::Contrast,
+            "Switch light and dark".into(),
+            "Action",
+            Command::ToggleTheme,
+        )
+        .keywords("theme dark light mode appearance colours colors"),
+        Found::new(
+            Group::Actions,
+            Icon::Refresh,
+            "Refresh everything".into(),
+            "Action",
+            Command::Refresh,
+        )
+        .keywords("reload rescan look again f5"),
     ]);
-    let project = &studio.project;
-    all.extend(project.tasks.iter().rev().map(|task| Found {
-        icon: Icon::Tasks,
-        title: format!("#{} {}", task.id, task.title),
-        kind: "Task",
-        command: Command::OpenTask(task.id),
+    if project.games.len() > 1 {
+        let current = studio.game();
+        for game in project
+            .games
+            .iter()
+            .filter(|game| Some(game.as_str()) != current)
+        {
+            all.push(
+                Found::new(
+                    Group::Actions,
+                    Icon::Play,
+                    format!("Show {game}"),
+                    "Game",
+                    Command::SetGame(game.clone()),
+                )
+                .keywords("switch game"),
+            );
+        }
+    }
+    let mut tasks: Vec<&mer_agents::Task> = project.tasks.iter().collect();
+    // Open tasks first, newest first within each.
+    tasks.sort_by_key(|task| std::cmp::Reverse((task.state.is_open(), task.updated_ms, task.id)));
+    all.extend(tasks.into_iter().map(|task| {
+        let intent: String = task.intent.chars().take(400).collect();
+        let mut found = Found::new(
+            Group::Tasks,
+            Icon::Tasks,
+            format!("#{} {}", task.id, task.title),
+            "Task",
+            Command::OpenTask(task.id),
+        )
+        .keywords(&intent);
+        found.state = Some(task.state);
+        found.task = Some(task.id);
+        found
     }));
-    all.extend(project.assets.iter().map(|asset| Found {
-        icon: pages::content::kind_icon(asset.kind),
-        title: asset.path.clone(),
-        kind: "Asset",
-        command: Command::OpenAsset(asset.path.clone()),
+    all.extend(project.assets.iter().map(|asset| {
+        let mut found = Found::new(
+            Group::Assets,
+            pages::content::kind_icon(asset.kind),
+            asset.path.clone(),
+            "Asset",
+            Command::OpenAsset(asset.path.clone()),
+        );
+        found.path = true;
+        found
     }));
-    all.extend(project.modules.iter().map(|spec| Found {
-        icon: Icon::Engine,
-        title: format!("{} ({})", spec.title, spec.group),
-        kind: "Module",
-        command: Command::OpenModule(spec.name.clone()),
+    all.extend(project.settings.settings().map(|(module, setting)| {
+        Found::new(
+            Group::Settings,
+            Icon::Settings,
+            format!("{} ({})", setting.name, module.module),
+            "Setting",
+            Command::OpenSetting(setting.key.clone()),
+        )
+        .keywords(&setting.key)
     }));
-    all.extend(project.settings.settings().map(|(module, setting)| Found {
-        icon: Icon::Settings,
-        title: format!("{} ({})", setting.name, module.module),
-        kind: "Setting",
-        command: Command::OpenSetting(setting.key.clone()),
+    all.extend(project.modules.iter().map(|spec| {
+        Found::new(
+            Group::Modules,
+            Icon::Engine,
+            spec.title.clone(),
+            &spec.group,
+            Command::OpenModule(spec.name.clone()),
+        )
+        .keywords(&format!("module {}", spec.name))
     }));
-    all.extend(project.changes.files.iter().map(|file| Found {
-        icon: Icon::Changes,
-        title: file.path.clone(),
-        kind: "Change",
-        command: Command::OpenChange(file.path.clone()),
+    all.extend(project.changes.files.iter().map(|file| {
+        let mut found = Found::new(
+            Group::Changes,
+            Icon::Changes,
+            file.path.clone(),
+            file.status().word(),
+            Command::OpenChange(file.path.clone()),
+        )
+        .keywords("changed");
+        found.path = true;
+        found
     }));
     all
 }
 
-/// Every word of `query` appears in `text`, ignoring case.
-pub fn matches(text: &str, query: &str) -> bool {
-    let text = text.to_lowercase();
-    query
-        .to_lowercase()
-        .split_whitespace()
-        .all(|word| text.contains(word))
+/// Words that find a page beyond its name.
+fn page_keywords(page: Page) -> &'static str {
+    match page {
+        Page::Home => "start overview composer",
+        Page::Tasks => "board todo kanban",
+        Page::Review => "approve approvals sign off",
+        Page::Changes => "diff git commit files",
+        Page::Agents => "harness claude codex mcp tools activity",
+        Page::Engine => "modules specs crates",
+        Page::World => "level map scene viewport",
+        Page::Story => "narrative missions dialogue chapters",
+        Page::Content => "assets files art audio images meshes",
+        Page::Reports => "soak gates validators nightly",
+        Page::Builds => "package ship platforms",
+        Page::Live => "liveops environments regions",
+        Page::Settings => "preferences options config shortcuts keyboard",
+        Page::NewGame => "create start template 2d 3d",
+    }
 }
 
-fn finder(ctx: &egui::Context, studio: &mut Studio) {
+/// A line of the finder's results.
+#[derive(Clone, Debug, PartialEq)]
+enum Line {
+    /// A group's title, with how many of its matches show.
+    Header {
+        group: Group,
+        shown: usize,
+        total: usize,
+    },
+    /// An index into the finder's items.
+    Item(usize),
+    /// Opens the group's page with the query as its filter.
+    More { group: Group, total: usize },
+}
+
+impl Line {
+    fn height(&self) -> f32 {
+        match self {
+            Line::Header { .. } => 28.0,
+            Line::Item(_) => 36.0,
+            Line::More { .. } => 30.0,
+        }
+    }
+
+    fn selectable(&self) -> bool {
+        !matches!(self, Line::Header { .. })
+    }
+}
+
+/// The finder's lines for `query`: each group's best matches under its title, with "Show all"
+/// when some are left out. An empty query lists actions, pages and the newest tasks.
+fn search(items: &[Found], query: &str) -> Vec<Line> {
+    let words: Vec<String> = query
+        .split_whitespace()
+        .map(fold)
+        .filter(|word| !word.is_empty())
+        .collect();
+    let whole = fold(query);
+    let id = query
+        .trim()
+        .strip_prefix('#')
+        .and_then(|digits| digits.parse::<u64>().ok());
+    let mut ranked: Vec<Vec<(u8, usize)>> = vec![Vec::new(); Group::ALL.len()];
+    let empty = words.is_empty();
+    for (index, item) in items.iter().enumerate() {
+        if empty && !matches!(item.group, Group::Actions | Group::Tasks) {
+            continue;
+        }
+        if let Some(rank) = item.rank(&words, &whole, id) {
+            ranked[item.group as usize].push((rank, index));
+        }
+    }
+    let mut lines = Vec::new();
+    for group in Group::ALL {
+        let found = &mut ranked[group as usize];
+        if found.is_empty() {
+            continue;
+        }
+        // Stable, so equal ranks keep the index's order: newest tasks first.
+        found.sort_by_key(|(rank, _)| *rank);
+        let total = found.len();
+        let shown = total.min(group.cap(query));
+        lines.push(Line::Header {
+            group,
+            shown,
+            total,
+        });
+        lines.extend(found[..shown].iter().map(|(_, index)| Line::Item(*index)));
+        if shown < total && group.page().is_some() {
+            lines.push(Line::More { group, total });
+        }
+    }
+    lines
+}
+
+/// The finder's index and its last results, kept between frames.
+#[derive(Default)]
+pub struct FinderCache {
+    generation: Option<u64>,
+    game: Option<String>,
+    items: Vec<Found>,
+    results: Option<(String, Vec<Line>)>,
+}
+
+impl FinderCache {
+    /// Rebuilds the index when the project's data changed, and the results when the query or
+    /// the index did.
+    fn refresh(&mut self, studio: &Studio, query: &str) {
+        let game = studio.game().map(str::to_string);
+        if self.generation != Some(studio.project.generation) || self.game != game {
+            self.items = index(studio);
+            self.generation = Some(studio.project.generation);
+            self.game = game;
+            self.results = None;
+        }
+        if self
+            .results
+            .as_ref()
+            .is_none_or(|(known, _)| known != query)
+        {
+            self.results = Some((query.to_string(), search(&self.items, query)));
+        }
+    }
+}
+
+/// The finder's keys, taken before any page sees them: a focused control under the finder
+/// would otherwise press itself on Enter, and a focused field would keep Escape.
+#[derive(Clone, Copy, Default)]
+pub struct FinderKeys {
+    up: bool,
+    down: bool,
+    enter: bool,
+    escape: bool,
+}
+
+fn finder_keys(ctx: &egui::Context) -> FinderKeys {
+    ctx.input_mut(|i| FinderKeys {
+        up: i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
+        down: i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
+        enter: i.consume_key(egui::Modifiers::NONE, Key::Enter),
+        escape: i.consume_key(egui::Modifiers::NONE, Key::Escape),
+    })
+}
+
+fn finder(ctx: &egui::Context, studio: &mut Studio, keys: FinderKeys) {
     if !studio.finder.open {
+        return;
+    }
+    if keys.escape {
+        studio.finder.open = false;
         return;
     }
     let p = studio.palette;
     let query = studio.finder.query.clone();
-    let mut results: Vec<Found> = found(studio)
-        .into_iter()
-        .filter(|item| matches(&format!("{} {}", item.title, item.kind), &query))
+    let mut cache = std::mem::take(&mut studio.finder.cache);
+    cache.refresh(studio, &query);
+    let lines = cache
+        .results
+        .as_ref()
+        .map(|(_, lines)| lines.as_slice())
+        .unwrap_or_default();
+    let selectable: Vec<usize> = (0..lines.len())
+        .filter(|&at| lines[at].selectable())
         .collect();
-    if !query.is_empty() {
-        let lower = query.to_lowercase();
-        results.sort_by_key(|item| !item.title.to_lowercase().starts_with(&lower));
-    }
-    results.truncate(60);
-    let count = results.len();
-    // Taken before the search field sees them: a focused field would keep Escape for itself.
-    let (up, down, enter, escape) = ctx.input_mut(|i| {
-        (
-            i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
-            i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
-            i.consume_key(egui::Modifiers::NONE, Key::Enter),
-            i.consume_key(egui::Modifiers::NONE, Key::Escape),
-        )
-    });
-    if escape {
-        studio.finder.open = false;
-        return;
-    }
+    let count = selectable.len();
     let selected = &mut studio.finder.selected;
-    if down {
+    if keys.down {
         *selected = (*selected + 1).min(count.saturating_sub(1));
     }
-    if up {
+    if keys.up {
         *selected = selected.saturating_sub(1);
     }
     *selected = (*selected).min(count.saturating_sub(1));
-    let mut chosen = enter
-        .then(|| results.get(*selected).map(|item| item.command.clone()))
-        .flatten();
+    let current = selectable.get(*selected).copied();
+    let command_of = |line: &Line| -> Option<Command> {
+        match line {
+            Line::Item(index) => Some(cache.items[*index].command.clone()),
+            Line::More { group, .. } => group
+                .page()
+                .map(|page| Command::Search(page, query.trim().to_string())),
+            Line::Header { .. } => None,
+        }
+    };
+    let mut chosen = if keys.enter {
+        current.and_then(|at| command_of(&lines[at]))
+    } else {
+        None
+    };
 
     let screen = ctx.content_rect();
     let width = 600.0f32.min(screen.width() - 40.0);
+    let content: f32 = if lines.is_empty() {
+        48.0
+    } else {
+        lines.iter().map(|line| line.height() + 1.0).sum()
+    };
+    // Sized from the lines themselves, so the list grows back after "Nothing matches".
+    let height = content.min((screen.height() * 0.62).min(440.0));
     let modal = egui::Modal::new(egui::Id::new("finder"))
         .backdrop_color(Color32::from_black_alpha(if p.dark { 120 } else { 60 }))
         .frame(
@@ -614,7 +1141,7 @@ fn finder(ctx: &egui::Context, studio: &mut Studio) {
             let field = widgets::search_field(
                 ui,
                 &mut studio.finder.query,
-                "Search tasks, assets, modules and actions",
+                "Search tasks, assets, settings, modules and actions",
                 width,
             );
             field.request_focus();
@@ -622,59 +1149,174 @@ fn finder(ctx: &egui::Context, studio: &mut Studio) {
                 studio.finder.selected = 0;
             }
             ui.add_space(6.0);
-            egui::ScrollArea::vertical()
-                .max_height(380.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    if results.is_empty() {
-                        ui.add_space(12.0);
-                        ui.vertical_centered(|ui| {
-                            widgets::text(ui, "Nothing matches", size::BODY, p.text3);
-                        });
-                        ui.add_space(12.0);
-                    }
-                    for (index, item) in results.iter().enumerate() {
-                        let on = index == studio.finder.selected;
-                        let (rect, response) = widgets::row(ui, 36.0, on);
-                        if on && (up || down) {
-                            ui.scroll_to_rect(rect, None);
+            ui.allocate_ui(vec2(width, height), |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("finder-results")
+                    .max_height(height)
+                    .min_scrolled_height(height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        if lines.is_empty() {
+                            ui.add_space(14.0);
+                            ui.vertical_centered(|ui| {
+                                widgets::text(ui, "Nothing matches", size::BODY, p.text3);
+                            });
+                            return;
                         }
-                        icons::paint(
-                            ui.painter(),
-                            Rect::from_center_size(
-                                pos2(rect.left() + 20.0, rect.center().y),
-                                Vec2::splat(16.0),
-                            ),
-                            item.icon,
-                            if on { p.accent } else { p.text2 },
-                        );
-                        widgets::paint_truncated_centered(
-                            ui.painter(),
-                            pos2(rect.left() + 40.0, rect.center().y),
-                            &item.title,
-                            theme::body(size::BODY),
-                            p.text,
-                            rect.width() - 120.0,
-                        );
-                        ui.painter().text(
-                            pos2(rect.right() - 12.0, rect.center().y),
-                            Align2::RIGHT_CENTER,
-                            item.kind,
-                            theme::body(size::TINY),
-                            p.text3,
-                        );
-                        if response.clicked() {
-                            chosen = Some(item.command.clone());
+                        for (at, line) in lines.iter().enumerate() {
+                            let on = current == Some(at);
+                            let (rect, clicked) = finder_line(ui, &p, &cache, &query, line, on);
+                            if clicked {
+                                chosen = command_of(line);
+                            }
+                            if on && (keys.up || keys.down) {
+                                ui.scroll_to_rect(rect, None);
+                            }
                         }
-                    }
-                });
+                    });
+            });
         });
+    studio.finder.cache = cache;
     if let Some(command) = chosen {
         studio.finder.open = false;
         studio.run(command);
     } else if modal.should_close() {
         studio.finder.open = false;
+    }
+}
+
+/// Draws one line of results: its rect, and whether it was clicked.
+fn finder_line(
+    ui: &mut Ui,
+    p: &theme::Palette,
+    cache: &FinderCache,
+    query: &str,
+    line: &Line,
+    on: bool,
+) -> (Rect, bool) {
+    match line {
+        Line::Header {
+            group,
+            shown,
+            total,
+        } => {
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), line.height()), Sense::hover());
+            let y = rect.bottom() - 9.0;
+            ui.painter().text(
+                pos2(rect.left() + 12.0, y),
+                Align2::LEFT_CENTER,
+                group.title(),
+                theme::strong(size::TINY),
+                p.text3,
+            );
+            let counted = if shown == total {
+                count(*total)
+            } else {
+                format!("{} of {}", count(*shown), count(*total))
+            };
+            ui.painter().text(
+                pos2(rect.right() - 12.0, y),
+                Align2::RIGHT_CENTER,
+                counted,
+                theme::body(size::TINY),
+                p.text3,
+            );
+            (rect, false)
+        }
+        Line::Item(index) => {
+            let item = &cache.items[*index];
+            let (rect, response) = widgets::row(ui, line.height(), on);
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(
+                    pos2(rect.left() + 20.0, rect.center().y),
+                    Vec2::splat(16.0),
+                ),
+                item.icon,
+                if on { p.accent } else { p.text2 },
+            );
+            let right = match item.state {
+                Some(state) => widgets::paint_pill(
+                    ui.painter(),
+                    pos2(rect.right() - 10.0, rect.center().y),
+                    state.label(),
+                    p.state(state),
+                )
+                .left(),
+                None => {
+                    let galley = ui.painter().layout_no_wrap(
+                        item.kind.clone(),
+                        theme::body(size::TINY),
+                        p.text3,
+                    );
+                    let left = rect.right() - 12.0 - galley.size().x;
+                    ui.painter().galley(
+                        pos2(left, rect.center().y - galley.size().y / 2.0),
+                        galley,
+                        p.text3,
+                    );
+                    left
+                }
+            };
+            let max = right - rect.left() - 52.0;
+            let at = pos2(rect.left() + 40.0, rect.center().y);
+            if item.path {
+                widgets::paint_path(
+                    ui.painter(),
+                    at,
+                    &item.title,
+                    theme::body(size::BODY),
+                    p.text,
+                    max,
+                );
+            } else {
+                widgets::paint_truncated_centered(
+                    ui.painter(),
+                    at,
+                    &item.title,
+                    theme::body(size::BODY),
+                    p.text,
+                    max,
+                );
+            }
+            (rect, response.clicked())
+        }
+        Line::More { group, total } => {
+            let (rect, response) = widgets::row(ui, line.height(), on);
+            let Some(page) = group.page() else {
+                return (rect, false);
+            };
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(
+                    pos2(rect.left() + 20.0, rect.center().y),
+                    Vec2::splat(14.0),
+                ),
+                Icon::ChevronRight,
+                p.accent,
+            );
+            let words = if query.trim().is_empty() {
+                format!("Show all {} in {}", count(*total), page.label())
+            } else {
+                format!(
+                    "Show all {} in {} filtered by \u{201c}{}\u{201d}",
+                    count(*total),
+                    page.label(),
+                    query.trim()
+                )
+            };
+            widgets::paint_truncated_centered(
+                ui.painter(),
+                pos2(rect.left() + 40.0, rect.center().y),
+                &words,
+                theme::body(size::SMALL + 0.5),
+                p.accent,
+                rect.width() - 52.0,
+            );
+            (rect, response.clicked())
+        }
     }
 }
 
@@ -809,42 +1451,6 @@ pub fn planned(ui: &mut Ui, planned: &Planned<'_>) -> bool {
     file
 }
 
-/// A page made only of planned parts, under the usual header. Files a task for the part
-/// whose button was clicked.
-pub fn planned_page(
-    ui: &mut Ui,
-    studio: &mut Studio,
-    title: &str,
-    subtitle: &str,
-    parts: &[Planned<'_>],
-) {
-    header(ui, title, subtitle, |_| {});
-    let mut file = None;
-    egui::ScrollArea::vertical()
-        .id_salt(title)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            Frame::new()
-                .inner_margin(Margin {
-                    left: 28,
-                    right: 28,
-                    top: 0,
-                    bottom: 32,
-                })
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 12.0;
-                    for part in parts {
-                        if planned(ui, part) {
-                            file = Some(part.task());
-                        }
-                    }
-                });
-        });
-    if let Some((title, intent)) = file {
-        file_task(studio, &title, &intent);
-    }
-}
-
 /// Files a feature task from a page and says so.
 pub fn file_task(studio: &mut Studio, title: &str, intent: &str) {
     match studio
@@ -869,5 +1475,111 @@ mod tests {
         assert!(matches("#3 Fix the Box", "fix BOX"));
         assert!(!matches("Tasks", "task board"));
         assert!(matches("anything", ""));
+    }
+
+    #[test]
+    fn hyphens_underscores_and_spaces_do_not_matter() {
+        assert!(matches("World/cells/tier-three/0_0", "tier three"));
+        assert!(matches("Build-out of the south block", "buildout"));
+        assert!(matches("data/buildout/south.ron", "build out"));
+        assert!(matches("wind_height_37.wav", "wind height"));
+        assert!(!matches("tier-two", "tier three"));
+    }
+
+    fn item(group: Group, title: &str, task: Option<u64>) -> Found {
+        let mut found = Found::new(group, Icon::Tasks, title.into(), "Task", Command::NewTask);
+        found.task = task;
+        found
+    }
+
+    fn titles(items: &[Found], lines: &[Line]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| match line {
+                Line::Header {
+                    group,
+                    shown,
+                    total,
+                } => format!("[{} {shown}/{total}]", group.title()),
+                Line::Item(index) => items[*index].title.clone(),
+                Line::More { total, .. } => format!("more {total}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn results_come_in_groups_with_counts_and_show_all() {
+        let mut items = vec![
+            Found::new(
+                Group::Actions,
+                Icon::Contrast,
+                "Switch light and dark".into(),
+                "Action",
+                Command::ToggleTheme,
+            )
+            .keywords("theme dark light mode"),
+            Found::new(
+                Group::Actions,
+                Icon::Settings,
+                "Settings".into(),
+                "Go to",
+                Command::Go(Page::Settings),
+            ),
+            item(Group::Modules, "Studio settings", None),
+        ];
+        for id in 0..12 {
+            items.push(item(
+                Group::Tasks,
+                &format!("#{id} Tier-three crane"),
+                Some(id),
+            ));
+        }
+        let lines = search(&items, "theme");
+        assert_eq!(
+            titles(&items, &lines),
+            ["[ACTIONS AND PAGES 1/1]", "Switch light and dark"]
+        );
+        let lines = search(&items, "settings");
+        assert_eq!(
+            titles(&items, &lines)[..2],
+            ["[ACTIONS AND PAGES 1/1]", "Settings"]
+        );
+        let lines = search(&items, "tier three");
+        let shown = titles(&items, &lines);
+        assert_eq!(shown[0], "[TASKS 8/12]");
+        assert_eq!(shown.last().unwrap(), "more 12");
+        assert_eq!(
+            lines.len(),
+            10,
+            "no silent cap: the count and Show all say what is left"
+        );
+    }
+
+    #[test]
+    fn a_task_number_finds_that_task_first() {
+        let items: Vec<Found> = [31, 310, 311, 3]
+            .into_iter()
+            .map(|id| item(Group::Tasks, &format!("#{id} Something"), Some(id)))
+            .collect();
+        let lines = search(&items, "#31");
+        let shown = titles(&items, &lines);
+        assert_eq!(shown[1], "#31 Something");
+        assert!(!shown.contains(&"#3 Something".to_string()));
+    }
+
+    #[test]
+    fn every_page_fits_a_short_window() {
+        // 1024x700 leaves about 440 points between Search and the footer.
+        assert_eq!(place_row(false, 600.0), 34.0);
+        let row = place_row(false, 440.0);
+        assert!(row < 34.0 && places_height(false, row) <= 440.0);
+        assert!(places_height(true, place_row(true, 450.0)) <= 450.0);
+    }
+
+    #[test]
+    fn counts_read_with_commas() {
+        assert_eq!(count(7), "7");
+        assert_eq!(count(1234), "1,234");
+        assert_eq!(count(18_338_000), "18,338,000");
     }
 }
