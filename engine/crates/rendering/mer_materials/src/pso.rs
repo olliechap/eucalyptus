@@ -159,7 +159,7 @@ impl PsoRecord {
     pub fn from_ron(text: &str) -> Result<Self, MaterialError> {
         let entry: EntryText =
             mer_reflect::from_ron(text).map_err(|err| MaterialError::Format(err.to_string()))?;
-        entry.to_record()
+        entry.into_record()
     }
 
     /// A stable id for the pipeline: FNV-1a of its RON text.
@@ -219,7 +219,7 @@ impl PsoManifest {
         Ok(Self {
             records: entries
                 .into_iter()
-                .map(EntryText::to_record)
+                .map(EntryText::into_record)
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -551,6 +551,8 @@ struct EntryText {
     pipeline: PipelineText,
 }
 
+// A short-lived text mirror; boxing the graphics variant would only add noise.
+#[allow(clippy::large_enum_variant)]
 #[derive(Serialize, Deserialize)]
 enum PipelineText {
     Graphics {
@@ -828,7 +830,7 @@ impl EntryText {
         }
     }
 
-    fn to_record(self) -> Result<PsoRecord, MaterialError> {
+    fn into_record(self) -> Result<PsoRecord, MaterialError> {
         if self.format != PSO_FORMAT {
             return Err(MaterialError::Format(format!(
                 "PSO entry {} has format {}; this build reads {PSO_FORMAT}",

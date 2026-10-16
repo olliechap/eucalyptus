@@ -480,9 +480,7 @@ impl<'a> Emitter<'a> {
         if let Some(done) = self.done.get(&id) {
             return done.clone();
         }
-        let Some(node) = self.nodes.get(&id).copied() else {
-            return None;
-        };
+        let node = self.nodes.get(&id).copied()?;
         if !self.visiting.insert(id) {
             self.error(id, None, "is part of a cycle");
             return None;

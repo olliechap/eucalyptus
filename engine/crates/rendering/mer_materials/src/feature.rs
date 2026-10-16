@@ -51,8 +51,10 @@ impl PassClock {
         }
         if let Ok(times) = device.read_timestamps(self.pool, 0, *written) {
             let ns: f64 = times
-                .chunks_exact(2)
-                .map(|pair| (pair[1] - pair[0]).max(0.0))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[begin, end]| (end - begin).max(0.0))
                 .sum();
             self.last_us = (ns / 1000.0).round() as u64;
         }
