@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 
 mod level;
 mod outline;
+mod tools;
 mod view;
 
 use egui::{
@@ -72,6 +73,10 @@ pub struct State {
     serial: u64,
     /// The New level form, while it is open.
     new_level: Option<NewLevel>,
+    /// Where the level view was drawn last frame.
+    pub(crate) view_rect: Option<Rect>,
+    /// A gizmo drag in progress.
+    pub(crate) drag: Option<tools::ToolDrag>,
     /// Where a marquee drag in the viewport started.
     marquee: Option<egui::Pos2>,
     /// The selected actor the outliner last scrolled to.
@@ -1512,6 +1517,70 @@ mod tests {
         );
         let level = studio.world.level.as_ref().expect("open");
         assert_eq!(level.doc.snapshot().hash, before);
+        // A gizmo drag along X moves Box A along X only, and Ctrl Z takes the whole drag back.
+        studio.world.level.as_mut().expect("open").tool = Tool::Move;
+        frame(&ctx, &mut studio, Vec::new());
+        let rect = studio.world.view_rect.expect("the view was drawn");
+        let level = studio.world.level.as_ref().expect("open");
+        let start = level.doc.world_xform(box_a).position;
+        let camera = level.camera;
+        let view = mer_editor_world::gizmo::View {
+            camera: &camera,
+            size: [f64::from(rect.width()), f64::from(rect.height())],
+        };
+        let gizmo = mer_editor_world::gizmo::Gizmo::new(
+            mer_editor_world::gizmo::GizmoMode::Translate,
+            &level.doc.world_xform(box_a),
+            false,
+        );
+        let len = gizmo.length(&view);
+        let [x, y, _] = camera
+            .project(
+                start + mer_editor_world::Vec3d::X * len * 0.75,
+                view.size[0],
+                view.size[1],
+            )
+            .expect("in view");
+        let grab = rect.min + vec2(x as f32, y as f32);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: grab,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut studio, vec![egui::Event::PointerMoved(grab)]);
+        frame(&ctx, &mut studio, vec![button(true)]);
+        for step in 1..=4 {
+            let to = grab + vec2(12.0 * step as f32, 0.0);
+            frame(&ctx, &mut studio, vec![egui::Event::PointerMoved(to)]);
+        }
+        let to = grab + vec2(48.0, 0.0);
+        frame(
+            &ctx,
+            &mut studio,
+            vec![egui::Event::PointerButton {
+                pos: to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        frame(&ctx, &mut studio, Vec::new());
+        let level = studio.world.level.as_ref().expect("open");
+        let moved = level.doc.world_xform(box_a).position;
+        assert!(moved.x != start.x, "the drag moved Box A: {moved:?}");
+        assert_eq!((moved.y, moved.z), (start.y, start.z), "along X only");
+        frame(
+            &ctx,
+            &mut studio,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        let level = studio.world.level.as_ref().expect("open");
+        assert_eq!(
+            level.doc.snapshot().hash,
+            before,
+            "one Ctrl Z undoes the whole drag"
+        );
         // The settings document is the focus again away from World.
         studio.page = crate::studio::Page::Settings;
         frame(&ctx, &mut studio, Vec::new());

@@ -180,11 +180,13 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     let ctx = ui.ctx().clone();
     let device = studio.world.device.clone();
     let settings = level::settings(studio);
-    let selected: BTreeSet<u64> = level::selected(studio).into_iter().collect();
+    let order = level::selected(studio);
+    let selected: BTreeSet<u64> = order.iter().copied().collect();
     let Some(level) = studio.world.level.as_mut() else {
         return;
     };
     let response = ui.allocate_rect(area, Sense::click_and_drag());
+    studio.world.view_rect = Some(area);
     let size = [
         (area.width().max(16.0)) as u32,
         (area.height().max(16.0)) as u32,
@@ -197,13 +199,27 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         &selected,
         &mut studio.world.nav,
     );
-    let picked = pointer_selection(
+    let tool = super::tools::run(
         ui,
         &response,
         level,
-        &mut studio.world.marquee,
-        studio.world.nav,
+        &mut studio.world.drag,
+        &settings,
+        &order,
+        studio.world.nav != Nav::Idle,
     );
+    let picked = if tool.consumed {
+        studio.world.marquee = None;
+        None
+    } else {
+        pointer_selection(
+            ui,
+            &response,
+            level,
+            &mut studio.world.marquee,
+            studio.world.nav,
+        )
+    };
     level.render(&ctx, device.as_ref(), size);
     let painter = ui.painter_at(area);
     painter.rect_filled(area, 10, Color32::from_rgb(24, 26, 30));
@@ -252,7 +268,26 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             grid: true,
         },
     );
+    let mut drawn = drawn;
+    if let Some(gizmo) = tool.gizmo {
+        let view = mer_editor_world::gizmo::View {
+            camera: &level.camera,
+            size: [f64::from(area.width()), f64::from(area.height())],
+        };
+        gizmo.draw(&view, tool.hot, &mut drawn);
+    }
     paint_overlay(&painter, area, &drawn);
+    if let (Some(text), Some(at)) = (
+        &tool.readout,
+        response
+            .hover_pos()
+            .or(ui.input(|i| i.pointer.latest_pos())),
+    ) {
+        let galley = painter.layout_no_wrap(text.clone(), theme::body(size::SMALL), Color32::WHITE);
+        let rect = Rect::from_min_size(at + vec2(16.0, 14.0), galley.size() + vec2(12.0, 6.0));
+        painter.rect_filled(rect, 4, Color32::from_black_alpha(190));
+        painter.galley(rect.min + vec2(6.0, 3.0), galley, Color32::WHITE);
+    }
     if let (Some(start), Some(now)) = (
         studio.world.marquee,
         response
@@ -269,6 +304,9 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         );
     }
     status(&painter, area, level, &settings);
+    if level.tool != Tool::Select {
+        tool_options(ui, area, level, &settings);
+    }
     if let Some(error) = &level.error {
         painter.text(
             area.center_top() + vec2(0.0, 16.0),
@@ -277,6 +315,9 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             theme::body(size::SMALL),
             p.danger,
         );
+    }
+    if let Some(commit) = tool.commit {
+        super::apply(studio, Some(&ctx), commit);
     }
     if let Some(picked) = picked {
         let (command, guids) = match picked {
@@ -543,7 +584,8 @@ fn empty(ui: &mut Ui, studio: &mut Studio) {
 /// Delete removes; Ctrl D duplicates; Ctrl C and Ctrl V copy and paste; the arrow keys nudge
 /// (Page Up and Page Down for up and down); Escape clears the selection.
 pub fn shortcuts(ctx: &egui::Context, studio: &mut Studio) {
-    if ctx.egui_wants_keyboard_input() || studio.finder.open {
+    // A gizmo drag has the keyboard for typed numbers and Escape.
+    if ctx.egui_wants_keyboard_input() || studio.finder.open || studio.world.drag.is_some() {
         return;
     }
     let save = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::S);
@@ -694,4 +736,61 @@ fn nudge_axes(camera: &mer_editor_world::Camera, dir: Vec3d) -> Vec3d {
     let right = nearest(camera.right());
     let forward = nearest(camera.forward());
     right * dir.x - forward * dir.z + Vec3d::Y * dir.y
+}
+
+/// The gizmo's switches over the top of the view: axes, snapping, surface snap and alignment.
+fn tool_options(
+    ui: &mut Ui,
+    area: Rect,
+    level: &mut Level,
+    settings: &mer_editor_world::WorldEditorSettings,
+) {
+    let bar = Rect::from_min_size(area.min + vec2(8.0, 8.0), vec2(area.width() - 16.0, 28.0));
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(bar)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let ui = &mut child;
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let snap = super::tools::snap(level, settings);
+    let axes = if level.local {
+        "Local axes"
+    } else {
+        "World axes"
+    };
+    if widgets::chip(ui, axes, level.local)
+        .on_hover_text("Move and rotate along the actor's own axes or the world's. Scale always uses the actor's own.")
+        .clicked()
+    {
+        level.local = !level.local;
+    }
+    let steps = match level.tool {
+        Tool::Rotate => format!("Snap {}°", snap.angle_deg),
+        Tool::Scale => format!("Snap ×{}", snap.scale_step),
+        _ => format!("Snap {}", settings.units.format(snap.grid_m)),
+    };
+    if widgets::chip(ui, &steps, level.snapping)
+        .on_hover_text("Grid, angle and scale steps come from the world editor settings. Hold Ctrl while dragging to invert.")
+        .clicked()
+    {
+        level.snapping = !level.snapping;
+    }
+    if level.tool == Tool::Move {
+        if widgets::chip(ui, "Surface", snap.surface)
+            .on_hover_text("Dragging the centre handle rests the selection on what is under the pointer, through the physics query world")
+            .clicked()
+        {
+            level.surface = Some(!snap.surface);
+        }
+        ui.add_enabled_ui(snap.surface, |ui| {
+            if widgets::chip(ui, "Align to normal", snap.align_to_normal)
+                .on_hover_text("Turns the selection so its up follows the surface")
+                .on_disabled_hover_text("Turn on Surface first")
+                .clicked()
+            {
+                level.align = Some(!snap.align_to_normal);
+            }
+        });
+    }
 }

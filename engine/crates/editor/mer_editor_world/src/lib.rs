@@ -13,6 +13,7 @@ pub mod component;
 pub mod document;
 pub mod edit;
 pub mod error;
+pub mod gizmo;
 mod legacy;
 pub mod math;
 pub mod meshes;

@@ -64,6 +64,11 @@ pub struct Level {
     pub open_prefab: Option<u64>,
     /// Gizmo in the actor's own axes rather than the world's.
     pub local: bool,
+    /// Grid, angle and scale snapping (Ctrl inverts it while dragging).
+    pub snapping: bool,
+    /// Surface snap and align to normal, switched here; `None` follows the setting.
+    pub surface: Option<bool>,
+    pub align: Option<bool>,
     pub gpu: Gpu,
     pub frame: Option<Frame>,
     pub texture: Option<TextureHandle>,
@@ -91,6 +96,9 @@ impl Level {
             tool: Tool::Select,
             open_prefab: None,
             local: false,
+            snapping: true,
+            surface: None,
+            align: None,
             gpu: Gpu::None,
             frame: None,
             texture: None,
@@ -212,19 +220,24 @@ impl Level {
             .as_ref()
             .is_none_or(|p| p.generation != self.doc.generation() || !skip.is_empty());
         if stale {
-            let mesh_bounds = match &self.gpu {
-                Gpu::Ready(v) => v.mesh_bounds(),
-                _ => Default::default(),
-            };
-            let options = QueryOptions {
-                skip: skip.clone(),
-                origin: Some(self.camera.pivot()),
-                mesh_bounds,
-                colliders_only: false,
-            };
-            self.physics = LevelPhysics::build(&self.doc, &options).ok();
+            self.physics = self.query_world(skip);
         }
         self.physics.as_ref()
+    }
+
+    /// A query world for the level as it is now, without `skip`.
+    pub fn query_world(&self, skip: &BTreeSet<u64>) -> Option<LevelPhysics> {
+        let mesh_bounds = match &self.gpu {
+            Gpu::Ready(v) => v.mesh_bounds(),
+            _ => Default::default(),
+        };
+        let options = QueryOptions {
+            skip: skip.clone(),
+            origin: Some(self.camera.pivot()),
+            mesh_bounds,
+            colliders_only: false,
+        };
+        LevelPhysics::build(&self.doc, &options).ok()
     }
 
     /// Draws the level if anything changed since the last frame, and puts it in `texture`.
