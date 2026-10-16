@@ -2666,4 +2666,34 @@ mod tests {
             "the previous history keeps its contents"
         );
     }
+
+    #[test]
+    fn drawing_over_an_srgb_target_needs_no_barrier_or_storage_usage() {
+        // A second pass drawing over an sRGB target must not ask for storage usage, which sRGB
+        // formats do not allow.
+        let mut graph = RenderGraph::new();
+        let target = graph.create_texture(
+            "albedo",
+            GraphTextureDesc::new(16, 16, Format::Rgba8UnormSrgb),
+        );
+        graph.export_texture(target, TextureState::ShaderRead);
+        for (name, load) in [("clear", LoadOp::Clear([0.0; 4])), ("over", LoadOp::Load)] {
+            graph.add_pass(
+                name,
+                InsertionPoint::VisibilityBuffer,
+                PassKind::Raster,
+                move |pb| {
+                    let t = pb.texture("albedo").unwrap();
+                    pb.color_target(0, t, load, StoreOp::Store);
+                    noop()
+                },
+            );
+        }
+        let compiled = graph.compile(&options()).unwrap();
+        assert_eq!(compiled.execution_order(), vec!["clear", "over"]);
+        let albedo = &compiled.resources()[0];
+        assert!(albedo.texture_usage.contains(TextureUsage::COLOR_TARGET));
+        assert!(!albedo.texture_usage.contains(TextureUsage::STORAGE));
+        assert!(compiled.barriers_for("over").is_empty());
+    }
 }

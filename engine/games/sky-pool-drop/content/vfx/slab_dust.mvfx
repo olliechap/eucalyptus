@@ -1,0 +1,28 @@
+// Dust off the slab (docs/06-feel.md: "a dull thud, a hard short rumble, dust"): a low cloud
+// that rolls out and settles. Colours are a share of what reads as white; the client scales them
+// by each round's exposure, because particles are unlit.
+(
+    version: 1,
+    name: "slab_dust",
+    category: Impacts,
+    determinism: Cosmetic,
+    bounds_m: 5.0,
+    emitters: [
+        (
+            name: "cloud",
+            max_particles: 512,
+            modules: [
+                SpawnBurst(at_s: 0.0, count: 180),
+                Lifetime(min_s: 1.0, max_s: 2.0),
+                ShapeSphere(radius_m: 0.3),
+                VelocityCone(direction: (0.0, 1.0, 0.0), angle_deg: 80.0, min_mps: 1.0, max_mps: 3.2),
+                InitSize(min_m: 0.25, max_m: 0.5),
+                Gravity(acceleration: (0.0, -0.6, 0.0)),
+                Drag(per_second: 1.8),
+                ColorOverLife(keys: [(0.0, (0.62, 0.58, 0.52, 0.55)), (1.0, (0.62, 0.58, 0.52, 0.0))]),
+                SizeOverLife(keys: [(0.0, 0.5), (1.0, 2.2)]),
+                Sprite(blend: Alpha, soft_m: 0.4),
+            ],
+        ),
+    ],
+)

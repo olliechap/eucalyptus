@@ -1,0 +1,6 @@
+These sounds come from OpenGameArt.org entries whose only listed licence is CC0 (Creative Commons Zero 1.0,
+https://creativecommons.org/publicdomain/zero/1.0/). The licence is stated in each page's 'License(s)' field (checked 2026-10-16).
+
+- wind-whoosh-loop by SketchMan3
+  page: https://opengameart.org/content/wind-whoosh-loop
+  files: https://opengameart.org/sites/default/files/wind%20woosh%20loop.ogg

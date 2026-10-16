@@ -82,6 +82,10 @@ pub struct MovementParams {
     pub ladder_snap_time: f32,
     /// Distance below the ladder top at which climbing up steps off onto the top.
     pub ladder_exit_margin: f32,
+    /// Stamina used per second while moving on a ladder. 0, the default, makes ladders free.
+    pub ladder_drain_moving: f32,
+    /// Stamina used per second while holding still on a ladder.
+    pub ladder_drain_idle: f32,
     // Surface tags on `mer_physics` colliders.
     pub climbable_tag: u32,
     pub ladder_tag: u32,
@@ -132,6 +136,8 @@ impl Default for MovementParams {
             ladder_speed: 2.0,
             ladder_snap_time: 0.15,
             ladder_exit_margin: 0.3,
+            ladder_drain_moving: 0.0,
+            ladder_drain_idle: 0.0,
             climbable_tag: 1,
             ladder_tag: 2,
         }

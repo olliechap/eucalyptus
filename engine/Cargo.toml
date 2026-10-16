@@ -49,6 +49,7 @@ members = [
     "crates/editor/mer_editor_graph",
     "crates/editor/mer_editor_graph_domains",
     "games/two-up",
+    "games/sky-pool-drop",
 ]
 
 [workspace.package]
