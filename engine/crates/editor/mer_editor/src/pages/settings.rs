@@ -82,8 +82,6 @@ pub struct State {
     filter: String,
     /// A quality preset shown instead of the saved one. Nothing is saved.
     preview: Option<Tier>,
-    /// The game whose values are shown; the first game when unset.
-    game: Option<String>,
     scope: Option<Scope>,
 }
 
@@ -109,6 +107,7 @@ enum Action {
     Scope(Option<Scope>),
     Run(Command),
     FileTask(String),
+    Name(String),
 }
 
 /// The values the page shows this frame: the chosen game's saved values, the studio's
@@ -127,12 +126,7 @@ impl View {
     fn new(studio: &Studio) -> Self {
         let project = &studio.project;
         let catalogue = &project.settings;
-        let game = studio
-            .settings_page
-            .game
-            .clone()
-            .filter(|game| project.games.contains(game))
-            .or_else(|| project.games.first().cloned());
+        let game = studio.game().map(str::to_string);
         let mut saved = project.saved_values(game.as_deref());
         let prefs = studio_values(&studio.settings);
         for (key, value) in prefs.iter() {
@@ -429,9 +423,10 @@ fn apply(ctx: &egui::Context, studio: &mut Studio, view: &View, actions: Vec<Act
                 studio.settings_page.selected = if again { None } else { Some(key) };
             }
             Action::Preview(tier) => studio.settings_page.preview = tier,
-            Action::Game(game) => studio.settings_page.game = Some(game),
+            Action::Game(game) => studio.run(Command::SetGame(game)),
             Action::Scope(scope) => studio.settings_page.scope = scope,
             Action::Run(command) => studio.run(command),
+            Action::Name(name) => studio.change_settings(ctx, |prefs| prefs.name = name),
             Action::FileTask(key) => {
                 if let Some(setting) = studio.project.settings.setting(&key) {
                     let module = studio
@@ -723,13 +718,15 @@ fn studio_place(ui: &mut Ui, studio: &Studio, view: &View, actions: &mut Vec<Act
     widgets::text(
         ui,
         &format!(
-            "Your own preferences, kept in {} and not shared. Settings the studio does not read yet are greyed out.",
-            Settings::FILE
+            "Your own preferences, kept in {} for every project and not shared. Settings the studio does not read yet are greyed out.",
+            Settings::location()
         ),
         size::SMALL + 0.5,
         p.text2,
     );
     ui.add_space(10.0);
+    you(ui, studio, actions);
+    ui.add_space(12.0);
     let mut modules = modules_in_order(studio);
     // The shell's own preferences first: theme and size.
     modules.sort_by_key(|module| module.module != "editor-shell");
@@ -750,6 +747,52 @@ fn studio_place(ui: &mut Ui, studio: &Studio, view: &View, actions: &mut Vec<Act
     later(ui);
     ui.add_space(12.0);
     about(ui, studio, actions);
+}
+
+/// The person at the studio: their name, and the roles `agents/people.ron` gives them.
+fn you(ui: &mut Ui, studio: &Studio, actions: &mut Vec<Action>) {
+    let p = studio.palette;
+    widgets::card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        widgets::strong(ui, "You", size::BODY);
+        ui.add_space(2.0);
+        widgets::text(
+            ui,
+            "Tasks you file and changes you approve carry this name. Without one they say studio, and work that needs a named person cannot be approved.",
+            size::SMALL,
+            p.text2,
+        );
+        ui.add_space(8.0);
+        let mut name = studio.settings.name.clone();
+        ui.horizontal(|ui| {
+            widgets::text(ui, "Name", size::SMALL + 0.5, p.text2);
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut name)
+                    .hint_text("Your name")
+                    .desired_width(220.0),
+            );
+            if field.lost_focus() && name.trim() != studio.settings.name {
+                actions.push(Action::Name(name.trim().to_string()));
+            }
+        });
+        ui.add_space(6.0);
+        let people = &studio.project.people;
+        let roles = people.roles_of(&studio.settings.name);
+        let line = if studio.settings.name.trim().is_empty() {
+            "No name yet.".to_string()
+        } else if roles.is_empty() {
+            format!(
+                "No roles. Roles come from {} in the project.",
+                crate::people::People::ROLES
+            )
+        } else {
+            format!("Roles: {}", roles.join(", "))
+        };
+        widgets::text(ui, &line, size::SMALL, p.text3);
+        for problem in &people.problems {
+            widgets::text(ui, problem, size::SMALL, p.danger);
+        }
+    });
 }
 
 fn player_place(ui: &mut Ui, studio: &Studio, view: &View, actions: &mut Vec<Action>) {
@@ -1365,7 +1408,7 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
             }
             widgets::fact(ui, "Key", &key);
             let kept = match setting.scope {
-                Scope::Studio => Settings::FILE.to_string(),
+                Scope::Studio => Settings::location(),
                 Scope::Session => "Never saved".to_string(),
                 scope => config_dir(scope, view.game.as_deref()).map_or_else(
                     || "In each game's config folder".to_string(),

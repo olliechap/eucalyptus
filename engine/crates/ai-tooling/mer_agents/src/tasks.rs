@@ -139,17 +139,281 @@ pub struct Task {
     pub created_by: String,
     pub created_ms: u64,
     pub updated_ms: u64,
+    /// Where the task sits in the plan and who decides on it. Written into the task file
+    /// beside the fields above.
+    #[serde(flatten)]
+    pub meta: TaskMeta,
+    /// Results that back the work up: gates, tests, goldens, soak nights.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<Check>,
+    /// A person's accept or reject on single files of the change, such as one sprite of many.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<FileDecision>,
+    /// Harness runs on the task, newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<TaskRun>,
     #[serde(default)]
     pub notes: Vec<TaskNote>,
 }
 
+impl Task {
+    /// The decision a person made on `path`, when there is one.
+    pub fn decision(&self, path: &str) -> Option<&FileDecision> {
+        self.decisions.iter().find(|decision| decision.path == path)
+    }
+
+    /// The person who marked the task done, from its history.
+    pub fn approved_by(&self) -> Option<&str> {
+        self.notes
+            .iter()
+            .rev()
+            .find(|note| note.state == Some(TaskState::Done))
+            .map(|note| note.author.as_str())
+    }
+
+    /// True when the last state change sent the task back from review.
+    pub fn changes_requested(&self) -> bool {
+        let mut moves = self.notes.iter().filter_map(|note| note.state);
+        let last = moves.next_back();
+        let before = moves.next_back();
+        last == Some(TaskState::Todo) && before == Some(TaskState::Review)
+            || last == Some(TaskState::InProgress) && before == Some(TaskState::Review)
+    }
+}
+
+/// How much a person must look at a change before it merges: agent-orchestration's `RiskClass`.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Risk {
+    /// Gates pass, it merges; sampled spot checks.
+    #[default]
+    Autonomous,
+    /// A person reviews it before it merges.
+    ReviewRequired,
+    /// A named person approves it: protected areas, security, live changes.
+    HumanRequired,
+}
+
+impl Risk {
+    pub const ALL: [Risk; 3] = [Risk::Autonomous, Risk::ReviewRequired, Risk::HumanRequired];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Risk::Autonomous => "autonomous",
+            Risk::ReviewRequired => "review_required",
+            Risk::HumanRequired => "human_required",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Risk::Autonomous => "Low risk",
+            Risk::ReviewRequired => "Needs review",
+            Risk::HumanRequired => "Needs a named person",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|risk| risk.as_str() == name)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Risk::Autonomous
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    Low,
+    #[default]
+    Normal,
+    High,
+    Urgent,
+}
+
+impl Priority {
+    pub const ALL: [Priority; 4] = [
+        Priority::Low,
+        Priority::Normal,
+        Priority::High,
+        Priority::Urgent,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Priority::Low => "low",
+            Priority::Normal => "normal",
+            Priority::High => "high",
+            Priority::Urgent => "urgent",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Priority::Low => "Low",
+            Priority::Normal => "Normal",
+            Priority::High => "High",
+            Priority::Urgent => "Urgent",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|priority| priority.as_str() == name)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Priority::Normal
+    }
+}
+
+/// Where a task sits in the plan, and who works on and decides it. Every field is optional,
+/// and an empty one is left out of the file. The names follow agent-orchestration's `Task`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskMeta {
+    /// The game under `engine/games/` the task is for, such as `two-up`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub game: String,
+    /// The roadmap milestone, such as `P1 M2`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub milestone: String,
+    /// A place in the world: a region, district, cell or level.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub area: String,
+    /// A place in the story: a chapter or mission.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub chapter: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    #[serde(skip_serializing_if = "Priority::is_default")]
+    pub priority: Priority,
+    #[serde(skip_serializing_if = "Risk::is_default")]
+    pub risk: Risk,
+    /// Where the task came from: a person, a roadmap milestone, a telemetry alert, a finding.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub origin: String,
+    /// Who works on it: a person's name or a harness id.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub assignee: String,
+    /// Who may approve it: role names from `agents/people.ron`, or people's names. Empty means
+    /// any person.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub approvers: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<u64>,
+    /// Spec sections the work answers to: `docs/game-engine/modules/core/kernel.md#ticks`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub spec_refs: Vec<String>,
+    /// Files the work changes or may change, relative to the project root. Globs allowed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub write_set: Vec<String>,
+    /// Replays, captures, reports and links that go with the task.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+/// How a check ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckOutcome {
+    Pass,
+    Fail,
+    #[default]
+    Pending,
+    Skipped,
+}
+
+impl CheckOutcome {
+    pub const ALL: [CheckOutcome; 4] = [
+        CheckOutcome::Pass,
+        CheckOutcome::Fail,
+        CheckOutcome::Pending,
+        CheckOutcome::Skipped,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CheckOutcome::Pass => "pass",
+            CheckOutcome::Fail => "fail",
+            CheckOutcome::Pending => "pending",
+            CheckOutcome::Skipped => "skipped",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|outcome| outcome.as_str() == name)
+    }
+}
+
+/// One result that backs a task up: a verification gate, a test run, a golden, a soak night.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Check {
+    /// Unique on the task; a check with the same name replaces the old one.
+    pub name: String,
+    pub outcome: CheckOutcome,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// A report, log or capture: a path relative to the project root, or a URL.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub link: String,
+    pub at_ms: u64,
+    /// Who reported it, such as `claude-code` or `mer_verify`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub by: String,
+}
+
+/// A person's decision on one file of a task's change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileDecision {
+    pub path: String,
+    pub accepted: bool,
+    pub by: String,
+    pub at_ms: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// One harness run on a task: agent-orchestration's `HarnessRun` without workspaces.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskRun {
+    /// The harness id, such as `claude-code`.
+    pub harness: String,
+    pub started_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<u64>,
+    /// How it ended: `submitted`, `abandoned` or `stopped`, with a reason when there is one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub outcome: String,
+}
+
 /// A change to a task. Every field is optional; a state change and a note may go together.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TaskChange {
     pub state: Option<TaskState>,
     pub note: Option<String>,
     pub title: Option<String>,
     pub intent: Option<String>,
+    pub kind: Option<TaskKind>,
+    /// Fields of [`TaskMeta`] to set, by their JSON names. A `null` or empty value clears one.
+    pub meta: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Checks to add; one with the name of an existing check replaces it.
+    pub checks: Vec<Check>,
+    /// File decisions to record; one for a path already decided replaces it.
+    pub decisions: Vec<FileDecision>,
+    /// A run to start, or to update when the newest run has the same harness and start.
+    pub run: Option<TaskRun>,
 }
 
 /// Tasks on disk: one JSON file per task in `<project>/.eucalyptus/tasks/<id>.json`.
@@ -228,8 +492,27 @@ impl TaskStore {
             created_by: author.to_string(),
             created_ms: now,
             updated_ms: now,
+            meta: TaskMeta::default(),
+            checks: Vec::new(),
+            decisions: Vec::new(),
+            runs: Vec::new(),
             notes: Vec::new(),
         };
+        self.write(&task)?;
+        Ok(task)
+    }
+
+    /// Files a task with its plan fields set.
+    pub fn create_with(
+        &self,
+        title: &str,
+        intent: &str,
+        kind: TaskKind,
+        author: &str,
+        meta: TaskMeta,
+    ) -> io::Result<Task> {
+        let mut task = self.create(title, intent, kind, author)?;
+        task.meta = meta;
         self.write(&task)?;
         Ok(task)
     }
@@ -245,6 +528,36 @@ impl TaskStore {
         }
         if let Some(intent) = change.intent {
             task.intent = intent.trim().to_string();
+        }
+        if let Some(kind) = change.kind {
+            task.kind = kind;
+        }
+        if let Some(fields) = change.meta {
+            task.meta = merge_meta(&task.meta, fields)?;
+        }
+        for mut check in change.checks {
+            if check.at_ms == 0 {
+                check.at_ms = now;
+            }
+            if check.by.is_empty() {
+                check.by = author.to_string();
+            }
+            task.checks.retain(|old| old.name != check.name);
+            task.checks.push(check);
+        }
+        for mut decision in change.decisions {
+            decision.at_ms = now;
+            decision.by = author.to_string();
+            task.decisions.retain(|old| old.path != decision.path);
+            task.decisions.push(decision);
+        }
+        if let Some(run) = change.run {
+            match task.runs.last_mut() {
+                Some(last) if last.harness == run.harness && last.started_ms == run.started_ms => {
+                    *last = run
+                }
+                _ => task.runs.push(run),
+            }
         }
         let state = change.state.filter(|state| *state != task.state);
         let text = change
@@ -304,7 +617,26 @@ impl TaskStore {
     }
 }
 
-fn unix_ms() -> u64 {
+/// Sets the named fields of `meta`. A `null` value clears a field back to its default.
+fn merge_meta(
+    meta: &TaskMeta,
+    fields: serde_json::Map<String, serde_json::Value>,
+) -> io::Result<TaskMeta> {
+    let mut value = serde_json::to_value(meta).map_err(io::Error::other)?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| io::Error::other("task fields are not an object"))?;
+    for (key, field) in fields {
+        if field.is_null() {
+            object.remove(&key);
+        } else {
+            object.insert(key, field);
+        }
+    }
+    serde_json::from_value(value).map_err(|err| io::Error::new(ErrorKind::InvalidInput, err))
+}
+
+pub(crate) fn unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|since| since.as_millis() as u64)
@@ -365,6 +697,105 @@ mod tests {
         let tasks = store.list().unwrap();
         assert_eq!(tasks.len(), 2);
         assert_eq!(tasks[0], store.get(1).unwrap().unwrap());
+        fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn plan_fields_checks_and_decisions_merge_into_the_file() {
+        let store = store("meta");
+        let task = store
+            .create_with(
+                "Ring sprites",
+                "",
+                TaskKind::Content,
+                "Ollie",
+                TaskMeta {
+                    milestone: "P1 M2".into(),
+                    approvers: vec!["art-lead".into()],
+                    ..TaskMeta::default()
+                },
+            )
+            .unwrap();
+        let mut fields = serde_json::Map::new();
+        fields.insert("area".into(), "ring".into());
+        fields.insert("milestone".into(), serde_json::Value::Null);
+        fields.insert("risk".into(), "human_required".into());
+        let change = TaskChange {
+            meta: Some(fields),
+            checks: vec![Check {
+                name: "goldens".into(),
+                outcome: CheckOutcome::Fail,
+                ..Check::default()
+            }],
+            decisions: vec![FileDecision {
+                path: "art/coin.png".into(),
+                accepted: false,
+                note: "Too dark".into(),
+                ..FileDecision::default()
+            }],
+            ..TaskChange::default()
+        };
+        let changed = store.apply(task.id, "Ollie", change).unwrap().unwrap();
+        assert_eq!(changed.meta.area, "ring");
+        assert_eq!(changed.meta.milestone, "", "null clears a field");
+        assert_eq!(changed.meta.risk, Risk::HumanRequired);
+        assert_eq!(changed.meta.approvers, ["art-lead"]);
+        assert_eq!(changed.checks[0].by, "Ollie");
+        assert_eq!(changed.decision("art/coin.png").unwrap().by, "Ollie");
+        let again = TaskChange {
+            checks: vec![Check {
+                name: "goldens".into(),
+                outcome: CheckOutcome::Pass,
+                ..Check::default()
+            }],
+            ..TaskChange::default()
+        };
+        let changed = store.apply(task.id, "ci", again).unwrap().unwrap();
+        assert_eq!(changed.checks.len(), 1, "same name replaces");
+        assert_eq!(changed.checks[0].outcome, CheckOutcome::Pass);
+        let text = fs::read_to_string(store.dir().join(format!("{}.json", task.id))).unwrap();
+        assert!(
+            text.contains("\"area\": \"ring\""),
+            "fields sit beside the others"
+        );
+        assert!(!text.contains("\"labels\""), "empty fields are left out");
+        let mut bad = serde_json::Map::new();
+        bad.insert("risk".into(), "whenever".into());
+        let refused = store.apply(
+            task.id,
+            "x",
+            TaskChange {
+                meta: Some(bad),
+                ..TaskChange::default()
+            },
+        );
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::InvalidInput);
+        fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn a_task_sent_back_from_review_says_so() {
+        let store = store("back");
+        let task = store.create("Coin", "", TaskKind::Feature, "a").unwrap();
+        let moved = |state| {
+            store
+                .apply(
+                    task.id,
+                    "a",
+                    TaskChange {
+                        state: Some(state),
+                        ..TaskChange::default()
+                    },
+                )
+                .unwrap()
+                .unwrap()
+        };
+        moved(TaskState::InProgress);
+        assert!(!moved(TaskState::Review).changes_requested());
+        assert!(moved(TaskState::Todo).changes_requested());
+        assert!(!moved(TaskState::InProgress).changes_requested());
+        let done = moved(TaskState::Review);
+        assert_eq!(done.approved_by(), None);
         fs::remove_dir_all(store.dir()).unwrap();
     }
 

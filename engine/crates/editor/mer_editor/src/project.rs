@@ -9,7 +9,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use mer_agent_surface::{AuditEntry, AuditLog, CallContext, Grants, Registry, ToolDesc};
 use mer_agents::{
-    Harness, Task, TaskChange, TaskKind, TaskState, TaskStore, HARNESSES, SERVER_NAME,
+    Harness, Task, TaskChange, TaskKind, TaskMeta, TaskRun, TaskState, TaskStore, HARNESSES,
+    SERVER_NAME,
 };
 use mer_asset_pipeline::{find_assets, AssetKind};
 use mer_knowledge::settings::{config_dir, load_catalogue, load_values};
@@ -17,9 +18,11 @@ use mer_knowledge::{load_modules, ModuleSpec};
 use mer_reflect::settings::{Catalogue, Problem, Scope, SettingValue, Values};
 
 use crate::git::{self, Changes};
+use crate::people::People;
 
-/// How many audit lines the activity views keep.
-const ACTIVITY: usize = 300;
+/// How many audit lines the activity views keep at first; [`Project::load_older_activity`]
+/// reads further back.
+pub const ACTIVITY: usize = 300;
 
 /// Starts the message of a problem with a saved values file, so a reload can replace them.
 const VALUE_PROBLEM: &str = "Saved values:";
@@ -73,9 +76,16 @@ pub struct Project {
     pub name: String,
     /// Game plugin crates under `engine/games/`.
     pub games: Vec<String>,
+    /// By id.
     pub tasks: Vec<Task>,
     /// Newest last.
     pub activity: Vec<AuditEntry>,
+    /// Lines in the whole audit history, across its rolled segments.
+    pub activity_total: usize,
+    /// The person at the studio; empty until they give a name in Settings.
+    pub person: String,
+    /// Roles and protected areas from `agents/`.
+    pub people: People,
     pub modules: Vec<ModuleSpec>,
     /// Every module's declared settings, from the `.settings.ron` files beside the specs.
     pub settings: Catalogue,
@@ -96,9 +106,15 @@ pub struct Project {
     store: TaskStore,
     audit: AuditLog,
     registry: Option<Registry>,
-    tasks_stamp: Option<SystemTime>,
+    /// Each task file's time, to reread only the files that changed.
+    task_stamps: BTreeMap<u64, SystemTime>,
+    pending_tasks: Option<Receiver<TaskScan>>,
     values_stamp: Vec<(PathBuf, SystemTime)>,
     audit_stamp: Option<(u64, SystemTime)>,
+    /// How many audit lines the activity views hold now.
+    activity_keep: usize,
+    pending_activity: Option<Receiver<(Vec<AuditEntry>, usize)>>,
+    people_stamp: Vec<Option<SystemTime>>,
     pending_assets: Option<Receiver<Vec<Asset>>>,
     pending_changes: Option<Receiver<Changes>>,
     last_poll: Instant,
@@ -126,6 +142,9 @@ impl Project {
             name,
             tasks: Vec::new(),
             activity: Vec::new(),
+            activity_total: 0,
+            person: String::new(),
+            people: People::load(&root),
             modules: Vec::new(),
             settings: Catalogue::default(),
             settings_problems: Vec::new(),
@@ -138,9 +157,13 @@ impl Project {
             server_built: false,
             generation: 0,
             registry,
-            tasks_stamp: None,
+            task_stamps: BTreeMap::new(),
+            pending_tasks: None,
             values_stamp: Vec::new(),
             audit_stamp: None,
+            activity_keep: ACTIVITY,
+            pending_activity: None,
+            people_stamp: Vec::new(),
             pending_assets: None,
             pending_changes: None,
             last_poll: long_ago,
@@ -150,6 +173,8 @@ impl Project {
         };
         project.reload_modules();
         project.reload_harnesses();
+        project.reload_tasks_now();
+        project.people_stamp = project.people_files_stamp();
         project.poll(Watch {
             assets: true,
             changes: true,
@@ -170,23 +195,37 @@ impl Project {
                 self.generation += 1;
             }
         }
+        if let Some(scan) = take(&mut self.pending_tasks) {
+            self.merge_tasks(scan);
+        }
+        if let Some((activity, total)) = take(&mut self.pending_activity) {
+            self.activity = activity;
+            self.activity_total = total;
+            self.generation += 1;
+        }
         if self.last_poll.elapsed() < Duration::from_secs(1) {
             return;
         }
         self.last_poll = Instant::now();
 
-        let stamp = modified(self.store.dir());
-        if stamp != self.tasks_stamp || self.tasks.is_empty() && stamp.is_some() {
-            self.tasks_stamp = stamp;
-            self.reload_tasks();
+        // Task files and the audit log are read on background threads: with thousands of
+        // tasks, or a long history, reading them would hold up the frame.
+        if self.pending_tasks.is_none() {
+            let dir = self.store.dir().to_path_buf();
+            let known = self.task_stamps.clone();
+            self.pending_tasks = Some(spawn(move || scan_tasks(&dir, &known)));
         }
         let audit_stamp = std::fs::metadata(self.audit.path())
             .ok()
             .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
-        if audit_stamp != self.audit_stamp {
+        if audit_stamp != self.audit_stamp && self.pending_activity.is_none() {
             self.audit_stamp = audit_stamp;
-            self.activity = self.audit.tail(ACTIVITY);
-            self.generation += 1;
+            self.read_activity();
+        }
+        let people = self.people_files_stamp();
+        if people != self.people_stamp {
+            self.people_stamp = people;
+            self.reload_people();
         }
         if self.config_stamp() != self.values_stamp {
             self.reload_values();
@@ -330,15 +369,58 @@ impl Project {
         });
     }
 
-    fn reload_tasks(&mut self) {
-        if let Ok(tasks) = self.store.list() {
-            self.tasks = tasks;
-            self.generation += 1;
+    /// Rereads every task file now, on this thread. Polling does it in the background.
+    pub fn reload_tasks_now(&mut self) {
+        let scan = scan_tasks(self.store.dir(), &BTreeMap::new());
+        self.tasks.clear();
+        self.task_stamps.clear();
+        self.merge_tasks(scan);
+        self.generation += 1;
+    }
+
+    fn merge_tasks(&mut self, scan: TaskScan) {
+        if scan.changed.is_empty() && scan.gone.is_empty() {
+            return;
+        }
+        for id in &scan.gone {
+            self.task_stamps.remove(id);
+        }
+        self.tasks.retain(|task| !scan.gone.contains(&task.id));
+        for (task, stamp) in scan.changed {
+            self.task_stamps.insert(task.id, stamp);
+            match self.tasks.binary_search_by_key(&task.id, |known| known.id) {
+                Ok(index) => self.tasks[index] = task,
+                Err(index) => self.tasks.insert(index, task),
+            }
+        }
+        self.generation += 1;
+    }
+
+    /// Takes one task's file back in after the studio wrote it.
+    fn reload_task(&mut self, id: u64) {
+        let path = self.store.dir().join(format!("{id}.json"));
+        if let (Ok(Some(task)), Some(stamp)) = (self.store.get(id), modified(&path)) {
+            self.merge_tasks(TaskScan {
+                changed: vec![(task, stamp)],
+                gone: Vec::new(),
+            });
         }
     }
 
     pub fn task(&self, id: u64) -> Option<&Task> {
-        self.tasks.iter().find(|task| task.id == id)
+        self.tasks
+            .binary_search_by_key(&id, |task| task.id)
+            .ok()
+            .map(|index| &self.tasks[index])
+    }
+
+    /// The name the studio writes on tasks and notes: the person's, or `studio`.
+    pub fn author(&self) -> &str {
+        if self.person.trim().is_empty() {
+            "studio"
+        } else {
+            self.person.trim()
+        }
     }
 
     /// Files a task as the person at the studio.
@@ -348,22 +430,91 @@ impl Project {
         intent: &str,
         kind: TaskKind,
     ) -> Result<u64, String> {
+        self.create_task_with(title, intent, kind, TaskMeta::default())
+    }
+
+    /// Files a task with its plan fields, as the person at the studio.
+    pub fn create_task_with(
+        &mut self,
+        title: &str,
+        intent: &str,
+        kind: TaskKind,
+        meta: TaskMeta,
+    ) -> Result<u64, String> {
+        let author = self.author().to_string();
         let task = self
             .store
-            .create(title, intent, kind, "studio")
+            .create_with(title, intent, kind, &author, meta)
             .map_err(|err| err.to_string())?;
-        self.reload_tasks();
+        self.reload_task(task.id);
         Ok(task.id)
     }
 
     /// Changes a task as the person at the studio.
     pub fn update_task(&mut self, id: u64, change: TaskChange) -> Result<(), String> {
+        let author = self.author().to_string();
         self.store
-            .apply(id, "studio", change)
+            .apply(id, &author, change)
             .map_err(|err| err.to_string())?
             .ok_or_else(|| format!("task {id} is gone"))?;
-        self.reload_tasks();
+        self.reload_task(id);
         Ok(())
+    }
+
+    /// Records that Run opened `harness` on task `id`.
+    pub fn record_run(&mut self, id: u64, harness: &str) {
+        let run = TaskRun {
+            harness: harness.to_string(),
+            started_ms: now_ms(),
+            ..TaskRun::default()
+        };
+        let _ = self.update_task(
+            id,
+            TaskChange {
+                run: Some(run),
+                ..TaskChange::default()
+            },
+        );
+    }
+
+    /// Whether the person at the studio may approve task `id`, and if not, why. Counts the
+    /// task's own files and its protected areas.
+    pub fn may_approve(&self, id: u64) -> Result<(), String> {
+        let task = self.task(id).ok_or_else(|| format!("task {id} is gone"))?;
+        self.people.may_approve(task, &[], self.person.trim())
+    }
+
+    /// Rereads `agents/people.ron` and `agents/protected-areas.ron`.
+    pub fn reload_people(&mut self) {
+        self.people = People::load(&self.root);
+        self.generation += 1;
+    }
+
+    fn people_files_stamp(&self) -> Vec<Option<SystemTime>> {
+        [People::ROLES, People::AREAS]
+            .iter()
+            .map(|file| modified(&self.root.join(file)))
+            .collect()
+    }
+
+    /// Reads further back in the audit history: another [`ACTIVITY`] lines.
+    pub fn load_older_activity(&mut self) {
+        if self.activity.len() < self.activity_keep {
+            return;
+        }
+        self.activity_keep += ACTIVITY;
+        self.read_activity();
+    }
+
+    /// True while older activity is being read.
+    pub fn activity_loading(&self) -> bool {
+        self.pending_activity.is_some()
+    }
+
+    fn read_activity(&mut self) {
+        let audit = self.audit.clone();
+        let keep = self.activity_keep;
+        self.pending_activity = Some(spawn(move || (audit.tail(keep), audit.count())));
     }
 
     /// Open tasks by state: to do, in progress, in review.
@@ -413,6 +564,53 @@ impl Project {
             .find(|status| status.ready_to_launch())
             .map(|status| status.harness)
     }
+}
+
+/// Task files that changed since the last look, and ids whose file is gone.
+struct TaskScan {
+    changed: Vec<(Task, SystemTime)>,
+    gone: Vec<u64>,
+}
+
+/// Looks at every task file's time and rereads the ones that changed since `known`.
+fn scan_tasks(dir: &Path, known: &BTreeMap<u64, SystemTime>) -> TaskScan {
+    let store = TaskStore::at(dir);
+    let mut seen = BTreeMap::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(id) = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| stem.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            if let Some(time) = entry.metadata().ok().and_then(|meta| meta.modified().ok()) {
+                seen.insert(id, time);
+            }
+        }
+    }
+    let changed = seen
+        .iter()
+        .filter(|(id, time)| known.get(id) != Some(time))
+        .filter_map(|(id, time)| Some((store.get(*id).ok()??, *time)))
+        .collect();
+    let gone = known
+        .keys()
+        .filter(|id| !seen.contains_key(id))
+        .copied()
+        .collect();
+    TaskScan { changed, gone }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
 }
 
 /// Walks up from `start` to the folder that holds `engine/Cargo.toml`, the Eucalyptus layout.

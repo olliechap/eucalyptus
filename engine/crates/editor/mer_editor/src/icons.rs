@@ -42,6 +42,21 @@ pub enum Icon {
     Layers,
     Build,
     People,
+    Review,
+    Book,
+    Chart,
+    Signal,
+    // Drawn by pages that are still being filled in.
+    #[allow(dead_code)]
+    Lock,
+    #[allow(dead_code)]
+    Pause,
+    #[allow(dead_code)]
+    Stop,
+    #[allow(dead_code)]
+    Map,
+    #[allow(dead_code)]
+    Flag,
 }
 
 struct Grid<'a> {
@@ -329,6 +344,81 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             g.line(&shoulders);
             g.line(&g.arc(16.0, 8.0, 3.5, -PI * 0.5, PI * 0.5));
             g.line(&g.arc(16.0, 20.0, 6.0, PI * 1.5, TAU));
+        }
+        Icon::Review => {
+            let top = g.arc(12.0, 18.0, 11.0, PI * 1.18, PI * 1.82);
+            let bottom = g.arc(12.0, 6.0, 11.0, PI * 0.18, PI * 0.82);
+            g.line(&top);
+            g.line(&bottom);
+            g.circle(12.0, 12.0, 3.0);
+        }
+        Icon::Book => {
+            g.line(&[(12.0, 6.0), (12.0, 20.0)]);
+            g.closed(&[
+                (12.0, 6.0),
+                (7.0, 4.5),
+                (3.0, 5.0),
+                (3.0, 19.0),
+                (7.0, 18.5),
+                (12.0, 20.0),
+            ]);
+            g.closed(&[
+                (12.0, 6.0),
+                (17.0, 4.5),
+                (21.0, 5.0),
+                (21.0, 19.0),
+                (17.0, 18.5),
+                (12.0, 20.0),
+            ]);
+        }
+        Icon::Chart => {
+            g.line(&[(3.5, 20.5), (20.5, 20.5)]);
+            g.line(&[(6.5, 20.5), (6.5, 13.0)]);
+            g.line(&[(11.0, 20.5), (11.0, 8.0)]);
+            g.line(&[(15.5, 20.5), (15.5, 11.0)]);
+            g.line(&[(20.0, 20.5), (20.0, 5.0)]);
+        }
+        Icon::Signal => {
+            g.circle(12.0, 12.0, 1.8);
+            g.line(&g.arc(12.0, 12.0, 5.5, -PI * 0.3, PI * 0.3));
+            g.line(&g.arc(12.0, 12.0, 5.5, PI * 0.7, PI * 1.3));
+            g.line(&g.arc(12.0, 12.0, 9.5, -PI * 0.3, PI * 0.3));
+            g.line(&g.arc(12.0, 12.0, 9.5, PI * 0.7, PI * 1.3));
+        }
+        Icon::Lock => {
+            g.rect(5.0, 11.0, 19.0, 21.0, 2.0);
+            g.line(&g.arc(12.0, 9.0, 4.0, PI, TAU));
+            g.line(&[(8.0, 9.0), (8.0, 11.0)]);
+            g.line(&[(16.0, 9.0), (16.0, 11.0)]);
+        }
+        Icon::Pause => {
+            g.line(&[(9.0, 5.0), (9.0, 19.0)]);
+            g.line(&[(15.0, 5.0), (15.0, 19.0)]);
+        }
+        Icon::Stop => g.rect(6.0, 6.0, 18.0, 18.0, 2.0),
+        Icon::Map => {
+            g.closed(&[
+                (3.0, 6.0),
+                (9.0, 4.0),
+                (15.0, 6.0),
+                (21.0, 4.0),
+                (21.0, 18.0),
+                (15.0, 20.0),
+                (9.0, 18.0),
+                (3.0, 20.0),
+            ]);
+            g.line(&[(9.0, 4.0), (9.0, 18.0)]);
+            g.line(&[(15.0, 6.0), (15.0, 20.0)]);
+        }
+        Icon::Flag => {
+            g.line(&[(5.0, 21.0), (5.0, 3.5)]);
+            g.closed(&[
+                (5.0, 4.0),
+                (19.0, 4.0),
+                (15.5, 8.5),
+                (19.0, 13.0),
+                (5.0, 13.0),
+            ]);
         }
     }
 }
