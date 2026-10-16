@@ -1597,7 +1597,7 @@ fn diff_view(ui: &mut Ui, studio: &mut Studio, p: &Palette, file: &ChangedFile, 
                     action = Some(next);
                 }
             });
-            if matches!(shown.map(|shown| &shown.view), Some(View::Text(_))) {
+            if matches!(shown.map(|shown| &shown.view), Some(View::Text(lines)) if lines.iter().any(|line| line.kind != LineKind::Note)) {
                 ui.label(
                     egui::RichText::new(format!("-{removed}"))
                         .font(theme::mono(size::SMALL))

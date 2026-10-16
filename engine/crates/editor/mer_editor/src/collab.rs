@@ -136,6 +136,7 @@ pub fn poll(ctx: &egui::Context, studio: &mut Studio) {
         }
         Err(TryRecvError::Disconnected) => Err(format!("{} stopped part way.", running.label)),
     };
+    let was_check = running.label.starts_with("Checking");
     studio.changes.jobs.running = None;
     match result {
         Ok(Done::Said(text)) => studio.toast(text),
@@ -159,7 +160,12 @@ pub fn poll(ctx: &egui::Context, studio: &mut Studio) {
                     studio.toast(text);
                 }
                 None if errors > 0 => studio.toast_failure(format!(
-                    "Not committed: {errors} {} to fix first.",
+                    "{}{errors} {} to fix first.",
+                    if was_check {
+                        "The checks found "
+                    } else {
+                        "Not committed: "
+                    },
                     if errors == 1 { "problem" } else { "problems" }
                 )),
                 None => studio.toast("The checks passed."),

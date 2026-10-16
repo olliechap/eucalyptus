@@ -19,7 +19,7 @@ use crate::theme::{self, radius, size};
 use crate::widgets::{self, Tone};
 
 /// The box's height under the file list.
-pub const HEIGHT: f32 = 248.0;
+pub const HEIGHT: f32 = 276.0;
 
 /// What the commit box commits.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -287,17 +287,6 @@ pub fn show(
     let failed = matches!(checked, Some(ValidationState::Failed(_)));
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
         ui.horizontal(|ui| {
-            match &remote {
-                Some(remote) => {
-                    widgets::switch(ui, &mut studio.changes.push_after);
-                    widgets::text(ui, &format!("Push to {remote}"), size::SMALL, p.text2)
-                        .on_hover_text("Send the commit to the remote straight after");
-                }
-                None => {
-                    widgets::text(ui, "No remote: commits stay here", size::SMALL, p.text3)
-                        .on_hover_text("Add a remote with git remote add to push");
-                }
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let title = match land {
                     Some(id) => format!("Land task #{id}"),
@@ -344,6 +333,20 @@ pub fn show(
                     collab::start(studio, Job::Check(cl.clone()));
                 }
             });
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            match &remote {
+                Some(remote) => {
+                    widgets::switch(ui, &mut studio.changes.push_after);
+                    widgets::text(ui, &format!("Push to {remote}"), size::SMALL, p.text2)
+                        .on_hover_text("Send the commit to the remote straight after");
+                }
+                None => {
+                    widgets::text(ui, "No remote: commits stay here", size::SMALL, p.text3)
+                        .on_hover_text("Add a remote with git remote add to push");
+                }
+            }
         });
     });
 }

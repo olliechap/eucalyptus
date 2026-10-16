@@ -945,15 +945,17 @@ fn grid(
                         p,
                     );
                     // Source control: changed, new, and who holds its lock.
-                    let mut right = rect.right() - 12.0;
-                    for (text, color) in badges(&asset.path).into_iter().rev() {
-                        let pill = widgets::paint_pill(
-                            ui.painter(),
-                            pos2(right, rect.top() + 20.0),
-                            &text,
-                            color,
+                    let mut top = rect.top() + 21.0;
+                    for (text, color) in badges(&asset.path) {
+                        let width = widgets::pill_width(ui.painter(), &text);
+                        let right = rect.right() - 12.0;
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(pos2(right - width, top - 11.0), vec2(width, 22.0)),
+                            radius::PILL,
+                            p.surface,
                         );
-                        right = pill.left() - 4.0;
+                        widgets::paint_pill(ui.painter(), pos2(right, top), &text, color);
+                        top += 26.0;
                     }
                     if response
                         .on_hover_text(&asset.path)

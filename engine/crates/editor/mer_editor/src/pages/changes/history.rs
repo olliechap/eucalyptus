@@ -243,9 +243,15 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     }
     if !trailers.is_empty() {
         inner.add_space(6.0);
-        for (key, value) in &trailers {
-            widgets::fact(&mut inner, key, value);
-        }
+        let lines: Vec<String> = trailers
+            .iter()
+            .map(|(key, value)| format!("{key}: {value}"))
+            .collect();
+        inner.label(
+            egui::RichText::new(lines.join("\n"))
+                .font(theme::mono(size::SMALL))
+                .color(p.text2),
+        );
     }
     inner.add_space(8.0);
     let files = match &studio.changes.history.files {
@@ -259,7 +265,14 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             return;
         }
     };
-    widgets::section(&mut inner, &format!("{} FILES", files.len()));
+    widgets::section(
+        &mut inner,
+        &format!(
+            "{} {}",
+            files.len(),
+            if files.len() == 1 { "FILE" } else { "FILES" }
+        ),
+    );
     let mut picked = None;
     let current = studio.changes.history.file.clone();
     egui::ScrollArea::vertical()
