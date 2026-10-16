@@ -16,6 +16,7 @@
 //! tree straight into a texture, such as a swapchain image, without the 3D renderer.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mer_rhi::{
@@ -42,6 +43,8 @@ const KIND_ROUNDED: f32 = 1.0;
 const KIND_CIRCLE: f32 = 2.0;
 const KIND_GLYPH: f32 = 3.0;
 const KIND_IMAGE: f32 = 4.0;
+
+static NEXT_RENDERER: AtomicUsize = AtomicUsize::new(1);
 
 /// The clip before any `PushClip`: larger than any target.
 const NO_CLIP: Rect = Rect::new(0.0, 0.0, 65_536.0, 65_536.0);
@@ -96,6 +99,8 @@ struct FrameSlot {
     sent_images: Vec<Option<u64>>,
     /// A new renderer took the handle over: send every page and image again.
     resend: bool,
+    /// The renderer that reads this handle.
+    reader: Option<usize>,
     // What waits for the renderer.
     generation: u64,
     pages: Vec<PageUpload>,
@@ -317,6 +322,8 @@ pub struct UiRenderer {
     batches: Arc<[DrawBatch]>,
     drawn_revision: Option<u64>,
     handle: Option<usize>,
+    /// Tells handles which renderer reads them.
+    id: usize,
     local: UiFrameHandle,
     timing: Option<TimestampPool>,
     timing_handed_out: bool,
@@ -403,6 +410,7 @@ impl UiRenderer {
             batches: Arc::from(Vec::new()),
             drawn_revision: None,
             handle: None,
+            id: NEXT_RENDERER.fetch_add(1, Ordering::Relaxed),
             local: UiFrameHandle::new(),
             timing: None,
             timing_handed_out: false,
@@ -517,18 +525,21 @@ impl UiRenderer {
         self.read_timing();
         self.timing_handed_out = false;
         let mut slot = frame.lock();
-        let id = Arc::as_ptr(&frame.0) as usize;
-        if self.handle != Some(id) {
-            // A handle this renderer has not read: start from nothing, and ask the game side
-            // for every page and image again if it already sent some elsewhere.
+        let handle = Arc::as_ptr(&frame.0) as usize;
+        if self.handle != Some(handle) {
+            // A different handle: its pages and images replace the ones held.
             if self.handle.is_some() {
                 self.reset_textures();
             }
-            self.handle = Some(id);
-            if slot.sent_generation.is_some() || slot.sent_images_revision.is_some() {
+            self.handle = Some(handle);
+            self.drawn_revision = None;
+        }
+        if slot.reader != Some(self.id) {
+            // Another renderer read this handle before: ask for everything again.
+            if slot.reader.is_some() {
                 slot.resend = true;
             }
-            self.drawn_revision = None;
+            slot.reader = Some(self.id);
         }
         let mut textures_changed = false;
         if slot.generation != self.generation {
