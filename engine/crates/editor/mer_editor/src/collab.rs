@@ -285,6 +285,29 @@ fn check(git: &GitBackend, cl: &Changelist, cx: &Context) -> Result<Validation, 
     }
 }
 
+/// A file's source-control badges with their colours: changed, new, locked by you, locked by
+/// someone else.
+pub fn badges(
+    p: &crate::theme::Palette,
+    source: &mer_collab::SourceState,
+) -> Vec<(String, egui::Color32)> {
+    use mer_collab::{Change, LockState};
+    let mut out = Vec::new();
+    match source.change {
+        Some(Change::Added | Change::Untracked) => out.push(("New".to_string(), p.accent)),
+        Some(Change::Deleted) => out.push(("Deleted".to_string(), p.danger)),
+        Some(Change::Conflicted) => out.push(("Conflict".to_string(), p.danger)),
+        Some(_) => out.push(("Changed".to_string(), p.review)),
+        None => {}
+    }
+    match &source.lock {
+        Some(LockState::Mine(_)) => out.push(("Locked by you".to_string(), p.running)),
+        Some(LockState::Theirs { owner, .. }) => out.push((format!("Locked by {owner}"), p.danger)),
+        None => {}
+    }
+    out
+}
+
 fn plural(count: usize, word: &str) -> String {
     if count == 1 {
         format!("1 {word}")

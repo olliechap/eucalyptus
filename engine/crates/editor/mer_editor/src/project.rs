@@ -814,6 +814,56 @@ mod tests {
         );
     }
 
+    /// The studio refuses to save over a hard-locked file someone else holds, and says who.
+    #[test]
+    fn saving_over_a_file_locked_by_someone_else_is_refused() {
+        let dir = std::env::temp_dir().join(format!("mer-editor-locks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("art")).unwrap();
+        let init = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["init", "--quiet"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status();
+        if !init.is_ok_and(|status| status.success()) {
+            eprintln!("skipped: git is not installed");
+            return;
+        }
+        std::fs::write(dir.join("art/rock.mtex"), b"rock").unwrap();
+        let sam = mer_collab_vcs::GitBackend::open_with(
+            &dir,
+            mer_collab_vcs::GitOptions {
+                person: Some("Sam".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            sam.lock(Path::new("art/rock.mtex")).unwrap(),
+            mer_collab::LockOutcome::Granted(_)
+        ));
+        let mut project = Project::open(&dir);
+        project.person = "Ollie".into();
+        project.refresh_changes();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while project.changes.locks.is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            project.poll(Watch::default());
+        }
+        let refused = project.write_file("art/rock.mtex", b"mine").unwrap_err();
+        assert!(refused.contains("locked by Sam"), "{refused}");
+        assert_eq!(std::fs::read(dir.join("art/rock.mtex")).unwrap(), b"rock");
+        let badges = crate::collab::badges(
+            &crate::theme::Palette::dark(),
+            &project.source_state("art/rock.mtex"),
+        );
+        assert_eq!(badges[1].0, "Locked by Sam");
+        project.write_file("notes.txt", b"fine").unwrap();
+        assert_eq!(std::fs::read(dir.join("notes.txt")).unwrap(), b"fine");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn finds_the_root_from_inside_the_engine() {
         let root = repo().canonicalize().unwrap();
