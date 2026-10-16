@@ -174,6 +174,9 @@ pub struct ColliderInfo {
     pub material: PhysicsMaterialId,
     pub position: WorldPos,
     pub rotation: Quat,
+    /// World-space bounding box corners.
+    pub min: WorldPos,
+    pub max: WorldPos,
 }
 
 #[derive(Clone)]
@@ -306,6 +309,8 @@ impl SceneQuery {
             material: e.material,
             position: self.world(e.pose.translation),
             rotation: crate::convert::mquat(e.pose.rotation),
+            min: self.world(e.aabb.mins),
+            max: self.world(e.aabb.maxs),
         })
     }
 
