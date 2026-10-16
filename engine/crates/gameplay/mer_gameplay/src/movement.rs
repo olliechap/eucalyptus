@@ -821,7 +821,7 @@ fn plan_ledge(s: &PawnStep, feet: WorldPos, dir: Vec3, use_: Ledge) -> Option<Ma
             p.vault_max_height,
             p.vault_probe_distance,
         ),
-        Ledge::Over => (0.0, shape.height() + 0.3, 0.4),
+        Ledge::Over => (0.0, shape.height() + 0.3, 1.0),
     };
     let low = feet.offset(UP * (min_rise * 0.5).max(0.05));
     let face = s

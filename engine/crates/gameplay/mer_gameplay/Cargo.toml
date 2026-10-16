@@ -19,3 +19,6 @@ blake3 = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[dev-dependencies]
+mer_platform = { workspace = true }

@@ -1,0 +1,60 @@
+// Engine template defaults for `MovementParams`. Copy this file into a game and tune it.
+// The feel spec fixes the shape of the numbers (climb at 1.5 m/s, input wins, stop means stop,
+// hang rather than fall); every value here is still the game's to change. Missing fields keep
+// these defaults. Distances in metres, speeds in m/s, times in seconds, angles in degrees.
+(
+    // Capsule.
+    radius: 0.35,
+    standing_half_height: 0.55,
+    crouch_half_height: 0.2,
+    skin: 0.02,
+    // Ground.
+    max_slope_deg: 50.0,
+    step_height_m: 0.45,
+    snap_down: 0.3,
+    // Ground speeds and response.
+    walk_speed: 4.0,
+    sprint_speed: 6.5,
+    crouch_speed: 2.0,
+    accel_time: 0.1,
+    stop_time: 0.08,
+    turn_time: 0.15,
+    // Air.
+    gravity: 9.81,
+    max_fall_speed: 50.0,
+    air_control: 0.3,
+    // Jump.
+    jump_height: 1.1,
+    coyote_time: 0.12,
+    jump_buffer: 0.12,
+    // Slide.
+    slide_min_speed: 5.0,
+    slide_boost: 1.0,
+    slide_friction: 4.0,
+    slide_end_speed: 2.5,
+    slide_max_time: 1.0,
+    // Vault and mantle.
+    vault_min_height: 0.3,
+    vault_max_height: 1.2,
+    vault_max_depth: 1.0,
+    vault_probe_distance: 0.8,
+    vault_duration: 0.45,
+    mantle_duration: 0.6,
+    vault_clearance: 0.1,
+    // Climb.
+    climb_speed: 1.5,
+    climb_lateral_speed: 1.0,
+    stamina_max: 10.0,
+    stamina_drain_moving: 1.0,
+    stamina_drain_idle: 0.25,
+    hang_regen: 0.5,
+    stamina_resume: 2.0,
+    stamina_ground_regen: 2.0,
+    // Ladder.
+    ladder_speed: 2.0,
+    ladder_snap_time: 0.15,
+    ladder_exit_margin: 0.3,
+    // Surface tags on mer_physics colliders.
+    climbable_tag: 1,
+    ladder_tag: 2,
+)
