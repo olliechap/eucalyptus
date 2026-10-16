@@ -18,7 +18,7 @@ use crate::ir::{
 use crate::{mesh, AssetError};
 
 /// The glTF importer's version. Bump it on any change to its output.
-pub const GLTF_IMPORTER_VERSION: u32 = 2;
+pub const GLTF_IMPORTER_VERSION: u32 = 3;
 
 /// Largest accessor without a buffer view (all zeros, or sparse only), in bytes.
 const MAX_VIEWLESS_BYTES: usize = 64 << 20;
@@ -555,6 +555,15 @@ fn read_primitive(
         part.normals = mesh::generate_normals(&part.positions, &part.indices);
     }
     if part.tangents.is_empty() && !part.uv0.is_empty() {
+        // Each side of a mirrored UV seam gets its own vertices, so each can carry its sign.
+        let copies = mesh::split_mirrored_vertices(&part.uv0, &mut part.indices);
+        mesh::push_copies(&mut part.positions, &copies);
+        mesh::push_copies(&mut part.normals, &copies);
+        mesh::push_copies(&mut part.uv0, &copies);
+        mesh::push_copies(&mut part.uv1, &copies);
+        mesh::push_copies(&mut part.colors, &copies);
+        mesh::push_copies(&mut part.joints, &copies);
+        mesh::push_copies(&mut part.weights, &copies);
         part.tangents =
             mesh::generate_tangents(&part.positions, &part.normals, &part.uv0, &part.indices);
     }

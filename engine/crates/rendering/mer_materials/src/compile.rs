@@ -1196,7 +1196,7 @@ pub fn compile(
 
 fn fragment_entry(domain: MaterialDomain, uses_normal: bool) -> String {
     let normal = if uses_normal {
-        "    let n = mat_perturb_normal(s.normal, s.world_position, s.uv, m.normal);"
+        "    let n = mat_perturb_normal(s.normal, s.world_position, s.uv, in.tangent, front, m.normal);"
     } else {
         "    let n = s.normal;"
     };
