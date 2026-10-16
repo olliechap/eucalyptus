@@ -12,6 +12,9 @@
 //! ```ignore
 //! let mut prewarm = PrewarmFn::new(driver, |entry| cache.prewarm_entry(&entry.text));
 //! ```
+//!
+//! `mer_materials::PsoPrewarmer::prewarm_entry` is that hook for the materials cook's payload
+//! (manifest format 1, documented in `mer_materials::pso`); `tests/pso_warmup.rs` runs it.
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};

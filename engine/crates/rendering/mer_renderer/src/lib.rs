@@ -41,7 +41,7 @@ pub use preview::{
 pub use renderer::{FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc};
 pub use scene::{
     GpuScene, InstanceDesc, InstanceId, MaterialId, MaterialParams, SceneStats, FLAG_CAST_SHADOW,
-    FLAG_HIDDEN,
+    FLAG_HIDDEN, MATERIAL_FLAG_FEATURE_DRAWN,
 };
 pub use settings::RendererSettings;
 pub use view::{Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};

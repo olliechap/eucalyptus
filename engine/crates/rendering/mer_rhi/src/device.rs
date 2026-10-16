@@ -1186,6 +1186,12 @@ impl Device {
         }))
     }
 
+    /// The description a layout was created from, so tools can record pipelines (PSO
+    /// manifests) and recreate the same layout on another device.
+    pub fn bind_group_layout_desc(&self, layout: BindGroupLayout) -> Option<BindGroupLayoutDesc> {
+        self.shared.layouts.desc(layout)
+    }
+
     pub fn create_bind_group(&self, desc: &BindGroupDesc) -> Result<BindGroup, RhiError> {
         let raw = self.create_raw_bind_group(desc)?;
         Ok(BindGroup(self.resources_mut().bind_groups.insert(raw)))

@@ -209,6 +209,9 @@ enum Usage {
     TexWrite(TextureWrite),
     BufRead(BufferRead),
     BufWrite(BufferWrite),
+    /// A colour attachment loaded before it is drawn over: a read that needs only
+    /// colour-target usage (sRGB formats cannot be storage textures).
+    TargetLoad,
 }
 
 impl Usage {
@@ -222,7 +225,9 @@ impl Usage {
             Usage::TexRead(TextureRead::Storage) => TextureState::ShaderRead,
             Usage::TexRead(TextureRead::Copy) => TextureState::CopySrc,
             Usage::TexRead(TextureRead::DepthTest) => TextureState::DepthRead,
-            Usage::TexWrite(TextureWrite::ColorTarget) => TextureState::ColorTarget,
+            Usage::TexWrite(TextureWrite::ColorTarget) | Usage::TargetLoad => {
+                TextureState::ColorTarget
+            }
             Usage::TexWrite(TextureWrite::DepthTarget) => TextureState::DepthWrite,
             Usage::TexWrite(TextureWrite::Storage) => TextureState::StorageWrite,
             Usage::TexWrite(TextureWrite::Copy) => TextureState::CopyDst,
@@ -236,7 +241,9 @@ impl Usage {
             Usage::TexRead(TextureRead::Storage) => TextureUsage::STORAGE,
             Usage::TexRead(TextureRead::Copy) => TextureUsage::COPY_SRC,
             Usage::TexRead(TextureRead::DepthTest) => TextureUsage::DEPTH_STENCIL,
-            Usage::TexWrite(TextureWrite::ColorTarget) => TextureUsage::COLOR_TARGET,
+            Usage::TexWrite(TextureWrite::ColorTarget) | Usage::TargetLoad => {
+                TextureUsage::COLOR_TARGET
+            }
             Usage::TexWrite(TextureWrite::DepthTarget) => TextureUsage::DEPTH_STENCIL,
             Usage::TexWrite(TextureWrite::Storage) => TextureUsage::STORAGE,
             Usage::TexWrite(TextureWrite::Copy) => TextureUsage::COPY_DST,
@@ -1167,7 +1174,7 @@ impl PassBuilder<'_> {
             self.info.accesses.push(Access {
                 resource: texture.id,
                 version: texture.version,
-                usage: Usage::TexRead(TextureRead::Storage),
+                usage: Usage::TargetLoad,
             });
         }
         let written = self.write_texture(texture, TextureWrite::ColorTarget);
@@ -2305,6 +2312,57 @@ mod tests {
     }
 
     #[test]
+    fn a_transient_target_loaded_then_sampled_needs_no_storage_usage() {
+        let mut graph = RenderGraph::new();
+        graph.create_texture(
+            "albedo",
+            GraphTextureDesc::new(64, 64, Format::Rgba8UnormSrgb),
+        );
+        let out = graph.create_texture("out", desc());
+        graph.export_texture(out, TextureState::ShaderRead);
+        graph.add_pass(
+            "clear",
+            InsertionPoint::VisibilityBuffer,
+            PassKind::Raster,
+            |pb| {
+                let t = pb.texture("albedo").unwrap();
+                pb.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                noop()
+            },
+        );
+        graph.add_pass(
+            "load",
+            InsertionPoint::MaterialResolve,
+            PassKind::Raster,
+            |pb| {
+                let t = pb.texture("albedo").unwrap();
+                pb.color_target(0, t, LoadOp::Load, StoreOp::Store);
+                noop()
+            },
+        );
+        graph.add_pass("read", InsertionPoint::Lighting, PassKind::Raster, |pb| {
+            let t = pb.texture("albedo").unwrap();
+            pb.read_texture(t, TextureRead::Sampled);
+            let out = pb.texture("out").unwrap();
+            pb.color_target(0, out, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+            noop()
+        });
+        let compiled = graph.compile(&options()).unwrap();
+        assert_eq!(compiled.execution_order(), ["clear", "load", "read"]);
+        let slot = compiled
+            .slots
+            .iter()
+            .find(|s| s.desc.format == Format::Rgba8UnormSrgb)
+            .unwrap();
+        assert!(slot.usage.contains(TextureUsage::COLOR_TARGET));
+        assert!(
+            !slot.usage.contains(TextureUsage::STORAGE),
+            "{:?}",
+            slot.usage
+        );
+    }
+
+    #[test]
     fn barriers_follow_state_changes_and_split_across_unrelated_passes() {
         let compiled = deferred_graph().compile(&options()).unwrap();
         let lighting = compiled.barriers_for("lighting");
@@ -2432,6 +2490,32 @@ mod tests {
         );
         let usage = compiled.resources()[0].buffer_usage;
         assert!(usage.contains(BufferUsage::STORAGE) && usage.contains(BufferUsage::INDIRECT));
+    }
+
+    #[test]
+    fn loading_a_colour_target_needs_no_storage_usage() {
+        // A pass that draws over what an earlier pass wrote, as the UI does after tonemapping.
+        let mut graph = RenderGraph::new();
+        let out = graph.create_texture(
+            "scene.output",
+            GraphTextureDesc::new(8, 8, Format::Rgba8UnormSrgb),
+        );
+        graph.export_texture(out, TextureState::CopySrc);
+        graph.add_pass("tonemap", InsertionPoint::Post, PassKind::Raster, |pb| {
+            let out = pb.texture("scene.output").unwrap();
+            pb.color_target(0, out, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+            noop()
+        });
+        graph.add_pass("ui", InsertionPoint::Ui, PassKind::Raster, |pb| {
+            let out = pb.texture("scene.output").unwrap();
+            pb.color_target(0, out, LoadOp::Load, StoreOp::Store);
+            noop()
+        });
+        let compiled = graph.compile(&options()).unwrap();
+        assert_eq!(compiled.execution_order(), vec!["tonemap", "ui"]);
+        let usage = compiled.resources()[0].texture_usage;
+        assert!(usage.contains(TextureUsage::COLOR_TARGET));
+        assert!(!usage.contains(TextureUsage::STORAGE), "{usage:?}");
     }
 
     #[test]

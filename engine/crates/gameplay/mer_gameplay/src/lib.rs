@@ -11,7 +11,9 @@
 //!   `Default` are engine template defaults from the feel spec, not rules.
 //! - The third-person camera (and the optional first-person mode) lives in this crate for now,
 //!   in [`camera`]. It moves to its own crate when the camera module is built.
-//! - Root motion is a per-tick displacement on [`RootMotion`], consumed by movement.
+//! - Root motion is a per-tick displacement on [`RootMotion`], consumed by movement. With
+//!   `mer_animation`, [`anim`] turns the graph's root motion into it and writes movement state
+//!   into the graph's parameters; the capsule stays authoritative.
 //! - [`Checkpoint`] trigger volumes set a pawn's [`RespawnPoint`]; pawns respawn on request or
 //!   below the kill height in [`RespawnRules`].
 //! - [`SaveGame`] files are versioned, migrated, checksummed with blake3 and written atomically.
@@ -22,6 +24,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod anim;
 pub mod camera;
 mod checkpoint;
 mod error;
