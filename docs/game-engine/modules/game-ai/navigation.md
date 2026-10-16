@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 Extra High |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -16,15 +16,15 @@
 | Layer | L3 World and systems |
 | Crate(s) | `mer_nav` (runtime), `mer_nav_build` (tile generation, used by cook and runtime rebuild) |
 | Depends on | [physics](../simulation/physics.md), [world-partition](../world/world-partition.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)) |
-| Used by | [behavior](behavior.md), [population](population.md), [vehicles](../simulation/vehicles.md) (AI driving), [gameplay-framework](../gameplay/gameplay-framework.md), [destruction](../simulation/destruction.md) (invalidation events), [verification](../ai-tooling/verification.md) (playtest bots), [world-editor](../editor/world-editor.md) |
+| Used by | [behavior](behavior.md), [population](population.md), [gameplay-framework](../gameplay/gameplay-framework.md), [verification](../ai-tooling/verification.md) (playtest bots), [world-editor](../editor/world-editor.md) |
 | Phase first needed | P2 (stub), v1 bots by P3, v2 by P5, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** A triangle navmesh query: point inside, nearest vertex, and `path`. A segment that stays inside the mesh is a straight line. Otherwise the path is a vertex BFS. A disconnected mesh returns empty.
+**Done.** A 2D triangle navmesh query: point inside, nearest vertex, and `path`. A segment that stays inside the mesh is a straight line. Otherwise the path is a vertex BFS. A disconnected mesh returns empty.
 
-**Still to do.** Corridors, crowds, and dynamic obstacles. The studio map stays Stub.
+**Still to do.** Tiled 3D navmesh built from collision, sliced path queries with corridors, off-mesh links, crowds, and dynamic obstacles.
 
 ## Purpose and scope
 
@@ -57,7 +57,7 @@ stalling the tick.
 - Deciding where to go and why: [behavior](behavior.md) (NPC brains choose goals, cover, routes).
 - Spawning, density and traffic rules (signal timing, right-of-way policy): [population](population.md) owns `TrafficController`; navigation stores lane topology and signal *slots* only.
 - Character locomotion and animation from steering velocities: [gameplay-framework](../gameplay/gameplay-framework.md) (`CharacterMovement`) and [animation](../simulation/animation.md).
-- Vehicle physics and control: [vehicles](../simulation/vehicles.md) consumes paths and produces motion.
+- Vehicle physics and control: [vehicles](../simulation/vehicles.md) turns `VehicleInput` or a `KinematicPath` into motion; it never reads nav data (VEH-D7).
 - Collision geometry and physics queries: [physics](../simulation/physics.md).
 - Cell streaming decisions and IO: [world-partition](../world/world-partition.md), [io-streaming](../assets/io-streaming.md).
 - Terrain and road spline authoring: [terrain-foliage](../world/terrain-foliage.md) exports nav-relevant data; procedural city lanes come from [procedural-generation](../world/procedural-generation.md).
@@ -73,7 +73,7 @@ stalling the tick.
 6. **Area and cost system**: up to 64 area types per project (road, sidewalk, crosswalk, grass, interior, water-shallow, hazard), per-query `QueryFilter` with include/exclude masks and cost multipliers.
 7. **Off-mesh links (`NavLink`)**: authored or auto-generated (drop/jump detection pass) links with type, cost, direction, required animation tag and optional gate entity (door, elevator) whose state toggles the link.
 8. **Dynamic obstacles**: cylinder/box obstacles that carve tiles via a fast re-triangulation of affected tiles from a cached compressed heightfield (tile cache), without re-voxelising.
-9. **Runtime rebuild service**: listens to destruction `DamageEvent`/fracture events and nav-dirty regions; re-voxelises affected tiles on low-priority kernel jobs with a deadline; swaps tiles atomically between ticks.
+9. **Runtime rebuild service**: listens to physics `GeometryChanged` events (DEST-D7) and obstacle changes; re-voxelises affected tiles on low-priority kernel jobs with a deadline; swaps tiles atomically between ticks.
 10. **Hierarchical graph (HPA*)**: clusters of polygons per tile and per cell, abstract graph of portal nodes, precomputed intra-cluster costs; rebuilt incrementally when a tile changes.
 11. **Path query engine**: `PathQuery` with start/goal, profile, filter, priority and budget; A* at abstract level, refinement at polygon level, sliced execution (max nodes per slice); returns `PathResult` with corridor of polys and status (complete, partial, failed).
 12. **Path corridor and string pulling**: funnel algorithm to produce straight path points; incremental corridor update as the agent moves (move-along-surface, optimise visibility, topology repair when tiles change).
@@ -111,10 +111,10 @@ flowchart TB
         NM --> PE
         PE --> PR[PathResult corridors]
         PR --> CR[Crowd: corridor follow + ORCA]
-        CR --> DV[Desired velocities -> CharacterMovement / VehicleInput]
+        CR --> DV[Desired velocities -> CharacterMovement;<br/>lane targets -> driver task Drive request]
     end
     WP[world-partition cell events] --> NM
-    DST[destruction / obstacles] --> RB[Rebuild service] --> NM
+    DST[physics GeometryChanged / obstacles] --> RB[Rebuild service] --> NM
 ```
 
 ### Tiles and coordinates
@@ -224,7 +224,7 @@ tick, on kernel jobs partitioned by spatial grid cell:
    collision-free for time horizon 2 s (agents) / 0.5 s (walls).
 4. **Constrain to mesh**: move-along-surface so the result never leaves the navmesh.
 5. Write `desired_velocity` for [gameplay-framework](../gameplay/gameplay-framework.md)'s
-   `CharacterMovement`; animation reads it for motion matching.
+   `CharacterMovement`, whose movement model feeds animation's motion matching.
 
 **Crowd LOD** keeps cost proportional to what the player can see:
 
@@ -235,6 +235,8 @@ tick, on kernel jobs partitioned by spatial grid cell:
 | 2 | 120–300 m | Separation only | Every 4th tick |
 | 3 | Beyond, or virtual | None; snap along corridor / lane | Owned by [population](population.md) |
 
+Population agents take their LOD from their tier instead: Active 0, Reduced 1, Minimal 3.
+
 ### Lane and sidewalk graphs
 
 - The **lane graph** is a directed graph of `Lane` segments (polyline, width, speed limit, type)
@@ -244,10 +246,13 @@ tick, on kernel jobs partitioned by spatial grid cell:
 - Built at cook time from [terrain-foliage](../world/terrain-foliage.md) `SplineRoad`s and
   [procedural-generation](../world/procedural-generation.md) `CityLayout`, stored per cell, stitched
   across cells at load. Route search is A* on lanes with time-based cost (length / speed limit
-  + junction penalty + learned congestion term from population).
+  + junction penalty + learned congestion term from population). The caller's `LaneCost` carries
+  the vehicle footprint (width, length, minimum turn radius), so navigation reads no
+  `VehicleCapabilities` and has no vehicles edge.
 - Vehicles follow lanes with a **pure-pursuit** look-ahead target (look-ahead = 0.8 s × speed,
   min 4 m); lane changes are planned as Bezier blends between parallel lanes. Output is a target
-  point and target speed for [vehicles](../simulation/vehicles.md)' `VehicleInput` controller.
+  point and target speed. Behaviour's driver task puts it in a `Drive` request in `BrainActions`,
+  and gameplay-framework turns that into `VehicleInput` for [vehicles](../simulation/vehicles.md).
 - The **sidewalk graph** connects building entrances, POIs and crosswalks. Pedestrians plan coarse
   routes on it (cheap, ~1k nodes per km²) and switch to navmesh corridors for the final 50 m and
   for anything off the graph (parks, plazas, interiors).
@@ -276,7 +281,7 @@ Target total resident nav memory for the flagship client: ≤ 320 MB.
 
 ## Public API sketch
 
-Signatures only. Canonical names from the brief: `NavMesh`, `NavTile`, `PathQuery`, `PathResult`,
+Signatures only. Canonical names owned here: `NavMesh`, `NavTile`, `PathQuery`, `PathResult`,
 `Crowd`, `LaneGraph`, `NavLink`.
 
 ```rust
@@ -454,18 +459,26 @@ impl LaneGraph {
     pub fn set_signal_state(&mut self, slot: SignalSlotId, state: SignalState);
 }
 
-/// Pure-pursuit helper for AI drivers; output feeds vehicles' VehicleInput controller.
+/// Route cost supplied by the caller (behaviour's driver task, population). It carries the
+/// vehicle footprint; navigation reads no vehicle types.
+#[derive(Clone, Debug, Reflect)]
+pub struct LaneCost {
+    pub kinds: LaneKindMask,
+    pub width_m: f32,              // lanes narrower than the footprint are skipped
+    pub length_m: f32,
+    pub min_turn_radius_m: f32,    // connectors tighter than this are skipped
+    pub congestion_weight: f32,
+    pub signal_weight: f32,
+}
+
+/// Pure-pursuit helper for behaviour's driver task, which puts the target in a `Drive` request.
 pub fn lane_follow_target(graph: &LaneGraph, route: &LaneRoute, pos: WorldPos, speed_mps: f32)
     -> LaneFollowTarget;
 
 // ---------- Rebuild ----------
-pub trait NavDirtySource: Send + Sync + 'static {
-    /// Called once per tick; push world-space AABBs whose collision changed.
-    fn collect_dirty(&mut self, out: &mut Vec<NavDirtyRegion>);
-}
-
+/// Built from physics `GeometryChanged` events and obstacle changes; batched per tick.
 #[derive(Clone, Copy, Debug)]
-pub struct NavDirtyRegion { pub bounds: WorldAabb, pub kind: DirtyKind } // Obstacle | Geometry
+pub struct NavDirtyRegion { pub bounds: DAabb, pub kind: DirtyKind } // Obstacle | Geometry
 
 // ---------- Plugin and errors ----------
 pub struct NavPlugin { pub profiles: Vec<AssetRef<AgentProfileAsset>> }
@@ -486,9 +499,6 @@ pub enum NavError {
 }
 ```
 
-`WorldAabb` above is `Aabb` over `WorldPos` from [math](../core/math.md); if math only provides
-`f32` `Aabb`, see the interface request in Integration points.
-
 ## Data formats and schemas
 
 - **Cooked `NavTile` (`.mnav`)**: header `{magic "MNAV", version u16, key NavTileKey, origin WorldPos (3×f64), build_params_hash u64, content_hash [u8;32]}`,
@@ -507,8 +517,9 @@ pub enum NavError {
 - **Nav modifier volumes**: ECS components on placed entities (`NavAreaVolume`, `NavExclusionVolume`,
   `NavLinkComponent`) serialised with the level data, reflected so the editor and agents can place them.
 - **Network**: nav data is never replicated. Server and client cook identical tiles; clients run nav
-  only for local cosmetics (pedestrians in single-player, predicted bots are not supported). Runtime
-  rebuilds on the client are driven by the replicated `DestructionLog`, so client tiles converge.
+  only for local cosmetics (pedestrians in single-player, predicted bots are not supported). Clients
+  rebuild tiles from the same physics `GeometryChanged` events, raised when the replicated
+  `DestructionLog` is applied, so client tiles converge.
 - **CVars owned**: `nav.tile_size_m` (32), `nav.voxel_size_m` (0.15), `nav.query_budget_ms` (0.8),
   `nav.slice_max_nodes` (512), `nav.flowfield_min_agents` (32), `nav.crowd_lod_distances` ([40,120,300]),
   `nav.orca_max_neighbours` (10), `nav.rebuild_budget_ms` (2.0 per tick), `nav.runtime_partition`
@@ -518,34 +529,27 @@ pub enum NavError {
 
 | Module | Navigation consumes | Navigation provides |
 |---|---|---|
-| [physics](../simulation/physics.md) | Cooked collision geometry (`Collider` shapes, heightfields) for voxelisation; `SceneQuery::raycast` for link validation and ledge checks; `PhysicsMaterial` for area mapping | — |
-| [world-partition](../world/world-partition.md) | `CellId`, `CellState` transitions (load/activate/deactivate), `StreamingSource` positions for rebuild priority, `OriginShift` (no-op: nav stores `WorldPos`), `DataLayer` (mission-specific nav overrides) | Per-cell nav artifacts registered as cell content |
+| [physics](../simulation/physics.md) | Collider geometry export (triangles by AABB and layer mask) for voxelisation; `GeometryChanged` events for tile rebuild; `SceneQuery::raycast` for link validation and ledge checks; `PhysicsMaterial` for area mapping | — |
+| [world-partition](../world/world-partition.md) | `CellId`, `CellState` transitions (load/activate/deactivate), `StreamingSource` positions for rebuild priority, `OriginShift` (no-op: nav stores `WorldPos`), `DataLayer` (mission-specific nav overrides) | `CellPayloadKind` impl for nav tiles and lane chunks |
 | [asset-pipeline](../assets/asset-pipeline.md) | `Processor` trait, `CookTarget`, `DerivedDataCache` | `NavTileProcessor`, `LaneGraphProcessor`, `NavVolumeProcessor` |
-| [io-streaming](../assets/io-streaming.md) | `StreamHandle<T>`, `IoPriority` (tiles near agents get `High`) | — |
+| [io-streaming](../assets/io-streaming.md) | `StreamHandle<T>`, `IoPriority` (tiles near agents get `Near`) | — |
 | [terrain-foliage](../world/terrain-foliage.md) | `SplineRoad` and `HeightfieldTile` via cooked asset data (no crate dependency) | — |
 | [procedural-generation](../world/procedural-generation.md) | `CityLayout` lanes, sidewalks, entrances via cooked asset data | — |
 | [environment](../rendering/environment.md) | `WaterBody` polygons via cooked asset data (no crate dependency; server builds exclude rendering) | — |
-| [destruction](../simulation/destruction.md) | `DamageEvent` / `DestructionLog` entries as nav-dirty regions (via `NavDirtySource` impl in destruction) | `NavDirtySource` trait |
-| [behavior](behavior.md) | — | `PathRequests`, `PathQuery`, `PathResult`, `NavMesh` spatial queries (cover point reachability, random points), `MoveTarget`, `Crowd` |
-| [population](population.md) | Signal states via `LaneGraph::set_signal_state`; congestion cost feedback | `LaneGraph`, sidewalk graph, `Crowd` LOD hooks, spawn-point queries (random reachable points by area) |
-| [vehicles](../simulation/vehicles.md) | — | `LaneRoute`, `lane_follow_target` (target point + speed) consumed by the AI-driving side of `VehicleInput` |
+| [behavior](behavior.md) | — | `PathRequests`, `PathQuery`, `PathResult`, `NavMesh` spatial queries (cover point reachability, random points), `MoveTarget`, `Crowd`; `LaneGraph::route` and `lane_follow_target` for the driver task (its `LaneCost` carries the vehicle footprint) |
+| [population](population.md) | Signal states via `LaneGraph::set_signal_state`; congestion cost feedback | `LaneGraph`, sidewalk graph, `Crowd` LOD hooks, spawn-point queries (random reachable points by area), per-cell spawn capacity export (sidewalk area and lane length per 32 m tile) |
+| [vehicles](../simulation/vehicles.md) | — (no `VehicleCapabilities`: the caller's `LaneCost` carries the footprint) | No crate edge (VEH-D7). Behaviour's driver task turns `lane_follow_target` into a `Drive` request that gameplay converts into `VehicleInput`; population turns `LaneRoute`s into `KinematicPath`s for Minimal-tier traffic |
 | [gameplay-framework](../gameplay/gameplay-framework.md) | `CharacterMovement` reads `Crowd::desired_velocity`; link traversal completion events | `NavLink` traversal requests (kind, anim tag) |
-| [animation](../simulation/animation.md) | — | Steering intent (velocity, upcoming turn, link anim tag) used for motion matching queries |
+| [animation](../simulation/animation.md) | — | No crate edge: steering reaches motion matching through gameplay's movement model |
 | [kernel](../core/runtime-kernel.md), [ecs](../core/ecs.md) | `JobSystem`, `Scope`, `TaskPriority`, `Tick` schedule, `Commands`, `Events<T>` | Systems in `NavSet::{Dispatch, Crowd, Rebuild}` |
 | [diagnostics](../core/diagnostics.md) | `DebugDraw`, `Metrics`, `BudgetMonitor` | `mer.nav.*` spans and metrics |
 | [world-editor](../editor/world-editor.md) | — | Nav build/preview tools, modifier volumes, lane graph editing via agent surface |
-| [verification](../ai-tooling/verification.md) | `PlaytestBot` drives agents | Reachability reports, stuck-spot detection data |
+| [verification](../ai-tooling/verification.md) | — | Reachability queries and stuck-spot data for its bots and gates |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `nav.*` commands |
 
 **Interface requests**
 
-- **math**: a `WorldAabb` (AABB over `DVec3`/`WorldPos`) type, or confirmation that `Aabb` is
-  generic over precision. Nav dirty regions and cell bounds need `f64` bounds.
-- **destruction**: implement `NavDirtySource` (owned here) so collapses report changed bounds with
-  `DirtyKind::Geometry` in the same tick the `DestructionLog` entry is applied.
-- **physics**: expose read access to cooked collision triangles per cell (a `CollisionGeometrySource`
-  iterator over colliders in a `WorldAabb`) for runtime re-voxelisation without duplicating data.
-- **vehicles**: the AI-driving side of `VehicleInput` should accept `LaneFollowTarget { point, speed_mps, brake_hint }`.
+- None open. Physics provides the collider geometry export and `GeometryChanged`; math provides `DAabb`.
 
 ## Performance budgets
 
@@ -570,16 +574,16 @@ with the v2 implementation; v3 doubles the count inside the same budget. The P5 
 | Cook one city cell, `Human` + `Vehicle` profiles | ≤ 1.5 s (1 core) | 4 s | `bench_cook_cell` |
 | Tile stream-in to usable (after IO) | ≤ 0.3 ms | 1 ms | `mer.nav.add_tile` span |
 | Resident nav memory, flagship client | ≤ 320 MB | 400 MB | `MemTag::Nav` budget |
-| Server nav memory per 64 km² BR map | ≤ 600 MB (all tiles resident) | 800 MB | server soak |
+| Server nav memory, P6 session map | ≤ 600 MB (all tiles resident) | 800 MB | server soak |
 | Allocations on query/crowd hot path | 0 | 0 | allocation-counting test harness |
 
 ## Open-source starting points
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| Recast & Detour (C++, zlib) via `recastnavigation-sys`-style bindings | 1.6.x; verify current version at implementation time | 1 | P2–P4 navmesh generation, tile cache, Detour queries and crowd as a known-good baseline behind `mer_nav` | C++ FFI (no `unsafe` allowed in `mer_nav`, so bindings live in a quarantined `mer_nav_recast_sys` wrapper, which needs a human-approved exception); `f32` world coordinates; global `dtNavMesh` locking model; crowd capped around a few hundred agents per instance; no hierarchical planning | Use only to bootstrap and as a reference oracle in tests. Port the pipeline to Rust in `mer_nav_build` by P4 (v2), keeping Recast's algorithms but with `WorldPos` tile origins, deterministic job-parallel builds and lock-free tile swaps. Why: we need `f64` worlds, `forbid(unsafe_code)`, and 2,000-agent crowds |
+| Recast & Detour (C++, zlib) via `recastnavigation-sys`-style bindings | 1.6.x; verify current version at implementation time | 1 | P2–P4 navmesh generation, tile cache, Detour queries and crowd as a known-good baseline behind `mer_nav` | C++ FFI (no `unsafe` allowed in `mer_nav`, so bindings live in a quarantined `mer_nav_recast_sys` wrapper, which needs a human-approved exception); `f32` world coordinates; global `dtNavMesh` locking model; crowd capped around a few hundred agents per instance; no hierarchical planning | Use only to bootstrap and as a reference oracle in tests. Port the pipeline to Rust in `mer_nav_build` by the P4 → P5 gate (v2), keeping Recast's algorithms but with `WorldPos` tile origins, deterministic job-parallel builds and lock-free tile swaps. Why: we need `f64` worlds, `forbid(unsafe_code)`, and 2,000-agent crowds |
 | `oxidized_navigation` | latest stable; verify | 0 (evaluation) | Pure-Rust Recast-style tiled generation; useful for early P2 prototypes on the wrapped ECS | Tied to its host engine's ECS types; fewer features (no tile cache, limited links) | Read for pure-Rust structure; do not depend on it past P2 |
-| `rvo2` (C++ reference, Apache-2.0) / Rust ports such as `dodgy` | latest stable; verify | 1 | ORCA local avoidance reference and bootstrap | Ports vary in quality; no LOD, no SoA layout, kd-tree rebuild cost at 2k agents | Implement ORCA in-house on SoA crowd data with a uniform hash grid by P4; keep the reference for golden comparisons. Why: crowd budget needs SIMD and LOD |
+| `rvo2` (C++ reference, Apache-2.0) / Rust ports such as `dodgy` | latest stable; verify | 1 | ORCA local avoidance reference and bootstrap | Ports vary in quality; no LOD, no SoA layout, kd-tree rebuild cost at 2k agents | Implement ORCA in-house on SoA crowd data with a uniform hash grid by P5 (v2); keep the reference for golden comparisons. Why: crowd budget needs SIMD and LOD |
 | `pathfinding` | latest stable | 0 | Generic A*/Dijkstra for lane graph and SVO prototypes | Allocates per call; no slicing or budgets | Replace with in-house sliced A* using pooled open lists in P3; keep for test oracles |
 | `spade` (constrained Delaunay) | latest stable | 0 | Triangulation helpers in contour-to-poly step and for water surface polys | General-purpose, not tuned | Keep unless profiling shows it on the cook critical path |
 | `geo` | latest stable | 0 | Polyline/polygon utilities for lane graph and sidewalk building at cook time | Cook-time only, `f64` generic, fine | Keep (cook-time only) |
@@ -588,12 +592,12 @@ with the v2 implementation; v3 doubles the count inside the same budget. The P5 
 
 No open-source crate offers hierarchical, streaming, `f64`-origin navmeshes with lane graphs at
 our scale; that core is in-house from v2. All listed licences are permissive (zlib, Apache-2.0,
-MIT). The Recast FFI wrapper is the only `unsafe` and must be removed by the P4 v2 gate.
+MIT). The Recast FFI wrapper is the only `unsafe` and must be removed by the P4 → P5 gate (v2).
 
 ## Everything needed to be fully operational
 
-- **Physics integration**: cooked collision data access per cell (interface request above) and
-  `SceneQuery` for link validation.
+- **Physics integration**: the collider geometry export, `GeometryChanged` events, and `SceneQuery`
+  for link validation.
 - **Asset pipeline processors** registered and producing deterministic `.mnav`, `.mlane`, `.mnavh`
   artifacts with derived-data cache hits across machines.
 - **World-partition hooks**: tiles load/unload with cell state; level-2 hierarchy resident at boot.
@@ -614,20 +618,21 @@ MIT). The Recast FFI wrapper is the only `unsafe` and must be removed by the P4 
 - **Server build**: `mer_nav` compiles without rendering/audio (`server` feature); debug draw behind `client`/`tools`.
 - **Docs**: rustdoc with examples for every public item; `AGENT.md` with the invariants below.
 
-### Definition of done (v1, P2–P3)
+### Definition of done (v1, P3)
 
-- [ ] Items 1–14, 18, 20–22 of "What to build" exist behind the API in this doc (v1 may wrap Recast/Detour).
+- [ ] Items 1–8, 11–14 (flow fields and crowd LOD come in v2), 18, 20–22 of "What to build" exist behind the API in this doc (v1 may wrap Recast/Detour).
 - [ ] Cooking a cell is deterministic: two builds on different machines give identical `ContentHash`.
 - [ ] Path queries run async and sliced on kernel jobs; per-tick nav budget enforced by `BudgetMonitor`.
 - [ ] Obstacle carving works for doors and parked vehicles; paths repair without agents stopping.
-- [ ] P3 bots navigate the arena (16 bots) with zero stuck-spot findings in a 1-hour bot soak.
+- [ ] P3 bots navigate the *Night Shift* deck in the 16-client soak with zero stuck-spot findings in a 1-hour run.
 - [ ] Agent surface commands covered by contract tests.
 - [ ] All hard-limit budgets met for P3 scale (64 agents, 1 km²).
 
-v2 (P4–P5) adds: in-house Rust generation and queries (no FFI), hierarchical pathfinding, lane and
-sidewalk graphs, crowd LOD at the P5 load (1,000 pedestrians, 400 vehicles), runtime rebuild for
+P4 (v1 ↑) adds the lane graph (item 15) for the haul-road traffic.
+v2 (P5) adds: in-house Rust generation and queries (no FFI), hierarchical pathfinding, sidewalk
+graph, crowd LOD and flow fields at the P5 load (1,000 pedestrians, 400 vehicles), runtime rebuild for
 destruction, all target budgets at P5 load.
-v3 (P6–P7) adds: flight SVO and water nav, server-sharded nav (tiles owned per shard, handoff of
+v3 (P7) adds: flight SVO and water nav, server-sharded nav (tiles owned per shard, handoff of
 in-flight queries), learned congestion costs, crowd budgets at the P7 load (2,000 pedestrians,
 800 vehicles) in the same CPU budget, 200 km² flagship soak.
 
@@ -654,14 +659,14 @@ in-flight queries), learned congestion costs, crowd budgets at the P7 load (2,00
 ### Task slicing (in order)
 
 1. **API skeleton**: `mer_nav` and `mer_nav_build` crates with the types above as stubs; compile-only. Context: this doc's API sketch, ECS and math API sections.
-2. **v1 wrapper**: Recast/Detour behind `mer_nav` in the quarantined sys crate; tile cook processor; nearest-poly and path queries. Gate: P2 enemy follows player on the platformer level; unit tests.
+2. **v1 wrapper**: Recast/Detour behind `mer_nav` in the quarantined sys crate; tile cook processor; nearest-poly and path queries. Gate: unit tests; path queries on the nav test maps (item 22).
 3. **Async query scheduler**: per-thread request queues, priorities, slicing, budget. Context: kernel `JobSystem`/`Scope`, ECS `Commands` pattern. Gate: budget test with 5k queued queries; determinism test.
 4. **Crowd v1**: corridor follow plus ORCA (reference port). Gate: `bench_crowd_1000` tracked (hard limit enforced from v2 at P5 load, `bench_crowd_2000` from v3); no-overlap property test (agents never interpenetrate by > 5% radius).
-5. **Off-mesh links and gates**: auto link pass, door/elevator gating, traversal events. Gate: P3 arena bots use jumps and doors.
+5. **Off-mesh links and gates**: auto link pass, door/elevator gating, traversal events. Gate: P3 deck bots use the mantles and ladders.
 6. **Rust generator v2** split per stage (voxelise; filter/erode; regions; contours; polys; detail; BV-tree), one agent each, with the Recast oracle test as gate per stage.
 7. **Tile cache and runtime rebuild**: carve, dirty-region batching, atomic swaps, corridor repair. Gate: destruction integration test.
 8. **Hierarchical pathfinding**: level-1 and level-2 cluster graphs, incremental updates, lazy refinement. Gate: hierarchical optimality property test and long-path budget.
-9. **Lane and sidewalk graphs**: cook processors from road splines and city layouts; routing; pure-pursuit helper. Context: terrain-foliage `SplineRoad`, procgen `CityLayout` formats. Gate: lane graph golden; P4 traffic drives a 16 km² loop with zero lane departures.
+9. **Lane and sidewalk graphs**: cook processors from road splines and city layouts; routing; pure-pursuit helper. Context: terrain-foliage `SplineRoad`, procgen `CityLayout` formats. Gate: lane graph golden; P4 haul-road traffic runs with zero lane departures.
 10. **Crowd LOD and flow fields**. Gate: P5 city soak budgets.
 11. **Flight SVO and water nav** (P6–P7).
 12. **Agent surface and editor panels** (editor work is a separate task in `mer_editor_world`).
@@ -699,9 +704,9 @@ in-flight queries), learned congestion costs, crowd budgets at the P7 load (2,00
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `nav.`. All commands take a
-`world` argument. Mutating commands need the `world.write` scope (build commands need `content.cook`)
-and are audit-logged.
+Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `nav.`. World commands take a
+`world` argument when they read or change a world. Mutating commands need `world.write`;
+`nav.build_cells` needs `asset.write` and `nav.capture_overlay` needs `capture`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -719,16 +724,16 @@ and are audit-logged.
 | `nav.agent_debug` | `{world, entity}` | `{corridor, lod, desired_velocity, neighbours, last_query}` | None |
 | `nav.stats` | `{world, ticks: n}` | `{queries, mean_us, p99_us, rolled_over, flowfields, rebuilds, budget_ms_used}` | None |
 | `nav.lane_route` | `{world, from: WorldPos, to: WorldPos, kinds?}` | `{lanes: [LaneId], length_m, eta_s}` | None |
-| `nav.capture_overlay` | `{world, camera, layers: [name]}` | `{image_ref}` (via renderer capture) | None |
+| `nav.capture_overlay` | `{world, camera, layers: [name]}` | `{image_ref}` (via renderer capture) | Renders offscreen |
 
-Invariants exposed (`nav.invariants`): the eight invariants from "Implementing with AI".
+Invariants exposed via `surface.invariants {namespace: "nav"}`: the eight invariants from "Implementing with AI".
 
 ## Evolution path
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P3–P4 | Wrapped Recast/Detour; tiled cook processor; async sliced queries; Detour-style crowd; links and doors; agent surface | P4 needs `f64` streaming worlds and lane graphs; FFI `unsafe` exception expires at the P4 gate; crowd budget missed above 300 agents |
-| v2 | P5–P6 | In-house Rust generator and query engine; tile cache and destruction rebuild; HPA* hierarchy; lane and sidewalk graphs; SoA ORCA with LOD; flow fields | P6 server needs 64 km² fully resident with 150 players + bots; P7 needs flight/water and sharded worlds |
+| v1 | P3–P4 | Wrapped Recast/Detour; tiled cook processor; async sliced queries; Detour-style crowd; links and doors; agent surface; lane graph (P4) | P5 needs sidewalks, crowds and runtime tile rebuild; FFI `unsafe` exception expires at the P4 → P5 gate; crowd budget missed above 300 agents |
+| v2 | P5–P6 | In-house Rust generator and query engine; tile cache and destruction rebuild; HPA* hierarchy; sidewalk graph; SoA ORCA with LOD; flow fields | P7 needs flight and water nav and sharded worlds |
 | v3 | P7 | Flight SVO, water nav, server-mesh-aware nav (tiles and in-flight queries hand off with `ShardHandoff`), learned congestion costs from population telemetry, GPU-accelerated voxelisation for cook farm | — (10-year target) |
 
 10-year notes: agents will generate and modify city geometry continuously, so nav must be a
@@ -766,4 +771,4 @@ playtest data) to plug in as cost terms behind `QueryFilter`, never replacing ex
 | NAV-D6 | Tile cache carve for obstacles, full rebuild for geometry | Fast doors and parked cars; correct collapses | Always full rebuild (slow); always carve (cannot handle new floors/craters) |
 | NAV-D7 | Lane graph lives in navigation; signal logic lives in population | One owner of routable topology; rules stay with the simulation that tunes them | Traffic graph in population (duplicate routing code) |
 | NAV-D8 | Nav data is cooked identically on server and client and never replicated | Zero bandwidth; deterministic | Replicating nav changes (bandwidth, complexity) |
-| NAV-D9 | Bootstrap on Recast/Detour, port to Rust by P4 | Fast, proven start; oracle for the port | Rust-first (slower P2–P3); keep C++ forever (`unsafe`, `f32`, crowd limits) |
+| NAV-D9 | Bootstrap on Recast/Detour, port to Rust by the P4 → P5 gate | Fast, proven start; oracle for the port | Rust-first (slower P2–P3); keep C++ forever (`unsafe`, `f32`, crowd limits) |

@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -36,7 +36,7 @@ so that native backends are a translation, not a reinterpretation, and so the re
 make every scheduling decision itself.
 
 The RHI also owns the last link of the input-to-photon chain: present timing, low-latency modes
-and frame pacing hooks that make Warzone-class responsiveness possible.
+and frame pacing hooks that make competitive responsiveness possible.
 
 **In scope**
 
@@ -203,7 +203,7 @@ Render submit (one job, critical priority)
 2. A `PipelineDesc` combines bytecode hashes with fixed-function state (blend, raster, depth,
    formats). Its hash is the `PipelineKey`.
 3. `PipelineCache::get_or_create(desc)` returns immediately with a `PipelineHandle` in state
-   `Pending`, `Ready` or `Failed`; creation runs on a background kernel job at `TaskPriority::Bulk`.
+   `Pending`, `Ready` or `Failed`; creation runs on a background kernel job at `TaskPriority::Background`.
    Draws using a `Pending` pipeline are skipped by the renderer, which falls back to a per-domain
    fallback pipeline (never stalls). Hitches from PSO creation are therefore impossible by
    construction; the cost moves to visible fallback, which is tracked by a metric.
@@ -414,7 +414,7 @@ pub enum PipelineStatus { Pending, Ready, Failed }
 pub struct PipelineCache { /* in-memory map + disk index + driver blobs */ }
 
 impl PipelineCache {
-    /// Never blocks. Compilation runs on a Bulk-priority kernel job.
+    /// Never blocks. Compilation runs on a Background-priority kernel job.
     pub fn get_or_create(&self, desc: &PipelineDesc, bytecode: &dyn BytecodeSource) -> PipelineHandle;
     pub fn status(&self, h: PipelineHandle) -> PipelineStatus;
     pub fn prewarm(&self, keys: &[PipelineDesc], bytecode: &dyn BytecodeSource) -> PrewarmTicket;
@@ -578,7 +578,7 @@ pub enum RhiError {
 
 | Module | RHI consumes | RHI provides |
 |---|---|---|
-| [runtime-kernel](../core/runtime-kernel.md) | `JobSystem`, `TaskPriority` (Bulk for PSO compile, Critical for submit), `FrameLoop` frame indices | `LatencyProvider` (registered as a frame-pacing hook), present timing feedback |
+| [runtime-kernel](../core/runtime-kernel.md) | `JobSystem`, `TaskPriority` (Background for PSO compile, Critical for submit), `FrameLoop` frame indices | `LatencyProvider` (registered as a frame-pacing hook), present timing feedback |
 | [memory](../core/memory.md) | `MemTag`, `MemoryBudget`, `FrameAllocator`, `MemoryPressure` events (publishes GPU pressure) | `RhiMemoryReport` per heap class |
 | [math](../core/math.md) | Basic vector types for desc structs | — |
 | [platform](../core/platform.md) | `SurfaceHandle`, `Window` events (resize, HDR change), `PlatformFs`, `CrashHook` | — |
@@ -600,8 +600,8 @@ pub enum RhiError {
 - **Kernel (`FrameLoop`)**: needs a frame-pacing hook trait it calls before input sampling and at
   the latency marker points, so the L2 RHI can register `LatencyProvider` without the kernel
   depending on it. Proposed name `FramePacingHook` with `sleep(frame)` and `marker(frame, kind)`;
-  kernel owns the trait, RHI implements it. The brief lists "latency markers" in kernel scope but
-  names no type.
+  kernel owns the trait, RHI implements it. The kernel spec has `LatencyMarker` timestamps but no
+  hook trait.
 - **Memory**: needs GPU heap tags in `MemTag` (`GpuDeviceLocal`, `GpuUpload`, `GpuReadback`,
   `GpuRenderTarget`, `GpuAccelStruct`) so GPU usage appears in `BudgetReport` next to CPU usage,
   even though the heaps themselves are owned here.
@@ -673,7 +673,7 @@ Nothing open-source provides a console backend; those are in-house under platfor
 ### Definition of done (v1, P1)
 
 - [ ] All "What to build" items 1–4, 6–8, 10, 11, 13, 14, 17–19, 21–23 exist behind the API in this doc on the `wgpu` backend; item 15 exists with the vendor-neutral fallback provider only.
-- [ ] P1 arcade game and the `egui` editor bootstrap render through `mer_rhi` only; no `wgpu` types outside `mer_rhi_wgpu`.
+- [ ] P1 *Two-Up* and the `egui` editor bootstrap render through `mer_rhi` only; no `wgpu` types outside `mer_rhi_wgpu`.
 - [ ] `mer_rhi_cts` passes on wgpu (Vulkan, D3D12, Metal) and null backends.
 - [ ] Zero blocking PSO creations in the P1 game; fallback draws metric exported.
 - [ ] Validation layer catches the seeded-bug suite (see Testing) with ≥ 95% detection.
@@ -755,7 +755,9 @@ v3 (P7) adds: console backends, work graphs, all "target" budgets met in flagshi
 ## Agent surface
 
 Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `rhi.` namespace.
-Mutating or expensive commands require the `render.debug` permission scope.
+Scopes are engine-mcp's. Reads need `world.read` (`rhi.latency_report` and `rhi.timestamps` need
+`perf.measure`), `rhi.capture_frame` needs `capture`, `rhi.set_validation` and `rhi.set_present`
+need `world.write`, and `rhi.simulate_device_lost` needs `admin`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -770,7 +772,7 @@ Mutating or expensive commands require the `render.debug` permission scope.
 | `rhi.latency_report` | `{frames}` | `{p50_ms, p99_ms, per_marker: {...}, backend}` | None |
 | `rhi.set_present` | `{mode, max_frames_in_flight}` | `{ok}` | Changes swapchain settings |
 | `rhi.timestamps` | `{frames}` | `[{pass, queue, gpu_ms}]` | None |
-| `rhi.simulate_device_lost` | — | `{recovered, report}` | Forces device loss (headless/editor only, `render.debug` + `danger` scope) |
+| `rhi.simulate_device_lost` | — | `{recovered, report}` | Forces device loss (headless/editor only, `admin` scope) |
 
 Invariants exposed (`rhi.invariants`): the eight invariants from "Implementing with AI".
 
@@ -778,7 +780,7 @@ Invariants exposed (`rhi.invariants`): the eight invariants from "Implementing w
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P1–P3 | `mer_rhi` API over `wgpu`; null backend; validation layer; bindless emulation; async PSO cache; fallback latency provider; CTS | Any of: render submit CPU > 2.5 ms in P3 arena shooter at 120 fps; need for async compute, RT or mesh shaders (P4 open world); competitive latency p99 > 25 ms |
+| v1 | P1–P3 | `mer_rhi` API over `wgpu`; null backend; validation layer; bindless emulation; async PSO cache; fallback latency provider; CTS | Any of: render submit CPU > 2.5 ms on the P3 *Night Shift* deck at 120 fps; need for async compute, RT or mesh shaders (P4 open world); competitive latency p99 > 25 ms |
 | v2 | P4–P5 | Native Vulkan, D3D12, Metal; explicit barriers; async compute; full bindless; mesh shaders; RT pipelines and ray query; TLSF heaps with aliasing; vendor latency providers; breadcrumbs and device-lost recovery | Console ship (P6); work graphs available on target hardware; flagship GPU-driven pipeline needs GPU-side work generation |
 | v3 | P6–P7 | Console backends; work graphs / GPU-generated command streams; sampler feedback for virtual texturing; multi-GPU-free but cloud-streaming aware present path; neural-shader (cooperative vector / matrix) ops exposed as capability-gated commands | — (10-year target) |
 

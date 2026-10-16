@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -13,10 +13,10 @@
 | Field | Value |
 |---|---|
 | Group | build-ops |
-| Layer | L5 Product & services |
+| Layer | L5 Product and services |
 | Crate(s) | `mer_package` (manifests, chunk store, patch planner, platform targets, mod packages, certification data, image descriptors) |
-| Depends on | [build-system](build-system.md) (`BuildProfile`, cooked build IDs), [io-streaming](../assets/io-streaming.md) (`PackageFormat`, `.mpak`), [asset-pipeline](../assets/asset-pipeline.md) (`CookedArtifact`, `CookTarget`) |
-| Used by | [scripting](../gameplay/scripting.md) (mod loader reads `ModPackage`), [materials-shaders](../rendering/materials-shaders.md) (install-time PSO payload), [online-services](../networking/online-services.md) (server image digest on `ServerAllocation`), [platform](../core/platform.md) (store installs), players and live-ops |
+| Depends on | [build-system](build-system.md) (`BuildProfile`, cooked build IDs), [io-streaming](../assets/io-streaming.md) (`PackageFormat`, `.mpak`), [asset-pipeline](../assets/asset-pipeline.md) (`CookedArtifact`, `CookTarget`), [asset-database](../assets/asset-database.md) (`ContentHash`, `AssetId`, `.mreg`, `Provenance`, the attribution list), [scripting](../gameplay/scripting.md) (`ModManifest`, `AotTarget`), [materials-shaders](../rendering/materials-shaders.md) (PSO manifest artefact, opaque) |
+| Used by | Players and live-ops. Lower layers read its outputs as files, with no crate edge: [platform](../core/platform.md) (store installs); scripting's mod loader reads `.mmod` and the installer runs the materials prewarm step (both are in Depends on). [online-services](../networking/online-services.md) takes the server image digest and UGC metadata as data |
 | Phase first needed | P1 (desktop archive spike), v1 by P2, v2 by P6, v3 by P7 |
 | Status | Design |
 
@@ -24,7 +24,7 @@
 
 **Done.** Not started. Three-OS signed archives and PC store packages are skipped until a game exists.
 
-**Still to do.** This module, as specified below.
+**Still to do.** The `mer_package` crate: the P1 signed desktop archive first (with its notices file), then manifests, the FastCDC chunk store and patch planner, the mod packer, server images, store adapters, certification reports and the agent surface.
 
 ## Purpose and scope
 
@@ -44,7 +44,8 @@ which platform they target.
 - `ModPackage`: WASM (and AOT artefacts), graph programs, assets, and the scripting `ModManifest`, signed per platform.
 - Certification checklists as data (console TRC clause IDs and an automated-or-manual flag). Not copies of confidential TRC documents.
 - Dedicated server container image descriptors (OCI), consumed by online-services allocations.
-- UGC distribution metadata (identity, hash, capabilities) handed to online-services. The catalogue service stays there.
+- UGC distribution metadata (identity, version, hash, capabilities) handed to online-services, which owns the UGC catalogue.
+- A notices file in every package: code dependency licences from `cargo metadata` plus the asset attribution list from [asset-database](../assets/asset-database.md).
 
 **Out of scope (owned elsewhere)**
 
@@ -53,7 +54,7 @@ which platform they target.
 - PSO enumeration and `PipelineCache::prewarm`: [materials-shaders](../rendering/materials-shaders.md) and [rhi](../rendering/rhi.md). This module ships the blob and the install step.
 - WASM loading, capability checks and `ModManifest` schema: [scripting](../gameplay/scripting.md).
 - Build profiles, CI and the compile: [build-system](build-system.md).
-- Fleet scheduling, matchmaking, entitlements and the UGC catalogue API: [online-services](../networking/online-services.md) (`ServerAllocation`, store hooks).
+- Fleet scheduling, matchmaking, entitlements and the UGC catalogue (mod identity, versions, hashes, capabilities): [online-services](../networking/online-services.md) (`ServerAllocation`, store hooks).
 - Live-config flags and crash upload: [telemetry-liveops](telemetry-liveops.md).
 
 ## What to build
@@ -73,6 +74,7 @@ which platform they target.
 13. **Store upload adapters**: thin trait per PC store (Steam-class, Epic-class, first-party) that takes a manifest and a patch plan. Console submission stays a checklist plus an exported package, because the vendor tools are external.
 14. **Cloud-streaming target (v3)**: a `PlatformTarget::StreamingHost` image that runs the client-ship binary headless-of-display plus a capture sink. Pixel transport is not this crate.
 15. **Agent surface**: build a manifest, diff two manifests, explain a patch plan, pack a mod, list checklist gaps.
+16. **Notices file**: every package, server image and mod package carries `NOTICES.txt`: the licence and copyright of each code dependency linked into that build (from `cargo metadata` for the build's profile and features) plus the asset attribution list from asset-database's licence report. A dependency with no licence text, or an attribution row with no licence, fails the pack.
 
 ## How it works
 
@@ -293,6 +295,7 @@ pub enum PackageError {
 - **`.mpak`**: written only through `PackageFormat`. This module stores the merkle root the writer returns.
 - **PSO payload**: opaque directory referenced by hash. File names come from the materials cook artefact. This module does not parse `PipelineDesc`.
 - **`ModPackage` archive** (`.mmod`, zip): the tree in "Mods". `manifest.ron` must match scripting's `ModManifest` schema. AOT header magic `"MWAOT"` is checked, not rewritten.
+- **Notices** (`NOTICES.txt` at the package root, plus `notices.json` with `{crate, version, licence, text_hash}` and `{asset, licence, attribution}` rows): generated, never hand-edited.
 - **Checklist** (`cert/<platform>.ron`): `CertItem` list. Vendor documents stay outside the repo.
 - **OCI descriptor** (`images/server.json`): `ServerImage` plus a lock to the base image digest.
 - **Settings**: `package.chunk_avg_kib` (128), `package.jobs` (cores − 1), `package.require_aot_on_console` (true), `package.allow_jit_mods_on_pc` (true in dev, false in shipping if the store policy says so).
@@ -303,11 +306,11 @@ pub enum PackageError {
 |---|---|---|
 | [io-streaming](../assets/io-streaming.md) | `PackageFormat` writer, `SigningKeyRef`, block codecs, VFS priority rule | `.mpak` files, mount priorities, patch overlays as packages |
 | [asset-pipeline](../assets/asset-pipeline.md) | `CookedArtifact`, `CookTarget`, cook report | Nothing the pipeline links; ship manifests are an output |
-| [asset-database](../assets/asset-database.md) | `ContentHash`, `AssetId`, runtime registry blob, `Provenance` for mod assets | Manifest hashes recorded as cooked outputs |
-| [build-system](build-system.md) | `BuildProfile` name and triple, release `CiReport`, `build_id` | Release pipeline's package step (exec `mer_package`, same pattern as cooks) |
+| [asset-database](../assets/asset-database.md) | `ContentHash`, `AssetId`, runtime registry blob, `Provenance` for mod assets, licence report and attribution list (for the notices file) | Manifest hashes recorded as cooked outputs |
+| [build-system](build-system.md) | `BuildProfile` name and triple, release `CiReport`, `build_id`, `cargo metadata` for the profile (for the notices file) | Release pipeline's package step (exec `mer_package`, same pattern as cooks) |
 | [materials-shaders](../rendering/materials-shaders.md) | PSO manifest artefact and compiled blobs (opaque) | Install-time `prewarm_pso` step and the shipped payload |
 | [scripting](../gameplay/scripting.md) | `ModManifest` schema, AOT artefact layout (`MWAOT`), `AotTarget` key strings | `ModPackage` on disk, platform signatures |
-| [online-services](../networking/online-services.md) | Entitlement ID strings, `ServerAllocation` image field (requested below) | `ServerImage` digest, UGC metadata `{mod_id, version, hash, capabilities}` |
+| [online-services](../networking/online-services.md) | Entitlement ID strings, `ServerAllocation` image field | `ServerImage` digest, UGC metadata `{mod_id, version, hash, capabilities}` for its UGC catalogue |
 | [verification](../ai-tooling/verification.md) | Gate results named by checklist `gate_id` | Patch and install fixtures, certification report input |
 | [platform](../core/platform.md) | Store installer hooks where the OS provides them | Sideload archives and store payloads |
 
@@ -317,7 +320,7 @@ pub enum PackageError {
 - [materials-shaders](../rendering/materials-shaders.md): publish the PSO manifest as a single cook artefact with a stable relative path and a `ContentHash`. Packaging will not parse `PipelineDesc`.
 - [scripting](../gameplay/scripting.md): keep `ModManifest` and the `.mwasm-<platform>` header stable. Their request is accepted: `ModPackage` carries that manifest, per-platform AOT artefacts, and a platform-specific signature.
 - [online-services](../networking/online-services.md): `ServerAllocation` should include an image digest field this module fills. UGC catalogue should accept `{mod_id, version, content_hash, capabilities}` without this crate depending on the service protos at runtime (data contract only).
-- [build-system](build-system.md): a release `CiStep` that execs this crate the way `Cook` execs the pipeline. Not a new dependency edge beyond the one already declared (packaging depends on build-system).
+- [build-system](build-system.md): a release `CiStep` that execs this crate the way `Cook` execs the pipeline. Not a new dependency edge beyond the one already declared (packaging depends on build-system). Accepted there as `CiStep::Package`.
 
 
 ## Performance budgets
@@ -369,17 +372,17 @@ crate licence at implementation time before adding it to `deny.toml`.
 
 ### Definition of done
 
-Spike (P1): a desktop archive (zip or a single `.mpak`) of the arcade game, signature checked, round-trips through `PackageFormat`.
+Spike (P1): a desktop archive (zip or a single `.mpak`) of *Two-Up*, signature checked, with a notices file, round-trips through `PackageFormat`.
 
 v1 (P2)
 
-- [ ] PC store manifest for the platformer: `.mpak` files, registry, PSO payload, sideload plus one store adapter.
+- [ ] PC store manifest for *Sky Pool Drop*: `.mpak` files, registry, PSO payload, sideload plus one store adapter.
 - [ ] Install-time prewarm step runs and the first-launch hitch gate passes on the reference GPU.
 - [ ] Manifest hash mismatch and bad signature fail closed.
 
 P3: `ServerImage` builds from `server-ship` and a local runtime starts it with the health check.
 
-P4: FastCDC `PatchPlan` between two cooks of the driving sandbox; download size within the hard limit on the fixture corpus.
+P4: FastCDC `PatchPlan` between two cooks of *Scrub Derby*; download size within the hard limit on the fixture corpus.
 
 P5: console `PlatformTarget` exports a package and a checklist report; console mods have AOT artefacts or the pack fails.
 
@@ -388,7 +391,7 @@ v2 (P6)
 - [ ] Live patch applies at a cell boundary without a process restart; mixed build IDs are refused.
 - [ ] DLC manifest mounts above base and unmounts when the entitlement string is absent.
 - [ ] Certification report blocks release while any row is open.
-- [ ] 150-player server image is the one the soak uses.
+- [ ] 150-participant server image is the one the soak uses.
 
 v3 (P7): flagship 80 GB install budget, streaming-host target, UGC catalogue metadata on the data contract.
 
@@ -413,7 +416,7 @@ v3 (P7): flagship 80 GB install budget, streaming-host target, UGC catalogue met
 ### Task slicing (in order)
 
 1. **Types**: `PlatformTarget`, `PackageManifest`, `PatchPlan`, `ModPackage`, errors. Compile-only. Context: this doc and the io-streaming `PackageFormat` sketch.
-2. **Sideload writer (P1)**: one archive using `PackageFormat::writer` on a fixture cook. Gate: round-trip test.
+2. **Sideload writer (P1)**: one archive using `PackageFormat::writer` on a fixture cook, with its notices file. Gate: round-trip test; a fixture dependency without licence text fails the pack.
 3. **Manifest hash and signature check.** Gate: tamper tests.
 4. **FastCDC store and planner (P4)**: pin the gear table. Gate: stability and one-byte patch tests.
 5. **PSO payload copy and install step record (P2).** Does not call the GPU. Gate: payload hash recorded on the manifest.
@@ -454,9 +457,10 @@ chunk-size changes, and any patch apply that runs while a server is live.
 
 ## Agent surface
 
-Registered under `package.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). `package.write`,
-`package.pack_mod` and `package.apply` require `package.mutate` and are audited. Agents do not
-receive signing-key material; the server-side tool attaches the key.
+Registered under `package.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Reads need
+`asset.read`. `package.write` and `package.pack_mod` need `asset.write`, write only into the workspace
+(engine-mcp invariant 8) and are audited. Shipping a package stays human-gated (README §4.3). Agents
+do not receive signing-key material; the server-side tool attaches the key.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -469,15 +473,15 @@ receive signing-key material; the server-side tool attaches the key.
 | `package.cert_report` | `{platform, build_id}` | `CertReport` | None |
 | `package.image` | `{build_id}` | `ServerImage` | None |
 
-Invariants exposed as `package.invariants`: the eight items above.
+Invariants exposed as `surface.invariants {namespace: "package"}`: the eight items above.
 
 ## Evolution path
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| Spike | P1 | Signed desktop archive of the arcade game | P2 needs a store install and PSO prewarm |
+| Spike | P1 | Signed desktop archive of *Two-Up* | P2 needs a store install and PSO prewarm |
 | v1 | P2–P5 | PC store manifest, install-time PSO payload, server images (P3), FastCDC patches (P4), console export and checklists (P5), mod packer | Live season patches that must land without a client restart, or DLC |
-| v2 | P6 | Live patch at a cell boundary, DLC mounts, certification gate on release, server image used by the 150-player soak | Flagship install size, UGC at catalogue scale, or a streaming-host target |
+| v2 | P6 | Live patch at a cell boundary, DLC mounts, certification gate on release, server image used by the 150-participant soak | Flagship install size, UGC at catalogue scale, or a streaming-host target |
 | v3 | P7 | 80 GB install budget, `StreamingHost` image, UGC metadata on the online-services contract, multi-store patch automation | — (10-year target) |
 
 Roadmap alignment: spike at P1, v1 at P2, patching deepens through P4, consoles at P5, v2 at P6, v3 at P7.

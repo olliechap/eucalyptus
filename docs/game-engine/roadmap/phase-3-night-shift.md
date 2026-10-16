@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -42,7 +42,7 @@
 
 **Out of scope**: *Back-Seat Roster* and the rest of Conti Jobs, the open city, driving, heat beyond what this deck needs to end the scene, consoles, persistence beyond the mission result. Civilians under the deck are never a target.
 
-**Who makes it**: Agents generate the deck, the apron, Troy, the covered faces of the cell, Conti, Frost, the Cruiser as a prop, the spanner, the UI and the impact sounds. One person approves the batch, and a person signs the voice of the naming beat. The Brochure voice is not in this slice; Conti's line is, and it is not an agent improvisation that ships unsigned. [Generative content](../modules/ai-tooling/generative-content.md) stays at the P2 stub and writes the source. The [asset pipeline](../modules/assets/asset-pipeline.md) cooks it. [Character rendering](../modules/rendering/character-rendering.md) draws the cast. The [audio engine](../modules/audio/audio-engine.md) plays the slab and the spanner. [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) runs the apron beat.
+**Who makes it**: Agents generate the deck, the apron, Troy, the covered faces of the cell, Conti, Frost, the Cruiser as a prop, the spanner, the UI and the impact sounds. One person approves the batch, and a person signs the voice of the naming beat. The Brochure voice is not in this slice; Conti's line is, and it is not an agent improvisation that ships unsigned. Agents write the source in their own harness, and the [asset database](../modules/assets/asset-database.md) records its provenance. The [asset pipeline](../modules/assets/asset-pipeline.md) cooks it. [Character rendering](../modules/rendering/character-rendering.md) draws the cast. The [audio engine](../modules/audio/audio-engine.md) plays the slab and the spanner. [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) runs the apron beat.
 
 ## 3. Engine modules and maturity
 
@@ -69,6 +69,7 @@ Everything from P2 carries forward. New or hardened in P3:
 | [Gameplay framework](../modules/gameplay/gameplay-framework.md) | ↑ | The spanner and the six slice guns, damage, prediction keys, the mission's fail and retry |
 | [UI runtime](../modules/gameplay/ui-runtime.md) | ↑ | HUD, mission objectives, a session browser for the closed deck |
 | [Player settings](../modules/gameplay/player-settings.md) | ↑ | Look in cm/360, aim-assist tiers, upscaler and frame cap, competitive locks visible, subtitles, profile roam without graphics |
+| [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | ↑ | The apron beat: Conti names you, with the Cruiser as a ride beat |
 | [Transport](../modules/networking/transport.md) | v1 | Reliable/unreliable channels, encryption, bit packing, `NetConditioner`, server socket batching |
 | [Replication](../modules/networking/replication.md) | v1 | Component replication, relevancy at 16 clients with priority, delta compression, RPCs, replay log |
 | [Prediction and lag compensation](../modules/networking/prediction-lag-compensation.md) | v1 | Prediction and reconciliation for pawns and the spanner, interpolation buffers, server rewind ≤ 250 ms, hit claims and verdicts, clock sync |

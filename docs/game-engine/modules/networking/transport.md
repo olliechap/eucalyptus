@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -16,7 +16,7 @@
 | Layer | L2 Engine services |
 | Crate(s) | `mer_net_transport`, `mer_net_transport_quic` (QUIC control streams, feature-gated), `mer_net_sim` (network conditioner and test harness, `tools`/dev only) |
 | Depends on | [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [platform](../core/platform.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) |
-| Used by | [replication](replication.md), [prediction-lag-compensation](prediction-lag-compensation.md), [online-services](online-services.md), [telemetry-liveops](../build-ops/telemetry-liveops.md), [anti-cheat](anti-cheat.md) (via replication), [editor-shell](../editor/editor-shell.md) (PIE loopback), [verification](../ai-tooling/verification.md) (soak bots) |
+| Used by | [replication](replication.md), [prediction-lag-compensation](prediction-lag-compensation.md), [online-services](online-services.md), [telemetry-liveops](../build-ops/telemetry-liveops.md), [anti-cheat](anti-cheat.md) (packet counters), [editor-shell](../editor/editor-shell.md) (PIE loopback), [verification](../ai-tooling/verification.md) (soak bots) |
 | Phase first needed | P3 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
@@ -38,14 +38,14 @@ for tests. It knows nothing about entities, ticks or gameplay; replication and n
 **In scope**
 
 - Custom game protocol over UDP (Meridian Net Protocol, MNP) for all per-tick traffic: unreliable, sequenced and reliable channels on one connection.
-- QUIC (TLS 1.3) for control and bulk reliable streams that are not latency-critical: session handoff, large blobs (map seeds, replay chunks), backend-to-server control.
+- QUIC (TLS 1.3) for control and bulk reliable streams that are not latency-critical: session handoff, large blobs (map seeds, replay chunks).
 - Connect-token authentication, AEAD packet encryption, replay protection, DDoS-resistant handshake.
 - Packet fragmentation and reassembly, path MTU discovery.
 - Congestion and bandwidth control tuned for real-time games (send-rate ceiling per connection, delay-based backoff).
 - `BitWriter` / `BitReader` with range-bounded integers, quantised floats and varints; codec generation from `mer_reflect` attributes.
 - Network conditioner (latency, jitter, loss, burst loss, duplication, reordering, bandwidth caps) for tests, PIE and bots.
 - NAT traversal (ICE-lite hole punching) and relay support for listen servers, co-op and platform relays.
-- Server socket scaling: thousands of connections per process with batched syscalls (`recvmmsg`/`sendmmsg`), UDP GSO/GRO, `io_uring`, `SO_REUSEPORT` sharding.
+- Server socket scaling: thousands of connections per process with batched datagrams through platform `NetSubmit` (platform implements `recvmmsg`/`sendmmsg`, UDP GSO/GRO, `io_uring` and `SO_REUSEPORT` per backend).
 - Loopback transport for PIE and in-process client/server tests.
 - Link statistics (`TransportStats`) and per-connection metrics.
 
@@ -56,12 +56,12 @@ for tests. It knows nothing about entities, ticks or gameplay; replication and n
 - Issuing connect tokens, matchmaking, server allocation, voice codec: [online-services](online-services.md).
 - Cheat detection on payloads: [anti-cheat](anti-cheat.md). Transport only guarantees authenticity and integrity of packets.
 - HTTPS calls to backend services (accounts, telemetry upload): [online-services](online-services.md) and [telemetry-liveops](../build-ops/telemetry-liveops.md) use their own HTTP clients; transport is not a general web client.
-- Threads: [runtime-kernel](../core/runtime-kernel.md) creates the network IO threads (see "Threading").
+- Worker threads and job scheduling: [runtime-kernel](../core/runtime-kernel.md). The server network IO threads are transport's own (README §8.2).
 
 ## What to build
 
 1. **Socket layer** (`net::socket`): non-blocking UDP sockets over `mer_platform` primitives, dual-stack IPv4/IPv6, `SO_REUSEPORT` sharding, DSCP marking (EF for game traffic where allowed), configurable buffer sizes.
-2. **Batched IO backends**: Linux `io_uring` + `recvmmsg`/`sendmmsg` + UDP GSO/GRO; Windows RIO (Registered IO) with IOCP fallback; macOS/consoles plain non-blocking with batching via platform backends. Selected at runtime by capability probe.
+2. **Batched datagrams over platform `NetSubmit`**: transport builds batches and calls `submit_datagrams` / `poll_datagrams`; the OS backends (Linux `io_uring` + `recvmmsg`/`sendmmsg` + UDP GSO/GRO, Windows RIO with IOCP fallback, macOS and console batching) live in [platform](../core/platform.md), selected there by capability probe.
 3. **Packet codec**: MNP header (protocol id, connection id, packet sequence, ack + 32-bit ack field, flags), AEAD seal/open, optional header obfuscation, buffer pool of 1500-byte slabs from `mer_memory`.
 4. **Connection state machine**: `Disconnected → Connecting(token) → ChallengeResponse → Connected → Disconnecting → Disconnected`, with timeouts, keep-alives (every 250 ms idle) and graceful close.
 5. **Connect-token handshake**: netcode.io-style tokens (issued by online-services, signed and encrypted with a key shared with game servers) carrying client id, server addresses, expiry, and per-connection AEAD keys. Stateless challenge cookie before any per-client allocation.
@@ -73,12 +73,12 @@ for tests. It knows nothing about entities, ticks or gameplay; replication and n
 11. **Congestion and rate control**: per-connection send-rate ceiling set by replication (`set_send_budget`), token bucket pacing at the tick boundary, delay-gradient congestion detection (LEDBAT/BBR-inspired) that lowers the ceiling when queuing delay rises, loss-tolerant (game traffic must not collapse on random loss).
 12. **Link statistics**: smoothed RTT, RTT variance (RFC 6298 estimator), one-way jitter, packet loss (sliding window), bytes in/out per channel, estimated available bandwidth; exported as `TransportStats` and metrics.
 13. **Bit packing**: `BitWriter`/`BitReader` (64-bit scratch word, little-endian), bounded ints, signed zig-zag varints, quantised floats (`f32` in a range with N bits), unit vectors and quaternions via `mer_math` `QuantizedQuat`, bit-exact round-trip guarantee. `#[derive(NetCodec)]` reading `mer_reflect` field attributes (`#[net(bits = 10)]`, `#[net(range = -1.0..=1.0, precision = 0.001)]`).
-14. **QUIC control plane** (`mer_net_transport_quic`): QUIC connection to the same server for reliable bulk streams (blobs, replay chunks, admin), and for server-to-backend control; never used for per-tick gameplay traffic.
+14. **QUIC control plane** (`mer_net_transport_quic`): QUIC connection to the same server for reliable bulk streams (blobs, replay chunks, admin); never used for per-tick gameplay traffic. Backend control is online-services' gRPC.
 15. **Loopback transport**: in-process `Endpoint` pair with the same API and the conditioner in the path; used by PIE, listen servers and tests.
 16. **Network conditioner** (`NetConditioner`, crate `mer_net_sim`): configurable latency, jitter (normal or Pareto), random and Gilbert-Elliott burst loss, duplication, reordering, bandwidth cap, link outages, scripted timelines; named profiles (`lan`, `good_wifi`, `cross_continent`, `mobile_hotspot`, `terrible`).
 17. **NAT traversal and relays**: ICE-lite candidate exchange via online-services signalling, UDP hole punching for listen-server/co-op sessions, Meridian relay server (stateless forwarding by connection id), and a `RelayProvider` plugin interface for platform relays (Steam Datagram Relay-class, console relays).
-18. **DoS protection**: stateless challenge before allocation, per-IP token-bucket rate limiting, anti-amplification (responses to unvalidated peers ≤ request size), connection caps, malformed-packet counters with temporary IP bans exported to anti-cheat.
-19. **Endpoint and threading integration**: `Endpoint` (one per process role) polled by kernel jobs on the client; on the server, kernel-owned network IO threads run the transport receive/send loops and hand off batches to the tick.
+18. **DoS protection**: stateless challenge before allocation, per-IP token-bucket rate limiting, anti-amplification (responses to unvalidated peers ≤ request size), connection caps, malformed-packet counters that anti-cheat reads, and short IP bans that transport owns and applies.
+19. **Endpoint and threading integration**: `Endpoint` (one per process role) polled by kernel jobs on the client; on the server, transport's own network IO threads (README §8.2, created with platform `spawn_thread`) run the receive/send loops and hand off batches to the tick.
 20. **Diagnostics and tooling**: per-connection packet log ring (last 2 s) dumped on desync or disconnect, Wireshark dissector (Lua) for MNP with dev keys, `TransportStats` overlay, metrics.
 21. **Agent surface**: list connections and stats, apply conditioner profiles, capture packet logs, run synthetic load (see Agent surface).
 22. **Benchmarks and fixtures**: 1,000-connection server load generator, bit-packer microbenches, encryption throughput bench, fuzz corpora for the packet parser.
@@ -95,7 +95,7 @@ flowchart TB
     REL --> FR[Fragmentation / MTU]
     FR --> CR[AEAD seal / open<br/>replay window]
     CR --> COND{Conditioner?<br/>dev and tests only}
-    COND --> IO[Batched socket IO<br/>io_uring, recvmmsg, GSO]
+    COND --> IO[Batched datagrams<br/>platform NetSubmit]
     IO --> NET((UDP))
     Q[QUIC control streams] --> NET
 ```
@@ -128,8 +128,8 @@ protocol without sockets.
 ```
 
 - Fixed overhead: 8 bytes plaintext header + 10 bytes encrypted header + 16-byte tag = 34 bytes,
-  plus 2–4 bytes per message block. With a 20-byte IPv4 and 8-byte UDP header, a 1200-byte
-  datagram carries ≥ 1,130 bytes of payload.
+  plus 2–4 bytes per message block. Datagram sizes are UDP payload; IP and UDP headers (28 B on
+  IPv4, 48 B on IPv6) are extra. A 1,200-byte datagram carries ≥ 1,160 bytes in one message block.
 - The 64-bit packet sequence never wraps in practice; only its low 32 bits travel and the
   receiver reconstructs the full value from the highest seen (window ±2^31).
 - AEAD: ChaCha20-Poly1305 by default (fast without AES-NI, constant-time), AES-256-GCM where
@@ -221,25 +221,24 @@ entities instead of letting packets queue.
 ```text
               SO_REUSEPORT group (one UDP port)
    ┌────────────┬────────────┬────────────┬────────────┐
-   │ net IO 0   │ net IO 1   │ net IO 2   │ net IO 3   │  kernel-owned threads, pinned
-   │ io_uring   │ io_uring   │ io_uring   │ io_uring   │  (one per 64 connections, max 4)
+   │ net IO 0   │ net IO 1   │ net IO 2   │ net IO 3   │  transport-owned threads, pinned
+   │ NetSubmit  │ NetSubmit  │ NetSubmit  │ NetSubmit  │  (one per 64 connections, max 4)
    └─────┬──────┴─────┬──────┴─────┬──────┴─────┬──────┘
          │ decrypt, ack processing, reassembly (per connection, lock-free SPSC)
          ▼
    per-connection inbound queues ──► PreTick drain (replication/netcode) ──► Tick
    per-connection outbound queues ◄── PostTick send (replication) ◄──────────┘
-         │ seal, batch, sendmmsg + GSO (segments of one connection's datagrams)
+         │ seal, batch, submit_datagrams (GSO segments of one connection's datagrams)
 ```
 
-- The kernel creates the network IO threads at startup on request
-  (`JobSystem::spawn_service_thread`, see Interface requests); transport supplies the loop body.
-  This satisfies both the README thread table (network IO is a transport concern) and the
-  convention that only `mer_kernel` creates OS threads.
+- Transport creates the network IO threads at startup with platform `spawn_thread`. They are the
+  README §8.2 network IO exception that the kernel's `xtask check-threads` lint allows; all other
+  transport work runs as kernel jobs.
 - Connection id → slot lookup is a flat array indexed by the low bits of the 24-bit id (ids are
   allocated from a free list), so no hashing on the hot path.
 - Decryption and ack processing run on the IO threads so the tick only sees plaintext messages.
   Outbound sealing runs as kernel jobs in `PostTick` (parallel per connection), and the IO threads
-  submit the batch with one `sendmmsg`/`io_uring` submission per thread per tick.
+  submit the batch with one platform `submit_datagrams` call per thread per tick.
 - Clients do not get a dedicated thread: a `Critical` priority kernel job polls the socket in
   `PreTick`, and a second poll runs just before input sampling to pick up the freshest snapshot.
 
@@ -321,7 +320,7 @@ impl Connection {
     pub fn id(&self) -> ConnectionId;
     pub fn state(&self) -> ConnectionState;
     pub fn client_id(&self) -> ClientId;            // from the connect token
-    pub fn user_data(&self) -> &[u8; 256];          // opaque, from token (session id, party id)
+    pub fn user_data(&self) -> &[u8; 256];          // opaque, from token (online-services' 64-byte join token)
     pub fn send(&mut self, channel: ChannelId, msg: &[u8]) -> Result<MessageId, SendError>;
     /// Encode directly into the outgoing queue without an intermediate buffer.
     pub fn send_with(&mut self, channel: ChannelId, max_bits: u32,
@@ -437,6 +436,8 @@ pub struct TransportStats {
     pub available_bandwidth_bps: u32,
     pub unacked_reliable_bytes: u32,
     pub mtu: u16,
+    pub malformed_packets: u32,          // read by anti-cheat
+    pub rate_limited_drops: u32,         // read by anti-cheat
 }
 
 // ---------- Conditioner ----------
@@ -561,7 +562,7 @@ NetConditioner(
 | `net.cc.enabled` | true | Delay-based congestion control |
 | `net.cc.queue_delay_ms` | 25 | Queuing delay that triggers backoff |
 | `net.token_expiry_s` | 30 | Connect token lifetime (enforced server side too) |
-| `net.io_threads` | auto (1 per 64 conns, ≤ 4) | Server network IO threads requested from the kernel |
+| `net.io_threads` | auto (1 per 64 conns, ≤ 4) | Server network IO threads |
 | `net.allow_insecure` | false | Accept dev tokens (only compiled with `tools`) |
 | `net.packet_log` | server: true, client: false | Keep the 2 s packet log ring |
 | `net.conditioner` | none | Active conditioner profile name (dev/test builds only) |
@@ -570,31 +571,28 @@ NetConditioner(
 
 | Module | Transport consumes | Transport provides |
 |---|---|---|
-| [runtime-kernel](../core/runtime-kernel.md) | `JobSystem`, `TaskPriority::Critical` for client poll, `FramePhase` hooks, service threads (Interface request) | Network IO loop bodies |
+| [runtime-kernel](../core/runtime-kernel.md) | `JobSystem`, `TaskPriority::Critical` for client poll, `FramePhase` hooks, server-mode loop with tick-deadline sleep | — |
 | [memory](../core/memory.md) | `Pool<T>`, `Arena`, `MemTag::Network`, `MemoryBudget` | Buffer usage reports |
 | [math](../core/math.md) | `QuantizedQuat`, `WorldPos`, `Rng` (conditioner) | Bit-level codecs for math types |
-| [platform](../core/platform.md) | UDP socket primitives, `io_uring`/RIO capability probes, monotonic high-resolution clock | — |
+| [platform](../core/platform.md) | `NetSubmit`: `open_udp` with `UdpOptions`, `submit_datagrams`, `poll_datagrams`, the GSO/GRO segment size; `spawn_thread` for the server IO threads; monotonic high-resolution clock | — |
 | [reflection](../core/reflection.md) | `Reflect`, `FieldAttr` (`net(bits, range, precision)`), `CVar<T>` | `#[derive(NetCodec)]` reading reflection attributes |
 | [diagnostics](../core/diagnostics.md) | `tracing`, `Metrics`, `BudgetMonitor` | `mer.net.transport.*` spans and metrics |
 | [replication](replication.md) | — | `Endpoint`, `Connection`, `Channel`, `BitWriter`/`BitReader`, `NetCodec`, `set_send_budget`, `available_bandwidth`, ack notifications (`is_acked`) for baselines |
 | [prediction-lag-compensation](prediction-lag-compensation.md) | — | `Packet` timestamps (`remote_send_time`, `received_at`), `TransportStats` (RTT, jitter, loss) for `ClockSync` and buffer sizing; `Unreliable` input channel |
-| [online-services](online-services.md) | Server-shared token key distribution | `ConnectToken` format and validation; QUIC control endpoint for server ↔ fleet control; `RelayProvider` |
-| [anti-cheat](anti-cheat.md) | IP ban list | Malformed-packet and rate-limit violation counters per connection/IP |
-| [telemetry-liveops](../build-ops/telemetry-liveops.md) | — | `TransportStats` aggregates for network telemetry; QUIC stream option for server-side upload |
+| [online-services](online-services.md) | Server-shared token key distribution | `ConnectToken` format and validation; `RelayProvider` |
+| [anti-cheat](anti-cheat.md) | — | Malformed-packet and rate-limit counters per connection on `TransportStats`; transport owns and applies its short IP bans |
+| [telemetry-liveops](../build-ops/telemetry-liveops.md) | — | `TransportStats` aggregates for network telemetry |
 | [editor-shell](../editor/editor-shell.md) | — | `loopback_pair` for PIE; conditioner switching in the PIE toolbar |
 | [verification](../ai-tooling/verification.md) | — | Conditioner profiles, load generator, fuzz targets |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` trait | `net.transport.*` commands |
 
 **Interface requests**
 
-- **runtime-kernel**: a way to create long-lived, pinned service threads that run a module-supplied
-  loop (`JobSystem::spawn_service_thread(name, affinity, priority, body)`), so transport keeps its
-  IO threads without breaking the "only the kernel creates threads" convention.
-- **platform**: expose batched UDP primitives (`recvmmsg`/`sendmmsg`, GSO/GRO segment size,
-  `io_uring` submission, Windows RIO) behind `mer_platform` rather than transport calling OS APIs,
-  per README §9 "no direct OS calls outside platform".
+- **platform**: answered. `NetSubmit` (`open_udp` with `UdpOptions` for dual-stack, `SO_REUSEPORT`,
+  DSCP and buffer sizes; `submit_datagrams`; `poll_datagrams`; the GSO/GRO segment size) is in the
+  platform spec, so transport never calls OS APIs.
 - **online-services**: adopt the `ConnectToken` format defined here (transport owns the wire
-  format; online-services owns minting and key rotation). `ConnectToken` is not in brief §8's
+  format; online-services owns minting and key rotation). `ConnectToken` is not in README §7.1's
   owned list for either module; proposed as transport-owned.
 
 ## Performance budgets
@@ -608,9 +606,9 @@ client unless stated. Benches in `mer_net_transport/benches`; load tests in `mer
 | Seal + send one 1,200 B datagram (ChaCha20-Poly1305, batched) | ≤ 1.2 µs | 2.5 µs | `bench_seal_send` |
 | Receive + open + ack-process one datagram | ≤ 1.5 µs | 3 µs | `bench_recv_open` |
 | P3: server transport CPU per 60 Hz tick, 16 clients | ≤ 0.05 ms | 0.1 ms | `load_16x60` (roadmap P3 server tick ≤ 3 ms) |
-| P6: server transport CPU per 60 Hz tick, 150 clients (battle royale), 2 datagrams each way per client | ≤ 0.5 ms (main tick share) | 1.0 ms | `load_150x60` (roadmap P6 server tick ≤ 12 ms) |
-| P6: server transport CPU per 128 Hz tick, 48 clients (small modes) | ≤ 0.2 ms | 0.4 ms | `load_48x128` (roadmap P6 small modes ≤ 6 ms) |
-| P7: server transport CPU per 128 Hz tick, 150 clients (late circles) | ≤ 0.4 ms | 0.8 ms | `load_150x128` (roadmap P7 / README §2.4 ≤ 6 ms) |
+| P6: server transport CPU per 60 Hz tick, 150-participant session (150 clients, 2 datagrams each way per client) | ≤ 0.5 ms (main tick share) | 1.0 ms | `load_150x60` (roadmap P6 server tick ≤ 12 ms) |
+| P6: server transport CPU per 128 Hz tick, session of ≤ 48 (48 clients) | ≤ 0.2 ms | 0.4 ms | `load_48x128` (roadmap P6 sessions of ≤ 48, ≤ 6 ms) |
+| P7: server transport CPU per 128 Hz tick, 150-participant session (150 clients, densest pockets) | ≤ 0.4 ms | 0.8 ms | `load_150x128` (roadmap P7 / README §2.4 ≤ 6 ms) |
 | Network IO threads CPU, heaviest load of the current phase | ≤ 30% of one core | 60% | Same load tests |
 | Max connections per server process (relay/lobby role) | 10,000 at 20 Hz | — | `load_10k_relay` |
 | Packets per second per process (receive) | ≥ 1M pps with GRO/io_uring on 4 threads | 500k pps | `load_pps` |
@@ -623,9 +621,9 @@ client unless stated. Benches in `mer_net_transport/benches`; load tests in `mer
 | Client transport CPU per tick | ≤ 0.05 ms | 0.1 ms | Client profile capture |
 
 Per-phase targets follow the [roadmap](../../roadmap/README.md): P3 runs 16 players at 60 Hz;
-P6 runs 150-player battle royale at 60 Hz (12 ms server CPU per tick) and 128 Hz only in the
-smaller modes (48 players, 6v6; 6 ms per tick); 150 players at 128 Hz (README §2.4) is first
-required in P7. Transport aims to use ≤ 10% of the server tick in each case.
+P6 runs 150-participant sessions at 60 Hz (12 ms server CPU per tick) and 128 Hz only in
+sessions of 48 or fewer (6 ms per tick); 150 participants at 128 Hz (README §2.4) is first
+required in P7, in the densest pockets. Transport aims to use ≤ 10% of the server tick in each case.
 
 Ties to README §2.4: downstream ≤ 64 KB/s average per client (P6 onward; P3 ≤ 24 KB/s) is replication's budget, measured
 as UDP payload. Transport overhead inside that payload at one datagram per 128 Hz tick is
@@ -639,7 +637,7 @@ Verify current versions and licences at implementation time.
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `quinn` + `quinn-udp` | latest stable (0.11 line) | 0 | QUIC control/bulk streams (`mer_net_transport_quic`); `quinn-udp` for GSO/GRO and ECN socket helpers in v1 | QUIC streams have per-stream ordering and their own congestion model; not suited to per-tick game traffic; userspace TLS cost per connection | Keep for the control plane. Borrow `quinn-udp` batching in v1, then move batched IO into `mer_platform` (v2). Why: QUIC is the right tool for reliable bulk and backend control, wrong for 128 Hz state |
+| `quinn-proto` (sans-IO core of `quinn`) | latest stable (0.11 line) | 0 | QUIC control/bulk streams (`mer_net_transport_quic`) over platform datagrams | QUIC streams have per-stream ordering and their own congestion model; not suited to per-tick game traffic; userspace TLS cost per connection | Keep for the control plane, driven by transport's own loop: the `quinn` front end needs an async runtime (`tokio` is excluded from runtime crates, KERNEL-D8) and opens its own sockets. Why: QUIC is the right tool for reliable bulk, wrong for 128 Hz state |
 | `rustls` (with `aws-lc-rs` or `ring` provider) | latest stable | 0 | TLS 1.3 for QUIC | — | Keep. Track post-quantum hybrid key exchange (X25519MLKEM768) and enable when platform-wide |
 | `chacha20poly1305`, `aes-gcm` (RustCrypto) or `aws-lc-rs` AEAD | latest stable | 0 | Per-packet AEAD | RustCrypto is portable but slower than assembly-optimised `aws-lc-rs`; check console availability | Start with `aws-lc-rs` where available, RustCrypto elsewhere, behind our `PacketCrypto` trait. Bench both; pick per platform |
 | `snow` | latest stable | 0 | Noise IK handshake for listen servers/LAN | — | Keep; small, audited, Apache/MIT |
@@ -659,10 +657,11 @@ write ourselves.
 
 ## Everything needed to be fully operational
 
-- **Platform backends**: batched UDP in `mer_platform` for Linux (`io_uring`, GSO/GRO), Windows
+- **Platform backends**: `NetSubmit` batched UDP in `mer_platform` for Linux (`io_uring`, GSO/GRO), Windows
   (RIO/IOCP), macOS, and console private backends (platform SDK socket APIs, which require
   first-party developer accounts and NDAs).
-- **Kernel service threads** (Interface request) and `Critical` client poll jobs.
+- **Kernel** `Critical` client poll jobs and the server-mode loop; platform `spawn_thread` for the
+  server IO threads.
 - **Key management**: server-shared token key rotation (online-services secret store, 24 h
   rotation, two keys valid during overlap); keys never in source or logs.
 - **Relay infrastructure**: Meridian relay deployable in `services/relay` (container), regional
@@ -680,8 +679,8 @@ write ourselves.
 
 ### Definition of done (v1, P3)
 
-- [ ] All "What to build" items 1–16, 18–22 exist behind the API in this doc (17, NAT traversal, may be relay-only in v1).
-- [ ] 16 clients at 60 Hz on the P3 arena shooter over real UDP with encryption on, across regions with the `cross_continent` profile, no disconnects in a 1-hour soak.
+- [ ] All "What to build" items 1–9, 11–16, 18–22 exist behind the API in this doc (10, PMTU discovery, is v2; 17, NAT traversal, may be relay-only in v1).
+- [ ] 16 clients at 60 Hz on the P3 Night Shift deck over real UDP with encryption on, across regions with the `cross_continent` profile, no disconnects in a 1-hour soak.
 - [ ] Loopback PIE behaves identically to sockets for replication tests (same message order under the same conditioner seed).
 - [ ] Zero allocations on the hot path (counting allocator test).
 - [ ] Fuzzers run 1 CPU-hour per target per night with zero crashes for 14 consecutive nights.
@@ -721,7 +720,7 @@ within budget, 10k-connection relay/lobby processes, multi-path
 5. **Conditioner and loopback**: `mer_net_sim`, profiles, deterministic traces. Gate: determinism test.
 6. **Portable socket backend** (non-batched) and client poll job integration. Gate: integration tests over real UDP.
 7. **Bootstrap path (optional)**: if task 3 lags behind P3 needs, adapt the Tier 1 bootstrap crate behind the same API; replace later.
-8. **Batched server IO**: platform backends (in `mer_platform`) and transport service-thread loops. Gate: `load_150x60`, `load_48x128`, `load_pps` (P6); `load_150x128` (P7).
+8. **Batched server IO**: transport IO-thread loops over platform `NetSubmit` (backends in `mer_platform`). Gate: `load_150x60`, `load_48x128`, `load_pps` (P6); `load_150x128` (P7).
 9. **Congestion control and PMTU**. Gate: conditioned integration tests, bandwidth tracking accuracy within ±10% on capped links.
 10. **QUIC control plane** (`mer_net_transport_quic`). Gate: blob transfer and control RPC integration tests.
 11. **Relays and NAT traversal**. Gate: hole punching across the NAT emulator in CI (network namespaces with `iptables` NAT types: full cone, restricted, symmetric).
@@ -743,7 +742,7 @@ within budget, 10k-connection relay/lobby processes, multi-path
 5. The sans-IO core never reads the wall clock or touches sockets; time comes in as `NetInstant`.
 6. Zero heap allocation on the send/receive hot path.
 7. Insecure/dev code paths compile only with the `tools` feature.
-8. No OS socket call outside `mer_platform`; no thread creation outside `mer_kernel`.
+8. No OS socket call outside `mer_platform`; the only threads transport creates are the server network IO threads (README §8.2), via platform `spawn_thread`.
 
 ### Known traps for agents
 
@@ -763,9 +762,10 @@ within budget, 10k-connection relay/lobby processes, multi-path
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `net.transport.`. Mutating
-commands require the `net.write` scope and are disabled on shipping servers unless an operator
-grants a time-boxed scope; all calls are audit-logged.
+Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `net.transport.`. Reads need
+`world.read`. `set_conditioner` and `disconnect` need `net.simulate`, `packet_log` needs `capture`,
+and `load_test` needs `net.simulate` and `session.manage`, plus `perf.measure` for its budgets.
+Mutating commands are disabled on shipping servers; all calls are audit-logged.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -786,7 +786,7 @@ Invariants exposed via `net.transport.invariants`: the eight invariants above.
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
 | v1 | P3 | Sans-IO core (or wrapped bootstrap behind our API), portable sockets, tokens, channels, conditioner, loopback, QUIC control plane, relay-only NAT story | P6 load tests: 150 × 60 Hz exceeds 1.0 ms per tick or 48 × 128 Hz exceeds 0.4 ms; allocation on the hot path; congestion behaviour poor in telemetry |
-| v2 | P4–P6 | In-house everything except crypto/QUIC; batched IO on all server platforms; PMTU; delay-based CC tuned with telemetry; platform relays; hole punching | P7 needs: 150 × 128 Hz late circles, server-to-server links for meshing, 10k-connection processes, multi-path |
+| v2 | P4–P6 | In-house everything except crypto/QUIC; batched IO on all server platforms; PMTU; delay-based CC tuned with telemetry; platform relays; hole punching | P7 needs: 150 × 128 Hz in the densest pockets, server-to-server links for meshing, 10k-connection processes, multi-path |
 | v3 | P7 | Shard-to-shard links (low-latency reliable lanes between servers in one region), multi-path failover (Wi-Fi + 5G), kernel-bypass option (AF_XDP) for relay hosts, post-quantum hybrid handshake, hardware crypto offload where NICs support it | — (10-year target) |
 
 10-year notes: expect ubiquitous low-latency 5G/6G and edge compute; the transport should allow
@@ -806,9 +806,6 @@ exceptional.
   Mitigation: floor at the replication minimum budget (16 KB/s); tune with telemetry in P6.
 - **Bootstrap crate drift.** If we adopt a Tier 1 bootstrap in P3 its semantics may leak.
   Mitigation: property tests are written against our API, not the crate.
-- **Thread ownership conflict** between the brief (only kernel creates threads) and README §8.2
-  (network IO thread owned by transport). Mitigation: kernel service threads (Interface request);
-  needs confirmation in the integration pass.
 - **Open question**: do we need browser clients (WebTransport) for spectating or cloud streaming
   front-ends? Current lean: no for runtime; spectators get server-side encoded video.
 
@@ -823,5 +820,5 @@ exceptional.
 | TRANSPORT-D5 | ChaCha20-Poly1305 default, AES-GCM when hardware supports it | Constant-time everywhere, fast on all CPUs | AES-only (slow without AES-NI); no encryption (cheating, privacy) |
 | TRANSPORT-D6 | Delay-based congestion control that ignores uncorrelated loss | Wireless loss is not congestion; games need stable rates | TCP-style loss-based AIMD |
 | TRANSPORT-D7 | 1,200-byte MTU floor with PMTU probing up to 1,452 | Safe across tunnels/VPNs; larger when the path allows | Fixed 1,400 (fragmentation on tunnels) |
-| TRANSPORT-D8 | Kernel-owned network IO service threads on servers | Keeps thread ownership in one place while giving transport dedicated, pinned IO | Transport spawns its own threads; IO only in tick jobs (latency and batching suffer) |
+| TRANSPORT-D8 | Transport-owned network IO threads on servers, created with platform `spawn_thread` | README §8.2 lists them as the transport exception to kernel-only threads; dedicated, pinned IO | A kernel service-thread API (the kernel has none); IO only in tick jobs (latency and batching suffer) |
 | TRANSPORT-D9 | Codecs generated from `mer_reflect` attributes | One definition drives editor, schema and wire format | Hand-written serialisers per type |

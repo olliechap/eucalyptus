@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Claude Opus 5.5 (high) |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,7 +15,7 @@
 | Group | rendering |
 | Layer | L3 World and systems |
 | Crate(s) | `mer_renderer` (render graph, views, GPU scene, frame orchestration), `mer_renderer_vt` (virtual texturing sub-crate) |
-| Depends on | [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md), [platform](../core/platform.md), [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md), [asset-pipeline](../assets/asset-pipeline.md) (processor registration only), [rhi](rhi.md) |
+| Depends on | [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md), [platform](../core/platform.md), [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md), [asset-pipeline](../assets/asset-pipeline.md) (processor registration only), [rhi](rhi.md), [world-partition](../world/world-partition.md) (peer: `OriginShift`, `CellId`, `StreamingSource`) |
 | Used by | [geometry](geometry.md), [materials-shaders](materials-shaders.md), [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md), [environment](environment.md), [post-upscaling](post-upscaling.md), [vfx](vfx.md), [terrain-foliage](../world/terrain-foliage.md), [ui-runtime](../gameplay/ui-runtime.md), [editor-shell](../editor/editor-shell.md), [world-editor](../editor/world-editor.md), [verification](../ai-tooling/verification.md) |
 | Phase first needed | P1 (stub 2D), v1 render graph by P2, v2 by P4, v3 by P7 |
 | Status | Design |
@@ -24,7 +24,7 @@
 
 **Done.** A 2D camera, sprite batch, render-graph pass order (sprite, text, post, and a deferred order), text quads, CPU glow, and transient alias slots. `draw_mesh` paints the positions and indices from `load_mesh` into a perspective RGBA view with depth and one point light. The face that points at the light is the bright one. `MeshCamera::orbit` turns that camera around the box. The studio shows that view of `meshes/box.gltf`. A sideways drag redraws a different face, and moving the light changes which face is bright.
 
-**Still to do.** GPU deferred shading, a visibility buffer, barriers on the device, and virtual texturing. The studio map stays Stub.
+**Still to do.** The GPU render graph (device barriers, aliasing heaps, async compute), extraction into a render world, views, the GPU scene, deferred shading on a visibility buffer, virtual texturing, the `render.*` surface, and moving glow and the sprite shader behind `RenderFeature` so this crate stops importing `mer_post` and `mer_materials`. The studio map stays Stub.
 
 ## Purpose and scope
 
@@ -47,6 +47,7 @@ they need; the renderer schedules, allocates, synchronises and submits.
 - Virtual texturing: page tables, feedback buffer analysis, page request queue to [io-streaming](../assets/io-streaming.md), physical page caches.
 - Frame pacing and pipelining in cooperation with the kernel `FrameLoop` and RHI `LatencyProvider`.
 - Debug views (wireframe, overdraw, cluster IDs, mip/VT residency, GPU timings overlay) and frame capture for golden tests.
+- Player screenshots written to [io-streaming](../assets/io-streaming.md)'s screenshots write mount (photo mode itself is [gameplay-framework](../gameplay/gameplay-framework.md)'s).
 - Dynamic quality hooks (per-feature budgets) consumed by [post-upscaling](post-upscaling.md)'s `DynamicResolution`.
 
 **Out of scope (owned elsewhere)**
@@ -70,17 +71,17 @@ they need; the renderer schedules, allocates, synchronises and submits.
 6. **Parallel recording**: splits compiled passes into kernel jobs, one `CommandEncoder` per job, submitted in graph order.
 7. **Render world and extraction**: `RenderWorld` separate from the main ECS world; extraction systems in the ECS `Extract` schedule copy changed renderable data (`Changed<T>`) into extraction queues.
 8. **GPU scene (`GpuScene`, `RenderInstance`)**: SoA GPU buffers for instance transforms (camera-relative `f32` + per-instance high bits), previous transforms (motion vectors), bounds, material/geometry IDs, flags; free-list slot allocation; delta upload via scatter compute shader.
-9. **Origin rebasing**: on `OriginShift` events from [world-partition](../world/world-partition.md), rebase all GPU-scene transforms with one compute pass; per-frame camera-relative translation for everything else.
+9. **Origin rebasing**: on `OriginShift` events from [world-partition](../world/world-partition.md), rebase all GPU-scene transforms with one compute pass; per-frame camera-relative translation for everything else. World-partition's `OriginPolicy` picks the render origin; the renderer never rebases on its own.
 10. **View system (`View`)**: view descriptions (projection, jitter, viewport, render target, feature mask, quality tier, priority); views for main camera, split-screen, editor viewports, shadow cascades/VSM pages, probes, captures; per-view visibility results.
 11. **Frame context (`FrameContext`)**: per-frame data handed to features (frame index, time, views, quality, GPU scene handles, transient allocators, debug flags).
 12. **Render feature API (`RenderFeature`)**: trait with `extract`, `prepare`, `build_passes` phases and named insertion points (`PreDepth`, `VisibilityBuffer`, `MaterialResolve`, `Lighting`, `Translucency`, `PostOpaque`, `Post`, `Ui`, `Debug`).
 13. **Pipeline skeleton**: depth prepass optional, visibility buffer pass (written by [geometry](geometry.md)), material classification and tile binning, deferred material resolve into thin G-buffer, lighting composition, forward+ translucency, post chain hand-off, UI composite, present.
 14. **Material tile binning**: compute pass that classifies screen tiles by material ID from the visibility buffer and builds indirect dispatch lists per material pipeline, consumed by [materials-shaders](materials-shaders.md)' resolve shaders.
-15. **Virtual texturing (`VirtualTexture`, `mer_renderer_vt`)**: sparse virtual textures for terrain and large unique textures; feedback pass at 1/16 resolution; page request prioritisation; physical page cache atlas (BC-compressed) with LRU; indirection textures; streaming via `IoRequest`.
+15. **Virtual texturing (`VirtualTexture`, `mer_renderer_vt`)**: sparse virtual textures for terrain and large unique textures; feedback pass at 1/16 resolution; page request prioritisation; physical page cache atlas (BC-compressed) with LRU; indirection textures; streaming via `IoRequest`. A VT is either cooked (pages streamed from tiles) or runtime-produced: another crate registers a `VtPageProducer` that composes missing pages on the GPU (terrain first). A stamp queue carries persistent marks from [vfx](vfx.md) to producers that store them.
 16. **Frame pacing**: integrates the kernel `FrameLoop`, RHI `LatencyProvider` and frames-in-flight cvar; late camera update (re-reads the latest predicted camera transform just before view setup).
 17. **Scalability and budget hooks**: per-feature GPU timing, per-view quality tiers, feature priorities that the dynamic resolution controller and quality scaler use.
 18. **Debug views and overlays**: overdraw, cluster/instance IDs, material IDs, VT residency, mip level, motion vectors, render graph visualiser (pass DAG, lifetimes, aliasing).
-19. **Captures**: deterministic frame capture to image (for goldens, thumbnails, agents) with fixed jitter, time and exposure; multi-view captures.
+19. **Captures**: deterministic frame capture to image (for goldens, thumbnails, agents) with fixed jitter, time and exposure; multi-view captures; player screenshots written through the io-streaming screenshots write mount.
 20. **Minimal 2D path (v1)**: sprite batching, tilemaps and a forward 3D path for P1–P2, built as render features on the same graph so they survive into v2.
 21. **Editor integration**: multiple viewports with different views into the same render world, selection outline pass, gizmo overlay pass, hit-proxy (entity ID) buffer for picking.
 22. **Agent surface**: capture, list passes and timings, toggle features and debug views, inspect GPU scene entries, dump render graph (see Agent surface).
@@ -163,8 +164,8 @@ Delta upload: per frame, list of (slot, column, value) -> scatter compute pass.
 ```
 
 - **Precision (D11)**: world positions are `f64` in the ECS. The GPU scene stores transforms
-  relative to a *render origin* chosen near the camera and rebased when the camera moves > 2 km
-  from it (or on `OriginShift`). Per-frame, the view matrix carries only the camera offset from
+  relative to a *render origin* that world-partition's `OriginPolicy` keeps near the camera. The
+  renderer rebases only when an `OriginShift` arrives. Per-frame, the view matrix carries only the camera offset from
   the render origin, so every value stays within `f32` precision (≤ 0.1 mm at 2 km).
 - **Incremental updates**: only instances whose transform or render data changed upload. Static
   world geometry (most of 50M instances) never re-uploads after streaming in.
@@ -207,6 +208,12 @@ GI and denoisers need stable per-pixel inputs and screen-space passes.
 - A feedback pass writes requested `(vt_id, page, mip)` at 1/16 screen resolution into a buffer;
   the CPU (frame N−2 readback) deduplicates, prioritises by mip and screen coverage, and issues
   `IoRequest`s with `Deadline` = next 2 frames for near mips, longer for far mips.
+- Runtime-produced VTs (terrain layers, decals) skip the tile stream: the renderer hands the
+  deduplicated page list to the owner's `VtPageProducer::compose_pages`, which adds GPU passes
+  that draw those pages into the physical atlas (≤ 64 pages per frame per producer).
+- Persistent marks (tyre tracks, scorch) go through a stamp queue: vfx calls `stamp`, the renderer
+  hands each stamp to the runtime VTs whose producer accepts stamps and whose area covers it, and
+  invalidates the touched pages. The producer (terrain) stores the stamps and recomposes them.
 - Missing pages fall back to the nearest resident parent mip; nothing blocks. Physical pages
   evict LRU with a budget from `ResidencyManager`.
 - Sampler-feedback hardware (v3) replaces the feedback pass where available.
@@ -222,7 +229,7 @@ Competitive (1 frame in flight): LatencyProvider::sleep before input; Extract N 
 followed by Prepare/Record; GPU N starts as soon as Submit N completes.
 ```
 
-All render work runs as kernel jobs (`TaskPriority::High` for record/submit, `Bulk` for VT
+All render work runs as kernel jobs (`TaskPriority::High` for record/submit, `Background` for VT
 analysis and PSO prewarm). No render code runs on the main thread except the swapchain acquire
 handshake where the platform requires it.
 
@@ -248,7 +255,7 @@ pub struct RendererDesc {
     pub max_frames_in_flight: u8,          // mirrors rhi.max_frames_in_flight
     pub max_instances: u32,
     pub transient_heap_bytes: u64,
-    pub pipeline: PipelineKind,            // Forward2D (P1), Forward3D (P2), VisibilityBuffer (v2+)
+    pub pipeline: PipelineKind,            // Forward2D (P1), Forward3D (P2 bootstrap), VisibilityBuffer (P2+)
 }
 
 /// Implemented by every rendering crate (geometry, lighting, vfx, terrain, ui, ...).
@@ -389,10 +396,29 @@ impl VirtualTexture {
 
 pub struct VirtualTextureSystem { /* atlases, feedback analysis, request queue */ }
 impl VirtualTextureSystem {
+    /// Cooked VT: pages stream from `.mpak` tile chunks.
     pub fn create(&mut self, desc: &VirtualTextureDesc, source: AssetId) -> Result<VirtualTextureId, RenderError>;
+    /// Runtime VT: pages are composed on the GPU by another crate (terrain, decals).
+    pub fn create_runtime(&mut self, desc: &VirtualTextureDesc, producer: Box<dyn VtPageProducer>) -> Result<VirtualTextureId, RenderError>;
+    /// Marks a world rectangle stale so its resident pages are composed again (paint, road, decal edits).
+    pub fn invalidate(&mut self, id: VirtualTextureId, region: VtRegion);
+    /// Queues a persistent mark for every runtime VT that accepts stamps and covers it (vfx is the caller).
+    pub fn stamp(&mut self, stamp: VtStamp);
     pub fn destroy(&mut self, id: VirtualTextureId);
     pub fn get(&self, id: VirtualTextureId) -> Option<&VirtualTexture>;
 }
+
+/// Implemented by the crate that owns a runtime VT's content (terrain first).
+pub trait VtPageProducer: Send + Sync + 'static {
+    /// Per frame: add passes that draw `pages` into the physical atlas slots the renderer assigned.
+    fn compose_pages(&mut self, pages: &[VtPageRequest], graph: &mut RenderGraph, ctx: &FrameContext);
+    /// Drains queued persistent marks; the producer stores them. Return false to refuse stamps.
+    fn accept_stamps(&mut self, _stamps: &[VtStamp]) -> bool { false }
+}
+
+/// A persistent mark that vfx stamps into runtime VTs. Decal assets are opaque `AssetId`s here.
+#[derive(Clone, Copy, Debug, Reflect)]
+pub struct VtStamp { pub decal: AssetId, pub pos: WorldPos, pub normal: Vec3, pub rotation: f32, pub size_m: Vec2, pub seed: u64 }
 
 // ---------- Captures ----------
 pub struct CaptureRequest { pub view: View, pub settings: CaptureSettings /* fixed jitter, exposure, time */ }
@@ -461,12 +487,11 @@ impl RenderFeature for SelectionOutline {
 
 | CVar | Default | Meaning |
 |---|---|---|
-| `r.pipeline` | `visbuffer` (v2+) | `forward2d`, `forward3d`, `visbuffer` |
+| `r.pipeline` | `visbuffer` (P2+) | `forward2d`, `forward3d`, `visbuffer` |
 | `r.quality` | platform preset | `low`..`cinematic` |
 | `r.async_compute` | `true` | Allow async compute scheduling |
 | `r.graph.alias_transients` | `true` | Transient aliasing (off for debugging) |
 | `r.graph.validate` | `true` in debug | Hazard checks at build time |
-| `r.render_origin_rebase_m` | `2000` | Camera distance before GPU-scene rebase |
 | `r.vt.feedback_scale` | `16` | Feedback buffer downscale |
 | `r.vt.atlas_size` | `8192` | Physical atlas size per format |
 | `r.max_instances` | `16_000_000` | GPU scene capacity |
@@ -483,13 +508,13 @@ impl RenderFeature for SelectionOutline {
 | [memory](../core/memory.md) | `FrameAllocator`, `MemTag::Render`, `MemoryPressure` | Budget reports |
 | [reflection](../core/reflection.md) | `Reflect`, `CVar<T>` | Reflected settings and `GpuPod` layouts for header generation |
 | [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor`, `DebugDraw` (renders its primitives) | GPU pass timings, debug-draw render feature |
-| [io-streaming](../assets/io-streaming.md) | `IoRequest`, `IoPriority`, `Deadline`, `StreamHandle<T>`, `ResidencyManager` | VT page requests and budgets |
+| [io-streaming](../assets/io-streaming.md) | `IoRequest`, `IoPriority`, `Deadline`, `StreamHandle<T>`, `ResidencyManager`, `Vfs` screenshots write mount | VT page requests and budgets; player screenshot files |
 | [asset-database](../assets/asset-database.md) / [asset-pipeline](../assets/asset-pipeline.md) | `AssetId`, `AssetRef<T>`, `Processor` registration, `AssetChanged` | VT tile processor, render settings importer |
 | [world-partition](../world/world-partition.md) | `OriginShift` event, `CellId`, `StreamingSource` (camera) | Camera-predicted look-ahead as a streaming source hint |
 | [rhi](rhi.md) | `Device`, `Queue`, `CommandEncoder`, `Buffer`, `Texture`, `BindlessHeap`, `Fence`, `Swapchain`, `PresentMode`, `GpuTimestamp`, placed resources | Barriers and queue transfers (computed), frame-end calls |
 | [geometry](geometry.md) | `CullingPass`, visibility-buffer passes (as a `RenderFeature`) | `GpuScene`, `View`, HZB history, `GeometryId` registry, `VisibilityBuffer` insertion point |
 | [materials-shaders](materials-shaders.md) | Material resolve passes, `MaterialDomain` pipelines | Material tile bins and indirect args, `MaterialId` registry |
-| [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md), [environment](environment.md), [vfx](vfx.md), [terrain-foliage](../world/terrain-foliage.md) | `RenderFeature` implementations | Insertion points, GPU-scene extension columns, `VirtualTexture` (terrain) |
+| [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md), [environment](environment.md), [vfx](vfx.md), [terrain-foliage](../world/terrain-foliage.md) | `RenderFeature` implementations; terrain's `VtPageProducer`; vfx `VtStamp`s | Insertion points, GPU-scene extension columns, `VirtualTexture`, `create_runtime` and the stamp queue (terrain stores stamps, vfx writes them) |
 | [post-upscaling](post-upscaling.md) | `PostStack` feature, `DynamicResolution` (sets render scale) | Per-view jitter, motion vectors, history, per-feature cost estimates |
 | [ui-runtime](../gameplay/ui-runtime.md) | UI draw lists as a `RenderFeature` at `Ui` | UI composite pass, world-space UI views |
 | [editor-shell](../editor/editor-shell.md), [world-editor](../editor/world-editor.md) | — | Editor views, hit-proxy buffer, selection outline, graph visualiser data |
@@ -500,12 +525,15 @@ impl RenderFeature for SelectionOutline {
 
 - **Renderer-owned additions**: `GeometryId`, `MaterialId` (opaque GPU-table indices),
   `MaterialGpuInfo`, `InsertionPoint`, `ViewId`, `RenderCamera`, `RenderInstanceRef`. These are needed so lower-level
-  renderer code can reference geometry and materials without depending on L3 peers. Integration
-  pass: add them to the renderer's owned list in the brief.
+  renderer code can reference geometry and materials without depending on L3 peers. They are
+  owned by this crate.
 - **Kernel**: `FrameLoop` must expose `tick_alpha` (interpolation factor) and a late-camera hook
   point (`FramePhase::LateCamera` or equivalent) just before render view setup.
-- **World partition**: a way to register the predicted camera as a `StreamingSource` with a
-  velocity hint (already in scope; confirm field names).
+- **World partition** (accepted in its integration points): the renderer adds a
+  `StreamingSource` to its predicted camera.
+- **Terrain-foliage** (answered): runtime producer callback for `VirtualTexture` is
+  `VirtualTextureSystem::create_runtime` with `VtPageProducer::compose_pages`; the stamp queue
+  for vfx's persistent marks is `VirtualTextureSystem::stamp` and `VtPageProducer::accept_stamps`.
 
 ## Performance budgets
 
@@ -567,14 +595,14 @@ GPU scene and virtual texturing at our scale; v2 is in-house by plan.
 
 ### Definition of done (v1, P1–P2)
 
-- [ ] Items 1–3, 6–8, 10–12, 16, 18–22 exist behind the API in this doc, on the `wgpu` RHI.
-- [ ] P1 2D game renders through the `Forward2D` pipeline as render features; P2 platformer through `Forward3D`.
+- [ ] Items 1–4, 6–8, 10–14, 16, 18–22 exist behind the API in this doc, on the `wgpu` RHI (item 4 reuses transient textures by lifetime; aliasing heaps wait for RHI v2).
+- [ ] P1 2D game renders through the `Forward2D` pipeline as render features; the P2 crane through the visibility-buffer pipeline.
 - [ ] Render graph hazard validation catches the seeded-hazard suite (≥ 95%).
 - [ ] Deterministic captures bit-exact on CPU adapters across runs.
 - [ ] Render graph dump and capture available through the agent surface and editor.
 - [ ] No feature crate calls the RHI outside a pass executor (lint).
 
-v2 (P4) adds: items 4, 5, 9, 13–15, 17, 23; visibility-buffer pipeline; 16M-instance GPU scene;
+v2 (P4) adds: items 5, 9, 15, 17, 23; aliasing heaps on RHI v2; 16M-instance GPU scene;
 virtual texturing for terrain; all hard limits met.
 v3 (P7) adds: all targets in the flagship soak; sampler-feedback VT; GPU-generated passes via work graphs.
 
@@ -645,7 +673,8 @@ v3 (P7) adds: all targets in the flagship soak; sampler-feedback VT; GPU-generat
 ## Agent surface
 
 Registered under the `render.` namespace with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md).
-Mutating commands require `render.debug` scope.
+Reads need `world.read`, `render.capture_frame` needs `capture`, and `render.set_feature` and
+`render.set_debug_view` need `world.write`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -667,8 +696,8 @@ Invariants exposed (`render.invariants`): the eight invariants from "Implementin
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P3 | Render graph (single queue, no aliasing), extraction, views, GPU scene full layout, `Forward2D`/`Forward3D`, captures, debug views, agent surface | P4 open world needs > 1M instances, async compute, terrain VT; transient memory over budget at 4K |
-| v2 | P4–P6 | Aliasing, async compute, visibility-buffer pipeline, material binning, compact static instances, origin rebasing, virtual texturing, topology cache | Flagship scene exceeds CPU budget at 120 fps; work graphs available on target hardware |
+| v1 | P2–P3 | Render graph (single queue, transient reuse by lifetime), extraction, views, GPU scene full layout, `Forward2D`/`Forward3D`, visibility-buffer pipeline with material binning, captures, debug views, agent surface | P4 open world needs > 1M instances, async compute, terrain VT; transient memory over budget at 4K |
+| v2 | P4–P6 | Aliasing heaps (RHI v2), async compute, compact static instances, origin rebasing, virtual texturing, topology cache | Flagship scene exceeds CPU budget at 120 fps; work graphs available on target hardware |
 | v3 | P7 | GPU-generated passes (work graphs), sampler-feedback VT, per-view adaptive refresh, ML-assisted budget scheduler (predicts per-feature cost from scene stats), cloud-streaming-aware frame pacing | — (10-year target) |
 
 10-year notes: expect most per-frame decisions (culling, LOD, binning, even pass selection) to move
@@ -701,7 +730,7 @@ features against a stable insertion-point contract and the budget scheduler.
 | RENDER-D2 | Extraction into a separate render world during `Extract` only | Enables simulation/render pipelining; no shared mutable state | Render reads main world directly (blocks next tick) |
 | RENDER-D3 | Persistent GPU scene with delta uploads | Static content costs nothing per frame; GPU-driven culling needs it | Per-frame instance rebuild |
 | RENDER-D4 | Visibility buffer + thin G-buffer hybrid | Geometry and material cost decoupled; lighting keeps stable inputs | Pure deferred (overdraw cost with micro-triangles); pure forward+ (shading cost) |
-| RENDER-D5 | Render-origin-relative `f32` on the GPU, rebase at 2 km | Precision without `f64` GPU math | `f64` in shaders (slow); per-frame full re-upload |
+| RENDER-D5 | Render-origin-relative `f32` on the GPU, rebased only on world-partition's `OriginShift` | Precision without `f64` GPU math; one owner (`OriginPolicy`) picks the origin for every consumer | `f64` in shaders (slow); per-frame full re-upload; a renderer-owned rebase distance |
 | RENDER-D6 | Renderer owns `GeometryId`/`MaterialId` registries | Keeps dependency direction downward | Renderer depending on geometry/materials |
 | RENDER-D7 | Insertion points instead of features ordering each other | Features stay independent; agents add features without editing others | Explicit cross-feature `before/after` everywhere |
 | RENDER-D8 | VT fallback to resident parent mips, never block | No hitches by construction | Blocking page loads |

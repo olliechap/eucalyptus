@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Tracing init, a log ring that drops Debug before Warn, counters, gauges, histograms, `profile_scope!`, `mer_check!` / `mer_invariant!` (the failure log keeps the latest 256), budget monitors including `assert_clean`, debug lines, a crash report, and a crash-tail copy with no allocation. `ProfilerHooks` writes job spans to `trace.json` with monotonic timestamps and submits the names to the Tracy client. Tracy types stay inside this crate. This crate does not depend on the kernel.
+**Done.** Tracing init, a log ring that drops Debug before Warn, counters, gauges, histograms, `profile_scope!`, `mer_check!` / `mer_invariant!` (the failure log keeps the latest 256), budget monitors including `assert_clean`, debug lines, a local crash report (`write_crash_report` writes a text file and does not upload), and a crash-tail copy with no allocation. `ProfilerHooks` is a struct today, not the kernel trait: `job(name, work)` runs a closure inside a Tracy span and records begin/end events that `trace_json` writes with monotonic timestamps. Tracy types stay inside this crate. This crate does not depend on the kernel yet.
 
-**Still to do.** A Tracy GUI capture needs a connected profiler. The 0.08 ms shipping tax is not measured here. GPU spans, minidumps, and the arcade overlay are still to do.
+**Still to do.** Implementing the kernel's `ProfilerHooks` trait once `mer_kernel` defines it (with the kernel edge in PEERS), the `CrashReport` schema and directory, and the `math.*` and `mem.*` adapters. A Tracy GUI capture needs a connected profiler. The 0.08 ms shipping tax is not measured here. GPU spans and the *Two-Up* overlay are still to do.
 
 
 ## Purpose and scope
@@ -49,18 +49,19 @@ Nothing on a per-entity or per-draw path takes a lock or allocates.
 - `DebugDraw`: lines, shapes and text, recorded in world space and consumed by the renderer.
 - `OverlayPage` data (rows and sparklines). Widgets belong to the editor and UI.
 - `mer_check!` (content and network input: log, count, continue) and `mer_invariant!` (broken engine invariants: panic).
-- `CrashReport` assembly: preformatted crash tail, schema, non-fatal reports, lookup by session id.
+- The local `CrashReport`: preformatted crash tail, schema, the report file written next to platform's dump, non-fatal reports, lookup by session id. Platform writes the dump; [telemetry-liveops](../build-ops/telemetry-liveops.md) uploads the report (from P3).
 - Capture sessions (trace + metric window) for agents and perf gates.
 - Tools-only symbolication of leak stacks from [memory](memory.md), and the mirror cvars plus `mem.*` adapter that memory cannot register itself.
+- The `math.*` agent adapter, which [math](math.md) cannot register itself (same pattern as `mem.*`).
 
 **Out of scope (owned elsewhere)**
 
-- Upload, consent, dashboards, the symbol server, hitch heatmaps: [telemetry-liveops](../build-ops/telemetry-liveops.md) reads `CrashReport` and `BudgetReport`.
+- Upload, consent, dashboards, the symbol server, hitch heatmaps: [telemetry-liveops](../build-ops/telemetry-liveops.md) reads `CrashReport` and `BudgetReport`. It does not write a local crash report.
 - OS crash handlers, the out-of-process minidump writer, the annotation buffer: [platform](platform.md) (`CrashHook`, `mer_platform_crash`).
 - GPU timestamp queries, breadcrumb buffers, vendor dumps: [rhi](../rendering/rhi.md) (`GpuTimestamp`); the dump is an attachment we store.
 - Drawing the debug primitives and the on-screen HUD: [renderer](../rendering/renderer.md) and [editor-shell](../editor/editor-shell.md) / [ui-runtime](../gameplay/ui-runtime.md).
 - Deciding a module's numbers: each module doc owns its table; this crate only stores and evaluates it.
-- The `AgentSurface` trait: [engine-mcp](../ai-tooling/engine-mcp.md). We implement it, and we host memory's adapter.
+- The `AgentSurface` trait: [engine-mcp](../ai-tooling/engine-mcp.md). We implement it, and we host memory's and math's adapters.
 
 ## What to build
 
@@ -80,7 +81,7 @@ Nothing on a per-entity or per-draw path takes a lock or allocates.
 14. **`CrashReport`**: schema and writer. Each frame the aggregate job refreshes a 32 KB preformatted tail (last 64 log lines, frame, tick, pressure, top 8 breaches, build id, session id) that the platform `CrashHook` copies with no allocation and no locks. Non-fatal path (`write_nonfatal`) for GPU device-lost. Lookup by session id for [engine-mcp](../ai-tooling/engine-mcp.md).
 15. **Capture sessions**: `Capture::start/stop` writes a Chrome trace, a metric CSV and a budget-breach list into a directory. Agents attach the directory to a failing perf gate.
 16. **Leak symbolication** (`tools` only): resolve [memory](memory.md) leak-diff instruction pointers to `function + offset` using local debug info. No network. Shipping builds store the raw pointers.
-17. **Memory mirrors**: register the `mem.*` cvars from [memory](memory.md) and call its setters. Host the `mem.*` agent commands through `mer_agent_surface` under the `tools` feature, because memory cannot depend on that crate.
+17. **Memory mirrors and adapters**: register the `mem.*` cvars from [memory](memory.md) and call its setters. Host the `mem.*` agent commands, and the `math.*` commands from [math](math.md), through `mer_agent_surface` under the `tools` feature, because neither crate depends on it.
 18. **Headless queries**: the agent commands in Agent surface, all read-only except capture start/stop and cvar sets.
 
 ## How it works
@@ -373,7 +374,7 @@ redefine them. `BuildId` is a content hash of the running binary, filled in by t
 |---|---|---|
 | [runtime-kernel](runtime-kernel.md) | `JobSystem`, `ProfilerHooks` install point, `FramePhase` for the aggregate job, `LatencyMarker` timestamps | `ProfilerHooks` implementation, frame/job zones, latency histograms |
 | [memory](memory.md) | `BudgetReport`, `MemTag::Diagnostics`, leak-diff instruction pointers | Symbolication in tools builds; `mem.*` cvar mirrors; `BudgetMonitor` rows for each tag's hard bytes |
-| [math](math.md) | `WorldPos`, `Vec3`, `Vec4`, `DAabb` | — |
+| [math](math.md) | `WorldPos`, `Vec3`, `Vec4`, `DAabb`; the pure functions behind `math.*` | `math.*` adapter on math's behalf (`tools` only) |
 | [platform](platform.md) | `CrashHook` registration, `now_ns` timeline (via the kernel clock) | `CrashReport::crash_hook`, the 32 KB tail |
 | [reflection](reflection.md) | `CVar<T>`, `Reflect` for `CrashReport` and `BudgetAlert` | Metric and budget catalogues as reflected tables |
 | [ecs](ecs.md) | System names for span labels | Per-system timing histograms the ECS doc already expects |
@@ -381,14 +382,14 @@ redefine them. `BuildId` is a content hash of the running binary, filled in by t
 | [renderer](../rendering/renderer.md) | — | `DebugDraw::read_buffer` for the debug-draw render feature |
 | [editor-shell](../editor/editor-shell.md) | — | Log tail, `OverlayPage`, `BudgetAlert` list for the output log and problems panel |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — | `CrashReport` files and metric snapshots. Upload is theirs |
-| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` (via `mer_agent_surface`, `tools` only) | `diag.*` commands; `mem.*` adapter on memory's behalf; `CrashReport::by_session` |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` (via `mer_agent_surface`, `tools` only) | `diag.*` commands; `mem.*` and `math.*` adapters on memory's and math's behalf; `CrashReport::by_session` |
 | [verification](../ai-tooling/verification.md) | — | `BudgetMonitor::assert_clean`, capture directories, perf baselines |
 
 **Interface requests**
 
-- **Diagnostics → platform (peer L0)**: brief §8 lists kernel, memory and math only. Writing the crash tail into `CrashHook` needs `mer_diagnostics` → `mer_platform`. Platform does not depend on diagnostics (it only stores opaque annotation bytes), so there is no cycle. Needs a brief/README edge.
-- **Diagnostics → reflection (peer L0)**: `CVar` and `Reflect` live in `mer_reflect`. Memory requires this crate to register `mem.*` mirrors, which means we call `CVar`. Reflection does not depend on diagnostics. Needs a brief edge.
-- **`mem.*` agent adapter**: [memory](memory.md) asks us to host `mem.*` because it cannot implement `AgentSurface`. We do that only against `mer_agent_surface` under `tools`, which is the layering exception [engine-mcp](../ai-tooling/engine-mcp.md) already requested. We do not depend on `mer_engine_mcp`.
+- **Diagnostics → platform (peer L0)**: writing the crash tail into `CrashHook` needs `mer_diagnostics` → `mer_platform`. Platform lists this edge and does not depend on diagnostics (it only stores opaque annotation bytes), so there is no cycle. Under README §7.1 both specs list it; `PEERS` records it once code uses it.
+- **Diagnostics → reflection (peer L0)**: `CVar` and `Reflect` live in `mer_reflect`. Memory requires this crate to register `mem.*` mirrors, which means we call `CVar`. Reflection does not depend on diagnostics. Needs the edge listed in reflection's spec too (README §7.1).
+- **`mem.*` and `math.*` agent adapters**: [memory](memory.md) asks us to host `mem.*`, and [math](math.md) asks us to host `math.*`. Accepted for both. We do that only against `mer_agent_surface` under `tools`, which is the layering exception [engine-mcp](../ai-tooling/engine-mcp.md) already requested. We do not depend on `mer_engine_mcp`.
 - **Crash lookup**: [engine-mcp](../ai-tooling/engine-mcp.md) asks for `CrashReport` by session id. `CrashReport::by_session` and `diag.crash_get` are that API.
 - **Unsafe allowlist**: this crate is `#![forbid(unsafe_code)]`. Tracy FFI stays inside the `tracing-tracy` dependency. If v3 replaces that client with in-house code, add `mer_diagnostics` to README §7.3 before any `unsafe` lands.
 
@@ -456,7 +457,7 @@ enough to write in P1.
 - [ ] Shipping frame-time tax ≤ 0.08 ms; dev overlay ≤ 0.25 ms.
 - [ ] `#![forbid(unsafe_code)]` on both crates.
 - [ ] No Tracy type, `tracing` subscriber type, or `hdrhistogram` type in the public API.
-- [ ] P1 arcade build runs with the overlay page and writes a crash report when a test hook fires.
+- [ ] P1 *Two-Up* build runs with the overlay page and writes a local crash report when a test hook fires.
 
 v2 (P4) adds GPU spans from the native RHI, the full overlay pages, capture sessions as a CI artifact, and memory-tag budget rows. v3 (P7) adds the one-hour soak capture ring and automatic breach diffs for agents.
 
@@ -521,9 +522,9 @@ exception if it is ever requested, and any relaxation of the frame-time tax.
 ## Agent surface
 
 Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `diag.`. Reads need
-`diagnostics.read`. Capture and cvar writes need `diagnostics.write` and are audited.
-`mem.*` is registered by this crate on memory's behalf with the same permission split
-(`memory.read` / `memory.write`); the command list itself stays in the memory doc.
+`world.read`. Capture start and stop need `capture`; cvar writes need `world.write`. Both are audited.
+`mem.*` and `math.*` are registered by this crate on memory's and math's behalf; their scopes and
+command lists stay in the [memory](memory.md) and [math](math.md) docs.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -555,7 +556,7 @@ networking crates; this crate only supplies the registry.
 ## Risks and open questions
 
 - **Tracy's helper thread.** The dependency starts a thread we do not own. Mitigation: it runs only while `diag.capture` is set; v2 pins it off the worker set. If that is not enough, v3 replaces the client.
-- **Peer edges not in brief §8.** Diagnostics → platform and diagnostics → reflection are required by the crash hook and by memory's cvar request. Flagged as interface requests.
+- **Peer edges (README §7.1).** Diagnostics → platform and diagnostics → reflection are required by the crash hook and by memory's cvar request. Flagged as interface requests until both specs list them.
 - **Measuring the measurer.** A slow aggregate job shows up inside the frame it is timing. Mitigation: the tax benches use an empty frame and the aggregate job's own span is excluded from gameplay budgets.
 - **Cardinality.** Agents will try to put entity ids in metric names. Mitigation: `Metrics::key` accepts only `&'static str` matching `mer.<module>.<name>`, and the cap is 4,096.
 - **PII in logs.** Mitigation: a lint rejects `info!`/`warn!` field names in `{user, email, ip, account}`; telemetry is still responsible for the upload filter.
@@ -574,6 +575,6 @@ networking crates; this crate only supplies the registry.
 | DIAG-D6 | Crash hook copies a preformatted tail | Signal-safe and still useful | Formatting inside the handler |
 | DIAG-D7 | Tracy behind our API, Chrome trace as the agent format | Humans already know Tracy; agents need a text format with a stable schema | Tracy binary as the only capture; in-house profiler in P1 |
 | DIAG-D8 | `#![forbid(unsafe_code)]`; FFI stays in the Tracy dependency | Matches README §7.3, which does not list this crate | An allowlist entry on day one |
-| DIAG-D9 | `mer_check!` continues, `mer_invariant!` panics | Content bugs must not take down a 150-player server; broken invariants must | One macro that always panics |
-| DIAG-D10 | This crate hosts memory's cvar mirrors and `mem.*` adapter | Memory is the bottom of the graph and cannot depend on reflection or `mer_agent_surface` | Making memory depend on reflection (cycle) |
+| DIAG-D9 | `mer_check!` continues, `mer_invariant!` panics | Content bugs must not take down a 150-participant server; broken invariants must | One macro that always panics |
+| DIAG-D10 | This crate hosts memory's cvar mirrors and the `mem.*` and `math.*` adapters | Memory is the bottom of the graph and cannot depend on reflection or `mer_agent_surface` | Making memory depend on reflection (cycle) |
 

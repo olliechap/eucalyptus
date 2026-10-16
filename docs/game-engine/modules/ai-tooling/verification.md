@@ -5,8 +5,8 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -16,8 +16,8 @@
 | Group | ai-tooling |
 | Layer | L6 Tooling (the `mer_verify_harness` dev-dependency sub-crate is layer-exempt, see VER-D1) |
 | Crate(s) | `mer_verify` (gates, suites, runners, reports), `mer_verify_harness` (test attributes and fixtures used as a dev-dependency by every crate), `mer_verify_bots` (playtest bots and detectors) |
-| Depends on | [engine-mcp](engine-mcp.md) (headless sessions), [diagnostics](../core/diagnostics.md) (metrics, traces, crash reports), [prediction-lag-compensation](../networking/prediction-lag-compensation.md) (bot clients), [input](../gameplay/input.md) (`InputRecorder`, `InputFrame`) |
-| Used by | [agent-orchestration](agent-orchestration.md) (gate verdicts, findings), [build-system](../build-ops/build-system.md) (CI pipelines invoke gates), every module (test conventions and perf gates), [editor-shell](../editor/editor-shell.md) (reports panel) |
+| Depends on | [engine-mcp](engine-mcp.md) (headless sessions, catalogue export, spec and symbol search), [behavior](../game-ai/behavior.md) (`mer_inference` for RL bot policies), [diagnostics](../core/diagnostics.md) (metrics, traces, crash reports), [prediction-lag-compensation](../networking/prediction-lag-compensation.md) (bot clients), [input](../gameplay/input.md) (`InputRecorder`, `InputFrame`) |
+| Used by | [agent-orchestration](agent-orchestration.md) (gate verdicts, findings), [collaboration](../editor/collaboration.md) (pre-submit gates), [build-system](../build-ops/build-system.md) (CI pipelines invoke gates), every module (test conventions and perf gates), [editor-shell](../editor/editor-shell.md) (reports panel) |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -25,7 +25,7 @@
 
 **Done.** Golden byte compare, a perf gate, sequence compare, and a traversal cursor.
 
-**Still to do.** Image review of a rendered game, and CI perf history.
+**Still to do.** The gate model, suite selection and runner, `#[mer_test]`, `GoldenStore` with human approval and image compare, perf baselines, the determinism checker, headless scenarios, findings with repro, bots and the agent surface. `mer_verify_harness` and `mer_verify_bots` do not exist yet.
 
 ## Purpose and scope
 
@@ -46,11 +46,12 @@ stuck spots and exploits, soaks netcode with simulated players, and turns every 
 - Determinism checks with divergence localisation.
 - Performance gates against budgets (`PerfBaseline`), statistically robust.
 - Fuzzing infrastructure (targets, corpora, continuous fuzzing).
-- Playtest bots (`PlaytestBot`): scripted, explorer, RL-trained, LLM-goal-driven, exploit hunters; detectors.
+- Playtest bots (`PlaytestBot`): scripted, explorer, RL-trained, goal-driven by an external harness, exploit hunters; detectors.
 - Network soak tests with simulated clients.
 - Visual-bug detection on captured frames.
 - Findings (`Finding`): dedupe, severity, repro bundles, ownership, reports.
 - Anti-gaming measures: hidden held-out tests, mutation testing, protected thresholds.
+- The `DocFreshness` gate: each module spec checked against the code (API sketch, agent-surface table against the engine MCP catalogue export, cvars, budget rows against perf gates, links, Depends on against `cargo metadata`).
 
 **Out of scope (owned elsewhere)**
 
@@ -59,7 +60,6 @@ stuck spots and exploits, soaks netcode with simulated players, and turns every 
 - Crash capture and metrics primitives: [diagnostics](../core/diagnostics.md).
 - Production telemetry and live dashboards: [telemetry-liveops](../build-ops/telemetry-liveops.md).
 - Anti-cheat detection in live games: [anti-cheat](../networking/anti-cheat.md) (this module tests it; exploit-hunting bots feed it cases).
-- Doc freshness computation: [knowledge-index](knowledge-index.md) (run here as a gate).
 - Module-specific test content: each module's "Testing and acceptance criteria" section; this module supplies the machinery.
 
 ## What to build
@@ -117,7 +117,7 @@ flowchart LR
 | Weekly / release | Flagship-scale soaks, cross-platform determinism, full golden matrix (platform × GPU class), certification checklists | ≤ 48 h |
 
 Suite selection uses changed crates plus reverse dependents from `cargo metadata`, refined by
-impact hints (tests reaching changed items) from [knowledge-index](knowledge-index.md) passed in by
+impact hints (tests reaching changed items) from [engine-mcp](engine-mcp.md) symbol search, passed in by
 the orchestrator. Selection is conservative: if no hints are given, the full reverse-dependency
 set runs. A gate cannot be removed from a suite by the change being tested.
 
@@ -127,9 +127,9 @@ A scenario is a small data file run through an engine-mcp `HeadlessSession`:
 
 ```ron
 Scenario(
-    id: "p3.arena.spawn_and_fire",
-    game: "p3_arena",
-    map: "maps/arena_01",
+    id: "p3.deck.spawn_and_fire",
+    game: "night_shift",
+    map: "maps/deck",
     session: (mode: Networked(clients: 4), deterministic: true, seed: 7, net_profile: Some("lan")),
     drivers: [ Bot(kind: "scripted", script: "bots/spawn_fire_reload.ron", players: [0, 1]),
                Bot(kind: "explorer", players: [2, 3]) ],
@@ -162,9 +162,9 @@ the content hash plus an approval record. Comparison rules:
 | Text/JSON (schedules, schemas) | Structural diff | Exact |
 
 Golden updates are **never** part of the same change as the code that alters output unless the
-change is human-approved: an agent proposes new goldens, the reviewer sees side-by-side images
-and heatmaps in the editor, and a human (or, for gameplay content goldens, the content owner
-group) approves. Goldens are protected paths in the orchestration gate map.
+change is human-approved: an agent proposes new goldens on a task, the reviewer sees side-by-side
+images and heatmaps in the studio's task review, and a person (or, for gameplay content goldens,
+the content owner group) marks the task done. The task board is the one approval record. Goldens are protected paths in the orchestration gate map.
 
 ### Determinism checks
 
@@ -202,8 +202,8 @@ for checking (for example, an exploit hunter that knows map bounds).
 |---|---|---|
 | Scripted | Replays `InputRecorder` recordings or waypoint scripts | Regressions in known flows |
 | Explorer | Go-Explore-style: archive of visited cells (position grid × state features), returns to frontier states via snapshot restore, then random/novelty-seeking actions | Stuck spots, falls through world, unreachable areas, crashes in rare states |
-| RL agent | Policies trained offline (navigation, driving, combat) and run as ONNX models | Movement and combat bugs needing competent play |
-| Goal-driven (LLM planner + controllers) | A language model reads objectives and HUD, chooses high-level actions ("go to marker", "talk to NPC", "equip rifle"); scripted controllers execute them | Soft-locks, mission logic bugs, UX dead ends |
+| RL agent | Policies trained offline (navigation, driving, combat) and run as ONNX models through `mer_inference` | Movement and combat bugs needing competent play |
+| Goal-driven (external harness + controllers) | An agent harness reads objectives and HUD over MCP (D13: the engine runs no model) and chooses high-level actions ("go to marker", "talk to NPC", "equip rifle"); scripted controllers execute them | Soft-locks, mission logic bugs, UX dead ends |
 | Exploit hunter | Targeted searches: wall clipping with physics sweeps, speed exploits, economy duplication by fuzzing interaction order, out-of-bounds | Exploits; feeds [anti-cheat](../networking/anti-cheat.md) validation cases |
 | Load bot | Cheap scripted clients for net soaks | Scale and bandwidth issues |
 
@@ -227,7 +227,7 @@ after a nightly sweep get more explorer budget the next night.
 ### Network soak
 
 `Networked` sessions or dedicated server containers with N load bots (16 for P3, 150 for P6) and
-`NetConditioner` profiles (`lan`, `good_wifi`: 30 ms ± 5 jitter 0.1% loss, `bad_mobile`: 120 ms ±
+`NetConditioner` profiles (`lan`, `good_wifi`: 30 ms ± 5 jitter 0.1% loss, `mobile_hotspot`: 120 ms ±
 40, 2% loss, bursts). Measured against README §2.4 and the netcode module budgets: server tick
 p99, downstream/upstream bytes per client, hit-verdict latency (RTT + 1 tick for 99% of shots),
 misprediction correction magnitude (< 5 cm for ≥ 99%), reconnects. Results become a soak report
@@ -489,25 +489,26 @@ pub enum VerifyError {
 | [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor`, `CrashReport`, `tracing` spans | Hitch and memory findings; perf samples |
 | [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | Bot clients, `HitVerdict`, misprediction metrics | `PlaytestBot` drivers and the hit-registration scenario set |
 | [input](../gameplay/input.md) | `InputFrame`, `InputRecorder` | Scripted bot playback; recordings as bot scripts |
-| [transport](../networking/transport.md) | `NetConditioner` profiles | Soak profiles (`lan`, `good_wifi`, `bad_mobile`) as data, not a second conditioner |
+| [transport](../networking/transport.md) | `NetConditioner` profiles | Soak profiles (`lan`, `good_wifi`, `mobile_hotspot`) as data, not a second conditioner |
 | [replication](../networking/replication.md) | Interest and bandwidth counters | Desync and bandwidth findings from soaks |
 | [ecs](../core/ecs.md) | Deterministic mode, `WorldSnapshot` hashes | Nothing ECS links; golden and determinism gates |
-| [knowledge-index](knowledge-index.md) | `Impact` hints, `DocFreshness` result, invariant ids | `#[mer_test(invariant = "...")]` so tests form `Checks` edges; `gate.doc_freshness` |
-| [agent-orchestration](agent-orchestration.md) | Changed paths, trigger, approval state for goldens | `TestSuite::impacted`, `GateReport`, `Finding`s with repro |
+| [engine-mcp](engine-mcp.md) (`mer_knowledge`) | Spec sections, symbol search for `Impact` hints, `catalogue.json`, invariant ids | `gate.doc_freshness` results; `#[mer_test(invariant = "...")]` links tests to invariants |
+| [agent-orchestration](agent-orchestration.md) | Changed paths, trigger, the task each golden proposal links to (approved when a person marks it done) | `TestSuite::impacted`, `GateReport`, `Finding`s with repro |
 | [build-system](../build-ops/build-system.md) | Pipeline step that execs this binary (`--trigger`, `--changed-file`) | Exit code plus `GateReport` path. No reverse crate dependency |
+| [collaboration](../editor/collaboration.md) | Changed paths of a changelist | Quick pre-submit `TestSuite` and `Finding`s for its validation state |
 | [editor-shell](../editor/editor-shell.md) | Panel host | Report and golden-diff data for the reports panel |
 | [anti-cheat](../networking/anti-cheat.md) | — | Exploit-hunter cases as `Finding`s of kind `Exploit` |
 | [asset-pipeline](../assets/asset-pipeline.md), [physics](../simulation/physics.md), [navigation](../game-ai/navigation.md) | Module benches and scenes | Harness, budgets sync, determinism and golden machinery |
 
-`TestSuite::impacted` in the API sketch is the function orchestration asked for. The harness attribute `#[mer_test(invariant = "...")]` is the one knowledge-index asked for.
+`TestSuite::impacted` in the API sketch is the function orchestration asked for. The harness attribute `#[mer_test(invariant = "...")]` lets `DocFreshness` link invariants to tests.
 
 **Interface requests**
 
 - [engine-mcp](engine-mcp.md): `HeadlessSession` must expose the call log URI, per-tick snapshot capture, and a read-only bot observation built in-process (pose, velocity, nav cell, visible entities, objectives, HUD). Privileged fields stay off unless the bot kind is an oracle.
-- [build-system](../build-ops/build-system.md): keep the verify step as an exec of `meridian-verify --trigger <name> --changed-file <path>` (their request). This crate owns the flag parsing.
+- [build-system](../build-ops/build-system.md): keep the verify step as an exec of the `mer_verify` binary (planned) with `--trigger <name> --changed-file <path>` (their request). This crate owns the flag parsing.
 - [diagnostics](../core/diagnostics.md): histogram metrics for frame and tick time, and a crash report URI that remains valid for the repro retention window (90 days).
 - [input](../gameplay/input.md): `InputRecorder` files must be loadable headlessly and must carry the sub-tick timestamps `InputFrame` already defines.
-- [knowledge-index](knowledge-index.md): `Impact` as a path list plus suggested test names, optional. Absence means the full reverse-dependency set, as suite selection already says.
+- [engine-mcp](engine-mcp.md): `Impact` from symbol search as a path list plus suggested test names, optional. Absence means the full reverse-dependency set, as suite selection already says.
 
 ## Performance budgets
 
@@ -539,7 +540,7 @@ P3 soaks use 16 clients. P6 soaks use 150 clients at 60 Hz. 150 clients at 128 H
 | NVIDIA ƒLIP | current release (verify licence at implementation time) | 1 | Perceptual image comparison | Reference code is a library we shell or wrap; GPU class must be recorded on the golden key | Wrap. If the chosen distribution is not MIT, Apache-2.0 or BSD, stop and ask a human before linking. The comparison thresholds in "Goldens" stay either way |
 | `ebur128` | latest stable | 0 | Audio golden loudness | Spectral distance and onset alignment are ours on top | Keep |
 | `criterion` or `divan` | latest stable | 0 | Perf samples feeding `compare_perf` | Statistics are inputs to our Mann-Whitney check, not the gate | Keep |
-| ONNX Runtime (`ort`) | 2.x | 1 | RL bot policies | Same subprocess rule as generative content if it spawns threads | Run policies in-process only if the crate stays on safe APIs; otherwise a bot subprocess |
+| ONNX Runtime (`ort`), through `mer_inference` | 2.x | 1 | RL bot policies | `mer_inference` (behavior) is the one wrapper; this module does not link `ort` itself | Run policies in-process through `mer_inference` if it stays on safe APIs; otherwise a bot subprocess |
 | `insta` or similar snapshot crates | — | — | — | Overlap our `GoldenStore` and hide approvals | Rejected. Goldens, approvals and protected paths are `GoldenStore` |
 
 `loom` and Miri stay the tools named in the README unsafe policy; this module schedules them for allow-listed crates, it does not reimplement them.
@@ -553,16 +554,16 @@ P3 soaks use 16 clients. P6 soaks use 150 clients at 60 Hz. 150 clients at 128 H
 - **`xtask budgets-sync`** reading every module's "Performance budgets" table. A row without a baseline fails the sync on `main`.
 - **Bot observation** inside headless sessions (interface request to engine-mcp).
 - **Conditioner profiles** published by transport, referenced by name from scenarios.
-- **CI step** from the build system that execs `meridian-verify`. P1 may skip it only on developer machines, never on the release pipeline.
+- **CI step** from the build system that execs the `mer_verify` binary (planned). P1 may skip it only on developer machines, never on the release pipeline.
 - **Finding database** and a 90-day artefact retention for repro bundles.
 - **Mutation and fuzz workers** for nightly, even if P1's worker count is one.
 - **Docs**: `AGENT.md` stating that agents do not edit thresholds, goldens or hidden variants.
 
 ### Definition of done
 
-v1 (P1): harness attribute, unit and property runs, perf hard limits, golden frames for the arcade game, replay scenarios, `Finding` with a repro command, `TestSuite::impacted`.
+v1 (P1): harness attribute, unit and property runs, perf hard limits, golden frames for *Two-Up*, replay scenarios, `Finding` with a repro command, `TestSuite::impacted`.
 
-P2: image goldens and FLIP heatmaps for the platformer's zones. P3: playtest bots, 16-client soaks, hit-registration scenarios. v2 (P4, roadmap): streaming soaks (scripted drive at 300 km/h, hitch and memory gates). P6: 150-client soak at 60 Hz and the 128 Hz small-mode budgets. v3 (P7): flagship soaks, cross-platform determinism where modules claim it, 150 players at 128 Hz in late-circle scenarios.
+P2: image goldens and FLIP heatmaps for *Sky Pool Drop*. P3: playtest bots, 16-client soaks, hit-registration scenarios. v2 (P4, roadmap): streaming soaks (scripted drive at 300 km/h, hitch and memory gates). P6: 150-client soak at 60 Hz and the 128 Hz small-mode budgets. v3 (P7): flagship soaks, cross-platform determinism where modules claim it, 150 players at 128 Hz in the densest pockets.
 
 - [ ] A failing unit test becomes a `Finding` whose `xtask repro` command reruns it.
 - [ ] An agent cannot approve its own golden (API rejects non-human `CallerId`s).
@@ -628,7 +629,7 @@ Gate definitions, thresholds, golden approvals, baseline relaxations, hidden-var
 
 ## Agent surface
 
-Registered under `verify.` with [`mer_engine_mcp`](engine-mcp.md). `verify.run` requires `verify.execute`. `verify.approve_golden` requires a human principal and is also on the orchestration protected-path list.
+Registered under `verify.` with [`mer_engine_mcp`](engine-mcp.md). Reads need `catalogue.read`. `verify.run` needs `session.manage`, plus `perf.measure` for perf gates. `verify.propose_golden` needs `asset.write`. `verify.approve_golden` requires a human principal and a done task, and is also on the orchestration protected-path list.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -638,22 +639,22 @@ Registered under `verify.` with [`mer_engine_mcp`](engine-mcp.md). `verify.run` 
 | `verify.findings` | `{status?, severity?, crate?}` | `[Finding]` | None |
 | `verify.repro` | `{finding_id}` | `{command, expected_runtime}` | None (the command is what has side effects) |
 | `verify.compare_golden` | `{key, artefact}` | `Comparison` | None |
-| `verify.propose_golden` | `{key, artefact}` | `{proposal_id}` | Stores a proposal; does not replace the approved golden |
-| `verify.approve_golden` | `{proposal_id}` | `{ok}` | Replaces the golden; rejected for agents |
+| `verify.propose_golden` | `{key, artefact}` | `{proposal_id}` | Stores a proposal linked to a task; does not replace the approved golden |
+| `verify.approve_golden` | `{proposal_id}` | `{ok}` | Replaces the golden once a person has marked the proposal's task done; rejected for agents |
 | `verify.baseline` | `{bench, runner_class}` | `PerfBaseline` | None |
 
-Invariants exposed as `verify.invariants`: the eight items in "Implementing with AI".
+Invariants exposed as `surface.invariants {namespace: "verify"}`: the eight items in "Implementing with AI".
 
 ## Evolution path
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P1 | Harness, unit and property gates, perf hard limits, golden frames, replay scenarios, findings | The platformer needs image goldens (still v1, grown in place) |
+| v1 | P1 | Harness, unit and property gates, perf hard limits, golden frames, replay scenarios, findings | *Sky Pool Drop* needs image goldens (still v1, grown in place) |
 | ↑ | P2 | FLIP image goldens and heatmaps | Bots and net soaks |
 | ↑ | P3 | `PlaytestBot` kinds used in CI, 16-client soak, hit-registration scenarios | Open-world streaming makes frame hitches the release risk |
 | v2 | P4 | Streaming gates: 300 km/h scripted drive, hitch > 2× budget, memory slope | 150-player server cost |
-| ↑ | P5–P6 | City traversal bots; 150-client soak at 60 Hz; 128 Hz small modes (≤ 48 players) | Flagship scale and late-circle 128 Hz with 150 players |
-| v3 | P7 | Flagship soaks, cross-platform determinism where claimed, 150 players at 128 Hz in late circles, mutation and fuzz as always-on nightly at that scale | — (10-year target) |
+| ↑ | P5–P6 | City traversal bots; 150-client soak at 60 Hz; 128 Hz small modes (≤ 48 players) | Flagship scale and 128 Hz with 150 players in the densest pockets |
+| v3 | P7 | Flagship soaks, cross-platform determinism where claimed, 150 players at 128 Hz in the densest pockets, mutation and fuzz as always-on nightly at that scale | — (10-year target) |
 
 The visual-bug ML classifier described above as "v2" lands with v2 (P4–P5), not at P7. The header matches the roadmap: v2 at P4, v3 at P7.
 
@@ -679,5 +680,5 @@ The visual-bug ML classifier described above as "v2" lands with v2 (P4–P5), no
 | VER-D5 | Hidden variants live outside the repo | Agents that can read the seed can overfit it | A private directory inside the workspace |
 | VER-D6 | Suite selection is conservative | A missing impact hint runs the reverse-dependency closure | Trusting the agent's own test list |
 | VER-D7 | `#![forbid(unsafe_code)]` in all three crates | Not on the README allow-list | Hand-rolled image compare with SIMD `unsafe` in this crate |
-| VER-D8 | Version numbers follow the roadmap table | Brief §9. The header's "v2 by P3, v3 by P6" is kept as written and called out as a conflict | Silently rewriting the header |
+| VER-D8 | Version numbers follow the roadmap table | README §11 and the [roadmap](../../roadmap/README.md) module table. The header now says v2 by P4, v3 by P7 | Silently rewriting the header |
 

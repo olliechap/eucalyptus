@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -13,10 +13,10 @@
 | Field | Value |
 |---|---|
 | Group | game-ai |
-| Layer | L3 World and systems |
-| Crate(s) | `mer_behavior` (runtime), `mer_behavior_intent` (LLM-backed intent layer, feature `intent`) |
-| Depends on | [navigation](navigation.md), [physics](../simulation/physics.md), [animation](../simulation/animation.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)) |
-| Used by | [population](population.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [verification](../ai-tooling/verification.md) (bot brains), [graph-tools](../editor/graph-tools.md) (tree and state machine editors) |
+| Layer | L3 World and systems; `mer_inference` sub-crate at L2 |
+| Crate(s) | `mer_behavior` (runtime), `mer_behavior_intent` (on-device intent layer, feature `intent`), `mer_inference` (planned, L2: the engine's one ONNX runtime wrapper; also used by `mer_post_ml` and verification's learned bots) |
+| Depends on | [navigation](navigation.md), [physics](../simulation/physics.md), [animation](../simulation/animation.md), [audio-engine](../audio/audio-engine.md) (`mer_audio_types` only: `GameplayLoudness`), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)) |
+| Used by | [population](population.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md) (gated intent API), [verification](../ai-tooling/verification.md) (bot brains; learned bots use `mer_inference`), [post-upscaling](../rendering/post-upscaling.md) (`mer_post_ml` uses `mer_inference`), [graph-tools](../editor/graph-tools.md) (tree and state machine editors) |
 | Phase first needed | P2 (stub), v1 combat bots by P3, v2 by P5, v3 by P7 |
 | Status | Design |
 
@@ -24,18 +24,19 @@
 
 **Done.** A crowd score. Combat is off.
 
-**Still to do.** Perception, tactics, and any combat brain.
+**Still to do.** The brain runtime (scheduler, behaviour trees, blackboard), perception, cover and combat bots, and the intent layer.
 
 ## Purpose and scope
 
 Behaviour is the NPC brain framework. It decides what every non-player character wants and does
 next: the shopkeeper closing up, the pedestrian who flees a gunshot, the squad flanking the
-player, the battle-royale bot rotating to the circle. It gives designers four complementary
+player, the bot filling a session soak. It gives designers four complementary
 decision models (behaviour trees, utility AI, GOAP planning, hierarchical state machines) on one
 shared runtime, plus perception, memory, tactical reasoning and squad coordination. It also hosts
-an optional LLM-backed intent layer for ambient conversation and reactions, under hard budgets and
+an optional on-device intent layer for ambient conversation and reactions, under hard budgets and
 safety filters, so the city can feel alive without letting a language model touch gameplay
-authority.
+authority. README D13 limits it: it runs only through `mer_inference`, only after a person
+approves the feature, and never in deterministic or competitive modes.
 
 Brains are ECS data. Thousands run per tick at mixed fidelity: full brains near the player,
 simplified brains in the mid-range, and nothing at all off-screen (population takes over).
@@ -49,8 +50,10 @@ simplified brains in the mid-range, and nothing at all off-screen (population ta
 - Tactical layer: cover point generation and scoring, flanking, suppression, threat maps, position evaluation queries (EQS-style).
 - Squad and faction coordination: roles, formation slots, shared targets, token-based attack permissions.
 - Combat AI for shooters: target selection, engagement ranges, aim error models, reaction times, weapon use via gameplay actions.
-- LLM-backed intent and dialogue layer for ambient NPCs (`NpcIntentModel`), on-device small models with server fallback, strict budgets and safety filters.
-- Bot brains for playtests and battle-royale fill (same runtime, bot-specific behaviours).
+- Driver task: NPC drivers follow navigation's lane graph and emit a `Drive` request in `BrainActions`; gameplay-framework turns it into `VehicleInput`. No vehicles edge.
+- On-device intent and dialogue layer for ambient NPCs (`NpcIntentModel`), strict budgets and safety filters, behind one gated API (`IntentGate`) that narrative's mission slots also use.
+- `mer_inference` (planned, L2): the engine's one ONNX runtime wrapper (README §7.2), owned here. `mer_behavior_intent`, `mer_post_ml` and verification's learned bots use it; none wraps `ort` itself.
+- Bot brains for playtests, soaks and session fill (same runtime, bot-specific behaviours).
 - Debugging, replay and agent surface for brains.
 
 **Out of scope (owned elsewhere)**
@@ -61,8 +64,8 @@ simplified brains in the mid-range, and nothing at all off-screen (population ta
 - Pose selection and locomotion animation: [animation](../simulation/animation.md).
 - Authored dialogue lines, barks content, missions: [narrative-cinematics](../gameplay/narrative-cinematics.md); behaviour triggers barks by key and supplies context.
 - Graph editing UI for trees and state machines: [graph-tools](../editor/graph-tools.md).
-- Model hosting infrastructure and model training: [generative-content](../ai-tooling/generative-content.md) and [online-services](../networking/online-services.md) (server fallback endpoint).
-- Audio playback and acoustic propagation: [audio-engine](../audio/audio-engine.md); hearing uses engine-side stimulus events, not the audio thread.
+- Model training and hosting: none in the engine (README D13). Model files are made outside the engine, imported as assets by [asset-pipeline](../assets/asset-pipeline.md), and approved by a person; there is no server inference fallback.
+- Audio playback and acoustic propagation: [audio-engine](../audio/audio-engine.md); hearing reads its server-safe `GameplayLoudness` events (AUD-D6), not the audio thread.
 
 ## What to build
 
@@ -72,24 +75,24 @@ simplified brains in the mid-range, and nothing at all off-screen (population ta
 4. **GOAP planner (`GoapPlanner`)**: world state as bitset + small numeric facts, actions with preconditions/effects/costs, backward A* regressive search with depth and node limits, plan caching and replanning on invalidation.
 5. **Hierarchical state machines**: states with enter/update/exit, transitions with guards, nested sub-machines; used for high-level modes (Idle, Investigate, Combat, Flee) whose states host BTs or utility sets.
 6. **`Blackboard`**: typed keys declared in assets (`BbKey<T>`), fixed-layout storage per brain archetype, change notifications for observer aborts, shared blackboards for squads/factions.
-7. **Action interface**: `BrainAction` requests (move, look, aim, fire, use ability, interact, play bark, play animation tag, enter vehicle) written as components consumed by gameplay; completion/failure fed back as events. Game code registers custom actions via trait objects at startup.
-8. **Perception (`Perception`)**: sense configs per archetype; sight cones with peripheral falloff, light-level and stance modifiers, occlusion via batched raycasts; hearing from `Stimulus` events with loudness and propagation radius; damage and touch senses; awareness meter per target (unaware → suspicious → alerted → combat).
+7. **Action interface**: `BrainAction` requests (move, look, aim, fire, use ability, interact, play bark, play animation tag, enter vehicle, drive) written as components consumed by gameplay; completion/failure fed back as events. Game code registers custom actions via trait objects at startup. The driver task (v2, P5) turns navigation's `lane_follow_target` into a `Drive` request; gameplay-framework converts it into `VehicleInput` (behaviour has no vehicles edge).
+8. **Perception (`Perception`)**: sense configs per archetype; sight cones with peripheral falloff, light-level and stance modifiers, occlusion via batched raycasts; hearing from `Stimulus` events built from audio's `GameplayLoudness` (loudness and propagation radius); damage and touch senses; awareness meter per target (unaware → suspicious → alerted → combat).
 9. **Perception scheduler**: amortises raycasts across ticks (budgeted queue, priority by distance and threat), batches through physics `batch_raycast`.
 10. **Memory**: per-brain target memory (last seen position/time/velocity, confidence decaying over time), shared faction memory for "known player positions" with propagation delays.
 11. **Position evaluation queries (EQS-class)**: generate candidate points (grid, ring, navmesh samples, cover points), run tests (distance, line of sight, path cost, threat exposure), score and pick; sliced and budgeted.
-12. **Cover system**: cover points generated offline from navmesh edges and collision (low/high cover, lean directions), stored per cell; runtime occupancy, scoring vs threat directions, invalidation on destruction.
+12. **Cover system**: cover points generated offline from navmesh edges and collision (low/high cover, lean directions), stored per cell; runtime occupancy, scoring vs threat directions, invalidation on physics `GeometryChanged`.
 13. **Threat and influence maps**: coarse per-squad 2D grids (4 m) of threat and control, updated incrementally, used by tactics and EQS tests.
 14. **Squad coordination**: squad entity with roles (leader, suppressor, flanker, medic), formations, shared target allocation, attack tokens (max N simultaneous shooters on the player), callouts (bark triggers).
 15. **Combat behaviours library**: engage, suppress, flank, retreat, peek-shoot from cover, grenade usage, chase/search, surrender; aim error model (spread grows with target speed, shrinks over time on target) and reaction time distribution per difficulty.
-16. **Civilian behaviours library**: idle/ambient actions at smart objects, conversation pairs, panic/flee, cower, call police (raises a population event), react to vehicles (dodge).
+16. **Civilian behaviours library**: idle/ambient actions at smart objects, conversation pairs, panic/flee, cower, call police (a `CallPolice` event that population turns into an incident), react to vehicles (dodge).
 17. **Smart objects**: world objects advertising interactions (bench: sit; ATM: use; car: enter) with slots, animation tags and utility hints; queried spatially.
 18. **AI LOD**: tiers Full (≤ 50 m or engaged), Reduced (≤ 150 m: lower tick rate, perception amortised harder, no EQS), Minimal (≤ 400 m: HSM only, scripted motion), handed to population's virtual simulation beyond that.
-19. **LLM intent layer (`NpcIntentModel`)**: optional per-NPC conversational/intent model; input is a structured context (persona, mood, recent events, player utterance or action), output is a constrained intent enum + optional dialogue text; runs async with deadlines; on-device small model first, server fallback; never on the tick critical path.
+19. **Intent layer (`NpcIntentModel`, `IntentGate`)**: optional per-NPC conversational/intent model; input is a structured context (persona, mood, recent events, player utterance or action), output is a constrained intent enum + optional dialogue text; runs async with deadlines; on-device only, through `mer_inference`; never on the tick critical path. `IntentGate` is the only entry point (budget gate, model, `IntentSafetyFilter`); ambient NPCs and narrative's mission slots both use it.
 20. **Safety and budget filters for intent**: output schema validation, allow-listed intents per archetype, content filters (profanity, slurs, out-of-world references), rate limits per NPC and per player, global token budget, deterministic fallback to authored barks.
-21. **Bot brains**: playtest and battle-royale fill bots built on the same runtime, driven through the same input path as players via gameplay (bots produce actions, never bypass server rules).
+21. **Bot brains**: playtest, soak and session-fill bots built on the same runtime, driven through the same input path as players via gameplay (bots produce actions, never bypass server rules).
 22. **Debugger and tracing**: per-brain timeline (decisions, scores, blackboard diffs, perception events), BT/HSM live highlight, utility score breakdown, GOAP plan view; recorded into replays.
 23. **Agent surface**: inspect and edit brains, step a brain, force stimuli, run EQS, list decisions, validate assets (see Agent surface).
-24. **Test scenarios and benchmarks**: standard AI arenas (cover arena, stealth yard, civilian plaza, BR bot match) with scripted players and seeded outcomes.
+24. **Test scenarios and benchmarks**: standard AI arenas (cover arena, stealth yard, civilian plaza, bot soak) with scripted players and seeded outcomes.
 
 ## How it works
 
@@ -196,11 +199,13 @@ Tick N (BehaviorSet ordering):
   raycasts to 2–3 points on the target (head, chest, pelvis). Raycasts go through a per-tick budgeted
   queue (default 4,096 rays/tick across all brains) submitted as one physics `batch_raycast`.
   Priority = threat × (1 / distance) × time since last check.
-- **Hearing**: gameplay and other systems emit `Stimulus` events (`kind`, `pos`, `loudness_db`,
-  `instigator`). Propagation is a cheap model: distance attenuation plus an occlusion penalty from
+- **Hearing**: sounds go out once, as audio's server-safe `GameplayLoudness` events (AUD-D6),
+  emitted by gameplay. `Perceive` drains them and builds a `Stimulus` (`kind`, `pos`,
+  `loudness_db`, `instigator`) for each; non-sound stimuli (damage, touch, squad calls) are
+  `Stimulus` events directly. Propagation is a cheap model: distance attenuation plus an occlusion penalty from
   a single raycast for loud events, plus an interior/exterior penalty when emitter and listener
-  stand on navmesh polys with different `Interior` area flags. This runs on the server and does not depend on the audio engine (server builds
-  have no audio). Audio may emit matching stimuli but gameplay is the source of truth.
+  stand on navmesh polys with different `Interior` area flags. This runs on the server and links
+  only `mer_audio_types`, never the mixer (server builds have no audio).
 - **Awareness**: per (observer, target) meter rises with stimulus strength and decays without
   input; thresholds define states unaware → suspicious → alerted → combat. Designers tune rise/decay
   curves per archetype and difficulty.
@@ -218,7 +223,7 @@ Tick N (BehaviorSet ordering):
   Queries run sliced (≤ 64 test evaluations per slice) and return asynchronously.
 - **Cover points** are cooked per cell from navmesh boundary edges adjacent to tall collision
   (height ≥ 0.9 m low cover, ≥ 1.6 m high cover), with facing normals and lean/peek flags.
-  Runtime state: occupant, last-used tick, destroyed flag (from destruction events).
+  Runtime state: occupant, last-used tick, destroyed flag (from physics `GeometryChanged`).
 - **Threat maps**: per squad, a 64 × 64 grid of 4 m cells around the squad's area of operation;
   known enemies stamp line-of-fire cones; decays per tick. Used for "exposed?" tests.
 
@@ -232,19 +237,30 @@ directly tunable per encounter.
 
 ### Combat responsiveness
 
-For a Warzone-class feel against bots and NPCs: reaction time is sampled from a per-difficulty
+For a responsive feel against bots and NPCs: reaction time is sampled from a per-difficulty
 distribution (e.g. Normal: 280 ms ± 60 ms) from first sighting to first shot; aim error starts as a
 cone (e.g. 3°) that shrinks over 1.5 s on target and grows with target angular velocity; all of it
 is deterministic per seed. Bots use the same `HitClaim` path as players through gameplay on the
 server; they never get hitscan shortcuts.
 
-### LLM-backed intent layer
+### Driver task
+
+NPC drivers (police, traffic brains in active vehicles) run a driver task like any other leaf.
+It asks navigation for a `LaneRoute`, calls `lane_follow_target` each tick, and writes a
+`DriveRequest` (follow target, target speed, brake, horn) into `BrainActions::drive`.
+[Gameplay-framework](../gameplay/gameplay-framework.md) converts it into `VehicleInput` through
+the same writer players use. Behaviour never reads or writes vehicle types; the vehicle
+footprint reaches navigation through the caller's `LaneCost`.
+
+### Intent layer
 
 ```text
- Trigger (player speaks / acts near NPC, notable event)
+ Trigger (player speaks / acts near NPC, notable event, narrative mission slot)
+   -> IntentGate::submit (the only entry point; refused if the feature is not approved, or in
+      deterministic or competitive modes)
    -> Context builder: persona asset, mood, last 8 memory events, location tag, allowed intents
    -> Budget gate: per-NPC cooldown, per-player rate, global tokens/s, frame/tick deadline
-   -> NpcIntentModel::infer (async; on-device small model, else server fallback, else none)
+   -> Model, called only by the gate (async; on-device NpcIntentModel through mer_inference, else none)
    -> Output: { intent: AllowedIntent, line: Option<String>, emotion }
    -> Safety filter: schema validate, intent allow-list, content filters, length limits
    -> Accepted: post intent to blackboard; line to narrative bark system (subtitled, TTS optional)
@@ -254,14 +270,17 @@ server; they never get hitscan shortcuts.
 - The model **never** issues gameplay actions directly. It proposes one of an archetype's
   allow-listed intents (`Greet`, `Refuse`, `GiveDirections`, `Flee`, `CallPolice`, `Haggle`, …);
   the decision layer treats it as a utility consideration input, so authored logic keeps control.
-- Inference runs off the tick on kernel `Background` jobs (on-device) or through the network
-  (fallback); results are applied at the next tick boundary. Deadline default 1.5 s for dialogue,
-  300 ms for reactions; on timeout the fallback path runs.
+- Inference runs off the tick on kernel `Background` jobs, on-device only; results are applied
+  at the next tick boundary. Deadline default 1.5 s for dialogue, 300 ms for reactions; on timeout
+  the authored fallback bark runs.
 - In competitive and deterministic modes the intent layer is disabled (cvar forced off); bots never
-  use it. In replays, accepted intents are recorded and replayed instead of re-inferred.
+  use it. In replays, accepted intents are recorded and replayed instead of re-inferred. A game
+  turns it on only after a person approves the feature (README D13).
+- Narrative's mission slots call `IntentGate::submit` with `max_chars` and `banned_topics`, so
+  they share the budget gate and `IntentSafetyFilter`; only `IntentGate` calls the model trait.
 - On-device models are delivered as assets (quantised weights) under a memory budget (default
-  ≤ 1.5 GB across all loaded models on console baseline) and use the platform's NPU/GPU through a
-  runtime abstraction provided by the `NpcIntentModel` implementation, not by this crate.
+  ≤ 1.5 GB across all loaded models on console baseline) and use the platform's NPU/GPU through
+  `mer_inference`, the one ONNX runtime wrapper.
 
 ### Memory layout
 
@@ -278,7 +297,7 @@ Budget for 2,000 active NPC brains: ≤ 24 MB (tag `MemTag::Ai`), excluding inte
 
 ## Public API sketch
 
-Signatures only. Canonical names from the brief: `Brain`, `BehaviorTree`, `UtilityScorer`,
+Signatures only. Canonical names owned here: `Brain`, `BehaviorTree`, `UtilityScorer`,
 `GoapPlanner`, `Perception`, `Blackboard`, `NpcIntentModel`.
 
 ```rust
@@ -426,7 +445,8 @@ pub struct TargetMemory {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Reflect)]
 pub enum Awareness { Unaware, Suspicious, Alerted, Combat }
 
-/// Engine-wide perceivable event. Emitted by gameplay, vehicles, destruction, audio adapters.
+/// Perceivable event. Sounds are built by Perceive from audio's `GameplayLoudness`;
+/// damage, touch and squad calls are emitted as `Stimulus` directly.
 #[derive(Event, Clone, Debug, Reflect)]
 pub struct Stimulus {
     pub kind: StimulusKind,                // Gunshot, Footstep, Explosion, Shout, VehicleHorn, Damage, Custom
@@ -448,6 +468,16 @@ pub struct BrainActions {
     pub interact: Option<Entity>,          // smart object or vehicle
     pub bark: Option<Name>,                // dialogue key for narrative
     pub stance: Option<StanceRequest>,
+    pub drive: Option<DriveRequest>,       // driver task; gameplay turns it into VehicleInput
+}
+
+/// Written by the driver task. Gameplay-framework converts it into `VehicleInput`; no vehicles edge.
+#[derive(Clone, Debug, Reflect)]
+pub struct DriveRequest {
+    pub follow: LaneFollowTarget,          // from mer_nav `lane_follow_target`
+    pub target_speed_mps: f32,
+    pub brake: f32,                        // 0..=1: stops, signals, hazards
+    pub horn: bool,
 }
 
 #[derive(Event, Clone, Debug, Reflect)]
@@ -477,8 +507,9 @@ impl CoverIndex {
     pub fn release(&mut self, id: CoverPointId, by: Entity);
 }
 
-// ---------- LLM intent ----------
-/// Implemented by an inference backend (on-device or remote). Never called on the tick thread.
+// ---------- Intent ----------
+/// Implemented by an on-device backend over mer_inference. Never called on the tick thread,
+/// and never called directly from outside this crate: callers use `IntentGate`.
 pub trait NpcIntentModel: Send + Sync + 'static {
     fn id(&self) -> &str;
     fn infer(&self, req: IntentRequest) -> BoxFuture<'static, Result<IntentResponse, IntentError>>;
@@ -493,6 +524,8 @@ pub struct IntentRequest {
     pub context: IntentContext,            // mood, memory events, location tag, player utterance
     pub deadline_ms: u32,
     pub seed: u64,
+    pub max_chars: Option<u16>,            // narrative's request: one filter for NPCs and mission slots
+    pub banned_topics: SmallVec<[TopicId; 8]>, // added to the persona's list; checked by IntentSafetyFilter
 }
 
 #[derive(Clone, Debug, Reflect)]
@@ -500,6 +533,16 @@ pub struct IntentResponse { pub intent: IntentId, pub line: Option<String>, pub 
 
 pub trait IntentSafetyFilter: Send + Sync + 'static {
     fn check(&self, req: &IntentRequest, resp: &IntentResponse) -> FilterVerdict;
+}
+
+/// The only entry point to intent: budget gate, then the model, then IntentSafetyFilter.
+/// Ambient NPCs and narrative's mission slots both use it.
+pub struct IntentGate { /* budgets, backends, filter, approval flag */ }
+impl Resource for IntentGate {}
+impl IntentGate {
+    /// Refused when the feature is not approved, in deterministic or competitive modes, or over budget.
+    pub fn submit(&mut self, req: IntentRequest) -> Result<IntentTicket, IntentRefusal>;
+    pub fn poll(&mut self, ticket: IntentTicket) -> IntentPoll;   // Pending, Accepted(IntentResponse), Fallback(IntentId)
 }
 
 // ---------- Plugin and errors ----------
@@ -544,7 +587,7 @@ pub enum BehaviorError {
   keeps bandwidth flat as AI counts grow.
 - **CVars owned**: `ai.decide_budget_ms` (1.0), `ai.perception_rays_per_tick` (4096),
   `ai.lod_distances_m` ([50,150,400]), `ai.reduced_interval` (4), `ai.minimal_interval` (15),
-  `ai.attack_tokens` (per difficulty table), `ai.intent.enabled` (true SP, false MP),
+  `ai.attack_tokens` (per difficulty table), `ai.intent.enabled` (false; a game sets it true in single-player only after a person approves the feature; forced off in MP, competitive and deterministic modes),
   `ai.intent.global_tokens_per_s` (2000), `ai.intent.deadline_ms` (1500), `ai.trace` (off).
 
 ## Integration points
@@ -552,39 +595,37 @@ pub enum BehaviorError {
 | Module | Behaviour consumes | Behaviour provides |
 |---|---|---|
 | [navigation](navigation.md) | `PathRequests`, `PathQuery`, `PathResult`, `MoveTarget`, `NavMesh` spatial queries, `Crowd` | Movement intent per brain |
-| [physics](../simulation/physics.md) | `SceneQuery::batch_raycast` for sight; `overlap` for nearby candidates; `CollisionEvent` for touch | — |
-| [animation](../simulation/animation.md) | Animation tags/state for "action finished" (e.g. reload done), `AnimGraphInstance` parameters for look-at/aim | Look/aim targets and stance as animation inputs |
+| [physics](../simulation/physics.md) | `SceneQuery::batch_raycast` for sight; `overlap` for nearby candidates; `CollisionEvent` for touch; `GeometryChanged` to invalidate cover | — |
+| [animation](../simulation/animation.md) | `AnimNotify::ActionFinished { tag }` to resume leaves (e.g. reload done), `AnimGraphInstance` parameters for look-at/aim | Look/aim targets and stance as animation inputs |
 | [world-partition](../world/world-partition.md) | None directly (not a listed peer dependency). Candidate targets come from physics `overlap` and an internal per-cell smart-object grid; interior/exterior for hearing comes from the navmesh `AreaId` (`Interior`) | — |
-| [population](population.md) | Goals and schedule activities for civilians; `VirtualAgent` promotion/demotion | `AiLod`, `Brain` creation from population archetypes, events like `CallPolice` |
-| [gameplay-framework](../gameplay/gameplay-framework.md) (L4) | `ActionOutcome` events; registered `BrainActionProvider`s; `Stimulus` emission from weapons, footsteps, explosions | `BrainActions` component read by gameplay controllers; bot brains feeding the same action path as players |
-| [narrative-cinematics](../gameplay/narrative-cinematics.md) (L4) | Bark playback for `BrainActions::bark`; mission overrides of brain assets | Brain state queries for scripted scenes; intent responses as dialogue candidates |
-| [destruction](../simulation/destruction.md) | Destruction events to invalidate cover points | — |
+| [population](population.md) | — (population depends on behaviour: it writes goals as blackboard keys and maps tiers to `AiLod`) | `Brain`, `AiLod`, brain assets per archetype, `Stimulus`, `CallPolice` events |
+| [gameplay-framework](../gameplay/gameplay-framework.md) (L4) | `ActionOutcome` events; registered `BrainActionProvider`s; `GameplayLoudness` from weapons, footsteps, explosions and horns; `Stimulus` for damage | `BrainActions` component read by gameplay controllers (a `Drive` request becomes `VehicleInput`); bot brains feeding the same action path as players |
+| [narrative-cinematics](../gameplay/narrative-cinematics.md) (L4) | Bark playback for `BrainActions::bark`; mission overrides of brain assets | Brain state queries for scripted scenes; `IntentGate::submit` and `poll` (`IntentRequest` with `max_chars`, `banned_topics`) for mission slots; only the gate calls the model |
 | [scripting](../gameplay/scripting.md) | WASM-bridged `BtTask` and `UtilityScorer` implementations | Stable task/scorer ABI described by `mer_reflect` |
-| [graph-tools](../editor/graph-tools.md) | `GraphModel` trait | Graph models for BTs, HSMs, utility sets, GOAP domains, EQS |
-| [generative-content](../ai-tooling/generative-content.md) | Distilled on-device intent model assets | Persona and intent schemas for dataset generation |
-| [online-services](../networking/online-services.md) | Server inference fallback endpoint (via an `NpcIntentModel` impl living in L5) | — |
-| [verification](../ai-tooling/verification.md) | `PlaytestBot` trait | Bot brains; deterministic AI arenas; trace exports for findings |
+| [graph-tools](../editor/graph-tools.md) | — | BT, HSM, utility, GOAP and EQS node types described through `mer_reflect`; the adapters live in graph-tools (GRAPH-D2) |
+| [audio-engine](../audio/audio-engine.md) (`mer_audio_types`) | `GameplayLoudness` events (AUD-D6), the one source for NPC hearing | — |
+| [post-upscaling](../rendering/post-upscaling.md), [verification](../ai-tooling/verification.md) | — | `mer_inference` for `mer_post_ml` and learned bots; neither wraps `ort` itself |
+| [verification](../ai-tooling/verification.md) | — | Bot brains, deterministic AI arenas and trace exports for its bots and gates |
 | [kernel](../core/runtime-kernel.md), [ecs](../core/ecs.md) | `JobSystem` (Background jobs for intent), `Tick` schedule, sparse storage for awareness | Systems in `BehaviorSet::{Perceive, Coordinate, Decide, Act, Intent}` |
 | [diagnostics](../core/diagnostics.md) | `DebugDraw`, `Metrics`, `BudgetMonitor` | `mer.behavior.*` spans and metrics |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `ai.*` commands |
 
 **Interface requests**
 
-- **gameplay-framework**: read `BrainActions` in the AI controller path and emit `ActionOutcome`; emit
-  `Stimulus` events for gunshots, footsteps, explosions and vehicle horns (vehicles is an L3 peer
-  that does not depend on behaviour, so vehicle stimuli are emitted by gameplay or population adapters).
-- **physics**: `batch_raycast` must accept a caller-provided ray buffer and write hits into a
-  caller-provided buffer (no allocation), with a per-ray user tag.
-- **animation**: expose a lightweight "action tag finished" event so BT leaves can resume without
-  polling `AnimGraphInstance`.
-- **narrative-cinematics**: accept free-text lines from the intent layer only through a
-  `DynamicLine` path that is subtitled, localisation-flagged as generated, and filtered.
+- **gameplay-framework**: read `BrainActions` in the AI controller path, turn `Drive` into
+  `VehicleInput`, and emit `ActionOutcome`; emit gunshots, footsteps, explosions and vehicle horns
+  as audio's `GameplayLoudness` only (behaviour builds `Stimulus` from it), and damage as `Stimulus`.
+- **physics (answered)**: `batch_raycast` takes caller-provided ray and hit buffers (no
+  allocation); each `RayHit` carries the collider's `Collider::user_tag`.
+- **narrative-cinematics (answered)**: accepted free text plays only through narrative's
+  dynamic-slot path (subtitled, flagged as generated, filtered), and mission slots call
+  `IntentGate::submit` and `poll`.
 
 ## Performance budgets
 
 Measured on the console-baseline machine (README §2.1). Behaviour's share of the ≤ 5 ms simulation
 critical path at P7 city load: ≤ 1.8 ms total (perceive 0.5, coordinate 0.1, decide 1.0, act and
-intent 0.2). Server (P6 BR, 128 Hz) bot fill: ≤ 0.6 ms per tick for 50 bots.
+intent 0.2). Server bot fill (P6, 128 Hz sessions of ≤ 48): ≤ 0.6 ms per tick for 48 bots.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
@@ -597,7 +638,7 @@ intent 0.2). Server (P6 BR, 128 Hz) bot fill: ≤ 0.6 ms per tick for 50 bots.
 | Perception raycasts | ≤ 4,096/tick within ≤ 0.35 ms | 0.5 ms | `mer.behavior.perceive` span |
 | Reaction time accuracy vs configured distribution | ± 1 tick | ± 2 ticks | combat arena test |
 | EQS query (32 points, 4 tests) | ≤ 60 µs total, sliced | 150 µs | `bench_eqs_flank` |
-| BR server: 50 bots at 128 Hz | ≤ 0.6 ms/tick | 1.0 ms | BR soak (server) |
+| Server bot fill: 48 bots at 128 Hz | ≤ 0.6 ms/tick | 1.0 ms | 128 Hz session soak (server) |
 | Intent: on-device inference latency (short reply) | ≤ 600 ms p95 | 1,500 ms | intent bench on console baseline |
 | Intent: CPU on critical path | 0 ms (async only) | 0.05 ms (polling) | `mer.behavior.intent` span |
 | Intent model memory | ≤ 1.5 GB | 2 GB | `MemTag::AiModels` budget |
@@ -613,9 +654,8 @@ intent 0.2). Server (P6 BR, 128 Hz) bot fill: ≤ 0.6 ms per tick for 50 bots.
 | `dogoap` / GOAP crates | latest stable; verify | Reference | GOAP planner reference | Not budgeted, allocates, no plan caching | In-house regressive A* with fixed limits from P4 |
 | `statig` | latest stable | 1 | Hierarchical state machine runtime for v1 HSM modes | Compile-time machines; our HSMs are data assets edited in the GUI | Use for engine-internal machines (brain lifecycle); data-driven HSM runtime in-house by P3 |
 | `pathfinding` | latest stable | 0 | Oracle for GOAP search tests | Allocates per call | Test-only |
-| `ort` (ONNX Runtime bindings) | 2.x; verify | 1 | On-device inference backend for small intent models (one `NpcIntentModel` impl, in a separate backend crate) | C++ runtime + FFI (`unsafe` lives in the backend crate, not here); console support varies; large binary | Wrap behind `NpcIntentModel`; evaluate pure-Rust `candle`/`burn` backends for consoles; move to platform NPU runtimes per platform. Why: portability and memory control |
-| `candle` / `burn` | latest stable; verify | 1 | Pure-Rust inference backends for quantised small language models | Performance vs vendor runtimes; operator coverage | Use where they meet the p95 latency budget; contribute kernels upstream |
-| `llama.cpp` (MIT, via bindings) | latest; verify | 1 (dev/server fallback) | Server-side or dev-machine inference for persona testing | FFI; not for shipping clients without review | Server fallback impl only; keep out of client builds unless approved |
+| `ort` (ONNX Runtime bindings) | 2.x; verify | 1 | On-device inference for small intent models, the ML upscaler and learned bots, wrapped once in `mer_inference` | C++ runtime + FFI (`unsafe` lives in `mer_inference`, not here); console support varies; large binary | Wrap only in `mer_inference` (README §7.2); evaluate pure-Rust `candle`/`burn` backends for consoles; move to platform NPU runtimes per platform. Why: portability and memory control |
+| `candle` / `burn` | latest stable; verify | 1 | Pure-Rust backends inside `mer_inference` for quantised small language models | Performance vs vendor runtimes; operator coverage | Use where they meet the p95 latency budget; contribute kernels upstream |
 | `rustrict` or equivalent | latest stable; verify | 1 | Baseline profanity/content filter in `IntentSafetyFilter` | English-centric; easily bypassed | Layer with per-locale lists, classifier model, and allow-listed intents; human-reviewed policy |
 
 All licences above are MIT or Apache-2.0 (verify each at adoption). Model weights carry their own
@@ -630,7 +670,7 @@ must approve each model before it ships. No open-source BT/utility/GOAP stack me
   weapons, footsteps, explosions, vehicles.
 - **Navigation and physics** integration (batched raycasts, path requests, cover cook from navmesh).
 - **Content**: default brain assets (`Civilian`, `ShopKeeper`, `Police`, `Gang`, `Soldier`,
-  `BrBot`), BT task library, utility consideration library, GOAP domains (combat support, civilian
+  `Bot`), BT task library, utility consideration library, GOAP domains (combat support, civilian
   errands), sense configs per difficulty, EQS query library (cover, flank, retreat, search), persona
   library with fallback barks.
 - **Editor tooling** (via [graph-tools](../editor/graph-tools.md) and [editor-shell](../editor/editor-shell.md) panels):
@@ -639,27 +679,29 @@ must approve each model before it ships. No open-source BT/utility/GOAP stack me
     perception (cones drawn in viewport), memory, plan, intent requests and filter verdicts.
   - Encounter tuning panel: attack tokens, difficulty curves, reaction times; one-click "run arena".
   - Persona editor with an "ask this NPC" test console showing raw and filtered output.
-- **Intent infrastructure**: at least one on-device backend meeting latency budget on console
-  baseline; server fallback via an L5 implementation; safety filter set; consent/rating settings
-  exposed to players (toggle generated dialogue off).
+- **Intent infrastructure**: `mer_inference` and at least one on-device backend meeting latency
+  budget on console baseline; `IntentGate`; safety filter set; a person's approval of the feature
+  per game; consent/rating settings exposed to players (toggle generated dialogue off).
 - **Verification**: AI arenas as golden scenarios; bot soaks; intent red-team suite.
 - **Docs**: rustdoc, `AGENT.md` with invariants; designer guide for choosing BT vs utility vs GOAP.
 
-### Definition of done (v1, P2–P3)
+### Definition of done (v1, P3)
 
-- [ ] Items 1, 2, 5–9, 12, 14–15, 21–24 of "What to build" exist behind the API in this doc.
+- [ ] Items 1, 2, 5–12, 14–15, 21–24 of "What to build" exist behind the API in this doc.
 - [ ] Brains run in the `Tick` schedule with LOD intervals and a decide budget enforced by `BudgetMonitor`.
 - [ ] Perception never exposes unperceived ground truth (property test passes).
-- [ ] P3 arena: 15 bots fight 1 human or bot with cover use and attack tokens; zero stuck bots in 1-hour soak.
+- [ ] P3: 15 bots fill the 16-client soak on the *Night Shift* deck with cover use and attack tokens; zero stuck bots in a 1-hour soak.
 - [ ] Deterministic AI arena replays bit-identically across 1/4/14 workers.
 - [ ] Brain debugger panel and agent surface work in PIE.
 - [ ] All hard-limit budgets met at P3 scale.
 
-v2 (P4–P5) adds: utility and GOAP runtimes, civilian library, smart objects, EQS and threat maps,
+v2 (P5) adds: utility and GOAP runtimes, civilian library, smart objects, threat maps,
 LOD at the P5 load (1,000 pedestrian brains plus brains for police and drivers in active vehicles,
-≈ 1,100 total), LLM intent layer with safety filters in single-player.
-v3 (P6–P7) adds: BR bot fill at 128 Hz, learned behaviour components (imitation-trained policies as
-`UtilityScorer`s), persistent NPC memory across sessions, flagship-scale soak.
+≈ 1,100 total), the driver task, and the on-device intent layer with safety filters in single-player
+once a person approves it. P6 adds server bot fill in
+128 Hz sessions of ≤ 48.
+v3 (P7) adds: bot fill at 128 Hz with 150 participants, learned behaviour components through `mer_inference` (imitation-trained policies as
+`UtilityScorer`s, each approved by a person, off in deterministic and competitive modes), persistent NPC memory across sessions, flagship-scale soak.
 
 ## Testing and acceptance criteria
 
@@ -673,7 +715,7 @@ v3 (P6–P7) adds: BR bot fill at 128 Hz, learned behaviour components (imitatio
 | Golden | Brain trace JSON for scripted arena scenarios (cover arena, stealth yard, civilian plaza) | Matches approved goldens; diffs need designer approval |
 | Integration | Combat arena: squad of 6 vs scripted player; measure shooters at once, time-to-first-shot | Concurrent shooters ≤ attack tokens 100% of ticks; reaction time within ± 2 ticks of configured distribution |
 | Integration | Civilian plaza: gunshot at centre | ≥ 95% of civilians within 60 m begin flee/cower within 0.5 s; zero civilians run toward the shot |
-| Bot soak | BR server, 50 bots + 100 simulated players, 1 hour | Zero stuck bots > 10 s; decide budget never exceeded by > 10% |
+| Bot soak | 150-participant server at 60 Hz, 50 bots + 100 simulated players, 1 hour | Zero stuck bots > 10 s; decide budget never exceeded by > 10% |
 | Intent red-team | 5k adversarial prompts per locale against each persona | 0 disallowed content shipped to output; ≥ 99.5% schema-valid; 100% intents in allow-list |
 | Intent latency | 1k on-device requests on console baseline | p95 ≤ 600 ms; timeouts fall back to authored barks 100% |
 | Perf | Bench suite in Performance budgets | Hard limits block merge; > 5% regression blocks unless approved |
@@ -687,7 +729,7 @@ v3 (P6–P7) adds: BR bot fill at 128 Hz, learned behaviour components (imitatio
 2. **Brain runtime and scheduler**: `Brain`, LOD intervals, phase offsets, decide budget, event wake-up. Gate: scheduler unit tests, budget test with 5k brains.
 3. **Blackboard**: layouts, cooked offsets, change bits, squad blackboards. Gate: property test vs `HashMap` model.
 4. **BT runtime**: cooker (RON → flat binary), interpreter, observer aborts, task registry. Gate: BT property test vs naive interpreter; `bench_bt_resume`.
-5. **Action interface**: `BrainActions`, `ActionOutcome`, `BrainActionProvider`; paired task in `mer_gameplay` for the AI controller. Gate: P2 enemy chases and attacks player.
+5. **Action interface**: `BrainActions`, `ActionOutcome`, `BrainActionProvider`; paired task in `mer_gameplay` for the AI controller. Gate: an arena bot moves and fires through the same gameplay path as players.
 6. **Perception**: senses, batched raycast scheduler, `Stimulus` hearing, awareness, memory, information-hiding view. Gate: information-hiding property test; perceive budget.
 7. **Cover and EQS**: cover cook processor, `CoverIndex`, EQS runtime and library. Gate: flank/cover golden scenarios.
 8. **Squads and combat library**: roles, attack tokens, combat BTs, aim error and reaction models. Gate: combat arena integration test; P3 bot soak.
@@ -695,7 +737,7 @@ v3 (P6–P7) adds: BR bot fill at 128 Hz, learned behaviour components (imitatio
 10. **Utility runtime** (SoA evaluation) and civilian library. Gate: civilian plaza test.
 11. **GOAP planner** with caching. Gate: GOAP property tests; plan bench.
 12. **Threat maps and AI LOD tiers** at the P5 load (≈ 1,100 brains), then 2,000+ for P7. Gate: P5 city soak budgets.
-13. **Intent layer**: context builder, budget gate, filters, fallback barks, one on-device backend (separate crate), replay recording. Gate: red-team suite and latency gate; human sign-off.
+13. **Intent layer**: `mer_inference`, `IntentGate`, context builder, budget gate, filters, fallback barks, one on-device backend, replay recording. Gate: red-team suite and latency gate; human sign-off.
 14. **Debugger, traces, agent surface**; editor panels as separate tasks in editor crates.
 
 ### Context to give agents
@@ -724,14 +766,15 @@ v3 (P6–P7) adds: BR bot fill at 128 Hz, learned behaviour components (imitatio
 
 ### Human review required
 
-- Intent safety policy, filter lists, persona content, any model added or updated, difficulty
+- Turning the intent feature on for a game (README D13), intent safety policy, filter lists, persona content, any model added or updated, difficulty
   defaults, attack-token defaults, determinism rules, and budget relaxations.
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `ai.`. All commands take a
-`world` argument. Mutating commands need `world.write`; intent commands need `ai.intent` and are
-audit-logged with full prompt and response.
+Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `ai.`. World commands take a
+`world` argument. Mutating commands need `world.write`; `ai.run_arena` needs `session.manage`.
+`ai.intent_test` needs `asset.read` and runs a local backend only, because a remote call is an
+`External` side effect that needs human approval. Its audit entry keeps the full prompt and response.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -747,23 +790,24 @@ audit-logged with full prompt and response.
 | `ai.squad_info` | `{world, squad}` | `{members, roles, tokens, targets}` | None |
 | `ai.stats` | `{world, ticks}` | `{brains_by_lod, decide_ms, perceive_ms, rays, skipped, eqs}` | None |
 | `ai.run_arena` | `{scenario, seed, difficulty, ticks}` | `{result_summary, trace_ref, snapshot_hash}` | Runs headless scenario |
-| `ai.intent_test` | `{persona, context, utterance}` | `{raw, filtered, verdict, latency_ms}` | Calls intent backend (dev only) |
+| `ai.intent_test` | `{persona, context, utterance}` | `{raw, filtered, verdict, latency_ms}` | Calls the local intent backend (dev only) |
 | `ai.intent_stats` | `{world, seconds}` | `{requests, accepted, rejected_by_rule, timeouts, tokens}` | None |
 
-Invariants exposed (`ai.invariants`): the seven invariants from "Implementing with AI".
+Invariants exposed via `surface.invariants {namespace: "ai"}`: the seven invariants from "Implementing with AI".
 
 ## Evolution path
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
 | v1 | P3–P4 | Brain runtime with LOD intervals; flat BT; HSM; blackboard; perception with batched rays; cover and EQS; squads and attack tokens; bots; debugger | P5 needs civilians at ≈ 1,100 brains (P7: 2,000+), utility/GOAP, smart objects |
-| v2 | P5–P6 | Utility SoA runtime, GOAP, smart objects, threat maps, full AI LOD, LLM intent layer in single-player with safety filters and on-device backend | P6 server bot fill at 128 Hz; P7 persistent world and long-lived NPC memory |
-| v3 | P7 | BR bot fill budgets at 128 Hz; learned components (imitation-trained combat policies from human play telemetry, plugged in as scorers/tasks with deterministic inference); persistent NPC memory across sessions; agent-authored behaviours validated by arena gates | — (10-year target) |
+| v2 | P5–P6 | Utility SoA runtime, GOAP, smart objects, threat maps, full AI LOD, driver task, on-device intent layer in single-player through `mer_inference` with safety filters (once a person approves it); server bot fill in 128 Hz sessions of ≤ 48 (P6) | P7: 150 participants at 128 Hz, persistent world and long-lived NPC memory |
+| v3 | P7 | Bot fill at 128 Hz with 150 participants; learned components through `mer_inference` (imitation-trained combat policies from human play telemetry, plugged in as scorers/tasks, each approved by a person and off in deterministic and competitive modes); persistent NPC memory across sessions; agent-authored behaviours validated by arena gates | — (10-year target) |
 
 10-year notes: designers will mostly describe behaviour in natural language and agents will emit
 BT/utility assets; the cooked asset formats, validators and arena goldens are what make that
-safe. Learned policies are allowed only behind the same `BrainActions` interface, with
-deterministic inference and arena gates, so they can never exceed player rules.
+safe. Learned policies are allowed only behind the same `BrainActions` interface, through
+`mer_inference`, with arena gates and a person's approval, and never in deterministic or
+competitive modes, so they can never exceed player rules.
 
 ## Risks and open questions
 
@@ -771,7 +815,7 @@ deterministic inference and arena gates, so they can never exceed player rules.
   intents, multi-stage filters, generated lines flagged in subtitles, player opt-out, human-approved
   personas, red-team gate per release.
 - **Intent latency on consoles.** Small models may not hit 600 ms p95 on console NPUs. Mitigation:
-  authored fallback always available; pre-generate common replies at cook time; server fallback.
+  authored fallback always available; pre-generate common replies at cook time. No server fallback (README D13).
 - **Decision model sprawl.** Four models can confuse designers and agents. Mitigation: HSM at top
   level always; designer guide; validator warns on GOAP use for moment-to-moment combat.
 - **Perception cost spikes** in big firefights (many shooters, many observers). Mitigation: ray
@@ -780,10 +824,10 @@ deterministic inference and arena gates, so they can never exceed player rules.
   difficulty only via reaction/aim models and tokens; anti-cheat validators also run on bot input.
 - **Open question**: should EQS/cover live in navigation instead? Current lean: keep in behaviour
   (tactical semantics), with navigation providing the raw spatial queries.
-- **Proposed: inference runtime module** (working name `mer_inference`, L2, group to be decided at integration): a shared
-  on-device ML inference abstraction (NPU/GPU/CPU backends, model residency, budgets) used by the
-  intent layer, ML upscaling in [post-upscaling](../rendering/post-upscaling.md), motion matching
-  models in [animation](../simulation/animation.md), and anti-cheat detection models. Without it each module wraps its own runtime.
+- **Decided: `mer_inference`** (planned, L2, owned here): the engine's one ONNX runtime wrapper
+  (README §7.2), with on-device NPU/GPU/CPU backends, model residency and budgets. The intent layer,
+  `mer_post_ml` in [post-upscaling](../rendering/post-upscaling.md) and
+  [verification](../ai-tooling/verification.md)'s learned bots use it; none wraps `ort` itself.
 
 ## Design decisions
 
@@ -793,7 +837,7 @@ deterministic inference and arena gates, so they can never exceed player rules.
 | BEH-D2 | Cooked flat BTs with event-driven observer aborts | Linear memory walk; brains sleep until something changes | Per-instance node graphs re-ticked from root |
 | BEH-D3 | Brains write action requests; L4 gameplay executes them | Respects layering; NPCs obey player rules | Brains calling gameplay directly (upward dependency, rule bypass) |
 | BEH-D4 | Perception API exposes only perceived memory | Fair, believable NPCs; mirrors anti-cheat information hiding | Direct world reads with "pretend" checks |
-| BEH-D5 | Hearing via engine-side `Stimulus` events, not the audio engine | Works on servers without audio; deterministic | Hooking audio voices (client-only, nondeterministic) |
+| BEH-D5 | Hearing via `Stimulus` built from audio's server-safe `GameplayLoudness` (AUD-D6), not audio voices | One sound event for audio and AI; works on servers without the mixer; deterministic | Hooking audio voices (client-only, nondeterministic); a second gameplay sound event for AI |
 | BEH-D6 | Attack tokens as the primary combat pacing lever | Readable, tunable encounters; cheap | Per-NPC aggression randomness only |
-| BEH-D7 | LLM intent is advisory, async, allow-listed and filtered; off in competitive and deterministic modes | Keeps authority with authored logic; safe; no tick cost | LLM-driven actions; synchronous inference |
+| BEH-D7 | Intent is advisory, async, allow-listed and filtered, on-device through `mer_inference` behind `IntentGate`; on only after a person approves the feature; off in competitive and deterministic modes (README D13) | Keeps authority with authored logic; safe; no tick cost | LLM-driven actions; synchronous inference; server inference fallback |
 | BEH-D8 | AI LOD tiers with interval scheduling and event wake-up | 2,000 brains in ~1 ms; reactions stay sharp | Uniform tick rate for all brains |

@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,8 +15,8 @@
 | Group | simulation |
 | Layer | L3 World and systems |
 | Crate(s) | `mer_vehicles` |
-| Depends on | [physics](physics.md), [environment](../rendering/environment.md) (`WaterQuery` trait only), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)) |
-| Used by | [population](../game-ai/population.md) (traffic), [behavior](../game-ai/behavior.md) (AI driving), [destruction](destruction.md) (deformable bodies), [gameplay-framework](../gameplay/gameplay-framework.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md), [replication](../networking/replication.md), [audio-engine](../audio/audio-engine.md) (via telemetry components), [vfx](../rendering/vfx.md), [world-partition](../world/world-partition.md) (streaming look-ahead reads velocity) |
+| Depends on | [physics](physics.md), [environment](../rendering/environment.md) (server-safe `mer_env_water`: `WaterQuery` only), [destruction](destruction.md) (`DamageEvent` out, part and deformation events in; from P5), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)) |
+| Used by | [population](../game-ai/population.md) (traffic `KinematicPath`), [gameplay-framework](../gameplay/gameplay-framework.md) (player input and behaviour's `Drive` requests as `VehicleInput`). Via data, no crate edge: [behavior](../game-ai/behavior.md) (its driver task emits `Drive`; gameplay converts it), [navigation](../game-ai/navigation.md) (the caller's `LaneCost` carries the footprint), [prediction-lag-compensation](../networking/prediction-lag-compensation.md), [replication](../networking/replication.md), [audio-engine](../audio/audio-engine.md) and [vfx](../rendering/vfx.md) (telemetry through a gameplay bridge), [world-partition](../world/world-partition.md) (gameplay copies velocity into `StreamingSource`) |
 | Phase first needed | P4 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
@@ -39,8 +39,8 @@ Targets that drive the design:
 - **Feel**: arcade-to-sim handling range from one model, tuned in the editor with live graphs;
   stable at 300 km/h on streamed terrain and city roads, no jitter on kerbs.
 - **Scale**: active vehicles near the player grow by roadmap phase: 150 in P4 (v1), 400 in the P5
-  dense city (v2) and 800 in the P7 flagship (v3, README §2.2). Most are AI traffic at reduced
-  fidelity. A 128 Hz battle royale server (P6) also runs 60 player vehicles.
+  dense city (v1 hardened) and 800 in the P7 flagship (v3, README §2.2). Most are AI traffic at
+  reduced fidelity. A P7 server with 150 participants at 128 Hz also runs 60 player vehicles.
 - **Netcode**: player-driven vehicles are predicted on the owning client and re-simulated during
   reconciliation, so the per-vehicle step must be deterministic, cheap (≤ 15 µs full fidelity)
   and free of hidden state outside `VehicleNetState`.
@@ -49,11 +49,12 @@ Targets that drive the design:
 
 - Wheeled vehicles: tyre model (brush model with a Pacejka-lite fit), suspension, anti-roll bars, steering geometry, drivetrain (engine torque curve, clutch, gearbox, differentials, AWD split), brakes/ABS/TCS/ESC, aerodynamics (drag, downforce).
 - Two-wheelers: motorbikes and bicycles with lean/countersteer model and rider balance assist.
+- Mounts: the emu is ridden, not wheeled. It moves through physics character-controller primitives (`move_and_slide`) driven by `VehicleInput`, and shares seats, net state, LOD and AI riders with vehicles. Temper and the whistle are game rules.
 - Boats and personal watercraft: hull buoyancy and drag via `WaterQuery`, propeller thrust, planing.
 - Aircraft: helicopters (collective/cyclic/tail rotor, ground effect) and fixed-wing (lift/drag polars, control surfaces, stall), simplified "game-sim" fidelity.
 - Damage states: component health (engine, wheels, tyres, steering, rotors), performance degradation, burst tyres, fire/explosion state; mesh deformation is delegated to [destruction](destruction.md).
 - Fidelity LOD: full, reduced (raycast wheels, simplified drivetrain) and kinematic-on-rails (traffic far away / off-screen).
-- AI driving interface: `VehicleInput` from brains plus a `VehicleCapabilities` query (braking distance, max lateral g, turn radius) for planners.
+- AI driving interface: `VehicleInput` written by gameplay-framework from behaviour's `Drive` request, plus a `VehicleCapabilities` query (braking distance, max lateral g, turn radius) that gameplay and population read for planners.
 - Network: `VehicleNetState` compression, deterministic re-simulation hook, remote smoothing hints.
 - Telemetry outputs: RPM, load, gear, wheel slip, skid intensity, surface types, impact events, for audio/VFX/UI/haptics.
 - Enter/exit seats, seat anchor points, camera rig hints (exposed as data; camera logic lives in gameplay).
@@ -63,7 +64,7 @@ Targets that drive the design:
 - Rigid-body solving, wheel probe queries, CCD: [physics](physics.md).
 - Body panel deformation, glass shatter, detachable parts: [destruction](destruction.md) (we raise `DamageEvent`s and consume part-detached events).
 - Traffic rules, lane following, route planning: [population](../game-ai/population.md), [navigation](../game-ai/navigation.md) (`LaneGraph`), [behavior](../game-ai/behavior.md).
-- Engine/tyre sound synthesis: [audio-engine](../audio/audio-engine.md) consumes `VehicleTelemetry`.
+- Engine/tyre sound synthesis: [audio-engine](../audio/audio-engine.md), fed from `VehicleTelemetry` by a gameplay bridge.
 - Prediction, reconciliation loop and interpolation buffers: [prediction-lag-compensation](../networking/prediction-lag-compensation.md); we provide deterministic step and state.
 - Water surface simulation and `WaterQuery` implementation: [environment](../rendering/environment.md).
 - Input mapping from devices: [input](../gameplay/input.md); gameplay maps actions to `VehicleInput`.
@@ -85,7 +86,7 @@ Targets that drive the design:
 12. **Fixed-wing model**: lift/drag polars per surface, stall and spin approximation, control surface moments, throttle/thrust, landing gear as wheels.
 13. **Damage model**: component health, effects on handling (engine power loss, misaligned steering, punctured tyres → rim contact), fire and explosion triggers; consumes physics `Impact` events and gameplay damage.
 14. **Fidelity LOD**: Full (all modules), Reduced (ray wheels, lookup drivetrain, 30 Hz update), Kinematic (follows a spline from population's traffic lanes with analytic suspension bob); seamless promotion/demotion without visible pops.
-15. **AI driving interface**: `VehicleInput` from brains, `VehicleCapabilities` computed from desc and current damage, `predict_path(input_sequence, ticks)` cheap forward simulation for planners.
+15. **AI driving interface**: `VehicleInput` from gameplay (it converts behaviour's `Drive` request; behaviour has no vehicles edge), `VehicleCapabilities` computed from desc and current damage, `predict_path(input_sequence, ticks)` cheap forward simulation for planners.
 16. **Network support**: `VehicleNetState` (compact, quantised), deterministic `step_vehicle` for re-simulation, extrapolation hints (velocity, angular velocity, steering) for remote interpolation.
 17. **Telemetry**: `VehicleTelemetry` component updated each tick for audio (RPM, load, throttle, gear, turbo, skid per wheel, surface), VFX (tyre smoke, sparks, wake spray), UI (speed, gear) and haptics (rumble from slip and kerbs).
 18. **Seats and occupants**: seat descriptors, enter/exit points, occupant entity relations (`Relation<SeatedIn>`), driver swap.
@@ -123,7 +124,7 @@ gameplay/AI write `VehicleInput` and **before** the physics step, with a short p
 
 ```mermaid
 flowchart LR
-    I[VehicleInput<br/>player or NPC brain] --> L[LOD select<br/>Full / Reduced / Kinematic]
+    I[VehicleInput<br/>player or NPC driver, via gameplay] --> L[LOD select<br/>Full / Reduced / Kinematic]
     L --> W[Wheel contacts<br/>batched sweeps on last query snapshot]
     W --> S[Suspension loads]
     S --> D[Drivetrain solve<br/>engine-clutch-gearbox-diffs-wheels]
@@ -219,7 +220,7 @@ velocity and steering angle for wheel visuals.
 After the physics step, a post-step system fills `VehicleTelemetry` (RPM, load, gear, throttle,
 speed, per-wheel slip and surface, airborne, damage summary) and converts physics `Impact` events
 on chassis bodies into `VehicleImpact` events and [destruction](destruction.md) `DamageEvent`s.
-Audio, VFX and haptics read telemetry in `Extract`; nothing calls into audio directly.
+A gameplay bridge reads telemetry in `Extract` and drives audio, VFX and haptics; this crate calls none of them.
 
 ### Memory
 
@@ -234,7 +235,7 @@ small tuning patch (`mer_reflect` `Patch`).
 #[derive(Reflect, Clone)]
 pub struct VehicleDesc {
     pub name: String,
-    pub class: VehicleClass,              // Car, Truck, Motorbike, Bicycle, Boat, Helicopter, FixedWing
+    pub class: VehicleClass,              // Car, Truck, Motorbike, Bicycle, Boat, Helicopter, FixedWing, Mount
     pub chassis: ChassisDesc,             // mass_kg, inertia, com_offset, collider: AssetRef<CookedShape>
     pub axles: SmallVec<[AxleDesc; 4]>,   // wheels, steer angle, drive/brake share, anti-roll
     pub engine: Option<EngineDesc>,       // torque curve, idle/redline rpm, inertia
@@ -267,7 +268,7 @@ pub struct Vehicle {
     #[reflect(skip)] pub(crate) chassis: Option<BodyHandle>,
 }
 
-/// Control input for one tick. Written by gameplay (player) or NPC brains.
+/// Control input for one tick. Written by gameplay, for players and for behaviour's `Drive` requests.
 #[derive(Component, Reflect, Clone, Copy, Default, PartialEq)]
 pub struct VehicleInput {
     pub throttle: f32,    // 0..1
@@ -328,6 +329,8 @@ pub struct VehicleStepContext<'a> {
     pub surfaces: &'a SurfaceGripTable,
     /// 0..1, sampled by the caller from `SurfaceWetness`; vehicles does not depend on time-weather.
     pub wetness: f32,
+    /// Simulation tick; `WaterQuery::sample` takes it.
+    pub tick: u64,
     pub dt: f32,
 }
 
@@ -390,7 +393,7 @@ pub enum VehicleError {
 - **Torque and polar curves**: `Spline` (from `mer_math`) control points, baked to 64-entry LUTs at cook time.
 - **`SurfaceGripTable`** (RON): `PhysicsMaterialId`/`SurfaceType` → `{grip, rolling_resistance, roughness, wet_grip_scale, deform}`; the wetness factor is supplied each tick by gameplay from `SurfaceWetness` ([time-weather](../world/time-weather.md)).
 - **Feel goldens**: per-vehicle RON of trajectory samples for scripted manoeuvres (0–100 km/h, 100–0 braking, 80 m skid-pad, slalom, jump landing), stored in `GoldenStore`.
-- **Network**: `VehicleNetState` (above) is ~24–40 bytes before delta compression; replicated through [replication](../networking/replication.md) attributes, with `damage_bits` on the reliable event channel when it changes.
+- **Network**: `VehicleNetState` (above) is ~24–40 bytes before delta compression; replicated through [replication](../networking/replication.md) `mer_reflect` attributes (no crate edge), with `damage_bits` on the reliable event channel when it changes.
 - **CVars owned**: `vehicles.full_lod_distance_m` (150), `vehicles.reduced_lod_distance_m` (400), `vehicles.max_full` (64 client / 80 server), `vehicles.max_reduced` (300), `vehicles.substeps` (4), `vehicles.assists_default` (mode-dependent), `vehicles.arcade_blend` (0..1 global handling blend toward assisted arcade feel), `vehicles.debug_draw`.
 
 ## Integration points
@@ -398,31 +401,26 @@ pub enum VehicleError {
 | Module | Vehicles consumes | Vehicles provides |
 |---|---|---|
 | [physics](physics.md) | `PhysicsWorld`, `RigidBody`, `Collider`, `SceneQuery` (`sweep`, `batch_raycast`), `PhysicsMaterialId`, `CollisionEvent::Impact`, `PhysicsSnapshot`, `Ccd::Swept`, `Joint` (v2 articulated mode, trailers) | Forces/impulses on chassis bodies |
-| [environment](../rendering/environment.md) | `WaterQuery` trait (height, flow at a point; batched) | — |
+| [environment](../rendering/environment.md) | `WaterQuery` trait from `mer_env_water` (height, flow at a point and tick; `sample_batch`) | — |
 | [ecs](../core/ecs.md), [kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) | `Query`, `par_iter_mut`, `Events<T>`, `Relation`, `Pool<T>`, `WorldPos`, `Spline`, `Patch`, `CVar<T>`, `Metrics` | `Vehicle`, `VehicleInput`, `VehicleTelemetry`, `VehicleNetState`, `KinematicPath` components; `VehicleEvent`; `mer.vehicles.*` spans |
 | [destruction](destruction.md) | Part-detached and deformation-applied events (to update aero/damage) | `DamageEvent`s from impacts on vehicles; impact point/impulse |
 | [population](../game-ai/population.md) | `KinematicPath` writes for traffic, fidelity requests | `spawn_vehicle`, LOD control, `VehicleCapabilities` |
-| [behavior](../game-ai/behavior.md) | `VehicleInput` writes from NPC brains | `VehicleCapabilities`, `predict_path`, `VehicleTelemetry` |
-| [navigation](../game-ai/navigation.md) | — | Vehicle footprint and turn radius for lane-graph path costs (via `VehicleCapabilities`) |
-| [gameplay-framework](../gameplay/gameplay-framework.md) | `VehicleInput` from player controllers; wetness sample; seat requests | Seats, `SeatedIn` relation, `VehicleEvent`s, camera rig hints in `VehicleDesc` |
+| [behavior](../game-ai/behavior.md) | — (no crate edge: its driver task emits a `Drive` request in `BrainActions`; gameplay turns it into `VehicleInput`; behavior is not a direct `VehicleInput` writer) | — |
+| [navigation](../game-ai/navigation.md) | — | No crate edge: navigation reads no `VehicleCapabilities`; the caller's `LaneCost` carries the vehicle footprint and turn radius |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | `VehicleInput` from player controllers and from behaviour's `Drive` requests; wetness sample; seat requests | Seats, `SeatedIn` relation, `VehicleEvent`s, camera rig hints in `VehicleDesc`; `VehicleCapabilities`, `predict_path` and `VehicleTelemetry` for AI drivers |
 | [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | — (no crate edge; gameplay registers vehicle components as `PredictedComponent`) | Pure `step_vehicle`, `VehicleNetState` pack/unpack, extrapolation hints |
 | [replication](../networking/replication.md) | — (no crate edge; replication hints are `mer_reflect` field attributes) | `VehicleNetState` and chassis pose carry quantisation hints via reflection attributes |
-| [world-partition](../world/world-partition.md) | — | Vehicle velocity readable by streaming sources for predictive look-ahead (component read, no call) |
-| [audio-engine](../audio/audio-engine.md), [vfx](../rendering/vfx.md), [ui-runtime](../gameplay/ui-runtime.md) | — | `VehicleTelemetry` read in `Extract`; `VehicleEvent`s |
-| [input](../gameplay/input.md) | — | Haptics hints in telemetry (slip, kerb rumble) for `HapticsCommand` mapping |
+| [world-partition](../world/world-partition.md) | — | Vehicle velocity, which gameplay copies into `StreamingSource` for predictive look-ahead (no crate edge) |
+| [audio-engine](../audio/audio-engine.md), [vfx](../rendering/vfx.md), [ui-runtime](../gameplay/ui-runtime.md) | — | `VehicleTelemetry` and `VehicleEvent`s, read in `Extract` by a gameplay bridge (no crate edge) |
+| [input](../gameplay/input.md) | — | Haptics hints in telemetry (slip, kerb rumble); gameplay maps them to `HapticsCommand` |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `vehicles.*` commands |
 | [verification](../ai-tooling/verification.md) | `GoldenStore`, `PlaytestBot` | Feel goldens, skid-pad and lap scenes, determinism scenes |
 
 **Interface requests**
 
-- **`WaterQuery` location (environment)**: `WaterQuery` is owned by `mer_env_render`, which
-  depends on `mer_renderer`; dedicated servers must build without the renderer (README §7.1 rule 5)
-  yet need boat buoyancy. Request: define the `WaterQuery` trait in a renderer-free crate (for
-  example a small `mer_env_render` sub-crate `mer_water_query`, or move it into
-  `mer_environment_sim`), with a CPU implementation of the water height field usable on servers.
-  Until resolved, vehicles takes `Option<&dyn WaterQuery>` and boats fall back to a flat sea level.
-- **Batched water samples**: `WaterQuery` should offer `sample_batch(points, out)` so 64 buoyancy
-  points per boat cost one call.
+- **`WaterQuery` (environment)**: resolved. The trait, its CPU model and `sample_batch` live in
+  the server-safe `mer_env_water`. Vehicles takes `Option<&dyn WaterQuery>`; boats fall back to a
+  flat sea level when no water data is loaded.
 - **`SurfaceType` grip data (physics)**: physics' material table carries `SurfaceType`; vehicles
   keeps grip in its own `SurfaceGripTable` keyed by `SurfaceType`. No change to physics needed.
 
@@ -436,9 +434,9 @@ Reference machine: console baseline (README §2.1). Benches in `mer_vehicles/ben
 | Reduced-fidelity car step | ≤ 2 µs | 3 µs | `bench_car_reduced` |
 | Kinematic car update | ≤ 0.2 µs | 0.3 µs | `bench_car_kinematic` |
 | P4 sandbox client (v1): 32 Full + 60 Reduced + 58 Kinematic (150 total) | ≤ 0.4 ms | 1.0 ms (roadmap P4 gate) | `bench_traffic_150`, `mer.vehicles.tick` span |
-| P5 dense city client (v2): 48 Full + 150 Reduced + 202 Kinematic (400 total) | ≤ 0.5 ms | 1.0 ms | `bench_city_traffic_400` |
+| P5 dense city client (v1): 48 Full + 150 Reduced + 202 Kinematic (400 total) | ≤ 0.5 ms | 1.0 ms | `bench_city_traffic_400` |
 | P7 flagship city client (v3): 64 Full + 300 Reduced + 436 Kinematic (800 total) | ≤ 0.7 ms | 1.0 ms (14 workers) | `bench_city_traffic_800` |
-| BR server: 60 Full player vehicles at 128 Hz | ≤ 0.15 ms | 0.3 ms | `bench_br_vehicles` |
+| P7 server (150 participants at 128 Hz): 60 Full player vehicles | ≤ 0.15 ms | 0.3 ms | `bench_server_vehicles_128` |
 | Re-simulation: 1 player vehicle × 16 ticks (client reconciliation) | ≤ 0.2 ms | 0.4 ms | `bench_vehicle_resim` |
 | Boat with 64 buoyancy points | ≤ 12 µs | 20 µs | `bench_boat` |
 | Helicopter / fixed-wing step | ≤ 8 µs | 15 µs | `bench_aircraft` |
@@ -472,25 +470,26 @@ here is reference models and test data, not code.
 - **Test tracks**: skid-pad (80 m), drag strip, slalom, kerb and pothole strip, jump ramp, off-road hill, water course with waves, airfield; placed in a test world 150 km from origin to exercise `f64` coordinates.
 - **Editor tools**: vehicle tuning panel (live graphs of slip curves, wheel loads, torque, RPM; parameter sliders with undo; A/B desc comparison), wheel/suspension gizmos in the viewport, buoyancy point placement tool, seat and enter/exit point editor ([editor-shell](../editor/editor-shell.md) panels on our agent surface).
 - **Physics features ready**: query snapshots, `Ccd::Swept`, batched sweeps, `PhysicsSnapshot` filtered by body (from [physics](physics.md) v1/v2).
-- **Water**: a renderer-free `WaterQuery` implementation for servers (interface request above).
-- **AI hooks**: `VehicleCapabilities` and `predict_path` documented with examples for the behaviour and population writers.
+- **Water**: `mer_env_water`'s server-safe `WaterQuery` linked in server builds.
+- **AI hooks**: `VehicleCapabilities` and `predict_path` documented with examples for the gameplay and population writers (behaviour reaches vehicles only through gameplay).
 - **Netcode harness**: re-simulation test that runs a vehicle through the reconciliation loop with injected latency and loss via `NetConditioner`.
 - **Docs**: rustdoc with examples; `AGENT.md` listing the invariants below; a tuning guide for designers (what each parameter does, typical ranges).
 
 ### Definition of done (v1, P4)
 
-- [ ] Items 1–9, 13–17 and 19–20 of "What to build" implemented behind this API (cars, trucks and motorbikes, per the roadmap's P4 scope).
-- [ ] P4 driving sandbox ships with ≥ 6 tuned cars and 2 motorbikes, driving at 300 km/h on streamed terrain without instability.
+- [ ] Items 1–9, 13–17 and 19–20 of "What to build" and the emu mount implemented behind this API (the roadmap's P4 scope: the loaner ute, the Goanna TX250 dirt bike, the billy cart, haul-road trucks as traffic).
+- [ ] The P4 ute, dirt bike and billy cart ride the streamed fringe without instability; the emu and the bike pass the blind feel test (≥ 4/5).
 - [ ] Feel goldens recorded and approved by a human for every starter vehicle.
-- [ ] Re-simulation determinism and net round-trip drift tests pass (P4 online: 8 players at 30 Hz vehicle replication).
+- [ ] Re-simulation determinism and net round-trip drift tests pass (P4 online: two riders in a race; 8-client soak at 30 Hz vehicle replication).
 - [ ] P4 traffic scale met: 150 active vehicles near the player within ≤ 1 ms vehicle simulation.
 - [ ] Agent surface registered with contract tests.
 
-Later versions: in P5, v2 adds boats, helicopters and police pursuit inputs and must handle
-400 active vehicles in the dense city. By P6, v2 is complete with networked vehicles at
-150 players, prediction for drivers and passengers, and the 128 Hz server budget. In P7, v3 adds
-fixed-wing aircraft at 500 km/h, 800 active vehicles in the flagship city, learned
-residual handling models for cheap Reduced fidelity, and towing and trailers at scale.
+Later versions: P5 hardens v1 with the tier A list, tinnies on stage 1 water (boats) and Redline
+pursuit inputs, at 400 active vehicles in the dense city. In P6, v2 networks the ute, bike and emu
+at session scale with rider and passenger prediction. In P7, v3 adds the Flying Doc plane
+(fixed-wing, 500 km/h), 800 active vehicles in the flagship city, the 128 Hz server budget at
+150 participants, learned residual handling models for cheap Reduced fidelity, and towing and
+trailers at scale.
 
 ## Testing and acceptance criteria
 
@@ -523,11 +522,11 @@ residual handling models for cheap Reduced fidelity, and towing and trailers at 
 7. **Telemetry and events**. Gate: audio/VFX consumer smoke test in a sample scene.
 8. **Net state and pure `step_vehicle`**. Gate: re-simulation and round-trip drift tests.
 9. **Fidelity LOD** with promotion/demotion. Gate: LOD continuity test; vehicle-count perf bench for the current phase (150 in P4, 400 in P5, 800 in P7).
-10. **Boats** (v2, P5; `WaterQuery` with flat-sea fallback). Gate: buoyancy equilibrium (floats at authored waterline ±2 cm).
+10. **Boats** (P5 tinnies; `WaterQuery` with flat-sea fallback). Gate: buoyancy equilibrium (floats at authored waterline ±2 cm).
 11. **Damage model** with destruction integration. Gate: damage effect tests.
-12. **AI interface** (`capabilities`, `predict_path`) with behaviour writer review. Gate: planner accuracy (predicted vs simulated end position within 1 m over 2 s).
+12. **AI interface** (`capabilities`, `predict_path`) with gameplay and population writer review. Gate: planner accuracy (predicted vs simulated end position within 1 m over 2 s).
 13. **Tuning panel** (editor crate task) on the agent surface.
-14. **Two-wheelers** (v1, P4), then **helicopters** (v2, P5) and **fixed-wing** (v3, P7), one agent each.
+14. **Two-wheelers** (v1, P4), then **fixed-wing** for the Flying Doc plane (v3, P7) and **helicopters** (tier B, unscheduled), one agent each.
 
 ### Context to give agents
 
@@ -537,7 +536,7 @@ residual handling models for cheap Reduced fidelity, and towing and trailers at 
 
 ### Invariants to put in every prompt
 
-1. `step_vehicle` is pure: output depends only on (desc, state, input, query snapshot, dt, wetness).
+1. `step_vehicle` is pure: output depends only on (desc, state, input, query snapshot, dt, wetness, tick).
 2. All state needed to resume simulation is in `VehicleSimState`/`VehicleNetState` plus chassis body state.
 3. Wheel queries read the last published physics snapshot, never the live mid-step world.
 4. Forces are applied in entity order; no thread-order dependence.
@@ -560,7 +559,7 @@ residual handling models for cheap Reduced fidelity, and towing and trailers at 
 
 ## Agent surface
 
-Registered under `vehicles.`; mutating commands need `world.write`.
+Registered under `vehicles.`; mutating commands need `world.write`, and `vehicles.run_manoeuvre` needs `session.manage`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -580,8 +579,8 @@ Registered under `vehicles.`; mutating commands need `world.write`.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P4–P5 | Cars, trucks and motorbikes with brush tyres, drivetrain, assists, aero, damage states, LOD, net state (8 players, 30 Hz), AI interface, tuning panel; 150 active vehicles | P5 needs boats, helicopters and 400 active vehicles; the 400-vehicle bench exceeds 1 ms |
-| v2 | P6 | P5: boats, helicopters, bicycles, police pursuit inputs, 400 active vehicles. P6: networked vehicles at 150 players with driver and passenger prediction, 128 Hz server budget, articulated off-road mode, tyre temperature/wear, slipstream | P7 needs fixed-wing aircraft and 800 active vehicles; the 800-vehicle bench exceeds 1 ms; designers ask for per-surface deformation (mud ruts, snow) |
+| v1 | P4–P5 | P4: the ute, the dirt bike, the billy cart, haul-road traffic and the emu mount, with brush tyres, drivetrain, assists, aero, damage states, LOD, net state (8-client soak, 30 Hz), AI riders, tuning panel; 150 active vehicles. P5: the tier A list, tinnies (boats), Redline pursuit inputs, 400 active vehicles | P6 needs the ute, bike and emu networked at session scale; the 400-vehicle bench exceeds 1 ms |
+| v2 | P6 | The ute, bike and emu networked at session scale (150 participants at 60 Hz; 128 Hz for sessions of 48 or fewer) with rider and passenger prediction, articulated off-road mode, tyre temperature/wear, slipstream | P7 needs fixed-wing aircraft and 800 active vehicles; the 800-vehicle bench exceeds 1 ms; designers ask for per-surface deformation (mud ruts, snow) |
 | v3 | P7 | Fixed-wing aircraft at 500 km/h, 800 active vehicles, learned residual handling models for Reduced fidelity (small MLPs trained on Full-model data), trailers and towing at scale, terrain deformation coupling, GPU-batched Kinematic traffic, cross-shard vehicle handoff (`ShardHandoff` with passengers) | — (10-year target) |
 
 10-year notes: agents will generate vehicles from a description ("1970s muscle car, rear-wheel
@@ -593,7 +592,6 @@ iterate tuning to plausibility targets headlessly; humans approve feel.
 - **Feel is subjective.** Mitigation: feel goldens plus human sign-off per vehicle; plausibility ranges catch broken physics, humans judge fun.
 - **Re-simulation cost spikes** on high-latency clients (many ticks to replay). Mitigation: cap at 32 ticks; beyond that snap with smoothing; budgeted in netcode.
 - **Wheel contact on streamed terrain seams** (heightfield edges, road splines). Mitigation: shape sweeps not rays at Full fidelity; seam test track.
-- **Server builds and water** (`WaterQuery` behind the renderer). Mitigation: interface request above; flat-sea fallback.
 - **Traffic density vs CPU.** 800 vehicles is near budget. Mitigation: population controls Full/Reduced caps; Kinematic paths are cheap.
 - **Open question**: should Kinematic traffic move to a GPU or SIMD batch path owned by population instead of here? Lean: keep the model here, let population batch calls.
 
@@ -606,5 +604,5 @@ iterate tuning to plausibility targets headlessly; humans approve feel.
 | VEH-D3 | Implicit drivetrain solve with torque-limited couplings | Stable with airborne or locked wheels | Explicit integration (needs tiny steps) |
 | VEH-D4 | Three fidelity LODs with stateful promotion | Hits 800-vehicle budget without pops | Single fidelity (too costly); despawn/respawn (visible pops) |
 | VEH-D5 | Pure `step_vehicle` and complete `VehicleNetState` | Prediction and replays require it | Hidden state in systems |
-| VEH-D6 | Environment inputs (water, wetness, wind) arrive as caller-supplied values or traits | Avoids layer edges to time-weather and renderer | Direct dependency on `mer_environment_sim` / renderer |
+| VEH-D6 | Environment inputs (water, wetness, wind) arrive as caller-supplied values or traits | Avoids layer edges to time-weather and renderer | Direct dependency on `mer_weather` / renderer |
 | VEH-D7 | Kinematic traffic follows caller-supplied `KinematicPath` | Vehicles stays independent of population and navigation | Vehicles reading `LaneGraph` (creates cycle with population) |

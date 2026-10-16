@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -14,9 +14,9 @@
 |---|---|
 | Group | core |
 | Layer | L0 Foundation |
-| Crate(s) | `mer_reflect` (registry, binary and text formats, migrations, cvars, patches, schema export), `mer_reflect_macros` (`#[derive(Reflect)]`, `#[cvar]`) |
+| Crate(s) | `mer_reflect` (registry, binary and text formats, migrations, cvars, patches, schema export), `mer_reflect_macros` (`#[derive(Reflect)]`, `#[cvar]`, `#[script_api]`) |
 | Depends on | [memory](memory.md), [math](math.md) |
-| Used by | [ecs](ecs.md), [runtime-kernel](runtime-kernel.md) (cvars; see kernel's interface request), every component and asset crate, [replication](../networking/replication.md), [editor-shell](../editor/editor-shell.md), [collaboration](../editor/collaboration.md), [scripting](../gameplay/scripting.md), [engine-mcp](../ai-tooling/engine-mcp.md) |
+| Used by | [ecs](ecs.md), [runtime-kernel](runtime-kernel.md) (cvars; see kernel's interface request), [platform](platform.md) and [diagnostics](diagnostics.md) (cvars, peer L0), every component and asset crate, [ui-runtime](../gameplay/ui-runtime.md), [player-settings](../gameplay/player-settings.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [input](../gameplay/input.md) and [audio-engine](../audio/audio-engine.md) (`LocKey`), [replication](../networking/replication.md), [editor-shell](../editor/editor-shell.md), [collaboration](../editor/collaboration.md), [scripting](../gameplay/scripting.md), [engine-mcp](../ai-tooling/engine-mcp.md) |
 | Phase first needed | P1 (v1), editor hints by P2, replication attributes by P3, v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -24,7 +24,7 @@
 
 **Done.** `derive_reflect!`, RON, a binary `Value` codec that rejects hostile input (bounded nesting, bounded preallocation), typed cvars (a cvar keeps the type it was first set with), and JSON Schema export built with `serde_json`.
 
-**Still to do.** A proc-macro derive, migrations, and the rest of this spec.
+**Still to do.** A proc-macro derive, migrations, `LocKey`, `#[script_api]` and function reflection, and the rest of this spec.
 
 
 ## Purpose and scope
@@ -49,6 +49,8 @@ for math, their cvars written in this crate. Memory's cvars are mirrored by
 - `CVar<T>` and `#[cvar]`.
 - `Patch` (typed diff) for undo, collaboration and agent edits.
 - `SchemaExport`: JSON Schema draft 2020-12 with stable `$id`s.
+- `LocKey(u64)` and its `const` hash, so any crate can store a localisation key without depending on UI.
+- `#[script_api(stability, since)]` and reflection of free functions (`FnInfo`), so any crate can expose items to scripts without depending on `mer_script`.
 
 **Out of scope (owned elsewhere)**
 
@@ -58,6 +60,8 @@ for math, their cvars written in this crate. Memory's cvars are mirrored by
 - Bit-packing layouts (`QuantizedQuat` and friends): [math](math.md) and [transport](../networking/transport.md). We name the types.
 - Asset cooking: [asset-pipeline](../assets/asset-pipeline.md) calls the serializer.
 - MCP transport and permission checks: [engine-mcp](../ai-tooling/engine-mcp.md) serves `SchemaExport`.
+- String tables, MessageFormat, locale switching and lookup: [ui-runtime](../gameplay/ui-runtime.md). We define only the key.
+- Script bindgen (WIT, node descriptors, host shims) and the script runtime: [scripting](../gameplay/scripting.md) reads the registry.
 
 ## What to build
 
@@ -77,6 +81,8 @@ for math, their cvars written in this crate. Memory's cvars are mirrored by
 14. **Registry dump**: `registry.json` emitted by `xtask schema` and served to agents. One file per crate plus a merged file.
 15. **Opaque handles**: `Entity`, `AssetId`, `AssetRef<T>` reflect as strings or `u128` newtypes with an `x-mer-hint` of `entity` or `asset`, not as the pointed-to object.
 16. **Agent commands**: list types, export one schema, diff two values, validate a patch. Listed in Agent surface.
+17. **`LocKey`**: `LocKey(u64)` with `const fn from_id(&'static str)`, a 64-bit FNV-1a hash of the namespaced string id (`"hud.ammo.count"`). Reflects as the id string in text formats. `xtask schema` lists every key seen, and the build fails on a collision. [ui-runtime](../gameplay/ui-runtime.md) re-exports it and owns tables and lookup.
+18. **`#[script_api]` and function reflection**: the attribute (in `mer_reflect_macros`) marks types, functions, resources and events with `stability` and `since`, stored as `Attr`s. Free functions get an `FnInfo` (name, parameter and return `TypeInfo`s, attrs) registered like types. [scripting](../gameplay/scripting.md)'s bindgen reads both; this crate does not generate bindings.
 
 ## How it works
 
@@ -288,6 +294,26 @@ impl MerfBinary {
     pub fn write_plain<T: Reflect + Copy>(value: &T, out: &mut Vec<u8>) -> Result<(), ReflectError>;
 }
 
+// ---------- Localisation key ----------
+/// Stable localisation key: hash of a namespaced string id. Tables and lookup are ui-runtime's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LocKey(pub u64);
+impl LocKey {
+    pub const fn from_id(id: &'static str) -> LocKey;   // FNV-1a 64; build step checks collisions
+}
+
+// ---------- Functions (for #[script_api]) ----------
+pub struct FnInfo {
+    pub name: &'static str,              // mer_gameplay::damage::apply
+    pub params: &'static [(&'static str, &'static TypeInfo)],
+    pub ret: Option<&'static TypeInfo>,
+    pub attrs: &'static [Attr],          // stability, since
+}
+impl TypeRegistry {
+    pub fn register_fn(&mut self, info: &'static FnInfo);
+    pub fn functions(&self) -> impl Iterator<Item = &'static FnInfo>;
+}
+
 // ---------- Schema ----------
 pub struct SchemaExport;
 impl SchemaExport {
@@ -382,7 +408,10 @@ Kernel, ECS and every higher crate register their own `#[cvar]` statics. Memory'
 | [ecs](ecs.md) | — | `TypeInfo`, `Patch`, MERF. ECS maps `ComponentId` both ways and stores `schema_hash` in snapshots |
 | [asset-pipeline](../assets/asset-pipeline.md), [asset-database](../assets/asset-database.md) | — | RON load/save, MERF for cooked metadata, `AssetRef` hint |
 | [replication](../networking/replication.md) | — | Opaque `Attr` storage for `#[replicated]` / `#[net]`, schema hash, field ids. We do not interpret them |
-| [scripting](../gameplay/scripting.md) | — | Registry re-seal on dylib reload; `ScriptApi` generation reads `TypeInfo` |
+| [scripting](../gameplay/scripting.md) | — | Registry re-seal on dylib reload; `#[script_api]` attribute and `FnInfo`; `ScriptApi` generation reads `TypeInfo` and `FnInfo` |
+| [ui-runtime](../gameplay/ui-runtime.md) | — | `LocKey` (re-exported by `mer_ui`, which owns string tables and lookup) |
+| [player-settings](../gameplay/player-settings.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [gameplay-framework](../gameplay/gameplay-framework.md), [input](../gameplay/input.md), [audio-engine](../audio/audio-engine.md) | — | `LocKey` for menu rows, subtitles, prompts and sound captions, with no UI edge |
+| [platform](platform.md) | — | `#[cvar]` for `plat.*` (peer L0; platform's request) |
 | [editor-shell](../editor/editor-shell.md) | — | Schema and `Patch` for the inspector and undo |
 | [collaboration](../editor/collaboration.md) | — | `Patch` as the operation payload |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` under `tools` | `SchemaExport` (the `$id`, `minimum`, `maximum`, `x-mer-unit` contract) and `reflect.*` commands |
@@ -396,6 +425,9 @@ Kernel, ECS and every higher crate register their own `#[cvar]` statics. Memory'
 - **Schema shape**: [engine-mcp](../ai-tooling/engine-mcp.md) requires JSON Schema 2020-12, stable `$id`, `x-mer-unit`, `minimum`/`maximum`. `SchemaExport` does that.
 - **Replication attributes**: [replication](../networking/replication.md) says field-level `#[net]` is read through us, while the `#[replicated]` macro stays in `mer_replication_macros`. We store opaque `Attr`s. We do not define `Replicated`, `ReplicationRegistry`, or `#[rpc]`.
 - **`AgentSurface` for a crate below L6**: same `mer_agent_surface` + `tools` exception engine-mcp requested. No dependency on `mer_engine_mcp`.
+- **`LocKey`**: [ui-runtime](../gameplay/ui-runtime.md), [gameplay-framework](../gameplay/gameplay-framework.md), [player-settings](../gameplay/player-settings.md) and [narrative-cinematics](../gameplay/narrative-cinematics.md) asked for the newtype and its `const` hash to live here. Accepted. Gameplay uses `LocKey` directly, with no wrapper type; string tables and lookup stay in ui-runtime.
+- **`#[script_api]` and free functions**: [scripting](../gameplay/scripting.md) asked us to host the attribute and reflect free functions. Accepted as `Attr`s plus `FnInfo`. Bindgen stays in scripting.
+- **Platform and diagnostics → reflect (peer L0)**: [platform](platform.md) and [diagnostics](diagnostics.md) register cvars through `#[cvar]`. Accepted; we do not depend on either.
 
 ## Performance budgets
 
@@ -488,6 +520,8 @@ v2 (P4) adds the in-house text codecs, patch inverse used by the editor undo sta
 8. **`Patch`**. Gate: property test.
 9. **Math `Reflect` impls**. Context: math doc's text forms and layouts. Gate: size asserts and RON golden for `WorldPos`.
 10. **Hot-reload re-seal** (with scripting, P2+). Gate: reload a dylib that adds a defaulted field.
+11. **`LocKey`**: newtype, `const` hash, collision check in `xtask schema`. Gate: known-id hash golden; a duplicate id fails the build.
+12. **`#[script_api]` and `FnInfo`** (P2, with scripting bindgen). Gate: a test crate's annotated function appears in `functions()` with its attrs.
 
 ### Context to give agents
 
@@ -520,8 +554,8 @@ decision to drop serde. Field-id reuse is a breaking change and needs a human ev
 
 ## Agent surface
 
-Registered under `reflect.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Reads need
-`reflect.read`. `reflect.apply` and `reflect.set_cvar` need `reflect.write` and are audited.
+Registered under `reflect.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Type, schema and
+cvar reads need `catalogue.read`. `reflect.apply` and `reflect.set_cvar` need `world.write` and are audited.
 Applying a patch to a live component is not this command; that is `ecs.set`, which calls
 `apply_patch` on the component.
 

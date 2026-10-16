@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,7 +15,7 @@
 | Group | editor |
 | Layer | L6 Tooling |
 | Crate(s) | `mer_editor_graph` (framework, widget, diff/merge, layout), `mer_editor_graph_domains` (one adapter module per graph domain) |
-| Depends on | [editor-shell](editor-shell.md), [reflection](../core/reflection.md); graph models from [materials-shaders](../rendering/materials-shaders.md), [animation](../simulation/animation.md), [vfx](../rendering/vfx.md), [procedural-generation](../world/procedural-generation.md), [scripting](../gameplay/scripting.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [audio-engine](../audio/audio-engine.md); [agent-orchestration](../ai-tooling/agent-orchestration.md) for AI explain/generate |
+| Depends on | [editor-shell](editor-shell.md), [reflection](../core/reflection.md); graph models from [materials-shaders](../rendering/materials-shaders.md), [animation](../simulation/animation.md), [vfx](../rendering/vfx.md), [procedural-generation](../world/procedural-generation.md), [scripting](../gameplay/scripting.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [audio-engine](../audio/audio-engine.md), [behavior](../game-ai/behavior.md). AI explain and generate file a task through the studio, so there is no agent-orchestration edge |
 | Used by | Technical artists, animators, designers, sound designers, agents; [collaboration](collaboration.md) (graph merges); [world-editor](world-editor.md) (procgen graph links) |
 | Phase first needed | P2 (v1: material and animation graphs), v2 by P5, v3 by P7 |
 | Status | Design |
@@ -28,10 +28,12 @@
 
 ## Purpose and scope
 
-Meridian has at least seven kinds of node graph: materials, animation graphs and state machines,
-VFX, procedural generation, visual scripts, quests and dialogue, and audio DSP. Users should
-learn one graph editor, not seven. This module is that single editor: one widget, one
-interaction model, one diff/merge engine and one AI "explain/generate" path, with thin
+Meridian has at least eight kinds of node graph: materials, animation graphs and state machines,
+VFX, procedural generation, visual scripts, quests and dialogue, audio DSP, and NPC behaviour
+(behaviour trees, state machines, utility sets, GOAP actions, EQS queries). Users should learn
+one graph editor, not eight. This module is that single editor: one widget, one interaction
+model, one diff/merge engine and one "explain/generate" path that files a task for the person's
+agent harness, with thin
 per-domain adapters that map each module's graph data into a common `GraphModel`.
 
 The runtime modules own their graph *data and semantics* (what a node does, how the graph
@@ -48,19 +50,19 @@ type-checking connections as you drag, previewing, searching, commenting, diffin
 - Live debugging: value inspection on wires, execution highlighting, breakpoints for scripts and quests.
 - Auto-layout, alignment tools, collapse-to-subgraph, templates and snippets.
 - `GraphDiff`: structural diff, three-way merge, conflict UI; used by [collaboration](collaboration.md).
-- AI features: "explain this graph/selection", "generate graph from description", "fix this error", "optimise".
+- AI features: "explain this graph/selection", "generate graph from description", "fix this error", "optimise". Each files a task with the graph context for the person's harness, which works through the `graph.*` tools; results come back as staged diffs or task notes.
 
 **Out of scope (owned elsewhere)**
 
-- Graph compilation and execution: [materials-shaders](../rendering/materials-shaders.md) (`MaterialGraph` → shaders), [animation](../simulation/animation.md) (`AnimGraph` runtime), [vfx](../rendering/vfx.md) (`VfxSystem`), [procedural-generation](../world/procedural-generation.md) (`ProcGraph`), [scripting](../gameplay/scripting.md) (`GraphProgram`), [narrative-cinematics](../gameplay/narrative-cinematics.md) (`QuestGraph`, `DialogueGraph`), [audio-engine](../audio/audio-engine.md) (`DspNode` graphs).
+- Graph compilation and execution: [materials-shaders](../rendering/materials-shaders.md) (`MaterialGraph` → shaders), [animation](../simulation/animation.md) (`AnimGraph` runtime), [vfx](../rendering/vfx.md) (`VfxSystem`), [procedural-generation](../world/procedural-generation.md) (`ProcGraph`), [scripting](../gameplay/scripting.md) (`GraphProgram`), [narrative-cinematics](../gameplay/narrative-cinematics.md) (`QuestGraph`, `DialogueGraph`), [audio-engine](../audio/audio-engine.md) (`DspNode` graphs), [behavior](../game-ai/behavior.md) (`BrainAsset`, `EqsQueryAsset`).
 - Timeline/sequencer editing (tracks, keyframes): [narrative-cinematics](../gameplay/narrative-cinematics.md) panels; not a node graph.
 - Undo/redo, documents, selection: [editor-shell](editor-shell.md).
-- Agent execution and model routing for AI features: [agent-orchestration](../ai-tooling/agent-orchestration.md).
+- Model calls for AI features: the person's harness (README D13). The task board: [agent-orchestration](../ai-tooling/agent-orchestration.md); the studio ([editor-shell](editor-shell.md)) files the task.
 
 ## What to build
 
 1. **`GraphModel` trait**: domain-neutral view of a graph (nodes, pins, links, subgraphs, metadata) with read access, edit operations as reflected patches, and validation.
-2. **Domain adapters** (`mer_editor_graph_domains`): material, animation blend tree, animation state machine, VFX, procgen, visual script, quest, dialogue, audio DSP. Each maps the domain asset to `GraphModel` and declares node catalogue, pin types and preview kind.
+2. **Domain adapters** (`mer_editor_graph_domains`): material, animation blend tree, animation state machine, VFX, procgen, visual script, quest, dialogue, audio DSP, and behaviour (behaviour tree, HSM, utility set, GOAP action set, EQS query). Each maps the domain asset to `GraphModel` and declares node catalogue, pin types and preview kind.
 3. **Node catalogue**: `NodeDesc` per node kind (category, title, pins, parameters, docs, icon, colour, keywords), generated from `mer_reflect` metadata on the domain's node types where possible.
 4. **Pin type system (`PinType`)**: scalar/vector/colour/texture/bool/enum/struct/exec/event/pose/asset-ref/any-of; per-domain compatibility rules and implicit conversions (e.g. `f32` → `Vec3` splat in materials).
 5. **`GraphEditorWidget`**: zoomable/pannable canvas, node rendering with inline parameter widgets (from the shell inspector generator), wires with type colours, reroute points, comments/groups, minimap, frame-selected, breadcrumbs for subgraphs.
@@ -73,7 +75,7 @@ type-checking connections as you drag, previewing, searching, commenting, diffin
 12. **Templates and snippets**: save a selection as a snippet asset; per-domain starter templates (PBR material, locomotion state machine, muzzle flash, simple quest).
 13. **Commenting and documentation**: comment boxes, sticky notes, per-node notes; "documentation mode" renders the graph with descriptions for reviewers.
 14. **`GraphDiff`**: structural diff (added/removed/changed nodes, links, parameters) with stable node IDs; side-by-side and overlay visualisation; three-way merge with per-node conflict resolution.
-15. **AI features**: explain selection, generate graph from description (as a staged transaction), fix validation errors, optimise for cost; each returns a reviewable diff, never an in-place edit.
+15. **AI features**: explain selection, generate graph from description, fix validation errors, optimise for cost. Each files a task with the graph context for the person's harness; each result is a task note or a staged, reviewable diff, never an in-place edit.
 16. **Copy/paste across documents**: as text (RON) with ID remapping; pasting between compatible domains (e.g. a math subgraph from material to VFX) when node kinds exist in both.
 17. **Agent surface**: `graph.*` tools for read, edit, validate, layout, diff, merge, preview capture.
 
@@ -89,7 +91,7 @@ flowchart TB
     subgraph L6[L6 mer_editor_graph]
         W[GraphEditorWidget] --> GM[GraphModel trait]
         DIFF[GraphDiff engine] --> GM
-        AI[Explain / generate] --> GM
+        AI[Explain / generate<br/>files a task] --> GM
         GM --> AD1[MaterialAdapter]
         GM --> AD2[AnimGraphAdapter]
         GM --> AD3[VfxAdapter]
@@ -97,6 +99,7 @@ flowchart TB
         GM --> AD5[ScriptAdapter]
         GM --> AD6[QuestDialogueAdapter]
         GM --> AD7[DspAdapter]
+        GM --> AD8[BehaviorAdapters]
     end
     AD1 --> MG[MaterialGraph<br/>mer_materials]
     AD2 --> AG[AnimGraph<br/>mer_animation]
@@ -105,7 +108,8 @@ flowchart TB
     AD5 --> GP[GraphProgram<br/>mer_script]
     AD6 --> QG[QuestGraph / DialogueGraph<br/>mer_narrative]
     AD7 --> DSP[DspNode graphs<br/>mer_audio]
-    MG & AG & VS & PG & GP & QG & DSP --> R[mer_reflect metadata<br/>node + pin attributes]
+    AD8 --> BH[BT / HSM / utility / GOAP / EQS<br/>mer_behavior]
+    MG & AG & VS & PG & GP & QG & DSP & BH --> R[mer_reflect metadata<br/>node + pin attributes]
 ```
 
 - **Most of an adapter is generated**: node kinds derive `Reflect` with node attributes
@@ -188,11 +192,11 @@ selection keeps unselected nodes fixed.
 ### AI explain and generate
 
 - **Explain**: the selection is serialised to a compact text form (node titles, parameters,
-  links, domain docs) and sent to an explainer agent through
-  [agent-orchestration](../ai-tooling/agent-orchestration.md); the answer is shown as a panel and
-  as optional comment boxes the user can accept.
+  links, domain docs) and attached to a task the studio files on the board. The person's harness
+  picks it up (Run), writes the answer as a task note, and may propose comment boxes as a staged
+  edit. The studio shows the note in a panel.
 - **Generate**: the user describes the goal ("wet asphalt with puddles driven by surface
-  wetness"); the agent receives the domain catalogue (`NodeDesc` list as JSON Schema), templates
+  wetness") and the studio files a task. The agent in the harness receives the domain catalogue (`NodeDesc` list as JSON Schema), templates
   and validation rules, builds the graph through `graph.*` tools in a scratch document, iterates
   until the domain validator passes and the preview renders, then proposes it as a staged
   transaction with a diff and preview captures.
@@ -371,7 +375,7 @@ pub enum GraphError {
 
 | Module | Graph tools consume | Graph tools provide |
 |---|---|---|
-| [editor-shell](editor-shell.md) | `Panel`, `PanelCtx`, `EditorCommand`, `Transaction`, `Selection` (`GraphNode` items), `InspectorWidget`, diff review component | Graph document panels, graph commands |
+| [editor-shell](editor-shell.md) | `Panel`, `PanelCtx`, `EditorCommand`, `Transaction`, `Selection` (`GraphNode` items), `InspectorWidget`, diff review component, task filing for explain and generate | Graph document panels, graph commands, graph context for a task |
 | [reflection](../core/reflection.md) | `Reflect`, `TypeInfo`, `FieldAttr` (node/pin attributes), `Patch`, `SchemaExport` | — |
 | [materials-shaders](../rendering/materials-shaders.md) | `MaterialGraph`, `Material`, `ShaderCompiler` (incremental), per-node preview | Material adapter, preview panel |
 | [animation](../simulation/animation.md) | `AnimGraph`, `AnimGraphInstance` (debug state), `Skeleton`, `AnimClip` | Blend tree and state machine adapters, preview character |
@@ -380,8 +384,8 @@ pub enum GraphError {
 | [scripting](../gameplay/scripting.md) | `GraphProgram`, `ScriptApi` (node catalogue from bindings), debug hooks | Visual script adapter, debugger UI |
 | [narrative-cinematics](../gameplay/narrative-cinematics.md) | `QuestGraph`, `DialogueGraph`, `Mission`, `Objective` | Quest and dialogue adapters |
 | [audio-engine](../audio/audio-engine.md) | `DspNode`, `SoundEvent`, `Bus` | DSP graph adapter, audio preview |
+| [behavior](../game-ai/behavior.md) | `BrainAsset` (BT, HSM, utility, GOAP), `EqsQueryAsset`, node types through `mer_reflect`, brain debug state | Behaviour adapters (tree, state machine, utility, GOAP, EQS), brain debugger view |
 | [collaboration](collaboration.md) | — | `GraphDiff`, `merge3` for graph assets |
-| [agent-orchestration](../ai-tooling/agent-orchestration.md) | Agent runs for explain/generate/fix | Graph context serialisation |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `graph.*` tools |
 
 **Interface requests**
@@ -414,7 +418,6 @@ Measured on "PC high" (README §2.1) in the editor, unless stated.
 | Diff two 2k-node graphs | ≤ 20 ms | 100 ms | `bench_diff_2k` |
 | Three-way merge two 2k-node graphs | ≤ 50 ms | 200 ms | `bench_merge3_2k` |
 | Open a 2k-node graph document | ≤ 300 ms | 1 s | `ui_test_open_graph` |
-| AI explain response for ≤ 50-node selection (model-dependent) | ≤ 5 s | 20 s | assistant timing metric |
 
 ## Open-source starting points
 
@@ -448,7 +451,7 @@ Measured on "PC high" (README §2.1) in the editor, unless stated.
 - [ ] `graph.*` agent tools registered; "generate material from description" produces a valid, staged graph for 8 of 10 benchmark prompts.
 - [ ] Usability: first-time technical artists build the tutorial PBR material in ≤ 10 min (≥ 80%).
 
-v2 (P4) adds: VFX, procgen, script, quest/dialogue and DSP adapters; live debugging; three-way merge
+v2 (P5) adds: VFX, procgen, script, quest/dialogue, DSP and behaviour adapters; live debugging; three-way merge
 UI; in-house canvas on `mer_ui_core`. v3 (P7) adds: cross-domain paste, AI optimise with
 measured cost reduction, 10k-node budgets.
 
@@ -478,8 +481,8 @@ measured cost reduction, 10k-node budgets.
 5. **Material adapter + preview** (needs materials-shaders node attributes). Gate: corpus integration; preview latency.
 6. **Animation adapters (blend tree, state machine) + preview character**. Gate: corpus; preview latency.
 7. **Auto-layout** (Sugiyama for DAGs, stress majorisation for state machines). Gate: layout goldens.
-8. **Agent surface + AI explain/generate** for materials first. Gate: AI benchmark thresholds.
-9. **Remaining adapters** (VFX, procgen, script, quest, dialogue, DSP), one task each. Gate: per-domain corpus and tutorial UI test.
+8. **Agent surface + explain/generate tasks** for materials first. Gate: AI benchmark thresholds.
+9. **Remaining adapters** (VFX, procgen, script, quest, dialogue, DSP, behaviour), one task each. Gate: per-domain corpus and tutorial UI test.
 10. **Three-way merge + conflict UI**, wired into collaboration. Gate: merge property tests.
 11. **Live debugging** per domain. Gate: debug value correctness against scripted PIE runs.
 12. **v2 canvas** on `mer_ui_core`. Gate: goldens re-approved by humans; 10k-node budgets.
@@ -509,12 +512,14 @@ measured cost reduction, 10k-node budgets.
 ### Human review required
 
 - Pin type colour/shape conventions, default gestures, and the common graph file header format.
-- AI-generate prompt templates and benchmark thresholds.
+- Explain/generate task templates and benchmark thresholds.
 
 ## Agent surface
 
-Registered under `graph.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Mutating tools need
-`EditorWrite`; edits are staged when called from assistant runs.
+Registered under `graph.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Reads need
+`asset.read`. `graph.edit`, `graph.layout` and `graph.merge3` need `asset.write`, plus
+`editor.drive` when they act on a document open in the studio; agent edits are staged for review.
+`graph.preview.capture` needs `capture`; `graph.debug.values` needs `world.read`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -528,7 +533,7 @@ Registered under `graph.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). 
 | `graph.merge3` | `{base, ours, theirs}` | `{merged_preview_id, conflicts}` | Creates scratch merged doc |
 | `graph.preview.capture` | `{asset, node?: NodeId, settings?}` | PNG / audio clip / anim GIF | None |
 | `graph.debug.values` | `{asset, world}` | `[(PinRef, value)]` | None |
-| `graph.explain` | `{asset, nodes?}` | Text | None (runs an explainer agent) |
+| `graph.explain` | `{asset, nodes?}` | Compact text and node docs for the selection | None (the caller does the explaining) |
 
 Invariants exposed (`graph.invariants`): the six invariants above.
 
@@ -536,9 +541,9 @@ Invariants exposed (`graph.invariants`): the six invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P4 | Framework, `egui`-based canvas, material and animation adapters, previews, diff view, AI generate for materials | More domains needed (VFX in P3, procgen and quests in P4–P5); merge conflicts in team use |
-| v2 | P5–P6 | All domain adapters, three-way merge UI, live debugging, in-house canvas, auto-layout v2 | 10k-node graphs and multi-team editing in P7 |
-| v3 | P7 | Cross-domain paste, AI optimise with measured gains, graph-to-code conversions (visual script → Rust) with review, semantic graph search across the project | — (10-year target) |
+| v1 | P2–P4 | Framework, `egui`-based canvas, material and animation adapters, previews, diff view, generate tasks for materials | More domains needed (VFX in P3, procgen and quests in P4–P5); merge conflicts in team use |
+| v2 | P5–P6 | All domain adapters (behaviour included), three-way merge UI, live debugging, in-house canvas, auto-layout v2 | 10k-node graphs and multi-team editing in P7 |
+| v3 | P7 | Cross-domain paste, AI optimise with measured gains, graph-to-code conversions (visual script → Rust) with review, graph search across the project | — (10-year target) |
 
 10-year notes: agents will author most graphs; humans read and adjust them. Readability of
 generated graphs (layout, comments, subgraph structure) becomes a quality gate in itself.
@@ -563,7 +568,7 @@ generated graphs (layout, comments, subgraph structure) becomes a quality gate i
 
 | ID | Decision | Rationale | Alternatives rejected |
 |---|---|---|---|
-| GRAPH-D1 | One graph editor framework for all domains | One UX to learn; one diff/merge engine; less code | Per-domain editors (seven UIs, inconsistent) |
+| GRAPH-D1 | One graph editor framework for all domains | One UX to learn; one diff/merge engine; less code | Per-domain editors (eight UIs, inconsistent) |
 | GRAPH-D2 | Adapters live in L6; domains describe nodes via reflection | Respects layering (nothing below L6 depends on the editor) | Domains implement `GraphModel` (upward dependency) |
 | GRAPH-D3 | Domain asset is the source of truth; edits are patches | Undo, collaboration and agents share one path | Widget-owned graph synced to asset (drift) |
 | GRAPH-D4 | Stable random `u64` node IDs stored in source | Diff/merge survive reorder and copy/paste | Index-based IDs |

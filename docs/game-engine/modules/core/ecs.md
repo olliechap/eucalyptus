@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Claude Opus 5.5 (high) |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -26,7 +26,7 @@
 
 **Done.** Archetype tables (16 KB chunks, add/remove edges), sparse sets, generational entities with an O(1) live count, resources, change ticks, deferred commands, double-buffered events, the seven schedules, `ChildOf` cascade, RON snapshots and an uncompressed `MSNP` binary snapshot, and the system graph on `World::agent_surface`. Systems declare reads and writes. The parallel executor mode packs them into conflict-free waves and records the plan. `map_parallel` runs a per-component map on kernel jobs. Component storage is fixed the first time a type is stored or registered.
 
-**Still to do.** 64-byte chunk alignment, which needs an aligned allocator from `mer_memory`. Running waves in parallel. Systems take `&mut World`, so each wave still runs one system at a time on the calling thread until systems take typed queries. Lock-free id reservation, per-job command buffers, and `Relation<R>`. The binary snapshot is uncompressed because the zstd licence is not chosen. Hard-limit benches are ignored tests and are not proven on the console-baseline machine. Miri is not published for toolchain 1.99.0, so it was not run.
+**Still to do.** 64-byte chunk alignment, which needs an aligned allocator from `mer_memory`. Running waves in parallel. Systems take `&mut World`, so each wave still runs one system at a time on the calling thread until systems take typed queries. Lock-free id reservation, per-job command buffers, `EntityGuid` and its index, and `Relation<R>`. The binary snapshot is uncompressed because the zstd licence is not chosen. Hard-limit benches are ignored tests and are not proven on the console-baseline machine. Miri is not published for toolchain 1.99.0, so it was not run.
 
 ## Purpose and scope
 
@@ -39,6 +39,7 @@ through one uniform, reflectable model.
 **In scope**
 
 - Entity allocation with generational IDs; archetype (table) storage plus optional sparse-set storage for churn-heavy components.
+- `EntityGuid(u64)`: the persistent entity identity for placed entities, source files, saves and patch logs. `Entity` handles are per-session and never persisted.
 - Components, resources (singletons), events, commands (deferred structural changes).
 - Queries with filters, change detection, parallel iteration.
 - Systems, system sets, schedules with automatic conflict detection and parallel execution.
@@ -78,6 +79,7 @@ through one uniform, reflectable model.
 17. **Diagnostics**: per-system timing spans, archetype/entity counts metrics, system graph export (DOT/JSON), conflict explanations.
 18. **Agent surface**: query entities, read/write components through reflection, spawn from templates, step schedules, dump the system graph.
 19. **Benchmarks and test fixtures**: standard synthetic worlds (1M simple entities, 100k complex characters, high-churn) used by perf gates.
+20. **`EntityGuid`**: a reflected `EntityGuid(u64)` component, assigned once when an entity is placed or first saved and never reused. A per-world index maps `EntityGuid → Entity` for loaded entities. [world-partition](../world/world-partition.md) persists it in cell source files and patch logs, [world-editor](../editor/world-editor.md) uses it for picking and selection, and saves reference it. Uniqueness inside a world is checked at cook time.
 
 ## How it works
 
@@ -214,6 +216,11 @@ impl Entity {
     pub fn from_bits(bits: u64) -> Option<Entity>;
 }
 
+/// Persistent identity of a placed or saved entity. Stable across sessions, saves and source
+/// files; `Entity` is not. Assigned once, never reused.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+pub struct EntityGuid(pub u64);
+
 // ---------- Components and resources ----------
 /// Plain data attached to entities. Derive also registers reflection metadata.
 pub trait Component: Send + Sync + 'static {
@@ -247,6 +254,8 @@ impl World {
     pub fn despawn(&mut self, entity: Entity) -> Result<(), EcsError>;
     pub fn entity(&self, entity: Entity) -> Result<EntityRef<'_>, EcsError>;
     pub fn entity_mut(&mut self, entity: Entity) -> Result<EntityMut<'_>, EcsError>;
+    /// Loaded entity with this persistent identity, if any.
+    pub fn entity_by_guid(&self, guid: EntityGuid) -> Option<Entity>;
     pub fn get<C: Component>(&self, entity: Entity) -> Option<&C>;
 
     pub fn insert_resource<R: Resource>(&mut self, value: R);
@@ -410,9 +419,9 @@ fn integrate_velocity(
 | [replication](../networking/replication.md) | — | `Changed<T>` ticks, `Replicated` component metadata via reflection, deterministic entity mapping hooks |
 | [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | — | Fast component snapshot/restore of selected columns (`SnapshotFilter`) for rollback |
 | [renderer](../rendering/renderer.md), [audio-engine](../audio/audio-engine.md), [ui-runtime](../gameplay/ui-runtime.md) | — | `Extract` schedule with read-only main-world access |
-| [world-partition](../world/world-partition.md) | — | Bulk spawn/despawn of cell contents via batched commands (`spawn_batch`) |
+| [world-partition](../world/world-partition.md) | — | Bulk spawn/despawn of cell contents via batched commands (`spawn_batch`); `EntityGuid` for cell source files and patch logs |
 | [scripting](../gameplay/scripting.md) | — | Dynamic (reflection-based) queries and component access; state preservation across hot reload via snapshots |
-| [editor-shell](../editor/editor-shell.md), [world-editor](../editor/world-editor.md) | — | `EditorWorld`, change ticks for live inspector, `apply_patch` for undo |
+| [editor-shell](../editor/editor-shell.md), [world-editor](../editor/world-editor.md) | — | `EditorWorld`, change ticks for live inspector, `apply_patch` for undo; `EntityGuid` and `entity_by_guid` for picking and selection |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` trait | ECS commands and queries (see Agent surface) |
 | [verification](../ai-tooling/verification.md) | — | Deterministic mode, snapshot hashing for golden/determinism tests, benchmark worlds |
 

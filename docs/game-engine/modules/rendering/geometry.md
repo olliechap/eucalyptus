@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,8 +15,8 @@
 | Group | rendering |
 | Layer | L3 World and systems |
 | Crate(s) | `mer_geometry` (runtime: GPU scene geometry, culling, rasterisation, streaming), `mer_geometry_build` (cook-time cluster builder, registered as an asset-pipeline processor; feature `tools`) |
-| Depends on | [renderer](renderer.md), [rhi](rhi.md), [asset-pipeline](../assets/asset-pipeline.md), [io-streaming](../assets/io-streaming.md), [asset-database](../assets/asset-database.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)) |
-| Used by | [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md) (shadow views, RT BLAS inputs), [terrain-foliage](../world/terrain-foliage.md), [destruction](../simulation/destruction.md) (fractured mesh swap via trait), [world-partition](../world/world-partition.md) (HLOD meshes), [vfx](vfx.md) (mesh particles), [world-editor](../editor/world-editor.md) |
+| Depends on | [renderer](renderer.md), [rhi](rhi.md), [asset-pipeline](../assets/asset-pipeline.md), [io-streaming](../assets/io-streaming.md), [asset-database](../assets/asset-database.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)); peers [animation](../simulation/animation.md) (`SkinningPalette`), [destruction](../simulation/destruction.md) (implements its `FractureRenderSink`), [world-partition](../world/world-partition.md) (cells, `HlodSet`) |
+| Used by | [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md) (shadow views, RT BLAS inputs), [terrain-foliage](../world/terrain-foliage.md), [vfx](vfx.md) (mesh particles), [world-editor](../editor/world-editor.md) |
 | Phase first needed | P2 (v1 meshlets + GPU culling), v2 virtualised geometry by P4, v3 by P7 |
 | Status | Design |
 
@@ -24,7 +24,7 @@
 
 **Done.** Instances, frustum culling, a CPU depth-pyramid reject, and discrete LODs.
 
-**Still to do.** GPU occlusion and mesh shading.
+**Still to do.** GPU-driven culling and raster into the visibility buffer (HZB occlusion, mesh shading), the cluster builder (`mer_geometry_build`) and `ClusterMesh` format, streamed pages, the skinning path, and the `geo.*` surface.
 
 ## Purpose and scope
 
@@ -46,7 +46,7 @@ for the farthest LOD.
 - Geometry streaming: page requests from GPU feedback, priorities and deadlines, eviction.
 - Instancing for millions of static objects (via renderer GPU scene compact instances) and per-instance cull data (`InstanceCullData`).
 - Skinned and deforming meshes: GPU skinning, blendshapes (morph targets), per-frame deformed position buffers, dynamic cluster bounds.
-- Imposters (octahedral) for far LOD of props, trees and buildings; HLOD mesh rendering for [world-partition](../world/world-partition.md).
+- Imposters (octahedral) for far LOD of props, trees, foliage and buildings; this crate is the only imposter baker and runtime, so [terrain-foliage](../world/terrain-foliage.md) foliage types and [world-partition](../world/world-partition.md) far HLOD levels get their imposters here. HLOD mesh rendering for world-partition.
 - Masked (alpha-tested) and two-sided geometry handling; world-position-offset (vertex animation) support with bounded displacement.
 - BLAS inputs for ray tracing ([lighting-gi](lighting-gi.md) builds and owns its RT scene policy; geometry provides fallback-LOD meshes).
 
@@ -78,10 +78,10 @@ for the farthest LOD.
 15. **Software rasteriser**: compute shader writing 64-bit `(depth << 32 | instance_cluster_triangle_id)` with 64-bit atomics into the visibility buffer; scanline for medium triangles, per-pixel for tiny.
 16. **Hardware path**: mesh/task shaders where `DeviceCaps.mesh_shaders`; else compute index-compaction + `draw_indexed_indirect_count`.
 17. **Masked and WPO geometry**: separate cluster bins with a material-evaluated alpha test or vertex offset; bounds inflated by declared max WPO displacement.
-18. **Skinning path**: compute skinning (linear blend + dual-quaternion option) and blendshapes into per-frame deformed position buffers; dynamic cluster bounds recomputed per frame; skinned meshes use clusters but a reduced LOD DAG (8 levels max).
-19. **Imposters**: cook-time octahedral imposter atlases (12×12 views, albedo/normal/depth) for props, trees and buildings; runtime blend from cluster LOD to imposter at a per-asset distance.
+18. **Skinning path**: compute skinning (linear blend + dual-quaternion option) and blendshapes into per-frame deformed position buffers; simulated cloth fills the same buffers through the `ClothDeformSource` trait defined here (an origin plus origin-relative positions and normals, in authored vertex order); dynamic cluster bounds recomputed per frame; skinned meshes use clusters but a reduced LOD DAG (8 levels max).
+19. **Imposters**: the engine's only imposter baker. Cook-time octahedral imposter atlases (12×12 views by default, set per asset; albedo/normal/depth) for props, trees, foliage types and buildings, including the far HLOD levels world-partition asks for; runtime blend from cluster LOD to imposter at a per-asset distance.
 20. **Shadow and multi-view culling**: same culling pipeline run for shadow views and VSM pages with per-view HZB and coarse LOD bias.
-21. **Fractured mesh swap (`FracturedMeshSwap` trait impl)**: on destruction events, swap a building's intact `ClusterMesh` for its pre-fractured chunks without hitches (pages prefetched when damage starts).
+21. **Fractured mesh swap** (implements [destruction](../simulation/destruction.md)'s `FractureRenderSink` under `client`): on destruction events, swap a building's intact `ClusterMesh` for its pre-fractured chunks without hitches (pages prefetched when damage starts).
 22. **Debug views**: cluster colours, LOD level, triangle density, SW vs HW raster, page residency, overdraw, occlusion culling results.
 23. **Agent surface**: mesh stats, residency, culling stats per view, cook validation (see Agent surface).
 24. **Benchmarks**: 1M-instance forest, dense city block (2M instances, 20B source triangles), GPU skinning of about 64 LOD0/LOD1 characters (the rest of a crowd skins from animation textures), 300 km/h streaming route.
@@ -194,10 +194,16 @@ animation (Pose, per tick) -> extract skinning matrices -> GPU skinning compute 
 - Blendshapes are sparse deltas per cluster (only affected vertices), applied before skinning.
 - [character-rendering](character-rendering.md) uses this path for hero characters and selects
   animation-texture/imposter paths for crowds.
+- Simulated cloth skips GPU skinning: a registered `ClothDeformSource` hands geometry an origin plus
+  origin-relative positions and normals each frame. Geometry moves them to the render origin,
+  uploads them into the deformed position buffer and refits cluster bounds as for skinning.
 
 ### Imposters
 
-Octahedral imposters (Ryan Brucks' technique) cooked at 12×12 view directions into
+This crate is the only imposter baker in the engine. Foliage (from
+[terrain-foliage](../world/terrain-foliage.md)) and far HLOD levels (from
+[world-partition](../world/world-partition.md)) request imposters through the imposter processor
+rather than baking their own. Octahedral imposters (Ryan Brucks' technique) cooked at 12×12 view directions into
 albedo/normal/depth atlases (default 2,048² per asset, BC7/BC5). At runtime instances beyond the
 imposter distance draw one quad per instance (cluster ID marks it as imposter for material
 resolve), blending between the 3 nearest view frames with depth-based parallax.
@@ -345,15 +351,27 @@ pub struct SkinnedMesh {
     pub blendshape_weights: SmallVec<[f32; 16]>,
 }
 
-// ---------- Destruction hook ----------
-/// Implemented here; called by mer_destruction through the trait object registered at startup.
-pub trait FracturedMeshSwap: Send + Sync {
-    /// Begin prefetching pages for the fractured version (damage started).
-    fn prepare(&self, entity: Entity, fractured: AssetId);
-    /// Swap intact mesh for fractured chunks at the next frame boundary; chunk entities are
-    /// spawned by destruction and carry their own MeshRenderer.
-    fn swap(&self, entity: Entity) -> Result<(), GeometryError>;
+// ---------- Cloth deformation ----------
+/// Fills a skinned instance's deformed position buffer from simulated cloth instead of GPU
+/// skinning. Implemented by character-rendering from physics `ClothSim::positions()`.
+pub trait ClothDeformSource: Send + Sync + 'static {
+    /// Called in extract. `None` means "skin this instance normally this frame".
+    fn deform(&self, instance: RenderInstance) -> Option<ClothDeform<'_>>;
 }
+
+/// Authored vertex order. Positions are relative to `origin`; normals are rebuilt by the source.
+pub struct ClothDeform<'a> { pub origin: WorldPos, pub positions: &'a [Vec3], pub normals: &'a [Vec3] }
+
+impl GeometryFeature {
+    pub fn set_cloth_source(&mut self, source: Box<dyn ClothDeformSource>);
+}
+
+// ---------- Destruction hook ----------
+/// Implements mer_destruction's `FractureRenderSink` under `client`. Destruction defines the
+/// trait so servers build without the renderer. Pages for the fractured version are prefetched
+/// when damage starts; the swap happens at the next frame boundary.
+pub struct FractureSwap { /* registry handle, pending swaps */ }
+impl FractureRenderSink for FractureSwap { /* activate, hide_chunks, spawn_chunk_instance, set_cage_offsets */ }
 
 // ---------- Errors ----------
 #[derive(thiserror::Error, Debug)]
@@ -421,23 +439,24 @@ pub enum GeometryBuildError {
 |---|---|---|
 | [renderer](renderer.md) | `RenderGraph`, `PassBuilder`, `RenderFeature`, `View`, `GpuScene` (compact instances, extension columns), `FrameContext`, `GeometryId` registry, `VisibilityBuffer` insertion point | Visibility buffer and depth, HZB per view, `GeometryFeature` |
 | [rhi](rhi.md) | `dispatch_mesh_indirect_count`, `draw_indexed_indirect_count`, 64-bit atomics cap, `AccelStruct` inputs, copy queue | — |
-| [asset-pipeline](../assets/asset-pipeline.md) | `Processor` trait, `CookTarget`, `DerivedDataCache` | `MeshletProcessor`, imposter processor |
+| [asset-pipeline](../assets/asset-pipeline.md) | `Processor` trait, `CookTarget`, `DerivedDataCache` | `MeshletProcessor`, the imposter processor (the only one in the engine) |
 | [asset-database](../assets/asset-database.md) | `AssetId`, `AssetRef<T>`, `ValidationRule` | Geometry validation rules, cook reports |
 | [io-streaming](../assets/io-streaming.md) | `IoRequest`, `IoPriority`, `Deadline`, `PrefetchHint`, `ResidencyManager` | Page requests |
-| [world-partition](../world/world-partition.md) | Loaded `CellId` list, `PrefetchHint`s, `HlodSet` meshes | Per-cell instance culling; HLOD meshes render as `ClusterMesh` |
+| [world-partition](../world/world-partition.md) | Loaded `CellId` list, `PrefetchHint`s, `HlodSet` meshes | Per-cell instance culling; HLOD meshes render as `ClusterMesh`; imposters for far HLOD levels |
 | [materials-shaders](materials-shaders.md) | Masked/WPO material evaluation hooks (shader functions called from cull/raster) | Visibility buffer contents (instance, cluster, triangle IDs) and attribute fetch functions for resolve |
 | [lighting-gi](lighting-gi.md) | VSM page requests as views | Shadow-view culling + raster, fallback meshes for BLAS |
-| [character-rendering](character-rendering.md) | — | Skinning path, `SkinnedMesh`, deformed buffers, cluster pipeline for hero characters |
-| [animation](../simulation/animation.md) | Skinning matrices extracted from `Pose` | — |
-| [destruction](../simulation/destruction.md) | `DamageEvent` via ECS events | `FracturedMeshSwap` trait implementation |
-| [terrain-foliage](../world/terrain-foliage.md) | Foliage instance batches | Instanced cluster rendering and imposters for foliage |
+| [character-rendering](character-rendering.md) | Its `ClothDeformSource` implementation (positions and rebuilt normals) | Skinning path, `SkinnedMesh`, the `ClothDeformSource` trait, deformed buffers, cluster pipeline for hero characters |
+| [animation](../simulation/animation.md) | `SkinningPalette` written in extract | — |
+| [destruction](../simulation/destruction.md) | `FractureRenderSink` trait, `FractureAsset` chunk ranges, `DamageEvent` (page prefetch) | `FractureRenderSink` implementation under `client` |
+| [terrain-foliage](../world/terrain-foliage.md) | Foliage instance batches | Instanced cluster rendering; imposter baking and rendering for foliage types (terrain bakes none itself) |
 | [vfx](vfx.md) | — | Mesh-particle rendering through instanced clusters |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `geo.*` commands |
 
 **Interface requests**
 
-- **Brief §8 owned list for geometry**: add `FracturedMeshSwap` (trait defined here, used by
-  destruction), `MeshRenderer` and `SkinnedMesh` components, `GeometryRegistry`.
+- **Peer edge (README §7.1)**: geometry → destruction (this crate implements destruction's
+  `FractureRenderSink`); destruction should list geometry in Used by. Owned names here:
+  `MeshRenderer` and `SkinnedMesh` components, the `ClothDeformSource` trait and `GeometryRegistry`.
 - **Materials**: needs a `MaterialDomain`-level flag for "requires per-pixel alpha test" and
   "has WPO with max displacement", readable by geometry from a renderer-side material table
   keyed by `MaterialId` (geometry cannot depend on `mer_materials`). Resolved inside this batch:
@@ -453,7 +472,7 @@ Console baseline, 1440p internal (4K output), flagship city block benchmark (2M 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
 | Main view geometry GPU total (cull + raster both passes + HZB) | ≤ 2.5 ms | 3.5 ms | GPU timestamps, `bench_city_block` |
-| Same, competitive profile (smaller map, 1080p internal) | ≤ 1.2 ms | 1.8 ms | `bench_br_compound` |
+| Same, competitive profile (smaller map, 1080p internal) | ≤ 1.2 ms | 1.8 ms | `bench_150_compound` |
 | Instance cull, 2M instances | ≤ 0.25 ms | 0.4 ms | timestamps |
 | Triangles rasterised per frame | ≈ 1–2 per pixel (≤ 8M at 1440p) | 15M | `CullStats` |
 | Shadow views geometry GPU (all cascades/VSM pages) | ≤ 1.5 ms | 2.5 ms | timestamps |
@@ -498,8 +517,8 @@ No open-source runtime exists for virtualised geometry at 20B-source-triangle sc
 
 ### Definition of done (v1, P2)
 
-- [ ] Items 1, 3, 6–8, 11, 13 (single-pass + HZB), 16 (indirect fallback), 18, 22, 23 exist: meshlets with GPU frustum + HZB culling, no DAG/streaming yet.
-- [ ] P2 platformer renders all meshes through `GeometryFeature` into the visibility buffer.
+- [ ] Items 1, 3, 6–8, 11, 13 (single-pass + HZB), 16 (indirect fallback), 18, 22, 23 exist: meshlets with discrete LODs and GPU frustum + HZB culling, no DAG/streaming yet.
+- [ ] The P2 crane renders all meshes through `GeometryFeature` into the visibility buffer.
 - [ ] Cluster builder deterministic (same input → same bytes) across two machines.
 - [ ] Golden scenes pass; perf hard limits met on the P2 benchmark.
 
@@ -570,7 +589,9 @@ v3 (P7) adds: all targets on the flagship soak; work-graph traversal; in-house p
 
 ## Agent surface
 
-Registered under `geo.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md).
+Registered under `geo.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). `geo.mesh_info` and
+`geo.validate` need `asset.read`, the other reads need `world.read`, `geo.cook` needs
+`asset.write`, and `geo.set_threshold`, `geo.freeze_culling` and `geo.debug_view` need `world.write`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -579,7 +600,7 @@ Registered under `geo.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md).
 | `geo.validate` | `{asset \| folder}` | `[{asset, rule, severity, message}]` | None |
 | `geo.cull_stats` | `{view?, frames}` | `CullStats` mean/p99 | None |
 | `geo.residency` | — | `{pool_pages, resident, requests_pending, evictions_per_s, top_meshes}` | None |
-| `geo.set_threshold` | `{error_px?, sw_edge_px?}` | `{ok}` | Changes cvars (`render.debug` scope) |
+| `geo.set_threshold` | `{error_px?, sw_edge_px?}` | `{ok}` | Changes cvars |
 | `geo.freeze_culling` | `{enabled}` | `{ok}` | Debug |
 | `geo.debug_view` | `{mode: "clusters"\|"lod"\|"raster"\|"residency"\|"density"}` | `{ok}` | Debug view |
 
@@ -589,7 +610,7 @@ Invariants exposed (`geo.invariants`): the seven invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P3 | Meshlets, GPU frustum + HZB culling, indirect draws, compute skinning, cook builder over meshopt | P4 open world: triangle and instance counts exceed budget without LOD DAG and streaming |
+| v1 | P2–P3 | Meshlets, discrete LODs, GPU frustum + HZB culling, indirect draws, compute skinning, cook builder over meshopt | P4 open world: triangle and instance counts exceed budget without LOD DAG and streaming |
 | v2 | P4–P5 | Cluster DAG, streaming pages, persistent traversal, two-pass occlusion, SW raster, mesh shaders, imposters, masked/WPO, per-cell culling, fracture swap | Flagship density exceeds GPU budget; work graphs available |
 | v3 | P6–P7 | Work-graph traversal, in-house partitioner, displacement-mapped micro-geometry generated at runtime, neural geometry compression (learned vertex codecs) where hardware supports it, skinned DAG with full LOD range | — (10-year target) |
 

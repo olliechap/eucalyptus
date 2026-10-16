@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -42,7 +42,7 @@
 
 **Out of scope**: the rest of Neon Dirt, *Lucky Patrons*, casinos (keno, roulette, blackjack, craps, pokies), Dot's book, the pubs, 3D, networking, and any activity that is not this ring. Strings use `LocKey` from the first build.
 
-**Who makes it**: Agents generate the 2D art (the ring, the kip, the pennies, Ange, the crowd), the UI, and the sounds (the toss, the call, the PA bed). One person approves each batch before it ships: the look of the ring and whether the toss reads. There is no art department. [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) runs the jobs. The [asset pipeline](../modules/assets/asset-pipeline.md) stub loads the PNG, WAV and RON, packs the atlas and hot-reloads. The [audio engine](../modules/audio/audio-engine.md) plays the buses. The [UI runtime](../modules/gameplay/ui-runtime.md) draws the screens. Generative content (`mer_genai`) is not in this phase's ladder; it starts at P2. The files are still agent-made source, approved by a person, then cooked by the stub.
+**Who makes it**: Agents generate the 2D art (the ring, the kip, the pennies, Ange, the crowd), the UI, and the sounds (the toss, the call, the PA bed). One person approves each batch before it ships: the look of the ring and whether the toss reads. There is no art department. [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) tracks each batch as a task. The [asset pipeline](../modules/assets/asset-pipeline.md) stub loads the PNG, WAV and RON, packs the atlas and hot-reloads. The [audio engine](../modules/audio/audio-engine.md) plays the buses. The [UI runtime](../modules/gameplay/ui-runtime.md) draws the screens. Agents make the files in their own harness; the engine runs no model. The files are agent-made source, approved by a person on the task board, then cooked by the stub.
 
 ## 3. Engine modules and maturity
 
@@ -69,15 +69,14 @@
 | [Gameplay framework](../modules/gameplay/gameplay-framework.md) | S | Game mode, the pot, a saved night's take |
 | [Scripting](../modules/gameplay/scripting.md) | S | Rust hot reload of the game crate with ECS state preserved |
 | [UI runtime](../modules/gameplay/ui-runtime.md) | S | Text, buttons, simple layout, controller navigation |
-| [Editor shell](../modules/editor/editor-shell.md) | S | Launcher, output log, entity inspector, cvar panel, AI assistant panel, PIE |
+| [Editor shell](../modules/editor/editor-shell.md) | S | Launcher, output log, entity inspector, cvar panel, agent integration (Run and Launch open the user's harness in a terminal; the studio calls no model), PIE |
 | [Collaboration](../modules/editor/collaboration.md) | S | Git integration for change review |
-| [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | v1 | Task intake, planner, implementer/reviewer/tester roles, sandboxes, approval gates |
-| [Engine MCP](../modules/ai-tooling/engine-mcp.md) | v1 | Headless sessions, `ecs.*`, `render.capture_frame`, `input.replay`, metrics |
-| [Knowledge index](../modules/ai-tooling/knowledge-index.md) | v1 | Specs + symbol index, context packs per crate |
+| [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | v1 | Task board, plans, approval gates, git-worktree workspaces, provenance |
+| [Engine MCP](../modules/ai-tooling/engine-mcp.md) | v1 | Headless sessions, `ecs.*`, `render.capture_frame`, `input.replay`, metrics; module catalogue, spec and symbol search (`mer_knowledge`) |
 | [Verification](../modules/ai-tooling/verification.md) | v1 | Unit/property test harness, perf gates, golden frames, replay-based gameplay tests |
 | [Build system](../modules/build-ops/build-system.md) | v1 | Workspace, `xtask`, CI, `cargo-deny`, layer checks |
 | [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | S | Desktop archives with signed binaries |
-| [Telemetry and live ops](../modules/build-ops/telemetry-liveops.md) | S | Local crash reports with symbols |
+| [Telemetry and live ops](../modules/build-ops/telemetry-liveops.md) | S | Reads the local crash report diagnostics writes, with symbols; no upload |
 
 ## Engine call surface
 
@@ -95,20 +94,20 @@ Modules not listed are not needed in P1.
 
 | Milestone | Deliverables | Done when |
 |---|---|---|
-| M1 Skeleton | Workspace, `xtask`, CI, layer checks; kernel, memory, math, ECS v1 (wrapped), platform window, `wgpu` clear-screen; agent loop wired (planner, sandbox, gates) | A planner-generated task ("draw a coin that follows the pointer") is implemented, gated and merged by agents |
+| M1 Skeleton | Workspace, `xtask`, CI, layer checks; kernel, memory, math, ECS v1 (wrapped), platform window, `wgpu` clear-screen; agent loop wired (task board, worktree, gates) | A task planned by a harness agent ("draw a coin that follows the pointer") is implemented, gated and merged by agents |
 | M2 Playable ring | Sprite renderer, input actions, the toss, audio, the open ring playable; replay recording | A recorded replay of the open ring reproduces bit-identically in CI |
 | M3 Three rings | Spinning, the Sunday high ring, the double-header, the bar, menus, settings, local spinner-and-punter, hot reload | A scripted bot and a human can play all three rings; budget gates green |
-| M4 Editor and tools | Editor shell S (inspector, log, cvars, AI panel, PIE), golden-frame tests, crash reports | A designer tweaks stake values live and asks the AI panel to add a cvar for the no-spin, which ships through the gates |
+| M4 Editor and tools | Editor shell S (inspector, log, cvars, agent Run and Launch, PIE), golden-frame tests, crash reports | A designer tweaks stake values live, files a task to add a cvar for the no-spin and presses Run; the harness agent's change ships through the gates |
 | M5 Ship | Packaged builds for three OSs | Exit criteria (§7) met |
 
 ## 5. How developers and AI agents build it
 
 **People**: an engine architect (owns APIs and protected areas), a designer (owns the feel of the toss), and one approver for the pictures and the sound. Agents make the art, the UI and the audio. The approver accepts or rejects a batch. Nobody is staffed to draw the ring by hand.
 
-**Agents**
+**Agents** (sessions in each developer's own harness, working tasks from the board; the engine runs none of them)
 
 - *Planner* turns this doc into milestone task graphs.
-- *Implementers* each own one crate per task, working from the crate's context pack.
+- *Implementers* each own one crate per task, working from the crate's spec and its dependencies' APIs.
 - *Tester* writes property tests and replay tests for heads, tails, odds and the no-spin.
 - *Reviewer* checks diffs against specs and the invariants listed in each module doc.
 - *Perf agent* watches budget dashboards and files regressions.
@@ -118,7 +117,7 @@ Modules not listed are not needed in P1.
 1. Foundation crates (kernel, memory, math, ECS, reflection, diagnostics, platform).
 2. Output (RHI, renderer S, materials S, post S, audio).
 3. Game (`games/two-up/`: the three rings, the kip, the pot, UI).
-4. Tooling (agent loop, MCP, knowledge index, verification, build, editor shell S).
+4. Tooling (task board, MCP, verification, build, editor shell S).
 
 **Example agent-sized tasks**
 
@@ -126,7 +125,7 @@ Modules not listed are not needed in P1.
 - "Add the no-spin rule as data plus one system; write a replay test that a wobbly toss throws again and pays nobody."
 - "Expose `render.capture_frame` through [engine MCP](../modules/ai-tooling/engine-mcp.md) with a golden test on the open ring."
 
-**Process rules for P1**: humans write no engine code unless an agent is stuck for more than three attempts on a task; every such case becomes a knowledge-index note so agents do better next time.
+**Process rules for P1**: humans write no engine code unless an agent is stuck for more than three attempts on a task; every such case becomes a note in the crate's spec so agents do better next time.
 
 ## 6. Performance targets
 
@@ -145,17 +144,17 @@ Modules not listed are not needed in P1.
 
 - [ ] The ring shipped to players (closed or public) on three desktop OSs.
 - [ ] All targets in §6 met; P1 module budgets green for 10 nightly runs.
-- [ ] Crash-free sessions ≥ 99.5% across the release audience.
+- [ ] Crash-free sessions ≥ 99.5% across closed playtests that return their local reports.
 - [ ] ECS, kernel, platform, RHI, input, audio and reflection at v1 per their Definitions of done.
 - [ ] ≥ 80% of merged changes produced end to end by agents; every human code edit logged with a reason.
-- [ ] A ring-rule tweak can go from the editor's AI panel to a shipped patch with no human code edits.
+- [ ] A ring-rule tweak can go from a task filed in the studio, run by a harness through Run, to a shipped patch with no human code edits.
 - [ ] Replays of all three rings run in CI for all later phases.
 
 ## 8. Risks
 
 | Risk | Mitigation |
 |---|---|
-| Agent loop immature; agents thrash on foundational crates | Start with the most specified crates (ECS, math); keep tasks small; build the knowledge index from day one |
+| Agent loop immature; agents thrash on foundational crates | Start with the most specified crates (ECS, math); keep tasks small; keep engine MCP spec search working from day one |
 | Over-engineering the stub modules | Stubs implement only what the ring needs, behind the final public API from the module docs |
 | Wrapped ECS leaks third-party types | `xtask check-deps` forbids imports outside `mer_ecs` (see [ECS](../modules/core/ecs.md) risks) |
 | Latency targets hard to measure | Build the latency measurement rig in M2, not at the end |

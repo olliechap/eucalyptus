@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,16 +15,16 @@
 | Group | editor |
 | Layer | L6 Tooling |
 | Crate(s) | `mer_collab` (editor client: operations, presence, locks, changelists, conflict UI), `mer_collab_server` (session sequencer service), `mer_collab_vcs` (`VcsProvider` backends) |
-| Depends on | [editor-shell](editor-shell.md), [asset-database](../assets/asset-database.md), [reflection](../core/reflection.md); also [graph-tools](graph-tools.md) (`GraphDiff`/`merge3`), [transport](../networking/transport.md) (QUIC channels), [engine-mcp](../ai-tooling/engine-mcp.md) (agent permissions) |
-| Used by | Every editor user and agent; [agent-orchestration](../ai-tooling/agent-orchestration.md) (agents as participants, workspace branches); [world-editor](world-editor.md) (presence, cell locks); [build-system](../build-ops/build-system.md) (CI on changelists) |
-| Phase first needed | P2 (v1: Git + LFS, changelists, locks), v2 real-time multi-user by P5, v3 by P7 |
+| Depends on | [editor-shell](editor-shell.md), [asset-database](../assets/asset-database.md), [reflection](../core/reflection.md); also [graph-tools](graph-tools.md) (`GraphDiff`/`merge3`), [transport](../networking/transport.md) (QUIC channels), [verification](../ai-tooling/verification.md) (pre-submit gates), `mer_agent_surface` (`Permission`, `AuditEntry`; L0, README §7.1 rule 6; the `collab.*` tools register with [engine-mcp](../ai-tooling/engine-mcp.md) through it) |
+| Used by | Every editor user and agent; [agent-orchestration](../ai-tooling/agent-orchestration.md) (agents as participants, workspace branches); [world-editor](world-editor.md) (presence, cell locks); [build-system](../build-ops/build-system.md) (CI on the changes this crate opens, through the forge webhook; no crate edge) |
+| Phase first needed | P1 (stub: Git status for change review), v1 by P2 (Git + LFS, changelists, locks), v2 real-time multi-user by P5, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
 **Done.** `git status --porcelain` parsing, in-memory file locks, and review notes.
 
-**Still to do.** Git LFS transfer and multi-user presence.
+**Still to do.** The `VcsProvider` trait and its Git + LFS backend (diff, log, hard locks, sync, submit, branches, changes), changelists with pre-submit validation, the review panels and the agent surface. Live sessions (sequencer, presence, claims) are v2.
 
 ## Purpose and scope
 
@@ -50,7 +50,7 @@ There are two complementary modes:
 - Presence: who is here, what they have selected, where their camera is, what they are editing.
 - Locking: soft locks (advisory, live) and hard locks (VCS-level exclusive checkout for binaries and cells).
 - `VcsProvider` trait with Git + LFS and Perforce-class backends; status, diff, history, branch, shelve, submit.
-- Changelists: grouping changes, descriptions, links to tasks, validation before submit, in-editor review.
+- Changelists: grouping changes, descriptions, links to tasks, validation before submit, in-editor review. An agent's changelist is approved when a person marks its task done; the task board is the one approval record.
 - Branch-aware asset database views (what an asset looks like on another branch).
 - Conflict detection and resolution UI (property, graph, actor file, binary).
 - Agents as participants: identity, scoped permissions, rate limits, region/asset claims, visible activity.
@@ -60,7 +60,7 @@ There are two complementary modes:
 - Undo/redo, transactions and diff review widget: [editor-shell](editor-shell.md).
 - Graph structural diff and merge algorithms: [graph-tools](graph-tools.md) (`GraphDiff`, `merge3`).
 - Asset identity, metadata and provenance records: [asset-database](../assets/asset-database.md).
-- Agent planning, sandboxes and approval policy: [agent-orchestration](../ai-tooling/agent-orchestration.md).
+- Agent planning, workspaces and approval policy: [agent-orchestration](../ai-tooling/agent-orchestration.md).
 - CI pipelines and merge gates: [build-system](../build-ops/build-system.md) and [verification](../ai-tooling/verification.md).
 - Game-runtime networking: [networking](../networking/replication.md); collaboration uses [transport](../networking/transport.md) only as a channel.
 
@@ -76,10 +76,10 @@ There are two complementary modes:
 8. **`VcsProvider` trait and backends**: Git + LFS (via an in-process Git library) and a Perforce-class backend; operations: status, diff, log, branch/switch, shelve/unshelve, sync, submit, lock/unlock, blame; large-binary aware (partial clone/sparse checkout, LFS batch transfers).
 9. **Changelists (`Changelist`)**: named groups of changed files with description, task link, author(s), validation status and review state; default "session" changelist per live session; agents' work arrives as separate changelists.
 10. **Pre-submit validation**: runs asset validation rules, cooks touched assets, runs the quick [verification](../ai-tooling/verification.md) gate set locally or remotely, and blocks submit on failures (with override only for allowed roles).
-11. **In-editor review**: open a changelist (local, shelved or remote PR) in the shell's diff review component; comment on entities, properties, graph nodes and code lines; approve/request changes; visible in the content browser and outliner as badges.
+11. **In-editor review**: open a changelist (local, shelved or remote PR) in the shell's diff review component; comment on entities, properties, graph nodes and code lines; request changes; approving an agent's changelist is marking its linked task done; visible in the content browser and outliner as badges.
 12. **Branch-aware asset views**: compare an asset or cell between branches/revisions in the viewport (side-by-side or swipe), "what changed in this district since last week".
 13. **Conflict resolution UI**: for sync/merge conflicts, per-type resolvers: property table (ours/theirs/base per field), graph three-way (from graph-tools), actor-file merge (per entity), binary (pick one, or open both in external tool), text (CRDT or line merge).
-14. **Agent participants**: identity from [agent-orchestration](../ai-tooling/agent-orchestration.md) (`AgentRun`), permission scopes per session (which documents, regions, asset types), rate limits on operations per second, region/asset *claims* that stop two agents editing the same area, and a visible activity feed.
+14. **Agent participants**: identity from the task's harness run (an opaque run ID from [agent-orchestration](../ai-tooling/agent-orchestration.md)), permission scopes per session (which documents, regions, asset types), rate limits on operations per second, region/asset *claims* that stop two agents editing the same area, and a visible activity feed.
 15. **Activity feed and notifications**: who changed what, mentions in review comments, "your locked asset was requested", agent run completions.
 16. **Offline and reconnect**: queue operations while disconnected, rebase on reconnect, warn on conflicts; work without a session (VCS-only) at all times.
 17. **Agent surface**: `collab.*` tools for presence, locks, changelists, VCS status/diff, review comments and conflict resolution.
@@ -188,8 +188,8 @@ Presence for agents shows their task title and progress, and the region they hav
   approval (see Open-source starting points).
 - **Changelist flow**: edits mark files modified in the asset database (state: `modified`,
   `locked by`, `out of date`). The changelist panel groups them; "Validate" runs pre-submit gates;
-  "Submit" writes via the provider. For Git, submit creates a commit on a branch and optionally
-  opens a PR through the forge integration in [build-system](../build-ops/build-system.md).
+  "Submit" writes via the provider. For Git, submit creates a commit on a branch and can open a
+  PR with `open_change`. CI starts from the forge's webhook ([build-system](../build-ops/build-system.md)).
 
 ### Changelist and review panel
 
@@ -208,9 +208,9 @@ Presence for agents shows their task title and progress, and the region they hav
 
 ### Agents as participants
 
-- An agent joins as a headless editor client with identity `{ParticipantKind::Agent, agent_run, role, model}`.
+- An agent joins as a headless editor client with identity `{ParticipantKind::Agent, run, harness}`.
 - Its permission scopes come from its task (via [agent-orchestration](../ai-tooling/agent-orchestration.md)
-  and [engine-mcp](../ai-tooling/engine-mcp.md) `Scope`s): allowed documents, asset types,
+  and [engine-mcp](../ai-tooling/engine-mcp.md) `Permission`s): allowed documents, asset types,
   regions, maximum ops per second (default 200), maximum files per changelist (default 2,000).
 - Agents must hold a **claim** for the region or assets they edit; the sequencer rejects ops
   outside the claim. This is what lets 50 agents dress 50 districts in parallel.
@@ -241,8 +241,8 @@ pub struct Participant {
     pub kind: ParticipantKind,
     pub display_name: String,
     pub colour: [u8; 3],
-    pub agent_run: Option<AgentRunId>,     // Some for agents
-    pub scopes: Vec<Scope>,                // from engine-mcp
+    pub agent_run: Option<String>,         // opaque run ID from agent-orchestration; Some for agents
+    pub permissions: Vec<Permission>,      // from engine-mcp (mer_agent_surface)
 }
 
 // ---------- Sessions ----------
@@ -342,6 +342,15 @@ pub trait VcsProvider: Send + Sync {
     fn submit(&self, cl: &Changelist) -> Result<VcsRevision, VcsError>;
     fn branches(&self) -> Result<Vec<String>, VcsError>;
     fn switch(&self, branch: &str) -> Result<(), VcsError>;
+    // Forge calls requested by agent-orchestration (branches, PRs, merge queue).
+    fn create_branch(&self, name: &str, from: VcsRevision) -> Result<(), VcsError>;
+    fn push(&self, branch: &str) -> Result<(), VcsError>;
+    fn open_change(&self, branch: &str, title: &str, body: &str, trailers: &[(String, String)]) -> Result<ChangeRef, VcsError>;
+    fn enqueue_merge(&self, change: &ChangeRef) -> Result<(), VcsError>;
+    fn merge_status(&self, change: &ChangeRef) -> Result<MergeStatus, VcsError>;
+    fn revert(&self, commit: VcsRevision) -> Result<VcsRevision, VcsError>;
+    /// Webhook-style forge events (queue results, review state) since a cursor.
+    fn events(&self, since: EventCursor) -> Result<(Vec<ForgeEvent>, EventCursor), VcsError>;
 }
 
 #[derive(Clone, Debug, Reflect)]
@@ -350,10 +359,10 @@ pub struct Changelist {
     pub description: String,
     pub files: Vec<PathBuf>,
     pub authors: Vec<ParticipantId>,
-    pub task: Option<TaskId>,
-    pub provenance: Vec<ChangeProvenance>,
+    pub task: Option<String>,              // opaque task ID from agent-orchestration
+    pub trailers: Vec<(String, String)>,   // Meridian-* provenance trailers, as data
     pub validation: ValidationState,       // NotRun, Running, Passed, Failed(Vec<Finding>)
-    pub review: ReviewState,               // Draft, InReview, Approved { by }, ChangesRequested
+    pub review: ReviewState,               // Draft, InReview, Approved { by } (the linked task marked done), ChangesRequested
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -364,8 +373,8 @@ pub enum CollabError {
     OutsideClaim(ParticipantId),
     #[error("rate limit exceeded for participant {0:?}")]
     RateLimited(ParticipantId),
-    #[error("permission scope {0:?} required")]
-    Permission(Scope),
+    #[error("permission {0:?} required")]
+    Permission(Permission),
     #[error(transparent)]
     Vcs(#[from] VcsError),
 }
@@ -381,8 +390,8 @@ pub enum CollabError {
   snapshot manifests `snap-<seq>.ron` listing `{path, ContentHash}`; retained 30 days after the
   session's changelists are submitted.
 - **Changelist metadata**: `.meridian/changelists/<id>.ron` locally; mirrored into commit
-  trailers (Git: `Meridian-Task:`, `Meridian-Agent-Run:`, `Meridian-Approver:`) or depot
-  changelist fields.
+  trailers (Git: `Meridian-Task:`, `Meridian-Run:`, `Meridian-Approved-By:` and the other
+  [agent-orchestration](../ai-tooling/agent-orchestration.md) trailers) or depot changelist fields.
 - **Review comments**: anchored to `{path, entity_guid?, field_path?, node_id?, line?}`; stored in the
   forge (Git PR comments) or the depot review tool through the provider, with a local cache.
 - **Lock policy file** `Config/CollabPolicy.ron`: hard-lock file patterns (`*.mtex`, `*.mmesh`,
@@ -396,24 +405,25 @@ pub enum CollabError {
 | Module | Collaboration consumes | Collaboration provides |
 |---|---|---|
 | [editor-shell](editor-shell.md) | `Transaction`, `TransactionManager::apply_remote`, `Selection`, diff review component, `Panel` | `CollabSession`, `Operation` stream, `Presence`, changelist and review panels, `ParticipantKind` for authorship |
-| [world-editor](world-editor.md) | Cell/actor file layout, `EntityGuid` | Presence for viewports/minimap/outliner, cell locks and claims |
+| [world-editor](world-editor.md) | Cell/actor file layout (entities keyed by ecs `EntityGuid`) | Presence for viewports/minimap/outliner, cell locks and claims |
 | [graph-tools](graph-tools.md) | `GraphDiff`, `merge3` | Graph conflict resolution entry point |
-| [asset-database](../assets/asset-database.md) | `AssetId`, `ContentHash`, `AssetRecord` (source-control state), `Provenance`, `ValidationRule` | VCS state updates (modified, locked, out of date), branch-aware lookups |
+| [asset-database](../assets/asset-database.md) | `AssetId`, `ContentHash`, `AssetRecord` (source-control state), `Provenance`, `ValidationRule` | `VcsStateFeed` implementation (modified, locked, out of date), branch-aware lookups |
 | [reflection](../core/reflection.md) | `Patch`, field paths, `TypeRegistry` schema hash, collab attributes | — |
 | [transport](../networking/transport.md) | QUIC `Connection`, `Channel` | — |
-| [engine-mcp](../ai-tooling/engine-mcp.md) | `Scope`/`Permission`, `AuditEntry` | `collab.*` tools |
-| [agent-orchestration](../ai-tooling/agent-orchestration.md) | `AgentRun`, `Workspace`, `ChangeProvenance`, `ApprovalGate` | Agents as participants, claims, agent changelists for review |
-| [build-system](../build-ops/build-system.md) | CI pipeline trigger, forge integration | Changelists/PRs with Meridian trailers |
+| `mer_agent_surface` ([engine-mcp](../ai-tooling/engine-mcp.md)) | `Permission`, `AuditEntry`, `AgentSurface` | `collab.*` tools, registered with the engine MCP server |
+| [agent-orchestration](../ai-tooling/agent-orchestration.md) | Run and task IDs and provenance trailers, as data (orchestration depends on this crate, so no edge back) | `VcsProvider` (branches, push, changes, merge queue, revert, events), agents as participants, claims, agent changelists for review |
+| [build-system](../build-ops/build-system.md) | — | Changes on the forge with Meridian trailers. CI starts from the forge webhook, so there is no crate edge |
 | [verification](../ai-tooling/verification.md) | Quick pre-submit `Gate` set, `Finding` | Validation state on changelists |
 
 **Interface requests**
 
 - [reflection](../core/reflection.md): stable `FieldPath` addressing for `Patch` targets and a
   field attribute `collab = "text" | "list" | "lww"` (default `lww`).
-- [world-partition](../world/world-partition.md): stable `EntityGuid` (same request as
+- [ecs](../core/ecs.md): stable `EntityGuid(u64)`, which ecs defines and
+  [world-partition](../world/world-partition.md) persists (same request as
   [world-editor](world-editor.md)).
-- [agent-orchestration](../ai-tooling/agent-orchestration.md): `AgentRun` must carry the region/asset
-  claims it requests so the sequencer can enforce them.
+- [agent-orchestration](../ai-tooling/agent-orchestration.md): a task must carry the region/asset
+  claims its run requests so the sequencer can enforce them.
 
 ## Performance budgets
 
@@ -527,7 +537,7 @@ The Perforce (or any proprietary) backend, the libgit2 linking exception, and an
 
 ## Agent surface
 
-Registered under `collab.` with [engine-mcp](../ai-tooling/engine-mcp.md). Joining a session and submitting a changelist need `collab.write`. Reads need `collab.read`.
+Registered under `collab.` with [engine-mcp](../ai-tooling/engine-mcp.md). `collab.status` needs `asset.read` and `collab.lock` needs `asset.write`. `collab.join` needs `editor.drive` bound to that session; `collab.presence` and `collab.ops` need `world.read` on it. `collab.submit` writes outside the workspace asset store, so it is `External`, which the engine server refuses in v1 (engine-mcp invariant 8); a person submits from the studio, and agents land work with `agents.submit`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -538,7 +548,7 @@ Registered under `collab.` with [engine-mcp](../ai-tooling/engine-mcp.md). Joini
 | `collab.presence` | — | `[Presence]` | None |
 | `collab.ops` | `{since}` | `[Operation]` | None |
 
-Invariants exposed as `collab.invariants`: the five items above.
+Invariants exposed as `surface.invariants {namespace: "collab"}`: the five items above.
 
 ## Evolution path
 

@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -33,7 +33,7 @@ vocabulary every other module uses: named **actions** ("Jump", "Fire", "Look", "
 typed values, grouped into **contexts** ("OnFoot", "InVehicle", "Menu") that can be pushed and
 popped. Its second job is just as important: every input that affects simulation is packed into a
 timestamped, network-serialisable `InputFrame` per tick, which is what client prediction sends to
-the server, what replays store, and what bots inject. Warzone-class responsiveness starts here:
+the server, what tests and repro recordings store, and what bots inject. Competitive responsiveness starts here:
 inputs are sampled as late as possible, carry sub-tick timestamps, and the camera look path is
 late-latched just before render extraction.
 
@@ -48,8 +48,8 @@ late-latched just before render extraction.
 - Aim assist framework: the `AimAssist` trait, slowdown/magnetism pipeline, auditable output.
 - Gyro aiming (including flick stick), mouse raw input at high polling rates, gamepad curves.
 - Haptics and adaptive-trigger effect authoring and playback (output through platform `HapticsCommand`).
-- Accessibility remapping: hold-to-toggle, one-handed presets, repeat-press-to-hold, merged "copilot" devices, timing leniency.
-- Input recording and replay (`InputRecorder`) for tests, bots, repro bundles and kill-cams.
+- Accessibility remapping: hold-to-toggle, one-handed presets, repeat-press-to-hold, merged "copilot" devices, timing leniency (v1, by P5).
+- Input recording and replay (`InputRecorder`) for tests, bots and repro bundles.
 
 **Out of scope (owned elsewhere)**
 
@@ -59,6 +59,7 @@ late-latched just before render extraction.
 - Target selection data for aim assist (who is aimable, rewound positions): implemented by [gameplay-framework](gameplay-framework.md) behind the `AimAssist` trait.
 - UI focus navigation and button-glyph rendering: [ui-runtime](ui-runtime.md) (consumes actions and device-kind events).
 - Server-side validation of impossible inputs: [anti-cheat](../networking/anti-cheat.md).
+- Player-facing replays and kill-cams: [replication](../networking/replication.md) records them (`ReplayLog`) and [gameplay-framework](gameplay-framework.md) views them.
 - Text entry and IME composition: [platform](../core/platform.md) delivers text events; [ui-runtime](ui-runtime.md) consumes them directly.
 
 ## What to build
@@ -78,7 +79,7 @@ late-latched just before render extraction.
 13. **Gyro**: calibration (stationary bias, auto-recalibration), local/player/world space conversion, flick stick, ratcheting button, gyro-only-when-aiming toggle; sensitivity in real-world units (in-game degrees per real degree).
 14. **Haptics and adaptive triggers**: `HapticEffect` assets (rumble envelopes, trigger resistance/vibration profiles), playback API with priorities and per-player intensity scaling, mapped to platform `HapticsCommand`.
 15. **Accessibility layer**: hold-to-toggle per action, repeated-press-as-hold, copilot (merge two devices into one player), timing leniency multiplier for `Hold`/`Combo`, stick-swap, all exposed in the binding profile.
-16. **`InputRecorder`**: record `InputFrame` streams (and optionally raw events) with tick numbers and seed; replay into a world headlessly; diff two recordings; used by [verification](../ai-tooling/verification.md) bots and kill-cam/replay features.
+16. **`InputRecorder`**: record `InputFrame` streams (and optionally raw events) with tick numbers and seed; replay into a world headlessly; diff two recordings; used by [verification](../ai-tooling/verification.md) bots, tests and repro bundles. It is not the player-facing replay format.
 17. **Bot injection**: `InputSource` trait so bots, scripts and agents can produce `InputFrame`s in place of devices (same path into simulation).
 18. **Diagnostics**: input latency markers (raw event time → tick consumption → late-latch → present) via the kernel's latency hooks; debug overlay of action states and stick traces.
 19. **Editor panels and assets**: input-context editor (bindings table, live test pane), binding conflict viewer, haptic effect editor with live preview on a connected controller.
@@ -225,7 +226,7 @@ original run. Raw-event recording is optional and used to test the mapper itself
 
 ## Public API sketch
 
-Signatures only. Canonical names from the brief: `InputAction`, `InputContext`, `ActionState`,
+Signatures only. Canonical names: `InputAction`, `InputContext`, `ActionState`,
 `InputFrame`, `AimAssist`, `InputRecorder`.
 
 ```rust
@@ -493,8 +494,8 @@ fn fire_weapon(mut actions: Actions<ShooterActions>, q: Query<(&PlayerSlotRef, &
 | [gameplay-framework](gameplay-framework.md) | `AimAssist` implementation; context push/pop commands | `Actions<A>`, `InputFrame`, input buffer, `SubTick` for shot timing |
 | [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | `InputBitWriter`/`InputBitReader` adapters over `BitWriter`/`BitReader` | `InputFrame` and `InputSchema` (schema hash for handshake); netcode owns `InputHistory` and redundancy |
 | [anti-cheat](../networking/anti-cheat.md) | — | `InputFrame` fields for validation (view-rate limits, `AimAssistDelta`, device kind, edge counts) |
-| [ui-runtime](ui-runtime.md) | Menu context pushes | Action states for focus navigation, `DeviceKindChanged` for glyph switching, rebinding API for settings screens |
-| [player settings](player-settings.md) | `Rebinder`, `BindingProfile`, `required` | Look scale from cm/360, DPI and FOV. The menu does not sample devices |
+| [ui-runtime](ui-runtime.md) | Menu context pushes | Action states for focus navigation, `DeviceKindChanged` for glyph switching, `BindingProfile` (read-only) for glyphs |
+| [player settings](player-settings.md) | — (no crate edge upward; settings writes the saved look and dead-zone numbers into input's cvars and `BindingProfile`) | Rebinding API for settings screens (`Rebinder`), `BindingProfile`, `required` on `InputAction`, `look_scale_from_cm` (cm/360, DPI and FOV to a look scale). The menu does not sample devices |
 | [scripting](scripting.md), [narrative-cinematics](narrative-cinematics.md) | — | `Actions<A>` through generated `ScriptApi` bindings; context push for cinematics ("SkipCinematic") |
 | [verification](../ai-tooling/verification.md) | — | `InputRecorder`, `InputSource` for `PlaytestBot` injection |
 | [editor-shell](../editor/editor-shell.md) | Editor viewport context | Context editor and haptics editor panels (implemented in editor crates using the agent surface) |
@@ -558,17 +559,19 @@ The crate stays small (estimated 6–9k lines at v2), which is well within agent
 ### Definition of done (v1, P1)
 
 - [ ] Items 1–11, 16, 17 and 20 of "What to build" implemented behind the API above.
-- [ ] P1 arcade game uses only `Actions<A>` and contexts; no direct use of `RawInputEvent` in game code.
+- [ ] *Two-Up* (P1) uses only `Actions<A>` and contexts; no direct use of `RawInputEvent` in game code.
 - [ ] Keyboard, mouse and two gamepad families mapped with default presets; rebinding persists.
 - [ ] `InputRecorder` replays a 10-minute P1 session bit-identically (state hash match).
 - [ ] All hard-limit budgets met; latency markers visible in the debug overlay.
 - [ ] Agent surface registered and contract-tested.
 
-v2 (P3) adds: wire codec on transport bit-packers, sub-tick shot timing used by netcode, aim assist
-framework with server audit, gyro and flick stick, haptics/adaptive triggers, accessibility layer,
-split-screen device manager, all target budgets.
-v3 (P6) adds: 150-player server decode budget, aim-assist audit at scale with anti-cheat, latency
-rig gates in CI, ML-assisted per-player dead-zone/curve calibration (opt-in).
+v1 at P3 adds: wire codec on transport bit-packers, sub-tick shot timing used by netcode, aim assist
+framework with server audit, gyro and flick stick, haptics/adaptive triggers. v1 at P5 adds the
+accessibility layer (item 15).
+v2 (P6) adds: competitive tuning, split-screen device manager, 150-participant server decode budget,
+aim-assist audit at scale with anti-cheat, latency rig gates in CI, all target budgets.
+v3 (P7) adds: ML-assisted per-player dead-zone/curve calibration (opt-in; on-device inference only
+through `mer_inference`, if a person approves it, and never in competitive modes).
 
 ## Testing and acceptance criteria
 
@@ -603,7 +606,7 @@ rig gates in CI, ML-assisted per-player dead-zone/curve calibration (opt-in).
 9. **(P3) Transport codec adapters and netcode handshake schema hash**, coordinated with the netcode task owner.
 10. **(P3) Aim assist pipeline and audit hooks**; separate task for gameplay's `AimAssist` implementation.
 11. **(P3) Gyro, flick stick, haptics, adaptive triggers**, one task each.
-12. **(P3) Accessibility layer**.
+12. **(P5) Accessibility layer** (v1; P5 launch needs it).
 13. **Editor panels** (editor crates, via agent surface data).
 
 ### Context to give agents
@@ -642,7 +645,8 @@ rig gates in CI, ML-assisted per-player dead-zone/curve calibration (opt-in).
 ## Agent surface
 
 Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `input.`. Commands that
-inject input require the `input.inject` scope; all are audited.
+inject input or change contexts, bindings or recordings require `world.write`; `input.record_stop`
+saves a `.mrec` asset and also needs `asset.write`. All are audited.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -660,14 +664,14 @@ inject input require the `input.inject` scope; all are audited.
 | `input.schema` | — | `InputSchema` JSON + hash | None |
 | `input.aim_assist_trace` | `{world, player, ticks}` | Per-tick target, slowdown, rotation, delta | None |
 
-Invariants exposed (`input.invariants`): the eight invariants from "Implementing with AI".
+Invariants exposed (`surface.invariants {namespace: "input"}`): the eight invariants from "Implementing with AI".
 
 ## Evolution path
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P1–P5 | In-house mapper, contexts, triggers, rebinding, `InputFrame` with prototype codec, recorder, agent surface | P3 networking starts (need transport codec, sub-tick shot timing) |
-| v2 | P6 | Transport-backed codec, sub-tick timing in hit registration, aim assist with server audit, gyro, haptics, accessibility, split-screen, late latch everywhere | 150-player decode budget or aim-assist audit cost exceeds server budget in P6 tests |
+| v1 | P1–P5 | P1: in-house mapper, contexts, triggers, rebinding, `InputFrame` with prototype codec, recorder, agent surface. P2: gamepad contexts. P3: transport-backed codec, sub-tick timing in hit registration, aim assist with server audit, gyro, haptics. P4: vehicle and emu controls. P5: the accessibility layer | P6 competitive tuning: 150-participant decode budget or aim-assist audit cost exceeds the server budget |
+| v2 | P6 | Competitive tuning, split-screen, late latch everywhere, audit at 150 participants | Audit at scale needs detection models, or the latency rig shows a regression |
 | v3 | P7 | Server batch decode (SIMD), audit at scale with [anti-cheat](../networking/anti-cheat.md) detection models, latency rig in CI, adaptive per-player calibration, predictive input (model-based display of likely next input for cloud streaming) | — (10-year target) |
 
 10-year notes: cloud streaming and very high refresh displays (500 Hz+) make the late-latch path

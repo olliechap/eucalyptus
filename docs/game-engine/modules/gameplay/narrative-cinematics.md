@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,16 +15,16 @@
 | Group | gameplay |
 | Layer | L4 Gameplay |
 | Crate(s) | `mer_narrative` (runtime, cook behind `tools`, graph data); no dependency on `mer_audio` (mixer) or `mer_script` |
-| Depends on | [gameplay-framework](gameplay-framework.md), [animation](../simulation/animation.md), [audio-engine](../audio/audio-engine.md) (`mer_audio_types` only: `SoundEventId`), [ui-runtime](ui-runtime.md), [behavior](../game-ai/behavior.md); downward extras allowed by the layer rule: [world-partition](../world/world-partition.md), [population](../game-ai/population.md), [time-weather](../world/time-weather.md) |
+| Depends on | [gameplay-framework](gameplay-framework.md), [animation](../simulation/animation.md), [audio-engine](../audio/audio-engine.md) (`mer_audio_types` only: `SoundEventId`), [ui-runtime](ui-runtime.md), [behavior](../game-ai/behavior.md); downward extras allowed by the layer rule: core/*, [asset-database](../assets/asset-database.md), [input](input.md) (`SkipCinematic` context), [world-partition](../world/world-partition.md), [population](../game-ai/population.md), [time-weather](../world/time-weather.md), [replication](../networking/replication.md) (`#[replicated]` on the journal) |
 | Used by | [graph-tools](../editor/graph-tools.md) (quest and dialogue adapters), [verification](../ai-tooling/verification.md) (mission-runner bots via the agent surface), game crates |
-| Phase first needed | P2 (stub triggers); v2 at P5; seasonal events at P6; v3 at P7 |
+| Phase first needed | P2 (stub: one camera beat); the apron beat at P3; race and challenge definitions at P4; v2 at P5; the weekly Swing Sheet board and the Count Night pager at P6; v3 at P7 |
 | Status | Design |
 
 ## Implementation status
 
 **Done.** A timed camera beat with a look-at point.
 
-**Still to do.** Dialogue, missions, and authored shots.
+**Still to do.** Triggers, missions and the journal, dialogue, the sequencer with authored shots, and the agent surface.
 
 ## Purpose and scope
 
@@ -41,21 +41,23 @@ presents them through UI, audio and animation, and records outcomes into the sav
 - Sequencer: a timeline of cameras, animation, audio and gameplay events (`Sequence`, `Track`).
 - Cinematic cameras and streaming sources so a shot does not pop.
 - In-game phone and messages as authored data, delivered by quest state.
-- LLM-assisted dynamic dialogue inside authored slots, with a fallback line and a safety filter.
+- LLM-assisted dynamic dialogue inside authored slots, with a fallback line, through behavior's gated intent layer and its shared safety filter.
 - Deterministic mission playback for tests and replays.
 
 **Out of scope (owned elsewhere)**
 
 - Widget trees, subtitle layout, choice widgets and the phone screen: [ui-runtime](ui-runtime.md). This crate pushes `SubtitleLine`s and choice requests.
 - Voice playback, music mixing and phoneme extraction: [audio-engine](../audio/audio-engine.md). This crate posts `SoundEventId`s and reads cooked viseme timings.
-- Facial pose, blendshapes and the animation graph: [animation](../simulation/animation.md).
-- Ambient NPC brains, perception and the on-device model host: [behavior](../game-ai/behavior.md) (`NpcIntentModel`). Narrative calls that trait; it does not host a model.
+- Facial pose, blendshapes, the lipsync driver and the animation graph: [animation](../simulation/animation.md). Animation samples the viseme clip; narrative only starts it.
+- Visual effects: no [vfx](../rendering/vfx.md) edge. A sequence that needs an effect uses a gameplay-event track, and gameplay emits `SpawnVfx`.
+- Replay camera and race replays: [gameplay-framework](gameplay-framework.md)'s replay viewer over [replication](../networking/replication.md)'s `ReplayLog`.
+- Ambient NPC brains, perception, the on-device model host and the intent safety filter: [behavior](../game-ai/behavior.md). Narrative submits `IntentRequest`s through behavior's one gated API, `IntentGate::submit` and `poll` (budget gate, model, `IntentSafetyFilter`), and does not host a model.
 - Living-city density: [population](../game-ai/population.md). Missions push `PopulationOverride`s.
 - Which cells are loaded: [world-partition](../world/world-partition.md) (`DataLayer`, `StreamingSource`).
-- World persistence format: [gameplay-framework](gameplay-framework.md) (`SaveGame`). Mission state is a reflected component included in the save.
+- World persistence format: [gameplay-framework](gameplay-framework.md) (`SaveGame`). This crate implements gameplay's `SaveParticipant`, which saves `MissionJournal` as a versioned blob.
 - Graph canvas, diff and merge UI: [graph-tools](../editor/graph-tools.md). Adapters live in the editor crate so this L4 crate does not depend on L6.
 - Untrusted script execution: [scripting](scripting.md). Scripted quest leaves are a `QuestHook` trait registered at startup (no crate edge).
-- Dialogue *drafting*: [generative-content](../ai-tooling/generative-content.md). This crate plays reviewed assets.
+- Dialogue *drafting*: a harness outside the engine writes draft files; [asset-pipeline](../assets/asset-pipeline.md) imports them with `Origin::Generated`, and review happens on the task board ([agent-orchestration](../ai-tooling/agent-orchestration.md)). This crate plays reviewed assets.
 
 ## What to build
 
@@ -67,11 +69,11 @@ presents them through UI, audio and animation, and records outcomes into the sav
 6. **`DialogueGraph` and `DialogueLine`**: nodes are lines, choices, conditions, events and dynamic slots. A line carries speaker, `LocKey`, `SoundEventId`, viseme asset, subtitle timing and a priority.
 7. **Barks**: short lines chosen by a utility score (recent events, cooldowns, distance, mission phase). They never change quest state.
 8. **Conditions**: a closed set of predicates (quest state, blackboard keys, clock, weather, tags, item counts). New predicates are registered, not string-eval'd.
-9. **Lipsync hook**: each voiced line references cooked phoneme timings from the audio cook. Narrative samples the active viseme and writes a `VisemeFrame` component for animation to consume.
+9. **Lipsync hook**: each voiced line references a cooked `VisemeClip` (phoneme timings from the audio cook). When the line starts, narrative inserts animation's `LipsyncLine` (the clip and the line's start time) on the speaker; animation's lipsync driver samples it, writes `VisemeFrame` and maps visemes to face weights. Narrative defines no viseme type, so animation (L3) never reads a narrative type.
 10. **`Sequence` and `Track`**: a cinematic timeline. Built-in tracks: camera, animation (graph state + phase), audio (`SoundEventId`, `MusicState` request by id), subtitles, gameplay events, time-dilation, letterbox. Games add tracks via the `Track` trait.
 11. **`CinematicCamera`**: spline or keyframed camera with cuts, blends and a `StreamingSource` (cinematic motion model) so the shot's cells are resident before the cut.
 12. **Phone and messages**: threads, participants, delivery conditions, reply choices. Data only; [ui-runtime](ui-runtime.md) draws the phone.
-13. **Dynamic dialogue slot**: an authored node with a persona id, allowed intent enum, banned topics, max characters and a fallback `DialogueLine`. Inference goes through `NpcIntentModel`. Output that fails the filter or the deadline plays the fallback.
+13. **Dynamic dialogue slot**: an authored node with a persona id, allowed intent enum, banned topics, max characters and a fallback `DialogueLine`. The slot becomes an `IntentRequest` (with `max_chars` and `banned_topics`) and goes through `IntentGate::submit` and `poll`: budget gate, model, `IntentSafetyFilter`. Output that fails the filter or the deadline plays the fallback.
 14. **Presentation bridge**: systems that turn the active line into a `SubtitleLine`, a choice list and a phone-screen model. No widgets in this crate.
 15. **Scene overrides**: while a sequence or mission beat runs, push `PopulationOverride`s and `DataLayer` states, and set the cinematic streaming source. Pop them when the beat ends, including on skip and on failure.
 16. **Skip and pause**: skip moves the journal to the next checkpoint and fast-forwards latent tracks; pause freezes sequence time without freezing the simulation tick unless the mission asked for a full pause via gameplay.
@@ -105,11 +107,11 @@ flowchart LR
   JN --> DLG
   DLG -->|SubtitleLine, choices| UI[mer_ui]
   DLG -->|SoundEventId| AU[mer_audio_types]
-  DLG -->|VisemeFrame| AN[mer_animation]
-  DLG -->|NpcIntentModel, async| BR[mer_behavior]
+  DLG -->|LipsyncLine: VisemeClip + start time| AN[mer_animation]
+  DLG -->|IntentGate::submit, async| BEH[mer_behavior]
   SEQ -->|CinematicCamera + StreamingSource| WP[mer_world]
   SEQ -->|PopulationOverride| POP[mer_population]
-  JN -->|reflected component| SAVE[SaveGame]
+  JN -->|SaveParticipant blob| SAVE[SaveGame]
 ```
 
 One `MissionJournal` resource (or per-player component in co-op) is the source of truth.
@@ -136,11 +138,12 @@ inside a node is a weighted draw from lines whose conditions pass, with per-line
 (`Rng` stream `narrative.bark`, split from the mission seed). Barks lose to foreground lines.
 Choices block the runner until the player picks or the timer expires (default choice is authored).
 
-Dynamic slots are not on the tick. The runner posts an `NpcIntentModel::infer` request with the
-persona, the allowed intent enum, the last player utterance `LocKey` or text, and a 300 ms
-deadline (P5 exit bar). On success the safety filter runs (banned-topic list, max length, intent
-must be in the allowed set). Failure, timeout or filter reject plays the fallback line and
-increments `narrative.dynamic.fallback`. The chosen line id is written into the journal.
+Dynamic slots are not on the tick. The runner submits an `IntentRequest` to behavior's gated
+intent layer with the persona, the allowed intent enum, the last player utterance `LocKey` or
+text, the slot's `max_chars` and `banned_topics`, and a 300 ms deadline (P5 exit bar). Behavior's
+budget gate and `IntentSafetyFilter` run there (banned topics, max length, intent in the allowed
+set); narrative keeps no second filter. Failure, timeout or filter reject plays the fallback line
+and increments `narrative.dynamic.fallback`. The chosen line id is written into the journal.
 
 ### Sequencer
 
@@ -160,7 +163,7 @@ time in order, once. It does not re-simulate the intervening simulation.
 |---|---|
 | Fixed tick | Drain events, evaluate dirty quest nodes, advance sequence tick, choose barks, push overrides, write journal |
 | Async jobs | Dynamic-slot inference, string-table prefetch for the next line, cell prefetch via the cinematic `StreamingSource` |
-| Frame | Sample camera splines, emit `SubtitleLine` for the current line, update `VisemeFrame` from the phoneme table |
+| Frame | Sample camera splines, emit `SubtitleLine` for the current line, start the line's viseme clip on the speaker's animation |
 
 Hot path: the dirty queue and the active track list. No allocation after the mission is loaded;
 journals and queues come from a pool sized for 40 active missions and 8 concurrent speakers.
@@ -169,21 +172,22 @@ journals and queues come from a pool sized for 40 active missions and 8 concurre
 
 The server evaluates the graph. Clients receive journal deltas through replication hints on
 `MissionJournal` (replication owns the channel). A late joiner gets the journal and the current
-sequence tick; sequences do not rewind for them. P6 seasonal events are extra mission assets
-mounted on a `DataLayer`, not a second runtime.
+sequence tick; sequences do not rewind for them. P6 live content (the weekly Swing Sheet board,
+the Count Night pager) is extra mission assets mounted on a `DataLayer`, not a second runtime.
 
 ## Public API sketch
 
-Signatures only. Canonical names from the brief: `Mission`, `Objective`, `QuestGraph`,
+Signatures only. Canonical names: `Mission`, `Objective`, `QuestGraph`,
 `DialogueLine`, `DialogueGraph`, `Sequence`, `Track`, `CinematicCamera`.
 
 ```rust
+use mer_animation::{LipsyncLine, VisemeClip}; // animation owns the viseme types and driver
 use mer_asset_db::{AssetId, AssetRef};
 use mer_audio_types::SoundEventId;
+use mer_behavior::{IntentGate, IntentRequest};
 use mer_ecs::{Component, Entity, Event, Resource};
 use mer_math::{Spline, WorldPos};
-use mer_reflect::Reflect;
-use mer_ui::LocKey; // see interface request: prefer mer_reflect's LocKey once it exists
+use mer_reflect::{LocKey, Reflect}; // LocKey lives in reflection; ui-runtime owns the string tables
 use mer_world::{DataLayerId, StreamingSource};
 
 pub type MissionId = AssetId;
@@ -253,15 +257,14 @@ impl DialogueRunner {
     pub fn active_line(&self) -> Option<&DialogueLine>;
 }
 
-/// Sampled each frame for the animation facial driver. Not a bone pose.
-#[derive(Component, Clone, Copy, Reflect)]
-pub struct VisemeFrame { pub viseme: u8, pub weight: f32 }
-
-/// Dynamic slots call `NpcIntentModel::infer` (behavior). The slot's allowed intents, persona
-/// and deadline become an `IntentRequest`. Narrative does not host a model.
+/// A dynamic slot becomes an `IntentRequest` (persona, allowed intents, deadline, `max_chars`,
+/// `banned_topics`) submitted with `IntentGate::submit` and read back with `poll`. Narrative
+/// does not host a model.
 pub struct DynamicSlot {
     pub persona: AssetRef<PersonaAsset>,
     pub allowed_intents: Vec<IntentId>,
+    pub max_chars: u16,
+    pub banned_topics: Vec<TopicId>,
     pub fallback: DialogueLine,
     pub deadline_ms: u32, // 300 at P5
 }
@@ -315,7 +318,7 @@ pub struct NarrativePlugin;
 - **Sequence source (`.mseq`, RON)** and cooked `.mseqb`: track list, spline knots (`WorldPos` + quat + fov + time), cut keys, checkpoint marks. Camera knots use `f64` world positions.
 - **Phone (`.mphone`, RON)**: threads and messages with `deliver_when` predicates.
 - **Viseme clip**: owned by the audio cook (`[(t_ms u16, viseme_id u8)]`), referenced here. Narrative does not re-encode it.
-- **Journal in `SaveGame`**: reflected `MissionJournal` blob, schema version, migration via `mer_reflect`.
+- **Journal in `SaveGame`**: reflected `MissionJournal` blob written through gameplay's `SaveParticipant`, schema version, migration via `mer_reflect`.
 - **Replication**: `MissionJournal` and the active `DialogueLine` id are replicated components. Line *text* for dynamic slots replicates as the filtered string plus the fallback id, never the model prompt.
 - **CVars owned**: `narrative.skip_enabled` (true), `narrative.bark_cooldown_s` (8), `narrative.dynamic.enabled` (true in P5+), `narrative.dynamic.deadline_ms` (300), `narrative.subtitle_lead_s` (0.05), `narrative.debug.journal` (false).
 
@@ -323,27 +326,25 @@ pub struct NarrativePlugin;
 
 | Module | Narrative consumes | Narrative provides |
 |---|---|---|
-| [gameplay-framework](gameplay-framework.md) | `Pawn`, `Inventory`, `Item`, tags, `Attribute`, `SaveGame` inclusion of reflected state | `Mission`, `Objective`, `MissionJournal`, quest effects that gameplay applies (`GiveItem` is a request event, not a direct inventory write) |
-| [ui-runtime](ui-runtime.md) | `SubtitleLine`, `LocKey`, choice and phone widgets | Active line, choice list, phone thread model, objective text |
+| [gameplay-framework](gameplay-framework.md) | `Pawn`, `Inventory`, `Item`, tags, `Attribute`, gameplay events, `SaveParticipant`, authority-only `Inventories::give` | A `SaveParticipant` that saves `MissionJournal` as a versioned blob; `GiveItem` effects applied through `Inventories::give`, not a direct inventory write |
+| [input](input.md) | `ContextStack` push for the `SkipCinematic` context | — |
+| [ui-runtime](ui-runtime.md) | `SubtitleLine`, choice and phone widgets (`LocKey` itself comes from reflection) | Active line, choice list, phone thread model, objective text |
 | [audio-engine](../audio/audio-engine.md) | `SoundEventId` (`mer_audio_types`); viseme timings from the dialogue cook | Event ids and `MusicState` ids for the client audio bridge. No mixer calls on the server |
-| [animation](../simulation/animation.md) | `AnimGraph` parameter writes on sequence tracks (by id) | `VisemeFrame` component |
-| [behavior](../game-ai/behavior.md) | `NpcIntentModel`, `IntentRequest`, `IntentResponse`, `Blackboard` reads for conditions | Dynamic-slot requests; barks do not write the blackboard |
+| [animation](../simulation/animation.md) | `AnimGraph` parameter writes on sequence tracks (by id); the lipsync driver, started with a `LipsyncLine` (the line's `VisemeClip` and start time) | — (animation samples the visemes) |
+| [behavior](../game-ai/behavior.md) | `IntentGate::submit` and `poll` (budget gate, model, `IntentSafetyFilter`), `IntentRequest` with `max_chars` and `banned_topics`, `IntentResponse`, `Blackboard` reads for conditions | Dynamic-slot requests; accepted free text plays only through the dynamic-slot path (subtitled, flagged as generated); barks do not write the blackboard |
 | [world-partition](../world/world-partition.md) | `DataLayer` / `set_layer_state`, `StreamingSource`, `is_region_ready` | Cinematic `StreamingSource`, mission layer id |
 | [population](../game-ai/population.md) | `PopulationOverrides`, `PopulationOverride`, `TrafficController::force_phase` | Overrides for the active beat, popped on end, skip and fail |
 | [time-weather](../world/time-weather.md) | `WorldClock`, `WeatherState` for predicates | — |
-| [replication](../networking/replication.md) | Replicated component path (hints on the journal) | `MissionJournal` as reflected state. No crate edge upward |
+| [replication](../networking/replication.md) | `#[replicated]` from `mer_replication_macros` on the journal (a downward edge) | `MissionJournal` and the active line id as replicated state |
 | [graph-tools](../editor/graph-tools.md) | — | `QuestGraph` and `DialogueGraph` data. The `GraphModel` adapter lives in the editor crate |
 | [scripting](scripting.md) | `QuestHook` registered at startup (trait object). No crate edge | Hook points: `on_objective`, `on_effect` |
-| [verification](../ai-tooling/verification.md) | Mission-runner bot driver | Journal hashes, beat ids, failure reasons |
+| [verification](../ai-tooling/verification.md) | — (the mission-runner drives this crate through the agent surface; no crate edge upward) | Journal hashes, beat ids, failure reasons |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `narrative.*` commands |
 
 **Interface requests**
 
-- **animation**: a documented consumer of `VisemeFrame` (blendshape weights from a viseme id). Animation owns the facial driver; this crate only publishes the frame. No new animation type is defined here.
-- **ui-runtime / reflection**: `LocKey` should be the `mer_reflect` newtype the UI doc already requested, so quest assets do not need `mer_ui` to *store* keys. Until that lands, `mer_narrative` depends on `mer_ui` for `LocKey` (peer edge the spec allows).
-- **behavior**: `IntentResponse.line` is an unfiltered `String`. Narrative applies its own filter and length cap. Request: the intent layer accept an optional `max_chars` and a banned-topic id list so both ambient NPCs and mission slots share one filter implementation. Until then, narrative filters after the fact and falls back on reject.
-- **gameplay-framework**: quest item grants are `Events<QuestItemRequest>` handled by gameplay, because `mer_narrative` must not mutate `Inventory` internals. If gameplay would rather expose `Inventory::try_give`, that is an interface request on `Inventory`.
-
+- **animation**: answered by `LipsyncLine` (a `VisemeClip` and a line start time, inserted on the speaker). Animation owns `VisemeFrame`, the driver and the viseme-to-weight map; this crate defines no viseme type.
+- **behavior**: answered by `IntentGate::submit` and `poll` (one gated call taking an `IntentRequest`, result read at a tick boundary). `max_chars` and `banned_topics` on `IntentRequest` have landed.
 ## Performance budgets
 
 P5 is the first phase with a full story. Costs are per frame or per tick on the console baseline, one local player, 40 missions resident as cooked graphs (only the active journal is hot).
@@ -372,14 +373,14 @@ Dynamic inference is off the simulation critical path. If the deadline is missed
 | Yarn Spinner (MIT) | latest | Reference | Line/choice/command script shape | Separate VM, weak cook-time checks | Same: study the authoring model. Runtime stays `QuestGraph` / `DialogueGraph` |
 | `petgraph` (MIT / Apache-2.0) | latest stable | 0 | Cook-time graph checks (cycles, reachability) | Not a runtime | Keep for cook validation only |
 | `serde` + RON (MIT / Apache-2.0) | latest stable | 0 | Source graphs | None significant | Keep. Cooked form is our binary |
-| On-device model runtime | — | — | Not here | — | Hosted by [behavior](../game-ai/behavior.md) `NpcIntentModel`. This crate must not link a second runtime |
+| On-device model runtime | — | — | Not here | — | Hosted by [behavior](../game-ai/behavior.md) through `mer_inference`, behind `IntentGate`. This crate must not link a second runtime |
 
 Nothing on crates.io is a mission runtime for a 40-mission streaming game with save, replication and a sequencer. The runtime is in-house from v1.
 
 ## Everything needed to be fully operational
 
 - **Authoring**: quest and dialogue adapters in [graph-tools](../editor/graph-tools.md); sequence editor can start as a table (time, track, key) before a full timeline UI.
-- **Content**: P5 ships 40 story missions, 60 side activities, English VO, subtitle tables for 10 languages. Each dynamic slot has a fallback line.
+- **Content**: P5 ships every Main, with the activities and street events that land with their chapters, English VO, subtitle tables for 10 languages. Each dynamic slot has a fallback line.
 - **Audio**: dialogue banks cooked with viseme timings; music state ids agreed with audio.
 - **World**: each mission names a `DataLayer` and a streaming radius for its cinematic shots. `is_region_ready` is true before a cut that enters a new interior.
 - **Population**: override profiles for clear, freeze and staged traffic (`force_phase`) per set-piece.
@@ -390,8 +391,9 @@ Nothing on crates.io is a mission runtime for a 40-mission streaming game with s
 
 ### Definition of done
 
-- [ ] P2: trigger volumes and a single "on enter, set flag" mission run in the platformer.
-- [ ] P5: all 19 "What to build" items exist. 40 missions and 60 side activities complete under the mission-runner for 10 consecutive nights.
+- [ ] P2 (stub): the camera beat at the top of tier three, before the jump, plays from data.
+- [ ] P3 (stub): the apron beat that ends *Spanner*, where Conti names Troy, plays from data.
+- [ ] P5: all 19 "What to build" items exist. Every Main completes under the mission-runner for 10 consecutive nights.
 - [ ] Every dynamic slot has a fallback. The 100k-line set has zero filter escapes.
 - [ ] Journal round-trips through `SaveGame` and restores a checkpoint, including data-layer state.
 - [ ] A cinematic plays with no hitch over 2× frame budget when prefetch succeeded; a failed prefetch blocks the cut instead of popping.
@@ -424,7 +426,7 @@ Nothing on crates.io is a mission runtime for a 40-mission streaming game with s
 4. **Dialogue runner**: lines, choices, barks, subtitles via `SubtitleLine`. Gate: integration mission.
 5. **Sequencer and camera**: spline sample, skip, `StreamingSource`. Gate: `bench_sequence` and a hitch test with prefetch.
 6. **Population and data-layer overrides**. Gate: overrides pop on skip and fail.
-7. **Dynamic slots** on `NpcIntentModel`, filter, fallback, journalled line id. Gate: safety set.
+7. **Dynamic slots** through behavior's gated intent layer, fallback, journalled line id. Gate: safety set.
 8. **Replication hints** on the journal (with the replication owner). Gate: late-join test.
 9. **Agent surface and mission-runner**. Gate: contract tests and one full sample mission.
 10. **Graph adapters** in the editor crate (separate task; do not add an L6 dependency here).
@@ -468,7 +470,7 @@ Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `narrative
 | `narrative.choose` | `{world, choice}` | `{line_id}` | Records the choice |
 | `narrative.skip` | `{world}` | `{checkpoint}` | Skip-to-checkpoint |
 | `narrative.force_beat` | `{world, node}` | `{ok}` | Latches a node (dev builds only) |
-| `narrative.dynamic_test` | `{slot, utterance}` | `{line_or_fallback, verdict, latency_ms}` | Dev only; calls `NpcIntentModel` |
+| `narrative.dynamic_test` | `{slot, utterance}` | `{line_or_fallback, verdict, latency_ms}` | Dev only; goes through behavior's gated intent layer with a local backend |
 
 Invariants exposed to agents: the seven invariants above.
 
@@ -476,17 +478,17 @@ Invariants exposed to agents: the seven invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P4 | Trigger volumes, flag missions, one-shot sequences, objective text. No dynamic lines | P5 needs branching missions, VO and cinematics |
-| v2 | P5–P6 | Full graphs, dialogue, sequencer, phone, checkpoints, dynamic slots, 10-language subtitles, seasonal missions as extra assets | P7 needs multi-protagonist journals, crowd scenes that stay inside the population budget, and sequences that stream across a 200 km² world without a prefetch stall |
-| v3 | P7 | Per-character journals, interruption and resume of cinematics, mission packs mounted on a persistent world, recorded performances that replay without the model | — |
+| S | P2–P4 | P2: the camera beat before the jump. P3: the apron beat that ends *Spanner*. P4: race and challenge definitions (the replay camera is gameplay-framework's). No dynamic lines | P5 needs branching missions, VO and cinematics |
+| v2 | P5–P6 | Full graphs, dialogue, sequencer, cinematic cameras, phone and pager messages, checkpoints, dynamic slots, 10-language subtitles; P6 the weekly Swing Sheet board and the Count Night pager as extra assets delivered live | P7 needs per-player journals in one persistent session, crowd scenes that stay inside the population budget, and sequences that stream across a 200 km² world without a prefetch stall |
+| v3 | P7 | Per-player journals (P7 has one protagonist), interruption and resume of cinematics, mission packs mounted on a persistent world, recorded performances that replay without the model | — |
 
 ## Risks and open questions
 
 - **Dynamic lines versus authored tone.** Mitigation: fallback line, allowed intents, human sign-off on the filter, journal stores the line id not a new model call on replay.
 - **Cinematic hitches when prefetch is late.** Mitigation: a cut waits on `is_region_ready` up to 2 s, then fades rather than popping. The soak treats a pop as a failure.
 - **Co-op choice conflicts.** Mitigation: server journal wins; the choosing player is the mission owner. Open question: shared votes. Not in v2.
-- **`QuestHook` versus scripting.** A local trait object avoids an L4 peer edge the spec does not list. Proposed: keep it that way unless a game cannot express a beat as an effect. Mentioned in the reply.
-- **Viseme consumer.** Until animation documents a reader of `VisemeFrame`, facial performance is a stub. Interface request above.
+- **`QuestHook` versus scripting.** A local trait object avoids an L4 peer edge the spec does not list. Proposed: keep it that way unless a game cannot express a beat as an effect.
+- **Lipsync entry point.** Until animation names the call that starts a viseme clip, facial performance is a stub. Interface request above.
 - **Seasonal content on a live game (P6).** Same runtime, new assets, remote-config feature flag from telemetry. No second quest VM.
 
 ## Design decisions

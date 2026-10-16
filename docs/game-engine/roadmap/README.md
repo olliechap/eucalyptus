@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -62,11 +62,11 @@ with the session scale P6 already proved.
 
 | Phase | Inherits | Adds | Proves |
 |---|---|---|---|
-| P1 | Nothing | Kernel, ECS, platform, basic 2D-capable RHI and renderer path, input, audio, editor-shell skeleton, the full agent loop (orchestration, MCP, knowledge, verification, build) | Agents can build, test and ship *Two-Up* end to end on Meridian |
+| P1 | Nothing | Kernel, ECS, platform, basic 2D-capable RHI and renderer path, input, audio, editor-shell skeleton, the full agent loop (task board, MCP, verification, build) | Agents can build, test and ship *Two-Up* end to end on Meridian |
 | P2 | P1 engine and agent loop | Asset pipeline and database, 3D renderer, materials, physics, animation, UI runtime, gameplay framework v1, editor shell v1 and world editor v1, graph tools v1 | Designers can build the Skeleton Row crane in the editor; content flows source → cooked → hot reload |
-| P3 | P2 3D stack | Transport, replication, prediction and lag compensation, weapons in the gameplay framework, basic anti-cheat, online services v1, playtest bots, telemetry v1 | *Spanner* on the Night Shift deck, with 16 clients at 60 Hz under realistic latency and loss |
-| P4 | P3 net stack (two-player race sessions) | World partition, IO streaming at speed, terrain and foliage, procedural generation v1, time and weather, vehicles, the emu mount, environment rendering, lighting GI v1, navigation v1, light haul-road traffic | The Zone frame streamed at the 300 km/h gate without hitches, with the Derby course dressed |
-| P5 | P4 open world | City build-out, population (pedestrians, traffic, Redline), behaviour v2, narrative and cinematics, character rendering, destruction, GI v2, generative content in production, collaboration at team scale | Single-player Aus Vegas, tier A, at the living-city budgets |
+| P3 | P2 3D stack | Transport, replication, prediction and lag compensation, weapons in the gameplay framework, basic anti-cheat, online services v1, navigation v1 and playtest bots, telemetry v1 | *Spanner* on the Night Shift deck, with 16 clients at 60 Hz under realistic latency and loss |
+| P4 | P3 net stack (two-player race sessions) | World partition, IO streaming at speed, terrain and foliage, procedural generation v1, time and weather, vehicles, the emu mount, environment rendering, lighting GI v1, the navigation lane graph, light haul-road traffic | The Zone frame streamed at the 300 km/h gate without hitches, with the Derby course dressed |
+| P5 | P4 open world | City build-out, population (pedestrians, traffic, Redline), behaviour v2, narrative and cinematics, character rendering, destruction, GI v2, agent-made content in production, collaboration at team scale | Single-player Aus Vegas, tier A, at the living-city budgets |
 | P6 | P3 netcode, P4 world, P5 city | 150-participant replication with interest management, 128 Hz for sessions of 48 or fewer, full anti-cheat, online services at fleet scale, live ops, packaging and patching, telemetry-driven tuning | Races and Count Night with a second player, and a 150-participant soak of the same city, operated live |
 | P7 | Everything | Everything at v3: server meshing and persistence for this city, full AI-native production pipeline, platform certification | Aus Vegas Online, the same city, at the main doc's v3 budgets |
 
@@ -107,7 +107,7 @@ the concrete features behind every cell.
 | [Diagnostics](../modules/core/diagnostics.md) | **v1** | ↑ GPU profiling | ↑ net metrics | v2 | ↑ | ↑ | v3 |
 | [Asset pipeline](../modules/assets/asset-pipeline.md) | S loose files | **v1** | ↑ | v2 cook farm, DDC | ↑ | ↑ | v3 |
 | [IO and streaming](../modules/assets/io-streaming.md) | S sync loads | **v1** async | ↑ packages | v2 deadline streaming | ↑ | ↑ | v3 |
-| [Asset database](../modules/assets/asset-database.md) | S | **v1** | ↑ | ↑ | v2 provenance at scale | ↑ | v3 |
+| [Asset database](../modules/assets/asset-database.md) | S | **v1** generated-asset provenance | ↑ | ↑ generated props, foliage | v2 provenance at scale | ↑ | v3 |
 
 ### World and rendering
 
@@ -116,7 +116,7 @@ the concrete features behind every cell.
 | [World partition](../modules/world/world-partition.md) | — | — | — | **v1** | v2 interiors, data layers | ↑ server interest grid | v3 |
 | [Terrain and foliage](../modules/world/terrain-foliage.md) | — | — | — | **v1** | ↑ | v2 Zone frame | v3 |
 | [Procedural generation](../modules/world/procedural-generation.md) | — | — | — | **v1** terrain, roads | v2 city, buildings | ↑ | v3 |
-| [Time and weather](../modules/world/time-weather.md) | — | — | — | **v1** | ↑ | ↑ networked | v3 |
+| [Time and weather](../modules/world/time-weather.md) | — | S wind field | (unchanged) | **v1** | ↑ | ↑ networked | v3 |
 | [RHI](../modules/rendering/rhi.md) | **v1** `wgpu` | ↑ | ↑ low-latency present | v2 native backends, bindless | ↑ ray tracing | ↑ | v3 consoles |
 | [Renderer](../modules/rendering/renderer.md) | S 2D passes | **v1** render graph | ↑ | v2 GPU scene, virtual texturing | ↑ | ↑ | v3 |
 | [Geometry](../modules/rendering/geometry.md) | — | **v1** instancing, culling | ↑ | v2 virtualised geometry | ↑ | ↑ | v3 |
@@ -124,7 +124,7 @@ the concrete features behind every cell.
 | [Character rendering](../modules/rendering/character-rendering.md) | — | S Troy | **v1** the deck's cast | ↑ | v2 skin, hair, crowds | ↑ 150-participant LOD | v3 |
 | [Lighting and GI](../modules/rendering/lighting-gi.md) | — | **v1** direct + shadows + screen-space GI | ↑ | ↑ real-time GI, virtual shadow maps | v2 RT GI, night city | ↑ | v3 |
 | [Environment rendering](../modules/rendering/environment.md) | — | S sky | ↑ | **v1** atmosphere, clouds, dust | v2 the Drink, rain | ↑ | v3 |
-| [Post and upscaling](../modules/rendering/post-upscaling.md) | S CRT effect | **v1** TAA, tonemap | ↑ competitive mode | v2 upscalers, dynamic resolution | ↑ | ↑ | v3 |
+| [Post and upscaling](../modules/rendering/post-upscaling.md) | S simple glow | **v1** TAA, tonemap | ↑ competitive mode | v2 upscalers, dynamic resolution | ↑ | ↑ | v3 |
 | [VFX](../modules/rendering/vfx.md) | S 2D particles | **v1** | ↑ impacts, tracers | ↑ dust, spray | v2 explosions, fire | ↑ | v3 |
 
 ### Simulation, audio and game AI
@@ -145,11 +145,11 @@ the concrete features behind every cell.
 | Module | P1 | P2 | P3 | P4 | P5 | P6 | P7 |
 |---|---|---|---|---|---|---|---|
 | [Input](../modules/gameplay/input.md) | **v1** | ↑ contexts, gamepad | ↑ timestamped `InputFrame`, aim assist | ↑ vehicle controls | ↑ | v2 competitive tuning | v3 |
-| [Gameplay framework](../modules/gameplay/gameplay-framework.md) | S the pot | **v1** climb and jump | ↑ the spanner, predicted hits | ↑ mount, race rules | v2 inventory, saves, interaction | ↑ race sessions, Count Night | v3 |
+| [Gameplay framework](../modules/gameplay/gameplay-framework.md) | S the pot | **v1** climb and jump | ↑ the spanner, predicted hits | ↑ mount, race rules, replays, photo mode | v2 inventory, saves, interaction | ↑ race sessions, Count Night | v3 |
 | [Scripting](../modules/gameplay/scripting.md) | S Rust hot reload | **v1** visual scripting | ↑ | ↑ | v2 WASM sandbox | ↑ | v3 mods |
 | [UI runtime](../modules/gameplay/ui-runtime.md) | S text, the pot | **v1** menus, HUD | ↑ mission HUD | ↑ the fringe map | v2 localisation, accessibility | ↑ | v3 |
 | [Player settings](../modules/gameplay/player-settings.md) | — | **v1** display, presets, controls | ↑ locks, look units, roam | ↑ distance, foliage | ↑ accessibility, HDR, console | ↑ voice, telemetry | v3 |
-| [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | — | S the jump beat | — | ↑ race definitions | **v2** missions, dialogue, sequencer | ↑ weekly Swing Sheet, Count Night | v3 |
+| [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | — | S the jump beat | ↑ the apron beat | ↑ race definitions | **v2** missions, dialogue, sequencer | ↑ weekly Swing Sheet, Count Night | v3 |
 | [Transport](../modules/networking/transport.md) | — | — | **v1** | ↑ | ↑ | v2 | v3 |
 | [Replication](../modules/networking/replication.md) | — | — | **v1** | ↑ cells | ↑ | v2 interest management at 150p | v3 server meshing |
 | [Prediction and lag compensation](../modules/networking/prediction-lag-compensation.md) | — | — | **v1** | ↑ vehicles | ↑ | v2 128 Hz | v3 |
@@ -160,18 +160,16 @@ the concrete features behind every cell.
 
 | Module | P1 | P2 | P3 | P4 | P5 | P6 | P7 |
 |---|---|---|---|---|---|---|---|
-| [Editor shell](../modules/editor/editor-shell.md) | S launcher, log, inspector, AI panel | **v1** | ↑ multi-client PIE | ↑ | v2 retained UI | ↑ | v3 |
+| [Editor shell](../modules/editor/editor-shell.md) | S launcher, log, inspector, agent Run and Launch | **v1** | ↑ multi-client PIE | ↑ | v2 retained UI | ↑ | v3 |
 | [World editor](../modules/editor/world-editor.md) | — | **v1** | ↑ | v2 partition-aware, terrain tools | ↑ city tools | ↑ | v3 |
 | [Graph tools](../modules/editor/graph-tools.md) | — | **v1** | ↑ | ↑ procgen graphs | v2 | ↑ | v3 |
 | [Collaboration](../modules/editor/collaboration.md) | S Git | **v1** VCS, locks | ↑ | ↑ one file per actor | v2 real-time multi-user | ↑ | v3 |
-| [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | **v1** | ↑ content agents | ↑ | v2 | ↑ | ↑ live-ops agents | v3 |
-| [Engine MCP](../modules/ai-tooling/engine-mcp.md) | **v1** | ↑ editor automation | ↑ multi-world | v2 | ↑ | ↑ | v3 |
-| [Knowledge index](../modules/ai-tooling/knowledge-index.md) | **v1** | ↑ | ↑ | v2 | ↑ | ↑ | v3 |
-| [Generative content](../modules/ai-tooling/generative-content.md) | — | S placeholders | ↑ | **v1** props, foliage | v2 production | ↑ | v3 |
+| [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | **v1** task board | ↑ content tasks | ↑ | v2 | ↑ | ↑ live-ops tasks | v3 |
+| [Engine MCP](../modules/ai-tooling/engine-mcp.md) | **v1** module catalogue, spec search | ↑ editor automation | ↑ multi-world | v2 | ↑ | ↑ | v3 |
 | [Verification](../modules/ai-tooling/verification.md) | **v1** | ↑ golden images | ↑ bots, net soak | v2 streaming gates | ↑ | ↑ 150-player soak | v3 |
 | [Build system](../modules/build-ops/build-system.md) | **v1** | ↑ | ↑ | v2 distributed builds | ↑ | ↑ | v3 |
 | [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | S desktop zip | **v1** PC store | ↑ server images | ↑ patching | ↑ consoles | v2 live patches, DLC | v3 |
-| [Telemetry and live ops](../modules/build-ops/telemetry-liveops.md) | S local crash reports | ↑ | **v1** | ↑ | ↑ | v2 live ops | v3 |
+| [Telemetry and live ops](../modules/build-ops/telemetry-liveops.md) | S reads local crash reports | ↑ | **v1** uploads | ↑ | ↑ | v2 live ops | v3 |
 
 ## 5. Gates between phases
 
@@ -187,7 +185,7 @@ wherever possible; the rest are human sign-offs.
 3. **Quality gate**: zero open crash bugs; crash-free session rate at or above the phase target;
    all module test suites green; fuzzers clean for the phase's last 7 nights.
 4. **API gate**: public APIs of modules touched in the phase match their specs; spec freshness
-   check (`mer_knowledge`) reports no stale sections; deprecated APIs have migration notes.
+   check (verification's `DocFreshness` gate) reports no stale sections; deprecated APIs have migration notes.
 5. **Agent-loop gate**: the share of merged changes produced end to end by agents, and the
    human-review rate, are measured and reported; every gate failure in the phase has a
    regression test.
@@ -214,9 +212,9 @@ The same working model applies to all phases; each phase doc adds specifics.
 1. **Spec first.** Before a phase starts, update the relevant module docs' "What to build" for the
    features the phase needs, and write the slice notes in `games/<phase-slug>/DESIGN.md`. The
    wiki wins where this roadmap and the wiki disagree about Aus Vegas.
-2. **Plan.** The planner agent ([agent orchestration](../modules/ai-tooling/agent-orchestration.md))
-   decomposes the phase into milestones and agent-sized tasks, each linked to spec sections and
-   acceptance tests. Humans approve the plan.
+2. **Plan.** An agent in a developer's harness splits the phase into milestones and agent-sized
+   tasks on the [agent orchestration](../modules/ai-tooling/agent-orchestration.md) task board,
+   each linked to spec sections and acceptance tests. Humans approve the plan.
 3. **Build engine and game together.** Engine tasks and slice tasks run in parallel; game code
    lives in `games/<phase-slug>/` as plugin crates and never forks engine crates. P5 and P7 share
    the Aus Vegas city data; P7 does not fork a second map.
@@ -249,7 +247,7 @@ The same working model applies to all phases; each phase doc adds specifics.
 | Bootstrap crates block later scale | Rewrites mid-phase | Every crate wrapped behind Meridian APIs; Tier-change triggers defined in module docs; v2 scheduled a phase before it is needed |
 | Scope creep inside a slice | Phases slip, engine work starves | Each slice is scoped by the module features it must prove and by the wiki pages it cites; anything else waits |
 | The open city is too much content for P5 | Launch slips | Tier A is the exit bar; tier B and C are listed in §9 and are not required to ship P5 |
-| Content production cost at P5–P7 | Districts unaffordable to dress | Procedural build-out plus generative content from P4; P6 and P7 reuse the P5 city |
+| Content production cost at P5–P7 | Districts unaffordable to dress | Procedural build-out plus agent-made content from P4; P6 and P7 reuse the P5 city |
 | Netcode surprises at 150 participants | P6 slip | P3 builds the netcode stack on the Night Shift deck; P4 keeps a two-player race alive; bot soaks with 150 clients from mid-P5 |
 | Platform/console access | P5–P7 slip | Platform abstraction from P1; console backend work starts in P4 under NDA |
 

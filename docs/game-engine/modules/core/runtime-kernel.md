@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,8 +15,8 @@
 | Group | core |
 | Layer | L0 Foundation |
 | Crate(s) | `mer_kernel`, `mer_kernel_macros` (`#[plugin]`, `job!` helpers) |
-| Depends on | [memory](memory.md); [platform](platform.md), [math](math.md) and [reflection](reflection.md) as assumed peer L0 edges (see Interface requests); [diagnostics](diagnostics.md) through the `ProfilerHooks` trait only (diagnostics depends on the kernel, not the reverse) |
-| Used by | Every runtime module (all parallel work is kernel jobs); [ecs](ecs.md) executor; apps and editor through `App` |
+| Depends on | [memory](memory.md); [platform](platform.md), [math](math.md) and [reflection](reflection.md) as assumed peer L0 edges (see Interface requests) |
+| Used by | Every runtime module (all parallel work is kernel jobs); [ecs](ecs.md) executor; [diagnostics](diagnostics.md) (implements the `ProfilerHooks` trait; diagnostics depends on the kernel, not the reverse); apps and editor through `App` |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -24,7 +24,7 @@
 
 **Done.** A priority job pool: four FIFO lanes, most urgent first. `JobHandle::wait` runs queued jobs while it waits, so nested waits cannot starve the pool, and a job that panics reaches its waiter while the worker survives. A fixed `TickClock` (default 120 Hz) that produces at most eight ticks per frame and counts the ticks it drops. `App` plugins with missing-dependency and duplicate checks. A `FrameLoop` that runs phase callbacks in phase order each frame, with `Tick` callbacks once per fixed tick. `FramePacer` (caller-supplied time) and ordered `for_each_chunk`.
 
-**Still to do.** Work-stealing deques, a borrow-safe `scope`, `spawn_after`, async jobs, pipelined frames, the network and render phases, `#[plugin]`, `job!`, and the rest of this spec.
+**Still to do.** Work-stealing deques, a borrow-safe `scope`, `spawn_after`, async jobs, pipelined frames, the network and render phases, `TickTime`, `nudge_time_scale`, the `ProfilerHooks` trait (no kernel hook exists yet; `mer_diagnostics::ProfilerHooks` is a separate struct that wraps closures in Tracy spans and does not depend on this crate), `#[plugin]`, `job!`, and the rest of this spec.
 
 ## Purpose and scope
 
@@ -34,7 +34,7 @@ the variable-rate **frame** loop, and the pipelining of frames N, N+1 and N+2 ac
 It also boots and shuts down the engine through the `App` builder and the `EnginePlugin`
 registration model, so every module plugs in the same way.
 
-Warzone-class responsiveness is mostly a scheduling problem: input and network work must never
+Competitive responsiveness in 150-participant sessions is mostly a scheduling problem: input and network work must never
 queue behind streaming decompression or crowd animation. The kernel therefore has explicit
 priorities, latency markers on the input-to-photon path, and a frame pacer that samples input as
 late as possible. GTA-scale throughput is the other half: millions of entities per tick across
@@ -167,8 +167,11 @@ alpha = acc / tick_dt                       // render interpolation factor in [0
 ```
 
 `tick_dt` is `1 / tick_rate` scaled by `time_scale`. On clients, netcode's `ClockSync` nudges
-`time_scale` within ±2% to keep the client tick slightly ahead of the server; on servers the
-scale is fixed at 1.0. Tick numbers are `u64` and never wrap.
+`time_scale` within ±`kernel.max_time_scale_nudge` (default 2%; the cvar range allows up to 5%,
+so a 100 ms RTT step can converge inside 2 s; which value clients run is a person decision) to keep the client
+tick slightly ahead of the server; on servers the scale is fixed at 1.0. The nudge changes tick
+time only: `FrameTime` and the render clock are not scaled by it. Tick numbers are `u64` and never
+wrap.
 
 ### Frame pacing and latency
 
@@ -286,6 +289,11 @@ impl<T> Future for AsyncHandle<T> { type Output = T; /* ... */ }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Reflect)]
 pub struct Tick(pub u64);
 
+/// A point between ticks: `tick` plus `fraction` in [0, 1). Canonical view time for
+/// interpolation and lag compensation (physics `view_at`, netcode `LagCompensator`).
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug, Reflect)]
+pub struct TickTime { pub tick: u64, pub fraction: f32 }
+
 /// ECS resource. Fixed-step simulation clock.
 #[derive(Resource, Reflect, Debug)]
 pub struct TickClock { /* rate, tick, accumulator, scale */ }
@@ -299,6 +307,8 @@ impl TickClock {
     pub fn set_tick_rate(&mut self, hz: u32) -> Result<(), KernelError>;
     /// Bounded nudge used by netcode ClockSync (clamped to ±kernel.max_time_scale_nudge).
     pub fn nudge_time_scale(&mut self, scale: f64);
+    /// Current tick plus the accumulator fraction.
+    pub fn now(&self) -> TickTime;
 }
 
 /// ECS resource. Variable-rate time for the current frame.
@@ -431,7 +441,7 @@ fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u
 | `kernel.spin_before_park_us` | 2 | Idle worker spin time |
 | `kernel.deterministic` | false | Forced true in replays and determinism tests |
 | `kernel.shuffle_seed` | none | Seeded legal reordering in tests |
-| `kernel.max_time_scale_nudge` | 0.02 | Bound on netcode clock nudging |
+| `kernel.max_time_scale_nudge` | 0.02 | Bound on netcode clock nudging. Range 0.0–0.05. Servers ignore it (scale fixed at 1.0) |
 
 ## Integration points
 
@@ -446,7 +456,8 @@ fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u
 | [io-streaming](../assets/io-streaming.md) | — | `Background` priority jobs for decompression; `spawn_async` for request orchestration |
 | [renderer](../rendering/renderer.md) / [rhi](../rendering/rhi.md) | Present timing and low-latency SDK markers | `RenderRecord`/`Submit`/`Present` phases, frames-in-flight, pacer deadlines |
 | [audio-engine](../audio/audio-engine.md) | — | Reserved core in topology; `Extract` phase for audio data |
-| [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | `ClockSync` output (time-scale nudges) | `TickClock::nudge_time_scale`, `NetReceive`/`NetSend` phases at `Critical` priority |
+| [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | `ClockSync` output (time-scale nudges) | `TickClock::nudge_time_scale` (cvar range up to 0.05), `TickTime`, `NetReceive`/`NetSend` phases at `Critical` priority |
+| [physics](../simulation/physics.md) | — | `TickTime` for rewound view times (`RewindBuffer::view_at`) |
 | [transport](../networking/transport.md) | — | Server-mode loop with tick-deadline sleep |
 | [input](../gameplay/input.md) | — | `InputSample` phase scheduled at the pacer's late-sample deadline |
 | [editor-shell](../editor/editor-shell.md) | — | Pause/step, PIE `App` instances, plugin manifest |
@@ -455,17 +466,21 @@ fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u
 
 **Interface requests**
 
-- **Kernel → platform dependency (peer L0)**: the §8 kernel spec lists only memory and diagnostics,
-  but threads, affinity, timers and the OS pump live in [platform](platform.md). This doc assumes
-  `mer_kernel` depends on `mer_platform` (platform depends only on memory and math, so no cycle).
-  Needs confirming in the brief/README dependency map.
+- **Kernel → platform dependency (peer L0)**: threads, affinity, timers and the OS pump live in
+  [platform](platform.md), so `mer_kernel` depends on `mer_platform` (platform depends only on
+  memory and math, so no cycle). Platform accepts this edge; under README §7.1 both specs list it
+  and `PEERS` records it once code uses it.
 - **Kernel → math (peer L0)**: workers set and assert the floating-point environment
   (`det::assert_fp_env`) and the app selects strict math (`det::set_strict`) from
   `AppDesc.deterministic`. Math has no dependencies, so no cycle.
 - **CVar registration without depending on reflection**: [reflection](reflection.md) depends on
   memory and math only, so the kernel can depend on `mer_reflect` without a cycle. This doc
-  assumes that peer L0 edge (kernel → reflect) for `TickClock` reflection and `#[cvar]`; also needs
-  confirming in the dependency map.
+  assumes that peer L0 edge (kernel → reflect) for `TickClock` reflection and `#[cvar]`; reflection's
+  spec must list it too (README §7.1).
+- **`TickTime` (physics, netcode)**: provided. `TickTime { tick, fraction }` sits next to `TickClock`,
+  and `TickClock::now` returns it. Physics no longer needs a local copy.
+- **Time-scale nudge (netcode)**: answered. `kernel.max_time_scale_nudge` keeps its 0.02 default and
+  its range now reaches 0.05. Which value clients run is a person decision. No budget changes.
 
 ## Performance budgets
 
@@ -497,7 +512,7 @@ competitive frame (0.25 ms), and the pacer is responsible for keeping input-samp
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `rayon` / `rayon-core` | 1.x (verify at implementation time) | 1 | Bootstrap `scope`, `join` and `for_each_chunk` in P1 behind `JobSystem` | No priority classes; no help-while-waiting by priority; global pool assumptions; no deterministic mode; no affinity control | Wrap only behind `mer_kernel` (no `rayon` types in public API). Replace in P2–P3 with in-house deques so `Critical` jobs cannot queue behind bulk work. Why: Warzone-class latency needs priority preemption at job granularity |
+| `rayon` / `rayon-core` | 1.x (verify at implementation time) | 1 | Bootstrap `scope`, `join` and `for_each_chunk` in P1 behind `JobSystem` | No priority classes; no help-while-waiting by priority; global pool assumptions; no deterministic mode; no affinity control | Wrap only behind `mer_kernel` (no `rayon` types in public API). Replace in P2–P3 with in-house deques so `Critical` jobs cannot queue behind bulk work. Why: competitive latency needs priority preemption at job granularity |
 | `crossbeam-deque`, `crossbeam-utils` | 0.8.x | 0 → 1 | Chase-Lev deques and injector for the v2 in-house pool; `CachePadded` | Generic; no per-priority layout; epoch reclamation adds overhead | Use as-is for v2; fork in v3 if profiling shows reclamation cost, moving to fixed-capacity ring deques |
 | `async-task` | 4.x | 0 | Task allocation and waker plumbing for `spawn_async` | None significant for our use | Keep; executor loop is ours |
 | `futures-lite` / `pin-project-lite` | latest stable | 0 | Small async utilities inside kernel | — | Keep |
@@ -522,7 +537,7 @@ Licences: all MIT/Apache-2.0. If wrapping `rayon` makes the v1 API awkward, skip
 - **Low-latency SDK adapter** (in [rhi](../rendering/rhi.md)) consuming `LatencyMarker` for Reflex/Anti-Lag.
 - **Editor tooling**: "Kernel" panel showing workers, queue depths per priority, tick rate, frame
   pacing graph, latency breakdown; pause/step controls in the editor toolbar.
-- **Headless runner**: `meridian-headless` uses `App::step_ticks` with deterministic mode for agents and CI.
+- **Headless runner**: `eucalyptus-mcp` uses `App::step_ticks` with deterministic mode for agents and CI.
 - **Docs**: rustdoc on every public item with an example; `AGENT.md` with the invariants below.
 - **CI gates**: unit, loom, Miri, perf benches, determinism-across-worker-counts test.
 - **Agent surface** registered and contract-tested.
@@ -538,10 +553,10 @@ Licences: all MIT/Apache-2.0. If wrapping `rayon` makes the v1 API awkward, skip
 - [ ] loom clean on counters and park/unpark; Miri clean on job record handling.
 - [ ] No module other than the allowed list (README §8.2) spawns OS threads (`xtask check-threads` lint).
 
-v2 (P3) adds: in-house priority deques with aging, help-while-waiting by priority, pacer with
+v2 (P4) adds: in-house priority deques with aging, help-while-waiting by priority, pacer with
 late input sampling, server tick loop meeting the 128 Hz jitter budget, all targets met.
-v3 (P6) adds: hybrid-core aware scheduling tuned per console, fiber-backed waits if justified,
-150-player server soak with no tick overrun.
+v3 (P7) adds: hybrid-core aware scheduling tuned per console, fiber-backed waits if justified,
+150-participant server soak with no tick overrun.
 
 ## Testing and acceptance criteria
 
@@ -610,7 +625,7 @@ v3 (P6) adds: hybrid-core aware scheduling tuned per console, fiber-backed waits
 ## Agent surface
 
 Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `kernel.` namespace.
-Mutating commands require the `engine.control` permission scope and are recorded in the audit log.
+Reads need `world.read`. Mutating commands (pause, resume, step, tick rate, time scale) need `session.manage` and are recorded in the audit log.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -632,7 +647,7 @@ Invariants exposed to agents (`kernel.invariants`): the nine invariants from "Im
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
 | v1 | P1–P3 | Wrapped bootstrap pool; full API; fixed-step loop; plugins; deterministic mode; latency markers; agent surface | `Critical` start latency above hard limit under load; ECS scheduler overhead traced to the pool; P3 netcode needs priorities |
-| v2 | P4–P6 | In-house per-priority deques, aging, help-while-waiting, pacer with late input sampling, server tick loop, hybrid-core topology | 150-player server misses 128 Hz budget due to scheduling; console core maps need special handling; waiting overhead > 5% of frame |
+| v2 | P4–P6 | In-house per-priority deques, aging, help-while-waiting, pacer with late input sampling, server tick loop, hybrid-core topology | 150-participant server misses 128 Hz budget due to scheduling; console core maps need special handling; waiting overhead > 5% of frame |
 | v3 | P7 | Console-tuned topologies, optional fiber-backed waits, NUMA/CCX-aware stealing on servers, job-graph caching (record a frame's job graph once and replay it), machine-readable critical-path reports for agents | — (10-year target) |
 
 10-year notes: core counts will keep rising (32–64 on consoles and PCs) while per-core speed grows

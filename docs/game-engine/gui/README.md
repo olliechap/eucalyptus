@@ -119,7 +119,7 @@ The open seams, each a disabled control today:
 | Play | The game runtime hosted in the studio | World page header |
 | Move, Rotate, Scale, Add | Levels from the world editor | World page header and inspector |
 | Commit | A commit flow with a message and the task it closes | Changes page header |
-| Import, Generate | Importers for more formats; the generative content module | Content page header |
+| Import, Generate | Importers for more formats; the import of files your agent makes, with their provenance (asset pipeline) | Content page header |
 
 ## 6. Code map
 
