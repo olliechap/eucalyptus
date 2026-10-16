@@ -1,12 +1,16 @@
 //! Milestone 1 slice of `mer_reflect`: RON round-trip, a typed cvar table, a small JSON Schema
-//! export, a `Value` tree with a binary encoding, and the module [`settings`] catalogue.
+//! export, a `Value` tree with a binary encoding, field-level [`patch`]es over it, and the module
+//! [`settings`] catalogue.
 //!
-//! The derive macro, binary patches, and migrations from the reflection spec are later work.
-//! Types that already implement `serde` can be stored and loaded.
+//! The derive macro, `TypeInfo`, and migrations from the reflection spec are later work. Types
+//! that already implement `serde` can be stored and loaded.
 
 #![forbid(unsafe_code)]
 
+pub mod patch;
 pub mod settings;
+
+pub use patch::{Patch, PatchOp, Path, PathSeg};
 
 use std::collections::BTreeMap;
 
@@ -25,6 +29,8 @@ pub enum ReflectError {
         found: String,
     },
     Binary(String),
+    /// A patch that does not fit the value it is applied to.
+    Patch(String),
 }
 
 impl std::fmt::Display for ReflectError {
@@ -40,6 +46,7 @@ impl std::fmt::Display for ReflectError {
                 write!(f, "cvar {name} is {found}, not {expected}")
             }
             Self::Binary(msg) => write!(f, "binary: {msg}"),
+            Self::Patch(msg) => write!(f, "patch: {msg}"),
         }
     }
 }
@@ -155,6 +162,51 @@ pub enum Value {
         name: String,
         fields: Vec<(String, Value)>,
     },
+    I64(i64),
+    F64(f64),
+    /// An enum variant and its data; `Unit` for a variant without data.
+    Enum {
+        variant: String,
+        payload: Box<Value>,
+    },
+}
+
+impl Value {
+    /// A short name for the kind of value, for error messages: `a number`, `a list`.
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Value::Unit => "nothing",
+            Value::Bool(_) => "a toggle",
+            Value::I32(_) | Value::I64(_) => "a whole number",
+            Value::F32(_) | Value::F64(_) => "a number",
+            Value::Str(_) => "text",
+            Value::List(_) => "a list",
+            Value::Struct { .. } => "a struct",
+            Value::Enum { .. } => "an enum",
+        }
+    }
+
+    /// The value as an `f64`, for any number.
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Value::I32(v) => Some(f64::from(*v)),
+            Value::I64(v) => Some(*v as f64),
+            Value::F32(v) => Some(f64::from(*v)),
+            Value::F64(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// A struct's field by name.
+    pub fn field(&self, name: &str) -> Option<&Value> {
+        match self {
+            Value::Struct { fields, .. } => fields
+                .iter()
+                .find(|(field, _)| field == name)
+                .map(|(_, value)| value),
+            _ => None,
+        }
+    }
 }
 
 pub trait Reflect: Sized {
@@ -204,6 +256,38 @@ impl Reflect for f32 {
         match value {
             Value::F32(v) => Ok(*v),
             _ => Err(ReflectError::Binary("expected f32".into())),
+        }
+    }
+}
+
+impl Reflect for i64 {
+    fn type_name(&self) -> &'static str {
+        "i64"
+    }
+    fn to_value(&self) -> Value {
+        Value::I64(*self)
+    }
+    fn from_value(value: &Value) -> Result<Self, ReflectError> {
+        match value {
+            Value::I64(v) => Ok(*v),
+            Value::I32(v) => Ok(i64::from(*v)),
+            _ => Err(ReflectError::Binary("expected i64".into())),
+        }
+    }
+}
+
+impl Reflect for f64 {
+    fn type_name(&self) -> &'static str {
+        "f64"
+    }
+    fn to_value(&self) -> Value {
+        Value::F64(*self)
+    }
+    fn from_value(value: &Value) -> Result<Self, ReflectError> {
+        match value {
+            Value::F64(v) => Ok(*v),
+            Value::F32(v) => Ok(f64::from(*v)),
+            _ => Err(ReflectError::Binary("expected f64".into())),
         }
     }
 }
@@ -321,6 +405,19 @@ fn write_value(out: &mut Vec<u8>, value: &Value) {
                 write_value(out, value);
             }
         }
+        Value::I64(v) => {
+            out.push(7);
+            out.extend(v.to_le_bytes());
+        }
+        Value::F64(v) => {
+            out.push(8);
+            out.extend(v.to_le_bytes());
+        }
+        Value::Enum { variant, payload } => {
+            out.push(9);
+            write_str(out, variant);
+            write_value(out, payload);
+        }
     }
 }
 
@@ -331,6 +428,15 @@ fn read_4(bytes: &[u8], at: usize, what: &str) -> Result<([u8; 4], usize), Refle
     let mut out = [0; 4];
     out.copy_from_slice(slice);
     Ok((out, at + 4))
+}
+
+fn read_8(bytes: &[u8], at: usize, what: &str) -> Result<([u8; 8], usize), ReflectError> {
+    let slice = bytes
+        .get(at..at.saturating_add(8))
+        .ok_or_else(|| ReflectError::Binary(format!("truncated {what}")))?;
+    let mut out = [0; 8];
+    out.copy_from_slice(slice);
+    Ok((out, at + 8))
 }
 
 fn read_u32(bytes: &[u8], at: usize) -> Result<(u32, usize), ReflectError> {
@@ -402,6 +508,25 @@ fn read_value(bytes: &[u8], at: usize, depth: u32) -> Result<(Value, usize), Ref
                 at = next;
             }
             Ok((Value::Struct { name, fields }, at))
+        }
+        7 => {
+            let (raw, at) = read_8(bytes, at, "i64")?;
+            Ok((Value::I64(i64::from_le_bytes(raw)), at))
+        }
+        8 => {
+            let (raw, at) = read_8(bytes, at, "f64")?;
+            Ok((Value::F64(f64::from_le_bytes(raw)), at))
+        }
+        9 => {
+            let (variant, at) = read_str(bytes, at)?;
+            let (payload, at) = read_value(bytes, at, depth + 1)?;
+            Ok((
+                Value::Enum {
+                    variant,
+                    payload: Box::new(payload),
+                },
+                at,
+            ))
         }
         other => Err(ReflectError::Binary(format!("unknown tag {other}"))),
     }
@@ -489,6 +614,31 @@ mod tests {
         assert_eq!(back.value, 0.25);
         assert!(back.muted);
         assert!(from_binary(&[9]).is_err());
+    }
+
+    #[test]
+    fn wide_numbers_and_enums_round_trip() {
+        let value = Value::Struct {
+            name: "Wide".into(),
+            fields: vec![
+                ("big".into(), Value::I64(i64::MIN)),
+                ("precise".into(), Value::F64(0.1)),
+                (
+                    "mode".into(),
+                    Value::Enum {
+                        variant: "Orbit".into(),
+                        payload: Box::new(Value::List(vec![Value::F32(1.5)])),
+                    },
+                ),
+            ],
+        };
+        assert_eq!(from_binary(&to_binary(&value)).unwrap(), value);
+        assert_eq!(value.field("precise").and_then(Value::as_f64), Some(0.1));
+        assert_eq!(f64::from_value(&Value::F64(0.1)).unwrap(), 0.1);
+        assert_eq!(i64::from_value(&Value::I32(-3)).unwrap(), -3);
+        // A truncated i64 and an enum with no payload are errors, not panics.
+        assert!(from_binary(&[7, 1, 2, 3]).is_err());
+        assert!(from_binary(&[9, 1, 0, 0, 0, b'A']).is_err());
     }
 
     #[test]
