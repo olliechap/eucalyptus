@@ -1033,8 +1033,8 @@ impl Session {
             self.events.push(GameEvent::CameraBeatStarted);
         }
         let was = before.as_ref();
-        let grabbed = m.mode == MovementMode::Ladder
-            && was.is_some_and(|b| b.mode != MovementMode::Ladder);
+        let grabbed =
+            m.mode == MovementMode::Ladder && was.is_some_and(|b| b.mode != MovementMode::Ladder);
         if grabbed && round == Round::TierOne {
             if let Some(p) = self.progress_mut() {
                 p.taught[0] = true;
