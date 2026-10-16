@@ -88,12 +88,28 @@ pub enum TxOp {
         inverse: Patch,
     },
     /// Entities created from a snapshot; undo removes them.
-    Spawn { entities: Vec<u64>, snapshot: Value },
+    Spawn {
+        entities: Vec<u64>,
+        snapshot: Value,
+    },
     /// Entities removed, with a snapshot that brings them back with the same ids.
-    Despawn { entities: Vec<u64>, snapshot: Value },
-    AssetCreate { id: String, content: Value },
-    AssetDelete { id: String, backup: Value },
-    AssetRename { id: String, from: String, to: String },
+    Despawn {
+        entities: Vec<u64>,
+        snapshot: Value,
+    },
+    AssetCreate {
+        id: String,
+        content: Value,
+    },
+    AssetDelete {
+        id: String,
+        backup: Value,
+    },
+    AssetRename {
+        id: String,
+        from: String,
+        to: String,
+    },
 }
 
 /// Where transactions read and write. The studio, the world editor and tests implement it.
@@ -163,7 +179,8 @@ fn touches(ops: &[TxOp]) -> Vec<Touch> {
 }
 
 fn meet(a: &[Touch], b: &[Touch]) -> bool {
-    a.iter().any(|mine| b.iter().any(|theirs| mine.overlaps(theirs)))
+    a.iter()
+        .any(|mine| b.iter().any(|theirs| mine.overlaps(theirs)))
 }
 
 impl TxOp {
@@ -337,7 +354,12 @@ pub struct Transaction {
 
 impl Transaction {
     /// A transaction from another editor, to pass to [`TransactionManager::apply_remote`].
-    pub fn remote(label: impl Into<String>, author: Author, document: DocumentId, ops: Vec<TxOp>) -> Self {
+    pub fn remote(
+        label: impl Into<String>,
+        author: Author,
+        document: DocumentId,
+        ops: Vec<TxOp>,
+    ) -> Self {
         let mut tx = Self::new(label.into(), author, document, ops, 0);
         tx.remote = true;
         tx
@@ -1021,7 +1043,11 @@ impl TransactionManager {
         }
         let mut done: Vec<TxId> = Vec::new();
         for id in members.iter().rev() {
-            let ops = self.txs.get(id).map(|tx| tx.ops.clone()).unwrap_or_default();
+            let ops = self
+                .txs
+                .get(id)
+                .map(|tx| tx.ops.clone())
+                .unwrap_or_default();
             if let Err(error) = apply_ops(store, &ops, false) {
                 // Put back the ones already taken back, so nothing is half done.
                 for undone in done.iter().rev() {
@@ -1115,7 +1141,9 @@ impl TransactionManager {
                     let patch = if redo { forward } else { inverse };
                     restore(store, target, patch)
                 }
-                other => other.apply(store, redo).map(|()| Some(reversed(other, redo))),
+                other => other
+                    .apply(store, redo)
+                    .map(|()| Some(reversed(other, redo))),
             };
             match result {
                 Ok(Some(op)) => ops.push(op),
@@ -1130,11 +1158,7 @@ impl TransactionManager {
                 }
             }
         }
-        let label = format!(
-            "{} {}",
-            if redo { "Redo" } else { "Undo" },
-            original.label
-        );
+        let label = format!("{} {}", if redo { "Redo" } else { "Undo" }, original.label);
         let mut tx = Transaction::new(
             label,
             original.author.clone(),
@@ -1224,30 +1248,38 @@ impl TransactionManager {
 /// The op that undoes `op` once it has been applied in direction `forward`.
 fn reversed(op: &TxOp, forward: bool) -> TxOp {
     match (op, forward) {
-        (TxOp::Spawn { entities, snapshot }, false) | (TxOp::Despawn { entities, snapshot }, true) => {
-            TxOp::Despawn {
-                entities: entities.clone(),
-                snapshot: snapshot.clone(),
-            }
-        }
-        (TxOp::Spawn { entities, snapshot }, true) | (TxOp::Despawn { entities, snapshot }, false) => {
-            TxOp::Spawn {
-                entities: entities.clone(),
-                snapshot: snapshot.clone(),
-            }
-        }
-        (TxOp::AssetCreate { id, content }, false) | (TxOp::AssetDelete { id, backup: content }, true) => {
+        (TxOp::Spawn { entities, snapshot }, false)
+        | (TxOp::Despawn { entities, snapshot }, true) => TxOp::Despawn {
+            entities: entities.clone(),
+            snapshot: snapshot.clone(),
+        },
+        (TxOp::Spawn { entities, snapshot }, true)
+        | (TxOp::Despawn { entities, snapshot }, false) => TxOp::Spawn {
+            entities: entities.clone(),
+            snapshot: snapshot.clone(),
+        },
+        (TxOp::AssetCreate { id, content }, false)
+        | (
             TxOp::AssetDelete {
-                id: id.clone(),
-                backup: content.clone(),
-            }
-        }
-        (TxOp::AssetCreate { id, content }, true) | (TxOp::AssetDelete { id, backup: content }, false) => {
-            TxOp::AssetCreate {
-                id: id.clone(),
-                content: content.clone(),
-            }
-        }
+                id,
+                backup: content,
+            },
+            true,
+        ) => TxOp::AssetDelete {
+            id: id.clone(),
+            backup: content.clone(),
+        },
+        (TxOp::AssetCreate { id, content }, true)
+        | (
+            TxOp::AssetDelete {
+                id,
+                backup: content,
+            },
+            false,
+        ) => TxOp::AssetCreate {
+            id: id.clone(),
+            content: content.clone(),
+        },
         (TxOp::AssetRename { id, from, to }, true) => TxOp::AssetRename {
             id: id.clone(),
             from: from.clone(),

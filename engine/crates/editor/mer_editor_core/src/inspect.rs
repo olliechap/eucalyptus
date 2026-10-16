@@ -163,7 +163,13 @@ pub fn rows(schema: &FieldSchema, values: &[Value]) -> Vec<Row> {
     out
 }
 
-fn push_rows(schema: &FieldSchema, path: &Path, values: &[&Value], depth: usize, out: &mut Vec<Row>) {
+fn push_rows(
+    schema: &FieldSchema,
+    path: &Path,
+    values: &[&Value],
+    depth: usize,
+    out: &mut Vec<Row>,
+) {
     let here: Vec<Option<&Value>> = values.iter().map(|value| path.get(value)).collect();
     let shown = common(&here);
     match &schema.kind {
@@ -176,7 +182,13 @@ fn push_rows(schema: &FieldSchema, path: &Path, values: &[&Value], depth: usize,
                 heading: true,
             });
             for field in fields {
-                push_rows(field, &path.clone().field(&field.name), values, depth + 1, out);
+                push_rows(
+                    field,
+                    &path.clone().field(&field.name),
+                    values,
+                    depth + 1,
+                    out,
+                );
             }
         }
         FieldKind::List(element) => {
@@ -187,20 +199,32 @@ fn push_rows(schema: &FieldSchema, path: &Path, values: &[&Value], depth: usize,
                     _ => None,
                 })
                 .collect();
-            let same_len = lens.first().copied().flatten().filter(|_| {
-                lens.windows(2).all(|pair| pair[0] == pair[1])
-            });
+            let same_len = lens
+                .first()
+                .copied()
+                .flatten()
+                .filter(|_| lens.windows(2).all(|pair| pair[0] == pair[1]));
             out.push(Row {
                 path: path.clone(),
                 depth,
                 schema: schema.clone(),
-                shown: if same_len.is_some() { shown } else { Shown::Mixed },
+                shown: if same_len.is_some() {
+                    shown
+                } else {
+                    Shown::Mixed
+                },
                 heading: true,
             });
             for index in 0..same_len.unwrap_or(0) {
                 let mut item = (**element).clone();
                 item.label = format!("{} {}", element.label, index + 1);
-                push_rows(&item, &path.clone().index(index as u32), values, depth + 1, out);
+                push_rows(
+                    &item,
+                    &path.clone().index(index as u32),
+                    values,
+                    depth + 1,
+                    out,
+                );
             }
         }
         _ => out.push(Row {
@@ -250,7 +274,12 @@ pub fn validate(kind: &FieldKind, value: &Value) -> Result<(), String> {
                 Value::I64(n) => *n,
                 _ => 0,
             };
-            range(number as f64, min.map(|m| m as f64), max.map(|m| m as f64), unit)
+            range(
+                number as f64,
+                min.map(|m| m as f64),
+                max.map(|m| m as f64),
+                unit,
+            )
         }
         (FieldKind::Float { min, max, .. }, _) if value.as_f64().is_some() => {
             let number = value.as_f64().unwrap_or_default();
@@ -260,23 +289,19 @@ pub fn validate(kind: &FieldKind, value: &Value) -> Result<(), String> {
             range(number, *min, *max, unit)
         }
         (FieldKind::Choice(options), Value::Str(text))
-        | (
-            FieldKind::Choice(options),
-            Value::Enum {
-                variant: text,
-                ..
-            },
-        ) => match options.iter().find(|option| &option.value == text) {
-            Some(ChoiceOption {
-                disabled: Some(why),
-                ..
-            }) => Err(why.clone()),
-            Some(_) => Ok(()),
-            None => {
-                let names: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
-                Err(format!("Must be one of {}.", names.join(", ")))
+        | (FieldKind::Choice(options), Value::Enum { variant: text, .. }) => {
+            match options.iter().find(|option| &option.value == text) {
+                Some(ChoiceOption {
+                    disabled: Some(why),
+                    ..
+                }) => Err(why.clone()),
+                Some(_) => Ok(()),
+                None => {
+                    let names: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+                    Err(format!("Must be one of {}.", names.join(", ")))
+                }
             }
-        },
+        }
         (FieldKind::Vec3 { .. }, Value::List(items)) => {
             if items.len() != 3 {
                 return Err(format!("Must be three numbers, not {}.", items.len()));
@@ -292,7 +317,10 @@ pub fn validate(kind: &FieldKind, value: &Value) -> Result<(), String> {
         (FieldKind::Color { alpha }, Value::List(items)) => {
             let want = if *alpha { 4 } else { 3 };
             if items.len() != want {
-                return Err(format!("A colour has {want} parts here, not {}.", items.len()));
+                return Err(format!(
+                    "A colour has {want} parts here, not {}.",
+                    items.len()
+                ));
             }
             for item in items {
                 match item.as_f64() {
@@ -308,7 +336,8 @@ pub fn validate(kind: &FieldKind, value: &Value) -> Result<(), String> {
         (FieldKind::Struct(fields), Value::Struct { .. }) => {
             for field in fields {
                 if let Some(inner) = value.field(&field.name) {
-                    validate(&field.kind, inner).map_err(|why| format!("{}: {why}", field.label))?;
+                    validate(&field.kind, inner)
+                        .map_err(|why| format!("{}: {why}", field.label))?;
                 }
             }
             Ok(())
@@ -323,7 +352,11 @@ pub fn validate(kind: &FieldKind, value: &Value) -> Result<(), String> {
         (FieldKind::Int { .. }, Value::F32(_) | Value::F64(_)) => {
             Err("Must be a whole number.".into())
         }
-        _ => Err(format!("Expected {}, not {}.", expects(kind), value.kind_name())),
+        _ => Err(format!(
+            "Expected {}, not {}.",
+            expects(kind),
+            value.kind_name()
+        )),
     }
 }
 
@@ -341,7 +374,12 @@ fn expects(kind: &FieldKind) -> &'static str {
     }
 }
 
-fn range(number: f64, min: Option<f64>, max: Option<f64>, unit: Option<&str>) -> Result<(), String> {
+fn range(
+    number: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+    unit: Option<&str>,
+) -> Result<(), String> {
     let show = |n: f64| with_unit(trim(n), unit);
     match (min, max) {
         (Some(min), Some(max)) if number < min || number > max => Err(format!(
@@ -413,7 +451,10 @@ pub fn value_from_json(json: &Json, like: Option<&Value>) -> Result<Value, Strin
                 .collect::<Result<_, _>>()?,
         ),
         (Some(Value::Struct { name, fields }), Json::Object(object)) => {
-            if let Some(unknown) = object.keys().find(|key| !fields.iter().any(|(f, _)| f == *key)) {
+            if let Some(unknown) = object
+                .keys()
+                .find(|key| !fields.iter().any(|(f, _)| f == *key))
+            {
                 return Err(format!("{name} has no field \u{201c}{unknown}\u{201d}."));
             }
             Value::Struct {
@@ -481,12 +522,16 @@ pub fn display(kind: &FieldKind, value: &Value) -> String {
     match (kind, value) {
         (_, Value::Unit) => "not set".into(),
         (_, Value::Bool(b)) => if *b { "on" } else { "off" }.into(),
-        (FieldKind::Choice(options), Value::Str(text) | Value::Enum { variant: text, .. }) => options
-            .iter()
-            .find(|option| &option.value == text)
-            .map_or_else(|| text.clone(), |option| option.label.clone()),
+        (FieldKind::Choice(options), Value::Str(text) | Value::Enum { variant: text, .. }) => {
+            options
+                .iter()
+                .find(|option| &option.value == text)
+                .map_or_else(|| text.clone(), |option| option.label.clone())
+        }
         (_, Value::Str(text)) => text.clone(),
-        (_, Value::List(items)) if matches!(kind, FieldKind::Vec3 { .. } | FieldKind::Color { .. }) => {
+        (_, Value::List(items))
+            if matches!(kind, FieldKind::Vec3 { .. } | FieldKind::Color { .. }) =>
+        {
             let parts: Vec<String> = items
                 .iter()
                 .map(|item| item.as_f64().map_or_else(|| "?".into(), trim))
@@ -631,7 +676,10 @@ mod tests {
 
     #[test]
     fn differing_fields_show_as_mixed() {
-        let rows = rows(&transform(), &[light(5.0, true, &["a"]), light(8.0, true, &["b"])]);
+        let rows = rows(
+            &transform(),
+            &[light(5.0, true, &["a"]), light(8.0, true, &["b"])],
+        );
         let by_path = |path: &str| {
             rows.iter()
                 .find(|row| row.path.to_string() == path)
@@ -643,10 +691,16 @@ mod tests {
         assert_eq!(by_path("/tags/0").shown, Shown::Mixed);
         assert_eq!(by_path("/tags/0").schema.label, "Tag 1");
         // Lists of different lengths do not open.
-        let rows = super::rows(&transform(), &[light(5.0, true, &["a"]), light(5.0, true, &[])]);
+        let rows = super::rows(
+            &transform(),
+            &[light(5.0, true, &["a"]), light(5.0, true, &[])],
+        );
         assert!(rows.iter().all(|row| row.path.to_string() != "/tags/0"));
         assert_eq!(
-            rows.iter().find(|r| r.path.to_string() == "/range").unwrap().shown,
+            rows.iter()
+                .find(|r| r.path.to_string() == "/range")
+                .unwrap()
+                .shown,
             Shown::Same(Value::F32(5.0))
         );
     }
@@ -688,10 +742,20 @@ mod tests {
         assert!(validate(&color, &Value::List(vec![Value::F32(2.0); 3])).is_err());
         let mut rgba = vec![Value::F32(4.0); 3];
         rgba.push(Value::F32(0.5));
-        assert!(validate(&color, &Value::List(rgba)).is_ok(), "HDR is allowed");
-        assert!(validate(&FieldKind::Vec3 { unit: None }, &Value::List(vec![Value::F32(f32::NAN); 3])).is_err());
+        assert!(
+            validate(&color, &Value::List(rgba)).is_ok(),
+            "HDR is allowed"
+        );
+        assert!(validate(
+            &FieldKind::Vec3 { unit: None },
+            &Value::List(vec![Value::F32(f32::NAN); 3])
+        )
+        .is_err());
         let nested = validate(&transform().kind, &light(500.0, true, &[])).unwrap_err();
-        assert!(nested.starts_with("Range: Must be between 0 and 100 m."), "{nested}");
+        assert!(
+            nested.starts_with("Range: Must be between 0 and 100 m."),
+            "{nested}"
+        );
     }
 
     #[test]
@@ -700,10 +764,16 @@ mod tests {
         let new = value_from_json(&json!({"range": 7, "tags": ["x", "y"]}), Some(&old)).unwrap();
         assert_eq!(new, light(7.0, true, &["x", "y"]));
         assert!(value_from_json(&json!({"colour": 1}), Some(&old)).is_err());
-        assert_eq!(value_from_json(&json!(3), Some(&Value::I32(0))), Ok(Value::I32(3)));
+        assert_eq!(
+            value_from_json(&json!(3), Some(&Value::I32(0))),
+            Ok(Value::I32(3))
+        );
         assert!(value_from_json(&json!(3.5), Some(&Value::I32(0))).is_err());
         assert_eq!(value_from_json(&json!(60), None), Ok(Value::I64(60)));
-        assert_eq!(value_from_json(&json!(1.5), Some(&Value::Unit)), Ok(Value::F64(1.5)));
+        assert_eq!(
+            value_from_json(&json!(1.5), Some(&Value::Unit)),
+            Ok(Value::F64(1.5))
+        );
         assert_eq!(value_from_json(&json!(null), None), Ok(Value::Unit));
         assert!(value_from_json(&json!("x"), Some(&Value::Bool(true))).is_err());
         assert_eq!(parse_number(" 1,5 m", Some("m")), Ok(1.5));
@@ -721,7 +791,9 @@ mod tests {
         assert_eq!(display(&FieldKind::Bool, &Value::Bool(false)), "off");
         assert_eq!(
             display(
-                &FieldKind::Vec3 { unit: Some("m".into()) },
+                &FieldKind::Vec3 {
+                    unit: Some("m".into())
+                },
                 &Value::List(vec![Value::F32(1.0), Value::F32(0.0), Value::F32(2.5)])
             ),
             "(1, 0, 2.5) m"

@@ -11,9 +11,13 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SelectionItem {
     /// An entity, by its GUID.
-    Entity { entity: u64 },
+    Entity {
+        entity: u64,
+    },
     /// An asset, by its project path.
-    Asset { path: String },
+    Asset {
+        path: String,
+    },
     /// A setting, by its key; `game` names the game for game settings.
     Setting {
         key: String,
@@ -21,10 +25,19 @@ pub enum SelectionItem {
         game: Option<String>,
     },
     /// A node in a graph asset.
-    GraphNode { graph: String, node: u64 },
-    Keyframe { track: u64, time_ticks: i64 },
+    GraphNode {
+        graph: String,
+        node: u64,
+    },
+    Keyframe {
+        track: u64,
+        time_ticks: i64,
+    },
     /// A terrain cell.
-    TerrainRegion { x: i32, y: i32 },
+    TerrainRegion {
+        x: i32,
+        y: i32,
+    },
 }
 
 impl SelectionItem {
@@ -99,7 +112,11 @@ impl Selection {
     }
 
     /// Replaces the selection. Repeats are dropped. Returns false when nothing changed.
-    pub(crate) fn set(&mut self, items: Vec<SelectionItem>, primary: Option<SelectionItem>) -> bool {
+    pub(crate) fn set(
+        &mut self,
+        items: Vec<SelectionItem>,
+        primary: Option<SelectionItem>,
+    ) -> bool {
         let mut unique: Vec<SelectionItem> = Vec::with_capacity(items.len());
         for item in items {
             if !unique.contains(&item) {
@@ -131,7 +148,8 @@ impl Selection {
     pub(crate) fn toggle(&mut self, item: SelectionItem) -> bool {
         if self.contains(&item) {
             let primary = self.primary().filter(|p| **p != item).cloned();
-            let rest: Vec<SelectionItem> = self.items.iter().filter(|i| **i != item).cloned().collect();
+            let rest: Vec<SelectionItem> =
+                self.items.iter().filter(|i| **i != item).cloned().collect();
             let primary = primary.or_else(|| rest.last().cloned());
             self.set(rest, primary)
         } else {
@@ -156,7 +174,10 @@ mod tests {
         assert!(selection.set(vec![rock.clone(), rock.clone()], None));
         assert_eq!(selection.len(), 1);
         assert_eq!(selection.generation(), 1);
-        assert!(!selection.set(vec![rock.clone()], None), "the same selection");
+        assert!(
+            !selection.set(vec![rock.clone()], None),
+            "the same selection"
+        );
         assert_eq!(selection.generation(), 1);
         assert!(selection.add(vec![fps.clone()]));
         assert_eq!(selection.primary(), Some(&fps));

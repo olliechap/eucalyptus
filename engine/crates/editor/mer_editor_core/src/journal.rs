@@ -446,7 +446,9 @@ mod tests {
             ops: sample_ops(),
         };
         journal.append(&commit).unwrap();
-        journal.append(&JournalRecord::event("undo", TxId(1))).unwrap();
+        journal
+            .append(&JournalRecord::event("undo", TxId(1)))
+            .unwrap();
         let read = Journal::read(&path).unwrap();
         assert!(!read.torn);
         assert_eq!(read.records.len(), 2);
@@ -456,7 +458,8 @@ mod tests {
         // A crash in the middle of a write leaves part of a record.
         let mut bytes = fs::read(&path).unwrap();
         let whole = bytes.len();
-        bytes.extend_from_slice(&bytes[..10].to_vec());
+        let head = bytes[..10].to_vec();
+        bytes.extend_from_slice(&head);
         let read = Journal::parse(&bytes);
         assert!(read.torn);
         assert_eq!(read.records.len(), 2);

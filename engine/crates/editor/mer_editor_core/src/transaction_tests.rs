@@ -118,7 +118,10 @@ fn random_edits_undo_and_redo_match_a_model_exactly() {
                         Some((before, _, _)) => {
                             assert!(matches!(result, Ok(UndoOutcome::Applied(_))), "seed {seed}");
                             redo.push(current);
-                            assert_eq!(store, before, "undo restores the exact values, seed {seed}");
+                            assert_eq!(
+                                store, before,
+                                "undo restores the exact values, seed {seed}"
+                            );
                         }
                         None => assert_eq!(result, Err(EditorError::NothingToUndo(doc()))),
                     }
@@ -171,7 +174,11 @@ fn a_drag_within_the_merge_window_is_one_step() {
     manager.undo(&doc(), me.id, &mut store).unwrap();
     assert_eq!(store.read(&target(0)).unwrap(), Value::I64(10));
     manager.undo(&doc(), me.id, &mut store).unwrap();
-    assert_eq!(store.read(&target(0)).unwrap(), Value::I64(0), "one undo for the drag");
+    assert_eq!(
+        store.read(&target(0)).unwrap(),
+        Value::I64(0),
+        "one undo for the drag"
+    );
     assert_eq!(manager.history(&HistoryFilter::default()).len(), 3);
 }
 
@@ -277,14 +284,20 @@ fn a_whole_agent_run_undoes_as_one_group() {
     let mine = set(&mut manager, &mut store, &me, &target(1), 9, None).unwrap();
     let before = store.clone();
     let refused = manager.undo_group(group, &mut store);
-    assert!(matches!(refused, Err(EditorError::Conflict(_))), "{refused:?}");
+    assert!(
+        matches!(refused, Err(EditorError::Conflict(_))),
+        "{refused:?}"
+    );
     assert_eq!(store, before);
 
     manager.undo(&doc(), me.id, &mut store).unwrap();
     assert_eq!(manager.get(mine).unwrap().state, TxState::Undone);
     assert_eq!(manager.undo_group(group, &mut store), Ok(3));
     assert_eq!(store, self::store(3));
-    assert!(manager.undo_group(group, &mut store).is_err(), "nothing left");
+    assert!(
+        manager.undo_group(group, &mut store).is_err(),
+        "nothing left"
+    );
 }
 
 #[test]
@@ -310,7 +323,10 @@ fn staged_work_waits_for_review() {
     assert_eq!(groups[0].transactions.len(), 2);
     let group = groups[0].group;
     assert_eq!(manager.get(a).unwrap().state, TxState::Staged);
-    assert!(manager.next_undo(&doc(), agent.id).is_none(), "staged work is off the stacks");
+    assert!(
+        manager.next_undo(&doc(), agent.id).is_none(),
+        "staged work is off the stacks"
+    );
     assert_eq!(manager.staged_ops(group).len(), 2);
 
     // Rejecting takes it all back.
@@ -348,7 +364,10 @@ fn remote_changes_are_recorded_off_the_stacks_and_block_a_plain_undo() {
     assert!(manager.get(id).unwrap().remote);
     assert_eq!(store.read(&target(0)).unwrap(), Value::I64(8));
     let outcome = manager.undo(&doc(), me.id, &mut store).unwrap();
-    assert!(matches!(outcome, UndoOutcome::Replaced { .. }), "{outcome:?}");
+    assert!(
+        matches!(outcome, UndoOutcome::Replaced { .. }),
+        "{outcome:?}"
+    );
     assert_eq!(store.read(&target(0)).unwrap(), Value::I64(0));
 }
 

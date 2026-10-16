@@ -96,7 +96,11 @@ impl Keymap {
                         commands.push(binding.command.clone());
                     }
                 }
-                None => seen.push((chord, binding.context.clone(), vec![binding.command.clone()])),
+                None => seen.push((
+                    chord,
+                    binding.context.clone(),
+                    vec![binding.command.clone()],
+                )),
             }
         }
         seen.into_iter()
@@ -152,7 +156,10 @@ mod tests {
         let keymap = Keymap::preset("default").unwrap();
         assert_eq!(keymap.command_for("ctrl+z", None), Some("edit.undo"));
         assert_eq!(keymap.command_for("Shift+Ctrl+Z", None), Some("edit.redo"));
-        assert_eq!(keymap.command_for("Cmd+Y", Some("viewport")), Some("edit.redo"));
+        assert_eq!(
+            keymap.command_for("Cmd+Y", Some("viewport")),
+            Some("edit.redo")
+        );
         assert_eq!(keymap.command_for("Ctrl+X", None), None);
         assert_eq!(keymap.chords_for("edit.redo"), ["Ctrl+Shift+Z", "Ctrl+Y"]);
         assert!(keymap.conflicts().is_empty());
@@ -171,7 +178,10 @@ mod tests {
             keymap.command_for("Ctrl+Z", Some("terrain")),
             Some("terrain.undo_stroke")
         );
-        assert_eq!(keymap.command_for("Ctrl+Z", Some("viewport")), Some("edit.undo"));
+        assert_eq!(
+            keymap.command_for("Ctrl+Z", Some("viewport")),
+            Some("edit.undo")
+        );
         assert!(keymap.conflicts().is_empty(), "different contexts");
         keymap.bindings.push(KeyBinding {
             chord: "ctrl+y".into(),

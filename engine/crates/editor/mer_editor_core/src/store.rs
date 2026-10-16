@@ -57,7 +57,9 @@ impl TxStore for MemoryStore {
 
     fn spawn(&mut self, entities: &[u64], snapshot: &Value) -> Result<(), EditorError> {
         let Value::List(items) = snapshot else {
-            return Err(EditorError::Store("an entity snapshot must be a list".into()));
+            return Err(EditorError::Store(
+                "an entity snapshot must be a list".into(),
+            ));
         };
         if items.len() != entities.len() {
             return Err(EditorError::Store(
@@ -88,8 +90,7 @@ impl TxStore for MemoryStore {
             return Err(EditorError::Store(format!("asset {id} already exists")));
         }
         self.assets.insert(id.to_string(), content.clone());
-        self.values
-            .insert(TxTarget::asset(id), content.clone());
+        self.values.insert(TxTarget::asset(id), content.clone());
         Ok(())
     }
 
