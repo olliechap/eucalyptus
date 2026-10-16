@@ -23,6 +23,8 @@ fn main() {
             }
         }
     }
+    // The developer log on stderr, and the capture the Output log panel reads.
+    mer_diagnostics::init_tracing();
     let root = root.unwrap_or_else(|| {
         let here = std::env::current_dir().unwrap_or_default();
         mer_editor::find_project_root(&here)

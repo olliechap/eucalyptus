@@ -544,7 +544,7 @@ pub fn empty_state(ui: &mut Ui, icon: Icon, title: &str, hint: &str) {
         ui.add_space(12.0);
         strong(ui, title, size::HEADING + 1.0);
         ui.add_space(2.0);
-        ui.set_max_width(380.0);
+        ui.set_max_width(ui.available_width().min(380.0));
         ui.add(
             egui::Label::new(
                 egui::RichText::new(hint)

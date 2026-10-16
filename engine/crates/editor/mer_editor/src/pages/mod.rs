@@ -52,7 +52,7 @@ pub fn has_detail(studio: &Studio) -> bool {
             .review
             .selected
             .is_some_and(|id| studio.project.task(id).is_some()),
-        Page::World => true,
+        // World docks its inspector beside the viewport instead.
         Page::Content => studio.content.selected.is_some(),
         Page::Agents => studio.agents.tool.is_some(),
         Page::Engine => studio.engine.selected.is_some(),
@@ -64,7 +64,6 @@ pub fn has_detail(studio: &Studio) -> bool {
 pub fn detail(ui: &mut Ui, studio: &mut Studio) {
     match studio.page {
         Page::Tasks | Page::Review => tasks::detail(ui, studio),
-        Page::World => world::detail(ui, studio),
         Page::Content => content::detail(ui, studio),
         Page::Agents => agents::detail(ui, studio),
         Page::Engine => engine::detail(ui, studio),

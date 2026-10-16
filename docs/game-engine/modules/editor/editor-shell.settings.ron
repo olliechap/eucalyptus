@@ -64,6 +64,7 @@
             default: "default",
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -134,6 +135,7 @@
             unit: "MB",
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Threading and memory",
         ),
         (
@@ -146,6 +148,7 @@
             unit: "ms",
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Command and transaction flow",
         ),
         (

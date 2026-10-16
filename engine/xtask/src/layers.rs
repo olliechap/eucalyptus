@@ -50,6 +50,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("mer_knowledge", 6),
     ("mer_verify", 6),
     ("mer_editor", 6),
+    ("mer_editor_core", 6),
     ("mer_collab", 6),
     ("mer_collab_vcs", 6),
     ("mer_editor_world", 6),
@@ -77,6 +78,8 @@ const PEERS: &[(&str, &str)] = &[
     ("mer_collab_vcs", "mer_collab"),
     ("mer_editor", "mer_collab"),
     ("mer_editor", "mer_collab_vcs"),
+    // The studio wraps the shell's toolkit-free core (EDSHELL-D10).
+    ("mer_editor", "mer_editor_core"),
 ];
 
 pub fn check_layers(root: &Path) -> Result<(), String> {

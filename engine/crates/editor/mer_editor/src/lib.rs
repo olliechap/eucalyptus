@@ -12,9 +12,12 @@
 #![forbid(unsafe_code)]
 
 mod collab;
+mod dock;
+mod editing;
 mod git;
 mod icons;
 mod pages;
+mod panels;
 mod people;
 mod project;
 mod shell;
@@ -122,5 +125,175 @@ mod tests {
         );
         assert!(!studio.finder.open, "Escape closes the finder");
         assert_eq!(studio.page, Page::Engine);
+    }
+
+    fn test_frame(ctx: &egui::Context, studio: &mut Studio, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| studio.show(ui))
+            .textures_delta
+            .clear();
+    }
+
+    /// A studio setting edit is a command: it undoes and redoes, by call and by `Ctrl Z`, and
+    /// the edit history lists it with its author. Tests touch studio settings only, so nothing
+    /// is written to the project.
+    #[test]
+    fn studio_setting_edits_undo_and_redo() {
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let mut studio = Studio::new(&ctx, &root);
+        let before = studio.settings.scale;
+        studio
+            .edit(
+                None,
+                "settings.set",
+                serde_json::json!({"key": "editor.ui_scale", "value": 1.25}),
+            )
+            .unwrap();
+        assert_eq!(studio.settings.scale, 1.25);
+        let error = studio
+            .edit(
+                None,
+                "settings.set",
+                serde_json::json!({"key": "editor.ui_scale", "value": 9.0}),
+            )
+            .unwrap_err();
+        assert!(!error.to_string().is_empty());
+        assert_eq!(
+            studio.settings.scale, 1.25,
+            "a bad value is rejected, not clamped"
+        );
+
+        studio
+            .edit(None, "edit.undo", serde_json::json!({}))
+            .unwrap();
+        assert_eq!(studio.settings.scale, before);
+        studio
+            .edit(None, "edit.redo", serde_json::json!({}))
+            .unwrap();
+        assert_eq!(studio.settings.scale, 1.25);
+
+        let key = egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        test_frame(&ctx, &mut studio, vec![key]);
+        assert_eq!(studio.settings.scale, before, "Ctrl Z undoes");
+        let history = studio
+            .editing
+            .core
+            .transactions
+            .history(&mer_editor_core::HistoryFilter::default());
+        assert!(history.iter().any(|tx| tx.author.name == studio.person()));
+    }
+
+    /// The inspector edits several settings of one kind in one undo step and refuses a value
+    /// outside their range for all of them.
+    #[test]
+    fn the_inspector_edits_several_settings_in_one_step() {
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let mut studio = Studio::new(&ctx, &root);
+        let targets = serde_json::json!([
+            {"kind": "setting", "key": "editor.tx_merge_window_ms"},
+            {"kind": "setting", "key": "editor.undo_budget_mb"},
+        ]);
+        studio
+            .edit(
+                None,
+                "inspector.set",
+                serde_json::json!({"targets": targets, "path": "/", "value": 1000}),
+            )
+            .unwrap();
+        assert_eq!(studio.settings.merge_window_ms, 1000);
+        assert_eq!(studio.settings.undo_budget_mb, 1000);
+        assert!(studio
+            .edit(
+                None,
+                "inspector.set",
+                serde_json::json!({"targets": targets, "path": "/", "value": 50}),
+            )
+            .is_err());
+        assert_eq!(
+            studio.settings.merge_window_ms, 1000,
+            "nothing half applied"
+        );
+        studio
+            .edit(None, "edit.undo", serde_json::json!({}))
+            .unwrap();
+        assert_eq!(
+            studio.settings.merge_window_ms,
+            mer_editor_core::DEFAULT_MERGE_WINDOW_MS
+        );
+        assert_eq!(
+            studio.settings.undo_budget_mb,
+            mer_editor_core::DEFAULT_UNDO_BUDGET_MB
+        );
+    }
+
+    /// The docked World page draws with a settings selection, an asset selection, every panel
+    /// focused in turn and a panel no plugin provides; Reset layout brings back the default.
+    #[test]
+    fn the_docked_world_page_draws_and_resets() {
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let mut studio = Studio::new(&ctx, &root);
+        studio.page = Page::World;
+        tracing::warn!(target: "mer.editor", "A test warning for the output log");
+        studio
+            .edit(
+                None,
+                "selection.set",
+                serde_json::json!({"items": [
+                    {"kind": "setting", "key": "editor.tx_merge_window_ms"},
+                    {"kind": "setting", "key": "editor.undo_budget_mb"},
+                ]}),
+            )
+            .unwrap();
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            studio.settings.theme = theme;
+            for panel in ["core.log", "core.history", "core.cvars", "core.content"] {
+                dock::focus(&mut studio, "world", panel);
+                test_frame(&ctx, &mut studio, Vec::new());
+                test_frame(&ctx, &mut studio, Vec::new());
+            }
+        }
+        if let Some(asset) = studio.project.assets.first().map(|a| a.path.clone()) {
+            studio
+                .edit(
+                    None,
+                    "selection.set",
+                    serde_json::json!({"items": [{"kind": "asset", "path": asset}]}),
+                )
+                .unwrap();
+            test_frame(&ctx, &mut studio, Vec::new());
+        }
+
+        let layout = studio.settings.layouts.get("world").cloned();
+        let mut odd = dock::default_layout("world").unwrap();
+        odd = odd.with_panel(mer_editor_core::PanelId::new("plugin.gone"), None);
+        studio.settings.layouts.insert("world".into(), odd);
+        studio.docks = Default::default();
+        test_frame(&ctx, &mut studio, Vec::new());
+        studio
+            .edit(None, "layout.reset", serde_json::json!({"page": "world"}))
+            .unwrap();
+        test_frame(&ctx, &mut studio, Vec::new());
+        assert!(!studio
+            .settings
+            .layouts
+            .get("world")
+            .is_some_and(|l| l.contains("plugin.gone")));
+        let _ = layout;
     }
 }
