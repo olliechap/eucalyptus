@@ -13,7 +13,10 @@ pub struct ImageId(pub u32);
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawCmd {
     /// A filled axis-aligned rectangle.
-    Rect { rect: Rect, color: Color },
+    Rect {
+        rect: Rect,
+        color: Color,
+    },
     /// A filled rectangle with rounded corners and an optional border drawn inside its edge.
     RoundedRect {
         rect: Rect,

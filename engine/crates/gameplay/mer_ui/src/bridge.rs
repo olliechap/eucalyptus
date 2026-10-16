@@ -134,7 +134,7 @@ impl UiInputBridge {
     /// Pushes the menu context while a menu or modal is open and removes it when not.
     pub fn sync(&mut self, map: &mut ActionMap, menu_open: bool) {
         let name = self.context.name.to_string();
-        let active = map.context_names(self.player).iter().any(|n| *n == name);
+        let active = map.context_names(self.player).contains(&name);
         if menu_open && !active {
             map.push_player_context(self.player, self.context.clone());
         } else if !menu_open && active {

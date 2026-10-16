@@ -45,8 +45,8 @@ pub use text::{
     ATLAS_PAGE,
 };
 pub use tree::{
-    nav_score, ScreenId, ScreenLayer, UiAction, UiCommand, UiFrameInput, UiFrameOutput,
-    UiNodeId, UiRootDesc, UiStats, UiTree,
+    nav_score, ScreenId, ScreenLayer, UiAction, UiCommand, UiFrameInput, UiFrameOutput, UiNodeId,
+    UiRootDesc, UiStats, UiTree,
 };
 pub use widgets::{
     A11yRole, AccessibilityNode, Button, Choice, EventResult, Image, List, MeasureCx, PaintCx,
@@ -96,7 +96,9 @@ impl Default for UiSettings {
 
 impl UiSettings {
     /// Reads the settings through a lookup by key (a cvar registry or a settings document).
-    pub fn from_settings(get: impl Fn(&str) -> Option<mer_reflect::settings::SettingValue>) -> Self {
+    pub fn from_settings(
+        get: impl Fn(&str) -> Option<mer_reflect::settings::SettingValue>,
+    ) -> Self {
         let mut s = Self::default();
         if let Some(v) = get(LOCALE_KEY).and_then(|v| v.as_str().map(str::to_string)) {
             s.locale = v;

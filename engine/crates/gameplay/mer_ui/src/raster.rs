@@ -73,7 +73,11 @@ impl Canvas {
                     let area = Rect::new(center.0 - r, center.1 - r, r * 2.0, r * 2.0);
                     self.fill(area, clip, |x, y| {
                         let d = ((x - center.0).powi(2) + (y - center.1).powi(2)).sqrt() - radius;
-                        let d = if *stroke > 0.0 { d.abs() - stroke * 0.5 } else { d };
+                        let d = if *stroke > 0.0 {
+                            d.abs() - stroke * 0.5
+                        } else {
+                            d
+                        };
                         (*color, (0.5 - d).clamp(0.0, 1.0))
                     });
                 }
@@ -193,7 +197,9 @@ impl Canvas {
             return;
         }
         // Fill under the inner shape, then the border in the ring between the two.
-        self.fill(inner, clip, |x, y| (color, coverage(inner, inner_radius, x, y)));
+        self.fill(inner, clip, |x, y| {
+            (color, coverage(inner, inner_radius, x, y))
+        });
         self.fill(rect, clip, |x, y| {
             let ring = coverage(rect, radius, x, y) - coverage(inner, inner_radius, x, y);
             (border, ring.max(0.0))
@@ -253,7 +259,11 @@ mod tests {
         canvas.draw(&list, &GlyphAtlas::default(), &images);
         assert_eq!(canvas.pixel(10, 10), [255, 0, 0, 255], "fill");
         assert_eq!(canvas.pixel(10, 2), [255, 255, 255, 255], "border");
-        assert_eq!(canvas.pixel(2, 2), [0, 0, 0, 255], "rounded corner stays clear");
+        assert_eq!(
+            canvas.pixel(2, 2),
+            [0, 0, 0, 255],
+            "rounded corner stays clear"
+        );
         assert_eq!(canvas.pixel(21, 1), [255, 0, 0, 255], "inside the clip");
         assert_eq!(canvas.pixel(21, 6), [0, 0, 0, 255], "clipped away");
         assert_eq!(canvas.pixel(1, 25), [0, 0, 255, 255], "image");

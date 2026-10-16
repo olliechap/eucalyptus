@@ -105,13 +105,19 @@ impl Color {
         let hex = text.strip_prefix('#')?;
         let nibble = |c: u8| (c as char).to_digit(16).map(|v| v as u8);
         let bytes = hex.as_bytes();
-        let channel = |i: usize| -> Option<u8> { Some(nibble(bytes[i])? * 16 + nibble(bytes[i + 1])?) };
+        let channel =
+            |i: usize| -> Option<u8> { Some(nibble(bytes[i])? * 16 + nibble(bytes[i + 1])?) };
         let short = |i: usize| -> Option<u8> { nibble(bytes[i]).map(|v| v * 17) };
         match bytes.len() {
             3 => Some(Self::rgba8(short(0)?, short(1)?, short(2)?, 255)),
             4 => Some(Self::rgba8(short(0)?, short(1)?, short(2)?, short(3)?)),
             6 => Some(Self::rgba8(channel(0)?, channel(2)?, channel(4)?, 255)),
-            8 => Some(Self::rgba8(channel(0)?, channel(2)?, channel(4)?, channel(6)?)),
+            8 => Some(Self::rgba8(
+                channel(0)?,
+                channel(2)?,
+                channel(4)?,
+                channel(6)?,
+            )),
             _ => None,
         }
     }
@@ -169,7 +175,10 @@ mod tests {
         );
         assert_eq!(Color::parse_hex("#ggg"), None);
         let a = Rect::new(0.0, 0.0, 10.0, 10.0);
-        assert_eq!(a.intersect(Rect::new(5.0, 5.0, 10.0, 10.0)), Rect::new(5.0, 5.0, 5.0, 5.0));
+        assert_eq!(
+            a.intersect(Rect::new(5.0, 5.0, 10.0, 10.0)),
+            Rect::new(5.0, 5.0, 5.0, 5.0)
+        );
         assert!(a.intersect(Rect::new(20.0, 0.0, 1.0, 1.0)).is_empty());
     }
 }

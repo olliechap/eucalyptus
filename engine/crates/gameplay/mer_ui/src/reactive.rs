@@ -60,8 +60,10 @@ struct MemoCache {
     deps: Vec<(u32, u64)>,
 }
 
+type EffectFn = Box<dyn FnMut(&mut ReactiveCx)>;
+
 struct EffectSlot {
-    run: Option<Box<dyn FnMut(&mut ReactiveCx)>>,
+    run: Option<EffectFn>,
     deps: Vec<(u32, u64)>,
     ran: bool,
 }
@@ -150,8 +152,9 @@ impl ReactiveCx {
 
     pub fn memo<T: Clone + 'static>(&mut self, f: impl Fn(&ReactiveCx) -> T + 'static) -> Memo<T> {
         let id = self.memos.len() as u32;
-        self.memos
-            .push(Rc::new(move |cx: &ReactiveCx| Box::new(f(cx)) as Box<dyn Any>));
+        self.memos.push(Rc::new(move |cx: &ReactiveCx| {
+            Box::new(f(cx)) as Box<dyn Any>
+        }));
         Memo {
             id,
             _t: PhantomData,

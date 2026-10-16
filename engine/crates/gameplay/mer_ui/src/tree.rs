@@ -177,6 +177,8 @@ pub struct UiTree {
     by_signal: HashMap<u32, Vec<usize>>,
     layout_dirty: bool,
     order_dirty: bool,
+    /// The set of drawn nodes changed (insert, remove, screens); the list is rebuilt.
+    emit_dirty: bool,
     strings_revision: u64,
     draw: DrawList,
     stats: UiStats,
@@ -215,6 +217,7 @@ impl UiTree {
             by_signal: HashMap::new(),
             layout_dirty: true,
             order_dirty: false,
+            emit_dirty: true,
             strings_revision: 0,
             draw: DrawList::new(),
             stats: UiStats::default(),
@@ -321,13 +324,17 @@ impl UiTree {
             ));
         }
         let child = self.alloc(Some(p), widget);
-        let (pt, ct) = (self.nodes[p as usize].taffy, self.nodes[child as usize].taffy);
+        let (pt, ct) = (
+            self.nodes[p as usize].taffy,
+            self.nodes[child as usize].taffy,
+        );
         self.layout
             .add_child(pt, ct)
             .map_err(|e| UiError::Layout(e.to_string()))?;
         self.nodes[p as usize].children.push(child);
         self.nodes[child as usize].screen = self.nodes[p as usize].screen;
         self.layout_dirty = true;
+        self.emit_dirty = true;
         Ok(self.id_of(child))
     }
 
@@ -368,6 +375,7 @@ impl UiTree {
         }
         self.layout_dirty = true;
         self.order_dirty = true;
+        self.emit_dirty = true;
     }
 
     /// Sets the node's `#id` for style sheets, [`UiTree::find`] and commands.
@@ -622,7 +630,11 @@ impl UiTree {
 
     /// The top screen of a layer.
     pub fn top_screen(&self, layer: ScreenLayer) -> Option<ScreenId> {
-        self.screens.iter().rev().find(|s| s.layer == layer).map(|s| s.id)
+        self.screens
+            .iter()
+            .rev()
+            .find(|s| s.layer == layer)
+            .map(|s| s.id)
     }
 
     /// The root node of a screen.
@@ -1023,32 +1035,38 @@ impl UiTree {
                 strings,
                 ..
             } = self;
-            let result = layout.compute_layout_with_measure(root, avail, |inputs, _, ctx, style| {
-                let index = ctx.map(|c| *c);
-                taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, avail| {
-                    let Some(node) = index.and_then(|i| nodes.get(i as usize)) else {
-                        return taffy::Size::ZERO;
-                    };
-                    if node.widget.is_container() {
-                        return taffy::Size::ZERO;
-                    }
-                    let max_w = known.width.or(match avail.width {
-                        AvailableSpace::Definite(w) => Some(w),
-                        _ => None,
-                    });
-                    let mut mcx = MeasureCx {
-                        text,
-                        strings,
-                        style: &node.style,
-                        scale,
-                    };
-                    let s: Size = node.widget.measure(&mut mcx, max_w);
-                    taffy::Size {
-                        width: known.width.unwrap_or(s.w),
-                        height: known.height.unwrap_or(s.h),
-                    }
-                })
-            });
+            let result =
+                layout.compute_layout_with_measure(root, avail, |inputs, _, ctx, style| {
+                    let index = ctx.map(|c| *c);
+                    taffy::compute_leaf_layout(
+                        inputs,
+                        style,
+                        |_, _| 0.0,
+                        |known, avail| {
+                            let Some(node) = index.and_then(|i| nodes.get(i as usize)) else {
+                                return taffy::Size::ZERO;
+                            };
+                            if node.widget.is_container() {
+                                return taffy::Size::ZERO;
+                            }
+                            let max_w = known.width.or(match avail.width {
+                                AvailableSpace::Definite(w) => Some(w),
+                                _ => None,
+                            });
+                            let mut mcx = MeasureCx {
+                                text,
+                                strings,
+                                style: &node.style,
+                                scale,
+                            };
+                            let s: Size = node.widget.measure(&mut mcx, max_w);
+                            taffy::Size {
+                                width: known.width.unwrap_or(s.w),
+                                height: known.height.unwrap_or(s.h),
+                            }
+                        },
+                    )
+                });
             if result.is_err() {
                 return;
             }
@@ -1097,9 +1115,11 @@ impl UiTree {
             self.paint_nodes();
             any = true;
         }
-        if !any && self.draw.atlas_generation == self.text.atlas().generation() {
+        if !any && !self.emit_dirty && self.draw.atlas_generation == self.text.atlas().generation()
+        {
             return false;
         }
+        self.emit_dirty = false;
         self.draw.clear();
         self.draw.atlas_generation = self.text.atlas().generation();
         for s in self.visible_screens() {

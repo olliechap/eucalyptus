@@ -199,7 +199,9 @@ impl PaintCx<'_> {
     ) -> f32 {
         let size = self.style.font_size * self.scale;
         let max = Some(area.w.max(1.0));
-        let layout = self.text.layout(text, size, if wrap { max } else { None }, align);
+        let layout = self
+            .text
+            .layout(text, size, if wrap { max } else { None }, align);
         let color = color.with_alpha(color.a * self.style.opacity);
         let top = if wrap {
             area.y
@@ -486,7 +488,12 @@ impl Widget for Toggle {
         let mark = cx.style.font_size * cx.scale;
         let area = cx.content;
         cx.label(&self.label, area, TextAlign::Start, false);
-        let r = Rect::new(area.right() - mark, area.y + (area.h - mark) * 0.5, mark, mark);
+        let r = Rect::new(
+            area.right() - mark,
+            area.y + (area.h - mark) * 0.5,
+            mark,
+            mark,
+        );
         let accent = cx.style.accent;
         let fill = if self.on { accent } else { Color::TRANSPARENT };
         cx.list
@@ -602,11 +609,21 @@ impl Widget for Slider {
         let track = Self::track(area, cx.scale);
         let bar_h = (4.0 * cx.scale).max(2.0);
         let bar = Rect::new(track.x, track.y + (track.h - bar_h) * 0.5, track.w, bar_h);
-        cx.list
-            .rounded(bar, bar_h * 0.5, cx.style.color.with_alpha(0.25), 0.0, Color::TRANSPARENT);
+        cx.list.rounded(
+            bar,
+            bar_h * 0.5,
+            cx.style.color.with_alpha(0.25),
+            0.0,
+            Color::TRANSPARENT,
+        );
         let filled = Rect::new(bar.x, bar.y, bar.w * self.fraction(), bar.h);
-        cx.list
-            .rounded(filled, bar_h * 0.5, cx.style.accent, 0.0, Color::TRANSPARENT);
+        cx.list.rounded(
+            filled,
+            bar_h * 0.5,
+            cx.style.accent,
+            0.0,
+            Color::TRANSPARENT,
+        );
         cx.list.push(DrawCmd::Circle {
             center: (filled.right(), bar.y + bar_h * 0.5),
             radius: 7.0 * cx.scale,

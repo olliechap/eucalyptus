@@ -304,7 +304,11 @@ impl TextSystem {
         max_width: Option<f32>,
         align: TextAlign,
     ) -> Rc<TextLayout> {
-        let size_px = if size_px.is_finite() { size_px.max(1.0) } else { 16.0 };
+        let size_px = if size_px.is_finite() {
+            size_px.max(1.0)
+        } else {
+            16.0
+        };
         let max_width = max_width.filter(|w| w.is_finite() && *w > 0.0);
         let key = (
             text.to_string(),
@@ -352,7 +356,11 @@ impl TextSystem {
         let mut runs: Vec<(usize, String)> = Vec::new();
         for ch in text.chars() {
             let font = self.font_for(ch);
-            if !ch.is_whitespace() && !ch.is_control() && font == 0 && self.fonts[0].as_ref().charmap().map(ch) == 0 {
+            if !ch.is_whitespace()
+                && !ch.is_control()
+                && font == 0
+                && self.fonts[0].as_ref().charmap().map(ch) == 0
+            {
                 self.missing.insert(ch);
             }
             match runs.last_mut() {
@@ -489,7 +497,12 @@ impl TextSystem {
     fn rasterize(&mut self, font: FontId, id: u16, size_px: f32) -> Option<AtlasGlyph> {
         let font_data = self.fonts.get(usize::from(font.0))?;
         let font_ref = font_data.as_ref();
-        let mut scaler = self.scale.builder(font_ref).size(size_px).hint(true).build();
+        let mut scaler = self
+            .scale
+            .builder(font_ref)
+            .size(size_px)
+            .hint(true)
+            .build();
         let image = Render::new(&[Source::Outline])
             .format(Format::Alpha)
             .render(&mut scaler, id)?;
@@ -536,7 +549,12 @@ pub(crate) mod tests {
         assert!(Rc::ptr_eq(&one, &again));
         assert_eq!(text.shaped_count(), 1);
 
-        let wrapped = text.layout("Hello world", 20.0, Some(one.width - 1.0), TextAlign::Center);
+        let wrapped = text.layout(
+            "Hello world",
+            20.0,
+            Some(one.width - 1.0),
+            TextAlign::Center,
+        );
         assert_eq!(wrapped.lines.len(), 2);
         assert!(wrapped.lines[1].offset > 0.0, "centred");
         assert!(wrapped.height > one.height);

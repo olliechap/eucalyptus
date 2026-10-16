@@ -186,9 +186,7 @@ impl Selector {
         }
         let mut sel = Selector::default();
         let mut rest = text;
-        let take_name = |s: &str| -> usize {
-            s.find(['.', '#', ':']).unwrap_or(s.len())
-        };
+        let take_name = |s: &str| -> usize { s.find(['.', '#', ':']).unwrap_or(s.len()) };
         let n = take_name(rest);
         if n > 0 {
             let name = &rest[..n];
@@ -512,7 +510,10 @@ fn placement(v: &str) -> Result<(i16, u16), String> {
     let (start, span) = match v.split_once('/') {
         Some((s, rest)) => (
             s.trim(),
-            rest.trim().strip_prefix("span").map(str::trim).unwrap_or("1"),
+            rest.trim()
+                .strip_prefix("span")
+                .map(str::trim)
+                .unwrap_or("1"),
         ),
         None => (v.trim(), "1"),
     };
@@ -696,8 +697,9 @@ mod tests {
 
     #[test]
     fn bad_sheets_report_every_problem() {
-        let errors = StyleSheet::parse("Button { colour: red; width: wide }\nPanel:shiny { gap: 1 }")
-            .unwrap_err();
+        let errors =
+            StyleSheet::parse("Button { colour: red; width: wide }\nPanel:shiny { gap: 1 }")
+                .unwrap_err();
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(StyleSheet::parse("Button { gap: 1 ").is_err());
         assert!(StyleSheet::parse("Panel Button { gap: 1 }").is_err());
