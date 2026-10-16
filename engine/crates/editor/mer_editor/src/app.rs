@@ -65,6 +65,9 @@ impl ApplicationHandler for StudioLoop {
                 return;
             }
         };
+        // The World page draws levels with the same device as the window.
+        let mut studio = studio;
+        studio.world.device = Some(gpu.device().clone());
         let egui = egui_winit::State::new(
             ctx.clone(),
             egui::ViewportId::ROOT,

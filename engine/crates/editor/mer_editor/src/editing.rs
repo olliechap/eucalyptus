@@ -50,6 +50,7 @@ impl Default for Editing {
             core.dispatcher.register::<SetSetting>(),
             core.dispatcher.register::<ResetSetting>(),
             core.dispatcher.register::<ResetLayout>(),
+            core.dispatcher.register::<mer_editor_world::WorldEdit>(),
         ] {
             if let Err(error) = result {
                 tracing::error!(target: "mer.editor", %error, "A studio command did not register");
@@ -94,6 +95,9 @@ pub fn studio_value(prefs: &Settings, key: &str) -> Option<SettingValue> {
         MERGE_WINDOW_SETTING => SettingValue::Int(prefs.merge_window_ms as i64),
         UNDO_BUDGET_SETTING => SettingValue::Int(prefs.undo_budget_mb as i64),
         KEYMAP_SETTING => SettingValue::Text(prefs.keymap.clone()),
+        other if !other.starts_with("editor.") => {
+            return prefs.modules.get(other).and_then(SettingValue::from_json)
+        }
         _ => return None,
     })
 }
@@ -123,6 +127,10 @@ pub fn set_studio_value(prefs: &mut Settings, key: &str, value: &SettingValue) -
             Some(name) => prefs.keymap = name.to_string(),
             None => return false,
         },
+        // Other modules' Studio settings, such as the world editor's snapping.
+        other if !other.starts_with("editor.") => {
+            prefs.modules.insert(other.to_string(), value.to_json());
+        }
         _ => return false,
     }
     true
@@ -134,6 +142,22 @@ pub struct StudioStore<'a> {
     pub project: &'a mut Project,
     /// The person's studio settings changed, so `studio.json` needs saving.
     pub prefs_changed: bool,
+    /// The level open in World: entity edits and prefab files go to it.
+    pub level: Option<&'a mut mer_editor_world::WorldDocument>,
+}
+
+impl StudioStore<'_> {
+    fn level(&self) -> Result<&mer_editor_world::WorldDocument, EditorError> {
+        self.level
+            .as_deref()
+            .ok_or_else(|| EditorError::Store("open a level in World first".into()))
+    }
+
+    fn level_mut(&mut self) -> Result<&mut mer_editor_world::WorldDocument, EditorError> {
+        self.level
+            .as_deref_mut()
+            .ok_or_else(|| EditorError::Store("open a level in World first".into()))
+    }
 }
 
 fn setting<'p>(project: &'p Project, key: &str) -> Result<&'p Setting, EditorError> {
@@ -146,9 +170,7 @@ fn setting<'p>(project: &'p Project, key: &str) -> Result<&'p Setting, EditorErr
 impl TxStore for StudioStore<'_> {
     fn read(&self, target: &TxTarget) -> Result<Value, EditorError> {
         let TxTarget::Setting { key, game } = target else {
-            return Err(EditorError::Store(format!(
-                "the studio cannot change {target} yet"
-            )));
+            return self.level()?.read(target);
         };
         let setting = setting(self.project, key)?;
         if setting.scope == Scope::Studio {
@@ -161,9 +183,7 @@ impl TxStore for StudioStore<'_> {
 
     fn write(&mut self, target: &TxTarget, value: Value) -> Result<(), EditorError> {
         let TxTarget::Setting { key, game } = target else {
-            return Err(EditorError::Store(format!(
-                "the studio cannot change {target} yet"
-            )));
+            return self.level_mut()?.write(target, value);
         };
         let setting = setting(self.project, key)?.clone();
         if let Some(why) = setting_blocked(&setting) {
@@ -226,6 +246,26 @@ impl TxStore for StudioStore<'_> {
                     .map_err(EditorError::Store)
             }
         }
+    }
+
+    fn snapshot(&self, entities: &[u64]) -> Result<Value, EditorError> {
+        mer_editor_core::TxStore::snapshot(self.level()?, entities)
+    }
+
+    fn spawn(&mut self, entities: &[u64], snapshot: &Value) -> Result<(), EditorError> {
+        self.level_mut()?.spawn(entities, snapshot)
+    }
+
+    fn despawn(&mut self, entities: &[u64]) -> Result<(), EditorError> {
+        self.level_mut()?.despawn(entities)
+    }
+
+    fn create_asset(&mut self, id: &str, content: &Value) -> Result<(), EditorError> {
+        self.level_mut()?.create_asset(id, content)
+    }
+
+    fn delete_asset(&mut self, id: &str) -> Result<(), EditorError> {
+        self.level_mut()?.delete_asset(id)
     }
 }
 
@@ -445,6 +485,7 @@ impl Studio {
             settings: &mut self.settings,
             project: &mut self.project,
             prefs_changed: false,
+            level: self.world.level.as_mut().map(|level| &mut level.doc),
         };
         let result = run(&mut self.editing.core, &author, &mut store, focus);
         if store.prefs_changed {

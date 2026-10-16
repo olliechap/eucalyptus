@@ -134,6 +134,8 @@ pub struct Settings {
     pub keymap: String,
     /// Docked page layouts the person arranged, by page.
     pub layouts: crate::editing::Layouts,
+    /// Other modules' Studio-scope settings by key, such as `world_editor.snap.grid_m`.
+    pub modules: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -147,6 +149,7 @@ impl Default for Settings {
             undo_budget_mb: mer_editor_core::DEFAULT_UNDO_BUDGET_MB,
             keymap: "default".into(),
             layouts: Default::default(),
+            modules: Default::default(),
         }
     }
 }
@@ -447,6 +450,9 @@ impl Studio {
             changes: self.page == Page::Changes,
         });
         crate::collab::poll(ui.ctx(), self);
+        // Ctrl Z acts on the open level while World shows it.
+        self.editing.focus =
+            crate::pages::world::edit_focus(self).unwrap_or_else(crate::editing::settings_document);
         self.shortcuts(ui.ctx());
         crate::shell::show(ui, self);
         let ctx = ui.ctx().clone();
