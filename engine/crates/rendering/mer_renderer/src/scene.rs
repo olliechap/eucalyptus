@@ -34,6 +34,10 @@ pub const FLAG_CAST_SHADOW: u32 = 1;
 pub const FLAG_HIDDEN: u32 = 2;
 /// Bytes per material entry.
 pub const MATERIAL_STRIDE: u64 = 48;
+/// Material flag: a render feature (a material graph in `mer_materials`) draws this material's
+/// surfaces into the G-buffer, so the default G-buffer pipelines skip its instances. Depth-only
+/// and overdraw pipelines still draw them. Stored in the entry's `params.z` as raw bits.
+pub const MATERIAL_FLAG_FEATURE_DRAWN: u32 = 1;
 /// Palette offset meaning "not skinned".
 pub const NO_SKIN: u32 = u32::MAX;
 
@@ -165,6 +169,8 @@ pub struct SceneStats {
 pub struct GpuScene {
     meshes: MeshPool,
     materials: Vec<MaterialParams>,
+    /// `MATERIAL_FLAG_*` bits per material.
+    material_flags: Vec<u32>,
     material_capacity: u32,
     materials_dirty: bool,
     instances: Vec<Instance>,
@@ -220,6 +226,7 @@ impl GpuScene {
         let mut scene = Self {
             meshes: MeshPool::new(device)?,
             materials: vec![MaterialParams::default()],
+            material_flags: vec![0],
             material_capacity: INITIAL_MATERIALS,
             materials_dirty: true,
             instances: Vec::new(),
@@ -275,8 +282,27 @@ impl GpuScene {
     /// Adds a material.
     pub fn add_material(&mut self, params: MaterialParams) -> MaterialId {
         self.materials.push(params);
+        self.material_flags.push(0);
         self.materials_dirty = true;
         MaterialId(self.materials.len() as u32 - 1)
+    }
+
+    /// Sets a material's `MATERIAL_FLAG_*` bits. They reach the GPU at the next upload.
+    pub fn set_material_flags(&mut self, id: MaterialId, flags: u32) -> Result<(), RenderError> {
+        let slot = self
+            .material_flags
+            .get_mut(id.0 as usize)
+            .ok_or_else(|| RenderError::UnknownHandle(format!("material {}", id.0)))?;
+        if *slot != flags {
+            *slot = flags;
+            self.materials_dirty = true;
+        }
+        Ok(())
+    }
+
+    /// A material's `MATERIAL_FLAG_*` bits, or 0 for an unknown material.
+    pub fn material_flags(&self, id: MaterialId) -> u32 {
+        self.material_flags.get(id.0 as usize).copied().unwrap_or(0)
     }
 
     pub fn set_material_params(
@@ -574,7 +600,16 @@ impl GpuScene {
                 )?;
                 self.epoch += 1;
             }
-            let bytes: Vec<u8> = self.materials.iter().flat_map(|m| m.to_bytes()).collect();
+            let bytes: Vec<u8> = self
+                .materials
+                .iter()
+                .zip(&self.material_flags)
+                .flat_map(|(m, flags)| {
+                    let mut entry = m.to_bytes();
+                    entry[40..44].copy_from_slice(&flags.to_le_bytes());
+                    entry
+                })
+                .collect();
             device.write_buffer(self.material_buffer, 0, &bytes)?;
             stats.uploaded_bytes += bytes.len() as u64;
             self.materials_dirty = false;
