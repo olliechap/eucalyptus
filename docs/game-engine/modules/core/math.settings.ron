@@ -1,0 +1,41 @@
+// Math settings. Format: docs/game-engine/settings.md.
+//
+// Math has no dependencies, so reflection registers these two cvars on its behalf (REFL-D6).
+// They are declared here because the keys carry math's prefix.
+(
+    module: "math",
+    prefixes: ["math."],
+    settings: [
+        (
+            key: "math.strict",
+            name: "Strict float mode",
+            help: "Uses the engine's own deterministic sin, exp, pow and similar functions so every platform gives bit-identical results. Costs about 5% of physics time. Reflection registers it for math.",
+            section: "Determinism",
+            kind: Toggle,
+            default: false,
+            scope: Game,
+            cost: [Cpu],
+            restart: true,
+            phase: 1,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "math.assert_fp_env",
+            name: "Check float environment",
+            help: "Asserts that every thread uses the same denormal handling (FTZ and DAZ). On by default in debug builds. Reflection registers it for math.",
+            section: "Debugging",
+            kind: Toggle,
+            default: false,
+            scope: Session,
+            phase: 1,
+            spec: "Data formats and schemas",
+        ),
+    ],
+    rules: [
+        (
+            when: On("kernel.deterministic"),
+            then: On("math.strict"),
+            why: "Deterministic sessions and replays need strict float mode so results match on every platform.",
+        ),
+    ],
+)

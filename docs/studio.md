@@ -44,9 +44,10 @@ Only a person can mark a task done.
 | Changes `Ctrl 5` | Read what changed since the last commit, file by file. |
 | Agents `Ctrl 6` | Set up and launch a harness, see every tool call, and try any tool yourself. |
 | Engine `Ctrl 7` | See what each engine module has built and what is next, and file a task for it. |
-| Settings `Ctrl ,` | Theme, interface size, and where the project keeps its files. |
+| Settings `Ctrl ,` | Every module's settings, the game's player menu, and your own studio preferences. |
 
-`Ctrl K` searches tasks, assets, modules, changed files and actions. On a Mac, `Ctrl` is `Cmd`.
+`Ctrl K` searches tasks, assets, modules, settings, changed files and actions. On a Mac, `Ctrl` is
+`Cmd`.
 
 | Keys | Does |
 |---|---|
@@ -58,6 +59,31 @@ Only a person can mark a task done.
 | `Enter`, `Shift Enter` | Add the task; new line in the composer |
 | `Esc` | Close the detail panel or the search |
 | `F5` | Look for changes on disk now |
+
+## Settings
+
+The Settings page draws every engine module's settings from the files beside the specs
+([settings.md](game-engine/settings.md)), so it always matches what the engine declares.
+
+| Place | Shows |
+|---|---|
+| This studio | Your preferences (theme, interface size, and the rest as the editor grows), the project's folders, shortcuts |
+| Player menu | Every row a player can change in the game's own menu, split into what is kept per machine and per player |
+| A module group | Every setting of Rendering, Audio, Networking and the rest, one card per module |
+
+- **Greyed out** means the engine does not read the setting yet. Hover it to see the phase that
+  brings it, or open it and press **File a task** to have an agent build it. Theme and interface
+  size work today.
+- **Preset** shows every module at Low, Medium, High or Ultra without saving anything. Ray tracing,
+  for example, is on at High and Ultra and off below.
+- **Rules** say how modules depend on each other, such as hardware ray-traced GI needing ray
+  tracing on. A broken rule is listed at the top of the page with the change that fixes it.
+- Click a setting for its detail: its value and where it came from, its value at each preset, its
+  options and the phase each arrives in, its rules, and the spec heading it comes from.
+
+Game settings are saved in `engine/games/<game>/config/` and project settings in `config/`, one
+file per module with only the values that differ from the default. Agents change the same files
+with the `settings_set` tool.
 
 ## Where it keeps things
 
@@ -76,7 +102,7 @@ The studio looks for changes every second, so a task an agent moves shows up on 
 
 Greyed-out controls are features the layout is ready for. Hover one to see what it waits on:
 Play, levels and the transform tools, Import and Generate, Commit, switching projects,
-collaboration, packaging, and a high-contrast theme. Run and Launch are greyed out only until a
+collaboration, packaging, the high-contrast theme, and every setting the engine does not read yet. Run and Launch are greyed out only until a
 harness is installed and set up.
 [gui/README.md](game-engine/gui/README.md) says when each arrives.
 

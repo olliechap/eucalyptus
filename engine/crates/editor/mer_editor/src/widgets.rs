@@ -269,6 +269,96 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T,
     changed
 }
 
+/// An on and off switch. The response is marked changed when it flips.
+pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
+    let p = palette(ui.ctx());
+    let (rect, mut response) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let t = ui.ctx().animate_bool(response.id, *on);
+    let track = if *on { p.accent } else { p.border_strong };
+    ui.painter().rect_filled(rect, radius::PILL, track);
+    let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
+    ui.painter()
+        .circle_filled(egui::pos2(x, rect.center().y), 8.0, p.surface);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A segmented control where some options may be unavailable. Each option is a label, whether
+/// it can be picked, and the tooltip it shows when it cannot. Returns the option clicked.
+pub fn choice_bar(
+    ui: &mut Ui,
+    selected: Option<usize>,
+    options: &[(&str, bool, &str)],
+) -> (Option<usize>, Response) {
+    let p = palette(ui.ctx());
+    let font = theme::body(size::SMALL + 0.5);
+    let widths: Vec<f32> = options
+        .iter()
+        .map(|(label, _, _)| {
+            ui.painter()
+                .layout_no_wrap(label.to_string(), font.clone(), p.text)
+                .size()
+                .x
+                + 22.0
+        })
+        .collect();
+    let (outer, response) =
+        ui.allocate_exact_size(vec2(widths.iter().sum::<f32>() + 6.0, 32.0), Sense::hover());
+    ui.painter().rect_filled(outer, radius::CONTROL, p.raised);
+    let mut x = outer.left() + 3.0;
+    let mut clicked = None;
+    for (index, ((label, available, why), width)) in options.iter().zip(widths).enumerate() {
+        let rect = Rect::from_min_size(egui::pos2(x, outer.top() + 3.0), vec2(width, 26.0));
+        let usable = *available && ui.is_enabled();
+        let option = ui.interact(
+            rect,
+            response.id.with(index),
+            if usable {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let on = selected == Some(index);
+        if on {
+            ui.painter().rect(
+                rect,
+                radius::CONTROL - 2,
+                p.surface,
+                Stroke::new(1.0, p.border),
+                StrokeKind::Inside,
+            );
+        }
+        let color = if !available {
+            p.text3.gamma_multiply(0.6)
+        } else if on {
+            p.text
+        } else {
+            p.text2
+        };
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            font.clone(),
+            color,
+        );
+        if usable {
+            let option = option.on_hover_cursor(CursorIcon::PointingHand);
+            if option.clicked() && !on {
+                clicked = Some(index);
+            }
+        } else if !available && !why.is_empty() {
+            option.on_hover_text(*why);
+        }
+        x += width;
+    }
+    (clicked, response)
+}
+
 /// A search field with a leading icon. Returns the text edit's response.
 pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
     let p = palette(ui.ctx());

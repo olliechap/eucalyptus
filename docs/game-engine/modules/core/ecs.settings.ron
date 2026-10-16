@@ -1,0 +1,44 @@
+// ECS settings. Format: docs/game-engine/settings.md.
+//
+// Fixed-step catch-up is the kernel's kernel.max_catchup_ticks, not an ECS setting.
+(
+    module: "ecs",
+    prefixes: ["ecs."],
+    settings: [
+        (
+            key: "ecs.par_min_batch",
+            name: "Parallel batch size",
+            help: "Fewest rows in each parallel query job, so small queries do not pay for job overhead.",
+            section: "Scheduling",
+            kind: Int(min: 1, max: 65536),
+            default: 1024,
+            unit: "rows",
+            scope: Game,
+            phase: 1,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "ecs.deterministic",
+            name: "Deterministic execution",
+            help: "Runs systems and visits entities in a fixed order, and treats an ambiguous system order as an error. Replays and tests turn it on.",
+            section: "Determinism",
+            kind: Toggle,
+            default: false,
+            scope: Session,
+            phase: 1,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "ecs.debug_access_checks",
+            name: "Access checks",
+            help: "Checks while systems run that each one touches only the components and resources it declared. On by default in debug builds.",
+            section: "Debugging",
+            kind: Toggle,
+            default: false,
+            scope: Session,
+            phase: 1,
+            spec: "Data formats and schemas",
+        ),
+    ],
+    rules: [],
+)

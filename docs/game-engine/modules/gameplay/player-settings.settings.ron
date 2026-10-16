@@ -1,0 +1,134 @@
+// Player settings. Format: docs/game-engine/settings.md.
+//
+// This crate stores the player's choices and writes them into the cvars other modules own. So it
+// declares only what no other module owns: the quality preset, the speech language, brightness,
+// and its own behaviour (display confirm, safe video, profile roaming). Every other menu row is
+// declared by the module that owns its effect, with `player` set. Input declares controls, look,
+// dead zones, aim assist and gyro. Ui-runtime declares the text language, UI scale, palettes and
+// subtitles. Audio-engine, platform, rhi and post-upscaling declare their own rows.
+(
+    module: "player-settings",
+    prefixes: ["settings."],
+    settings: [
+        (
+            key: "settings.preset",
+            name: "Quality preset",
+            help: "Sets every setting that scales with quality at once. Changing one row afterwards keeps the others and shows Custom.",
+            section: "Quality",
+            kind: Choice([
+                (value: "low", name: "Low"),
+                (value: "medium", name: "Medium"),
+                (value: "high", name: "High"),
+                (value: "ultra", name: "Ultra"),
+            ]),
+            default: "high",
+            scope: Game,
+            player: Machine,
+            phase: 2,
+            spec: "Practice",
+        ),
+        (
+            // The spec fixes the countdown at 15 s and gives no range; 5 to 60 s is a placeholder
+            // to review when the display transaction is built.
+            key: "settings.confirm_timeout_s",
+            name: "Display confirm time",
+            help: "How long the game waits for the player to keep a resolution, mode, refresh, monitor or HDR change before it reverts.",
+            section: "Display",
+            kind: Int(min: 5, max: 60),
+            default: 15,
+            unit: "s",
+            scope: Game,
+            phase: 2,
+            spec: "Practice",
+        ),
+        (
+            key: "settings.safe_video",
+            name: "Safe video",
+            help: "Starts windowed at 1280 by 720 on the primary monitor, with the Low preset, VSync on and no upscaler or frame generation. The safe-video launch flag or Shift held at start turns it on.",
+            section: "Display",
+            kind: Toggle,
+            default: false,
+            scope: Session,
+            restart: true,
+            phase: 2,
+            spec: "Practice",
+        ),
+        (
+            // The spec names the brightness row and its first-launch pattern but gives no range
+            // or default; 0 to 1 with 0.5 is a placeholder to review when the crate is built.
+            key: "settings.brightness",
+            name: "Brightness",
+            help: "Display brightness for SDR output. The first-launch card sets it from two dark squares, one only just visible.",
+            section: "Display",
+            kind: Float(min: 0.0, max: 1.0),
+            default: 0.5,
+            scope: Game,
+            player: Machine,
+            phase: 2,
+            spec: "Practice",
+        ),
+        (
+            key: "settings.speech_language",
+            name: "Speech language",
+            help: "Language of spoken dialogue, separate from the text language. Empty follows the text language.",
+            section: "Language",
+            kind: Text,
+            default: "",
+            scope: Game,
+            player: Profile,
+            phase: 5,
+            spec: "Pages by phase",
+        ),
+        (
+            // The spec says the profile may roam from P3 but gives no default; on is a
+            // placeholder to review when roaming is built.
+            key: "settings.roaming",
+            name: "Sync profile with account",
+            help: "Keeps controls, audio, accessibility and interface choices with the player's account. Display and graphics never leave this machine.",
+            section: "Profile",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            player: Profile,
+            phase: 3,
+            spec: "Practice",
+        ),
+    ],
+    rules: [
+        (
+            when: On("settings.safe_video"),
+            then: Is("plat.window_mode", "windowed"),
+            why: "Safe video starts in a window.",
+        ),
+        (
+            when: On("settings.safe_video"),
+            then: Is("plat.resolution", "1280x720"),
+            why: "Safe video starts at 1280 by 720.",
+        ),
+        (
+            when: On("settings.safe_video"),
+            then: Is("plat.monitor", ""),
+            why: "Safe video starts on the primary monitor.",
+        ),
+        (
+            when: On("settings.safe_video"),
+            then: Is("settings.preset", "low"),
+            why: "Safe video starts on the Low preset.",
+        ),
+        (
+            when: On("settings.safe_video"),
+            then: Is("r.post.scale", 1.0),
+            why: "Safe video starts with the upscaler off, at native resolution.",
+        ),
+        (
+            when: On("settings.safe_video"),
+            then: Is("rhi.present_mode", "fifo"),
+            why: "Safe video starts with VSync on.",
+        ),
+        (
+            when: On("settings.safe_video"),
+            then: Off("r.post.framegen"),
+            why: "Safe video starts with frame generation off.",
+        ),
+    ],
+)

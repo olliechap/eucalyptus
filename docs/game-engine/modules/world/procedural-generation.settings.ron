@@ -1,0 +1,86 @@
+// Procedural generation settings. Format: docs/game-engine/settings.md.
+//
+// Offline generation runs in tools and on the cook farm, so its settings are Project scope.
+// Runtime generation (interiors and far detail while playing) arrives in v2 (P5) and is Game
+// scope. Seeds are not settings: each graph run and bake takes its root seed as an input.
+(
+    module: "procedural-generation",
+    prefixes: ["procgen."],
+    settings: [
+        (
+            key: "procgen.tile_size_m",
+            name: "Generation tile size",
+            help: "Edge of the tiles offline graph evaluation splits a domain into. Output does not depend on it, smaller tiles use less memory per job.",
+            section: "Offline generation",
+            kind: Int(min: 64, max: 4096),
+            default: 512,
+            unit: "m",
+            scope: Project,
+            phase: 4,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "procgen.cache_remote",
+            name: "Shared generation cache",
+            help: "Reads and writes node results in the shared derived-data cache as well as on local disk.",
+            section: "Offline generation",
+            kind: Toggle,
+            default: true,
+            scope: Project,
+            phase: 4,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "procgen.gpu_nodes",
+            name: "GPU nodes",
+            help: "Runs erosion and noise nodes on the GPU in tools builds. Off uses their bit-exact CPU reference, which is slower.",
+            section: "Offline generation",
+            kind: Toggle,
+            default: true,
+            scope: Project,
+            phase: 5,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "procgen.runtime_budget_us_per_tick",
+            name: "Runtime generation budget",
+            help: "Worker time per tick for generating interiors and far detail while playing. A lower budget spreads generation over more ticks.",
+            section: "Runtime generation",
+            kind: Int(min: 100, max: 10000),
+            default: 1500,
+            unit: "µs",
+            scope: Game,
+            cost: [Cpu],
+            phase: 5,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "procgen.runtime_pool_mb",
+            name: "Runtime generation memory",
+            help: "Fixed memory pool for content generated while playing.",
+            section: "Runtime generation",
+            kind: Int(min: 32, max: 256),
+            default: 256,
+            unit: "MB",
+            scope: Game,
+            restart: true,
+            phase: 5,
+            spec: "Data formats and schemas",
+        ),
+        (
+            // The spec calls far detail optional and gives no default. Off is a placeholder to
+            // review when runtime generation is built.
+            key: "procgen.runtime_far_detail",
+            name: "Far detail",
+            help: "Generates rocks and debris while playing in unauthored wilderness beyond authored content.",
+            section: "Runtime generation",
+            kind: Toggle,
+            default: false,
+            scope: Game,
+            cost: [Cpu],
+            phase: 5,
+            spec: "Runtime generation",
+        ),
+    ],
+    rules: [],
+)

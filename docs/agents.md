@@ -78,11 +78,18 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 | | `ecs_query`, `ecs_schedule` | `world.read` |
 | `tasks` | `tasks_list`, `tasks_get` | `catalogue.read` |
 | | `tasks_create`, `tasks_update` | `task.write` |
+| `settings` | `settings_list`, `settings_get`: every module's settings, a game's values, broken rules, a preset preview | `catalogue.read` |
+| | `settings_set`: save a game or project setting the engine reads, or reset it | `asset.write` |
 
 Sessions start paused at tick 0 and advance only when stepped, 60 ticks per simulated second.
 `session_step` returns a state hash; equal hashes mean equal state, which makes determinism easy
 to check. Until games register their own components, sessions have `Name`, `Transform` and
 `Velocity`, and a `motion` system that moves transforms by their velocity.
+
+Settings come from the `.settings.ron` file beside each module spec
+([settings.md](game-engine/settings.md)). `settings_set` refuses a setting the engine does not
+read yet and says which phase brings it, and it returns any rule the new values break. The
+studio's Settings page saves through the same tool.
 
 Every tool checks its arguments against its JSON Schema first. Errors name the field and say what
 to do next, for example ``invalid input at `/components/Health`: unknown field; expected one of:
@@ -134,7 +141,7 @@ exits.
 ## Permissions
 
 A server grants every permission unless it starts with `--read-only`. Read-only servers hide the
-tools that change the project (`tasks_create`, `tasks_update`). Sessions stay available because
+tools that change the project (`tasks_create`, `tasks_update`, `settings_set`). Sessions stay available because
 they live in memory and never touch the project.
 
 | Permission | Allows |
@@ -145,7 +152,8 @@ they live in memory and never touch the project.
 | `session.manage` | Opening, stepping, snapshotting and closing sessions |
 | `world.read` / `world.write` | Querying and changing worlds inside sessions |
 | `task.write` | Filing and updating tasks |
-| `asset.write`, `editor.drive` | Reserved; no tool uses them yet |
+| `asset.write` | Writing project files: today, saved settings |
+| `editor.drive` | Reserved; no tool uses it yet |
 
 Paths are relative to the project root and cannot leave it.
 

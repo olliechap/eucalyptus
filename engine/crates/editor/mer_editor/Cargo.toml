@@ -21,6 +21,7 @@ mer_io = { workspace = true }
 mer_knowledge = { workspace = true }
 mer_math = { workspace = true }
 mer_platform = { workspace = true }
+mer_reflect = { workspace = true }
 mer_renderer = { workspace = true }
 mer_rhi = { workspace = true }
 egui = { workspace = true }

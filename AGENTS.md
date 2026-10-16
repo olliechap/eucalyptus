@@ -19,6 +19,10 @@ zstd, OpenUSD, and the DirectStorage SDK are not dependencies yet. Decide each o
 
 The engine's MCP server is `eucalyptus` in `.mcp.json`. Use it to read engine status and module specs, inspect and preview assets, and run headless sessions. When you work on a task from the board, set it to `in_progress`, add notes, and set it to `review` when you finish. A person marks it done. Setup and tools: `docs/agents.md`.
 
+## Settings
+
+Every module declares its settings in `<module>.settings.ron` beside its spec. The studio's Settings page and the engine tools read those files. Add or change a setting there, never in a page of its own. Format and rules: `docs/game-engine/settings.md`. A setting the engine does not read yet stays without `live: true`.
+
 ## Secrets
 
 Do not add secrets, tokens, or keys.
@@ -30,6 +34,7 @@ From `engine/`, with Rust 1.99 (`engine/rust-toolchain.toml`):
 ```bash
 cargo test
 cargo run -p xtask -- check-deps
+cargo run -p xtask -- check-settings
 cargo test -p two_up
 cargo run -p mer_editor
 ```

@@ -14,6 +14,7 @@ path = "src/bin/eucalyptus-mcp.rs"
 mer_agent_surface = { workspace = true }
 mer_agents = { workspace = true }
 mer_knowledge = { workspace = true }
+mer_reflect = { workspace = true }
 mer_ecs = { workspace = true }
 mer_io = { workspace = true }
 mer_asset_db = { workspace = true }

@@ -1,7 +1,8 @@
 //! Everything the studio shows, read from the project folder: the task board, agent activity,
-//! module specs, assets and git changes. Agents write the same files, so [`Project::poll`]
-//! picks up their work while the studio is open.
+//! module specs and their settings, assets and git changes. Agents write the same files, so
+//! [`Project::poll`] picks up their work while the studio is open.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant, SystemTime};
@@ -11,12 +12,17 @@ use mer_agents::{
     Harness, Task, TaskChange, TaskKind, TaskState, TaskStore, HARNESSES, SERVER_NAME,
 };
 use mer_asset_pipeline::{find_assets, AssetKind};
+use mer_knowledge::settings::{config_dir, load_catalogue, load_values};
 use mer_knowledge::{load_modules, ModuleSpec};
+use mer_reflect::settings::{Catalogue, Problem, Scope, SettingValue, Values};
 
 use crate::git::{self, Changes};
 
 /// How many audit lines the activity views keep.
 const ACTIVITY: usize = 300;
+
+/// Starts the message of a problem with a saved values file, so a reload can replace them.
+const VALUE_PROBLEM: &str = "Saved values:";
 
 /// One asset file.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +77,14 @@ pub struct Project {
     /// Newest last.
     pub activity: Vec<AuditEntry>,
     pub modules: Vec<ModuleSpec>,
+    /// Every module's declared settings, from the `.settings.ron` files beside the specs.
+    pub settings: Catalogue,
+    /// Settings files that would not read, and saved values that would not load.
+    pub settings_problems: Vec<Problem>,
+    /// Saved values for the whole project, from `config/`.
+    pub project_values: Values,
+    /// Saved values for each game, from `engine/games/<game>/config/`.
+    pub game_values: BTreeMap<String, Values>,
     pub assets: Vec<Asset>,
     pub changes: Changes,
     pub tools: Vec<ToolDesc>,
@@ -83,6 +97,7 @@ pub struct Project {
     audit: AuditLog,
     registry: Option<Registry>,
     tasks_stamp: Option<SystemTime>,
+    values_stamp: Vec<(PathBuf, SystemTime)>,
     audit_stamp: Option<(u64, SystemTime)>,
     pending_assets: Option<Receiver<Vec<Asset>>>,
     pending_changes: Option<Receiver<Changes>>,
@@ -112,6 +127,10 @@ impl Project {
             tasks: Vec::new(),
             activity: Vec::new(),
             modules: Vec::new(),
+            settings: Catalogue::default(),
+            settings_problems: Vec::new(),
+            project_values: Values::new(),
+            game_values: BTreeMap::new(),
             assets: Vec::new(),
             changes: Changes::default(),
             tools,
@@ -120,6 +139,7 @@ impl Project {
             generation: 0,
             registry,
             tasks_stamp: None,
+            values_stamp: Vec::new(),
             audit_stamp: None,
             pending_assets: None,
             pending_changes: None,
@@ -168,6 +188,9 @@ impl Project {
             self.activity = self.audit.tail(ACTIVITY);
             self.generation += 1;
         }
+        if self.config_stamp() != self.values_stamp {
+            self.reload_values();
+        }
         let asset_every = if watch.assets { 10 } else { 120 };
         if self.pending_assets.is_none()
             && self.last_assets.elapsed() >= Duration::from_secs(asset_every)
@@ -196,9 +219,100 @@ impl Project {
         self.pending_changes = Some(spawn(move || git::status(&root)));
     }
 
+    /// Reloads the module specs and their settings.
     pub fn reload_modules(&mut self) {
         self.modules = load_modules(&self.root).unwrap_or_default();
+        match load_catalogue(&self.root) {
+            Ok(loaded) => {
+                self.settings = loaded.catalogue;
+                self.settings_problems = loaded.problems;
+            }
+            Err(err) => {
+                self.settings = Catalogue::default();
+                self.settings_problems = vec![Problem {
+                    module: String::new(),
+                    key: None,
+                    message: format!("the settings files did not load: {err}"),
+                }];
+            }
+        }
+        self.reload_values();
+    }
+
+    /// Rereads the saved values in `config/` and each game's `config/`.
+    fn reload_values(&mut self) {
+        self.values_stamp = self.config_stamp();
+        self.settings_problems
+            .retain(|problem| !problem.message.starts_with(VALUE_PROBLEM));
+        let mut problems = Vec::new();
+        let mut load = |dir: Option<PathBuf>| {
+            let dir = self.root.join(dir.unwrap_or_default());
+            let (values, found) = load_values(&dir, &self.settings);
+            problems.extend(found.into_iter().map(|mut problem| {
+                problem.message = format!("{VALUE_PROBLEM} {}", problem.message);
+                problem
+            }));
+            values
+        };
+        self.project_values = load(config_dir(Scope::Project, None));
+        self.game_values = self
+            .games
+            .iter()
+            .map(|game| (game.clone(), load(config_dir(Scope::Game, Some(game)))))
+            .collect();
+        self.settings_problems.extend(problems);
         self.generation += 1;
+    }
+
+    /// The saved values a game runs with: the project's and the game's.
+    pub fn saved_values(&self, game: Option<&str>) -> Values {
+        let mut values = self.project_values.clone();
+        if let Some(saved) = game.and_then(|game| self.game_values.get(game)) {
+            values.extend(saved.clone());
+        }
+        values
+    }
+
+    /// Saves a game or project setting through the `settings_set` tool, so the studio keeps
+    /// the same rules as agents and the change is audited. `None` goes back to the default.
+    pub fn save_setting(
+        &mut self,
+        game: Option<&str>,
+        key: &str,
+        value: Option<SettingValue>,
+    ) -> Result<(), String> {
+        let mut args = serde_json::json!({
+            "key": key,
+            "value": value.as_ref().map_or(serde_json::Value::Null, SettingValue::to_json),
+        });
+        if let Some(game) = game {
+            args["game"] = game.into();
+        }
+        self.call_tool("settings_set", &args)?;
+        self.reload_values();
+        Ok(())
+    }
+
+    /// Every saved values file's path and time, to notice when an agent changes one.
+    fn config_stamp(&self) -> Vec<(PathBuf, SystemTime)> {
+        let dirs = std::iter::once(config_dir(Scope::Project, None)).chain(
+            self.games
+                .iter()
+                .map(|game| config_dir(Scope::Game, Some(game))),
+        );
+        let mut stamp = Vec::new();
+        for dir in dirs.flatten() {
+            let Ok(entries) = std::fs::read_dir(self.root.join(dir)) else {
+                continue;
+            };
+            for entry in entries.filter_map(Result::ok) {
+                if let Some(time) = entry.metadata().ok().and_then(|meta| meta.modified().ok()) {
+                    stamp.push((entry.path(), time));
+                }
+            }
+        }
+        stamp.sort();
+        stamp
     }
 
     pub fn reload_harnesses(&mut self) {

@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-16 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -76,7 +76,7 @@ is `engine/crates/editor/mer_editor`. The shell's later command, transaction and
 | Changes `Ctrl 5` | Files changed since the last commit and their diffs | `git` | Commit |
 | Agents `Ctrl 6` | Harness setup, status and Launch, every tool call with its outcome, and the tool catalogue with a playground that runs a tool as `studio` | harness configs, `.eucalyptus/audit.jsonl`, the tool registry | Let agents drive the studio |
 | Engine `Ctrl 7` | Every module in layer bands, started or not. Detail: done, still to do, the spec's sections, File a task | `docs/game-engine/modules/` | — |
-| Settings `Ctrl ,` | Theme, interface size, project files, shortcuts, what is coming | `.eucalyptus/studio.json` | Switch project, collaboration, packaging, high contrast |
+| Settings `Ctrl ,` | Every module's settings, generated from the declarations, in module groups; the game's player menu; a preset preview (Low to Ultra); broken rules with their fix; your studio preferences, project files, shortcuts. Detail: value and source, presets, options by phase, rules, File a task | `docs/game-engine/modules/*/*.settings.ron`, `config/`, `engine/games/<game>/config/`, `.eucalyptus/studio.json` | Each setting until its module reads it; switch project, collaboration, packaging, high contrast |
 
 The playground calls tools through the same registry, permission checks and audit log as an
 agent, so a person can see exactly what an agent sees.
@@ -103,7 +103,7 @@ New work slots into the same frame instead of changing it. The phases are the
 
 | Phase | What the studio adds |
 |---|---|
-| P1 | This build: board, review, assets, changes, agent activity, module map, mesh preview. |
+| P1 | This build: board, review, assets, changes, agent activity, module map, mesh preview, every module's settings. |
 | P2 | GPU viewport in World, levels and the outliner, transform tools, Play in the window, graph pages (materials, animation) as new sidebar pages with the inspector in the detail panel. |
 | P3 | Multi-client Play with network conditions, a network debug view, agents running several clients for a task. |
 | P4 | World understands the world index: terrain, foliage and splines as World tools, procgen previews reviewed in Changes before commit. |
@@ -120,6 +120,7 @@ The open seams, each a disabled control today:
 | Move, Rotate, Scale, Add | Levels from the world editor | World page header and inspector |
 | Commit | A commit flow with a message and the task it closes | Changes page header |
 | Import, Generate | Importers for more formats; the import of files your agent makes, with their provenance (asset pipeline) | Content page header |
+| Every greyed-out setting | The module's crate reading the key, then `live: true` in its settings file ([settings.md](../settings.md)) | Settings page, drawn from the file; nothing in the studio changes |
 
 ## 6. Code map
 
@@ -129,7 +130,7 @@ The open seams, each a disabled control today:
 | `src/studio.rs` | `Studio`: pages, settings, commands, shortcuts, toasts. Run and Launch call `mer_agents::open_terminal`. |
 | `src/shell.rs` | Sidebar, page header, detail panel, finder, toasts. |
 | `src/pages/*.rs` | One file per page: its `State`, `show`, and `detail` for the panel. |
-| `src/project.rs` | Reads the project: tasks, audit log, specs, assets, git. Scans run on background threads. |
+| `src/project.rs` | Reads the project: tasks, audit log, specs and their settings, saved setting values, assets, git. Scans run on background threads. |
 | `src/git.rs`, `src/viewport.rs` | Status and diffs; mesh rendering, thumbnails and the orbit view. |
 | `src/theme.rs`, `src/icons.rs`, `src/widgets.rs` | Palette, fonts, icons and controls. |
 

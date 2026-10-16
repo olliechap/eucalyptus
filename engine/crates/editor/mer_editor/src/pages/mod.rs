@@ -40,6 +40,7 @@ pub fn has_detail(studio: &Studio) -> bool {
         Page::Content => studio.content.selected.is_some(),
         Page::Agents => studio.agents.tool.is_some(),
         Page::Engine => studio.engine.selected.is_some(),
+        Page::Settings => studio.settings_page.selected.is_some(),
         _ => false,
     }
 }
@@ -51,6 +52,7 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
         Page::Content => content::detail(ui, studio),
         Page::Agents => agents::detail(ui, studio),
         Page::Engine => engine::detail(ui, studio),
+        Page::Settings => settings::detail(ui, studio),
         _ => {}
     }
 }
@@ -62,6 +64,7 @@ pub fn close_detail(studio: &mut Studio) {
         Page::Content => studio.content.selected = None,
         Page::Agents => studio.agents.tool = None,
         Page::Engine => studio.engine.selected = None,
+        Page::Settings => studio.settings_page.selected = None,
         _ => {}
     }
 }
