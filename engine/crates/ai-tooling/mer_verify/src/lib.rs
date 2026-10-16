@@ -13,6 +13,8 @@
 //! - [`perf`]: perf baselines under `verify/baselines/` and [`perf::compare_perf`] (hard limit,
 //!   then a Mann-Whitney U test); [`budgets`] keeps the baselines in line with every landed
 //!   module's "Performance budgets" table (`cargo run -p xtask -- budgets-sync`).
+//! - [`scenario`]: headless scenarios run through a [`scenario::HeadlessSession`], such as an
+//!   engine-mcp session on a tool registry ([`scenario::McpSession`]).
 //! - [`VerifyError`]: every failure, as a value.
 //!
 //! The `mer-verify` binary is the command line over all of it (`mer-verify help`).
@@ -35,6 +37,7 @@ pub mod perf;
 pub mod report;
 pub mod repro;
 pub mod runner;
+pub mod scenario;
 pub mod settings;
 pub mod suite;
 

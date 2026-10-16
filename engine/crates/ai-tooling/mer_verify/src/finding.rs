@@ -19,33 +19,56 @@ use crate::VerifyError;
 /// Where findings live, relative to the project root.
 pub const FINDINGS_DIR: &str = ".eucalyptus/findings";
 
-/// What went wrong.
+/// What went wrong. Written in snake case; scenario files may also name kinds as in Rust
+/// (`Crash`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FindingKind {
+    #[serde(alias = "Crash")]
     Crash,
+    #[serde(alias = "Assert")]
     Assert,
+    #[serde(alias = "TestFailure")]
     TestFailure,
     /// A gate failed without a finer finding: a build, a lint, a timeout.
+    #[serde(alias = "GateFailure")]
     GateFailure,
+    #[serde(alias = "GoldenMismatch")]
     GoldenMismatch,
+    #[serde(alias = "Nondeterminism")]
     Nondeterminism,
+    #[serde(alias = "PerfRegression")]
     PerfRegression,
+    #[serde(alias = "HardLimit")]
     HardLimit,
     /// A scenario assertion or a bot objective (a round that did not land) was not met.
+    #[serde(alias = "ScenarioAssertion")]
     ScenarioAssertion,
+    #[serde(alias = "Stuck")]
     Stuck,
+    #[serde(alias = "FallThrough")]
     FallThrough,
+    #[serde(alias = "OutOfBounds")]
     OutOfBounds,
+    #[serde(alias = "PhysicsExplosion")]
     PhysicsExplosion,
+    #[serde(alias = "SoftLock")]
     SoftLock,
+    #[serde(alias = "Exploit")]
     Exploit,
+    #[serde(alias = "Economy")]
     Economy,
+    #[serde(alias = "Hitch")]
     Hitch,
+    #[serde(alias = "MemoryGrowth")]
     MemoryGrowth,
+    #[serde(alias = "Visual")]
     Visual,
+    #[serde(alias = "NetBudget")]
     NetBudget,
+    #[serde(alias = "FuzzCrash")]
     FuzzCrash,
+    #[serde(alias = "Flake")]
     Flake,
 }
 

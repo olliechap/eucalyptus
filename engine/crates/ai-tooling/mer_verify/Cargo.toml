@@ -23,6 +23,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+mer_engine_mcp = { workspace = true }
 mer_math = { workspace = true }
 mer_renderer = { workspace = true }
 mer_rhi = { workspace = true }
