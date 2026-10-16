@@ -460,7 +460,9 @@ fn options(ui: &mut Ui, studio: &mut Studio, flow: &NewGame, question: &Question
     }
     if let QuestionKind::Many { min } = question.kind {
         let p = theme::palette(ui.ctx());
-        let text = if min == 1 {
+        let text = if min == 0 {
+            "Optional. Pick any that apply, or none.".to_string()
+        } else if min == 1 {
             "Pick one or more.".to_string()
         } else {
             format!("Pick {min} or more.")

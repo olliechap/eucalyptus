@@ -54,6 +54,10 @@
     ladder_speed: 2.0,
     ladder_snap_time: 0.15,
     ladder_exit_margin: 0.3,
+    // Stamina per second on a ladder, moving and holding still. 0 makes ladders free; above 0
+    // a ladder drains stamina like a climb wall and the pawn hangs when it runs out.
+    ladder_drain_moving: 0.0,
+    ladder_drain_idle: 0.0,
     // Surface tags on mer_physics colliders.
     climbable_tag: 1,
     ladder_tag: 2,

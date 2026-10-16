@@ -193,8 +193,13 @@ fn check_questions(
             }
         }
         if let QuestionKind::Many { min } = question.kind {
-            if min == 0 {
-                problems.at(&question.id, "Many needs a min of 1 or more".into());
+            // An optional question left empty falls back to its recommended picks, so it
+            // must not recommend any.
+            if min == 0 && question.options.iter().any(|option| option.recommended) {
+                problems.at(
+                    &question.id,
+                    "Many with a min of 0 is optional, so no option may be recommended".into(),
+                );
             }
         }
         let mut option_ids = BTreeSet::new();

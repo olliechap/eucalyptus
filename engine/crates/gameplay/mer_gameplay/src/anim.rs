@@ -38,6 +38,7 @@ pub const ANIM_PARAM_NAMES: &[&str] = &[
     "mantling",
     "climbing",
     "ladder",
+    "external",
 ];
 
 fn mode_index(mode: MovementMode) -> u32 {
@@ -50,6 +51,7 @@ fn mode_index(mode: MovementMode) -> u32 {
         MovementMode::Mantling => 5,
         MovementMode::Climbing => 6,
         MovementMode::Ladder => 7,
+        MovementMode::External => 8,
     }
 }
 
@@ -86,6 +88,7 @@ pub fn write_anim_params(m: &CharacterMovement, graph: &mut AnimGraphInstance) {
         ("mantling", m.mode == MovementMode::Mantling),
         ("climbing", m.mode == MovementMode::Climbing),
         ("ladder", m.mode == MovementMode::Ladder),
+        ("external", m.mode == MovementMode::External),
     ];
     for (name, value) in bools {
         let _ = graph.set_bool(name, value);

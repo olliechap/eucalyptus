@@ -24,7 +24,9 @@
 
 **Done.** Analytic sky colour and height fog. Wind comes from time-weather's `WindField`: `wind_at` samples it, and `WindVolume` fills a camera-centred grid of wind and gust values on the CPU.
 
-**Still to do.** The Hillaire sky LUTs, volumetric clouds and fog, water with `WaterQuery` in `mer_env_water`, weather surface effects, uploading the wind volume as a GPU texture, and the `r.env.*` surface. Nothing runs on the GPU yet.
+`EnvironmentFeature` draws the analytic sky and height fog on the GPU in one fullscreen pass, `env.sky_fog`, on the lit HDR at the Lighting insertion point. Add it after lighting. Where nothing was drawn it writes the sky: the `sky_rgb` colour at the zenith, whiter toward the horizon, a glow around the sun, dimmer ground below the horizon, and the sun disc at lux over its solid angle, clamped to 60000 nits for half floats. Over geometry it blends fog by the existing density profile integrated along the view ray, which is `fog_amount` for a level ray. The fog colour is the horizon sky in the view's direction. `sky_radiance`, `fog_amount_ray` and `composite` in `sky` are the CPU references, and the GPU tests match them. The sun is lighting's `lighting.sun` uniform when lighting is in the graph, else `EnvironmentHandle::set_sun`. `EnvironmentFeature::with_lighting` also hands lighting the sky's two-hemisphere ambient through `set_sky`. On lavapipe the pass takes about 0.16 ms for a 64 by 64 view; this is not a budget.
+
+**Still to do.** The Hillaire sky LUTs, aerial perspective, moon and stars, sky SH and cubemap capture, volumetric clouds and fog, water with `WaterQuery` in `mer_env_water`, weather surface effects, uploading the wind volume as a GPU texture, and the `r.env.*` surface. None of the `r.env.*` settings is read yet.
 
 ## Purpose and scope
 
