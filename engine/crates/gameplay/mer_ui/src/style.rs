@@ -102,6 +102,8 @@ pub struct Style {
     pub color: Color,
     /// Fill colour for slider tracks, progress bars, toggles and stick dots.
     pub accent: Color,
+    /// Fill colour a meter switches to below its threshold (`alert-color`).
+    pub alert: Color,
     pub font_size: f32,
     pub text_align: TextAlign,
     pub opacity: f32,
@@ -142,6 +144,7 @@ impl Default for Style {
             radius: 0.0,
             color: Color::WHITE,
             accent: Color::WHITE,
+            alert: Color::WHITE,
             font_size: 16.0,
             text_align: TextAlign::Start,
             opacity: 1.0,
@@ -602,6 +605,7 @@ fn apply(
         "corner-radius" | "border-radius" => style.radius = number(v)?,
         "color" => style.color = color(v)?,
         "accent-color" => style.accent = color(v)?,
+        "alert-color" => style.alert = color(v)?,
         "font-size" => style.font_size = number(v)?.max(1.0),
         "text-align" => {
             style.text_align = match v {
@@ -627,6 +631,7 @@ pub const DEFAULT_THEME: &str = r#"
     --control-pressed: #3b4558;
     --accent: #4fa3ff;
     --focus: #ffd24a;
+    --alert: #ff5a4f;
 }
 Screen { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
 Panel { padding: 16; gap: 8; background: var(--panel); corner-radius: 8; }
@@ -644,6 +649,11 @@ List { gap: 4; overflow: hidden; }
 Progress { height: 12; min-width: 80; background: var(--control); corner-radius: 6; accent-color: var(--accent); }
 StickView { width: 120; height: 120; background: var(--control); border-color: var(--muted); accent-color: var(--accent); color: var(--focus); }
 Image { width: 32; height: 32; }
+Prompt { color: var(--fg); font-size: 18; gap: 8; accent-color: var(--control); border-color: var(--fg); border-width: 0; }
+Meter { height: 10; min-width: 120; background: var(--control); corner-radius: 5; accent-color: var(--accent); alert-color: var(--alert); }
+Toast { padding: 8 16; background: var(--panel); corner-radius: 6; color: var(--fg); font-size: 18; }
+Subtitle { padding: 6 12; gap: 2; background: #000000; color: var(--fg); font-size: 20; accent-color: var(--focus); text-align: center; }
+Compass { height: 28; min-width: 240; background: var(--panel); corner-radius: 4; color: var(--fg); accent-color: var(--focus); border-color: var(--muted); font-size: 14; }
 "#;
 
 #[cfg(test)]

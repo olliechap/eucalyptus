@@ -1,0 +1,469 @@
+//! The UI on the GPU, checked against the CPU rasteriser on whatever adapter is present
+//! (lavapipe here). Each test returns early when there is no adapter.
+
+use std::path::Path;
+
+use mer_math::WorldPos;
+use mer_renderer::{
+    FrameInput, PipelineKind, Renderer, RendererDesc, RendererSettings, SpriteFeature, View, ViewId,
+};
+use mer_rhi::{Device, Format, Texture, TextureDesc, TextureUsage};
+use mer_ui::{
+    Canvas, Color, DrawCmd, DrawList, ImageStore, ReactiveCx, Rect, ScreenLayer, Text, TextSource,
+    UiFeature, UiFrameHandle, UiFrameInput, UiRenderError, UiRenderer, UiRootDesc, UiTree,
+};
+
+const W: u32 = 128;
+const H: u32 = 96;
+
+fn font() -> Vec<u8> {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../content/fonts/Ubuntu-Light.ttf");
+    std::fs::read(path).expect("engine font")
+}
+
+/// A tree with one line of text, laid out and painted.
+fn text_tree(text: &str) -> UiTree {
+    let mut ui = UiTree::new(UiRootDesc {
+        width: W as f32,
+        height: H as f32,
+        scale: 1.0,
+    });
+    ui.text_system().add_font("ui", font()).unwrap();
+    ui.add_style_sheet("Text { color: #f0e68c; font-size: 16; padding: 0; }")
+        .unwrap();
+    let (_, hud) = ui.push_screen(ScreenLayer::Hud);
+    ui.set_style(hud, "padding", "4");
+    ui.insert(hud, Text::new(TextSource::Raw(text.into())))
+        .unwrap();
+    ui.update(&mut ReactiveCx::new(), &UiFrameInput::default());
+    ui
+}
+
+/// A 4×4 image: a checker of opaque red and half-transparent blue.
+fn checker(images: &mut ImageStore) -> mer_ui::ImageId {
+    let mut rgba = Vec::new();
+    for y in 0..4 {
+        for x in 0..4 {
+            if (x + y) % 2 == 0 {
+                rgba.extend([255, 0, 0, 255]);
+            } else {
+                rgba.extend([0, 0, 255, 128]);
+            }
+        }
+    }
+    images.add(4, 4, rgba).unwrap()
+}
+
+/// Every kind of command: a box, a rounded box with a border, a disc, a ring, an image, a line
+/// of text, a translucent box and nested clips. Coordinates are not all whole pixels.
+fn scene(images: &mut ImageStore, glyphs: &DrawList) -> DrawList {
+    let mut list = DrawList::new();
+    let image = checker(images);
+    list.push(DrawCmd::Rect {
+        rect: Rect::new(2.0, 40.0, 30.0, 20.0),
+        color: Color::rgba8(40, 120, 200, 255),
+    });
+    list.push(DrawCmd::RoundedRect {
+        rect: Rect::new(36.5, 30.25, 40.0, 28.5),
+        radius: 9.0,
+        color: Color::rgba8(30, 160, 90, 255),
+        border_width: 2.5,
+        border_color: Color::rgba8(250, 250, 250, 255),
+    });
+    list.push(DrawCmd::Circle {
+        center: (98.3, 44.6),
+        radius: 11.2,
+        color: Color::rgba8(255, 210, 74, 255),
+        stroke: 0.0,
+    });
+    list.push(DrawCmd::Circle {
+        center: (98.0, 44.0),
+        radius: 15.0,
+        color: Color::rgba8(255, 255, 255, 200),
+        stroke: 2.0,
+    });
+    list.push(DrawCmd::Image {
+        rect: Rect::new(8.0, 66.0, 16.0, 16.0),
+        image,
+        uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+        tint: Color::rgba(1.0, 1.0, 1.0, 0.9),
+    });
+    list.push(DrawCmd::Rect {
+        rect: Rect::new(20.0, 50.0, 30.0, 25.0),
+        color: Color::rgba8(255, 0, 128, 100),
+    });
+    list.push(DrawCmd::PushClip(Rect::new(60.0, 64.0, 40.0, 20.0)));
+    list.push(DrawCmd::PushClip(Rect::new(50.0, 70.0, 30.0, 30.0)));
+    list.push(DrawCmd::RoundedRect {
+        rect: Rect::new(40.0, 60.0, 80.0, 40.0),
+        radius: 6.0,
+        color: Color::rgba8(200, 60, 60, 255),
+        border_width: 0.0,
+        border_color: Color::TRANSPARENT,
+    });
+    list.push(DrawCmd::PopClip);
+    list.push(DrawCmd::Rect {
+        rect: Rect::new(85.0, 60.0, 30.0, 30.0),
+        color: Color::rgba8(60, 60, 200, 255),
+    });
+    list.push(DrawCmd::PopClip);
+    list.cmds.extend(glyphs.cmds.iter().cloned());
+    list
+}
+
+fn target(device: &Device, format: Format) -> Texture {
+    device
+        .create_texture(&TextureDesc::d2(
+            "test.ui.target",
+            W,
+            H,
+            format,
+            TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
+        ))
+        .unwrap()
+}
+
+/// Largest per-channel difference and how many pixels differ by more than `tolerance`.
+fn compare(gpu: &[u8], canvas: &Canvas, tolerance: u8) -> (u8, usize) {
+    let mut worst = 0;
+    let mut over = 0;
+    for (i, want) in canvas.pixels.iter().enumerate() {
+        let got = &gpu[i * 4..i * 4 + 4];
+        let d = (0..4).map(|c| got[c].abs_diff(want[c])).max().unwrap_or(0);
+        worst = worst.max(d);
+        if d > tolerance {
+            over += 1;
+        }
+    }
+    (worst, over)
+}
+
+fn pixel(image: &[u8], x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * W + x) * 4) as usize;
+    [image[i], image[i + 1], image[i + 2], image[i + 3]]
+}
+
+#[test]
+fn the_gpu_matches_the_canvas_at_every_pixel() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let text = text_tree("Ag UI 0123");
+    let mut images = ImageStore::new();
+    let list = scene(&mut images, text.draw_list());
+    let (_, glyphs, image_count, clips) = list.stats();
+    assert!(glyphs >= 8 && image_count == 1 && clips == 2);
+
+    let mut canvas = Canvas::new(W, H, Color::BLACK);
+    canvas.draw(&list, text.text().atlas(), &images);
+
+    let frame = UiFrameHandle::new();
+    frame.submit_parts(&list, text.text().atlas(), &images);
+    let mut gpu = UiRenderer::new(&device, Format::Rgba8Unorm).unwrap();
+    let out = target(&device, Format::Rgba8Unorm);
+    gpu.render_frame(&frame, out, Some(Color::BLACK)).unwrap();
+    let image = device.read_texture_rgba8(out).unwrap();
+
+    let (worst, over) = compare(&image, &canvas, 2);
+    let exact = canvas
+        .pixels
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| image[i * 4..i * 4 + 4] == p[..])
+        .count();
+    eprintln!(
+        "GPU vs canvas: worst {worst} levels, {exact} of {} pixels exact",
+        canvas.pixels.len()
+    );
+    assert_eq!(over, 0, "pixels more than 2 levels off; worst {worst}");
+    assert!(worst <= 2, "worst {worst}");
+    let stats = gpu.stats();
+    assert_eq!(
+        stats.instances as usize,
+        list.len() - 4,
+        "one quad per shape"
+    );
+    assert!(
+        stats.draw_calls <= 3,
+        "shapes, the image and the glyph page batch: {}",
+        stats.draw_calls
+    );
+    assert!(device.take_validation_errors().is_empty());
+}
+
+#[test]
+fn clips_hide_what_they_should() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let red = Color::rgba(1.0, 0.0, 0.0, 1.0);
+    let mut list = DrawList::new();
+    list.push(DrawCmd::PushClip(Rect::new(10.0, 10.0, 40.0, 30.0)));
+    list.push(DrawCmd::PushClip(Rect::new(30.0, 0.0, 60.0, 60.0)));
+    list.push(DrawCmd::Rect {
+        rect: Rect::new(0.0, 0.0, W as f32, H as f32),
+        color: red,
+    });
+    list.push(DrawCmd::PopClip);
+    list.push(DrawCmd::Circle {
+        center: (10.0, 10.0),
+        radius: 8.0,
+        color: Color::WHITE,
+        stroke: 0.0,
+    });
+    list.push(DrawCmd::PopClip);
+    list.push(DrawCmd::PopClip); // Unbalanced pops are ignored, as in `Canvas`.
+    list.push(DrawCmd::Rect {
+        rect: Rect::new(100.0, 80.0, 10.0, 10.0),
+        color: red,
+    });
+    let atlas = mer_ui::GlyphAtlas::default();
+    let images = ImageStore::new();
+    let mut canvas = Canvas::new(W, H, Color::BLACK);
+    canvas.draw(&list, &atlas, &images);
+
+    let frame = UiFrameHandle::new();
+    frame.submit_parts(&list, &atlas, &images);
+    let mut gpu = UiRenderer::new(&device, Format::Rgba8Unorm).unwrap();
+    let out = target(&device, Format::Rgba8Unorm);
+    gpu.render_frame(&frame, out, Some(Color::BLACK)).unwrap();
+    let image = device.read_texture_rgba8(out).unwrap();
+
+    assert_eq!(pixel(&image, 35, 20), [255, 0, 0, 255], "inside both clips");
+    assert_eq!(
+        pixel(&image, 20, 20),
+        [0, 0, 0, 255],
+        "outside the inner clip"
+    );
+    assert_eq!(
+        pixel(&image, 55, 20),
+        [0, 0, 0, 255],
+        "outside the outer clip"
+    );
+    assert_eq!(
+        pixel(&image, 35, 45),
+        [0, 0, 0, 255],
+        "below the outer clip"
+    );
+    assert_eq!(
+        pixel(&image, 12, 12),
+        [255, 255, 255, 255],
+        "the outer clip again"
+    );
+    assert_eq!(pixel(&image, 5, 5), [0, 0, 0, 255], "the disc is clipped");
+    assert_eq!(
+        pixel(&image, 105, 85),
+        [255, 0, 0, 255],
+        "after the last pop"
+    );
+    let (worst, over) = compare(&image, &canvas, 1);
+    assert_eq!((worst, over), (0, 0), "clip edges match the canvas exactly");
+}
+
+#[test]
+fn uploads_happen_once_for_repeated_frames() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let mut ui = text_tree("Ready");
+    let mut images = ImageStore::new();
+    let image = checker(&mut images);
+    *ui.images_mut() = images;
+    let node = ui.find("Text")[0];
+    let screen = ui.children(ui.root())[0];
+    ui.insert(screen, mer_ui::Image::new(image)).unwrap();
+    let mut cx = ReactiveCx::new();
+    ui.update(&mut cx, &UiFrameInput::default());
+
+    let frame = UiFrameHandle::new();
+    let mut gpu = UiRenderer::new(&device, Format::Rgba8Unorm).unwrap();
+    let out = target(&device, Format::Rgba8Unorm);
+    for _ in 0..3 {
+        ui.update(&mut cx, &UiFrameInput::default());
+        frame.submit(&ui);
+        gpu.render_frame(&frame, out, Some(Color::BLACK)).unwrap();
+    }
+    let pages = ui.text().atlas().pages().len() as u64;
+    let s = frame.stats();
+    assert_eq!(s.frames, 3);
+    assert_eq!(pages, 1);
+    assert_eq!(s.page_uploads, pages, "the atlas page once");
+    assert_eq!(s.image_uploads, 1, "the image once");
+    assert_eq!(
+        s.instance_uploads, 1,
+        "unchanged frames reuse the instance buffer"
+    );
+
+    // New glyphs change the page: it uploads again, once.
+    ui.set_prop(
+        node,
+        "text",
+        mer_ui::PropValue::Text(TextSource::Raw("Steady xyz".into())),
+    );
+    for _ in 0..2 {
+        ui.update(&mut cx, &UiFrameInput::default());
+        frame.submit(&ui);
+        gpu.render_frame(&frame, out, Some(Color::BLACK)).unwrap();
+    }
+    let s = frame.stats();
+    assert_eq!(s.page_uploads, 2);
+    assert_eq!(s.instance_uploads, 2);
+    assert_eq!(s.image_uploads, 1);
+
+    // A replaced image uploads again; the draw list is unchanged.
+    assert!(ui.images_mut().set(image, 1, 1, vec![0, 255, 0, 255]));
+    frame.submit(&ui);
+    gpu.render_frame(&frame, out, Some(Color::BLACK)).unwrap();
+    let s = frame.stats();
+    assert_eq!((s.image_uploads, s.page_uploads), (2, 2));
+    let rect = ui.layout_rect(ui.find("Image")[0]).unwrap();
+    let pixels = device.read_texture_rgba8(out).unwrap();
+    let (x, y) = rect.center();
+    assert_eq!(pixel(&pixels, x as u32, y as u32), [0, 255, 0, 255]);
+}
+
+#[test]
+fn a_wrong_target_format_is_an_error() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let mut gpu = UiRenderer::new(&device, Format::Rgba8Unorm).unwrap();
+    let out = target(&device, Format::Rgba8UnormSrgb);
+    let ui = UiTree::new(UiRootDesc::default());
+    assert!(matches!(
+        gpu.render(&ui, out, None),
+        Err(UiRenderError::FormatMismatch { .. })
+    ));
+}
+
+fn view() -> View {
+    View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, W, H)
+}
+
+#[test]
+fn the_feature_draws_a_menu_only_frame_in_the_renderer() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let desc = RendererDesc {
+        settings: RendererSettings {
+            pipeline: PipelineKind::Forward2d,
+            ..RendererSettings::default()
+        },
+        output_format: Format::Rgba8Unorm,
+    };
+    let mut r = Renderer::new(&device, desc).unwrap();
+    r.remove_feature(SpriteFeature::NAME);
+    let feature = UiFeature::new().with_gpu_timing(true);
+    let frame = feature.handle();
+    r.add_feature(Box::new(feature)).unwrap();
+
+    let text = text_tree("Menu 42");
+    let mut images = ImageStore::new();
+    let list = scene(&mut images, text.draw_list());
+    let mut canvas = Canvas::new(W, H, Color::BLACK);
+    canvas.draw(&list, text.text().atlas(), &images);
+
+    frame.submit_parts(&list, text.text().atlas(), &images);
+    let image = r
+        .render_and_capture(&[view()], ViewId(0))
+        .unwrap()
+        .to_rgba8()
+        .unwrap();
+    let (worst, over) = compare(&image, &canvas, 2);
+    assert_eq!(over, 0, "worst {worst}");
+    assert!(r
+        .last_report()
+        .passes
+        .iter()
+        .any(|p| p == &format!("view0/{}", UiFeature::NAME)));
+
+    // A second frame reads the first frame's timestamps when the adapter has them.
+    frame.submit_parts(&list, text.text().atlas(), &images);
+    r.render(&FrameInput {
+        views: &[view()],
+        time: 0.0,
+    })
+    .unwrap();
+    r.render(&FrameInput {
+        views: &[view()],
+        time: 0.0,
+    })
+    .unwrap();
+    let stats = frame.stats();
+    assert_eq!(stats.instance_uploads, 1);
+    if device.caps().timestamps_in_encoders {
+        let ms = stats.gpu_ms.expect("timed");
+        eprintln!(
+            "UI pass on {}: {ms:.3} ms for {} quads in {} draws at {W}x{H}",
+            device.info().name,
+            stats.instances,
+            stats.draw_calls
+        );
+    }
+    let counters = r.feature_counters(UiFeature::NAME);
+    assert!(counters.contains(&("instances", u64::from(stats.instances))));
+}
+
+fn srgb(linear: f32) -> f32 {
+    if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+#[test]
+fn the_feature_draws_over_the_post_processed_frame_in_its_colour_space() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    // The deferred path with its sRGB output: tonemapped scene, then the UI.
+    let mut r = Renderer::new(&device, RendererDesc::default()).unwrap();
+    assert!(r.output_format().is_srgb());
+    let base = r
+        .render_and_capture(&[view()], ViewId(0))
+        .unwrap()
+        .to_rgba8()
+        .unwrap();
+
+    let feature = UiFeature::new();
+    let frame = feature.handle();
+    r.add_feature(Box::new(feature)).unwrap();
+    let mut list = DrawList::new();
+    let grey = Color::rgba8(128, 128, 128, 255);
+    list.push(DrawCmd::Rect {
+        rect: Rect::new(10.0, 10.0, 20.0, 20.0),
+        color: grey,
+    });
+    list.push(DrawCmd::Rect {
+        rect: Rect::new(40.0, 10.0, 20.0, 20.0),
+        color: Color::rgba(1.0, 1.0, 1.0, 0.5),
+    });
+    frame.submit_parts(&list, &mer_ui::GlyphAtlas::default(), &ImageStore::new());
+    let image = r
+        .render_and_capture(&[view()], ViewId(0))
+        .unwrap()
+        .to_rgba8()
+        .unwrap();
+
+    // An opaque UI colour is stored as the UI asked, not tonemapped or linearised twice.
+    let p = pixel(&image, 20, 20);
+    assert!(p[..3].iter().all(|c| c.abs_diff(128) <= 1), "{p:?}");
+    // Outside the UI the post-processed frame is untouched.
+    assert_eq!(pixel(&image, 80, 60), pixel(&base, 80, 60));
+    // A half-transparent box blends over the frame in linear light, as sRGB targets do.
+    let under = pixel(&base, 50, 20);
+    let lin = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.040_45 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let want = (srgb(0.5 + 0.5 * lin(under[0])) * 255.0).round() as u8;
+    let got = pixel(&image, 50, 20)[0];
+    assert!(got.abs_diff(want) <= 2, "{got} vs {want}");
+}
