@@ -8,6 +8,7 @@ pub mod content;
 pub mod engine;
 pub mod home;
 pub mod live;
+pub mod new_game;
 pub mod reports;
 pub mod review;
 pub mod settings;
@@ -37,6 +38,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         Page::Agents => agents::show(ui, studio),
         Page::Engine => engine::show(ui, studio),
         Page::Settings => settings::show(ui, studio),
+        Page::NewGame => new_game::show(ui, studio),
     }
 }
 

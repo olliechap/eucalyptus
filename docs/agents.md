@@ -80,6 +80,8 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 | | `tasks_create`, `tasks_update`: file tasks, move them up to `review`, set plan fields and checks | `task.write` |
 | `settings` | `settings_list`, `settings_get`: every module's settings, a game's values, broken rules, a preset preview | `catalogue.read` |
 | | `settings_set`: save a game or project setting the engine reads, or reset it | `asset.write` |
+| `games` | `games_questions`, `games_plan`: the new-game questions, and a dry run of what an answer set makes | `catalogue.read` |
+| | `games_create`: make the game, its settings and its starter tasks; refuses a folder that exists | `asset.write` |
 
 Sessions start paused at tick 0 and advance only when stepped, 60 ticks per simulated second.
 `session_step` returns a state hash; equal hashes mean equal state, which makes determinism easy
@@ -204,7 +206,7 @@ exits.
 ## Permissions
 
 A server grants every permission unless it starts with `--read-only`. Read-only servers hide the
-tools that change the project (`tasks_create`, `tasks_update`, `settings_set`). Sessions stay available because
+tools that change the project (`tasks_create`, `tasks_update`, `settings_set`, `games_create`). Sessions stay available because
 they live in memory and never touch the project.
 
 | Permission | Allows |
