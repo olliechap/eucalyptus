@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-16 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -17,7 +17,7 @@
 | Crate(s) | `mer_editor_graph` (framework, widget, diff/merge, layout), `mer_editor_graph_domains` (one adapter module per graph domain) |
 | Depends on | [editor-shell](editor-shell.md), [reflection](../core/reflection.md); graph models from [materials-shaders](../rendering/materials-shaders.md), [animation](../simulation/animation.md), [vfx](../rendering/vfx.md), [procedural-generation](../world/procedural-generation.md), [scripting](../gameplay/scripting.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [audio-engine](../audio/audio-engine.md), [behavior](../game-ai/behavior.md). AI explain and generate file a task through the studio, so there is no agent-orchestration edge |
 | Used by | Technical artists, animators, designers, sound designers, agents; [collaboration](collaboration.md) (graph merges); [world-editor](world-editor.md) (procgen graph links) |
-| Phase first needed | P2 (v1: material and animation graphs), v2 by P5, v3 by P7 |
+| Phase first needed | P2 (v1: material, animation and visual-script graphs), v2 by P5, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
@@ -445,13 +445,14 @@ Measured on "PC high" (README §2.1) in the editor, unless stated.
 
 ### Definition of done (v1, P2)
 
-- [ ] `GraphModel`, widget, palette, validation display and diff work for material and animation domains.
+- [ ] `GraphModel`, widget, palette, validation display and diff work for material, animation and visual-script domains.
 - [ ] Material and animation previews update within budget.
+- [ ] *Sky Pool Drop*'s tier gates and wind are visual scripts edited on the graph page (phase 2, M3).
 - [ ] Every graph edit is one undoable transaction; copy/paste with ID remapping.
 - [ ] `graph.*` agent tools registered; "generate material from description" produces a valid, staged graph for 8 of 10 benchmark prompts.
 - [ ] Usability: first-time technical artists build the tutorial PBR material in ≤ 10 min (≥ 80%).
 
-v2 (P5) adds: VFX, procgen, script, quest/dialogue, DSP and behaviour adapters; live debugging; three-way merge
+v2 (P5) adds: VFX, procgen, quest/dialogue, DSP and behaviour adapters; live debugging; three-way merge
 UI; in-house canvas on `mer_ui_core`. v3 (P7) adds: cross-domain paste, AI optimise with
 measured cost reduction, 10k-node budgets.
 
@@ -480,12 +481,13 @@ measured cost reduction, 10k-node budgets.
 4. **Diff engine + overlay view**. Gate: diff property tests.
 5. **Material adapter + preview** (needs materials-shaders node attributes). Gate: corpus integration; preview latency.
 6. **Animation adapters (blend tree, state machine) + preview character**. Gate: corpus; preview latency.
-7. **Auto-layout** (Sugiyama for DAGs, stress majorisation for state machines). Gate: layout goldens.
-8. **Agent surface + explain/generate tasks** for materials first. Gate: AI benchmark thresholds.
-9. **Remaining adapters** (VFX, procgen, script, quest, dialogue, DSP, behaviour), one task each. Gate: per-domain corpus and tutorial UI test.
-10. **Three-way merge + conflict UI**, wired into collaboration. Gate: merge property tests.
-11. **Live debugging** per domain. Gate: debug value correctness against scripted PIE runs.
-12. **v2 canvas** on `mer_ui_core`. Gate: goldens re-approved by humans; 10k-node budgets.
+7. **Visual-script adapter** (needs scripting's `GraphProgram` and `ScriptApi` node catalogue). Gate: corpus; *Sky Pool Drop* tier-gate fixture.
+8. **Auto-layout** (Sugiyama for DAGs, stress majorisation for state machines). Gate: layout goldens.
+9. **Agent surface + explain/generate tasks** for materials first. Gate: AI benchmark thresholds.
+10. **Remaining adapters** (VFX, procgen, quest, dialogue, DSP, behaviour), one task each. Gate: per-domain corpus and tutorial UI test.
+11. **Three-way merge + conflict UI**, wired into collaboration. Gate: merge property tests.
+12. **Live debugging** per domain. Gate: debug value correctness against scripted PIE runs.
+13. **v2 canvas** on `mer_ui_core`. Gate: goldens re-approved by humans; 10k-node budgets.
 
 ### Context to give agents
 
@@ -541,7 +543,7 @@ Invariants exposed (`graph.invariants`): the six invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P4 | Framework, `egui`-based canvas, material and animation adapters, previews, diff view, generate tasks for materials | More domains needed (VFX in P3, procgen and quests in P4–P5); merge conflicts in team use |
+| v1 | P2–P4 | Framework, `egui`-based canvas, material, animation and visual-script adapters, previews, diff view, generate tasks for materials | More domains needed (VFX in P3, procgen and quests in P4–P5); merge conflicts in team use |
 | v2 | P5–P6 | All domain adapters (behaviour included), three-way merge UI, live debugging, in-house canvas, auto-layout v2 | 10k-node graphs and multi-team editing in P7 |
 | v3 | P7 | Cross-domain paste, AI optimise with measured gains, graph-to-code conversions (visual script → Rust) with review, graph search across the project | — (10-year target) |
 

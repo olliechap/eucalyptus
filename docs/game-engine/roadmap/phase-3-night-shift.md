@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-16 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -86,7 +86,7 @@ Everything from P2 carries forward. New or hardened in P3:
 | Milestone | Deliverables | Done when |
 |---|---|---|
 | M1 Net skeleton | Transport v1, replication of transforms, listen server and dedicated server, multi-client PIE, conditioner | 2 clients move on the greybox deck at 60 Hz under 150 ms RTT, 2% loss, with interpolation |
-| M2 The deck | Prediction, the spanner with lag compensation, the three-person cell, one playable beat of *Spanner* | 8-client internal playtest; hit-registration disagreement < 2%; blind feel rating ≥ 3.5/5 |
+| M2 The deck | Prediction, the spanner with lag compensation, the three-person cell, one playable beat of *Spanner* | 8-client internal playtest; hit registration agrees with the client claim ≥ 99% at ≤ 150 ms RTT; blind feel rating ≥ 3.5/5 |
 | M3 Mission complete | *Spanner* from deck to apron, bots, server snapshot replay of the mission | The mission finishes in a 1-hour soak; bot completion nightly |
 | M4 Sessions | Private sessions, parties, a server in 2 regions, telemetry, anti-cheat v1, the 16-client soak | Closed playtest of the deck with external players and bot fill |
 | M5 Ship | The mission released, with the netcode gates green | Exit criteria met |

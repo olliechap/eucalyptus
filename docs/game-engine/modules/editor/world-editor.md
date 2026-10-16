@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-16 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -62,7 +62,7 @@ It plugs into the [editor shell](editor-shell.md): every tool action is an `Edit
 ## What to build
 
 1. **Viewport panel (`Viewport`)**: a `Panel` that owns a renderer `View`, camera controller and overlay layer; up to 4 viewports per window (quad view), each with its own view mode, camera and visibility filters.
-2. **Camera navigation**: fly (RMB + WASD, speed by scroll), orbit/pan/zoom (Alt + mouse), focus on selection (`F`), bookmarks (`Ctrl+1..9`), "go to coordinates", map-jump via the world minimap; speed auto-scales with distance to surface so crossing 20 km and nudging 1 cm both feel right.
+2. **Camera navigation**: fly (RMB + WASD, speed by scroll), orbit/pan/zoom (Alt + mouse), focus on selection (`F`), bookmarks (`Alt+1..9`; `Ctrl 1` to `Ctrl 9` open the studio's pages), "go to coordinates", map-jump via the world minimap; speed auto-scales with distance to surface so crossing 20 km and nudging 1 cm both feel right.
 3. **View modes and visualisations**: lit, unlit, wireframe, lighting only, GI debug, collision, navmesh, streaming cells (state colour-coded), HLOD level, LOD/cluster density, material complexity, overdraw, budget heatmaps (draw cost, memory per cell, entity density), data layers.
 4. **Gizmos (`Gizmo`)**: translate/rotate/scale with axis, plane and screen-space handles; local/world/parent/custom pivot space; absolute and relative snapping (grid, angle, scale); surface snap with normal alignment; vertex/edge snap; pivot editing; numeric entry while dragging (type `2.5` then `Enter`).
 5. **Tool framework (`EditorTool` trait)**: modal tools with activation, input handling, hover preview, per-tool options panel, keyboard shortcut, and cursor feedback; one active tool per viewport set.
@@ -141,6 +141,9 @@ Editor frame, per visible viewport
 
 - Gizmo interaction runs in `f64` (`WorldPos`); the displayed handles are camera-relative `f32`
   (D11). Dragging 30 km from the origin keeps 0.1 mm precision.
+- Lengths are metres, the engine's unit, everywhere: the inspector, the ruler, sizes and snapping.
+  Meshes show at their authored size, never fitted to a box. `world_editor.units` picks how a
+  length is written: by its size (`35 cm`, `1.2 km`) or always in metres.
 - Drag math: project the mouse ray onto the constraint axis/plane each frame from the
   **drag-start** state, not incrementally, so rounding errors do not accumulate.
 - Snapping is applied in the gizmo's space; surface snap uses `SceneQuery::raycast` against

@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-16 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -125,6 +125,12 @@ Each region runs a warm pool per resource class. A process starts, loads the map
 config (mode, tick rate, player cap). The process exits at match end. If `Ready` never arrives
 within 30 s, the allocation fails and the ticket is re-queued once. Scale-out adds nodes when
 p95 queue time exceeds 60 s for 5 minutes. Scale-in never kills an `Allocated` process.
+
+The fleet runs once per environment: a development fleet, the staging fleet that soaks and
+stages a release, and the live fleet players join. Each runs in the project's regions, at least
+two from P3 and the live set at P6. `online.environments` and `online.fleet_regions` name them,
+in the order tools list them; the studio's Live page draws one row per environment and one column
+per region. Addresses and credentials for each are deployment secrets, never settings.
 
 Tick rate in the match config: 60 for any mode that allows more than 48 players. 128 only when
 the mode cap is ≤ 48. P7 is the first version that may set 128 with a cap of 150, and only for

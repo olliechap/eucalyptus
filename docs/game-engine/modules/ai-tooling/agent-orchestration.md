@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-16 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -177,7 +177,7 @@ README §4.3 table. Inputs are deterministic diff analyses, not the agent's own 
 
 | Detector | Signal | Gate |
 |---|---|---|
-| Protected-area map (`agents/protected-areas.toml`) | Paths under `mer_memory`, `mer_rhi*`, `mer_net_*`, `mer_anticheat`, verification gate configs, golden stores, CI config | Human (named owner group) |
+| Protected-area map (`agents/protected-areas.ron`) | Paths under `mer_memory`, `mer_rhi*`, `mer_net_*`, `mer_anticheat`, verification gate configs, golden stores, CI config | Human (the area's owners, a role in `agents/people.ron`) |
 | Public API diff (rustdoc JSON / `cargo-semver-checks`) | Any change in a crate's public API | Architect human |
 | `unsafe` diff | New or changed `unsafe` blocks | Human + Miri/loom evidence attached |
 | Dependency diff | `Cargo.toml`/`Cargo.lock` changes, new licence | Human (licence owner) |
@@ -421,8 +421,12 @@ pub enum AgentsError {
   `source = "telemetry"` and `attachments` pointing at heatmaps or crash groups;
   [telemetry-liveops](../build-ops/telemetry-liveops.md) posts it to the orchestrator service's
   HTTP API (no crate dependency, so L5 stays below L6).
-- **Plans**: `TaskPlan` as JSON next to its tasks. **Protected areas**: `agents/protected-areas.toml`
-  (`[[area]] paths = ["crates/core/mer_memory/**"], approvers = "memory-owners", reason = "allocator"`).
+- **Plans**: `TaskPlan` as JSON next to its tasks. **Protected areas**: `agents/protected-areas.ron`
+  (`(areas: [(path: "engine/crates/core/mer_memory/**", owners: ["architect"], why: "Allocator")])`):
+  one entry per path, whose `owners` are roles or people's names. **Roles**: `agents/people.ron`
+  (`(roles: { "architect": ["your-name"] })`), mapping each role an approval gate names to the
+  people in it. Both are RON like the project's other config, committed with the project, and
+  read by the studio to gate Approve (`mer_editor::people`).
 - **Launch scripts**: `.eucalyptus/launch/`, the scripts Run and Launch give the terminal. Safe to delete.
 - **Commit trailers**: as shown in "Provenance"; `xtask provenance verify` checks every commit on
   `main` has complete trailers and a matching index record.
@@ -491,7 +495,7 @@ one task board; the core is in-house from v1, with commodity infrastructure unde
   cache and derived-data cache, and a crate mirror with `cargo-vet` audits.
 - **Forge and VCS**: merge queue enabled; branch protection on `main`; a bot identity per harness;
   webhook delivery to the orchestrator service.
-- **Config as data**: protected-area map, tool profiles, budgets per phase; all versioned in the
+- **Config as data**: protected-area map, people's roles, tool profiles, budgets per phase; all versioned in the
   repo and changed only through human-approved tasks.
 - **Studio** ([editor-shell](../editor/editor-shell.md)): task composer (description → task), plan
   review, agent activity (tool calls from the audit log), the review column, provenance viewer,
