@@ -294,6 +294,23 @@ fn grading_lut_and_tonemapper_change_colours_as_the_cpu_grade_says() {
         [got[0], got[1], got[2]]
     };
     let plain = check(&rig, &ColorGrade::default());
+    // Post's tonemap replaces the renderer's: its write to the output culls the simple one.
+    let v = view();
+    let report = rig
+        .r
+        .render(&FrameInput {
+            views: std::slice::from_ref(&v),
+            time: 1.0,
+        })
+        .expect("frame");
+    assert!(
+        report
+            .culled
+            .iter()
+            .any(|p| p.ends_with("renderer.tonemap")),
+        "{report:?}"
+    );
+    assert!(report.passes.iter().any(|p| p.ends_with("post.tonemap")));
     assert!(plain[0] > plain[1] && plain[1] > plain[2]);
 
     // An authored LUT that swaps red and blue.
