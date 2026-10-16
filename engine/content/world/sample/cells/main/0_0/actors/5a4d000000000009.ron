@@ -1,0 +1,18 @@
+Actor(
+    guid: "5a4d000000000009",
+    name: "Spawn",
+    parent: None,
+    folder: "",
+    prefab: None,
+    components: (
+        Marker: Marker(
+            kind: "spawn",
+            radius: 0.5,
+        ),
+        Transform: Transform(
+            position: [0.0, 0.0, 5.0],
+            rotation: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+        ),
+    ),
+)

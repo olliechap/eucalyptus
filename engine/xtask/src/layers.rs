@@ -80,6 +80,8 @@ const PEERS: &[(&str, &str)] = &[
     ("mer_editor", "mer_collab_vcs"),
     // The studio wraps the shell's toolkit-free core (EDSHELL-D10).
     ("mer_editor", "mer_editor_core"),
+    // The world editor's level is a shell transaction store (world-editor spec, Dependencies).
+    ("mer_editor_world", "mer_editor_core"),
 ];
 
 pub fn check_layers(root: &Path) -> Result<(), String> {

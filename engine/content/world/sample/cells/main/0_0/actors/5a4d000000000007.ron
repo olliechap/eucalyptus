@@ -1,0 +1,22 @@
+Actor(
+    guid: "5a4d000000000007",
+    name: "Sun",
+    parent: None,
+    folder: "",
+    prefab: None,
+    components: (
+        Light: Light(
+            kind: Directional,
+            color: [1.0, 0.98, 0.95],
+            intensity: 3.0,
+            range: 0.0,
+            cone: 0.0,
+            shadows: true,
+        ),
+        Transform: Transform(
+            position: [0.0, 8.0, 0.0],
+            rotation: [-50.0, 30.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+        ),
+    ),
+)
