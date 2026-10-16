@@ -124,3 +124,11 @@ cpal = { version = "0.18", default-features = false }
 gilrs = "0.11"
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 swash = "0.2"
+
+# Content pipeline (asset pipeline, asset database, IO and streaming).
+uuid = { version = "1.28", default-features = false, features = ["std", "v7"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
+exr = { version = "1.74", default-features = false }
+ufbx = "0.11"
+meshopt = "0.6"

@@ -1,0 +1,194 @@
+//! The IO settings the code reads (`io-streaming.settings.ron`).
+
+use std::path::Path;
+use std::time::Duration;
+
+use mer_reflect::settings::{SettingValue, Values};
+
+use crate::package::VerifyMode;
+use crate::residency::StreamCategory;
+use crate::sched::IoConfig;
+use crate::IoError;
+
+const MB: u64 = 1024 * 1024;
+
+/// IO settings from a game's saved values. Unset keys keep the spec's defaults.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IoSettings {
+    /// `io.queue_depth`: reads outstanding at once. 0 picks 4 for the portable backend.
+    pub queue_depth: u32,
+    pub critical_reserve_pct: u32,
+    pub promote_ms: u64,
+    pub max_wait_ms: u64,
+    pub max_in_flight_mb: u64,
+    pub streaming_pool_mb: u64,
+    /// `io.budget_*_mb` by category; 0 takes the category's share of the pool.
+    pub budgets_mb: [u64; 7],
+    pub verify_blocks: VerifyMode,
+}
+
+impl Default for IoSettings {
+    fn default() -> Self {
+        Self {
+            queue_depth: 0,
+            critical_reserve_pct: 25,
+            promote_ms: 250,
+            max_wait_ms: 2000,
+            max_in_flight_mb: 512,
+            streaming_pool_mb: 10240,
+            budgets_mb: [0; 7],
+            verify_blocks: VerifyMode::FirstRead,
+        }
+    }
+}
+
+/// Reads per IO thread when `io.queue_depth` is 0. The portable backend has no device
+/// probe yet.
+pub const AUTO_QUEUE_DEPTH: u32 = 4;
+
+impl IoSettings {
+    /// The project's saved values for this module, relative to a game folder.
+    pub const CONFIG_PATH: &'static str = "config/io-streaming.ron";
+
+    /// The budget setting of a category. `World` has none and takes its share of the pool.
+    pub fn budget_key(category: StreamCategory) -> Option<&'static str> {
+        match category {
+            StreamCategory::Textures => Some("io.budget_textures_mb"),
+            StreamCategory::Geometry => Some("io.budget_geometry_mb"),
+            StreamCategory::Audio => Some("io.budget_audio_mb"),
+            StreamCategory::Animation => Some("io.budget_animation_mb"),
+            StreamCategory::Collision => Some("io.budget_collision_mb"),
+            StreamCategory::Misc => Some("io.budget_misc_mb"),
+            StreamCategory::World => None,
+        }
+    }
+
+    pub fn from_values(values: &Values) -> Self {
+        let int = |key: &str| {
+            values
+                .get(key)
+                .and_then(SettingValue::as_f64)
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .map(|value| value as u64)
+        };
+        let mut out = Self::default();
+        if let Some(value) = int("io.queue_depth") {
+            out.queue_depth = value.min(256) as u32;
+        }
+        if let Some(value) = int("io.critical_reserve_pct") {
+            out.critical_reserve_pct = value.clamp(1, 90) as u32;
+        }
+        if let Some(value) = int("io.promote_ms") {
+            out.promote_ms = value;
+        }
+        if let Some(value) = int("io.max_wait_ms") {
+            out.max_wait_ms = value.max(100);
+        }
+        if let Some(value) = int("io.max_in_flight_mb") {
+            out.max_in_flight_mb = value.max(32);
+        }
+        if let Some(value) = int("io.streaming_pool_mb") {
+            out.streaming_pool_mb = value.max(256);
+        }
+        for category in StreamCategory::ALL {
+            if let Some(value) = Self::budget_key(category).and_then(int) {
+                out.budgets_mb[category as usize] = value;
+            }
+        }
+        if let Some(mode) = values
+            .get("io.verify_blocks")
+            .and_then(SettingValue::as_str)
+        {
+            out.verify_blocks = match mode {
+                "always" => VerifyMode::Always,
+                _ => VerifyMode::FirstRead,
+            };
+        }
+        out
+    }
+
+    /// Reads `config/io-streaming.ron` under `game_dir`; defaults when it is absent.
+    pub fn load(game_dir: &Path) -> Result<Self, IoError> {
+        let path = game_dir.join(Self::CONFIG_PATH);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Values::from_ron(&text)
+                .map(|values| Self::from_values(&values))
+                .map_err(|reason| IoError::Read {
+                    path: path.display().to_string(),
+                    message: reason,
+                }),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(IoError::Read {
+                path: path.display().to_string(),
+                message: err.to_string(),
+            }),
+        }
+    }
+
+    /// Budgets in bytes, in [`StreamCategory::ALL`] order.
+    pub fn budgets(&self) -> [u64; 7] {
+        std::array::from_fn(|index| {
+            let category = StreamCategory::ALL[index];
+            match self.budgets_mb[index] {
+                0 => self.streaming_pool_mb * MB * category.default_share_pct() / 100,
+                mb => mb * MB,
+            }
+        })
+    }
+
+    pub fn io_config(&self) -> IoConfig {
+        IoConfig {
+            threads: match self.queue_depth {
+                0 => AUTO_QUEUE_DEPTH as usize,
+                depth => depth as usize,
+            },
+            critical_reserve_pct: self.critical_reserve_pct,
+            promote: Duration::from_millis(self.promote_ms),
+            max_wait: Duration::from_millis(self.max_wait_ms),
+            max_in_flight_bytes: self.max_in_flight_mb * MB,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_values_reach_the_scheduler_and_budgets() {
+        let values = Values::from_ron(
+            r#"{
+                "io.queue_depth": 2,
+                "io.critical_reserve_pct": 50,
+                "io.promote_ms": 100,
+                "io.max_wait_ms": 500,
+                "io.max_in_flight_mb": 64,
+                "io.streaming_pool_mb": 1000,
+                "io.budget_textures_mb": 300,
+                "io.verify_blocks": "always",
+            }"#,
+        )
+        .unwrap();
+        let settings = IoSettings::from_values(&values);
+        let config = settings.io_config();
+        assert_eq!(config.threads, 2);
+        assert_eq!(config.critical_reserve(), 1);
+        assert_eq!(config.promote, Duration::from_millis(100));
+        assert_eq!(config.max_wait, Duration::from_millis(500));
+        assert_eq!(config.max_in_flight_bytes, 64 * MB);
+        let budgets = settings.budgets();
+        assert_eq!(budgets[0], 300 * MB, "explicit texture budget");
+        assert_eq!(
+            budgets[1],
+            1000 * MB * 25 / 100,
+            "geometry share of the pool"
+        );
+        assert_eq!(settings.verify_blocks, VerifyMode::Always);
+        assert_eq!(IoSettings::default().io_config().threads, 4);
+        let shares: u64 = StreamCategory::ALL
+            .iter()
+            .map(|c| c.default_share_pct())
+            .sum();
+        assert_eq!(shares, 100);
+    }
+}

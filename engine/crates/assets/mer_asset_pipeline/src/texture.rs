@@ -1,0 +1,817 @@
+//! Texture cooking: mip chains, BC7 (mode 6) for colour and linear data, BC5 for normal
+//! maps, an uncompressed fallback, and the cooked `MTEX` format. Decoders for BC7 mode 6 and
+//! BC5 are here too, so tests and previews can measure the error.
+
+use crate::codec::{f16_to_f32, f32_to_f16, Reader, Writer};
+use crate::ir::{Pixels, TextureIr, TextureUsage};
+use crate::raster::{srgb_decode, srgb_encode};
+use crate::AssetError;
+
+/// The texture processor's version. Bump it on any change to cooked texture bytes.
+pub const TEXTURE_PROCESSOR_VERSION: u32 = 1;
+
+const MTEX_MAGIC: &[u8; 4] = b"MTEX";
+const MTEX_VERSION: u16 = 1;
+
+/// Pixel format of a cooked texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextureFormat {
+    Rgba8,
+    Rgba8Srgb,
+    Bc7,
+    Bc7Srgb,
+    /// Two channels (normal X and Y); Z is rebuilt in the shader.
+    Bc5,
+    /// Half-float RGBA, for HDR sources.
+    Rgba16F,
+}
+
+impl TextureFormat {
+    const ALL: [TextureFormat; 6] = [
+        TextureFormat::Rgba8,
+        TextureFormat::Rgba8Srgb,
+        TextureFormat::Bc7,
+        TextureFormat::Bc7Srgb,
+        TextureFormat::Bc5,
+        TextureFormat::Rgba16F,
+    ];
+
+    pub fn is_block(self) -> bool {
+        matches!(
+            self,
+            TextureFormat::Bc7 | TextureFormat::Bc7Srgb | TextureFormat::Bc5
+        )
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TextureFormat::Rgba8 => "rgba8",
+            TextureFormat::Rgba8Srgb => "rgba8-srgb",
+            TextureFormat::Bc7 => "bc7",
+            TextureFormat::Bc7Srgb => "bc7-srgb",
+            TextureFormat::Bc5 => "bc5",
+            TextureFormat::Rgba16F => "rgba16f",
+        }
+    }
+
+    /// Bytes one level of `width` x `height` takes.
+    pub fn level_bytes(self, width: u32, height: u32) -> usize {
+        let (w, h) = (width as usize, height as usize);
+        match self {
+            TextureFormat::Rgba8 | TextureFormat::Rgba8Srgb => w * h * 4,
+            TextureFormat::Rgba16F => w * h * 8,
+            _ => w.div_ceil(4) * h.div_ceil(4) * 16,
+        }
+    }
+}
+
+/// Whether a cook target wants block compression.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Compression {
+    /// RGBA8 (or RGBA16F for HDR): fast to cook, for the editor.
+    #[default]
+    Uncompressed,
+    /// BC7 for colour and linear data, BC5 for normal maps.
+    Block,
+}
+
+/// A cooked texture: one byte blob per mip level, largest first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CookedTexture {
+    pub name: String,
+    pub format: TextureFormat,
+    pub usage: TextureUsage,
+    pub width: u32,
+    pub height: u32,
+    pub mips: Vec<Vec<u8>>,
+}
+
+impl CookedTexture {
+    pub fn level_size(&self, level: usize) -> (u32, u32) {
+        ((self.width >> level).max(1), (self.height >> level).max(1))
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::with_magic(MTEX_MAGIC, MTEX_VERSION);
+        w.str(&self.name);
+        w.u8(self.format as u8);
+        w.put(&self.usage);
+        w.u32(self.width);
+        w.u32(self.height);
+        w.len(self.mips.len());
+        for mip in &self.mips {
+            w.blob(mip);
+        }
+        w.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, AssetError> {
+        let (mut r, _) = Reader::with_magic(bytes, MTEX_MAGIC, MTEX_VERSION, "cooked texture")?;
+        let name = r.str()?;
+        let format = *TextureFormat::ALL
+            .get(r.u8()? as usize)
+            .ok_or_else(|| r.err("unknown format"))?;
+        let usage = r.get()?;
+        let width = r.u32()?;
+        let height = r.u32()?;
+        let levels = r.len(4)?;
+        if width == 0 || height == 0 || levels == 0 || levels > 32 {
+            return Err(r.err("bad size or level count"));
+        }
+        let mut out = Self {
+            name,
+            format,
+            usage,
+            width,
+            height,
+            mips: Vec::with_capacity(levels),
+        };
+        for level in 0..levels {
+            let mip = r.blob()?;
+            let (w, h) = out.level_size(level);
+            if mip.len() != format.level_bytes(w, h) {
+                return Err(r.err("mip size does not match its format"));
+            }
+            out.mips.push(mip);
+        }
+        r.end()?;
+        Ok(out)
+    }
+
+    /// One level as 8-bit RGBA. BC5 gives X, Y, rebuilt Z and alpha 255; RGBA16F is clamped.
+    pub fn level_rgba8(&self, level: usize) -> Result<Vec<u8>, AssetError> {
+        let (w, h) = self.level_size(level);
+        let data = self
+            .mips
+            .get(level)
+            .ok_or_else(|| AssetError::Texture(format!("no level {level}")))?;
+        match self.format {
+            TextureFormat::Rgba8 | TextureFormat::Rgba8Srgb => Ok(data.clone()),
+            TextureFormat::Rgba16F => Ok(data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| {
+                    let v = f16_to_f32(u16::from_le_bytes([c[0], c[1]]));
+                    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+                })
+                .collect()),
+            TextureFormat::Bc7 | TextureFormat::Bc7Srgb => {
+                decode_blocks(data, w, h, |b| bc7_decode_block(b.try_into().expect("16")))
+            }
+            TextureFormat::Bc5 => decode_blocks(data, w, h, |b| {
+                let x = bc4_decode_block(b[..8].try_into().expect("8"));
+                let y = bc4_decode_block(b[8..].try_into().expect("8"));
+                Ok(std::array::from_fn(|i| {
+                    let nx = f32::from(x[i]) / 127.5 - 1.0;
+                    let ny = f32::from(y[i]) / 127.5 - 1.0;
+                    let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
+                    [x[i], y[i], ((nz * 0.5 + 0.5) * 255.0).round() as u8, 255]
+                }))
+            }),
+        }
+    }
+}
+
+fn decode_blocks(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    block: impl Fn(&[u8]) -> Result<[[u8; 4]; 16], AssetError>,
+) -> Result<Vec<u8>, AssetError> {
+    let (w, h) = (width as usize, height as usize);
+    let bw = w.div_ceil(4);
+    if data.len() != bw * h.div_ceil(4) * 16 {
+        return Err(AssetError::Texture("block data size".into()));
+    }
+    let mut out = vec![0u8; w * h * 4];
+    for (index, bytes) in data.as_chunks::<16>().0.iter().enumerate() {
+        let texels = block(bytes)?;
+        let (bx, by) = (index % bw * 4, index / bw * 4);
+        for (i, texel) in texels.iter().enumerate() {
+            let (x, y) = (bx + i % 4, by + i / 4);
+            if x < w && y < h {
+                out[(y * w + x) * 4..][..4].copy_from_slice(texel);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Builds mips and encodes every level for `usage` and `compression`. HDR sources cook to
+/// RGBA16F (BC6H is not written yet).
+pub fn cook_texture(
+    texture: &TextureIr,
+    usage: TextureUsage,
+    compression: Compression,
+    mips: bool,
+) -> Result<CookedTexture, AssetError> {
+    texture.validate()?;
+    let hdr = texture.is_hdr();
+    // Filter in linear float.
+    let mut level: Vec<[f32; 4]> = match &texture.pixels {
+        Pixels::Rgba8(p) => p
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| {
+                let lin = |v: u8| {
+                    if usage == TextureUsage::Color {
+                        srgb_decode(v)
+                    } else {
+                        f32::from(v) / 255.0
+                    }
+                };
+                [lin(c[0]), lin(c[1]), lin(c[2]), f32::from(c[3]) / 255.0]
+            })
+            .collect(),
+        Pixels::RgbaF32(p) => p
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| [c[0], c[1], c[2], c[3]])
+            .collect(),
+    };
+    let format = match (hdr, usage, compression) {
+        (true, _, _) => TextureFormat::Rgba16F,
+        (_, TextureUsage::Color, Compression::Uncompressed) => TextureFormat::Rgba8Srgb,
+        (_, TextureUsage::Color, Compression::Block) => TextureFormat::Bc7Srgb,
+        (_, TextureUsage::Linear, Compression::Uncompressed) => TextureFormat::Rgba8,
+        (_, TextureUsage::Linear, Compression::Block) => TextureFormat::Bc7,
+        (_, TextureUsage::Normal, Compression::Uncompressed) => TextureFormat::Rgba8,
+        (_, TextureUsage::Normal, Compression::Block) => TextureFormat::Bc5,
+    };
+    let (mut w, mut h) = (texture.width, texture.height);
+    let mut out = CookedTexture {
+        name: texture.name.clone(),
+        format,
+        usage,
+        width: w,
+        height: h,
+        mips: Vec::new(),
+    };
+    loop {
+        out.mips.push(encode_level(
+            &level,
+            w,
+            h,
+            format,
+            usage == TextureUsage::Color,
+        ));
+        if !mips || (w == 1 && h == 1) {
+            break;
+        }
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        level = downsample(&level, w, h, nw, nh, usage == TextureUsage::Normal);
+        (w, h) = (nw, nh);
+    }
+    Ok(out)
+}
+
+fn downsample(src: &[[f32; 4]], w: u32, h: u32, nw: u32, nh: u32, normal: bool) -> Vec<[f32; 4]> {
+    let (w, h) = (w as usize, h as usize);
+    let mut out = Vec::with_capacity(nw as usize * nh as usize);
+    for y in 0..nh as usize {
+        for x in 0..nw as usize {
+            let mut sum = [0.0f32; 4];
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let sx = (x * 2 + dx).min(w - 1);
+                let sy = (y * 2 + dy).min(h - 1);
+                let p = src[sy * w + sx];
+                for c in 0..4 {
+                    sum[c] += p[c] * 0.25;
+                }
+            }
+            if normal {
+                let v = [sum[0] * 2.0 - 1.0, sum[1] * 2.0 - 1.0, sum[2] * 2.0 - 1.0];
+                let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                if len > 1e-6 {
+                    for c in 0..3 {
+                        sum[c] = v[c] / len * 0.5 + 0.5;
+                    }
+                }
+            }
+            out.push(sum);
+        }
+    }
+    out
+}
+
+fn encode_level(level: &[[f32; 4]], w: u32, h: u32, format: TextureFormat, srgb: bool) -> Vec<u8> {
+    let to8 = |p: &[f32; 4]| -> [u8; 4] {
+        let enc = |v: f32| {
+            if srgb {
+                srgb_encode(v)
+            } else {
+                (v.clamp(0.0, 1.0) * 255.0).round() as u8
+            }
+        };
+        [
+            enc(p[0]),
+            enc(p[1]),
+            enc(p[2]),
+            (p[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+        ]
+    };
+    match format {
+        TextureFormat::Rgba16F => level
+            .iter()
+            .flat_map(|p| p.iter().flat_map(|v| f32_to_f16(*v).to_le_bytes()))
+            .collect(),
+        TextureFormat::Rgba8 | TextureFormat::Rgba8Srgb => level.iter().flat_map(to8).collect(),
+        TextureFormat::Bc7 | TextureFormat::Bc7Srgb | TextureFormat::Bc5 => {
+            let rgba8: Vec<[u8; 4]> = level.iter().map(to8).collect();
+            let (w, h) = (w as usize, h as usize);
+            let mut out = Vec::with_capacity(format.level_bytes(w as u32, h as u32));
+            for by in 0..h.div_ceil(4) {
+                for bx in 0..w.div_ceil(4) {
+                    let texels: [[u8; 4]; 16] = std::array::from_fn(|i| {
+                        let x = (bx * 4 + i % 4).min(w - 1);
+                        let y = (by * 4 + i / 4).min(h - 1);
+                        rgba8[y * w + x]
+                    });
+                    if format == TextureFormat::Bc5 {
+                        out.extend(bc4_encode_block(&texels.map(|t| t[0])));
+                        out.extend(bc4_encode_block(&texels.map(|t| t[1])));
+                    } else {
+                        out.extend(bc7_encode_block(&texels));
+                    }
+                }
+            }
+            out
+        }
+    }
+}
+
+// --- BC7 mode 6 ---
+
+const BC7_WEIGHTS4: [u32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
+
+fn bc7_palette(a: [u8; 4], b: [u8; 4]) -> [[u8; 4]; 16] {
+    std::array::from_fn(|k| {
+        let w = BC7_WEIGHTS4[k];
+        std::array::from_fn(|c| {
+            (((64 - w) * u32::from(a[c]) + w * u32::from(b[c]) + 32) >> 6) as u8
+        })
+    })
+}
+
+fn texel_error(p: &[u8; 4], q: &[u8; 4]) -> u32 {
+    (0..4)
+        .map(|c| {
+            let d = i32::from(p[c]) - i32::from(q[c]);
+            (d * d) as u32
+        })
+        .sum()
+}
+
+struct Bc7Fit {
+    error: u32,
+    q: [[u8; 4]; 2],
+    p: [u8; 2],
+    indices: [u8; 16],
+}
+
+/// Quantises float endpoints with each p-bit pair and picks the best indices.
+fn bc7_fit(texels: &[[u8; 4]; 16], e0: [f32; 4], e1: [f32; 4]) -> Bc7Fit {
+    let mut best = Bc7Fit {
+        error: u32::MAX,
+        q: [[0; 4]; 2],
+        p: [0; 2],
+        indices: [0; 16],
+    };
+    for p0 in 0..2u8 {
+        for p1 in 0..2u8 {
+            let quant = |e: [f32; 4], p: u8| -> [u8; 4] {
+                e.map(|v| ((v - f32::from(p)) / 2.0).round().clamp(0.0, 127.0) as u8)
+            };
+            let (q0, q1) = (quant(e0, p0), quant(e1, p1));
+            let a = q0.map(|v| (v << 1) | p0);
+            let b = q1.map(|v| (v << 1) | p1);
+            let palette = bc7_palette(a, b);
+            let mut error = 0;
+            let mut indices = [0u8; 16];
+            for (i, t) in texels.iter().enumerate() {
+                let (k, e) = palette
+                    .iter()
+                    .enumerate()
+                    .map(|(k, p)| (k, texel_error(t, p)))
+                    .min_by_key(|(_, e)| *e)
+                    .expect("16 entries");
+                indices[i] = k as u8;
+                error += e;
+            }
+            if error < best.error {
+                best = Bc7Fit {
+                    error,
+                    q: [q0, q1],
+                    p: [p0, p1],
+                    indices,
+                };
+            }
+        }
+    }
+    best
+}
+
+/// Encodes one 4x4 block (row-major RGBA8) as BC7 mode 6.
+pub fn bc7_encode_block(texels: &[[u8; 4]; 16]) -> [u8; 16] {
+    let px: Vec<[f32; 4]> = texels.iter().map(|t| t.map(f32::from)).collect();
+    let mut mean = [0.0f32; 4];
+    for p in &px {
+        for c in 0..4 {
+            mean[c] += p[c] / 16.0;
+        }
+    }
+    let mut cov = [[0.0f32; 4]; 4];
+    for p in &px {
+        let d: [f32; 4] = std::array::from_fn(|c| p[c] - mean[c]);
+        for i in 0..4 {
+            for j in 0..4 {
+                cov[i][j] += d[i] * d[j];
+            }
+        }
+    }
+    let mut axis = [1.0f32, 1.0, 1.0, 1.0];
+    for _ in 0..8 {
+        let next: [f32; 4] = std::array::from_fn(|i| (0..4).map(|j| cov[i][j] * axis[j]).sum());
+        let len = next.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if len < 1e-12 {
+            break;
+        }
+        axis = next.map(|v| v / len);
+    }
+    let (mut tmin, mut tmax) = (f32::MAX, f32::MIN);
+    for p in &px {
+        let t: f32 = (0..4).map(|c| (p[c] - mean[c]) * axis[c]).sum();
+        tmin = tmin.min(t);
+        tmax = tmax.max(t);
+    }
+    let mut e0: [f32; 4] = std::array::from_fn(|c| mean[c] + axis[c] * tmin);
+    let mut e1: [f32; 4] = std::array::from_fn(|c| mean[c] + axis[c] * tmax);
+    let mut best = bc7_fit(texels, e0, e1);
+    // Least-squares refinement of the endpoints for the chosen indices.
+    for _ in 0..2 {
+        if best.error == 0 {
+            break;
+        }
+        let (mut aa, mut ab, mut bb) = (0.0f32, 0.0f32, 0.0f32);
+        let mut ax = [0.0f32; 4];
+        let mut bx = [0.0f32; 4];
+        for (i, p) in px.iter().enumerate() {
+            let w = BC7_WEIGHTS4[best.indices[i] as usize] as f32 / 64.0;
+            let u = 1.0 - w;
+            aa += u * u;
+            ab += u * w;
+            bb += w * w;
+            for c in 0..4 {
+                ax[c] += u * p[c];
+                bx[c] += w * p[c];
+            }
+        }
+        let det = aa * bb - ab * ab;
+        if det.abs() < 1e-6 {
+            break;
+        }
+        e0 = std::array::from_fn(|c| ((bb * ax[c] - ab * bx[c]) / det).clamp(0.0, 255.0));
+        e1 = std::array::from_fn(|c| ((aa * bx[c] - ab * ax[c]) / det).clamp(0.0, 255.0));
+        let fit = bc7_fit(texels, e0, e1);
+        if fit.error < best.error {
+            best = fit;
+        } else {
+            break;
+        }
+    }
+    // The anchor (texel 0) index must have its top bit clear.
+    if best.indices[0] >= 8 {
+        best.q.swap(0, 1);
+        best.p.swap(0, 1);
+        for i in &mut best.indices {
+            *i = 15 - *i;
+        }
+    }
+    let mut bits = BitWriter::default();
+    bits.put(1 << 6, 7);
+    for c in 0..4 {
+        bits.put(u32::from(best.q[0][c]), 7);
+        bits.put(u32::from(best.q[1][c]), 7);
+    }
+    bits.put(u32::from(best.p[0]), 1);
+    bits.put(u32::from(best.p[1]), 1);
+    for (i, index) in best.indices.iter().enumerate() {
+        bits.put(u32::from(*index), if i == 0 { 3 } else { 4 });
+    }
+    bits.value.to_le_bytes()
+}
+
+/// Decodes a BC7 block. Only mode 6 (what [`bc7_encode_block`] writes) is supported.
+pub fn bc7_decode_block(block: &[u8; 16]) -> Result<[[u8; 4]; 16], AssetError> {
+    let mode = block[0].trailing_zeros();
+    if mode != 6 {
+        return Err(AssetError::Texture(format!(
+            "BC7 mode {mode} blocks are not decoded; only mode 6 is"
+        )));
+    }
+    let mut bits = BitReader {
+        value: u128::from_le_bytes(*block),
+        at: 7,
+    };
+    let mut q = [[0u8; 4]; 2];
+    let (q0, q1) = q.split_at_mut(1);
+    for (e0, e1) in q0[0].iter_mut().zip(q1[0].iter_mut()) {
+        *e0 = bits.get(7) as u8;
+        *e1 = bits.get(7) as u8;
+    }
+    let p = [bits.get(1) as u8, bits.get(1) as u8];
+    let a = q[0].map(|v| (v << 1) | p[0]);
+    let b = q[1].map(|v| (v << 1) | p[1]);
+    let palette = bc7_palette(a, b);
+    Ok(std::array::from_fn(|i| {
+        palette[bits.get(if i == 0 { 3 } else { 4 }) as usize]
+    }))
+}
+
+#[derive(Default)]
+struct BitWriter {
+    value: u128,
+    at: u32,
+}
+
+impl BitWriter {
+    fn put(&mut self, v: u32, n: u32) {
+        self.value |= u128::from(v & ((1 << n) - 1)) << self.at;
+        self.at += n;
+    }
+}
+
+struct BitReader {
+    value: u128,
+    at: u32,
+}
+
+impl BitReader {
+    fn get(&mut self, n: u32) -> u32 {
+        let v = ((self.value >> self.at) & ((1u128 << n) - 1)) as u32;
+        self.at += n;
+        v
+    }
+}
+
+// --- BC4 (and BC5 = two BC4 blocks) ---
+
+fn bc4_palette(r0: u8, r1: u8) -> [u8; 8] {
+    let (a, b) = (u32::from(r0), u32::from(r1));
+    let mut p = [r0, r1, 0, 0, 0, 0, 0, 0];
+    if r0 > r1 {
+        for (k, slot) in p.iter_mut().enumerate().skip(2) {
+            let k = k as u32;
+            *slot = (((8 - k) * a + (k - 1) * b + 3) / 7) as u8;
+        }
+    } else {
+        for (k, slot) in p.iter_mut().enumerate().take(6).skip(2) {
+            let k = k as u32;
+            *slot = (((6 - k) * a + (k - 1) * b + 2) / 5) as u8;
+        }
+        p[6] = 0;
+        p[7] = 255;
+    }
+    p
+}
+
+/// Encodes 16 single-channel values as a BC4 block.
+pub fn bc4_encode_block(values: &[u8; 16]) -> [u8; 8] {
+    let max = *values.iter().max().expect("16");
+    let min = *values.iter().min().expect("16");
+    let palette = bc4_palette(max, min);
+    let mut bits = 0u64;
+    for (i, v) in values.iter().enumerate() {
+        let k = palette
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, p)| (i32::from(**p) - i32::from(*v)).abs())
+            .map(|(k, _)| k)
+            .expect("8");
+        bits |= (k as u64) << (3 * i);
+    }
+    let mut out = [0u8; 8];
+    out[0] = max;
+    out[1] = min;
+    out[2..].copy_from_slice(&bits.to_le_bytes()[..6]);
+    out
+}
+
+pub fn bc4_decode_block(block: &[u8; 8]) -> [u8; 16] {
+    let palette = bc4_palette(block[0], block[1]);
+    let mut raw = [0u8; 8];
+    raw[..6].copy_from_slice(&block[2..]);
+    let bits = u64::from_le_bytes(raw);
+    std::array::from_fn(|i| palette[((bits >> (3 * i)) & 7) as usize])
+}
+
+/// Peak signal-to-noise ratio in decibels between two equal-length byte images.
+pub fn psnr(a: &[u8], b: &[u8]) -> f64 {
+    let mse = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| {
+            let d = f64::from(*x) - f64::from(*y);
+            d * d
+        })
+        .sum::<f64>()
+        / a.len().max(1) as f64;
+    if mse == 0.0 {
+        f64::INFINITY
+    } else {
+        10.0 * (255.0f64 * 255.0 / mse).log10()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_image(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
+                out.extend([
+                    (fx * 255.0) as u8,
+                    (fy * 255.0) as u8,
+                    (((fx * 9.0).sin() * 0.5 + 0.5) * 255.0) as u8,
+                    (((fy * 5.0).cos() * 0.5 + 0.5) * 255.0) as u8,
+                ]);
+            }
+        }
+        out
+    }
+
+    /// Mostly one colour direction per block, like most real textures, plus a little noise.
+    fn smooth_image(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut seed = 7u32;
+        for y in 0..h {
+            for x in 0..w {
+                let t = 0.5 + 0.5 * (x as f32 * 0.11 + y as f32 * 0.07).sin();
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let noise = ((seed >> 16) % 5) as f32 - 2.0;
+                let lerp = |a: f32, b: f32| (a + (b - a) * t + noise).clamp(0.0, 255.0) as u8;
+                out.extend([
+                    lerp(30.0, 220.0),
+                    lerp(60.0, 180.0),
+                    lerp(200.0, 40.0),
+                    lerp(255.0, 128.0),
+                ]);
+            }
+        }
+        out
+    }
+
+    fn bc7_round_trip(rgba: &[u8], w: u32, h: u32) -> (CookedTexture, Vec<u8>, f64, i32) {
+        let texture = TextureIr {
+            name: "t".into(),
+            width: w,
+            height: h,
+            pixels: Pixels::Rgba8(rgba.to_vec()),
+            srgb: false,
+        };
+        let cooked =
+            cook_texture(&texture, TextureUsage::Linear, Compression::Block, true).unwrap();
+        let back = cooked.level_rgba8(0).unwrap();
+        let max = rgba
+            .iter()
+            .zip(&back)
+            .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+            .max()
+            .unwrap();
+        let db = psnr(rgba, &back);
+        (cooked, back, db, max)
+    }
+
+    #[test]
+    fn bc7_meets_its_error_bound() {
+        let (w, h) = (64, 48);
+        let (cooked, _, db, max) = bc7_round_trip(&smooth_image(w, h), w, h);
+        assert_eq!(cooked.format, TextureFormat::Bc7);
+        assert_eq!(cooked.mips.len(), 7);
+        assert!(db > 42.0, "BC7 PSNR {db:.1} dB on smooth content");
+        assert!(max <= 8, "max error {max}");
+        // Four channels varying independently in two directions is the worst case for
+        // mode 6 alone; partitioned modes are still to do.
+        let (_, _, db, max) = bc7_round_trip(&test_image(w, h), w, h);
+        assert!(db > 30.0, "BC7 PSNR {db:.1} dB on independent channels");
+        assert!(max <= 32, "max error {max} on independent channels");
+        let texture = TextureIr {
+            name: "t".into(),
+            width: w,
+            height: h,
+            pixels: Pixels::Rgba8(smooth_image(w, h)),
+            srgb: false,
+        };
+        // Flat blocks are within one step (mode 6 shares a parity bit across channels), and
+        // exact when every channel has the same parity.
+        let flat = [[10u8, 200, 30, 255]; 16];
+        for (a, b) in bc7_decode_block(&bc7_encode_block(&flat))
+            .unwrap()
+            .iter()
+            .zip(&flat)
+        {
+            for c in 0..4 {
+                assert!((i32::from(a[c]) - i32::from(b[c])).abs() <= 1);
+            }
+        }
+        let even = [[10u8, 200, 30, 254]; 16];
+        assert_eq!(bc7_decode_block(&bc7_encode_block(&even)).unwrap(), even);
+        // Re-encoding is deterministic.
+        assert_eq!(
+            cook_texture(&texture, TextureUsage::Linear, Compression::Block, true).unwrap(),
+            cooked
+        );
+        let mut other_mode = [0u8; 16];
+        other_mode[0] = 1;
+        assert!(bc7_decode_block(&other_mode).is_err());
+    }
+
+    #[test]
+    fn bc5_normals_meet_their_error_bound() {
+        let (w, h) = (32u32, 32u32);
+        let mut rgba = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let nx = (x as f32 / w as f32 - 0.5) * 1.2;
+                let ny = (y as f32 / h as f32 - 0.5) * 1.2;
+                let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
+                rgba.extend([nx, ny, nz].map(|v| ((v * 0.5 + 0.5) * 255.0).round() as u8));
+                rgba.push(255);
+            }
+        }
+        let texture = TextureIr {
+            name: "n".into(),
+            width: w,
+            height: h,
+            pixels: Pixels::Rgba8(rgba.clone()),
+            srgb: false,
+        };
+        let cooked =
+            cook_texture(&texture, TextureUsage::Normal, Compression::Block, false).unwrap();
+        assert_eq!(cooked.format, TextureFormat::Bc5);
+        let back = cooked.level_rgba8(0).unwrap();
+        for (a, b) in rgba.as_chunks::<4>().0.iter().zip(back.as_chunks::<4>().0) {
+            for c in 0..2 {
+                assert!(
+                    (i32::from(a[c]) - i32::from(b[c])).abs() <= 2,
+                    "{a:?} {b:?}"
+                );
+            }
+        }
+        // BC4 error is at most a fourteenth of the block's range, plus rounding.
+        let values: [u8; 16] = std::array::from_fn(|i| (i * 13 + 7) as u8);
+        let decoded = bc4_decode_block(&bc4_encode_block(&values));
+        for (a, b) in values.iter().zip(decoded) {
+            assert!((i32::from(*a) - i32::from(b)).abs() <= (195 - 7) / 14 + 1);
+        }
+    }
+
+    #[test]
+    fn uncompressed_srgb_hdr_and_mtex_round_trip() {
+        let rgba = test_image(5, 3);
+        let texture = TextureIr {
+            name: "c".into(),
+            width: 5,
+            height: 3,
+            pixels: Pixels::Rgba8(rgba.clone()),
+            srgb: true,
+        };
+        let cooked = cook_texture(
+            &texture,
+            TextureUsage::Color,
+            Compression::Uncompressed,
+            true,
+        )
+        .unwrap();
+        assert_eq!(cooked.format, TextureFormat::Rgba8Srgb);
+        assert_eq!(cooked.level_rgba8(0).unwrap(), rgba, "level 0 is lossless");
+        assert_eq!(
+            cooked.mips.iter().map(|m| m.len()).collect::<Vec<_>>(),
+            [5 * 3 * 4, 2 * 4, 4]
+        );
+        let bytes = cooked.encode();
+        assert_eq!(CookedTexture::decode(&bytes).unwrap(), cooked);
+        for cut in [0, 7, bytes.len() - 1] {
+            assert!(CookedTexture::decode(&bytes[..cut]).is_err());
+        }
+        let hdr = TextureIr {
+            name: "h".into(),
+            width: 2,
+            height: 2,
+            pixels: Pixels::RgbaF32([4.0, 0.5, 0.25, 1.0].repeat(4)),
+            srgb: false,
+        };
+        let cooked = cook_texture(&hdr, TextureUsage::Color, Compression::Block, true).unwrap();
+        assert_eq!(cooked.format, TextureFormat::Rgba16F);
+        assert_eq!(
+            f16_to_f32(u16::from_le_bytes([cooked.mips[0][0], cooked.mips[0][1]])),
+            4.0
+        );
+    }
+}
