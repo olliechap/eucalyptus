@@ -1,0 +1,659 @@
+//! GPU tests of materials on whatever adapter is present (lavapipe in CI). Each test returns
+//! early when there is no adapter.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use mer_materials::material::{ALPHA_CUTOFF, BASE_COLOR_FACTOR, BASE_COLOR_MAP};
+use mer_materials::{
+    standard_material, Material, MaterialDomain, MaterialError, MaterialFeature, MaterialGraph,
+    MaterialInstance, MaterialRuntime, MaterialSettings, NodeOp, ParameterDecl, ParameterValue,
+    PbrAlphaMode, PbrMaterialData, PsoManifest, PsoPrewarmer, SharedRuntime, StaticSwitchDecl,
+    TextureRef, ValueType, PSO_MANIFEST_FILE, STANDARD_MASKED, STANDARD_OPAQUE,
+};
+use mer_math::{DVec3, WorldPos};
+use mer_reflect::settings::SettingValue;
+use mer_renderer::{
+    DebugView, InstanceDesc, InstanceId, Mat4, MaterialId, MeshData, Renderer, RendererDesc, View,
+    ViewId,
+};
+use mer_rhi::Device;
+
+const SIZE: u32 = 64;
+const WAIT: Duration = Duration::from_secs(120);
+
+fn at(x: f64, y: f64, z: f64) -> WorldPos {
+    WorldPos(DVec3::new(x, y, z))
+}
+
+fn settings() -> MaterialSettings {
+    MaterialSettings {
+        param_buffer_mb: 16,
+        ..MaterialSettings::default()
+    }
+}
+
+fn setup(settings: MaterialSettings) -> Option<(Renderer, SharedRuntime)> {
+    let device = Device::headless().ok()?;
+    let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+    let runtime = MaterialRuntime::new(&device, settings)
+        .expect("runtime")
+        .shared();
+    r.add_feature(Box::new(MaterialFeature::new(runtime.clone())))
+        .expect("feature");
+    Some((r, runtime))
+}
+
+fn spawn(r: &mut Renderer, mesh: &MeshData, material: MaterialId, x: f64) -> InstanceId {
+    let device = r.device().clone();
+    let scene = r.scene_mut();
+    let mesh = scene.meshes_mut().upload(&device, mesh).unwrap();
+    let geometry = scene.meshes_mut().single(mesh).unwrap();
+    let mut desc = InstanceDesc::new(geometry, at(x, 0.0, 0.0));
+    desc.material = material;
+    scene.spawn(desc).unwrap()
+}
+
+fn cube(r: &mut Renderer, material: MaterialId) -> InstanceId {
+    spawn(r, &MeshData::cube(0.5), material, 0.0)
+}
+
+fn views() -> [View; 1] {
+    [
+        View::perspective(ViewId(0), at(0.0, 0.0, 4.0), 1.0, SIZE, SIZE)
+            .looking_at(WorldPos::ORIGIN),
+    ]
+}
+
+fn frame(r: &mut Renderer) -> Vec<u8> {
+    let views = views();
+    r.render_and_capture(&views, views[0].id)
+        .expect("frame")
+        .to_rgba8()
+        .expect("rgba8")
+}
+
+fn pixel(image: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * SIZE + x) * 4) as usize;
+    [image[i], image[i + 1], image[i + 2]]
+}
+
+fn centre(r: &mut Renderer) -> [u8; 3] {
+    pixel(&frame(r), SIZE / 2, SIZE / 2)
+}
+
+fn close(a: [u8; 3], b: [u8; 3], tolerance: u8) -> bool {
+    (0..3).all(|i| a[i].abs_diff(b[i]) <= tolerance)
+}
+
+fn srgb(linear: f32) -> u8 {
+    let c = if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    };
+    (c * 255.0 + 0.5) as u8
+}
+
+/// Waits for pipelines, then renders two frames: the first sets the feature flag, the second
+/// draws with it on the GPU.
+fn settle(r: &mut Renderer, runtime: &SharedRuntime) -> [u8; 3] {
+    runtime.lock().unwrap().wait_idle(WAIT);
+    frame(r);
+    centre(r)
+}
+
+fn colour_graph(rgb: [f32; 3]) -> MaterialGraph {
+    let mut graph = MaterialGraph::new(MaterialDomain::Surface);
+    let colour = graph.add(NodeOp::Color {
+        value: [rgb[0], rgb[1], rgb[2], 1.0],
+    });
+    graph.connect_output(colour, "out", "base_color");
+    graph
+}
+
+#[test]
+fn the_standard_material_draws_textures_and_parameters_into_the_gbuffer() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    r.set_debug_view(DebugView::Albedo);
+    let texel = [51u8, 153, 77, 255];
+    let id = {
+        let mut rt = runtime.lock().unwrap();
+        rt.add_material(standard_material(MaterialDomain::Surface))
+            .unwrap();
+        rt.upload_texture("leaf", 2, 2, &texel.repeat(4), true)
+            .unwrap();
+        let data = PbrMaterialData {
+            name: "leaf".into(),
+            base_color: [1.0; 4],
+            base_color_texture: Some("leaf".into()),
+            metallic: 0.0,
+            roughness: 0.8,
+            ..PbrMaterialData::default()
+        };
+        let instance = data.to_instance().unwrap();
+        assert_eq!(instance.parent, STANDARD_OPAQUE);
+        rt.add_instance(r.scene_mut(), instance).unwrap()
+    };
+    cube(&mut r, id);
+    // First frame: the pipelines compile in the background and the default material draws the
+    // cube with the fallback parameters (white).
+    let fallback = centre(&mut r);
+    assert!(close(fallback, [255, 255, 255], 2), "fallback {fallback:?}");
+
+    let drawn = settle(&mut r, &runtime);
+    assert!(
+        close(drawn, [texel[0], texel[1], texel[2]], 3),
+        "textured {drawn:?}"
+    );
+    let counters = runtime.lock().unwrap().counters();
+    assert_eq!((counters.drawn, counters.fallback), (1, 0));
+    assert_eq!(counters.param_bytes, 256);
+
+    // A parameter change reaches the pixels in the next frame.
+    runtime
+        .lock()
+        .unwrap()
+        .set_parameter(
+            "leaf",
+            BASE_COLOR_FACTOR,
+            ParameterValue::Vec4([0.5, 0.5, 0.5, 1.0]),
+        )
+        .unwrap();
+    let darker = centre(&mut r);
+    let expected = |byte: u8| {
+        let linear = ((f32::from(byte) / 255.0 + 0.055) / 1.055).powf(2.4);
+        srgb(linear * 0.5)
+    };
+    assert!(
+        close(
+            darker,
+            [expected(texel[0]), expected(texel[1]), expected(texel[2])],
+            3
+        ),
+        "darker {darker:?}"
+    );
+    // Roughness and metallic land in the normal target's z and w.
+    r.set_debug_view(DebugView::RoughnessMetal);
+    let rough = centre(&mut r);
+    assert!(close(rough, [srgb(0.8), 0, 0], 3), "roughness {rough:?}");
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn every_node_kind_compiles_to_wgsl_that_naga_accepts_in_every_permutation() {
+    // With the fallback off, pipelines compile when the instance is added and draw at once.
+    let Some((mut r, runtime)) = setup(MaterialSettings {
+        uber_fallback: false,
+        ..settings()
+    }) else {
+        return;
+    };
+    let mut graph = MaterialGraph::new(MaterialDomain::Masked);
+    graph.parameters = vec![
+        ParameterDecl::texture(
+            "albedo",
+            TextureRef::Builtin(mer_materials::BuiltinTexture::White),
+        ),
+        ParameterDecl::color("tint", [0.9, 0.5, 0.2, 1.0]),
+        ParameterDecl::float("blend", 0.25),
+        ParameterDecl::sampler("clamp", mer_materials::SamplerValue::default()),
+    ];
+    graph.static_switches = vec![StaticSwitchDecl {
+        name: "detail".into(),
+        default: false,
+    }];
+    let uv = graph.add(NodeOp::TexCoord);
+    let tiling = graph.add(NodeOp::TilingOffset);
+    graph.connect(uv, "out", tiling, "uv");
+    let albedo = graph.add(NodeOp::Parameter {
+        name: "albedo".into(),
+    });
+    let clamp = graph.add(NodeOp::Parameter {
+        name: "clamp".into(),
+    });
+    let sample = graph.add(NodeOp::TextureSample);
+    graph.connect(albedo, "out", sample, "texture");
+    graph.connect(clamp, "out", sample, "sampler");
+    graph.connect(tiling, "out", sample, "uv");
+    let tint = graph.add(NodeOp::Parameter {
+        name: "tint".into(),
+    });
+    let blend = graph.add(NodeOp::Parameter {
+        name: "blend".into(),
+    });
+    let lerp = graph.add(NodeOp::Lerp);
+    graph.connect(sample, "rgba", lerp, "a");
+    graph.connect(tint, "out", lerp, "b");
+    graph.connect(blend, "out", lerp, "t");
+    let fresnel = graph.add(NodeOp::Fresnel);
+    let rim = graph.add(NodeOp::Multiply);
+    graph.connect(fresnel, "out", rim, "a");
+    let half = graph.add(NodeOp::Constant { value: vec![0.5] });
+    graph.connect(half, "out", rim, "b");
+    let switch = graph.add(NodeOp::StaticSwitch {
+        name: "detail".into(),
+    });
+    let with_rim = graph.add(NodeOp::Add);
+    graph.connect(lerp, "out", with_rim, "a");
+    graph.connect(rim, "out", with_rim, "b");
+    graph.connect(with_rim, "out", switch, "on");
+    graph.connect(lerp, "out", switch, "off");
+    let saturate = graph.add(NodeOp::Saturate);
+    graph.connect(switch, "out", saturate, "x");
+    graph.connect_output(saturate, "out", "base_color");
+    let normal = graph.add(NodeOp::NormalMapUnpack { two_channel: true });
+    let flat = graph.add(NodeOp::Constant {
+        value: vec![0.5, 0.5, 1.0],
+    });
+    graph.connect(flat, "out", normal, "texel");
+    graph.connect_output(normal, "out", "normal");
+    let rough = graph.add(NodeOp::Swizzle { mask: "g".into() });
+    graph.connect(sample, "rgba", rough, "x");
+    let one_minus = graph.add(NodeOp::OneMinus);
+    graph.connect(rough, "out", one_minus, "x");
+    graph.connect_output(one_minus, "out", "roughness");
+    let world = graph.add(NodeOp::WorldPosition);
+    let length = graph.add(NodeOp::Length);
+    graph.connect(world, "out", length, "x");
+    let step = graph.add(NodeOp::Step);
+    graph.connect(half, "out", step, "edge");
+    graph.connect(length, "out", step, "x");
+    graph.connect_output(step, "out", "opacity_mask");
+    let time = graph.add(NodeOp::Time);
+    let sin = graph.add(NodeOp::Sin);
+    graph.connect(time, "out", sin, "x");
+    let pulse = graph.add(NodeOp::Combine);
+    graph.connect(sin, "out", pulse, "x");
+    graph.connect(half, "out", pulse, "y");
+    graph.connect(half, "out", pulse, "z");
+    let emissive = graph.add(NodeOp::Multiply);
+    graph.connect(pulse, "out", emissive, "a");
+    graph.connect(half, "out", emissive, "b");
+    graph.connect_output(emissive, "out", "emissive");
+    assert_eq!(graph.validate(&BTreeMap::new()), Vec::new());
+
+    let id = {
+        let mut rt = runtime.lock().unwrap();
+        rt.add_material(Material::new("every_node", graph)).unwrap();
+        let plain = rt
+            .add_instance(r.scene_mut(), MaterialInstance::new("plain", "every_node"))
+            .unwrap();
+        rt.add_instance(
+            r.scene_mut(),
+            MaterialInstance::new("detailed", "every_node").with_switch("detail", true),
+        )
+        .unwrap();
+        // naga accepted both modules and their static and skinned pipelines.
+        for name in ["plain", "detailed"] {
+            assert_eq!(
+                rt.status(name),
+                Some(mer_materials::InstanceStatus::Ready),
+                "{name}: {:?}",
+                rt.diagnostics("every_node")
+            );
+        }
+        let wgsl = rt
+            .wgsl(
+                "every_node",
+                &BTreeMap::from([("detail".to_string(), true)]),
+            )
+            .unwrap();
+        assert!(wgsl.contains("discard"));
+        assert_eq!(rt.counters().modules, 2);
+        plain
+    };
+    cube(&mut r, id);
+    r.set_debug_view(DebugView::Albedo);
+    // The flag was set when the instance was added, so the first frame draws the material.
+    let drawn = centre(&mut r);
+    assert!(drawn[0] > drawn[2], "{drawn:?}");
+    assert_eq!(runtime.lock().unwrap().counters().drawn, 2);
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn masked_materials_discard_below_the_cutoff() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    r.set_debug_view(DebugView::Albedo);
+    let id = {
+        let mut rt = runtime.lock().unwrap();
+        rt.add_material(standard_material(MaterialDomain::Masked))
+            .unwrap();
+        let data = PbrMaterialData {
+            name: "glass".into(),
+            base_color: [0.2, 0.4, 0.6, 0.3],
+            alpha_mode: PbrAlphaMode::Mask(0.5),
+            double_sided: true,
+            ..PbrMaterialData::default()
+        };
+        let instance = data.to_instance().unwrap();
+        assert_eq!(instance.parent, STANDARD_MASKED);
+        rt.add_instance(r.scene_mut(), instance).unwrap()
+    };
+    cube(&mut r, id);
+    let cut = settle(&mut r, &runtime);
+    assert_eq!(cut, [0, 0, 0], "alpha 0.3 is below the cutoff");
+    runtime
+        .lock()
+        .unwrap()
+        .set_parameter("glass", ALPHA_CUTOFF, ParameterValue::Float(0.2))
+        .unwrap();
+    let kept = centre(&mut r);
+    assert!(
+        close(kept, [srgb(0.2), srgb(0.4), srgb(0.6)], 3),
+        "kept {kept:?}"
+    );
+}
+
+#[test]
+fn skinned_meshes_draw_with_the_skinned_material_pipeline() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    r.set_debug_view(DebugView::Albedo);
+    let id = {
+        let mut rt = runtime.lock().unwrap();
+        rt.add_material(Material::new("green", colour_graph([0.1, 0.8, 0.1])))
+            .unwrap();
+        rt.add_instance(r.scene_mut(), MaterialInstance::new("g", "green"))
+            .unwrap()
+    };
+    let mut mesh = MeshData::cube(0.5);
+    mesh.joints = vec![[0; 4]; mesh.positions.len()];
+    mesh.weights = vec![[1.0, 0.0, 0.0, 0.0]; mesh.positions.len()];
+    let instance = spawn(&mut r, &mesh, id, 0.0);
+    r.scene_mut().set_skin(instance, &[Mat4::IDENTITY]).unwrap();
+    let drawn = settle(&mut r, &runtime);
+    assert!(
+        close(drawn, [srgb(0.1), srgb(0.8), srgb(0.1)], 3),
+        "{drawn:?}"
+    );
+}
+
+#[test]
+fn hot_reload_swaps_pipelines_and_errors_keep_the_last_good_one() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    r.set_debug_view(DebugView::Albedo);
+    let custom = |graph: &mut MaterialGraph| {
+        let call = graph.add(NodeOp::Custom {
+            include: "tint".into(),
+            function: "tint".into(),
+            inputs: vec![],
+            output: ValueType::Vec3,
+        });
+        graph.connect_output(call, "out", "base_color");
+    };
+    let id = {
+        let mut rt = runtime.lock().unwrap();
+        rt.set_include(
+            "tint",
+            "fn tint() -> vec3<f32> {\n    return vec3<f32>(0.8, 0.1, 0.1);\n}\n",
+        )
+        .unwrap();
+        let mut graph = MaterialGraph::new(MaterialDomain::Surface);
+        custom(&mut graph);
+        rt.add_material(Material::new("hot", graph)).unwrap();
+        rt.add_instance(r.scene_mut(), MaterialInstance::new("hot.a", "hot"))
+            .unwrap()
+    };
+    cube(&mut r, id);
+    let red = settle(&mut r, &runtime);
+    assert!(close(red, [srgb(0.8), srgb(0.1), srgb(0.1)], 3), "{red:?}");
+
+    // A WGSL change recompiles and swaps at the next frame boundary.
+    let include =
+        std::env::temp_dir().join(format!("mer_materials_tint_{}.wgsl", std::process::id()));
+    std::fs::write(
+        &include,
+        "fn tint() -> vec3<f32> {\n    return vec3<f32>(0.1, 0.1, 0.8);\n}\n",
+    )
+    .unwrap();
+    runtime
+        .lock()
+        .unwrap()
+        .watch_include_file("tint", &include)
+        .unwrap();
+    let blue = settle(&mut r, &runtime);
+    assert!(
+        close(blue, [srgb(0.1), srgb(0.1), srgb(0.8)], 3),
+        "{blue:?}"
+    );
+    assert_eq!(runtime.lock().unwrap().counters().swaps, 2);
+
+    // A WGSL error in the watched file: the last good pipeline keeps drawing and the error
+    // names the include and line.
+    std::fs::write(
+        &include,
+        "fn tint() -> vec3<f32> {\n    return vec3<f32>(0.1, 0.7);\n}\n",
+    )
+    .unwrap();
+    bump_mtime(&include);
+    frame(&mut r); // polls the file
+    let kept = settle(&mut r, &runtime);
+    assert_eq!(kept, blue);
+    {
+        let rt = runtime.lock().unwrap();
+        let diagnostics = rt.diagnostics("hot");
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        let error = &diagnostics[0];
+        assert_eq!(error.include.as_deref(), Some("tint"), "{error}");
+        assert_eq!(error.line, Some(2), "{error}");
+        assert!(rt.counters().compile_errors >= 1);
+    }
+    let _ = std::fs::remove_file(&include);
+
+    // A graph error: reported by node and pin, and the last good material stays.
+    let mut broken = MaterialGraph::new(MaterialDomain::Surface);
+    let multiply = broken.add(NodeOp::Multiply);
+    let one = broken.add(NodeOp::Constant { value: vec![1.0] });
+    broken.connect(one, "out", multiply, "a");
+    broken.connect_output(multiply, "out", "roughness");
+    let err = runtime
+        .lock()
+        .unwrap()
+        .update_material(Material::new("hot", broken))
+        .unwrap_err();
+    let MaterialError::InvalidGraph { diagnostics } = &err else {
+        panic!("{err}");
+    };
+    assert_eq!(diagnostics[0].node, Some(multiply), "{err}");
+    assert_eq!(diagnostics[0].pin.as_deref(), Some("b"), "{err}");
+    assert_eq!(centre(&mut r), blue);
+
+    // A graph change swaps too.
+    runtime
+        .lock()
+        .unwrap()
+        .update_material(Material::new("hot", colour_graph([0.1, 0.8, 0.1])))
+        .unwrap();
+    let green = settle(&mut r, &runtime);
+    assert!(
+        close(green, [srgb(0.1), srgb(0.8), srgb(0.1)], 3),
+        "{green:?}"
+    );
+
+    // Hot reload off refuses changes.
+    let mut rt = runtime.lock().unwrap();
+    assert!(rt.apply_setting("mat.hot_reload", &SettingValue::Bool(false)));
+    assert_eq!(
+        rt.update_material(Material::new("hot", colour_graph([1.0; 3]))),
+        Err(MaterialError::HotReloadOff)
+    );
+}
+
+fn bump_mtime(path: &std::path::Path) {
+    let later = std::time::SystemTime::now() + Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.set_modified(later))
+        .unwrap();
+}
+
+#[test]
+fn reverting_a_graph_hits_the_pso_cache() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    let id = {
+        let mut rt = runtime.lock().unwrap();
+        rt.add_material(Material::new("flip", colour_graph([0.5, 0.5, 0.5])))
+            .unwrap();
+        rt.add_instance(r.scene_mut(), MaterialInstance::new("flip.a", "flip"))
+            .unwrap()
+    };
+    cube(&mut r, id);
+    settle(&mut r, &runtime);
+    let rhi_before = r.device().pipeline_cache().stats();
+    {
+        let mut rt = runtime.lock().unwrap();
+        assert_eq!((rt.counters().pso_hits, rt.counters().pso_misses), (0, 2));
+        rt.update_material(Material::new("flip", colour_graph([0.9, 0.5, 0.5])))
+            .unwrap();
+        rt.update_material(Material::new("flip", colour_graph([0.5, 0.5, 0.5])))
+            .unwrap();
+        // The first edit compiled two pipelines; going back found the first two.
+        assert_eq!((rt.counters().pso_hits, rt.counters().pso_misses), (2, 4));
+    }
+    let rhi_after = r.device().pipeline_cache().stats();
+    assert_eq!(rhi_after.misses - rhi_before.misses, 2);
+}
+
+#[test]
+fn the_cooked_pso_manifest_round_trips_and_prewarms_a_new_device() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("mer_materials_pso_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let manifest = {
+        let mut rt = runtime.lock().unwrap();
+        rt.add_material(standard_material(MaterialDomain::Surface))
+            .unwrap();
+        rt.add_material(standard_material(MaterialDomain::Masked))
+            .unwrap();
+        // Translucent compiles but has no pipelines in v1.
+        rt.add_material(standard_material(MaterialDomain::Translucent))
+            .unwrap();
+        let instance = MaterialInstance::new("two", STANDARD_OPAQUE);
+        let instance = MaterialInstance {
+            two_sided: Some(true),
+            ..instance
+        };
+        rt.add_instance(r.scene_mut(), instance).unwrap();
+        rt.cook(&dir).unwrap()
+    };
+    // Opaque: one-sided and two-sided; masked: one-sided. Both vertex paths each.
+    let labels: Vec<&str> = manifest.records.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(manifest.records.len(), 6, "{labels:?}");
+    let text = std::fs::read_to_string(dir.join(PSO_MANIFEST_FILE)).unwrap();
+    let back = PsoManifest::from_ron(&text).unwrap();
+    assert_eq!(back.records.len(), manifest.records.len());
+    for (a, b) in manifest.records.iter().zip(&back.records) {
+        assert_eq!(a.id().unwrap(), b.id().unwrap());
+    }
+
+    // Install-time warm-up on a fresh device, then the runtime finds every pipeline there.
+    let device = Device::headless().unwrap();
+    let prewarmer = PsoPrewarmer::from_payload(&device, &dir).unwrap();
+    let (ready, errors) = prewarmer.prewarm_all(&back);
+    assert_eq!((ready, errors), (6, Vec::new()));
+    let mut renderer = Renderer::new(&device, RendererDesc::default()).unwrap();
+    let mut runtime = MaterialRuntime::new(&device, settings()).unwrap();
+    runtime
+        .add_material(standard_material(MaterialDomain::Surface))
+        .unwrap();
+    let warmed = device.pipeline_cache().stats();
+    runtime
+        .add_instance(
+            renderer.scene_mut(),
+            MaterialInstance::new("one", STANDARD_OPAQUE),
+        )
+        .unwrap();
+    let after = device.pipeline_cache().stats();
+    assert_eq!(after.misses, warmed.misses, "no new compile");
+    assert_eq!(after.hits - warmed.hits, 2);
+    assert_eq!(
+        runtime.status("one"),
+        Some(mer_materials::InstanceStatus::Ready)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn debug_bins_colour_the_gbuffer_by_material_bin() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    r.set_debug_view(DebugView::Albedo);
+    let id = {
+        let mut rt = runtime.lock().unwrap();
+        rt.add_material(Material::new("grey", colour_graph([0.5, 0.5, 0.5])))
+            .unwrap();
+        rt.add_instance(r.scene_mut(), MaterialInstance::new("grey.a", "grey"))
+            .unwrap()
+    };
+    cube(&mut r, id);
+    let grey = settle(&mut r, &runtime);
+    let used =
+        r.apply_settings(&|key| (key == "r.mat.debug_bins").then_some(SettingValue::Bool(true)));
+    assert_eq!(used, vec!["r.mat.debug_bins".to_string()]);
+    // Applying settings also reads r.debug_view; show albedo again.
+    r.set_debug_view(DebugView::Albedo);
+    let binned = centre(&mut r);
+    assert_ne!(binned, grey);
+}
+
+#[test]
+fn instance_chains_inherit_and_are_limited() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    let mut rt = runtime.lock().unwrap();
+    rt.add_material(standard_material(MaterialDomain::Surface))
+        .unwrap();
+    let mut parent = STANDARD_OPAQUE.to_string();
+    for depth in 0..4 {
+        let name = format!("level{depth}");
+        let mut instance = MaterialInstance::new(&name, &parent);
+        if depth == 0 {
+            instance = instance.with(
+                BASE_COLOR_MAP,
+                ParameterValue::Texture(TextureRef::Named("missing".into())),
+            );
+        }
+        rt.define_instance(instance).unwrap();
+        parent = name;
+    }
+    assert!(matches!(
+        rt.define_instance(MaterialInstance::new("level4", &parent)),
+        Err(MaterialError::ChainTooDeep(_))
+    ));
+    let id = rt
+        .add_instance(r.scene_mut(), MaterialInstance::new("leaf", "level2"))
+        .unwrap();
+    assert_eq!(rt.material_id("leaf"), Some(id));
+    assert!(
+        rt.warnings("leaf")[0].contains("missing"),
+        "{:?}",
+        rt.warnings("leaf")
+    );
+    assert!(matches!(
+        rt.add_instance(
+            r.scene_mut(),
+            MaterialInstance::new("bad", STANDARD_OPAQUE).with("nope", ParameterValue::Float(1.0))
+        ),
+        Err(MaterialError::UnknownParameter(_))
+    ));
+    assert!(matches!(
+        rt.set_parameter("leaf", BASE_COLOR_FACTOR, ParameterValue::Float(f32::NAN)),
+        Err(MaterialError::ParameterType { .. } | MaterialError::ParameterNotFinite(_))
+    ));
+}

@@ -24,12 +24,12 @@
 #![forbid(unsafe_code)]
 
 pub mod compile;
-// pub mod feature;
+pub mod feature;
 pub mod graph;
 pub mod material;
 pub mod params;
 pub mod pso;
-// pub mod runtime;
+pub mod runtime;
 pub mod settings;
 pub mod shader;
 
@@ -38,7 +38,7 @@ pub use compile::{
     CostLimits, LineOrigin, Severity, ShaderCost, ShaderDiagnostic, ShaderIncludes, SourceMap,
     FS_FORWARD, FS_GBUFFER, VS_SKINNED, VS_STATIC,
 };
-// pub use feature::{MaterialFeature, MATERIAL_PASS};
+pub use feature::{MaterialFeature, MATERIAL_PASS};
 pub use graph::{
     catalogue, MaterialDomain, MaterialEdge, MaterialGraph, MaterialNode, NodeDesc, NodeId, NodeOp,
     PinRef, ShadingModelId, StaticSwitchDecl, ValueType, GRAPH_VERSION, SURFACE_OUTPUTS,
@@ -55,7 +55,9 @@ pub use pso::{
     decode_blob, encode_blob, write_payload, BlobLibrary, PipelineSpec, PsoManifest, PsoPrewarmer,
     PsoRecord, MPSO_FORMAT, PSO_FORMAT, PSO_MANIFEST_FILE,
 };
-// pub use runtime::{InstanceStatus, MaterialCounters, MaterialRuntime, PsoKey, SharedRuntime};
+pub use runtime::{
+    InstanceStatus, MaterialCounters, MaterialDraw, MaterialRuntime, PsoKey, SharedRuntime,
+};
 pub use settings::{MaterialSettings, MATERIAL_SETTINGS};
 pub use shader::{MaterialPass, SceneLayouts, VertexPath, MATERIAL_TEMPLATE_WGSL};
 
