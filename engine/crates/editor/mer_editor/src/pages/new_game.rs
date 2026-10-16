@@ -62,7 +62,11 @@ impl State {
     pub fn start(&mut self, root: &Path, from: Page) {
         let fresh = self.made.is_some() || !matches!(self.flow, Some(Ok(_)));
         if fresh {
-            *self = Self::default();
+            let back_to = self.back_to;
+            *self = Self {
+                back_to,
+                ..Self::default()
+            };
             self.flow = Some(NewGame::load(root).map_err(|err| err.to_string()));
             if let Some(Ok(flow)) = &self.flow {
                 self.choices = flow.data.settle(&BTreeMap::new());
@@ -1091,4 +1095,140 @@ fn capitalised(word: &str) -> String {
         .next()
         .map(|first| first.to_uppercase().chain(chars).collect())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::studio::ThemeChoice;
+
+    fn frame(ctx: &egui::Context, studio: &mut Studio) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| studio.show(ui))
+            .textures_delta
+            .clear();
+    }
+
+    fn engine_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..")
+    }
+
+    /// Every step and the summary draw in both themes, and Cancel goes back.
+    #[test]
+    fn every_step_draws() {
+        let ctx = egui::Context::default();
+        let mut studio = Studio::new(&ctx, &engine_root());
+        studio.page = Page::Engine;
+        studio.run(Command::NewGame);
+        frame(&ctx, &mut studio);
+        assert_eq!(studio.page, Page::NewGame);
+        assert_eq!(
+            studio.new_game.back_to,
+            Some(Page::Engine),
+            "Cancel goes back"
+        );
+        let steps = match &studio.new_game.flow {
+            Some(Ok(flow)) => flow.data.steps().len() + 1,
+            Some(Err(err)) => panic!("the questions did not load: {err}"),
+            None => panic!("the questions did not load"),
+        };
+        studio.new_game.name = "Paper Boats".into();
+        studio
+            .new_game
+            .choices
+            .insert("dimension".into(), vec!["2d".into()]);
+        if let Some(Ok(flow)) = &studio.new_game.flow {
+            studio.new_game.choices = flow.data.settle(&studio.new_game.choices);
+        }
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            studio.settings.theme = theme;
+            for step in 0..steps {
+                studio.new_game.step = step;
+                frame(&ctx, &mut studio);
+                frame(&ctx, &mut studio);
+            }
+        }
+        let plan = studio.new_game.plan().unwrap().as_ref().unwrap();
+        assert_eq!(plan.slug, "paper-boats");
+        assert!(plan.blocked.is_none());
+    }
+
+    /// Picking 2D moves the camera to a 2D one, and a later-phase option cannot be picked.
+    #[test]
+    fn answers_settle_as_they_change() {
+        let mut state = State::default();
+        state.start(&engine_root(), Page::Home);
+        let Some(Ok(flow)) = &state.flow else {
+            panic!("the questions did not load");
+        };
+        assert_eq!(state.choices["camera"], ["third_person"]);
+        let mut given = state.choices.clone();
+        given.insert("dimension".into(), vec!["2d".into()]);
+        given.insert("world".into(), vec!["open_world".into()]);
+        let settled = flow.data.settle(&given);
+        assert_eq!(settled["camera"], ["fixed_scene"]);
+        assert_eq!(settled["world"], ["one_scene"]);
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let path = entry.unwrap().path();
+            let target = to.join(path.file_name().unwrap());
+            if path.is_dir() {
+                copy_dir(&path, &target);
+            } else {
+                std::fs::copy(&path, &target).unwrap();
+            }
+        }
+    }
+
+    /// Create makes the game in a copy of the project and the studio switches to it.
+    #[test]
+    fn create_makes_the_game_and_shows_it() {
+        let root = std::env::temp_dir().join(format!("mer_editor_new_game_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        copy_dir(
+            &engine_root().join("docs/game-engine"),
+            &root.join("docs/game-engine"),
+        );
+        std::fs::create_dir_all(root.join("engine/games")).unwrap();
+        std::fs::copy(
+            engine_root().join("engine/Cargo.toml"),
+            root.join("engine/Cargo.toml"),
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut studio = Studio::new(&ctx, &root);
+        studio.run(Command::NewGame);
+        frame(&ctx, &mut studio);
+        studio.new_game.name = "Gutter Race".into();
+        let plan = studio.new_game.plan().unwrap().clone().unwrap();
+        make(&mut studio, &plan);
+        frame(&ctx, &mut studio);
+        frame(&ctx, &mut studio);
+        assert!(
+            studio.new_game.made.is_some(),
+            "{:?}",
+            studio.new_game.error
+        );
+        assert_eq!(studio.game(), Some("gutter-race"));
+        assert!(root.join("engine/games/gutter-race/game.ron").is_file());
+        let starter = studio
+            .project
+            .tasks
+            .iter()
+            .filter(|task| task.meta.game == "gutter-race")
+            .count();
+        assert!(starter >= 3, "{starter}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
