@@ -1,7 +1,9 @@
 //! ECS systems and the plugin that installs them.
 //!
-//! Order each tick: `gameplay.controllers` → `gameplay.movement` → physics sync, step and
-//! sync-out → `gameplay.checkpoints` → `gameplay.respawn` → `gameplay.camera` → `gameplay.saves`.
+//! Order each tick: `gameplay.root_motion` → `gameplay.controllers` → `gameplay.movement` →
+//! physics sync, step and sync-out → `gameplay.checkpoints` → `gameplay.respawn` →
+//! `gameplay.camera` → `gameplay.saves` → `gameplay.anim_params` → `anim.evaluate` (when the
+//! animation plugin is installed).
 
 use std::sync::Arc;
 
@@ -13,6 +15,7 @@ use mer_physics::{
     PHYSICS_ACCESS, SYNC_IN, TRANSFORM_ACCESS,
 };
 
+use crate::anim;
 use crate::{
     pawn_capsule, step_movement, ActiveGameMode, CameraRig, CameraView, CharacterMovement,
     Checkpoint, CheckpointReached, ControllerInput, FreeRoam, GameplayError, MovementParams, Pawn,
@@ -30,6 +33,12 @@ pub const SAVES: &str = "gameplay.saves";
 pub const GAMEPLAY_ACCESS: &str = "mer_gameplay::Pawns";
 
 const ACCESS: &[&str] = &[PHYSICS_ACCESS, TRANSFORM_ACCESS, GAMEPLAY_ACCESS];
+const ANIM_HOOK_ACCESS: &[&str] = &[
+    PHYSICS_ACCESS,
+    TRANSFORM_ACCESS,
+    GAMEPLAY_ACCESS,
+    mer_animation::ANIM_ACCESS,
+];
 
 /// Installs gameplay components and systems. Install it after `mer_physics::PhysicsPlugin`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -63,12 +72,24 @@ impl GameplayPlugin {
             reads: &[],
             writes: ACCESS,
         };
+        let hook = |name| SystemDesc {
+            name,
+            reads: &[],
+            writes: ANIM_HOOK_ACCESS,
+        };
+        // Added first so it runs ahead of everything else that waits on movement.
+        world.add_system_before(MOVEMENT, hook(anim::ROOT_MOTION), anim::root_motion);
         world.add_system_before(MOVEMENT, desc(CONTROLLERS), controllers);
         world.add_system_before(SYNC_IN, desc(MOVEMENT), movement);
         world.add_system_before(RESPAWN, desc(CHECKPOINTS), checkpoints);
         world.add_system_before(CAMERA, desc(RESPAWN), respawn);
         world.add_system_before(SAVES, desc(CAMERA), camera);
         world.add_system_with(desc(SAVES), saves);
+        world.add_system_before(
+            mer_animation::EVALUATE,
+            hook(anim::ANIM_PARAMS),
+            anim::anim_params,
+        );
         Ok(())
     }
 }
