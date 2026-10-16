@@ -1163,7 +1163,7 @@ fn lock_button(ui: &mut Ui, studio: &mut Studio, path: &str) {
                 Some(AssetKind::Image | AssetKind::Audio | AssetKind::Mesh)
             ) =>
         {
-            if ui
+            let pressed = ui
                 .add_enabled_ui(!busy, |ui| {
                     widgets::button(ui, Tone::Secondary, Some(Icon::Lock), "Lock")
                 })
@@ -1171,8 +1171,8 @@ fn lock_button(ui: &mut Ui, studio: &mut Studio, path: &str) {
                 .on_hover_text(
                     "Lock it so nobody else edits it while you do. Binary files cannot be merged.",
                 )
-                .clicked()
-            {
+                .clicked();
+            if pressed {
                 crate::collab::start(studio, crate::collab::Job::Lock(file));
             }
         }
