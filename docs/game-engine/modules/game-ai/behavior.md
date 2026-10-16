@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** A crowd score. Combat is off.
+**Done.** A crowd score with `ResponseCurve` (linear, logistic, exponential, piecewise) and `CrowdScore::judge` to score a moment such as a landing. Combat is off.
 
-**Still to do.** The brain runtime (scheduler, behaviour trees, blackboard), perception, cover and combat bots, and the intent layer.
+**Still to do.** The brain runtime (scheduler, behaviour trees, blackboard), utility sets, perception, cover and combat bots, and the intent layer.
 
 ## Purpose and scope
 

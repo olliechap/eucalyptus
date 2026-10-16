@@ -17,6 +17,7 @@
             unit: "processes",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -29,6 +30,7 @@
             unit: "KiB",
             scope: Project,
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

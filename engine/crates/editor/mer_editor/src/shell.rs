@@ -346,67 +346,80 @@ fn open_tasks(ui: &mut Ui, studio: &mut Studio, room: f32) {
     }
 }
 
-/// The game the studio shows, under the project name. A menu when there are several.
+/// The game the studio shows, under the project name: a menu of the games and New game.
 fn game_switcher(ui: &mut Ui, studio: &mut Studio) {
     let p = studio.palette;
     let games = studio.project.games.clone();
     let current = studio.game().map(str::to_string);
-    match (games.len(), current) {
-        (0, _) | (_, None) => {
-            widgets::text(ui, "Eucalyptus · no game yet", size::TINY, p.text3);
+    let label = match (games.len(), &current) {
+        (0, _) | (_, None) => "Eucalyptus · no game yet".to_string(),
+        (1, Some(game)) => format!("Eucalyptus · {game}"),
+        (_, Some(game)) => format!("{game} · {} games", games.len()),
+    };
+    let mut picked = None;
+    let mut new_game = false;
+    // As wide as its words and the arrow, so the arrow sits beside the name.
+    let width = ui
+        .painter()
+        .layout_no_wrap(label.clone(), theme::body(size::TINY), p.text3)
+        .size()
+        .x
+        + 18.0;
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = vec2(0.0, 0.0);
+        ui.spacing_mut().icon_width = 10.0;
+        ui.spacing_mut().icon_spacing = 4.0;
+        let visuals = &mut ui.visuals_mut().widgets;
+        for state in [
+            &mut visuals.inactive,
+            &mut visuals.hovered,
+            &mut visuals.open,
+        ] {
+            state.weak_bg_fill = Color32::TRANSPARENT;
+            state.bg_stroke = Stroke::NONE;
+            state.fg_stroke.color = p.text3;
         }
-        (1, Some(game)) => {
-            widgets::text(ui, &format!("Eucalyptus · {game}"), size::TINY, p.text3);
-        }
-        (_, Some(game)) => {
-            let mut picked = None;
-            let label = format!("{game} · {} games", games.len());
-            // As wide as its words and the arrow, so the arrow sits beside the name.
-            let width = ui
-                .painter()
-                .layout_no_wrap(label.clone(), theme::body(size::TINY), p.text3)
-                .size()
-                .x
-                + 18.0;
-            ui.scope(|ui| {
-                ui.spacing_mut().button_padding = vec2(0.0, 0.0);
-                ui.spacing_mut().icon_width = 10.0;
-                ui.spacing_mut().icon_spacing = 4.0;
-                let visuals = &mut ui.visuals_mut().widgets;
-                for state in [
-                    &mut visuals.inactive,
-                    &mut visuals.hovered,
-                    &mut visuals.open,
-                ] {
-                    state.weak_bg_fill = Color32::TRANSPARENT;
-                    state.bg_stroke = Stroke::NONE;
-                    state.fg_stroke.color = p.text3;
+        visuals.hovered.fg_stroke.color = p.text;
+        egui::ComboBox::from_id_salt("sidebar_game")
+            .selected_text(
+                egui::RichText::new(label)
+                    .font(theme::body(size::TINY))
+                    .color(p.text3),
+            )
+            .width(width.min(ui.available_width()))
+            // Tall enough for every game and New game: a scrolling menu hides some.
+            .height(40.0 * (games.len() + 1) as f32 + 24.0)
+            .show_ui(ui, |ui| {
+                ui.set_min_width(180.0);
+                for name in &games {
+                    if ui
+                        .selectable_label(current.as_deref() == Some(name.as_str()), name)
+                        .clicked()
+                    {
+                        picked = Some(name.clone());
+                    }
                 }
-                visuals.hovered.fg_stroke.color = p.text;
-                egui::ComboBox::from_id_salt("sidebar_game")
-                    .selected_text(
-                        egui::RichText::new(label)
-                            .font(theme::body(size::TINY))
-                            .color(p.text3),
+                if !games.is_empty() {
+                    ui.separator();
+                }
+                if ui
+                    .selectable_label(false, "New game...")
+                    .on_hover_text(
+                        "A few questions, then a game folder with its settings and modules",
                     )
-                    .width(width.min(ui.available_width()))
-                    // Tall enough for every game: a scrolling menu hides some.
-                    .height(40.0 * games.len() as f32 + 16.0)
-                    .show_ui(ui, |ui| {
-                        ui.set_min_width(180.0);
-                        for name in &games {
-                            if ui.selectable_label(*name == game, name).clicked() {
-                                picked = Some(name.clone());
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text("The game the studio shows: its settings, tasks and content");
-            });
-            if let Some(name) = picked {
-                studio.run(Command::SetGame(name));
-            }
-        }
+                    .clicked()
+                {
+                    new_game = true;
+                }
+            })
+            .response
+            .on_hover_text("The game the studio shows: its settings, tasks and content");
+    });
+    if let Some(name) = picked {
+        studio.run(Command::SetGame(name));
+    }
+    if new_game {
+        studio.run(Command::NewGame);
     }
 }
 
@@ -570,6 +583,7 @@ pub fn page_icon(page: Page) -> Icon {
         Page::Builds => Icon::Build,
         Page::Live => Icon::Signal,
         Page::Settings => Icon::Settings,
+        Page::NewGame => Icon::Plus,
     }
 }
 
@@ -780,6 +794,16 @@ fn index(studio: &Studio) -> Vec<Found> {
         Command::NewTask,
     )
     .keywords("create add file write")];
+    all.push(
+        Found::new(
+            Group::Actions,
+            Icon::Plus,
+            "New game".into(),
+            "Action",
+            Command::NewGame,
+        )
+        .keywords("create start make project template 2d 3d camera players"),
+    );
     for page in Page::MAIN.into_iter().chain([Page::Settings]) {
         all.push(
             Found::new(
@@ -916,6 +940,7 @@ fn page_keywords(page: Page) -> &'static str {
         Page::Builds => "package ship platforms",
         Page::Live => "liveops environments regions",
         Page::Settings => "preferences options config shortcuts keyboard",
+        Page::NewGame => "create start template 2d 3d",
     }
 }
 

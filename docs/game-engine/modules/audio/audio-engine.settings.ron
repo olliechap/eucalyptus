@@ -27,6 +27,7 @@
             scope: Game,
             player: Profile,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -41,6 +42,7 @@
             scope: Game,
             player: Profile,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -55,6 +57,7 @@
             scope: Game,
             player: Profile,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -69,6 +72,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -83,6 +87,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -97,6 +102,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -125,6 +131,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -137,6 +144,7 @@
             scope: Game,
             player: Machine,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -155,6 +163,7 @@
             scope: Game,
             player: Machine,
             phase: 2,
+            live: true,
             spec: "Public API sketch",
         ),
         (
@@ -183,6 +192,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -199,6 +209,7 @@
             scope: Game,
             player: Profile,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -292,6 +303,7 @@
             scope: Game,
             cost: [Latency, Cpu],
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -306,6 +318,7 @@
             cost: [Cpu],
             restart: true,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -319,6 +332,7 @@
             scope: Game,
             restart: true,
             phase: 1,
+            live: true,
             spec: "Public API sketch",
         ),
         (
@@ -332,6 +346,7 @@
             scope: Game,
             restart: true,
             phase: 1,
+            live: true,
             spec: "Memory",
         ),
         (

@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** A 2D triangle navmesh query: point inside, nearest vertex, and `path`. A segment that stays inside the mesh is a straight line. Otherwise the path is a vertex BFS. A disconnected mesh returns empty.
+**Done.** `bake_tile` bakes a tile from 3D triangles: it rasterises a span heightfield, filters by slope, step and clearance, erodes by the agent radius, and merges cells into convex polygons (or keeps one per cell) with portals and connected components. Tiles save and load as `.mnav` bytes and refuse bad or newer data. `NavMesh` answers `nearest_poly`, `find_path` (A* over polygons, then a funnel pass in 3D, returning a `PathCorridor`), `random_point` within reach, `may_reach` and `area_at`. The old 2D triangle API was removed; it had no callers.
 
-**Still to do.** Tiled 3D navmesh built from collision, sliced path queries with corridors, off-mesh links, crowds, and dynamic obstacles.
+**Still to do.** The `mer_nav_build` crate split, watershed regions and contours (polygons are merged rectangles now), the detail mesh, the BV-tree (queries scan polygons), stitching tiles together, nav links, raycasts, sliced and hierarchical queries through `PathRequests`, crowds and avoidance, dynamic obstacles, area marking, lane graphs, and flight. No `nav.*` setting is read; they are all P3 or later.
 
 ## Purpose and scope
 
