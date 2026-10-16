@@ -4,6 +4,14 @@ Everything here is CC0 1.0 (public domain dedication, https://creativecommons.or
 Credit is not required for CC0, but the authors are listed. Licence files sit next to the files.
 Full per-file records (direct download URLs, sha256, joints, clips, bounds, loudness) are in assets.json.
 
+## Provisional stand-ins
+
+Three crowd sounds are derived stand-ins, not recordings of a crowd doing the thing. They are provisional until Ollie reviews them (`docs/decisions.md`, 2026-10-16):
+
+- `sounds/crowd/crowd_ten_layered.wav`: the crowd's "TEN!", layered from announcer voices;
+- `sounds/crowd/party_murmur_loop.wav`: the party's murmur, from a muffled shouting crowd;
+- `sounds/crowd/crowd_shout_01.wav`: the cheer, from a few people shouting.
+
 ## Models
 
 | File | What | Author | Source | Licence | Changes |
@@ -77,7 +85,7 @@ Full per-file records (direct download URLs, sha256, joints, clips, bounds, loud
 | sounds/crowd/call_ten_announcer.wav | call ten announcer. One announcer voice saying 'ten', not a crowd. | Kenney (www.kenney.nl) | https://kenney.nl/assets/voiceover-pack-fighter | CC0 1.0 Universal | From 10.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 3.8 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono. |
 | sounds/crowd/call_ten_female.wav | call ten female. One announcer voice saying 'ten', not a crowd. | Kenney (www.kenney.nl) | https://kenney.nl/assets/voiceover-pack | CC0 1.0 Universal | From 10.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 5.6 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono. |
 | sounds/crowd/call_ten_male.wav | call ten male. One announcer voice saying 'ten', not a crowd. | Kenney (www.kenney.nl) | https://kenney.nl/assets/voiceover-pack | CC0 1.0 Universal | From 10.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 3.1 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono. |
-| sounds/crowd/crowd_shout_01.wav | crowd shout 01. WEAK stand-in for a cheer: a few people shouting, edited to sound like a protest crowd. | StarNinjas | https://opengameart.org/content/crowd-shoutingspeaking-ambience | CC0 1.0 Universal | From crowd_shouting_0.ogg: mono downmix; resample 44.1k; excerpt 4.00-7.50 s; trim silence; fade in 0.30 / out 0.80 s; normalise toward -11 LUFS; DC removal + 25 Hz high-pass. WAV 16-bit PCM 44.1 kHz mono. |
+| sounds/crowd/crowd_shout_01.wav | crowd shout 01. WEAK, DERIVED stand-in for the cheer (layered with applause in the sound bank): a few people shouting, edited to sound like a protest crowd. | StarNinjas | https://opengameart.org/content/crowd-shoutingspeaking-ambience | CC0 1.0 Universal | From crowd_shouting_0.ogg: mono downmix; resample 44.1k; excerpt 4.00-7.50 s; trim silence; fade in 0.30 / out 0.80 s; normalise toward -11 LUFS; DC removal + 25 Hz high-pass. WAV 16-bit PCM 44.1 kHz mono. |
 | sounds/crowd/crowd_ten_layered.wav | crowd ten layered. DERIVED: 9 copies of 3 announcer voices. Not a recorded crowd. | Kenney (www.kenney.nl) | https://kenney.nl/assets/voiceover-pack / https://kenney.nl/assets/voiceover-pack-fighter | CC0 1.0 Universal | From 10.ogg: each 'ten' at 0.94/1.0/1.06 speed (pitch shift), random 0-60 ms offsets and gains, summed; trim; normalise -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 5.7 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono. |
 | sounds/crowd/party_murmur_loop.wav | party murmur loop. WEAK, DERIVED: muffled shouting crowd as a party murmur stand-in; play low under music. | StarNinjas | https://opengameart.org/content/crowd-shoutingspeaking-ambience | CC0 1.0 Universal | From crowd_shouting_0.ogg: excerpt 8-22 s; band-pass 150 Hz-1.2 kHz (distant, muffled); 2 s equal-power crossfade -> 12 s loop; normalise -16 LUFS; DC removal + 25 Hz high-pass (circular). WAV 16-bit PCM 44.1 kHz stereo. |
 | sounds/steps/body_thud_01.wav | body thud 01 | Kenney (www.kenney.nl) | https://kenney.nl/assets/impact-sounds | CC0 1.0 Universal | From impactSoft_heavy_000.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono. |

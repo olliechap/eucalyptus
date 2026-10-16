@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use mer_gameplay::{DirSaveStorage, MemorySaveStorage, SaveStorage};
-use mer_lighting::{LightingFeature, LightingHandle};
+use mer_lighting::{GiMethod, LightingDebug, LightingFeature, LightingHandle};
 use mer_materials::{
     standard_material, MaterialDomain, MaterialFeature, MaterialRuntime, MaterialSettings,
 };
@@ -83,6 +83,25 @@ pub fn content_dir() -> PathBuf {
             .find(|d| d.join("scenes").is_dir())
     });
     packaged.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("content"))
+}
+
+/// `SPD_LIGHT_DEBUG` shows one lighting term for checking screenshots: `ao`, `indirect`,
+/// `shadow`, or `baked` for sky-only ambient instead of screen-space GI.
+fn light_debug(lighting: &LightingHandle) {
+    let Ok(mode) = std::env::var("SPD_LIGHT_DEBUG") else {
+        return;
+    };
+    match mode.as_str() {
+        "ao" => lighting.set_debug(LightingDebug::Ao),
+        "indirect" => lighting.set_debug(LightingDebug::DiffuseIndirect),
+        "shadow" => lighting.set_debug(LightingDebug::SunShadow),
+        "baked" => {
+            let mut settings = lighting.settings();
+            settings.gi_method = GiMethod::Baked;
+            lighting.set_settings(settings);
+        }
+        other => eprintln!("sky-pool-drop: unknown SPD_LIGHT_DEBUG {other}"),
+    }
 }
 
 /// Opens the window and runs the game until the player quits.
@@ -172,6 +191,9 @@ impl ApplicationHandler for App {
     }
 }
 
+/// Frames drawn before each screenshot.
+const SHOT_WARM_FRAMES: usize = 10;
+
 /// One screenshot to take when its tick comes.
 struct Shot {
     tick: u64,
@@ -206,6 +228,8 @@ struct Game {
     events: Vec<GameEvent>,
     time: f32,
     shots: Option<ShotRun>,
+    /// Draw offscreen (the screenshot run) instead of to the window.
+    offscreen: bool,
     grabbed: bool,
 }
 
@@ -284,6 +308,7 @@ impl Game {
             .map_err(|e| e.to_string())?;
         let lighting_feature = LightingFeature::new();
         let lighting = lighting_feature.handle();
+        light_debug(&lighting);
         renderer
             .add_feature(Box::new(lighting_feature))
             .map_err(|e| e.to_string())?;
@@ -342,6 +367,7 @@ impl Game {
             events: Vec::new(),
             time: 0.0,
             shots: None,
+            offscreen: shots,
             grabbed: false,
         };
         if let Some(dir) = &options.shots {
@@ -365,7 +391,7 @@ impl Game {
 
     fn set_screen(&mut self, screen: Screen) {
         self.screen = screen;
-        let grab = self.screen == Screen::Playing && self.shots.is_none();
+        let grab = self.screen == Screen::Playing && !self.offscreen;
         if grab != self.grabbed {
             self.grabbed = grab;
             if grab {
@@ -486,7 +512,7 @@ impl Game {
     }
 
     fn heading_deg(&self) -> f32 {
-        let yaw = if self.shots.is_some() {
+        let yaw = if self.offscreen {
             BOT_YAW
         } else {
             self.controls.look_yaw
@@ -528,17 +554,22 @@ impl Game {
         let (pos, rot, fov) = self.camera();
         let mut view = View::perspective(ViewId(0), pos, fov, w, h);
         view.rotation = rot;
-        if let Some(path) = capture {
-            let mut shot = view.clone();
-            shot.id = ViewId(1);
-            let image = self
-                .renderer
-                .render_and_capture(std::slice::from_ref(&shot), shot.id)
+        if self.offscreen {
+            // The screenshot run draws offscreen, so the temporal passes keep one view's history.
+            view.id = ViewId(1);
+            self.renderer
+                .render(&FrameInput {
+                    views: std::slice::from_ref(&view),
+                    time: self.time,
+                })
                 .map_err(|e| e.to_string())?;
-            let rgba = image.to_rgba8().ok_or("capture is not 8-bit RGBA")?;
-            let png = mer_asset_pipeline::encode_png(image.width, image.height, &rgba)
-                .map_err(|e| e.to_string())?;
-            std::fs::write(path, png).map_err(|e| e.to_string())?;
+            if let Some(path) = capture {
+                let image = self.renderer.capture(view.id).map_err(|e| e.to_string())?;
+                let rgba = image.to_rgba8().ok_or("capture is not 8-bit RGBA")?;
+                let png = mer_asset_pipeline::encode_png(image.width, image.height, &rgba)
+                    .map_err(|e| e.to_string())?;
+                std::fs::write(path, png).map_err(|e| e.to_string())?;
+            }
             return Ok(keep_going);
         }
         match self.swapchain.acquire() {
@@ -614,9 +645,9 @@ impl Game {
     }
 
     fn shot(&mut self, run: &mut ShotRun, name: &str) -> Result<(), String> {
-        // A few frames first, so temporal passes and materials settle.
+        // Frames first, so the temporal passes (AO, GI, TAA) and materials settle.
         self.view.wait_for_materials();
-        for _ in 0..3 {
+        for _ in 0..SHOT_WARM_FRAMES {
             self.time += self.session.dt;
             self.draw(&UiFrameInput::default(), self.session.dt, None)?;
         }

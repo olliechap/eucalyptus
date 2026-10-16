@@ -11,6 +11,7 @@
 pub mod bot;
 pub mod camera;
 pub mod client;
+pub mod clips;
 pub mod crowd;
 pub mod progress;
 pub mod round;

@@ -87,7 +87,7 @@ fn look(m: Mat) -> ([f32; 4], f32, f32, f32) {
         Mat::Crane => (srgb(0xe8b417), 0.55, 0.2, 0.0),
         Mat::CraneDark => (srgb(0x8a6c10), 0.6, 0.2, 0.0),
         Mat::Concrete => (srgb(0x9a9a96), 0.9, 0.0, 0.0),
-        Mat::ConcreteDark => (srgb(0x6e6e6a), 0.95, 0.0, 0.0),
+        Mat::ConcreteDark => (srgb(0x858580), 0.95, 0.0, 0.0),
         Mat::Asphalt => (srgb(0x3b3d40), 0.95, 0.0, 0.0),
         Mat::Ground => (srgb(0x4a4d4f), 1.0, 0.0, 0.0),
         Mat::Deck => (srgb(0xd9d0bf), 0.7, 0.0, 0.0),
@@ -166,8 +166,8 @@ pub fn round_light(round: Option<Round>) -> RoundLight {
             sun_color: [1.0, 0.98, 0.95],
             sky_upper: [0.62, 0.74, 0.88],
             sky_lower: [0.55, 0.55, 0.52],
-            sky_nits: 9000.0,
-            exposure: 1.0 / 60_000.0,
+            sky_nits: 12_000.0,
+            exposure: 1.0 / 45_000.0,
             night: false,
         },
         Some(Round::TierThree) => RoundLight {
@@ -176,8 +176,8 @@ pub fn round_light(round: Option<Round>) -> RoundLight {
             sun_color: [1.0, 0.72, 0.45],
             sky_upper: [0.55, 0.62, 0.8],
             sky_lower: [0.6, 0.5, 0.42],
-            sky_nits: 3500.0,
-            exposure: 1.0 / 22_000.0,
+            sky_nits: 4500.0,
+            exposure: 1.0 / 16_000.0,
             night: false,
         },
         Some(Round::NightRun) => RoundLight {
@@ -197,8 +197,8 @@ pub fn round_light(round: Option<Round>) -> RoundLight {
             sun_color: [1.0, 0.96, 0.9],
             sky_upper: [0.48, 0.66, 0.92],
             sky_lower: [0.5, 0.5, 0.48],
-            sky_nits: 7000.0,
-            exposure: 1.0 / 50_000.0,
+            sky_nits: 10_000.0,
+            exposure: 1.0 / 38_000.0,
             night: false,
         },
     }
@@ -206,6 +206,8 @@ pub fn round_light(round: Option<Round>) -> RoundLight {
 
 struct Figure {
     parts: Vec<InstanceId>,
+    /// A box standing in for a model that did not load.
+    boxed: bool,
 }
 
 /// Instances, materials and lights for one session.
@@ -252,7 +254,10 @@ impl WorldView {
             cube,
             materials: Vec::new(),
             movers: Vec::new(),
-            troy: Figure { parts: Vec::new() },
+            troy: Figure {
+                parts: Vec::new(),
+                boxed: false,
+            },
             troy_parts_capsule: false,
             crowd: Vec::new(),
             sky: Vec::new(),
@@ -608,6 +613,7 @@ impl WorldView {
         // As many figures as the night crowd can hold; hidden until placed.
         let most = (s.tuning.crowd.night_people as usize).max(s.crowd.people.len());
         for i in 0..most {
+            let boxed = models[i % models.len()].is_none();
             let parts = match &models[i % models.len()] {
                 Some(parts) => parts
                     .iter()
@@ -630,45 +636,26 @@ impl WorldView {
             card.material = self.mat(Mat::Card);
             card.flags |= FLAG_HIDDEN;
             let card = r.scene_mut().spawn(card).map_err(err)?;
-            self.crowd.push((Figure { parts }, card));
+            self.crowd.push((Figure { parts, boxed }, card));
         }
         Ok(())
     }
 
-    /// A ring of far emissive walls and a lid, so the sky reads at every height.
+    /// A far emissive dome, so the sky reads at every height and in every direction.
     fn build_sky(&mut self, r: &mut Renderer) -> Result<(), ViewError> {
         self.sky_mat = self.add_pbr(r, "sky".into(), sky_material(&self.light))?;
         self.sky_index = self.names;
-        let far = 1800.0;
-        let walls = [
-            (
-                Vec3::new(0.0, 600.0, -far),
-                Vec3::new(2.0 * far, 1400.0, 10.0),
-            ),
-            (
-                Vec3::new(0.0, 600.0, far),
-                Vec3::new(2.0 * far, 1400.0, 10.0),
-            ),
-            (
-                Vec3::new(-far, 600.0, 0.0),
-                Vec3::new(10.0, 1400.0, 2.0 * far),
-            ),
-            (
-                Vec3::new(far, 600.0, 0.0),
-                Vec3::new(10.0, 1400.0, 2.0 * far),
-            ),
-            (
-                Vec3::new(0.0, 1300.0, 0.0),
-                Vec3::new(2.0 * far, 10.0, 2.0 * far),
-            ),
-        ];
-        for (centre, size) in walls {
-            let mut desc = InstanceDesc::new(self.cube, at(centre));
-            desc.scale = size;
-            desc.material = self.sky_mat;
-            desc.flags = 0;
-            self.sky.push(r.scene_mut().spawn(desc).map_err(err)?);
-        }
+        let device = r.device().clone();
+        let mesh = r
+            .scene_mut()
+            .meshes_mut()
+            .upload(&device, &sky_dome(1800.0, 32, 12))
+            .map_err(err)?;
+        let dome = r.scene_mut().meshes_mut().single(mesh).map_err(err)?;
+        let mut desc = InstanceDesc::new(dome, at(Vec3::new(16.0, 0.0, 0.0)));
+        desc.material = self.sky_mat;
+        desc.flags = 0;
+        self.sky.push(r.scene_mut().spawn(desc).map_err(err)?);
         Ok(())
     }
 
@@ -739,7 +726,7 @@ impl WorldView {
                 LightDesc::spot(
                     at(Vec3::new(1.5, 172.5, 0.0)),
                     Vec3::new(1.0, -0.35, 0.0),
-                    60_000.0,
+                    5_000.0,
                     70.0,
                     0.35,
                     0.6,
@@ -752,10 +739,23 @@ impl WorldView {
                 LightDesc::spot(
                     at(Vec3::new(0.0, 172.5, 2.0)),
                     Vec3::new(0.0, -1.0, 0.15),
-                    20_000.0,
+                    4_000.0,
                     40.0,
                     0.5,
                     0.9,
+                )
+                .with_color([1.0, 0.95, 0.85]),
+            );
+            // A lamp on the trolley lights the far half of the walk.
+            lighting.set_light(
+                42,
+                LightDesc::spot(
+                    at(Vec3::new(30.0, 173.0, 0.0)),
+                    Vec3::new(0.0, -1.0, 0.0),
+                    4_000.0,
+                    30.0,
+                    0.6,
+                    1.1,
                 )
                 .with_color([1.0, 0.95, 0.85]),
             );
@@ -854,12 +854,12 @@ impl WorldView {
             };
             let pos = p.position.offset(Vec3::new(0.0, hop, 0.0));
             for id in &figure.parts {
-                let scale = if figure.parts.len() == 1 {
+                let scale = if figure.boxed {
                     Vec3::new(0.5, 1.7, 0.35)
                 } else {
                     Vec3::ONE
                 };
-                let at = if figure.parts.len() == 1 {
+                let at = if figure.boxed {
                     pos.offset(Vec3::new(0.0, 0.85, 0.0))
                 } else {
                     pos
@@ -910,13 +910,20 @@ fn material(m: Mat, light: &RoundLight) -> PbrMaterialData {
     } else {
         glow
     };
+    let mut emissive = [
+        color[0] * glow * white,
+        color[1] * glow * white,
+        color[2] * glow * white,
+    ];
+    // At night the city below glows a dim sodium orange, so the ground is not a black void.
+    if light.night && matches!(m, Mat::Ground | Mat::Asphalt) {
+        let city = [1.0, 0.55, 0.22];
+        let share = if m == Mat::Ground { 0.05 } else { 0.03 };
+        emissive = city.map(|c| c * share * white);
+    }
     PbrMaterialData {
         base_color: color,
-        emissive: [
-            color[0] * glow * white,
-            color[1] * glow * white,
-            color[2] * glow * white,
-        ],
+        emissive,
         roughness,
         metallic,
         ..PbrMaterialData::default()
@@ -932,8 +939,41 @@ fn sky_material(light: &RoundLight) -> PbrMaterialData {
         emissive: [c[0] * k * white, c[1] * k * white, c[2] * k * white],
         roughness: 1.0,
         metallic: 0.0,
+        double_sided: true,
         ..PbrMaterialData::default()
     }
+}
+
+/// A dome seen from inside: `segments` round, `rings` from a little below the horizon to the
+/// top, with its normals pointing in.
+fn sky_dome(radius: f32, segments: u32, rings: u32) -> MeshData {
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let low = -0.25f32;
+    for ring in 0..=rings {
+        let e = low + (std::f32::consts::FRAC_PI_2 - low) * ring as f32 / rings as f32;
+        for seg in 0..=segments {
+            let a = std::f32::consts::TAU * seg as f32 / segments as f32;
+            let d = [e.cos() * a.cos(), e.sin(), e.cos() * a.sin()];
+            positions.push([d[0] * radius, d[1] * radius, d[2] * radius]);
+            normals.push([-d[0], -d[1], -d[2]]);
+            uvs.push([seg as f32 / segments as f32, ring as f32 / rings as f32]);
+        }
+    }
+    let row = segments + 1;
+    let mut indices = Vec::new();
+    for ring in 0..rings {
+        for seg in 0..segments {
+            let (a, b) = (ring * row + seg, (ring + 1) * row + seg);
+            // Wound to face the centre.
+            indices.extend_from_slice(&[a, a + 1, b, b, a + 1, b + 1]);
+        }
+    }
+    let mut mesh = MeshData::new(positions, indices);
+    mesh.normals = normals;
+    mesh.uvs = uvs;
+    mesh
 }
 
 /// A piece's box for drawing: centre, rotation and full size.
