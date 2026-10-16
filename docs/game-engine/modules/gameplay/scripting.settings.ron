@@ -17,6 +17,7 @@
             default: true,
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -42,6 +43,7 @@
             default: "reject",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Rust hot reload",
         ),
         (
@@ -57,6 +59,7 @@
             default: "disable_module",
             scope: Game,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -81,6 +84,7 @@
             unit: "ms",
             scope: Project,
             phase: 2,
+            live: true,
             spec: "Risks and open questions",
         ),
         (
