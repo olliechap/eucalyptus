@@ -11,9 +11,9 @@ use super::data::{
     TASK_KINDS,
 };
 use super::plan::layer_number;
-use super::scaffold::load_manifest;
+use super::scaffold::{game_progress, load_manifest, outgrown_readme_lines};
 use crate::modules::ModuleSpec;
-use crate::settings::games;
+use crate::settings::{games, GAMES_DIR};
 
 /// The name problems in the questions file are reported under.
 const MODULE: &str = "new-game";
@@ -52,7 +52,21 @@ pub fn check(root: &Path, catalogue: &Catalogue, specs: &[ModuleSpec]) -> Vec<Pr
                 format!("game.ron says slug \"{}\"", manifest.slug),
             ),
             Some(Err(err)) => problems.add(Some(game), format!("game.ron does not read: {err}")),
-            _ => {}
+            Some(Ok(manifest)) => {
+                let readme = root.join(GAMES_DIR).join(&game).join("README.md");
+                let text = fs::read_to_string(&readme).unwrap_or_default();
+                let outgrown = outgrown_readme_lines(&text, &game_progress(root, &manifest));
+                if !outgrown.is_empty() {
+                    problems.add(
+                        Some(game),
+                        format!(
+                            "README.md still says {}; `new_game::refresh_readme` drops the template's lines",
+                            outgrown.join(" and ")
+                        ),
+                    );
+                }
+            }
+            None => {}
         }
     }
     problems.0

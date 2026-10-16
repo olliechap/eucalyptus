@@ -193,6 +193,71 @@ fn the_gpu_matches_the_canvas_at_every_pixel() {
 }
 
 #[test]
+fn glyph_shadows_and_arcs_match_the_canvas() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let mut ui = UiTree::new(UiRootDesc {
+        width: W as f32,
+        height: H as f32,
+        scale: 1.0,
+    });
+    ui.text_system().add_font("ui", font()).unwrap();
+    ui.add_style_sheet(
+        ".hud Text { color: #ffffff; font-size: 22; padding: 0; text-shadow: 1 2 2.5 #000000c0; }",
+    )
+    .unwrap();
+    let (_, hud) = ui.push_screen(ScreenLayer::Hud);
+    ui.add_class(hud, "hud");
+    ui.set_style(hud, "padding", "4");
+    ui.insert(hud, Text::new(TextSource::Raw("Grip 7".into())))
+        .unwrap();
+    ui.update(&mut ReactiveCx::new(), &UiFrameInput::default());
+
+    let mut list = ui.draw_list().clone();
+    let (_, glyphs, _, _) = list.stats();
+    assert!(glyphs >= 10, "glyphs and their shadows: {glyphs}");
+    let ring = |sweep: f32, start: f32, color: Color| DrawCmd::Arc {
+        center: (70.4, 62.3),
+        radius: 18.0,
+        width: 6.5,
+        start,
+        sweep,
+        color,
+    };
+    list.push(ring(
+        std::f32::consts::TAU,
+        0.0,
+        Color::rgba8(255, 255, 255, 64),
+    ));
+    list.push(ring(2.2, 0.0, Color::rgba8(63, 208, 212, 255)));
+    list.push(ring(0.9, 4.0, Color::rgba8(255, 90, 79, 230)));
+    list.push(DrawCmd::Arc {
+        center: (112.0, 80.0),
+        radius: 9.0,
+        width: 3.0,
+        start: -1.0,
+        sweep: 5.0,
+        color: Color::WHITE,
+    });
+
+    let grey = Color::rgba8(90, 110, 130, 255);
+    let mut canvas = Canvas::new(W, H, grey);
+    canvas.draw(&list, ui.text().atlas(), ui.images());
+    let frame = UiFrameHandle::new();
+    frame.submit_parts(&list, ui.text().atlas(), ui.images());
+    let mut gpu = UiRenderer::new(&device, Format::Rgba8Unorm).unwrap();
+    let out = target(&device, Format::Rgba8Unorm);
+    gpu.render_frame(&frame, out, Some(grey)).unwrap();
+    let image = device.read_texture_rgba8(out).unwrap();
+    let (worst, over) = compare(&image, &canvas, 2);
+    eprintln!("shadows and arcs, GPU vs canvas: worst {worst} levels");
+    assert_eq!(over, 0, "pixels more than 2 levels off; worst {worst}");
+    assert_eq!(gpu.stats().instances as usize, list.len());
+    assert!(device.take_validation_errors().is_empty());
+}
+
+#[test]
 fn clips_hide_what_they_should() {
     let Ok(device) = Device::headless() else {
         return;
