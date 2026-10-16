@@ -47,7 +47,6 @@ pub enum Icon {
     Chart,
     Signal,
     // Drawn by pages that are still being filled in.
-    #[allow(dead_code)]
     Lock,
     #[allow(dead_code)]
     Pause,
