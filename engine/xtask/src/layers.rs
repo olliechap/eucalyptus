@@ -42,6 +42,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("mer_narrative", 4),
     ("mer_telemetry", 5),
     ("mer_build", 5),
+    ("mer_package", 5),
     ("mer_agents", 6),
     ("mer_engine_mcp", 6),
     ("mer_knowledge", 6),

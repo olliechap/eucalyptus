@@ -13,6 +13,10 @@ jobs:
         working-directory: engine
     steps:
       - uses: actions/checkout@v4
+      # libudev and ALSA headers build the gamepad and audio device backends. lavapipe, the
+      # software Vulkan driver, lets the GPU tests run on a runner without a GPU.
+      - name: system packages
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev mesa-vulkan-drivers
       - uses: dtolnay/rust-toolchain@1.99.0
         with:
           components: rustfmt, clippy
