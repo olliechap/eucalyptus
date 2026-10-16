@@ -1,0 +1,670 @@
+//! Mesh storage: one vertex buffer per vertex layout and one index buffer, carved up by a
+//! first-fit suballocator, plus the geometry table that groups meshes into discrete LODs.
+//!
+//! Static vertices are 32 bytes (position, normal, uv). Skinned vertices are 56 bytes (the same
+//! plus four `u16` joint indices and four `f32` weights). Indices are `u32`. Buffers grow by
+//! doubling with a GPU copy, so mesh handles stay valid.
+
+use mer_math::Vec3;
+use mer_rhi::{Buffer, BufferDesc, BufferUsage, Device};
+
+use crate::RenderError;
+
+/// Most discrete LODs one geometry can have.
+pub const MAX_LODS: usize = 4;
+/// Bytes per static vertex.
+pub const STATIC_STRIDE: u64 = 32;
+/// Bytes per skinned vertex.
+pub const SKINNED_STRIDE: u64 = 56;
+/// Bytes per geometry table entry: `[lod_count, skinned, 0, 0]`, four
+/// `[index_count, first_index, base_vertex, 0]`, four LOD errors in metres, and the local
+/// bounding sphere `[x, y, z, radius]`.
+pub const GEOMETRY_STRIDE: u64 = 112;
+
+const INITIAL_VERTICES: u32 = 1 << 16;
+const INITIAL_INDICES: u32 = 1 << 18;
+const INITIAL_GEOMETRIES: u32 = 256;
+
+/// Plain mesh data to upload. Normals are computed when empty; uvs default to zero; a mesh is
+/// skinned when `joints` is not empty.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeshData {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub indices: Vec<u32>,
+    /// Up to four joint indices per vertex, into the instance's joint palette.
+    pub joints: Vec<[u16; 4]>,
+    pub weights: Vec<[f32; 4]>,
+}
+
+impl MeshData {
+    pub fn new(positions: Vec<[f32; 3]>, indices: Vec<u32>) -> Self {
+        Self {
+            positions,
+            indices,
+            ..Self::default()
+        }
+    }
+
+    /// An axis-aligned box centred on the origin with flat normals: a neutral test fixture.
+    pub fn cube(half: f32) -> Self {
+        let mut mesh = Self::default();
+        let faces: [([f32; 3], [f32; 3], [f32; 3]); 6] = [
+            ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            ([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]),
+            ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        ];
+        for (n, u, v) in faces {
+            let base = mesh.positions.len() as u32;
+            for (su, sv) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let p = [0, 1, 2].map(|i| (n[i] + u[i] * su + v[i] * sv) * half);
+                mesh.positions.push(p);
+                mesh.normals.push(n);
+                mesh.uvs.push([(su + 1.0) * 0.5, (sv + 1.0) * 0.5]);
+            }
+            // Counter-clockwise seen from outside: u × v = n for every face above.
+            mesh.indices
+                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        mesh
+    }
+
+    pub fn is_skinned(&self) -> bool {
+        !self.joints.is_empty()
+    }
+
+    /// Checks lengths and index ranges.
+    pub fn validate(&self) -> Result<(), RenderError> {
+        let n = self.positions.len();
+        let bad = |what: &str| Err(RenderError::BadMesh(what.to_string()));
+        if n == 0 || self.indices.is_empty() {
+            return bad("a mesh needs vertices and indices");
+        }
+        if !self.indices.len().is_multiple_of(3) {
+            return bad("index count is not a multiple of 3");
+        }
+        if !self.normals.is_empty() && self.normals.len() != n {
+            return bad("normal count differs from position count");
+        }
+        if !self.uvs.is_empty() && self.uvs.len() != n {
+            return bad("uv count differs from position count");
+        }
+        if self.is_skinned() && (self.joints.len() != n || self.weights.len() != n) {
+            return bad("joint or weight count differs from position count");
+        }
+        if self.indices.iter().any(|&i| i as usize >= n) {
+            return bad("an index points past the last vertex");
+        }
+        if self.positions.iter().flatten().any(|v| !v.is_finite()) {
+            return bad("a position is not finite");
+        }
+        Ok(())
+    }
+
+    /// Bounding sphere `(centre, radius)` around the AABB of the positions.
+    pub fn bounding_sphere(&self) -> (Vec3, f32) {
+        let mut min = [f32::MAX; 3];
+        let mut max = [f32::MIN; 3];
+        for p in &self.positions {
+            for i in 0..3 {
+                min[i] = min[i].min(p[i]);
+                max[i] = max[i].max(p[i]);
+            }
+        }
+        if self.positions.is_empty() {
+            return (Vec3::ZERO, 0.0);
+        }
+        let center = Vec3::new(
+            (min[0] + max[0]) * 0.5,
+            (min[1] + max[1]) * 0.5,
+            (min[2] + max[2]) * 0.5,
+        );
+        let radius = self
+            .positions
+            .iter()
+            .map(|p| (Vec3::new(p[0], p[1], p[2]) - center).length())
+            .fold(0.0, f32::max);
+        (center, radius)
+    }
+
+    /// Area-weighted vertex normals.
+    pub fn computed_normals(&self) -> Vec<[f32; 3]> {
+        let mut normals = vec![Vec3::ZERO; self.positions.len()];
+        let v = |i: u32| {
+            let p = self.positions[i as usize];
+            Vec3::new(p[0], p[1], p[2])
+        };
+        for tri in self.indices.chunks_exact(3) {
+            let n = (v(tri[1]) - v(tri[0])).cross(v(tri[2]) - v(tri[0]));
+            for &i in tri {
+                normals[i as usize] = normals[i as usize] + n;
+            }
+        }
+        normals
+            .into_iter()
+            .map(|n| {
+                let n = n.normalize_or_zero();
+                [n.x, n.y, n.z]
+            })
+            .collect()
+    }
+
+    fn vertex_bytes(&self) -> Vec<u8> {
+        let normals = if self.normals.is_empty() {
+            self.computed_normals()
+        } else {
+            self.normals.clone()
+        };
+        let stride = if self.is_skinned() {
+            SKINNED_STRIDE
+        } else {
+            STATIC_STRIDE
+        };
+        let mut out = Vec::with_capacity(self.positions.len() * stride as usize);
+        for (i, p) in self.positions.iter().enumerate() {
+            let uv = self.uvs.get(i).copied().unwrap_or([0.0; 2]);
+            for f in p.iter().chain(&normals[i]).chain(&uv) {
+                out.extend(f.to_le_bytes());
+            }
+            if self.is_skinned() {
+                for j in self.joints[i] {
+                    out.extend(j.to_le_bytes());
+                }
+                for w in self.weights[i] {
+                    out.extend(w.to_le_bytes());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// First-fit range allocator over `0..capacity` with coalescing frees.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RangeAllocator {
+    capacity: u32,
+    /// Free ranges `(start, len)`, sorted by start, never adjacent.
+    free: Vec<(u32, u32)>,
+}
+
+impl RangeAllocator {
+    pub fn new(capacity: u32) -> Self {
+        Self {
+            capacity,
+            free: if capacity > 0 {
+                vec![(0, capacity)]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    pub fn capacity(&self) -> u32 {
+        self.capacity
+    }
+
+    /// Units not allocated.
+    pub fn free_units(&self) -> u32 {
+        self.free.iter().map(|r| r.1).sum()
+    }
+
+    /// The first free range that fits `len`, or `None`.
+    pub fn alloc(&mut self, len: u32) -> Option<u32> {
+        if len == 0 {
+            return Some(0);
+        }
+        let i = self.free.iter().position(|r| r.1 >= len)?;
+        let (start, size) = self.free[i];
+        if size == len {
+            self.free.remove(i);
+        } else {
+            self.free[i] = (start + len, size - len);
+        }
+        Some(start)
+    }
+
+    /// Returns a range, merging it with free neighbours.
+    pub fn free(&mut self, start: u32, len: u32) {
+        if len == 0 {
+            return;
+        }
+        let i = self.free.partition_point(|r| r.0 < start);
+        self.free.insert(i, (start, len));
+        if i + 1 < self.free.len() && self.free[i].0 + self.free[i].1 == self.free[i + 1].0 {
+            self.free[i].1 += self.free[i + 1].1;
+            self.free.remove(i + 1);
+        }
+        if i > 0 && self.free[i - 1].0 + self.free[i - 1].1 == self.free[i].0 {
+            self.free[i - 1].1 += self.free[i].1;
+            self.free.remove(i);
+        }
+    }
+
+    /// Adds `capacity..new_capacity` to the free list.
+    pub fn grow(&mut self, new_capacity: u32) {
+        if new_capacity > self.capacity {
+            let old = self.capacity;
+            self.capacity = new_capacity;
+            self.free(old, new_capacity - old);
+        }
+    }
+}
+
+/// A mesh in the pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MeshHandle {
+    index: u32,
+    generation: u32,
+}
+
+/// Where a mesh's indices and vertices sit in the pool's buffers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MeshRange {
+    pub first_index: u32,
+    pub index_count: u32,
+    pub base_vertex: i32,
+    pub skinned: bool,
+}
+
+/// A geometry: one to [`MAX_LODS`] meshes, finest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GeometryId(pub u32);
+
+#[derive(Clone, Debug)]
+struct MeshEntry {
+    generation: u32,
+    range: Option<MeshRange>,
+    vertex_count: u32,
+    sphere: (Vec3, f32),
+}
+
+/// A geometry entry as the CPU sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Geometry {
+    /// `(mesh, geometric error in metres)` per LOD, finest first. LOD 0 has error 0.
+    pub lods: Vec<(MeshHandle, f32)>,
+    /// Local bounding sphere enclosing every LOD.
+    pub sphere: (Vec3, f32),
+    pub skinned: bool,
+}
+
+/// Vertex, index and geometry-table buffers with their allocators.
+pub struct MeshPool {
+    static_vertices: Buffer,
+    skinned_vertices: Buffer,
+    indices: Buffer,
+    geometry_table: Buffer,
+    static_alloc: RangeAllocator,
+    skinned_alloc: RangeAllocator,
+    index_alloc: RangeAllocator,
+    meshes: Vec<MeshEntry>,
+    free_meshes: Vec<u32>,
+    geometries: Vec<Option<Geometry>>,
+    geometry_capacity: u32,
+    geometry_dirty: bool,
+    /// Bumped whenever a buffer handle changes, so bind groups can be rebuilt.
+    pub(crate) epoch: u64,
+}
+
+impl MeshPool {
+    pub fn new(device: &Device) -> Result<Self, RenderError> {
+        let vertex_usage = BufferUsage::VERTEX | BufferUsage::COPY_SRC | BufferUsage::COPY_DST;
+        Ok(Self {
+            static_vertices: device.create_buffer(&BufferDesc::new(
+                "renderer.mesh.static",
+                INITIAL_VERTICES as u64 * STATIC_STRIDE,
+                vertex_usage,
+            ))?,
+            skinned_vertices: device.create_buffer(&BufferDesc::new(
+                "renderer.mesh.skinned",
+                INITIAL_VERTICES as u64 * SKINNED_STRIDE,
+                vertex_usage,
+            ))?,
+            indices: device.create_buffer(&BufferDesc::new(
+                "renderer.mesh.indices",
+                INITIAL_INDICES as u64 * 4,
+                BufferUsage::INDEX | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+            ))?,
+            geometry_table: device.create_buffer(&BufferDesc::new(
+                "renderer.geometry_table",
+                INITIAL_GEOMETRIES as u64 * GEOMETRY_STRIDE,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            ))?,
+            static_alloc: RangeAllocator::new(INITIAL_VERTICES),
+            skinned_alloc: RangeAllocator::new(INITIAL_VERTICES),
+            index_alloc: RangeAllocator::new(INITIAL_INDICES),
+            meshes: Vec::new(),
+            free_meshes: Vec::new(),
+            geometries: Vec::new(),
+            geometry_capacity: INITIAL_GEOMETRIES,
+            geometry_dirty: false,
+            epoch: 0,
+        })
+    }
+
+    /// Uploads a mesh. Normals are computed when missing.
+    pub fn upload(&mut self, device: &Device, mesh: &MeshData) -> Result<MeshHandle, RenderError> {
+        mesh.validate()?;
+        let skinned = mesh.is_skinned();
+        let vertex_count = mesh.positions.len() as u32;
+        let index_count = mesh.indices.len() as u32;
+        let first_vertex = self.alloc_vertices(device, skinned, vertex_count)?;
+        let first_index = self.alloc_indices(device, index_count)?;
+        let stride = if skinned { SKINNED_STRIDE } else { STATIC_STRIDE };
+        let vertex_buffer = if skinned {
+            self.skinned_vertices
+        } else {
+            self.static_vertices
+        };
+        device.write_buffer(vertex_buffer, first_vertex as u64 * stride, &mesh.vertex_bytes())?;
+        let index_bytes: Vec<u8> = mesh.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        device.write_buffer(self.indices, first_index as u64 * 4, &index_bytes)?;
+        let entry = MeshEntry {
+            generation: 0,
+            range: Some(MeshRange {
+                first_index,
+                index_count,
+                base_vertex: first_vertex as i32,
+                skinned,
+            }),
+            vertex_count,
+            sphere: mesh.bounding_sphere(),
+        };
+        let index = match self.free_meshes.pop() {
+            Some(index) => {
+                let generation = self.meshes[index as usize].generation + 1;
+                self.meshes[index as usize] = MeshEntry { generation, ..entry };
+                index
+            }
+            None => {
+                self.meshes.push(entry);
+                self.meshes.len() as u32 - 1
+            }
+        };
+        Ok(MeshHandle {
+            index,
+            generation: self.meshes[index as usize].generation,
+        })
+    }
+
+    /// Frees a mesh's ranges. Geometries that use it keep drawing nothing for that LOD.
+    pub fn remove(&mut self, handle: MeshHandle) {
+        let Some(entry) = self.meshes.get_mut(handle.index as usize) else {
+            return;
+        };
+        if entry.generation != handle.generation {
+            return;
+        }
+        if let Some(range) = entry.range.take() {
+            let alloc = if range.skinned {
+                &mut self.skinned_alloc
+            } else {
+                &mut self.static_alloc
+            };
+            alloc.free(range.base_vertex as u32, entry.vertex_count);
+            self.index_alloc.free(range.first_index, range.index_count);
+            self.free_meshes.push(handle.index);
+            self.geometry_dirty = true;
+        }
+    }
+
+    pub fn range(&self, handle: MeshHandle) -> Option<MeshRange> {
+        let entry = self.meshes.get(handle.index as usize)?;
+        (entry.generation == handle.generation)
+            .then_some(entry.range)
+            .flatten()
+    }
+
+    /// A geometry from LODs `(mesh, error in metres)`, finest first. All LODs must share a
+    /// vertex layout.
+    pub fn add_geometry(&mut self, lods: &[(MeshHandle, f32)]) -> Result<GeometryId, RenderError> {
+        if lods.is_empty() || lods.len() > MAX_LODS {
+            return Err(RenderError::BadMesh(format!(
+                "a geometry needs 1 to {MAX_LODS} LODs, got {}",
+                lods.len()
+            )));
+        }
+        let mut skinned = None;
+        let mut center = Vec3::ZERO;
+        let mut radius: f32 = 0.0;
+        for (i, (mesh, _)) in lods.iter().enumerate() {
+            let range = self
+                .range(*mesh)
+                .ok_or_else(|| RenderError::UnknownHandle(format!("mesh {mesh:?}")))?;
+            if skinned.is_some_and(|s| s != range.skinned) {
+                return Err(RenderError::BadMesh("LODs mix static and skinned meshes".into()));
+            }
+            skinned = Some(range.skinned);
+            let (c, r) = self.meshes[mesh.index as usize].sphere;
+            if i == 0 {
+                center = c;
+                radius = r;
+            } else {
+                radius = radius.max((c - center).length() + r);
+            }
+        }
+        let geometry = Geometry {
+            lods: lods.to_vec(),
+            sphere: (center, radius),
+            skinned: skinned.unwrap_or(false),
+        };
+        let slot = match self.geometries.iter().position(Option::is_none) {
+            Some(slot) => {
+                self.geometries[slot] = Some(geometry);
+                slot
+            }
+            None => {
+                self.geometries.push(Some(geometry));
+                self.geometries.len() - 1
+            }
+        };
+        self.geometry_dirty = true;
+        Ok(GeometryId(slot as u32))
+    }
+
+    /// A one-LOD geometry for `mesh`.
+    pub fn single(&mut self, mesh: MeshHandle) -> Result<GeometryId, RenderError> {
+        self.add_geometry(&[(mesh, 0.0)])
+    }
+
+    pub fn remove_geometry(&mut self, id: GeometryId) {
+        if let Some(slot) = self.geometries.get_mut(id.0 as usize) {
+            *slot = None;
+            self.geometry_dirty = true;
+        }
+    }
+
+    pub fn geometry(&self, id: GeometryId) -> Option<&Geometry> {
+        self.geometries.get(id.0 as usize)?.as_ref()
+    }
+
+    /// The mesh range a geometry draws at `lod` (clamped to its last LOD).
+    pub fn lod_range(&self, id: GeometryId, lod: usize) -> Option<MeshRange> {
+        let geometry = self.geometry(id)?;
+        let (mesh, _) = geometry.lods[lod.min(geometry.lods.len() - 1)];
+        self.range(mesh)
+    }
+
+    /// Writes the geometry table when it changed.
+    pub fn sync(&mut self, device: &Device) -> Result<(), RenderError> {
+        if !self.geometry_dirty {
+            return Ok(());
+        }
+        let needed = (self.geometries.len() as u32).max(1);
+        if needed > self.geometry_capacity {
+            let capacity = needed.next_power_of_two();
+            let table = device.create_buffer(&BufferDesc::new(
+                "renderer.geometry_table",
+                capacity as u64 * GEOMETRY_STRIDE,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            ))?;
+            device.destroy_buffer(self.geometry_table);
+            self.geometry_table = table;
+            self.geometry_capacity = capacity;
+            self.epoch += 1;
+        }
+        let mut bytes = Vec::with_capacity(self.geometries.len() * GEOMETRY_STRIDE as usize);
+        for geometry in &self.geometries {
+            let mut header = [0u32; 4];
+            let mut lods = [[0u32; 4]; MAX_LODS];
+            let mut errors = [0f32; 4];
+            let mut sphere = [0f32; 4];
+            if let Some(geometry) = geometry {
+                header = [geometry.lods.len() as u32, geometry.skinned as u32, 0, 0];
+                for (i, (mesh, error)) in geometry.lods.iter().enumerate() {
+                    if let Some(range) = self.range(*mesh) {
+                        lods[i] = [range.index_count, range.first_index, range.base_vertex as u32, 0];
+                    }
+                    errors[i] = *error;
+                }
+                let (c, r) = geometry.sphere;
+                sphere = [c.x, c.y, c.z, r];
+            }
+            bytes.extend(header.iter().flat_map(|v| v.to_le_bytes()));
+            bytes.extend(lods.iter().flatten().flat_map(|v| v.to_le_bytes()));
+            bytes.extend(errors.iter().flat_map(|v| v.to_le_bytes()));
+            bytes.extend(sphere.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        device.write_buffer(self.geometry_table, 0, &bytes)?;
+        self.geometry_dirty = false;
+        Ok(())
+    }
+
+    pub fn static_vertices(&self) -> Buffer {
+        self.static_vertices
+    }
+
+    pub fn skinned_vertices(&self) -> Buffer {
+        self.skinned_vertices
+    }
+
+    pub fn indices(&self) -> Buffer {
+        self.indices
+    }
+
+    /// The geometry table ([`GEOMETRY_STRIDE`] bytes per [`GeometryId`]).
+    pub fn geometry_table(&self) -> Buffer {
+        self.geometry_table
+    }
+
+    /// Geometry slots, including freed ones.
+    pub fn geometry_count(&self) -> u32 {
+        self.geometries.len() as u32
+    }
+
+    /// `(used, capacity)` for static vertices, skinned vertices and indices.
+    pub fn usage(&self) -> [(u32, u32); 3] {
+        [&self.static_alloc, &self.skinned_alloc, &self.index_alloc]
+            .map(|a| (a.capacity() - a.free_units(), a.capacity()))
+    }
+
+    fn alloc_vertices(&mut self, device: &Device, skinned: bool, count: u32) -> Result<u32, RenderError> {
+        let stride = if skinned { SKINNED_STRIDE } else { STATIC_STRIDE };
+        loop {
+            let alloc = if skinned {
+                &mut self.skinned_alloc
+            } else {
+                &mut self.static_alloc
+            };
+            if let Some(start) = alloc.alloc(count) {
+                return Ok(start);
+            }
+            let old_capacity = alloc.capacity();
+            let new_capacity = grown(old_capacity, count)?;
+            let buffer = if skinned {
+                &mut self.skinned_vertices
+            } else {
+                &mut self.static_vertices
+            };
+            *buffer = grow_buffer(device, *buffer, "renderer.mesh.vertices", old_capacity as u64 * stride, new_capacity as u64 * stride)?;
+            alloc.grow(new_capacity);
+            self.epoch += 1;
+        }
+    }
+
+    fn alloc_indices(&mut self, device: &Device, count: u32) -> Result<u32, RenderError> {
+        loop {
+            if let Some(start) = self.index_alloc.alloc(count) {
+                return Ok(start);
+            }
+            let old_capacity = self.index_alloc.capacity();
+            let new_capacity = grown(old_capacity, count)?;
+            self.indices = grow_buffer(device, self.indices, "renderer.mesh.indices", old_capacity as u64 * 4, new_capacity as u64 * 4)?;
+            self.index_alloc.grow(new_capacity);
+            self.epoch += 1;
+        }
+    }
+}
+
+fn grown(capacity: u32, need: u32) -> Result<u32, RenderError> {
+    capacity
+        .checked_add(need)
+        .and_then(|n| n.checked_next_power_of_two())
+        .map(|n| n.max(capacity.saturating_mul(2)))
+        .ok_or_else(|| RenderError::BadMesh("mesh pool would exceed 4G elements".into()))
+}
+
+/// A bigger copy of `old`: the old contents are copied on the GPU and `old` is destroyed once the
+/// copy has run.
+fn grow_buffer(device: &Device, old: Buffer, label: &str, old_size: u64, new_size: u64) -> Result<Buffer, RenderError> {
+    let desc = device
+        .buffer_desc(old)
+        .ok_or_else(|| RenderError::UnknownHandle(label.to_string()))?;
+    let new = device.create_buffer(&BufferDesc::new(label, new_size, desc.usage))?;
+    device.submit_with("renderer.mesh.grow", |encoder| {
+        encoder.copy_buffer(old, 0, new, 0, old_size);
+    });
+    device.destroy_buffer(old);
+    Ok(new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allocator_first_fit_and_coalescing() {
+        let mut a = RangeAllocator::new(100);
+        assert_eq!(a.alloc(30), Some(0));
+        assert_eq!(a.alloc(30), Some(30));
+        assert_eq!(a.alloc(30), Some(60));
+        assert_eq!(a.alloc(30), None);
+        a.free(30, 30);
+        a.free(0, 30);
+        assert_eq!(a.free, vec![(0, 60), (90, 10)]);
+        assert_eq!(a.alloc(50), Some(0));
+        a.free(60, 30);
+        assert_eq!(a.free, vec![(50, 50)]);
+        a.grow(200);
+        assert_eq!(a.free, vec![(50, 150)]);
+        assert_eq!(a.free_units(), 150);
+    }
+
+    #[test]
+    fn cube_is_valid_and_bounded() {
+        let cube = MeshData::cube(0.5);
+        cube.validate().unwrap();
+        assert_eq!(cube.positions.len(), 24);
+        assert_eq!(cube.indices.len(), 36);
+        let (c, r) = cube.bounding_sphere();
+        assert!(c.length() < 1e-6 && (r - 0.75f32.sqrt()).abs() < 1e-5);
+        // Winding: computed normals match the declared ones.
+        for (a, b) in cube.computed_normals().iter().zip(&cube.normals) {
+            assert!((a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs() < 1e-5);
+        }
+        let mut bad = cube.clone();
+        bad.indices.push(99);
+        assert!(bad.validate().is_err());
+        assert_eq!(cube.vertex_bytes().len(), 24 * STATIC_STRIDE as usize);
+    }
+
+    #[test]
+    fn grown_doubles_at_least() {
+        assert_eq!(grown(1024, 10).unwrap(), 2048);
+        assert_eq!(grown(1024, 5000).unwrap(), 8192);
+    }
+}

@@ -61,8 +61,6 @@ const PEERS: &[(&str, &str)] = &[
     ("mer_ecs", "mer_memory"),
     ("mer_asset_pipeline", "mer_asset_db"),
     ("mer_asset_pipeline", "mer_io"),
-    ("mer_renderer", "mer_post"),
-    ("mer_renderer", "mer_materials"),
     ("mer_engine_mcp", "mer_agents"),
     ("mer_engine_mcp", "mer_knowledge"),
     ("mer_editor", "mer_agents"),

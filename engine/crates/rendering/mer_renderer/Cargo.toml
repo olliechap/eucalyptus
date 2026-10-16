@@ -6,10 +6,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+mer_ecs = { workspace = true }
 mer_math = { workspace = true }
+mer_reflect = { workspace = true }
 mer_rhi = { workspace = true }
-mer_post = { workspace = true }
-mer_materials = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 mer_asset_pipeline = { workspace = true }
