@@ -287,8 +287,9 @@ fn listing(studio: &Studio) -> Listing {
             )
         })
         .collect();
-    // Files that stand out lead their group.
-    let standout = |index: usize| {
+    // Files that stand out lead their group, and groups with such files lead the list. False
+    // for a file that stands out, so it sorts first.
+    let quiet = |index: usize| {
         let path = &files[index].path;
         !(Flag::of(path).is_some() || studio.project.people.protected(path).is_some())
     };
@@ -346,9 +347,10 @@ fn listing(studio: &Studio) -> Listing {
     }
     let mut rows = Vec::with_capacity(visible.len() + groups.len());
     let mut order = Vec::with_capacity(visible.len());
-    for (_, (mut header, mut members)) in groups {
-        members
-            .sort_by(|a, b| (standout(*a), &files[*a].path).cmp(&(standout(*b), &files[*b].path)));
+    let mut groups: Vec<(Row, Vec<usize>)> = groups.into_values().collect();
+    groups.sort_by_key(|(_, members)| members.iter().all(|&index| quiet(index)));
+    for (mut header, mut members) in groups {
+        members.sort_by(|a, b| (quiet(*a), &files[*a].path).cmp(&(quiet(*b), &files[*b].path)));
         if let Row::Header { count, .. } = &mut header {
             *count = members.len();
         }
@@ -570,7 +572,8 @@ fn keep_diff_fresh(ctx: &egui::Context, studio: &mut Studio, file: &ChangedFile)
                         ctx.load_texture(
                             format!("changes:{id}:{which}"),
                             image,
-                            TextureOptions::LINEAR,
+                            // Sharp pixels when a small picture is drawn large.
+                            TextureOptions::NEAREST,
                         )
                     })
                 };
@@ -640,10 +643,10 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                 .map(|(status, count)| format!("{count} {}", status.short()))
                 .collect();
             let mut line = format!(
-                "On {}. {n} {} changed since the last commit: {}.",
-                changes.branch,
+                "{n} {} changed since the last commit: {}. On {}.",
                 if n == 1 { "file" } else { "files" },
-                parts.join(", ")
+                parts.join(", "),
+                changes.branch,
             );
             if protected > 0 {
                 line.push_str(&format!(
@@ -1325,12 +1328,18 @@ fn text_diff(
                         font.clone(),
                         p.text3,
                     );
+                    // The mark carries the colour, so a pale fill still reads.
+                    let tint = match line.kind {
+                        LineKind::Added => p.accent,
+                        LineKind::Removed => p.danger,
+                        _ => color,
+                    };
                     painter.text(
                         pos2(row.left() + 100.0, row.center().y),
                         Align2::LEFT_CENTER,
                         mark,
                         font.clone(),
-                        color,
+                        tint,
                     );
                 } else {
                     painter.text(

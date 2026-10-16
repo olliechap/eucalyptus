@@ -19,12 +19,17 @@ const SIDEBAR: f32 = 252.0;
 pub fn show(ui: &mut Ui, studio: &mut Studio) {
     let p = studio.palette;
     widgets::track_focus(ui.ctx());
-    quiet_tooltips(ui.ctx(), studio.finder.open);
     let keys = if studio.finder.open {
         finder_keys(ui.ctx())
     } else {
         FinderKeys::default()
     };
+    // While the finder is open the page under it sees no pointer, so no tooltip from it can
+    // stay up over the results. The finder gets the pointer back below.
+    let pointer = studio
+        .finder
+        .open
+        .then(|| ui.ctx().input_mut(|i| std::mem::take(&mut i.pointer)));
     let sidebar_frame = Frame::new()
         .fill(p.sidebar)
         .inner_margin(Margin::symmetric(10, 12));
@@ -71,6 +76,9 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         .frame(Frame::new().fill(p.canvas))
         .show(ui, |ui| pages::show(ui, studio));
 
+    if let Some(pointer) = pointer {
+        ui.ctx().input_mut(|i| i.pointer = pointer);
+    }
     finder(ui.ctx(), studio, keys);
     toasts(ui.ctx(), studio);
 }
@@ -137,11 +145,7 @@ fn sidebar(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
     // Places, then open tasks, in what the footer leaves. Rows tighten in a short window, and
     // the places scroll when even that is not enough, so nothing runs under the footer.
     let room = (ui.available_height() - footer_height(collapsed)).max(0.0);
-    let row = if places_height(collapsed, 34.0) <= room {
-        34.0
-    } else {
-        30.0
-    };
+    let row = place_row(collapsed, room);
     egui::ScrollArea::vertical()
         .id_salt(if collapsed {
             "rail-places"
@@ -193,8 +197,26 @@ fn places_height(collapsed: bool, row: f32) -> f32 {
         .iter()
         .filter(|(heading, _)| !heading.is_empty())
         .count() as f32;
-    let heading = if collapsed { 13.0 } else { 34.0 };
-    pages * (row + 2.0) + headings * heading
+    pages * (row + 2.0) + headings * heading_height(collapsed, row)
+}
+
+/// A group heading's height: a divider on the rail, a gap and a label in the sidebar, with
+/// less gap when rows are tight.
+fn heading_height(collapsed: bool, row: f32) -> f32 {
+    match (collapsed, row < 34.0) {
+        (true, _) => 13.0,
+        (false, false) => 34.0,
+        (false, true) => 30.0,
+    }
+}
+
+/// The tallest row, from 34 down to 28 points, at which every page fits in `room`.
+fn place_row(collapsed: bool, room: f32) -> f32 {
+    (28..=34)
+        .rev()
+        .map(|row| row as f32)
+        .find(|row| places_height(collapsed, *row) <= room)
+        .unwrap_or(28.0)
 }
 
 /// The sidebar's pages in their groups, with counts and phase badges.
@@ -208,11 +230,17 @@ fn places(ui: &mut Ui, studio: &mut Studio, collapsed: bool, row: f32) {
                 widgets::divider(ui);
                 ui.add_space(4.0);
             } else {
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(10.0);
-                    widgets::section(ui, heading);
-                });
+                // Painted at a fixed height, so the places measure what they draw.
+                ui.add_space(heading_height(false, row) - 22.0);
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+                ui.painter().text(
+                    pos2(rect.left() + 10.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    heading,
+                    theme::strong(size::TINY),
+                    p.text3,
+                );
                 ui.add_space(2.0);
             }
         }
@@ -359,7 +387,8 @@ fn game_switcher(ui: &mut Ui, studio: &mut Studio) {
                             .color(p.text3),
                     )
                     .width(width.min(ui.available_width()))
-                    .height(32.0 * games.len().max(6) as f32)
+                    // Tall enough for every game: a scrolling menu hides some.
+                    .height(40.0 * games.len() as f32 + 16.0)
                     .show_ui(ui, |ui| {
                         ui.set_min_width(180.0);
                         for name in &games {
@@ -787,7 +816,8 @@ fn index(studio: &Studio) -> Vec<Found> {
         }
     }
     let mut tasks: Vec<&mer_agents::Task> = project.tasks.iter().collect();
-    tasks.sort_by_key(|task| std::cmp::Reverse((task.updated_ms, task.id)));
+    // Open tasks first, newest first within each.
+    tasks.sort_by_key(|task| std::cmp::Reverse((task.state.is_open(), task.updated_ms, task.id)));
     all.extend(tasks.into_iter().map(|task| {
         let intent: String = task.intent.chars().take(400).collect();
         let mut found = Found::new(
@@ -863,7 +893,7 @@ fn page_keywords(page: Page) -> &'static str {
         Page::Reports => "soak gates validators nightly",
         Page::Builds => "package ship platforms",
         Page::Live => "liveops environments regions",
-        Page::Settings => "preferences options config shortcuts keyboard theme",
+        Page::Settings => "preferences options config shortcuts keyboard",
     }
 }
 
@@ -989,15 +1019,6 @@ fn finder_keys(ctx: &egui::Context) -> FinderKeys {
         enter: i.consume_key(egui::Modifiers::NONE, Key::Enter),
         escape: i.consume_key(egui::Modifiers::NONE, Key::Escape),
     })
-}
-
-/// No tooltips while the finder is open: one left over from the page under it would cover the
-/// results.
-fn quiet_tooltips(ctx: &egui::Context, quiet: bool) {
-    let delay = if quiet { 3600.0 } else { 0.5 };
-    if ctx.global_style().interaction.tooltip_delay != delay {
-        ctx.all_styles_mut(|style| style.interaction.tooltip_delay = delay);
-    }
 }
 
 fn finder(ctx: &egui::Context, studio: &mut Studio, keys: FinderKeys) {
@@ -1533,6 +1554,15 @@ mod tests {
         let shown = titles(&items, &lines);
         assert_eq!(shown[1], "#31 Something");
         assert!(!shown.contains(&"#3 Something".to_string()));
+    }
+
+    #[test]
+    fn every_page_fits_a_short_window() {
+        // 1024x700 leaves about 440 points between Search and the footer.
+        assert_eq!(place_row(false, 600.0), 34.0);
+        let row = place_row(false, 440.0);
+        assert!(row < 34.0 && places_height(false, row) <= 440.0);
+        assert!(places_height(true, place_row(true, 450.0)) <= 450.0);
     }
 
     #[test]
