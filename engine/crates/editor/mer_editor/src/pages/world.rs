@@ -15,7 +15,7 @@ use crate::pages::content::{Row, Tree};
 use crate::shell::{self, Planned};
 use crate::studio::Studio;
 use crate::theme::{self, radius, size};
-use crate::viewport::{load_mesh, metres, size_words, LoadedMesh, MeshView, Projection, Scale};
+use crate::viewport::{load_mesh, metres, LoadedMesh, MeshView, Projection, Scale};
 use crate::widgets::{self, Tone};
 
 /// What the page shows beside the outliner.
@@ -46,7 +46,7 @@ pub struct State {
 }
 
 impl State {
-    fn mesh(&mut self, root: &std::path::Path) -> Option<&LoadedMesh> {
+    pub(crate) fn mesh(&mut self, root: &std::path::Path) -> Option<&LoadedMesh> {
         let path = self.path.clone()?;
         if self.mesh.as_ref().is_none_or(|(loaded, _)| *loaded != path) {
             self.mesh = Some((path.clone(), load_mesh(root, &path)));
@@ -109,7 +109,6 @@ const SPRITES_LATER: &str = "Pixel-true sprites in the 2D view need levels to pl
 const ROW: f32 = 28.0;
 
 pub fn show(ui: &mut Ui, studio: &mut Studio) {
-    let p = studio.palette;
     update_list(studio);
     if studio.world.path.is_none() {
         studio.world.path = first_mesh(studio);
@@ -121,6 +120,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         "Until levels arrive (P2), preview any mesh at its real size and map the world's cells.",
         |ui| {
             play_menu(ui);
+            crate::dock::menu(ui, studio, "world");
             shell::soon(ui, Tone::Secondary, Some(Icon::Plus), "Add", TOOLS_LATER);
             ui.add_space(6.0);
             ui.add_enabled_ui(false, |ui| {
@@ -137,16 +137,15 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         },
     );
 
-    let body = ui.available_rect_before_wrap();
-    let outliner = Rect::from_min_max(body.min, pos2(body.left() + 264.0, body.bottom()));
-    let right = Rect::from_min_max(pos2(outliner.right(), body.top()), body.max)
-        .shrink2(vec2(12.0, 0.0))
-        .with_max_y(body.bottom() - 12.0);
-    let bar = Rect::from_min_size(right.min, vec2(right.width(), 32.0));
-    let view = Rect::from_min_max(pos2(right.left(), bar.bottom() + 10.0), right.max);
+    crate::dock::show(ui, studio, "world");
+}
 
-    let mut child = ui.new_child(UiBuilder::new().max_rect(outliner.shrink2(vec2(16.0, 0.0))));
-    outline(&mut child, studio);
+/// The viewport panel: the Preview and Map switch, then the mesh preview or the world map.
+pub(crate) fn viewport(ui: &mut Ui, studio: &mut Studio) {
+    let p = studio.palette;
+    let area = ui.available_rect_before_wrap();
+    let bar = Rect::from_min_size(area.min, vec2(area.width(), 32.0));
+    let view = Rect::from_min_max(pos2(area.left(), bar.bottom() + 10.0), area.max);
     let mut child = ui.new_child(UiBuilder::new().max_rect(bar));
     toolbar(&mut child, studio);
     let mut child = ui.new_child(UiBuilder::new().max_rect(view));
@@ -154,7 +153,15 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         Tab::Preview => preview(&mut child, studio, &p),
         Tab::Map => map(&mut child, studio),
     }
-    ui.allocate_rect(body, Sense::hover());
+    ui.allocate_rect(area, Sense::hover());
+}
+
+/// The outliner panel: the level (once levels exist) and the meshes to preview.
+pub(crate) fn outliner(ui: &mut Ui, studio: &mut Studio) {
+    egui::ScrollArea::vertical()
+        .id_salt("world_outliner")
+        .auto_shrink([false, false])
+        .show(ui, |ui| outline(ui, studio));
 }
 
 /// The active game's first mesh, else the first in scope.
@@ -613,7 +620,11 @@ fn mesh_matches(ui: &mut Ui, studio: &mut Studio, list: &MeshList, filter: &str)
     }
 }
 
-fn select(studio: &mut Studio, path: String) {
+pub(crate) fn select(studio: &mut Studio, path: String) {
+    studio.run(crate::studio::Command::Edit(
+        "selection.set".into(),
+        serde_json::json!({"items": [{"kind": "asset", "path": path}]}),
+    ));
     studio.world.path = Some(path);
     studio.world.view.reset();
     studio.world.tab = Tab::Preview;
@@ -938,62 +949,13 @@ fn plans(ui: &mut Ui, file: &mut Option<(String, String)>) {
 }
 
 /// The inspector for what is in view.
-pub fn detail(ui: &mut Ui, studio: &mut Studio) {
-    let p = studio.palette;
+/// How the viewport shows the mesh: scale, direction and distance. The inspector draws it
+/// under a selected mesh's facts.
+pub(crate) fn view_facts(ui: &mut Ui, studio: &mut Studio) {
     let root = studio.root().clone();
-    let mesh = studio.world.mesh(&root).cloned();
-    let Some(mesh) = mesh else {
-        crate::pages::detail_header(ui, "Inspector", "Nothing selected");
+    let Some(mesh) = studio.world.mesh(&root).cloned() else {
         return;
     };
-    let name = if mesh.name.is_empty() {
-        mesh.path
-            .rsplit('/')
-            .next()
-            .unwrap_or(&mesh.path)
-            .to_string()
-    } else {
-        mesh.name.clone()
-    };
-    ui.horizontal(|ui| {
-        widgets::strong(ui, "Inspector", size::HEADING + 2.0);
-    });
-    widgets::text(ui, &name, size::SMALL, p.text3);
-    ui.add_space(14.0);
-
-    widgets::section(ui, "TRANSFORM");
-    ui.add_space(2.0);
-    for (label, value) in [("Position", "0.0"), ("Rotation", "0.0"), ("Scale", "1.0")] {
-        ui.horizontal(|ui| {
-            widgets::cell(ui, label, 72.0, theme::body(size::SMALL), p.text2);
-            for _ in 0..3 {
-                widgets::value_box(ui, value, 58.0).on_hover_text(TOOLS_LATER);
-            }
-        });
-    }
-    ui.add_space(14.0);
-
-    widgets::section(ui, "MESH");
-    ui.add_space(2.0);
-    widgets::fact(ui, "File", &mesh.path);
-    widgets::fact(ui, "Vertices", &mesh.vertices.to_string());
-    widgets::fact(ui, "Triangles", &mesh.triangles.to_string());
-    match mesh.size() {
-        Some(size) => {
-            widgets::fact(ui, "Real size", &size_words(size));
-            if let Some((min, _)) = mesh.bounds {
-                widgets::fact(
-                    ui,
-                    "Lowest point",
-                    &format!("{} above the ground", metres(min[1])),
-                );
-            }
-        }
-        None => widgets::fact(ui, "Real size", "No vertices to measure"),
-    }
-    widgets::fact(ui, "Units", "Metres, as glTF defines them");
-    ui.add_space(14.0);
-
     widgets::section(ui, "VIEW");
     ui.add_space(2.0);
     let view = &studio.world.view;
@@ -1042,16 +1004,6 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
             widgets::fact(ui, "Distance", &length(distance));
         }
     }
-    ui.add_space(16.0);
-
-    ui.horizontal_wrapped(|ui| {
-        if widgets::button(ui, Tone::Secondary, Some(Icon::Content), "Open in Content").clicked() {
-            studio.run(crate::studio::Command::OpenAsset(mesh.path.clone()));
-        }
-        if widgets::button(ui, Tone::Ghost, Some(Icon::Agents), "Ask for a change").clicked() {
-            content::ask_for_change(ui.ctx(), studio, &mesh.path);
-        }
-    });
 }
 
 #[cfg(test)]

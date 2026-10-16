@@ -11,9 +11,12 @@
 
 #![forbid(unsafe_code)]
 
+mod dock;
+mod editing;
 mod git;
 mod icons;
 mod pages;
+mod panels;
 mod people;
 mod project;
 mod shell;

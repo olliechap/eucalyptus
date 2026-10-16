@@ -12,12 +12,12 @@ use egui::{pos2, vec2, Align, Frame, Layout, Margin, Rect, Sense, Shape, Ui, UiB
 use mer_knowledge::settings::config_dir;
 use mer_reflect::settings::{
     Kind, ModuleSettings, PlayerScope, Resolved, Rule, Scope, Setting, SettingValue, Source, Tier,
-    Values, Violation, PRESET_KEY,
+    Violation, PRESET_KEY,
 };
 
 use crate::icons::Icon;
 use crate::shell::{self, matches};
-use crate::studio::{Command, Page, Settings, Studio, ThemeChoice};
+use crate::studio::{Command, Page, Settings, Studio};
 use crate::theme::{self, radius, size};
 use crate::widgets::{self, Tone};
 
@@ -41,10 +41,8 @@ const SHORTCUTS: [(&str, &str); 8] = [
     ("F5", "Look for changes on disk now"),
 ];
 
-/// Studio preferences this page keeps in `.eucalyptus/studio.json`. editor-shell declares them,
-/// and they are the settings the studio reads today.
-const THEME: &str = "editor.theme";
-const UI_SCALE: &str = "editor.ui_scale";
+/// Studio preferences kept in `studio.json`: `crate::editing` reads and writes them.
+use crate::editing::{studio_values, UI_SCALE};
 
 /// Module groups in the order the page lists them, with the names people read.
 const GROUPS: [(&str, &str, Icon); 12] = [
@@ -156,35 +154,6 @@ impl View {
 
     fn value<'a>(&'a self, setting: &'a Setting) -> &'a SettingValue {
         self.resolved.get(&setting.key).unwrap_or(&setting.default)
-    }
-}
-
-/// The studio's preferences as setting values.
-fn studio_values(prefs: &Settings) -> Values {
-    let mut values = Values::new();
-    let theme = match prefs.theme {
-        ThemeChoice::Dark => "dark",
-        ThemeChoice::Light => "light",
-    };
-    values.set(THEME, SettingValue::Text(theme.into()));
-    values.set(UI_SCALE, SettingValue::Float(f64::from(prefs.scale)));
-    values
-}
-
-fn set_studio_value(prefs: &mut Settings, key: &str, value: &SettingValue) {
-    match key {
-        THEME => {
-            prefs.theme = match value.as_str() {
-                Some("light") => ThemeChoice::Light,
-                _ => ThemeChoice::Dark,
-            }
-        }
-        UI_SCALE => {
-            if let Some(scale) = value.as_f64() {
-                prefs.scale = scale as f32;
-            }
-        }
-        _ => {}
     }
 }
 
@@ -452,8 +421,9 @@ fn apply(ctx: &egui::Context, studio: &mut Studio, view: &View, actions: Vec<Act
     }
 }
 
-/// Saves a value, or the default with `None`: studio preferences in the studio's file, game
-/// and project settings through `settings_set`.
+/// Saves a value, or the default with `None`, as a command: one undo step in the edit
+/// history. Studio preferences go to the studio's file, game and project settings through
+/// `settings_set`.
 fn save(
     ctx: &egui::Context,
     studio: &mut Studio,
@@ -464,19 +434,29 @@ fn save(
     let Some(setting) = studio.project.settings.setting(key).cloned() else {
         return;
     };
-    if setting.scope == Scope::Studio {
-        let value = value.unwrap_or_else(|| setting.default.clone());
-        studio.change_settings(ctx, |prefs| set_studio_value(prefs, key, &value));
-        return;
-    }
     let game = match setting.scope {
         Scope::Game => view.game.clone(),
         _ => None,
     };
     let reset = value.is_none();
-    match studio.project.save_setting(game.as_deref(), key, value) {
-        Ok(()) if reset => studio.toast(format!("{} is back to its default", setting.name)),
-        Ok(()) => studio.toast(format!("Saved {}", setting.name.to_lowercase())),
+    let (id, mut args) = match value {
+        Some(value) => (
+            "settings.set",
+            serde_json::json!({"key": key, "value": value.to_json(), "label": format!("Set {}", setting.name)}),
+        ),
+        None => (
+            "settings.reset",
+            serde_json::json!({"key": key, "label": format!("Reset {}", setting.name)}),
+        ),
+    };
+    if let Some(game) = game {
+        args["game"] = game.into();
+    }
+    match studio.edit(Some(ctx), id, args) {
+        Ok(invoked) if invoked.tx.is_none() => {}
+        Ok(_) if setting.scope == Scope::Studio => {}
+        Ok(_) if reset => studio.toast(format!("{} is back to its default", setting.name)),
+        Ok(_) => studio.toast(format!("Saved {}", setting.name.to_lowercase())),
         Err(error) => studio.toast_failure(format!("{} was not saved. {error}", setting.name)),
     }
 }
@@ -1740,6 +1720,8 @@ mod tests {
 
     #[test]
     fn studio_preferences_map_to_settings() {
+        use crate::editing::{set_studio_value, THEME};
+        use crate::studio::ThemeChoice;
         let mut prefs = Settings::default();
         set_studio_value(&mut prefs, THEME, &SettingValue::Text("light".into()));
         set_studio_value(&mut prefs, UI_SCALE, &SettingValue::Float(1.25));
