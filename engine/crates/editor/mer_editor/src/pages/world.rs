@@ -1720,5 +1720,33 @@ mod tests {
             before,
             "one Ctrl Z takes the whole stroke back"
         );
+
+        // A mesh dragged from Content (the drag starts outside the view) lands where it drops.
+        studio.world.level.as_mut().expect("open").tool = Tool::Select;
+        let outside = pos2(rect.right() + 40.0, rect.bottom() - 10.0);
+        frame(&ctx, &mut studio, vec![egui::Event::PointerMoved(outside)]);
+        frame(&ctx, &mut studio, vec![press(outside, true)]);
+        egui::DragAndDrop::set_payload(&ctx, PlaceAsset("engine/content/meshes/box.gltf".into()));
+        frame(&ctx, &mut studio, vec![egui::Event::PointerMoved(at)]);
+        frame(&ctx, &mut studio, vec![press(at, false)]);
+        frame(&ctx, &mut studio, Vec::new());
+        let level = studio.world.level.as_ref().expect("open");
+        assert_eq!(level.doc.len(), count + 1, "the drop placed one");
+        frame(
+            &ctx,
+            &mut studio,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(
+            studio
+                .world
+                .level
+                .as_ref()
+                .expect("open")
+                .doc
+                .snapshot()
+                .hash,
+            before
+        );
     }
 }

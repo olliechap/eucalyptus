@@ -225,7 +225,8 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     let dragged_in = response.dnd_hover_payload::<super::PlaceAsset>();
     let dropped = response.dnd_release_payload::<super::PlaceAsset>();
     if let Some(asset) = dropped.as_ref().or(dragged_in.as_ref()) {
-        if let Some(at) = response.hover_pos().map(rel) {
+        // Not `response.hover_pos()`: egui counts nothing as hovered while another widget drags.
+        if let Some(at) = ui.input(|i| i.pointer.latest_pos()).map(rel) {
             let ray = level.camera.ray(
                 at[0],
                 at[1],
@@ -498,7 +499,8 @@ fn status(
             None => parts.push("night".into()),
         }
         if lit.lamps > 0 {
-            parts.push(format!("{} lamps", lit.lamps));
+            let s = if lit.lamps == 1 { "" } else { "s" };
+            parts.push(format!("{} lamp{s}", lit.lamps));
         }
     }
     parts.push(format!("{} actors", level.doc.len()));
@@ -508,7 +510,8 @@ fn status(
     ));
     let text = parts.join(" · ");
     let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - 26.0), area.max);
-    painter.rect_filled(bar, 0, Color32::from_black_alpha(120));
+    // Dark enough that the text reads over a sunlit floor.
+    painter.rect_filled(bar, 0, Color32::from_black_alpha(190));
     let facts = painter.layout_no_wrap(text, theme::body(size::TINY), Color32::from_gray(225));
     let room = bar.width() - facts.size().x - 30.0;
     painter.galley(
@@ -807,11 +810,15 @@ fn tool_options(
     level: &mut Level,
     settings: &mer_editor_world::WorldEditorSettings,
 ) {
-    let bar = Rect::from_min_size(area.min + vec2(8.0, 8.0), vec2(area.width() - 16.0, 28.0));
+    // Chips wrap onto more rows when the view is narrow.
+    let bar = Rect::from_min_size(
+        area.min + vec2(8.0, 8.0),
+        vec2(area.width() - 16.0, (area.height() - 60.0).max(28.0)),
+    );
     let mut child = ui.new_child(
         UiBuilder::new()
             .max_rect(bar)
-            .layout(Layout::left_to_right(Align::Center)),
+            .layout(Layout::left_to_right(Align::Min).with_main_wrap(true)),
     );
     let ui = &mut child;
     ui.spacing_mut().item_spacing.x = 4.0;

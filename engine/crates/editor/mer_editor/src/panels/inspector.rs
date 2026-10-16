@@ -713,7 +713,11 @@ fn field(ui: &mut Ui, studio: &mut Studio, row: &Row, key: &str) -> Option<Edit>
             let width = ((ui.available_width() - gap * (count - 1.0)) / count).clamp(28.0, 64.0);
             for part in &mut parts {
                 changed |= ui
-                    .add_sized(vec2(width, 20.0), egui::DragValue::new(part).speed(0.01))
+                    .add_sized(
+                        vec2(width, 20.0),
+                        // Three places (a millimetre) keep three fields inside a narrow column.
+                        egui::DragValue::new(part).speed(0.01).max_decimals(3),
+                    )
                     .changed();
             }
             if changed {
