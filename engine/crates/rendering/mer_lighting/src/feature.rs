@@ -1,0 +1,1974 @@
+//! The lighting render feature, its shared state and the handle callers keep.
+//!
+//! Passes per main, capture or editor view (shadow views are left to the renderer):
+//!
+//! ```text
+//! PreDepth         lighting.clusters        compute: point and spot lights into froxels
+//! VisibilityBuffer lighting.shadow_cascades sun cascades, one depth layer each
+//!                  lighting.shadow_local    spot maps and point cube faces
+//! Lighting         lighting.prepare         linear depth from the G-buffer depth
+//!                  lighting.gtao            AO, then the denoiser into `lighting.ao`
+//!                  lighting.ssgi            screen-space GI, then the denoiser
+//!                  lighting.resolve         every light over the G-buffer into `scene.hdr`
+//!                  lighting.hdr_history     lit HDR kept for next frame's SSGI
+//!                  lighting.depth_history   linear depth kept for reprojection
+//! PostOpaque       lighting.capture         copies requested textures for readback
+//!                  lighting.timestamps      resolves the GPU timestamps
+//! ```
+//!
+//! The resolve writes `scene.hdr` from a clear, so the renderer's basic lighting pass has no
+//! reader and the graph culls it.
+
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use mer_ecs::World;
+use mer_math::{Quat, Vec3};
+use mer_physics::WorldTransform;
+use mer_reflect::settings::SettingValue;
+use mer_renderer::deferred::{ready_pipeline, ScenePipelines};
+use mer_renderer::shaders::VIEW_WGSL;
+use mer_renderer::{
+    BufferRead, BufferWrite, BuildContext, GpuScene, GraphTexture, GraphTextureDesc,
+    InsertionPoint, Mat4, PassKind, PrepareContext, Projection, QualityTier, RenderError,
+    RenderFeature, RenderGraph, TextureRead, TextureWrite, View, ViewId, ViewKind, ViewUniforms,
+    GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
+};
+use mer_rhi::{
+    AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer,
+    BufferDesc, BufferUsage, CompareFunction, ComputePassDesc, ComputePipelineDesc,
+    DepthAttachment, Device, FilterMode, Format, IndexFormat, LoadOp, PassTimestamps, PipelineDesc,
+    PipelineHandle, RenderPassDesc, SampleKind, Sampler, SamplerDesc, SamplerKind, ShaderStages,
+    StoreOp, Texture, TextureData, TextureDesc, TextureRegion, TextureState, TextureUsage,
+    TextureView, TextureViewDesc, ViewDimension, ViewRef,
+};
+
+use crate::cluster::{ClusterConfig, ClusterGrid};
+use crate::components::{
+    DirectionalLight, LightCommon, LightDesc, LightKind, PointLight, SkyLight, SpotLight,
+};
+use crate::denoise::{DenoiseInputs, DenoiseSignal, Denoiser, TemporalAtrous};
+use crate::gpu::{draw_fullscreen, f32_bytes, fullscreen_pipeline, layout, resolve, sampled};
+use crate::lights::{GpuLight, LightKey, LightList, LIGHT_STRIDE};
+use crate::probes::ProbeVolume;
+use crate::settings::{AoMethod, GiMethod, LightingSettings, KEYS};
+use crate::shaders::{
+    AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, PREPARE_WGSL, RESOLVE_WGSL, SSGI_WGSL,
+};
+use crate::shadow::{
+    build_caster_draws, cascade_splits, collect_casters, fit_cascades, pick_shadowed, point_shadow,
+    split_near, spot_shadow, Caster, ShadowMap,
+};
+use crate::timing::GpuTimer;
+use crate::{
+    LightingError, AO, CASCADE_SHADOWS, DEPTH_HISTORY, DIFFUSE_INDIRECT, FROXEL_GRID,
+    FROXEL_LIGHTS, HDR_HISTORY, LIGHT_BUFFER, LINEAR_DEPTH, LOCAL_SHADOWS, SUN,
+};
+
+/// Bytes of the lighting uniform block (`Lighting` in the shaders).
+const UNIFORM_SIZE: u64 = 672;
+/// Stride of per-layer view uniforms in the shadow view buffer.
+const VIEW_SLOT: u64 = 512;
+/// How far behind each cascade the sun's eye sits, so casters outside the slice still cast.
+const PULLBACK_M: f32 = 100.0;
+/// Screen-space GI ray length and assumed surface thickness.
+const GI_TRACE_M: f32 = 4.0;
+const GI_THICKNESS_M: f32 = 0.25;
+/// Shadow filter radius in texels.
+const FILTER_RADIUS_TEXELS: f32 = 1.5;
+/// Most froxel light indices per view.
+const MAX_INDEX_ENTRIES: u64 = 1 << 22;
+/// Most directional lights the resolve shades.
+const MAX_DIRECTIONAL: usize = 4;
+/// Most shadow cascades.
+const MAX_CASCADES: u32 = 4;
+
+const AO_RAW: &str = "lighting.ao_raw";
+const GI_RAW: &str = "lighting.gi_raw";
+const COUNTER: &str = "lighting.froxel_counter";
+
+/// What the lighting debug view shows instead of the lit image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LightingDebug {
+    #[default]
+    None,
+    /// Lights per froxel as a heat map (16 is white).
+    LightComplexity,
+    /// Cascade index as a colour, darkened where the sun is shadowed.
+    Cascades,
+    Ao,
+    /// Diffuse irradiance over π.
+    DiffuseIndirect,
+    /// Sun visibility.
+    SunShadow,
+}
+
+impl LightingDebug {
+    pub fn code(self) -> u32 {
+        match self {
+            LightingDebug::None => 0,
+            LightingDebug::LightComplexity => 1,
+            LightingDebug::Cascades => 2,
+            LightingDebug::Ao => 3,
+            LightingDebug::DiffuseIndirect => 4,
+            LightingDebug::SunShadow => 5,
+        }
+    }
+}
+
+/// The sun this frame: the brightest shadowed directional light. The sky reads it through
+/// [`LightingHandle::sun`] or the [`SUN`] uniform.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SunState {
+    /// Unit direction from the ground to the sun.
+    pub to_sun: Vec3,
+    pub angular_radius_rad: f32,
+    /// Linear colour at luminance 1.
+    pub color: [f32; 3],
+    pub illuminance_lux: f32,
+    pub casts_shadows: bool,
+}
+
+impl SunState {
+    fn from_light(light: &LightDesc) -> Self {
+        let angular = match light.kind {
+            LightKind::Directional { angular_diameter } => angular_diameter * 0.5,
+            _ => 0.0,
+        };
+        Self {
+            to_sun: (light.direction * -1.0).normalize_or_zero(),
+            angular_radius_rad: angular,
+            color: light.color,
+            illuminance_lux: light.intensity,
+            casts_shadows: light.casts_shadows,
+        }
+    }
+
+    /// The [`SUN`] uniform: direction to the sun and angular radius, colour and lux.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let d = self.to_sun;
+        let c = self.color;
+        f32_bytes(&[
+            d.x,
+            d.y,
+            d.z,
+            self.angular_radius_rad,
+            c[0],
+            c[1],
+            c[2],
+            self.illuminance_lux,
+        ])
+    }
+}
+
+/// Counts from the last frame, for tests and overlays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LightingStats {
+    pub local_lights: u32,
+    pub directional_lights: u32,
+    pub shadowed_local_lights: u32,
+    pub cascades: u32,
+    pub local_shadow_layers: u32,
+    pub shadow_draws: u32,
+    pub froxels: u32,
+}
+
+#[derive(Clone, Copy)]
+struct FroxelReadback {
+    grid: ClusterGrid,
+    froxels: Buffer,
+    indices: Buffer,
+    capacity: u64,
+}
+
+struct Shared {
+    settings: LightingSettings,
+    cluster: ClusterConfig,
+    debug: LightingDebug,
+    user: BTreeMap<u64, LightDesc>,
+    ecs: Vec<(u64, LightDesc)>,
+    sky: Option<([f32; 3], [f32; 3])>,
+    ecs_sky: Option<([f32; 3], [f32; 3])>,
+    probes: Option<ProbeVolume>,
+    probes_dirty: bool,
+    captures: Vec<String>,
+    captured: HashMap<(ViewId, String), (Texture, GraphTextureDesc)>,
+    froxels: HashMap<ViewId, FroxelReadback>,
+    packed: Vec<GpuLight>,
+    sun: Option<SunState>,
+    stats: LightingStats,
+    timer: GpuTimer,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            settings: LightingSettings::default(),
+            cluster: ClusterConfig::default(),
+            debug: LightingDebug::None,
+            user: BTreeMap::new(),
+            ecs: Vec::new(),
+            sky: None,
+            ecs_sky: None,
+            probes: None,
+            probes_dirty: false,
+            captures: Vec::new(),
+            captured: HashMap::new(),
+            froxels: HashMap::new(),
+            packed: Vec::new(),
+            sun: None,
+            stats: LightingStats::default(),
+            timer: GpuTimer::default(),
+        }
+    }
+}
+
+/// What a probe bake changed, to put back after it.
+pub(crate) struct BakeRestore {
+    settings: LightingSettings,
+    captures: Vec<String>,
+}
+
+/// Shared access to a [`LightingFeature`] after it was added to a renderer.
+#[derive(Clone, Default)]
+pub struct LightingHandle(Arc<Mutex<Shared>>);
+
+impl LightingHandle {
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        match self.0.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    /// Adds or replaces a light under `key`. Lights from ECS components are kept apart.
+    pub fn set_light(&self, key: u64, light: LightDesc) {
+        self.lock().user.insert(key, light);
+    }
+
+    pub fn remove_light(&self, key: u64) {
+        self.lock().user.remove(&key);
+    }
+
+    pub fn clear_lights(&self) {
+        self.lock().user.clear();
+    }
+
+    /// The sky's two hemispheres. A [`SkyLight`] component overrides it; without either the
+    /// sky is black.
+    pub fn set_sky(&self, sky: SkyLight) {
+        self.lock().sky = Some(sky.radiance());
+    }
+
+    /// Replaces the probe volume the resolve and SSGI sample for ambient light.
+    pub fn set_probes(&self, probes: Option<ProbeVolume>) {
+        let mut s = self.lock();
+        s.probes = probes;
+        s.probes_dirty = true;
+    }
+
+    pub fn settings(&self) -> LightingSettings {
+        self.lock().settings
+    }
+
+    pub fn set_settings(&self, settings: LightingSettings) {
+        self.lock().settings = settings;
+    }
+
+    pub fn cluster_config(&self) -> ClusterConfig {
+        self.lock().cluster
+    }
+
+    pub fn set_cluster_config(&self, config: ClusterConfig) {
+        self.lock().cluster = config;
+    }
+
+    pub fn set_debug(&self, debug: LightingDebug) {
+        self.lock().debug = debug;
+    }
+
+    /// Keeps a copy of each named graph texture of every view after lighting, for
+    /// [`Self::read_capture`]. Names such as [`crate::LIT_HDR`] and [`LINEAR_DEPTH`].
+    pub fn request_capture(&self, names: &[&str]) {
+        let mut s = self.lock();
+        for name in names {
+            if !s.captures.iter().any(|n| n == name) {
+                s.captures.push(name.to_string());
+            }
+        }
+    }
+
+    pub fn clear_captures(&self) {
+        self.lock().captures.clear();
+    }
+
+    /// The captured copy of `name` from the last frame that rendered `view`.
+    pub fn read_capture(
+        &self,
+        device: &Device,
+        view: ViewId,
+        name: &str,
+    ) -> Result<TextureData, LightingError> {
+        let texture = self
+            .lock()
+            .captured
+            .get(&(view, name.to_string()))
+            .map(|(t, _)| *t)
+            .ok_or_else(|| LightingError::Capture(format!("{name} was not captured")))?;
+        Ok(device.read_texture(texture, 0, 0)?)
+    }
+
+    /// The froxel grid of `view` and each froxel's light slots, read back from the GPU.
+    pub fn read_froxels(
+        &self,
+        device: &Device,
+        view: ViewId,
+    ) -> Result<(ClusterGrid, Vec<Vec<u32>>), LightingError> {
+        let readback = self
+            .lock()
+            .froxels
+            .get(&view)
+            .copied()
+            .ok_or_else(|| LightingError::Capture("no froxels for that view".into()))?;
+        let count = readback.grid.len() as u64;
+        let grid = device.read_buffer(readback.froxels, 0, count * 8)?;
+        let indices = device.read_buffer(readback.indices, 0, readback.capacity * 4)?;
+        let word = |bytes: &[u8], i: usize| {
+            bytes
+                .get(i * 4..i * 4 + 4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .unwrap_or(0)
+        };
+        let lists = (0..count as usize)
+            .map(|f| {
+                let (first, n) = (word(&grid, f * 2), word(&grid, f * 2 + 1));
+                (first..first + n)
+                    .map(|i| word(&indices, i as usize))
+                    .collect()
+            })
+            .collect();
+        Ok((readback.grid, lists))
+    }
+
+    /// The packed point and spot lights by slot, as of the last frame.
+    pub fn packed_lights(&self) -> Vec<GpuLight> {
+        self.lock().packed.clone()
+    }
+
+    /// The sun of the last frame, if any.
+    pub fn sun(&self) -> Option<SunState> {
+        self.lock().sun
+    }
+
+    pub fn stats(&self) -> LightingStats {
+        self.lock().stats
+    }
+
+    /// GPU milliseconds per lighting pass of the last frame. Empty without timestamps.
+    pub fn pass_timings(&self, device: &Device) -> Vec<(String, f64)> {
+        let timer = self.lock().timer.clone();
+        timer.read(device)
+    }
+
+    /// Bake mode: probes only, no AO, and the lit HDR and linear depth captured.
+    pub(crate) fn begin_bake(&self) -> BakeRestore {
+        let mut s = self.lock();
+        let restore = BakeRestore {
+            settings: s.settings,
+            captures: s.captures.clone(),
+        };
+        s.settings.gi_method = GiMethod::Baked;
+        s.settings.ao = AoMethod::Off;
+        for name in [crate::LIT_HDR, LINEAR_DEPTH] {
+            if !s.captures.iter().any(|n| n == name) {
+                s.captures.push(name.to_string());
+            }
+        }
+        restore
+    }
+
+    pub(crate) fn end_bake(&self, restore: BakeRestore) {
+        let mut s = self.lock();
+        s.settings = restore.settings;
+        s.captures = restore.captures;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ShadowArray {
+    texture: Texture,
+    view: TextureView,
+    res: u32,
+    layers: u32,
+}
+
+/// A buffer that grows to fit.
+#[derive(Clone, Copy)]
+struct Grown {
+    buffer: Buffer,
+    size: u64,
+}
+
+fn grow(
+    device: &Device,
+    slot: &mut Option<Grown>,
+    label: &str,
+    size: u64,
+    usage: BufferUsage,
+) -> Result<(Buffer, bool), RenderError> {
+    let size = size.max(16);
+    if let Some(g) = slot {
+        if g.size >= size {
+            return Ok((g.buffer, false));
+        }
+        device.destroy_buffer(g.buffer);
+    }
+    let size = size.next_power_of_two();
+    let buffer = device.create_buffer(&BufferDesc::new(label, size, usage))?;
+    *slot = Some(Grown { buffer, size });
+    Ok((buffer, true))
+}
+
+struct ViewState {
+    last_frame: u64,
+    uniform: Buffer,
+    sun: Buffer,
+    pass_params: Buffer,
+    counter: Buffer,
+    froxels: Option<Grown>,
+    indices: Option<Grown>,
+    shadow_views: Option<Grown>,
+    visible: Option<Grown>,
+    layers: Option<Grown>,
+    slot_map: Option<Grown>,
+    cascades: Option<ShadowArray>,
+    local: Option<ShadowArray>,
+}
+
+impl ViewState {
+    fn new(device: &Device, frame: u64) -> Result<Self, RenderError> {
+        let uniform = |label: &str, size: u64| {
+            device.create_buffer(&BufferDesc::new(
+                label,
+                size,
+                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+            ))
+        };
+        Ok(Self {
+            last_frame: frame,
+            uniform: uniform("lighting.uniform", UNIFORM_SIZE)?,
+            sun: uniform("lighting.sun", 32)?,
+            pass_params: uniform("lighting.pass_params", 256)?,
+            counter: device.create_buffer(&BufferDesc::new(
+                "lighting.froxel_counter",
+                16,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST | BufferUsage::COPY_SRC,
+            ))?,
+            froxels: None,
+            indices: None,
+            shadow_views: None,
+            visible: None,
+            layers: None,
+            slot_map: None,
+            cascades: None,
+            local: None,
+        })
+    }
+
+    fn destroy(self, device: &Device) {
+        for b in [self.uniform, self.sun, self.pass_params, self.counter] {
+            device.destroy_buffer(b);
+        }
+        for g in [
+            self.froxels,
+            self.indices,
+            self.shadow_views,
+            self.visible,
+            self.layers,
+            self.slot_map,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            device.destroy_buffer(g.buffer);
+        }
+        for a in [self.cascades, self.local].into_iter().flatten() {
+            device.destroy_texture_view(a.view);
+            device.destroy_texture(a.texture);
+        }
+    }
+}
+
+fn shadow_array(
+    device: &Device,
+    slot: &mut Option<ShadowArray>,
+    label: &str,
+    res: u32,
+    layers: u32,
+) -> Result<ShadowArray, RenderError> {
+    if let Some(a) = slot {
+        if a.res == res && a.layers >= layers {
+            return Ok(*a);
+        }
+        device.destroy_texture_view(a.view);
+        device.destroy_texture(a.texture);
+    }
+    let texture = device.create_texture(
+        &TextureDesc::d2(
+            label,
+            res,
+            res,
+            Format::Depth32Float,
+            TextureUsage::DEPTH_STENCIL | TextureUsage::SAMPLED,
+        )
+        .with_layers(layers.max(1) as u16),
+    )?;
+    let view = device.create_texture_view(
+        texture,
+        &TextureViewDesc {
+            dimension: Some(ViewDimension::D2Array),
+            ..TextureViewDesc::default()
+        },
+    )?;
+    let array = ShadowArray {
+        texture,
+        view,
+        res,
+        layers: layers.max(1),
+    };
+    *slot = Some(array);
+    Ok(array)
+}
+
+#[derive(Clone, Copy)]
+struct Gpu {
+    view_layout: BindGroupLayout,
+    prepare: PipelineHandle,
+    prepare_layout: BindGroupLayout,
+    cluster: PipelineHandle,
+    cluster_layout: BindGroupLayout,
+    gtao: PipelineHandle,
+    tex2_layout: BindGroupLayout,
+    uniform_layout: BindGroupLayout,
+    ssgi: PipelineHandle,
+    tex4_layout: BindGroupLayout,
+    ssgi_layout: BindGroupLayout,
+    resolve: PipelineHandle,
+    tex6_layout: BindGroupLayout,
+    data_layout: BindGroupLayout,
+    shadow_layout: BindGroupLayout,
+    scene: ScenePipelines,
+    sampler: Sampler,
+    dummy_shadow: ShadowArray,
+    dummy_color: Texture,
+}
+
+/// One drawn instance range in a shadow layer.
+#[derive(Clone, Copy)]
+struct ShadowDraw {
+    skinned: bool,
+    index_count: u32,
+    instances: u32,
+    first_index: u32,
+    base_vertex: i32,
+    first_instance: u32,
+}
+
+/// What a shadow pass records.
+struct ShadowJob {
+    texture: Texture,
+    /// Per layer: its view uniform slot and draws.
+    layers: Vec<(u32, u32, Vec<ShadowDraw>)>,
+    views: Buffer,
+    visible: Buffer,
+    pipelines: ScenePipelines,
+    scene_group: BindGroup,
+    vertices: [Buffer; 2],
+    indices: Buffer,
+    timer: GpuTimer,
+}
+
+impl ShadowJob {
+    fn record(&self, ctx: &mut mer_renderer::PassContext<'_>) {
+        let stamps = self.timer.pass(ctx.pass_name());
+        let last = self.layers.len().saturating_sub(1);
+        for (i, (layer, slot, draws)) in self.layers.iter().enumerate() {
+            let timestamps = stamps.map(|s| PassTimestamps {
+                begin: if i == 0 { s.begin } else { None },
+                end: if i == last { s.end } else { None },
+            });
+            ctx.encoder.begin_render_pass(&RenderPassDesc {
+                label: ctx.pass_name().to_string(),
+                color: Vec::new(),
+                depth: Some(DepthAttachment::clear(
+                    ViewRef::Mip {
+                        texture: self.texture,
+                        mip: 0,
+                        layer: *layer,
+                    },
+                    0.0,
+                )),
+                timestamps,
+            });
+            for skinned in [false, true] {
+                let bin = skinned as usize;
+                let mut bound = false;
+                for d in draws.iter().filter(|d| d.skinned == skinned) {
+                    if !bound {
+                        ctx.encoder.set_pipeline(self.pipelines.depth[bin]);
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                "lighting.shadow_view",
+                                self.pipelines.view_layout,
+                                vec![BindingResource::Buffer {
+                                    buffer: self.views,
+                                    offset: *slot as u64 * VIEW_SLOT,
+                                    size: Some(ViewUniforms::SIZE),
+                                }],
+                            ),
+                        );
+                        ctx.encoder.set_bind_group(1, self.scene_group);
+                        ctx.encoder.bind_transient(
+                            2,
+                            &BindGroupDesc::sequential(
+                                "lighting.shadow_visible",
+                                self.pipelines.draw_layout,
+                                vec![BindingResource::buffer(self.visible)],
+                            ),
+                        );
+                        ctx.encoder.set_vertex_buffer(0, self.vertices[bin], 0);
+                        ctx.encoder
+                            .set_index_buffer(self.indices, 0, IndexFormat::U32);
+                        bound = true;
+                    }
+                    ctx.encoder.draw_indexed(
+                        d.index_count,
+                        d.instances,
+                        d.first_index,
+                        d.base_vertex,
+                        d.first_instance,
+                    );
+                }
+            }
+            ctx.encoder.end_render_pass();
+        }
+    }
+}
+
+/// Lighting and GI as a render feature. See the module docs for its passes.
+pub struct LightingFeature {
+    shared: LightingHandle,
+    gpu: Option<Gpu>,
+    lights: LightList,
+    light_buffer: Option<Grown>,
+    probe_buffer: Option<Grown>,
+    directional: Vec<LightDesc>,
+    shadow_candidates: Vec<(u32, LightDesc)>,
+    casters: Vec<Caster>,
+    views: HashMap<ViewId, ViewState>,
+    denoiser: TemporalAtrous,
+    timer: GpuTimer,
+}
+
+impl Default for LightingFeature {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LightingFeature {
+    pub const NAME: &'static str = "lighting.clustered";
+
+    pub fn new() -> Self {
+        Self {
+            shared: LightingHandle::default(),
+            gpu: None,
+            lights: LightList::new(),
+            light_buffer: None,
+            probe_buffer: None,
+            directional: Vec::new(),
+            shadow_candidates: Vec::new(),
+            casters: Vec::new(),
+            views: HashMap::new(),
+            denoiser: TemporalAtrous::new(),
+            timer: GpuTimer::default(),
+        }
+    }
+
+    /// The handle to keep for setting lights, sky, probes and settings.
+    pub fn handle(&self) -> LightingHandle {
+        self.shared.clone()
+    }
+}
+
+struct Uniform(Vec<u8>);
+
+impl Uniform {
+    fn f(&mut self, v: [f32; 4]) {
+        self.0.extend(f32_bytes(&v));
+    }
+
+    fn u(&mut self, v: [u32; 4]) {
+        for x in v {
+            self.0.extend(x.to_le_bytes());
+        }
+    }
+
+    fn mat(&mut self, m: &Mat4) {
+        for c in m.cols {
+            self.f(c);
+        }
+    }
+}
+
+fn rgb(c: [f32; 3]) -> [f32; 4] {
+    [c[0], c[1], c[2], 0.0]
+}
+
+impl RenderFeature for LightingFeature {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let device = ctx.device;
+        let f = ShaderStages::FRAGMENT;
+        let c = ShaderStages::COMPUTE;
+        let tex = BindingType::TEXTURE_2D_UNFILTERED;
+        let read = BindingType::STORAGE_READ;
+        let rw = BindingType::STORAGE_RW;
+        let uniform = BindingType::UniformBuffer;
+        let view = ctx.view_layout;
+        let prepare_layout = layout(device, "lighting.prepare", &[(f, BindingType::DEPTH_2D)])?;
+        let cluster_layout = layout(
+            device,
+            "lighting.clusters",
+            &[(c, uniform), (c, read), (c, rw), (c, rw), (c, rw)],
+        )?;
+        let tex2_layout = layout(device, "lighting.tex2", &[(f, tex); 2])?;
+        let tex4_layout = layout(device, "lighting.tex4", &[(f, tex); 4])?;
+        let tex6_layout = layout(device, "lighting.tex6", &[(f, tex); 6])?;
+        let uniform_layout = layout(device, "lighting.uniform", &[(f, uniform)])?;
+        let ssgi_layout = layout(
+            device,
+            "lighting.ssgi",
+            &[(f, uniform), (f, read), (f, uniform)],
+        )?;
+        let data_layout = layout(
+            device,
+            "lighting.data",
+            &[
+                (f, uniform),
+                (f, read),
+                (f, read),
+                (f, read),
+                (f, read),
+                (f, read),
+                (f, read),
+            ],
+        )?;
+        let depth_array = BindingType::SampledTexture {
+            sample: SampleKind::Depth,
+            dimension: ViewDimension::D2Array,
+            multisampled: false,
+        };
+        let shadow_layout = layout(
+            device,
+            "lighting.shadow_maps",
+            &[
+                (f, depth_array),
+                (f, depth_array),
+                (f, BindingType::Sampler(SamplerKind::Comparison)),
+            ],
+        )?;
+        let cluster_source = format!("{VIEW_WGSL}{COMMON_WGSL}{CLUSTER_WGSL}");
+        let cluster = ready_pipeline(
+            device,
+            ctx.shaders,
+            PipelineDesc::Compute(ComputePipelineDesc {
+                label: "lighting.clusters".into(),
+                shader: ctx.shaders.stage(&cluster_source, "build_clusters"),
+                layouts: vec![view, cluster_layout],
+                push_constant_bytes: 0,
+            }),
+        )?;
+        let hdr = Format::Rgba16Float;
+        let prepare = fullscreen_pipeline(
+            device,
+            ctx.shaders,
+            "lighting.prepare",
+            &[PREPARE_WGSL],
+            "fs_prepare",
+            vec![view, prepare_layout],
+            Format::R32Float,
+        )?;
+        let gtao = fullscreen_pipeline(
+            device,
+            ctx.shaders,
+            "lighting.gtao",
+            &[GTAO_WGSL],
+            "fs_gtao",
+            vec![view, tex2_layout, uniform_layout],
+            hdr,
+        )?;
+        let ssgi = fullscreen_pipeline(
+            device,
+            ctx.shaders,
+            "lighting.ssgi",
+            &[AMBIENT_WGSL, SSGI_WGSL],
+            "fs_ssgi",
+            vec![view, tex4_layout, ssgi_layout],
+            hdr,
+        )?;
+        let resolve = fullscreen_pipeline(
+            device,
+            ctx.shaders,
+            "lighting.resolve",
+            &[AMBIENT_WGSL, RESOLVE_WGSL],
+            "fs_resolve",
+            vec![view, tex6_layout, data_layout, shadow_layout],
+            hdr,
+        )?;
+        let scene = ScenePipelines::new(device, ctx.shaders, view, ctx.scene.layout())?;
+        let sampler = device.create_sampler(&SamplerDesc {
+            label: "lighting.shadow".into(),
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mip_filter: FilterMode::Nearest,
+            address: Default::default(),
+            anisotropy: 1,
+            compare: Some(CompareFunction::GreaterEqual),
+        })?;
+        let mut dummy = None;
+        let dummy_shadow = shadow_array(device, &mut dummy, "lighting.no_shadow", 1, 1)?;
+        let dummy_color = device.create_texture(&TextureDesc::d2(
+            "lighting.no_signal",
+            1,
+            1,
+            hdr,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))?;
+        self.denoiser.register(ctx)?;
+        self.timer = GpuTimer::new(device);
+        self.shared.lock().timer = self.timer.clone();
+        self.gpu = Some(Gpu {
+            view_layout: view,
+            prepare,
+            prepare_layout,
+            cluster,
+            cluster_layout,
+            gtao,
+            tex2_layout,
+            uniform_layout,
+            ssgi,
+            tex4_layout,
+            ssgi_layout,
+            resolve,
+            tex6_layout,
+            data_layout,
+            shadow_layout,
+            scene,
+            sampler,
+            dummy_shadow,
+            dummy_color,
+        });
+        Ok(())
+    }
+
+    fn extract(&mut self, world: &World, _scene: &mut GpuScene) {
+        let mut ecs = Vec::new();
+        for e in world.entities_with::<PointLight>() {
+            let (Some(light), Some(t)) =
+                (world.get::<PointLight>(e), world.get::<WorldTransform>(e))
+            else {
+                continue;
+            };
+            let common = world.get::<LightCommon>(e).copied().unwrap_or_default();
+            ecs.push((
+                e.to_bits(),
+                LightDesc::from_point(light, &common, t.position),
+            ));
+        }
+        for e in world.entities_with::<SpotLight>() {
+            let (Some(light), Some(t)) =
+                (world.get::<SpotLight>(e), world.get::<WorldTransform>(e))
+            else {
+                continue;
+            };
+            let common = world.get::<LightCommon>(e).copied().unwrap_or_default();
+            ecs.push((
+                e.to_bits(),
+                LightDesc::from_spot(light, &common, t.position, t.rotation),
+            ));
+        }
+        for e in world.entities_with::<DirectionalLight>() {
+            let Some(light) = world.get::<DirectionalLight>(e) else {
+                continue;
+            };
+            let rotation = world
+                .get::<WorldTransform>(e)
+                .map(|t| t.rotation)
+                .unwrap_or(Quat::IDENTITY);
+            let common = world.get::<LightCommon>(e).copied().unwrap_or_default();
+            ecs.push((
+                e.to_bits(),
+                LightDesc::from_directional(light, &common, rotation),
+            ));
+        }
+        let sky = world
+            .entities_with::<SkyLight>()
+            .into_iter()
+            .find_map(|e| world.get::<SkyLight>(e).map(|s| s.radiance()));
+        let mut s = self.shared.lock();
+        s.ecs = ecs;
+        s.ecs_sky = sky;
+    }
+
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        if self.gpu.is_none() {
+            return Ok(());
+        }
+        self.timer.begin_frame();
+        let device = ctx.device;
+        let origin = ctx.scene.origin();
+        let (lights, probes) = {
+            let mut s = self.shared.lock();
+            let mut all: Vec<(LightKey, LightDesc)> = s
+                .user
+                .iter()
+                .map(|(k, d)| (LightKey::User(*k), *d))
+                .collect();
+            all.extend(s.ecs.iter().map(|(k, d)| (LightKey::Entity(*k), *d)));
+            let probes = if s.probes_dirty {
+                s.probes_dirty = false;
+                Some(s.probes.clone())
+            } else {
+                None
+            };
+            (all, probes)
+        };
+        self.lights.begin_frame();
+        self.directional.clear();
+        self.shadow_candidates.clear();
+        for (key, desc) in lights {
+            if desc.is_directional() {
+                self.directional.push(desc);
+                continue;
+            }
+            if let Some(packed) = GpuLight::pack(&desc, origin) {
+                let slot = self.lights.set(key, packed);
+                if desc.casts_shadows {
+                    self.shadow_candidates.push((slot, desc));
+                }
+            }
+        }
+        self.lights.end_frame();
+        // Shadowed lights first, then the brightest.
+        self.directional.sort_by(|a, b| {
+            b.casts_shadows
+                .cmp(&a.casts_shadows)
+                .then(b.intensity.total_cmp(&a.intensity))
+        });
+        self.directional.truncate(MAX_DIRECTIONAL);
+
+        let needed = self.lights.len().max(1) as u64 * LIGHT_STRIDE;
+        let (buffer, fresh) = grow(
+            device,
+            &mut self.light_buffer,
+            "lighting.lights",
+            needed,
+            BufferUsage::STORAGE | BufferUsage::COPY_DST,
+        )?;
+        if fresh {
+            self.lights.mark_all_dirty();
+        }
+        for (offset, bytes) in self.lights.take_dirty() {
+            device.write_buffer(buffer, offset, &bytes)?;
+        }
+
+        if let Some(volume) = probes {
+            let mut bytes = Vec::new();
+            if let Some(volume) = &volume {
+                for (probe, valid) in volume.probes.iter().zip(&volume.valid) {
+                    for (k, c) in probe.coeffs.iter().enumerate() {
+                        let w = if k == 0 && *valid { 1.0 } else { 0.0 };
+                        bytes.extend(f32_bytes(&[c[0], c[1], c[2], w]));
+                    }
+                }
+            }
+            if bytes.is_empty() {
+                bytes = vec![0; 144];
+            }
+            let (buffer, _) = grow(
+                device,
+                &mut self.probe_buffer,
+                "lighting.probes",
+                bytes.len() as u64,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            )?;
+            device.write_buffer(buffer, 0, &bytes)?;
+        }
+        if self.probe_buffer.is_none() {
+            let (buffer, _) = grow(
+                device,
+                &mut self.probe_buffer,
+                "lighting.probes",
+                144,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            )?;
+            device.write_buffer(buffer, 0, &[0; 144])?;
+        }
+
+        self.casters = collect_casters(ctx.scene);
+        let keep_after = ctx.frame.saturating_sub(2);
+        let stale: Vec<ViewId> = self
+            .views
+            .iter()
+            .filter(|(_, v)| v.last_frame < keep_after)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut s = self.shared.lock();
+        for id in stale {
+            if let Some(state) = self.views.remove(&id) {
+                state.destroy(device);
+            }
+            s.froxels.remove(&id);
+        }
+        self.denoiser.retain_since(ctx, keep_after);
+        s.sun = self.directional.first().map(SunState::from_light);
+        s.packed = self.lights.slots().to_vec();
+        s.stats = LightingStats {
+            local_lights: self.lights.count(),
+            directional_lights: self.directional.len() as u32,
+            ..LightingStats::default()
+        };
+        Ok(())
+    }
+
+    fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        if view.kind == ViewKind::Shadow || graph.texture(GBUFFER_DEPTH).is_none() {
+            return;
+        }
+        if let Err(e) = self.build_view(view, graph, ctx) {
+            // A failed allocation leaves the renderer's own lighting in place for this view.
+            let _ = e;
+        }
+    }
+
+    fn settings(&self) -> &'static [&'static str] {
+        KEYS
+    }
+
+    fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        self.shared.lock().settings.apply(key, value)
+    }
+
+    fn set_quality(&mut self, tier: QualityTier) {
+        self.shared.lock().settings = LightingSettings::for_tier(tier);
+    }
+
+    fn counters(&self) -> Vec<(&'static str, u64)> {
+        let s = self.shared.lock().stats;
+        vec![
+            ("lights.local", s.local_lights as u64),
+            ("lights.directional", s.directional_lights as u64),
+            ("shadows.local_lights", s.shadowed_local_lights as u64),
+            ("shadows.cascades", s.cascades as u64),
+            ("shadows.local_layers", s.local_shadow_layers as u64),
+            ("shadows.draws", s.shadow_draws as u64),
+            ("froxels", s.froxels as u64),
+        ]
+    }
+}
+
+impl LightingFeature {
+    fn build_view(
+        &mut self,
+        view: &View,
+        graph: &mut RenderGraph,
+        ctx: &BuildContext<'_>,
+    ) -> Result<(), RenderError> {
+        let Some(gpu) = self.gpu else {
+            return Ok(());
+        };
+        let device = ctx.device;
+        let origin = ctx.scene.origin();
+        let (w, h) = (view.width, view.height);
+        let (settings, config, debug, sky, probes, captures) = {
+            let s = self.shared.lock();
+            let probes = s
+                .probes
+                .as_ref()
+                .map(|p| (p.origin, p.spacing_m, p.dims, p.len() as u32));
+            (
+                s.settings,
+                s.cluster,
+                s.debug,
+                s.ecs_sky.or(s.sky).unwrap_or(([0.0; 3], [0.0; 3])),
+                probes,
+                s.captures.clone(),
+            )
+        };
+        let gi_screen = settings.gi_method == GiMethod::Screen;
+        let ao_on = settings.ao == AoMethod::Gtao;
+        let state = match self.views.entry(view.id) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(ViewState::new(device, ctx.frame)?),
+        };
+        state.last_frame = ctx.frame;
+
+        // Froxel buffers.
+        let grid = ClusterGrid::for_view(&config, w, h);
+        let max_per = settings.max_per_froxel.clamp(1, 1024);
+        let capacity = (grid.len() as u64 * max_per as u64).clamp(1, MAX_INDEX_ENTRIES);
+        let storage = BufferUsage::STORAGE | BufferUsage::COPY_DST | BufferUsage::COPY_SRC;
+        let (froxels, _) = grow(
+            device,
+            &mut state.froxels,
+            "lighting.froxels",
+            grid.len() as u64 * 8,
+            storage,
+        )?;
+        let (indices, _) = grow(
+            device,
+            &mut state.indices,
+            "lighting.froxel_lights",
+            capacity * 4,
+            storage,
+        )?;
+
+        // Sun cascades.
+        let main_near = match view.projection {
+            Projection::Perspective { near, .. } | Projection::Orthographic { near, .. } => near,
+        };
+        let sun = self
+            .directional
+            .first()
+            .filter(|d| d.casts_shadows)
+            .copied();
+        let mut cascades: Vec<ShadowMap> = Vec::new();
+        let mut splits = Vec::new();
+        let cascade_res = settings.shadow_resolution.clamp(16, 8192);
+        if let Some(sun) = sun {
+            let count = settings.cascades.min(MAX_CASCADES);
+            let distance = settings.shadow_distance_m.max(main_near * 2.0);
+            if count > 0 {
+                splits = cascade_splits(split_near(main_near, distance), distance, count);
+                cascades = fit_cascades(
+                    view,
+                    origin,
+                    sun.direction,
+                    &splits,
+                    main_near,
+                    cascade_res,
+                    PULLBACK_M,
+                );
+            }
+        }
+
+        // Local shadows: the best lights in reach of the view.
+        let view_proj = view.view_proj(origin);
+        let planes = view_proj.frustum_planes();
+        let eye = view.position.relative_to(origin);
+        let local_res = settings.local_resolution.clamp(16, 4096);
+        let picked = pick_shadowed(
+            self.shadow_candidates.iter().map(|(slot, d)| {
+                (
+                    (*slot, *d),
+                    d.position.relative_to(origin),
+                    d.range_m,
+                    d.intensity,
+                    d.importance.weight(),
+                )
+            }),
+            &planes,
+            eye,
+            settings.max_local_lights,
+        );
+        let mut local: Vec<(ShadowMap, [f32; 4], [f32; 4])> = Vec::new();
+        let mut slot_map = vec![0u32; self.lights.len().max(1) as usize];
+        for (slot, d) in &picked {
+            let first = local.len() as u32;
+            let p = d.position.relative_to(origin);
+            let bias = d.shadow_bias;
+            let maps: Vec<ShadowMap> = match d.kind {
+                LightKind::Spot { outer, .. } => vec![spot_shadow(
+                    d.position,
+                    origin,
+                    d.direction,
+                    outer,
+                    d.range_m,
+                    local_res,
+                )],
+                LightKind::Point => point_shadow(d.position, origin, d.range_m, local_res).to_vec(),
+                LightKind::Directional { .. } => Vec::new(),
+            };
+            let point = if d.kind == LightKind::Point { 1.0 } else { 0.0 };
+            for map in maps {
+                let params = [map.texel_m, bias.normal, bias.constant, 0.0];
+                local.push((map, params, [p.x, p.y, p.z, point]));
+            }
+            if let Some(entry) = slot_map.get_mut(*slot as usize) {
+                *entry = first + 1;
+            }
+        }
+
+        // Shadow views, caster culling and draws.
+        let all_maps: Vec<&ShadowMap> = cascades.iter().chain(local.iter().map(|l| &l.0)).collect();
+        let mut shadow_draws = 0u32;
+        let mut cascade_job = None;
+        let mut local_job = None;
+        if !all_maps.is_empty() {
+            let mut view_bytes = Vec::with_capacity(all_maps.len() * VIEW_SLOT as usize);
+            for map in &all_maps {
+                let mut bytes =
+                    ViewUniforms::new(&map.view, origin, None, ctx.frame, 0.0, 0).to_bytes();
+                bytes.resize(VIEW_SLOT as usize, 0);
+                view_bytes.extend(bytes);
+            }
+            let (views_buffer, _) = grow(
+                device,
+                &mut state.shadow_views,
+                "lighting.shadow_views",
+                view_bytes.len() as u64,
+                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+            )?;
+            device.write_buffer(views_buffer, 0, &view_bytes)?;
+            let plane_sets: Vec<[[f32; 4]; 6]> = all_maps
+                .iter()
+                .map(|m| m.view_proj.frustum_planes())
+                .collect();
+            let mut args = Vec::new();
+            let mut visible = Vec::new();
+            let per_map = build_caster_draws(&self.casters, &plane_sets, &mut args, &mut visible);
+            if visible.is_empty() {
+                visible.extend(0u32.to_le_bytes());
+            }
+            let (visible_buffer, _) = grow(
+                device,
+                &mut state.visible,
+                "lighting.shadow_visible",
+                visible.len() as u64,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            )?;
+            device.write_buffer(visible_buffer, 0, &visible)?;
+            let word =
+                |i: usize| u32::from_le_bytes([args[i], args[i + 1], args[i + 2], args[i + 3]]);
+            let draws: Vec<Vec<ShadowDraw>> = per_map
+                .iter()
+                .map(|bins| {
+                    let mut out = Vec::new();
+                    for (bin, (offset, count)) in bins.iter().enumerate() {
+                        for k in 0..*count as usize {
+                            let base = *offset as usize + k * 20;
+                            out.push(ShadowDraw {
+                                skinned: bin == 1,
+                                index_count: word(base),
+                                instances: word(base + 4),
+                                first_index: word(base + 8),
+                                base_vertex: word(base + 12) as i32,
+                                first_instance: word(base + 16),
+                            });
+                        }
+                    }
+                    out
+                })
+                .collect();
+            shadow_draws = draws.iter().map(|d| d.len() as u32).sum();
+            let template = |texture: Texture, layers: Vec<(u32, u32, Vec<ShadowDraw>)>| ShadowJob {
+                texture,
+                layers,
+                views: views_buffer,
+                visible: visible_buffer,
+                pipelines: gpu.scene,
+                scene_group: ctx.scene_group,
+                vertices: [
+                    ctx.scene.meshes().static_vertices(),
+                    ctx.scene.meshes().skinned_vertices(),
+                ],
+                indices: ctx.scene.meshes().indices(),
+                timer: self.timer.clone(),
+            };
+            if !cascades.is_empty() {
+                let array = shadow_array(
+                    device,
+                    &mut state.cascades,
+                    "lighting.shadow_cascades",
+                    cascade_res,
+                    cascades.len() as u32,
+                )?;
+                let layers = (0..cascades.len())
+                    .map(|i| (i as u32, i as u32, draws[i].clone()))
+                    .collect();
+                cascade_job = Some((array, template(array.texture, layers)));
+            }
+            if !local.is_empty() {
+                let array = shadow_array(
+                    device,
+                    &mut state.local,
+                    "lighting.shadow_local",
+                    local_res,
+                    local.len() as u32,
+                )?;
+                let base = cascades.len();
+                let layers = (0..local.len())
+                    .map(|i| (i as u32, (base + i) as u32, draws[base + i].clone()))
+                    .collect();
+                local_job = Some((array, template(array.texture, layers)));
+            }
+        }
+
+        // Local shadow layers and the slot map.
+        let mut layer_bytes = Vec::with_capacity(local.len().max(1) * 96);
+        for (map, params, light) in &local {
+            let mut u = Uniform(Vec::new());
+            u.mat(&map.view_proj);
+            u.f(*params);
+            u.f(*light);
+            layer_bytes.extend(u.0);
+        }
+        if layer_bytes.is_empty() {
+            layer_bytes = vec![0; 96];
+        }
+        let (layers_buffer, _) = grow(
+            device,
+            &mut state.layers,
+            "lighting.shadow_layers",
+            layer_bytes.len() as u64,
+            BufferUsage::STORAGE | BufferUsage::COPY_DST,
+        )?;
+        device.write_buffer(layers_buffer, 0, &layer_bytes)?;
+        let slot_bytes: Vec<u8> = slot_map.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let (slot_buffer, _) = grow(
+            device,
+            &mut state.slot_map,
+            "lighting.shadow_slots",
+            slot_bytes.len() as u64,
+            BufferUsage::STORAGE | BufferUsage::COPY_DST,
+        )?;
+        device.write_buffer(slot_buffer, 0, &slot_bytes)?;
+
+        // The lighting uniform.
+        let orthographic = matches!(view.projection, Projection::Orthographic { .. });
+        let near = config.near_m.max(1e-4);
+        let far = config.far_m.max(near * 1.001);
+        let slice_scale = if orthographic {
+            grid.z as f32 / (far - near)
+        } else {
+            grid.z as f32 / (far / near).ln()
+        };
+        let mut flags = 0u32;
+        if ao_on {
+            flags |= 1;
+        }
+        if gi_screen {
+            flags |= 2;
+        }
+        if probes.is_some() {
+            flags |= 4;
+        }
+        if !cascades.is_empty() {
+            flags |= 8;
+        }
+        if !local.is_empty() {
+            flags |= 16;
+        }
+        let mut u = Uniform(Vec::with_capacity(UNIFORM_SIZE as usize));
+        u.u([
+            self.directional.len() as u32,
+            self.lights.len(),
+            cascades.len() as u32,
+            flags,
+        ]);
+        u.u([grid.x, grid.y, grid.z, max_per]);
+        u.f([near, far, slice_scale, config.tile_px.max(1) as f32]);
+        u.u([
+            capacity as u32,
+            local.len() as u32,
+            settings.pcf_samples.max(1),
+            debug.code(),
+        ]);
+        u.f(rgb(sky.0));
+        u.f(rgb(sky.1));
+        let mut split4 = [0.0; 4];
+        for (i, s) in splits.iter().take(4).enumerate() {
+            split4[i] = *s;
+        }
+        u.f(split4);
+        u.f([
+            cascade_res as f32,
+            local_res as f32,
+            0.0,
+            FILTER_RADIUS_TEXELS,
+        ]);
+        u.f([
+            settings.ao_radius_m,
+            settings.ao_directions as f32,
+            settings.ao_steps as f32,
+            1.0,
+        ]);
+        u.f([
+            settings.screen_rays as f32,
+            settings.screen_steps as f32,
+            GI_TRACE_M,
+            GI_THICKNESS_M,
+        ]);
+        u.f([ctx.frame as f32, 0.0, 0.0, 0.0]);
+        match probes {
+            Some((p_origin, spacing, dims, count)) => {
+                let o = p_origin.relative_to(origin);
+                u.f([o.x, o.y, o.z, spacing]);
+                u.u([dims[0], dims[1], dims[2], count]);
+            }
+            None => {
+                u.f([0.0, 0.0, 0.0, 1.0]);
+                u.u([0; 4]);
+            }
+        }
+        let sun_bias = sun.map(|s| s.shadow_bias).unwrap_or_default();
+        u.f([sun_bias.normal, sun_bias.constant, 0.0, 0.0]);
+        for i in 0..MAX_DIRECTIONAL {
+            match self.directional.get(i) {
+                Some(d) => {
+                    let angular = match d.kind {
+                        LightKind::Directional { angular_diameter } => angular_diameter * 0.5,
+                        _ => 0.0,
+                    };
+                    let dir = d.direction.normalize_or_zero();
+                    let shadowed = i == 0 && !cascades.is_empty();
+                    u.f([dir.x, dir.y, dir.z, angular]);
+                    u.f([
+                        d.color[0] * d.intensity,
+                        d.color[1] * d.intensity,
+                        d.color[2] * d.intensity,
+                        if shadowed { 1.0 } else { 0.0 },
+                    ]);
+                }
+                None => {
+                    u.f([0.0; 4]);
+                    u.f([0.0; 4]);
+                }
+            }
+        }
+        for i in 0..MAX_CASCADES as usize {
+            match (cascades.get(i), splits.get(i)) {
+                (Some(map), Some(split)) => {
+                    u.mat(&map.view_proj);
+                    u.f([map.texel_m, map.depth_m, *split, 0.0]);
+                }
+                _ => {
+                    u.mat(&Mat4::IDENTITY);
+                    u.f([0.0; 4]);
+                }
+            }
+        }
+        debug_assert_eq!(u.0.len() as u64, UNIFORM_SIZE);
+        device.write_buffer(state.uniform, 0, &u.0)?;
+        let sun_bytes = self
+            .directional
+            .first()
+            .map(|d| SunState::from_light(d).to_bytes())
+            .unwrap_or_else(|| vec![0; 32]);
+        device.write_buffer(state.sun, 0, &sun_bytes)?;
+
+        {
+            let mut s = self.shared.lock();
+            s.froxels.insert(
+                view.id,
+                FroxelReadback {
+                    grid,
+                    froxels,
+                    indices,
+                    capacity,
+                },
+            );
+            s.stats.shadowed_local_lights = s.stats.shadowed_local_lights.max(picked.len() as u32);
+            s.stats.cascades = s.stats.cascades.max(cascades.len() as u32);
+            s.stats.local_shadow_layers = s.stats.local_shadow_layers.max(local.len() as u32);
+            s.stats.shadow_draws += shadow_draws;
+            s.stats.froxels += grid.len();
+        }
+
+        let uniform = state.uniform;
+        let counter = state.counter;
+        let pass_params = state.pass_params;
+        let lights_buffer = self.light_buffer.map(|g| g.buffer);
+        let probes_buffer = self.probe_buffer.map(|g| g.buffer);
+        let (Some(lights_buffer), Some(probes_buffer)) = (lights_buffer, probes_buffer) else {
+            return Ok(());
+        };
+        graph.import_buffer(SUN, state.sun, AccessScope::UNIFORM);
+        graph.import_buffer(LIGHT_BUFFER, lights_buffer, AccessScope::SHADER_READ);
+        graph.import_buffer(FROXEL_GRID, froxels, AccessScope::SHADER_READ);
+        graph.import_buffer(FROXEL_LIGHTS, indices, AccessScope::SHADER_READ);
+        graph.import_buffer(COUNTER, counter, AccessScope::SHADER_READ);
+        let view_layout = gpu.view_layout;
+
+        // 1. Clustered light assignment.
+        let timer = self.timer.clone();
+        let groups = grid.len().div_ceil(64);
+        graph.add_pass(
+            "lighting.clusters",
+            InsertionPoint::PreDepth,
+            PassKind::Compute { async_ok: true },
+            move |pass| {
+                let mut buffer = |name: &str, write: bool| {
+                    pass.buffer(name).map(|b| {
+                        if write {
+                            pass.write_buffer(b, BufferWrite::Storage)
+                        } else {
+                            pass.read_buffer(b, BufferRead::Storage)
+                        }
+                    })
+                };
+                let lights = buffer(LIGHT_BUFFER, false);
+                let grid_b = buffer(FROXEL_GRID, true);
+                let list_b = buffer(FROXEL_LIGHTS, true);
+                let counter_b = buffer(COUNTER, true);
+                Box::new(move |ctx| {
+                    let (Some(lights), Some(grid_b), Some(list_b), Some(counter_b), Some(view)) = (
+                        lights.and_then(|b| ctx.buffer(b)),
+                        grid_b.and_then(|b| ctx.buffer(b)),
+                        list_b.and_then(|b| ctx.buffer(b)),
+                        counter_b.and_then(|b| ctx.buffer(b)),
+                        ctx.view_uniforms(),
+                    ) else {
+                        return;
+                    };
+                    ctx.encoder.clear_buffer(counter_b, 0, None);
+                    let timestamps = timer.pass(ctx.pass_name());
+                    ctx.encoder.begin_compute_pass(&ComputePassDesc {
+                        label: ctx.pass_name().to_string(),
+                        timestamps,
+                    });
+                    ctx.encoder.set_pipeline(gpu.cluster);
+                    ctx.encoder.bind_transient(
+                        0,
+                        &BindGroupDesc::sequential(
+                            "lighting.view",
+                            view_layout,
+                            vec![BindingResource::buffer(view)],
+                        ),
+                    );
+                    ctx.encoder.bind_transient(
+                        1,
+                        &BindGroupDesc::sequential(
+                            "lighting.clusters",
+                            gpu.cluster_layout,
+                            vec![
+                                BindingResource::buffer(uniform),
+                                BindingResource::buffer(lights),
+                                BindingResource::buffer(grid_b),
+                                BindingResource::buffer(list_b),
+                                BindingResource::buffer(counter_b),
+                            ],
+                        ),
+                    );
+                    ctx.encoder.dispatch(groups, 1, 1);
+                    ctx.encoder.end_compute_pass();
+                })
+            },
+        );
+
+        // 2. Shadow maps.
+        for (name, job) in [(CASCADE_SHADOWS, cascade_job), (LOCAL_SHADOWS, local_job)] {
+            let Some((array, job)) = job else { continue };
+            graph.import_texture(name, array.texture, TextureState::Undefined);
+            graph.add_pass(
+                name,
+                InsertionPoint::VisibilityBuffer,
+                PassKind::Raster,
+                move |pass| {
+                    if let Some(t) = pass.texture(name) {
+                        pass.write_texture(t, TextureWrite::DepthTarget);
+                    }
+                    Box::new(move |ctx| job.record(ctx))
+                },
+            );
+        }
+        let cascade_view = state.cascades.filter(|_| !cascades.is_empty());
+        let local_view = state.local.filter(|_| !local.is_empty());
+
+        // 3. Linear depth.
+        graph.create_texture(LINEAR_DEPTH, GraphTextureDesc::new(w, h, Format::R32Float));
+        let timer = self.timer.clone();
+        graph.add_pass(
+            "lighting.prepare",
+            InsertionPoint::Lighting,
+            PassKind::Raster,
+            move |pass| {
+                let inputs = sampled(pass, &[GBUFFER_DEPTH]);
+                let target = target(pass, LINEAR_DEPTH);
+                Box::new(move |ctx| {
+                    let (Some(target), Some(resources)) = (target, resolve(ctx, &inputs)) else {
+                        return;
+                    };
+                    let stamps = timer.pass(ctx.pass_name());
+                    draw_fullscreen(
+                        ctx,
+                        target,
+                        gpu.prepare,
+                        view_layout,
+                        &[(1, gpu.prepare_layout, resources)],
+                        stamps,
+                    );
+                })
+            },
+        );
+
+        let denoise = ao_on || gi_screen;
+        if denoise {
+            graph.history_texture(
+                view.id,
+                DEPTH_HISTORY,
+                GraphTextureDesc::new(w, h, Format::R32Float),
+            );
+        }
+
+        // 4. GTAO.
+        if ao_on {
+            graph.create_texture(AO_RAW, GraphTextureDesc::new(w, h, Format::Rgba16Float));
+            let timer = self.timer.clone();
+            graph.add_pass(
+                "lighting.gtao",
+                InsertionPoint::Lighting,
+                PassKind::Raster,
+                move |pass| {
+                    let inputs = sampled(pass, &[LINEAR_DEPTH, GBUFFER_NORMAL]);
+                    let target = target(pass, AO_RAW);
+                    Box::new(move |ctx| {
+                        let (Some(target), Some(resources)) = (target, resolve(ctx, &inputs))
+                        else {
+                            return;
+                        };
+                        let stamps = timer.pass(ctx.pass_name());
+                        draw_fullscreen(
+                            ctx,
+                            target,
+                            gpu.gtao,
+                            view_layout,
+                            &[
+                                (1, gpu.tex2_layout, resources),
+                                (
+                                    2,
+                                    gpu.uniform_layout,
+                                    vec![BindingResource::buffer(uniform)],
+                                ),
+                            ],
+                            stamps,
+                        );
+                    })
+                },
+            );
+            self.denoiser.add_passes(
+                view,
+                graph,
+                ctx,
+                &DenoiseInputs {
+                    signal: DenoiseSignal::Ao,
+                    noisy: AO_RAW,
+                    output: AO,
+                    spatial_passes: settings.denoise_passes.min(2),
+                    min_blend: 0.2,
+                    timer: Some(&self.timer),
+                },
+            );
+        }
+
+        // 5. Screen-space GI.
+        if gi_screen {
+            let hdr_history = graph.history_texture(
+                view.id,
+                HDR_HISTORY,
+                GraphTextureDesc::new(w, h, Format::Rgba16Float),
+            );
+            graph.create_texture(GI_RAW, GraphTextureDesc::new(w, h, Format::Rgba16Float));
+            let timer = self.timer.clone();
+            graph.add_pass(
+                "lighting.ssgi",
+                InsertionPoint::Lighting,
+                PassKind::Raster,
+                move |pass| {
+                    let mut inputs = sampled(pass, &[LINEAR_DEPTH, GBUFFER_NORMAL, GBUFFER_MOTION]);
+                    inputs.push(Some(
+                        pass.read_texture(hdr_history.previous, TextureRead::Sampled),
+                    ));
+                    let target = target(pass, GI_RAW);
+                    Box::new(move |ctx| {
+                        let valid = ctx.resources.history_valid(hdr_history.previous);
+                        let flag = if valid { 1.0 } else { 0.0 };
+                        ctx.encoder.update_buffer(
+                            pass_params,
+                            0,
+                            &f32_bytes(&[flag, 0.0, 0.0, 0.0]),
+                        );
+                        let (Some(target), Some(resources)) = (target, resolve(ctx, &inputs))
+                        else {
+                            return;
+                        };
+                        let stamps = timer.pass(ctx.pass_name());
+                        draw_fullscreen(
+                            ctx,
+                            target,
+                            gpu.ssgi,
+                            view_layout,
+                            &[
+                                (1, gpu.tex4_layout, resources),
+                                (
+                                    2,
+                                    gpu.ssgi_layout,
+                                    vec![
+                                        BindingResource::buffer(uniform),
+                                        BindingResource::buffer(probes_buffer),
+                                        BindingResource::Buffer {
+                                            buffer: pass_params,
+                                            offset: 0,
+                                            size: Some(16),
+                                        },
+                                    ],
+                                ),
+                            ],
+                            stamps,
+                        );
+                    })
+                },
+            );
+            self.denoiser.add_passes(
+                view,
+                graph,
+                ctx,
+                &DenoiseInputs {
+                    signal: DenoiseSignal::DiffuseIndirect,
+                    noisy: GI_RAW,
+                    output: DIFFUSE_INDIRECT,
+                    spatial_passes: settings.denoise_passes,
+                    min_blend: 0.1,
+                    timer: Some(&self.timer),
+                },
+            );
+        }
+
+        // 6. The resolve.
+        let timer = self.timer.clone();
+        let dummy = gpu.dummy_color;
+        let cascade_view = cascade_view
+            .map(|a| a.view)
+            .unwrap_or(gpu.dummy_shadow.view);
+        let local_view = local_view.map(|a| a.view).unwrap_or(gpu.dummy_shadow.view);
+        graph.add_pass(
+            "lighting.resolve",
+            InsertionPoint::Lighting,
+            PassKind::Raster,
+            move |pass| {
+                let inputs = sampled(
+                    pass,
+                    &[
+                        GBUFFER_ALBEDO,
+                        GBUFFER_NORMAL,
+                        GBUFFER_EMISSIVE,
+                        LINEAR_DEPTH,
+                    ],
+                );
+                let ao = if ao_on { sampled(pass, &[AO])[0] } else { None };
+                let gi = if gi_screen {
+                    sampled(pass, &[DIFFUSE_INDIRECT])[0]
+                } else {
+                    None
+                };
+                for name in [CASCADE_SHADOWS, LOCAL_SHADOWS] {
+                    if let Some(t) = pass.texture(name) {
+                        pass.read_texture(t, TextureRead::Sampled);
+                    }
+                }
+                let mut buffer = |name: &str| {
+                    pass.buffer(name)
+                        .map(|b| pass.read_buffer(b, BufferRead::Storage))
+                };
+                let lights = buffer(LIGHT_BUFFER);
+                let grid_b = buffer(FROXEL_GRID);
+                let list_b = buffer(FROXEL_LIGHTS);
+                let target = pass
+                    .texture(SCENE_HDR)
+                    .map(|t| pass.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store));
+                Box::new(move |ctx| {
+                    let (Some(target), Some(mut textures)) = (target, resolve(ctx, &inputs)) else {
+                        return;
+                    };
+                    for (wanted, t) in [(ao_on, ao), (gi_screen, gi)] {
+                        let texture = if wanted {
+                            t.and_then(|t| ctx.texture(t))
+                        } else {
+                            None
+                        };
+                        textures.push(BindingResource::Texture(texture.unwrap_or(dummy)));
+                    }
+                    let (Some(lights), Some(grid_b), Some(list_b)) = (
+                        lights.and_then(|b| ctx.buffer(b)),
+                        grid_b.and_then(|b| ctx.buffer(b)),
+                        list_b.and_then(|b| ctx.buffer(b)),
+                    ) else {
+                        return;
+                    };
+                    let stamps = timer.pass(ctx.pass_name());
+                    draw_fullscreen(
+                        ctx,
+                        target,
+                        gpu.resolve,
+                        view_layout,
+                        &[
+                            (1, gpu.tex6_layout, textures),
+                            (
+                                2,
+                                gpu.data_layout,
+                                vec![
+                                    BindingResource::buffer(uniform),
+                                    BindingResource::buffer(lights),
+                                    BindingResource::buffer(grid_b),
+                                    BindingResource::buffer(list_b),
+                                    BindingResource::buffer(layers_buffer),
+                                    BindingResource::buffer(slot_buffer),
+                                    BindingResource::buffer(probes_buffer),
+                                ],
+                            ),
+                            (
+                                3,
+                                gpu.shadow_layout,
+                                vec![
+                                    BindingResource::View(cascade_view),
+                                    BindingResource::View(local_view),
+                                    BindingResource::Sampler(gpu.sampler),
+                                ],
+                            ),
+                        ],
+                        stamps,
+                    );
+                })
+            },
+        );
+
+        // 7. Histories for next frame.
+        let mut copies = Vec::new();
+        if gi_screen {
+            copies.push((
+                "lighting.hdr_history",
+                SCENE_HDR,
+                format!("{HDR_HISTORY}.current"),
+            ));
+        }
+        if denoise {
+            copies.push((
+                "lighting.depth_history",
+                LINEAR_DEPTH,
+                format!("{DEPTH_HISTORY}.current"),
+            ));
+        }
+        for (pass_name, from, to) in copies {
+            graph.add_pass(
+                pass_name,
+                InsertionPoint::Lighting,
+                PassKind::Copy,
+                move |pass| {
+                    let src = pass
+                        .texture(from)
+                        .map(|t| pass.read_texture(t, TextureRead::Copy));
+                    let dst = pass
+                        .texture(&to)
+                        .map(|t| pass.write_texture(t, TextureWrite::Copy));
+                    Box::new(move |ctx| {
+                        if let (Some(src), Some(dst)) = (
+                            src.and_then(|t| ctx.texture(t)),
+                            dst.and_then(|t| ctx.texture(t)),
+                        ) {
+                            let region = TextureRegion::full(w, h);
+                            ctx.encoder.copy_texture(src, &region, dst, &region);
+                        }
+                    })
+                },
+            );
+        }
+
+        // 8. Captures for readback.
+        if !captures.is_empty() {
+            let mut targets = Vec::new();
+            {
+                let mut s = self.shared.lock();
+                for name in &captures {
+                    let Some(desc) = graph.texture(name).and_then(|t| graph.texture_desc(t)) else {
+                        continue;
+                    };
+                    if desc.format.is_depth() {
+                        continue;
+                    }
+                    let key = (view.id, name.clone());
+                    let existing = s.captured.get(&key).copied();
+                    let texture = match existing {
+                        Some((t, d)) if d == desc => t,
+                        other => {
+                            if let Some((t, _)) = other {
+                                device.destroy_texture(t);
+                            }
+                            let t = device.create_texture(&TextureDesc::d2(
+                                format!("lighting.capture.{name}"),
+                                desc.width,
+                                desc.height,
+                                desc.format,
+                                TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
+                            ))?;
+                            s.captured.insert(key, (t, desc));
+                            t
+                        }
+                    };
+                    targets.push((name.clone(), texture, desc.width, desc.height));
+                }
+            }
+            graph.add_pass(
+                "lighting.capture",
+                InsertionPoint::PostOpaque,
+                PassKind::Copy,
+                move |pass| {
+                    pass.side_effect();
+                    let copies: Vec<_> = targets
+                        .into_iter()
+                        .map(|(name, dst, w, h)| {
+                            let src = pass
+                                .texture(&name)
+                                .map(|t| pass.read_texture(t, TextureRead::Copy));
+                            (src, dst, w, h)
+                        })
+                        .collect();
+                    Box::new(move |ctx| {
+                        for (src, dst, w, h) in copies {
+                            if let Some(src) = src.and_then(|t| ctx.texture(t)) {
+                                let region = TextureRegion::full(w, h);
+                                ctx.encoder.copy_texture(src, &region, dst, &region);
+                            }
+                        }
+                    })
+                },
+            );
+        }
+
+        // 9. Timestamps.
+        if self.timer.enabled() {
+            let timer = self.timer.clone();
+            graph.add_pass(
+                "lighting.timestamps",
+                InsertionPoint::PostOpaque,
+                PassKind::Copy,
+                move |pass| {
+                    pass.side_effect();
+                    Box::new(move |ctx| timer.resolve(ctx.encoder))
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Declares `name` as the pass's cleared colour target.
+fn target(pass: &mut mer_renderer::PassBuilder<'_>, name: &str) -> Option<GraphTexture> {
+    pass.texture(name)
+        .map(|t| pass.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store))
+}
