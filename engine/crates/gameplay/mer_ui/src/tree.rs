@@ -1,0 +1,1476 @@
+//! The retained widget tree: styles, flex and grid layout (taffy, wrapped here), signal
+//! bindings, focus and spatial navigation, screens and the draw list.
+
+use std::collections::{BTreeSet, HashMap};
+
+use taffy::prelude::{
+    AvailableSpace, Dimension, LengthPercentage, LengthPercentageAuto, NodeId, TaffyTree,
+};
+use taffy::style_helpers::{fr, length, line, span, TaffyAuto};
+
+use crate::draw::{DrawCmd, DrawList, ImageStore};
+use crate::geom::{Dir, Rect, Size};
+use crate::loc::Strings;
+use crate::reactive::ReactiveCx;
+use crate::style::{
+    Align, Display, FlexDirection, Justify, Length, States, Style, StyleSheet, StyleTarget, Track,
+    DEFAULT_THEME,
+};
+use crate::text::TextSystem;
+use crate::widgets::{
+    A11yRole, AccessibilityNode, EventResult, MeasureCx, PaintCx, PropValue, Screen, UiEvent,
+    Widget,
+};
+use crate::UiError;
+
+/// A node in a [`UiTree`]. Stale ids (of removed nodes) are ignored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct UiNodeId {
+    pub index: u32,
+    pub generation: u32,
+}
+
+/// Screen layers, drawn bottom to top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ScreenLayer {
+    /// Always drawn, never takes input or focus.
+    Hud,
+    /// Pages of a menu. Only the top one is drawn and focused.
+    Menu,
+    /// Dialogs over a menu. All are drawn; the top one traps focus.
+    Modal,
+}
+
+/// A pushed screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ScreenId(pub u32);
+
+/// How a tree is set up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiRootDesc {
+    pub width: f32,
+    pub height: f32,
+    /// UI scale: the `ui.scale` setting times the display's scale factor.
+    pub scale: f32,
+}
+
+impl Default for UiRootDesc {
+    fn default() -> Self {
+        Self {
+            width: 1280.0,
+            height: 720.0,
+            scale: 1.0,
+        }
+    }
+}
+
+/// One frame of UI input, already mapped from actions (see [`crate::UiInputBridge`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UiFrameInput {
+    /// A navigation step this frame (already repeat-limited).
+    pub navigate: Option<Dir>,
+    pub accept: bool,
+    pub back: bool,
+    /// Pointer position in pixels, when there is a pointer.
+    pub pointer: Option<(f32, f32)>,
+    /// True while the primary pointer button is held.
+    pub pointer_down: bool,
+}
+
+/// What the UI asks of the game this frame.
+#[derive(Clone, Debug, PartialEq)]
+pub enum UiAction {
+    /// A button was activated.
+    Activated,
+    /// A control's value changed.
+    Changed(PropValue),
+    /// Back closed this screen.
+    Closed,
+}
+
+/// A UI to game command, handled by game code.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiCommand {
+    pub screen: Option<ScreenId>,
+    pub node: UiNodeId,
+    /// The node's `#id`, when it has one.
+    pub id: Option<String>,
+    pub action: UiAction,
+}
+
+/// The result of [`UiTree::update`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UiFrameOutput {
+    pub commands: Vec<UiCommand>,
+    /// True when the draw list changed.
+    pub repainted: bool,
+}
+
+/// Work counters, for tests and the debugger.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UiStats {
+    pub bindings_run: u64,
+    pub layouts: u64,
+    pub nodes_styled: u64,
+    pub nodes_painted: u64,
+}
+
+type BindFn = Box<dyn Fn(&ReactiveCx) -> PropValue>;
+
+struct BindingSlot {
+    node: UiNodeId,
+    prop: &'static str,
+    f: BindFn,
+    deps: Vec<u32>,
+    alive: bool,
+}
+
+struct Node {
+    generation: u32,
+    alive: bool,
+    parent: Option<u32>,
+    children: Vec<u32>,
+    widget: Box<dyn Widget>,
+    id: Option<String>,
+    classes: Vec<String>,
+    inline: Vec<(String, String)>,
+    taffy: NodeId,
+    style: Style,
+    taffy_style: taffy::Style,
+    /// Layout position relative to the parent's border box.
+    local: Rect,
+    /// Absolute border box after scrolling.
+    rect: Rect,
+    disabled: bool,
+    nav: [Option<UiNodeId>; 4],
+    scroll: f32,
+    screen: Option<ScreenId>,
+    style_dirty: bool,
+    paint_dirty: bool,
+    paint: Vec<DrawCmd>,
+}
+
+struct ScreenEntry {
+    id: ScreenId,
+    layer: ScreenLayer,
+    node: u32,
+    focus: Option<u32>,
+}
+
+/// A retained UI: one per screen-space root (or world panel, or split-screen viewport).
+pub struct UiTree {
+    nodes: Vec<Node>,
+    free: Vec<u32>,
+    layout: TaffyTree<u32>,
+    sheet: StyleSheet,
+    text: TextSystem,
+    strings: Strings,
+    images: ImageStore,
+    desc: UiRootDesc,
+    focus: Option<u32>,
+    hover: Option<u32>,
+    pressed: Option<u32>,
+    pointer_was_down: bool,
+    screens: Vec<ScreenEntry>,
+    next_screen: u32,
+    bindings: Vec<BindingSlot>,
+    by_signal: HashMap<u32, Vec<usize>>,
+    layout_dirty: bool,
+    order_dirty: bool,
+    /// The set of drawn nodes changed (insert, remove, screens); the list is rebuilt.
+    emit_dirty: bool,
+    strings_revision: u64,
+    draw: DrawList,
+    stats: UiStats,
+    /// `ui.debug.layout`: outline every visible widget's box.
+    debug_layout: bool,
+}
+
+/// Outline colour of the layout debug view.
+const DEBUG_OUTLINE: crate::geom::Color = crate::geom::Color::rgba(1.0, 0.0, 1.0, 0.8);
+
+fn idx(dir: Dir) -> usize {
+    match dir {
+        Dir::Up => 0,
+        Dir::Down => 1,
+        Dir::Left => 2,
+        Dir::Right => 3,
+    }
+}
+
+impl UiTree {
+    /// A tree with the default theme and no fonts. Without fonts text measures at half its
+    /// size per character and draws nothing.
+    pub fn new(desc: UiRootDesc) -> Self {
+        let sheet = StyleSheet::parse(DEFAULT_THEME).unwrap_or_default();
+        let mut tree = Self {
+            nodes: Vec::new(),
+            free: Vec::new(),
+            layout: TaffyTree::new(),
+            sheet,
+            text: TextSystem::new(),
+            strings: Strings::new(),
+            images: ImageStore::new(),
+            desc,
+            focus: None,
+            hover: None,
+            pressed: None,
+            pointer_was_down: false,
+            screens: Vec::new(),
+            next_screen: 0,
+            bindings: Vec::new(),
+            by_signal: HashMap::new(),
+            layout_dirty: true,
+            order_dirty: false,
+            emit_dirty: true,
+            strings_revision: 0,
+            draw: DrawList::new(),
+            debug_layout: false,
+            stats: UiStats::default(),
+        };
+        let root = tree.alloc(None, Box::new(crate::widgets::Panel));
+        tree.nodes[root as usize].inline = vec![
+            ("width".into(), "100%".into()),
+            ("height".into(), "100%".into()),
+        ];
+        tree
+    }
+
+    pub fn root(&self) -> UiNodeId {
+        self.id_of(0)
+    }
+
+    pub fn desc(&self) -> UiRootDesc {
+        self.desc
+    }
+
+    /// Resizes the viewport or changes the scale. Everything is laid out again.
+    pub fn set_viewport(&mut self, width: f32, height: f32, scale: f32) {
+        self.desc = UiRootDesc {
+            width: width.max(0.0),
+            height: height.max(0.0),
+            scale: if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            },
+        };
+        self.restyle_all();
+    }
+
+    pub fn text_system(&mut self) -> &mut TextSystem {
+        &mut self.text
+    }
+
+    pub fn text(&self) -> &TextSystem {
+        &self.text
+    }
+
+    pub fn strings(&self) -> &Strings {
+        &self.strings
+    }
+
+    /// The string tables. Changing locale lays the tree out again on the next update.
+    pub fn strings_mut(&mut self) -> &mut Strings {
+        &mut self.strings
+    }
+
+    pub fn images(&self) -> &ImageStore {
+        &self.images
+    }
+
+    pub fn images_mut(&mut self) -> &mut ImageStore {
+        &mut self.images
+    }
+
+    /// Adds a style sheet after the default theme; its rules win ties.
+    pub fn add_style_sheet(&mut self, src: &str) -> Result<(), UiError> {
+        let sheet = StyleSheet::parse(src).map_err(|errs| {
+            UiError::Style(
+                errs.iter()
+                    .map(|e| format!("line {}: {}", e.line, e.message))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )
+        })?;
+        self.sheet.extend(sheet);
+        self.restyle_all();
+        Ok(())
+    }
+
+    pub fn stats(&self) -> UiStats {
+        self.stats
+    }
+
+    /// The draw list from the last update.
+    pub fn draw_list(&self) -> &DrawList {
+        &self.draw
+    }
+
+    // ----- building -----
+
+    /// Adds `widget` as the last child of `parent`.
+    pub fn insert(
+        &mut self,
+        parent: UiNodeId,
+        widget: impl Widget + 'static,
+    ) -> Result<UiNodeId, UiError> {
+        self.insert_boxed(parent, Box::new(widget))
+    }
+
+    pub fn insert_boxed(
+        &mut self,
+        parent: UiNodeId,
+        widget: Box<dyn Widget>,
+    ) -> Result<UiNodeId, UiError> {
+        let p = self.index(parent).ok_or(UiError::DeadNode)?;
+        if !self.nodes[p as usize].widget.is_container() {
+            return Err(UiError::NotAContainer(
+                self.nodes[p as usize].widget.type_name(),
+            ));
+        }
+        let child = self.alloc(Some(p), widget);
+        let (pt, ct) = (
+            self.nodes[p as usize].taffy,
+            self.nodes[child as usize].taffy,
+        );
+        self.layout
+            .add_child(pt, ct)
+            .map_err(|e| UiError::Layout(e.to_string()))?;
+        self.nodes[p as usize].children.push(child);
+        self.nodes[child as usize].screen = self.nodes[p as usize].screen;
+        self.layout_dirty = true;
+        self.emit_dirty = true;
+        Ok(self.id_of(child))
+    }
+
+    /// Removes a node and everything under it, with its bindings.
+    pub fn remove(&mut self, node: UiNodeId) {
+        let Some(i) = self.index(node) else {
+            return;
+        };
+        if i == 0 {
+            return;
+        }
+        if let Some(p) = self.nodes[i as usize].parent {
+            self.nodes[p as usize].children.retain(|c| *c != i);
+            let (pt, ct) = (self.nodes[p as usize].taffy, self.nodes[i as usize].taffy);
+            let _ = self.layout.remove_child(pt, ct);
+        }
+        let mut stack = vec![i];
+        while let Some(n) = stack.pop() {
+            stack.extend(self.nodes[n as usize].children.iter().copied());
+            let node = &mut self.nodes[n as usize];
+            node.alive = false;
+            node.generation = node.generation.wrapping_add(1);
+            node.children.clear();
+            node.paint.clear();
+            let _ = self.layout.remove(node.taffy);
+            for f in [&mut self.focus, &mut self.hover, &mut self.pressed] {
+                if *f == Some(n) {
+                    *f = None;
+                }
+            }
+            self.free.push(n);
+        }
+        for slot in &mut self.bindings {
+            if slot.alive && self.nodes[slot.node.index as usize].generation != slot.node.generation
+            {
+                slot.alive = false;
+            }
+        }
+        self.layout_dirty = true;
+        self.order_dirty = true;
+        self.emit_dirty = true;
+    }
+
+    /// Sets the node's `#id` for style sheets, [`UiTree::find`] and commands.
+    pub fn set_id(&mut self, node: UiNodeId, id: &str) {
+        if let Some(n) = self.node_mut(node) {
+            n.id = Some(id.to_string());
+            n.style_dirty = true;
+        }
+    }
+
+    pub fn add_class(&mut self, node: UiNodeId, class: &str) {
+        if let Some(n) = self.node_mut(node) {
+            if !n.classes.iter().any(|c| c == class) {
+                n.classes.push(class.to_string());
+                n.style_dirty = true;
+            }
+        }
+    }
+
+    pub fn remove_class(&mut self, node: UiNodeId, class: &str) {
+        if let Some(n) = self.node_mut(node) {
+            n.classes.retain(|c| c != class);
+            n.style_dirty = true;
+        }
+    }
+
+    /// An inline style property, which wins over the sheets.
+    pub fn set_style(&mut self, node: UiNodeId, property: &str, value: &str) {
+        if let Some(n) = self.node_mut(node) {
+            n.inline.retain(|(k, _)| k != property);
+            n.inline.push((property.to_string(), value.to_string()));
+            n.style_dirty = true;
+        }
+    }
+
+    /// Disabled widgets are drawn with `:disabled` and skipped by navigation and pointer.
+    pub fn set_disabled(&mut self, node: UiNodeId, disabled: bool) {
+        if let Some(n) = self.node_mut(node) {
+            n.disabled = disabled;
+            n.style_dirty = true;
+        }
+    }
+
+    /// An explicit navigation target, which wins over spatial navigation.
+    pub fn set_nav(&mut self, node: UiNodeId, dir: Dir, target: UiNodeId) {
+        if let Some(n) = self.node_mut(node) {
+            n.nav[idx(dir)] = Some(target);
+        }
+    }
+
+    /// Sets a widget property directly.
+    pub fn set_prop(&mut self, node: UiNodeId, prop: &str, value: PropValue) {
+        if let Some(i) = self.index(node) {
+            self.apply_prop(i, prop, value);
+        }
+    }
+
+    // ----- reading -----
+
+    pub fn is_alive(&self, node: UiNodeId) -> bool {
+        self.index(node).is_some()
+    }
+
+    pub fn widget(&self, node: UiNodeId) -> Option<&dyn Widget> {
+        self.node(node).map(|n| n.widget.as_ref())
+    }
+
+    /// The widget as its concrete type.
+    pub fn widget_as<W: Widget>(&self, node: UiNodeId) -> Option<&W> {
+        self.node(node)?.widget.as_any().downcast_ref::<W>()
+    }
+
+    /// The border box from the last layout, in pixels.
+    pub fn layout_rect(&self, node: UiNodeId) -> Option<Rect> {
+        self.node(node).map(|n| n.rect)
+    }
+
+    /// The resolved style.
+    pub fn style(&self, node: UiNodeId) -> Option<&Style> {
+        self.node(node).map(|n| &n.style)
+    }
+
+    pub fn children(&self, node: UiNodeId) -> Vec<UiNodeId> {
+        self.node(node)
+            .map(|n| n.children.iter().map(|c| self.id_of(*c)).collect())
+            .unwrap_or_default()
+    }
+
+    /// The label or text in the current locale.
+    pub fn label(&self, node: UiNodeId) -> Option<String> {
+        let n = self.node(node)?;
+        n.widget.label().map(|t| t.resolve(&self.strings))
+    }
+
+    /// Nodes matching a simple selector: `#id`, `.class`, or a type name, with an optional
+    /// `:focus` or `:disabled`.
+    pub fn find(&self, selector: &str) -> Vec<UiNodeId> {
+        let (base, state) = match selector.split_once(':') {
+            Some((b, s)) => (b, Some(s)),
+            None => (selector, None),
+        };
+        let mut out = Vec::new();
+        for (i, n) in self.nodes.iter().enumerate() {
+            if !n.alive {
+                continue;
+            }
+            let hit = if let Some(id) = base.strip_prefix('#') {
+                n.id.as_deref() == Some(id)
+            } else if let Some(class) = base.strip_prefix('.') {
+                n.classes.iter().any(|c| c == class)
+            } else {
+                base.is_empty() || n.widget.type_name() == base
+            };
+            let state_ok = match state {
+                None => true,
+                Some("focus") => self.focus == Some(i as u32),
+                Some("disabled") => n.disabled,
+                Some(_) => false,
+            };
+            if hit && state_ok {
+                out.push(self.id_of(i as u32));
+            }
+        }
+        out
+    }
+
+    // ----- bindings -----
+
+    /// Binds a widget property to signals: `f` runs now and again whenever a signal it read
+    /// changes. Only the bound node is touched.
+    pub fn bind(
+        &mut self,
+        cx: &ReactiveCx,
+        node: UiNodeId,
+        prop: &'static str,
+        f: impl Fn(&ReactiveCx) -> PropValue + 'static,
+    ) -> Result<(), UiError> {
+        let i = self.index(node).ok_or(UiError::DeadNode)?;
+        let (value, deps) = cx.track(|cx| f(cx));
+        self.apply_prop(i, prop, value);
+        let slot = self.bindings.len();
+        for d in &deps {
+            self.by_signal.entry(*d).or_default().push(slot);
+        }
+        self.bindings.push(BindingSlot {
+            node,
+            prop,
+            f: Box::new(f),
+            deps,
+            alive: true,
+        });
+        Ok(())
+    }
+
+    fn run_bindings(&mut self, cx: &mut ReactiveCx) {
+        cx.run_effects();
+        let changed = cx.take_changed();
+        if changed.is_empty() {
+            return;
+        }
+        let mut due = BTreeSet::new();
+        for id in changed {
+            if let Some(list) = self.by_signal.get(&id) {
+                due.extend(list.iter().copied());
+            }
+        }
+        for slot in due {
+            if !self.bindings[slot].alive {
+                continue;
+            }
+            let Some(i) = self.index(self.bindings[slot].node) else {
+                self.bindings[slot].alive = false;
+                continue;
+            };
+            let (value, deps) = cx.track(|cx| (self.bindings[slot].f)(cx));
+            self.stats.bindings_run += 1;
+            for d in &deps {
+                if !self.bindings[slot].deps.contains(d) {
+                    self.by_signal.entry(*d).or_default().push(slot);
+                }
+            }
+            self.bindings[slot].deps = deps;
+            let prop = self.bindings[slot].prop;
+            self.apply_prop(i, prop, value);
+        }
+    }
+
+    fn apply_prop(&mut self, i: u32, prop: &str, value: PropValue) {
+        let node = &mut self.nodes[i as usize];
+        let relayout = node.widget.set_prop(prop, value);
+        node.paint_dirty = true;
+        if relayout {
+            let t = node.taffy;
+            let _ = self.layout.mark_dirty(t);
+            self.layout_dirty = true;
+        }
+    }
+
+    // ----- screens -----
+
+    /// Pushes a screen and returns it with its root node, to fill with widgets.
+    pub fn push_screen(&mut self, layer: ScreenLayer) -> (ScreenId, UiNodeId) {
+        let id = ScreenId(self.next_screen);
+        self.next_screen += 1;
+        if let Some(top) = self.focus_screen_index() {
+            self.screens[top].focus = self.focus;
+        }
+        let root = self
+            .insert(self.root(), Screen)
+            .expect("the root is a live container");
+        let i = root.index;
+        self.nodes[i as usize].screen = Some(id);
+        self.screens.push(ScreenEntry {
+            id,
+            layer,
+            node: i,
+            focus: None,
+        });
+        if layer != ScreenLayer::Hud {
+            self.focus = None;
+            self.restyle_all();
+        }
+        self.order_dirty = true;
+        (id, root)
+    }
+
+    /// Removes a screen. Focus returns to where it was on the screen below.
+    pub fn pop_screen(&mut self, id: ScreenId) -> bool {
+        let Some(pos) = self.screens.iter().position(|s| s.id == id) else {
+            return false;
+        };
+        let entry = self.screens.remove(pos);
+        let node = self.id_of(entry.node);
+        self.remove(node);
+        if entry.layer != ScreenLayer::Hud {
+            self.focus = self
+                .focus_screen_index()
+                .and_then(|s| self.screens[s].focus)
+                .filter(|f| self.nodes[*f as usize].alive);
+            self.restyle_all();
+        }
+        true
+    }
+
+    /// Back: closes the top menu or modal screen. Returns it.
+    pub fn back(&mut self) -> Option<ScreenId> {
+        let top = self.focus_screen_index()?;
+        let id = self.screens[top].id;
+        self.pop_screen(id);
+        Some(id)
+    }
+
+    /// The top screen of a layer.
+    pub fn top_screen(&self, layer: ScreenLayer) -> Option<ScreenId> {
+        self.screens
+            .iter()
+            .rev()
+            .find(|s| s.layer == layer)
+            .map(|s| s.id)
+    }
+
+    /// The root node of a screen.
+    pub fn screen_root(&self, id: ScreenId) -> Option<UiNodeId> {
+        self.screens
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| self.id_of(s.node))
+    }
+
+    /// True while a menu or modal screen is open (the game pushes the menu input context).
+    pub fn wants_input(&self) -> bool {
+        self.focus_screen_index().is_some()
+    }
+
+    fn focus_screen_index(&self) -> Option<usize> {
+        let modal = self
+            .screens
+            .iter()
+            .rposition(|s| s.layer == ScreenLayer::Modal);
+        modal.or_else(|| {
+            self.screens
+                .iter()
+                .rposition(|s| s.layer == ScreenLayer::Menu)
+        })
+    }
+
+    /// Screens drawn this frame, bottom to top.
+    fn visible_screens(&self) -> Vec<u32> {
+        let top_menu = self
+            .screens
+            .iter()
+            .rposition(|s| s.layer == ScreenLayer::Menu);
+        let mut list: Vec<(ScreenLayer, usize, u32)> = self
+            .screens
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| s.layer != ScreenLayer::Menu || Some(*i) == top_menu)
+            .map(|(i, s)| (s.layer, i, s.node))
+            .collect();
+        list.sort();
+        list.into_iter().map(|(_, _, n)| n).collect()
+    }
+
+    // ----- focus -----
+
+    pub fn focused(&self) -> Option<UiNodeId> {
+        self.focus.map(|f| self.id_of(f))
+    }
+
+    /// Focuses a node in the focus scope.
+    pub fn focus(&mut self, node: UiNodeId) -> bool {
+        let Some(i) = self.index(node) else {
+            return false;
+        };
+        if !self.candidates().contains(&i) {
+            return false;
+        }
+        self.set_focus(Some(i));
+        true
+    }
+
+    fn set_focus(&mut self, next: Option<u32>) {
+        if self.focus == next {
+            return;
+        }
+        for n in [self.focus, next].into_iter().flatten() {
+            self.nodes[n as usize].style_dirty = true;
+        }
+        self.focus = next;
+        if let Some(n) = next {
+            self.scroll_into_view(n);
+        }
+    }
+
+    /// Focusable, enabled, displayed nodes in the focus scope, in tree order.
+    fn candidates(&self) -> Vec<u32> {
+        let Some(s) = self.focus_screen_index() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut stack = vec![self.screens[s].node];
+        while let Some(n) = stack.pop() {
+            let node = &self.nodes[n as usize];
+            if node.style.display == Display::None {
+                continue;
+            }
+            if node.widget.focusable() && !node.disabled {
+                out.push(n);
+            }
+            stack.extend(node.children.iter().rev().copied());
+        }
+        out
+    }
+
+    /// Moves focus in tree order (keyboard tab order). `delta` is -1 or 1.
+    pub fn move_focus(&mut self, delta: i32) -> Option<UiNodeId> {
+        let list = self.candidates();
+        if list.is_empty() {
+            self.set_focus(None);
+            return None;
+        }
+        let pos = self.focus.and_then(|f| list.iter().position(|c| *c == f));
+        let next = match pos {
+            Some(p) => (p as i32 + delta).rem_euclid(list.len() as i32) as usize,
+            None if delta < 0 => list.len() - 1,
+            None => 0,
+        };
+        self.set_focus(Some(list[next]));
+        self.focused()
+    }
+
+    /// Moves focus spatially: the nearest candidate in `dir`, scored
+    /// `along + 2 * across - overlap`. Explicit overrides win. Returns the new focus.
+    pub fn navigate(&mut self, dir: Dir) -> Option<UiNodeId> {
+        let list = self.candidates();
+        let Some(cur) = self.focus.filter(|f| list.contains(f)) else {
+            let first = list.first().copied();
+            self.set_focus(first);
+            return self.focused();
+        };
+        if let Some(target) = self.nodes[cur as usize].nav[idx(dir)] {
+            if let Some(t) = self.index(target).filter(|t| list.contains(t)) {
+                self.set_focus(Some(t));
+                return self.focused();
+            }
+        }
+        let from = self.nodes[cur as usize].rect;
+        let mut best: Option<(f32, u32)> = None;
+        for &c in &list {
+            if c == cur {
+                continue;
+            }
+            let Some(score) = nav_score(from, self.nodes[c as usize].rect, dir) else {
+                continue;
+            };
+            if best.is_none_or(|(s, _)| score < s) {
+                best = Some((score, c));
+            }
+        }
+        if let Some((_, c)) = best {
+            self.set_focus(Some(c));
+        }
+        self.focused()
+    }
+
+    /// Sends Accept to the focused widget, as the controller's accept button does.
+    pub fn activate_focused(&mut self) -> Option<UiCommand> {
+        let f = self.focus?;
+        self.send(f, UiEvent::Activate)
+    }
+
+    /// Clicks at a point: focuses and activates the front-most enabled widget there.
+    pub fn click(&mut self, x: f32, y: f32) -> Option<UiCommand> {
+        let hit = self.hit(x, y)?;
+        self.set_focus(Some(hit));
+        self.send(hit, UiEvent::Activate)
+    }
+
+    fn send(&mut self, i: u32, ev: UiEvent) -> Option<UiCommand> {
+        let content = self.content_rect(i);
+        let scale = self.desc.scale;
+        let node = &mut self.nodes[i as usize];
+        if node.disabled {
+            return None;
+        }
+        let action = match node.widget.event(&ev, content, scale) {
+            EventResult::Ignored | EventResult::Handled => return None,
+            EventResult::Activated => UiAction::Activated,
+            EventResult::Changed(v) => UiAction::Changed(v),
+        };
+        node.paint_dirty = true;
+        node.style_dirty = true;
+        Some(UiCommand {
+            screen: node.screen,
+            node: self.id_of(i),
+            id: self.nodes[i as usize].id.clone(),
+            action,
+        })
+    }
+
+    fn content_rect(&self, i: u32) -> Rect {
+        let n = &self.nodes[i as usize];
+        let s = self.desc.scale;
+        let p = n.style.padding;
+        let b = n.style.border_width * s;
+        Rect::new(
+            n.rect.x + p.left * s + b,
+            n.rect.y + p.top * s + b,
+            (n.rect.w - (p.left + p.right) * s - 2.0 * b).max(0.0),
+            (n.rect.h - (p.top + p.bottom) * s - 2.0 * b).max(0.0),
+        )
+    }
+
+    /// The front-most enabled focusable widget under a point.
+    fn hit(&self, x: f32, y: f32) -> Option<u32> {
+        self.candidates()
+            .into_iter()
+            .rev()
+            .find(|c| self.nodes[*c as usize].rect.contains(x, y))
+    }
+
+    fn scroll_into_view(&mut self, n: u32) {
+        let mut child = n;
+        let mut cur = self.nodes[n as usize].parent;
+        while let Some(p) = cur {
+            if self.nodes[p as usize].widget.type_name() == "List" {
+                let list = self.nodes[p as usize].rect;
+                let item = self.nodes[child as usize].rect;
+                let mut scroll = self.nodes[p as usize].scroll;
+                if item.y < list.y {
+                    scroll -= list.y - item.y;
+                } else if item.bottom() > list.bottom() {
+                    scroll += item.bottom() - list.bottom();
+                }
+                if scroll != self.nodes[p as usize].scroll {
+                    self.nodes[p as usize].scroll = scroll.max(0.0);
+                    self.order_dirty = true;
+                }
+            }
+            child = p;
+            cur = self.nodes[p as usize].parent;
+        }
+    }
+
+    // ----- the frame -----
+
+    /// Runs one UI frame: bindings, input, style, layout and paint.
+    pub fn update(&mut self, cx: &mut ReactiveCx, input: &UiFrameInput) -> UiFrameOutput {
+        let mut out = UiFrameOutput::default();
+        self.run_bindings(cx);
+        if self.strings.revision() != self.strings_revision {
+            self.strings_revision = self.strings.revision();
+            self.restyle_all();
+        }
+        // Layout first so input sees this frame's rects.
+        self.restyle();
+        self.relayout();
+        self.handle_input(input, &mut out.commands);
+        self.restyle();
+        self.relayout();
+        out.repainted = self.repaint();
+        out
+    }
+
+    fn handle_input(&mut self, input: &UiFrameInput, commands: &mut Vec<UiCommand>) {
+        if input.back {
+            if let Some(top) = self.focus_screen_index() {
+                let entry_node = self.screens[top].node;
+                let screen = self.screens[top].id;
+                commands.push(UiCommand {
+                    screen: Some(screen),
+                    node: self.id_of(entry_node),
+                    id: None,
+                    action: UiAction::Closed,
+                });
+                self.back();
+            }
+            return;
+        }
+        if let Some(dir) = input.navigate {
+            let adjust = match dir {
+                Dir::Left => Some(-1),
+                Dir::Right => Some(1),
+                _ => None,
+            };
+            let consumed = match (adjust, self.focus) {
+                (Some(d), Some(f)) => {
+                    let before = commands.len();
+                    if let Some(cmd) = self.send(f, UiEvent::Adjust(d)) {
+                        commands.push(cmd);
+                    }
+                    commands.len() > before
+                        || matches!(
+                            self.nodes[f as usize].widget.role(),
+                            A11yRole::Slider | A11yRole::ComboBox
+                        )
+                }
+                _ => false,
+            };
+            if !consumed {
+                self.navigate(dir);
+            }
+        }
+        if input.accept {
+            if self.focus.is_none() {
+                self.navigate(Dir::Down);
+            } else if let Some(cmd) = self.activate_focused() {
+                commands.push(cmd);
+            }
+        }
+        // Pointer: hover, press, drag (sliders), release to activate.
+        let hover = input.pointer.and_then(|(x, y)| self.hit(x, y));
+        if hover != self.hover {
+            for n in [self.hover, hover].into_iter().flatten() {
+                self.nodes[n as usize].style_dirty = true;
+            }
+            self.hover = hover;
+        }
+        let down = input.pointer_down;
+        if let Some((x, y)) = input.pointer {
+            if down && !self.pointer_was_down {
+                self.pressed = hover;
+                if let Some(h) = hover {
+                    self.nodes[h as usize].style_dirty = true;
+                    self.set_focus(Some(h));
+                }
+            }
+            if down {
+                if let Some(p) = self.pressed {
+                    if let Some(cmd) = self.send(p, UiEvent::Pointer { x, y }) {
+                        commands.push(cmd);
+                    }
+                }
+            }
+            if !down && self.pointer_was_down {
+                if let Some(p) = self.pressed.take() {
+                    self.nodes[p as usize].style_dirty = true;
+                    if hover == Some(p) {
+                        if let Some(cmd) = self.send(p, UiEvent::Activate) {
+                            commands.push(cmd);
+                        }
+                    }
+                }
+            }
+        } else if let Some(p) = self.pressed.take() {
+            self.nodes[p as usize].style_dirty = true;
+        }
+        self.pointer_was_down = down;
+    }
+
+    fn restyle_all(&mut self) {
+        for n in &mut self.nodes {
+            if n.alive {
+                n.style_dirty = true;
+            }
+        }
+        self.layout_dirty = true;
+    }
+
+    fn restyle(&mut self) {
+        let scale = self.desc.scale;
+        for i in 0..self.nodes.len() {
+            if !self.nodes[i].alive || !self.nodes[i].style_dirty {
+                continue;
+            }
+            let n = &self.nodes[i];
+            let states = States {
+                focus: self.focus == Some(i as u32),
+                hover: self.hover == Some(i as u32),
+                pressed: self.pressed == Some(i as u32),
+                disabled: n.disabled,
+                checked: n.widget.checked().unwrap_or(false),
+            };
+            let target = StyleTarget {
+                type_name: n.widget.type_name(),
+                id: n.id.as_deref(),
+                classes: &n.classes,
+                states,
+            };
+            let style = self.sheet.resolve(&target, &n.inline);
+            let mut ts = to_taffy(&style, scale);
+            if i == 0 {
+                ts.size = taffy::Size {
+                    width: Dimension::length(self.desc.width),
+                    height: Dimension::length(self.desc.height),
+                };
+            }
+            self.stats.nodes_styled += 1;
+            let node = &mut self.nodes[i];
+            node.style_dirty = false;
+            if node.style != style {
+                node.style = style;
+                node.paint_dirty = true;
+            }
+            if node.taffy_style != ts {
+                let _ = self.layout.set_style(node.taffy, ts.clone());
+                node.taffy_style = ts;
+                self.layout_dirty = true;
+            }
+        }
+    }
+
+    fn relayout(&mut self) {
+        if self.layout_dirty {
+            self.layout_dirty = false;
+            self.stats.layouts += 1;
+            let root = self.nodes[0].taffy;
+            let avail = taffy::Size {
+                width: AvailableSpace::Definite(self.desc.width),
+                height: AvailableSpace::Definite(self.desc.height),
+            };
+            let scale = self.desc.scale;
+            let Self {
+                layout,
+                nodes,
+                text,
+                strings,
+                ..
+            } = self;
+            let result =
+                layout.compute_layout_with_measure(root, avail, |inputs, _, ctx, style| {
+                    let index = ctx.map(|c| *c);
+                    taffy::compute_leaf_layout(
+                        inputs,
+                        style,
+                        |_, _| 0.0,
+                        |known, avail| {
+                            let Some(node) = index.and_then(|i| nodes.get(i as usize)) else {
+                                return taffy::Size::ZERO;
+                            };
+                            if node.widget.is_container() {
+                                return taffy::Size::ZERO;
+                            }
+                            let max_w = known.width.or(match avail.width {
+                                AvailableSpace::Definite(w) => Some(w),
+                                _ => None,
+                            });
+                            let mut mcx = MeasureCx {
+                                text,
+                                strings,
+                                style: &node.style,
+                                scale,
+                            };
+                            let s: Size = node.widget.measure(&mut mcx, max_w);
+                            taffy::Size {
+                                width: known.width.unwrap_or(s.w),
+                                height: known.height.unwrap_or(s.h),
+                            }
+                        },
+                    )
+                });
+            if result.is_err() {
+                return;
+            }
+            for i in 0..self.nodes.len() {
+                if !self.nodes[i].alive {
+                    continue;
+                }
+                if let Ok(l) = self.layout.layout(self.nodes[i].taffy) {
+                    let local = Rect::new(l.location.x, l.location.y, l.size.width, l.size.height);
+                    if local != self.nodes[i].local {
+                        self.nodes[i].local = local;
+                    }
+                }
+            }
+            self.order_dirty = true;
+        }
+        if self.order_dirty {
+            self.order_dirty = false;
+            self.place(0, 0.0, 0.0);
+        }
+    }
+
+    /// Absolute rects from local ones, with list scrolling. Moved nodes repaint.
+    fn place(&mut self, i: u32, ox: f32, oy: f32) {
+        let local = self.nodes[i as usize].local;
+        let rect = local.translate(ox, oy);
+        if rect != self.nodes[i as usize].rect {
+            self.nodes[i as usize].rect = rect;
+            self.nodes[i as usize].paint_dirty = true;
+        }
+        let scroll = self.nodes[i as usize].scroll;
+        let children = self.nodes[i as usize].children.clone();
+        for c in children {
+            self.place(c, rect.x, rect.y - scroll);
+        }
+    }
+
+    fn repaint(&mut self) -> bool {
+        let generation = self.text.atlas().generation();
+        let mut any = self.paint_nodes();
+        if self.text.atlas().generation() != generation {
+            // The atlas was cleared while painting; earlier glyph UVs are stale.
+            for n in &mut self.nodes {
+                n.paint_dirty = n.alive;
+            }
+            self.paint_nodes();
+            any = true;
+        }
+        if !any && !self.emit_dirty && self.draw.atlas_generation == self.text.atlas().generation()
+        {
+            return false;
+        }
+        self.emit_dirty = false;
+        self.draw.clear();
+        self.draw.atlas_generation = self.text.atlas().generation();
+        for s in self.visible_screens() {
+            self.emit(s);
+        }
+        if self.debug_layout {
+            for s in self.visible_screens() {
+                self.emit_outlines(s);
+            }
+        }
+        true
+    }
+
+    /// Turns the layout debug view (`ui.debug.layout`) on or off.
+    pub fn set_debug_layout(&mut self, on: bool) {
+        if self.debug_layout != on {
+            self.debug_layout = on;
+            self.emit_dirty = true;
+        }
+    }
+
+    pub fn debug_layout(&self) -> bool {
+        self.debug_layout
+    }
+
+    fn emit_outlines(&mut self, i: u32) {
+        let node = &self.nodes[i as usize];
+        if node.style.display == Display::None {
+            return;
+        }
+        let rect = node.rect;
+        let children = node.children.clone();
+        self.draw.push(DrawCmd::RoundedRect {
+            rect,
+            radius: 0.0,
+            color: crate::geom::Color::TRANSPARENT,
+            border_width: 1.0,
+            border_color: DEBUG_OUTLINE,
+        });
+        for c in children {
+            self.emit_outlines(c);
+        }
+    }
+
+    fn paint_nodes(&mut self) -> bool {
+        let scale = self.desc.scale;
+        let mut any = false;
+        for i in 0..self.nodes.len() {
+            if !self.nodes[i].alive || !self.nodes[i].paint_dirty {
+                continue;
+            }
+            any = true;
+            self.stats.nodes_painted += 1;
+            let content = self.content_rect(i as u32);
+            let states = States {
+                focus: self.focus == Some(i as u32),
+                hover: self.hover == Some(i as u32),
+                pressed: self.pressed == Some(i as u32),
+                disabled: self.nodes[i].disabled,
+                checked: false,
+            };
+            let mut list = DrawList::new();
+            let node = &self.nodes[i];
+            let mut pcx = PaintCx {
+                list: &mut list,
+                text: &mut self.text,
+                strings: &self.strings,
+                style: &node.style,
+                states,
+                rect: node.rect,
+                content,
+                scale,
+            };
+            node.widget.paint(&mut pcx);
+            self.nodes[i].paint = list.cmds;
+            self.nodes[i].paint_dirty = false;
+        }
+        any
+    }
+
+    fn emit(&mut self, i: u32) {
+        let node = &self.nodes[i as usize];
+        if node.style.display == Display::None {
+            return;
+        }
+        self.draw.cmds.extend(node.paint.iter().cloned());
+        let clip = node.style.clip || node.widget.type_name() == "List";
+        if clip {
+            self.draw.push(DrawCmd::PushClip(node.rect));
+        }
+        let children = node.children.clone();
+        for c in children {
+            self.emit(c);
+        }
+        if clip {
+            self.draw.push(DrawCmd::PopClip);
+        }
+    }
+
+    /// The accessibility tree of the visible screens, in paint order.
+    pub fn accessibility(&self) -> Vec<AccessibilityNode> {
+        let mut out = Vec::new();
+        for s in self.visible_screens() {
+            let mut stack = vec![s];
+            while let Some(i) = stack.pop() {
+                let n = &self.nodes[i as usize];
+                if n.style.display == Display::None {
+                    continue;
+                }
+                let label = n.widget.label();
+                out.push(AccessibilityNode {
+                    role: n.widget.role(),
+                    name: label.and_then(|l| l.loc_key()),
+                    label: label.map(|l| l.resolve(&self.strings)).unwrap_or_default(),
+                    value: n.widget.value(),
+                    focused: self.focus == Some(i),
+                    disabled: n.disabled,
+                    checked: n.widget.checked(),
+                    bounds: n.rect,
+                });
+                stack.extend(n.children.iter().rev().copied());
+            }
+        }
+        out
+    }
+
+    // ----- arena -----
+
+    fn alloc(&mut self, parent: Option<u32>, widget: Box<dyn Widget>) -> u32 {
+        let style = Style::default();
+        let ts = to_taffy(&style, self.desc.scale);
+        let index = self.free.pop().unwrap_or(self.nodes.len() as u32);
+        let taffy = self
+            .layout
+            .new_leaf_with_context(ts.clone(), index)
+            .unwrap_or_else(|_| NodeId::from(u64::MAX));
+        let node = Node {
+            generation: 1,
+            alive: true,
+            parent,
+            children: Vec::new(),
+            widget,
+            id: None,
+            classes: Vec::new(),
+            inline: Vec::new(),
+            taffy,
+            style,
+            taffy_style: ts,
+            local: Rect::ZERO,
+            rect: Rect::ZERO,
+            disabled: false,
+            nav: [None; 4],
+            scroll: 0.0,
+            screen: None,
+            style_dirty: true,
+            paint_dirty: true,
+            paint: Vec::new(),
+        };
+        if (index as usize) < self.nodes.len() {
+            let generation = self.nodes[index as usize].generation;
+            self.nodes[index as usize] = Node { generation, ..node };
+        } else {
+            self.nodes.push(node);
+        }
+        index
+    }
+
+    fn id_of(&self, index: u32) -> UiNodeId {
+        UiNodeId {
+            index,
+            generation: self.nodes[index as usize].generation,
+        }
+    }
+
+    fn index(&self, id: UiNodeId) -> Option<u32> {
+        let n = self.nodes.get(id.index as usize)?;
+        (n.alive && n.generation == id.generation).then_some(id.index)
+    }
+
+    fn node(&self, id: UiNodeId) -> Option<&Node> {
+        self.index(id).map(|i| &self.nodes[i as usize])
+    }
+
+    fn node_mut(&mut self, id: UiNodeId) -> Option<&mut Node> {
+        let i = self.index(id)?;
+        Some(&mut self.nodes[i as usize])
+    }
+}
+
+/// The spatial navigation score of moving from `from` to `to` in `dir`, or `None` when `to`
+/// is not in that direction. Lower is better.
+pub fn nav_score(from: Rect, to: Rect, dir: Dir) -> Option<f32> {
+    let (fc, tc) = (from.center(), to.center());
+    let (along, across, overlap) = match dir {
+        Dir::Right | Dir::Left => {
+            let ahead = if dir == Dir::Right {
+                tc.0 > fc.0 + 0.5
+            } else {
+                tc.0 < fc.0 - 0.5
+            };
+            if !ahead {
+                return None;
+            }
+            let along = if dir == Dir::Right {
+                (to.x - from.right()).max(0.0)
+            } else {
+                (from.x - to.right()).max(0.0)
+            };
+            let overlap = (from.bottom().min(to.bottom()) - from.y.max(to.y)).max(0.0);
+            (along, (tc.1 - fc.1).abs(), overlap)
+        }
+        Dir::Down | Dir::Up => {
+            let ahead = if dir == Dir::Down {
+                tc.1 > fc.1 + 0.5
+            } else {
+                tc.1 < fc.1 - 0.5
+            };
+            if !ahead {
+                return None;
+            }
+            let along = if dir == Dir::Down {
+                (to.y - from.bottom()).max(0.0)
+            } else {
+                (from.y - to.bottom()).max(0.0)
+            };
+            let overlap = (from.right().min(to.right()) - from.x.max(to.x)).max(0.0);
+            (along, (tc.0 - fc.0).abs(), overlap)
+        }
+    };
+    Some(along + 2.0 * across - overlap)
+}
+
+/// Our style to taffy's, in pixels at `scale`.
+fn to_taffy(s: &Style, scale: f32) -> taffy::Style {
+    use taffy::style::{AlignContent, AlignItems, FlexWrap, GridPlacement, Position};
+    let dim = |l: Length| match l {
+        Length::Auto => Dimension::auto(),
+        Length::Px(v) => Dimension::length(v * scale),
+        Length::Percent(p) => Dimension::percent(p),
+    };
+    let lpa = |l: Length| match l {
+        Length::Auto => LengthPercentageAuto::auto(),
+        Length::Px(v) => LengthPercentageAuto::length(v * scale),
+        Length::Percent(p) => LengthPercentageAuto::percent(p),
+    };
+    let px = |v: f32| LengthPercentage::length(v * scale);
+    let pxa = |v: f32| LengthPercentageAuto::length(v * scale);
+    let track = |t: &Track| match t {
+        Track::Px(v) => length(v * scale),
+        Track::Fr(f) => fr(*f),
+        Track::Auto => taffy::GridTemplateComponent::AUTO,
+    };
+    let place = |p: Option<(i16, u16)>| match p {
+        None => taffy::Line {
+            start: GridPlacement::AUTO,
+            end: GridPlacement::AUTO,
+        },
+        Some((start, n)) => taffy::Line {
+            start: if start == 0 {
+                GridPlacement::AUTO
+            } else {
+                line(start)
+            },
+            end: span(n.max(1)),
+        },
+    };
+    taffy::Style {
+        display: match s.display {
+            Display::Flex => taffy::Display::Flex,
+            Display::Grid => taffy::Display::Grid,
+            Display::None => taffy::Display::None,
+        },
+        position: if s.absolute {
+            Position::Absolute
+        } else {
+            Position::Relative
+        },
+        inset: taffy::Rect {
+            left: lpa(s.left),
+            right: lpa(s.right),
+            top: lpa(s.top),
+            bottom: lpa(s.bottom),
+        },
+        size: taffy::Size {
+            width: dim(s.width),
+            height: dim(s.height),
+        },
+        min_size: taffy::Size {
+            width: lpa(s.min_width),
+            height: lpa(s.min_height),
+        },
+        max_size: taffy::Size {
+            width: lpa(s.max_width),
+            height: lpa(s.max_height),
+        },
+        margin: taffy::Rect {
+            left: pxa(s.margin.left),
+            right: pxa(s.margin.right),
+            top: pxa(s.margin.top),
+            bottom: pxa(s.margin.bottom),
+        },
+        padding: taffy::Rect {
+            left: px(s.padding.left),
+            right: px(s.padding.right),
+            top: px(s.padding.top),
+            bottom: px(s.padding.bottom),
+        },
+        border: taffy::Rect {
+            left: px(s.border_width),
+            right: px(s.border_width),
+            top: px(s.border_width),
+            bottom: px(s.border_width),
+        },
+        flex_direction: match s.direction {
+            FlexDirection::Row => taffy::FlexDirection::Row,
+            FlexDirection::Column => taffy::FlexDirection::Column,
+        },
+        flex_wrap: if s.wrap {
+            FlexWrap::Wrap
+        } else {
+            FlexWrap::NoWrap
+        },
+        justify_content: match s.justify {
+            Justify::Start => AlignContent::START,
+            Justify::Center => AlignContent::CENTER,
+            Justify::End => AlignContent::END,
+            Justify::SpaceBetween => AlignContent::SPACE_BETWEEN,
+            Justify::SpaceAround => AlignContent::SPACE_AROUND,
+        },
+        align_items: match s.align_items {
+            Align::Start => AlignItems::START,
+            Align::Center => AlignItems::CENTER,
+            Align::End => AlignItems::END,
+            Align::Stretch => AlignItems::STRETCH,
+        },
+        gap: taffy::Size {
+            width: px(s.gap),
+            height: px(s.gap),
+        },
+        flex_grow: s.grow,
+        flex_shrink: s.shrink,
+        grid_template_columns: s.columns.iter().map(track).collect(),
+        grid_template_rows: s.rows.iter().map(track).collect(),
+        grid_column: place(s.column),
+        grid_row: place(s.row),
+        ..taffy::Style::default()
+    }
+}

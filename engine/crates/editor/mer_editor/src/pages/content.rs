@@ -51,8 +51,8 @@ impl Shelf {
 
     pub fn of(format: AssetFormat) -> Shelf {
         match format {
-            AssetFormat::Gltf => Shelf::Meshes,
-            AssetFormat::Png => Shelf::Images,
+            AssetFormat::Gltf | AssetFormat::Glb | AssetFormat::Fbx => Shelf::Meshes,
+            AssetFormat::Png | AssetFormat::Exr => Shelf::Images,
             AssetFormat::Wav => Shelf::Audio,
             AssetFormat::Ron => Shelf::Data,
             AssetFormat::Quest | AssetFormat::Dialogue | AssetFormat::Sequence => Shelf::Story,
@@ -859,12 +859,14 @@ fn cards(ui: &mut Ui, studio: &mut Studio, p: &theme::Palette) {
         return;
     };
     let root = studio.project.root.clone();
+    let project = &studio.project;
     grid(
         ui,
         &mut studio.content,
         &view,
-        &studio.project.assets,
+        &project.assets,
         &root,
+        &|path| crate::collab::badges(p, &project.source_state(path)),
         p,
     );
     studio.content.view = Some(view);
@@ -876,6 +878,7 @@ fn grid(
     view: &View,
     assets: &[Asset],
     root: &std::path::Path,
+    badges: &dyn Fn(&str) -> Vec<(String, Color32)>,
     p: &theme::Palette,
 ) {
     let searching = !view.key.filter.is_empty();
@@ -941,6 +944,19 @@ fn grid(
                         searching,
                         p,
                     );
+                    // Source control: changed, new, and who holds its lock.
+                    let mut top = rect.top() + 21.0;
+                    for (text, color) in badges(&asset.path) {
+                        let width = widgets::pill_width(ui.painter(), &text);
+                        let right = rect.right() - 12.0;
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(pos2(right - width, top - 11.0), vec2(width, 22.0)),
+                            radius::PILL,
+                            p.surface,
+                        );
+                        widgets::paint_pill(ui.painter(), pos2(right, top), &text, color);
+                        top += 26.0;
+                    }
                     if response
                         .on_hover_text(&asset.path)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1084,6 +1100,7 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
         if widgets::button(ui, Tone::Secondary, Some(Icon::Copy), "Copy path").clicked() {
             studio.run(Command::Copy(asset.path.clone(), "the path"));
         }
+        lock_button(ui, studio, &asset.path);
         if asset.kind == AssetKind::Mesh
             && widgets::button(ui, Tone::Secondary, Some(Icon::World), "View in World").clicked()
         {
@@ -1107,6 +1124,62 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
         .id_salt("content-detail")
         .auto_shrink([false, false])
         .show(ui, |ui| facts(ui, studio, &asset, &p));
+}
+
+/// Lock or Unlock for the selected asset; a lock someone else holds says who.
+fn lock_button(ui: &mut Ui, studio: &mut Studio, path: &str) {
+    use mer_collab::LockState;
+    let source = studio.project.source_state(path);
+    let file = std::path::PathBuf::from(format!("{}{path}", studio.project.repo_prefix));
+    let busy = studio.changes.jobs.running.is_some();
+    match &source.lock {
+        Some(LockState::Theirs { owner, kind }) => {
+            ui.add_enabled_ui(false, |ui| {
+                widgets::button(
+                    ui,
+                    Tone::Secondary,
+                    Some(Icon::Lock),
+                    &format!("Locked by {owner}"),
+                )
+                .on_disabled_hover_text(format!(
+                    "{owner} holds a {}. The studio will not save over it until they unlock it.",
+                    kind.label()
+                ));
+            });
+        }
+        Some(LockState::Mine(_)) => {
+            if ui
+                .add_enabled_ui(!busy, |ui| {
+                    widgets::button(ui, Tone::Secondary, Some(Icon::Lock), "Unlock")
+                })
+                .inner
+                .on_hover_text("Give the lock back so others can edit it")
+                .clicked()
+            {
+                crate::collab::start(studio, crate::collab::Job::Unlock(file));
+            }
+        }
+        None if source.needs_lock
+            || matches!(
+                AssetKind::of(std::path::Path::new(path)),
+                Some(AssetKind::Image | AssetKind::Audio | AssetKind::Mesh)
+            ) =>
+        {
+            let pressed = ui
+                .add_enabled_ui(!busy, |ui| {
+                    widgets::button(ui, Tone::Secondary, Some(Icon::Lock), "Lock")
+                })
+                .inner
+                .on_hover_text(
+                    "Lock it so nobody else edits it while you do. Binary files cannot be merged.",
+                )
+                .clicked();
+            if pressed {
+                crate::collab::start(studio, crate::collab::Job::Lock(file));
+            }
+        }
+        None => {}
+    }
 }
 
 fn preview(ui: &mut Ui, studio: &mut Studio, asset: &Asset) {
@@ -1163,6 +1236,18 @@ fn facts(ui: &mut Ui, studio: &mut Studio, asset: &Asset, p: &theme::Palette) {
     );
     widgets::fact(ui, "Size", &widgets::bytes(asset.bytes));
     widgets::fact(ui, "Path", &asset.path);
+    let source = studio.project.source_state(&asset.path);
+    let mut control: Vec<String> = crate::collab::badges(p, &source)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    if control.is_empty() {
+        control.push("Unchanged".into());
+    }
+    if source.needs_lock && source.lock.is_none() {
+        control.push("needs a lock to commit".into());
+    }
+    widgets::fact(ui, "Source control", &control.join(", "));
     if let Some(game) = game_of(&asset.path) {
         widgets::fact(ui, "Game", game);
     }

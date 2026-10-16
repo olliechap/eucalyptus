@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Instances, frustum culling, a CPU depth-pyramid reject, and discrete LODs.
+**Done.** `CullingFeature` replaces the renderer's CPU draws. Per view, a compute pass tests every GPU scene instance against the frustum and the previous frame's HZB (tested with the previous view-projection), picks a discrete LOD by projected geometric error against `geo.error_threshold_px`, and writes compacted indirect draws for the static and skinned bins. A second pass builds the view's HZB from the G-buffer depth. Shadow views cull without occlusion and draw only shadow casters. Skinned meshes draw with a joint palette per instance. `CullStatsReader` reads back per-view counts. The CPU frustum, depth-pyramid and LOD functions remain, with `select_lod` matching the GPU choice. `geo.error_threshold_px` is live.
 
-**Still to do.** GPU-driven culling and raster into the visibility buffer (HZB occlusion, mesh shading), the cluster builder (`mer_geometry_build`) and `ClusterMesh` format, streamed pages, the skinning path, and the `geo.*` surface.
+**Still to do.** Two-pass occlusion (an instance can appear one frame late after leaving cover), the cluster builder (`mer_geometry_build`) and `ClusterMesh` format, mesh shading and software raster, streamed pages, imposters, compute skinning (`geo.skinning_method`), `geo.freeze_culling`, `geo.debug_view` and the rest of the `geo.*` surface.
 
 ## Purpose and scope
 

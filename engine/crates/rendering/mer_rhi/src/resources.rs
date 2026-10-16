@@ -1,49 +1,69 @@
 //! Headless buffers, textures, and pipelines a plugin can create without a window.
+//!
+//! A thin layer over [`Device`] kept for older callers. Each returned value holds the real
+//! RHI handle; the resources live until [`GpuResources`] destroys them or is dropped.
 
-use super::sprites::headless_device;
-use super::RhiError;
+use crate::pipeline::{
+    ColorTarget, GraphicsPipelineDesc, PipelineDesc, PipelineHandle, PipelineStatus, ShaderLibrary,
+};
+use crate::types::{BufferDesc, BufferUsage, Format, TextureDesc, TextureUsage};
+use crate::{Buffer, Device, RhiError, Texture};
 
 pub struct GpuResources {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: Device,
+    shaders: ShaderLibrary,
 }
 
 pub struct GpuBuffer {
     pub label: String,
     pub size: u64,
+    pub buffer: Buffer,
 }
 
 pub struct GpuTexture {
     pub label: String,
     pub width: u32,
     pub height: u32,
+    pub texture: Texture,
 }
 
 pub struct GpuPipeline {
     pub label: String,
+    pub pipeline: PipelineHandle,
 }
 
 impl GpuResources {
     pub fn headless() -> Result<Self, RhiError> {
-        let (device, queue) = headless_device()?;
-        Ok(Self { device, queue })
+        Ok(Self::new(Device::headless()?))
     }
 
+    pub fn new(device: Device) -> Self {
+        Self {
+            device,
+            shaders: ShaderLibrary::new(),
+        }
+    }
+
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
+    /// A storage buffer the CPU can upload to and copy from.
     pub fn create_buffer(&self, label: &str, size: u64) -> Result<GpuBuffer, RhiError> {
         let size = size.max(4);
-        let _buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
+        let buffer = self.device.create_buffer(&BufferDesc::new(
+            label,
             size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let _ = &self.queue;
+            BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+        ))?;
         Ok(GpuBuffer {
             label: label.to_string(),
             size,
+            buffer,
         })
     }
 
+    /// An RGBA8 texture that shaders sample and the CPU uploads to.
     pub fn create_texture(
         &self,
         label: &str,
@@ -52,71 +72,45 @@ impl GpuResources {
     ) -> Result<GpuTexture, RhiError> {
         let width = width.max(1);
         let height = height.max(1);
-        let _texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
+        let texture = self.device.create_texture(&TextureDesc::d2(
+            label,
+            width,
+            height,
+            Format::Rgba8Unorm,
+            TextureUsage::COPY_DST | TextureUsage::SAMPLED | TextureUsage::COPY_SRC,
+        ))?;
         Ok(GpuTexture {
             label: label.to_string(),
             width,
             height,
+            texture,
         })
     }
 
+    /// A raster pipeline from WGSL with entry points `vs` and `fs`, drawing into RGBA8.
     pub fn create_pipeline(&self, label: &str, wgsl: &str) -> Result<GpuPipeline, RhiError> {
-        let shader = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(wgsl)),
-            });
-        let layout = self
-            .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &[],
-                immediate_size: 0,
-            });
-        let _pipeline = self
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
-        Ok(GpuPipeline {
-            label: label.to_string(),
-        })
+        let mut desc = GraphicsPipelineDesc::new(label, self.shaders.stage(wgsl, "vs"));
+        desc.fragment = Some(self.shaders.stage(wgsl, "fs"));
+        desc.color_targets = vec![ColorTarget::new(Format::Rgba8Unorm)];
+        let cache = self.device.pipeline_cache();
+        let pipeline = cache.get_or_create_blocking(&PipelineDesc::Graphics(desc), &self.shaders);
+        match cache.status(pipeline) {
+            PipelineStatus::Ready => Ok(GpuPipeline {
+                label: label.to_string(),
+                pipeline,
+            }),
+            _ => Err(RhiError::Pipeline(
+                cache.error(pipeline).unwrap_or_else(|| label.to_string()),
+            )),
+        }
+    }
+
+    pub fn destroy_buffer(&self, buffer: GpuBuffer) {
+        self.device.destroy_buffer(buffer.buffer);
+    }
+
+    pub fn destroy_texture(&self, texture: GpuTexture) {
+        self.device.destroy_texture(texture.texture);
     }
 }
 
@@ -141,10 +135,15 @@ fn fs() -> @location(0) vec4<f32> {
             Ok(gpu) => {
                 let buffer = gpu.create_buffer("bytes", 16).unwrap();
                 assert_eq!(buffer.size, 16);
+                assert!(gpu.device().buffer_desc(buffer.buffer).is_some());
                 let texture = gpu.create_texture("color", 2, 2).unwrap();
                 assert_eq!((texture.width, texture.height), (2, 2));
+                assert!(gpu.device().texture_desc(texture.texture).is_some());
                 let pipeline = gpu.create_pipeline("solid", SHADER).unwrap();
                 assert_eq!(pipeline.label, "solid");
+                assert!(gpu.create_pipeline("broken", "fn nope(").is_err());
+                let report = gpu.device().memory_report();
+                assert_eq!((report.buffers, report.textures), (1, 1));
             }
             Err(crate::RhiError::NoAdapter) => {}
             Err(err) => panic!("adapter: {err}"),

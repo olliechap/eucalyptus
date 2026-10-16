@@ -1,16 +1,49 @@
-//! What changed in the working tree, from `git`. Agents and people both edit files, and this is
-//! where a person reviews the result.
+//! What changed in the working tree, read through `mer_collab`'s Git backend. Agents and people
+//! both edit files, and this is where a person reviews the result. Reading here never touches the
+//! network; sending and fetching happen only when a person presses Sync or Push.
 
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-/// The working tree compared with `HEAD`.
+pub use mer_collab::{DiffLine, LineKind};
+use mer_collab::{
+    FileDiff, FileStatus, HeadInfo, LockInfo, LockMode, VcsError, VcsProvider, VcsRevision,
+};
+use mer_collab_vcs::{GitBackend, GitOptions};
+
+/// The working tree compared with `HEAD`, with the branch, locks and remote around it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
     pub branch: String,
     pub files: Vec<ChangedFile>,
     /// Why `git` could not answer, such as "not a git repository".
     pub error: Option<String>,
+    pub head: HeadInfo,
+    /// Local branches.
+    pub branches: Vec<String>,
+    /// The remote Sync and Push use, when there is one.
+    pub remote: Option<String>,
+    /// Every lock this clone knows of: its own record, and what the LFS server last said.
+    pub locks: Vec<LockInfo>,
+    pub lock_mode: Option<LockMode>,
+    /// The `git lfs version` line, when Git LFS is installed.
+    pub lfs: Option<String>,
+    /// Patterns `.gitattributes` stores in Git LFS.
+    pub lfs_patterns: Vec<String>,
+    /// The name locks are taken under.
+    pub person: String,
+}
+
+impl Changes {
+    /// The lock on a file, by its path from the repository root.
+    pub fn lock(&self, path: &str) -> Option<&LockInfo> {
+        self.locks.iter().find(|lock| slash(&lock.path) == path)
+    }
+
+    /// The files as [`mer_collab`] reads them.
+    pub fn statuses(&self) -> Vec<FileStatus> {
+        self.files.iter().map(ChangedFile::to_status).collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -70,6 +103,40 @@ impl Status {
 }
 
 impl ChangedFile {
+    fn of(status: &FileStatus) -> Self {
+        Self {
+            code: status.code(),
+            path: slash(&status.path),
+            from: status.from.as_deref().map(slash),
+        }
+    }
+
+    fn to_status(&self) -> FileStatus {
+        use mer_collab::Change;
+        let letter = |byte: u8| match byte {
+            b'M' => Some(Change::Modified),
+            b'T' => Some(Change::TypeChanged),
+            b'A' => Some(Change::Added),
+            b'D' => Some(Change::Deleted),
+            b'R' => Some(Change::Renamed),
+            b'C' => Some(Change::Copied),
+            b'U' => Some(Change::Conflicted),
+            b'?' => Some(Change::Untracked),
+            _ => None,
+        };
+        let code = self.code.as_bytes();
+        FileStatus {
+            path: PathBuf::from(&self.path),
+            from: self.from.as_ref().map(PathBuf::from),
+            staged: code
+                .first()
+                .copied()
+                .filter(|c| *c != b'?')
+                .and_then(letter),
+            unstaged: code.get(1).copied().and_then(letter),
+        }
+    }
+
     /// What happened to the file. Untracked and added files are both new.
     pub fn status(&self) -> Status {
         let code = self.code.as_bytes();
@@ -87,6 +154,16 @@ impl ChangedFile {
         }
     }
 
+    /// True when every change to the file is in the index, ready to commit.
+    pub fn staged(&self) -> bool {
+        self.partly_staged() && self.code.as_bytes().get(1) == Some(&b' ')
+    }
+
+    /// True when some of its change is in the index.
+    pub fn partly_staged(&self) -> bool {
+        !matches!(self.code.as_bytes().first(), Some(b' ' | b'?') | None)
+    }
+
     /// The file's name, after the last `/`.
     pub fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
@@ -98,18 +175,22 @@ impl ChangedFile {
     }
 }
 
+pub fn slash(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 /// Why git could not answer, as a title and a hint a person can act on. git's own wording
 /// stays out of the title.
 pub fn plain_problem(raw: &str) -> (&'static str, String) {
     let lower = raw.to_lowercase();
-    if lower.contains("not a git repository") {
+    if lower.contains("not a git repository") || lower.contains("not inside a git repository") {
         (
             "This folder is not a git repository",
             "Changes reads git to show what agents and people edited. Run git init in the \
              project folder, or open the folder that holds the project's repository."
                 .into(),
         )
-    } else if lower.starts_with("git: ") {
+    } else if lower.starts_with("git: ") || lower.contains("command was not found") {
         (
             "Git is not installed",
             "Changes needs the git command. Install git, make sure it is on PATH, then press \
@@ -139,162 +220,76 @@ pub fn plain_problem(raw: &str) -> (&'static str, String) {
     }
 }
 
-/// Runs `git status` in `root`.
-pub fn status(root: &Path) -> Changes {
-    let branch = git(root, &["rev-parse", "--abbrev-ref", "HEAD"])
-        .map(|out| out.trim().to_string())
-        .unwrap_or_default();
-    match git(
-        root,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    ) {
-        Ok(out) => Changes {
-            branch,
-            files: parse_status(&out),
-            error: None,
-        },
-        Err(error) => Changes {
-            branch,
-            files: Vec::new(),
-            error: Some(error),
-        },
+/// Opens the repository that holds `root`, taking locks under `person` when one is given.
+pub fn open(root: &Path, person: &str) -> Result<Arc<GitBackend>, String> {
+    let options = GitOptions {
+        person: Some(person.trim().to_string()).filter(|name| !name.is_empty()),
+        ..GitOptions::default()
+    };
+    GitBackend::open_with(root, options)
+        .map(Arc::new)
+        .map_err(|err| err.to_string())
+}
+
+/// Reads status, branches, remote and locks. Stays on this machine.
+pub fn status(vcs: Result<&GitBackend, &str>) -> Changes {
+    let failed = |error: String| Changes {
+        error: Some(error),
+        ..Changes::default()
+    };
+    let vcs = match vcs {
+        Ok(vcs) => vcs,
+        Err(error) => return failed(error.to_string()),
+    };
+    let (head, files) = match vcs.snapshot() {
+        Ok(found) => found,
+        Err(err) => return failed(err.to_string()),
+    };
+    Changes {
+        branch: head
+            .branch
+            .clone()
+            .unwrap_or_else(|| "a detached commit".into()),
+        files: files.iter().map(ChangedFile::of).collect(),
+        error: None,
+        head,
+        branches: vcs.branches().unwrap_or_default(),
+        remote: vcs.default_remote(),
+        locks: vcs.locks().unwrap_or_default(),
+        lock_mode: Some(vcs.lock_mode()),
+        lfs: vcs.lfs_version().map(str::to_string),
+        lfs_patterns: vcs.lfs_patterns(),
+        person: vcs.person().to_string(),
     }
 }
 
-/// Parses `git status --porcelain=v1 -z`. A rename carries its old path as an extra field.
-pub fn parse_status(out: &str) -> Vec<ChangedFile> {
-    let mut files = Vec::new();
-    let mut fields = out.split('\0').filter(|field| !field.is_empty());
-    while let Some(field) = fields.next() {
-        if field.len() < 4 {
-            continue;
-        }
-        let code = field[..2].to_string();
-        let from = if code.starts_with('R') || code.starts_with('C') {
-            fields.next().map(str::to_string)
-        } else {
-            None
-        };
-        files.push(ChangedFile {
-            code,
-            path: field[3..].to_string(),
-            from,
-        });
-    }
-    files
-}
-
-/// One line of a unified diff.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DiffLine {
-    pub kind: LineKind,
-    pub old: Option<u32>,
-    pub new: Option<u32>,
-    pub text: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LineKind {
-    Context,
-    Added,
-    Removed,
-    /// `@@ -1,4 +1,5 @@`
-    Hunk,
-    /// A note, such as "Binary file".
-    Note,
-}
-
-/// Larger files are not shown inline.
-pub const MAX_DIFF_BYTES: usize = 1 << 20;
-
-/// The diff of one file against `HEAD`. An untracked file shows as all added.
-pub fn diff(root: &Path, file: &ChangedFile) -> Vec<DiffLine> {
-    if file.code == "??" {
-        return match std::fs::read(root.join(&file.path)) {
-            Ok(bytes) if bytes.len() > MAX_DIFF_BYTES => note("Too large to show here."),
-            Ok(bytes) => match String::from_utf8(bytes) {
-                Ok(text) => text
-                    .lines()
-                    .enumerate()
-                    .map(|(at, line)| DiffLine {
-                        kind: LineKind::Added,
-                        old: None,
-                        new: Some(at as u32 + 1),
-                        text: line.to_string(),
-                    })
-                    .collect(),
-                Err(_) => note("Binary file."),
-            },
-            Err(err) => note(&err.to_string()),
-        };
-    }
-    match git(root, &["diff", "HEAD", "--no-color", "--", &file.path]) {
-        Ok(out) if out.len() > MAX_DIFF_BYTES => note("Too large to show here."),
-        Ok(out) if out.trim().is_empty() => note("No text changes."),
-        Ok(out) => parse_diff(&out),
-        Err(error) => note(&error),
+/// A file's diff as lines: text line by line, and a note for binary or very large files.
+pub fn diff_lines(diff: Result<FileDiff, VcsError>) -> Vec<DiffLine> {
+    match diff {
+        Ok(FileDiff::Text(lines)) if !lines.is_empty() => lines,
+        Ok(FileDiff::Text(_) | FileDiff::Same) => note("No text changes."),
+        Ok(FileDiff::Binary { before, after, lfs }) => note(&format!(
+            "A binary file{} changed: {}. The studio has no preview for this kind of file yet.",
+            if lfs { " stored in Git LFS" } else { "" },
+            sizes(before, after)
+        )),
+        Ok(FileDiff::TooLarge { before, after }) => note(&format!(
+            "Too large to show here: {}.",
+            sizes(before, after)
+        )),
+        Err(err) => note(&err.to_string()),
     }
 }
 
-/// Parses a unified diff, numbering lines from the hunk headers.
-pub fn parse_diff(text: &str) -> Vec<DiffLine> {
-    let (mut old, mut new) = (0u32, 0u32);
-    let mut lines = Vec::new();
-    let mut in_hunk = false;
-    for line in text.lines() {
-        if let Some(header) = line.strip_prefix("@@") {
-            let mut ranges = header.split_whitespace();
-            old = start_of(ranges.next());
-            new = start_of(ranges.next());
-            in_hunk = true;
-            lines.push(DiffLine {
-                kind: LineKind::Hunk,
-                old: None,
-                new: None,
-                text: line.to_string(),
-            });
-        } else if !in_hunk {
-            if line.starts_with("Binary files") {
-                lines.extend(note("Binary file."));
-            }
-        } else if let Some(rest) = line.strip_prefix('+') {
-            lines.push(DiffLine {
-                kind: LineKind::Added,
-                old: None,
-                new: Some(new),
-                text: rest.to_string(),
-            });
-            new += 1;
-        } else if let Some(rest) = line.strip_prefix('-') {
-            lines.push(DiffLine {
-                kind: LineKind::Removed,
-                old: Some(old),
-                new: None,
-                text: rest.to_string(),
-            });
-            old += 1;
-        } else if line.starts_with('\\') {
-            continue;
-        } else {
-            lines.push(DiffLine {
-                kind: LineKind::Context,
-                old: Some(old),
-                new: Some(new),
-                text: line.strip_prefix(' ').unwrap_or(line).to_string(),
-            });
-            old += 1;
-            new += 1;
-        }
+/// `3.0 KB → 4.5 KB`, or `new, 4.5 KB`.
+fn sizes(before: Option<u64>, after: Option<u64>) -> String {
+    use crate::widgets::bytes;
+    match (before, after) {
+        (Some(before), Some(after)) => format!("{} → {}", bytes(before), bytes(after)),
+        (None, Some(after)) => format!("new, {}", bytes(after)),
+        (Some(before), None) => format!("deleted, was {}", bytes(before)),
+        (None, None) => "no size on either side".into(),
     }
-    lines
-}
-
-/// `-12,4` gives 12.
-fn start_of(range: Option<&str>) -> u32 {
-    range
-        .and_then(|range| range[1..].split(',').next())
-        .and_then(|start| start.parse().ok())
-        .unwrap_or(1)
 }
 
 fn note(text: &str) -> Vec<DiffLine> {
@@ -306,50 +301,53 @@ fn note(text: &str) -> Vec<DiffLine> {
     }]
 }
 
-/// The file as the last commit has it. `None` when the last commit does not have it, or there
-/// is no commit yet.
-pub fn at_head(root: &Path, path: &str) -> Option<Vec<u8>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["show", &format!("HEAD:{path}")])
-        .output()
-        .ok()?;
-    output.status.success().then_some(output.stdout)
+/// The diff of one file against `HEAD`. An untracked file shows as all added.
+pub fn diff(vcs: &GitBackend, file: &ChangedFile) -> Vec<DiffLine> {
+    diff_lines(vcs.diff(
+        Path::new(&file.path),
+        VcsRevision::Head,
+        VcsRevision::Working,
+    ))
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .map_err(|err| format!("git: {err}"))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
+/// The file as the last commit has it. `None` when the last commit does not have it, or there
+/// is no commit yet.
+pub fn at_head(vcs: &GitBackend, path: &str) -> Option<Vec<u8>> {
+    vcs.read_at(Path::new(path), VcsRevision::Head).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn file(code: &str, path: &str) -> ChangedFile {
+        ChangedFile {
+            code: code.into(),
+            path: path.into(),
+            from: None,
+        }
+    }
+
     #[test]
-    fn status_reads_renames_and_untracked_files() {
-        let files = parse_status(" M src/a.rs\0R  new.rs\0old.rs\0?? notes/b c.md\0");
-        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
-        assert_eq!(paths, ["src/a.rs", "new.rs", "notes/b c.md"]);
-        assert_eq!(files[0].status(), Status::Changed);
-        assert_eq!(files[1].status(), Status::Renamed);
-        assert_eq!(files[1].from.as_deref(), Some("old.rs"));
-        assert_eq!(files[2].status(), Status::New);
-        assert_eq!(files[2].status().word(), "New file");
-        assert_eq!((files[2].folder(), files[2].name()), ("notes", "b c.md"));
-        let more = parse_status(" D gone.png\0A  added.wav\0UU both.ron\0");
-        let words: Vec<&str> = more.iter().map(|file| file.status().word()).collect();
-        assert_eq!(words, ["Deleted", "New file", "Conflict"]);
+    fn codes_read_as_states_and_back() {
+        let words: Vec<&str> = [" D", "A ", "UU", "R ", "??", " M"]
+            .iter()
+            .map(|code| file(code, "a").status().word())
+            .collect();
+        assert_eq!(
+            words,
+            ["Deleted", "New file", "Conflict", "Renamed", "New file", "Changed"]
+        );
+        assert!(file("M ", "a").staged());
+        assert!(!file("MM", "a").staged());
+        assert!(file("MM", "a").partly_staged());
+        assert!(!file("??", "a").partly_staged());
+        let status = file("??", "notes/b c.md").to_status();
+        assert_eq!(status.change(), mer_collab::Change::Untracked);
+        assert_eq!(status.code(), "??");
+        assert_eq!(file("RM", "x").to_status().code(), "RM");
+        let named = file("??", "notes/b c.md");
+        assert_eq!((named.folder(), named.name()), ("notes", "b c.md"));
     }
 
     #[test]
@@ -359,7 +357,11 @@ mod tests {
         assert_eq!(title, "This folder is not a git repository");
         assert!(!hint.contains("fatal"));
         assert_eq!(
-            plain_problem("git: No such file or directory (os error 2)").0,
+            plain_problem(&VcsError::NotARepository("/tmp/x".into()).to_string()).0,
+            "This folder is not a git repository"
+        );
+        assert_eq!(
+            plain_problem(&VcsError::ToolMissing("git".into()).to_string()).0,
             "Git is not installed"
         );
         let (title, hint) = plain_problem("fatal: something odd\nmore");
@@ -368,41 +370,27 @@ mod tests {
     }
 
     #[test]
-    fn the_last_commit_has_this_crate() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-        let bytes = at_head(&root, "engine/crates/editor/mer_editor/Cargo.toml").unwrap();
-        assert!(String::from_utf8_lossy(&bytes).contains("mer_editor"));
-        assert!(at_head(&root, "no/such/file.png").is_none());
+    fn binary_diffs_say_their_sizes() {
+        let lines = diff_lines(Ok(FileDiff::Binary {
+            before: Some(3072),
+            after: Some(4608),
+            lfs: true,
+        }));
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].text.contains("Git LFS"), "{}", lines[0].text);
+        assert!(lines[0].text.contains('→'));
     }
 
     #[test]
-    fn diff_lines_carry_old_and_new_numbers() {
-        let lines = parse_diff(
-            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3,3 +3,3 @@ fn x\n keep\n-old\n+new\n same\n\\ No newline at end of file\n",
-        );
-        let kinds: Vec<LineKind> = lines.iter().map(|line| line.kind).collect();
-        assert_eq!(
-            kinds,
-            [
-                LineKind::Hunk,
-                LineKind::Context,
-                LineKind::Removed,
-                LineKind::Added,
-                LineKind::Context
-            ]
-        );
-        assert_eq!((lines[1].old, lines[1].new), (Some(3), Some(3)));
-        assert_eq!((lines[2].old, lines[2].new), (Some(4), None));
-        assert_eq!((lines[3].old, lines[3].new), (None, Some(4)));
-        assert_eq!((lines[4].old, lines[4].new), (Some(5), Some(5)));
-        assert_eq!(lines[2].text, "old");
-    }
-
-    #[test]
-    fn this_repository_has_a_status() {
+    fn this_repository_has_a_status_and_a_last_commit() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-        let changes = status(&root);
+        let vcs = open(&root, "").unwrap();
+        let changes = status(Ok(&vcs));
         assert!(changes.error.is_none(), "{:?}", changes.error);
         assert!(!changes.branch.is_empty());
+        assert!(changes.lock_mode.is_some());
+        let bytes = at_head(&vcs, "engine/crates/editor/mer_editor/Cargo.toml").unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("mer_editor"));
+        assert!(at_head(&vcs, "no/such/file.png").is_none());
     }
 }

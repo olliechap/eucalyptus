@@ -126,6 +126,14 @@ pub struct Settings {
     /// The person at the studio. Tasks they file and approvals they give carry this name, and
     /// `agents/people.ron` gives it roles.
     pub name: String,
+    /// `editor.tx_merge_window_ms`: edits closer together than this are one undo step.
+    pub merge_window_ms: u64,
+    /// `editor.undo_budget_mb`: memory kept for undo history.
+    pub undo_budget_mb: u64,
+    /// `editor.keymap`: the shortcut preset.
+    pub keymap: String,
+    /// Docked page layouts the person arranged, by page.
+    pub layouts: crate::editing::Layouts,
 }
 
 impl Default for Settings {
@@ -135,6 +143,10 @@ impl Default for Settings {
             scale: 1.0,
             sidebar_open: true,
             name: String::new(),
+            merge_window_ms: mer_editor_core::DEFAULT_MERGE_WINDOW_MS,
+            undo_budget_mb: mer_editor_core::DEFAULT_UNDO_BUDGET_MB,
+            keymap: "default".into(),
+            layouts: Default::default(),
         }
     }
 }
@@ -181,6 +193,10 @@ impl Settings {
     }
 
     fn save(&self) {
+        // Tests change settings in memory only; they never write the person's file.
+        if cfg!(test) {
+            return;
+        }
         let Some(path) = Self::path() else {
             return;
         };
@@ -245,6 +261,13 @@ pub enum Command {
     Copy(String, &'static str),
     /// Open a terminal at the project with this harness in it, on a task when there is one.
     Launch(&'static Harness, Option<u64>),
+    /// Run an editor command by id with JSON arguments, as the person (`mer_editor_core`).
+    Edit(String, serde_json::Value),
+    /// Undo or redo the person's last step in the focused document.
+    Undo,
+    Redo,
+    /// Show the edit history on the World page.
+    ShowHistory,
 }
 
 /// A short message at the bottom of the window.
@@ -294,6 +317,12 @@ pub struct Studio {
     pub live: pages::live::State,
     pub settings_page: pages::settings::State,
     pub new_game: pages::new_game::State,
+    /// Commands, transactions and undo, the selection and plugin panels.
+    pub editing: crate::editing::Editing,
+    /// Docked page layouts and plugin panels.
+    pub docks: crate::dock::Docks,
+    /// Docked panels' own state.
+    pub panels: crate::panels::State,
     commands: Vec<Command>,
     /// Terminals Run and Launch opened, until their program exits.
     launches: Vec<Launch>,
@@ -330,10 +359,16 @@ impl Studio {
             live: Default::default(),
             settings_page: Default::default(),
             new_game: Default::default(),
+            editing: Default::default(),
+            docks: Default::default(),
+            panels: Default::default(),
             commands: Vec::new(),
             launches: Vec::new(),
         };
         studio.apply_settings(ctx);
+        studio.apply_core_settings();
+        studio.open_journal();
+        tracing::info!(target: "mer.editor", root = %studio.project.root.display(), "Opened the project");
         studio
     }
 
@@ -391,10 +426,18 @@ impl Studio {
         let before = self.settings.clone();
         change(&mut self.settings);
         if self.settings != before {
-            self.settings.save();
-            self.project.person = self.settings.name.trim().to_string();
+            self.settings_changed(Some(ctx));
+        }
+    }
+
+    /// Saves `studio.json` after a change and applies it: to the window when there is one.
+    pub(crate) fn settings_changed(&mut self, ctx: Option<&Context>) {
+        self.settings.save();
+        self.project.person = self.settings.name.trim().to_string();
+        if let Some(ctx) = ctx {
             self.apply_settings(ctx);
         }
+        self.apply_core_settings();
     }
 
     /// One frame: poll the project, read shortcuts, draw, then run queued commands.
@@ -403,11 +446,17 @@ impl Studio {
             assets: matches!(self.page, Page::Content | Page::World),
             changes: self.page == Page::Changes,
         });
+        crate::collab::poll(ui.ctx(), self);
         self.shortcuts(ui.ctx());
         crate::shell::show(ui, self);
         let ctx = ui.ctx().clone();
         for command in std::mem::take(&mut self.commands) {
             self.execute(&ctx, command);
+        }
+        for command in std::mem::take(&mut self.editing.queued) {
+            if let Err(error) = self.edit_command(Some(&ctx), command.as_ref()) {
+                self.toast_failure(error.to_string());
+            }
         }
         let mut failures = Vec::new();
         self.launches.retain_mut(|launch| match launch.poll() {
@@ -450,6 +499,25 @@ impl Studio {
         }
         if pressed(KeyboardShortcut::new(Modifiers::NONE, Key::F5)) {
             self.run(Command::Refresh);
+        }
+        // Undo and redo, through the keymap. A text field keeps its own undo.
+        if !ctx.egui_wants_keyboard_input() {
+            let chords = [
+                (
+                    Modifiers::COMMAND | Modifiers::SHIFT,
+                    Key::Z,
+                    "Ctrl+Shift+Z",
+                ),
+                (Modifiers::COMMAND, Key::Z, "Ctrl+Z"),
+                (Modifiers::COMMAND, Key::Y, "Ctrl+Y"),
+            ];
+            for (modifiers, key, chord) in chords {
+                if pressed(KeyboardShortcut::new(modifiers, key)) {
+                    if let Some(id) = self.editing.core.keymap.command_for(chord, None) {
+                        self.run(Command::Edit(id.to_string(), serde_json::json!({})));
+                    }
+                }
+            }
         }
         let digits = [
             Key::Num1,
@@ -586,6 +654,13 @@ impl Studio {
             Command::Copy(text, what) => {
                 ctx.copy_text(text);
                 self.toast(format!("Copied {what}"));
+            }
+            Command::Edit(id, args) => self.edit_or_toast(Some(ctx), &id, args),
+            Command::Undo => self.edit_or_toast(Some(ctx), "edit.undo", serde_json::json!({})),
+            Command::Redo => self.edit_or_toast(Some(ctx), "edit.redo", serde_json::json!({})),
+            Command::ShowHistory => {
+                self.page = Page::World;
+                crate::dock::focus(self, "world", "core.history");
             }
             Command::Launch(harness, task) => {
                 match mer_agents::open_terminal(&self.project.root, harness, task) {

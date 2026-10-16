@@ -29,7 +29,7 @@ cargo run -p mer_editor
 
 `cargo test -p two_up` checks that the empty game plugin loads. Build artifacts go to `engine/target/`.
 
-`cargo run -p mer_editor` opens the studio: describe work on Home, press Run to open a terminal with Claude Code working on it, and review the result on Tasks and Changes. World previews meshes, Content browses assets, Agents shows every tool call, and Engine maps the modules. The studio does not call a model or use the network; the agent in the terminal does. [`docs/studio.md`](docs/studio.md) is the guide.
+`cargo run -p mer_editor` opens the studio: describe work on Home, press Run to open a terminal with Claude Code working on it, and review the result on Tasks and Changes. World previews meshes, Content browses assets, Agents shows every tool call, and Engine maps the modules. The studio does not call a model; the agent in the terminal does. It uses the network only for Git Sync, Push and LFS locks, when you press them. [`docs/studio.md`](docs/studio.md) is the guide.
 
 ## Agents
 

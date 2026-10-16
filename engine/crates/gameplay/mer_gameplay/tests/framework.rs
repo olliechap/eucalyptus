@@ -439,28 +439,20 @@ fn intent_comes_from_input_actions() {
     let b = IntentBindings::default();
     let button = |id, name| InputAction {
         id,
-        name,
-        kind: ActionValueKind::Button,
+        ..InputAction::button(name)
     };
     let mut map = ActionMap::new(&[
         button(b.forward, "move_forward"),
         button(b.left, "move_left"),
         button(b.jump, "jump"),
     ]);
-    let bind = |action, key| Binding {
-        action,
-        control: Control::Key(key),
-        trigger: Trigger::Down,
-    };
-    map.push_context(InputContext {
-        name: "walk",
-        priority: 0,
-        bindings: vec![
-            bind(b.forward, KeyCode::W),
-            bind(b.left, KeyCode::A),
-            bind(b.jump, KeyCode::Space),
-        ],
-    });
+    let bind = |action, key| Binding::new(action, Control::Key(key), Trigger::Down);
+    map.push_context(
+        InputContext::new("walk", 0)
+            .bind(bind(b.forward, KeyCode::W))
+            .bind(bind(b.left, KeyCode::A))
+            .bind(bind(b.jump, KeyCode::Space)),
+    );
     let mods = Modifiers {
         ctrl: false,
         shift: false,

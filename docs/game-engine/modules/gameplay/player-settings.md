@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** `mer_settings` keeps a machine document and a profile document as versioned RON with non-default values only, saved through the platform file layer on every change. A file that cannot be read is renamed aside and the session boots with safe video (windowed 1280x720, Low, vsync on). `SettingsStore` resolves the catalogue's player rows and writes them to cvars by key (`apply_cvars`); restart rows keep their boot value. Presets Low to Ultra come from each row's `tiers`; editing a tiered row stores the rows and reads Custom. Display changes stage, count down `settings.confirm_timeout_s`, and revert unless confirmed (`stage_display`, `tick_display`, `confirm_display`, `cancel_display`). The GPU probe turns plain adapter facts (`AdapterFacts`) into a recommended preset and caches it by GPU name. The menu model (`build_menu`) lists live player rows by page with `LocKey` names, greys options that are not built, and marks dead-zone rows with their stick; `dead_zone_preview` feeds the UI's `StickView`. `apply_input` applies dead zones, curves, invert, look speed, vibration strength and bindings through input. `import_p1` reads the phase 1 binding and volume files once and remembers it.
 
-**Still to do.** This module, as specified below. *Two-Up* does not link the crate. Its settings screen follows [Before this crate (P1)](#before-this-crate-p1).
+**Still to do.** The timed GPU pass (the probe needs the RHI's adapter info, which the render engineer is building), session locks, the first-launch card and brightness pattern, the controls page's rebind rows, roaming, the `settings.applied` event, cm/360 and DPI, and the agent surface. No game uses the menu yet.
 
 ## Purpose and scope
 

@@ -1,0 +1,377 @@
+//! WGSL sources. [`VIEW_WGSL`] and [`SCENE_WGSL`] are preludes any feature can prepend to its own
+//! shaders to read the view uniforms (group 0) and the GPU scene (group 1).
+
+/// Group 0: the view uniform block ([`crate::ViewUniforms`]).
+pub const VIEW_WGSL: &str = r#"
+struct ViewUniforms {
+    view_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    prev_view_proj: mat4x4<f32>,
+    view_m: mat4x4<f32>,
+    proj: mat4x4<f32>,
+    camera_pos: vec4<f32>,
+    viewport: vec4<f32>,
+    params: vec4<f32>,
+    jitter: vec4<f32>,
+    info: vec4<u32>,
+    planes: array<vec4<f32>, 6>,
+};
+@group(0) @binding(0) var<uniform> u_view: ViewUniforms;
+"#;
+
+/// Group 1: the GPU scene ([`crate::scene`]), plus helpers for transforms and skinning.
+pub const SCENE_WGSL: &str = r#"
+struct GeometryEntry {
+    header: vec4<u32>,
+    lods: array<vec4<u32>, 4>,
+    errors: vec4<f32>,
+    sphere: vec4<f32>,
+};
+struct Material {
+    base_color: vec4<f32>,
+    emissive: vec4<f32>,
+    params: vec4<f32>,
+};
+@group(1) @binding(0) var<storage, read> transforms: array<vec4<f32>>;
+@group(1) @binding(1) var<storage, read> prev_transforms: array<vec4<f32>>;
+@group(1) @binding(2) var<storage, read> bounds: array<vec4<f32>>;
+@group(1) @binding(3) var<storage, read> instance_info: array<vec4<u32>>;
+@group(1) @binding(4) var<storage, read> materials: array<Material>;
+@group(1) @binding(5) var<storage, read> geometries: array<GeometryEntry>;
+@group(1) @binding(6) var<storage, read> palette: array<vec4<f32>>;
+@group(1) @binding(7) var<storage, read> prev_palette: array<vec4<f32>>;
+
+const NO_SKIN: u32 = 0xffffffffu;
+const SLOT_MASK: u32 = 0x0fffffffu;
+
+fn affine_point(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, p: vec3<f32>) -> vec3<f32> {
+    let h = vec4<f32>(p, 1.0);
+    return vec3<f32>(dot(r0, h), dot(r1, h), dot(r2, h));
+}
+
+// Inverse-transpose of the 3x3 part times n, up to scale: right for non-uniform scale.
+fn affine_normal(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, n: vec3<f32>) -> vec3<f32> {
+    let c0 = vec3<f32>(r0.x, r1.x, r2.x);
+    let c1 = vec3<f32>(r0.y, r1.y, r2.y);
+    let c2 = vec3<f32>(r0.z, r1.z, r2.z);
+    let m = n.x * cross(c1, c2) + n.y * cross(c2, c0) + n.z * cross(c0, c1);
+    return m * sign(dot(c0, cross(c1, c2)));
+}
+
+fn instance_point(slot: u32, p: vec3<f32>) -> vec3<f32> {
+    return affine_point(transforms[slot * 3u], transforms[slot * 3u + 1u], transforms[slot * 3u + 2u], p);
+}
+
+fn prev_instance_point(slot: u32, p: vec3<f32>) -> vec3<f32> {
+    return affine_point(prev_transforms[slot * 3u], prev_transforms[slot * 3u + 1u], prev_transforms[slot * 3u + 2u], p);
+}
+
+fn instance_normal(slot: u32, n: vec3<f32>) -> vec3<f32> {
+    return affine_normal(transforms[slot * 3u], transforms[slot * 3u + 1u], transforms[slot * 3u + 2u], n);
+}
+
+fn skin_point(base: u32, joints: vec4<u32>, weights: vec4<f32>, p: vec3<f32>, previous: bool) -> vec3<f32> {
+    var out = vec3<f32>(0.0);
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let j = (base + joints[i]) * 3u;
+        if (previous) {
+            out = out + weights[i] * affine_point(prev_palette[j], prev_palette[j + 1u], prev_palette[j + 2u], p);
+        } else {
+            out = out + weights[i] * affine_point(palette[j], palette[j + 1u], palette[j + 2u], p);
+        }
+    }
+    return out;
+}
+
+fn skin_normal(base: u32, joints: vec4<u32>, weights: vec4<f32>, n: vec3<f32>) -> vec3<f32> {
+    var out = vec3<f32>(0.0);
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let j = (base + joints[i]) * 3u;
+        out = out + weights[i] * affine_normal(palette[j], palette[j + 1u], palette[j + 2u], n);
+    }
+    return out;
+}
+
+fn oct_wrap(v: vec2<f32>) -> vec2<f32> {
+    return (1.0 - abs(v.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), v >= vec2<f32>(0.0));
+}
+
+fn oct_encode(n: vec3<f32>) -> vec2<f32> {
+    let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    return select(oct_wrap(p), p, n.z >= 0.0);
+}
+
+fn oct_decode(e: vec2<f32>) -> vec3<f32> {
+    var n = vec3<f32>(e, 1.0 - abs(e.x) - abs(e.y));
+    let t = max(-n.z, 0.0);
+    n.x = n.x + select(t, -t, n.x >= 0.0);
+    n.y = n.y + select(t, -t, n.y >= 0.0);
+    return normalize(n);
+}
+"#;
+
+/// Scene draws: the G-buffer, depth-only and overdraw pipelines. Group 2 holds the visible list:
+/// entry `instance_index` is `slot | lod << 28`.
+pub const GBUFFER_WGSL: &str = r#"
+@group(2) @binding(0) var<storage, read> visible: array<u32>;
+
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) cur_clip: vec4<f32>,
+    @location(3) prev_clip: vec4<f32>,
+    @location(4) @interpolate(flat) ids: vec2<u32>,
+};
+
+fn finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> VsOut {
+    var out: VsOut;
+    out.clip = u_view.view_proj * vec4<f32>(world, 1.0);
+    out.cur_clip = out.clip;
+    out.prev_clip = u_view.prev_view_proj * vec4<f32>(prev_world, 1.0);
+    out.normal = normal;
+    out.uv = uv;
+    out.ids = vec2<u32>(entry & SLOT_MASK, entry >> 28u);
+    return out;
+}
+
+@vertex
+fn vs_static(
+    @builtin(instance_index) instance: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+) -> VsOut {
+    let entry = visible[instance];
+    let slot = entry & SLOT_MASK;
+    return finish(entry, instance_point(slot, position), prev_instance_point(slot, position), instance_normal(slot, normal), uv);
+}
+
+@vertex
+fn vs_skinned(
+    @builtin(instance_index) instance: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+) -> VsOut {
+    let entry = visible[instance];
+    let slot = entry & SLOT_MASK;
+    let base = instance_info[slot].w;
+    var local = position;
+    var prev_local = position;
+    var local_normal = normal;
+    if (base != NO_SKIN) {
+        local = skin_point(base, joints, weights, position, false);
+        prev_local = skin_point(base, joints, weights, position, true);
+        local_normal = skin_normal(base, joints, weights, normal);
+    }
+    return finish(entry, instance_point(slot, local), prev_instance_point(slot, prev_local), instance_normal(slot, local_normal), uv);
+}
+
+struct Surface {
+    base_color: vec3<f32>,
+    roughness: f32,
+    metallic: f32,
+    emissive: vec3<f32>,
+};
+
+// The default opaque material.
+fn material_surface(material: Material, uv: vec2<f32>) -> Surface {
+    var s: Surface;
+    s.base_color = material.base_color.rgb;
+    s.roughness = material.params.x;
+    s.metallic = material.params.y;
+    s.emissive = material.emissive.rgb;
+    return s;
+}
+
+struct GBufferOut {
+    @location(0) albedo: vec4<f32>,
+    @location(1) normal_material: vec4<f32>,
+    @location(2) emissive: vec4<f32>,
+    @location(3) motion: vec2<f32>,
+    @location(4) ids: u32,
+};
+
+@fragment
+fn fs_gbuffer(in: VsOut, @builtin(front_facing) front: bool) -> GBufferOut {
+    let info = instance_info[in.ids.x];
+    let s = material_surface(materials[info.y], in.uv);
+    var n = normalize(in.normal);
+    if (!front) {
+        n = -n;
+    }
+    var out: GBufferOut;
+    out.albedo = vec4<f32>(s.base_color, 1.0);
+    out.normal_material = vec4<f32>(oct_encode(n), s.roughness, s.metallic);
+    out.emissive = vec4<f32>(s.emissive, 0.0);
+    let cur = in.cur_clip.xy / in.cur_clip.w;
+    let prev = in.prev_clip.xy / in.prev_clip.w;
+    // Screen-UV offset from last frame to this one.
+    out.motion = (cur - prev) * vec2<f32>(0.5, -0.5);
+    out.ids = (in.ids.x + 1u) | (min(in.ids.y, 15u) << 28u);
+    return out;
+}
+
+@fragment
+fn fs_overdraw(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+}
+"#;
+
+/// A fullscreen triangle.
+pub const FULLSCREEN_WGSL: &str = r#"
+@vertex
+fn vs_fullscreen(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+"#;
+
+/// One directional light and ambient over the G-buffer, into HDR.
+pub const LIGHTING_WGSL: &str = r#"
+struct Light {
+    direction: vec4<f32>,
+    color: vec4<f32>,
+    ambient: vec4<f32>,
+    sky: vec4<f32>,
+};
+@group(1) @binding(0) var albedo_tex: texture_2d<f32>;
+@group(1) @binding(1) var normal_tex: texture_2d<f32>;
+@group(1) @binding(2) var emissive_tex: texture_2d<f32>;
+@group(1) @binding(3) var depth_tex: texture_depth_2d;
+@group(1) @binding(4) var<uniform> light: Light;
+
+const PI: f32 = 3.14159265;
+
+@fragment
+fn fs_lighting(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(pos.xy);
+    let depth = textureLoad(depth_tex, p, 0);
+    if (depth <= 0.0) {
+        return vec4<f32>(light.sky.rgb, 1.0);
+    }
+    let albedo = textureLoad(albedo_tex, p, 0).rgb;
+    let nm = textureLoad(normal_tex, p, 0);
+    let n = oct_decode(nm.xy);
+    let roughness = clamp(nm.z, 0.04, 1.0);
+    let metallic = nm.w;
+    let ndc = vec2<f32>(pos.x * u_view.viewport.z * 2.0 - 1.0, 1.0 - pos.y * u_view.viewport.w * 2.0);
+    let world4 = u_view.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
+    let world = world4.xyz / world4.w;
+    var v = normalize(u_view.camera_pos.xyz - world);
+    if (u_view.camera_pos.w == 0.0) {
+        v = normalize(vec3<f32>(u_view.view_m[0].z, u_view.view_m[1].z, u_view.view_m[2].z));
+    }
+    let l = normalize(-light.direction.xyz);
+    let ndl = max(dot(n, l), 0.0);
+    let ndv = max(dot(n, v), 1e-3);
+    let h = normalize(l + v);
+    let ndh = max(dot(n, h), 0.0);
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let dd = ndh * ndh * (a2 - 1.0) + 1.0;
+    let d = a2 / (PI * dd * dd);
+    let k = a * 0.5;
+    let g = (ndl / (ndl * (1.0 - k) + k)) * (ndv / (ndv * (1.0 - k) + k));
+    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
+    let spec = d * g * f / max(4.0 * ndl * ndv, 1e-3);
+    let diffuse = albedo * (1.0 - metallic) / PI;
+    let direct = (diffuse + spec) * light.color.rgb * light.color.w * ndl;
+    let ambient = light.ambient.rgb * light.ambient.w * albedo * (1.0 - metallic * 0.5);
+    let emissive = textureLoad(emissive_tex, p, 0).rgb;
+    return vec4<f32>(direct + ambient + emissive, 1.0);
+}
+"#;
+
+/// Exposure and an ACES fit from HDR to the output.
+pub const TONEMAP_WGSL: &str = r#"
+@group(1) @binding(0) var hdr_tex: texture_2d<f32>;
+@group(1) @binding(1) var<uniform> tonemap: vec4<f32>;
+
+@fragment
+fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = textureLoad(hdr_tex, vec2<i32>(pos.xy), 0).rgb * tonemap.x;
+    let mapped = clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(mapped, 1.0);
+}
+"#;
+
+/// Debug views over the G-buffer. The mode is `u_view.info.x` ([`crate::DebugView::code`]).
+pub const DEBUG_WGSL: &str = r#"
+@group(2) @binding(0) var albedo_tex: texture_2d<f32>;
+@group(2) @binding(1) var normal_tex: texture_2d<f32>;
+@group(2) @binding(2) var emissive_tex: texture_2d<f32>;
+@group(2) @binding(3) var motion_tex: texture_2d<f32>;
+@group(2) @binding(4) var ids_tex: texture_2d<u32>;
+@group(2) @binding(5) var depth_tex: texture_depth_2d;
+@group(2) @binding(6) var overdraw_tex: texture_2d<f32>;
+
+fn hash_color(id: u32) -> vec3<f32> {
+    if (id == 0u) {
+        return vec3<f32>(0.0);
+    }
+    var h = id * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    return vec3<f32>(f32(h & 255u), f32((h >> 8u) & 255u), f32((h >> 16u) & 255u)) / 255.0 * 0.8 + 0.2;
+}
+
+fn heat(t: f32) -> vec3<f32> {
+    let x = clamp(t, 0.0, 1.0);
+    return clamp(vec3<f32>(x * 3.0, x * 3.0 - 1.0, x * 3.0 - 2.0), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn fs_debug(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(pos.xy);
+    let mode = u_view.info.x;
+    let depth = textureLoad(depth_tex, p, 0);
+    let ids = textureLoad(ids_tex, p, 0).x;
+    var c = vec3<f32>(0.0);
+    switch mode {
+        case 1u: { c = textureLoad(albedo_tex, p, 0).rgb; }
+        case 2u: {
+            if (depth > 0.0) {
+                c = oct_decode(textureLoad(normal_tex, p, 0).xy) * 0.5 + 0.5;
+            }
+        }
+        case 3u: { c = vec3<f32>(textureLoad(normal_tex, p, 0).zw, 0.0); }
+        case 4u: {
+            // Linear distance, white at the camera fading to black at 100 m.
+            var dist = 0.0;
+            if (depth > 0.0) {
+                if (u_view.camera_pos.w > 0.0) {
+                    dist = u_view.params.x / depth;
+                } else {
+                    dist = u_view.params.x + (1.0 - depth) * (u_view.params.y - u_view.params.x);
+                }
+                c = vec3<f32>(1.0 - clamp(dist / 100.0, 0.0, 1.0));
+            }
+        }
+        case 5u: { c = vec3<f32>(textureLoad(motion_tex, p, 0).xy * 50.0 + 0.5, 0.5); }
+        case 6u: { c = textureLoad(emissive_tex, p, 0).rgb; }
+        case 7u: { c = hash_color(ids & SLOT_MASK); }
+        case 8u: {
+            if (ids != 0u) {
+                let lod = ids >> 28u;
+                let colors = array<vec3<f32>, 4>(
+                    vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 1.0, 0.0),
+                    vec3<f32>(1.0, 0.5, 0.0), vec3<f32>(1.0, 0.0, 0.0));
+                c = colors[min(lod, 3u)];
+            }
+        }
+        case 9u: {
+            if (ids != 0u) {
+                c = hash_color(instance_info[(ids & SLOT_MASK) - 1u].y + 1u);
+            }
+        }
+        case 10u: { c = heat(textureLoad(overdraw_tex, p, 0).r / 8.0); }
+        default: { c = vec3<f32>(1.0, 0.0, 1.0); }
+    }
+    return vec4<f32>(c, 1.0);
+}
+"#;

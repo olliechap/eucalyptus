@@ -1,282 +1,197 @@
-//! Phase 1 slice of `mer_ui`: text, buttons, and a vertical layout.
+//! `mer_ui`: the game UI runtime.
 //!
-//! Screens, localisation, focus, and accessibility are still to do. This crate
-//! does not draw the studio window.
+//! A retained widget tree ([`UiTree`]) with style sheets, flex and grid layout (taffy),
+//! shaped text with a glyph atlas (swash), signals that update only the widgets bound to
+//! them, spatial controller navigation with explicit overrides, pointer input, a screen
+//! stack (HUD, menus, modals), string tables keyed by [`LocKey`] and HUD widgets ([`Prompt`],
+//! [`Meter`], [`Toast`], [`Subtitle`], [`Compass`]).
+//!
+//! A frame produces a [`DrawList`] of boxes, rounded boxes, circles, images, glyph quads with
+//! atlas UVs and clip rectangles. [`UiFeature`] draws it on the GPU at the renderer's `Ui`
+//! insertion point, after post-processing; [`UiRenderer`] draws it into any texture without
+//! the 3D renderer; [`Canvas`] rasterises it on the CPU for tests and tools.
+//!
+//! ```text
+//! signals changed -> bound widgets only -> style -> layout (dirty) -> paint (dirty nodes)
+//!   -> draw list -> UiFrameHandle::submit -> UI feature (GPU) after post
+//! ```
+//!
+//! # Showing the UI in a window
+//!
+//! Each frame the game updates its tree, then hands the frame to the feature through the
+//! [`UiFrameHandle`] it kept. Only changed glyph pages and images are copied and uploaded.
+//!
+//! ```no_run
+//! use mer_math::WorldPos;
+//! use mer_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId};
+//! use mer_ui::{ReactiveCx, ScreenLayer, UiFeature, UiFrameInput, UiRootDesc, UiTree};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let mut renderer = Renderer::headless(RendererDesc::default())?;
+//! let feature = UiFeature::new();
+//! let ui_frame = feature.handle();
+//! renderer.add_feature(Box::new(feature))?;
+//!
+//! let mut ui = UiTree::new(UiRootDesc { width: 1280.0, height: 720.0, scale: 1.0 });
+//! let mut cx = ReactiveCx::new();
+//! let (_, hud) = ui.push_screen(ScreenLayer::Hud);
+//! // Insert widgets under `hud` and bind them to signals here.
+//! # let _ = hud;
+//! // A window's view targets its swapchain image: `.with_target(ViewTarget::Texture(..))`.
+//! let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, 1280, 720);
+//! loop {
+//!     ui.update(&mut cx, &UiFrameInput::default());
+//!     ui_frame.submit(&ui);
+//!     renderer.render(&FrameInput { views: std::slice::from_ref(&view), time: 0.0 })?;
+//! #   break;
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A menu-only screen does not need the 3D renderer. [`UiRenderer::render`] draws the tree
+//! straight into a swapchain image:
+//!
+//! ```no_run
+//! # fn frame(
+//! #     device: &mer_rhi::Device,
+//! #     swapchain: &mut mer_rhi::Swapchain,
+//! #     ui: &mer_ui::UiTree,
+//! # ) -> Result<(), Box<dyn std::error::Error>> {
+//! let mut gpu = mer_ui::UiRenderer::new(device, swapchain.format())?;
+//! if let Some(image) = swapchain.acquire()? {
+//!     gpu.render(ui, image.texture(), Some(mer_ui::Color::BLACK))?;
+//!     swapchain.present(image);
+//! }
+//! # Ok(())
+//! # }
+//! ```
 
 #![forbid(unsafe_code)]
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct UiNodeId {
-    pub index: u32,
-    pub generation: u32,
+mod bridge;
+mod draw;
+mod feature;
+mod geom;
+mod gpu;
+mod hud;
+mod loc;
+mod raster;
+mod reactive;
+mod style;
+mod text;
+mod tree;
+mod widgets;
+
+pub use bridge::{
+    menu_context, ui_actions, UiInputBridge, MENU_CONTEXT, MENU_PRIORITY, UI_ACCEPT, UI_BACK,
+    UI_NAVIGATE, UI_POINT,
+};
+pub use draw::{DrawCmd, DrawList, ImageId, ImageStore, UiImage};
+pub use feature::UiFeature;
+pub use geom::{Color, Dir, Edges, Rect, Size};
+pub use gpu::{UiDraw, UiFrameHandle, UiRenderError, UiRenderStats, UiRenderer, INSTANCE_BYTES};
+pub use hud::{
+    control_label, Compass, CompassMark, Fade, Meter, Prompt, Subtitle, SubtitleSettings, Toast,
+    ToastFeed,
+};
+pub use loc::{LocArg, PseudoLoc, StringTable, Strings, LOCALE_KEY};
+pub use mer_reflect::LocKey;
+pub use raster::Canvas;
+pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
+pub use style::{
+    Align, Display, FlexDirection, Justify, Length, States, Style, StyleDiagnostic, StyleSheet,
+    StyleTarget, TextAlign, Track, DEFAULT_THEME,
+};
+pub use text::{
+    AtlasGlyph, AtlasPage, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine, TextSystem,
+    ATLAS_PAGE,
+};
+pub use tree::{
+    nav_score, ScreenId, ScreenLayer, UiAction, UiCommand, UiFrameInput, UiFrameOutput, UiNodeId,
+    UiRootDesc, UiStats, UiTree,
+};
+pub use widgets::{
+    A11yRole, AccessibilityNode, Button, Choice, EventResult, Image, List, MeasureCx, PaintCx,
+    Panel, ProgressBar, PropValue, Screen, Slider, StickView, Text, TextSource, Toggle, UiEvent,
+    Widget,
+};
+
+/// The UI scale setting.
+pub const SCALE_KEY: &str = "ui.scale";
+/// The layout debug view setting.
+pub const DEBUG_LAYOUT_KEY: &str = "ui.debug.layout";
+
+/// Errors at the crate boundary.
+#[derive(thiserror::Error, Debug, Clone, PartialEq)]
+pub enum UiError {
+    #[error("string table: {0}")]
+    Strings(String),
+    #[error("no string table for locale {0}")]
+    UnknownLocale(String),
+    #[error("font: {0}")]
+    Font(String),
+    #[error("style sheet: {0}")]
+    Style(String),
+    #[error("layout: {0}")]
+    Layout(String),
+    #[error("the node was removed")]
+    DeadNode,
+    #[error("{0} cannot hold children")]
+    NotAContainer(&'static str),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rect {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
+/// The live `ui.*` settings the runtime reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiSettings {
+    /// `ui.locale`; empty means the system locale (the fallback table).
+    pub locale: String,
+    /// `ui.scale`, clamped to 0.5..=2.0.
+    pub scale: f32,
+    /// `ui.debug.layout`: outline every widget's box.
+    pub debug_layout: bool,
 }
 
-impl Rect {
-    pub fn contains(self, x: f32, y: f32) -> bool {
-        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
-    }
-}
-
-enum Kind {
-    Column,
-    Text { text: String },
-    Button { label: String, pressed: bool },
-}
-
-struct Node {
-    generation: u32,
-    alive: bool,
-    children: Vec<u32>,
-    kind: Kind,
-    rect: Rect,
-}
-
-/// A small widget tree. Call [`UiTree::layout`] before reading rects or clicks.
-pub struct UiTree {
-    nodes: Vec<Node>,
-    width: f32,
-    focus: Option<u32>,
-}
-
-impl UiTree {
-    pub fn new(width: f32) -> Self {
+impl Default for UiSettings {
+    fn default() -> Self {
         Self {
-            nodes: vec![Node {
-                generation: 1,
-                alive: true,
-                children: Vec::new(),
-                kind: Kind::Column,
-                rect: Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w: width,
-                    h: 0.0,
-                },
-            }],
-            width,
-            focus: None,
+            locale: String::new(),
+            scale: 1.0,
+            debug_layout: false,
         }
-    }
-
-    pub fn root(&self) -> UiNodeId {
-        UiNodeId {
-            index: 0,
-            generation: 1,
-        }
-    }
-
-    pub fn text(&mut self, parent: UiNodeId, text: impl Into<String>) -> Option<UiNodeId> {
-        self.insert(parent, Kind::Text { text: text.into() })
-    }
-
-    pub fn button(&mut self, parent: UiNodeId, label: impl Into<String>) -> Option<UiNodeId> {
-        self.insert(
-            parent,
-            Kind::Button {
-                label: label.into(),
-                pressed: false,
-            },
-        )
-    }
-
-    pub fn label(&self, id: UiNodeId) -> Option<&str> {
-        let node = self.node(id)?;
-        match &node.kind {
-            Kind::Text { text } | Kind::Button { label: text, .. } => Some(text),
-            Kind::Column => None,
-        }
-    }
-
-    pub fn layout_rect(&self, id: UiNodeId) -> Option<Rect> {
-        self.node(id).map(|node| node.rect)
-    }
-
-    pub fn button_pressed(&self, id: UiNodeId) -> bool {
-        matches!(
-            self.node(id).map(|node| &node.kind),
-            Some(Kind::Button { pressed: true, .. })
-        )
-    }
-
-    /// Stack text (20px) and buttons (32px) under the root, with 8px between them.
-    pub fn layout(&mut self) {
-        const GAP: f32 = 8.0;
-        let mut y = 0.0;
-        let children = self.nodes[0].children.clone();
-        for index in children {
-            let height = match self.nodes[index as usize].kind {
-                Kind::Text { .. } => 20.0,
-                Kind::Button { .. } => 32.0,
-                Kind::Column => 0.0,
-            };
-            self.nodes[index as usize].rect = Rect {
-                x: 0.0,
-                y,
-                w: self.width,
-                h: height,
-            };
-            y += height + GAP;
-        }
-        if y > 0.0 {
-            y -= GAP;
-        }
-        self.nodes[0].rect = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: self.width,
-            h: y,
-        };
-    }
-
-    /// Press the front-most button under the point. Returns that button.
-    pub fn click(&mut self, x: f32, y: f32) -> Option<UiNodeId> {
-        let mut hit = None;
-        for (index, node) in self.nodes.iter_mut().enumerate() {
-            if !node.alive {
-                continue;
-            }
-            if let Kind::Button { pressed, .. } = &mut node.kind {
-                if node.rect.contains(x, y) {
-                    *pressed = true;
-                    hit = Some(UiNodeId {
-                        index: index as u32,
-                        generation: node.generation,
-                    });
-                }
-            }
-        }
-        hit
-    }
-
-    fn button_indexes(&self) -> Vec<u32> {
-        self.nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(index, node)| match node.kind {
-                Kind::Button { .. } if node.alive => Some(index as u32),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Move controller focus among buttons. `delta` is -1 or 1.
-    pub fn move_focus(&mut self, delta: i32) -> Option<UiNodeId> {
-        let buttons = self.button_indexes();
-        if buttons.is_empty() {
-            self.focus = None;
-            return None;
-        }
-        let current = self
-            .focus
-            .and_then(|index| buttons.iter().position(|button| *button == index));
-        let next = match current {
-            Some(pos) => (pos as i32 + delta).rem_euclid(buttons.len() as i32) as usize,
-            None => {
-                if delta < 0 {
-                    buttons.len() - 1
-                } else {
-                    0
-                }
-            }
-        };
-        let index = buttons[next];
-        self.focus = Some(index);
-        let generation = self.nodes[index as usize].generation;
-        Some(UiNodeId { index, generation })
-    }
-
-    pub fn activate_focused(&mut self) -> Option<UiNodeId> {
-        let index = self.focus?;
-        let node = self.nodes.get_mut(index as usize)?;
-        let id = UiNodeId {
-            index,
-            generation: node.generation,
-        };
-        if let Kind::Button { pressed, .. } = &mut node.kind {
-            *pressed = true;
-            Some(id)
-        } else {
-            None
-        }
-    }
-
-    fn insert(&mut self, parent: UiNodeId, kind: Kind) -> Option<UiNodeId> {
-        let parent_index = self.index(parent)?;
-        let id = UiNodeId {
-            index: self.nodes.len() as u32,
-            generation: 1,
-        };
-        self.nodes.push(Node {
-            generation: 1,
-            alive: true,
-            children: Vec::new(),
-            kind,
-            rect: Rect {
-                x: 0.0,
-                y: 0.0,
-                w: 0.0,
-                h: 0.0,
-            },
-        });
-        self.nodes[parent_index as usize].children.push(id.index);
-        Some(id)
-    }
-
-    fn index(&self, id: UiNodeId) -> Option<u32> {
-        let node = self.nodes.get(id.index as usize)?;
-        (node.alive && node.generation == id.generation).then_some(id.index)
-    }
-
-    fn node(&self, id: UiNodeId) -> Option<&Node> {
-        let index = self.index(id)? as usize;
-        self.nodes.get(index)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_and_button_layout_and_click() {
-        let mut ui = UiTree::new(200.0);
-        let root = ui.root();
-        let title = ui.text(root, "Title").unwrap();
-        let play = ui.button(root, "Play").unwrap();
-        ui.layout();
-        assert_eq!(ui.label(title), Some("Title"));
-        assert_eq!(ui.layout_rect(title).unwrap().h, 20.0);
-        let button = ui.layout_rect(play).unwrap();
-        assert_eq!(button.y, 28.0);
-        assert_eq!(button.h, 32.0);
-        assert!(ui.click(10.0, 10.0).is_none());
-        assert!(!ui.button_pressed(play));
-        assert_eq!(ui.click(button.x + 4.0, button.y + 4.0), Some(play));
-        assert!(ui.button_pressed(play));
+impl UiSettings {
+    /// Reads the settings through a lookup by key (a cvar registry or a settings document).
+    pub fn from_settings(
+        get: impl Fn(&str) -> Option<mer_reflect::settings::SettingValue>,
+    ) -> Self {
+        let mut s = Self::default();
+        if let Some(v) = get(LOCALE_KEY).and_then(|v| v.as_str().map(str::to_string)) {
+            s.locale = v;
+        }
+        if let Some(v) = get(SCALE_KEY).and_then(|v| v.as_f64()) {
+            s.scale = (v as f32).clamp(0.5, 2.0);
+        }
+        if let Some(v) = get(DEBUG_LAYOUT_KEY).and_then(|v| v.as_bool()) {
+            s.debug_layout = v;
+        }
+        s
     }
 
-    #[test]
-    fn controller_moves_and_activates_focus() {
-        let mut ui = UiTree::new(200.0);
-        let root = ui.root();
-        let first = ui.button(root, "One").unwrap();
-        let second = ui.button(root, "Two").unwrap();
-        assert_eq!(ui.move_focus(1), Some(first));
-        assert_eq!(ui.move_focus(1), Some(second));
-        assert_eq!(ui.activate_focused(), Some(second));
-        assert!(ui.button_pressed(second));
-        assert!(!ui.button_pressed(first));
+    /// Applies the settings to a tree: the scale (times the display's own `display_scale`),
+    /// the layout debug view and the locale. An unknown locale is an error and leaves the
+    /// locale unchanged.
+    pub fn apply(&self, ui: &mut UiTree, display_scale: f32) -> Result<(), UiError> {
+        let d = ui.desc();
+        ui.set_viewport(d.width, d.height, self.scale * display_scale.max(0.1));
+        ui.set_debug_layout(self.debug_layout);
+        ui.strings_mut().set_locale(&self.locale)
     }
 }
 
+/// Phase 1 menu model: a title and items with a wrapping selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Menu {
     pub title: String,
@@ -306,12 +221,14 @@ impl Menu {
     }
 }
 
+/// Phase 1 HUD value: a key and a fallback text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HudValue {
     pub key: String,
     pub text: String,
 }
 
+/// Phase 1 string bindings for HUD values. New code binds signals with [`UiTree::bind`].
 #[derive(Clone, Debug, Default)]
 pub struct Bindings {
     values: std::collections::BTreeMap<String, String>,
@@ -348,10 +265,20 @@ mod menu_tests {
             key: "height".into(),
             text: "12".into(),
         };
-        assert_eq!(hud.key, "height");
         let mut bindings = Bindings::new();
         assert_eq!(bindings.resolve(&hud), "12");
         bindings.set("height", "40");
         assert_eq!(bindings.resolve(&hud), "40");
+    }
+
+    #[test]
+    fn settings_read_by_key() {
+        let s = UiSettings::from_settings(|k| match k {
+            "ui.scale" => Some(mer_reflect::settings::SettingValue::Float(3.0)),
+            "ui.locale" => Some(mer_reflect::settings::SettingValue::Text("fr".into())),
+            _ => None,
+        });
+        assert_eq!(s.scale, 2.0);
+        assert_eq!(s.locale, "fr");
     }
 }

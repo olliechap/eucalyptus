@@ -11,17 +11,19 @@
         (
             key: "r.pipeline",
             name: "Render pipeline",
-            help: "Which frame layout draws the game. The visibility buffer is the full 3D path. The forward paths are the P1 and P2 bootstrap.",
+            help: "Which frame layout draws the game. The visibility buffer is the full 3D path. Deferred draws a thin G-buffer and lights it. The forward paths are the P1 and P2 bootstrap.",
             section: "Pipeline",
             kind: Choice([
                 (value: "forward2d", name: "Forward 2D"),
                 (value: "forward3d", name: "Forward 3D", phase: 2),
+                (value: "deferred", name: "Deferred", phase: 2, live: true),
                 (value: "visbuffer", name: "Visibility buffer", phase: 2),
             ]),
-            default: "visbuffer",
+            default: "deferred",
             scope: Game,
             restart: true,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -67,6 +69,7 @@
             cost: [Vram],
             restart: true,
             phase: 2,
+            live: true,
             spec: "Memory",
         ),
         (
@@ -81,6 +84,7 @@
             cost: [Vram],
             restart: true,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -150,6 +154,12 @@
             section: "Debugging",
             kind: Choice([
                 (value: "none", name: "Off"),
+                (value: "albedo", name: "Albedo"),
+                (value: "normals", name: "Normals"),
+                (value: "roughness_metal", name: "Roughness and metal"),
+                (value: "depth", name: "Depth"),
+                (value: "emissive", name: "Emissive"),
+                (value: "lod_ids", name: "LOD IDs"),
                 (value: "wireframe", name: "Wireframe"),
                 (value: "overdraw", name: "Overdraw"),
                 (value: "instance_ids", name: "Instance IDs"),

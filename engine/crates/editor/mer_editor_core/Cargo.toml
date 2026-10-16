@@ -1,0 +1,18 @@
+[package]
+name = "mer_editor_core"
+description = "The editor shell's toolkit-free core: commands, transactions with undo, selection, panels, layouts and the inspector model."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mer_agent_surface = { workspace = true }
+mer_reflect = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
