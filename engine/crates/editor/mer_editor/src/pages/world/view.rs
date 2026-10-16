@@ -44,7 +44,7 @@ pub fn toolbar(ui: &mut Ui, studio: &mut Studio) {
     let mut open: Option<LevelPath> = None;
     egui::ComboBox::from_id_salt("world_level")
         .selected_text(title)
-        .width(200.0)
+        .width(160.0)
         .show_ui(ui, |ui| {
             if levels.is_empty() {
                 ui.label("No levels under world/<world>/cells/ yet");
@@ -68,26 +68,37 @@ pub fn toolbar(ui: &mut Ui, studio: &mut Studio) {
         return;
     };
     let dirty = level.doc.is_dirty();
-    ui.add_enabled_ui(dirty, |ui| {
-        let save = widgets::button(ui, Tone::Secondary, Some(Icon::Check), "Save")
-            .on_hover_text("Writes the actors that changed, one file each (Ctrl S)")
-            .on_disabled_hover_text(
-                "Nothing to save: no change since the level was opened or saved",
-            );
-        if save.clicked() {
-            super::save_level(studio);
-        }
-        let revert = widgets::button(ui, Tone::Ghost, Some(Icon::Refresh), "Revert")
-            .on_hover_text(
-                "Opens the level again from disk, dropping the changes since the last save",
-            )
-            .on_disabled_hover_text(
-                "Nothing to revert: no change since the level was opened or saved",
-            );
-        if revert.clicked() {
-            super::revert_level(studio);
-        }
-    });
+    let (save, revert) = ui
+        .add_enabled_ui(dirty, |ui| {
+            ui.horizontal(|ui| {
+                let save = widgets::icon_button(
+                    ui,
+                    Icon::Check,
+                    if dirty {
+                        "Save: writes the actors that changed, one file each (Ctrl S)"
+                    } else {
+                        "Nothing to save: no change since the level was opened or saved"
+                    },
+                );
+                let revert = widgets::icon_button(
+                    ui,
+                    Icon::Refresh,
+                    if dirty {
+                        "Revert: opens the level again from disk, dropping the changes since the last save"
+                    } else {
+                        "Nothing to revert: no change since the level was opened or saved"
+                    },
+                );
+                (save.clicked(), revert.clicked())
+            })
+            .inner
+        })
+        .inner;
+    if save {
+        super::save_level(studio);
+    } else if revert {
+        super::revert_level(studio);
+    }
     let Some(level) = studio.world.level.as_mut() else {
         return;
     };
@@ -96,7 +107,7 @@ pub fn toolbar(ui: &mut Ui, studio: &mut Studio) {
         let mut mode = level.mode;
         egui::ComboBox::from_id_salt("world_view_mode")
             .selected_text(mode.label())
-            .width(110.0)
+            .width(96.0)
             .show_ui(ui, |ui| {
                 for option in ViewMode::ALL {
                     ui.selectable_value(&mut mode, option, option.label());
@@ -106,8 +117,11 @@ pub fn toolbar(ui: &mut Ui, studio: &mut Studio) {
             .on_hover_text("View mode (world_editor.view_mode)");
         level.mode = mode;
         ui.add_space(4.0);
-        let response = widgets::button(ui, Tone::Ghost, Some(Icon::Contrast), "Lighting")
-            .on_hover_text("Preview the sun and the night without changing the level");
+        let response = widgets::icon_button(
+            ui,
+            Icon::Contrast,
+            "Lighting preview: the sun's time of day and the night, without changing the level",
+        );
         egui::Popup::menu(&response)
             .width(260.0)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -183,6 +197,13 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         &selected,
         &mut studio.world.nav,
     );
+    let picked = pointer_selection(
+        ui,
+        &response,
+        level,
+        &mut studio.world.marquee,
+        studio.world.nav,
+    );
     level.render(&ctx, device.as_ref(), size);
     let painter = ui.painter_at(area);
     painter.rect_filled(area, 10, Color32::from_rgb(24, 26, 30));
@@ -232,6 +253,21 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         },
     );
     paint_overlay(&painter, area, &drawn);
+    if let (Some(start), Some(now)) = (
+        studio.world.marquee,
+        response
+            .hover_pos()
+            .or(ui.input(|i| i.pointer.latest_pos())),
+    ) {
+        let rect = Rect::from_two_pos(start, now).intersect(area);
+        painter.rect_filled(rect, 0, Color32::from_rgba_unmultiplied(90, 160, 255, 30));
+        painter.rect_stroke(
+            rect,
+            0,
+            Stroke::new(1.0, Color32::from_rgb(110, 175, 255)),
+            egui::StrokeKind::Inside,
+        );
+    }
     status(&painter, area, level, &settings);
     if let Some(error) = &level.error {
         painter.text(
@@ -242,6 +278,79 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             p.danger,
         );
     }
+    if let Some(picked) = picked {
+        let (command, guids) = match picked {
+            Picked::Set(guids) => ("selection.set", guids),
+            Picked::Add(guids) => ("selection.add", guids),
+            Picked::Toggle(guids) => ("selection.toggle", guids),
+        };
+        if guids.is_empty() && command == "selection.set" {
+            if !selected.is_empty() {
+                studio.run(crate::studio::Command::Edit(
+                    "selection.clear".into(),
+                    serde_json::json!({}),
+                ));
+            }
+        } else if !guids.is_empty() {
+            super::outline::select(studio, &guids, command);
+        }
+    }
+}
+
+/// A selection change from a click or a marquee in the view.
+enum Picked {
+    Set(Vec<u64>),
+    Add(Vec<u64>),
+    Toggle(Vec<u64>),
+}
+
+/// Click to select the actor under the pointer (Shift adds, Ctrl toggles); drag on empty view
+/// to select by marquee. Alt and the camera buttons belong to navigation.
+fn pointer_selection(
+    ui: &Ui,
+    response: &egui::Response,
+    level: &mut Level,
+    marquee: &mut Option<egui::Pos2>,
+    nav: Nav,
+) -> Option<Picked> {
+    let area = response.rect;
+    let modifiers = ui.input(|i| i.modifiers);
+    if nav != Nav::Idle || modifiers.alt {
+        *marquee = None;
+        return None;
+    }
+    let size = [f64::from(area.width()), f64::from(area.height())];
+    let rel = |p: egui::Pos2| [f64::from(p.x - area.left()), f64::from(p.y - area.top())];
+    let wrap = |guids: Vec<u64>| {
+        if modifiers.shift {
+            Picked::Add(guids)
+        } else if modifiers.command {
+            Picked::Toggle(guids)
+        } else {
+            Picked::Set(guids)
+        }
+    };
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        *marquee = ui.input(|i| i.pointer.press_origin());
+    }
+    if let Some(start) = *marquee {
+        let released = !ui.input(|i| i.pointer.primary_down());
+        if released {
+            *marquee = None;
+            let end = ui.input(|i| i.pointer.latest_pos()).unwrap_or(start);
+            if start.distance(end) < 3.0 {
+                return None;
+            }
+            return Some(wrap(level.marquee(rel(start), rel(end), size)));
+        }
+        return None;
+    }
+    if response.clicked_by(egui::PointerButton::Primary) {
+        let pos = response.interact_pointer_pos()?;
+        let hit = level.pick(rel(pos), size);
+        return Some(wrap(hit.into_iter().collect()));
+    }
+    None
 }
 
 /// Paints overlay lines, discs and labels with their origin at `area`'s corner.
@@ -300,23 +409,31 @@ fn status(
         settings.units.format(level.camera.position.y)
     ));
     let text = parts.join(" · ");
-    let hint = "Right drag + WASD to fly · Alt drag to orbit · middle drag to pan · wheel to zoom · F to frame";
     let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - 26.0), area.max);
     painter.rect_filled(bar, 0, Color32::from_black_alpha(120));
-    painter.text(
-        pos2(bar.left() + 10.0, bar.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        theme::body(size::TINY),
+    let facts = painter.layout_no_wrap(text, theme::body(size::TINY), Color32::from_gray(225));
+    let room = bar.width() - facts.size().x - 30.0;
+    painter.galley(
+        pos2(bar.left() + 10.0, bar.center().y - facts.size().y / 2.0),
+        facts,
         Color32::from_gray(225),
     );
-    painter.text(
-        pos2(bar.right() - 10.0, bar.center().y),
-        Align2::RIGHT_CENTER,
-        hint,
-        theme::body(size::TINY),
-        Color32::from_gray(170),
-    );
+    // The longest hint that fits beside the facts.
+    for hint in [
+        "Right drag + WASD to fly · Alt drag to orbit · middle drag to pan · wheel to zoom · F to frame",
+        "Right drag + WASD fly · Alt drag orbit · F frame",
+        "F to frame",
+    ] {
+        let galley = painter.layout_no_wrap(hint.into(), theme::body(size::TINY), Color32::from_gray(170));
+        if galley.size().x <= room {
+            painter.galley(
+                pos2(bar.right() - 10.0 - galley.size().x, bar.center().y - galley.size().y / 2.0),
+                galley,
+                Color32::from_gray(170),
+            );
+            break;
+        }
+    }
 }
 
 /// Camera moves from the mouse and keys.

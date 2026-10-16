@@ -31,11 +31,11 @@ pub struct State {
 }
 
 /// One edit the person made this frame.
-struct Edit {
-    path: String,
-    value: Json,
+pub(crate) struct Edit {
+    pub(crate) path: String,
+    pub(crate) value: Json,
     /// Part of a slider drag.
-    merge: bool,
+    pub(crate) merge: bool,
 }
 
 pub fn show(ui: &mut Ui, studio: &mut Studio) {
@@ -45,7 +45,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             ui,
             Icon::Cursor,
             "Nothing selected",
-            "Pick a mesh in the outliner, an asset in Content, or a setting in Cvars. Ctrl click in Cvars selects several settings to edit together.",
+            "Pick an actor in the viewport or the outliner, an asset in Content, or a setting in Cvars. Ctrl click selects several to edit together.",
         );
         return;
     }
@@ -67,6 +67,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             }
             match selection.primary() {
                 Some(SelectionItem::Asset { path }) => asset(ui, studio, &path.clone()),
+                Some(SelectionItem::Entity { .. }) => super::actor::show(ui, studio),
                 Some(other) => {
                     super::heading(ui, "Inspector", other.kind());
                     widgets::paragraph(
@@ -428,7 +429,7 @@ fn asset(ui: &mut Ui, studio: &mut Studio, path: &str) {
 
 /// Draws the rows for `schema` over `values` and returns the edits made. `scope` keeps typed
 /// text apart between selections.
-fn draw_rows(
+pub(crate) fn draw_rows(
     ui: &mut Ui,
     studio: &mut Studio,
     schema: &FieldSchema,

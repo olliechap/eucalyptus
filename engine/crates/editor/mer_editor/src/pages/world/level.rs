@@ -7,6 +7,7 @@ use egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use mer_editor_core::{DocumentId, SelectionItem};
 use mer_editor_world::overlay::local_bounds;
 use mer_editor_world::physics::{LevelPhysics, QueryOptions};
+use mer_editor_world::picking::{self, PickRules};
 use mer_editor_world::{
     Camera, ComponentRegistry, Frame, LevelPath, LevelViewport, LightingPreview, Vec3d, ViewMode,
     ViewportOptions, WorldDocument, WorldEditorSettings,
@@ -58,6 +59,9 @@ pub struct Level {
     /// Only these (and their children) are drawn, while isolating.
     pub isolated: Option<BTreeSet<u64>>,
     pub tool: Tool,
+    /// The prefab instance open for editing in place: the rest of the level is dimmed and its
+    /// parts pick one by one.
+    pub open_prefab: Option<u64>,
     /// Gizmo in the actor's own axes rather than the world's.
     pub local: bool,
     pub gpu: Gpu,
@@ -85,6 +89,7 @@ impl Level {
             locked: BTreeSet::new(),
             isolated: None,
             tool: Tool::Select,
+            open_prefab: None,
             local: false,
             gpu: Gpu::None,
             frame: None,
@@ -174,10 +179,23 @@ impl Level {
                     .filter(|g| !keep.contains(g)),
             );
         }
+        // Editing a prefab in place dims everything outside it.
+        let dimmed = match self.open_prefab {
+            Some(root) => {
+                let mut keep: BTreeSet<u64> = self.doc.descendants(root).into_iter().collect();
+                keep.insert(root);
+                self.doc
+                    .actors()
+                    .map(|a| a.guid)
+                    .filter(|g| !keep.contains(g))
+                    .collect()
+            }
+            None => BTreeSet::new(),
+        };
         ViewportOptions {
             mode: self.mode,
             hidden,
-            dimmed: BTreeSet::new(),
+            dimmed,
             preview: self.preview,
         }
     }
@@ -256,6 +274,48 @@ impl Level {
             }
             Err(error) => self.error = Some(error.to_string()),
         }
+    }
+
+    fn rules<'a>(&'a self, hidden: &'a BTreeSet<u64>) -> PickRules<'a> {
+        PickRules {
+            hidden,
+            locked: &self.locked,
+            open_prefab: self.open_prefab,
+        }
+    }
+
+    /// The actor under `point` in a view of `size` (both in points from the view's corner): by
+    /// the frame's ID buffer, else by a ray through the query world.
+    pub fn pick(&mut self, point: [f64; 2], size: [f64; 2]) -> Option<u64> {
+        if !self.frame.as_ref().is_some_and(Frame::has_ids) {
+            self.physics(&BTreeSet::new());
+        }
+        let hidden = self.options().hidden;
+        let rules = self.rules(&hidden);
+        picking::pick(
+            &self.doc,
+            self.frame.as_ref(),
+            self.physics.as_ref(),
+            &self.camera,
+            point,
+            size,
+            &rules,
+        )
+    }
+
+    /// The actors inside the rectangle from `a` to `b`.
+    pub fn marquee(&self, a: [f64; 2], b: [f64; 2], size: [f64; 2]) -> Vec<u64> {
+        let hidden = self.options().hidden;
+        let rules = self.rules(&hidden);
+        picking::marquee(
+            &self.doc,
+            self.frame.as_ref(),
+            &self.camera,
+            a,
+            b,
+            size,
+            &rules,
+        )
     }
 
     /// The GPU viewport, when it is running.

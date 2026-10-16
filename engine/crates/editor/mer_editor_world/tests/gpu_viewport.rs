@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use mer_editor_world::picking::{self, PickRules};
 use mer_editor_world::sample::sample_path;
 use mer_editor_world::{
     Camera, ComponentRegistry, LevelViewport, LightingPreview, Vec3d, ViewMode, ViewportOptions,
@@ -79,6 +80,38 @@ fn the_sample_level_draws_lit_and_picks_by_id() {
     assert!(
         all.contains(&box_a) && all.contains(&floor) && all.len() >= 4,
         "{all:?}"
+    );
+    // Picking through the viewport's coordinates (a view twice the frame's size), with the
+    // rules: the floor locked leaves the sky-and-floor corner empty.
+    let none = std::collections::BTreeSet::new();
+    let rules = PickRules {
+        hidden: &none,
+        locked: &none,
+        open_prefab: None,
+    };
+    let size = [320.0, 240.0];
+    let at = |point, rules: &PickRules<'_>| {
+        picking::pick(&doc, Some(&frame), None, &camera, point, size, rules)
+    };
+    assert_eq!(at([160.0, 120.0], &rules), Some(box_a));
+    let locked: std::collections::BTreeSet<u64> = [floor].into();
+    let floor_locked = PickRules {
+        locked: &locked,
+        ..rules
+    };
+    assert_eq!(at([160.0, 236.0], &floor_locked), None);
+    let boxed = picking::marquee(
+        &doc,
+        Some(&frame),
+        &camera,
+        [0.0, 0.0],
+        [320.0, 240.0],
+        size,
+        &floor_locked,
+    );
+    assert!(
+        boxed.contains(&box_a) && !boxed.contains(&floor),
+        "{boxed:?}"
     );
 
     // Unlit and wireframe keep the IDs; the night preview is darker but the lamp still lights.

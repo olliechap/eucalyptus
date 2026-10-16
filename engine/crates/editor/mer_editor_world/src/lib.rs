@@ -19,6 +19,7 @@ pub mod meshes;
 pub mod outliner;
 pub mod overlay;
 pub mod physics;
+pub mod picking;
 pub mod prefab;
 pub mod ron_value;
 pub mod sample;

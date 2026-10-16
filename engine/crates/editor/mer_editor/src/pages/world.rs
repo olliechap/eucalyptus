@@ -16,7 +16,7 @@ use mer_asset_pipeline::AssetKind;
 use mer_editor_world::outliner::Outliner;
 use mer_editor_world::{LevelPath, WorldEdit};
 
-pub(crate) use level::{Level, Tool};
+pub(crate) use level::{selected as selected_actors, Level, Tool};
 
 use crate::icons::{self, Icon};
 use crate::pages::content::{self, game_of, in_scope, is_guid, paint_tree_row, root_label};
@@ -72,6 +72,12 @@ pub struct State {
     serial: u64,
     /// The New level form, while it is open.
     new_level: Option<NewLevel>,
+    /// Where a marquee drag in the viewport started.
+    marquee: Option<egui::Pos2>,
+    /// The selected actor the outliner last scrolled to.
+    revealed: Option<u64>,
+    /// The outliner rows on screen last frame.
+    outliner_rows: std::ops::Range<usize>,
 }
 
 /// The New level form.
@@ -158,7 +164,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     shell::header(
         ui,
         "World",
-        "Build levels: place, move and light actors, one file per actor. Preview any mesh at its real size, and map the world's cells.",
+        "Build levels: place, move and light actors. Preview meshes at real size and map the cells.",
         |ui| {
             play_menu(ui);
             crate::dock::menu(ui, studio, "world");
@@ -1465,6 +1471,47 @@ mod tests {
             before,
             "Ctrl Z took the duplicate back"
         );
+        // A click picks through the query world when there is no GPU frame; selecting it shows
+        // the actor inspector, and a transform field edit is one undo step.
+        let level = studio.world.level.as_mut().expect("open");
+        let at = level.doc.world_xform(box_a).position;
+        level.camera = mer_editor_world::Camera::looking_at(
+            at + mer_editor_world::Vec3d::new(0.0, 1.0, 6.0),
+            at,
+        );
+        let size = [400.0, 300.0];
+        assert_eq!(level.pick([200.0, 150.0], size), Some(box_a));
+        assert!(level
+            .marquee([0.0, 0.0], [400.0, 300.0], size)
+            .contains(&box_a));
+        outline::select(&mut studio, &[box_a], "selection.set");
+        frame(&ctx, &mut studio, Vec::new());
+        frame(&ctx, &mut studio, Vec::new());
+        assert_eq!(level::selected(&studio), [box_a]);
+        studio
+            .edit(
+                None,
+                "inspector.set",
+                serde_json::json!({
+                    "targets": [{"kind": "entity", "entity": box_a, "component": "Transform"}],
+                    "path": "/position",
+                    "value": [1.0, 2.0, 3.0],
+                    "label": "Set Transform",
+                }),
+            )
+            .unwrap();
+        let level = studio.world.level.as_ref().expect("open");
+        assert_eq!(
+            level.doc.world_xform(box_a).position,
+            mer_editor_world::Vec3d::new(1.0, 2.0, 3.0)
+        );
+        frame(
+            &ctx,
+            &mut studio,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        let level = studio.world.level.as_ref().expect("open");
+        assert_eq!(level.doc.snapshot().hash, before);
         // The settings document is the focus again away from World.
         studio.page = crate::studio::Page::Settings;
         frame(&ctx, &mut studio, Vec::new());

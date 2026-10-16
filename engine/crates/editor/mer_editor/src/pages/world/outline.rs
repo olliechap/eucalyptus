@@ -65,7 +65,8 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         width,
     );
     let filter = OutlinerFilter::parse(&studio.world.search);
-    let selected: BTreeSet<u64> = level::selected(studio).into_iter().collect();
+    let order = level::selected(studio);
+    let selected: BTreeSet<u64> = order.iter().copied().collect();
     let Some(level) = studio.world.level.as_mut() else {
         return;
     };
@@ -94,21 +95,46 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     }
     ui.add_space(2.0);
     let mut action = None;
-    let total = outliner.total_rows();
-    let anchor = studio.world.anchor;
-    egui::ScrollArea::vertical()
-        .id_salt("world-level-outliner")
-        .auto_shrink([false, false])
-        .show_rows(ui, ROW, total, |ui, range| {
-            let first = range.start;
-            for (offset, row) in outliner.visible_rows(range).iter().enumerate() {
-                let index = first + offset;
-                let searching = !filter.is_empty();
-                if let Some(a) = row_ui(ui, row, index, anchor, searching, level, &selected, &p) {
-                    action = Some(a);
+    // A selection made elsewhere (the viewport, an agent) opens and scrolls to its row.
+    // The revealed actor stays while it is selected, so adding to a selection does not jump.
+    let primary = match studio.world.revealed {
+        Some(guid) if selected.contains(&guid) => Some(guid),
+        _ => order.last().copied(),
+    };
+    let mut scroll_to = None;
+    if primary != studio.world.revealed {
+        studio.world.revealed = primary;
+        if let Some(guid) = primary {
+            if let Some(index) = outliner.reveal(&level.doc, guid) {
+                if !studio.world.outliner_rows.contains(&index) {
+                    scroll_to = Some(index);
                 }
             }
-        });
+        }
+    }
+    let total = outliner.total_rows();
+    let anchor = studio.world.anchor;
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt("world-level-outliner")
+        .auto_shrink([false, false]);
+    if let Some(index) = scroll_to {
+        area = area.vertical_scroll_offset(
+            (index as f32 - 3.0).max(0.0) * (ROW + ui.spacing().item_spacing.y),
+        );
+    }
+    let mut shown = 0..0;
+    area.show_rows(ui, ROW, total, |ui, range| {
+        shown = range.clone();
+        let first = range.start;
+        for (offset, row) in outliner.visible_rows(range).iter().enumerate() {
+            let index = first + offset;
+            let searching = !filter.is_empty();
+            if let Some(a) = row_ui(ui, row, index, anchor, searching, level, &selected, &p) {
+                action = Some(a);
+            }
+        }
+    });
+    studio.world.outliner_rows = shown;
     if total == 0 {
         widgets::paragraph(
             ui,
