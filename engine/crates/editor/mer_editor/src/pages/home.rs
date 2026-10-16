@@ -173,6 +173,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                     hero(ui, studio);
                     ui.add_space(28.0);
                     overview(ui, studio);
+                    new_game(ui, studio);
                     ui.add_space(28.0);
                     review(ui, studio);
                     activity(ui, studio);
@@ -536,6 +537,23 @@ fn overview(ui: &mut Ui, studio: &mut Studio) {
     if let Some(command) = go {
         studio.run(command);
     }
+}
+
+/// A line that opens the new-game questions. It says more when the project has no game.
+fn new_game(ui: &mut Ui, studio: &mut Studio) {
+    let p = studio.palette;
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        let words = if studio.project.games.is_empty() {
+            "No game yet. A few questions set up its modules and settings."
+        } else {
+            "Starting another game? A few questions set up its modules and settings."
+        };
+        widgets::text(ui, words, size::SMALL + 0.5, p.text2);
+        if widgets::button(ui, Tone::Ghost, Some(Icon::Plus), "New game").clicked() {
+            studio.run(Command::NewGame);
+        }
+    });
 }
 
 /// A card at least `height` tall. Returns the height its content needs.
