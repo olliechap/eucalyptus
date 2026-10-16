@@ -22,9 +22,31 @@
 
 ## Implementation status
 
-**Done.** Light cluster bins, cascade split distances, and an occlusion factor.
+**Done.** The Phase 2 path above, in `mer_lighting`. `LightingFeature` replaces the renderer's
+basic lighting resolve; `LightingHandle` sets lights, sky, probes, settings and debug views.
+Light components (`PointLight`, `SpotLight`, `DirectionalLight`, `SkyLight`, `LightCommon`) use
+lumens, lux and nits, and are read from the ECS with `mer_physics::WorldTransform`. GPU
+clustered assignment matches the CPU oracle `assign_lights`. The resolve uses GGX and Lambert
+(`units::brdf_cos` is the CPU twin). The sun gets stabilised cascades with PCF and texel-sized
+bias; up to `r.shadow.max_local_lights` spot lights (one map) and point lights (six cube faces)
+get shadow maps. GTAO, screen-space GI, the temporal and à-trous `Denoiser`, L2 SH probe
+volumes with a binary file format, and `bake_probes`, which renders cube maps through the
+renderer. GPU timestamps per pass through `LightingHandle::pass_timings`. GPU tests on lavapipe
+cover point light falloff against the CPU BRDF, sun, spot and point shadows, cascade choice by
+distance, AO in a corner, 300 lights in froxels against the CPU, SSGI bounce from an emissive
+wall, and a baked sky's SH irradiance with a file round trip. All 15 lighting settings the
+code reads are live.
 
-**Still to do.** GPU clustered shading, cascaded shadow maps, screen-space GI and AO, and light probes for P2; then VSM, the GI caches, denoisers and the `light.*` surface.
+**Still to do.** Virtual shadow maps, contact shadows, ray-traced shadows, cached static shadow
+pages and the `r.shadow.method` `baked` option (lightmaps); slope-scaled raster bias. The SDF
+and HWRT GI paths, surface and radiance caches, ReSTIR DI and GI, and the path-traced
+reference. Reflections: SSR and traced reflections; specular comes from probes or the sky only.
+Area, IES and emissive-mesh lights; night-city light aggregation. Half-resolution GTAO and the
+SVGF variance guide. Probe relighting at runtime, probe placement tools, and the separate
+`mer_lighting_bake` crate (the baker lives in `mer_lighting`). The `light.*` agent surface and
+editor panels. Shadowed directional lights beyond the first, and more than four directional
+lights. Budgets are unmeasured on real GPUs: lavapipe timings are a software rasteriser's and
+say nothing about the frame budget.
 
 ## Purpose and scope
 
@@ -244,6 +266,13 @@ once per bounce. Without probes, ambient light comes from the `SkyLight`'s two h
 `r.gi.method` `baked` lights with probes only; `screen` adds screen-space GI. Methods not built
 yet fall back to `screen`, `r.gi.ao` `from_gi` falls back to GTAO, and every shadow method uses
 cascaded shadow maps until virtual shadow maps arrive.
+
+Other features find the outputs by graph name in each view: `scene.hdr` (the lit HDR,
+`LIT_HDR`), `lighting.sun` (a 32-byte uniform: direction to the sun and angular radius, then
+linear colour and lux), `lighting.linear_depth`, `lighting.ao`, `lighting.diffuse_indirect`,
+`lighting.lights`, `lighting.froxel_grid`, `lighting.froxel_lights`, `lighting.shadow_cascades`
+and `lighting.shadow_local`. `LightingHandle::sun` gives the same sun on the CPU. The AO signal
+takes at most two à-trous passes; SSGI rays reach 4 m and treat surfaces as 0.25 m thick.
 
 ### Frame timeline (GPU, 60 fps High, 4K output, internal 1440p)
 
