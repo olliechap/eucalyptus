@@ -29,8 +29,8 @@ const SHORTCUTS: [(&str, &str); 8] = [
     ("Ctrl N", "New task"),
     ("Ctrl B", "Show or hide the sidebar"),
     (
-        "Ctrl 1 to 7",
-        "Go to Home, Tasks, World, Content, Changes, Agents, Engine",
+        "Ctrl 1 to 9",
+        "Go to Home, Tasks, Review, Changes, Agents, Engine, World, Story, Content",
     ),
     ("Ctrl ,", "Settings"),
     (
@@ -1599,26 +1599,21 @@ fn later(ui: &mut Ui) {
         ui.set_width(ui.available_width());
         widgets::strong(ui, "Coming later", size::HEADING);
         ui.add_space(6.0);
-        for (title, hint, icon, label, reason) in [
-            (
-                "Work together",
-                "See who else is in the project, with locks and live edits",
-                Icon::People,
-                "Invite",
-                "Needs the collaboration module, which is not built yet.",
-            ),
-            (
-                "Ship a build",
-                "Package the game for players",
-                Icon::Build,
-                "Package",
-                "Needs the build system's packaging step, which is not built yet.",
-            ),
-        ] {
-            setting(ui, title, hint, |ui| {
-                shell::soon(ui, Tone::Secondary, Some(icon), label, reason);
-            });
-        }
+        // Packaging lives on the Builds page.
+        setting(
+            ui,
+            "Work together",
+            "See who else is in the project, with locks and live edits",
+            |ui| {
+                shell::soon(
+                    ui,
+                    Tone::Secondary,
+                    Some(Icon::People),
+                    "Invite",
+                    "Needs the collaboration module, which is not built yet.",
+                );
+            },
+        );
     });
 }
 
@@ -1670,6 +1665,17 @@ fn about(ui: &mut Ui, studio: &Studio, actions: &mut Vec<Action>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_shortcuts_list_the_sidebar_order() {
+        let (keys, what) = SHORTCUTS
+            .iter()
+            .find(|(keys, _)| keys.starts_with("Ctrl 1"))
+            .unwrap();
+        let first_nine: Vec<&str> = Page::MAIN[..9].iter().map(|page| page.label()).collect();
+        assert_eq!(*keys, "Ctrl 1 to 9");
+        assert_eq!(*what, format!("Go to {}", first_nine.join(", ")));
+    }
 
     #[test]
     fn rules_read_as_sentences() {
