@@ -37,7 +37,8 @@ pub struct MovementParams {
     pub accel_time: f32,
     /// Time to stop from sprint speed once input is released. 0 stops on the same tick.
     pub stop_time: f32,
-    /// Time to reverse from sprint speed in one direction to the other.
+    /// Braking when the stick points against the motion: twice sprint speed per `turn_time`.
+    /// Once the pawn moves the new way it speeds up at the `accel_time` rate.
     pub turn_time: f32,
     // Air.
     pub gravity: f32,

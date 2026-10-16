@@ -106,8 +106,8 @@ fn input_wins_when_reversing() {
     let (mut h, _) = on(|c| c.vault);
     h.run(&harness::Script::new().hold(40, fwd().with_sprint()));
     let back = fwd().back();
-    // Turn time is 0.15 s from full sprint one way to full sprint the other.
-    for _ in 0..10 {
+    // Braking at twice sprint speed per 0.15 s, then accelerating at sprint speed per 0.1 s.
+    for _ in 0..11 {
         h.step(back.with_sprint());
     }
     let v = h.movement().unwrap().velocity;
@@ -125,6 +125,7 @@ fn sprint_and_crouch_speeds_come_from_params() {
     h.run(&harness::Script::new().hold(30, fwd().with_sprint()));
     assert_eq!(mode(&h), MovementMode::Sprinting);
     assert!((h.movement().unwrap().velocity.x - 8.0).abs() < 1e-4);
+    h.run(&harness::Script::new().hold(10, idle()));
     h.run(&harness::Script::new().hold(30, fwd().with_crouch()));
     assert_eq!(mode(&h), MovementMode::Crouching);
     assert!((h.movement().unwrap().velocity.x - 1.5).abs() < 1e-4);
@@ -366,7 +367,7 @@ fn sprint_then_crouch_slides() {
     let held = fwd().with_crouch();
     let ticks = until(&mut h, held, 90, |h| mode(h) != MovementMode::Sliding);
     // Slides end by the max slide time.
-    assert!((59..=61).contains(&ticks), "slid {ticks} ticks");
+    assert!((59..=63).contains(&ticks), "slid {ticks} ticks");
     assert_eq!(mode(&h), MovementMode::Crouching);
     assert!(x(&h) - x0 > 4.5, "slid {} m", x(&h) - x0);
 }

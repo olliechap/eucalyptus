@@ -298,6 +298,14 @@ fn headroom(s: &PawnStep, feet: WorldPos) -> bool {
     clear_at(s, &s.params.shape(false), feet.offset(UP * s.params.skin))
 }
 
+/// The move's end position, set down onto the ground it found so the gap is one skin.
+fn landed(r: &MoveResult, skin: f32) -> WorldPos {
+    match &r.grounded {
+        Some(g) if g.distance > skin => r.position.offset(DOWN * (g.distance - skin)),
+        _ => r.position,
+    }
+}
+
 /// Takes the part of `v` that moves into any hit surface away.
 fn clip_velocity(v: Vec3, r: &MoveResult) -> Vec3 {
     let mut v = v;
@@ -492,9 +500,10 @@ fn air_move(
             m.grounded = true;
             m.ground_normal = g.normal;
             m.coyote_left = p.coyote_time;
-            m.crouched = intent.crouch || (m.crouched && !headroom(s, r.position));
+            let pos = landed(&r, p.skin);
+            m.crouched = intent.crouch || (m.crouched && !headroom(s, pos));
             m.mode = ground_mode(m, intent);
-            return r.position;
+            return pos;
         }
     }
     m.grounded = false;
@@ -729,6 +738,7 @@ fn climb_tick(
         m.hanging = false;
         m.grounded = true;
         m.velocity = Vec3::ZERO;
+        return landed(&r, p.skin);
     }
     r.position
 }
@@ -792,7 +802,9 @@ fn ladder_tick(
         m.ladder = None;
         m.grounded = true;
         m.velocity = Vec3::ZERO;
-    } else if r.position.0.y < grip.bottom - 0.5 {
+        return landed(&r, p.skin);
+    }
+    if r.position.0.y < grip.bottom - 0.5 {
         let_go(m, Vec3::ZERO);
     }
     r.position
