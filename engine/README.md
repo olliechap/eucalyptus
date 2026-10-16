@@ -67,7 +67,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_char_render` | L3 | Linear-blend skinning for one point |
 | `mer_lighting` | L3 | CPU light clustering, cascade splits, an occlusion factor |
 | `mer_env_render` | L3 | Analytic sky colour, height fog, wind read from the weather wind field |
-| `mer_animation` | L3 | Clips, a blend, a state machine, a foot-reach clamp |
+| `mer_animation` | L3 | Skeletons from imported skins, sampled and compressed clips, RON blend trees and state machines with crossfades and notifies, two-bone foot IK, root motion, skinning palettes, deterministic on the fixed tick |
 | `mer_weather` | L3 | A wind field that rises with height, with seeded gusts |
 | `mer_nav` | L3 | An offline navmesh bake from 3D triangles, saved `.mnav` files, nearest point, funnel paths, random points |
 | `mer_behavior` | L3 | A crowd score with response curves (no combat) |
