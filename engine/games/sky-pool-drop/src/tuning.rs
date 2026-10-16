@@ -1,4 +1,4 @@
-//! The game's numbers: `config/tuning.ron`, read through `mer_reflect`, each number also a cvar
+//! The game's numbers: `content/tuning.ron`, read through `mer_reflect`, each number also a cvar
 //! named `spd.<section>.<field>` (such as `spd.fall.steer_accel_m_s2`).
 
 use mer_gameplay::MovementParams;
@@ -11,7 +11,7 @@ use crate::scene::{CLIMBABLE_BIT, LADDER_BIT};
 
 pub const TUNING_VERSION: u16 = 1;
 /// The shipped tuning file.
-pub const TUNING_RON: &str = include_str!("../config/tuning.ron");
+pub const TUNING_RON: &str = include_str!("../content/tuning.ron");
 /// Prefix of every tuning cvar.
 pub const CVAR_PREFIX: &str = "spd";
 
@@ -451,7 +451,7 @@ impl Tuning {
         Ok(t)
     }
 
-    /// The shipped `config/tuning.ron`.
+    /// The shipped `content/tuning.ron`.
     pub fn shipped() -> Result<Self, TuningError> {
         Self::from_ron(TUNING_RON)
     }
@@ -590,7 +590,7 @@ mod tests {
     #[test]
     fn shipped_tuning_matches_the_mechanics_page() {
         let t = Tuning::shipped().unwrap();
-        assert_eq!(t, Tuning::default(), "config/tuning.ron and Default differ");
+        assert_eq!(t, Tuning::default(), "content/tuning.ron and Default differ");
         assert_eq!(t.moves.run_m_s, 4.5);
         assert_eq!(t.beam.wind_push_per_m_s, 0.12);
         assert_eq!(t.fall.spread_cap_m_s, 18.0);

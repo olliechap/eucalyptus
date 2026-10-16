@@ -7,8 +7,8 @@ Decided by Claude on 2026-10-16. Ollie, the project owner, handed every game dec
 ## Where it lives
 
 - `engine/games/sky-pool-drop/`: the `sky_pool_drop` crate. Its library is the game plugin (rules, rounds, scoring, the crowd, the HUD and menus); its binary `sky-pool-drop` is the game client.
-- `content/`: meshes, textures, sounds, the scene, the visual-script graphs, UI layouts and strings. Every third-party file is listed with its source and licence in `content/CREDITS.md`. Generated files carry `Origin::Generated` and wait for approval on the task board.
-- `config/`: the game's values for engine settings (`<module>.ron`) and the game's own tuning (`tuning.ron`, cvars named `spd.*`).
+- `content/`: meshes, textures, sounds, the scene, the game's own tuning (`tuning.ron`, cvars named `spd.*`), the visual-script graphs, UI layouts and strings. Every third-party file is listed with its source and licence in `content/CREDITS.md`. Generated files carry `Origin::Generated` and wait for approval on the task board.
+- `config/`: the game's values for engine settings, one `<module>.ron` per module. The settings check reads every file here as module settings, so the game's tuning is not here.
 - `docs/`: this design and `engine-improvements.md`.
 
 ## Engine use

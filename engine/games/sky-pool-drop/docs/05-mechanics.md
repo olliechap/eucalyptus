@@ -4,7 +4,7 @@ Status: Decided
 
 Decided by Claude on 2026-10-16. Ollie, the project owner, handed every game decision for *Sky Pool Drop* to Claude. The source is [phase 2](../../../../docs/game-engine/roadmap/phase-2-sky-pool.md); this design fills what that page leaves open. It does not touch the bible in `docs/game/`, which stays Open.
 
-Every number here is a starting value in `config/tuning.ron`, tuned in play. Movement modes are the engine's gameplay-framework modes; the game sets their values.
+Every number here is a starting value in `content/tuning.ron`, tuned in play. Movement modes are the engine's gameplay-framework modes; the game sets their values.
 
 ## Moves
 
