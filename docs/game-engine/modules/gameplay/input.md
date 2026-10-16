@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Actions, contexts, rebinding, recording, replay, gamepad buttons, an axis curve, and a haptic queue.
+**Done.** Actions with button, 1D and 2D values, triggers (down, pressed, released, hold, tap, double tap, pulse) and modifiers. Contexts with priorities and consumption (`ConsumePolicy`), from code or RON (`ContextDef`): a menu context over climbing takes the stick and the buttons. Radial and axial dead zones and response curves as data, read from the `input.pad.*` settings (`InputTuning`), with `preview` for the dead-zone view. Rebinding of keys, mouse buttons, gamepad buttons, sticks, axes and triggers with conflicts and cancel, two keyboard slots, presets, and `BindingProfile` documents. Haptics (`HapticsPlayer`) with priorities and the `input.haptics.vibration` scale, sent to platform rumble. `DeviceManager` assigns devices to players and reports the last device kind. Recording and replay of raw events are bit-identical (`InputRecording`, `ActionMap::digest`). `InputPlugin` samples devices in the kernel's input phase each frame.
 
-**Still to do.** The kernel plugin that samples devices each frame, axis actions, bit-packed frames, aim assist, and a real haptic device.
+**Still to do.** Bit-packed network frames, aim assist, gyro and flick stick, mouse cm/360 and DPI, adaptive triggers, accessibility options, input glyphs, late latch, and latency markers.
 
 ## Purpose and scope
 

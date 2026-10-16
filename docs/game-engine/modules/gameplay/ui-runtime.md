@@ -23,9 +23,9 @@
 
 ## Implementation status
 
-**Done.** Text, buttons, vertical layout, linear (next/previous) controller focus, menus, HUD values, and `Bindings::resolve` (a bound string, or the HUD text when the key is unset). Nothing draws yet.
+**Done.** A retained tree (`UiTree`) with generational ids, style sheets with type, class, id and state selectors and variables (`StyleSheet`, `DEFAULT_THEME`), and flex and grid layout through taffy. Text is shaped and rasterised with swash into a glyph atlas (`TextSystem`), with font fallback and word wrap. The engine font is Ubuntu Light under `engine/content/fonts/`. Widgets: text, button, toggle, slider, choice (carousel), list with clipping and scroll, panel, progress bar, image and a dead-zone view (`StickView`). Signals, memos and effects (`ReactiveCx`) bind widget properties; a change runs only the bindings that read it and repaints only their nodes. Spatial controller navigation with explicit overrides, tab order, pointer hover, press and drag, and a screen stack with HUD, menu and modal layers, back and focus restore. The menu input context (`menu_context`, `UiInputBridge`) consumes everything below it and repeats navigation while held. String tables keyed by `LocKey` with arguments, locale switching and missing-key reports. `ui.locale` and `ui.scale` are read by key (`UiSettings`). A frame produces a `DrawList` of boxes, rounded boxes, circles, images, glyph quads with atlas UVs and clip rectangles, and `Canvas` rasterises it on the CPU for tests. An accessibility tree lists roles, names, values and focus.
 
-**Still to do.** The `mer_ui_core` split, signals and ECS bindings, styles, flex/grid layout, text shaping, the render feature, spatial navigation, localisation, accessibility, the agent surface, and game screens.
+**Still to do.** The `mer_ui_core` split, the GPU render feature, distance-field glyphs (`ui.msdf.min_px`), BiDi and complex-script line breaking, text input and IME, ECS and resource bindings, templates, transitions, world-space UI, the HUD widget set, input glyphs, subtitles, the accessibility settings and screen-reader bridge, the debug overlay, and the agent surface.
 
 ## Purpose and scope
 
