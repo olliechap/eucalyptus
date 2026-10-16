@@ -12,7 +12,7 @@ Recommended changes to the shared engine for this game. Add a row only when a la
 | New-game template text (`mer_knowledge`) | Drop the template's "starter code arrives with gameplay framework v1" and "design notes are all Open" lines once a game has code and a decided design | The generated README went stale as soon as the game was written | Needed |
 | Studio guide (`docs/studio.md`) | Describe the new-game Systems step | The guide does not mention the step fd46ed4 added | Needed |
 | UI text (`mer_ui`) | Text shadow, `font-family`, descendant selectors and a ring meter | `07-look.md` asks for white type with a soft shadow and no panels, and a stamina ring; the HUD uses faint panels and the meter bar until then | Done, 5cef0dd |
-| Static mesh tangents (`mer_renderer`, `mer_materials`) | Tangents in the static vertex format, so glTF normal maps can draw | The figures and props import with normal maps that the client has to leave off | Needed |
+| Static mesh tangents (`mer_renderer`, `mer_materials`) | Tangents in the static vertex format, so glTF normal maps can draw | The figures and props import with normal maps that the client has to leave off | Done, 7b52839 |
 | Sky backdrop (`mer_env_render`, `mer_lighting`) | A sky the deferred path draws behind the scene that matches the `SkyLight` | The client draws the sky as emissive walls far out | Needed |
 
 ## Details
@@ -54,6 +54,8 @@ Done: `text-shadow: <x> <y> [blur] <colour>` draws a soft shadow under every gly
 ### Static mesh tangents
 
 The static vertex format has no tangent, so normal maps cannot be sampled. The client maps every other glTF material field.
+
+Done: a static vertex is 48 bytes with a tangent (`MeshData::tangents`, the bitangent sign in `w`, glTF's convention). Copy `MeshIr::tangents` into `MeshData::tangents` and set `normal_texture` on `PbrMaterialData`. A mesh without tangents stores zeros and the material shader builds the frame from screen derivatives with the same convention, which skinned meshes also use. The glTF and FBX importers generate MikkTSpace-style tangents when a file has none and split vertices at mirrored UV seams. Tests are in `mer_asset_pipeline/src/mesh.rs`, `mer_renderer/src/mesh.rs` and `mer_materials/tests/gpu.rs`.
 
 ### Sky backdrop
 
