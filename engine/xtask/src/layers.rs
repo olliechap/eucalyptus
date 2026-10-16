@@ -84,6 +84,8 @@ const PEERS: &[(&str, &str)] = &[
     ("mer_editor", "mer_editor_core"),
     // Graph tools edit through the shell's commands and transactions (graph-tools.md).
     ("mer_editor_graph", "mer_editor_core"),
+    // The studio draws graph tools' Graphs page.
+    ("mer_editor", "mer_editor_graph"),
 ];
 
 pub fn check_layers(root: &Path) -> Result<(), String> {

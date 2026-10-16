@@ -23,6 +23,8 @@ pub enum Page {
     World,
     Story,
     Content,
+    /// Material, animation and script graphs (graph tools).
+    Graphs,
     Reports,
     Builds,
     Live,
@@ -35,7 +37,7 @@ pub enum Page {
 impl Page {
     /// In sidebar order. Settings sits in the sidebar footer. `Ctrl 1` to `Ctrl 9` reach the
     /// first nine.
-    pub const MAIN: [Page; 12] = [
+    pub const MAIN: [Page; 13] = [
         Page::Home,
         Page::Tasks,
         Page::Review,
@@ -45,6 +47,7 @@ impl Page {
         Page::World,
         Page::Story,
         Page::Content,
+        Page::Graphs,
         Page::Reports,
         Page::Builds,
         Page::Live,
@@ -63,7 +66,10 @@ impl Page {
                 Page::Engine,
             ],
         ),
-        ("GAME", &[Page::World, Page::Story, Page::Content]),
+        (
+            "GAME",
+            &[Page::World, Page::Story, Page::Content, Page::Graphs],
+        ),
         ("SHIP", &[Page::Reports, Page::Builds, Page::Live]),
     ];
 
@@ -78,6 +84,7 @@ impl Page {
             Page::World => "World",
             Page::Story => "Story",
             Page::Content => "Content",
+            Page::Graphs => "Graphs",
             Page::Reports => "Reports",
             Page::Builds => "Builds",
             Page::Live => "Live",
@@ -134,6 +141,8 @@ pub struct Settings {
     pub keymap: String,
     /// Docked page layouts the person arranged, by page.
     pub layouts: crate::editing::Layouts,
+    /// Other modules' studio settings, by key, such as `graph.lod_zoom_threshold`.
+    pub values: std::collections::BTreeMap<String, mer_reflect::settings::SettingValue>,
 }
 
 impl Default for Settings {
@@ -147,6 +156,7 @@ impl Default for Settings {
             undo_budget_mb: mer_editor_core::DEFAULT_UNDO_BUDGET_MB,
             keymap: "default".into(),
             layouts: Default::default(),
+            values: Default::default(),
         }
     }
 }
@@ -245,6 +255,8 @@ pub enum Command {
     NewTask,
     OpenTask(u64),
     OpenAsset(String),
+    /// Open a material, animation or script graph on the Graphs page, by project path.
+    OpenGraph(String),
     OpenModule(String),
     OpenChange(String),
     /// Show a setting, by key, on the Settings page.
@@ -309,6 +321,7 @@ pub struct Studio {
     pub world: pages::world::State,
     pub story: pages::story::State,
     pub content: pages::content::State,
+    pub graphs: pages::graphs::State,
     pub changes: pages::changes::State,
     pub agents: pages::agents::State,
     pub engine: pages::engine::State,
@@ -351,6 +364,7 @@ impl Studio {
             world: Default::default(),
             story: Default::default(),
             content: Default::default(),
+            graphs: Default::default(),
             changes: Default::default(),
             agents: Default::default(),
             engine: Default::default(),
@@ -365,6 +379,8 @@ impl Studio {
             commands: Vec::new(),
             launches: Vec::new(),
         };
+        let graph_root = studio.project.root.clone();
+        studio.graphs.docs.set_root(Some(graph_root));
         studio.apply_settings(ctx);
         studio.apply_core_settings();
         studio.open_journal();
@@ -443,7 +459,7 @@ impl Studio {
     /// One frame: poll the project, read shortcuts, draw, then run queued commands.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.project.poll(Watch {
-            assets: matches!(self.page, Page::Content | Page::World),
+            assets: matches!(self.page, Page::Content | Page::World | Page::Graphs),
             changes: self.page == Page::Changes,
         });
         crate::collab::poll(ui.ctx(), self);
@@ -589,6 +605,7 @@ impl Studio {
                 self.page = Page::Content;
                 self.content.selected = Some(path);
             }
+            Command::OpenGraph(path) => pages::graphs::open(self, &path),
             Command::OpenModule(name) => {
                 self.page = Page::Engine;
                 self.engine.selected = Some(name);

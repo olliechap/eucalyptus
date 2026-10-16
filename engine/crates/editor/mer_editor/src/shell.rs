@@ -210,13 +210,14 @@ fn heading_height(collapsed: bool, row: f32) -> f32 {
     }
 }
 
-/// The tallest row, from 34 down to 28 points, at which every page fits in `room`.
+/// The tallest row, from 34 down to 27 points, at which every page fits in `room`. 27 keeps
+/// all thirteen pages in a 1024x700 window.
 fn place_row(collapsed: bool, room: f32) -> f32 {
-    (28..=34)
+    (27..=34)
         .rev()
         .map(|row| row as f32)
         .find(|row| places_height(collapsed, *row) <= room)
-        .unwrap_or(28.0)
+        .unwrap_or(27.0)
 }
 
 /// The sidebar's pages in their groups, with counts and phase badges.
@@ -579,6 +580,7 @@ pub fn page_icon(page: Page) -> Icon {
         Page::World => Icon::World,
         Page::Story => Icon::Book,
         Page::Content => Icon::Content,
+        Page::Graphs => Icon::Branch,
         Page::Reports => Icon::Chart,
         Page::Builds => Icon::Build,
         Page::Live => Icon::Signal,
@@ -976,6 +978,7 @@ fn page_keywords(page: Page) -> &'static str {
         Page::World => "level map scene viewport",
         Page::Story => "narrative missions dialogue chapters",
         Page::Content => "assets files art audio images meshes",
+        Page::Graphs => "nodes material shader animation blend state machine script visual",
         Page::Reports => "soak gates validators nightly",
         Page::Builds => "package ship platforms",
         Page::Live => "liveops environments regions",

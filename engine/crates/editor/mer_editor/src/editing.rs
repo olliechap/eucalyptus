@@ -3,8 +3,9 @@
 //! Every change the studio makes to project data or to the person's settings is an
 //! `EditorCommand` run through the dispatcher, so it lands in one transaction with its inverse,
 //! shows in the edit history, and comes back with `Ctrl Z` (EDSHELL-D1). The [`StudioStore`]
-//! is where those commands read and write: setting values today. Studio settings live in the
-//! person's `studio.json`; game and project settings are saved through the `settings_set` tool.
+//! is where those commands read and write: setting values and open graph documents. Studio
+//! settings live in the person's `studio.json`; game and project settings are saved through
+//! the `settings_set` tool.
 
 use std::collections::BTreeMap;
 
@@ -55,6 +56,10 @@ impl Default for Editing {
                 tracing::error!(target: "mer.editor", %error, "A studio command did not register");
             }
         }
+        // Graph tools: the graph.* commands the Graphs page and agents run.
+        if let Err(error) = core.add_plugin(&mer_editor_graph::GraphPlugin) {
+            tracing::error!(target: "mer.editor", %error, "The graph commands did not register");
+        }
         Self {
             core,
             focus: settings_document(),
@@ -77,6 +82,9 @@ pub fn studio_values(prefs: &Settings) -> Values {
             values.set(key, value);
         }
     }
+    for (key, value) in &prefs.values {
+        values.set(key.as_str(), value.clone());
+    }
     values
 }
 
@@ -94,7 +102,7 @@ pub fn studio_value(prefs: &Settings, key: &str) -> Option<SettingValue> {
         MERGE_WINDOW_SETTING => SettingValue::Int(prefs.merge_window_ms as i64),
         UNDO_BUDGET_SETTING => SettingValue::Int(prefs.undo_budget_mb as i64),
         KEYMAP_SETTING => SettingValue::Text(prefs.keymap.clone()),
-        _ => return None,
+        _ => return prefs.values.get(key).cloned(),
     })
 }
 
@@ -123,7 +131,10 @@ pub fn set_studio_value(prefs: &mut Settings, key: &str, value: &SettingValue) -
             Some(name) => prefs.keymap = name.to_string(),
             None => return false,
         },
-        _ => return false,
+        // Other modules' studio settings, such as graph tools' canvas preferences.
+        _ => {
+            prefs.values.insert(key.to_string(), value.clone());
+        }
     }
     true
 }
@@ -132,6 +143,8 @@ pub fn set_studio_value(prefs: &mut Settings, key: &str, value: &SettingValue) -
 pub struct StudioStore<'a> {
     pub settings: &'a mut Settings,
     pub project: &'a mut Project,
+    /// Open graph documents (graph tools): graph assets' targets.
+    pub graphs: &'a mut mer_editor_graph::GraphDocs,
     /// The person's studio settings changed, so `studio.json` needs saving.
     pub prefs_changed: bool,
 }
@@ -145,6 +158,9 @@ fn setting<'p>(project: &'p Project, key: &str) -> Result<&'p Setting, EditorErr
 
 impl TxStore for StudioStore<'_> {
     fn read(&self, target: &TxTarget) -> Result<Value, EditorError> {
+        if mer_editor_graph::GraphDocs::handles(target) {
+            return self.graphs.read(target);
+        }
         let TxTarget::Setting { key, game } = target else {
             return Err(EditorError::Store(format!(
                 "the studio cannot change {target} yet"
@@ -160,6 +176,9 @@ impl TxStore for StudioStore<'_> {
     }
 
     fn write(&mut self, target: &TxTarget, value: Value) -> Result<(), EditorError> {
+        if mer_editor_graph::GraphDocs::handles(target) {
+            return self.graphs.write(target, value);
+        }
         let TxTarget::Setting { key, game } = target else {
             return Err(EditorError::Store(format!(
                 "the studio cannot change {target} yet"
@@ -444,6 +463,7 @@ impl Studio {
         let mut store = StudioStore {
             settings: &mut self.settings,
             project: &mut self.project,
+            graphs: &mut self.graphs.docs,
             prefs_changed: false,
         };
         let result = run(&mut self.editing.core, &author, &mut store, focus);

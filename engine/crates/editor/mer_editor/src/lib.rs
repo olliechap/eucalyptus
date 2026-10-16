@@ -296,4 +296,87 @@ mod tests {
             .is_some_and(|l| l.contains("plugin.gone")));
         let _ = layout;
     }
+
+    /// The Graphs page draws an open graph in both themes, edits it with `graph.*` commands
+    /// and gives `Ctrl Z` to the graph while it shows. The graph lives in memory only.
+    #[test]
+    fn the_graphs_page_draws_and_undoes_graph_edits() {
+        use mer_editor_graph::GraphDomain;
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let mut studio = Studio::new(&ctx, &root);
+        studio.page = Page::Graphs;
+        test_frame(&ctx, &mut studio, vec![]);
+
+        let asset = "content/graphs/page_test.mtestgraph";
+        let doc = mer_editor_graph::commands::starter(GraphDomain::TestMath).unwrap();
+        studio.graphs.docs.insert(asset, &doc);
+        studio.graphs.tabs.push(asset.into());
+        studio.graphs.active = Some(asset.into());
+        let added = studio
+            .edit(
+                None,
+                "graph.edit",
+                serde_json::json!({"asset": asset, "ops": [
+                    {"op": "add_node", "kind": "math.constant", "pos": [0.0, 0.0], "name": "a"},
+                    {"op": "add_node", "kind": "math.add", "pos": [220.0, 0.0], "name": "b"},
+                    {"op": "link", "from": "$a", "from_pin": "value", "to": "$b", "to_pin": "a"},
+                    {"op": "comment", "text": "Sum", "rect": [-20.0, -60.0, 460.0, 200.0]},
+                ]}),
+            )
+            .unwrap();
+        assert!(added.tx.is_some());
+        let nodes = |studio: &Studio| studio.graphs.docs.graph(asset).unwrap().doc.nodes.len();
+        assert_eq!(nodes(&studio), 3);
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            studio.settings.theme = theme;
+            test_frame(&ctx, &mut studio, vec![]);
+            test_frame(&ctx, &mut studio, vec![]);
+        }
+        assert_eq!(studio.editing.focus.as_str(), format!("graph:{asset}"));
+        // Select everything and look at the details, then the changes overlay.
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        studio.graphs.view(asset).selection = studio
+            .graphs
+            .docs
+            .graph(asset)
+            .unwrap()
+            .doc
+            .nodes
+            .iter()
+            .map(|n| n.id)
+            .take(1)
+            .collect();
+        studio.graphs.show_changes = true;
+        test_frame(&ctx, &mut studio, vec![]);
+        test_frame(&ctx, &mut studio, vec![]);
+
+        test_frame(
+            &ctx,
+            &mut studio,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(
+            nodes(&studio),
+            1,
+            "Ctrl Z undoes the whole batch as one step"
+        );
+        test_frame(
+            &ctx,
+            &mut studio,
+            vec![key(egui::Key::Y, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(nodes(&studio), 3, "Ctrl Y redoes it");
+
+        // Leaving the page gives Ctrl Z back to the studio's settings.
+        studio.page = Page::Home;
+        test_frame(&ctx, &mut studio, vec![]);
+        assert_eq!(studio.editing.focus.as_str(), "settings");
+    }
 }

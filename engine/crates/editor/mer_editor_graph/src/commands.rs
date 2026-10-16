@@ -481,6 +481,12 @@ pub enum EditOp {
         rect: Option<[f32; 4]>,
         graph: String,
     },
+    /// Pastes copied nodes with new ids, their top-left corner at `at`.
+    Paste {
+        text: String,
+        at: [f32; 2],
+        graph: String,
+    },
 }
 
 /// A node by id, or by the name an earlier op in the same batch gave a new node.
@@ -519,7 +525,7 @@ impl EditOp {
     /// nodes}`, `{op: "link" | "unlink", from, from_pin, to, to_pin}`, `{op: "set_value",
     /// node, path, value}`, `{op: "set_link", from, from_pin, to, to_pin, params}`,
     /// `{op: "set_extra", path, value}`, `{op: "move", node, pos}` or
-    /// `{op: "comment", id?, text?, rect?, graph?}`.
+    /// `{op: "comment", id?, text?, rect?, graph?}` or `{op: "paste", text, at?, graph?}`.
     pub fn parse(op: &Json) -> Result<EditOp, CommandError> {
         let name = op.get("op").and_then(Json::as_str).unwrap_or("");
         let text = |field: &str| str_arg(op, field);
@@ -599,6 +605,11 @@ impl EditOp {
                     .get("pos")
                     .and_then(pos_of)
                     .ok_or_else(|| arg_err("move needs pos [x, y]"))?,
+            },
+            "paste" => EditOp::Paste {
+                text: text("text")?,
+                at: op.get("at").and_then(pos_of).unwrap_or([0.0, 0.0]),
+                graph,
             },
             "comment" => EditOp::Comment {
                 id: op.get("id").and_then(id_of),
@@ -737,6 +748,16 @@ fn run_op(
                 .map_err(fail)?
         }
         EditOp::Move { node, pos } => graph.move_nodes(&[(node.resolve(names)?, *pos)]),
+        EditOp::Paste {
+            text,
+            at,
+            graph: sub,
+        } => {
+            let pasted = graph.paste(text, *at, sub).map_err(fail)?;
+            applied.added.extend(pasted.nodes);
+            applied.added.extend(pasted.comments);
+            pasted.patch
+        }
         EditOp::Comment {
             id,
             text,
@@ -788,6 +809,7 @@ fn op_label(op: &EditOp) -> &'static str {
         EditOp::SetValue { .. } | EditOp::SetLink { .. } | EditOp::SetExtra { .. } => "Set value",
         EditOp::Move { .. } => "Move",
         EditOp::Comment { .. } => "Comment",
+        EditOp::Paste { .. } => "Paste",
     }
 }
 
@@ -870,13 +892,14 @@ impl CommandSpec for GraphEdit {
                 "ops": {"type": "array", "minItems": 1, "items": {
                     "type": "object",
                     "properties": {
-                        "op": {"type": "string", "enum": ["add_node", "remove", "link", "unlink", "set_value", "set_link", "set_extra", "move", "comment"]},
+                        "op": {"type": "string", "enum": ["add_node", "remove", "link", "unlink", "set_value", "set_link", "set_extra", "move", "comment", "paste"]},
                         "kind": {"type": "string"}, "name": {"type": "string"}, "graph": {"type": "string"},
                         "pos": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
                         "params": {}, "nodes": {"type": "array"},
                         "from": {}, "from_pin": {"type": "string"}, "to": {}, "to_pin": {"type": "string"},
                         "node": {}, "path": {"type": "string"}, "value": {},
                         "id": {}, "text": {"type": "string"},
+                        "at": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
                         "rect": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}
                     },
                     "required": ["op"]
@@ -1042,6 +1065,17 @@ single_op_command!(
     None
 );
 
+single_op_command!(
+    PasteNodes,
+    "graph.paste",
+    "Paste graph nodes",
+    "Pastes nodes copied as text, with new ids for every node; links between pasted nodes follow them. Works across documents when every node kind exists in the target graph.",
+    json!({"text": {"type": "string"}, "at": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "graph": {"type": "string"}, "label": {"type": "string"}}),
+    &["text"],
+    |args| EditOp::parse(&with_op(args, "paste")),
+    None
+);
+
 /// Registers the `graph.*` commands.
 pub struct GraphPlugin;
 
@@ -1064,7 +1098,8 @@ impl EditorPlugin for GraphPlugin {
             .command::<UnlinkPins>()
             .command::<SetValue>()
             .command::<MoveNodes>()
-            .command::<CommentBox>();
+            .command::<CommentBox>()
+            .command::<PasteNodes>();
     }
 }
 

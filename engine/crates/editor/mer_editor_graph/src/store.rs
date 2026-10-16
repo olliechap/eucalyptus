@@ -43,6 +43,15 @@ impl GraphDocs {
         }
     }
 
+    /// Sets where project paths resolve. Open documents stay open.
+    pub fn set_root(&mut self, root: Option<PathBuf>) {
+        self.root = root;
+    }
+
+    pub fn root(&self) -> Option<&PathBuf> {
+        self.root.as_ref()
+    }
+
     fn bump(&self) -> u64 {
         let next = self.generation.get() + 1;
         self.generation.set(next);

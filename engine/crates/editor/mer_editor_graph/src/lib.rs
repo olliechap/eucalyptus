@@ -16,12 +16,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod clipboard;
 pub mod commands;
 pub mod doc;
 pub mod editor_section;
+pub mod geometry;
 pub mod json;
 pub mod math;
 mod model;
+pub mod palette;
 mod registry;
 mod store;
 mod types;

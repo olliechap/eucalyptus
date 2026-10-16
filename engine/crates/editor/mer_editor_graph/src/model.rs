@@ -85,6 +85,14 @@ pub trait GraphDomainAdapter: Send + Sync + 'static {
     fn check_node(&self, _node: &DocNode) -> Result<(), String> {
         Ok(())
     }
+    /// The subgraph a node opens on double click, such as a state machine node's states.
+    fn opens(&self, _doc: &GraphDoc, _node: &DocNode) -> Option<String> {
+        None
+    }
+    /// The values a text or enum parameter may take, for a drop-down. Empty for free text.
+    fn param_choices(&self, _node: &DocNode, _param: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// The parameters a new link starts with, such as a transition's duration.
     fn link_params(&self, _domain: GraphDomain) -> Value {
         Value::Unit

@@ -20,6 +20,7 @@ mer_collab = { workspace = true }
 mer_collab_vcs = { workspace = true }
 mer_diagnostics = { workspace = true }
 mer_editor_core = { workspace = true }
+mer_editor_graph = { workspace = true }
 mer_engine_mcp = { workspace = true }
 mer_io = { workspace = true }
 mer_knowledge = { workspace = true }
