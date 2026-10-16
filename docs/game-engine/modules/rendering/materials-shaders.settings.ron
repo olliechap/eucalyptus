@@ -16,6 +16,7 @@
             unit: "permutations",
             scope: Project,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -28,6 +29,7 @@
             unit: "permutations",
             scope: Project,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -40,6 +42,7 @@
             unit: "samples",
             scope: Project,
             phase: 6,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -52,6 +55,7 @@
             unit: "ops",
             scope: Project,
             phase: 6,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -66,6 +70,7 @@
             cost: [Vram],
             restart: true,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -77,6 +82,7 @@
             default: true,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -89,6 +95,7 @@
             default: true,
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

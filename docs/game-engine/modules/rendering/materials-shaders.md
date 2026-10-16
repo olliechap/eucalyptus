@@ -23,9 +23,34 @@
 
 ## Implementation status
 
-**Done.** Sprite WGSL, shader reload generations, a material graph that emits WGSL, and an in-memory PSO key cache.
+**Done.** `mer_materials` v1. Slang is the long-term front end; v1 emits WGSL directly, and naga validates each module when the RHI creates its pipeline.
 
-**Still to do.** Slang codegen and the `ShaderCompiler` cache, permutations, `Material` and `MaterialInstance` with the parameter buffer, the resolve passes, the PSO manifest and prewarm, and the `mat.*` surface.
+- The material graph compiles to WGSL. Its node library covers a PBR surface: texture sample, UV, tiling, constants, parameters, math, lerp, swizzle and combine, normal map unpack, fresnel, static switches and custom WGSL calls. The outputs are base colour, normal, roughness, metallic, emissive, opacity and opacity mask.
+- Compile errors name the node and pin. WGSL errors name the include and line through a source map.
+- `Material` and `MaterialInstance` load from RON. Instances chain up to four deep and set parameters and static switches.
+- Each placed instance has a 256-byte block in one parameter buffer (`mat.param_buffer_mb`) and a group 3 bind group with its textures and samplers.
+- A standard metallic-roughness material has opaque, masked and translucent variants. `PbrMaterialData` (glTF factors, textures, alpha mode and double-sided) converts to an instance of it.
+- `MaterialFeature` draws opaque and masked instances into the renderer's G-buffer at `MaterialResolve`, for static and skinned meshes. The G-buffer layout is unchanged.
+- Permutations are static switches, the static and skinned vertex paths, masked discard and two-sided cull state. The cook enforces `mat.max_permutations` and `mat.surface_permutation_budget`. Deferred materials stay under `mat.cost_samples_max` and `mat.cost_alu_max`.
+- The PSO cache is keyed by the hash of a pipeline's manifest entry and sits on the RHI pipeline cache.
+- The cook writes a versioned PSO manifest (`pso_manifest.ron`, format 1) and `.mpso` shader blobs. `PsoPrewarmer` warms a device from them through `mer_package`'s install-time warm-up.
+- Hot reload of graphs and WGSL includes, from calls or watched files, swaps pipelines at the frame boundary (`mat.hot_reload`). A failed compile keeps the last good pipeline.
+- While an instance's pipelines compile, the renderer's default material draws it with fallback parameters (`mat.uber_fallback`).
+- `r.mat.debug_bins` colours the G-buffer by material module.
+- GPU timestamps time the material pass where the adapter writes them inside encoders.
+
+**Still to do.**
+
+- Slang codegen and the `ShaderCompiler` cache, with SPIR-V, DXIL and MetalLib targets.
+- Bindless parameters. v1 binds one group per instance and replays the scene draw for each.
+- The visibility-buffer classify and resolve passes, and material bins in that sense.
+- A forward pass for the translucent domain. Translucent materials compile but are not drawn.
+- The decal, terrain, volume, post-process, UI and particle domains, and layered BSDFs.
+- Masked shadows. Shadow depth draws masked surfaces solid.
+- An occlusion channel in the G-buffer, so glTF occlusion textures can be used. UV set 1 is not read.
+- Per-entity parameter overrides in the GPU scene.
+- Removing a material or instance at run time.
+- The `mat.*` agent surface and the editor's graph view.
 
 ## Purpose and scope
 

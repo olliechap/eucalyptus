@@ -43,6 +43,12 @@ struct Material {
 
 const NO_SKIN: u32 = 0xffffffffu;
 const SLOT_MASK: u32 = 0x0fffffffu;
+// `MATERIAL_FLAG_FEATURE_DRAWN`, in `Material.params.z` as raw bits.
+const MATERIAL_FEATURE_DRAWN: u32 = 1u;
+
+fn material_flags(material: u32) -> u32 {
+    return bitcast<u32>(materials[material].params.z);
+}
 
 fn affine_point(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, p: vec3<f32>) -> vec3<f32> {
     let h = vec4<f32>(p, 1.0);
@@ -111,7 +117,8 @@ fn oct_decode(e: vec2<f32>) -> vec3<f32> {
 "#;
 
 /// Scene draws: the G-buffer, depth-only and overdraw pipelines. Group 2 holds the visible list:
-/// entry `instance_index` is `slot | lod << 28`.
+/// entry `instance_index` is `slot | lod << 28`. The G-buffer pipelines use `vs_static_default`
+/// and `vs_skinned_default`, which drop instances whose material a feature draws.
 pub const GBUFFER_WGSL: &str = r#"
 @group(2) @binding(0) var<storage, read> visible: array<u32>;
 
@@ -135,6 +142,21 @@ fn finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<f32>
     return out;
 }
 
+fn static_vertex(instance: u32, position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> VsOut {
+    let entry = visible[instance];
+    let slot = entry & SLOT_MASK;
+    return finish(entry, instance_point(slot, position), prev_instance_point(slot, position), instance_normal(slot, normal), uv);
+}
+
+// A clip position outside every view, so the instance's triangles are dropped before raster.
+fn drop_feature_drawn(out: VsOut) -> VsOut {
+    var result = out;
+    if ((material_flags(instance_info[out.ids.x].y) & MATERIAL_FEATURE_DRAWN) != 0u) {
+        result.clip = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    return result;
+}
+
 @vertex
 fn vs_static(
     @builtin(instance_index) instance: u32,
@@ -142,9 +164,17 @@ fn vs_static(
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
 ) -> VsOut {
-    let entry = visible[instance];
-    let slot = entry & SLOT_MASK;
-    return finish(entry, instance_point(slot, position), prev_instance_point(slot, position), instance_normal(slot, normal), uv);
+    return static_vertex(instance, position, normal, uv);
+}
+
+@vertex
+fn vs_static_default(
+    @builtin(instance_index) instance: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+) -> VsOut {
+    return drop_feature_drawn(static_vertex(instance, position, normal, uv));
 }
 
 @vertex
@@ -155,6 +185,29 @@ fn vs_skinned(
     @location(2) uv: vec2<f32>,
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
+) -> VsOut {
+    return skinned_vertex(instance, position, normal, uv, joints, weights);
+}
+
+@vertex
+fn vs_skinned_default(
+    @builtin(instance_index) instance: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+) -> VsOut {
+    return drop_feature_drawn(skinned_vertex(instance, position, normal, uv, joints, weights));
+}
+
+fn skinned_vertex(
+    instance: u32,
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    uv: vec2<f32>,
+    joints: vec4<u32>,
+    weights: vec4<f32>,
 ) -> VsOut {
     let entry = visible[instance];
     let slot = entry & SLOT_MASK;

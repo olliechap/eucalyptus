@@ -158,6 +158,42 @@ fn gbuffer_debug_views_show_material_values() {
 }
 
 #[test]
+fn feature_drawn_materials_leave_the_default_gbuffer_pass() {
+    let Some(mut r) = renderer() else { return };
+    let material = MaterialParams {
+        base_color: [0.2, 0.4, 0.6, 1.0],
+        ..MaterialParams::default()
+    };
+    add_cube(&mut r, material, WorldPos::ORIGIN);
+    r.set_debug_view(DebugView::Albedo);
+    let views = [camera(at(0.0, 0.0, 4.0), WorldPos::ORIGIN)];
+    let drawn = pixel(&capture(&mut r, &views), SIZE / 2, SIZE / 2);
+    assert!(
+        close(drawn, [srgb(0.2), srgb(0.4), srgb(0.6)], 2),
+        "{drawn:?}"
+    );
+    let id = mer_renderer::MaterialId(1);
+    r.scene_mut()
+        .set_material_flags(id, mer_renderer::MATERIAL_FLAG_FEATURE_DRAWN)
+        .unwrap();
+    assert_eq!(
+        r.scene().material_flags(id),
+        mer_renderer::MATERIAL_FLAG_FEATURE_DRAWN
+    );
+    let skipped = pixel(&capture(&mut r, &views), SIZE / 2, SIZE / 2);
+    assert!(close(skipped, [0, 0, 0], 0), "{skipped:?}");
+    // Overdraw still counts it.
+    r.set_debug_view(DebugView::Overdraw);
+    let counted = pixel(&capture(&mut r, &views), SIZE / 2, SIZE / 2);
+    assert!(counted[0] > 0, "{counted:?}");
+    assert!(r
+        .scene_mut()
+        .set_material_flags(mer_renderer::MaterialId(9), 1)
+        .is_err());
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
 fn motion_vectors_follow_a_moving_instance() {
     let Some(mut r) = renderer() else { return };
     let id = add_cube(&mut r, MaterialParams::default(), WorldPos::ORIGIN);
