@@ -77,6 +77,8 @@ pub struct State {
     pub(crate) view_rect: Option<Rect>,
     /// A gizmo drag in progress.
     pub(crate) drag: Option<tools::ToolDrag>,
+    /// A paint stroke in progress.
+    pub(crate) stroke: Option<tools::PaintStroke>,
     /// Where a marquee drag in the viewport started.
     marquee: Option<egui::Pos2>,
     /// The selected actor the outliner last scrolled to.
@@ -84,6 +86,10 @@ pub struct State {
     /// The outliner rows on screen last frame.
     outliner_rows: std::ops::Range<usize>,
 }
+
+/// A mesh dragged from Content, dropped in the level view to place it.
+#[derive(Clone, Debug)]
+pub(crate) struct PlaceAsset(pub String);
 
 /// The New level form.
 #[derive(Clone, Debug, Default)]
@@ -188,6 +194,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             let current = studio.world.level.as_ref().map(|l| l.tool);
             ui.add_enabled_ui(editing, |ui| {
                 for (tool, icon, name) in [
+                    (Tool::Place, Icon::Leaf, "Place (P): click or paint the Content mesh or a shape onto surfaces"),
                     (Tool::Scale, Icon::Scale, "Scale (R)"),
                     (Tool::Rotate, Icon::Refresh, "Rotate (E)"),
                     (Tool::Move, Icon::Move, "Move (W)"),
@@ -741,9 +748,15 @@ pub(crate) fn select(studio: &mut Studio, path: String) {
         "selection.set".into(),
         serde_json::json!({"items": [{"kind": "asset", "path": path}]}),
     ));
-    studio.world.path = Some(path);
     studio.world.view.reset();
-    studio.world.tab = Tab::Preview;
+    // With a level open the mesh becomes what the Place tool places; otherwise it previews.
+    match studio.world.level.as_mut() {
+        Some(level) => {
+            level.place.source = mer_editor_world::placement::Source::Mesh(path.clone());
+        }
+        None => studio.world.tab = Tab::Preview,
+    }
+    studio.world.path = Some(path);
 }
 
 fn mesh_row(ui: &Ui, rect: Rect, depth: usize, label: &str, selected: bool, p: &theme::Palette) {
@@ -1607,5 +1620,105 @@ mod tests {
         assert_eq!(cell_of("engine/games/sd/world/zone/regions/a.ron"), None);
         assert_eq!(cell_of("world/zone/cells/L0/50_35"), None, "a file inside");
         assert_eq!(cell_of("world/zone/cells/L0/edge/a.ron"), None);
+    }
+
+    /// The Place tool: a click places one box on the floor, a paint stroke places several, and
+    /// each is one undo step.
+    #[test]
+    fn placing_by_click_and_paint_is_one_undo_step_each() {
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let mut studio = Studio::new(&ctx, &root);
+        studio.page = crate::studio::Page::World;
+        let sample = levels(&mut studio)
+            .into_iter()
+            .find(|p| p.world == "sample" && p.level == "main")
+            .expect("the sample level");
+        open_level(&mut studio, sample);
+        let level = studio.world.level.as_mut().expect("open");
+        level.tool = Tool::Place;
+        // Look straight down at an empty corner of the floor.
+        level.camera = mer_editor_world::Camera::looking_at(
+            mer_editor_world::Vec3d::new(6.0, 12.0, 6.01),
+            mer_editor_world::Vec3d::new(6.0, 0.0, 6.0),
+        );
+        let before = level.doc.snapshot().hash;
+        let count = level.doc.len();
+        frame(&ctx, &mut studio, Vec::new());
+        let rect = studio.world.view_rect.expect("drawn");
+        let at = rect.center();
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut studio, vec![egui::Event::PointerMoved(at)]);
+        frame(&ctx, &mut studio, vec![press(at, true)]);
+        frame(&ctx, &mut studio, vec![press(at, false)]);
+        frame(&ctx, &mut studio, Vec::new());
+        let level = studio.world.level.as_ref().expect("open");
+        assert_eq!(level.doc.len(), count + 1, "a click placed one");
+        let placed = level
+            .doc
+            .actors()
+            .find(|a| a.name == "Box" && a.guid >> 32 != 0x5a4d_0000)
+            .expect("the new box");
+        let y = level.doc.world_xform(placed.guid).position.y;
+        assert!((y - 0.5).abs() < 0.05, "it rests on the floor: {y}");
+        frame(
+            &ctx,
+            &mut studio,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(
+            studio
+                .world
+                .level
+                .as_ref()
+                .expect("open")
+                .doc
+                .snapshot()
+                .hash,
+            before
+        );
+
+        let level = studio.world.level.as_mut().expect("open");
+        level.place.mode = level::PlaceMode::Paint;
+        level.place.paint.density = 2.0;
+        level.place.paint.radius = 1.0;
+        level.place.paint.spacing = 0.4;
+        frame(&ctx, &mut studio, vec![egui::Event::PointerMoved(at)]);
+        frame(&ctx, &mut studio, vec![press(at, true)]);
+        for step in 1..=6 {
+            frame(
+                &ctx,
+                &mut studio,
+                vec![egui::Event::PointerMoved(
+                    at + vec2(10.0 * step as f32, 0.0),
+                )],
+            );
+        }
+        frame(&ctx, &mut studio, vec![press(at + vec2(60.0, 0.0), false)]);
+        frame(&ctx, &mut studio, Vec::new());
+        let painted = studio.world.level.as_ref().expect("open").doc.len() - count;
+        assert!(painted >= 3, "a stroke painted {painted}");
+        frame(
+            &ctx,
+            &mut studio,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(
+            studio
+                .world
+                .level
+                .as_ref()
+                .expect("open")
+                .doc
+                .snapshot()
+                .hash,
+            before,
+            "one Ctrl Z takes the whole stroke back"
+        );
     }
 }

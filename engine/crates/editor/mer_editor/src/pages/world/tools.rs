@@ -13,11 +13,12 @@ use mer_editor_core::{TxStore, TxTarget};
 use mer_editor_world::gizmo::{Drag, DragInput, DragResult, Gizmo, GizmoMode, Handle, View};
 use mer_editor_world::overlay::local_bounds;
 use mer_editor_world::physics::LevelPhysics;
+use mer_editor_world::placement::{self, Stroke};
 use mer_editor_world::{
-    edit, Ray, WorldDocument, WorldEdit, WorldEditorSettings, Xform, TRANSFORM,
+    edit, Ray, Vec3d, WorldDocument, WorldEdit, WorldEditorSettings, Xform, TRANSFORM,
 };
 
-use super::level::{Level, Tool};
+use super::level::{Level, PlaceMode, Tool};
 
 /// A drag in progress, with what it needs between frames.
 pub struct ToolDrag {
@@ -40,6 +41,10 @@ pub struct Outcome {
     pub readout: Option<String>,
     /// The finished drag, to run as one edit.
     pub commit: Option<WorldEdit>,
+    /// The Place tool's brush on the surface under the pointer: centre and radius.
+    pub brush: Option<(Vec3d, f64)>,
+    /// Something that did not work, to say in a toast.
+    pub problem: Option<String>,
 }
 
 /// Snapping for this level: the settings, with the viewport's switches.
@@ -61,6 +66,7 @@ pub fn gizmo(level: &Level, selected: &[u64]) -> Option<(Gizmo, Xform, Vec<u64>)
         Tool::Move => GizmoMode::Translate,
         Tool::Rotate => GizmoMode::Rotate,
         Tool::Scale => GizmoMode::Scale,
+        Tool::Place => return None,
     };
     let movable: Vec<u64> = edit::roots_of(&level.doc, selected)
         .into_iter()
@@ -280,6 +286,169 @@ pub fn run(
                     last: None,
                 });
                 out.consumed = true;
+            }
+        }
+    }
+    out
+}
+
+/// A paint stroke in progress.
+pub struct PaintStroke {
+    stroke: Stroke,
+    physics: Option<LevelPhysics>,
+    last: Option<Vec3d>,
+    /// What the preview added to the document, outside any transaction.
+    shown: Vec<u64>,
+}
+
+fn unshow(doc: &mut WorldDocument, shown: &[u64]) {
+    if shown.is_empty() {
+        return;
+    }
+    if let Err(error) = TxStore::despawn(doc, shown) {
+        tracing::warn!(target: "mer.editor", %error, "A paint preview did not clear");
+    }
+}
+
+fn show_actors(doc: &mut WorldDocument, actors: &[mer_editor_world::Actor]) -> Vec<u64> {
+    let guids: Vec<u64> = actors.iter().map(|a| a.guid).collect();
+    let values = actors.iter().map(|a| a.to_value(true)).collect();
+    match TxStore::spawn(doc, &guids, &mer_reflect::Value::List(values)) {
+        Ok(()) => guids,
+        Err(error) => {
+            tracing::warn!(target: "mer.editor", %error, "A paint preview did not show");
+            Vec::new()
+        }
+    }
+}
+
+/// The Place tool: a click places one actor where it lands; a drag paints many under the
+/// brush, previewed as it goes and committed as one edit on release.
+pub fn place(
+    ui: &Ui,
+    response: &egui::Response,
+    level: &mut Level,
+    held: &mut Option<PaintStroke>,
+    settings: &WorldEditorSettings,
+    navigating: bool,
+) -> Outcome {
+    let mut out = Outcome::default();
+    let area = response.rect;
+    let size = [f64::from(area.width()), f64::from(area.height())];
+    let rel = |p: egui::Pos2| [f64::from(p.x - area.left()), f64::from(p.y - area.top())];
+    let (alt, primary_down, escape, latest) = ui.input(|i| {
+        (
+            i.modifiers.alt,
+            i.pointer.primary_down(),
+            i.key_pressed(Key::Escape),
+            i.pointer.latest_pos(),
+        )
+    });
+    let camera = level.camera;
+    let ray_at = |p: [f64; 2]| camera.ray(p[0], p[1], size[0], size[1]);
+    let paint = level.place.paint;
+    if let Some(stroke) = held.as_mut() {
+        out.consumed = true;
+        if escape {
+            unshow(&mut level.doc, &stroke.shown);
+            *held = None;
+            return out;
+        }
+        let physics = stroke.physics.as_ref();
+        let surface = |ray: &Ray| physics?.raycast(ray, 1.0e5).map(|h| (h.position, h.normal));
+        if let Some(point) = latest
+            .map(rel)
+            .and_then(|p| surface(&ray_at(p)))
+            .map(|h| h.0)
+        {
+            out.brush = Some((point, paint.radius));
+            let gap = (paint.spacing * 0.5).max(paint.radius * 0.25);
+            if stroke.last.is_none_or(|l| l.distance(point) >= gap) {
+                let added = stroke.stroke.dab(point, &surface);
+                let shown = show_actors(&mut level.doc, &added);
+                stroke.shown.extend(shown);
+                stroke.last = Some(point);
+            }
+        }
+        out.readout = Some(format!(
+            "{} placed · Escape cancels",
+            stroke.stroke.placed.len()
+        ));
+        if !primary_down {
+            unshow(&mut level.doc, &stroke.shown);
+            if !stroke.stroke.placed.is_empty() {
+                out.commit = Some(stroke.stroke.finish());
+            }
+            *held = None;
+        }
+        return out;
+    }
+    if navigating || alt {
+        return out;
+    }
+    level.physics(&BTreeSet::new());
+    let hover = response.hover_pos().map(rel);
+    let hit = hover.and_then(|p| {
+        level
+            .physics_ref()?
+            .raycast(&ray_at(p), 1.0e5)
+            .map(|h| (h.position, h.normal))
+    });
+    let source = level.place.source.clone();
+    match level.place.mode {
+        PlaceMode::Click => {
+            out.brush = hit.map(|(p, _)| (p, 0.25));
+            if response.clicked_by(egui::PointerButton::Primary) {
+                out.consumed = true;
+                if let Some(p) = hover {
+                    let align = snap(level, settings).align_to_normal;
+                    match placement::place(
+                        &level.doc,
+                        level.physics_ref(),
+                        &source,
+                        &ray_at(p),
+                        align,
+                    ) {
+                        Ok(planned) => out.commit = Some(planned),
+                        Err(error) => out.problem = Some(error.to_string()),
+                    }
+                }
+            }
+        }
+        PlaceMode::Paint => {
+            out.brush = hit.map(|(p, _)| (p, paint.radius));
+            if matches!(source, placement::Source::Prefab(_)) {
+                if response.clicked() || response.drag_started() {
+                    out.consumed = true;
+                    out.problem = Some("Prefabs place one at a time: use Click.".into());
+                }
+                return out;
+            }
+            let starts = response.drag_started_by(egui::PointerButton::Primary)
+                || response.clicked_by(egui::PointerButton::Primary);
+            if starts {
+                out.consumed = true;
+                let seed = level.doc.generation().wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x5eed;
+                let mut stroke = PaintStroke {
+                    stroke: Stroke::new(&level.doc, source, paint, seed),
+                    physics: level.query_world(&BTreeSet::new()),
+                    last: None,
+                    shown: Vec::new(),
+                };
+                if response.clicked() {
+                    // A click is a single dab.
+                    let physics = stroke.physics.as_ref();
+                    let surface =
+                        |ray: &Ray| physics?.raycast(ray, 1.0e5).map(|h| (h.position, h.normal));
+                    if let Some((point, _)) = hit {
+                        stroke.stroke.dab(point, &surface);
+                    }
+                    if !stroke.stroke.placed.is_empty() {
+                        out.commit = Some(stroke.stroke.finish());
+                    }
+                } else {
+                    *held = Some(stroke);
+                }
             }
         }
     }

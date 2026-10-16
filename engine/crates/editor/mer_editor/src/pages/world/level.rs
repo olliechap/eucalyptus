@@ -8,6 +8,7 @@ use mer_editor_core::{DocumentId, SelectionItem};
 use mer_editor_world::overlay::local_bounds;
 use mer_editor_world::physics::{LevelPhysics, QueryOptions};
 use mer_editor_world::picking::{self, PickRules};
+use mer_editor_world::placement::{PaintSettings, Source};
 use mer_editor_world::{
     Camera, ComponentRegistry, Frame, LevelPath, LevelViewport, LightingPreview, Vec3d, ViewMode,
     ViewportOptions, WorldDocument, WorldEditorSettings,
@@ -42,6 +43,36 @@ pub enum Tool {
     Move,
     Rotate,
     Scale,
+    /// Click or paint new actors onto surfaces.
+    Place,
+}
+
+/// How the Place tool adds actors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlaceMode {
+    /// One where the click lands.
+    #[default]
+    Click,
+    /// Many, scattered under a brush.
+    Paint,
+}
+
+/// The Place tool's choices.
+#[derive(Clone, Debug)]
+pub struct Placing {
+    pub mode: PlaceMode,
+    pub source: Source,
+    pub paint: PaintSettings,
+}
+
+impl Default for Placing {
+    fn default() -> Self {
+        Self {
+            mode: PlaceMode::Click,
+            source: Source::Primitive(mer_editor_world::MeshShape::Box),
+            paint: PaintSettings::default(),
+        }
+    }
 }
 
 /// An open level.
@@ -69,6 +100,7 @@ pub struct Level {
     /// Surface snap and align to normal, switched here; `None` follows the setting.
     pub surface: Option<bool>,
     pub align: Option<bool>,
+    pub place: Placing,
     pub gpu: Gpu,
     pub frame: Option<Frame>,
     pub texture: Option<TextureHandle>,
@@ -99,6 +131,7 @@ impl Level {
             snapping: true,
             surface: None,
             align: None,
+            place: Placing::default(),
             gpu: Gpu::None,
             frame: None,
             texture: None,
@@ -223,6 +256,13 @@ impl Level {
             self.physics = self.query_world(skip);
         }
         self.physics.as_ref()
+    }
+
+    /// The query world [`Level::physics`] last built, if it is still current.
+    pub fn physics_ref(&self) -> Option<&LevelPhysics> {
+        self.physics
+            .as_ref()
+            .filter(|p| p.generation == self.doc.generation())
     }
 
     /// A query world for the level as it is now, without `skip`.

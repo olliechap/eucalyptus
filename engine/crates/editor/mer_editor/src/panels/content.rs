@@ -83,6 +83,17 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                     theme::body(size::TINY),
                     p.text3,
                 );
+                // A mesh drags into the World view, which places it where it is dropped.
+                let response = if *kind == AssetKind::Mesh {
+                    let response = response.interact(egui::Sense::click_and_drag());
+                    if response.drag_started() {
+                        response
+                            .dnd_set_drag_payload(crate::pages::world::PlaceAsset(path.clone()));
+                    }
+                    response.on_hover_text("Drag into the World view to place it")
+                } else {
+                    response
+                };
                 if response.clicked() {
                     studio.run(Command::Edit(
                         "selection.set".into(),

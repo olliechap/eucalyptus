@@ -11,7 +11,7 @@ use egui::{pos2, vec2, Align, Align2, Color32, Key, Layout, Rect, Sense, Stroke,
 use mer_editor_world::overlay::{self, OverlayInput};
 use mer_editor_world::{edit, FlyInput, LevelPath, Vec3d, ViewMode};
 
-use super::level::{self, Gpu, Level, Tool};
+use super::level::{self, Gpu, Level, PlaceMode, Tool};
 use crate::icons::Icon;
 use crate::studio::Studio;
 use crate::theme::{self, size};
@@ -199,15 +199,63 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         &selected,
         &mut studio.world.nav,
     );
-    let tool = super::tools::run(
-        ui,
-        &response,
-        level,
-        &mut studio.world.drag,
-        &settings,
-        &order,
-        studio.world.nav != Nav::Idle,
-    );
+    let navigating = studio.world.nav != Nav::Idle;
+    let mut tool = if level.tool == Tool::Place {
+        super::tools::place(
+            ui,
+            &response,
+            level,
+            &mut studio.world.stroke,
+            &settings,
+            navigating,
+        )
+    } else {
+        super::tools::run(
+            ui,
+            &response,
+            level,
+            &mut studio.world.drag,
+            &settings,
+            &order,
+            navigating,
+        )
+    };
+    // A mesh dragged in from Content: show where it lands, place it on release.
+    let rel = |p: egui::Pos2| [f64::from(p.x - area.left()), f64::from(p.y - area.top())];
+    let dragged_in = response.dnd_hover_payload::<super::PlaceAsset>();
+    let dropped = response.dnd_release_payload::<super::PlaceAsset>();
+    if let Some(asset) = dropped.as_ref().or(dragged_in.as_ref()) {
+        if let Some(at) = response.hover_pos().map(rel) {
+            let ray = level.camera.ray(
+                at[0],
+                at[1],
+                f64::from(area.width()),
+                f64::from(area.height()),
+            );
+            level.physics(&BTreeSet::new());
+            let source = mer_editor_world::placement::Source::Mesh(asset.0.clone());
+            if dropped.is_some() {
+                tool.consumed = true;
+                let align = super::tools::snap(level, &settings).align_to_normal;
+                match mer_editor_world::placement::place(
+                    &level.doc,
+                    level.physics_ref(),
+                    &source,
+                    &ray,
+                    align,
+                ) {
+                    Ok(planned) => tool.commit = Some(planned),
+                    Err(error) => tool.problem = Some(error.to_string()),
+                }
+            } else {
+                tool.brush = level
+                    .physics_ref()
+                    .and_then(|p| p.raycast(&ray, 1.0e5))
+                    .map(|h| (h.position, 0.3));
+                tool.readout = Some(format!("Drop to place {}", source.name()));
+            }
+        }
+    }
     let picked = if tool.consumed {
         studio.world.marquee = None;
         None
@@ -269,6 +317,9 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         },
     );
     let mut drawn = drawn;
+    if let Some((centre, radius)) = tool.brush {
+        brush_ring(&level.camera, area, centre, radius, &mut drawn);
+    }
     if let Some(gizmo) = tool.gizmo {
         let view = mer_editor_world::gizmo::View {
             camera: &level.camera,
@@ -284,7 +335,10 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             .or(ui.input(|i| i.pointer.latest_pos())),
     ) {
         let galley = painter.layout_no_wrap(text.clone(), theme::body(size::SMALL), Color32::WHITE);
-        let rect = Rect::from_min_size(at + vec2(16.0, 14.0), galley.size() + vec2(12.0, 6.0));
+        let mut rect = Rect::from_min_size(at + vec2(16.0, 14.0), galley.size() + vec2(12.0, 6.0));
+        // Kept inside the view.
+        let over = (rect.right() - (area.right() - 6.0)).max(0.0);
+        rect = rect.translate(vec2(-over, 0.0));
         painter.rect_filled(rect, 4, Color32::from_black_alpha(190));
         painter.galley(rect.min + vec2(6.0, 3.0), galley, Color32::WHITE);
     }
@@ -315,6 +369,9 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             theme::body(size::SMALL),
             p.danger,
         );
+    }
+    if let Some(problem) = tool.problem {
+        studio.toast(problem);
     }
     if let Some(commit) = tool.commit {
         super::apply(studio, Some(&ctx), commit);
@@ -585,7 +642,11 @@ fn empty(ui: &mut Ui, studio: &mut Studio) {
 /// (Page Up and Page Down for up and down); Escape clears the selection.
 pub fn shortcuts(ctx: &egui::Context, studio: &mut Studio) {
     // A gizmo drag has the keyboard for typed numbers and Escape.
-    if ctx.egui_wants_keyboard_input() || studio.finder.open || studio.world.drag.is_some() {
+    if ctx.egui_wants_keyboard_input()
+        || studio.finder.open
+        || studio.world.drag.is_some()
+        || studio.world.stroke.is_some()
+    {
         return;
     }
     let save = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::S);
@@ -619,6 +680,7 @@ pub fn shortcuts(ctx: &egui::Context, studio: &mut Studio) {
             (Key::W, Tool::Move),
             (Key::E, Tool::Rotate),
             (Key::R, Tool::Scale),
+            (Key::P, Tool::Place),
         ] {
             if plain(key) {
                 if let Some(level) = studio.world.level.as_mut() {
@@ -753,7 +815,18 @@ fn tool_options(
     );
     let ui = &mut child;
     ui.spacing_mut().item_spacing.x = 4.0;
+    // A dark backing so the chips read over a bright sky; sized once they are laid out.
+    let backing = ui.painter().add(egui::Shape::Noop);
     let snap = super::tools::snap(level, settings);
+    if level.tool == Tool::Place {
+        place_options(ui, level);
+        let used = ui.min_rect().expand(4.0);
+        ui.painter().set(
+            backing,
+            egui::epaint::RectShape::filled(used, 8, Color32::from_black_alpha(150)),
+        );
+        return;
+    }
     let axes = if level.local {
         "Local axes"
     } else {
@@ -792,5 +865,142 @@ fn tool_options(
                 level.align = Some(!snap.align_to_normal);
             }
         });
+    }
+    let used = ui.min_rect().expand(4.0);
+    ui.painter().set(
+        backing,
+        egui::epaint::RectShape::filled(used, 8, Color32::from_black_alpha(150)),
+    );
+}
+
+/// The Place tool's brush: a ring on the ground around `centre`.
+fn brush_ring(
+    camera: &mer_editor_world::Camera,
+    area: Rect,
+    centre: Vec3d,
+    radius: f64,
+    out: &mut overlay::Overlay,
+) {
+    let size = [f64::from(area.width()), f64::from(area.height())];
+    let points: Vec<Option<[f32; 2]>> = (0..=48)
+        .map(|i| {
+            let a = f64::from(i) / 48.0 * std::f64::consts::TAU;
+            let p = centre + Vec3d::new(a.cos() * radius, 0.02, a.sin() * radius);
+            camera
+                .project(p, size[0], size[1])
+                .map(|[x, y, _]| [x as f32, y as f32])
+        })
+        .collect();
+    for pair in points.windows(2) {
+        if let (Some(a), Some(b)) = (pair[0], pair[1]) {
+            out.lines.push(overlay::Line {
+                a,
+                b,
+                color: [255, 255, 255, 220],
+                width: 1.5,
+            });
+        }
+    }
+    if let Some([x, y, _]) = camera.project(centre, size[0], size[1]) {
+        out.discs.push(overlay::Disc {
+            at: [x as f32, y as f32],
+            radius: 3.0,
+            color: [255, 255, 255, 220],
+            filled: true,
+        });
+    }
+}
+
+/// The Place tool's choices: click or paint, what to place, and the brush.
+fn place_options(ui: &mut Ui, level: &mut Level) {
+    use mer_editor_world::placement::Source;
+    use mer_editor_world::{LightKind, MeshShape};
+    let place = &mut level.place;
+    for (mode, label, tip) in [
+        (
+            PlaceMode::Click,
+            "Click",
+            "Each click places one where it lands",
+        ),
+        (
+            PlaceMode::Paint,
+            "Paint",
+            "Drag to scatter many under the brush; one stroke is one undo step",
+        ),
+    ] {
+        if widgets::chip(ui, label, place.mode == mode)
+            .on_hover_text(tip)
+            .clicked()
+        {
+            place.mode = mode;
+        }
+    }
+    let mut choices: Vec<Source> = vec![
+        Source::Primitive(MeshShape::Box),
+        Source::Primitive(MeshShape::Sphere),
+        Source::Primitive(MeshShape::Cylinder),
+        Source::Primitive(MeshShape::Capsule),
+        Source::Primitive(MeshShape::Plane),
+        Source::Light(LightKind::Point),
+        Source::Light(LightKind::Spot),
+        Source::Marker("spawn".into()),
+    ];
+    if let Source::Mesh(_) | Source::Prefab(_) = &place.source {
+        choices.insert(0, place.source.clone());
+    }
+    egui::ComboBox::from_id_salt("world_place_source")
+        .selected_text(place.source.name())
+        .width(120.0)
+        .show_ui(ui, |ui| {
+            for choice in choices {
+                let label = choice.name();
+                ui.selectable_value(&mut place.source, choice, label);
+            }
+        })
+        .response
+        .on_hover_text(
+            "What to place. Click a mesh in Content to place it, or drag it into the view.",
+        );
+    if place.mode == PlaceMode::Paint {
+        let paint = &mut place.paint;
+        ui.add(
+            egui::DragValue::new(&mut paint.radius)
+                .range(0.1..=50.0)
+                .speed(0.05)
+                .prefix("radius ")
+                .suffix(" m"),
+        );
+        ui.add(
+            egui::DragValue::new(&mut paint.density)
+                .range(0.01..=20.0)
+                .speed(0.01)
+                .prefix("density ")
+                .suffix("/m²"),
+        );
+        ui.add(
+            egui::DragValue::new(&mut paint.spacing)
+                .range(0.0..=20.0)
+                .speed(0.02)
+                .prefix("spacing ")
+                .suffix(" m"),
+        );
+        if widgets::chip(ui, "Random turn", paint.random_yaw).clicked() {
+            paint.random_yaw = !paint.random_yaw;
+        }
+        ui.add(
+            egui::DragValue::new(&mut paint.scale[0])
+                .range(0.05..=10.0)
+                .speed(0.01)
+                .prefix("scale "),
+        );
+        ui.add(
+            egui::DragValue::new(&mut paint.scale[1])
+                .range(0.05..=10.0)
+                .speed(0.01)
+                .prefix("to "),
+        );
+        if widgets::chip(ui, "Align to normal", paint.align_to_normal).clicked() {
+            paint.align_to_normal = !paint.align_to_normal;
+        }
     }
 }

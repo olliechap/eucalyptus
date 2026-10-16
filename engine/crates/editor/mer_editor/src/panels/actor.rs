@@ -128,6 +128,9 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             ));
         }
     }
+    if let Some(arranged) = arrange(ui, studio, &guids) {
+        planned = Some(arranged);
+    }
     // Types not on every selected actor.
     let missing: Vec<(String, String, mer_reflect::Value)> = registry
         .types()
@@ -220,6 +223,109 @@ fn names(ui: &mut Ui, studio: &mut Studio, actor: &Actor) -> Option<WorldEdit> {
     if let Some(link) = &actor.prefab {
         widgets::fact(ui, "Prefab", &link.path);
     }
+    if let Some(problem) = problem {
+        studio.toast(problem);
+    }
+    planned
+}
+
+/// Drop to floor, align and space, and grid arrays for the selection.
+fn arrange(ui: &mut Ui, studio: &mut Studio, guids: &[u64]) -> Option<WorldEdit> {
+    use mer_editor_world::placement::{self, Anchor};
+    let level = studio.world.level.as_ref()?;
+    let mut planned = None;
+    let mut problem = None;
+    ui.add_space(12.0);
+    widgets::section(ui, "ARRANGE");
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        if widgets::button(ui, Tone::Secondary, None, "Drop to floor")
+            .on_hover_text("Moves each straight down until its bottom rests on what is below it")
+            .clicked()
+        {
+            let mut skip = std::collections::BTreeSet::new();
+            let mut bottoms = std::collections::BTreeMap::new();
+            for g in guids {
+                skip.insert(*g);
+                skip.extend(level.doc.descendants(*g));
+                let lift =
+                    mer_editor_world::overlay::local_bounds(&level.doc, *g, level.viewport())
+                        .map_or(0.0, |(lo, _)| -lo.y * level.doc.world_xform(*g).scale.y);
+                bottoms.insert(*g, lift);
+            }
+            if let Some(physics) = level.query_world(&skip) {
+                planned = Some(placement::drop_to_floor(
+                    &level.doc, &physics, guids, &bottoms,
+                ));
+            }
+        }
+    });
+    if guids.len() > 1 {
+        ui.add_space(4.0);
+        for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
+            ui.horizontal(|ui| {
+                widgets::cell(
+                    ui,
+                    &format!("Along {name}"),
+                    70.0,
+                    crate::theme::body(crate::theme::size::SMALL),
+                    studio.palette.text2,
+                );
+                for (anchor, label, tip) in [
+                    (Anchor::Min, "Min", "Line them up with the lowest"),
+                    (Anchor::Centre, "Centre", "Line them up on the middle"),
+                    (Anchor::Max, "Max", "Line them up with the highest"),
+                    (
+                        Anchor::Distribute,
+                        "Space",
+                        "Space them evenly between the two outermost",
+                    ),
+                ] {
+                    if widgets::chip(ui, label, false).on_hover_text(tip).clicked() {
+                        planned = Some(placement::align(&level.doc, guids, axis, anchor));
+                    }
+                }
+            });
+        }
+    }
+    // Grid array: copies along X, Y and Z, the selection being the first.
+    let id = egui::Id::new("world-array-form");
+    let mut form: ([usize; 3], [f64; 3]) = ui
+        .data(|d| d.get_temp(id))
+        .unwrap_or(([3, 1, 1], [2.0, 2.0, 2.0]));
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        widgets::cell(
+            ui,
+            "Grid array",
+            70.0,
+            crate::theme::body(crate::theme::size::SMALL),
+            studio.palette.text2,
+        );
+        for (i, name) in ["X", "Y", "Z"].iter().enumerate() {
+            ui.add(
+                egui::DragValue::new(&mut form.0[i])
+                    .range(1..=100)
+                    .prefix(format!("{name} ×")),
+            );
+        }
+        ui.add(
+            egui::DragValue::new(&mut form.1[0])
+                .range(0.0..=1000.0)
+                .speed(0.05)
+                .prefix("every ")
+                .suffix(" m"),
+        );
+        form.1 = [form.1[0]; 3];
+        let copies = form.0.iter().product::<usize>().saturating_sub(1);
+        if widgets::button(ui, Tone::Secondary, None, &format!("Make {copies} copies")).clicked() {
+            match placement::grid_array(&level.doc, guids, form.0, form.1) {
+                Ok(e) => planned = Some(e),
+                Err(error) => problem = Some(error.to_string()),
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, form));
     if let Some(problem) = problem {
         studio.toast(problem);
     }
