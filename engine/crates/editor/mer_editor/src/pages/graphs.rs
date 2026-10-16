@@ -164,6 +164,42 @@ fn record_use(studio: &mut Studio, after: Option<&str>, kind: &str) {
     save_usage(studio);
 }
 
+/// Runs a canvas edit now, so a refused link says why and an inserted conversion says what it
+/// added.
+fn run_edit(ctx: &egui::Context, studio: &mut Studio, asset: &str, edit: &GraphEdit) {
+    match studio.edit_command(Some(ctx), edit) {
+        Ok(invoked) => {
+            let converted: Vec<NodeId> = invoked.result["conversions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_u64().map(NodeId))
+                .collect();
+            if let (Some(id), Ok(graph)) = (converted.first(), studio.graphs.docs.graph(asset)) {
+                if let Some(node) = graph.doc.node(*id) {
+                    studio.toast(format!(
+                        "Linked through a {} node, since the pins' types differ",
+                        graph.title(node)
+                    ));
+                }
+            }
+        }
+        Err(error) => {
+            let text = error.to_string();
+            let text = text.split_once(": ").map_or(text.as_str(), |(_, why)| why);
+            studio.toast_failure(upper_first(text));
+        }
+    }
+}
+
+fn upper_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 fn queue(studio: &mut Studio, edit: GraphEdit) {
     studio.editing.queued.push(Box::new(edit));
 }
@@ -692,8 +728,8 @@ fn draw_canvas(ui: &mut Ui, studio: &mut Studio, asset: &str) {
     let actions = canvas::show(ui, view, &ctx);
     for action in actions {
         match action {
-            canvas::Action::Edit(edit) => queue(studio, edit),
-            canvas::Action::Failure(why) => studio.toast_failure(why),
+            canvas::Action::Edit(edit) => run_edit(ui.ctx(), studio, asset, &edit),
+            canvas::Action::Failure(why) => studio.toast_failure(upper_first(&why)),
             canvas::Action::Copy(text) => {
                 ui.ctx().copy_text(text);
                 studio.toast("Copied nodes");

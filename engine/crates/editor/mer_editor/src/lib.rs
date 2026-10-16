@@ -379,4 +379,114 @@ mod tests {
         test_frame(&ctx, &mut studio, vec![]);
         assert_eq!(studio.editing.focus.as_str(), "settings");
     }
+
+    /// Dragging a wire on the canvas: a fitting pin links, a pin that needs a conversion links
+    /// through a new conversion node and says so, and a pin that does not fit is refused with
+    /// the reason. Each link is one undo step.
+    #[test]
+    fn dragging_wires_links_converts_and_refuses_with_a_reason() {
+        use mer_editor_graph::{GraphDomain, NodeId, PinDir, PinRef};
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let mut studio = Studio::new(&ctx, &root);
+        let asset = "content/graphs/wire_test.mtestgraph";
+        let doc = mer_editor_graph::commands::starter(GraphDomain::TestMath).unwrap();
+        let output = doc.nodes[0].id;
+        studio.graphs.docs.insert(asset, &doc);
+        studio.graphs.tabs.push(asset.into());
+        studio.graphs.active = Some(asset.into());
+        studio.page = Page::Graphs;
+        let invoked = studio
+            .edit(
+                None,
+                "graph.edit",
+                serde_json::json!({"asset": asset, "ops": [
+                    {"op": "add_node", "kind": "math.constant", "pos": [-420.0, -160.0], "name": "c"},
+                    {"op": "add_node", "kind": "math.vector", "pos": [-420.0, 140.0], "name": "v"},
+                    {"op": "add_node", "kind": "math.length", "pos": [-180.0, 260.0], "name": "l"},
+                    {"op": "move", "node": output.0, "pos": [120.0, 0.0]},
+                ]}),
+            )
+            .unwrap();
+        let id = |name: &str| NodeId(invoked.result["names"][name].as_u64().unwrap());
+        let (constant, vector, length) = (id("c"), id("v"), id("l"));
+        test_frame(&ctx, &mut studio, vec![]);
+        test_frame(&ctx, &mut studio, vec![]);
+
+        let pin = |studio: &mut Studio, node, name: &str, dir| {
+            studio
+                .graphs
+                .view(asset)
+                .pin_on_screen(&PinRef {
+                    node,
+                    pin: name.into(),
+                    dir,
+                })
+                .unwrap()
+        };
+        let drag = |studio: &mut Studio, from: egui::Pos2, to: egui::Pos2| {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            test_frame(&ctx, studio, vec![egui::Event::PointerMoved(from)]);
+            test_frame(&ctx, studio, vec![button(from, true)]);
+            let mid = from + (to - from) * 0.5;
+            test_frame(&ctx, studio, vec![egui::Event::PointerMoved(mid)]);
+            test_frame(&ctx, studio, vec![egui::Event::PointerMoved(to)]);
+            test_frame(&ctx, studio, vec![button(to, false)]);
+            test_frame(&ctx, studio, vec![]);
+        };
+        let links = |studio: &Studio| studio.graphs.docs.graph(asset).unwrap().doc.links.len();
+
+        // A number into the output's number input: a plain link.
+        let from = pin(&mut studio, constant, "value", PinDir::Out);
+        let to = pin(&mut studio, output, "result", PinDir::In);
+        drag(&mut studio, from, to);
+        assert_eq!(links(&studio), 1, "the wire linked the pins");
+
+        // A number into a vector input: linked through a Splat node.
+        let toasts = studio.toasts.len();
+        let from = pin(&mut studio, constant, "value", PinDir::Out);
+        let to = pin(&mut studio, length, "v", PinDir::In);
+        drag(&mut studio, from, to);
+        let graph = studio.graphs.docs.graph(asset).unwrap();
+        assert!(
+            graph.doc.nodes.iter().any(|n| n.kind == "math.splat"),
+            "a conversion node was added"
+        );
+        assert_eq!(links(&studio), 3);
+        assert!(studio.toasts[toasts..]
+            .iter()
+            .any(|t| t.text.contains("Splat") && !t.failed));
+
+        // A vector into a number input does not fit: refused with the reason.
+        let toasts = studio.toasts.len();
+        let from = pin(&mut studio, vector, "value", PinDir::Out);
+        let to = pin(&mut studio, output, "result", PinDir::In);
+        drag(&mut studio, from, to);
+        assert_eq!(links(&studio), 3, "nothing changed");
+        let refusal = studio.toasts[toasts..]
+            .iter()
+            .find(|t| t.failed)
+            .expect("a refusal toast");
+        assert!(refusal.text.contains("does not fit"), "{}", refusal.text);
+
+        // Each link undoes as one step.
+        studio
+            .edit(None, "edit.undo", serde_json::json!({}))
+            .unwrap();
+        assert_eq!(links(&studio), 1);
+        assert!(!studio
+            .graphs
+            .docs
+            .graph(asset)
+            .unwrap()
+            .doc
+            .nodes
+            .iter()
+            .any(|n| n.kind == "math.splat"));
+    }
 }

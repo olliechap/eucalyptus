@@ -97,6 +97,8 @@ pub struct ViewState {
     drag: Drag,
     compat: CompatCache,
     sent_selection: BTreeSet<NodeId>,
+    /// Where the canvas was drawn last frame, on screen.
+    pub screen: Rect,
 }
 
 impl Default for ViewState {
@@ -113,6 +115,7 @@ impl Default for ViewState {
             drag: Drag::None,
             compat: CompatCache::default(),
             sent_selection: BTreeSet::new(),
+            screen: Rect::NOTHING,
         }
     }
 }
@@ -158,6 +161,20 @@ impl ViewState {
         self.selected_link = None;
         self.cache = None;
         self.frame_all = true;
+    }
+
+    /// Where a pin sits on screen, as of the last frame.
+    pub fn pin_on_screen(&self, pin: &PinRef) -> Option<Pos2> {
+        let at = self
+            .cache
+            .as_ref()?
+            .layouts
+            .get(pin.node)?
+            .pin(pin.dir, &pin.pin)?;
+        Some(to_pos(
+            self.view
+                .to_screen(at, [self.screen.min.x, self.screen.min.y]),
+        ))
     }
 
     /// Selects one node and frames it.
@@ -495,6 +512,7 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, ctx: &CanvasCtx<'_>) -> Vec<Acti
     let mut actions = Vec::new();
     let p = theme::palette(ui.ctx());
     let rect = ui.available_rect_before_wrap();
+    state.screen = rect;
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
     let Some(cache) = state.cache.take() else {
         return actions;
@@ -1985,5 +2003,102 @@ fn popup(
     }
     if !close && !clicked_outside {
         state.popup = Some(pop);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mer_editor_graph::{GraphDoc, GraphDomain};
+
+    fn cache() -> (Cache, NodeId, NodeId) {
+        let mut doc = GraphDoc::new(GraphDomain::TestMath);
+        doc.nodes = vec![
+            DocNode::new(NodeId(1), "math.vector", [0.0, 0.0]),
+            DocNode::new(NodeId(2), "math.output", [400.0, 0.0]),
+        ];
+        let graph = Graph::from_value("a.mtestgraph", &doc.to_value()).unwrap();
+        let layouts = Layouts::of(&graph, TOP);
+        let diagnostics = graph.validate_all();
+        (
+            Cache {
+                generation: 1,
+                subgraph: TOP.into(),
+                graph,
+                layouts,
+                diagnostics,
+            },
+            NodeId(1),
+            NodeId(2),
+        )
+    }
+
+    #[test]
+    fn a_wire_dropped_on_nothing_offers_kinds_that_fit_and_links_the_new_node() {
+        let (cache, vector, output) = cache();
+        let from = PinRef::output(vector, "value");
+        let kinds: Vec<&str> = offered(&cache, Some(&from))
+            .iter()
+            .map(|d| d.kind.as_str())
+            .collect();
+        assert!(kinds.contains(&"math.length"), "{kinds:?}");
+        assert!(kinds.contains(&"math.output"));
+        assert!(
+            !kinds.contains(&"math.round"),
+            "no input of Round takes a vector: {kinds:?}"
+        );
+        let length = cache.graph.desc("math.length").unwrap();
+        assert_eq!(fitting_pin(&cache, &length, &from).as_deref(), Some("v"));
+        let popup = Popup {
+            at: [200.0, 0.0],
+            screen: Pos2::ZERO,
+            from: Some(from),
+            query: String::new(),
+            selected: 0,
+            focused: false,
+        };
+        let edit = add_from_popup(&cache, &popup, &length, "a.mtestgraph");
+        assert!(matches!(&edit.ops[1], EditOp::Link { to_pin, .. } if to_pin == "v"));
+
+        // From an input, the new node goes left of the point and links its output.
+        let into = PinRef::input(output, "result");
+        let kinds: Vec<&str> = offered(&cache, Some(&into))
+            .iter()
+            .map(|d| d.kind.as_str())
+            .collect();
+        assert!(
+            kinds.contains(&"math.add") && kinds.contains(&"math.int"),
+            "{kinds:?}"
+        );
+        let int = cache.graph.desc("math.int").unwrap();
+        let popup = Popup {
+            from: Some(into),
+            ..popup
+        };
+        let edit = add_from_popup(&cache, &popup, &int, "a.mtestgraph");
+        match &edit.ops[0] {
+            EditOp::AddNode { pos, .. } => assert!(pos[0] < 200.0),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(&edit.ops[1], EditOp::Link { from_pin, .. } if from_pin == "value"));
+    }
+
+    #[test]
+    fn state_arrows_meet_box_edges_and_part_when_both_ways() {
+        let (cache, vector, output) = cache();
+        let a = cache.layouts.get(vector).unwrap();
+        let b = cache.layouts.get(output).unwrap();
+        let (from, to) = state_arrow(a, b, false);
+        assert!((from[0] - a.rect.right()).abs() < 1.0, "{from:?}");
+        assert!((to[0] - b.rect.x).abs() < 1.0, "{to:?}");
+        let (shifted, _) = state_arrow(a, b, true);
+        assert!((shifted[1] - from[1]).abs() > 4.0);
+        assert!(segment_hit(
+            from,
+            to,
+            [(from[0] + to[0]) * 0.5, from[1] + 2.0],
+            3.0
+        ));
+        assert!(!segment_hit(from, to, [from[0], from[1] + 40.0], 3.0));
     }
 }
