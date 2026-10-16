@@ -38,11 +38,35 @@ fn the_questions_file_is_sound() {
             "camera",
             "players",
             "world",
+            "systems",
             "machines",
             "description"
         ]
     );
     assert!(combinations(&game.data).len() > 100);
+}
+
+#[test]
+fn optional_systems_add_their_modules() {
+    let game = new_game();
+    let none = game.plan(&Answers::new("Quiet Game")).unwrap();
+    assert!(none.choices["systems"].is_empty());
+    assert!(!module_names(&none.modules).contains(&"time-weather"));
+    let plan = game
+        .plan(&Answers::new("Sky Pool Drop").choose("systems", &["wind", "crowds", "cutscenes"]))
+        .unwrap();
+    let used = module_names(&plan.modules);
+    for module in [
+        "time-weather",
+        "navigation",
+        "behavior",
+        "narrative-cinematics",
+    ] {
+        assert!(used.contains(&module), "{module} in {used:?}");
+    }
+    for name in ["mer_weather", "mer_nav", "mer_behavior", "mer_narrative"] {
+        assert!(plan.crates.contains(&name.to_string()), "{name}");
+    }
 }
 
 #[test]
@@ -89,7 +113,11 @@ fn recommended_answers_make_a_third_person_3d_game() {
     assert_eq!(preset.value, SettingValue::Text("medium".into()));
     assert!(!preset.live, "the preset is not read yet, so it waits");
     assert_eq!(preset.file, "engine/games/sky-pool-drop/game.ron");
-    assert!(plan.blocked.is_none());
+    // Sky Pool Drop was made with this flow, so its folder exists and Create is blocked.
+    assert!(plan
+        .blocked
+        .as_deref()
+        .is_some_and(|why| why.contains("sky-pool-drop")));
     let titles: Vec<&str> = plan.tasks.iter().map(|task| task.title.as_str()).collect();
     assert!(titles.contains(&"Write the promise for Sky Pool Drop"));
     assert!(titles.contains(&"Greybox the first scene of Sky Pool Drop"));
