@@ -514,7 +514,8 @@ more than one phase.
 - [ ] P3: PSO manifest prewarms the Night Shift deck; bot run records zero uber-fallback frames after boot.
 - [ ] P4: terrain domain ships, with the terrain permutation inside the 4,096 surface-equivalent budget for that domain.
 - [ ] P5 (v2): layered BSDF (≤ 4 slabs) and character shading-model registration.
-- [ ] P7 (v3): hit-lighting permutation for every surface, cost gates on in CI, shared-library reload of 1,000 materials ≤ 30 s.
+- [ ] P6: cost gates on in CI, held at competitive budgets.
+- [ ] P7 (v3): hit-lighting permutation for every surface, shared-library reload of 1,000 materials ≤ 30 s.
 - [ ] Shipping builds contain no compiler. `#![forbid(unsafe_code)]` in `mer_materials` (the cook worker may shell out; it does not embed `unsafe`).
 
 ## Testing and acceptance criteria
