@@ -138,7 +138,7 @@ impl MeshData {
             let p = self.positions[i as usize];
             Vec3::new(p[0], p[1], p[2])
         };
-        for tri in self.indices.chunks_exact(3) {
+        for tri in self.indices.as_chunks::<3>().0 {
             let n = (v(tri[1]) - v(tri[0])).cross(v(tri[2]) - v(tri[0]));
             for &i in tri {
                 normals[i as usize] = normals[i as usize] + n;
@@ -354,13 +354,21 @@ impl MeshPool {
         let index_count = mesh.indices.len() as u32;
         let first_vertex = self.alloc_vertices(device, skinned, vertex_count)?;
         let first_index = self.alloc_indices(device, index_count)?;
-        let stride = if skinned { SKINNED_STRIDE } else { STATIC_STRIDE };
+        let stride = if skinned {
+            SKINNED_STRIDE
+        } else {
+            STATIC_STRIDE
+        };
         let vertex_buffer = if skinned {
             self.skinned_vertices
         } else {
             self.static_vertices
         };
-        device.write_buffer(vertex_buffer, first_vertex as u64 * stride, &mesh.vertex_bytes())?;
+        device.write_buffer(
+            vertex_buffer,
+            first_vertex as u64 * stride,
+            &mesh.vertex_bytes(),
+        )?;
         let index_bytes: Vec<u8> = mesh.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
         device.write_buffer(self.indices, first_index as u64 * 4, &index_bytes)?;
         let entry = MeshEntry {
@@ -377,7 +385,10 @@ impl MeshPool {
         let index = match self.free_meshes.pop() {
             Some(index) => {
                 let generation = self.meshes[index as usize].generation + 1;
-                self.meshes[index as usize] = MeshEntry { generation, ..entry };
+                self.meshes[index as usize] = MeshEntry {
+                    generation,
+                    ..entry
+                };
                 index
             }
             None => {
@@ -436,7 +447,9 @@ impl MeshPool {
                 .range(*mesh)
                 .ok_or_else(|| RenderError::UnknownHandle(format!("mesh {mesh:?}")))?;
             if skinned.is_some_and(|s| s != range.skinned) {
-                return Err(RenderError::BadMesh("LODs mix static and skinned meshes".into()));
+                return Err(RenderError::BadMesh(
+                    "LODs mix static and skinned meshes".into(),
+                ));
             }
             skinned = Some(range.skinned);
             let (c, r) = self.meshes[mesh.index as usize].sphere;
@@ -517,7 +530,12 @@ impl MeshPool {
                 header = [geometry.lods.len() as u32, geometry.skinned as u32, 0, 0];
                 for (i, (mesh, error)) in geometry.lods.iter().enumerate() {
                     if let Some(range) = self.range(*mesh) {
-                        lods[i] = [range.index_count, range.first_index, range.base_vertex as u32, 0];
+                        lods[i] = [
+                            range.index_count,
+                            range.first_index,
+                            range.base_vertex as u32,
+                            0,
+                        ];
                     }
                     errors[i] = *error;
                 }
@@ -562,8 +580,17 @@ impl MeshPool {
             .map(|a| (a.capacity() - a.free_units(), a.capacity()))
     }
 
-    fn alloc_vertices(&mut self, device: &Device, skinned: bool, count: u32) -> Result<u32, RenderError> {
-        let stride = if skinned { SKINNED_STRIDE } else { STATIC_STRIDE };
+    fn alloc_vertices(
+        &mut self,
+        device: &Device,
+        skinned: bool,
+        count: u32,
+    ) -> Result<u32, RenderError> {
+        let stride = if skinned {
+            SKINNED_STRIDE
+        } else {
+            STATIC_STRIDE
+        };
         loop {
             let alloc = if skinned {
                 &mut self.skinned_alloc
@@ -580,7 +607,13 @@ impl MeshPool {
             } else {
                 &mut self.static_vertices
             };
-            *buffer = grow_buffer(device, *buffer, "renderer.mesh.vertices", old_capacity as u64 * stride, new_capacity as u64 * stride)?;
+            *buffer = grow_buffer(
+                device,
+                *buffer,
+                "renderer.mesh.vertices",
+                old_capacity as u64 * stride,
+                new_capacity as u64 * stride,
+            )?;
             alloc.grow(new_capacity);
             self.epoch += 1;
         }
@@ -593,7 +626,13 @@ impl MeshPool {
             }
             let old_capacity = self.index_alloc.capacity();
             let new_capacity = grown(old_capacity, count)?;
-            self.indices = grow_buffer(device, self.indices, "renderer.mesh.indices", old_capacity as u64 * 4, new_capacity as u64 * 4)?;
+            self.indices = grow_buffer(
+                device,
+                self.indices,
+                "renderer.mesh.indices",
+                old_capacity as u64 * 4,
+                new_capacity as u64 * 4,
+            )?;
             self.index_alloc.grow(new_capacity);
             self.epoch += 1;
         }
@@ -610,7 +649,13 @@ fn grown(capacity: u32, need: u32) -> Result<u32, RenderError> {
 
 /// A bigger copy of `old`: the old contents are copied on the GPU and `old` is destroyed once the
 /// copy has run.
-fn grow_buffer(device: &Device, old: Buffer, label: &str, old_size: u64, new_size: u64) -> Result<Buffer, RenderError> {
+fn grow_buffer(
+    device: &Device,
+    old: Buffer,
+    label: &str,
+    old_size: u64,
+    new_size: u64,
+) -> Result<Buffer, RenderError> {
     let desc = device
         .buffer_desc(old)
         .ok_or_else(|| RenderError::UnknownHandle(label.to_string()))?;

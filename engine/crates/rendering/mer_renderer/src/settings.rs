@@ -61,7 +61,9 @@ impl RendererSettings {
         if let Some(on) = lookup(VALIDATE_GRAPH).and_then(|v| v.as_bool()) {
             s.validate_graph = on;
         }
-        if let Some(view) = lookup(DEBUG_VIEW).and_then(|v| v.as_str().and_then(DebugView::from_key)) {
+        if let Some(view) =
+            lookup(DEBUG_VIEW).and_then(|v| v.as_str().and_then(DebugView::from_key))
+        {
             s.debug_view = view;
         }
         s
@@ -92,7 +94,9 @@ mod tests {
         assert_eq!(s.transient_heap_mb, 64);
         assert_eq!(s.debug_view, DebugView::Normals);
         assert!(s.alias_transients);
-        let s = RendererSettings::from_lookup(&|k: &str| (k == "r.pipeline").then(|| SettingValue::Text("visbuffer".into())));
+        let s = RendererSettings::from_lookup(&|k: &str| {
+            (k == "r.pipeline").then(|| SettingValue::Text("visbuffer".into()))
+        });
         assert_eq!(s.pipeline, PipelineKind::Deferred);
     }
 }

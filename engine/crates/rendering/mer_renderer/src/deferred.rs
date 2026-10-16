@@ -182,7 +182,11 @@ impl DirectionalLight {
 }
 
 /// Creates a pipeline in the caller and reports a failed compile as an error.
-pub fn ready_pipeline(device: &Device, shaders: &ShaderLibrary, desc: PipelineDesc) -> Result<PipelineHandle, RenderError> {
+pub fn ready_pipeline(
+    device: &Device,
+    shaders: &ShaderLibrary,
+    desc: PipelineDesc,
+) -> Result<PipelineHandle, RenderError> {
     let cache = device.pipeline_cache();
     let handle = cache.get_or_create_blocking(&desc, shaders);
     match cache.status(handle) {
@@ -195,7 +199,11 @@ pub fn ready_pipeline(device: &Device, shaders: &ShaderLibrary, desc: PipelineDe
     }
 }
 
-fn layout(device: &Device, label: &str, entries: Vec<(ShaderStages, BindingType)>) -> Result<BindGroupLayout, RenderError> {
+fn layout(
+    device: &Device,
+    label: &str,
+    entries: Vec<(ShaderStages, BindingType)>,
+) -> Result<BindGroupLayout, RenderError> {
     let entries = entries
         .into_iter()
         .enumerate()
@@ -235,7 +243,11 @@ fn vertex_layout(skinned: bool) -> VertexBufferLayout {
         });
     }
     VertexBufferLayout {
-        stride: if skinned { SKINNED_STRIDE } else { STATIC_STRIDE },
+        stride: if skinned {
+            SKINNED_STRIDE
+        } else {
+            STATIC_STRIDE
+        },
         step: VertexStepMode::Vertex,
         attributes,
     }
@@ -256,11 +268,25 @@ pub struct ScenePipelines {
 }
 
 impl ScenePipelines {
-    pub fn new(device: &Device, shaders: &ShaderLibrary, view_layout: BindGroupLayout, scene_layout: BindGroupLayout) -> Result<Self, RenderError> {
-        let draw_layout = layout(device, "renderer.visible", vec![(ShaderStages::VERTEX, BindingType::STORAGE_READ)])?;
+    pub fn new(
+        device: &Device,
+        shaders: &ShaderLibrary,
+        view_layout: BindGroupLayout,
+        scene_layout: BindGroupLayout,
+    ) -> Result<Self, RenderError> {
+        let draw_layout = layout(
+            device,
+            "renderer.visible",
+            vec![(ShaderStages::VERTEX, BindingType::STORAGE_READ)],
+        )?;
         let source = format!("{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}");
         let layouts = vec![view_layout, scene_layout, draw_layout];
-        let make = |label: &str, skinned: bool, fragment: Option<&str>, targets: Vec<ColorTarget>, depth: Option<DepthState>, cull: CullMode| {
+        let make = |label: &str,
+                    skinned: bool,
+                    fragment: Option<&str>,
+                    targets: Vec<ColorTarget>,
+                    depth: Option<DepthState>,
+                    cull: CullMode| {
             let mut desc = GraphicsPipelineDesc::new(
                 format!("{label}.{}", if skinned { "skinned" } else { "static" }),
                 shaders.stage(&source, if skinned { "vs_skinned" } else { "vs_static" }),
@@ -285,17 +311,62 @@ impl ScenePipelines {
         ];
         let depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
         let gbuffer = [
-            make("renderer.gbuffer", false, Some("fs_gbuffer"), gbuffer_targets.clone(), depth, CullMode::Back)?,
-            make("renderer.gbuffer", true, Some("fs_gbuffer"), gbuffer_targets, depth, CullMode::Back)?,
+            make(
+                "renderer.gbuffer",
+                false,
+                Some("fs_gbuffer"),
+                gbuffer_targets.clone(),
+                depth,
+                CullMode::Back,
+            )?,
+            make(
+                "renderer.gbuffer",
+                true,
+                Some("fs_gbuffer"),
+                gbuffer_targets,
+                depth,
+                CullMode::Back,
+            )?,
         ];
         let depth_only = [
-            make("renderer.depth", false, None, Vec::new(), depth, CullMode::None)?,
-            make("renderer.depth", true, None, Vec::new(), depth, CullMode::None)?,
+            make(
+                "renderer.depth",
+                false,
+                None,
+                Vec::new(),
+                depth,
+                CullMode::None,
+            )?,
+            make(
+                "renderer.depth",
+                true,
+                None,
+                Vec::new(),
+                depth,
+                CullMode::None,
+            )?,
         ];
-        let additive = vec![ColorTarget::blended(Format::Rgba16Float, BlendMode::Additive)];
+        let additive = vec![ColorTarget::blended(
+            Format::Rgba16Float,
+            BlendMode::Additive,
+        )];
         let overdraw = [
-            make("renderer.overdraw", false, Some("fs_overdraw"), additive.clone(), None, CullMode::None)?,
-            make("renderer.overdraw", true, Some("fs_overdraw"), additive, None, CullMode::None)?,
+            make(
+                "renderer.overdraw",
+                false,
+                Some("fs_overdraw"),
+                additive.clone(),
+                None,
+                CullMode::None,
+            )?,
+            make(
+                "renderer.overdraw",
+                true,
+                Some("fs_overdraw"),
+                additive,
+                None,
+                CullMode::None,
+            )?,
         ];
         Ok(Self {
             gbuffer,
@@ -335,11 +406,27 @@ impl SceneDraw {
         };
         for bin in 0..DRAW_BINS {
             ctx.encoder.set_pipeline(pipelines[bin as usize]);
-            ctx.encoder.bind_transient(0, &BindGroupDesc::sequential("renderer.view", self.view_layout, vec![BindingResource::buffer(view)]));
+            ctx.encoder.bind_transient(
+                0,
+                &BindGroupDesc::sequential(
+                    "renderer.view",
+                    self.view_layout,
+                    vec![BindingResource::buffer(view)],
+                ),
+            );
             ctx.encoder.set_bind_group(1, self.scene_group);
-            ctx.encoder.bind_transient(2, &BindGroupDesc::sequential("renderer.visible", self.draw_layout, vec![BindingResource::buffer(visible)]));
-            ctx.encoder.set_vertex_buffer(0, self.vertices[bin as usize], 0);
-            ctx.encoder.set_index_buffer(self.indices, 0, IndexFormat::U32);
+            ctx.encoder.bind_transient(
+                2,
+                &BindGroupDesc::sequential(
+                    "renderer.visible",
+                    self.draw_layout,
+                    vec![BindingResource::buffer(visible)],
+                ),
+            );
+            ctx.encoder
+                .set_vertex_buffer(0, self.vertices[bin as usize], 0);
+            ctx.encoder
+                .set_index_buffer(self.indices, 0, IndexFormat::U32);
             ctx.encoder.draw_indexed_indirect_count(
                 args,
                 bin as u64 * self.capacity as u64 * DRAW_ARGS_STRIDE,
@@ -387,9 +474,17 @@ impl RenderFeature for DirectDrawFeature {
             let usage = BufferUsage::STORAGE | BufferUsage::INDIRECT | BufferUsage::COPY_DST;
             let bins = DRAW_BINS as u64 * capacity as u64;
             self.buffers = Some((
-                device.create_buffer(&BufferDesc::new("renderer.direct.args", bins * DRAW_ARGS_STRIDE, usage))?,
+                device.create_buffer(&BufferDesc::new(
+                    "renderer.direct.args",
+                    bins * DRAW_ARGS_STRIDE,
+                    usage,
+                ))?,
                 device.create_buffer(&BufferDesc::new("renderer.direct.counts", 16, usage))?,
-                device.create_buffer(&BufferDesc::new("renderer.direct.visible", bins * 4, usage))?,
+                device.create_buffer(&BufferDesc::new(
+                    "renderer.direct.visible",
+                    bins * 4,
+                    usage,
+                ))?,
             ));
             self.capacity = capacity;
             self.written = [capacity; 2];
@@ -403,7 +498,13 @@ impl RenderFeature for DirectDrawFeature {
             .filter(|(_, _, flags)| flags & FLAG_HIDDEN == 0)
             .filter_map(|(slot, geometry, _)| {
                 let range = scene.meshes().lod_range(geometry, 0)?;
-                Some((range.skinned, range.first_index, range.base_vertex, range.index_count, slot))
+                Some((
+                    range.skinned,
+                    range.first_index,
+                    range.base_vertex,
+                    range.index_count,
+                    slot,
+                ))
             })
             .collect();
         items.sort_unstable();
@@ -421,7 +522,13 @@ impl RenderFeature for DirectDrawFeature {
                 while end < list.len() && (list[end].1, list[end].2, list[end].3) == key {
                     end += 1;
                 }
-                for word in [key.2, (end - start) as u32, key.0, key.1 as u32, base + start as u32] {
+                for word in [
+                    key.2,
+                    (end - start) as u32,
+                    key.0,
+                    key.1 as u32,
+                    base + start as u32,
+                ] {
                     arg_bytes.extend(word.to_le_bytes());
                 }
                 draws += 1;
@@ -440,7 +547,10 @@ impl RenderFeature for DirectDrawFeature {
             self.written[bin] = draws;
             self.draws[bin] = draws;
         }
-        let count_bytes: Vec<u8> = [self.draws[0], self.draws[1], 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let count_bytes: Vec<u8> = [self.draws[0], self.draws[1], 0, 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
         device.write_buffer(counts, 0, &count_bytes)?;
         Ok(())
     }
@@ -454,7 +564,10 @@ impl RenderFeature for DirectDrawFeature {
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {
-        vec![("draws.static", self.draws[0] as u64), ("draws.skinned", self.draws[1] as u64)]
+        vec![
+            ("draws.static", self.draws[0] as u64),
+            ("draws.skinned", self.draws[1] as u64),
+        ]
     }
 }
 
@@ -498,7 +611,15 @@ impl DeferredFeature {
     }
 }
 
-fn fullscreen(device: &Device, shaders: &ShaderLibrary, label: &str, body: &str, entry: &str, layouts: Vec<BindGroupLayout>, target: Format) -> Result<PipelineHandle, RenderError> {
+fn fullscreen(
+    device: &Device,
+    shaders: &ShaderLibrary,
+    label: &str,
+    body: &str,
+    entry: &str,
+    layouts: Vec<BindGroupLayout>,
+    target: Format,
+) -> Result<PipelineHandle, RenderError> {
     let source = format!("{VIEW_WGSL}{SCENE_WGSL}{FULLSCREEN_WGSL}{body}");
     let mut desc = GraphicsPipelineDesc::new(label, shaders.stage(&source, "vs_fullscreen"));
     desc.fragment = Some(shaders.stage(&source, entry));
@@ -529,7 +650,11 @@ impl RenderFeature for DeferredFeature {
                 (fragment, BindingType::UniformBuffer),
             ],
         )?;
-        let tonemap_layout = layout(device, "renderer.tonemap", vec![(fragment, float), (fragment, BindingType::UniformBuffer)])?;
+        let tonemap_layout = layout(
+            device,
+            "renderer.tonemap",
+            vec![(fragment, float), (fragment, BindingType::UniformBuffer)],
+        )?;
         let debug_layout = layout(
             device,
             "renderer.debug",
@@ -545,15 +670,47 @@ impl RenderFeature for DeferredFeature {
         )?;
         let view = ctx.view_layout;
         let gpu = DeferredGpu {
-            lighting: fullscreen(device, ctx.shaders, "renderer.lighting", LIGHTING_WGSL, "fs_lighting", vec![view, lighting_layout], Format::Rgba16Float)?,
-            tonemap: fullscreen(device, ctx.shaders, "renderer.tonemap", TONEMAP_WGSL, "fs_tonemap", vec![view, tonemap_layout], ctx.output_format)?,
-            debug: fullscreen(device, ctx.shaders, "renderer.debug", DEBUG_WGSL, "fs_debug", vec![view, scene_layout, debug_layout], ctx.output_format)?,
+            lighting: fullscreen(
+                device,
+                ctx.shaders,
+                "renderer.lighting",
+                LIGHTING_WGSL,
+                "fs_lighting",
+                vec![view, lighting_layout],
+                Format::Rgba16Float,
+            )?,
+            tonemap: fullscreen(
+                device,
+                ctx.shaders,
+                "renderer.tonemap",
+                TONEMAP_WGSL,
+                "fs_tonemap",
+                vec![view, tonemap_layout],
+                ctx.output_format,
+            )?,
+            debug: fullscreen(
+                device,
+                ctx.shaders,
+                "renderer.debug",
+                DEBUG_WGSL,
+                "fs_debug",
+                vec![view, scene_layout, debug_layout],
+                ctx.output_format,
+            )?,
             scene,
             lighting_layout,
             tonemap_layout,
             debug_layout,
-            light_buffer: device.create_buffer(&BufferDesc::new("renderer.light", 64, BufferUsage::UNIFORM))?,
-            tonemap_buffer: device.create_buffer(&BufferDesc::new("renderer.tonemap", 16, BufferUsage::UNIFORM))?,
+            light_buffer: device.create_buffer(&BufferDesc::new(
+                "renderer.light",
+                64,
+                BufferUsage::UNIFORM,
+            ))?,
+            tonemap_buffer: device.create_buffer(&BufferDesc::new(
+                "renderer.tonemap",
+                16,
+                BufferUsage::UNIFORM,
+            ))?,
         };
         self.gpu = Some(gpu);
         Ok(())
@@ -561,8 +718,12 @@ impl RenderFeature for DeferredFeature {
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         if let Some(gpu) = &self.gpu {
-            ctx.device.write_buffer(gpu.light_buffer, 0, &self.light.to_bytes())?;
-            let tonemap: Vec<u8> = [self.exposure, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+            ctx.device
+                .write_buffer(gpu.light_buffer, 0, &self.light.to_bytes())?;
+            let tonemap: Vec<u8> = [self.exposure, 0.0, 0.0, 0.0]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
             ctx.device.write_buffer(gpu.tonemap_buffer, 0, &tonemap)?;
         }
         Ok(())
@@ -577,20 +738,28 @@ impl RenderFeature for DeferredFeature {
         let draw_template = DrawTemplate::new(ctx.scene, scene_group, &pipelines);
 
         if view.kind == ViewKind::Shadow {
-            let depth = graph.create_texture(SHADOW_DEPTH, GraphTextureDesc::new(w, h, Format::Depth32Float));
+            let depth = graph.create_texture(
+                SHADOW_DEPTH,
+                GraphTextureDesc::new(w, h, Format::Depth32Float),
+            );
             graph.export_texture(depth, TextureState::ShaderRead);
-            graph.add_pass("renderer.shadow_depth", InsertionPoint::VisibilityBuffer, PassKind::Raster, move |pass| {
-                let draw = draw_template.declare(pass);
-                if let Some(depth) = pass.texture(SHADOW_DEPTH) {
-                    pass.depth_target(depth, LoadOp::Clear(0.0), StoreOp::Store);
-                }
-                Box::new(move |ctx| {
-                    if ctx.begin_render_pass() {
-                        draw.record(ctx, pipelines.depth);
-                        ctx.end_render_pass();
+            graph.add_pass(
+                "renderer.shadow_depth",
+                InsertionPoint::VisibilityBuffer,
+                PassKind::Raster,
+                move |pass| {
+                    let draw = draw_template.declare(pass);
+                    if let Some(depth) = pass.texture(SHADOW_DEPTH) {
+                        pass.depth_target(depth, LoadOp::Clear(0.0), StoreOp::Store);
                     }
-                })
-            });
+                    Box::new(move |ctx| {
+                        if ctx.begin_render_pass() {
+                            draw.record(ctx, pipelines.depth);
+                            ctx.end_render_pass();
+                        }
+                    })
+                },
+            );
             return;
         }
 
@@ -604,53 +773,102 @@ impl RenderFeature for DeferredFeature {
         for (name, format) in targets {
             graph.create_texture(name, GraphTextureDesc::new(w, h, format));
         }
-        graph.create_texture(GBUFFER_DEPTH, GraphTextureDesc::new(w, h, Format::Depth32Float));
+        graph.create_texture(
+            GBUFFER_DEPTH,
+            GraphTextureDesc::new(w, h, Format::Depth32Float),
+        );
         graph.create_texture(SCENE_HDR, GraphTextureDesc::new(w, h, Format::Rgba16Float));
 
-        graph.add_pass("renderer.gbuffer", InsertionPoint::VisibilityBuffer, PassKind::Raster, move |pass| {
-            let draw = draw_template.declare(pass);
-            for (slot, (name, _)) in targets.iter().enumerate() {
-                if let Some(t) = pass.texture(name) {
-                    pass.color_target(slot as u8, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+        graph.add_pass(
+            "renderer.gbuffer",
+            InsertionPoint::VisibilityBuffer,
+            PassKind::Raster,
+            move |pass| {
+                let draw = draw_template.declare(pass);
+                for (slot, (name, _)) in targets.iter().enumerate() {
+                    if let Some(t) = pass.texture(name) {
+                        pass.color_target(slot as u8, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                    }
                 }
-            }
-            if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
-                pass.depth_target(depth, LoadOp::Clear(0.0), StoreOp::Store);
-            }
-            Box::new(move |ctx| {
-                if ctx.begin_render_pass() {
-                    draw.record(ctx, pipelines.gbuffer);
-                    ctx.end_render_pass();
+                if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
+                    pass.depth_target(depth, LoadOp::Clear(0.0), StoreOp::Store);
                 }
-            })
-        });
+                Box::new(move |ctx| {
+                    if ctx.begin_render_pass() {
+                        draw.record(ctx, pipelines.gbuffer);
+                        ctx.end_render_pass();
+                    }
+                })
+            },
+        );
 
-        let (lighting, lighting_layout, light_buffer) = (gpu.lighting, gpu.lighting_layout, gpu.light_buffer);
+        let (lighting, lighting_layout, light_buffer) =
+            (gpu.lighting, gpu.lighting_layout, gpu.light_buffer);
         let view_layout = ctx.view_layout;
-        graph.add_pass("renderer.lighting", InsertionPoint::Lighting, PassKind::Raster, move |pass| {
-            let inputs = sampled(pass, &[GBUFFER_ALBEDO, GBUFFER_NORMAL, GBUFFER_EMISSIVE, GBUFFER_DEPTH]);
-            if let Some(hdr) = pass.texture(SCENE_HDR) {
-                pass.color_target(0, hdr, LoadOp::Clear([0.0; 4]), StoreOp::Store);
-            }
-            Box::new(move |ctx| {
-                let Some(mut resources) = resolve(ctx, &inputs) else { return };
-                resources.push(BindingResource::buffer(light_buffer));
-                fullscreen_draw(ctx, lighting, view_layout, None, &[(1, lighting_layout, resources)]);
-            })
-        });
+        graph.add_pass(
+            "renderer.lighting",
+            InsertionPoint::Lighting,
+            PassKind::Raster,
+            move |pass| {
+                let inputs = sampled(
+                    pass,
+                    &[
+                        GBUFFER_ALBEDO,
+                        GBUFFER_NORMAL,
+                        GBUFFER_EMISSIVE,
+                        GBUFFER_DEPTH,
+                    ],
+                );
+                if let Some(hdr) = pass.texture(SCENE_HDR) {
+                    pass.color_target(0, hdr, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    let Some(mut resources) = resolve(ctx, &inputs) else {
+                        return;
+                    };
+                    resources.push(BindingResource::buffer(light_buffer));
+                    fullscreen_draw(
+                        ctx,
+                        lighting,
+                        view_layout,
+                        None,
+                        &[(1, lighting_layout, resources)],
+                    );
+                })
+            },
+        );
 
-        let (tonemap, tonemap_layout, tonemap_buffer) = (gpu.tonemap, gpu.tonemap_layout, gpu.tonemap_buffer);
-        graph.add_pass("renderer.tonemap", InsertionPoint::Post, PassKind::Raster, move |pass| {
-            let inputs = sampled(pass, &[SCENE_HDR]);
-            if let Some(output) = pass.texture(OUTPUT) {
-                pass.color_target(0, output, LoadOp::Clear([0.0, 0.0, 0.0, 1.0]), StoreOp::Store);
-            }
-            Box::new(move |ctx| {
-                let Some(mut resources) = resolve(ctx, &inputs) else { return };
-                resources.push(BindingResource::buffer(tonemap_buffer));
-                fullscreen_draw(ctx, tonemap, view_layout, None, &[(1, tonemap_layout, resources)]);
-            })
-        });
+        let (tonemap, tonemap_layout, tonemap_buffer) =
+            (gpu.tonemap, gpu.tonemap_layout, gpu.tonemap_buffer);
+        graph.add_pass(
+            "renderer.tonemap",
+            InsertionPoint::Post,
+            PassKind::Raster,
+            move |pass| {
+                let inputs = sampled(pass, &[SCENE_HDR]);
+                if let Some(output) = pass.texture(OUTPUT) {
+                    pass.color_target(
+                        0,
+                        output,
+                        LoadOp::Clear([0.0, 0.0, 0.0, 1.0]),
+                        StoreOp::Store,
+                    );
+                }
+                Box::new(move |ctx| {
+                    let Some(mut resources) = resolve(ctx, &inputs) else {
+                        return;
+                    };
+                    resources.push(BindingResource::buffer(tonemap_buffer));
+                    fullscreen_draw(
+                        ctx,
+                        tonemap,
+                        view_layout,
+                        None,
+                        &[(1, tonemap_layout, resources)],
+                    );
+                })
+            },
+        );
 
         if ctx.debug_view == DebugView::None {
             return;
@@ -658,34 +876,65 @@ impl RenderFeature for DeferredFeature {
         let overdraw = ctx.debug_view == DebugView::Overdraw;
         if overdraw {
             graph.create_texture(OVERDRAW, GraphTextureDesc::new(w, h, Format::Rgba16Float));
-            graph.add_pass("renderer.overdraw", InsertionPoint::PostOpaque, PassKind::Raster, move |pass| {
-                let draw = draw_template.declare(pass);
-                if let Some(t) = pass.texture(OVERDRAW) {
-                    pass.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
-                }
-                Box::new(move |ctx| {
-                    if ctx.begin_render_pass() {
-                        draw.record(ctx, pipelines.overdraw);
-                        ctx.end_render_pass();
+            graph.add_pass(
+                "renderer.overdraw",
+                InsertionPoint::PostOpaque,
+                PassKind::Raster,
+                move |pass| {
+                    let draw = draw_template.declare(pass);
+                    if let Some(t) = pass.texture(OVERDRAW) {
+                        pass.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
                     }
-                })
-            });
+                    Box::new(move |ctx| {
+                        if ctx.begin_render_pass() {
+                            draw.record(ctx, pipelines.overdraw);
+                            ctx.end_render_pass();
+                        }
+                    })
+                },
+            );
         }
         let (debug, debug_layout) = (gpu.debug, gpu.debug_layout);
-        graph.add_pass("renderer.debug", InsertionPoint::Debug, PassKind::Raster, move |pass| {
-            let last = if overdraw { OVERDRAW } else { GBUFFER_ALBEDO };
-            let inputs = sampled(
-                pass,
-                &[GBUFFER_ALBEDO, GBUFFER_NORMAL, GBUFFER_EMISSIVE, GBUFFER_MOTION, GBUFFER_IDS, GBUFFER_DEPTH, last],
-            );
-            if let Some(output) = pass.texture(OUTPUT) {
-                pass.color_target(0, output, LoadOp::Clear([0.0, 0.0, 0.0, 1.0]), StoreOp::Store);
-            }
-            Box::new(move |ctx| {
-                let Some(resources) = resolve(ctx, &inputs) else { return };
-                fullscreen_draw(ctx, debug, view_layout, Some(scene_group), &[(2, debug_layout, resources)]);
-            })
-        });
+        graph.add_pass(
+            "renderer.debug",
+            InsertionPoint::Debug,
+            PassKind::Raster,
+            move |pass| {
+                let last = if overdraw { OVERDRAW } else { GBUFFER_ALBEDO };
+                let inputs = sampled(
+                    pass,
+                    &[
+                        GBUFFER_ALBEDO,
+                        GBUFFER_NORMAL,
+                        GBUFFER_EMISSIVE,
+                        GBUFFER_MOTION,
+                        GBUFFER_IDS,
+                        GBUFFER_DEPTH,
+                        last,
+                    ],
+                );
+                if let Some(output) = pass.texture(OUTPUT) {
+                    pass.color_target(
+                        0,
+                        output,
+                        LoadOp::Clear([0.0, 0.0, 0.0, 1.0]),
+                        StoreOp::Store,
+                    );
+                }
+                Box::new(move |ctx| {
+                    let Some(resources) = resolve(ctx, &inputs) else {
+                        return;
+                    };
+                    fullscreen_draw(
+                        ctx,
+                        debug,
+                        view_layout,
+                        Some(scene_group),
+                        &[(2, debug_layout, resources)],
+                    );
+                })
+            },
+        );
     }
 
     fn settings(&self) -> &'static [&'static str] {
@@ -718,7 +967,10 @@ impl DrawTemplate {
     pub fn new(scene: &GpuScene, scene_group: BindGroup, pipelines: &ScenePipelines) -> Self {
         Self {
             capacity: scene.capacity(),
-            vertices: [scene.meshes().static_vertices(), scene.meshes().skinned_vertices()],
+            vertices: [
+                scene.meshes().static_vertices(),
+                scene.meshes().skinned_vertices(),
+            ],
             indices: scene.meshes().indices(),
             scene_group,
             view_layout: pipelines.view_layout,
@@ -728,7 +980,8 @@ impl DrawTemplate {
 
     /// Declares the draw buffers as reads of the pass being set up.
     pub fn declare(self, pass: &mut PassBuilder<'_>) -> SceneDraw {
-        let mut read = |name: &str, usage: BufferRead| pass.buffer(name).map(|b| pass.read_buffer(b, usage));
+        let mut read =
+            |name: &str, usage: BufferRead| pass.buffer(name).map(|b| pass.read_buffer(b, usage));
         SceneDraw {
             args: read(DRAW_ARGS, BufferRead::Indirect),
             counts: read(DRAW_COUNTS, BufferRead::Indirect),
@@ -746,11 +999,17 @@ impl DrawTemplate {
 fn sampled(pass: &mut PassBuilder<'_>, names: &[&str]) -> Vec<Option<crate::graph::GraphTexture>> {
     names
         .iter()
-        .map(|name| pass.texture(name).map(|t| pass.read_texture(t, TextureRead::Sampled)))
+        .map(|name| {
+            pass.texture(name)
+                .map(|t| pass.read_texture(t, TextureRead::Sampled))
+        })
         .collect()
 }
 
-fn resolve(ctx: &PassContext<'_>, inputs: &[Option<crate::graph::GraphTexture>]) -> Option<Vec<BindingResource>> {
+fn resolve(
+    ctx: &PassContext<'_>,
+    inputs: &[Option<crate::graph::GraphTexture>],
+) -> Option<Vec<BindingResource>> {
     inputs
         .iter()
         .map(|t| t.and_then(|t| ctx.texture(t)).map(BindingResource::Texture))
@@ -764,17 +1023,29 @@ fn fullscreen_draw(
     scene_group: Option<BindGroup>,
     groups: &[(u32, BindGroupLayout, Vec<BindingResource>)],
 ) {
-    let Some(view) = ctx.view_uniforms() else { return };
+    let Some(view) = ctx.view_uniforms() else {
+        return;
+    };
     if !ctx.begin_render_pass() {
         return;
     }
     ctx.encoder.set_pipeline(pipeline);
-    ctx.encoder.bind_transient(0, &BindGroupDesc::sequential("renderer.view", view_layout, vec![BindingResource::buffer(view)]));
+    ctx.encoder.bind_transient(
+        0,
+        &BindGroupDesc::sequential(
+            "renderer.view",
+            view_layout,
+            vec![BindingResource::buffer(view)],
+        ),
+    );
     if let Some(group) = scene_group {
         ctx.encoder.set_bind_group(1, group);
     }
     for (index, layout, resources) in groups {
-        ctx.encoder.bind_transient(*index, &BindGroupDesc::sequential("renderer.fullscreen", *layout, resources.clone()));
+        ctx.encoder.bind_transient(
+            *index,
+            &BindGroupDesc::sequential("renderer.fullscreen", *layout, resources.clone()),
+        );
     }
     ctx.encoder.draw(3, 1, 0, 0);
     ctx.end_render_pass();
@@ -837,7 +1108,10 @@ impl RenderFeature for SpriteFeature {
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        self.sprites = Some(Arc::new(SpriteRenderer::new(ctx.device, ctx.output_format)?));
+        self.sprites = Some(Arc::new(SpriteRenderer::new(
+            ctx.device,
+            ctx.output_format,
+        )?));
         Ok(())
     }
 
@@ -845,28 +1119,36 @@ impl RenderFeature for SpriteFeature {
         if view.kind == ViewKind::Shadow {
             return;
         }
-        let Some(sprites) = self.sprites.clone() else { return };
+        let Some(sprites) = self.sprites.clone() else {
+            return;
+        };
         let draw = self.queue.0.lock().ok().and_then(|d| d.clone());
         let clear = self.clear;
-        graph.add_pass("renderer.sprites", InsertionPoint::Ui, PassKind::Raster, move |pass| {
-            if let Some(output) = pass.texture(OUTPUT) {
-                let load = if pass.has_contents(output) {
-                    LoadOp::Load
-                } else {
-                    LoadOp::Clear(clear)
-                };
-                pass.color_target(0, output, load, StoreOp::Store);
-            }
-            Box::new(move |ctx| {
-                if ctx.begin_render_pass() {
-                    if let Some(draw) = &draw {
-                        if let Err(error) = sprites.record(ctx.encoder, draw) {
-                            ctx.encoder.insert_marker(&format!("sprites failed: {error}"));
-                        }
-                    }
-                    ctx.end_render_pass();
+        graph.add_pass(
+            "renderer.sprites",
+            InsertionPoint::Ui,
+            PassKind::Raster,
+            move |pass| {
+                if let Some(output) = pass.texture(OUTPUT) {
+                    let load = if pass.has_contents(output) {
+                        LoadOp::Load
+                    } else {
+                        LoadOp::Clear(clear)
+                    };
+                    pass.color_target(0, output, load, StoreOp::Store);
                 }
-            })
-        });
+                Box::new(move |ctx| {
+                    if ctx.begin_render_pass() {
+                        if let Some(draw) = &draw {
+                            if let Err(error) = sprites.record(ctx.encoder, draw) {
+                                ctx.encoder
+                                    .insert_marker(&format!("sprites failed: {error}"));
+                            }
+                        }
+                        ctx.end_render_pass();
+                    }
+                })
+            },
+        );
     }
 }

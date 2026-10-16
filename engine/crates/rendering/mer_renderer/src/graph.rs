@@ -478,7 +478,12 @@ impl RenderGraph {
 
     /// A texture that lives outside the graph (a swapchain image, a view's output) in `state`.
     /// The final write to it is never culled.
-    pub fn import_texture(&mut self, name: &str, texture: Texture, state: TextureState) -> GraphTexture {
+    pub fn import_texture(
+        &mut self,
+        name: &str,
+        texture: Texture,
+        state: TextureState,
+    ) -> GraphTexture {
         let id = self.add_resource(
             name,
             ResourceKind::ImportedTexture,
@@ -504,7 +509,12 @@ impl RenderGraph {
     }
 
     /// A buffer that lives outside the graph (the GPU scene, readback targets).
-    pub fn import_buffer(&mut self, name: &str, buffer: Buffer, access: AccessScope) -> GraphBuffer {
+    pub fn import_buffer(
+        &mut self,
+        name: &str,
+        buffer: Buffer,
+        access: AccessScope,
+    ) -> GraphBuffer {
         let id = self.add_resource(
             name,
             ResourceKind::ImportedBuffer,
@@ -515,7 +525,12 @@ impl RenderGraph {
 
     /// A per-view texture pair that persists across frames (TAA, GI, HZB). Read `previous`,
     /// write `current`; next frame they swap.
-    pub fn history_texture(&mut self, view: ViewId, name: &str, desc: GraphTextureDesc) -> HistoryTexture {
+    pub fn history_texture(
+        &mut self,
+        view: ViewId,
+        name: &str,
+        desc: GraphTextureDesc,
+    ) -> HistoryTexture {
         let previous = self.add_resource(
             &format!("{name}.previous"),
             ResourceKind::Texture(desc),
@@ -616,7 +631,9 @@ impl RenderGraph {
             let pass = &self.passes[i];
             (pass.point, pass.view.map_or(0, |v| v + 1), pass.order)
         });
-        let mut infos: Vec<PassInfo> = (0..self.passes.len()).map(|_| PassInfo::default()).collect();
+        let mut infos: Vec<PassInfo> = (0..self.passes.len())
+            .map(|_| PassInfo::default())
+            .collect();
         for &index in &decl_order {
             let Some(setup) = self.passes[index].setup.take() else {
                 continue;
@@ -676,7 +693,11 @@ impl RenderGraph {
         }
 
         // Topological order, ties broken by insertion point and declaration.
-        let rank: HashMap<usize, usize> = decl_order.iter().enumerate().map(|(r, &p)| (p, r)).collect();
+        let rank: HashMap<usize, usize> = decl_order
+            .iter()
+            .enumerate()
+            .map(|(r, &p)| (p, r))
+            .collect();
         let mut indegree = vec![0usize; self.passes.len()];
         let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); self.passes.len()];
         for &(a, b) in &edges {
@@ -700,7 +721,9 @@ impl RenderGraph {
             }
         }
         if order.len() != self.passes.len() {
-            return Err(RenderError::GraphInvalid("the pass graph has a cycle".into()));
+            return Err(RenderError::GraphInvalid(
+                "the pass graph has a cycle".into(),
+            ));
         }
 
         // Culling: walk back from passes with side effects and final writes to external
@@ -737,7 +760,9 @@ impl RenderGraph {
         let mut buffer_usage: HashMap<u32, BufferUsage> = HashMap::new();
         for (position, &pass) in executed.iter().enumerate() {
             for access in &infos[pass].accesses {
-                let entry = lifetimes.entry(access.resource).or_insert((position, position));
+                let entry = lifetimes
+                    .entry(access.resource)
+                    .or_insert((position, position));
                 entry.1 = position;
                 if self.resources[access.resource as usize].is_texture() {
                     *texture_usage.entry(access.resource).or_default() |=
@@ -808,25 +833,34 @@ impl RenderGraph {
         // Barriers, simulated in execution order.
         let mut barriers: Vec<Vec<GraphBarrier>> = vec![Vec::new(); executed.len()];
         let mut texture_state: HashMap<u32, (TextureState, Option<usize>, bool)> = HashMap::new();
-        let mut buffer_state: HashMap<u32, (AccessScope, AccessScope, Option<usize>)> = HashMap::new();
+        let mut buffer_state: HashMap<u32, (AccessScope, AccessScope, Option<usize>)> =
+            HashMap::new();
         let mut hazards = Vec::new();
         for (position, &pass) in executed.iter().enumerate() {
             let mut per_resource: BTreeMap<u32, Vec<Usage>> = BTreeMap::new();
             for access in &infos[pass].accesses {
-                per_resource.entry(access.resource).or_default().push(access.usage);
+                per_resource
+                    .entry(access.resource)
+                    .or_default()
+                    .push(access.usage);
             }
             for (resource_id, usages) in per_resource {
                 let resource = &self.resources[resource_id as usize];
                 if resource.is_texture() {
-                    let writes: Vec<Usage> = usages.iter().copied().filter(|u| u.is_write()).collect();
-                    let reads: Vec<Usage> = usages.iter().copied().filter(|u| !u.is_write()).collect();
+                    let writes: Vec<Usage> =
+                        usages.iter().copied().filter(|u| u.is_write()).collect();
+                    let reads: Vec<Usage> =
+                        usages.iter().copied().filter(|u| !u.is_write()).collect();
                     let required = match (writes.first(), reads.first()) {
                         (Some(write), _) => {
                             let write_state = write.texture_state();
                             // Sampling or copying from a texture the same pass writes is a feedback
                             // loop. A load of an attachment, or a storage read-modify-write, is not.
                             let sampled_and_written = reads.iter().any(|r| {
-                                matches!(r, Usage::TexRead(TextureRead::Sampled | TextureRead::Copy))
+                                matches!(
+                                    r,
+                                    Usage::TexRead(TextureRead::Sampled | TextureRead::Copy)
+                                )
                             });
                             if sampled_and_written {
                                 hazards.push(format!(
@@ -845,8 +879,10 @@ impl RenderGraph {
                         Origin::History { previous: true, .. } => TextureState::ShaderRead,
                         _ => TextureState::Undefined,
                     };
-                    let (current, last_position, last_wrote) =
-                        texture_state.get(&resource_id).copied().unwrap_or((initial, None, false));
+                    let (current, last_position, last_wrote) = texture_state
+                        .get(&resource_id)
+                        .copied()
+                        .unwrap_or((initial, None, false));
                     if let Some(&slot) = slot_of.get(&resource_id) {
                         if last_position.is_none() {
                             let members = &slots[slot].members;
@@ -864,7 +900,8 @@ impl RenderGraph {
                         && required == TextureState::StorageWrite
                         && last_wrote;
                     if current != required || storage_rw {
-                        let split_from = last_position.filter(|&p| position > p + 1 && current != TextureState::Undefined);
+                        let split_from = last_position
+                            .filter(|&p| position > p + 1 && current != TextureState::Undefined);
                         match split_from {
                             Some(p) => {
                                 barriers[p + 1].push(GraphBarrier::Texture {
@@ -897,8 +934,10 @@ impl RenderGraph {
                         Origin::ImportedBuffer { access, .. } => access,
                         _ => AccessScope::NONE,
                     };
-                    let (last_write, visible, last_position) =
-                        buffer_state.get(&resource_id).copied().unwrap_or((initial, initial, None));
+                    let (last_write, visible, last_position) = buffer_state
+                        .get(&resource_id)
+                        .copied()
+                        .unwrap_or((initial, initial, None));
                     let writes_now = scope.writes();
                     let needs = if writes_now {
                         last_position.is_some() || !initial.is_empty()
@@ -1117,7 +1156,13 @@ impl PassBuilder<'_> {
     }
 
     /// A colour attachment. `LoadOp::Load` also reads the previous version.
-    pub fn color_target(&mut self, slot: u8, texture: GraphTexture, load: LoadOp<[f64; 4]>, store: StoreOp) -> GraphTexture {
+    pub fn color_target(
+        &mut self,
+        slot: u8,
+        texture: GraphTexture,
+        load: LoadOp<[f64; 4]>,
+        store: StoreOp,
+    ) -> GraphTexture {
         if load == LoadOp::Load && self.check(texture.id, texture.version, true, false) {
             self.info.accesses.push(Access {
                 resource: texture.id,
@@ -1136,7 +1181,12 @@ impl PassBuilder<'_> {
     }
 
     /// The depth attachment. `LoadOp::Load` also reads the previous version.
-    pub fn depth_target(&mut self, texture: GraphTexture, load: LoadOp<f32>, store: StoreOp) -> GraphTexture {
+    pub fn depth_target(
+        &mut self,
+        texture: GraphTexture,
+        load: LoadOp<f32>,
+        store: StoreOp,
+    ) -> GraphTexture {
         if load == LoadOp::Load && self.check(texture.id, texture.version, true, false) {
             self.info.accesses.push(Access {
                 resource: texture.id,
@@ -1195,7 +1245,10 @@ impl PassBuilder<'_> {
                     || !matches!(
                         r.origin,
                         Origin::Transient
-                            | Origin::History { previous: false, .. }
+                            | Origin::History {
+                                previous: false,
+                                ..
+                            }
                             | Origin::ImportedTexture {
                                 state: TextureState::Undefined,
                                 ..
@@ -1355,12 +1408,19 @@ impl CompiledGraph {
 
     /// Names of the passes that run, in execution order.
     pub fn execution_order(&self) -> Vec<&str> {
-        self.executed.iter().map(|&i| self.names[i].as_str()).collect()
+        self.executed
+            .iter()
+            .map(|&i| self.names[i].as_str())
+            .collect()
     }
 
     /// Names of culled passes.
     pub fn culled(&self) -> Vec<&str> {
-        self.passes.iter().filter(|p| p.culled).map(|p| p.name.as_str()).collect()
+        self.passes
+            .iter()
+            .filter(|p| p.culled)
+            .map(|p| p.name.as_str())
+            .collect()
     }
 
     pub fn resources(&self) -> &[CompiledResource] {
@@ -1368,7 +1428,9 @@ impl CompiledGraph {
     }
 
     pub fn resource_name(&self, id: u32) -> &str {
-        self.resources.get(id as usize).map_or("?", |r| r.name.as_str())
+        self.resources
+            .get(id as usize)
+            .map_or("?", |r| r.name.as_str())
     }
 
     pub fn alias_report(&self) -> &AliasReport {
@@ -1465,8 +1527,15 @@ impl CompiledGraph {
                 .unwrap_or_default();
             let desc = resource
                 .desc
-                .map(|d| format!("\"{}x{} {:?} mips {}\"", d.width, d.height, d.format, d.mips))
-                .or(resource.buffer_size.map(|s| format!("\"buffer {s} bytes\"")))
+                .map(|d| {
+                    format!(
+                        "\"{}x{} {:?} mips {}\"",
+                        d.width, d.height, d.format, d.mips
+                    )
+                })
+                .or(resource
+                    .buffer_size
+                    .map(|s| format!("\"buffer {s} bytes\"")))
                 .unwrap_or_else(|| "\"imported\"".into());
             let _ = write!(
                 out,
@@ -1541,8 +1610,16 @@ impl CompiledGraph {
                         let texture = match resource.slot {
                             Some(slot) => slot_textures[slot],
                             None => {
-                                let desc = resource.desc.unwrap_or(GraphTextureDesc::new(1, 1, Format::Rgba8Unorm));
-                                pool.acquire_texture(device, &desc, resource.texture_usage | TextureUsage::SAMPLED)?
+                                let desc = resource.desc.unwrap_or(GraphTextureDesc::new(
+                                    1,
+                                    1,
+                                    Format::Rgba8Unorm,
+                                ));
+                                pool.acquire_texture(
+                                    device,
+                                    &desc,
+                                    resource.texture_usage | TextureUsage::SAMPLED,
+                                )?
                             }
                         };
                         resolved.textures.insert(id as u32, texture);
@@ -1561,7 +1638,10 @@ impl CompiledGraph {
                     resolved.buffers.insert(id as u32, buffer);
                 }
                 Origin::History { view, previous } => {
-                    let desc = resource.desc.unwrap_or(GraphTextureDesc::new(1, 1, Format::Rgba8Unorm));
+                    let desc =
+                        resource
+                            .desc
+                            .unwrap_or(GraphTextureDesc::new(1, 1, Format::Rgba8Unorm));
                     let base = resource
                         .name
                         .rsplit_once('/')
@@ -1854,7 +1934,12 @@ impl ResourcePool {
         self.created
     }
 
-    fn acquire_texture(&mut self, device: &Device, desc: &GraphTextureDesc, usage: TextureUsage) -> Result<Texture, RenderError> {
+    fn acquire_texture(
+        &mut self,
+        device: &Device,
+        desc: &GraphTextureDesc,
+        usage: TextureUsage,
+    ) -> Result<Texture, RenderError> {
         let usage = usage | TextureUsage::COPY_SRC;
         let key = (*desc, usage.bits(), 0);
         if let Some(entry) = self.textures.iter_mut().find(|e| !e.in_use && e.key == key) {
@@ -1875,9 +1960,18 @@ impl ResourcePool {
         Ok(texture)
     }
 
-    fn acquire_buffer(&mut self, device: &Device, size: u64, usage: BufferUsage) -> Result<Buffer, RenderError> {
+    fn acquire_buffer(
+        &mut self,
+        device: &Device,
+        size: u64,
+        usage: BufferUsage,
+    ) -> Result<Buffer, RenderError> {
         let size = size.max(4).div_ceil(4) * 4;
-        let key = (GraphTextureDesc::new(1, 1, Format::R8Unorm), usage.bits(), size);
+        let key = (
+            GraphTextureDesc::new(1, 1, Format::R8Unorm),
+            usage.bits(),
+            size,
+        );
         if let Some(entry) = self.buffers.iter_mut().find(|e| !e.in_use && e.key == key) {
             entry.in_use = true;
             entry.last_used = self.frame;
@@ -1900,9 +1994,19 @@ impl ResourcePool {
     }
 
     /// The history pair for `(view, name)`, flipped once per frame.
-    pub fn history(&mut self, device: &Device, view: ViewId, name: &str, desc: &GraphTextureDesc, frame: u64) -> Result<HistoryView, RenderError> {
+    pub fn history(
+        &mut self,
+        device: &Device,
+        view: ViewId,
+        name: &str,
+        desc: &GraphTextureDesc,
+        frame: u64,
+    ) -> Result<HistoryView, RenderError> {
         let key = (view, name.to_string());
-        let stale = self.history.get(&key).is_some_and(|pair| pair.desc != *desc);
+        let stale = self
+            .history
+            .get(&key)
+            .is_some_and(|pair| pair.desc != *desc);
         if stale {
             if let Some(pair) = self.history.remove(&key) {
                 device.destroy_texture(pair.a);
@@ -1920,7 +2024,11 @@ impl ResourcePool {
             } else {
                 TextureUsage::empty()
             };
-            let usage = TextureUsage::SAMPLED | TextureUsage::COPY_SRC | TextureUsage::COPY_DST | target | storage;
+            let usage = TextureUsage::SAMPLED
+                | TextureUsage::COPY_SRC
+                | TextureUsage::COPY_DST
+                | target
+                | storage;
             let mut rhi = desc.rhi(usage);
             rhi.label = format!("history.{name}.a");
             let a = device.create_texture(&rhi)?;
@@ -2058,7 +2166,9 @@ impl PassTimer {
             device.destroy_timestamp_pool(self.pool);
             return Vec::new();
         }
-        let times = device.read_timestamps(self.pool, 0, self.next).unwrap_or_default();
+        let times = device
+            .read_timestamps(self.pool, 0, self.next)
+            .unwrap_or_default();
         device.destroy_timestamp_pool(self.pool);
         self.spans
             .into_iter()
@@ -2103,24 +2213,39 @@ mod tests {
             pb.color_target(0, temp, LoadOp::Clear([0.0; 4]), StoreOp::Store);
             noop()
         });
-        graph.add_pass("present_copy", InsertionPoint::Present, PassKind::Copy, move |pb| {
-            let temp = pb.texture("ldr_temp").unwrap();
-            pb.read_texture(temp, TextureRead::Copy);
-            pb.write_texture(output, TextureWrite::Copy);
-            noop()
-        });
-        graph.add_pass("gbuffer", InsertionPoint::VisibilityBuffer, PassKind::Raster, |pb| {
-            let g = pb.texture("gbuffer").unwrap();
-            pb.color_target(0, g, LoadOp::Clear([0.0; 4]), StoreOp::Store);
-            noop()
-        });
-        graph.add_pass("lighting", InsertionPoint::Lighting, PassKind::Compute { async_ok: false }, |pb| {
-            let g = pb.texture("gbuffer").unwrap();
-            pb.read_texture(g, TextureRead::Sampled);
-            let hdr = pb.texture("hdr").unwrap();
-            pb.write_texture(hdr, TextureWrite::Storage);
-            noop()
-        });
+        graph.add_pass(
+            "present_copy",
+            InsertionPoint::Present,
+            PassKind::Copy,
+            move |pb| {
+                let temp = pb.texture("ldr_temp").unwrap();
+                pb.read_texture(temp, TextureRead::Copy);
+                pb.write_texture(output, TextureWrite::Copy);
+                noop()
+            },
+        );
+        graph.add_pass(
+            "gbuffer",
+            InsertionPoint::VisibilityBuffer,
+            PassKind::Raster,
+            |pb| {
+                let g = pb.texture("gbuffer").unwrap();
+                pb.color_target(0, g, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                noop()
+            },
+        );
+        graph.add_pass(
+            "lighting",
+            InsertionPoint::Lighting,
+            PassKind::Compute { async_ok: false },
+            |pb| {
+                let g = pb.texture("gbuffer").unwrap();
+                pb.read_texture(g, TextureRead::Sampled);
+                let hdr = pb.texture("hdr").unwrap();
+                pb.write_texture(hdr, TextureWrite::Storage);
+                noop()
+            },
+        );
         graph.add_pass("orphan", InsertionPoint::Lighting, PassKind::Raster, |pb| {
             let unused = pb.texture("unused").unwrap();
             pb.color_target(0, unused, LoadOp::Clear([0.0; 4]), StoreOp::Store);
@@ -2148,16 +2273,23 @@ mod tests {
         let compiled = deferred_graph().compile(&options()).unwrap();
         // gbuffer lives [0, 1]; ldr_temp lives [2, 3]; both 64x64 RGBA8: one physical texture.
         let report = compiled.alias_report();
-        assert!(report
-            .slots
-            .iter()
-            .any(|s| s == &vec!["gbuffer".to_string(), "ldr_temp".to_string()]),
+        assert!(
+            report
+                .slots
+                .iter()
+                .any(|s| s == &vec!["gbuffer".to_string(), "ldr_temp".to_string()]),
             "{report:?}"
         );
         assert!(report.allocated_bytes < report.transient_bytes);
         assert_eq!(compiled.physical_slots().len(), 2, "gbuffer+ldr_temp, hdr");
         let tonemap = compiled.barriers_for("tonemap");
-        assert!(tonemap.iter().any(|b| matches!(b, GraphBarrier::Aliasing { before: Some(_), .. })));
+        assert!(tonemap.iter().any(|b| matches!(
+            b,
+            GraphBarrier::Aliasing {
+                before: Some(_),
+                ..
+            }
+        )));
 
         let unaliased = deferred_graph()
             .compile(&CompileOptions {
@@ -2166,20 +2298,35 @@ mod tests {
             })
             .unwrap();
         assert_eq!(unaliased.physical_slots().len(), 3);
-        assert_eq!(unaliased.alias_report().allocated_bytes, unaliased.alias_report().transient_bytes);
+        assert_eq!(
+            unaliased.alias_report().allocated_bytes,
+            unaliased.alias_report().transient_bytes
+        );
     }
 
     #[test]
     fn barriers_follow_state_changes_and_split_across_unrelated_passes() {
         let compiled = deferred_graph().compile(&options()).unwrap();
         let lighting = compiled.barriers_for("lighting");
+        assert!(
+            lighting.iter().any(|b| matches!(
+                b,
+                GraphBarrier::Texture {
+                    before: TextureState::ColorTarget,
+                    after: TextureState::ShaderRead,
+                    split: SplitPhase::Full,
+                    ..
+                }
+            )),
+            "{lighting:?}"
+        );
         assert!(lighting.iter().any(|b| matches!(
             b,
-            GraphBarrier::Texture { before: TextureState::ColorTarget, after: TextureState::ShaderRead, split: SplitPhase::Full, .. }
-        )), "{lighting:?}");
-        assert!(lighting.iter().any(|b| matches!(
-            b,
-            GraphBarrier::Texture { before: TextureState::Undefined, after: TextureState::StorageWrite, .. }
+            GraphBarrier::Texture {
+                before: TextureState::Undefined,
+                after: TextureState::StorageWrite,
+                ..
+            }
         )));
 
         // A producer and consumer with an unrelated pass between them get a split barrier.
@@ -2187,30 +2334,64 @@ mod tests {
         let out = graph.import_placeholder("out");
         let a = graph.create_texture("a", desc());
         let b = graph.create_texture("b", desc());
-        graph.add_pass("write_a", InsertionPoint::PreDepth, PassKind::Raster, move |pb| {
-            pb.color_target(0, a, LoadOp::Clear([0.0; 4]), StoreOp::Store);
-            noop()
-        });
-        graph.add_pass("write_b", InsertionPoint::Lighting, PassKind::Raster, move |pb| {
-            pb.color_target(0, b, LoadOp::Clear([0.0; 4]), StoreOp::Store);
-            noop()
-        });
-        graph.add_pass("read_both", InsertionPoint::Post, PassKind::Raster, move |pb| {
-            let a = pb.texture("a").unwrap();
-            let b = pb.texture("b").unwrap();
-            pb.read_texture(a, TextureRead::Sampled);
-            pb.read_texture(b, TextureRead::Sampled);
-            pb.write_texture(out, TextureWrite::ColorTarget);
-            noop()
-        });
+        graph.add_pass(
+            "write_a",
+            InsertionPoint::PreDepth,
+            PassKind::Raster,
+            move |pb| {
+                pb.color_target(0, a, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                noop()
+            },
+        );
+        graph.add_pass(
+            "write_b",
+            InsertionPoint::Lighting,
+            PassKind::Raster,
+            move |pb| {
+                pb.color_target(0, b, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                noop()
+            },
+        );
+        graph.add_pass(
+            "read_both",
+            InsertionPoint::Post,
+            PassKind::Raster,
+            move |pb| {
+                let a = pb.texture("a").unwrap();
+                let b = pb.texture("b").unwrap();
+                pb.read_texture(a, TextureRead::Sampled);
+                pb.read_texture(b, TextureRead::Sampled);
+                pb.write_texture(out, TextureWrite::ColorTarget);
+                noop()
+            },
+        );
         let compiled = graph.compile(&options()).unwrap();
         assert!(compiled.barriers_for("write_b").iter().any(|bar| matches!(
             bar,
-            GraphBarrier::Texture { split: SplitPhase::Begin, before: TextureState::ColorTarget, after: TextureState::ShaderRead, .. }
+            GraphBarrier::Texture {
+                split: SplitPhase::Begin,
+                before: TextureState::ColorTarget,
+                after: TextureState::ShaderRead,
+                ..
+            }
         )));
         let read = compiled.barriers_for("read_both");
-        assert!(read.iter().any(|bar| matches!(bar, GraphBarrier::Texture { split: SplitPhase::End, .. })));
-        assert!(read.iter().any(|bar| matches!(bar, GraphBarrier::Texture { split: SplitPhase::Full, before: TextureState::ColorTarget, after: TextureState::ShaderRead, .. })));
+        assert!(read.iter().any(|bar| matches!(
+            bar,
+            GraphBarrier::Texture {
+                split: SplitPhase::End,
+                ..
+            }
+        )));
+        assert!(read.iter().any(|bar| matches!(
+            bar,
+            GraphBarrier::Texture {
+                split: SplitPhase::Full,
+                before: TextureState::ColorTarget,
+                after: TextureState::ShaderRead,
+                ..
+            }
+        )));
         let json = compiled.to_json(7);
         assert!(json.starts_with("{\"frame\":7,\"passes\":["));
         assert!(json.contains("(begin)") && json.contains("\"aliased_with\""));
@@ -2220,16 +2401,26 @@ mod tests {
     fn buffer_barriers_cover_write_then_read() {
         let mut graph = RenderGraph::new();
         let args = graph.create_buffer("args", GraphBufferDesc { size: 64 });
-        graph.add_pass("cull", InsertionPoint::PreDepth, PassKind::Compute { async_ok: true }, move |pb| {
-            pb.write_buffer(args, BufferWrite::Storage);
-            noop()
-        });
-        graph.add_pass("draw", InsertionPoint::VisibilityBuffer, PassKind::Raster, |pb| {
-            let args = pb.buffer("args").unwrap();
-            pb.read_buffer(args, BufferRead::Indirect);
-            pb.side_effect();
-            noop()
-        });
+        graph.add_pass(
+            "cull",
+            InsertionPoint::PreDepth,
+            PassKind::Compute { async_ok: true },
+            move |pb| {
+                pb.write_buffer(args, BufferWrite::Storage);
+                noop()
+            },
+        );
+        graph.add_pass(
+            "draw",
+            InsertionPoint::VisibilityBuffer,
+            PassKind::Raster,
+            |pb| {
+                let args = pb.buffer("args").unwrap();
+                pb.read_buffer(args, BufferRead::Indirect);
+                pb.side_effect();
+                noop()
+            },
+        );
         let compiled = graph.compile(&options()).unwrap();
         assert_eq!(
             compiled.barriers_for("draw"),
@@ -2248,10 +2439,15 @@ mod tests {
         let mut graph = RenderGraph::new();
         let out = graph.import_placeholder("out");
         let t = graph.create_texture("t", desc());
-        graph.add_pass("first", InsertionPoint::PreDepth, PassKind::Raster, move |pb| {
-            pb.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
-            noop()
-        });
+        graph.add_pass(
+            "first",
+            InsertionPoint::PreDepth,
+            PassKind::Raster,
+            move |pb| {
+                pb.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                noop()
+            },
+        );
         // Holds the version from before "first" ran: a stale read.
         graph.add_pass("stale", InsertionPoint::Post, PassKind::Raster, move |pb| {
             pb.read_texture(t, TextureRead::Sampled);
@@ -2259,21 +2455,35 @@ mod tests {
             noop()
         });
         let error = graph.compile(&options()).err().unwrap();
-        assert!(matches!(&error, RenderError::GraphInvalid(m) if m.contains("stale")), "{error}");
+        assert!(
+            matches!(&error, RenderError::GraphInvalid(m) if m.contains("stale")),
+            "{error}"
+        );
 
         let mut graph = RenderGraph::new();
         let out = graph.import_placeholder("out");
-        graph.add_pass("feedback", InsertionPoint::Post, PassKind::Raster, move |pb| {
-            pb.read_texture(out, TextureRead::Sampled);
-            pb.write_texture(out, TextureWrite::ColorTarget);
-            noop()
-        });
-        assert!(graph.compile(&options()).is_err(), "sampling and writing one texture");
+        graph.add_pass(
+            "feedback",
+            InsertionPoint::Post,
+            PassKind::Raster,
+            move |pb| {
+                pb.read_texture(out, TextureRead::Sampled);
+                pb.write_texture(out, TextureWrite::ColorTarget);
+                noop()
+            },
+        );
+        assert!(
+            graph.compile(&options()).is_err(),
+            "sampling and writing one texture"
+        );
 
         let mut graph = RenderGraph::new();
         graph.create_texture("x", desc());
         graph.create_texture("x", GraphTextureDesc::new(8, 8, Format::R32Float));
-        assert!(graph.compile(&options()).is_err(), "one name, two descriptions");
+        assert!(
+            graph.compile(&options()).is_err(),
+            "one name, two descriptions"
+        );
     }
 
     #[test]
@@ -2286,19 +2496,30 @@ mod tests {
             })
             .err()
             .unwrap();
-        assert!(matches!(error, RenderError::TransientBudget { have: 1000, .. }));
+        assert!(matches!(
+            error,
+            RenderError::TransientBudget { have: 1000, .. }
+        ));
 
         let mut graph = RenderGraph::new();
         let kept = graph.create_texture("kept", desc());
-        graph.add_pass("write", InsertionPoint::PreDepth, PassKind::Raster, move |pb| {
-            pb.color_target(0, kept, LoadOp::Clear([0.0; 4]), StoreOp::Store);
-            noop()
-        });
+        graph.add_pass(
+            "write",
+            InsertionPoint::PreDepth,
+            PassKind::Raster,
+            move |pb| {
+                pb.color_target(0, kept, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                noop()
+            },
+        );
         graph.export_texture(kept, TextureState::ShaderRead);
         let compiled = graph.compile(&options()).unwrap();
         assert_eq!(compiled.execution_order(), vec!["write"]);
         assert_eq!(compiled.final_barriers().len(), 1);
-        assert!(compiled.physical_slots().is_empty(), "exports are not aliased");
+        assert!(
+            compiled.physical_slots().is_empty(),
+            "exports are not aliased"
+        );
     }
 
     #[test]
@@ -2308,20 +2529,31 @@ mod tests {
             graph.begin_view(view);
             let out = graph.import_placeholder("scene.output");
             graph.create_texture("depth", GraphTextureDesc::new(8, 8, Format::Depth32Float));
-            let hzb = graph.history_texture(view, "hzb", GraphTextureDesc::new(8, 8, Format::R32Float));
-            graph.add_pass("depth", InsertionPoint::VisibilityBuffer, PassKind::Raster, move |pb| {
-                pb.read_texture(hzb.previous, TextureRead::Sampled);
-                let depth = pb.texture("depth").unwrap();
-                pb.depth_target(depth, LoadOp::Clear(0.0), StoreOp::Store);
-                noop()
-            });
-            graph.add_pass("hzb", InsertionPoint::PostOpaque, PassKind::Compute { async_ok: false }, move |pb| {
-                let depth = pb.texture("depth").unwrap();
-                pb.read_texture(depth, TextureRead::Sampled);
-                pb.write_texture(hzb.current, TextureWrite::Storage);
-                pb.write_texture(out, TextureWrite::Storage);
-                noop()
-            });
+            let hzb =
+                graph.history_texture(view, "hzb", GraphTextureDesc::new(8, 8, Format::R32Float));
+            graph.add_pass(
+                "depth",
+                InsertionPoint::VisibilityBuffer,
+                PassKind::Raster,
+                move |pb| {
+                    pb.read_texture(hzb.previous, TextureRead::Sampled);
+                    let depth = pb.texture("depth").unwrap();
+                    pb.depth_target(depth, LoadOp::Clear(0.0), StoreOp::Store);
+                    noop()
+                },
+            );
+            graph.add_pass(
+                "hzb",
+                InsertionPoint::PostOpaque,
+                PassKind::Compute { async_ok: false },
+                move |pb| {
+                    let depth = pb.texture("depth").unwrap();
+                    pb.read_texture(depth, TextureRead::Sampled);
+                    pb.write_texture(hzb.current, TextureWrite::Storage);
+                    pb.write_texture(out, TextureWrite::Storage);
+                    noop()
+                },
+            );
             graph.end_view();
         }
         let compiled = graph.compile(&options()).unwrap();
@@ -2329,11 +2561,25 @@ mod tests {
             compiled.execution_order(),
             vec!["view3/depth", "view4/depth", "view3/hzb", "view4/hzb"]
         );
-        let names: Vec<&str> = compiled.resources().iter().map(|r| r.name.as_str()).collect();
+        let names: Vec<&str> = compiled
+            .resources()
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect();
         assert!(names.contains(&"view3/depth") && names.contains(&"view4/depth"));
         assert!(names.contains(&"view4/hzb.previous"));
         let depth_barriers = compiled.barriers(0);
-        assert!(depth_barriers.is_empty() || depth_barriers.iter().all(|b| !matches!(b, GraphBarrier::Texture { before: TextureState::Undefined, after: TextureState::ShaderRead, .. })),
-            "the previous history keeps its contents");
+        assert!(
+            depth_barriers.is_empty()
+                || depth_barriers.iter().all(|b| !matches!(
+                    b,
+                    GraphBarrier::Texture {
+                        before: TextureState::Undefined,
+                        after: TextureState::ShaderRead,
+                        ..
+                    }
+                )),
+            "the previous history keeps its contents"
+        );
     }
 }

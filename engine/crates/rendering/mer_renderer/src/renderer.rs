@@ -130,7 +130,11 @@ impl Renderer {
     pub fn new(device: &Device, desc: RendererDesc) -> Result<Self, RenderError> {
         let view_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
             "renderer.view",
-            vec![BindGroupLayoutEntry::new(0, ShaderStages::ALL, BindingType::UniformBuffer)],
+            vec![BindGroupLayoutEntry::new(
+                0,
+                ShaderStages::ALL,
+                BindingType::UniformBuffer,
+            )],
         ))?;
         let mut renderer = Self {
             device: device.clone(),
@@ -187,7 +191,11 @@ impl Renderer {
 
     /// Registers a feature, removing the ones it [`RenderFeature::replaces`].
     pub fn add_feature(&mut self, mut feature: Box<dyn RenderFeature>) -> Result<(), RenderError> {
-        if self.features.iter().any(|slot| slot.feature.name() == feature.name()) {
+        if self
+            .features
+            .iter()
+            .any(|slot| slot.feature.name() == feature.name())
+        {
             return Err(RenderError::DuplicateFeature(feature.name().to_string()));
         }
         let mut ctx = PrepareContext {
@@ -200,7 +208,8 @@ impl Renderer {
         };
         feature.register(&mut ctx)?;
         let replaced = feature.replaces();
-        self.features.retain(|slot| !replaced.contains(&slot.feature.name()));
+        self.features
+            .retain(|slot| !replaced.contains(&slot.feature.name()));
         self.features.push(FeatureSlot {
             feature,
             enabled: true,
@@ -217,7 +226,11 @@ impl Renderer {
 
     /// Turns a feature on or off without removing it.
     pub fn set_feature_enabled(&mut self, name: &str, enabled: bool) -> bool {
-        match self.features.iter_mut().find(|slot| slot.feature.name() == name) {
+        match self
+            .features
+            .iter_mut()
+            .find(|slot| slot.feature.name() == name)
+        {
             Some(slot) => {
                 slot.enabled = enabled;
                 true
@@ -348,7 +361,14 @@ impl Renderer {
                 (prev.width, prev.height) = camera.size;
                 prev.view_proj(origin)
             });
-            let uniforms = ViewUniforms::new(view, origin, previous, self.frame, input.time, self.settings.debug_view.code());
+            let uniforms = ViewUniforms::new(
+                view,
+                origin,
+                previous,
+                self.frame,
+                input.time,
+                self.settings.debug_view.code(),
+            );
             device.write_buffer(buffer, 0, &uniforms.to_bytes())?;
             view_buffers.push((view.id, buffer));
         }
@@ -365,8 +385,13 @@ impl Renderer {
             graph.begin_view(view.id);
             if view.kind != ViewKind::Shadow {
                 let output = match view.target {
-                    ViewTarget::Offscreen => graph.create_texture(OUTPUT, GraphTextureDesc::new(view.width, view.height, self.output_format)),
-                    ViewTarget::Texture(texture) => graph.import_texture(OUTPUT, texture, TextureState::Undefined),
+                    ViewTarget::Offscreen => graph.create_texture(
+                        OUTPUT,
+                        GraphTextureDesc::new(view.width, view.height, self.output_format),
+                    ),
+                    ViewTarget::Texture(texture) => {
+                        graph.import_texture(OUTPUT, texture, TextureState::Undefined)
+                    }
                 };
                 let final_state = match view.target {
                     ViewTarget::Offscreen => TextureState::CopySrc,
@@ -401,7 +426,11 @@ impl Renderer {
         self.last_graph = Some(compiled.to_json(self.frame));
         let mut report = FrameReport {
             frame: self.frame,
-            passes: compiled.execution_order().iter().map(|s| s.to_string()).collect(),
+            passes: compiled
+                .execution_order()
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             culled: compiled.culled().iter().map(|s| s.to_string()).collect(),
             barriers: compiled.barrier_count(),
             alias: compiled.alias_report().clone(),
@@ -410,15 +439,23 @@ impl Renderer {
         };
         let mut frame_ctx = FrameContext::new(input.views.to_vec(), self.frame, view_buffers);
         frame_ctx.time = input.time;
-        let mut encoder = device.encoder_labeled(QueueKind::Graphics, &format!("renderer.frame{}", self.frame));
+        let mut encoder = device.encoder_labeled(
+            QueueKind::Graphics,
+            &format!("renderer.frame{}", self.frame),
+        );
         let executed = compiled.execute(&device, &mut encoder, &mut self.pool, &frame_ctx, None)?;
-        report.serial = device.queue(QueueKind::Graphics).submit(vec![encoder.finish()], &[], &[])?;
+        report.serial =
+            device
+                .queue(QueueKind::Graphics)
+                .submit(vec![encoder.finish()], &[], &[])?;
         self.outputs.clear();
         for view in input.views {
             if let Some(texture) = executed.exported(&format!("view{}/{OUTPUT}", view.id.0)) {
                 self.outputs.insert(view.id, texture);
             }
-            if let Some(texture) = executed.exported(&format!("view{}/{}", view.id.0, crate::SHADOW_DEPTH)) {
+            if let Some(texture) =
+                executed.exported(&format!("view{}/{}", view.id.0, crate::SHADOW_DEPTH))
+            {
                 self.outputs.insert(view.id, texture);
             }
             self.previous_cameras.insert(
@@ -454,7 +491,11 @@ impl Renderer {
     }
 
     /// Renders one frame of `views` and reads `capture`'s output back.
-    pub fn render_and_capture(&mut self, views: &[View], capture: ViewId) -> Result<TextureData, RenderError> {
+    pub fn render_and_capture(
+        &mut self,
+        views: &[View],
+        capture: ViewId,
+    ) -> Result<TextureData, RenderError> {
         self.render(&FrameInput { views, time: 0.0 })?;
         self.capture(capture)
     }

@@ -368,7 +368,10 @@ mod tests {
 
     #[test]
     fn inverse_and_planes_agree_with_projection() {
-        let view = Mat4::view(Vec3::new(1.0, 2.0, 3.0), look_rotation(Vec3::new(1.0, 2.0, 3.0), Vec3::ZERO, Vec3::Y));
+        let view = Mat4::view(
+            Vec3::new(1.0, 2.0, 3.0),
+            look_rotation(Vec3::new(1.0, 2.0, 3.0), Vec3::ZERO, Vec3::Y),
+        );
         let proj = Mat4::perspective_reverse_z(1.2, 1.5, 0.1, Some(50.0));
         let vp = proj.mul(&view);
         let inv = vp.inverse().unwrap();
@@ -379,7 +382,11 @@ mod tests {
             }
         }
         let planes = vp.frustum_planes();
-        let inside = |p: Vec3| planes.iter().all(|pl| pl[0] * p.x + pl[1] * p.y + pl[2] * p.z + pl[3] >= 0.0);
+        let inside = |p: Vec3| {
+            planes
+                .iter()
+                .all(|pl| pl[0] * p.x + pl[1] * p.y + pl[2] * p.z + pl[3] >= 0.0)
+        };
         assert!(inside(Vec3::ZERO));
         assert!(!inside(Vec3::new(1.0, 2.0, 3.0) + Vec3::new(1.0, 2.0, 3.0)));
         assert!(!inside(Vec3::new(-200.0, -400.0, -600.0)));

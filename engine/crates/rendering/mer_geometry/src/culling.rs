@@ -1,0 +1,605 @@
+//! GPU culling and LOD selection: a [`RenderFeature`] that, per view, tests every instance of the
+//! GPU scene against the frustum and last frame's hierarchical depth buffer (HZB), picks a
+//! discrete LOD by projected error, and writes the renderer's indirect draw buffers
+//! ([`mer_renderer::DRAW_ARGS`], [`mer_renderer::DRAW_COUNTS`], [`mer_renderer::DRAW_VISIBLE`]).
+//! It then builds this frame's HZB from the G-buffer depth for the next frame.
+//!
+//! Occlusion uses only the previous frame's HZB, tested with the previous view-projection, so an
+//! instance that comes out from behind an occluder can appear one frame late. The two-pass
+//! scheme (`geo.two_pass_occlusion`) is not built.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use mer_reflect::settings::SettingValue;
+use mer_renderer::deferred::ready_pipeline;
+use mer_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
+use mer_renderer::{
+    BufferWrite, BuildContext, GraphBufferDesc, GraphTextureDesc, InsertionPoint, PassKind,
+    PrepareContext, RenderError, RenderFeature, RenderGraph, TextureRead, TextureWrite, View,
+    ViewId, ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS, DRAW_COUNTS, DRAW_VISIBLE,
+    GBUFFER_DEPTH,
+};
+use mer_rhi::{
+    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
+    BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device,
+    Format, PipelineDesc, PipelineHandle, ShaderStages, StorageAccess, Texture, TextureDesc,
+    TextureUsage, ViewDimension,
+};
+
+/// The setting that sets the LOD error threshold in pixels.
+pub const ERROR_THRESHOLD_PX: &str = "geo.error_threshold_px";
+/// The per-view history texture holding the HZB (`R32Float`, full mip chain, min-reduced).
+pub const HZB: &str = "geometry.hzb";
+
+const CULL_WGSL: &str = r#"
+struct CullParams {
+    instance_count: u32,
+    capacity: u32,
+    flags: u32,
+    hzb_mips: u32,
+    threshold_px: f32,
+    hzb_width: f32,
+    hzb_height: f32,
+    pad: f32,
+};
+struct DrawArgs {
+    index_count: u32,
+    instance_count: u32,
+    first_index: u32,
+    base_vertex: i32,
+    first_instance: u32,
+};
+@group(2) @binding(0) var<uniform> params: CullParams;
+@group(2) @binding(1) var<storage, read_write> args: array<DrawArgs>;
+@group(2) @binding(2) var<storage, read_write> counts: array<atomic<u32>>;
+@group(2) @binding(3) var<storage, read_write> visible_out: array<u32>;
+@group(2) @binding(4) var<storage, read_write> stats: array<atomic<u32>>;
+@group(2) @binding(5) var hzb: texture_2d<f32>;
+
+const FLAG_HZB: u32 = 1u;
+const FLAG_SHADOW: u32 = 2u;
+const INSTANCE_CAST_SHADOW: u32 = 1u;
+const INSTANCE_HIDDEN: u32 = 2u;
+
+fn corner(c: vec3<f32>, r: f32, i: u32) -> vec3<f32> {
+    let s = vec3<f32>(
+        select(-1.0, 1.0, (i & 1u) != 0u),
+        select(-1.0, 1.0, (i & 2u) != 0u),
+        select(-1.0, 1.0, (i & 4u) != 0u),
+    );
+    return c + s * r;
+}
+
+// True when the sphere is behind last frame's depth everywhere it covered.
+fn occluded(c: vec3<f32>, r: f32) -> bool {
+    let to_cam = u_view.camera_pos.xyz - c;
+    let dist = length(to_cam);
+    var unsure = dist <= r;
+    var lo = vec2<f32>(1e9);
+    var hi = vec2<f32>(-1e9);
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        let clip = u_view.prev_view_proj * vec4<f32>(corner(c, r, i), 1.0);
+        unsure = unsure || clip.w <= 1e-4;
+        let ndc = clip.xy / max(clip.w, 1e-4);
+        lo = min(lo, ndc);
+        hi = max(hi, ndc);
+    }
+    let near_clip = u_view.prev_view_proj * vec4<f32>(c + to_cam / max(dist, 1e-6) * r, 1.0);
+    unsure = unsure || near_clip.w <= 1e-4;
+    // Partly outside last frame's screen there is no depth to test against.
+    unsure = unsure || lo.x < -1.0 || lo.y < -1.0 || hi.x > 1.0 || hi.y > 1.0;
+    let size = vec2<f32>(params.hzb_width, params.hzb_height);
+    let px_lo = clamp(vec2<f32>(lo.x * 0.5 + 0.5, 0.5 - hi.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0)) * size;
+    let px_hi = clamp(vec2<f32>(hi.x * 0.5 + 0.5, 0.5 - lo.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0)) * size;
+    let extent = max(px_hi.x - px_lo.x, px_hi.y - px_lo.y);
+    // At this mip the rectangle spans at most three texels a side.
+    let mip = min(u32(ceil(log2(max(extent, 1.0)))), params.hzb_mips - 1u);
+    var farthest = 1.0;
+    // Loads run with one mip level per branch, so the level is the same in every active lane:
+    // llvmpipe reads the wrong level when lanes ask for different ones.
+    for (var m = 0u; m < params.hzb_mips; m = m + 1u) {
+        if (m == mip) {
+            let dims = textureDimensions(hzb, m);
+            let t_lo = min(vec2<u32>(px_lo) >> vec2<u32>(m), dims - 1u);
+            let t_hi = min(vec2<u32>(px_hi) >> vec2<u32>(m), dims - 1u);
+            for (var dy = 0u; dy < 3u; dy = dy + 1u) {
+                for (var dx = 0u; dx < 3u; dx = dx + 1u) {
+                    let t = min(t_lo + vec2<u32>(dx, dy), t_hi);
+                    farthest = min(farthest, textureLoad(hzb, vec2<i32>(t), i32(m)).r);
+                }
+            }
+        }
+    }
+    // Reverse-Z: the sphere's nearest point is farther than everything drawn there.
+    return !unsure && near_clip.z / near_clip.w < farthest;
+}
+
+@compute @workgroup_size(64)
+fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let slot = gid.x;
+    if (slot >= params.instance_count) {
+        return;
+    }
+    let info = instance_info[slot];
+    if ((info.z & INSTANCE_HIDDEN) != 0u) {
+        return;
+    }
+    if ((params.flags & FLAG_SHADOW) != 0u && (info.z & INSTANCE_CAST_SHADOW) == 0u) {
+        return;
+    }
+    atomicAdd(&stats[0], 1u);
+    let sphere = bounds[slot];
+    let c = sphere.xyz;
+    let r = sphere.w;
+    for (var i = 0u; i < 6u; i = i + 1u) {
+        let p = u_view.planes[i];
+        if (dot(p.xyz, c) + p.w < -r) {
+            atomicAdd(&stats[1], 1u);
+            return;
+        }
+    }
+    let lod_count = clamp(geometries[info.x].header.x, 1u, 4u);
+    var px_per_m = u_view.jitter.z;
+    if (u_view.camera_pos.w > 0.0) {
+        px_per_m = u_view.jitter.z / max(length(c - u_view.camera_pos.xyz) - r, 1e-3);
+    }
+    // The coarsest LOD whose geometric error projects to at most the threshold.
+    var lod = 0u;
+    for (var i = 1u; i < lod_count; i = i + 1u) {
+        if (geometries[info.x].errors[i] * px_per_m <= params.threshold_px) {
+            lod = i;
+        }
+    }
+    if ((params.flags & FLAG_HZB) != 0u && occluded(c, r)) {
+        atomicAdd(&stats[2], 1u);
+        return;
+    }
+    atomicAdd(&stats[3], 1u);
+    atomicAdd(&stats[4u + lod], 1u);
+    let bin = min(geometries[info.x].header.y, 1u);
+    let index = atomicAdd(&counts[bin], 1u);
+    let at = bin * params.capacity + index;
+    let range = geometries[info.x].lods[lod];
+    args[at] = DrawArgs(range.x, 1u, range.y, bitcast<i32>(range.z), at);
+    visible_out[at] = slot | (lod << 28u);
+}
+"#;
+
+const HZB_COPY_WGSL: &str = r#"
+@group(0) @binding(0) var depth_in: texture_depth_2d;
+@group(0) @binding(1) var hzb_out: texture_storage_2d<r32float, write>;
+
+@compute @workgroup_size(8, 8)
+fn hzb_copy(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let dims = textureDimensions(hzb_out);
+    if (gid.x >= dims.x || gid.y >= dims.y) {
+        return;
+    }
+    let d = textureLoad(depth_in, vec2<i32>(gid.xy), 0);
+    textureStore(hzb_out, vec2<i32>(gid.xy), vec4<f32>(d, 0.0, 0.0, 0.0));
+}
+"#;
+
+const HZB_REDUCE_WGSL: &str = r#"
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var dst: texture_storage_2d<r32float, write>;
+
+// Each texel keeps the farthest (smallest reverse-Z) depth of the texels it covers. The last
+// row and column also take the odd texel left over below them.
+@compute @workgroup_size(8, 8)
+fn hzb_reduce(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let dims = textureDimensions(dst);
+    if (gid.x >= dims.x || gid.y >= dims.y) {
+        return;
+    }
+    let src_dims = textureDimensions(src, 0);
+    let base = gid.xy * 2u;
+    var end = base + 2u;
+    if (gid.x == dims.x - 1u) {
+        end.x = src_dims.x;
+    }
+    if (gid.y == dims.y - 1u) {
+        end.y = src_dims.y;
+    }
+    var m = 1.0;
+    for (var y = base.y; y < end.y; y = y + 1u) {
+        for (var x = base.x; x < end.x; x = x + 1u) {
+            m = min(m, textureLoad(src, vec2<i32>(i32(x), i32(y)), 0).r);
+        }
+    }
+    textureStore(dst, vec2<i32>(gid.xy), vec4<f32>(m, 0.0, 0.0, 0.0));
+}
+"#;
+
+/// One view's culling results from the last frame that culled it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CullStats {
+    /// Instances considered (not hidden, and casting shadows for shadow views).
+    pub tested: u32,
+    pub frustum_culled: u32,
+    pub occlusion_culled: u32,
+    pub visible: u32,
+    /// Visible instances per LOD.
+    pub lods: [u32; 4],
+}
+
+/// A shared handle to read culling results after a frame.
+#[derive(Clone, Default)]
+pub struct CullStatsReader(Arc<Mutex<HashMap<ViewId, Buffer>>>);
+
+impl CullStatsReader {
+    /// Reads `view`'s counters back, waiting for the GPU. For tests and tools.
+    pub fn read(&self, device: &Device, view: ViewId) -> Option<CullStats> {
+        let buffer = *self.0.lock().ok()?.get(&view)?;
+        let bytes = device.read_buffer(buffer, 0, 32).ok()?;
+        let (words, _) = bytes.as_chunks::<4>();
+        let w: Vec<u32> = words.iter().map(|b| u32::from_le_bytes(*b)).collect();
+        Some(CullStats {
+            tested: w[0],
+            frustum_culled: w[1],
+            occlusion_culled: w[2],
+            visible: w[3],
+            lods: [w[4], w[5], w[6], w[7]],
+        })
+    }
+}
+
+struct CullGpu {
+    cull: PipelineHandle,
+    hzb_copy: PipelineHandle,
+    hzb_reduce: PipelineHandle,
+    cull_layout: BindGroupLayout,
+    hzb_layout_copy: BindGroupLayout,
+    hzb_layout_reduce: BindGroupLayout,
+    /// Bound in place of the HZB where there is none.
+    dummy_hzb: Texture,
+}
+
+/// GPU frustum and HZB occlusion culling with discrete LOD selection. Replaces the renderer's
+/// CPU direct draws.
+pub struct CullingFeature {
+    gpu: Option<CullGpu>,
+    /// LOD error threshold in pixels (`geo.error_threshold_px`).
+    pub threshold_px: f32,
+    /// Whether to test against the HZB at all.
+    pub occlusion: bool,
+    views: HashMap<ViewId, Buffer>,
+    stats: CullStatsReader,
+}
+
+impl Default for CullingFeature {
+    fn default() -> Self {
+        Self {
+            gpu: None,
+            threshold_px: 1.0,
+            occlusion: true,
+            views: HashMap::new(),
+            stats: CullStatsReader::default(),
+        }
+    }
+}
+
+impl CullingFeature {
+    pub const NAME: &'static str = "geometry.culling";
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The handle to read per-view [`CullStats`] through after the feature is added.
+    pub fn stats(&self) -> CullStatsReader {
+        self.stats.clone()
+    }
+
+    fn view_buffers(&mut self, device: &Device, view: ViewId) -> Option<(Buffer, Buffer)> {
+        if let Some(params) = self.views.get(&view) {
+            let stats = *self.stats.0.lock().ok()?.get(&view)?;
+            return Some((*params, stats));
+        }
+        let params = device
+            .create_buffer(&BufferDesc::new(
+                "geometry.cull.params",
+                32,
+                BufferUsage::UNIFORM,
+            ))
+            .ok()?;
+        let stats = device
+            .create_buffer(&BufferDesc::new(
+                "geometry.cull.stats",
+                32,
+                BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+            ))
+            .ok()?;
+        self.views.insert(view, params);
+        self.stats.0.lock().ok()?.insert(view, stats);
+        Some((params, stats))
+    }
+}
+
+fn layout(
+    device: &Device,
+    label: &str,
+    entries: Vec<BindingType>,
+) -> Result<BindGroupLayout, RenderError> {
+    let entries = entries
+        .into_iter()
+        .enumerate()
+        .map(|(i, ty)| BindGroupLayoutEntry::new(i as u32, ShaderStages::COMPUTE, ty))
+        .collect();
+    Ok(device.create_bind_group_layout(&BindGroupLayoutDesc::new(label, entries))?)
+}
+
+fn compute(
+    ctx: &PrepareContext<'_>,
+    label: &str,
+    source: &str,
+    entry: &str,
+    layouts: Vec<BindGroupLayout>,
+) -> Result<PipelineHandle, RenderError> {
+    ready_pipeline(
+        ctx.device,
+        ctx.shaders,
+        PipelineDesc::Compute(ComputePipelineDesc {
+            label: label.to_string(),
+            shader: ctx.shaders.stage(source, entry),
+            layouts,
+            push_constant_bytes: 0,
+        }),
+    )
+}
+
+impl RenderFeature for CullingFeature {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn replaces(&self) -> &'static [&'static str] {
+        &["renderer.direct_draws"]
+    }
+
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let device = ctx.device;
+        let storage_out = BindingType::StorageTexture {
+            format: Format::R32Float,
+            access: StorageAccess::WriteOnly,
+            dimension: ViewDimension::D2,
+        };
+        let cull_layout = layout(
+            device,
+            "geometry.cull",
+            vec![
+                BindingType::UniformBuffer,
+                BindingType::STORAGE_RW,
+                BindingType::STORAGE_RW,
+                BindingType::STORAGE_RW,
+                BindingType::STORAGE_RW,
+                BindingType::TEXTURE_2D_UNFILTERED,
+            ],
+        )?;
+        let hzb_layout_copy = layout(
+            device,
+            "geometry.hzb.copy",
+            vec![BindingType::DEPTH_2D, storage_out],
+        )?;
+        let hzb_layout_reduce = layout(
+            device,
+            "geometry.hzb.reduce",
+            vec![BindingType::TEXTURE_2D_UNFILTERED, storage_out],
+        )?;
+        let cull_source = format!("{VIEW_WGSL}{SCENE_WGSL}{CULL_WGSL}");
+        let gpu = CullGpu {
+            cull: compute(
+                ctx,
+                "geometry.cull",
+                &cull_source,
+                "cull",
+                vec![ctx.view_layout, ctx.scene.layout(), cull_layout],
+            )?,
+            hzb_copy: compute(
+                ctx,
+                "geometry.hzb.copy",
+                HZB_COPY_WGSL,
+                "hzb_copy",
+                vec![hzb_layout_copy],
+            )?,
+            hzb_reduce: compute(
+                ctx,
+                "geometry.hzb.reduce",
+                HZB_REDUCE_WGSL,
+                "hzb_reduce",
+                vec![hzb_layout_reduce],
+            )?,
+            cull_layout,
+            hzb_layout_copy,
+            hzb_layout_reduce,
+            dummy_hzb: device.create_texture(&TextureDesc::d2(
+                "geometry.hzb.none",
+                1,
+                1,
+                Format::R32Float,
+                TextureUsage::SAMPLED,
+            ))?,
+        };
+        self.gpu = Some(gpu);
+        Ok(())
+    }
+
+    fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let Some((params_buffer, stats_buffer)) = self.view_buffers(ctx.device, view.id) else {
+            return;
+        };
+        let Some(gpu) = &self.gpu else { return };
+        let capacity = ctx.scene.capacity();
+        let bins = DRAW_BINS as u64 * capacity as u64;
+        graph.create_buffer(
+            DRAW_ARGS,
+            GraphBufferDesc {
+                size: bins * DRAW_ARGS_STRIDE,
+            },
+        );
+        graph.create_buffer(DRAW_COUNTS, GraphBufferDesc { size: 16 });
+        graph.create_buffer(DRAW_VISIBLE, GraphBufferDesc { size: bins * 4 });
+        let shadow = view.kind == ViewKind::Shadow;
+        let mips = TextureDesc::full_mip_count(view.width, view.height);
+        let hzb = (!shadow && self.occlusion).then(|| {
+            graph.history_texture(
+                view.id,
+                HZB,
+                GraphTextureDesc::new(view.width, view.height, Format::R32Float).with_mips(mips),
+            )
+        });
+        let (cull, cull_layout, dummy) = (gpu.cull, gpu.cull_layout, gpu.dummy_hzb);
+        let (view_layout, scene_group) = (ctx.view_layout, ctx.scene_group);
+        let instance_count = ctx.scene.len();
+        let threshold = self.threshold_px;
+        let (width, height) = (view.width, view.height);
+        graph.add_pass(
+            "geometry.cull",
+            InsertionPoint::PreDepth,
+            PassKind::Compute { async_ok: true },
+            move |pass| {
+                let mut write = |name: &str| {
+                    pass.buffer(name)
+                        .map(|b| pass.write_buffer(b, BufferWrite::Storage))
+                };
+                let outputs = (write(DRAW_ARGS), write(DRAW_COUNTS), write(DRAW_VISIBLE));
+                let previous = hzb.map(|h| pass.read_texture(h.previous, TextureRead::Sampled));
+                pass.side_effect();
+                Box::new(move |ctx| {
+                    let (Some(args), Some(counts), Some(visible), Some(view_buffer)) = (
+                        outputs.0.and_then(|b| ctx.buffer(b)),
+                        outputs.1.and_then(|b| ctx.buffer(b)),
+                        outputs.2.and_then(|b| ctx.buffer(b)),
+                        ctx.view_uniforms(),
+                    ) else {
+                        return;
+                    };
+                    let hzb_texture = previous.and_then(|t| ctx.texture(t));
+                    let hzb_valid = previous.is_some_and(|t| ctx.resources.history_valid(t))
+                        && hzb_texture.is_some();
+                    let flags = u32::from(hzb_valid) | if shadow { 2 } else { 0 };
+                    let mut bytes = Vec::with_capacity(32);
+                    for word in [instance_count, capacity, flags, mips as u32] {
+                        bytes.extend(word.to_le_bytes());
+                    }
+                    for value in [threshold, width as f32, height as f32, 0.0] {
+                        bytes.extend(value.to_le_bytes());
+                    }
+                    ctx.encoder.update_buffer(params_buffer, 0, &bytes);
+                    ctx.encoder.clear_buffer(args, 0, None);
+                    ctx.encoder.clear_buffer(counts, 0, None);
+                    ctx.encoder.clear_buffer(stats_buffer, 0, None);
+                    ctx.encoder
+                        .begin_compute_pass(&ComputePassDesc::new("geometry.cull"));
+                    ctx.encoder.set_pipeline(cull);
+                    ctx.encoder.bind_transient(
+                        0,
+                        &BindGroupDesc::sequential(
+                            "geometry.view",
+                            view_layout,
+                            vec![BindingResource::buffer(view_buffer)],
+                        ),
+                    );
+                    ctx.encoder.set_bind_group(1, scene_group);
+                    ctx.encoder.bind_transient(
+                        2,
+                        &BindGroupDesc::sequential(
+                            "geometry.cull",
+                            cull_layout,
+                            vec![
+                                BindingResource::buffer(params_buffer),
+                                BindingResource::buffer(args),
+                                BindingResource::buffer(counts),
+                                BindingResource::buffer(visible),
+                                BindingResource::buffer(stats_buffer),
+                                BindingResource::Texture(hzb_texture.unwrap_or(dummy)),
+                            ],
+                        ),
+                    );
+                    ctx.encoder
+                        .dispatch(instance_count.div_ceil(64).max(1), 1, 1);
+                    ctx.encoder.end_compute_pass();
+                })
+            },
+        );
+
+        let Some(hzb) = hzb else { return };
+        let (copy, reduce) = (gpu.hzb_copy, gpu.hzb_reduce);
+        let (copy_layout, reduce_layout) = (gpu.hzb_layout_copy, gpu.hzb_layout_reduce);
+        graph.add_pass(
+            "geometry.hzb",
+            InsertionPoint::PostOpaque,
+            PassKind::Compute { async_ok: true },
+            move |pass| {
+                let depth = pass
+                    .texture(GBUFFER_DEPTH)
+                    .map(|d| pass.read_texture(d, TextureRead::Sampled));
+                let current = pass.write_texture(hzb.current, TextureWrite::Storage);
+                Box::new(move |ctx| {
+                    let (Some(depth), Some(target)) =
+                        (depth.and_then(|d| ctx.texture(d)), ctx.texture(current))
+                    else {
+                        return;
+                    };
+                    ctx.encoder
+                        .begin_compute_pass(&ComputePassDesc::new("geometry.hzb"));
+                    ctx.encoder.set_pipeline(copy);
+                    ctx.encoder.bind_transient(
+                        0,
+                        &BindGroupDesc::sequential(
+                            "geometry.hzb.copy",
+                            copy_layout,
+                            vec![
+                                BindingResource::Texture(depth),
+                                BindingResource::TextureMip {
+                                    texture: target,
+                                    mip: 0,
+                                },
+                            ],
+                        ),
+                    );
+                    ctx.encoder
+                        .dispatch(width.div_ceil(8), height.div_ceil(8), 1);
+                    ctx.encoder.set_pipeline(reduce);
+                    for mip in 1..mips as u32 {
+                        let (w, h) = ((width >> mip).max(1), (height >> mip).max(1));
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                "geometry.hzb.reduce",
+                                reduce_layout,
+                                vec![
+                                    BindingResource::TextureMip {
+                                        texture: target,
+                                        mip: mip - 1,
+                                    },
+                                    BindingResource::TextureMip {
+                                        texture: target,
+                                        mip,
+                                    },
+                                ],
+                            ),
+                        );
+                        ctx.encoder.dispatch(w.div_ceil(8), h.div_ceil(8), 1);
+                    }
+                    ctx.encoder.end_compute_pass();
+                })
+            },
+        );
+    }
+
+    fn settings(&self) -> &'static [&'static str] {
+        &[ERROR_THRESHOLD_PX]
+    }
+
+    fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        if key == ERROR_THRESHOLD_PX {
+            if let Some(px) = value.as_f64() {
+                self.threshold_px = (px as f32).max(0.0);
+                return true;
+            }
+        }
+        false
+    }
+}

@@ -98,7 +98,7 @@ impl MaterialParams {
             0.0,
         ];
         let mut out = [0u8; MATERIAL_STRIDE as usize];
-        for (chunk, v) in out.chunks_exact_mut(4).zip(values) {
+        for (chunk, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(values) {
             chunk.copy_from_slice(&v.to_le_bytes());
         }
         out
@@ -211,9 +211,12 @@ impl GpuScene {
     pub fn new(device: &Device, max_instances: u32) -> Result<Self, RenderError> {
         let capacity = INITIAL_INSTANCES.min(max_instances.max(1));
         let entries = (0..8)
-            .map(|binding| BindGroupLayoutEntry::new(binding, ShaderStages::ALL, BindingType::STORAGE_READ))
+            .map(|binding| {
+                BindGroupLayoutEntry::new(binding, ShaderStages::ALL, BindingType::STORAGE_READ)
+            })
             .collect();
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new("renderer.scene", entries))?;
+        let layout = device
+            .create_bind_group_layout(&BindGroupLayoutDesc::new("renderer.scene", entries))?;
         let mut scene = Self {
             meshes: MeshPool::new(device)?,
             materials: vec![MaterialParams::default()],
@@ -233,12 +236,20 @@ impl GpuScene {
             previous: storage(device, "renderer.scene.previous", capacity as u64 * 48)?,
             bounds: storage(device, "renderer.scene.bounds", capacity as u64 * 16)?,
             info: storage(device, "renderer.scene.info", capacity as u64 * 16)?,
-            material_buffer: storage(device, "renderer.scene.materials", INITIAL_MATERIALS as u64 * MATERIAL_STRIDE)?,
+            material_buffer: storage(
+                device,
+                "renderer.scene.materials",
+                INITIAL_MATERIALS as u64 * MATERIAL_STRIDE,
+            )?,
             palette: Vec::new(),
             prev_palette: Vec::new(),
             palette_alloc: RangeAllocator::new(INITIAL_JOINTS),
             palette_buffer: storage(device, "renderer.scene.palette", INITIAL_JOINTS as u64 * 48)?,
-            prev_palette_buffer: storage(device, "renderer.scene.prev_palette", INITIAL_JOINTS as u64 * 48)?,
+            prev_palette_buffer: storage(
+                device,
+                "renderer.scene.prev_palette",
+                INITIAL_JOINTS as u64 * 48,
+            )?,
             palette_dirty: false,
             layout,
             bind_group: None,
@@ -247,7 +258,9 @@ impl GpuScene {
             stats: SceneStats::default(),
         };
         scene.palette.resize(INITIAL_JOINTS as usize, IDENTITY_ROWS);
-        scene.prev_palette.resize(INITIAL_JOINTS as usize, IDENTITY_ROWS);
+        scene
+            .prev_palette
+            .resize(INITIAL_JOINTS as usize, IDENTITY_ROWS);
         Ok(scene)
     }
 
@@ -266,7 +279,11 @@ impl GpuScene {
         MaterialId(self.materials.len() as u32 - 1)
     }
 
-    pub fn set_material_params(&mut self, id: MaterialId, params: MaterialParams) -> Result<(), RenderError> {
+    pub fn set_material_params(
+        &mut self,
+        id: MaterialId,
+        params: MaterialParams,
+    ) -> Result<(), RenderError> {
         let slot = self
             .materials
             .get_mut(id.0 as usize)
@@ -283,10 +300,16 @@ impl GpuScene {
     /// Adds an instance. Fails with [`RenderError::SceneFull`] at `r.max_instances`.
     pub fn spawn(&mut self, desc: InstanceDesc) -> Result<InstanceId, RenderError> {
         if self.meshes.geometry(desc.geometry).is_none() {
-            return Err(RenderError::UnknownHandle(format!("geometry {}", desc.geometry.0)));
+            return Err(RenderError::UnknownHandle(format!(
+                "geometry {}",
+                desc.geometry.0
+            )));
         }
         if self.materials.get(desc.material.0 as usize).is_none() {
-            return Err(RenderError::UnknownHandle(format!("material {}", desc.material.0)));
+            return Err(RenderError::UnknownHandle(format!(
+                "material {}",
+                desc.material.0
+            )));
         }
         if self.instances.len() as u32 >= self.max_instances {
             return Err(RenderError::SceneFull {
@@ -352,7 +375,13 @@ impl GpuScene {
     }
 
     /// Moves an instance. Its previous transform stays at last frame's end.
-    pub fn set_transform(&mut self, id: InstanceId, position: WorldPos, rotation: Quat, scale: Vec3) -> Result<(), RenderError> {
+    pub fn set_transform(
+        &mut self,
+        id: InstanceId,
+        position: WorldPos,
+        rotation: Quat,
+        scale: Vec3,
+    ) -> Result<(), RenderError> {
         let slot = self.slot_or_err(id)?;
         self.instances[slot as usize].current = Pose {
             position,
@@ -365,17 +394,30 @@ impl GpuScene {
     }
 
     /// Moves an instance with no motion: previous and current transforms both change.
-    pub fn teleport(&mut self, id: InstanceId, position: WorldPos, rotation: Quat, scale: Vec3) -> Result<(), RenderError> {
+    pub fn teleport(
+        &mut self,
+        id: InstanceId,
+        position: WorldPos,
+        rotation: Quat,
+        scale: Vec3,
+    ) -> Result<(), RenderError> {
         self.set_transform(id, position, rotation, scale)?;
         let slot = self.slot_or_err(id)? as usize;
         self.instances[slot].previous = self.instances[slot].current;
         Ok(())
     }
 
-    pub fn set_material(&mut self, id: InstanceId, material: MaterialId) -> Result<(), RenderError> {
+    pub fn set_material(
+        &mut self,
+        id: InstanceId,
+        material: MaterialId,
+    ) -> Result<(), RenderError> {
         let slot = self.slot_or_err(id)?;
         if self.materials.get(material.0 as usize).is_none() {
-            return Err(RenderError::UnknownHandle(format!("material {}", material.0)));
+            return Err(RenderError::UnknownHandle(format!(
+                "material {}",
+                material.0
+            )));
         }
         self.instances[slot as usize].material = material;
         self.mark(slot);
@@ -503,7 +545,9 @@ impl GpuScene {
         };
         let needed = self.len().max(1);
         if needed > self.capacity {
-            let capacity = needed.next_power_of_two().min(self.max_instances.next_power_of_two());
+            let capacity = needed
+                .next_power_of_two()
+                .min(self.max_instances.next_power_of_two());
             for (buffer, label, stride) in [
                 (&mut self.transforms, "renderer.scene.transforms", 48),
                 (&mut self.previous, "renderer.scene.previous", 48),
@@ -523,7 +567,11 @@ impl GpuScene {
             if self.materials.len() as u32 > self.material_capacity {
                 self.material_capacity = (self.materials.len() as u32).next_power_of_two();
                 device.destroy_buffer(self.material_buffer);
-                self.material_buffer = storage(device, "renderer.scene.materials", self.material_capacity as u64 * MATERIAL_STRIDE)?;
+                self.material_buffer = storage(
+                    device,
+                    "renderer.scene.materials",
+                    self.material_capacity as u64 * MATERIAL_STRIDE,
+                )?;
                 self.epoch += 1;
             }
             let bytes: Vec<u8> = self.materials.iter().flat_map(|m| m.to_bytes()).collect();
@@ -533,14 +581,20 @@ impl GpuScene {
         }
         if self.palette_dirty {
             let joints = self.palette_alloc.capacity() as u64;
-            if device.buffer_desc(self.palette_buffer).is_none_or(|d| d.size < joints * 48) {
+            if device
+                .buffer_desc(self.palette_buffer)
+                .is_none_or(|d| d.size < joints * 48)
+            {
                 device.destroy_buffer(self.palette_buffer);
                 device.destroy_buffer(self.prev_palette_buffer);
                 self.palette_buffer = storage(device, "renderer.scene.palette", joints * 48)?;
-                self.prev_palette_buffer = storage(device, "renderer.scene.prev_palette", joints * 48)?;
+                self.prev_palette_buffer =
+                    storage(device, "renderer.scene.prev_palette", joints * 48)?;
                 self.epoch += 1;
             }
-            let rows = |p: &[[f32; 12]]| -> Vec<u8> { p.iter().flatten().flat_map(|v| v.to_le_bytes()).collect() };
+            let rows = |p: &[[f32; 12]]| -> Vec<u8> {
+                p.iter().flatten().flat_map(|v| v.to_le_bytes()).collect()
+            };
             device.write_buffer(self.palette_buffer, 0, &rows(&self.palette))?;
             device.write_buffer(self.prev_palette_buffer, 0, &rows(&self.prev_palette))?;
             stats.uploaded_bytes += self.palette.len() as u64 * 96;
@@ -628,7 +682,11 @@ impl GpuScene {
     }
 
     fn matrix(&self, pose: &Pose) -> Mat4 {
-        Mat4::from_scale_rotation_translation(pose.scale, pose.rotation, pose.position.relative_to(self.origin))
+        Mat4::from_scale_rotation_translation(
+            pose.scale,
+            pose.rotation,
+            pose.position.relative_to(self.origin),
+        )
     }
 
     fn sphere(&self, instance: &Instance) -> (Vec3, f32) {
@@ -642,7 +700,13 @@ impl GpuScene {
         (m.transform_point(center), radius * scale)
     }
 
-    fn write_range(&mut self, device: &Device, start: u32, end: u32, stats: &mut SceneStats) -> Result<(), RenderError> {
+    fn write_range(
+        &mut self,
+        device: &Device,
+        start: u32,
+        end: u32,
+        stats: &mut SceneStats,
+    ) -> Result<(), RenderError> {
         let count = (end - start) as usize;
         let mut transforms = Vec::with_capacity(count * 48);
         let mut previous = Vec::with_capacity(count * 48);
@@ -656,7 +720,12 @@ impl GpuScene {
             let (c, r) = self.sphere(instance);
             bounds.extend([c.x, c.y, c.z, r].iter().flat_map(|v| v.to_le_bytes()));
             let skin = instance.skin.map_or(NO_SKIN, |(offset, _)| offset);
-            let words = [instance.geometry.0, instance.material.0, instance.flags, skin];
+            let words = [
+                instance.geometry.0,
+                instance.material.0,
+                instance.flags,
+                skin,
+            ];
             info.extend(words.iter().flat_map(|v| v.to_le_bytes()));
         }
         device.write_buffer(self.transforms, start as u64 * 48, &transforms)?;
@@ -681,7 +750,10 @@ mod tests {
     fn scene() -> Option<(Device, GpuScene, GeometryId)> {
         let device = Device::headless().ok()?;
         let mut scene = GpuScene::new(&device, 4096).ok()?;
-        let mesh = scene.meshes_mut().upload(&device, &MeshData::cube(0.5)).ok()?;
+        let mesh = scene
+            .meshes_mut()
+            .upload(&device, &MeshData::cube(0.5))
+            .ok()?;
         let geometry = scene.meshes_mut().single(mesh).ok()?;
         Some((device, scene, geometry))
     }
@@ -698,9 +770,15 @@ mod tests {
 
     #[test]
     fn uploads_only_changed_instances_in_coalesced_ranges() {
-        let Some((device, mut scene, geometry)) = scene() else { return };
+        let Some((device, mut scene, geometry)) = scene() else {
+            return;
+        };
         let ids: Vec<InstanceId> = (0..100)
-            .map(|i| scene.spawn(InstanceDesc::new(geometry, at(i as f64))).unwrap())
+            .map(|i| {
+                scene
+                    .spawn(InstanceDesc::new(geometry, at(i as f64)))
+                    .unwrap()
+            })
             .collect();
         let stats = scene.upload(&device).unwrap();
         assert_eq!((stats.uploaded_slots, stats.upload_ranges), (100, 1));
@@ -709,7 +787,9 @@ mod tests {
         assert_eq!(scene.upload(&device).unwrap().uploaded_slots, 0);
         // Two neighbours and one far away: two ranges.
         for &i in &[10usize, 12, 80] {
-            scene.set_transform(ids[i], at(500.0), Quat::IDENTITY, Vec3::ONE).unwrap();
+            scene
+                .set_transform(ids[i], at(500.0), Quat::IDENTITY, Vec3::ONE)
+                .unwrap();
         }
         let stats = scene.upload(&device).unwrap();
         assert_eq!((stats.uploaded_slots, stats.upload_ranges), (4, 2));
@@ -728,7 +808,9 @@ mod tests {
 
     #[test]
     fn despawn_keeps_slots_dense_and_handles_safe() {
-        let Some((device, mut scene, geometry)) = scene() else { return };
+        let Some((device, mut scene, geometry)) = scene() else {
+            return;
+        };
         let a = scene.spawn(InstanceDesc::new(geometry, at(1.0))).unwrap();
         let b = scene.spawn(InstanceDesc::new(geometry, at(2.0))).unwrap();
         let c = scene.spawn(InstanceDesc::new(geometry, at(3.0))).unwrap();
@@ -738,7 +820,9 @@ mod tests {
         assert_eq!(scene.slot(a), None);
         assert_eq!(scene.slot(c), Some(0));
         assert_eq!(scene.slot(b), Some(1));
-        assert!(scene.set_transform(a, at(0.0), Quat::IDENTITY, Vec3::ONE).is_err());
+        assert!(scene
+            .set_transform(a, at(0.0), Quat::IDENTITY, Vec3::ONE)
+            .is_err());
         let stats = scene.upload(&device).unwrap();
         assert_eq!(stats.uploaded_slots, 1);
         let row = read_f32(&device, scene.instance_buffers()[0], 0, 12);
@@ -751,12 +835,19 @@ mod tests {
 
     #[test]
     fn grows_rebases_and_refuses_past_the_limit() {
-        let Some((device, _, _)) = scene() else { return };
+        let Some((device, _, _)) = scene() else {
+            return;
+        };
         let mut scene = GpuScene::new(&device, 1500).unwrap();
-        let mesh = scene.meshes_mut().upload(&device, &MeshData::cube(1.0)).unwrap();
+        let mesh = scene
+            .meshes_mut()
+            .upload(&device, &MeshData::cube(1.0))
+            .unwrap();
         let geometry = scene.meshes_mut().single(mesh).unwrap();
         for i in 0..1500 {
-            scene.spawn(InstanceDesc::new(geometry, at(1.0e6 + i as f64))).unwrap();
+            scene
+                .spawn(InstanceDesc::new(geometry, at(1.0e6 + i as f64)))
+                .unwrap();
         }
         assert!(matches!(
             scene.spawn(InstanceDesc::new(geometry, at(0.0))),

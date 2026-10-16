@@ -67,7 +67,13 @@ pub struct View {
 
 impl View {
     /// A main perspective view with a 0.1 m near plane and an infinite far plane.
-    pub fn perspective(id: ViewId, position: WorldPos, fov_y: f32, width: u32, height: u32) -> Self {
+    pub fn perspective(
+        id: ViewId,
+        position: WorldPos,
+        fov_y: f32,
+        width: u32,
+        height: u32,
+    ) -> Self {
         Self {
             id,
             kind: ViewKind::Main,
@@ -224,7 +230,12 @@ impl ViewUniforms {
                 1.0 / view.height.max(1) as f32,
             ],
             params: [near, far, time, frame as f32],
-            jitter: [view.jitter[0], view.jitter[1], view.pixels_per_metre(1.0), 0.0],
+            jitter: [
+                view.jitter[0],
+                view.jitter[1],
+                view.pixels_per_metre(1.0),
+                0.0,
+            ],
             info: [debug_view, view.id.0, kind, 0],
             planes: view_proj.frustum_planes(),
         }
@@ -271,7 +282,8 @@ mod tests {
     #[test]
     fn uniforms_are_496_bytes_and_camera_relative() {
         let far = at(1.0e7, 0.0, 1.0e7);
-        let view = View::perspective(ViewId(3), far, 1.0, 64, 32).looking_at(at(1.0e7, 0.0, 1.0e7 - 10.0));
+        let view =
+            View::perspective(ViewId(3), far, 1.0, 64, 32).looking_at(at(1.0e7, 0.0, 1.0e7 - 10.0));
         let uniforms = ViewUniforms::new(&view, far, None, 7, 0.5, 2);
         assert_eq!(uniforms.to_bytes().len() as u64, ViewUniforms::SIZE);
         assert_eq!(uniforms.camera_pos[..3], [0.0, 0.0, 0.0]);

@@ -22,7 +22,10 @@ fn renderer() -> Option<Renderer> {
 fn add_cube(r: &mut Renderer, material: MaterialParams, position: WorldPos) -> InstanceId {
     let device = r.device().clone();
     let scene = r.scene_mut();
-    let mesh = scene.meshes_mut().upload(&device, &MeshData::cube(0.5)).unwrap();
+    let mesh = scene
+        .meshes_mut()
+        .upload(&device, &MeshData::cube(0.5))
+        .unwrap();
     let geometry = scene.meshes_mut().single(mesh).unwrap();
     let material = scene.add_material(material);
     let mut desc = InstanceDesc::new(geometry, position);
@@ -73,11 +76,25 @@ fn the_face_toward_the_light_is_brighter() {
     let shaded = pixel(&image, SIZE / 2 - 8, SIZE / 2);
     let corner = pixel(&image, 0, 0);
     let sum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
-    assert!(sum(lit) > sum(shaded) + 100, "lit {lit:?} shaded {shaded:?}");
-    assert!(sum(shaded) > sum(corner), "ambient {shaded:?} sky {corner:?}");
+    assert!(
+        sum(lit) > sum(shaded) + 100,
+        "lit {lit:?} shaded {shaded:?}"
+    );
+    assert!(
+        sum(shaded) > sum(corner),
+        "ambient {shaded:?} sky {corner:?}"
+    );
     let report = r.last_report();
-    for pass in ["view0/renderer.gbuffer", "view0/renderer.lighting", "view0/renderer.tonemap"] {
-        assert!(report.passes.iter().any(|p| p == pass), "{:?}", report.passes);
+    for pass in [
+        "view0/renderer.gbuffer",
+        "view0/renderer.lighting",
+        "view0/renderer.tonemap",
+    ] {
+        assert!(
+            report.passes.iter().any(|p| p == pass),
+            "{:?}",
+            report.passes
+        );
     }
     assert!(r.graph_json().unwrap().contains("gbuffer.albedo"));
     assert_eq!(r.device().take_validation_errors(), Vec::new());
@@ -101,12 +118,18 @@ fn gbuffer_debug_views_show_material_values() {
         (pixel(&image, SIZE / 2, SIZE / 2), pixel(&image, 1, 1))
     };
     let (c, bg) = centre(&mut r, DebugView::Albedo);
-    assert!(close(c, [srgb(0.2), srgb(0.4), srgb(0.6)], 2), "albedo {c:?}");
+    assert!(
+        close(c, [srgb(0.2), srgb(0.4), srgb(0.6)], 2),
+        "albedo {c:?}"
+    );
     assert!(close(bg, [0, 0, 0], 0), "background {bg:?}");
     let (c, _) = centre(&mut r, DebugView::Normals);
     assert!(close(c, [srgb(0.5), srgb(0.5), 255], 2), "normal {c:?}");
     let (c, _) = centre(&mut r, DebugView::RoughnessMetal);
-    assert!(close(c, [srgb(0.3), srgb(0.7), 0], 2), "roughness/metal {c:?}");
+    assert!(
+        close(c, [srgb(0.3), srgb(0.7), 0], 2),
+        "roughness/metal {c:?}"
+    );
     let (c, _) = centre(&mut r, DebugView::Emissive);
     assert!(close(c, [srgb(0.25), 0, srgb(0.5)], 2), "emissive {c:?}");
     // 3.5 m away: 1 - 3.5 / 100.
@@ -114,7 +137,10 @@ fn gbuffer_debug_views_show_material_values() {
     assert!(close(c, [srgb(0.965); 3], 2), "depth {c:?}");
     assert!(close(bg, [0, 0, 0], 0));
     let (c, _) = centre(&mut r, DebugView::MotionVectors);
-    assert!(close(c, [srgb(0.5), srgb(0.5), srgb(0.5)], 2), "still {c:?}");
+    assert!(
+        close(c, [srgb(0.5), srgb(0.5), srgb(0.5)], 2),
+        "still {c:?}"
+    );
     let (c, bg) = centre(&mut r, DebugView::InstanceIds);
     assert!(c[0] as u32 + c[1] as u32 + c[2] as u32 > 50 && bg[..3] == [0, 0, 0]);
     let (c, _) = centre(&mut r, DebugView::LodIds);
@@ -123,7 +149,10 @@ fn gbuffer_debug_views_show_material_values() {
     assert!(c[0] > 0 && bg[..3] == [0, 0, 0], "overdraw {c:?}");
     // A debug view replaces the lit image, so lighting and tonemap are culled.
     let report = r.last_report().clone();
-    assert!(report.culled.iter().any(|p| p == "view0/renderer.lighting"), "{report:?}");
+    assert!(
+        report.culled.iter().any(|p| p == "view0/renderer.lighting"),
+        "{report:?}"
+    );
     assert!(report.passes.iter().any(|p| p == "view0/renderer.overdraw"));
     assert_eq!(r.device().take_validation_errors(), Vec::new());
 }
@@ -141,11 +170,17 @@ fn motion_vectors_follow_a_moving_instance() {
     let image = capture(&mut r, &views);
     let c = pixel(&image, SIZE / 2, SIZE / 2);
     // Moving right gives positive x motion: red above the 0.5 grey.
-    assert!(c[0] > srgb(0.5) + 20 && c[1].abs_diff(srgb(0.5)) <= 2, "motion {c:?}");
+    assert!(
+        c[0] > srgb(0.5) + 20 && c[1].abs_diff(srgb(0.5)) <= 2,
+        "motion {c:?}"
+    );
     // Next frame with no movement: no motion.
     let image = capture(&mut r, &views);
     let c = pixel(&image, SIZE / 2, SIZE / 2);
-    assert!(close(c, [srgb(0.5), srgb(0.5), srgb(0.5)], 2), "settled {c:?}");
+    assert!(
+        close(c, [srgb(0.5), srgb(0.5), srgb(0.5)], 2),
+        "settled {c:?}"
+    );
 }
 
 #[test]
@@ -158,7 +193,9 @@ fn skinned_meshes_follow_their_joint_palette() {
     let scene = r.scene_mut();
     let mesh = scene.meshes_mut().upload(&device, &mesh).unwrap();
     let geometry = scene.meshes_mut().single(mesh).unwrap();
-    let id = scene.spawn(InstanceDesc::new(geometry, WorldPos::ORIGIN)).unwrap();
+    let id = scene
+        .spawn(InstanceDesc::new(geometry, WorldPos::ORIGIN))
+        .unwrap();
     scene.set_skin(id, &[Mat4::IDENTITY]).unwrap();
     r.set_debug_view(DebugView::InstanceIds);
     let views = [camera(at(0.0, 0.0, 4.0), WorldPos::ORIGIN)];
@@ -172,7 +209,10 @@ fn skinned_meshes_follow_their_joint_palette() {
     let image = capture(&mut r, &views);
     assert_eq!(pixel(&image, SIZE / 2 - 8, SIZE / 2)[..3], [0, 0, 0]);
     assert_ne!(pixel(&image, SIZE - 12, SIZE / 2)[..3], [0, 0, 0]);
-    assert_eq!(r.feature_counters("renderer.direct_draws"), vec![("draws.static", 0), ("draws.skinned", 1)]);
+    assert_eq!(
+        r.feature_counters("renderer.direct_draws"),
+        vec![("draws.static", 0), ("draws.skinned", 1)]
+    );
 }
 
 #[test]
@@ -180,16 +220,27 @@ fn instances_of_one_mesh_draw_as_one_instanced_draw() {
     let Some(mut r) = renderer() else { return };
     let device = r.device().clone();
     let scene = r.scene_mut();
-    let mesh = scene.meshes_mut().upload(&device, &MeshData::cube(0.2)).unwrap();
+    let mesh = scene
+        .meshes_mut()
+        .upload(&device, &MeshData::cube(0.2))
+        .unwrap();
     let geometry = scene.meshes_mut().single(mesh).unwrap();
     for i in 0..5 {
-        scene.spawn(InstanceDesc::new(geometry, at(i as f64 - 2.0, 0.0, 0.0))).unwrap();
+        scene
+            .spawn(InstanceDesc::new(geometry, at(i as f64 - 2.0, 0.0, 0.0)))
+            .unwrap();
     }
     r.set_debug_view(DebugView::InstanceIds);
     let image = capture(&mut r, &[camera(at(0.0, 0.0, 4.0), WorldPos::ORIGIN)]);
-    assert_eq!(r.feature_counters("renderer.direct_draws")[0], ("draws.static", 1));
+    assert_eq!(
+        r.feature_counters("renderer.direct_draws")[0],
+        ("draws.static", 1)
+    );
     // Five different id colours along the middle row.
-    let mut colours: Vec<[u8; 4]> = (0..SIZE).map(|x| pixel(&image, x, SIZE / 2)).filter(|p| p[..3] != [0, 0, 0]).collect();
+    let mut colours: Vec<[u8; 4]> = (0..SIZE)
+        .map(|x| pixel(&image, x, SIZE / 2))
+        .filter(|p| p[..3] != [0, 0, 0])
+        .collect();
     colours.dedup();
     assert_eq!(colours.len(), 5, "{colours:?}");
 }
@@ -199,7 +250,8 @@ fn shadow_and_main_views_render_in_one_graph() {
     let Some(mut r) = renderer() else { return };
     add_cube(&mut r, MaterialParams::default(), WorldPos::ORIGIN);
     let main = camera(at(0.0, 0.0, 4.0), WorldPos::ORIGIN);
-    let shadow = View::shadow(ViewId(1), at(0.0, 5.0, 0.0), 4.0, 10.0, 32).looking_at(WorldPos::ORIGIN);
+    let shadow =
+        View::shadow(ViewId(1), at(0.0, 5.0, 0.0), 4.0, 10.0, 32).looking_at(WorldPos::ORIGIN);
     assert_eq!(shadow.kind, ViewKind::Shadow);
     r.render(&FrameInput {
         views: &[main, shadow],
@@ -207,7 +259,14 @@ fn shadow_and_main_views_render_in_one_graph() {
     })
     .unwrap();
     let report = r.last_report();
-    assert!(report.passes.iter().any(|p| p == "view1/renderer.shadow_depth"), "{:?}", report.passes);
+    assert!(
+        report
+            .passes
+            .iter()
+            .any(|p| p == "view1/renderer.shadow_depth"),
+        "{:?}",
+        report.passes
+    );
     let depth = r.capture(ViewId(1)).unwrap();
     assert_eq!(depth.format, Format::Depth32Float);
     let centre = depth.texel(16, 16).unwrap()[0];
@@ -220,7 +279,9 @@ fn shadow_and_main_views_render_in_one_graph() {
 
 #[test]
 fn forward2d_draws_sprites_through_the_sprite_feature() {
-    let Ok(device) = Device::headless() else { return };
+    let Ok(device) = Device::headless() else {
+        return;
+    };
     let desc = RendererDesc {
         settings: RendererSettings {
             pipeline: PipelineKind::Forward2d,
@@ -242,7 +303,14 @@ fn forward2d_draws_sprites_through_the_sprite_feature() {
         width: 1,
         height: 1,
         rgba: vec![255, 0, 0, 255],
-        vertices: vec![quad(-1.0, -1.0), quad(1.0, -1.0), quad(1.0, 1.0), quad(-1.0, -1.0), quad(1.0, 1.0), quad(-1.0, 1.0)],
+        vertices: vec![
+            quad(-1.0, -1.0),
+            quad(1.0, -1.0),
+            quad(1.0, 1.0),
+            quad(-1.0, -1.0),
+            quad(1.0, 1.0),
+            quad(-1.0, 1.0),
+        ],
     });
     let image = capture(&mut r, &[camera(WorldPos::ORIGIN, at(0.0, 0.0, -1.0))]);
     assert_eq!(pixel(&image, SIZE / 2, SIZE / 2), [255, 0, 0, 255]);

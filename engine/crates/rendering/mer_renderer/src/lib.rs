@@ -21,9 +21,9 @@ pub mod view;
 
 pub use deferred::{
     DebugView, DeferredFeature, DirectDrawFeature, DirectionalLight, DrawTemplate, SceneDraw,
-    ScenePipelines, SpriteFeature, SpriteQueue, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS, DRAW_COUNTS,
-    DRAW_VISIBLE, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION,
-    GBUFFER_NORMAL, OUTPUT, OVERDRAW, SCENE_HDR, SHADOW_DEPTH,
+    ScenePipelines, SpriteFeature, SpriteQueue, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS,
+    DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS,
+    GBUFFER_MOTION, GBUFFER_NORMAL, OUTPUT, OVERDRAW, SCENE_HDR, SHADOW_DEPTH,
 };
 pub use feature::{BuildContext, PrepareContext, QualityTier, RenderFeature};
 pub use graph::{
