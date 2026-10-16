@@ -217,6 +217,7 @@
             unit: "ticks",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Gate tiers",
         ),
         (

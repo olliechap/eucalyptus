@@ -8,6 +8,8 @@
 //! - [`image`]: PNG images and [`flip`], a FLIP-like perceptual difference with a heatmap.
 //! - [`golden`]: [`GoldenStore`]: approved goldens under `goldens/` (a protected path) and
 //!   the proposals that change them, approved only by a person through the task board.
+//! - [`determinism`]: runs a simulation with one worker and with several and names the first
+//!   divergent tick, component, entities and writing systems.
 //! - [`VerifyError`]: every failure, as a value.
 //!
 //! The `mer-verify` binary is the command line over all of it (`mer-verify help`).
@@ -18,6 +20,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod determinism;
 mod error;
 pub mod finding;
 pub mod gate;
