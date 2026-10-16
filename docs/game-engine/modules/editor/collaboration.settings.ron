@@ -19,7 +19,22 @@
             scope: Project,
             restart: true,
             phase: 2,
+            live: true,
             spec: "Version control",
+        ),
+        (
+            // The spec's lock policy names a submit gate list with no default. Empty is the
+            // chosen default: only the built-in file, lock, provenance and asset checks run.
+            key: "collab.submit_checks",
+            name: "Submit checks",
+            help: "Commands that must pass before a changelist is submitted, separated by semicolons, such as cargo test -p two_up. Each runs in the project folder without a shell.",
+            section: "Version control",
+            kind: Text,
+            default: "",
+            scope: Project,
+            phase: 2,
+            live: true,
+            spec: "Data formats and schemas",
         ),
         (
             // The spec lists these patterns as examples of the lock policy, with defaults set per
@@ -32,6 +47,7 @@
             default: "*.mtex, *.mmesh, terrain/**",
             scope: Project,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -69,6 +85,7 @@
             unit: "files",
             scope: Project,
             phase: 2,
+            live: true,
             spec: "Agents as participants",
         ),
         (

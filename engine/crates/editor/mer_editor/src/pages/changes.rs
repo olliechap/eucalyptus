@@ -1,10 +1,15 @@
-//! Changes: what agents and people changed since the last commit, grouped by the task that
-//! claims each file or by folder, with each file's diff: text line by line, pictures side by
-//! side, sounds as waveforms. Protected files and edits to gates or the protected-area map
-//! stand out, with who must approve them.
+//! Changes: what agents and people changed since the last commit, grouped by changelist, by the
+//! task that claims each file or by folder, with each file's diff: text line by line, pictures
+//! side by side, sounds as waveforms. Protected files and edits to gates or the protected-area
+//! map stand out, with who must approve them. Files are staged, locked and moved between
+//! changelists here; the commit box checks and commits a changelist with its task's trailers;
+//! Sync, Push and the branch picker sit in the header; History shows past commits.
+
+mod commit;
+mod history;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::SystemTime;
 
@@ -14,7 +19,10 @@ use egui::{
 };
 use mer_agents::{Task, TaskState};
 use mer_asset_pipeline::{decode_png, decode_wav, AssetKind};
+use mer_collab::{arrange, Changelist, ChangelistId, ChangelistStore, Home, LockState};
+use mer_collab_vcs::GitBackend;
 
+use crate::collab::{self, Job};
 use crate::git::{self, ChangedFile, DiffLine, LineKind, Status};
 use crate::icons::{self, Icon};
 use crate::people::{glob, People};
@@ -32,6 +40,16 @@ pub enum Grouping {
     Task,
     /// Under the folder each file is in.
     Folder,
+    /// Under the changelist each file is in: one a person made, a task's, or the default.
+    Changelist,
+}
+
+/// The working tree, or the commits before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Tab {
+    #[default]
+    Working,
+    History,
 }
 
 #[derive(Default)]
@@ -48,6 +66,22 @@ pub struct State {
     /// Diffs read so far, so each new one gets its own texture names and wrap cache.
     reads: u64,
     wrapped: Option<Wrapped>,
+    pub tab: Tab,
+    /// The job running now and the last checks.
+    pub jobs: collab::Jobs,
+    /// The commit message being written.
+    pub message: String,
+    /// The files the running checks or commit cover.
+    pub checking: Vec<PathBuf>,
+    /// Which changelist the commit box commits.
+    pub target: commit::Target,
+    /// Push after committing, when there is a remote.
+    pub push_after: bool,
+    /// The name typed for a new branch, while the field is open.
+    new_branch: Option<String>,
+    /// Changelists a person made, read again when the changed files change.
+    lists: Option<(u64, Vec<Changelist>)>,
+    history: history::History,
 }
 
 impl State {
@@ -60,10 +94,6 @@ impl State {
         self.reveal = true;
     }
 }
-
-const COMMIT_LATER: &str =
-    "Committing needs a commit flow with a message and the task it closes (collaboration, P2).";
-const LAND_LATER: &str = "Landing an approved task needs a commit flow with a message and the task it closes (collaboration, P2).";
 
 /// One row of the list, painted at a fixed height so long lists only draw what is on screen.
 const ROW: f32 = 40.0;
@@ -211,12 +241,14 @@ fn needs(people: &People, owners: &[String]) -> String {
 /// The list as it is drawn: groups and their files, rebuilt only when the changed files, the
 /// tasks that claim files, the filter or the grouping change.
 struct Listing {
-    key: (u64, u64, String, Grouping),
+    key: (u64, u64, String, Grouping, u64),
     rows: Vec<Row>,
     /// File indices in list order, for the arrow keys.
     order: Vec<usize>,
     /// Which task claims each file, by file index.
     task_of: Vec<Option<u64>>,
+    /// Which changelist each file is in, by file index.
+    homes: Vec<Home>,
     shown: usize,
 }
 
@@ -246,7 +278,63 @@ fn claims_key(tasks: &[Task]) -> u64 {
     hasher.finish()
 }
 
-fn listing(studio: &Studio) -> Listing {
+/// What the stored changelists look like, to know when to regroup.
+fn lists_key(lists: &[Changelist]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for cl in lists {
+        (cl.id.0, &cl.description, &cl.files).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// The changelists a person made, read from disk when the changed files change.
+fn stored_lists(studio: &mut Studio) -> Vec<Changelist> {
+    let key = files_key(&studio.project.changes.files);
+    if studio
+        .changes
+        .lists
+        .as_ref()
+        .is_none_or(|(at, _)| *at != key)
+    {
+        let lists = studio
+            .project
+            .vcs
+            .as_ref()
+            .map(|vcs| {
+                ChangelistStore::for_workdir(mer_collab::VcsProvider::root(vcs.as_ref()))
+                    .list()
+                    .0
+            })
+            .unwrap_or_default();
+        studio.changes.lists = Some((key, lists));
+    }
+    studio
+        .changes
+        .lists
+        .as_ref()
+        .map(|(_, lists)| lists.clone())
+        .unwrap_or_default()
+}
+
+/// Which changelist each file is in.
+fn homes(files: &[ChangedFile], lists: &[Changelist], task_of: &[Option<u64>]) -> Vec<Home> {
+    let paths: Vec<PathBuf> = files.iter().map(|file| PathBuf::from(&file.path)).collect();
+    let claims: BTreeMap<&PathBuf, u64> = paths
+        .iter()
+        .zip(task_of)
+        .filter_map(|(path, task)| Some((path, (*task)?)))
+        .collect();
+    let arranged = arrange(&paths, lists, |path| {
+        claims.get(&path.to_path_buf()).map(u64::to_string)
+    });
+    paths
+        .iter()
+        .map(|path| arranged.get(path).cloned().unwrap_or(Home::Default))
+        .collect()
+}
+
+fn listing(studio: &Studio, lists: &[Changelist]) -> Listing {
     let files = &studio.project.changes.files;
     let tasks = &studio.project.tasks;
     let claims: Vec<(u64, bool, u64, &[String])> = tasks
@@ -263,6 +351,7 @@ fn listing(studio: &Studio) -> Listing {
         .collect();
     let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
     let task_of = owners(&paths, &claims);
+    let homes = homes(files, lists, &task_of);
     let filter = studio.changes.filter.trim();
     let visible: Vec<usize> = (0..files.len())
         .filter(|&index| {
@@ -311,6 +400,44 @@ fn listing(studio: &Studio) -> Listing {
                     },
                 )
             }
+            Grouping::Changelist => match &homes[index] {
+                Home::Listed(id) => (
+                    (1, format!("{:020}", id.0)),
+                    Row::Header {
+                        title: lists
+                            .iter()
+                            .find(|cl| cl.id == *id)
+                            .map_or_else(|| "A changelist".into(), |cl| cl.title().to_string()),
+                        task: None,
+                        count: 0,
+                    },
+                ),
+                Home::Task(task) => {
+                    let task = task.parse().ok().and_then(|id| studio.project.task(id));
+                    (
+                        (
+                            2,
+                            task.map_or(String::new(), |task| format!("{:020}", task.id)),
+                        ),
+                        Row::Header {
+                            title: task.map_or_else(
+                                || "A task".into(),
+                                |task| format!("#{} {}", task.id, task.title),
+                            ),
+                            task: task.map(|task| (task.id, task.state)),
+                            count: 0,
+                        },
+                    )
+                }
+                Home::Default => (
+                    (9, String::new()),
+                    Row::Header {
+                        title: "Default changelist".into(),
+                        task: None,
+                        count: 0,
+                    },
+                ),
+            },
             Grouping::Task => match task_of[index].and_then(|id| studio.project.task(id)) {
                 Some(task) => {
                     let rank = match task.state {
@@ -366,10 +493,12 @@ fn listing(studio: &Studio) -> Listing {
             claims_key(tasks),
             studio.changes.filter.clone(),
             studio.changes.grouping,
+            lists_key(lists),
         ),
         rows,
         order,
         task_of,
+        homes,
         shown: visible.len(),
     }
 }
@@ -439,14 +568,15 @@ struct Wrapped {
 }
 
 /// Reads one file's diff: before from the last commit, after from the working tree.
-fn compare(root: &Path, file: &ChangedFile) -> Compare {
+fn compare(vcs: &GitBackend, file: &ChangedFile) -> Compare {
+    let root = mer_collab::VcsProvider::root(vcs);
     let status = file.status();
     let kind = AssetKind::of(Path::new(&file.path));
     let before = || -> Option<Vec<u8>> {
         if status == Status::New {
             return None;
         }
-        git::at_head(root, file.from.as_deref().unwrap_or(&file.path))
+        git::at_head(vcs, file.from.as_deref().unwrap_or(&file.path))
     };
     let after = || -> Option<Vec<u8>> {
         if status == Status::Deleted {
@@ -507,16 +637,11 @@ fn compare(root: &Path, file: &ChangedFile) -> Compare {
             ])
         }
         _ => Compare::Text(
-            git::diff(root, file)
+            git::diff(vcs, file)
                 .into_iter()
                 .map(|mut line| {
                     if line.text.contains('\t') {
                         line.text = line.text.replace('\t', "    ");
-                    }
-                    if line.kind == LineKind::Note && line.text == "Binary file." {
-                        line.text =
-                            "A binary file. The studio has no preview for this kind of file yet."
-                                .into();
                     }
                     line
                 })
@@ -558,7 +683,10 @@ fn fit(width: u32, height: u32, rgba: &[u8], max: u32) -> ColorImage {
 
 /// Starts reading the selected file's diff when it changed, and takes in a finished read.
 fn keep_diff_fresh(ctx: &egui::Context, studio: &mut Studio, file: &ChangedFile) {
-    let root = studio.root().clone();
+    let Some(vcs) = studio.project.vcs.clone() else {
+        return;
+    };
+    let root = mer_collab::VcsProvider::root(vcs.as_ref()).to_path_buf();
     let state = &mut studio.changes;
     if let Some((stamp, receiver)) = &state.pending {
         match receiver.try_recv() {
@@ -602,7 +730,7 @@ fn keep_diff_fresh(ctx: &egui::Context, studio: &mut Studio, file: &ChangedFile)
         let (send, receive) = channel();
         let file = file.clone();
         std::thread::spawn(move || {
-            let _ = send.send(compare(&root, &file));
+            let _ = send.send(compare(&vcs, &file));
         });
         state.pending = Some((stamp, receive));
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -658,17 +786,25 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         }
     };
     shell::header(ui, "Changes", &subtitle, |ui| {
-        shell::soon(ui, Tone::Primary, Some(Icon::Check), "Commit", COMMIT_LATER);
-        shell::soon(ui, Tone::Secondary, None, "Land approved task", LAND_LATER);
+        if changes.error.is_none() {
+            header_actions(ui, studio, &changes);
+        }
         if widgets::icon_button(ui, Icon::Refresh, "Look again").clicked() {
             studio.project.refresh_changes();
             studio.changes.shown = None;
+            studio.changes.lists = None;
         }
     });
 
     if let Some(error) = &changes.error {
         let (title, hint) = git::plain_problem(error);
         widgets::empty_state(ui, Icon::Branch, title, &hint);
+        return;
+    }
+
+    toolbar(ui, studio, changes.files.len());
+    if studio.changes.tab == Tab::History {
+        history::show(ui, studio);
         return;
     }
     if changes.files.is_empty() {
@@ -681,13 +817,13 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         return;
     }
 
-    toolbar(ui, studio, changes.files.len());
-
+    let lists = stored_lists(studio);
     let key = (
         files_key(&changes.files),
         claims_key(&studio.project.tasks),
         studio.changes.filter.clone(),
         studio.changes.grouping,
+        lists_key(&lists),
     );
     if studio
         .changes
@@ -695,7 +831,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         .as_ref()
         .is_none_or(|listing| listing.key != key)
     {
-        studio.changes.listing = Some(listing(studio));
+        studio.changes.listing = Some(listing(studio, &lists));
     }
     let Some(list) = studio.changes.listing.take() else {
         return;
@@ -743,9 +879,14 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
 
     let body = ui.available_rect_before_wrap();
     let list_width = (body.width() * 0.4).clamp(260.0, 380.0);
+    let box_height = commit::HEIGHT.min(body.height() * 0.55);
     let list_rect = Rect::from_min_max(
         body.min,
-        pos2(body.left() + list_width, body.bottom() - 12.0),
+        pos2(body.left() + list_width, body.bottom() - 12.0 - box_height),
+    );
+    let box_rect = Rect::from_min_max(
+        pos2(body.left() + 16.0, list_rect.bottom() + 8.0),
+        pos2(list_rect.right() - 16.0, body.bottom() - 16.0),
     );
     let view = Rect::from_min_max(
         pos2(list_rect.right() + 4.0, body.top()),
@@ -758,8 +899,11 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         studio,
         &changes.files,
         &list,
+        &lists,
         selected.as_deref(),
     );
+    let mut child = ui.new_child(UiBuilder::new().max_rect(box_rect));
+    commit::show(&mut child, studio, &changes.files, &list, &lists);
 
     let file = selected
         .as_ref()
@@ -787,43 +931,210 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     ui.allocate_rect(body, Sense::hover());
 }
 
-/// The filter, the grouping and how many files show.
+/// The branch picker, Sync and Push. Each says what it waits for when it cannot run.
+fn header_actions(ui: &mut Ui, studio: &mut Studio, changes: &git::Changes) {
+    let p = studio.palette;
+    let busy = studio
+        .changes
+        .jobs
+        .running
+        .as_ref()
+        .map(|running| running.label.clone());
+    if let Some(label) = &busy {
+        ui.add(egui::Spinner::new().size(14.0).color(p.text3));
+        widgets::text(ui, &format!("{label}…"), size::SMALL, p.text3);
+    }
+    let remote = changes.remote.clone();
+    let ahead = changes.head.ahead;
+    let unpublished = changes.head.upstream.is_none() && changes.head.commit.is_some();
+    if let Some(branch) = changes.head.branch.clone() {
+        if remote.is_some() && (ahead > 0 || unpublished) {
+            let label = if unpublished {
+                "Publish branch".to_string()
+            } else {
+                format!("Push {ahead}")
+            };
+            let enabled = busy.is_none();
+            if ui
+                .add_enabled_ui(enabled, |ui| {
+                    widgets::button(ui, Tone::Secondary, Some(Icon::Send), &label)
+                })
+                .inner
+                .on_hover_text(format!(
+                    "Send {branch} to {}",
+                    remote.as_deref().unwrap_or_default()
+                ))
+                .clicked()
+            {
+                collab::start(studio, Job::Push(branch));
+            }
+        }
+    }
+    match &remote {
+        Some(remote) => {
+            let hint = match changes.head.behind {
+                0 => format!(
+                    "Fetch from {remote} and bring {} up to date",
+                    changes.branch
+                ),
+                n => format!(
+                    "{n} new {} on {remote} as of the last fetch. Fetch and bring them in.",
+                    if n == 1 { "commit" } else { "commits" }
+                ),
+            };
+            if ui
+                .add_enabled_ui(busy.is_none(), |ui| {
+                    widgets::button(ui, Tone::Secondary, Some(Icon::Refresh), "Sync")
+                })
+                .inner
+                .on_hover_text(hint)
+                .on_disabled_hover_text("Wait for the running step to finish.")
+                .clicked()
+            {
+                collab::start(studio, Job::Sync);
+            }
+        }
+        None => shell::soon(
+            ui,
+            Tone::Secondary,
+            Some(Icon::Refresh),
+            "Sync",
+            "No remote is set up, so there is nothing to sync with. Add one with git remote add.",
+        ),
+    }
+    let mut picked = None;
+    egui::ComboBox::from_id_salt("changes-branch")
+        .selected_text(egui::RichText::new(&changes.branch).font(theme::body(size::SMALL + 0.5)))
+        .width(150.0)
+        .show_ui(ui, |ui| {
+            for branch in &changes.branches {
+                if ui
+                    .selectable_label(changes.head.branch.as_ref() == Some(branch), branch)
+                    .clicked()
+                {
+                    picked = Some(branch.clone());
+                }
+            }
+            ui.separator();
+            if ui.selectable_label(false, "New branch…").clicked() {
+                studio.changes.new_branch = Some(String::new());
+            }
+        })
+        .response
+        .on_hover_text("The branch you are on. Pick another to switch.");
+    if let Some(branch) = picked.filter(|branch| changes.head.branch.as_ref() != Some(branch)) {
+        collab::start(studio, Job::Switch(branch));
+    }
+}
+
+/// The tabs, the filter, the grouping and the lock kind in use.
 fn toolbar(ui: &mut Ui, studio: &mut Studio, total: usize) {
     let p = studio.palette;
+    let changes = studio.project.changes.clone();
     ui.horizontal(|ui| {
         ui.add_space(28.0);
         ui.spacing_mut().item_spacing.x = 10.0;
-        let field = widgets::search_field(
-            ui,
-            &mut studio.changes.filter,
-            "Filter by path, state or task",
-            240.0,
-        );
-        if field.changed() {
-            studio.changes.reveal = true;
-        }
-        let mut grouping = studio.changes.grouping;
+        let mut tab = studio.changes.tab;
         if widgets::segmented(
             ui,
-            &mut grouping,
-            &[(Grouping::Task, "By task"), (Grouping::Folder, "By folder")],
+            &mut tab,
+            &[(Tab::Working, "Working tree"), (Tab::History, "History")],
         ) {
-            studio.changes.grouping = grouping;
-            studio.changes.reveal = true;
+            studio.changes.tab = tab;
         }
-        let shown = studio
-            .changes
-            .listing
-            .as_ref()
-            .map_or(total, |listing| listing.shown);
-        if shown < total {
-            widgets::text(
-                ui,
-                &format!("{shown} of {total} files"),
-                size::SMALL,
-                p.text3,
+        if let Some(name) = &mut studio.changes.new_branch {
+            let field = ui.add(
+                egui::TextEdit::singleline(name)
+                    .hint_text("New branch name")
+                    .desired_width(170.0),
             );
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let name = name.trim().to_string();
+            let make = ui
+                .add_enabled_ui(!name.is_empty(), |ui| {
+                    widgets::button(ui, Tone::Primary, Some(Icon::Branch), "Make branch")
+                })
+                .inner
+                .on_disabled_hover_text("Type a name first.")
+                .clicked();
+            if (make || enter) && !name.is_empty() {
+                studio.changes.new_branch = None;
+                collab::start(studio, Job::NewBranch(name));
+            } else if widgets::icon_button(ui, Icon::Close, "Cancel").clicked() {
+                studio.changes.new_branch = None;
+            }
         }
+        if studio.changes.tab == Tab::Working && total > 0 {
+            let field = widgets::search_field(
+                ui,
+                &mut studio.changes.filter,
+                "Filter by path, state or task",
+                220.0,
+            );
+            if field.changed() {
+                studio.changes.reveal = true;
+            }
+            let mut grouping = studio.changes.grouping;
+            if widgets::segmented(
+                ui,
+                &mut grouping,
+                &[
+                    (Grouping::Task, "By task"),
+                    (Grouping::Changelist, "By changelist"),
+                    (Grouping::Folder, "By folder"),
+                ],
+            ) {
+                studio.changes.grouping = grouping;
+                studio.changes.reveal = true;
+            }
+            let shown = studio
+                .changes
+                .listing
+                .as_ref()
+                .map_or(total, |listing| listing.shown);
+            if shown < total {
+                widgets::text(
+                    ui,
+                    &format!("{shown} of {total} files"),
+                    size::SMALL,
+                    p.text3,
+                );
+            }
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(20.0);
+            if let Some(mode) = &changes.lock_mode {
+                if matches!(mode, mer_collab::LockMode::Lfs { .. })
+                    && widgets::icon_button(
+                        ui,
+                        Icon::Refresh,
+                        "Ask the server for everyone's locks",
+                    )
+                    .clicked()
+                {
+                    collab::start(studio, Job::RefreshLocks);
+                }
+                let lfs = match &changes.lfs {
+                    Some(version) => format!(
+                        "{}\nGit LFS stores {}.",
+                        version,
+                        if changes.lfs_patterns.is_empty() {
+                            "no patterns yet".to_string()
+                        } else {
+                            changes.lfs_patterns.join(", ")
+                        }
+                    ),
+                    None => {
+                        "Git LFS is not installed: binary files go into Git as they are.".into()
+                    }
+                };
+                widgets::pill(ui, &mode.short(), p.text3).on_hover_text(format!(
+                    "{}\nFiles matching {} need a lock to commit.\n{lfs}",
+                    mode.describe(),
+                    studio.project.policy.patterns_text()
+                ));
+            }
+        });
     });
     ui.add_space(10.0);
 }
@@ -833,6 +1144,7 @@ fn file_list(
     studio: &mut Studio,
     files: &[ChangedFile],
     list: &Listing,
+    lists: &[Changelist],
     selected: Option<&str>,
 ) {
     let p = studio.palette;
@@ -861,6 +1173,7 @@ fn file_list(
         }
     }
     let mut clicked = None;
+    let mut action = None;
     let mut open_task = None;
     // Rows sit flush: show_rows counts the spacing in each row's height.
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -926,8 +1239,16 @@ fn file_list(
                 }
                 Row::File(index) => {
                     let file = &files[*index];
-                    if file_row(ui, studio, file, Some(file.path.as_str()) == selected) {
-                        clicked = Some(file.path.clone());
+                    match file_row(
+                        ui,
+                        studio,
+                        file,
+                        lists,
+                        Some(file.path.as_str()) == selected,
+                    ) {
+                        Some(RowAction::Select) => clicked = Some(file.path.clone()),
+                        Some(other) => action = Some((file.path.clone(), other)),
+                        None => {}
                     }
                 }
             }
@@ -935,6 +1256,9 @@ fn file_list(
     });
     if let Some(path) = clicked {
         studio.changes.selected = Some(path);
+    }
+    if let Some((path, action)) = action {
+        row_action(studio, &path, action);
     }
     if let Some(id) = open_task {
         studio.run(Command::OpenTask(id));
@@ -954,14 +1278,71 @@ fn file_icon(path: &str) -> Icon {
     AssetKind::of(Path::new(path)).map_or(Icon::Data, crate::pages::content::kind_icon)
 }
 
-/// One file in the list. True when clicked.
-fn file_row(ui: &mut Ui, studio: &Studio, file: &ChangedFile, on: bool) -> bool {
+/// What a person did to one file in the list.
+#[derive(Clone, Debug, PartialEq)]
+enum RowAction {
+    Select,
+    Stage,
+    Unstage,
+    Lock,
+    Unlock,
+    /// Into a changelist a person made, or back to the default with `None`.
+    MoveTo(Option<ChangelistId>),
+    /// Into a new changelist of its own.
+    NewChangelist,
+}
+
+fn row_action(studio: &mut Studio, path: &str, action: RowAction) {
+    let file = PathBuf::from(path);
+    match action {
+        RowAction::Select => studio.changes.selected = Some(path.to_string()),
+        RowAction::Stage => collab::start(studio, Job::Stage(vec![file])),
+        RowAction::Unstage => collab::start(studio, Job::Unstage(vec![file])),
+        RowAction::Lock => collab::start(studio, Job::Lock(file)),
+        RowAction::Unlock => collab::start(studio, Job::Unlock(file)),
+        RowAction::MoveTo(_) | RowAction::NewChangelist => {
+            let Some(vcs) = studio.project.vcs.clone() else {
+                return;
+            };
+            let store = ChangelistStore::for_workdir(mer_collab::VcsProvider::root(vcs.as_ref()));
+            let moved = match action {
+                RowAction::MoveTo(to) => store.move_files(std::slice::from_ref(&file), to),
+                _ => store
+                    .create(
+                        &format!(
+                            "Changes to {}",
+                            file.file_name().map_or_else(String::new, |name| name
+                                .to_string_lossy()
+                                .into_owned())
+                        ),
+                        mer_collab::Participant::human(studio.person()),
+                    )
+                    .and_then(|cl| store.move_files(std::slice::from_ref(&file), Some(cl.id))),
+            };
+            studio.changes.lists = None;
+            match moved {
+                Ok(()) => studio.toast("Moved."),
+                Err(err) => studio.toast_failure(err.to_string()),
+            }
+        }
+    }
+}
+
+/// One file in the list: its stage box, lock and marks, and a menu of what can be done to it.
+fn file_row(
+    ui: &mut Ui,
+    studio: &Studio,
+    file: &ChangedFile,
+    lists: &[Changelist],
+    on: bool,
+) -> Option<RowAction> {
     let p = studio.palette;
     let (rect, response) = widgets::row(ui, ROW, on);
     let status = file.status();
     let color = status_color(&p, status);
     let flag = Flag::of(&file.path);
     let area = studio.project.people.protected(&file.path);
+    let source = studio.project.sources.get(&file.path);
     if flag.is_some() {
         ui.painter().rect_filled(
             Rect::from_min_size(
@@ -981,8 +1362,53 @@ fn file_row(ui: &mut Ui, studio: &Studio, file: &ChangedFile, on: bool) -> bool 
         file_icon(&file.path),
         color,
     );
-    let mut right = rect.right() - 8.0;
+    // The stage box at the right edge: filled when the whole change is staged.
+    let check = Rect::from_center_size(
+        pos2(rect.right() - 16.0, rect.center().y),
+        Vec2::splat(16.0),
+    );
+    let check_response = ui
+        .interact(
+            check.expand(4.0),
+            ui.id().with(("stage", &file.path)),
+            Sense::click(),
+        )
+        .on_hover_text(if file.staged() {
+            "Staged. Click to unstage."
+        } else {
+            "Click to stage for the next commit."
+        });
+    let stroke = if check_response.hovered() {
+        p.border_strong
+    } else {
+        p.border
+    };
+    if file.staged() {
+        ui.painter().rect_filled(check, 4, p.accent);
+        icons::paint(ui.painter(), check.shrink(2.0), Icon::Check, p.on_accent);
+    } else {
+        ui.painter().rect(
+            check,
+            4,
+            p.raised,
+            Stroke::new(1.0, stroke),
+            StrokeKind::Inside,
+        );
+        if file.partly_staged() {
+            ui.painter().hline(
+                check.shrink(4.0).x_range(),
+                check.center().y,
+                Stroke::new(2.0, p.accent),
+            );
+        }
+    }
+    let mut right = check.left() - 8.0;
     let mut marks = Vec::new();
+    match &source.lock {
+        Some(LockState::Mine(_)) => marks.push((Icon::Lock, p.accent)),
+        Some(LockState::Theirs { .. }) => marks.push((Icon::Lock, p.danger)),
+        None => {}
+    }
     if area.is_some() {
         marks.push((Icon::Lock, p.review));
     }
@@ -1007,23 +1433,38 @@ fn file_row(ui: &mut Ui, studio: &Studio, file: &ChangedFile, on: bool) -> bool 
         if on { p.text } else { p.text2 },
         right - text_left - 4.0,
     );
-    let second = match studio.changes.grouping {
-        Grouping::Task if !file.folder().is_empty() => {
+    let mut second = match studio.changes.grouping {
+        Grouping::Task | Grouping::Changelist if !file.folder().is_empty() => {
             format!("{} · {}", status.word(), file.folder())
         }
         _ => status.word().to_string(),
     };
+    match &source.lock {
+        Some(LockState::Mine(_)) => second = format!("Locked by you · {second}"),
+        Some(LockState::Theirs { owner, .. }) => second = format!("Locked by {owner} · {second}"),
+        None => {}
+    }
     widgets::paint_path(
         ui.painter(),
         pos2(text_left, rect.top() + 28.0),
         &second,
         theme::body(size::TINY),
         p.text3,
-        rect.right() - text_left - 8.0,
+        check.left() - text_left - 8.0,
     );
     let mut hint = format!("{}: {}", status.word(), file.path);
     if let Some(from) = &file.from {
         hint.push_str(&format!("\nFrom {from}"));
+    }
+    match &source.lock {
+        Some(LockState::Mine(kind)) => {
+            hint.push_str(&format!("\nLocked by you ({})", kind.label()))
+        }
+        Some(LockState::Theirs { owner, kind }) => {
+            hint.push_str(&format!("\nLocked by {owner} ({})", kind.label()))
+        }
+        None if source.needs_lock => hint.push_str("\nNeeds a lock to commit"),
+        None => {}
     }
     if let Some(area) = area {
         hint.push_str(&format!(
@@ -1034,7 +1475,56 @@ fn file_row(ui: &mut Ui, studio: &Studio, file: &ChangedFile, on: bool) -> bool 
     if let Some(flag) = flag {
         hint.push_str(&format!("\n{}", flag.explain()));
     }
-    response.on_hover_text(hint).clicked()
+    let mut action = None;
+    if check_response.clicked() {
+        action = Some(if file.staged() {
+            RowAction::Unstage
+        } else {
+            RowAction::Stage
+        });
+    }
+    let response = response.on_hover_text(hint);
+    response.context_menu(|ui| {
+        if file.partly_staged() && ui.button("Unstage").clicked() {
+            action = Some(RowAction::Unstage);
+        }
+        if !file.staged() && ui.button("Stage").clicked() {
+            action = Some(RowAction::Stage);
+        }
+        match &source.lock {
+            Some(LockState::Mine(_)) => {
+                if ui.button("Unlock").clicked() {
+                    action = Some(RowAction::Unlock);
+                }
+            }
+            Some(LockState::Theirs { owner, .. }) => {
+                ui.add_enabled(false, egui::Button::new(format!("Locked by {owner}")));
+            }
+            None => {
+                if ui.button("Lock").clicked() {
+                    action = Some(RowAction::Lock);
+                }
+            }
+        }
+        ui.separator();
+        ui.menu_button("Move to changelist", |ui| {
+            for cl in lists.iter().filter(|cl| cl.task.is_none()) {
+                if ui.button(cl.title()).clicked() {
+                    action = Some(RowAction::MoveTo(Some(cl.id)));
+                }
+            }
+            if ui.button("New changelist").clicked() {
+                action = Some(RowAction::NewChangelist);
+            }
+            if ui.button("Back to the default").clicked() {
+                action = Some(RowAction::MoveTo(None));
+            }
+        });
+    });
+    if action.is_none() && response.clicked() {
+        action = Some(RowAction::Select);
+    }
+    action
 }
 
 fn diff_view(ui: &mut Ui, studio: &mut Studio, p: &Palette, file: &ChangedFile, task: Option<u64>) {
@@ -1062,13 +1552,52 @@ fn diff_view(ui: &mut Ui, studio: &mut Studio, p: &Palette, file: &ChangedFile, 
         .filter(|line| line.kind == LineKind::Removed)
         .count();
 
-    // Title row: path, then what happened, then counts.
+    // Title row: path, then what happened, then counts, then what can be done to it.
+    let source = studio.project.sources.get(&file.path);
+    let busy = studio.changes.jobs.running.is_some();
+    let mut action = None;
     inner.horizontal(|ui| {
         ui.set_min_height(44.0);
         ui.add_space(16.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(12.0);
-            if matches!(shown.map(|shown| &shown.view), Some(View::Text(_))) {
+            ui.add_enabled_ui(!busy, |ui| {
+                match &source.lock {
+                    Some(LockState::Mine(_)) => {
+                        if widgets::button(ui, Tone::Secondary, Some(Icon::Lock), "Unlock")
+                            .on_hover_text("Give the lock back so others can edit it")
+                            .on_disabled_hover_text("Wait for the running step to finish.")
+                            .clicked()
+                        {
+                            action = Some(RowAction::Unlock);
+                        }
+                    }
+                    Some(LockState::Theirs { .. }) => {}
+                    None => {
+                        if widgets::button(ui, Tone::Secondary, Some(Icon::Lock), "Lock")
+                            .on_hover_text(
+                                "Lock it so nobody else edits it while you do. Binary files cannot be merged.",
+                            )
+                            .on_disabled_hover_text("Wait for the running step to finish.")
+                            .clicked()
+                        {
+                            action = Some(RowAction::Lock);
+                        }
+                    }
+                }
+                let (label, next) = if file.staged() {
+                    ("Unstage", RowAction::Unstage)
+                } else {
+                    ("Stage", RowAction::Stage)
+                };
+                if widgets::button(ui, Tone::Secondary, None, label)
+                    .on_disabled_hover_text("Wait for the running step to finish.")
+                    .clicked()
+                {
+                    action = Some(next);
+                }
+            });
+            if matches!(shown.map(|shown| &shown.view), Some(View::Text(lines)) if lines.iter().any(|line| line.kind != LineKind::Note)) {
                 ui.label(
                     egui::RichText::new(format!("-{removed}"))
                         .font(theme::mono(size::SMALL))
@@ -1107,6 +1636,30 @@ fn diff_view(ui: &mut Ui, studio: &mut Studio, p: &Palette, file: &ChangedFile, 
         .and_then(|id| studio.project.task(id))
         .map(|task| (task.id, format!("#{} {}", task.id, task.title), task.state));
     let mut open = None;
+    match &source.lock {
+        Some(LockState::Theirs { owner, kind }) => banner(
+            &mut inner,
+            p,
+            Icon::Lock,
+            p.danger,
+            &format!("Locked by {owner} ({})", kind.label()),
+            format!(
+                "The studio will not save over it, and it cannot be committed until {owner} unlocks it."
+            ),
+        ),
+        None if source.needs_lock && source.change.is_some() => banner(
+            &mut inner,
+            p,
+            Icon::Lock,
+            p.review,
+            "Needs a lock to commit",
+            format!(
+                "It matches the hard-lock patterns ({}). Lock it so nobody else edits it at the same time.",
+                studio.project.policy.patterns_text()
+            ),
+        ),
+        _ => {}
+    }
     if task_line.is_some() || area.is_some() || flag.is_some() || file.from.is_some() {
         inner.horizontal_wrapped(|ui| {
             ui.add_space(16.0);
@@ -1194,6 +1747,9 @@ fn diff_view(ui: &mut Ui, studio: &mut Studio, p: &Palette, file: &ChangedFile, 
     }
     if let Some(id) = open {
         studio.run(Command::OpenTask(id));
+    }
+    if let Some(action) = action {
+        row_action(studio, &file.path, action);
     }
 }
 

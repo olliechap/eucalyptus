@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+mod collab;
 mod git;
 mod icons;
 mod pages;

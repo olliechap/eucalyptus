@@ -403,6 +403,7 @@ impl Studio {
             assets: matches!(self.page, Page::Content | Page::World),
             changes: self.page == Page::Changes,
         });
+        crate::collab::poll(ui.ctx(), self);
         self.shortcuts(ui.ctx());
         crate::shell::show(ui, self);
         let ctx = ui.ctx().clone();
