@@ -39,6 +39,7 @@
             player: Machine,
             cost: [Gpu, Vram],
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -75,6 +76,7 @@
             player: Machine,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -177,6 +179,7 @@
             scope: Game,
             cost: [Gpu, Vram],
             phase: 2,
+            live: true,
             spec: "Phase 2 path",
         ),
         (
@@ -190,6 +193,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "Phase 2 path",
         ),
         (
@@ -204,6 +208,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "Phase 2 path",
         ),
         (
@@ -217,6 +222,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "Phase 2 path",
         ),
         (
@@ -231,6 +237,7 @@
             scope: Game,
             cost: [Gpu, Vram],
             phase: 2,
+            live: true,
             spec: "Phase 2 path",
         ),
         (
@@ -244,6 +251,7 @@
             scope: Game,
             cost: [Gpu, Vram],
             phase: 2,
+            live: true,
             spec: "Phase 2 path",
         ),
         (
@@ -257,6 +265,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "Phase 2 path",
         ),
         (
@@ -270,6 +279,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "Phase 2 path",
         ),
         (
@@ -284,6 +294,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "Phase 2 path",
         ),
         (
@@ -297,6 +308,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "Phase 2 path",
         ),
         (
@@ -310,6 +322,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "Phase 2 path",
         ),
         (
@@ -323,6 +336,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "Phase 2 path",
         ),
         (
@@ -348,6 +362,7 @@
             default: 256,
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
