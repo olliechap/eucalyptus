@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** `git status --porcelain` parsing, in-memory file locks, and review notes.
+**Done.** v1 is built. `mer_collab` holds the `VcsProvider` trait and its data, changelists stored in `.meridian/changelists/`, hard-lock policy from the `collab.*` settings, lock records, provenance trailers, pre-submit checks and per-file source-control state. `mer_collab_vcs` holds `GitBackend`, which runs the `git` and `git lfs` commands for status, diff (binary files by size), log, a file at a revision, stage, unstage, discard, commit with trailers, branch create and switch, sync (fetch, then fast-forward or merge) and push. Git LFS is used when it is installed: `track_in_lfs` writes lockable patterns to `.gitattributes`, locks go to the LFS server when the remote offers them, and otherwise to a local record in the git folder that every worktree of the clone shares. The pre-submit checks cover files, locks, provenance, LFS tracking, asset decoding and dependencies, and the commands in `collab.submit_checks`. An agent's changelist needs its task's trailers and a person's approval. The studio's Changes page stages, groups by changelist, locks, checks, commits, lands a done task with its trailers, syncs, pushes, switches and makes branches, and shows history. Content cards show changed, new and lock badges. The studio refuses to save over a hard-locked file someone else holds, through `Project::write_file`.
 
-**Still to do.** The `VcsProvider` trait and its Git + LFS backend (diff, log, hard locks, sync, submit, branches, changes), changelists with pre-submit validation, the review panels and the agent surface. Live sessions (sequencer, presence, claims) are v2.
+**Still to do.** Shelving, the forge calls (pull requests, merge queue, forge events) and a Perforce-class depot backend return "not supported yet". Syncing only some folders needs sparse checkout. Review comments, the agent surface tools (`collab_status`, `collab_lock` and the rest) and an override for failed checks by a person with the right role are not built. `collab.lock_whole_cells` waits for world cells. No studio editor saves binary assets yet, so the save guard has no caller beyond its test. Live sessions (sequencer, presence, soft locks, claims) are v2.
 
 ## Purpose and scope
 
@@ -395,7 +395,11 @@ pub enum CollabError {
 - **Review comments**: anchored to `{path, entity_guid?, field_path?, node_id?, line?}`; stored in the
   forge (Git PR comments) or the depot review tool through the provider, with a local cache.
 - **Lock policy file** `Config/CollabPolicy.ron`: hard-lock file patterns (`*.mtex`, `*.mmesh`,
-  `terrain/**`), claim requirements for agents, rate limits, submit gate list.
+  `terrain/**`), claim requirements for agents, rate limits, submit gate list. In v1 these are the
+  settings `collab.hard_lock_patterns`, `collab.agent_max_cl_files` and `collab.submit_checks`,
+  saved in the project's `config/`.
+- **Lock records** (v1): the local record `<git common dir>/meridian/locks.ron` and the last LFS
+  server answer `<git common dir>/meridian/lfs-locks.ron`. Neither is committed.
 - **CVars owned**: `collab.presence_hz` (10), `collab.snapshot_every_ops` (10000),
   `collab.agent_ops_per_s` (200), `collab.agent_max_cl_files` (2000), `collab.claim_idle_expiry_s` (1800),
   `collab.offline_queue_max_ops` (100000).
@@ -578,3 +582,6 @@ Roadmap §4 puts real-time multi-user at P5 (v2), not at P4. P4 is the one-file-
 | COLLAB-D2 | Central sequencer plus last-writer-wins per field | Matches the session model already described above | A full CRDT for every world property |
 | COLLAB-D3 | `VcsProvider` hides Git and any later depot | The editor calls one trait | Git commands inlined in the shell |
 | COLLAB-D4 | Live sessions are v2 at P5 | Roadmap cell is real-time multi-user at P5 | Starting live sessions at P4 |
+| COLLAB-D5 | The v1 Git backend runs the `git` and `git lfs` commands with argument lists, checked paths and literal pathspecs | Keeps the person's Git configuration, hooks, credential helpers, signing and LFS filters, and adds no library | `git2` (a C library with its own licence review); `gix` for every call (no LFS, locks or push yet; a later choice for fast status) |
+| COLLAB-D6 | The trait and its data live in `mer_collab`; backends live in `mer_collab_vcs` | The studio and tests use one trait; a depot backend joins without touching callers | One crate with Git inside |
+| COLLAB-D7 | Without an LFS lock server, locks are a record in the clone's git folder (`meridian/locks.ron`), and the studio says which kind is in use | Locks still work on one machine and across its worktrees; nothing pretends to be shared | Refusing to lock; a lock file committed to the repository |
