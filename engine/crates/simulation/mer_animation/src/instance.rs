@@ -647,16 +647,10 @@ impl AnimGraphInstance {
         }
         let alpha = rt.alpha();
         let (cur, prev) = (rt.current, rt.previous);
-        let dominant = alpha >= 0.5;
+        // The state being entered gives the notifies from its first tick, so a marker at 0
+        // fires; the state fading out goes quiet.
         let cur_node = machine.states[cur as usize].node;
-        self.advance(
-            graph,
-            cur_node,
-            dt,
-            weight * alpha,
-            emit && dominant,
-            notifies,
-        );
+        self.advance(graph, cur_node, dt, weight * alpha, emit, notifies);
         if let Some(p) = prev {
             let prev_node = machine.states[p as usize].node;
             self.advance(
@@ -664,7 +658,7 @@ impl AnimGraphInstance {
                 prev_node,
                 dt,
                 weight * (1.0 - alpha),
-                emit && !dominant,
+                false,
                 notifies,
             );
         }

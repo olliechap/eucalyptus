@@ -41,8 +41,8 @@ pub use clip::{
     MAX_LOOPS_PER_TICK,
 };
 pub use ecs::{
-    AnimNotifies, AnimNotifyEvent, AnimStats, AnimationPlugin, PaletteCamera, ANIM_ACCESS,
-    EVALUATE, PALETTE,
+    placement_of, AnimNotifies, AnimNotifyEvent, AnimStats, AnimationPlugin, ModelFacing,
+    PaletteCamera, ANIM_ACCESS, EVALUATE, PALETTE,
 };
 pub use error::AnimError;
 pub use graph::{

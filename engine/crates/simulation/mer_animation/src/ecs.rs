@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use mer_ecs::{Component, Entity, Event, Resource, ScheduleLabel, SystemDesc, World};
 use mer_kernel::JobSystem;
-use mer_math::WorldPos;
+use mer_math::{Quat, Vec3, WorldPos};
 use mer_physics::{
     PhysicsWorld, QueryFilter, Ray, SimJobs, WorldTransform, PHYSICS_ACCESS, TRANSFORM_ACCESS,
 };
@@ -115,11 +115,22 @@ struct Evaluated {
     error: Option<AnimError>,
 }
 
-fn placement_of(world: &World, entity: Entity) -> Placement {
+/// Turns a character's model about +Y relative to its entity, in radians. A glTF rig faces
+/// +Z while engine entities face -Z (`Vec3::FORWARD`), so such a rig on a pawn uses `PI`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModelFacing(pub f32);
+
+impl Component for ModelFacing {}
+
+/// Where an entity's pose sits: its `WorldTransform` (the capsule's feet and facing), turned by
+/// its [`ModelFacing`]. Palettes, foot probes and root motion all use this.
+pub fn placement_of(world: &World, entity: Entity) -> Placement {
+    let facing = world.get::<ModelFacing>(entity).map_or(0.0, |f| f.0);
+    let turn = Quat::from_axis_angle(Vec3::UP, facing);
     world
         .get::<WorldTransform>(entity)
         .map_or_else(Placement::default, |t| {
-            Placement::new(t.position, t.rotation)
+            Placement::new(t.position, crate::math::qmul(t.rotation, turn))
         })
 }
 
@@ -196,7 +207,7 @@ fn evaluate_system(world: &mut World) {
             if let Some(body) = physics.body_of(e.job.entity) {
                 filter = filter.exclude_body(body);
             }
-            let down = mer_math::Vec3::new(0.0, -1.0, 0.0);
+            let down = Vec3::new(0.0, -1.0, 0.0);
             let placement = e.job.placement;
             hits.push(Some(std::array::from_fn(|i| {
                 let p = probes[i];
