@@ -1,12 +1,16 @@
-//! Milestone 1 slice of `mer_reflect`: RON round-trip, a typed cvar table, a small JSON Schema
-//! export, a `Value` tree with a binary encoding, and the module [`settings`] catalogue.
+//! Milestone 1 slice of `mer_reflect`: RON and JSON round-trip, a typed cvar table, a small JSON
+//! Schema export, a `Value` tree with a binary encoding, [`LocKey`], and the module [`settings`]
+//! catalogue.
 //!
 //! The derive macro, binary patches, and migrations from the reflection spec are later work.
 //! Types that already implement `serde` can be stored and loaded.
 
 #![forbid(unsafe_code)]
 
+mod loc;
 pub mod settings;
+
+pub use loc::LocKey;
 
 use std::collections::BTreeMap;
 
@@ -25,6 +29,7 @@ pub enum ReflectError {
         found: String,
     },
     Binary(String),
+    Json(String),
 }
 
 impl std::fmt::Display for ReflectError {
@@ -40,6 +45,7 @@ impl std::fmt::Display for ReflectError {
                 write!(f, "cvar {name} is {found}, not {expected}")
             }
             Self::Binary(msg) => write!(f, "binary: {msg}"),
+            Self::Json(msg) => write!(f, "json: {msg}"),
         }
     }
 }
@@ -53,6 +59,15 @@ pub fn to_ron<T: Serialize>(value: &T) -> Result<String, ReflectError> {
 
 pub fn from_ron<T: DeserializeOwned>(text: &str) -> Result<T, ReflectError> {
     ron::from_str(text).map_err(|err| ReflectError::Ron(err.to_string()))
+}
+
+/// Pretty JSON, for documents other tools also read.
+pub fn to_json<T: Serialize>(value: &T) -> Result<String, ReflectError> {
+    serde_json::to_string_pretty(value).map_err(|err| ReflectError::Json(err.to_string()))
+}
+
+pub fn from_json<T: DeserializeOwned>(text: &str) -> Result<T, ReflectError> {
+    serde_json::from_str(text).map_err(|err| ReflectError::Json(err.to_string()))
 }
 
 #[derive(Clone, Debug)]

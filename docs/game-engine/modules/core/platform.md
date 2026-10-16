@@ -23,10 +23,9 @@
 
 ## Implementation status
 
-**Done.** Window description and winit attributes, keyboard, mouse, and gamepad events, a timer, and dynamic libraries. Apps own their window settings. Nothing studio-specific lives here.
+**Done.** Window description and winit attributes, keyboard, mouse and gamepad events, a timer, and dynamic libraries. Gamepads come from gilrs inside this crate (`NativePads`): discovery, hot-plug, buttons, sticks, triggers and dual-motor rumble (`HapticsCommand`). `RawInput` holds timestamped events (`RawInputEvent`, `now_ns`) in a ring sized by `plat.input_ring`, with device added and removed events, injection for tests and replay, and `drain_until`. winit events convert with `raw_from_window_event` and `raw_from_device_event`. Display settings (`DisplaySettings`) read `plat.window_mode`, `plat.monitor`, `plat.resolution` and `plat.refresh_hz`, list monitors and video modes, pick a mode, and apply to a window. `known_dir`, `read_file` and `write_atomic` give the save, config, cache and log folders and crash-safe writes.
 
-**Still to do.** Raw input devices, file dialogs, and the rest of this spec.
-
+**Still to do.** A raw input thread, raw mouse on every OS, file dialogs, text input and IME, the clipboard, the crash handler, the hang watchdog, power events, the virtual file system mounts, and console backends. Gamepads need `libudev` on Linux to build.
 
 ## Purpose and scope
 

@@ -27,6 +27,7 @@ members = [
     "crates/audio/mer_audio",
     "crates/gameplay/mer_input",
     "crates/gameplay/mer_ui",
+    "crates/gameplay/mer_settings",
     "crates/gameplay/mer_gameplay",
     "crates/gameplay/mer_script",
     "crates/gameplay/mer_narrative",
@@ -79,6 +80,7 @@ mer_animation = { path = "crates/simulation/mer_animation" }
 mer_audio = { path = "crates/audio/mer_audio" }
 mer_input = { path = "crates/gameplay/mer_input" }
 mer_ui = { path = "crates/gameplay/mer_ui" }
+mer_settings = { path = "crates/gameplay/mer_settings" }
 mer_gameplay = { path = "crates/gameplay/mer_gameplay" }
 mer_script = { path = "crates/gameplay/mer_script" }
 mer_narrative = { path = "crates/gameplay/mer_narrative" }
@@ -119,3 +121,6 @@ fastcdc = "5"
 getrandom = "0.4"
 zip = { version = "9.0.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 cpal = { version = "0.18", default-features = false }
+gilrs = "0.11"
+taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
+swash = "0.2"
