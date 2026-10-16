@@ -19,7 +19,8 @@ cargo run -p xtask -- check-deps
 
 `cargo run -p mer_editor` opens the studio. `cargo test -p two_up` checks that the empty Two-Up
 plugin loads; the game itself is not written yet (see
-[phase 1](../docs/game-engine/roadmap/phase-1-two-up.md)).
+[phase 1](../docs/game-engine/roadmap/phase-1-two-up.md)). `cargo run --release -p sky_pool_drop`
+plays Sky Pool Drop, the phase 2 game ([README](games/sky-pool-drop/README.md)).
 
 Agents drive the engine through `eucalyptus-mcp`, the MCP server in `mer_engine_mcp`.
 `cargo run -p mer_engine_mcp --bin eucalyptus-mcp -- tools --root ..` lists its tools; setup for
@@ -34,6 +35,7 @@ same-layer peer listed in `xtask/src/layers.rs`, and every `mer_*` crate must ha
 engine/
 ├── crates/<group>/<crate>/   one crate per module, grouped like docs/game-engine/modules/
 ├── games/two-up/             the first game (a plugin crate)
+├── games/sky-pool-drop/      the phase 2 game, Sky Pool Drop, with its content and design docs
 ├── content/                  engine sample content (meshes/box.gltf)
 └── xtask/                    workspace checks
 ```

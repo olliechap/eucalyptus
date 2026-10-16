@@ -1,0 +1,4308 @@
+{
+ "generated": "2026-10-16",
+ "set": "Sky Pool Drop placeholder assets",
+ "files": [
+  {
+   "path": "fonts/BarlowCondensed-Bold.ttf",
+   "kind": "font",
+   "what": "display font, bold condensed sans (Bold)",
+   "source_url": "https://fonts.google.com/specimen/Barlow+Condensed",
+   "download_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/barlowcondensed/ (BarlowCondensed-Regular.ttf, BarlowCondensed-Bold.ttf, OFL.txt)",
+   "author": "Jeremy Tribby, The Barlow Project Authors",
+   "licence": "SIL Open Font License 1.1",
+   "licence_stated": "OFL.txt beside the fonts (from google/fonts) and the font name table",
+   "sha256": "e476562ec9c1e16cf16475895b511f08c804f438cc9a9f80a44ea50a0eeb5b65",
+   "bytes": 109912,
+   "changes": "None (copied as released).",
+   "notes": ""
+  },
+  {
+   "path": "fonts/BarlowCondensed-Regular.ttf",
+   "kind": "font",
+   "what": "display font, bold condensed sans (Regular)",
+   "source_url": "https://fonts.google.com/specimen/Barlow+Condensed",
+   "download_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/barlowcondensed/ (BarlowCondensed-Regular.ttf, BarlowCondensed-Bold.ttf, OFL.txt)",
+   "author": "Jeremy Tribby, The Barlow Project Authors",
+   "licence": "SIL Open Font License 1.1",
+   "licence_stated": "OFL.txt beside the fonts (from google/fonts) and the font name table",
+   "sha256": "583cec5da3b84bc4dc7c9c72e2a565c94d34e431518b19d7e250b7830ad5f996",
+   "bytes": 102480,
+   "changes": "None (copied as released).",
+   "notes": ""
+  },
+  {
+   "path": "meshes/crowd/crowd_m_beach.glb",
+   "kind": "model",
+   "what": "Crowd person: Ultimate Modular Men 'Beach' on the shared 62-joint rig",
+   "source_url": "https://quaternius.com/packs/ultimatemodularcharacters.html | https://quaternius.itch.io/universal-animation-library | https://quaternius.itch.io/universal-animation-library-2 | https://kaylousberg.itch.io/kaykit-character-animations",
+   "download_url": "https://drive.usercontent.google.com/download?id=1IL1YJPJvNkuGnKI69-W-VMBIDCo-u49N&export=download&confirm=t | https://quaternius.itch.io/universal-animation-library/file/17958403 (itch.io free download, signed CDN link) | https://quaternius.itch.io/universal-animation-library-2/file/17958478 (itch.io free download, signed CDN link) | https://kaylousberg.itch.io/kaykit-character-animations/file/15799903 (itch.io free download, signed CDN link)",
+   "author": "Quaternius | Kay Lousberg (www.kaylousberg.com)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "License.txt in the Drive folder linked from the page | itch.io 'Asset license' field (CC0) and License.txt in the zip | itch.io page text ('... commercial projects, CC0') and License.txt in the zip",
+   "sha256": "273bf192a13e04151713b10996762e3e11b66765bb8c3ddbfa37edbdd77ad29e",
+   "bytes": 1294028,
+   "changes": "Joint rest TRS set to the bind pose; own clips Idle, Idle_Neutral, Walk, Wave, Interact copied and Idle_Gun_Pointing renamed Point (scale keys dropped); Talk, Dance, Sit_Idle, Sit_Talk (UAL1), Yes, No, Fold_Arms, Phone (UAL2) and Cheer (KayKit Rig_Medium_Simulation 'Cheering') retargeted by world-space rotation deltas (keys reduced); GLB.",
+   "notes": "No clap clip. Point is a gun-grip point. Bounds are the bind (T-)pose.",
+   "triangles": 6578,
+   "bounds_m": {
+    "min": [
+     -0.838,
+     -0.005,
+     -0.086
+    ],
+    "max": [
+     0.838,
+     1.878,
+     0.288
+    ],
+    "size": [
+     1.675,
+     1.883,
+     0.374
+    ]
+   },
+   "joints": 62,
+   "clips": [
+    {
+     "name": "Idle",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Idle_Neutral",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Walk",
+     "duration_s": 1.333
+    },
+    {
+     "name": "Wave",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Interact",
+     "duration_s": 1.267
+    },
+    {
+     "name": "Point",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Dance",
+     "duration_s": 1.0
+    },
+    {
+     "name": "Sit_Idle",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Sit_Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Yes",
+     "duration_s": 2.5
+    },
+    {
+     "name": "No",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Fold_Arms",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Phone",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Cheer",
+     "duration_s": 1.667
+    }
+   ],
+   "materials": [
+    "Skin",
+    "Red_Dark",
+    "White",
+    "Eyebrows",
+    "Eye",
+    "Hair",
+    "Earrings",
+    "LightBrown"
+   ],
+   "embedded_images": 0,
+   "joint_names": [
+    "Root",
+    "Body",
+    "Hips",
+    "Abdomen",
+    "Torso",
+    "Chest",
+    "Neck",
+    "Head",
+    "Shoulder.L",
+    "UpperArm.L",
+    "LowerArm.L",
+    "Wrist.L",
+    "Index1.L",
+    "Index2.L",
+    "Index3.L",
+    "Index4.L",
+    "Middle1.L",
+    "Middle2.L",
+    "Middle3.L",
+    "Middle4.L",
+    "Ring1.L",
+    "Ring2.L",
+    "Ring3.L",
+    "Ring4.L",
+    "Pinky1.L",
+    "Pinky2.L",
+    "Pinky3.L",
+    "Pinky4.L",
+    "Thumb1.L",
+    "Thumb2.L",
+    "Thumb3.L",
+    "Shoulder.R",
+    "UpperArm.R",
+    "LowerArm.R",
+    "Wrist.R",
+    "Index1.R",
+    "Index2.R",
+    "Index3.R",
+    "Index4.R",
+    "Middle1.R",
+    "Middle2.R",
+    "Middle3.R",
+    "Middle4.R",
+    "Ring1.R",
+    "Ring2.R",
+    "Ring3.R",
+    "Ring4.R",
+    "Pinky1.R",
+    "Pinky2.R",
+    "Pinky3.R",
+    "Pinky4.R",
+    "Thumb1.R",
+    "Thumb2.R",
+    "Thumb3.R",
+    "UpperLeg.L",
+    "LowerLeg.L",
+    "UpperLeg.R",
+    "LowerLeg.R",
+    "Foot.L",
+    "PT.L",
+    "Foot.R",
+    "PT.R"
+   ]
+  },
+  {
+   "path": "meshes/crowd/crowd_m_casual.glb",
+   "kind": "model",
+   "what": "Crowd person: Ultimate Modular Men 'Casual_2' on the shared 62-joint rig",
+   "source_url": "https://quaternius.com/packs/ultimatemodularcharacters.html | https://quaternius.itch.io/universal-animation-library | https://quaternius.itch.io/universal-animation-library-2 | https://kaylousberg.itch.io/kaykit-character-animations",
+   "download_url": "https://drive.usercontent.google.com/download?id=1Jn7kULNmrtqP8BUUL19h8MhbdOnwPFhv&export=download&confirm=t | https://quaternius.itch.io/universal-animation-library/file/17958403 (itch.io free download, signed CDN link) | https://quaternius.itch.io/universal-animation-library-2/file/17958478 (itch.io free download, signed CDN link) | https://kaylousberg.itch.io/kaykit-character-animations/file/15799903 (itch.io free download, signed CDN link)",
+   "author": "Quaternius | Kay Lousberg (www.kaylousberg.com)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "License.txt in the Drive folder linked from the page | itch.io 'Asset license' field (CC0) and License.txt in the zip | itch.io page text ('... commercial projects, CC0') and License.txt in the zip",
+   "sha256": "0a236ff6e389719fb60509f11ac612d3fe2a2ff9fe459868b501b0a0a70e9048",
+   "bytes": 1214356,
+   "changes": "Joint rest TRS set to the bind pose; own clips Idle, Idle_Neutral, Walk, Wave, Interact copied and Idle_Gun_Pointing renamed Point (scale keys dropped); Talk, Dance, Sit_Idle, Sit_Talk (UAL1), Yes, No, Fold_Arms, Phone (UAL2) and Cheer (KayKit Rig_Medium_Simulation 'Cheering') retargeted by world-space rotation deltas (keys reduced); GLB.",
+   "notes": "No clap clip. Point is a gun-grip point. Bounds are the bind (T-)pose.",
+   "triangles": 5776,
+   "bounds_m": {
+    "min": [
+     -0.838,
+     -0.001,
+     -0.168
+    ],
+    "max": [
+     0.838,
+     1.857,
+     0.287
+    ],
+    "size": [
+     1.675,
+     1.858,
+     0.455
+    ]
+   },
+   "joints": 62,
+   "clips": [
+    {
+     "name": "Idle",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Idle_Neutral",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Walk",
+     "duration_s": 1.333
+    },
+    {
+     "name": "Wave",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Interact",
+     "duration_s": 1.267
+    },
+    {
+     "name": "Point",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Dance",
+     "duration_s": 1.0
+    },
+    {
+     "name": "Sit_Idle",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Sit_Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Yes",
+     "duration_s": 2.5
+    },
+    {
+     "name": "No",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Fold_Arms",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Phone",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Cheer",
+     "duration_s": 1.667
+    }
+   ],
+   "materials": [
+    "LightBlue",
+    "Skin",
+    "Skin_Darker",
+    "Eyebrows",
+    "Hair",
+    "Eye",
+    "Red_Dark",
+    "White",
+    "LightBrown"
+   ],
+   "embedded_images": 0,
+   "joint_names": [
+    "Root",
+    "Body",
+    "Hips",
+    "Abdomen",
+    "Torso",
+    "Chest",
+    "Neck",
+    "Head",
+    "Shoulder.L",
+    "UpperArm.L",
+    "LowerArm.L",
+    "Wrist.L",
+    "Index1.L",
+    "Index2.L",
+    "Index3.L",
+    "Index4.L",
+    "Middle1.L",
+    "Middle2.L",
+    "Middle3.L",
+    "Middle4.L",
+    "Ring1.L",
+    "Ring2.L",
+    "Ring3.L",
+    "Ring4.L",
+    "Pinky1.L",
+    "Pinky2.L",
+    "Pinky3.L",
+    "Pinky4.L",
+    "Thumb1.L",
+    "Thumb2.L",
+    "Thumb3.L",
+    "Shoulder.R",
+    "UpperArm.R",
+    "LowerArm.R",
+    "Wrist.R",
+    "Index1.R",
+    "Index2.R",
+    "Index3.R",
+    "Index4.R",
+    "Middle1.R",
+    "Middle2.R",
+    "Middle3.R",
+    "Middle4.R",
+    "Ring1.R",
+    "Ring2.R",
+    "Ring3.R",
+    "Ring4.R",
+    "Pinky1.R",
+    "Pinky2.R",
+    "Pinky3.R",
+    "Pinky4.R",
+    "Thumb1.R",
+    "Thumb2.R",
+    "Thumb3.R",
+    "UpperLeg.L",
+    "LowerLeg.L",
+    "UpperLeg.R",
+    "LowerLeg.R",
+    "Foot.L",
+    "PT.L",
+    "Foot.R",
+    "PT.R"
+   ]
+  },
+  {
+   "path": "meshes/crowd/crowd_m_hoodie.glb",
+   "kind": "model",
+   "what": "Crowd person: Ultimate Modular Men 'Casual_Hoodie' on the shared 62-joint rig",
+   "source_url": "https://quaternius.com/packs/ultimatemodularcharacters.html | https://quaternius.itch.io/universal-animation-library | https://quaternius.itch.io/universal-animation-library-2 | https://kaylousberg.itch.io/kaykit-character-animations",
+   "download_url": "https://drive.usercontent.google.com/download?id=1em1So1xwwQNfHJYMvzKcXkZllvtxpKP5&export=download&confirm=t | https://quaternius.itch.io/universal-animation-library/file/17958403 (itch.io free download, signed CDN link) | https://quaternius.itch.io/universal-animation-library-2/file/17958478 (itch.io free download, signed CDN link) | https://kaylousberg.itch.io/kaykit-character-animations/file/15799903 (itch.io free download, signed CDN link)",
+   "author": "Quaternius | Kay Lousberg (www.kaylousberg.com)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "License.txt in the Drive folder linked from the page | itch.io 'Asset license' field (CC0) and License.txt in the zip | itch.io page text ('... commercial projects, CC0') and License.txt in the zip",
+   "sha256": "53c6cbf5a2c9372ab5bf1f632955ac46a71ab7f39f7e48aa45a3bc8652a7b709",
+   "bytes": 1249048,
+   "changes": "Joint rest TRS set to the bind pose; own clips Idle, Idle_Neutral, Walk, Wave, Interact copied and Idle_Gun_Pointing renamed Point (scale keys dropped); Talk, Dance, Sit_Idle, Sit_Talk (UAL1), Yes, No, Fold_Arms, Phone (UAL2) and Cheer (KayKit Rig_Medium_Simulation 'Cheering') retargeted by world-space rotation deltas (keys reduced); GLB.",
+   "notes": "No clap clip. Point is a gun-grip point. Bounds are the bind (T-)pose.",
+   "triangles": 6206,
+   "bounds_m": {
+    "min": [
+     -0.838,
+     -0.004,
+     -0.091
+    ],
+    "max": [
+     0.838,
+     1.866,
+     0.287
+    ],
+    "size": [
+     1.675,
+     1.87,
+     0.378
+    ]
+   },
+   "joints": 62,
+   "clips": [
+    {
+     "name": "Idle",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Idle_Neutral",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Walk",
+     "duration_s": 1.333
+    },
+    {
+     "name": "Wave",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Interact",
+     "duration_s": 1.267
+    },
+    {
+     "name": "Point",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Dance",
+     "duration_s": 1.0
+    },
+    {
+     "name": "Sit_Idle",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Sit_Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Yes",
+     "duration_s": 2.5
+    },
+    {
+     "name": "No",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Fold_Arms",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Phone",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Cheer",
+     "duration_s": 1.667
+    }
+   ],
+   "materials": [
+    "Skin",
+    "LightBlue",
+    "Eyebrows",
+    "Eye",
+    "Hair",
+    "Purple",
+    "White"
+   ],
+   "embedded_images": 0,
+   "joint_names": [
+    "Root",
+    "Body",
+    "Hips",
+    "Abdomen",
+    "Torso",
+    "Chest",
+    "Neck",
+    "Head",
+    "Shoulder.L",
+    "UpperArm.L",
+    "LowerArm.L",
+    "Wrist.L",
+    "Index1.L",
+    "Index2.L",
+    "Index3.L",
+    "Index4.L",
+    "Middle1.L",
+    "Middle2.L",
+    "Middle3.L",
+    "Middle4.L",
+    "Ring1.L",
+    "Ring2.L",
+    "Ring3.L",
+    "Ring4.L",
+    "Pinky1.L",
+    "Pinky2.L",
+    "Pinky3.L",
+    "Pinky4.L",
+    "Thumb1.L",
+    "Thumb2.L",
+    "Thumb3.L",
+    "Shoulder.R",
+    "UpperArm.R",
+    "LowerArm.R",
+    "Wrist.R",
+    "Index1.R",
+    "Index2.R",
+    "Index3.R",
+    "Index4.R",
+    "Middle1.R",
+    "Middle2.R",
+    "Middle3.R",
+    "Middle4.R",
+    "Ring1.R",
+    "Ring2.R",
+    "Ring3.R",
+    "Ring4.R",
+    "Pinky1.R",
+    "Pinky2.R",
+    "Pinky3.R",
+    "Pinky4.R",
+    "Thumb1.R",
+    "Thumb2.R",
+    "Thumb3.R",
+    "UpperLeg.L",
+    "LowerLeg.L",
+    "UpperLeg.R",
+    "LowerLeg.R",
+    "Foot.L",
+    "PT.L",
+    "Foot.R",
+    "PT.R"
+   ]
+  },
+  {
+   "path": "meshes/crowd/crowd_m_suit.glb",
+   "kind": "model",
+   "what": "Crowd person: Ultimate Modular Men 'Suit' on the shared 62-joint rig",
+   "source_url": "https://quaternius.com/packs/ultimatemodularcharacters.html | https://quaternius.itch.io/universal-animation-library | https://quaternius.itch.io/universal-animation-library-2 | https://kaylousberg.itch.io/kaykit-character-animations",
+   "download_url": "https://drive.usercontent.google.com/download?id=1NhXHnGU0zK9hBrT5FoZp8nTz_EmvTPg5&export=download&confirm=t | https://quaternius.itch.io/universal-animation-library/file/17958403 (itch.io free download, signed CDN link) | https://quaternius.itch.io/universal-animation-library-2/file/17958478 (itch.io free download, signed CDN link) | https://kaylousberg.itch.io/kaykit-character-animations/file/15799903 (itch.io free download, signed CDN link)",
+   "author": "Quaternius | Kay Lousberg (www.kaylousberg.com)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "License.txt in the Drive folder linked from the page | itch.io 'Asset license' field (CC0) and License.txt in the zip | itch.io page text ('... commercial projects, CC0') and License.txt in the zip",
+   "sha256": "68efa12a30ad309c12fe576cbf655e97b2f1f35ca465725ef8244e5d61c14ba1",
+   "bytes": 1404904,
+   "changes": "Joint rest TRS set to the bind pose; own clips Idle, Idle_Neutral, Walk, Wave, Interact copied and Idle_Gun_Pointing renamed Point (scale keys dropped); Talk, Dance, Sit_Idle, Sit_Talk (UAL1), Yes, No, Fold_Arms, Phone (UAL2) and Cheer (KayKit Rig_Medium_Simulation 'Cheering') retargeted by world-space rotation deltas (keys reduced); GLB.",
+   "notes": "No clap clip. Point is a gun-grip point. Bounds are the bind (T-)pose.",
+   "triangles": 7674,
+   "bounds_m": {
+    "min": [
+     -0.921,
+     -0.001,
+     -0.085
+    ],
+    "max": [
+     0.838,
+     1.856,
+     0.287
+    ],
+    "size": [
+     1.758,
+     1.857,
+     0.372
+    ]
+   },
+   "joints": 62,
+   "clips": [
+    {
+     "name": "Idle",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Idle_Neutral",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Walk",
+     "duration_s": 1.333
+    },
+    {
+     "name": "Wave",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Interact",
+     "duration_s": 1.267
+    },
+    {
+     "name": "Point",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Dance",
+     "duration_s": 1.0
+    },
+    {
+     "name": "Sit_Idle",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Sit_Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Yes",
+     "duration_s": 2.5
+    },
+    {
+     "name": "No",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Fold_Arms",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Phone",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Cheer",
+     "duration_s": 1.667
+    }
+   ],
+   "materials": [
+    "Suit",
+    "Skin",
+    "Eyebrows",
+    "Hair",
+    "Eye",
+    "Black",
+    "Tie",
+    "White",
+    "DarkBrown",
+    "Grey"
+   ],
+   "embedded_images": 0,
+   "joint_names": [
+    "Root",
+    "Body",
+    "Hips",
+    "Abdomen",
+    "Torso",
+    "Chest",
+    "Neck",
+    "Head",
+    "Shoulder.L",
+    "UpperArm.L",
+    "LowerArm.L",
+    "Wrist.L",
+    "Index1.L",
+    "Index2.L",
+    "Index3.L",
+    "Index4.L",
+    "Middle1.L",
+    "Middle2.L",
+    "Middle3.L",
+    "Middle4.L",
+    "Ring1.L",
+    "Ring2.L",
+    "Ring3.L",
+    "Ring4.L",
+    "Pinky1.L",
+    "Pinky2.L",
+    "Pinky3.L",
+    "Pinky4.L",
+    "Thumb1.L",
+    "Thumb2.L",
+    "Thumb3.L",
+    "Shoulder.R",
+    "UpperArm.R",
+    "LowerArm.R",
+    "Wrist.R",
+    "Index1.R",
+    "Index2.R",
+    "Index3.R",
+    "Index4.R",
+    "Middle1.R",
+    "Middle2.R",
+    "Middle3.R",
+    "Middle4.R",
+    "Ring1.R",
+    "Ring2.R",
+    "Ring3.R",
+    "Ring4.R",
+    "Pinky1.R",
+    "Pinky2.R",
+    "Pinky3.R",
+    "Pinky4.R",
+    "Thumb1.R",
+    "Thumb2.R",
+    "Thumb3.R",
+    "UpperLeg.L",
+    "LowerLeg.L",
+    "UpperLeg.R",
+    "LowerLeg.R",
+    "Foot.L",
+    "PT.L",
+    "Foot.R",
+    "PT.R"
+   ]
+  },
+  {
+   "path": "meshes/crowd/crowd_w_casual.glb",
+   "kind": "model",
+   "what": "Crowd person: Ultimate Modular Women 'Casual' on the shared 62-joint rig",
+   "source_url": "https://quaternius.com/packs/ultimatemodularwomen.html | https://quaternius.itch.io/universal-animation-library | https://quaternius.itch.io/universal-animation-library-2 | https://kaylousberg.itch.io/kaykit-character-animations",
+   "download_url": "https://drive.usercontent.google.com/download?id=18b3WwlrwrFYWAM7BcnjWeIxKJyxAQiGh&export=download&confirm=t | https://quaternius.itch.io/universal-animation-library/file/17958403 (itch.io free download, signed CDN link) | https://quaternius.itch.io/universal-animation-library-2/file/17958478 (itch.io free download, signed CDN link) | https://kaylousberg.itch.io/kaykit-character-animations/file/15799903 (itch.io free download, signed CDN link)",
+   "author": "Quaternius | Kay Lousberg (www.kaylousberg.com)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "License.txt in the Drive folder linked from the page | itch.io 'Asset license' field (CC0) and License.txt in the zip | itch.io page text ('... commercial projects, CC0') and License.txt in the zip",
+   "sha256": "224e92000ab7b5d59d20232a28730157fde0d4b05b0069d4baf8f77be5c0d900",
+   "bytes": 1273060,
+   "changes": "Joint rest TRS set to the bind pose; own clips Idle, Idle_Neutral, Walk, Wave, Interact copied and Idle_Gun_Pointing renamed Point (scale keys dropped); Talk, Dance, Sit_Idle, Sit_Talk (UAL1), Yes, No, Fold_Arms, Phone (UAL2) and Cheer (KayKit Rig_Medium_Simulation 'Cheering') retargeted by world-space rotation deltas (keys reduced); GLB.",
+   "notes": "No clap clip. Point is a gun-grip point. Bounds are the bind (T-)pose.",
+   "triangles": 6424,
+   "bounds_m": {
+    "min": [
+     -0.825,
+     -0.009,
+     -0.099
+    ],
+    "max": [
+     0.825,
+     1.843,
+     0.271
+    ],
+    "size": [
+     1.65,
+     1.852,
+     0.37
+    ]
+   },
+   "joints": 62,
+   "clips": [
+    {
+     "name": "Idle",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Idle_Neutral",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Walk",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Wave",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Interact",
+     "duration_s": 1.583
+    },
+    {
+     "name": "Point",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Dance",
+     "duration_s": 1.0
+    },
+    {
+     "name": "Sit_Idle",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Sit_Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Yes",
+     "duration_s": 2.5
+    },
+    {
+     "name": "No",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Fold_Arms",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Phone",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Cheer",
+     "duration_s": 1.667
+    }
+   ],
+   "materials": [
+    "Orange",
+    "Skin",
+    "Hair_Brown",
+    "Brown",
+    "Hair_Blond",
+    "Grey",
+    "White"
+   ],
+   "embedded_images": 0,
+   "joint_names": [
+    "Root",
+    "Body",
+    "Hips",
+    "Abdomen",
+    "Torso",
+    "Chest",
+    "Neck",
+    "Head",
+    "Shoulder.L",
+    "UpperArm.L",
+    "LowerArm.L",
+    "Wrist.L",
+    "Index1.L",
+    "Index2.L",
+    "Index3.L",
+    "Index4.L",
+    "Middle1.L",
+    "Middle2.L",
+    "Middle3.L",
+    "Middle4.L",
+    "Ring1.L",
+    "Ring2.L",
+    "Ring3.L",
+    "Ring4.L",
+    "Pinky1.L",
+    "Pinky2.L",
+    "Pinky3.L",
+    "Pinky4.L",
+    "Thumb1.L",
+    "Thumb2.L",
+    "Thumb3.L",
+    "Shoulder.R",
+    "UpperArm.R",
+    "LowerArm.R",
+    "Wrist.R",
+    "Index1.R",
+    "Index2.R",
+    "Index3.R",
+    "Index4.R",
+    "Middle1.R",
+    "Middle2.R",
+    "Middle3.R",
+    "Middle4.R",
+    "Ring1.R",
+    "Ring2.R",
+    "Ring3.R",
+    "Ring4.R",
+    "Pinky1.R",
+    "Pinky2.R",
+    "Pinky3.R",
+    "Pinky4.R",
+    "Thumb1.R",
+    "Thumb2.R",
+    "Thumb3.R",
+    "UpperLeg.L",
+    "LowerLeg.L",
+    "UpperLeg.R",
+    "LowerLeg.R",
+    "Foot.L",
+    "PT.L",
+    "Foot.R",
+    "PT.R"
+   ]
+  },
+  {
+   "path": "meshes/crowd/crowd_w_dress.glb",
+   "kind": "model",
+   "what": "Crowd person: Ultimate Modular Women 'Formal' on the shared 62-joint rig",
+   "source_url": "https://quaternius.com/packs/ultimatemodularwomen.html | https://quaternius.itch.io/universal-animation-library | https://quaternius.itch.io/universal-animation-library-2 | https://kaylousberg.itch.io/kaykit-character-animations",
+   "download_url": "https://drive.usercontent.google.com/download?id=1iayBzVv_zLjuPtaNPouw_auwKlQLLmes&export=download&confirm=t | https://quaternius.itch.io/universal-animation-library/file/17958403 (itch.io free download, signed CDN link) | https://quaternius.itch.io/universal-animation-library-2/file/17958478 (itch.io free download, signed CDN link) | https://kaylousberg.itch.io/kaykit-character-animations/file/15799903 (itch.io free download, signed CDN link)",
+   "author": "Quaternius | Kay Lousberg (www.kaylousberg.com)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "License.txt in the Drive folder linked from the page | itch.io 'Asset license' field (CC0) and License.txt in the zip | itch.io page text ('... commercial projects, CC0') and License.txt in the zip",
+   "sha256": "f8d44ea803507b56fbca2b8939204151895b867f36c0be21c3c09fe81f4032f1",
+   "bytes": 1236884,
+   "changes": "Joint rest TRS set to the bind pose; own clips Idle, Idle_Neutral, Walk, Wave, Interact copied and Idle_Gun_Pointing renamed Point (scale keys dropped); Talk, Dance, Sit_Idle, Sit_Talk (UAL1), Yes, No, Fold_Arms, Phone (UAL2) and Cheer (KayKit Rig_Medium_Simulation 'Cheering') retargeted by world-space rotation deltas (keys reduced); GLB.",
+   "notes": "No clap clip. Point is a gun-grip point. Bounds are the bind (T-)pose.",
+   "triangles": 6108,
+   "bounds_m": {
+    "min": [
+     -0.825,
+     0.001,
+     -0.117
+    ],
+    "max": [
+     0.825,
+     1.844,
+     0.255
+    ],
+    "size": [
+     1.649,
+     1.843,
+     0.372
+    ]
+   },
+   "joints": 62,
+   "clips": [
+    {
+     "name": "Idle",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Idle_Neutral",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Walk",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Wave",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Interact",
+     "duration_s": 1.583
+    },
+    {
+     "name": "Point",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Dance",
+     "duration_s": 1.0
+    },
+    {
+     "name": "Sit_Idle",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Sit_Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Yes",
+     "duration_s": 2.5
+    },
+    {
+     "name": "No",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Fold_Arms",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Phone",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Cheer",
+     "duration_s": 1.667
+    }
+   ],
+   "materials": [
+    "Skin",
+    "LimeGreen",
+    "Red",
+    "Gold",
+    "Brown"
+   ],
+   "embedded_images": 0,
+   "joint_names": [
+    "Root",
+    "Body",
+    "Hips",
+    "Abdomen",
+    "Torso",
+    "Chest",
+    "Neck",
+    "Head",
+    "Shoulder.L",
+    "UpperArm.L",
+    "LowerArm.L",
+    "Wrist.L",
+    "Index1.L",
+    "Index2.L",
+    "Index3.L",
+    "Index4.L",
+    "Middle1.L",
+    "Middle2.L",
+    "Middle3.L",
+    "Middle4.L",
+    "Ring1.L",
+    "Ring2.L",
+    "Ring3.L",
+    "Ring4.L",
+    "Pinky1.L",
+    "Pinky2.L",
+    "Pinky3.L",
+    "Pinky4.L",
+    "Thumb1.L",
+    "Thumb2.L",
+    "Thumb3.L",
+    "Shoulder.R",
+    "UpperArm.R",
+    "LowerArm.R",
+    "Wrist.R",
+    "Index1.R",
+    "Index2.R",
+    "Index3.R",
+    "Index4.R",
+    "Middle1.R",
+    "Middle2.R",
+    "Middle3.R",
+    "Middle4.R",
+    "Ring1.R",
+    "Ring2.R",
+    "Ring3.R",
+    "Ring4.R",
+    "Pinky1.R",
+    "Pinky2.R",
+    "Pinky3.R",
+    "Pinky4.R",
+    "Thumb1.R",
+    "Thumb2.R",
+    "Thumb3.R",
+    "UpperLeg.L",
+    "LowerLeg.L",
+    "UpperLeg.R",
+    "LowerLeg.R",
+    "Foot.L",
+    "PT.L",
+    "Foot.R",
+    "PT.R"
+   ]
+  },
+  {
+   "path": "meshes/crowd/crowd_w_punk.glb",
+   "kind": "model",
+   "what": "Crowd person: Ultimate Modular Women 'Punk' on the shared 62-joint rig",
+   "source_url": "https://quaternius.com/packs/ultimatemodularwomen.html | https://quaternius.itch.io/universal-animation-library | https://quaternius.itch.io/universal-animation-library-2 | https://kaylousberg.itch.io/kaykit-character-animations",
+   "download_url": "https://drive.usercontent.google.com/download?id=1ITb_iFiroAsmjQI38z_p6nNXinwliVLA&export=download&confirm=t | https://quaternius.itch.io/universal-animation-library/file/17958403 (itch.io free download, signed CDN link) | https://quaternius.itch.io/universal-animation-library-2/file/17958478 (itch.io free download, signed CDN link) | https://kaylousberg.itch.io/kaykit-character-animations/file/15799903 (itch.io free download, signed CDN link)",
+   "author": "Quaternius | Kay Lousberg (www.kaylousberg.com)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "License.txt in the Drive folder linked from the page | itch.io 'Asset license' field (CC0) and License.txt in the zip | itch.io page text ('... commercial projects, CC0') and License.txt in the zip",
+   "sha256": "568b2c89e712b26037d85069be604c5f35652dd1951fa9b2aa32e34840488701",
+   "bytes": 1220596,
+   "changes": "Joint rest TRS set to the bind pose; own clips Idle, Idle_Neutral, Walk, Wave, Interact copied and Idle_Gun_Pointing renamed Point (scale keys dropped); Talk, Dance, Sit_Idle, Sit_Talk (UAL1), Yes, No, Fold_Arms, Phone (UAL2) and Cheer (KayKit Rig_Medium_Simulation 'Cheering') retargeted by world-space rotation deltas (keys reduced); GLB.",
+   "notes": "No clap clip. Point is a gun-grip point. Bounds are the bind (T-)pose.",
+   "triangles": 5956,
+   "bounds_m": {
+    "min": [
+     -0.825,
+     0.002,
+     -0.124
+    ],
+    "max": [
+     0.825,
+     1.96,
+     0.259
+    ],
+    "size": [
+     1.649,
+     1.958,
+     0.383
+    ]
+   },
+   "joints": 62,
+   "clips": [
+    {
+     "name": "Idle",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Idle_Neutral",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Walk",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Wave",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Interact",
+     "duration_s": 1.583
+    },
+    {
+     "name": "Point",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Dance",
+     "duration_s": 1.0
+    },
+    {
+     "name": "Sit_Idle",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Sit_Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Yes",
+     "duration_s": 2.5
+    },
+    {
+     "name": "No",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Fold_Arms",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Phone",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Cheer",
+     "duration_s": 1.667
+    }
+   ],
+   "materials": [
+    "Skin",
+    "Black",
+    "Pink",
+    "Hair_Brown",
+    "Brown",
+    "Grey"
+   ],
+   "embedded_images": 0,
+   "joint_names": [
+    "Root",
+    "Body",
+    "Hips",
+    "Abdomen",
+    "Torso",
+    "Chest",
+    "Neck",
+    "Head",
+    "Shoulder.L",
+    "UpperArm.L",
+    "LowerArm.L",
+    "Wrist.L",
+    "Index1.L",
+    "Index2.L",
+    "Index3.L",
+    "Index4.L",
+    "Middle1.L",
+    "Middle2.L",
+    "Middle3.L",
+    "Middle4.L",
+    "Ring1.L",
+    "Ring2.L",
+    "Ring3.L",
+    "Ring4.L",
+    "Pinky1.L",
+    "Pinky2.L",
+    "Pinky3.L",
+    "Pinky4.L",
+    "Thumb1.L",
+    "Thumb2.L",
+    "Thumb3.L",
+    "Shoulder.R",
+    "UpperArm.R",
+    "LowerArm.R",
+    "Wrist.R",
+    "Index1.R",
+    "Index2.R",
+    "Index3.R",
+    "Index4.R",
+    "Middle1.R",
+    "Middle2.R",
+    "Middle3.R",
+    "Middle4.R",
+    "Ring1.R",
+    "Ring2.R",
+    "Ring3.R",
+    "Ring4.R",
+    "Pinky1.R",
+    "Pinky2.R",
+    "Pinky3.R",
+    "Pinky4.R",
+    "Thumb1.R",
+    "Thumb2.R",
+    "Thumb3.R",
+    "UpperLeg.L",
+    "LowerLeg.L",
+    "UpperLeg.R",
+    "LowerLeg.R",
+    "Foot.L",
+    "PT.L",
+    "Foot.R",
+    "PT.R"
+   ]
+  },
+  {
+   "path": "meshes/crowd/crowd_w_suit.glb",
+   "kind": "model",
+   "what": "Crowd person: Ultimate Modular Women 'Suit' on the shared 62-joint rig",
+   "source_url": "https://quaternius.com/packs/ultimatemodularwomen.html | https://quaternius.itch.io/universal-animation-library | https://quaternius.itch.io/universal-animation-library-2 | https://kaylousberg.itch.io/kaykit-character-animations",
+   "download_url": "https://drive.usercontent.google.com/download?id=1GjWtofxjmPku25cXJxHrzLLeUbXw7A_s&export=download&confirm=t | https://quaternius.itch.io/universal-animation-library/file/17958403 (itch.io free download, signed CDN link) | https://quaternius.itch.io/universal-animation-library-2/file/17958478 (itch.io free download, signed CDN link) | https://kaylousberg.itch.io/kaykit-character-animations/file/15799903 (itch.io free download, signed CDN link)",
+   "author": "Quaternius | Kay Lousberg (www.kaylousberg.com)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "License.txt in the Drive folder linked from the page | itch.io 'Asset license' field (CC0) and License.txt in the zip | itch.io page text ('... commercial projects, CC0') and License.txt in the zip",
+   "sha256": "dc6cb4f35bc410494060f0c549b93c74168e6b34951ba656342d6583e24dec50",
+   "bytes": 1280312,
+   "changes": "Joint rest TRS set to the bind pose; own clips Idle, Idle_Neutral, Walk, Wave, Interact copied and Idle_Gun_Pointing renamed Point (scale keys dropped); Talk, Dance, Sit_Idle, Sit_Talk (UAL1), Yes, No, Fold_Arms, Phone (UAL2) and Cheer (KayKit Rig_Medium_Simulation 'Cheering') retargeted by world-space rotation deltas (keys reduced); GLB.",
+   "notes": "No clap clip. Point is a gun-grip point. Bounds are the bind (T-)pose.",
+   "triangles": 6482,
+   "bounds_m": {
+    "min": [
+     -0.825,
+     -0.002,
+     -0.1
+    ],
+    "max": [
+     0.825,
+     1.843,
+     0.271
+    ],
+    "size": [
+     1.649,
+     1.845,
+     0.371
+    ]
+   },
+   "joints": 62,
+   "clips": [
+    {
+     "name": "Idle",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Idle_Neutral",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Walk",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Wave",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Interact",
+     "duration_s": 1.583
+    },
+    {
+     "name": "Point",
+     "duration_s": 2.083
+    },
+    {
+     "name": "Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Dance",
+     "duration_s": 1.0
+    },
+    {
+     "name": "Sit_Idle",
+     "duration_s": 1.667
+    },
+    {
+     "name": "Sit_Talk",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Yes",
+     "duration_s": 2.5
+    },
+    {
+     "name": "No",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Fold_Arms",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Phone",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Cheer",
+     "duration_s": 1.667
+    }
+   ],
+   "materials": [
+    "Black",
+    "Skin",
+    "Hair_Brown",
+    "Brown",
+    "Hair_Blond",
+    "White"
+   ],
+   "embedded_images": 0,
+   "joint_names": [
+    "Root",
+    "Body",
+    "Hips",
+    "Abdomen",
+    "Torso",
+    "Chest",
+    "Neck",
+    "Head",
+    "Shoulder.L",
+    "UpperArm.L",
+    "LowerArm.L",
+    "Wrist.L",
+    "Index1.L",
+    "Index2.L",
+    "Index3.L",
+    "Index4.L",
+    "Middle1.L",
+    "Middle2.L",
+    "Middle3.L",
+    "Middle4.L",
+    "Ring1.L",
+    "Ring2.L",
+    "Ring3.L",
+    "Ring4.L",
+    "Pinky1.L",
+    "Pinky2.L",
+    "Pinky3.L",
+    "Pinky4.L",
+    "Thumb1.L",
+    "Thumb2.L",
+    "Thumb3.L",
+    "Shoulder.R",
+    "UpperArm.R",
+    "LowerArm.R",
+    "Wrist.R",
+    "Index1.R",
+    "Index2.R",
+    "Index3.R",
+    "Index4.R",
+    "Middle1.R",
+    "Middle2.R",
+    "Middle3.R",
+    "Middle4.R",
+    "Ring1.R",
+    "Ring2.R",
+    "Ring3.R",
+    "Ring4.R",
+    "Pinky1.R",
+    "Pinky2.R",
+    "Pinky3.R",
+    "Pinky4.R",
+    "Thumb1.R",
+    "Thumb2.R",
+    "Thumb3.R",
+    "UpperLeg.L",
+    "LowerLeg.L",
+    "UpperLeg.R",
+    "LowerLeg.R",
+    "Foot.L",
+    "PT.L",
+    "Foot.R",
+    "PT.R"
+   ]
+  },
+  {
+   "path": "meshes/props/bar_stool.glb",
+   "kind": "model",
+   "what": "bar stool, seat 0.75 m",
+   "source_url": "https://kenney.nl/assets/furniture-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/furniture-kit/440e0608a4-1677580847/kenney_furniture-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "e338faffc42957df8336aa09f59ba1054fd5a6fe15957b212159930f920f5311",
+   "bytes": 19976,
+   "changes": "Source Models/GLTF format/stoolBar.glb; uniform scale x1.7241 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 176,
+   "bounds_m": {
+    "min": [
+     0.0,
+     0.0,
+     -0.396
+    ],
+    "max": [
+     0.458,
+     0.75,
+     0.0
+    ],
+    "size": [
+     0.458,
+     0.75,
+     0.396
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "wood",
+    "carpet"
+   ],
+   "embedded_images": 0
+  },
+  {
+   "path": "meshes/props/bar_table.glb",
+   "kind": "model",
+   "what": "small side table used as a bar table",
+   "source_url": "https://kenney.nl/assets/furniture-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/furniture-kit/440e0608a4-1677580847/kenney_furniture-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "c291a458f176c5b0d86253a2847396ea6199364fd0cfe43e3233084aa616f43a",
+   "bytes": 14692,
+   "changes": "Source Models/GLTF format/sideTable.glb; uniform scale x1.9531 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 118,
+   "bounds_m": {
+    "min": [
+     -0.02,
+     0.0,
+     -0.41
+    ],
+    "max": [
+     1.024,
+     0.751,
+     0.02
+    ],
+    "size": [
+     1.044,
+     0.751,
+     0.43
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "wood",
+    "_defaultMat"
+   ],
+   "embedded_images": 0
+  },
+  {
+   "path": "meshes/props/beer_bottle.glb",
+   "kind": "model",
+   "what": "bottle (beer stand-in), 0.23 m",
+   "source_url": "https://kenney.nl/assets/survival-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/survival-kit/4065a8185b-1712149243/kenney_survival-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "c9695555295f4bb03ba969eaee756e6c342215c767ea9bbe30276c2e0cb0aeb1",
+   "bytes": 21228,
+   "changes": "Source Models/GLB format/bottle.glb; uniform scale x1.4935 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 96,
+   "bounds_m": {
+    "min": [
+     -0.039,
+     0.0,
+     -0.045
+    ],
+    "max": [
+     0.039,
+     0.23,
+     0.045
+    ],
+    "size": [
+     0.079,
+     0.23,
+     0.091
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "colormap"
+   ],
+   "embedded_images": 1
+  },
+  {
+   "path": "meshes/props/couch.glb",
+   "kind": "model",
+   "what": "long couch with chaise, 0.85 m tall",
+   "source_url": "https://kenney.nl/assets/furniture-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/furniture-kit/440e0608a4-1677580847/kenney_furniture-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "5c222b97cfd199ead1bf2ee09bdb1ce8a2b40c156c99da18c68083068f5206b0",
+   "bytes": 22468,
+   "changes": "Source Models/GLTF format/loungeSofaLong.glb; uniform scale x1.8478 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 186,
+   "bounds_m": {
+    "min": [
+     0.0,
+     0.0,
+     -0.758
+    ],
+    "max": [
+     1.811,
+     0.85,
+     0.758
+    ],
+    "size": [
+     1.811,
+     0.85,
+     1.515
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "carpet",
+    "wood"
+   ],
+   "embedded_images": 0
+  },
+  {
+   "path": "meshes/props/deck_chair.glb",
+   "kind": "model",
+   "what": "armchair (second deck chair)",
+   "source_url": "https://kenney.nl/assets/furniture-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/furniture-kit/440e0608a4-1677580847/kenney_furniture-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "2c1e5a883c772b5d60138edb5d0ef12fc256ac3f16a96438582175f35a78e982",
+   "bytes": 16232,
+   "changes": "Source Models/GLTF format/loungeChair.glb; uniform scale x1.7391 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 128,
+   "bounds_m": {
+    "min": [
+     0.0,
+     0.0,
+     -0.713
+    ],
+    "max": [
+     0.852,
+     0.8,
+     0.0
+    ],
+    "size": [
+     0.852,
+     0.8,
+     0.713
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "carpet",
+    "wood"
+   ],
+   "embedded_images": 0
+  },
+  {
+   "path": "meshes/props/deck_chair_plastic.glb",
+   "kind": "model",
+   "what": "white plastic monobloc chair (realistic scan-style model)",
+   "source_url": "https://polyhaven.com/a/plastic_monobloc_chair_01",
+   "download_url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/plastic_monobloc_chair_01/plastic_monobloc_chair_01_1k.gltf (+ .bin and 1k jpg textures listed by https://api.polyhaven.com/files/plastic_monobloc_chair_01)",
+   "author": "Kuutti Siitonen (Poly Haven)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://polyhaven.com/license (site-wide: all assets CC0)",
+   "sha256": "c6b72e0ce30612f3d25a41b4bee9efec38ad0a122f68710c952722d27d4d6eb4",
+   "bytes": 1158516,
+   "changes": "1k glTF; textures (diffuse, normal, ARM) re-saved as PNG at 512 px and embedded; GLB.",
+   "notes": "",
+   "triangles": 3356,
+   "bounds_m": {
+    "min": [
+     -0.321,
+     -0.0,
+     -0.336
+    ],
+    "max": [
+     0.321,
+     0.88,
+     0.292
+    ],
+    "size": [
+     0.642,
+     0.88,
+     0.628
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "plastic_monobloc_chair_01"
+   ],
+   "embedded_images": 3
+  },
+  {
+   "path": "meshes/props/deck_lounger.glb",
+   "kind": "model",
+   "what": "reclining lounge chair (deck chair stand-in)",
+   "source_url": "https://kenney.nl/assets/furniture-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/furniture-kit/440e0608a4-1677580847/kenney_furniture-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "386d2f180c3625091c10cb88beb8911f85730cfa050b4260846e4c4fca07ef18",
+   "bytes": 33348,
+   "changes": "Source Models/GLTF format/loungeChairRelax.glb; uniform scale x1.4286 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 188,
+   "bounds_m": {
+    "min": [
+     0.0,
+     0.0,
+     -0.964
+    ],
+    "max": [
+     0.7,
+     0.9,
+     0.0
+    ],
+    "size": [
+     0.7,
+     0.9,
+     0.964
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "metal",
+    "carpet",
+    "wood"
+   ],
+   "embedded_images": 0
+  },
+  {
+   "path": "meshes/props/floor_lamp.glb",
+   "kind": "model",
+   "what": "floor lamp, 1.6 m tall",
+   "source_url": "https://kenney.nl/assets/furniture-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/furniture-kit/440e0608a4-1677580847/kenney_furniture-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "e4ff03ff142729db90a513680622db7467deca3f8a8348fabb73cf89bfe7040c",
+   "bytes": 10804,
+   "changes": "Source Models/GLTF format/lampRoundFloor.glb; uniform scale x1.8605 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 76,
+   "bounds_m": {
+    "min": [
+     -0.03,
+     0.0,
+     -0.275
+    ],
+    "max": [
+     0.253,
+     1.6,
+     0.052
+    ],
+    "size": [
+     0.283,
+     1.6,
+     0.327
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "metal",
+    "lamp"
+   ],
+   "embedded_images": 0
+  },
+  {
+   "path": "meshes/props/fridge.glb",
+   "kind": "model",
+   "what": "double-door fridge, 1.8 m tall",
+   "source_url": "https://kenney.nl/assets/furniture-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/furniture-kit/440e0608a4-1677580847/kenney_furniture-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "151e54b6b4f6ad0d16325be3e773b2c64f622482d64bd0fcccf070dfcc74459d",
+   "bytes": 45360,
+   "changes": "Source Models/GLTF format/kitchenFridgeLarge.glb; uniform scale x1.9565 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 436,
+   "bounds_m": {
+    "min": [
+     0.0,
+     -0.0,
+     -0.669
+    ],
+    "max": [
+     1.017,
+     1.8,
+     0.124
+    ],
+    "size": [
+     1.017,
+     1.8,
+     0.793
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "metalLight",
+    "metalMedium"
+   ],
+   "embedded_images": 0
+  },
+  {
+   "path": "meshes/props/kitchen_bench.glb",
+   "kind": "model",
+   "what": "kitchen bench/bar unit, 0.92 m tall",
+   "source_url": "https://kenney.nl/assets/furniture-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/furniture-kit/440e0608a4-1677580847/kenney_furniture-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "21cf23156a3a52f60e084efdb6ac67f0b3ee0f47d6411d9c4acbd92dc8af2232",
+   "bytes": 12396,
+   "changes": "Source Models/GLTF format/kitchenBar.glb; uniform scale x2.1905 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 76,
+   "bounds_m": {
+    "min": [
+     0.0,
+     0.0,
+     -0.46
+    ],
+    "max": [
+     0.942,
+     0.92,
+     0.0
+    ],
+    "size": [
+     0.942,
+     0.92,
+     0.46
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "wood",
+    "metal",
+    "woodDark"
+   ],
+   "embedded_images": 0
+  },
+  {
+   "path": "meshes/props/kitchen_cabinet.glb",
+   "kind": "model",
+   "what": "kitchen base cabinet with bench top",
+   "source_url": "https://kenney.nl/assets/furniture-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/furniture-kit/440e0608a4-1677580847/kenney_furniture-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "c6ba77e86c317456c6c0ec13953d317a7fe2acdb06f8cbaef7aa5e548ec7dc97",
+   "bytes": 19012,
+   "changes": "Source Models/GLTF format/kitchenCabinet.glb; uniform scale x2.0 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 114,
+   "bounds_m": {
+    "min": [
+     0.0,
+     0.0,
+     -0.9
+    ],
+    "max": [
+     0.86,
+     0.9,
+     0.0
+    ],
+    "size": [
+     0.86,
+     0.9,
+     0.9
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "metal",
+    "wood",
+    "woodDark"
+   ],
+   "embedded_images": 0
+  },
+  {
+   "path": "meshes/props/sofa_two_seat.glb",
+   "kind": "model",
+   "what": "two-seat sofa, 0.85 m tall",
+   "source_url": "https://kenney.nl/assets/furniture-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/furniture-kit/440e0608a4-1677580847/kenney_furniture-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "48034cf52b1e923ed3144884ab1f38be1f7c58d3fe7b77f8858e18b1a3f79b1c",
+   "bytes": 16232,
+   "changes": "Source Models/GLTF format/loungeSofa.glb; uniform scale x1.8478 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 128,
+   "bounds_m": {
+    "min": [
+     0.0,
+     0.0,
+     -0.758
+    ],
+    "max": [
+     1.811,
+     0.85,
+     0.0
+    ],
+    "size": [
+     1.811,
+     0.85,
+     0.758
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "carpet",
+    "wood"
+   ],
+   "embedded_images": 0
+  },
+  {
+   "path": "meshes/props/speaker.glb",
+   "kind": "model",
+   "what": "floor-standing party speaker, 1.0 m",
+   "source_url": "https://kenney.nl/assets/furniture-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/furniture-kit/440e0608a4-1677580847/kenney_furniture-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "df4fafa3ddf22de2465b29598170dfb089e5c075da2f44be247291237b9037e8",
+   "bytes": 27276,
+   "changes": "Source Models/GLTF format/speaker.glb; uniform scale x1.5723 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 228,
+   "bounds_m": {
+    "min": [
+     -0.0,
+     0.0,
+     -0.233
+    ],
+    "max": [
+     0.233,
+     1.001,
+     -0.0
+    ],
+    "size": [
+     0.233,
+     1.001,
+     0.233
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "wood",
+    "metalMedium"
+   ],
+   "embedded_images": 0
+  },
+  {
+   "path": "meshes/props/speaker_small.glb",
+   "kind": "model",
+   "what": "small speaker",
+   "source_url": "https://kenney.nl/assets/furniture-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/furniture-kit/440e0608a4-1677580847/kenney_furniture-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "545db34fd93efee404e386084e40695f810c6f2f3723275f00aeede9ceefe882",
+   "bytes": 26316,
+   "changes": "Source Models/GLTF format/speakerSmall.glb; uniform scale x1.5101 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 220,
+   "bounds_m": {
+    "min": [
+     0.0,
+     0.0,
+     -0.201
+    ],
+    "max": [
+     0.223,
+     0.45,
+     0.0
+    ],
+    "size": [
+     0.223,
+     0.45,
+     0.201
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "wood",
+    "metalMedium"
+   ],
+   "embedded_images": 0
+  },
+  {
+   "path": "meshes/props/string_lights.glb",
+   "kind": "model",
+   "what": "string of coloured bulbs, one 2 m span",
+   "source_url": "https://kenney.nl/assets/holiday-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/holiday-kit/3976a6496a-1733923970/kenney_holiday-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "eb7d10af0ebf841c4605491fae8c6bc5ad9915d955f800bfa3d980a6d63ddd2a",
+   "bytes": 98568,
+   "changes": "Source Models/GLB format/lights-colored.glb; uniform scale x1.9802 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 760,
+   "bounds_m": {
+    "min": [
+     -1.0,
+     0.0,
+     -0.063
+    ],
+    "max": [
+     1.0,
+     0.626,
+     0.063
+    ],
+    "size": [
+     1.999,
+     0.626,
+     0.126
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "colormap"
+   ],
+   "embedded_images": 1
+  },
+  {
+   "path": "meshes/site/concrete_barrier.glb",
+   "kind": "model",
+   "what": "concrete jersey barrier",
+   "source_url": "https://kenney.nl/assets/retro-urban-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/retro-urban-kit/8314d4db22-1738147509/kenney_retro-urban-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "70dc569d406cac865c99ff6458f4286bb0da5a4b8a05b8d994eb80c4d989a252",
+   "bytes": 11584,
+   "changes": "Source Models/GLB format/detail-barrier-strong-type-a.glb; uniform scale x2.4096 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 28,
+   "bounds_m": {
+    "min": [
+     -0.8,
+     0.0,
+     -0.3
+    ],
+    "max": [
+     0.8,
+     0.8,
+     0.3
+    ],
+    "size": [
+     1.6,
+     0.8,
+     0.6
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "concrete"
+   ],
+   "embedded_images": 1
+  },
+  {
+   "path": "meshes/site/drum.glb",
+   "kind": "model",
+   "what": "steel drum",
+   "source_url": "https://kenney.nl/assets/survival-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/survival-kit/4065a8185b-1712149243/kenney_survival-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "80e02d836038e07ba9ec521ee077bc818752fcd0c9c34dc4a0c70108951a3b8c",
+   "bytes": 45016,
+   "changes": "Source Models/GLB format/barrel.glb; uniform scale x2.6163 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 412,
+   "bounds_m": {
+    "min": [
+     -0.309,
+     0.0,
+     -0.309
+    ],
+    "max": [
+     0.309,
+     0.9,
+     0.309
+    ],
+    "size": [
+     0.619,
+     0.9,
+     0.619
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "colormap"
+   ],
+   "embedded_images": 1
+  },
+  {
+   "path": "meshes/site/pallet.glb",
+   "kind": "model",
+   "what": "wooden pallet 1.2 m",
+   "source_url": "https://kenney.nl/assets/retro-urban-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/retro-urban-kit/8314d4db22-1738147509/kenney_retro-urban-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "5be01623eee9d3de2bc7e6426ff13d1137ebc3278832362a5a40f8115ee955d4",
+   "bytes": 17500,
+   "changes": "Source Models/GLB format/pallet.glb; uniform scale x1.2 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 84,
+   "bounds_m": {
+    "min": [
+     -0.6,
+     0.0,
+     -0.6
+    ],
+    "max": [
+     0.6,
+     0.18,
+     0.6
+    ],
+    "size": [
+     1.2,
+     0.18,
+     1.2
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "planks"
+   ],
+   "embedded_images": 1
+  },
+  {
+   "path": "meshes/site/pallet_small.glb",
+   "kind": "model",
+   "what": "half pallet",
+   "source_url": "https://kenney.nl/assets/retro-urban-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/retro-urban-kit/8314d4db22-1738147509/kenney_retro-urban-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "615c1d49390de2b4a5f84c091a1d2fc9857a0e87e305c49e1bc0130554b2f955",
+   "bytes": 15136,
+   "changes": "Source Models/GLB format/pallet-small.glb; uniform scale x1.6 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 60,
+   "bounds_m": {
+    "min": [
+     -0.4,
+     0.0,
+     -0.46
+    ],
+    "max": [
+     0.4,
+     0.24,
+     0.46
+    ],
+    "size": [
+     0.8,
+     0.24,
+     0.92
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "planks"
+   ],
+   "embedded_images": 1
+  },
+  {
+   "path": "meshes/site/road_barrier.glb",
+   "kind": "model",
+   "what": "striped construction barrier",
+   "source_url": "https://kenney.nl/assets/city-kit-roads",
+   "download_url": "https://kenney.nl/media/pages/assets/city-kit-roads/74288c9459-1791628607/kenney_city-kit-roads.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "a3d50c9f0e5c88a0d4a43385d75e74d38638df2dc18c76f2bed026b04a0f7fcb",
+   "bytes": 11920,
+   "changes": "Source Models/GLB format/construction-barrier.glb; uniform scale x7.6923 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 60,
+   "bounds_m": {
+    "min": [
+     -0.521,
+     0.0,
+     -0.865
+    ],
+    "max": [
+     0.521,
+     1.0,
+     0.865
+    ],
+    "size": [
+     1.042,
+     1.0,
+     1.731
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "colormap"
+   ],
+   "embedded_images": 1
+  },
+  {
+   "path": "meshes/site/safety_barrier.glb",
+   "kind": "model",
+   "what": "metal safety barrier with sign panel",
+   "source_url": "https://kenney.nl/assets/retro-urban-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/retro-urban-kit/8314d4db22-1738147509/kenney_retro-urban-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "ddcb65ece35c6a70e454a7e17786e21fc98c5b698455137d53b79c340b382137",
+   "bytes": 21344,
+   "changes": "Source Models/GLB format/detail-barrier-type-a.glb; uniform scale x2.5 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 44,
+   "bounds_m": {
+    "min": [
+     -0.541,
+     0.0,
+     -0.167
+    ],
+    "max": [
+     0.541,
+     1.0,
+     0.167
+    ],
+    "size": [
+     1.083,
+     1.0,
+     0.335
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "metal",
+    "signs"
+   ],
+   "embedded_images": 2
+  },
+  {
+   "path": "meshes/site/scaffold_bay.glb",
+   "kind": "model",
+   "what": "scaffold bay with braces, 2 m cube",
+   "source_url": "https://kenney.nl/assets/retro-urban-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/retro-urban-kit/8314d4db22-1738147509/kenney_retro-urban-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "76171e8fff3d72e50bfafee543c80941603b073ccbd675aeb7bcf00e003d3312",
+   "bytes": 32556,
+   "changes": "Source Models/GLB format/scaffolding-structure.glb; uniform scale x2.0 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 124,
+   "bounds_m": {
+    "min": [
+     -1.0,
+     0.0,
+     -1.0
+    ],
+    "max": [
+     1.0,
+     2.0,
+     1.0
+    ],
+    "size": [
+     2.0,
+     2.0,
+     2.0
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "metal",
+    "bars"
+   ],
+   "embedded_images": 2
+  },
+  {
+   "path": "meshes/site/scaffold_deck.glb",
+   "kind": "model",
+   "what": "scaffold deck board, 2 m",
+   "source_url": "https://kenney.nl/assets/retro-urban-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/retro-urban-kit/8314d4db22-1738147509/kenney_retro-urban-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "0405ff91b245a7c63e528a44f7f2c486f90ad0ff2f2b8436a4cad1b86cd0c9be",
+   "bytes": 20976,
+   "changes": "Source Models/GLB format/scaffolding-floor.glb; uniform scale x2.0 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 38,
+   "bounds_m": {
+    "min": [
+     -1.0,
+     0.0,
+     -1.0
+    ],
+    "max": [
+     1.0,
+     0.14,
+     1.0
+    ],
+    "size": [
+     2.0,
+     0.14,
+     2.0
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "metal",
+    "bars"
+   ],
+   "embedded_images": 2
+  },
+  {
+   "path": "meshes/site/scaffold_poles.glb",
+   "kind": "model",
+   "what": "scaffold poles, 2 m",
+   "source_url": "https://kenney.nl/assets/retro-urban-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/retro-urban-kit/8314d4db22-1738147509/kenney_retro-urban-kit.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "95a618a795066903fd262a4805d3c50e0909a90fb6ff37d5249711b292ca71b4",
+   "bytes": 14756,
+   "changes": "Source Models/GLB format/scaffolding-poles.glb; uniform scale x2.0 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 48,
+   "bounds_m": {
+    "min": [
+     -1.0,
+     0.0,
+     -1.0
+    ],
+    "max": [
+     1.0,
+     2.0,
+     1.0
+    ],
+    "size": [
+     2.0,
+     2.0,
+     2.0
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "metal"
+   ],
+   "embedded_images": 1
+  },
+  {
+   "path": "meshes/site/site_fence.glb",
+   "kind": "model",
+   "what": "temporary site fence panel, 2.4 m",
+   "source_url": "https://kenney.nl/assets/city-kit-roads",
+   "download_url": "https://kenney.nl/media/pages/assets/city-kit-roads/74288c9459-1791628607/kenney_city-kit-roads.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "b67cb9cb0625cbfd1b65a19b813fe854d87507475aafa4220e0ef08f9e68514d",
+   "bytes": 19736,
+   "changes": "Source Models/GLB format/construction-fence.glb; uniform scale x6.4 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 136,
+   "bounds_m": {
+    "min": [
+     -0.24,
+     0.0,
+     -1.2
+    ],
+    "max": [
+     0.24,
+     1.144,
+     1.2
+    ],
+    "size": [
+     0.48,
+     1.144,
+     2.4
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "colormap"
+   ],
+   "embedded_images": 1
+  },
+  {
+   "path": "meshes/site/traffic_cone.glb",
+   "kind": "model",
+   "what": "traffic cone, 0.7 m",
+   "source_url": "https://kenney.nl/assets/city-kit-roads",
+   "download_url": "https://kenney.nl/media/pages/assets/city-kit-roads/74288c9459-1791628607/kenney_city-kit-roads.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "78a7adc64c9daa89595af071ff66a8edf1007e6f3b58c3ea2e6ecf2fc9f53c1e",
+   "bytes": 11940,
+   "changes": "Source Models/GLB format/construction-cone.glb; uniform scale x7.4468 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 66,
+   "bounds_m": {
+    "min": [
+     -0.279,
+     0.0,
+     -0.279
+    ],
+    "max": [
+     0.279,
+     0.698,
+     0.279
+    ],
+    "size": [
+     0.559,
+     0.698,
+     0.559
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "colormap"
+   ],
+   "embedded_images": 1
+  },
+  {
+   "path": "meshes/site/warning_light_post.glb",
+   "kind": "model",
+   "what": "warning beacon post",
+   "source_url": "https://kenney.nl/assets/factory-kit",
+   "download_url": "https://kenney.nl/media/pages/assets/factory-kit/edaac9d4f6-1777639602/kenney_factory-kit_3.0.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "60616b01400ef79a0fe0f88592ed101e36a951871d1a2dc929e649f637d18fb1",
+   "bytes": 23416,
+   "changes": "Source Models/GLB format/warning-traffic.glb; uniform scale x1.0316 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 176,
+   "bounds_m": {
+    "min": [
+     -0.206,
+     0.0,
+     -0.206
+    ],
+    "max": [
+     0.206,
+     1.6,
+     0.206
+    ],
+    "size": [
+     0.413,
+     1.6,
+     0.413
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "colormap"
+   ],
+   "embedded_images": 1
+  },
+  {
+   "path": "meshes/site/work_light.glb",
+   "kind": "model",
+   "what": "construction light on a post (work light stand-in)",
+   "source_url": "https://kenney.nl/assets/city-kit-roads",
+   "download_url": "https://kenney.nl/media/pages/assets/city-kit-roads/74288c9459-1791628607/kenney_city-kit-roads.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "c0f6e8016b96fa15d14e4c5ffd7b0851f6e353fb8ed0e730402c0ee548ec04aa",
+   "bytes": 20196,
+   "changes": "Source Models/GLB format/construction-light.glb; uniform scale x7.6923 baked into the vertices so units are metres; texture atlas embedded; re-written as GLB.",
+   "notes": "Kenney low-poly, flat-coloured style.",
+   "triangles": 144,
+   "bounds_m": {
+    "min": [
+     -0.288,
+     0.0,
+     -0.288
+    ],
+    "max": [
+     0.288,
+     1.798,
+     0.288
+    ],
+    "size": [
+     0.577,
+     1.798,
+     0.577
+    ]
+   },
+   "joints": 0,
+   "clips": [],
+   "materials": [
+    "colormap"
+   ],
+   "embedded_images": 1
+  },
+  {
+   "path": "meshes/troy/troy_standin.glb",
+   "kind": "model",
+   "what": "Troy stand-in: rigged man (Superhero_Male body, buzzed hair) with 30 clips",
+   "source_url": "https://quaternius.itch.io/universal-base-characters | https://quaternius.itch.io/universal-animation-library | https://quaternius.itch.io/universal-animation-library-2",
+   "download_url": "https://quaternius.itch.io/universal-base-characters/file/15861669 (itch.io free download, signed CDN link) | https://quaternius.itch.io/universal-animation-library/file/17958403 (itch.io free download, signed CDN link) | https://quaternius.itch.io/universal-animation-library-2/file/17958478 (itch.io free download, signed CDN link)",
+   "author": "Quaternius",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "itch.io 'Asset license' field (CC0) and License_Standard.txt in the zip | itch.io 'Asset license' field (CC0) and License.txt in the zip | itch.io page text ('... commercial projects, CC0') and License.txt in the zip",
+   "sha256": "df411d5c5e36d951ebfdf44a0eb0344f135f8a05960e1c7f1953d9211ac6d566",
+   "bytes": 6698840,
+   "changes": "UBC Superhero_Male_FullBody (Godot-UE glTF) + Hair_Buzzed attached to its skeleton; 17 UAL1 + 13 UAL2 clips copied (same 65-joint rig; only root and pelvis translation kept, pelvis offset x1.0353 for the body's hip height; scale keys dropped); 2 missing normal-map file names repointed to the files the pack ships; textures re-saved as PNG <=1024 px; GLB. Bounds are the bind (T-)pose.",
+   "notes": "Underwear-only base body: hi-vis singlet, shorts and boots are not modelled. No ladder or hang clips exist in the free tiers.",
+   "triangles": 15148,
+   "bounds_m": {
+    "min": [
+     -0.929,
+     -0.01,
+     -0.163
+    ],
+    "max": [
+     0.929,
+     1.814,
+     0.128
+    ],
+    "size": [
+     1.859,
+     1.823,
+     0.291
+    ]
+   },
+   "joints": 65,
+   "clips": [
+    {
+     "name": "Idle_Loop",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Walk_Loop",
+     "duration_s": 1.333
+    },
+    {
+     "name": "Jog_Fwd_Loop",
+     "duration_s": 0.933
+    },
+    {
+     "name": "Sprint_Loop",
+     "duration_s": 0.667
+    },
+    {
+     "name": "Jump_Start",
+     "duration_s": 1.333
+    },
+    {
+     "name": "Jump_Loop",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Jump_Land",
+     "duration_s": 1.267
+    },
+    {
+     "name": "Crouch_Idle_Loop",
+     "duration_s": 2.933
+    },
+    {
+     "name": "Crouch_Fwd_Loop",
+     "duration_s": 2
+    },
+    {
+     "name": "Swim_Idle_Loop",
+     "duration_s": 3.333
+    },
+    {
+     "name": "Swim_Fwd_Loop",
+     "duration_s": 1.333
+    },
+    {
+     "name": "Roll",
+     "duration_s": 1.467
+    },
+    {
+     "name": "Death01",
+     "duration_s": 2.4
+    },
+    {
+     "name": "Hit_Chest",
+     "duration_s": 0.333
+    },
+    {
+     "name": "Interact",
+     "duration_s": 2
+    },
+    {
+     "name": "Push_Loop",
+     "duration_s": 2.667
+    },
+    {
+     "name": "Idle_Talking_Loop",
+     "duration_s": 2.933
+    },
+    {
+     "name": "ClimbUp_1m",
+     "duration_s": 0.667
+    },
+    {
+     "name": "Slide_Start",
+     "duration_s": 0.833
+    },
+    {
+     "name": "Slide_Loop",
+     "duration_s": 2
+    },
+    {
+     "name": "Slide_Exit",
+     "duration_s": 0.5
+    },
+    {
+     "name": "NinjaJump_Start",
+     "duration_s": 0.967
+    },
+    {
+     "name": "NinjaJump_Idle_Loop",
+     "duration_s": 2
+    },
+    {
+     "name": "NinjaJump_Land",
+     "duration_s": 1.267
+    },
+    {
+     "name": "Hit_Knockback",
+     "duration_s": 0.833
+    },
+    {
+     "name": "LayToIdle",
+     "duration_s": 1.533
+    },
+    {
+     "name": "Idle_Rail_Loop",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Idle_Rail_Call",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Yes",
+     "duration_s": 2.5
+    },
+    {
+     "name": "Idle_FoldArms_Loop",
+     "duration_s": 2.5
+    }
+   ],
+   "materials": [
+    "MI_Superhero_Male",
+    "MI_Eyes",
+    "MI_Hair_1",
+    "MI_Hair_1"
+   ],
+   "embedded_images": 7,
+   "joint_names": [
+    "root",
+    "pelvis",
+    "spine_01",
+    "spine_02",
+    "spine_03",
+    "neck_01",
+    "Head",
+    "clavicle_l",
+    "upperarm_l",
+    "lowerarm_l",
+    "hand_l",
+    "index_01_l",
+    "index_02_l",
+    "index_03_l",
+    "index_04_leaf_l",
+    "middle_01_l",
+    "middle_02_l",
+    "middle_03_l",
+    "middle_04_leaf_l",
+    "pinky_01_l",
+    "pinky_02_l",
+    "pinky_03_l",
+    "pinky_04_leaf_l",
+    "ring_01_l",
+    "ring_02_l",
+    "ring_03_l",
+    "ring_04_leaf_l",
+    "thumb_01_l",
+    "thumb_02_l",
+    "thumb_03_l",
+    "thumb_04_leaf_l",
+    "clavicle_r",
+    "upperarm_r",
+    "lowerarm_r",
+    "hand_r",
+    "index_01_r",
+    "index_02_r",
+    "index_03_r",
+    "index_04_leaf_r",
+    "middle_01_r",
+    "middle_02_r",
+    "middle_03_r",
+    "middle_04_leaf_r",
+    "pinky_01_r",
+    "pinky_02_r",
+    "pinky_03_r",
+    "pinky_04_leaf_r",
+    "ring_01_r",
+    "ring_02_r",
+    "ring_03_r",
+    "ring_04_leaf_r",
+    "thumb_01_r",
+    "thumb_02_r",
+    "thumb_03_r",
+    "thumb_04_leaf_r",
+    "thigh_l",
+    "calf_l",
+    "foot_l",
+    "ball_l",
+    "ball_leaf_l",
+    "thigh_r",
+    "calf_r",
+    "foot_r",
+    "ball_r",
+    "ball_leaf_r"
+   ]
+  },
+  {
+   "path": "sounds/crane/chain_rattle_01.wav",
+   "kind": "sound",
+   "what": "chain rattle 01",
+   "source_url": "https://opengameart.org/content/chain-winch-sounds",
+   "download_url": "https://opengameart.org/sites/default/files/winch.zip",
+   "author": "bart",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "d837627349ae11ba2b9fbb0bffe5260bb0d74c9586acb0282418cd0aa0a1313d",
+   "bytes": 80306,
+   "changes": "From winch - Region #1.wav: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 8.4 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.91,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -16.4,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/crane/chain_rattle_02.wav",
+   "kind": "sound",
+   "what": "chain rattle 02",
+   "source_url": "https://opengameart.org/content/chain-winch-sounds",
+   "download_url": "https://opengameart.org/sites/default/files/winch.zip",
+   "author": "bart",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "3d213e2a8d3075d4bb6efd8061b31bb88b909c4703866aacb7ef667392460150",
+   "bytes": 115340,
+   "changes": "From winch - Marker #5.wav: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 9.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 1.307,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -16.8,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/crane/hoist_motor_loop.wav",
+   "kind": "sound",
+   "what": "hoist motor loop",
+   "source_url": "https://opengameart.org/content/generator-loop",
+   "download_url": "https://opengameart.org/sites/default/files/loop_generator_1.mp3",
+   "author": "YCbCr",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "8270418a57e1fa41c4464ffe6e35dd0581807758bf1e3ad1f57a46e465961951",
+   "bytes": 444222,
+   "changes": "From loop_generator_1.mp3: mono; trim decoder padding; 0.4 s tail-to-head crossfade; normalise -16 LUFS; DC removal + 25 Hz high-pass (circular). WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "A generator/motor loop used as the hoist motor.",
+   "duration_s": 5.036,
+   "channels": 1,
+   "loop": true,
+   "lufs_integrated": -16.0,
+   "peak_dbfs": -3.5,
+   "loop_seam_ratio": 0.01
+  },
+  {
+   "path": "sounds/crane/hoist_start_clunk.wav",
+   "kind": "sound",
+   "what": "hoist start clunk",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "a36afb9e33128b7558fd8ed89f833ba74f529a6819f7c798c2d86740807acecc",
+   "bytes": 14576,
+   "changes": "From impactMetal_heavy_000.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.165,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -25.5,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/crane/hoist_stop_clunk.wav",
+   "kind": "sound",
+   "what": "hoist stop clunk",
+   "source_url": "https://opengameart.org/content/100-cc0-metal-and-wood-sfx",
+   "download_url": "https://opengameart.org/sites/default/files/100-CC0-wood-metal-SFX.zip",
+   "author": "rubberduck",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "4185357eef6cbe93abe2081c0692d3a7a3ce6604f4211e8dd78011e060a46661",
+   "bytes": 35852,
+   "changes": "From metal_slam_01.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.406,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -20.2,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/crane/metal_clank_01.wav",
+   "kind": "sound",
+   "what": "metal clank 01",
+   "source_url": "https://opengameart.org/content/100-cc0-metal-and-wood-sfx",
+   "download_url": "https://opengameart.org/sites/default/files/100-CC0-wood-metal-SFX.zip",
+   "author": "rubberduck",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "3c3aa92b52faa771c2e0870f5da4c1e527a65b74cd45a6de468e6516ba55c7a7",
+   "bytes": 16236,
+   "changes": "From metal_hit_01.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.184,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -19.8,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/crane/metal_clank_02.wav",
+   "kind": "sound",
+   "what": "metal clank 02",
+   "source_url": "https://opengameart.org/content/100-cc0-metal-and-wood-sfx",
+   "download_url": "https://opengameart.org/sites/default/files/100-CC0-wood-metal-SFX.zip",
+   "author": "rubberduck",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "bde212d0fc1057c1abd1eefea23c1b97dcf10fa0975c9fdd0527cbf21e784e9c",
+   "bytes": 29012,
+   "changes": "From metal_hit_03.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.328,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -15.7,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/crane/metal_clank_03.wav",
+   "kind": "sound",
+   "what": "metal clank 03",
+   "source_url": "https://opengameart.org/content/100-cc0-metal-and-wood-sfx",
+   "download_url": "https://opengameart.org/sites/default/files/100-CC0-wood-metal-SFX.zip",
+   "author": "rubberduck",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "680922d0d9cec3adcf932ff39165e00a310209c8c1c994c0ec6047866725a640",
+   "bytes": 131538,
+   "changes": "From metal_falling_01.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 5.7 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 1.491,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -13.8,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/crowd/applause.wav",
+   "kind": "sound",
+   "what": "applause",
+   "source_url": "https://opengameart.org/content/applause-in-a-large-hall-or-church",
+   "download_url": "https://opengameart.org/sites/default/files/applause-clapping-church-crowd-immersive.wav",
+   "author": "eXpl0it3r",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "80510b441dbe6161e2aa2880bc2c6d55bc13453daf41ebd0a326dad9c18444cf",
+   "bytes": 983084,
+   "changes": "From applause-clapping-church-crowd-immersive.wav: mono downmix; resample 44.1k; excerpt 28.00-39.15 s; trim silence; fade in 0.60 / out 0.00 s; normalise toward -12 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 9.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "Applause in a large hall (reverberant); the natural tail is kept.",
+   "duration_s": 11.146,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -17.1,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/crowd/call_ten_announcer.wav",
+   "kind": "sound",
+   "what": "call ten announcer",
+   "source_url": "https://kenney.nl/assets/voiceover-pack-fighter",
+   "download_url": "https://kenney.nl/media/pages/assets/voiceover-pack-fighter/6ceb77c6f1-1677589837/kenney_voiceover-pack-fighter.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "2e86060dca34cb5c7ae7a32b8b92f68e12ab64e93730f68dc686052e3a6d30f5",
+   "bytes": 78552,
+   "changes": "From 10.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 3.8 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "One announcer voice saying 'ten', not a crowd.",
+   "duration_s": 0.89,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -12.1,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/crowd/call_ten_female.wav",
+   "kind": "sound",
+   "what": "call ten female",
+   "source_url": "https://kenney.nl/assets/voiceover-pack",
+   "download_url": "https://kenney.nl/media/pages/assets/voiceover-pack/3f7f168698-1677589897/kenney_voiceover-pack.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "d74dc0f5d6609582470444336b9e627777dccf1af169d3826fd88310e6cc73f0",
+   "bytes": 48208,
+   "changes": "From 10.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 5.6 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "One announcer voice saying 'ten', not a crowd.",
+   "duration_s": 0.546,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -13.1,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/crowd/call_ten_male.wav",
+   "kind": "sound",
+   "what": "call ten male",
+   "source_url": "https://kenney.nl/assets/voiceover-pack",
+   "download_url": "https://kenney.nl/media/pages/assets/voiceover-pack/3f7f168698-1677589897/kenney_voiceover-pack.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "da36855bb22565aa83f5bce60b8b5ef1dafe5e890de75e8a335ff56d61229a46",
+   "bytes": 58856,
+   "changes": "From 10.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 3.1 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "One announcer voice saying 'ten', not a crowd.",
+   "duration_s": 0.667,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -11.9,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/crowd/crowd_shout_01.wav",
+   "kind": "sound",
+   "what": "crowd shout 01",
+   "source_url": "https://opengameart.org/content/crowd-shoutingspeaking-ambience",
+   "download_url": "https://opengameart.org/sites/default/files/crowd_shouting_0.ogg",
+   "author": "StarNinjas",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "541b374e3d3053f702481ae8088e6adde1fd42a388df1c4e265d21172c00ae36",
+   "bytes": 308744,
+   "changes": "From crowd_shouting_0.ogg: mono downmix; resample 44.1k; excerpt 4.00-7.50 s; trim silence; fade in 0.30 / out 0.80 s; normalise toward -11 LUFS; DC removal + 25 Hz high-pass. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "WEAK stand-in for a cheer: a few people shouting, edited to sound like a protest crowd.",
+   "duration_s": 3.5,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -11.0,
+   "peak_dbfs": -1.7
+  },
+  {
+   "path": "sounds/crowd/crowd_ten_layered.wav",
+   "kind": "sound",
+   "what": "crowd ten layered",
+   "source_url": "https://kenney.nl/assets/voiceover-pack | https://kenney.nl/assets/voiceover-pack-fighter",
+   "download_url": "https://kenney.nl/media/pages/assets/voiceover-pack/3f7f168698-1677589897/kenney_voiceover-pack.zip | https://kenney.nl/media/pages/assets/voiceover-pack-fighter/6ceb77c6f1-1677589837/kenney_voiceover-pack-fighter.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "8e1a22bc57c79af8b70000712c06aa263b43694b7dc2870f04487209bcd3a8b8",
+   "bytes": 79016,
+   "changes": "From 10.ogg: each 'ten' at 0.94/1.0/1.06 speed (pitch shift), random 0-60 ms offsets and gains, summed; trim; normalise -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 5.7 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "DERIVED: 9 copies of 3 announcer voices. Not a recorded crowd.",
+   "duration_s": 0.895,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -12.6,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/crowd/party_murmur_loop.wav",
+   "kind": "sound",
+   "what": "party murmur loop",
+   "source_url": "https://opengameart.org/content/crowd-shoutingspeaking-ambience",
+   "download_url": "https://opengameart.org/sites/default/files/crowd_shouting_0.ogg",
+   "author": "StarNinjas",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "37c77b96b207753a0c4e01a14ffd8b8be2de60a64e1a9af134a3f00817022b9f",
+   "bytes": 2116844,
+   "changes": "From crowd_shouting_0.ogg: excerpt 8-22 s; band-pass 150 Hz-1.2 kHz (distant, muffled); 2 s equal-power crossfade -> 12 s loop; normalise -16 LUFS; DC removal + 25 Hz high-pass (circular). WAV 16-bit PCM 44.1 kHz stereo.",
+   "notes": "WEAK, DERIVED: muffled shouting crowd as a party murmur stand-in; play low under music.",
+   "duration_s": 12.0,
+   "channels": 2,
+   "loop": true,
+   "lufs_integrated": -16.0,
+   "peak_dbfs": -8.2,
+   "loop_seam_ratio": 1.92
+  },
+  {
+   "path": "sounds/steps/body_thud_01.wav",
+   "kind": "sound",
+   "what": "body thud 01",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "01b662c5398c013738fa690e7a1aec1b2da3bd88e9ca13d1e094e950a7d317e7",
+   "bytes": 46508,
+   "changes": "From impactSoft_heavy_000.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.527,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -18.2,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/body_thud_02.wav",
+   "kind": "sound",
+   "what": "body thud 02",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "a4cd671a105e0da6dc65cad879ab4345300c9e9090cfbc7cf84323ef38523812",
+   "bytes": 50242,
+   "changes": "From impactSoft_heavy_001.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.569,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -18.0,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/ladder_rung_01.wav",
+   "kind": "sound",
+   "what": "ladder rung 01",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "db4413315a1c3aad6abd2c8c035c34fc65a6c3d48a394435a106ea0aa02921db",
+   "bytes": 23680,
+   "changes": "From impactMetal_light_000.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "Light metal impact used as a hand grabbing a rung.",
+   "duration_s": 0.268,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -16.8,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/ladder_rung_02.wav",
+   "kind": "sound",
+   "what": "ladder rung 02",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "111b0c22857a8a901a66582c83942fcad3c76968fd39b42d6c1f41adb71b651c",
+   "bytes": 22000,
+   "changes": "From impactMetal_light_001.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "Light metal impact used as a hand grabbing a rung.",
+   "duration_s": 0.249,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -18.1,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/ladder_rung_03.wav",
+   "kind": "sound",
+   "what": "ladder rung 03",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "c5a3b0a824ec6c2d6a0f7374fd84ae22ae9093824f75bdf07c3005eeb9748686",
+   "bytes": 18162,
+   "changes": "From impactMetal_light_002.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "Light metal impact used as a hand grabbing a rung.",
+   "duration_s": 0.205,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -18.5,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/ladder_rung_04.wav",
+   "kind": "sound",
+   "what": "ladder rung 04",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "e5abd329cc504e981e273e2ad17bd3a3e2a370c9fa86ff4600893ab3ea442e42",
+   "bytes": 32290,
+   "changes": "From impactMetal_light_003.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 5.7 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "Light metal impact used as a hand grabbing a rung.",
+   "duration_s": 0.366,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -17.0,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/step_concrete_01.wav",
+   "kind": "sound",
+   "what": "step concrete 01",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "d71d81e00aaf82a6558c455a8db83dbe1c523b2869f630212eb827775799c33c",
+   "bytes": 9130,
+   "changes": "From footstep_concrete_000.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.103,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -28.0,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/step_concrete_02.wav",
+   "kind": "sound",
+   "what": "step concrete 02",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "fb88717b2c5ef8259f2cb890fbfa2717fbea4800db52c3a167cce286080eb6f0",
+   "bytes": 9282,
+   "changes": "From footstep_concrete_001.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.105,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -29.3,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/step_concrete_03.wav",
+   "kind": "sound",
+   "what": "step concrete 03",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "a57b96a2e54b0084a31895687bb8b9b361dc04762bcc6e6662457324cb36f778",
+   "bytes": 9736,
+   "changes": "From footstep_concrete_002.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.11,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -29.4,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/step_concrete_04.wav",
+   "kind": "sound",
+   "what": "step concrete 04",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "da05307e63b32234655cc5642403773f4069d882ce9dc164326dd60e1bcd0837",
+   "bytes": 9534,
+   "changes": "From footstep_concrete_003.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.108,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -28.6,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/step_concrete_05.wav",
+   "kind": "sound",
+   "what": "step concrete 05",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "21be90cf5b2d9ddd49700f84b790251e44d269a4da74840bbb9af0cbac62ebc4",
+   "bytes": 9874,
+   "changes": "From footstep_concrete_004.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.111,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -27.8,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/step_steel_01.wav",
+   "kind": "sound",
+   "what": "step steel 01",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "3e063edfc0128135d2eb43a01d83593ccbd7f5564a3689261b5d134465e155ad",
+   "bytes": 44108,
+   "changes": "From impactPlate_light_000.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "Kenney impact on a metal plate, used as a boot on steel.",
+   "duration_s": 0.5,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -23.5,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/step_steel_02.wav",
+   "kind": "sound",
+   "what": "step steel 02",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "6f3c117c3d046fcae80876a054143a34dcb3f8495fb528191c9cb17a557d9566",
+   "bytes": 53298,
+   "changes": "From impactPlate_light_001.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "Kenney impact on a metal plate, used as a boot on steel.",
+   "duration_s": 0.604,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -23.2,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/step_steel_03.wav",
+   "kind": "sound",
+   "what": "step steel 03",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "3799b246d6d47b20c426d563b4951046eeb52a30c289bc71b53189ec44c9b1a3",
+   "bytes": 39482,
+   "changes": "From impactPlate_light_002.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "Kenney impact on a metal plate, used as a boot on steel.",
+   "duration_s": 0.447,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -23.4,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/step_steel_04.wav",
+   "kind": "sound",
+   "what": "step steel 04",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "6ed7f4fdfea85c98a3db6db4223d44672336da0b39caa50546884d314652914d",
+   "bytes": 43286,
+   "changes": "From impactPlate_light_003.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "Kenney impact on a metal plate, used as a boot on steel.",
+   "duration_s": 0.49,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -22.4,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/steps/step_steel_05.wav",
+   "kind": "sound",
+   "what": "step steel 05",
+   "source_url": "https://kenney.nl/assets/impact-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/impact-sounds/87b4ddecda-1677589768/kenney_impact-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "f6dff3768c5185e6af312407cf0c3a14c0d84c60c5188ffdac63100d640c0e08",
+   "bytes": 50668,
+   "changes": "From impactPlate_light_004.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "Kenney impact on a metal plate, used as a boot on steel.",
+   "duration_s": 0.574,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -22.6,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/ui/ui_back.wav",
+   "kind": "sound",
+   "what": "ui back",
+   "source_url": "https://kenney.nl/assets/interface-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/interface-sounds/fa43c1dd4d-1677589452/kenney_interface-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "5a08286f273c4a0a3ce1eb3bfac241cd39505ab4f2b97434d30c00a0e3c46527",
+   "bytes": 5422,
+   "changes": "From back_001.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.061,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -27.3,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/ui/ui_click.wav",
+   "kind": "sound",
+   "what": "ui click",
+   "source_url": "https://kenney.nl/assets/interface-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/interface-sounds/fa43c1dd4d-1677589452/kenney_interface-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "8c9bdc436dec62c9feebc9d2f9bed73839895f2f735918d5cac1399d9354a1ad",
+   "bytes": 5252,
+   "changes": "From click_001.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.059,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -31.2,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/ui/ui_confirm.wav",
+   "kind": "sound",
+   "what": "ui confirm",
+   "source_url": "https://kenney.nl/assets/interface-sounds",
+   "download_url": "https://kenney.nl/media/pages/assets/interface-sounds/fa43c1dd4d-1677589452/kenney_interface-sounds.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "208d9fe4cfd136feb438a835e675256ae6d4649ffd35c5026c5d857cd0b28a81",
+   "bytes": 25608,
+   "changes": "From confirmation_001.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 4.5 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.29,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -12.2,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/ui/ui_whoosh.wav",
+   "kind": "sound",
+   "what": "ui whoosh",
+   "source_url": "https://opengameart.org/content/wind-whoosh-loop",
+   "download_url": "https://opengameart.org/sites/default/files/wind%20woosh%20loop.ogg",
+   "author": "SketchMan3",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "e73dc329307723eb6fdead273135ba408c9c0d4e20bd858a10b70c4a5328cef9",
+   "bytes": 61784,
+   "changes": "From wind_woosh_loop.ogg: mono; excerpt 1.0-1.7 s; low-pass 2.5 kHz; swell envelope; normalise -12 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 3.5 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "DERIVED: a soft whoosh cut from the wind woosh loop.",
+   "duration_s": 0.7,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -12.9,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/water/splash_big_01.wav",
+   "kind": "sound",
+   "what": "splash big 01",
+   "source_url": "https://opengameart.org/content/40-cc0-water-splash-slime-sfx",
+   "download_url": "https://opengameart.org/sites/default/files/water-splash-slime-sfx.zip",
+   "author": "rubberduck",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "1e6ebc16d18425e6a956ef5b296aea3edf606e863e15968774bd3eb676f8fa50",
+   "bytes": 79614,
+   "changes": "From splash_04.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 9.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.902,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -17.5,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/water/splash_big_02.wav",
+   "kind": "sound",
+   "what": "splash big 02",
+   "source_url": "https://opengameart.org/content/40-cc0-water-splash-slime-sfx",
+   "download_url": "https://opengameart.org/sites/default/files/water-splash-slime-sfx.zip",
+   "author": "rubberduck",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "d3accaef5e62d7a495d9bbc198116ff44cec51b80208994ff18653b52651aabd",
+   "bytes": 109212,
+   "changes": "From splash_07.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 9.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 1.238,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -19.2,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/water/splash_big_03.wav",
+   "kind": "sound",
+   "what": "splash big 03",
+   "source_url": "https://opengameart.org/content/40-cc0-water-splash-slime-sfx",
+   "download_url": "https://opengameart.org/sites/default/files/water-splash-slime-sfx.zip",
+   "author": "rubberduck",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "be46ea2d9642eac1465fd3de59a86045b8af966d7b056495429b6ad371d0e349",
+   "bytes": 50322,
+   "changes": "From splash_08.ogg: mono downmix; resample 44.1k; trim silence; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 0.57,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -16.1,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/wind/gust_01.wav",
+   "kind": "sound",
+   "what": "gust 01",
+   "source_url": "https://opengameart.org/content/short-wind-sound",
+   "download_url": "https://opengameart.org/sites/default/files/short%20wind%20sound.wav",
+   "author": "remaxim",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "2612a2005fe2d1d8d03da273bddd75b34e410bb48e53806d6e519e9c4a73b545",
+   "bytes": 211178,
+   "changes": "From short_wind_sound.wav: mono downmix; resample 44.1k; trim silence; fade in 0.00 / out 0.30 s; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 4.5 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 2.394,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -12.3,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/wind/gust_02.wav",
+   "kind": "sound",
+   "what": "gust 02",
+   "source_url": "https://opengameart.org/content/mild-wind-background-noise",
+   "download_url": "https://opengameart.org/sites/default/files/wind%20background%20noise%202.wav",
+   "author": "Bashar3A",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "6494d84612e351cec3b582343fbbaf8b684c85b42fa0eb2aedfe53b707f79aaa",
+   "bytes": 335202,
+   "changes": "From wind_background_noise_2.wav: mono downmix; resample 44.1k; excerpt 0.80-4.60 s; trim silence; fade in 0.60 / out 1.20 s; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 9.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 3.8,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -18.7,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/wind/gust_03.wav",
+   "kind": "sound",
+   "what": "gust 03",
+   "source_url": "https://opengameart.org/content/mild-wind-background-noise",
+   "download_url": "https://opengameart.org/sites/default/files/wind%20background%20noise%202.wav",
+   "author": "Bashar3A",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "5de9d4cbde318011316848cd478593d93c0ab955d1084fedc9664a88c6483ca5",
+   "bytes": 396944,
+   "changes": "From wind_background_noise_2.wav: mono downmix; resample 44.1k; excerpt 36.00-40.50 s; trim silence; fade in 0.80 / out 1.50 s; normalise toward -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 9.0 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "",
+   "duration_s": 4.5,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -15.9,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/wind/whistle_rise.wav",
+   "kind": "sound",
+   "what": "whistle rise",
+   "source_url": "https://opengameart.org/content/wind-whoosh-loop",
+   "download_url": "https://opengameart.org/sites/default/files/wind%20woosh%20loop.ogg",
+   "author": "SketchMan3",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "e7cbcda5c8279fdab3c7e0623373aed279a383cca4f305142b1667b248cf0592",
+   "bytes": 282284,
+   "changes": "From wind_woosh_loop.ogg: mono, tiled to 3.2 s; STFT band-pass sweeping 550 Hz -> 2.4 kHz (plus 2nd harmonic band); swell envelope; normalise -11 LUFS; DC removal + 25 Hz high-pass; peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 0.7 dB of peak reduction. WAV 16-bit PCM 44.1 kHz mono.",
+   "notes": "DERIVED: made from the CC0 woosh noise, not a recording of a whistle.",
+   "duration_s": 3.2,
+   "channels": 1,
+   "loop": false,
+   "lufs_integrated": -14.1,
+   "peak_dbfs": -1.0
+  },
+  {
+   "path": "sounds/wind/wind_light_loop.wav",
+   "kind": "sound",
+   "what": "wind light loop",
+   "source_url": "https://opengameart.org/content/wind-whoosh-loop",
+   "download_url": "https://opengameart.org/sites/default/files/wind%20woosh%20loop.ogg",
+   "author": "SketchMan3",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "055938acd23dba1ba14445b05b712b2884b1f5c8fe20323c0dd5d2eff5423bd3",
+   "bytes": 1314068,
+   "changes": "From wind_woosh_loop.ogg: source is already a loop: circular FFT resample as if at 0.8x speed (lower, softer, 7.45 s); circular low-pass 1 kHz; normalise -16 LUFS; DC removal + 25 Hz high-pass (circular). WAV 16-bit PCM 44.1 kHz stereo.",
+   "notes": "DERIVED from the moderate loop: slowed and darker. Short loop; play at low volume.",
+   "duration_s": 7.449,
+   "channels": 2,
+   "loop": true,
+   "lufs_integrated": -16.0,
+   "peak_dbfs": -5.2,
+   "loop_seam_ratio": 0.02
+  },
+  {
+   "path": "sounds/wind/wind_moderate_loop.wav",
+   "kind": "sound",
+   "what": "wind moderate loop",
+   "source_url": "https://opengameart.org/content/wind-whoosh-loop",
+   "download_url": "https://opengameart.org/sites/default/files/wind%20woosh%20loop.ogg",
+   "author": "SketchMan3",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "33a2eedda7a4e552ddef7425dece52fa59857eb1c0347f0ac098427af95478bd",
+   "bytes": 1051264,
+   "changes": "From wind_woosh_loop.ogg: source is already a loop: circular FFT resample 48k->44.1k (keeps the seam); normalise -16 LUFS; DC removal + 25 Hz high-pass (circular). WAV 16-bit PCM 44.1 kHz stereo.",
+   "notes": "Steady wind; only 5.96 s long, so the repeat may be audible.",
+   "duration_s": 5.959,
+   "channels": 2,
+   "loop": true,
+   "lufs_integrated": -16.0,
+   "peak_dbfs": -5.2,
+   "loop_seam_ratio": 0.23
+  },
+  {
+   "path": "sounds/wind/wind_strong_loop.wav",
+   "kind": "sound",
+   "what": "wind strong loop",
+   "source_url": "https://opengameart.org/content/mild-wind-background-noise",
+   "download_url": "https://opengameart.org/sites/default/files/wind%20background%20noise%202.wav",
+   "author": "Bashar3A",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "OpenGameArt page licence field (CC0 is the only licence listed)",
+   "sha256": "c10fc19d26e2de664bbd9596790d3097be46ab0a0c1ae674cd141ce1175d72ab",
+   "bytes": 2822444,
+   "changes": "From wind_background_noise_2.wav: excerpt 26.0-44.5 s (the strong end); 2.5 s equal-power tail-to-head crossfade -> 16 s loop; normalise -16 LUFS; DC removal + 25 Hz high-pass (circular); peak limiter (ffmpeg alimiter, -1 dBFS ceiling): 6.6 dB of peak reduction. WAV 16-bit PCM 44.1 kHz stereo.",
+   "notes": "Strong gusty wind with low rumble.",
+   "duration_s": 16.0,
+   "channels": 2,
+   "loop": true,
+   "lufs_integrated": -16.9,
+   "peak_dbfs": -1.0,
+   "loop_seam_ratio": 1.35
+  },
+  {
+   "path": "textures/asphalt/asphalt_basecolor.png",
+   "kind": "texture",
+   "what": "asphalt basecolor map, tileable",
+   "source_url": "https://ambientcg.com/a/Road012A",
+   "download_url": "https://ambientcg.com/get?file=Road012A_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "ed6792b6fe799b012415beba4d16f810cbea8c360b9a859bef66837ddd682d98",
+   "bytes": 308702,
+   "changes": "From Road012A_1K-PNG_Color.png; 8-bit, 512x512 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    512,
+    512
+   ],
+   "material": "asphalt"
+  },
+  {
+   "path": "textures/asphalt/asphalt_normal.png",
+   "kind": "texture",
+   "what": "asphalt normal map, tileable",
+   "source_url": "https://ambientcg.com/a/Road012A",
+   "download_url": "https://ambientcg.com/get?file=Road012A_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "c5f6c8385913e582560bf9c1721d868c9206ee9abb06a87a898a07ad938bce5e",
+   "bytes": 445584,
+   "changes": "From Road012A_1K-PNG_NormalGL.png; 8-bit, 512x512 PNG (optimised); normal is OpenGL (+Y) convention.",
+   "notes": "",
+   "pixels": [
+    512,
+    512
+   ],
+   "material": "asphalt"
+  },
+  {
+   "path": "textures/asphalt/asphalt_roughness.png",
+   "kind": "texture",
+   "what": "asphalt roughness map, tileable",
+   "source_url": "https://ambientcg.com/a/Road012A",
+   "download_url": "https://ambientcg.com/get?file=Road012A_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "6d4e1b1af817e962ebb1638ac06f3664317ad57de065ed73f4b0ab0182bd3f02",
+   "bytes": 154941,
+   "changes": "From Road012A_1K-PNG_Roughness.png; 8-bit, 512x512 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    512,
+    512
+   ],
+   "material": "asphalt"
+  },
+  {
+   "path": "textures/concrete_clean/concrete_clean_basecolor.png",
+   "kind": "texture",
+   "what": "concrete_clean basecolor map, tileable",
+   "source_url": "https://ambientcg.com/a/Concrete024",
+   "download_url": "https://ambientcg.com/get?file=Concrete024_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "1739c8b6025e472eaf0acfe0c1c247bcff5cd6f1f2fcb50dae38e052427e631f",
+   "bytes": 1558569,
+   "changes": "From Concrete024_1K-PNG_Color.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "concrete_clean"
+  },
+  {
+   "path": "textures/concrete_clean/concrete_clean_normal.png",
+   "kind": "texture",
+   "what": "concrete_clean normal map, tileable",
+   "source_url": "https://ambientcg.com/a/Concrete024",
+   "download_url": "https://ambientcg.com/get?file=Concrete024_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "a9541de7414666ac88db51314c0231455887d81a09d83c018c33b52fc746321c",
+   "bytes": 2235848,
+   "changes": "From Concrete024_1K-PNG_NormalGL.png; 8-bit, 1024x1024 PNG (optimised); normal is OpenGL (+Y) convention.",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "concrete_clean"
+  },
+  {
+   "path": "textures/concrete_clean/concrete_clean_roughness.png",
+   "kind": "texture",
+   "what": "concrete_clean roughness map, tileable",
+   "source_url": "https://ambientcg.com/a/Concrete024",
+   "download_url": "https://ambientcg.com/get?file=Concrete024_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "4651843eae5f807140610167b718060b00ceff08af0504313a0cac78761a7314",
+   "bytes": 409460,
+   "changes": "From Concrete024_1K-PNG_Roughness.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "concrete_clean"
+  },
+  {
+   "path": "textures/concrete_stained/concrete_stained_basecolor.png",
+   "kind": "texture",
+   "what": "concrete_stained basecolor map, tileable",
+   "source_url": "https://ambientcg.com/a/Concrete036",
+   "download_url": "https://ambientcg.com/get?file=Concrete036_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "4fc17900ad87c0ae2b3d9c1fd745ea89e66502bd33688541115f47ed706568ca",
+   "bytes": 1751458,
+   "changes": "From Concrete036_1K-PNG_Color.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "concrete_stained"
+  },
+  {
+   "path": "textures/concrete_stained/concrete_stained_normal.png",
+   "kind": "texture",
+   "what": "concrete_stained normal map, tileable",
+   "source_url": "https://ambientcg.com/a/Concrete036",
+   "download_url": "https://ambientcg.com/get?file=Concrete036_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "454fcf7ca90d9b8359c16c3472f95d40329e3a22b6e06da5dff93062e0e9417f",
+   "bytes": 1548655,
+   "changes": "From Concrete036_1K-PNG_NormalGL.png; 8-bit, 1024x1024 PNG (optimised); normal is OpenGL (+Y) convention.",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "concrete_stained"
+  },
+  {
+   "path": "textures/concrete_stained/concrete_stained_roughness.png",
+   "kind": "texture",
+   "what": "concrete_stained roughness map, tileable",
+   "source_url": "https://ambientcg.com/a/Concrete036",
+   "download_url": "https://ambientcg.com/get?file=Concrete036_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "64f04beb98b31dad5e66e4d966c3d0c2120fbf33280c0a96845d469eabc18c58",
+   "bytes": 543024,
+   "changes": "From Concrete036_1K-PNG_Roughness.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "concrete_stained"
+  },
+  {
+   "path": "textures/couch_fabric/couch_fabric_basecolor.png",
+   "kind": "texture",
+   "what": "couch_fabric basecolor map, tileable",
+   "source_url": "https://ambientcg.com/a/Fabric030",
+   "download_url": "https://ambientcg.com/get?file=Fabric030_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "645f8462cfeb558401c922d0b919ef7462eba1f004b152e3c04a7389e32127e5",
+   "bytes": 606766,
+   "changes": "From Fabric030_1K-PNG_Color.png; 8-bit, 512x512 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    512,
+    512
+   ],
+   "material": "couch_fabric"
+  },
+  {
+   "path": "textures/couch_fabric/couch_fabric_normal.png",
+   "kind": "texture",
+   "what": "couch_fabric normal map, tileable",
+   "source_url": "https://ambientcg.com/a/Fabric030",
+   "download_url": "https://ambientcg.com/get?file=Fabric030_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "2ba8f84ed6ab42b4341a684fb25316672f8f1f39aad3ec5f20fb076ccd338cb4",
+   "bytes": 714754,
+   "changes": "From Fabric030_1K-PNG_NormalGL.png; 8-bit, 512x512 PNG (optimised); normal is OpenGL (+Y) convention.",
+   "notes": "",
+   "pixels": [
+    512,
+    512
+   ],
+   "material": "couch_fabric"
+  },
+  {
+   "path": "textures/couch_fabric/couch_fabric_roughness.png",
+   "kind": "texture",
+   "what": "couch_fabric roughness map, tileable",
+   "source_url": "https://ambientcg.com/a/Fabric030",
+   "download_url": "https://ambientcg.com/get?file=Fabric030_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "acbccc1c7e80b1491a143b88bf832bce23dc56980c1dcd748fc87364d9febc47",
+   "bytes": 216672,
+   "changes": "From Fabric030_1K-PNG_Roughness.png; 8-bit, 512x512 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    512,
+    512
+   ],
+   "material": "couch_fabric"
+  },
+  {
+   "path": "textures/crane_paint_yellow/crane_paint_yellow_basecolor.png",
+   "kind": "texture",
+   "what": "crane_paint_yellow basecolor map, tileable",
+   "source_url": "https://ambientcg.com/a/PaintedMetal001",
+   "download_url": "https://ambientcg.com/get?file=PaintedMetal001_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "bbda03579402f50fd4977b5a503172320d6d3155bce22a7e2455cac64dce1b80",
+   "bytes": 1822459,
+   "changes": "From PaintedMetal001_1K-PNG_Color.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "crane_paint_yellow"
+  },
+  {
+   "path": "textures/crane_paint_yellow/crane_paint_yellow_metallic.png",
+   "kind": "texture",
+   "what": "crane_paint_yellow metallic map, tileable",
+   "source_url": "https://ambientcg.com/a/PaintedMetal001",
+   "download_url": "https://ambientcg.com/get?file=PaintedMetal001_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "b6d47d567a9c946047032e7d7585a5c745ce72b42086fe9333db577c6e4a14be",
+   "bytes": 330099,
+   "changes": "From PaintedMetal001_1K-PNG_Metalness.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "crane_paint_yellow"
+  },
+  {
+   "path": "textures/crane_paint_yellow/crane_paint_yellow_normal.png",
+   "kind": "texture",
+   "what": "crane_paint_yellow normal map, tileable",
+   "source_url": "https://ambientcg.com/a/PaintedMetal001",
+   "download_url": "https://ambientcg.com/get?file=PaintedMetal001_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "226cc17b95832539882e79fcae01d09589571cad7ccb74b8acfbf7a00ed78c3e",
+   "bytes": 1601679,
+   "changes": "From PaintedMetal001_1K-PNG_NormalGL.png; 8-bit, 1024x1024 PNG (optimised); normal is OpenGL (+Y) convention.",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "crane_paint_yellow"
+  },
+  {
+   "path": "textures/crane_paint_yellow/crane_paint_yellow_roughness.png",
+   "kind": "texture",
+   "what": "crane_paint_yellow roughness map, tileable",
+   "source_url": "https://ambientcg.com/a/PaintedMetal001",
+   "download_url": "https://ambientcg.com/get?file=PaintedMetal001_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "26185440c14e771cc63703721abc913584f7974f4002dc778a38fc656f06db83",
+   "bytes": 438822,
+   "changes": "From PaintedMetal001_1K-PNG_Roughness.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "crane_paint_yellow"
+  },
+  {
+   "path": "textures/deck_travertine/deck_travertine_ao.png",
+   "kind": "texture",
+   "what": "deck_travertine ao map, tileable",
+   "source_url": "https://ambientcg.com/a/Travertine009",
+   "download_url": "https://ambientcg.com/get?file=Travertine009_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "2ac515456c9c83750d47bc083b4431fca42c111c6120a905611d96407e266f80",
+   "bytes": 38431,
+   "changes": "From Travertine009_1K-PNG_AmbientOcclusion.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "deck_travertine"
+  },
+  {
+   "path": "textures/deck_travertine/deck_travertine_basecolor.png",
+   "kind": "texture",
+   "what": "deck_travertine basecolor map, tileable",
+   "source_url": "https://ambientcg.com/a/Travertine009",
+   "download_url": "https://ambientcg.com/get?file=Travertine009_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "6b1167bb44ac328718ab24ebbd21cf87b214022ee9043801e5966d34017bfb6c",
+   "bytes": 1330504,
+   "changes": "From Travertine009_1K-PNG_Color.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "deck_travertine"
+  },
+  {
+   "path": "textures/deck_travertine/deck_travertine_normal.png",
+   "kind": "texture",
+   "what": "deck_travertine normal map, tileable",
+   "source_url": "https://ambientcg.com/a/Travertine009",
+   "download_url": "https://ambientcg.com/get?file=Travertine009_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "5c2f397c19a7f6b89d421e6f73468a90463b68440ef77c2b124f1befef8995a0",
+   "bytes": 444613,
+   "changes": "From Travertine009_1K-PNG_NormalGL.png; 8-bit, 1024x1024 PNG (optimised); normal is OpenGL (+Y) convention.",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "deck_travertine"
+  },
+  {
+   "path": "textures/deck_travertine/deck_travertine_roughness.png",
+   "kind": "texture",
+   "what": "deck_travertine roughness map, tileable",
+   "source_url": "https://ambientcg.com/a/Travertine009",
+   "download_url": "https://ambientcg.com/get?file=Travertine009_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "364cd0e582ebca2b7045e612de0508ce93e0d1730c49065498dbcdcf581f4034",
+   "bytes": 291953,
+   "changes": "From Travertine009_1K-PNG_Roughness.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "deck_travertine"
+  },
+  {
+   "path": "textures/osb/osb_basecolor.png",
+   "kind": "texture",
+   "what": "osb basecolor map, tileable",
+   "source_url": "https://ambientcg.com/a/Chipboard004",
+   "download_url": "https://ambientcg.com/get?file=Chipboard004_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "11430629d0e404c29b74a90d139e4968359a53d02ceaeb6fef5a5d8181eaf2b6",
+   "bytes": 507816,
+   "changes": "From Chipboard004_1K-PNG_Color.png; 8-bit, 512x512 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    512,
+    512
+   ],
+   "material": "osb"
+  },
+  {
+   "path": "textures/osb/osb_normal.png",
+   "kind": "texture",
+   "what": "osb normal map, tileable",
+   "source_url": "https://ambientcg.com/a/Chipboard004",
+   "download_url": "https://ambientcg.com/get?file=Chipboard004_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "f37deef61c4d088c18cadd37a83c44cc2b42a241df7013ee83a04ba3f8eaccd1",
+   "bytes": 463710,
+   "changes": "From Chipboard004_1K-PNG_NormalGL.png; 8-bit, 512x512 PNG (optimised); normal is OpenGL (+Y) convention.",
+   "notes": "",
+   "pixels": [
+    512,
+    512
+   ],
+   "material": "osb"
+  },
+  {
+   "path": "textures/osb/osb_roughness.png",
+   "kind": "texture",
+   "what": "osb roughness map, tileable",
+   "source_url": "https://ambientcg.com/a/Chipboard004",
+   "download_url": "https://ambientcg.com/get?file=Chipboard004_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "14f422c2f6cbc96beed2f09abdec6fa7df652dd82ff1a04e3c725324d01f365b",
+   "bytes": 159875,
+   "changes": "From Chipboard004_1K-PNG_Roughness.png; 8-bit, 512x512 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    512,
+    512
+   ],
+   "material": "osb"
+  },
+  {
+   "path": "textures/pool_tiles/pool_tiles_basecolor.png",
+   "kind": "texture",
+   "what": "pool_tiles basecolor map, tileable",
+   "source_url": "https://ambientcg.com/a/Tiles020",
+   "download_url": "https://ambientcg.com/get?file=Tiles020_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "a3b0cf3bb6f62978c036b2b11f70a3c2a33a1d2269150d232d98c6d7cb58544e",
+   "bytes": 1080685,
+   "changes": "From Tiles020_1K-PNG_Color.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "pool_tiles"
+  },
+  {
+   "path": "textures/pool_tiles/pool_tiles_normal.png",
+   "kind": "texture",
+   "what": "pool_tiles normal map, tileable",
+   "source_url": "https://ambientcg.com/a/Tiles020",
+   "download_url": "https://ambientcg.com/get?file=Tiles020_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "9dbeeda64b1e63545b059c4cdfda5909c1cbb39ecf0c6ac1810926e00022fedc",
+   "bytes": 957251,
+   "changes": "From Tiles020_1K-PNG_NormalGL.png; 8-bit, 1024x1024 PNG (optimised); normal is OpenGL (+Y) convention.",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "pool_tiles"
+  },
+  {
+   "path": "textures/pool_tiles/pool_tiles_roughness.png",
+   "kind": "texture",
+   "what": "pool_tiles roughness map, tileable",
+   "source_url": "https://ambientcg.com/a/Tiles020",
+   "download_url": "https://ambientcg.com/get?file=Tiles020_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "bae6c38cfd13d71617e9ba7f6b1d60518f7751ee1a0083682eb1450310b936fc",
+   "bytes": 471367,
+   "changes": "From Tiles020_1K-PNG_Roughness.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "pool_tiles"
+  },
+  {
+   "path": "textures/rusty_steel/rusty_steel_ao.png",
+   "kind": "texture",
+   "what": "rusty_steel ao map, tileable",
+   "source_url": "https://ambientcg.com/a/Rust009",
+   "download_url": "https://ambientcg.com/get?file=Rust009_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "5de8682a31e43b12851a47ef560e831a5c10f32acfccbc5e34bfe264fd5ccdac",
+   "bytes": 143736,
+   "changes": "From Rust009_1K-PNG_AmbientOcclusion.png; 8-bit, 512x512 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    512,
+    512
+   ],
+   "material": "rusty_steel"
+  },
+  {
+   "path": "textures/rusty_steel/rusty_steel_basecolor.png",
+   "kind": "texture",
+   "what": "rusty_steel basecolor map, tileable",
+   "source_url": "https://ambientcg.com/a/Rust009",
+   "download_url": "https://ambientcg.com/get?file=Rust009_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "81250468706646207104687539b3f9ba89d0a2e1ccd1296b976a6c43da924d9e",
+   "bytes": 438250,
+   "changes": "From Rust009_1K-PNG_Color.png; 8-bit, 512x512 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    512,
+    512
+   ],
+   "material": "rusty_steel"
+  },
+  {
+   "path": "textures/rusty_steel/rusty_steel_normal.png",
+   "kind": "texture",
+   "what": "rusty_steel normal map, tileable",
+   "source_url": "https://ambientcg.com/a/Rust009",
+   "download_url": "https://ambientcg.com/get?file=Rust009_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "13a200c344ac7a91ecf4b813c2b03308e0bf9bfc4c9ee8c98f60d8765f0cd627",
+   "bytes": 378458,
+   "changes": "From Rust009_1K-PNG_NormalGL.png; 8-bit, 512x512 PNG (optimised); normal is OpenGL (+Y) convention.",
+   "notes": "",
+   "pixels": [
+    512,
+    512
+   ],
+   "material": "rusty_steel"
+  },
+  {
+   "path": "textures/rusty_steel/rusty_steel_roughness.png",
+   "kind": "texture",
+   "what": "rusty_steel roughness map, tileable",
+   "source_url": "https://ambientcg.com/a/Rust009",
+   "download_url": "https://ambientcg.com/get?file=Rust009_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "99a802d35d211e0ba1d66e7798ba8a8be7d189bdb984098d3621ac7b20632b07",
+   "bytes": 149727,
+   "changes": "From Rust009_1K-PNG_Roughness.png; 8-bit, 512x512 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    512,
+    512
+   ],
+   "material": "rusty_steel"
+  },
+  {
+   "path": "textures/steel_grating/steel_grating_basecolor.png",
+   "kind": "texture",
+   "what": "steel_grating basecolor map, tileable",
+   "source_url": "https://ambientcg.com/a/MetalWalkway006",
+   "download_url": "https://ambientcg.com/get?file=MetalWalkway006_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "abf1d214660f880995380d76b8ca42985ba2be5fb6fb64579aef9c0a59e58cd0",
+   "bytes": 1101451,
+   "changes": "From MetalWalkway006_1K-PNG_Color.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "steel_grating"
+  },
+  {
+   "path": "textures/steel_grating/steel_grating_metallic.png",
+   "kind": "texture",
+   "what": "steel_grating metallic map, tileable",
+   "source_url": "https://ambientcg.com/a/MetalWalkway006",
+   "download_url": "https://ambientcg.com/get?file=MetalWalkway006_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "ad5cd28b1690a5da14d0bd7261731894fbcf1d8859c479288e225c664d1f7acb",
+   "bytes": 406169,
+   "changes": "From MetalWalkway006_1K-PNG_Metalness.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "steel_grating"
+  },
+  {
+   "path": "textures/steel_grating/steel_grating_normal.png",
+   "kind": "texture",
+   "what": "steel_grating normal map, tileable",
+   "source_url": "https://ambientcg.com/a/MetalWalkway006",
+   "download_url": "https://ambientcg.com/get?file=MetalWalkway006_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "fe8f585b34861ac862d75d639087d03f4911a9ce8d31495644aa8b5d7aa620cd",
+   "bytes": 759180,
+   "changes": "From MetalWalkway006_1K-PNG_NormalGL.png; 8-bit, 1024x1024 PNG (optimised); normal is OpenGL (+Y) convention.",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "steel_grating"
+  },
+  {
+   "path": "textures/steel_grating/steel_grating_opacity.png",
+   "kind": "texture",
+   "what": "steel_grating opacity map, tileable",
+   "source_url": "https://ambientcg.com/a/MetalWalkway006",
+   "download_url": "https://ambientcg.com/get?file=MetalWalkway006_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "05ef7a3676df0c9ceb7ae341625da4bfc5fb647c2a83c0ceeb5682fb543bc77d",
+   "bytes": 75992,
+   "changes": "From MetalWalkway006_1K-PNG_Opacity.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "steel_grating"
+  },
+  {
+   "path": "textures/steel_grating/steel_grating_roughness.png",
+   "kind": "texture",
+   "what": "steel_grating roughness map, tileable",
+   "source_url": "https://ambientcg.com/a/MetalWalkway006",
+   "download_url": "https://ambientcg.com/get?file=MetalWalkway006_1K-PNG.zip",
+   "author": "ambientCG (Lennart Demes)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "https://ambientcg.com/license ('CC0 1.0 Universal License'); the zip has no licence file",
+   "sha256": "a32dd32a1a3524c9453a3ae99f510d9c68d866af56d1b1b3103f774631e7e5ec",
+   "bytes": 710449,
+   "changes": "From MetalWalkway006_1K-PNG_Roughness.png; 8-bit, 1024x1024 PNG (optimised).",
+   "notes": "",
+   "pixels": [
+    1024,
+    1024
+   ],
+   "material": "steel_grating"
+  },
+  {
+   "path": "ui/icons/icon_checkpoint_flag_black.png",
+   "kind": "icon",
+   "what": "checkpoint flag, black",
+   "source_url": "https://kenney.nl/assets/game-icons-expansion",
+   "download_url": "https://kenney.nl/media/pages/assets/game-icons-expansion/afac4593af-1677661643/kenney_game-icons-expansion.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "eb02f7cc89678580775c054e813fcb4c49c32b70b0b48e6a1e7495e9becf7150",
+   "bytes": 1574,
+   "changes": "Copied PNG/Black/2x/flag.png (100x100) unchanged, renamed.",
+   "notes": ""
+  },
+  {
+   "path": "ui/icons/icon_checkpoint_flag_white.png",
+   "kind": "icon",
+   "what": "checkpoint flag, white",
+   "source_url": "https://kenney.nl/assets/game-icons-expansion",
+   "download_url": "https://kenney.nl/media/pages/assets/game-icons-expansion/afac4593af-1677661643/kenney_game-icons-expansion.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "48b198079f28e6623252e63242f5359957d18564d6b3dbca5d4e2ed1424191ed",
+   "bytes": 15515,
+   "changes": "Copied PNG/White/2x/flag.png (100x100) unchanged, renamed.",
+   "notes": ""
+  },
+  {
+   "path": "ui/icons/icon_stamina_grip_black.png",
+   "kind": "icon",
+   "what": "gripping fist (stamina / grip stand-in), black",
+   "source_url": "https://kenney.nl/assets/game-icons-expansion",
+   "download_url": "https://kenney.nl/media/pages/assets/game-icons-expansion/afac4593af-1677661643/kenney_game-icons-expansion.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "63065932b7afc32d280c0d2daa4c951bf28c0518ad6839489402764c1f7eeef5",
+   "bytes": 1766,
+   "changes": "Copied PNG/Black/2x/fightFist.png (100x100) unchanged, renamed.",
+   "notes": ""
+  },
+  {
+   "path": "ui/icons/icon_stamina_grip_white.png",
+   "kind": "icon",
+   "what": "gripping fist (stamina / grip stand-in), white",
+   "source_url": "https://kenney.nl/assets/game-icons-expansion",
+   "download_url": "https://kenney.nl/media/pages/assets/game-icons-expansion/afac4593af-1677661643/kenney_game-icons-expansion.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "b76d2349a5c2d8316c14c1d9e35c03b5d36a9fd78745d6e87f2479c9495c92ff",
+   "bytes": 15759,
+   "changes": "Copied PNG/White/2x/fightFist.png (100x100) unchanged, renamed.",
+   "notes": ""
+  },
+  {
+   "path": "ui/icons/icon_wind_strength_bars_black.png",
+   "kind": "icon",
+   "what": "three rising bars (wind-strength stand-in; no wind icon in the packs), black",
+   "source_url": "https://kenney.nl/assets/game-icons",
+   "download_url": "https://kenney.nl/media/pages/assets/game-icons/1ebf9c14af-1677661579/kenney_game-icons.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "3f9536b2920459765576b2eb7d4e539836a234e72115c3456e65f8cf1b659b45",
+   "bytes": 1289,
+   "changes": "Copied PNG/Black/2x/signal3.png (100x100) unchanged, renamed.",
+   "notes": ""
+  },
+  {
+   "path": "ui/icons/icon_wind_strength_bars_white.png",
+   "kind": "icon",
+   "what": "three rising bars (wind-strength stand-in; no wind icon in the packs), white",
+   "source_url": "https://kenney.nl/assets/game-icons",
+   "download_url": "https://kenney.nl/media/pages/assets/game-icons/1ebf9c14af-1677661579/kenney_game-icons.zip",
+   "author": "Kenney (www.kenney.nl)",
+   "licence": "CC0 1.0 Universal",
+   "licence_stated": "kenney.nl page ('License: Creative Commons CC0') and License.txt in the zip",
+   "sha256": "04305c07a1af5ee3782a96c6bbe027e6d90eb11f892ae1a4e1a3b645c7421a62",
+   "bytes": 15211,
+   "changes": "Copied PNG/White/2x/signal3.png (100x100) unchanged, renamed.",
+   "notes": ""
+  }
+ ]
+}
