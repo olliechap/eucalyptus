@@ -47,9 +47,9 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_math` | L0 | Vectors, quaternions, transforms, AABBs, `f64` world positions, PCG streams |
 | `mer_memory` | L0 | Memory tags, a bump arena, generational pools, tag budgets, a counting allocator |
 | `mer_platform` | L0 | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, a timer, dynamic libraries |
-| `mer_reflect` | L0 | RON, typed cvars, JSON Schema export, a `Value` tree with a hardened binary codec |
+| `mer_reflect` | L0 | RON, typed cvars, JSON Schema export, a `Value` tree with a hardened binary codec, field-level patches with diff and invert |
 | `mer_kernel` | L0 | Priority job pool, fixed tick clock, plugins, frame loop with phase callbacks |
-| `mer_diagnostics` | L0 | Tracing, metrics, histograms, budget monitors, checks, Tracy spans, crash notes |
+| `mer_diagnostics` | L0 | Tracing with an in-memory log capture, metrics, histograms, budget monitors, checks, Tracy spans, crash notes |
 | `mer_ecs` | L0 | Archetype ECS: entities, tables, sparse sets, schedules, events, snapshots |
 | `mer_agent_surface` | L0 (exempt) | The agent tool surface: `AgentSurface`, a registry with permission and input checks, an audit log |
 | `mer_asset_db` | L1 | UUID asset ids in `.meta` sidecars, dependencies, search, provenance with approval, validation rules that block unapproved generated content from release |
@@ -83,7 +83,8 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_engine_mcp` | L6 | The MCP server `eucalyptus-mcp`: engine, asset, session, ECS and task tools for any agent harness |
 | `mer_knowledge` | L6 | The module catalogue reader, spec excerpts and a symbol index (part of the engine MCP module) |
 | `mer_verify` | L6 | Golden bytes, a perf gate, replay comparison, a traversal cursor |
-| `mer_editor` | L6 | The studio: task board and review, World, Content, Changes, agent activity and the module map ([guide](../docs/studio.md)) |
+| `mer_editor` | L6 | The studio: task board and review, a docked World page with inspector, output log and cvars, Content, Changes, agent activity and the module map ([guide](../docs/studio.md)) |
+| `mer_editor_core` | L6 | The shell's toolkit-free core: commands, per-document undo with authors and staged agent work, the edit journal, selection, keymaps and layouts |
 | `mer_editor_world` | L6 | Snapping, placement, an outliner, prefabs, the viewport camera and light |
 | `mer_editor_graph` | L6 | One node-graph document for materials, animation, and visual scripts |
 | `mer_collab` | L6 | The version-control provider API, changelists, lock policy and enforcement, pre-submit checks, provenance trailers for agent work |
