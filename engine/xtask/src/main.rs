@@ -14,9 +14,11 @@ fn main() {
             }
         }
         Some("check-settings") => check_settings(args.next()),
+        Some("package") => package(args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
+            eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
             eprintln!("Open the studio with: cargo run -p mer_editor");
             std::process::exit(2);
         }
@@ -55,6 +57,32 @@ fn check_settings(module: Option<String>) {
     } else {
         eprintln!("{} settings problems", problems.len());
         std::process::exit(1);
+    }
+}
+
+/// Builds the packer in release and runs `mer-package package` with the given arguments, in
+/// this folder so relative paths stay as typed. `mer-package help` lists the options.
+fn package(mut args: Vec<String>) {
+    if !args
+        .iter()
+        .any(|arg| arg == "--engine" || arg.starts_with("--engine="))
+    {
+        args.push("--engine".into());
+        args.push(workspace_root().display().to_string());
+    }
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = std::process::Command::new(cargo)
+        .args(["run", "-q", "--release", "--manifest-path"])
+        .arg(workspace_root().join("Cargo.toml"))
+        .args(["-p", "mer_package", "--bin", "mer-package", "--", "package"])
+        .args(&args)
+        .status();
+    match status {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(err) => {
+            eprintln!("could not run cargo: {err}");
+            std::process::exit(1);
+        }
     }
 }
 
