@@ -2,19 +2,9 @@
 
 Status: Open
 
-Not written yet.
+These are not decided yet. Do not build them until they are.
 
-These sections are Open. Do not implement them, and do not mark them Decided:
-
-- `00-promise.md`
-- `01-scope.md`
-- `02-pillars.md`
-- `03-player.md`
-- `04-loop.md`
-- `05-mechanics.md`
-- `06-feel.md`
-- `07-look.md`
-- `08-world.md`
-- `09-fiction.md`
-- `10-technical.md`
-- `decisions.md`
+- Lachie's voiced line. It is a subtitle until a generated voice is approved.
+- Troy's final model and clips. The first build uses a CC0 stand-in figure.
+- The store page text and capsule art.
+- Music. There is none; the wind is the mix, and the night run's party is a muffled crowd bed.
