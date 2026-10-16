@@ -139,7 +139,7 @@ pub struct PlannedSetting {
     pub value: SettingValue,
     /// The value as a person reads it: `Forward 2D`.
     pub shown: String,
-    /// What the game would have without the answer: the default or the preset's value.
+    /// What the game would have without the answer: the default, or following the preset.
     pub instead: String,
     /// True when the engine reads it, so it is saved in `config/<module>.ron`. Otherwise it
     /// waits in game.ron.
@@ -747,7 +747,7 @@ fn same_value(setting: &Setting, a: &SettingValue, b: &SettingValue) -> bool {
 fn instead(setting: &Setting, preset: Tier) -> String {
     match &setting.tiers {
         Some(tiers) => format!(
-            "{} at the {} preset",
+            "following the preset: {} at {}",
             setting.display(tiers.get(preset)),
             preset.label()
         ),

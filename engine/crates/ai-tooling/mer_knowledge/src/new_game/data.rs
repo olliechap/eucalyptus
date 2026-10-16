@@ -219,7 +219,11 @@ impl NewGameData {
     /// changing 2D to 3D also moves the camera to a 3D one.
     pub fn settle(&self, given: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, Vec<String>> {
         let mut settled = BTreeMap::new();
-        for question in self.questions.iter().filter(|question| question.is_choice()) {
+        for question in self
+            .questions
+            .iter()
+            .filter(|question| question.is_choice())
+        {
             let offered = self.offered(question, &settled);
             let mut picks: Vec<String> = given
                 .get(&question.id)

@@ -395,11 +395,19 @@ fn settling_keeps_answers_that_still_fit() {
     let settled = data.settle(&given);
     assert_eq!(settled["dimension"], ["3d"], "recommended");
     assert_eq!(settled["camera"], ["first_person"], "kept");
-    assert_eq!(settled["players"], ["single"], "online cannot be picked yet");
+    assert_eq!(
+        settled["players"],
+        ["single"],
+        "online cannot be picked yet"
+    );
     assert_eq!(settled["platforms"], ["linux"]);
     given.insert("dimension".to_string(), vec!["2d".to_string()]);
     let settled = data.settle(&given);
-    assert_eq!(settled["camera"], ["fixed_scene"], "a 3D camera does not fit 2D");
+    assert_eq!(
+        settled["camera"],
+        ["fixed_scene"],
+        "a 3D camera does not fit 2D"
+    );
     given.insert("platforms".to_string(), Vec::new());
     assert_eq!(
         data.settle(&given)["platforms"],

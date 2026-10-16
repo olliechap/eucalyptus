@@ -543,7 +543,7 @@ fn overview(ui: &mut Ui, studio: &mut Studio) {
 fn new_game(ui: &mut Ui, studio: &mut Studio) {
     let p = studio.palette;
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
+    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
         let words = if studio.project.games.is_empty() {
             "No game yet. A few questions set up its modules and settings."
         } else {

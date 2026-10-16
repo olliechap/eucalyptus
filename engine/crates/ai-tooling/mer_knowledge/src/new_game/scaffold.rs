@@ -201,7 +201,7 @@ impl NewGame {
 
     fn readme(&self, plan: &Plan, manifest: &GameManifest) -> String {
         let mut out = format!(
-            "# {}\n\n`{}` is a game plugin. It loads and does nothing else yet.\n\nMade in the studio's New game flow on {}.",
+            "# {}\n\n`{}` is a game plugin. It loads and does nothing else yet.\n\nMade with the new-game questions on {}.",
             plan.name, plan.crate_name, manifest.created
         );
         if plan.description.is_empty() {
@@ -214,7 +214,11 @@ impl NewGame {
         }
         out.push_str("## Answers\n\n");
         for effect in &plan.answers {
-            out.push_str(&format!("- {}: {}\n", effect.label, effect.names.join(", ")));
+            out.push_str(&format!(
+                "- {}: {}\n",
+                effect.label,
+                effect.names.join(", ")
+            ));
         }
         out.push_str(&format!(
             "\n## Template\n\n{}: {}. Its starter code arrives with {}. Until then the game has no gameplay code.\n",

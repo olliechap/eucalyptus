@@ -140,8 +140,10 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         return;
     }
 
+    // One scroll position per step, so each step starts at its top.
+    let step = studio.new_game.step;
     egui::ScrollArea::vertical()
-        .id_salt("new-game")
+        .id_salt(("new-game", step))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let width = (ui.available_width() - 64.0).clamp(320.0, 720.0);
@@ -343,6 +345,8 @@ fn questions(ui: &mut Ui, studio: &mut Studio, steps: usize) {
             }
         });
     });
+    // Enter goes on from a step with no text field in use.
+    enter |= ui.input(|i| i.key_pressed(Key::Enter)) && ui.memory(|m| m.focused().is_none());
     if enter && blocked.is_none() {
         next = true;
     }
@@ -392,7 +396,7 @@ fn name_field(ui: &mut Ui, studio: &mut Studio, flow: &NewGame) -> (Option<Strin
     ui.add_space(8.0);
     let (line, color, why) = if state.name.trim().is_empty() {
         (
-            "The folder and crate are named after it.".to_string(),
+            "Paper Boats would make engine/games/paper-boats.".to_string(),
             p.text3,
             Some("Give the game a name first.".to_string()),
         )
@@ -699,7 +703,7 @@ fn summary(ui: &mut Ui, studio: &mut Studio) {
         let waiting: Vec<&str> = plan
             .modules
             .iter()
-            .filter(|module| !module.started || module.crate_name.is_none())
+            .filter(|module| module.crate_name.is_none())
             .map(|module| module.title.as_str())
             .collect();
         if !waiting.is_empty() {
@@ -794,20 +798,23 @@ fn summary(ui: &mut Ui, studio: &mut Studio) {
     });
 
     card(ui, "FILES", |ui| {
-        for file in &plan.files {
-            ui.horizontal(|ui| {
-                ui.set_min_height(20.0);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&file.path)
-                            .font(theme::mono(size::SMALL))
-                            .color(p.text),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(&file.what);
-            });
-        }
+        let paths: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(paths.join("\n"))
+                    .font(theme::mono(size::SMALL))
+                    .line_height(Some(19.0))
+                    .color(p.text),
+            )
+            .wrap(),
+        );
+        ui.add_space(4.0);
+        widgets::text(
+            ui,
+            "The design notes in docs/ are the same sections as docs/game/, each Status: Open.",
+            size::SMALL,
+            p.text3,
+        );
     });
 
     card(ui, "STARTER TASKS", |ui| {

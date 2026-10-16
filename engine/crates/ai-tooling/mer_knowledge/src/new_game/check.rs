@@ -151,7 +151,10 @@ fn check_questions(
             || question.title.trim().is_empty()
             || question.help.trim().is_empty()
         {
-            problems.at(&question.id, "needs a label, a title and a help line".into());
+            problems.at(
+                &question.id,
+                "needs a label, a title and a help line".into(),
+            );
         }
     }
     let named = data
