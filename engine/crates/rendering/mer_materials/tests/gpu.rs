@@ -657,3 +657,43 @@ fn instance_chains_inherit_and_are_limited() {
         Err(MaterialError::ParameterType { .. } | MaterialError::ParameterNotFinite(_))
     ));
 }
+
+#[test]
+fn the_material_pass_is_timed_where_the_adapter_writes_timestamps() {
+    let Some(device) = Device::headless().ok() else {
+        return;
+    };
+    let mut r = Renderer::new(&device, RendererDesc::default()).unwrap();
+    let runtime = MaterialRuntime::new(&device, settings()).unwrap().shared();
+    r.add_feature(Box::new(
+        MaterialFeature::new(runtime.clone()).with_timestamps(true),
+    ))
+    .unwrap();
+    let id = {
+        let mut rt = runtime.lock().unwrap();
+        rt.add_material(standard_material(MaterialDomain::Surface))
+            .unwrap();
+        rt.add_instance(
+            r.scene_mut(),
+            MaterialInstance::new("timed", STANDARD_OPAQUE),
+        )
+        .unwrap()
+    };
+    cube(&mut r, id);
+    settle(&mut r, &runtime);
+    // The pass ran last frame; this frame's prepare reads its timestamps.
+    frame(&mut r);
+    let counters = r.feature_counters(MaterialFeature::NAME);
+    let gpu_us = counters
+        .iter()
+        .find(|(k, _)| *k == "gpu_us")
+        .map(|(_, v)| *v);
+    if device.caps().timestamps_in_encoders {
+        let gpu_us = gpu_us.expect("timed");
+        // A software rasteriser's time says nothing about a budget on real hardware.
+        eprintln!("materials.gbuffer on {}: {gpu_us} us", device.info().name);
+    } else {
+        assert_eq!(gpu_us, None);
+        eprintln!("no timestamps inside encoders on this adapter");
+    }
+}
