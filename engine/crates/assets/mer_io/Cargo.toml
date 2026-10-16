@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 mer_asset_db = { workspace = true }
+mer_memory = { workspace = true }
 mer_reflect = { workspace = true }
 xxhash-rust = { workspace = true }
 thiserror = { workspace = true }
