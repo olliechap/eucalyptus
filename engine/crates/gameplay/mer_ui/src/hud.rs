@@ -1,9 +1,11 @@
-//! HUD widgets: an interaction prompt, a meter with a threshold colour, a toast that fades in
-//! and out, a subtitle line with a speaker, and a compass bar with clamped markers.
+//! HUD widgets: an interaction prompt, a meter with a threshold colour and its ring form, a
+//! toast that fades in and out, a subtitle line with a speaker, and a compass bar with clamped
+//! markers.
 //!
 //! Each is a [`Widget`] whose properties bind to signals with [`UiTree::bind`]. What they show
 //! comes from the game; none of them holds UI copy. Their look comes from the style sheet
-//! (`Prompt`, `Meter`, `Toast`, `Subtitle` and `Compass` in [`crate::DEFAULT_THEME`]).
+//! (`Prompt`, `Meter`, `RingMeter`, `Toast`, `Subtitle` and `Compass` in
+//! [`crate::DEFAULT_THEME`]).
 
 use std::any::Any;
 use std::collections::VecDeque;
@@ -112,8 +114,8 @@ impl Widget for Prompt {
         let gap = cx.style.gap * cx.scale;
         let area = cx.content;
         let control = self.control.resolve(cx.strings);
-        let line = cx.text.line_height(font);
-        let cap_text = cx.text.layout(&control, font, None, TextAlign::Start).width;
+        let line = cx.line_height(font);
+        let cap_text = cx.layout(&control, font, None, TextAlign::Start).width;
         let cap_w = (cap_text + pad * 2.0).ceil().max(line);
         let cap_h = (line + pad).min(area.h.max(line));
         let cap = Rect::new(
@@ -202,6 +204,94 @@ impl Widget for Meter {
         let color = color.with_alpha(color.a * cx.style.opacity);
         cx.list
             .rounded(fill, radius, color, 0.0, Color::TRANSPARENT);
+    }
+    fn set_prop(&mut self, name: &str, value: PropValue) -> bool {
+        match (name, value) {
+            ("value", PropValue::Float(v)) => self.value = v.clamp(0.0, 1.0),
+            ("threshold", PropValue::Float(v)) => self.threshold = v.clamp(0.0, 1.0),
+            _ => {}
+        }
+        false
+    }
+    fn role(&self) -> A11yRole {
+        A11yRole::ProgressBar
+    }
+    fn value(&self) -> Option<String> {
+        Some(format!("{:.2}", self.value))
+    }
+    any_impl!();
+}
+
+/// A meter drawn as a ring: an arc from 12 o'clock clockwise to `value` (0 to 1) of a full turn
+/// in `accent-color`, switching to `alert-color` below `threshold`, over a full ring in
+/// `border-color` as its track. The ring fits the content box; its band is `stroke-width`
+/// pixels wide (an eighth of the diameter when 0), with round ends.
+///
+/// Properties: `value` and `threshold` (float), as for [`Meter`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RingMeter {
+    pub value: f32,
+    pub threshold: f32,
+}
+
+impl RingMeter {
+    pub fn new(value: f32, threshold: f32) -> Self {
+        Self {
+            value: value.clamp(0.0, 1.0),
+            threshold: threshold.clamp(0.0, 1.0),
+        }
+    }
+
+    /// True while the value is below the threshold.
+    pub fn is_low(&self) -> bool {
+        self.value < self.threshold
+    }
+
+    /// The ring's centre, radius to the middle of its band, and band width inside `area`.
+    pub fn geometry(area: Rect, stroke_width: f32) -> ((f32, f32), f32, f32) {
+        let d = area.w.min(area.h).max(0.0);
+        let width = if stroke_width > 0.0 {
+            stroke_width.min(d * 0.5)
+        } else {
+            d / 8.0
+        };
+        (area.center(), ((d - width) * 0.5).max(0.0), width)
+    }
+}
+
+impl Widget for RingMeter {
+    fn type_name(&self) -> &'static str {
+        "RingMeter"
+    }
+    fn paint(&self, cx: &mut PaintCx) {
+        cx.background();
+        let s = cx.style;
+        let (center, radius, width) = RingMeter::geometry(cx.content, s.stroke_width * cx.scale);
+        if radius <= 0.0 || width <= 0.0 {
+            return;
+        }
+        let track = s.border_color.with_alpha(s.border_color.a * s.opacity);
+        if track.a > 0.0 {
+            cx.list.push(DrawCmd::Arc {
+                center,
+                radius,
+                width,
+                start: 0.0,
+                sweep: std::f32::consts::TAU,
+                color: track,
+            });
+        }
+        if self.value > 0.0 {
+            let fill = if self.is_low() { s.alert } else { s.accent };
+            cx.list.push(DrawCmd::Arc {
+                center,
+                radius,
+                width,
+                start: 0.0,
+                sweep: self.value * std::f32::consts::TAU,
+                color: fill.with_alpha(fill.a * s.opacity),
+            });
+        }
     }
     fn set_prop(&mut self, name: &str, value: PropValue) -> bool {
         match (name, value) {
@@ -554,10 +644,7 @@ impl Widget for Subtitle {
                 _ => s.accent,
             };
             let name = self.speaker.resolve(cx.strings);
-            let h = cx
-                .text
-                .layout(&name, px, Some(area.w.max(1.0)), align)
-                .height;
+            let h = cx.layout(&name, px, Some(area.w.max(1.0)), align).height;
             cx.text_px(&name, area, align, true, color, px);
             let step = h + s.gap * cx.scale;
             area = Rect::new(area.x, area.y + step, area.w, (area.h - step).max(0.0));

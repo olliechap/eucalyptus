@@ -15,7 +15,7 @@ use crate::draw::{DrawCmd, DrawList, ImageId};
 use crate::geom::{Color, Rect, Size};
 use crate::loc::{LocArg, Strings};
 use crate::style::{States, Style, TextAlign};
-use crate::text::TextSystem;
+use crate::text::{FontId, TextSystem};
 
 /// Where a widget's text comes from.
 #[derive(Clone, Debug, PartialEq)]
@@ -134,6 +134,12 @@ pub struct MeasureCx<'a> {
 }
 
 impl MeasureCx<'_> {
+    /// The font the style's `font-family` and `font-weight` pick (`None` is the chain's head).
+    pub fn font(&self) -> Option<FontId> {
+        self.text
+            .find_font(&self.style.font_family, self.style.font_weight)
+    }
+
     /// The size of `text` at the style's font size, wrapped to `max_width`.
     pub fn text_size(&mut self, text: &TextSource, max_width: Option<f32>) -> Size {
         let size = self.style.font_size * self.scale;
@@ -148,12 +154,16 @@ impl MeasureCx<'_> {
         size_px: f32,
     ) -> Size {
         let resolved = text.resolve(self.strings);
+        let font = self.font();
         let layout = self
             .text
-            .layout(&resolved, size_px, max_width, TextAlign::Start);
+            .layout_in(font, &resolved, size_px, max_width, TextAlign::Start);
         Size {
             w: layout.width.ceil(),
-            h: layout.height.max(self.text.line_height(size_px)).ceil(),
+            h: layout
+                .height
+                .max(self.text.line_height_in(font, size_px))
+                .ceil(),
         }
     }
 }
@@ -173,6 +183,29 @@ pub struct PaintCx<'a> {
 }
 
 impl PaintCx<'_> {
+    /// The font the style's `font-family` and `font-weight` pick (`None` is the chain's head).
+    pub fn font(&self) -> Option<FontId> {
+        self.text
+            .find_font(&self.style.font_family, self.style.font_weight)
+    }
+
+    /// Lays `text` out in the style's font.
+    pub fn layout(
+        &mut self,
+        text: &str,
+        size_px: f32,
+        max_width: Option<f32>,
+        align: TextAlign,
+    ) -> std::rc::Rc<crate::text::TextLayout> {
+        let font = self.font();
+        self.text.layout_in(font, text, size_px, max_width, align)
+    }
+
+    /// The line height of the style's font at `size_px`.
+    pub fn line_height(&self, size_px: f32) -> f32 {
+        self.text.line_height_in(self.font(), size_px)
+    }
+
     /// The style's background, corner radius and border over the whole box.
     pub fn background(&mut self) {
         let s = self.style;
@@ -206,7 +239,9 @@ impl PaintCx<'_> {
         self.text_px(text, area, align, wrap, color, size)
     }
 
-    /// Draws a resolved string at `size` pixels. Returns the drawn width.
+    /// Draws a resolved string at `size` pixels in the style's font, under the style's
+    /// `text-shadow` when it has one. The shadow fades with the text's alpha. Returns the drawn
+    /// width.
     pub fn text_px(
         &mut self,
         text: &str,
@@ -217,15 +252,18 @@ impl PaintCx<'_> {
         size: f32,
     ) -> f32 {
         let max = Some(area.w.max(1.0));
-        let layout = self
-            .text
-            .layout(text, size, if wrap { max } else { None }, align);
+        let layout = self.layout(text, size, if wrap { max } else { None }, align);
         let color = color.with_alpha(color.a * self.style.opacity);
         let top = if wrap {
             area.y
         } else {
             area.y + ((area.h - layout.height) * 0.5).max(0.0)
         };
+        let shadow = self
+            .style
+            .text_shadow
+            .filter(|s| s.color.a > 0.0 && color.a > 0.0);
+        let first = self.list.len();
         for line in &layout.lines {
             let start = match align {
                 _ if wrap => area.x + line.offset,
@@ -252,6 +290,34 @@ impl PaintCx<'_> {
                     color,
                 });
             }
+        }
+        if let Some(s) = shadow {
+            // Every shadow goes under every glyph of the run, so no shadow darkens a neighbour.
+            let (dx, dy) = ((s.dx * self.scale).round(), (s.dy * self.scale).round());
+            let blur = s.blur * self.scale;
+            let shade = s.color.with_alpha(s.color.a * color.a);
+            let shadows: Vec<DrawCmd> = self.list.cmds[first..]
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    DrawCmd::Glyph { rect, page, uv, .. } if blur > 0.0 => {
+                        Some(DrawCmd::GlyphShadow {
+                            rect: rect.translate(dx, dy),
+                            page: *page,
+                            uv: *uv,
+                            color: shade,
+                            blur,
+                        })
+                    }
+                    DrawCmd::Glyph { rect, page, uv, .. } => Some(DrawCmd::Glyph {
+                        rect: rect.translate(dx, dy),
+                        page: *page,
+                        uv: *uv,
+                        color: shade,
+                    }),
+                    _ => None,
+                })
+                .collect();
+            self.list.cmds.splice(first..first, shadows);
         }
         layout.width
     }
