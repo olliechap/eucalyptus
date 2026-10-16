@@ -504,19 +504,43 @@ impl MaterialRuntime {
 
     /// Compiles a new pending module for every slot of a material in use.
     fn recompile(&mut self, name: &str) -> Result<(), MaterialError> {
-        let Some(entry) = self.materials.get(name) else {
+        let Some(entry) = self.materials.get_mut(name) else {
             return Ok(());
         };
+        entry.diagnostics.clear();
+        if !entry.material.graph.domain.is_deferred() {
+            // No pass draws it now: drop its modules and unbind its instances.
+            entry.slots.clear();
+            let mut released = Vec::new();
+            for instance in self.instances.values_mut().filter(|i| i.material == name) {
+                if let Some(bound) = instance.bound.take() {
+                    released.push(bound);
+                }
+            }
+            for bound in released {
+                self.blocks.release(bound.block);
+                self.device.destroy_bind_group(bound.bind_group);
+            }
+            return Ok(());
+        }
+        let entry = &self.materials[name];
         let wanted: Vec<(BTreeMap<String, bool>, BTreeSet<bool>)> = entry
             .slots
             .iter()
             .map(|(switches, slot)| {
-                let culls = slot
+                // The cull states built so far and the ones placed instances need.
+                let mut culls: BTreeSet<bool> = slot
                     .active
                     .iter()
                     .chain(slot.pending.iter())
                     .flat_map(|m| m.pipes.keys().copied())
                     .collect();
+                culls.extend(
+                    self.instances
+                        .values()
+                        .filter(|i| i.id.is_some() && i.material == name && &i.switches == switches)
+                        .map(|i| i.two_sided),
+                );
                 (switches.clone(), culls)
             })
             .collect();
@@ -1126,7 +1150,8 @@ impl MaterialRuntime {
         let (active_ok, pending_ok) = (has(&slot.active), has(&slot.pending));
         let (has_active, has_pending) = (slot.active.is_some(), slot.pending.is_some());
         if !has_active && !has_pending {
-            if !entry.diagnostics.is_empty() && entry.generation > 1 {
+            // It failed and nothing changed since: do not compile it again every frame.
+            if !entry.diagnostics.is_empty() {
                 return Ok(());
             }
             let culls = BTreeSet::from([two_sided]);

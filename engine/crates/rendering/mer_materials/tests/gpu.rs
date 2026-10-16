@@ -697,3 +697,59 @@ fn the_material_pass_is_timed_where_the_adapter_writes_timestamps() {
         eprintln!("no timestamps inside encoders on this adapter");
     }
 }
+
+#[test]
+fn a_material_that_never_compiled_waits_for_a_fix_without_recompiling() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    r.set_debug_view(DebugView::Albedo);
+    let id = {
+        let mut rt = runtime.lock().unwrap();
+        rt.set_include("tint", "fn tint() -> vec3<f32> { return 1.0; }\n")
+            .unwrap();
+        let mut graph = MaterialGraph::new(MaterialDomain::Surface);
+        let call = graph.add(NodeOp::Custom {
+            include: "tint".into(),
+            function: "tint".into(),
+            inputs: vec![],
+            output: ValueType::Vec3,
+        });
+        graph.connect_output(call, "out", "base_color");
+        rt.add_material(Material::new("broken", graph)).unwrap();
+        rt.add_instance(r.scene_mut(), MaterialInstance::new("broken.a", "broken"))
+            .unwrap()
+    };
+    cube(&mut r, id);
+    settle(&mut r, &runtime);
+    frame(&mut r);
+    let fallback = centre(&mut r);
+    {
+        let rt = runtime.lock().unwrap();
+        assert!(matches!(
+            rt.status("broken.a"),
+            Some(mer_materials::InstanceStatus::Failed(d)) if d[0].include.as_deref() == Some("tint")
+        ));
+        assert_eq!(rt.counters().compile_errors, 1);
+        assert_eq!(rt.counters().modules, 0);
+    }
+    // The default material drew it all along.
+    assert!(
+        close(fallback, [srgb(0.8), srgb(0.8), srgb(0.8)], 3),
+        "{fallback:?}"
+    );
+    runtime
+        .lock()
+        .unwrap()
+        .set_include(
+            "tint",
+            "fn tint() -> vec3<f32> { return vec3<f32>(0.1, 0.1, 0.8); }\n",
+        )
+        .unwrap();
+    let fixed = settle(&mut r, &runtime);
+    assert!(
+        close(fixed, [srgb(0.1), srgb(0.1), srgb(0.8)], 3),
+        "{fixed:?}"
+    );
+    assert!(runtime.lock().unwrap().diagnostics("broken").is_empty());
+}
