@@ -1,14 +1,10 @@
-//! `bench_flip`: the image compare on a 1080p frame, against the verification spec's budget
-//! (target 150 ms, hard limit 400 ms). Run it optimised:
+//! `bench_flip`: the image compare on a 1080p frame that differs everywhere, the worst case.
+//! The verification spec's budget is a 150 ms target and a 400 ms hard limit; the perf gate
+//! (`gate.perf`) judges the samples this records. Run it by hand optimised:
 //! `cargo test --release -p mer_verify --test bench_flip -- --ignored --nocapture`.
-//! An unoptimised build prints the time and checks nothing.
-
-use std::time::Instant;
 
 use mer_math::{Rng, StreamId};
 use mer_verify::{flip, Image};
-
-const HARD_LIMIT_MS: f64 = 400.0;
 
 fn frame(seed: u64) -> Image {
     let (w, h) = (1920u32, 1080u32);
@@ -37,23 +33,7 @@ fn frame(seed: u64) -> Image {
 fn bench_flip() {
     let reference = frame(1);
     let test = frame(2);
-    let mut samples = Vec::new();
-    for _ in 0..5 {
-        let start = Instant::now();
-        let result = flip(&reference, &test, mer_verify::image::DEFAULT_PPD, &[]).unwrap();
-        samples.push(start.elapsed().as_secs_f64() * 1000.0);
-        assert!(result.mean > 0.0);
-    }
-    samples.sort_by(f64::total_cmp);
-    let median = samples[samples.len() / 2];
-    println!(
-        "bench_flip 1920x1080: median {median:.1} ms over {} runs",
-        samples.len()
-    );
-    if !cfg!(debug_assertions) {
-        assert!(
-            median <= HARD_LIMIT_MS,
-            "FLIP on a 1080p frame took {median:.1} ms, over the {HARD_LIMIT_MS} ms hard limit"
-        );
-    }
+    mer_verify_harness::bench::measure("mer_verify::bench_flip", || {
+        flip(&reference, &test, mer_verify::image::DEFAULT_PPD, &[]).map(|result| result.mean)
+    });
 }

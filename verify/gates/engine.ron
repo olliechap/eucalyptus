@@ -56,12 +56,25 @@
     ),
     (
         id: "gate.budgets",
-        kind: Perf,
+        kind: DocFreshness,
         scope: (paths: ["docs/game-engine/modules/**", "verify/baselines/**"]),
         triggers: [PreMerge, MergeQueue, Nightly, Release],
         owner: "qa-lead",
         timeout_s: 600,
         flake_policy: (retries: Some(0)),
         run: Cargo(["run", "-q", "-p", "xtask", "--", "budgets-sync", "--check"]),
+    ),
+    // Benchmarks are ignored tests named bench_* that record samples through
+    // mer_verify_harness::bench; the runner judges them against verify/baselines/ (hard limit,
+    // then Mann-Whitney against main's samples). Optimised builds, so nightly only.
+    (
+        id: "gate.perf",
+        kind: Perf,
+        scope: (crates: ["*"]),
+        triggers: [Nightly, Release],
+        owner: "qa-lead",
+        timeout_s: 3600,
+        flake_policy: (retries: Some(0)),
+        run: Cargo(["test", "--release", "{crates}", "--", "--ignored", "bench_"]),
     ),
 ]

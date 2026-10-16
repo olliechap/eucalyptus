@@ -3,6 +3,7 @@
 //! - [`mer_test`]: a `#[test]` with tags, an invariant id, a determinism check and a timeout.
 //! - [`fixtures`]: a seeded synthetic world that is the same for a seed on every run.
 //! - [`assert_within`]: a tolerance check whose failure message is one line of JSON.
+//! - [`bench`]: benchmarks whose samples the perf gate compares with baselines.
 //!
 //! ```ignore
 //! use mer_verify_harness::mer_test;
@@ -31,6 +32,7 @@ use std::time::{Duration, Instant};
 
 pub use mer_verify_harness_macros::mer_test;
 
+pub mod bench;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
 

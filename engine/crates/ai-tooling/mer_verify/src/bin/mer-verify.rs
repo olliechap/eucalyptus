@@ -29,6 +29,9 @@ commands:
           compare PNG with KEY's approved golden (exit 1 when it fails); writes the heatmap
           beside PNG
           KEY is --test T --variant V --platform P [--gpu CLASS] --config C
+  budgets-sync [--check | --write] [--runner-class C]
+          compare verify/baselines/C (default reference) with every landed module's
+          Performance budgets table; --write brings the files in line, keeping samples
   schema  print the gate report's JSON Schema
   help    this text
 
@@ -207,6 +210,40 @@ fn run(args: Args) -> Result<ExitCode, VerifyError> {
             }
         }
         "golden" => golden(&args, &root),
+        "budgets-sync" => {
+            let write = args.rest.iter().any(|arg| arg == "--write");
+            let class = option(&args.rest, "--runner-class")
+                .unwrap_or(mer_verify::perf::REFERENCE_CLASS)
+                .to_string();
+            let settings = VerifySettings::load(&root);
+            let rows = mer_verify::budgets::landed_rows(&root)?;
+            let report = mer_verify::budgets::budgets_sync(
+                &root,
+                &rows,
+                &class,
+                settings.perf_tolerance_pct,
+                write,
+            )?;
+            for path in &report.written {
+                println!("wrote {path}");
+            }
+            for problem in &report.problems {
+                println!("{problem}");
+            }
+            println!(
+                "{} budget rows enforced by baselines in {}/{class}, {} measured another way \
+                 or not a single number",
+                report.enforced,
+                mer_verify::perf::BASELINES_DIR,
+                report.unenforced.len()
+            );
+            if report.problems.is_empty() {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                println!("run `cargo run -p xtask -- budgets-sync --write`; verify/baselines is a protected path qa-lead approves");
+                Ok(ExitCode::FAILURE)
+            }
+        }
         "schema" => {
             println!(
                 "{}",

@@ -10,6 +10,9 @@
 //!   the proposals that change them, approved only by a person through the task board.
 //! - [`determinism`]: runs a simulation with one worker and with several and names the first
 //!   divergent tick, component, entities and writing systems.
+//! - [`perf`]: perf baselines under `verify/baselines/` and [`perf::compare_perf`] (hard limit,
+//!   then a Mann-Whitney U test); [`budgets`] keeps the baselines in line with every landed
+//!   module's "Performance budgets" table (`cargo run -p xtask -- budgets-sync`).
 //! - [`VerifyError`]: every failure, as a value.
 //!
 //! The `mer-verify` binary is the command line over all of it (`mer-verify help`).
@@ -20,6 +23,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod budgets;
 pub mod determinism;
 mod error;
 pub mod finding;
@@ -27,6 +31,7 @@ pub mod gate;
 pub mod golden;
 pub mod graph;
 pub mod image;
+pub mod perf;
 pub mod report;
 pub mod repro;
 pub mod runner;

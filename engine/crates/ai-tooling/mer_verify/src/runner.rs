@@ -4,6 +4,10 @@
 //! Gates run one after another from the engine folder. Each attempt's output goes to
 //! `<run>/<gate>.log`, and tests that use `#[mer_test]` write their records to
 //! `<run>/<gate>.tests.jsonl`. Runs land in `<project>/.eucalyptus/verify/runs/<run id>/`.
+//!
+//! A perf gate's benchmarks append samples to `<run>/<gate>.bench.jsonl`; once the process
+//! passes, the samples are judged against `verify/baselines/` ([`crate::perf`]) and a hard limit
+//! or a regression fails the gate with a finding per benchmark.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -13,9 +17,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::sync::{Mutex, PoisonError};
 
 use crate::finding::{
-    parse_test_failures, FindingDraft, FindingKind, FindingStore, Location, ReproBundle,
+    parse_test_failures, write_atomic, FindingDraft, FindingKind, FindingStore, Location,
+    ReproBundle,
 };
 use crate::gate::{Gate, GateKind, GateRegistry, GateRun};
+use crate::perf::{
+    judge_benches, load_baselines, read_bench_log, runner_class, PerfVerdict, BENCH_LOG_ENV,
+    PERF_SAMPLES_ENV, REFERENCE_CLASS,
+};
 use crate::report::{BuildRef, GateOutcome, GateReport, GateResult, REPORT_SCHEMA};
 use crate::settings::VerifySettings;
 use crate::suite::TestSuite;
@@ -95,8 +104,8 @@ impl GateRunner {
         let mut results = Vec::new();
         for id in &suite.gates {
             let gate = self.registry.get(id)?;
-            let mut result = self.run_gate(gate, suite, &dir);
-            result.findings = self.file_findings(gate, &result, &dir, build)?;
+            let (mut result, drafts) = self.run_gate(gate, suite, &dir);
+            result.findings = self.file_findings(gate, &result, &dir, build, drafts)?;
             results.push(result);
         }
         let mut report = GateReport {
@@ -155,7 +164,14 @@ impl GateRunner {
         }
     }
 
-    fn run_gate(&self, gate: &Gate, suite: &TestSuite, dir: &Path) -> GateResult {
+    /// Runs one gate. Returns its result and, when a check after the process failed it (a perf
+    /// verdict), the findings that check drafted.
+    fn run_gate(
+        &self,
+        gate: &Gate,
+        suite: &TestSuite,
+        dir: &Path,
+    ) -> (GateResult, Vec<FindingDraft>) {
         let started = Instant::now();
         let mut result = GateResult {
             gate: gate.id.clone(),
@@ -172,10 +188,20 @@ impl GateRunner {
             Ok(command) => command,
             Err(why) => {
                 result.detail = why;
-                return result;
+                return (result, Vec::new());
             }
         };
         result.command = command.clone();
+        let bench_log = dir.join(format!("{}.bench.jsonl", gate.id));
+        let mut env = Vec::new();
+        if gate.kind == GateKind::Perf {
+            env.push((BENCH_LOG_ENV.to_string(), bench_log.display().to_string()));
+            env.push((
+                PERF_SAMPLES_ENV.to_string(),
+                self.settings.perf_samples.to_string(),
+            ));
+        }
+        let mut drafts = Vec::new();
         let retries = gate
             .flake_policy
             .retries
@@ -191,7 +217,27 @@ impl GateRunner {
             let log = dir.join(&log_name);
             result.log = Some(log_name);
             let tests = dir.join(format!("{}.tests.jsonl", gate.id));
-            match self.attempt(&command, gate.timeout(), &log, &tests) {
+            let _ = fs::remove_file(&bench_log);
+            match self.attempt_with_env(&command, gate.timeout(), &log, &tests, &env) {
+                Ok(run) if run.passed && gate.kind == GateKind::Perf => {
+                    // A perf verdict is not retried: the samples already are repeats.
+                    match self.judge_perf(gate, &result, &bench_log, dir) {
+                        Ok((detail, failed)) if failed.is_empty() => {
+                            result.outcome = GateOutcome::Pass;
+                            result.detail = detail;
+                        }
+                        Ok((detail, failed)) => {
+                            result.outcome = GateOutcome::Fail;
+                            result.detail = detail;
+                            drafts = failed;
+                        }
+                        Err(err) => {
+                            result.outcome = GateOutcome::Fail;
+                            result.detail = format!("could not judge the benchmarks: {err}");
+                        }
+                    }
+                    break;
+                }
                 Ok(run) if run.passed => {
                     result.outcome = if failures == 0 {
                         GateOutcome::Pass
@@ -226,7 +272,78 @@ impl GateRunner {
             }
         }
         result.duration_ms = started.elapsed().as_millis() as u64;
-        result
+        (result, drafts)
+    }
+
+    /// Judges a perf gate's logged samples against `verify/baselines/` for this runner class,
+    /// falling back to the reference class's hard limits. Writes `<gate>.perf.json`. Returns a
+    /// summary and one finding draft per failing benchmark.
+    fn judge_perf(
+        &self,
+        gate: &Gate,
+        result: &GateResult,
+        bench_log: &Path,
+        dir: &Path,
+    ) -> Result<(String, Vec<FindingDraft>), VerifyError> {
+        let text = fs::read_to_string(bench_log).unwrap_or_default();
+        let logged = read_bench_log(&text);
+        if logged.is_empty() {
+            return Ok(("no benchmarks ran".into(), Vec::new()));
+        }
+        let class = runner_class();
+        let baselines = load_baselines(&self.project_root, &class)?;
+        let limits = load_baselines(&self.project_root, REFERENCE_CLASS)?;
+        let verdicts = judge_benches(&logged, &baselines, &limits, self.settings.perf_p_value);
+        let path = dir.join(format!("{}.perf.json", gate.id));
+        let json = serde_json::to_string_pretty(&verdicts)
+            .map_err(|err| VerifyError::Perf(err.to_string()))?;
+        write_atomic(&path, json.as_bytes())?;
+        let mut drafts = Vec::new();
+        let mut failed = Vec::new();
+        for verdict in &verdicts {
+            let Some(outcome) = &verdict.verdict else {
+                continue;
+            };
+            if !outcome.fails() {
+                continue;
+            }
+            let kind = match outcome {
+                PerfVerdict::HardLimitExceeded { .. } => FindingKind::HardLimit,
+                _ => FindingKind::PerfRegression,
+            };
+            failed.push(format!("{}: {}", verdict.bench, verdict.detail));
+            let mut draft = FindingDraft::new(
+                kind,
+                format!("{} on {class}: {}", verdict.bench, verdict.detail),
+                vec![verdict.bench.clone(), class.clone()],
+            );
+            draft.gate = Some(gate.id.clone());
+            draft.suspected_crates = verdict
+                .bench
+                .split("::")
+                .next()
+                .map(str::to_string)
+                .into_iter()
+                .collect();
+            draft.evidence = vec![self.relative(&path)];
+            draft.log = verdict
+                .source_doc
+                .iter()
+                .map(|doc| format!("budget: {doc}"))
+                .collect();
+            draft.repro = Some(rerun(&result.command, gate.timeout_s));
+            drafts.push(draft);
+        }
+        let judged = verdicts.iter().filter(|v| v.verdict.is_some()).count();
+        let detail = if failed.is_empty() {
+            format!(
+                "{judged} of {} benchmarks within budget on {class}",
+                verdicts.len()
+            )
+        } else {
+            failed.join("; ")
+        };
+        Ok((detail, drafts))
     }
 
     /// Files findings for a gate that failed, timed out or flaked. Returns their ids.
@@ -236,6 +353,7 @@ impl GateRunner {
         result: &GateResult,
         dir: &Path,
         build: &BuildRef,
+        drafted: Vec<FindingDraft>,
     ) -> Result<Vec<String>, VerifyError> {
         let Some(store) = &self.findings else {
             return Ok(Vec::new());
@@ -249,7 +367,11 @@ impl GateRunner {
             .and_then(|path| fs::read_to_string(path).ok())
             .unwrap_or_default();
         let evidence: Vec<String> = log_path.iter().map(|path| self.relative(path)).collect();
-        let drafts = findings_for(gate, result, &log_text, &self.registry, evidence);
+        let drafts = if drafted.is_empty() {
+            findings_for(gate, result, &log_text, &self.registry, evidence)
+        } else {
+            drafted
+        };
         let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
         let mut ids = Vec::new();
         for mut draft in drafts {
@@ -278,6 +400,18 @@ impl GateRunner {
         log: &Path,
         tests: &Path,
     ) -> Result<Attempt, VerifyError> {
+        self.attempt_with_env(command, timeout, log, tests, &[])
+    }
+
+    /// [`Self::attempt`] with extra environment variables.
+    pub fn attempt_with_env(
+        &self,
+        command: &[String],
+        timeout: Duration,
+        log: &Path,
+        tests: &Path,
+        env: &[(String, String)],
+    ) -> Result<Attempt, VerifyError> {
         let (program, args) = command
             .split_first()
             .ok_or_else(|| VerifyError::tool("gate", "empty command"))?;
@@ -288,6 +422,7 @@ impl GateRunner {
             .current_dir(self.project_root.join("engine"))
             .env("CARGO_TERM_COLOR", "never")
             .env(mer_verify_harness_env(), tests)
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::null())
             .stdout(out)
             .stderr(err)

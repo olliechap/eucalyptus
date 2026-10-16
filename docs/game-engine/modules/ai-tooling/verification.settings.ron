@@ -16,6 +16,7 @@
             unit: "samples",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Perf gates",
         ),
         (
@@ -28,6 +29,7 @@
             unit: "%",
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Perf gates",
         ),
         (
@@ -39,6 +41,7 @@
             default: 0.01,
             scope: Project,
             phase: 1,
+            live: true,
             spec: "Perf gates",
         ),
         (

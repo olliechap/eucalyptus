@@ -16,11 +16,13 @@ fn main() {
         Some("check-settings") => check_settings(args.next()),
         Some("package") => package(args.collect()),
         Some("repro") => verify(&["repro"], args.collect()),
+        Some("budgets-sync") => verify(&["budgets-sync"], args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
             eprintln!("       cargo run -p xtask -- repro <finding id>");
+            eprintln!("       cargo run -p xtask -- budgets-sync [--check | --write]");
             eprintln!("Open the studio with: cargo run -p mer_editor");
             std::process::exit(2);
         }
