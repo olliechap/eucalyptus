@@ -6,7 +6,7 @@
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -16,16 +16,16 @@
 | Group | gameplay |
 | Layer | L4 Gameplay |
 | Crate(s) | `mer_ui_core` (layout, text shaping, styling, reactive core; shared with the editor), `mer_ui` (game runtime: widgets, HUD, rendering feature, localisation, accessibility) |
-| Depends on | [renderer](../rendering/renderer.md) (`RenderFeature`, `View`), [rhi](../rendering/rhi.md) (via renderer), [input](input.md), core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [platform](../core/platform.md) text/IME events, [math](../core/math.md), [memory](../core/memory.md), [diagnostics](../core/diagnostics.md)), assets/* ([asset-database](../assets/asset-database.md), [asset-pipeline](../assets/asset-pipeline.md) font/atlas processors, [io-streaming](../assets/io-streaming.md)) |
+| Depends on | [renderer](../rendering/renderer.md) (`RenderFeature`, `View`), [rhi](../rendering/rhi.md) (via renderer), [materials-shaders](../rendering/materials-shaders.md) (`MaterialDomain::Ui`), [input](input.md), core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [platform](../core/platform.md) text/IME events, [math](../core/math.md), [memory](../core/memory.md), [diagnostics](../core/diagnostics.md)), assets/* ([asset-database](../assets/asset-database.md), [asset-pipeline](../assets/asset-pipeline.md) font/atlas processors, [io-streaming](../assets/io-streaming.md)) |
 | Used by | Game crates, [narrative-cinematics](narrative-cinematics.md) (subtitles, phone UI, choices), [scripting](scripting.md) (reads UI's `#[script_api]` items from the type registry; no crate edge), [editor-shell](../editor/editor-shell.md) (shares `mer_ui_core`), [world-editor](../editor/world-editor.md) (UI designer viewport) |
 | Phase first needed | P1 (stub), v1 by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** Text, buttons, vertical layout, controller focus, menus, HUD values, and `Bindings::resolve` (a bound string, or the HUD text when the key is unset).
+**Done.** Text, buttons, vertical layout, linear (next/previous) controller focus, menus, HUD values, and `Bindings::resolve` (a bound string, or the HUD text when the key is unset). Nothing draws yet.
 
-**Still to do.** Localisation, rich layout, and game screens.
+**Still to do.** The `mer_ui_core` split, signals and ECS bindings, styles, flex/grid layout, text shaping, the render feature, spatial navigation, localisation, accessibility, the agent surface, and game screens.
 
 ## Purpose and scope
 
@@ -48,7 +48,7 @@ onto `mer_ui_core` in v2, so engine and editor have one text and layout stack.
 - Text: shaping (HarfBuzz-class), BiDi and RTL, line breaking, font fallback chains, MSDF/SDF glyph atlases, rich text markup, text input with IME.
 - Rendering: GPU vector UI (rounded rects, paths, gradients, images, nine-slice, masks, blur backdrop) as a renderer `RenderFeature`; world-space UI.
 - Standard widget library and HUD widgets: minimap, compass, kill feed, hit markers, damage indicators, ammo/health, interaction prompts, nameplates, waypoint markers.
-- Localisation: `LocKey` string tables, ICU MessageFormat (plurals, gender, select, numbers, dates), pseudo-localisation, per-locale fonts.
+- Localisation: string tables and lookup for [reflection](../core/reflection.md)'s `LocKey`, ICU MessageFormat (plurals, gender, select, numbers, dates), pseudo-localisation, per-locale fonts.
 - Accessibility: screen-reader tree (`AccessibilityNode`), colour-blind safe palettes, subtitles and captions system, scalable text, reduced motion, high-contrast theme, UI narration.
 - Controller and keyboard navigation (spatial focus), mouse and touch.
 - UI animation: tweens, springs, keyframe timelines, transitions on style properties.
@@ -60,7 +60,7 @@ onto `mer_ui_core` in v2, so engine and editor have one text and layout stack.
 - Dialogue content, timing and speaker logic: [narrative-cinematics](narrative-cinematics.md) (UI renders subtitles it is given).
 - Screen-wide colour-blind correction filters: [post-upscaling](../rendering/post-upscaling.md) (`ColorGrade`); UI owns semantic palettes only.
 - Raw keyboard/IME events: [platform](../core/platform.md); actions: [input](input.md).
-- UI sounds playback: [audio-engine](../audio/audio-engine.md) via `SoundEvent` events emitted by games or widget style hooks.
+- UI sounds playback: [audio-engine](../audio/audio-engine.md), from `SoundEventId`s that games post (widget style hooks name the event).
 - UI layout authoring tool (WYSIWYG designer): editor crates using this crate's agent surface.
 - Which settings exist, where they are saved, and session locks: [player settings](player-settings.md). This crate supplies the widgets, palettes, subtitles and glyphs.
 
@@ -83,7 +83,7 @@ onto `mer_ui_core` in v2, so engine and editor have one text and layout stack.
 15. **UI input context**: pushes the `Menu` input context when modal screens open; maps actions (`UiAccept`, `UiBack`, `UiNavigate`, `UiTabLeft/Right`) to widget events.
 16. **Screen stack**: screens and layers (HUD, menus, modals, toasts, debug), transitions, back-stack, pause integration, loading/streaming-safe screens.
 17. **Localisation**: `LocKey` string tables per locale cooked from source (XLIFF/CSV/PO import), ICU MessageFormat 2 evaluation, number/date/currency formatting, locale switching at runtime, pseudo-localisation (expansion +40%, accents, RTL mirror) for testing, missing-key reporting.
-18. **Subtitles and captions**: subtitle queue with speaker names/colours, timing from narrative/audio, size/background/opacity options, sound captions (`[gunfire, left]`) driven by audio event caption keys, max line length and reading-speed rules.
+18. **Subtitles and captions**: subtitle queue with speaker names/colours, timing from narrative's `SubtitleLine`, size/background/opacity options, sound captions (`[gunfire, left]`) driven by audio event caption keys, max line length and reading-speed rules.
 19. **Accessibility**: `AccessibilityNode` tree mirrored to platform screen readers, UI narration (text-to-speech hook for menus), colour-blind safe semantic palettes (protan/deutan/tritan), high-contrast theme, text scale 50–200%, reduced motion, hold-vs-toggle presentation, minimum target sizes.
 20. **UI animation**: tweens (easing functions), springs, keyframe timelines on style properties, sequenced transitions; reduced-motion aware.
 21. **Markup and templates**: declarative `.mui` documents (widget tree + bindings + style refs), reusable components with props and slots, compiled to a cooked tree template; Rust builder API equivalent.
@@ -215,7 +215,7 @@ locale per package, streamed with the content that uses it. Runtime locale switc
 
 ## Public API sketch
 
-Signatures only. Canonical names from the brief: `UiTree`, `Widget`, `Binding<T>`, `Style`,
+Signatures only. Canonical names: `UiTree`, `Widget`, `Binding<T>`, `Style`,
 `LocKey`, `TextShaper`, `AccessibilityNode`.
 
 ```rust
@@ -295,13 +295,10 @@ impl StyleSheet {
 }
 
 // ===== Text =====
-/// Stable localisation key. Hash of a namespaced string ID, e.g. "hud.ammo.count".
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
-pub struct LocKey(pub u64);
-
-impl LocKey {
-    pub const fn from_id(id: &'static str) -> LocKey; // const hash; build step checks for collisions
-}
+/// Stable localisation key: `LocKey(u64)`, the hash of a namespaced string ID such as
+/// "hud.ammo.count", with a `const fn from_id`. Defined in mer_reflect so any crate can store keys;
+/// this crate owns the string tables, lookup and the collision check at build.
+pub use mer_reflect::LocKey;
 
 pub trait Localizer {
     fn format(&self, key: LocKey, args: &LocArgs, out: &mut String) -> Result<(), LocError>;
@@ -327,10 +324,12 @@ pub struct AccessibilityNode {
     pub bounds: Rect,
 }
 
+/// Live view of the `ui.*` accessibility cvars. Player settings stores the choices and writes the cvars.
 #[derive(Clone, Debug, Reflect)]
 pub struct AccessibilitySettings {
     pub text_scale: f32,                  // 0.5..=2.0
-    pub color_vision: ColorVisionMode,    // Normal, Protan, Deutan, Tritan, HighContrast
+    pub color_vision: ColorVisionMode,    // Normal, Protan, Deutan, Tritan
+    pub high_contrast: bool,              // separate from the palette, as player settings stores it
     pub reduced_motion: bool,
     pub narration: bool,
     pub subtitles: SubtitleSettings,
@@ -380,29 +379,30 @@ pub enum UiError {
 - **Fonts**: TTF/OTF/variable fonts cooked by [asset-pipeline](../assets/asset-pipeline.md) into font assets with precomputed metrics, subset per locale package; MSDF pages generated at runtime (or pre-baked for Latin UI sets).
 - **Glyph atlas**: GPU texture array, 2048² pages, RGBA8 MSDF (or R8 bitmap), LRU per page.
 - **Input glyph sets**: per device family image atlases + mapping table `Control → glyph`.
-- **CVars owned**: `ui.scale` (1.0), `ui.text_scale` (1.0), `ui.color_vision` (Normal), `ui.reduced_motion` (false), `ui.subtitles.*`, `ui.nameplates.max` (64), `ui.debug.layout` (false), `ui.msdf.min_px` (24), `ui.pseudo_loc` (off), `ui.narration` (false).
+- **CVars owned**: `ui.scale` (1.0), `ui.text_scale` (1.0), `ui.color_vision` (Normal), `ui.high_contrast` (false), `ui.locale` (OS locale), `ui.reduced_motion` (false), `ui.subtitles.*`, `ui.nameplates.max` (64), `ui.debug.layout` (false), `ui.msdf.min_px` (24), `ui.pseudo_loc` (off), `ui.narration` (false). The player-facing ones carry `player_scope = Profile`, so [player settings](player-settings.md) lists and writes them.
 
 ## Integration points
 
 | Module | UI consumes | UI provides |
 |---|---|---|
 | [renderer](../rendering/renderer.md) | `RenderFeature`, `RenderGraph`/`PassBuilder`, `View` (for render-to-texture UI), `FrameContext` | UI render feature after post; texture views for diegetic screens |
-| [input](input.md) | Actions (`UiAccept`, `UiBack`, `UiNavigate`, ...), `ContextStack`, `DeviceKindChanged`, `Rebinder` | `Menu` context push/pop on modal screens; rebinding settings screens |
+| [input](input.md) | Actions (`UiAccept`, `UiBack`, `UiNavigate`, ...), `ContextStack`, `DeviceKindChanged`, `BindingProfile` (read-only, for glyphs) | `Menu` context push/pop on modal screens. Rebinding screens belong to [player settings](player-settings.md), built from these widgets |
 | [ecs](../core/ecs.md) | `Extract` schedule read access, `Changed<T>` ticks, `Events<T>` | `Events<UiCommand>` |
-| [reflection](../core/reflection.md) | Schemas and reflection paths for bindings, `CVar<T>`, `#[script_api]` attribute | Widget and template schemas |
+| [reflection](../core/reflection.md) | Schemas and reflection paths for bindings, `CVar<T>`, `#[script_api]` attribute, `LocKey` | Widget and template schemas; string tables and lookup for `LocKey` |
+| [materials-shaders](../rendering/materials-shaders.md) | `MaterialDomain::Ui` for widget, text and diegetic-screen materials | — |
 | [platform](../core/platform.md) | Text/IME events, clipboard, safe-area insets, screen-reader bridge, on-screen keyboard | — |
 | [asset-database](../assets/asset-database.md), [asset-pipeline](../assets/asset-pipeline.md), [io-streaming](../assets/io-streaming.md) | `AssetRef`, font/template/string-table processors, streaming of string tables and CJK font subsets | UI asset types and processors |
 | [gameplay-framework](gameplay-framework.md) | ECS components read via reflection bindings (health, ammo, inventory, prompts, kill events) | `UiCommand`s handled by game systems (no crate edge either way) |
 | [narrative-cinematics](narrative-cinematics.md) | — | `SubtitleLine` queue, choice/dialogue widgets, phone/messages screen widgets |
-| [audio-engine](../audio/audio-engine.md) | Caption keys on sound events (forwarded by games as `CaptionEvent`) | UI sound hooks emitted as `SoundEvent` by game code (style hooks name the event) |
-| [post-upscaling](../rendering/post-upscaling.md) | HDR paper white (through renderer `FrameContext`) | Colour-vision mode setting forwarded for screen-wide filters |
+| [audio-engine](../audio/audio-engine.md) | The caption key and direction audio-engine carries on `SoundEvent`s, forwarded by games as `CaptionEvent` (no crate edge). Dialogue subtitles come from narrative's `SubtitleLine`, not from audio | UI sound hooks that game code posts as `SoundEventId`s (style hooks name the event) |
+| [post-upscaling](../rendering/post-upscaling.md) | HDR paper white (through renderer `FrameContext`) | The UI layer for post's final composite. Screen-wide colour-blind filters are post cvars that player settings writes |
 | [editor-shell](../editor/editor-shell.md) | — | `mer_ui_core` (layout, text, styling, reactivity) for the in-house editor UI (v2) |
 | [scripting](scripting.md) | — | `#[script_api]` items (screens, widgets, signals) discovered via the type registry |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `ui.*` commands |
 
 **Interface requests**
 
-- [reflection](../core/reflection.md) (raised with [gameplay-framework](gameplay-framework.md)): this crate owns `LocKey` semantics, string tables and tooling, but the plain `LocKey(u64)` newtype and its `const` hash should be *defined* in `mer_reflect` (L0) and re-exported by `mer_ui`, so input, gameplay and other crates below or beside UI can store keys without depending on `mer_ui`. Until resolved, they use local string-key types.
+- [reflection](../core/reflection.md): accepted. `LocKey(u64)` and its `const` hash live in `mer_reflect` and are re-exported here; this crate owns string tables, lookup and tooling. Input, gameplay, narrative and player settings store keys with no `mer_ui` edge.
 - [renderer](../rendering/renderer.md): expose HDR paper-white nits and output colour space in `FrameContext`, and a render-feature slot "after post/upscale, before present" at native output resolution.
 - [platform](../core/platform.md): screen-reader bridge (AccessKit-class on desktop; platform APIs on consoles), IME composition events, safe-area insets per window.
 
@@ -412,7 +412,7 @@ Console baseline, 4K output, competitive HUD unless stated.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
-| UI CPU per frame, competitive HUD (≈ 300 widgets, ammo/health/kill feed changing) | ≤ 0.25 ms | 0.5 ms | `bench_hud_br` + frame telemetry |
+| UI CPU per frame, competitive HUD (≈ 300 widgets, ammo/health/kill feed changing) | ≤ 0.25 ms | 0.5 ms | `bench_hud_150` + frame telemetry |
 | UI CPU per frame, heavy menu (inventory grid 200 items, 2,000 widgets) | ≤ 1.0 ms | 2.0 ms | `bench_inventory_menu` |
 | UI GPU per frame, HUD at 4K | ≤ 0.2 ms | 0.4 ms | GPU timestamps |
 | UI GPU per frame, full-screen menu with backdrop blur | ≤ 0.6 ms | 1.0 ms | GPU timestamps |
@@ -455,7 +455,7 @@ but needs human licence approval.
 - **Font sets**: Noto (OFL-1.1) fallback per locale, subset at cook. Licence approval is a human gate (the open-source table already flags OFL).
 - **String pipeline**: XLIFF/PO round-trip, pseudo-locale (+40%, RTL mirror) in CI, missing-key report that fails the build for shipping locales.
 - **Input glyphs**: atlases for keyboard, Xbox, PlayStation, Switch and a generic pad, plus the rebinding table from [input](input.md).
-- **HUD and menu templates**: `.mui` / `.mss` for the shipping screens of the current phase (P1 score, P2 menus and HUD, P3 kill feed, P4 minimap, P5 phone and 10-language loc).
+- **HUD and menu templates**: `.mui` / `.mss` for the shipping screens of the current phase (P1 title, ring select, the toss, pause, the pot and settings; P2 menus and HUD; P3 mission objectives and the session browser; P4 the board and the fringe map; P5 the pager, the phone and 10-language loc).
 - **Platform bridges**: IME, safe area, on-screen keyboard, and the screen-reader bridge requested from [platform](../core/platform.md). Until that bridge exists, `AccessibilityNode` is still built and tested in-process.
 - **Renderer slot**: the "after post, before present" feature slot and HDR paper-white on `FrameContext` (interface request already in Integration points).
 - **Debug overlay**: layout boxes, focus path, binding source, redraw heat. Uses the `egui` path only for this developer view.
@@ -527,7 +527,7 @@ New widgets in the standard library, the colour-token set, the screen-reader map
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `ui.`. Mutations need `world.write`. Tools follow `AgentSurface` (`Permission`, not the kernel `Scope`).
+Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `ui.`. Mutations need `world.write`; `ui.screenshot` needs `capture`. Tools follow `AgentSurface` (`Permission`, not the kernel `Scope`).
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -546,15 +546,15 @@ Invariants exposed to agents: the seven invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P4 | Text, widgets, menus, HUD, `mer_ui_core`, render feature. `egui` remains the debug overlay | P3 kill feed and P5 localisation load |
-| v2 | P5–P6 | Kill feed, minimap, glyphs, ICU loc, RTL, accessibility, controller nav, phone widgets narrative fills | Editor adopts `mer_ui_core`, or vector-heavy screens miss the GPU budget |
-| v3 | P7 | Editor on the same core, GPU atlas fill, vello-class vector path only if the budget says so, world-space UI at city density (nameplate cap already cvar'd) | — |
+| v1 | P2–P4 | Text, widgets, menus, HUD, data binding, controller navigation, glyphs, `mer_ui_core`, render feature (P2); mission objectives and the session browser (P3); the board, the fringe map and race HUD (P4). `egui` remains the debug overlay | P5 needs 10-language localisation with RTL, accessibility, the pager and the phone |
+| v2 | P5–P6 | ICU loc for 10 languages, RTL, accessibility, the pager and phone widgets narrative fills; the editor moves onto `mer_ui_core` with editor-shell v2 (P5) | City-density world UI or vector-heavy screens miss the GPU budget |
+| v3 | P7 | GPU atlas fill, vello-class vector path only if the budget says so, world-space UI at city density (nameplate cap already cvar'd) | — |
 
 The header matches the roadmap: stub at P1, v1 at P2, v2 at P5, v3 at P7.
 
 ## Risks and open questions
 
-- **`LocKey` lives in `mer_ui` today.** The interface request in Integration points stands: move the newtype to `mer_reflect`. Narrative and gameplay otherwise depend on UI just to store a key.
+- **`LocKey` lives in `mer_reflect`.** Accepted (Interface requests). Crates outside UI import `mer_reflect::LocKey`, not the `mer_ui` re-export, so they gain no UI edge.
 - **Screen-reader bridge** is not in the platform crate yet. Mitigation: build `AccessibilityNode` now; the OS bridge is the platform request already filed.
 - **Taffy cost** on the inventory grid. Mitigation: the wrap stays until layout exceeds 30% of UI CPU, which is the open-source table's replacement rule.
 - **HDR paper white** missing from `FrameContext`. Mitigation: SDR UI until the renderer request lands.

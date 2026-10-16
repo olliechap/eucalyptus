@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -14,24 +14,24 @@
 |---|---|
 | Group | gameplay |
 | Layer | L4 Gameplay |
-| Crate(s) | `mer_gameplay` (sub-crates: `mer_gameplay_abilities`, `mer_gameplay_weapons`, `mer_gameplay_save`) |
-| Depends on | core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [math](../core/math.md), [runtime-kernel](../core/runtime-kernel.md), [diagnostics](../core/diagnostics.md)), [asset-database](../assets/asset-database.md), [input](input.md), [physics](../simulation/physics.md), [animation](../simulation/animation.md), [vehicles](../simulation/vehicles.md), [destruction](../simulation/destruction.md), [behavior](../game-ai/behavior.md), [world-partition](../world/world-partition.md), [time-weather](../world/time-weather.md) (`WindField` sampling), [replication](../networking/replication.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md); [audio-engine](../audio/audio-engine.md) and [vfx](../rendering/vfx.md) via events only |
+| Crate(s) | `mer_gameplay` (sub-crates: `mer_gameplay_abilities`, `mer_gameplay_weapons`, `mer_gameplay_save`; planned: `mer_gameplay_camera` for camera rigs, spectator and replay viewer, and photo mode) |
+| Depends on | core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [math](../core/math.md), [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [platform](../core/platform.md) (`PlatformFs::write_atomic` for saves), [diagnostics](../core/diagnostics.md)), [asset-database](../assets/asset-database.md), [input](input.md), [physics](../simulation/physics.md), [animation](../simulation/animation.md), [vehicles](../simulation/vehicles.md), [destruction](../simulation/destruction.md), [navigation](../game-ai/navigation.md), [behavior](../game-ai/behavior.md), [population](../game-ai/population.md), [world-partition](../world/world-partition.md), [time-weather](../world/time-weather.md) (`WindField` sampling), [environment](../rendering/environment.md) (`WaterQuery` from `mer_env_water` only), [replication](../networking/replication.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md); [audio-engine](../audio/audio-engine.md) through the server-safe `mer_audio_types` only (`SoundEventId`, `GameplayLoudness`); [vfx](../rendering/vfx.md) `SpawnVfx` events behind the `client` feature only |
 | Used by | [scripting](scripting.md), [ui-runtime](ui-runtime.md) (via ECS data), [narrative-cinematics](narrative-cinematics.md), [anti-cheat](../networking/anti-cheat.md), [online-services](../networking/online-services.md) (data contracts), [editor-shell](../editor/editor-shell.md), [verification](../ai-tooling/verification.md) |
 | Phase first needed | P1 (stub), v1 by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** A game mode, movement modes (walk, jump, vault, climb, ladder, slide), checkpoints, and a save blob.
+**Done.** A stub `GameMode` struct holding one 2D `Pawn`, six movement modes (walk, jump, vault, climb, ladder, slide) that only scale velocity, a `Checkpoint`, and an in-memory `SaveBlob`. It is not ECS yet.
 
-**Still to do.** Abilities, inventory, and game rules. Pots and stakes are not here.
+**Still to do.** ECS components and systems, controllers and possession, swept 3D movement, weapons, damage, abilities, inventory, interaction, the `SaveGame` file, and the agent surface. Pots and stakes are game content and do not live here.
 
 ## Purpose and scope
 
 `mer_gameplay` is the set of reusable game rules every Meridian game builds on: who the players
 are, what they control, how characters move, how abilities, damage and weapons work, what can be
-picked up and carried, and how a single-player world is saved. It is the layer where Warzone
-responsiveness meets GTA breadth: the same ability, weapon and movement code must be predicted on
+picked up and carried, and how a single-player world is saved. It is the layer where competitive
+responsiveness meets open-city breadth: the same ability, weapon and movement code must be predicted on
 a client at 128 Hz against a server-authoritative simulation, and also drive a 200 km² single
 player world with hundreds of interactable systems. Everything is ECS data and systems; there is
 no actor class hierarchy.
@@ -40,24 +40,28 @@ no actor class hierarchy.
 
 - Game modes and rules (`GameMode`): match flow state machine, spawn rules, scoring, teams, win conditions; single-player "free roam" mode.
 - Player model: `PlayerController` (who is playing, local or remote, human or bot), `Pawn` (what they control), possession and spectating.
-- Character movement (`CharacterMovement`): walk, sprint, crouch, slide, prone, jump, mantle/vault, climb, swim, dive, parachute/freefall, ragdoll handoff; predicted and reconciled.
+- Camera rigs and modes (planned `mer_gameplay_camera`): follow, over-shoulder, first person, vehicle and mount chase; spectator and replay viewer (scrub, free camera) over [replication](../networking/replication.md)'s `ReplayLog`; photo mode (paused world, collision-bounded free camera, HUD hidden).
+- Character movement (`CharacterMovement`): walk, sprint, crouch, slide, prone, jump, mantle/vault, climb, ladder, swim, dive, parachute/freefall, ragdoll handoff; predicted and reconciled.
 - Abilities, effects and attributes (GAS-class): `Ability`, `GameplayEffect`, `Attribute`, gameplay tags, cooldowns, costs, prediction keys.
 - Weapons (`Weapon`): hitscan, projectile and ballistic weapons, fire modes, recoil patterns and spread, attachments, ammo, reload, ADS, melee, throwables.
 - Damage model: damage types, hit zones, armour, falloff, friendly-fire rules, death and downed states.
 - Inventory and items (`Inventory`, `Item`): stacks, slots, equipment, loot tables, world pickups, containers, shops and economy hooks.
-- Interaction system: prompts, focus selection, hold-to-interact, doors, vehicles enter/exit, NPC talk triggers.
+- Interaction system: prompts, focus selection, hold-to-interact, doors, vehicles and mounts enter/exit, NPC talk triggers.
+- Mount registration: the P4 emu as a [vehicles](../simulation/vehicles.md) `VehicleClass::Mount` on the character controller, with its rider camera and enter/exit.
+- Crime and wanted-heat rules (`ReportIncident`); [population](../game-ai/population.md) runs the response.
 - Save/load and persistence (`SaveGame`): single-player world state across a streamed world, checkpoints, autosave; online persistence via data contracts.
 - Progression/economy hooks: XP, unlocks, currencies as typed events for [online-services](../networking/online-services.md) and save data.
 
 **Out of scope (owned elsewhere)**
 
 - Widgets and HUD rendering: [ui-runtime](ui-runtime.md) (binds to this crate's ECS data).
-- Missions, objectives, dialogue, cinematics: [narrative-cinematics](narrative-cinematics.md).
+- Missions, objectives, dialogue, cinematics: [narrative-cinematics](narrative-cinematics.md). Replay recording: [replication](../networking/replication.md) (`ReplayLog`); this crate only views it.
+- Player screenshot files: [renderer](../rendering/renderer.md) writes them to [io-streaming](../assets/io-streaming.md)'s screenshots write mount, on the global `Screenshot` action. Photo mode sets up the shot; it does not link the renderer.
 - Sockets, replication mechanics, rollback buffers and lag compensation algorithms: [transport](../networking/transport.md), [replication](../networking/replication.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md). This crate *declares* what is replicated and predicted.
-- Vehicle dynamics: [vehicles](../simulation/vehicles.md). This crate handles enter/exit, seats and weapons on vehicles.
+- Vehicle dynamics, seats and `SeatedIn`: [vehicles](../simulation/vehicles.md). This crate runs enter/exit and vehicle weapons.
 - NPC decision-making: [behavior](../game-ai/behavior.md). NPC brains drive pawns through the same controller interface as players.
 - Animation graphs and IK: [animation](../simulation/animation.md). Movement provides parameters; animation provides root motion where used.
-- Hit effects and sounds: [vfx](../rendering/vfx.md), [audio-engine](../audio/audio-engine.md) via events (`SpawnVfx`, `SoundEvent`).
+- Hit effects and sounds: [vfx](../rendering/vfx.md), [audio-engine](../audio/audio-engine.md) via events (`SpawnVfx`, `SoundEventId` cues).
 - Server-side cheat detection: [anti-cheat](../networking/anti-cheat.md) (consumes this crate's validation data).
 - Backend persistence storage, matchmaking and economy ledgers: [online-services](../networking/online-services.md).
 
@@ -65,7 +69,7 @@ no actor class hierarchy.
 
 1. **Game mode framework**: `GameMode` trait plus a data-driven `GameModeDef` asset (teams, spawn rules, scoring, timers, win conditions); match state machine (`WaitingForPlayers → Warmup → Live → Overtime → PostMatch`) as an ECS resource; server-only authority, replicated summary.
 2. **Player controller**: `PlayerController` component linking a player identity (`PlayerId`), controller kind (`LocalHuman`, `RemoteHuman`, `Bot`, `NpcBrain`), possessed pawn, camera rig, and `InputFrame` source.
-3. **Pawn and possession**: `Pawn` component with possession rules, spectator pawn, camera modes (first-person, third-person over-shoulder, vehicle chase, death cam), kill-cam hook from replay logs.
+3. **Pawn and possession**: `Pawn` component with possession rules and the spectator pawn. Cameras are item 25.
 4. **Character movement**: `CharacterMovement` component and a fixed-tick movement pipeline built on physics character-controller primitives; movement modes as a state machine; ground detection, step-up, slope limits, moving platforms; deterministic, allocation-free, predicted.
 5. **Advanced traversal**: mantle/vault (forward shape casts against ledge features), climb (authored climb surfaces plus procedural ledges), swim/dive with `WaterQuery`, parachute/freefall with simple aerodynamic model, slide and tactical sprint.
 6. **Gameplay tags**: hierarchical interned tags (`State.Stunned`, `Damage.Fire`) with a compact bitset container (`TagSet`) for fast queries in abilities, effects and AI.
@@ -78,15 +82,18 @@ no actor class hierarchy.
 13. **Inventory and items**: `Item` definitions (data), `Inventory` component with slot layouts (grid, list, equipment slots), stacking, weight/capacity, equip/unequip flows; server-authoritative transactions with client prediction for move/equip.
 14. **Loot tables**: weighted, nested, seeded tables with rarity tiers and conditions; deterministic from `Rng` streams for replays; world pickups and containers that stream with world cells.
 15. **Interaction system**: `Interactable` component with prompt text key, hold duration, conditions; focus selection by view cone + distance + priority; server validation of range and line of sight.
-16. **Vehicle seats and usage**: enter/exit animations and validation, seats with roles (driver, passenger, gunner), weapon mounts, input context swap to "InVehicle", `VehicleInput` writer from `InputFrame`.
-17. **NPC pawn bridge**: NPC brains from [behavior](../game-ai/behavior.md) produce synthetic `InputFrame`s or high-level move/aim/fire commands consumed by the same movement and weapon code as players.
-18. **Save/load**: `SaveGame` model for single-player: global state (player, inventory, progression, mission flags from narrative), per-cell deltas for streamed world (changed/destroyed/moved persistent entities), checkpoint and autosave policies, versioned migrations.
+16. **Vehicle and mount usage**: enter/exit animations and validation against [vehicles](../simulation/vehicles.md)' seats (vehicles owns seat data and `SeatedIn`), weapon mounts, input context swap to "InVehicle", `VehicleInput` writer from `InputFrame`. The P4 emu registers as a `VehicleClass::Mount` that moves on the character controller; temper and the whistle are game rules on top.
+17. **NPC pawn bridge**: NPC brains from [behavior](../game-ai/behavior.md) produce synthetic `InputFrame`s or high-level move/aim/fire commands consumed by the same movement and weapon code as players. A `Drive` request in `BrainActions` (behavior's driver task) becomes `VehicleInput` here, the same writer players use; behavior has no vehicles edge.
+18. **Save/load**: `SaveGame` model for single-player: global state (player, inventory, progression, mission flags from narrative), per-cell deltas for streamed world (world-partition records and applies its persistence patch log; this crate stores it), checkpoint and autosave policies, versioned migrations.
 19. **Progression and economy hooks**: XP, levels, unlock trees, currencies, as typed events and components; online persistence through [online-services](../networking/online-services.md) data contracts.
 20. **Spawn system**: spawn points with scoring (enemy proximity, line of sight, team, recency), drop-in spawning (parachute), respawn waves; streaming-aware (requests cell activation before spawn).
 21. **Prediction declarations**: mark predicted components (`#[predicted]`) and replicated components (`#[replicated]`) on all gameplay state, with quantisation hints, so netcode can roll back and replicate them.
 22. **Server validation hooks**: per-system validation data for [anti-cheat](../networking/anti-cheat.md) (movement speed envelopes, fire rate, reload timing, interaction range).
 23. **Debug and tuning tools**: weapon test range scene, ability timeline visualiser, movement trace recorder, damage log, cvars for every tunable.
 24. **Agent surface**: spawn pawns, give items, apply effects, fire weapons, run test scenarios, read damage logs, save/load (see Agent surface).
+25. **Camera rigs, spectator, replays and photo mode** (`mer_gameplay_camera`, planned): rigs per mode (on-foot follow and over-shoulder, first person, vehicle and mount chase, death cam) driven by `VehicleDesc` camera hints for vehicles; spectator cameras; a replay viewer that seeks and steps a `ReplayReader` from [replication](../networking/replication.md) into a client world, with scrub and a free camera; photo mode that pauses the single-player world, hides the HUD through a `PhotoMode` resource the HUD binds to, and moves a free camera bounded by a physics sweep and a range the game registers. Kill-cams and race replays use the same viewer.
+26. **Crime and wanted heat**: crime definitions and heat rules as data; gameplay reports crimes as `ReportIncident` with location and severity and calls population's `ResponseDispatcher::set_wanted`; [population](../game-ai/population.md) runs the response.
+27. **Replication registration for population**: register population's components and the traffic signal phase vector as replicated state, and add a tier-aware `RelevancyPolicy` that reads `PopulationMember.tier`, so [population](../game-ai/population.md) needs no replication edge.
 
 ## How it works
 
@@ -105,7 +112,7 @@ flowchart TB
     FX --> DM[GameplaySet::Damage<br/>DamageRequest to applied damage<br/>death, downed]
     DM --> INT[GameplaySet::Interaction<br/>focus, use, pickups, inventory txns]
     INT --> MODE[GameplaySet::Rules<br/>GameMode scoring, spawns, match state]
-    MODE --> OUT[GameplaySet::Output<br/>events: SoundEvent, SpawnVfx, DamageEvent, UI data]
+    MODE --> OUT[GameplaySet::Output<br/>events: SoundEventId cues, SpawnVfx, DamageEvent, UI data]
 ```
 
 - Predicted sets (`Movement`, `Abilities`, `Weapons` client-side cosmetic + claims, `Effects`
@@ -137,7 +144,7 @@ Movement is a kinematic character controller on top of physics scene queries, ru
 
 1. Read `InputFrame` (move axis, view, buttons) and current mode.
 2. Mode state machine selects `Walking`, `Sprinting`, `Crouching`, `Sliding`, `Prone`, `Falling`,
-   `Mantling`, `Climbing`, `Swimming`, `Diving`, `Parachuting`, `Freefall`, `Ragdoll`, `Seated`.
+   `Mantling`, `Climbing`, `Ladder`, `Swimming`, `Diving`, `Parachuting`, `Freefall`, `Ragdoll`, `Seated`.
 3. Compute desired velocity (acceleration/friction model per mode, Quake/Source-style ground
    acceleration with configurable air control).
 4. Move with physics `sweep` (capsule): collide-and-slide up to 4 iterations, step-up (≤ 0.45 m
@@ -222,7 +229,7 @@ Server tick:
 `DamageRequest {instigator, target, amount, damage_type: TagId, hit_zone, impulse, source}` →
 resistances/armour (effects and attributes) → falloff (curve asset by distance) → zone multiplier
 → apply to `Health` attribute → emit `Damaged`, `Downed`, `Killed` events → destructibles receive
-the physics-side `DamageEvent` for [destruction](../simulation/destruction.md). Every application
+a `DamageEvent` (owned by [destruction](../simulation/destruction.md)). Every application
 writes a compact entry to the per-match `DamageLog` (server) for kill feeds, replays and anti-cheat.
 
 ### Inventory transactions
@@ -248,7 +255,8 @@ SaveGame
 - Only entities with `Persistent` are saved. Authored world content is *not* saved; only deltas
   against the cooked cell are, so a save for a 200 km² world stays small (target ≤ 8 MB).
 - When a cell loads, [world-partition](../world/world-partition.md) streams authored content and
-  `mer_gameplay_save` applies the cell's delta in the same sync point before the cell activates.
+  applies the cell's persistence patch log before the cell activates. `mer_gameplay_save` only
+  stores that log in `cells` and hands it back on load.
 - Cells never loaded since the last save keep their delta in memory compressed; saving serialises
   the dirty set on a background job (snapshot taken in one sync point, ≤ 2 ms).
 - Versioning uses `mer_reflect` migrations per component; unknown components are kept as opaque
@@ -266,7 +274,7 @@ SaveGame
 
 ## Public API sketch
 
-Signatures only. Canonical names from the brief: `GameMode`, `PlayerController`, `Pawn`,
+Signatures only. Canonical names: `GameMode`, `PlayerController`, `Pawn`,
 `CharacterMovement`, `Ability`, `GameplayEffect`, `Attribute`, `Weapon`, `Inventory`, `Item`, `SaveGame`.
 
 ```rust
@@ -327,7 +335,7 @@ pub struct CharacterMovement {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 pub enum MovementMode {
-    Walking, Sprinting, Crouching, Sliding, Prone, Falling, Mantling, Climbing,
+    Walking, Sprinting, Crouching, Sliding, Prone, Falling, Mantling, Climbing, Ladder,
     Swimming, Diving, Parachuting, Freefall, Ragdoll, Seated,
 }
 
@@ -454,7 +462,7 @@ pub struct Killed { pub victim: Entity, pub killer: Option<Entity>, pub source: 
 #[derive(Clone, Debug, Reflect)]
 pub struct Item {
     pub id: ItemId,
-    pub name: LocKeyRef,            // display key resolved by ui-runtime
+    pub name: LocKey,               // mer_reflect's key; ui-runtime resolves the text
     pub category: TagId,
     pub max_stack: u32,
     pub weight: f32,
@@ -477,7 +485,7 @@ pub trait LootTable: Send + Sync { fn roll(&self, rng: &mut Rng, ctx: &LootCtx, 
 
 // ---------- Interaction ----------
 #[derive(Component, Reflect, Replicated)]
-pub struct Interactable { pub prompt: LocKeyRef, pub hold_secs: f32, pub range_m: f32, pub required_tags: TagSet, pub action: InteractAction }
+pub struct Interactable { pub prompt: LocKey, pub hold_secs: f32, pub range_m: f32, pub required_tags: TagSet, pub action: InteractAction }
 
 // ---------- Save/load ----------
 #[derive(Component, Reflect, Default)]
@@ -491,7 +499,8 @@ pub struct SaveGame {
     pub cells: Vec<(CellId, CellDelta)>,
 }
 
-/// Other crates (narrative, population) contribute opaque, versioned blobs.
+/// L4 peers (narrative) implement this to contribute opaque, versioned blobs. Lower layers cannot
+/// implement it, so this crate wraps population's `PopulationSave` and destruction's `CellDestructionState`.
 pub trait SaveParticipant: Send + Sync + 'static {
     fn key(&self) -> SubsystemKey;
     fn version(&self) -> u32;
@@ -519,9 +528,8 @@ pub enum GameplayError {
 }
 ```
 
-`LocKeyRef` is a plain stable string-key newtype defined in this crate so that the
-dependency on [ui-runtime](ui-runtime.md) is not needed; `mer_ui` converts it to `LocKey` when
-displaying (see Interface requests). `Replicated` and `Predicted` derive attributes are owned by
+`LocKey(u64)` and its `const` hash come from [reflection](../core/reflection.md) (`mer_reflect`), so this
+crate stores keys with no [ui-runtime](ui-runtime.md) edge; ui-runtime owns the string tables and lookup. `Replicated` and `Predicted` derive attributes are owned by
 [replication](../networking/replication.md) and [prediction-lag-compensation](../networking/prediction-lag-compensation.md)
 (`Replicated` attribute and `PredictedComponent`).
 
@@ -541,9 +549,9 @@ All definitions are `mer_reflect` types authored as RON assets (or in the editor
 | `Item` (`.item`), `InventoryLayout`, `LootTable` (`.loot`) | Items, slots, weighted entries | Loot tables reference items by `ItemId` |
 | `DamageProfile`, falloff curves, `HitZone` map per skeleton | Damage data | Hit zones keyed by physics collider tags |
 
-- **Network messages** (carried by [prediction-lag-compensation](../networking/prediction-lag-compensation.md) and [replication](../networking/replication.md) RPCs): `AbilityActivate {ability: u16, key: u32}`, `AbilityConfirm/Reject {key}`, `InventoryTxn {txn_id, ops}`, `InventoryTxnResult {txn_id, ok}`, `HitClaim`/`HitVerdict` (owned by netcode; this crate fills the payload `{weapon_def: u16, shot_seq: u32}`).
+- **Network messages** (carried by [prediction-lag-compensation](../networking/prediction-lag-compensation.md) and [replication](../networking/replication.md) RPCs): `AbilityActivate {ability: u16, key: u32}`, `AbilityConfirm/Reject {key}`, `InventoryTxn {txn_id, ops}`, `InventoryTxnResult {txn_id, ok}`, `HitClaim`/`HitVerdict` (owned by netcode; this crate fills `weapon` (the weapon's `NetEntity`), `sub_tick` and `shot_index`, the low 16 bits of `shot_seq`).
 - **Replicated component quantisation**: attributes 16-bit fixed point per set definition (range from clamps); movement velocity 3 × 12 bits; mode 4 bits; weapon ammo 10 bits; tags via changed-bits delta.
-- **`SaveGame` file (`.msav`)**: header `{magic "MSAV", version u16, game_version, schema_hash u64, timestamp, playtime_secs, thumbnail_jpeg}`, then zstd-compressed sections: global (reflect binary), subsystem blobs (key, version, bytes), cell deltas (`CellId`, entity patches). Checksummed with blake3; atomic write via temp file + rename through [platform](../core/platform.md) `PlatformFs`.
+- **`SaveGame` file (`.msav`)**: header `{magic "MSAV", version u16, game_version, schema_hash u64, timestamp, playtime_secs, thumbnail_jpeg}`, then zstd-compressed sections: global (reflect binary), subsystem blobs (key, version, bytes), cell deltas (`CellId`, entity patches). Checksummed with blake3; committed atomically through [platform](../core/platform.md) `write_atomic`, which owns save storage (the user save folder on PC, the platform container and cloud sync on consoles).
 - **`DamageLog` (server)**: per-match ring of `{tick, instigator, target, amount, type, zone, shot_seq}`, flushed into the replay log.
 - **CVars owned**: `gameplay.move.*` (overrides per mode for tuning), `gameplay.weapons.debug_draw`, `gameplay.save.autosave_interval_secs` (300), `gameplay.abilities.max_pending_predictions` (32), `gameplay.projectiles.max_active` (4096 client, 16384 server), `gameplay.interaction.focus_cone_deg` (25).
 
@@ -555,37 +563,39 @@ All definitions are `mer_reflect` types authored as RON assets (or in the editor
 | [reflection](../core/reflection.md) | `Reflect`, `Migration`, `Patch`, `CVar<T>` | Schemas for all gameplay assets and components |
 | [math](../core/math.md) | `WorldPos`, `Transform`, `Rng` (stream splitting), `Spline` | — |
 | [input](input.md) | `Actions<A>`, `InputFrame`, `SubTick`, `ContextStack` | `AimAssist` implementation; context push/pop |
-| [physics](../simulation/physics.md) | `SceneQuery` (`sweep`, `raycast`, `overlap`, `batch_raycast`), character-controller primitives, `Collider` tags for hit zones, `CollisionEvent` | Impulses on hit, ragdoll requests |
+| [physics](../simulation/physics.md) | `SceneQuery` (`sweep`, `raycast`, `overlap`, `batch_raycast`), character-controller primitives, `Collider::user_tag` for hit zones (returned in every `RayHit`), `CollisionEvent` | Impulses on hit, ragdoll requests |
 | [animation](../simulation/animation.md) | `AnimGraphInstance` parameters, root motion, notifies (footstep, reload frames) | Movement parameters, ability montage requests, ragdoll handoff |
-| [vehicles](../simulation/vehicles.md) | `Vehicle` component, `VehicleTelemetry` | `VehicleInput` from the driver's `InputFrame`; seat state |
-| [destruction](../simulation/destruction.md) | `DestructibleComponent` | `DamageEvent` from weapon/explosion hits |
-| [behavior](../game-ai/behavior.md) | `Brain` outputs (as `PawnCommand`) | Pawn state, `TagSet`, attributes, `DamageLog` events for perception/blackboards |
-| [world-partition](../world/world-partition.md) | `CellState` events, `CellId`, `StreamingSource` | Player pawns registered as streaming sources; cell deltas applied on load |
+| [vehicles](../simulation/vehicles.md) | `Vehicle` component, `VehicleTelemetry`, seats and `SeatedIn`, `VehicleClass::Mount`, camera rig hints in `VehicleDesc` | `VehicleInput` from the driver's `InputFrame` or an NPC's `Drive` request; seat requests; the emu registered as a mount |
+| [destruction](../simulation/destruction.md) | `DestructibleComponent`, `DestructionEvent`s, `CellDestructionState` for `SaveGame` | `DamageEvent` from weapon/explosion hits; save/load hooks |
+| [navigation](../game-ai/navigation.md) | `Crowd::desired_velocity` for NPC `CharacterMovement`; `NavLink` traversal requests | Link traversal (vault, ladder, door) and its completion events |
+| [behavior](../game-ai/behavior.md) | `BrainActions` (converted to `PawnCommand`; a `Drive` request becomes `VehicleInput`) | `ActionOutcome` events, registered `BrainActionProvider`s; weapon, footstep, explosion and horn sounds as audio's `GameplayLoudness` only (behavior builds `Stimulus` from it); damage as `Stimulus`; pawn state, `TagSet`, attributes |
+| [population](../game-ai/population.md) | `ResponseDispatcher::set_wanted`; `PopulationSave` and notable-agent records for `SaveGame`; `PopulationMember.tier` for relevancy | Crime and wanted-heat rules and crime events (`ReportIncident`); `SaveGame` storage; replication registration of population components |
+| [world-partition](../world/world-partition.md) | `CellActivated`/`CellDeactivated` events, `CellId`, `StreamingSource`, the persistence patch log | Player pawns registered as streaming sources; the stored patch log handed back on load |
 | [time-weather](../world/time-weather.md) | `WindField` sample | — |
-| [replication](../networking/replication.md) | `Replicated` attribute, `Rpc`, `Authority`, `RelevancyPolicy` | Replicated declarations, relevancy hints (team visibility for fog-of-war) |
-| [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | `PredictedComponent`, `InputHistory`, `LagCompensator`, `HitClaim`, `HitVerdict`, `Reconciler` | Predicted system sets for re-simulation; hit claim payloads |
-| [audio-engine](../audio/audio-engine.md), [vfx](../rendering/vfx.md) | — | `SoundEvent` triggers and `SpawnVfx` events from `GameplaySet::Output` |
-| [ui-runtime](ui-runtime.md) | — | ECS components and events that HUD binds to (health, ammo, inventory, kill feed, prompts) |
+| [environment](../rendering/environment.md) | `WaterQuery` (from `mer_env_water`) for swim and dive | — |
+| [replication](../networking/replication.md) | `Replicated` attribute, `Rpc`, `Authority`, `RelevancyPolicy`, `ReplayReader` (`seek`, `step_into`) for the replay viewer | Replicated declarations, relevancy hints (team visibility for fog-of-war); population's components and the signal phase vector registered as replicated state; a tier-aware `RelevancyPolicy` over `PopulationMember.tier` |
+| [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | `PredictedComponent`, `InputHistory`, `LagCompensator`, `HitClaim`, `HitVerdict`, `HitResolved` events, `Reconciler` | Predicted system sets for re-simulation; hit claim fields |
+| [audio-engine](../audio/audio-engine.md), [vfx](../rendering/vfx.md) | `SoundEventId` (from `mer_audio_types`) | `SoundEventId` cues and, in client builds, `SpawnVfx` events from `GameplaySet::Output`; replicated cosmetic events carry a stable `event_id: u64` for VFX seeding |
+| [ui-runtime](ui-runtime.md) | — | ECS components and events that HUD binds to (health, ammo, inventory, kill feed, prompts), and the `PhotoMode` resource that hides the HUD |
 | [scripting](scripting.md) | — | Host API surface (spawn, effects, abilities, inventory, damage) exported via `mer_reflect` |
-| [narrative-cinematics](narrative-cinematics.md) | `SaveParticipant` implementation | Gameplay events (killed, item acquired, entered area), pawn control for cinematics |
+| [narrative-cinematics](narrative-cinematics.md) | `SaveParticipant` implementation | Gameplay events (killed, item acquired, entered area), pawn control for cinematics, authority-only `Inventories::give` for quest item grants |
 | [anti-cheat](../networking/anti-cheat.md) | — (anti-cheat depends on this crate, not the reverse) | Read-only validation data anti-cheat's `ServerValidator`s consume: movement envelopes per mode, fire-rate limits from `WeaponStats`, interaction ranges, `DamageLog` |
-| [online-services](../networking/online-services.md) | `PlayerProfile` data contracts | Progression/economy events, inventory snapshots for persistence |
+| [online-services](../networking/online-services.md) | — (no crate edge either way) | Progression/economy events and inventory state, which the dedicated server binary translates to `MatchResult` and `InventorySnapshot` |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `gameplay.*` commands |
 
 **Interface requests**
 
-- [ui-runtime](ui-runtime.md) / integration pass: `LocKey` is owned by `mer_ui` (L4 peer), but gameplay, input and other non-UI crates need to store localisation keys in data without depending on `mer_ui`. Request: define `LocKey` in a dependency-free location below L2 (for example `mer_reflect` or a tiny `mer_loc_key` leaf of `mer_ui_core`) and re-export it from `mer_ui`. Until resolved, this crate uses `LocKeyRef(String)`.
-- [prediction-lag-compensation](../networking/prediction-lag-compensation.md): `HitClaim` needs an opaque payload field (≤ 8 bytes: weapon def index + shot sequence) and the shooter's `SubTick`; `Reconciler` must support "remove predicted entries tagged with `PredictionKey`" for ability effects.
-- [physics](../simulation/physics.md): `batch_raycast` must return the hit collider's user tag (hit zone) and physical material.
+- [prediction-lag-compensation](../networking/prediction-lag-compensation.md): answered. `Reconciler::discard_tagged` removes predicted entries tagged with a `PredictionKey`, and `HitClaim` carries `weapon`, `sub_tick` and `shot_index`.
+- [physics](../simulation/physics.md): answered. `Collider::user_tag` is returned in every `RayHit` with the physical material, so `batch_raycast` gives the hit zone in one result.
 
 ## Performance budgets
 
-Server figures at 150 players, 128 Hz on the dedicated-server reference VM (README §2.1); client
+Server figures for a 150-participant session at 128 Hz on the dedicated-server reference VM (README §2.1); client
 on console baseline.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
-| Server gameplay tick total (all `GameplaySet`s), 150 players + 300 NPCs | ≤ 2.0 ms | 3.0 ms (of README's 6 ms server tick) | `bench_server_br_tick`, server telemetry |
+| Server gameplay tick total (all `GameplaySet`s), 150-participant session + 300 NPCs | ≤ 2.0 ms | 3.0 ms (of README's 6 ms server tick) | `bench_server_150_tick`, server telemetry |
 | Character movement per pawn per tick | ≤ 6 µs | 12 µs | `bench_movement_1000` |
 | Client prediction re-simulation, 8 ticks of local pawn + abilities + weapon | ≤ 0.4 ms | 0.8 ms | `bench_resim_8` |
 | Hitscan validation per shot (rewind owned by netcode excluded) | ≤ 3 µs | 8 µs | `bench_hitscan_batch` |
@@ -616,30 +626,33 @@ this crate is in-house. The table lists what we borrow and the references we des
 | `zstd`, `blake3` | latest stable | 0 | Save compression and checksums | None | Keep |
 | `proptest`, `criterion`/`divan` | latest stable | 0 | Property tests and benches | Test-only | Keep |
 
-Licences: all Tier 0 crates are MIT/Apache-2.0/BSD. GPL engines are studied for design ideas only;
+Licences: each Tier 0 crate here offers MIT or Apache-2.0, except `zstd`, which is not a dependency
+yet; its licence is decided when it is added. GPL engines are studied for design ideas only;
 no code, comments or data are copied (agents must be told this explicitly, see traps).
 
 ## Everything needed to be fully operational
 
 - **Lower-layer prerequisites**: physics `SceneQuery` with batched raycasts and collider tags; netcode `PredictedComponent`, `Reconciler`, `LagCompensator`, `HitClaim`/`HitVerdict`; replication attributes; world-partition cell events; animation parameter API.
-- **Default content library**: template game modes (deathmatch, team deathmatch, battle royale, free roam), default movement params for third-person and first-person, a starter weapon set (pistol, SMG, rifle, shotgun, sniper, launcher, grenade, melee) with recoil patterns, starter effects (heal, damage over time, speed boost, stun), starter item and loot tables.
+- **Default content library**: template game modes (team session, free roam), default movement params for third-person and first-person, a starter weapon set (pistol, SMG, rifle, shotgun, sniper, launcher, grenade, melee) with recoil patterns, starter effects (heal, damage over time, speed boost, stun), starter item and loot tables.
 - **Test levels**: weapon range (distance markers, moving targets, penetration walls), movement gym (steps, slopes, ledges at every mantle height, water, climb walls, moving platforms), ability arena, inventory sandbox, a save/load stress map spanning 64 cells.
 - **Editor tools** (in editor crates, using this crate's agent surface): ability timeline editor and visualiser, effect inspector on selected entities, recoil pattern editor with spray preview, loot table simulator (10k rolls histogram), movement trace recorder/scrubber, damage log viewer, game mode rule editor.
 - **Bots**: [verification](../ai-tooling/verification.md) playtest bots that exercise movement, weapons and inventory through `InputSource` (no special hooks).
 - **Docs**: designer guide (make a weapon, an ability, a game mode with no Rust), rustdoc with examples, `AGENT.md` with invariants.
 - **CI gates**: unit, property, determinism, prediction-consistency, perf benches, save migration tests.
 
-### Definition of done (v1 by P1–P2, v2 by P3)
+### Definition of done (S at P1, v1 at P2, v2 at P5)
 
-- [ ] P1: `GameMode`, `PlayerController`, `Pawn`, basic `CharacterMovement` (walk/jump), simple attributes and damage; P1 game uses them.
-- [ ] P2: full traversal set except parachute/freefall; save/load with checkpoints; interaction system; items and inventory.
-- [ ] P3: abilities/effects/tags with prediction keys; weapons framework with hitscan, projectiles, recoil, attachments; full hit pipeline via netcode; spawn system; all budgets at hard-limit level at 16 players.
+- [ ] P1 (S): a game mode and a saved night's take behind the final API. The pot is game content, not this crate.
+- [ ] P2: `PlayerController`, `Pawn`, the feel-spec movement modes (walk, jump, vault, climb, ladder, slide), checkpoints and save/load.
+- [ ] P3: weapons framework (hitscan, projectiles, recoil) for the spanner and the six slice guns; damage; prediction keys; full hit pipeline via netcode; the mission's fail and retry; all budgets at hard-limit level at 16 players.
+- [ ] P4: the emu mount and enter/exit, race rules, the race replay viewer and photo mode.
+- [ ] P5: items and inventory, interaction system, crime and wanted heat, world-state saves.
 - [ ] Prediction-consistency test passes (client prediction equals server result for honest input).
 - [ ] Every asset type editable in the editor inspector and creatable through the agent surface.
 - [ ] Designer guide walkthrough completed by a non-programmer reviewer without Rust.
 
-v3 (P6–P7) adds: 150-player and 2,000-NPC budgets at target, parachute/freefall and vehicle seats,
-battle-royale loot at scale, streamed-world saves for 200 km², online persistence contracts.
+v3 (P7) adds: 150-participant and 2,000-NPC budgets at target, streamed-world saves for 200 km²,
+online persistence contracts.
 
 ## Testing and acceptance criteria
 
@@ -659,7 +672,7 @@ battle-royale loot at scale, streamed-world saves for 200 km², online persisten
 | Save stress | Save during heavy streaming (driving at 300 km/h) | No hitch > 2 ms on main thread; save valid |
 | Fuzz | `InventoryTxn` and `AbilityActivate` decode/validation, `.msav` parsing | 1 CPU-hour nightly, zero panics |
 | Perf | Bench suite in Performance budgets | Hard limits block merge; > 5% regression blocks unless approved |
-| Soak | 1-hour 150-bot battle royale on dedicated server | No budget violations, no memory growth > 1% after warm-up |
+| Soak | 1-hour 150-participant city session with bots on a dedicated server (the P6 soak) | No budget violations, no memory growth > 1% after warm-up |
 
 ## Implementing with AI
 
@@ -675,9 +688,10 @@ battle-royale loot at scale, streamed-world saves for 200 km², online persisten
 8. **Save/load with cell deltas** (needs world-partition events). Gate: round-trip + migration corpus + stress.
 9. **(P3) Prediction declarations and prediction keys**, paired with the netcode owner. Gate: prediction-consistency test.
 10. **(P3) Weapons framework**: hitscan → recoil/spread → projectiles/ballistics → attachments (four tasks). Gate: spray goldens, hit-registration test.
-11. **(P3) Spawn system**, **anti-cheat validation data**. Gate: bot matches.
-12. **(P4–P6) Advanced traversal**: mantle/vault, climb, swim/dive, parachute/freefall, vehicle seats (one task each).
+11. **(P3) Anti-cheat validation data**, then the **spawn system** (P5). Gate: bot matches.
+12. **Advanced traversal**: vault, climb, ladder and slide at P2 (feel spec); vehicle enter/exit and the emu mount at P4; swim/dive and parachute/freefall when a phase needs them (one task each).
 13. **Editor tools** (editor crates), **designer guide** (docs task reviewed by a human designer).
+14. **Cameras** (`mer_gameplay_camera`): follow rigs at P2; the race replay viewer and photo mode at P4; spectating a race at P6. Gate: camera goldens per mode and a replay seek test.
 
 ### Context to give agents
 
@@ -717,8 +731,8 @@ battle-royale loot at scale, streamed-world saves for 200 km², online persisten
 
 ## Agent surface
 
-Registered under `gameplay.`. Mutating commands need `gameplay.write`; all are audited. Commands
-work in headless sessions and PIE worlds.
+Registered under `gameplay.`. Mutating commands need `world.write`; `gameplay.run_scenario` also
+needs `session.manage`. All are audited. Commands work in headless sessions and PIE worlds.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -744,9 +758,9 @@ Invariants exposed: the nine invariants from "Implementing with AI".
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P4 | Controllers, pawns, data-driven modes, core movement and traversal, attributes/damage, interaction, inventory, saves | P3 networked shooter needs prediction and weapons |
-| v2 | P5–P6 | Abilities/effects with prediction keys, weapons and hit pipeline, projectiles, spawn system, anti-cheat data, streamed-world saves, NPC pawn bridge at city scale | P6 150-player server budget or 2,000-NPC single-player budget missed |
-| v3 | P7 | SIMD/batched movement for crowds of pawns, server batch hit validation, battle-royale loot and parachute at scale, online persistence, live-tunable weapon balance via [telemetry-liveops](../build-ops/telemetry-liveops.md) remote config, agent-generated game modes from natural-language specs | — (10-year target) |
+| v1 | P2–P4 | P2: controllers, pawns, data-driven modes, the feel-spec movement modes, checkpoints, saves. P3: weapons and hit pipeline, attributes/damage, prediction keys, anti-cheat data. P4: the emu mount and enter/exit, vehicle seat requests, race rules, the race replay viewer and photo mode | P5 city needs inventory, interaction and world-state saves |
+| v2 | P5–P6 | Inventory, interaction, crime and wanted heat, world-state saves, abilities/effects, spawn system, NPC pawn bridge at city scale; P6 session join and leave, crew seats, spectating a race, replication registration of population | P6 150-participant server budget or 2,000-NPC single-player budget missed |
+| v3 | P7 | SIMD/batched movement for crowds of pawns, server batch hit validation, online persistence, live-tunable weapon balance via [telemetry-liveops](../build-ops/telemetry-liveops.md) remote config, agent-generated game modes from natural-language specs | — (10-year target) |
 
 10-year notes: agents will generate new abilities, weapons and modes as data from designer
 prompts. The data-first design (assets over Rust) and `gameplay.validate_assets` +
@@ -756,11 +770,10 @@ prompts. The data-first design (assets over Rust) and `gameplay.validate_assets`
 
 - **GAS-style complexity overwhelms designers.** Mitigation: templates and a "simple ability" editor mode; designer guide gate in Definition of done.
 - **Prediction divergence from non-deterministic code** sneaking into predicted sets. Mitigation: prediction-consistency test in CI; lint that flags non-predicted component writes inside predicted sets.
-- **Hit-registration disputes** (shot "hit" on client, rejected on server). Mitigation: kill-cam/replay tools show the server view; telemetry on rejection rate by RTT; target ≤ 1% rejection at ≤ 150 ms RTT.
+- **Hit-registration disputes** (shot "hit" on client, rejected on server). Mitigation: kill-cams in the replay viewer show the server view from replication's `ReplayLog`; telemetry on rejection rate by RTT; target ≤ 1% rejection at ≤ 150 ms RTT.
 - **Save compatibility across patches** for long single-player games. Mitigation: migration corpus of real saves from every release in CI.
 - **Movement feel tuned per game conflicts with shared defaults.** Mitigation: all parameters as data per game; engine defaults only for templates.
 - **Huge NPC pawn counts** sharing the player code path may cost too much. Mitigation: NPC LOD in [behavior](../game-ai/behavior.md) and [population](../game-ai/population.md) drops far NPCs to `VirtualAgent`s; near NPCs run full movement within the 2.5 ms budget.
-- **`LocKey` ownership** (see Interface requests). Open until integration pass decides.
 - **Open question**: should the ability task graph be the same runtime as visual scripting `GraphProgram`? Current lean: no for v2 (ability tasks need rollback snapshots), revisit for v3.
 
 ## Design decisions

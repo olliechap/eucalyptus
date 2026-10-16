@@ -5,8 +5,8 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -17,15 +17,15 @@
 | Layer | L3 World and systems |
 | Crate(s) | `mer_materials` (runtime: materials, instances, parameter buffers, resolve passes), `mer_shader_compiler` (shader toolchain, compiler service, permutation and cache management; feature `tools`, also shipped as a standalone cook/compile worker), `shaders/` (workspace shader library) |
 | Depends on | [renderer](renderer.md), [rhi](rhi.md), [asset-pipeline](../assets/asset-pipeline.md), [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md), [platform](../core/platform.md)) |
-| Used by | Every rendering crate ([geometry](geometry.md), [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md), [environment](environment.md), [post-upscaling](post-upscaling.md), [vfx](vfx.md)), [terrain-foliage](../world/terrain-foliage.md), [ui-runtime](../gameplay/ui-runtime.md), [graph-tools](../editor/graph-tools.md) (material graph model), [generative-content](../ai-tooling/generative-content.md) (PBR material output), [packaging-deployment](../build-ops/packaging-deployment.md) (PSO prewarm) |
-| Phase first needed | P1 (stub sprite shaders), v1 material graph by P2, PSO precompile by P3, terrain domain by P4, v2 layered BSDF by P5, v3 by P7 |
+| Used by | [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md), [environment](environment.md), [post-upscaling](post-upscaling.md), [vfx](vfx.md) (not geometry: GEO-D6), [terrain-foliage](../world/terrain-foliage.md), [ui-runtime](../gameplay/ui-runtime.md), [graph-tools](../editor/graph-tools.md) (material graph model), [packaging-deployment](../build-ops/packaging-deployment.md) (PSO prewarm) |
+| Phase first needed | P1 (stub: sprite shaders), v1 material graph by P2, PSO precompile by P3, terrain domain by P4, v2 layered BSDF by P5, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
 **Done.** Sprite WGSL, shader reload generations, a material graph that emits WGSL, and an in-memory PSO key cache.
 
-**Still to do.** The GPU PSO object, shader permutations, and the rest of this spec.
+**Still to do.** Slang codegen and the `ShaderCompiler` cache, permutations, `Material` and `MaterialInstance` with the parameter buffer, the resolve passes, the PSO manifest and prewarm, and the `mat.*` surface.
 
 ## Purpose and scope
 
@@ -36,7 +36,7 @@ assets and instances with their GPU parameter buffers, the layered BSDF model ev
 compiles to, material domains (surface, translucent, decal, terrain, volume, post, UI), the
 visibility-buffer material resolve passes, PSO pre-compilation and caching, and hot reload.
 
-The two hard requirements are **no shader-compile hitches ever** (Warzone responsiveness) and
+The two hard requirements are **no shader-compile hitches ever** (competitive responsiveness) and
 **bounded permutation counts** (GTA-scale content without a million pipelines).
 
 **In scope**
@@ -54,13 +54,13 @@ The two hard requirements are **no shader-compile hitches ever** (Warzone respon
 
 **Out of scope (owned elsewhere)**
 
-- Graph editing UI: [graph-tools](../editor/graph-tools.md) (this crate provides the `GraphModel` implementation).
+- Graph editing UI and the `GraphModel` adapter over `MaterialGraph`: [graph-tools](../editor/graph-tools.md) (L6; this crate has no editor edge).
 - Pipeline objects and the on-disk driver cache: [rhi](rhi.md) (`PipelineDesc`, `PipelineCache`).
 - Material tile classification and binning: [renderer](renderer.md) (this crate provides the resolve shaders it dispatches).
 - Lighting integrals, shadows and GI: [lighting-gi](lighting-gi.md) (consumes the thin G-buffer and the BSDF evaluation functions from here).
 - Skin/hair/eye shading model internals: [character-rendering](character-rendering.md) (registers shading models through this crate's extension point).
 - Texture compression and cooking: [asset-pipeline](../assets/asset-pipeline.md).
-- AI generation of PBR textures/materials: [generative-content](../ai-tooling/generative-content.md) (outputs graphs/instances this crate validates).
+- Harness-made textures and material graphs: imported by [asset-pipeline](../assets/asset-pipeline.md) with `Origin::Generated` (README D13: the engine runs no model). This crate validates them like any other material.
 
 ## What to build
 
@@ -86,7 +86,7 @@ The two hard requirements are **no shader-compile hitches ever** (Warzone respon
 20. **PSO manifests and prewarm**: merge enumerated keys with keys recorded in playtests and bot runs; cook-time compile; install-time and boot-time prewarm through RHI `PipelineCache::prewarm`; progress reporting to UI.
 21. **Hot reload**: file and asset watchers → incremental recompile (only affected permutations) → atomic pipeline swap at frame boundary; material instance parameter edits apply next frame without recompile.
 22. **Validation and linting**: material cost estimate (ALU, texture samples, registers) per domain with budgets; lint rules (unbounded loops, derivative use in compute without explicit derivatives, missing LOD on VT samples, NaN-unsafe ops).
-23. **Editor integration**: graph model for [graph-tools](../editor/graph-tools.md), live preview world with standard lighting rigs, instance parameter inspector, permutation and PSO stats panel, shader error panel with click-through.
+23. **Editor integration**: graph data and preview hooks for [graph-tools](../editor/graph-tools.md)' material adapter, live preview world with standard lighting rigs, instance parameter inspector, permutation and PSO stats panel, shader error panel with click-through.
 24. **Agent surface**: compile, validate, cost estimates, create graphs/instances from JSON, PSO coverage (see Agent surface).
 
 ## How it works
@@ -220,7 +220,7 @@ affecting 1,000 materials ≤ 30 s on a workstation with the compile farm.
 ### Memory and threading
 
 - Compilation never runs on the main or render thread; the runtime compiler (editor/tools only)
-  runs on kernel `Bulk` jobs or out-of-process workers (crash isolation for compiler bugs).
+  runs on kernel `Background` jobs or out-of-process workers (crash isolation for compiler bugs).
 - Material parameter buffer: one GPU buffer (default 64 MB) with free-list allocation per instance;
   dynamic overrides use GPU-scene extension columns.
 - Shipping builds contain no compiler; all bytecode is cooked.
@@ -329,8 +329,7 @@ impl MaterialGraph {
     pub fn compile(&self, reg: &MaterialRegistry) -> Result<CompiledGraph, MaterialError>;
 }
 
-/// Implements the editor's generic graph model so graph-tools can edit materials.
-impl GraphModel for MaterialGraph { /* node catalogue, pin types, preview hooks */ }
+// graph-tools wraps MaterialGraph in its own `GraphModel` adapter; no editor types here.
 
 pub struct CompiledGraph {
     pub slang: String,                          // deterministic
@@ -437,19 +436,18 @@ pub enum ShaderError {
 | [renderer](renderer.md) | `RenderGraph`, `MaterialId` allocation, `GpuScene` extension columns, `MaterialGpuInfo` table | Resolve shaders, `MaterialRuntime`, parameter buffer, uber-material pipelines |
 | [rhi](rhi.md) | `PipelineDesc`, `PipelineCache`, `BindlessHeap`, `ShaderStageRef` | `BytecodeSource` via `ShaderLibrary` |
 | [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `DerivedDataCache`, `ContentHash` | Shader, graph and PSO-manifest processors |
-| [asset-database](../assets/asset-database.md) | `AssetId`, `ValidationRule` | Permutation-budget and cost rules |
+| [asset-database](../assets/asset-database.md) | `AssetId`, `ValidationRule` | Permutation-budget and cost rules (they also run on harness-made `Origin::Generated` graphs and instances before save) |
 | [io-streaming](../assets/io-streaming.md) | `StreamHandle` for bytecode pages | — |
 | [geometry](geometry.md) | Visibility-buffer attribute fetch (shader functions geometry owns) | Masked and WPO function table indexed by `masked_shader_index`; domain flags on `MaterialGpuInfo` |
 | [character-rendering](character-rendering.md) | Registered `ShadingModel`s (skin, eye, teeth, hair, cloth) | `ShadingModelId` (4 bits), `MaterialDomain::Custom`, parameter layout |
-| [lighting-gi](lighting-gi.md) | Light-loop includes | Surface BSDF evaluation and a hit-lighting permutation (albedo, normal, emissive) |
+| [lighting-gi](lighting-gi.md) | `lighting.slang` light loop, imported at shader level (no crate edge; lighting depends on this crate) | Surface BSDF evaluation and a hit-lighting permutation (albedo, normal, emissive) |
 | [environment](environment.md) | — | `MaterialDomain::Volume` density functions |
 | [vfx](vfx.md) | — | `MaterialDomain::Particle` |
 | [terrain-foliage](../world/terrain-foliage.md) | — | `MaterialDomain::Terrain` |
 | [post-upscaling](post-upscaling.md) | — | `MaterialDomain::PostProcess` |
 | [ui-runtime](../gameplay/ui-runtime.md) | — | `MaterialDomain::Ui` |
-| [graph-tools](../editor/graph-tools.md) | `GraphModel` | `MaterialGraph` adapter, preview hooks |
-| [generative-content](../ai-tooling/generative-content.md) | Generated graphs and instances | `validate` / cost estimate before the asset is saved |
-| [packaging-deployment](../build-ops/packaging-deployment.md) | Install-time prewarm hook | PSO manifest and bytecode |
+| [graph-tools](../editor/graph-tools.md) | — | `MaterialGraph`, `ShaderCompiler` and preview hooks for its material adapter |
+| [packaging-deployment](../build-ops/packaging-deployment.md) | — (L5; its installer calls our prewarm) | PSO manifest and bytecode for its install-time `prewarm_pso` step |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `mat.*` commands |
 
 **Interface requests**
@@ -480,7 +478,7 @@ Console baseline. Material resolve is part of the GPU frame (README §2.3, ≤ 1
 | Shared-library edit, 1,000 materials | ≤ 30 s | 60 s | workstation with the compile farm |
 | PSO miss after boot prewarm, bot run | 0 frames on uber fallback | 0 | `mat.uber_frames` metric |
 | Material resolve, city view, 1440p | ≤ 2.0 ms GPU | 3.0 ms | GPU timestamp `mer.materials.resolve` |
-| Resolve, competitive 1080p | ≤ 1.0 ms GPU | 1.5 ms | `bench_br_materials` |
+| Resolve, competitive 1080p | ≤ 1.0 ms GPU | 1.5 ms | `bench_150_materials` |
 | CPU of `MaterialRuntime::resolve` cache hit | ≤ 50 ns | 200 ns | `bench_resolve` |
 | Allocations on the resolve hot path | 0 | 0 | allocation harness |
 
@@ -511,9 +509,9 @@ more than one phase.
 
 ### Definition of done
 
-- [ ] P1: hand-written shaders draw the arcade game through the RHI. No graph compiler required.
+- [ ] P1: hand-written shaders draw the P1 ring through the RHI. No graph compiler required.
 - [ ] P2: material graphs compile to Slang, instances override parameters without a new shader, hot reload of one graph ≤ 1 s.
-- [ ] P3: PSO manifest prewarms the arena map; bot run records zero uber-fallback frames after boot.
+- [ ] P3: PSO manifest prewarms the Night Shift deck; bot run records zero uber-fallback frames after boot.
 - [ ] P4: terrain domain ships, with the terrain permutation inside the 4,096 surface-equivalent budget for that domain.
 - [ ] P5 (v2): layered BSDF (≤ 4 slabs) and character shading-model registration.
 - [ ] P7 (v3): hit-lighting permutation for every surface, cost gates on in CI, shared-library reload of 1,000 materials ≤ 30 s.
@@ -538,13 +536,13 @@ more than one phase.
 
 ### Task slicing (in order)
 
-1. **P1 shader path**: Slang (or temporary WGSL) through `ShaderLibrary` and RHI. Gate: arcade frame.
+1. **P1 shader path**: Slang (or temporary WGSL) through `ShaderLibrary` and RHI. Gate: P1 ring frame.
 2. **Module manifests and permutation keys**. Gate: budget overflow fails.
 3. **Compiler service** with content-hash cache, out of process. Gate: second compile is a cache hit.
 4. **Graph model and validator** (no codegen yet). Gate: unit tests.
 5. **Codegen to Slang** for the standard surface subset. Gate: golden Slang.
 6. **Instances and the parameter buffer**. Gate: edit visible next frame.
-7. **PSO enumerate and prewarm**. Gate: zero uber frames after warm-up on the arena.
+7. **PSO enumerate and prewarm**. Gate: zero uber frames after warm-up on the Night Shift deck.
 8. **Domains** (masked, decal, terrain, particle, UI, post, volume) one task each.
 9. **Layered BSDF and shading-model registration** (P5). Gate: ≤ 4 slabs after flatten; custom model shows up in the G-buffer id.
 10. **Hot reload and the agent surface**.
@@ -570,7 +568,9 @@ Shading-model id assignments, any rise in the permutation budgets, golden Slang 
 
 ## Agent surface
 
-Registered under `mat.` with [engine-mcp](../ai-tooling/engine-mcp.md). Mutations need `assets.write`.
+Registered under `mat.` with [engine-mcp](../ai-tooling/engine-mcp.md). Reads need `asset.read`
+(`world.read` for `mat.pipelines` and `mat.uber_frames`), `mat.compile` and `mat.create_instance`
+need `asset.write`, and `mat.set_parameter` and `mat.prewarm` need `world.write`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -590,8 +590,8 @@ BSDF at P5 (v2), v3 at P7.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P1–P3 | P1 sprites and the toolchain; P2 graphs and instances; P3 PSO manifest and prewarm | Open-world terrain materials need a domain of their own |
-| v2 | P4–P6 | P4 terrain domain; P5 layered BSDF (≤ 4 slabs) and character shading models; P6 cost gates held at competitive budgets | Hit-lighting and the 1,000-material reload budget are required for the flagship cook |
+| v1 | P1–P4 | P1 sprites and the toolchain; P2 graphs and instances; P3 PSO manifest and prewarm; P4 terrain domain | P5 city needs layered materials and character shading models |
+| v2 | P5–P6 | P5 layered BSDF (≤ 4 slabs) and character shading models; P6 cost gates held at competitive budgets | Hit-lighting and the 1,000-material reload budget are required for the flagship cook |
 | v3 | P7 | Hit-lighting permutation on every surface, automatic differentiation left available in Slang for inverse rendering, permutation reducer driven by bot telemetry | — |
 
 ## Risks and open questions

@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -45,7 +45,7 @@
 
 **Out of scope**: the Teeth, the Drag, on-foot missions, heat as a city system, the Drink, boats, the plane, *Emus Don’t Brake* itself (P5 tells that story; here the whistle is already in your hand). The Zone frame still streams, so a ride can cross it. Only the fringe and these courses are dressed. That greybox is not a place you are asked to play.
 
-**Who makes it**: Agents generate the bird, the bike, the loaner ute, the containers, the saltbush, the dust, the UI and the race audio. One person approves the bird and the course before a round ships: if the emu reads as a car, the batch is rejected. There is no environment-art team. [Generative content](../modules/ai-tooling/generative-content.md) is at v1 and writes the props, the mount and the sounds. [Procedural generation](../modules/world/procedural-generation.md) builds the scrub and the roads from the GeoJSON. The [asset pipeline](../modules/assets/asset-pipeline.md) cooks per cell. The [world editor](../modules/editor/world-editor.md) is where an approved course is laid. [Population](../modules/game-ai/population.md) spawns the haul-road traffic.
+**Who makes it**: Agents generate the bird, the bike, the loaner ute, the containers, the saltbush, the dust, the UI and the race audio. One person approves the bird and the course before a round ships: if the emu reads as a car, the batch is rejected. There is no environment-art team. Agents write the props, the mount and the sounds in their own harness, and the [asset database](../modules/assets/asset-database.md) checks their provenance and budgets. [Procedural generation](../modules/world/procedural-generation.md) builds the scrub and the roads from the GeoJSON. The [asset pipeline](../modules/assets/asset-pipeline.md) cooks per cell. The [world editor](../modules/editor/world-editor.md) is where an approved course is laid. [Population](../modules/game-ai/population.md) spawns the haul-road traffic.
 
 ## 3. Engine modules and maturity
 
@@ -61,6 +61,7 @@ Everything from P3 carries forward. New or hardened in P4:
 | [Diagnostics](../modules/core/diagnostics.md) | v2 | Streaming and hitch heatmaps by world location |
 | [Asset pipeline](../modules/assets/asset-pipeline.md) | v2 | Cook farm, shared remote derived-data cache, per-cell cooking, HLOD and meshlet processors |
 | [IO and streaming](../modules/assets/io-streaming.md) | v2 | Deadline-based scheduler, GPU decompression path, prefetch from the rider's velocity |
+| [Asset database](../modules/assets/asset-database.md) | ↑ | Provenance and budget rules for the agent-made bird, bikes, scrub props and race audio; a person approves each batch on the task board |
 | [World partition](../modules/world/world-partition.md) | v1 | Cells across the Zone frame, streaming sources with look-ahead, HLOD, data layers for race routes |
 | [Terrain and foliage](../modules/world/terrain-foliage.md) | v1 | The frame's heightfield, red dirt and saltbush, roads conformed to terrain, GPU foliage |
 | [Procedural generation](../modules/world/procedural-generation.md) | v1 | Scrub macro shape, the highway and the haul road, scatter along the fringe |
@@ -79,20 +80,18 @@ Everything from P3 carries forward. New or hardened in P4:
 | [Navigation](../modules/game-ai/navigation.md) | ↑ | Lane graph for the haul-road traffic; the Derby field follows the course |
 | [Population](../modules/game-ai/population.md) | v1 | Ambient traffic density on the haul road; spawn and despawn around streaming sources |
 | [Input](../modules/gameplay/input.md) | ↑ | Emu (weight, heels, whistle), bike and ute, wheel support where a wheel is fitted |
-| [Gameplay framework](../modules/gameplay/gameplay-framework.md) | ↑ | Mount and enter/exit, race rules, Jarrod's book, a save of the board |
+| [Gameplay framework](../modules/gameplay/gameplay-framework.md) | ↑ | Mount and enter/exit, race rules, Jarrod's book, a save of the board; the replay viewer and photo mode (`mer_gameplay_camera`) |
 | [UI runtime](../modules/gameplay/ui-runtime.md) | ↑ | The board, the temper meter, a map of the fringe, race HUD |
 | [Player settings](../modules/gameplay/player-settings.md) | ↑ | View distance, foliage, volumetrics, shadow distance. Wheel rows only while a wheel is connected |
-| [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | ↑ | Race and challenge definitions; replay camera |
+| [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | ↑ | Race and challenge definitions |
 | [Replication](../modules/networking/replication.md) | ↑ | Cell-based relevancy on the streamed frame; 8-client soak, 2-player races |
 | [Prediction and lag compensation](../modules/networking/prediction-lag-compensation.md) | ↑ | Prediction for the bike, the ute and the emu mount |
 | [Online services](../modules/networking/online-services.md) | ↑ | Drop-in race sessions, friends, presence |
 | [World editor](../modules/editor/world-editor.md) | v2 | Partition-aware editing, region loading, terrain sculpt/paint, road splines, one file per actor |
 | [Graph tools](../modules/editor/graph-tools.md) | ↑ | Procedural generation graphs with live preview |
 | [Collaboration](../modules/editor/collaboration.md) | ↑ | One file per actor for the fringe |
-| [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | v2 | Parallel content agents per region with review queues |
-| [Engine MCP](../modules/ai-tooling/engine-mcp.md) | v2 | World queries, region load control, streaming stats |
-| [Knowledge index](../modules/ai-tooling/knowledge-index.md) | v2 | Context packs for world-data formats and procgen graphs |
-| [Generative content](../modules/ai-tooling/generative-content.md) | v1 | The bird, the bikes, scrub props and race audio; a person approves the review queue |
+| [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | v2 | Parallel content tasks per region, each reviewed on the task board |
+| [Engine MCP](../modules/ai-tooling/engine-mcp.md) | v2 | World queries, region load control, streaming stats; spec search over world-data formats and procgen graphs |
 | [Verification](../modules/ai-tooling/verification.md) | v2 | Streaming gates: scripted runs at the 300 km/h engine gate, hitch detection, memory soak |
 | [Build system](../modules/build-ops/build-system.md) | v2 | Distributed builds and remote cache |
 | [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | ↑ | Delta patching with content-defined chunking |

@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** 2D and 3D vectors, quaternions, transforms, AABBs, world positions, and `Rng` streams.
+**Done.** 2D and 3D vectors, quaternions, transforms, AABBs, world positions, and PCG32 `Rng` streams.
 
-**Still to do.** SIMD kernels and the rest of this spec.
+**Still to do.** `Vec3A`, `Vec4`, `DAabb`, matrices, SIMD and SoA kernels, strict mode, fixed point, `HashRng`, noise, splines, quantisers and the agent surface. `range_u32` uses modulo (biased), not Lemire, and streams are not derived with SplitMix64.
 
 ## Purpose and scope
 
@@ -32,7 +32,7 @@
 transforms, bounds, random numbers, noise, curves and the compact encodings used on the wire.
 Two engine-wide requirements shape it. **GTA scale** needs positions that stay precise anywhere in
 a 100 km × 100 km world, so world positions are `f64` (`WorldPos`, decision D11) and everything
-GPU- or physics-facing is converted to camera- or island-relative `f32`. **Warzone-class netcode**
+GPU- or physics-facing is converted to camera- or island-relative `f32`. **Competitive netcode**
 needs determinism and compactness: a cross-platform-deterministic float mode, fixed-point types
 for rollback games, seeded random streams that split per system and per entity, and quantised
 quaternions and vectors that fit the bandwidth budget.
@@ -87,7 +87,7 @@ quaternions and vectors that fit the bandwidth budget.
 flowchart LR
     W["WorldPos (f64, metres)<br/>storage, networking, streaming, saves"] -->|"relative_to(camera_origin)"| C["Camera-relative Vec3 (f32)<br/>GPU scene, culling, VFX"]
     W -->|"relative_to(island_origin)"| P["Island-relative Vec3 (f32)<br/>physics islands, nav tiles"]
-    W -->|"encode(cell_origin)"| Q["QuantizedWorldPos<br/>cell id + 3 x u16-u24 offsets"]
+    W -->|"encode(cell_origin)"| Q["QuantizedWorldPos<br/>cell id + 2 horizontal offsets + 1 vertical offset"]
     C -->|"offset()"| W
     P -->|"offset()"| W
 ```
@@ -99,7 +99,7 @@ Precision rules (right-handed, Y-up, −Z forward, metres):
 | `f64` `WorldPos` | ±100 km | ≈ 1.5 × 10⁻¹¹ m | Authoritative positions, saves, replication source data |
 | `f32` camera-relative | ≤ 2 km from camera | 0.24 mm ulp at 2,048 m (≤ 0.12 mm rounding error) | Rendering; beyond 2 km, HLOD/imposter precision is enough |
 | `f32` island-relative | ≤ 1 km from island origin | 0.12 mm ulp (≤ 0.06 mm rounding error) | Physics solver, character controllers |
-| `QuantizedWorldPos` | Cell-local (128 m cell) | 1/512 m = 1.95 mm (u16) or 1/131072 m (u24) | Network snapshots |
+| `QuantizedWorldPos` | Cell-local: 128 m horizontally (X, Z); ±2,048 m vertically (Y), because cells are 2D columns | Horizontal 1/512 m = 1.95 mm step (u16) or 1/131072 m (u24); vertical 0.98 mm step (22 bits) or 3.8 µm (30 bits) | Network snapshots |
 
 The rule for all modules: **store and transmit `WorldPos`; compute in local `f32`; convert at
 boundaries.** Converting a `WorldPos` near the camera is one `f64` subtraction then a cast, exact
@@ -175,7 +175,9 @@ one hashed feature point per cell. Batch APIs evaluate 8 points per call with SI
 - **Bounded vectors**: `QuantizedVec3<BITS>` maps `[min, max]` per axis to `BITS`-bit integers
   with round-to-nearest; error ≤ (max − min) / 2^(BITS+1).
 - **World positions**: cell id (from [world-partition](../world/world-partition.md)) plus
-  cell-local offsets; replication picks bit depth per entity class.
+  cell-local offsets; replication picks bit depth per entity class. The two horizontal axes
+  (X, Z) cover the 128 m cell. The vertical axis (Y) has its own ±2,048 m range around the cell
+  origin's height, because cells are 2D columns and a tower or a valley leaves a 128 m range.
 - **Normals**: octahedral mapping (Cigolle et al. 2014), 2 × 8 to 2 × 16 bits.
 
 All encoders are `const fn`-friendly and branch-light, and every one has a test asserting its
@@ -301,6 +303,21 @@ impl Aabb {
     pub fn intersects(self, rhs: Aabb) -> bool;
 }
 
+/// World-space bounds in f64 metres. Use for cells, regions, cook bounds and anything that is
+/// not inside one local f32 frame.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DAabb { pub min: WorldPos, pub max: WorldPos }
+
+impl DAabb {
+    pub fn from_center_half_extents(center: WorldPos, half_extents: DVec3) -> DAabb;
+    pub fn union(self, rhs: DAabb) -> DAabb;
+    pub fn contains_point(self, p: WorldPos) -> bool;
+    pub fn intersects(self, rhs: DAabb) -> bool;
+    pub fn center(self) -> WorldPos;
+    /// Local f32 bounds. Debug-asserts the result is within MAX_LOCAL_RANGE of `origin`.
+    pub fn relative_to(self, origin: WorldPos) -> Aabb;
+}
+
 pub struct Sphere { pub center: Vec3A, pub radius: f32 }
 pub struct Obb { pub center: Vec3A, pub half_extents: Vec3A, pub rotation: Quat }
 pub struct Plane { pub normal: Vec3A, pub d: f32 }
@@ -415,7 +432,9 @@ impl<const BITS: u32> QuantizedVec3<BITS> {
     pub fn decode(&self, min: Vec3, max: Vec3) -> Vec3;
 }
 
-pub struct QuantizedWorldPos { pub offset: [u32; 3], pub bits: QuantBits }
+/// Horizontal offsets on X and Z cover the 128 m cell; the vertical (Y) offset has its own
+/// ±2,048 m range (U16: 22 bits, U24: 30 bits).
+pub struct QuantizedWorldPos { pub horizontal: [u32; 2], pub vertical: u32, pub bits: QuantBits }
 pub struct OctNormal16(pub u16); pub struct OctNormal32(pub u32);
 
 // ---------- Errors ----------
@@ -459,8 +478,8 @@ fn extract_instance(world_tf: &WorldTransform, camera_origin: WorldPos) -> Affin
 | `QuantizedQuat` W29 | 29 | 2-bit index + 3 × 9 | ≤ 0.3° |
 | `QuantizedQuat` W32 | 32 | 2-bit index + 3 × 10 | ≤ 0.15° |
 | `QuantizedQuat` W47 | 47 | 2-bit index + 3 × 15 | ≤ 0.005° |
-| `QuantizedWorldPos` U16 | 3 × 16 (+ cell id) | cell-local offsets over 128 m | ≤ 0.98 mm per axis |
-| `QuantizedWorldPos` U24 | 3 × 24 (+ cell id) | cell-local offsets | ≤ 4 µm per axis |
+| `QuantizedWorldPos` U16 | 2 × 16 + 22 (+ cell id) | horizontal offsets over 128 m; vertical over ±2,048 m | ≤ 0.98 mm horizontal, ≤ 0.49 mm vertical |
+| `QuantizedWorldPos` U24 | 2 × 24 + 30 (+ cell id) | horizontal offsets over 128 m; vertical over ±2,048 m | ≤ 4 µm per axis |
 | `OctNormal16` | 16 | 2 × 8 octahedral | ≤ 1.2° |
 | `OctNormal32` | 32 | 2 × 16 octahedral | ≤ 0.005° |
 | `f16` | 16 | IEEE binary16 | 3 significant digits |
@@ -481,7 +500,7 @@ fn extract_instance(world_tf: &WorldTransform, camera_origin: WorldPos) -> Affin
 | [reflection](reflection.md) | — | Types to reflect; reflection implements `Reflect` for all math types and registers `math.*` cvars |
 | [runtime-kernel](runtime-kernel.md) | — | `det::assert_fp_env` called at worker start; FP environment setup |
 | [ecs](ecs.md) | — | `Transform`, `WorldTransform` as components (via reflection), `Rng` resources per stream |
-| [platform](platform.md), [diagnostics](diagnostics.md) | — | Vectors, colours (`Vec4`), bounds for windows, debug draw shapes |
+| [platform](platform.md), [diagnostics](diagnostics.md) | — | Vectors, colours (`Vec4`), bounds for windows, debug draw shapes; diagnostics hosts the `math.*` adapter |
 | [world-partition](../world/world-partition.md) | — | `WorldPos`, `DAabb`, `QuantizedWorldPos` encode/decode given a `CellId` origin; consumes nothing, owns `OriginShift` |
 | [physics](../simulation/physics.md) | — | `Vec3A`, `Quat`, `Aabb`, `Ray`, island-relative conversions, `det` functions in determinism mode |
 | [renderer](../rendering/renderer.md), [geometry](../rendering/geometry.md) | — | `Mat4` projections (reverse-Z), `Frustum` masked culling, SoA batch culling, GPU layouts |
@@ -490,15 +509,16 @@ fn extract_instance(world_tf: &WorldTransform, camera_origin: WorldPos) -> Affin
 | [terrain-foliage](../world/terrain-foliage.md), [procedural-generation](../world/procedural-generation.md) | — | Noise, Poisson disk, `Spline`, `HashRng` for placement |
 | [animation](../simulation/animation.md), [character-rendering](../rendering/character-rendering.md) | — | Quaternion blending, SoA batch types, compression helpers |
 | [vfx](../rendering/vfx.md) | — | Seeded `Rng`/`HashRng` for networked cosmetic determinism |
-| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` trait (via the reflection-hosted adapter; see Interface requests) | `math.*` commands |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` trait (via a hosted adapter; see Interface requests) | `math.*` commands |
 | [verification](../ai-tooling/verification.md) | — | Reference oracles and error-bound reports |
 
 **Interface requests**
 
-- **Agent surface and cvars for a dependency-free crate**: like [memory](memory.md), math cannot
-  implement `AgentSurface` or `#[cvar]` itself. This doc assumes [reflection](reflection.md) hosts the
-  `math.*` adapter and cvars. Needs agreement from the engine-mcp writer.
-- **`WorldTransform` component**: §8 lists `Transform` only. This doc adds `WorldTransform` (root
+- **Agent surface for a dependency-free crate**: like [memory](memory.md), math cannot
+  implement `AgentSurface` or `#[cvar]` itself. [Reflection](reflection.md) accepted the `Reflect`
+  impls and `math.*` cvars (REFL-D6), not the `math.*` adapter. [Diagnostics](diagnostics.md)
+  hosts the `math.*` adapter under `tools`, the same way it hosts `mem.*`. Accepted there.
+- **`WorldTransform` component**: besides `Transform`, this doc adds `WorldTransform` (root
   transform with `WorldPos`) as a math-owned helper type; [ecs](ecs.md) transform propagation and
   [world-partition](../world/world-partition.md) should confirm they use it rather than a
   `WorldPos` field elsewhere.
@@ -532,7 +552,7 @@ simulation budgets of README §2.3.
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `glam` | 0.2x/0.3x (verify at implementation time) | 1 | Core `f32`/`f64` vector, quaternion and matrix types in P1, re-exported through `mer_math` newtypes or type aliases | No `WorldPos` semantics; strict cross-platform mode not guaranteed (uses platform `sin`/`cos` via std); no SoA wide types; API changes between minor versions | Wrap from day one (consumers import only `mer_math`). Fork in P3 to add `strict` dispatch and pin layouts; keep tracking upstream for SIMD improvements. Why: determinism for netcode and replays, and a stable layout contract for snapshots |
+| `glam` | 0.2x/0.3x (verify at implementation time) | 1 | Core `f32`/`f64` vector, quaternion and matrix types in P1, re-exported through `mer_math` newtypes or type aliases | No `WorldPos` semantics; strict cross-platform mode not guaranteed (uses platform `sin`/`cos` via std); no SoA wide types; API changes between minor versions | Wrap from day one (consumers import only `mer_math`). Fork in v2 (P4) to add `strict` dispatch and pin layouts; keep tracking upstream for SIMD improvements. Why: determinism for netcode and replays, and a stable layout contract for snapshots |
 | `wide` | latest stable | 1 | `f32x8`/`f32x4` lanes for SoA batch kernels | Portable but not always optimal per target | Use for v1 batch kernels; replace hot kernels with `core::arch` intrinsics where benches show > 20% gain; move to `std::simd` when stable |
 | `libm` | latest stable | 1 | Deterministic transcendental implementations (musl port, pure Rust) for `strict` mode | Not correctly rounded; speed lower than platform libm | Use in v1 strict mode; in v2 replace hot functions (sin, cos, atan2, exp) with CORE-MATH-derived correctly-rounded or fixed-polynomial versions with SIMD batch forms. Why: correctness bounds we can document, plus speed |
 | `fixed` | latest stable | 0 → 2 | Bootstrap `Fixed32`/`Fixed64` | Generic API is large; trig not included | Wrap in P1; in-house small fixed types with deterministic trig tables when the first rollback game needs them |
@@ -566,9 +586,9 @@ Licences: all MIT/Apache-2.0/zlib except `rug` (LGPL, dev-dependency only; needs
 - [ ] Hard-limit budgets met; targets tracked.
 - [ ] No third-party math type in any public engine API.
 
-v2 (P3) adds: forked core types with strict dispatch, in-house deterministic transcendentals, SoA
+v2 (P4) adds: forked core types with strict dispatch, in-house deterministic transcendentals, SoA
 kernels on intrinsics where justified, fixed-point types used by a rollback mode.
-v3 (P6) adds: 100 km precision soak (fly the full world, verify no jitter in physics and rendering),
+v3 (P7) adds: 100 km precision soak (fly the full world, verify no jitter in physics and rendering),
 cross-platform determinism including consoles and WASM.
 
 ## Testing and acceptance criteria
@@ -634,7 +654,8 @@ cross-platform determinism including consoles and WASM.
 ## Agent surface
 
 Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `math.` namespace, hosted
-by the adapter in [reflection](reflection.md). All commands are pure (no side effects).
+by the adapter in [diagnostics](diagnostics.md) (see Interface requests). All commands are pure (no side effects) and need
+`catalogue.read`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -647,7 +668,7 @@ by the adapter in [reflection](reflection.md). All commands are pure (no side ef
 | `math.spline_eval` | `{spline, distances: [f32]}` | Samples with frames | None |
 | `math.frustum_test` | `{view_proj, aabbs: [Aabb]}` | Containment per AABB | None |
 
-Invariants exposed to agents (`math.invariants`): the seven invariants from "Implementing with AI".
+Invariants exposed to agents (`surface.invariants {namespace: "math"}`): the seven invariants from "Implementing with AI".
 
 ## Evolution path
 
@@ -669,7 +690,6 @@ tests pin behaviour; that test harness is more durable than any particular imple
 - **`f64` cost** in hot loops if agents use `WorldPos` everywhere. Mitigation: lint flags `WorldPos` arithmetic inside `par_iter` bodies; guide says convert once per island.
 - **Golden churn**: improving noise changes procedural worlds. Mitigation: versioned noise functions (`simplex3_v1`, `_v2`); old content keeps its version.
 - **Open question**: compile-time units (metres vs centimetres, radians vs degrees) via newtypes for public APIs: helpful for agents, costly in ergonomics. Lean: v3, starting with angles.
-- **Open question**: agent surface and cvars hosted by reflection (see Interface requests).
 
 ## Design decisions
 

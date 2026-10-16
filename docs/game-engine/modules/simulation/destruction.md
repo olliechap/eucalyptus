@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,8 +15,8 @@
 | Group | simulation |
 | Layer | L3 World and systems |
 | Crate(s) | `mer_destruction` (runtime), `mer_destruction_cook` (fracture and support-graph processors, `tools` feature) |
-| Depends on | [physics](physics.md), assets/* ([asset-pipeline](../assets/asset-pipeline.md), [io-streaming](../assets/io-streaming.md), [asset-database](../assets/asset-database.md)), [geometry](../rendering/geometry.md) (fractured mesh swap via trait), core/* |
-| Used by | [vehicles](vehicles.md) (deformable bodies), [navigation](../game-ai/navigation.md) (nav tile invalidation), [vfx](../rendering/vfx.md), [audio-engine](../audio/audio-engine.md), [gameplay-framework](../gameplay/gameplay-framework.md), [replication](../networking/replication.md) (`DestructionLog`), [prediction-lag-compensation](../networking/prediction-lag-compensation.md) (removal ticks for rewind), [behavior](../game-ai/behavior.md) (cover invalidation) |
+| Depends on | [physics](physics.md), [world-partition](../world/world-partition.md) (peer: `CellId`, cell events, `LevelInstance`), assets/* ([asset-pipeline](../assets/asset-pipeline.md), [io-streaming](../assets/io-streaming.md), [asset-database](../assets/asset-database.md)), core/* |
+| Used by | [vehicles](vehicles.md) (deformable bodies), [geometry](../rendering/geometry.md) (implements `FractureRenderSink`), [gameplay-framework](../gameplay/gameplay-framework.md). Via data, no crate edge: [replication](../networking/replication.md) (`DestructionLog` through a gameplay adapter), [vfx](../rendering/vfx.md) and [audio-engine](../audio/audio-engine.md) (gameplay bridge) |
 | Phase first needed | P5 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
@@ -36,7 +36,7 @@ accumulation, fracture triggers, support propagation, debris lifecycle) and the 
 
 Design pressures:
 
-- **Competitive integrity**: in battle royale modes destruction changes lines of sight and cover,
+- **Competitive integrity**: in networked sessions destruction changes lines of sight and cover,
   so the *gameplay-relevant* part (which pieces exist, at which tick they were removed) must be
   identical on server and all clients and known to lag compensation. Cosmetic debris motion need
   not be.
@@ -55,7 +55,7 @@ Design pressures:
 - Debris lifecycle: pooling, sleep, freeze, fade/despawn, budgets, LOD for far debris.
 - Networked destruction: server-authoritative event log, deterministic client replay of gameplay-relevant state, late-join and streaming catch-up.
 - Deformable vehicle bodies: vertex-cage deformation from impacts, detachable parts (doors, bumpers, wheels), glass.
-- Events and hooks for navigation, cover, VFX, audio and gameplay.
+- Events and hooks for VFX, audio and gameplay. Navigation and AI cover react to physics `GeometryChanged`, not to destruction.
 - Persistence of destruction state per cell for single-player saves and persistent online worlds.
 
 **Out of scope (owned elsewhere)**
@@ -81,10 +81,10 @@ Design pressures:
 9. **Gameplay relevance classification**: each chunk is `Relevant` (affects cover/line of sight/navigation; replicated, deterministic) or `Cosmetic` (small debris; client-local, may differ).
 10. **`DestructionLog`**: append-only, server-authoritative per-cell log of fracture events (`tick`, instance, broken bonds, removed relevant chunks, seed); compacted into a per-cell state bitset after N ticks.
 11. **Client replay**: applies log entries at their ticks, regenerating identical relevant results from (asset, seed, event) and simulating cosmetic debris locally.
-12. **Rewind integration**: records removal ticks of relevant chunks so lag-compensated queries treat a wall as present if it existed at the shooter's view time.
+12. **Rewind integration**: relevant chunk colliders are flagged `hit_relevant`, so physics' `RewindBuffer` keeps each removed chunk for the rewind window and lag-compensated queries treat a wall as present if it existed at the shooter's view time.
 13. **Persistence**: per-cell destruction state (compacted bitsets) saved with world state; reload restores broken state without re-simulating.
 14. **Vehicle deformation**: vertex-cage (lattice) deformation of vehicle body meshes from impact point/impulse, with plastic limit, per-panel health, detachable parts as separate bodies, glass panels as fracture assets; deformation offsets replicated compactly.
-15. **Event outputs**: `DestructionEvent` (fractured, collapsed, part detached, debris settled) consumed by VFX (dust, sparks), audio (material-based break sounds), gameplay (score, mission triggers), AI (cover lost).
+15. **Event outputs**: `DestructionEvent` (fractured, collapsed, part detached, debris settled) consumed by VFX (dust, sparks), audio (material-based break sounds), gameplay (score, mission triggers). AI cover and navigation see the change as physics `GeometryChanged`.
 16. **Scalability tiers**: chunk depth, debris counts, cosmetic sub-fracture, debris lifetime per Low/Medium/High/Ultra; server always runs relevant-only.
 17. **Editor tools**: fracture preview and recipe editor, support graph visualiser (bonds coloured by strength, anchors), "shoot here" PIE test, collapse simulation preview, per-cell destruction budget report.
 18. **Agent surface**, test scenes and benchmarks.
@@ -182,12 +182,10 @@ removed relevant chunks per instance plus settled poses), not the log history.
 
 ### Rewind for hit registration
 
-When a relevant chunk is removed, the server records `(collider key, removal_tick)`. The
-[physics](physics.md) `RewindBuffer` already rewinds hit-relevant moving colliders; for static
-pieces, lag-compensated rays first test the current static world, then test the set of chunks
-removed within the rewind window (≤ 250 ms) that existed at the shooter's view time. This list is
-tiny (tens of entries) and kept in a ring buffer owned here, exposed through
-`DestructionRewind::removed_since(view_tick)`.
+Relevant chunk colliders are flagged `hit_relevant`. When destruction removes or detaches one,
+the [physics](physics.md) `RewindBuffer` keeps its shape, pose and removal tick for the rewind
+window (≤ 250 ms), so `RewindBuffer::view_at` still sees the wall at earlier view times. The list
+is tiny (tens of entries). This crate keeps no rewind state of its own.
 
 ### Debris lifecycle
 
@@ -335,13 +333,6 @@ pub struct CellDestructionState { pub cell: CellId, pub instances: Vec<(NetInsta
 pub fn apply_log_entry(world: &mut World, entry: &DestructionLogEntry) -> Result<(), DestructionError>;
 pub fn apply_cell_state(world: &mut World, state: &CellDestructionState) -> Result<(), DestructionError>;
 
-// ---------- Rewind ----------
-pub struct DestructionRewind { /* ring of (ColliderHandle, removal_tick) */ }
-impl DestructionRewind {
-    /// Relevant chunks removed after `view_tick` (still present at shooter's view time).
-    pub fn removed_since(&self, view_tick: u64) -> &[(ColliderHandle, u64, ChunkId)];
-}
-
 // ---------- Render handoff (implemented by rendering under `client`) ----------
 /// Defined here so destruction compiles without the renderer; geometry implements it.
 pub trait FractureRenderSink: Send + Sync + 'static {
@@ -377,23 +368,22 @@ pub enum DestructionError {
   - `CellDestructionState`: per-instance bitsets, zstd-compressed, sent on cell relevancy gain and late join.
   - `DeformDelta { entity, panel, cage point indices, i8x3 offsets }`: sparse.
 - **Save data**: `CellDestructionState` per cell inside the single-player `SaveGame` and in persistent-world storage via [online-services](../networking/online-services.md) (through gameplay's save system; no direct dependency).
-- **CVars owned**: `destruction.max_active_debris` (1500 client / 600 server), `destruction.cosmetic_lifetime_s` (20), `destruction.collapse_min_mass_kg` (200), `destruction.stress_ticks_max` (120), `destruction.log_compact_ticks` (600), `destruction.rewind_ring` (64 entries), `destruction.quality` (Low/Medium/High/Ultra: L2 depth, cosmetic count), `destruction.debug_draw`.
+- **CVars owned**: `destruction.max_active_debris` (1500 client / 600 server), `destruction.cosmetic_lifetime_s` (20), `destruction.collapse_min_mass_kg` (200), `destruction.stress_ticks_max` (120), `destruction.log_compact_ticks` (600), `destruction.quality` (Low/Medium/High/Ultra: L2 depth, cosmetic count), `destruction.debug_draw`.
 
 ## Integration points
 
 | Module | Destruction consumes | Destruction provides |
 |---|---|---|
-| [physics](physics.md) | `PhysicsWorld` bulk body create/destroy, compound edit, `insert_static_batch`/`remove_static_batch`, `CollisionEvent::Impact`, `RayHit.feature`, `ColliderHandle`, `GeometryChanged` (we trigger it via collider changes) | Debris LOD requests when physics is over budget |
+| [physics](physics.md) | `PhysicsWorld` bulk body create/destroy, compound edit, `insert_static_batch`/`remove_static_batch`, `CollisionEvent::Impact`, `RayHit.feature`, `ColliderHandle`, `GeometryChanged` (we trigger it via collider changes), `RewindBuffer` retention of removed `hit_relevant` chunks | Debris LOD requests when physics is over budget |
 | [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookTarget`, `DerivedDataCache` | Fracture and support-graph processors (`mer_destruction_cook`) |
 | [io-streaming](../assets/io-streaming.md), [asset-database](../assets/asset-database.md) | `StreamHandle<T>`, `AssetRef<T>`, `AssetId` | — |
 | [geometry](../rendering/geometry.md) | Implements `FractureRenderSink` under the `client` feature; the `MeshletProcessor` builds chunk cluster meshes | `FractureAsset` chunk ranges and cage data |
 | [vehicles](vehicles.md) | `DamageEvent`s from vehicle impacts | `DeformableBody`, `PartDetached`/`Deformed` events (vehicles updates aero and damage) |
-| [navigation](../game-ai/navigation.md) | — | No direct edge: physics `GeometryChanged` events carry the bounds for tile rebuild |
-| [behavior](../game-ai/behavior.md) | — | `DestructionEvent` (cover lost, collapse) |
+| [navigation](../game-ai/navigation.md), [behavior](../game-ai/behavior.md) | — | No edge: physics `GeometryChanged` events (raised by our collider changes) carry the bounds for tile rebuild and cover invalidation |
 | [vfx](../rendering/vfx.md), [audio-engine](../audio/audio-engine.md) | — | `DestructionEvent` with `DestructionMaterialId`; material table names sound/VFX assets (`SpawnVfx` and sound events are raised by a small client-side bridge system in gameplay) |
 | [gameplay-framework](../gameplay/gameplay-framework.md) | `DamageEvent`s from weapons and explosions; save/load hooks | `DestructionEvent`s, `CellDestructionState` for `SaveGame` |
 | [replication](../networking/replication.md) | No crate edge: replication is a peer that depends on world-partition, not on us | Log content types are `Reflect` with replication hints; a gameplay-level adapter registers them as replicated event streams (see interface request) |
-| [prediction-lag-compensation](../networking/prediction-lag-compensation.md), [anti-cheat](../networking/anti-cheat.md) | — | `DestructionRewind::removed_since` for rewound line-of-sight and hit checks |
+| [prediction-lag-compensation](../networking/prediction-lag-compensation.md), [anti-cheat](../networking/anti-cheat.md) | — | Nothing direct: removed relevant chunks reach rewound line-of-sight and hit checks through physics `RewindBuffer::view_at` |
 | [world-partition](../world/world-partition.md) | Cell load/unload events, `CellId`, `LevelInstance` (assembly placement) | Compacted per-cell state restored on load |
 | [diagnostics](../core/diagnostics.md), [reflection](../core/reflection.md), [ecs](../core/ecs.md), [memory](../core/memory.md), [kernel](../core/runtime-kernel.md), [math](../core/math.md) | `Metrics`, `DebugDraw`, `CVar<T>`, `Events<T>`, `Pool<T>`, `Scope`, `Rng` | `mer.destruction.*` spans and metrics |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `destruction.*` commands |
@@ -401,23 +391,19 @@ pub enum DestructionError {
 
 **Interface requests**
 
-- **World-partition dependency**: the §8 spec lists destruction's dependencies as physics, assets,
-  geometry and core only, but per-cell logs, persistence and assembly placement need `CellId`,
-  cell load events and `LevelInstance` from [world-partition](../world/world-partition.md) (an L3 peer).
-  Request: add the edge destruction → world-partition to the brief's §8 list. world-partition does
-  not depend on destruction, so this creates no cycle.
-- **Geometry edge inverted**: the spec says destruction depends on geometry "via trait". Because
-  `mer_geometry` depends on the renderer and servers build without it, `mer_destruction` defines
-  `FractureRenderSink` and `mer_geometry` implements it under `client`. That makes the crate edge
-  geometry → destruction, not destruction → geometry. Please record this edge in the brief, and
-  the geometry writer should implement the trait.
+- **World-partition dependency** (accepted): per-cell logs, persistence and assembly placement need
+  `CellId`, cell load events and `LevelInstance` from [world-partition](../world/world-partition.md)
+  (an L3 peer). Both specs list the edge destruction → world-partition (README §7.1 rule 2), and
+  world-partition does not depend on destruction, so there is no cycle.
+- **Geometry edge inverted**: resolved. `mer_destruction` defines `FractureRenderSink` and
+  `mer_geometry` implements it under `client`, so the edge is geometry → destruction (geometry
+  lists it, and this spec has geometry in Used by only).
 - **Replication registration**: [replication](../networking/replication.md) should support
   reliable, ordered, per-cell **event streams** with relevancy by `CellId` (not only component
   replication), so `DestructionLogEntry` and `CellDestructionState` can ride on it without
   destruction depending on replication.
-- **Physics compound edit**: physics needs a `replace_static_with_compound` / `detach_child`
-  operation for cheap activation. This is listed under physics' "Destruction" row and is an
-  internal API addition, not a new owned interface.
+- **Physics compound edit**: resolved. Physics has `replace_static_with_compound` and
+  `detach_children`.
 
 ## Performance budgets
 
@@ -433,8 +419,8 @@ Reference machine: console baseline. Benches in `mer_destruction/benches`, run a
 | Stress pass per collapsing island per tick | ≤ 30 µs | 80 µs | `bench_stress` |
 | Steady-state destruction systems, flagship city (no active events) | ≤ 0.05 ms | 0.1 ms | `mer.destruction.tick` span |
 | Debris active on client | ≤ 1,500 | 2,500 (physics debris LOD engages) | `destruction.active_debris` gauge |
-| Log bandwidth per client, BR heavy-combat peak | ≤ 2 KB/s | 4 KB/s | net stats, 150-bot soak |
-| Late-join catch-up: reconstruct all destruction from compacted state and log (64 km² match) | ≤ 100 ms | 200 ms (roadmap P6 target) | `late_join_reconstruct` test |
+| Log bandwidth per client, 150-participant heavy-combat peak | ≤ 2 KB/s | 4 KB/s | net stats, 150-bot soak |
+| Late-join catch-up: reconstruct all destruction from compacted state and log (a P6 Count Night) | ≤ 100 ms | 200 ms (roadmap P6 target) | `late_join_reconstruct` test |
 | Cell stream-in with 500 damaged instances | ≤ 0.3 ms main-thread | 1 ms | `bench_cell_state_apply` |
 | Vehicle deformation per impact (256-point cage) | ≤ 20 µs | 50 µs | `bench_deform` |
 | Memory (active state + pools), client | ≤ 128 MB | 160 MB | `MemTag::Destruction` |
@@ -463,7 +449,7 @@ blocks and test oracles.
 - **Physics readiness**: compound edit API, bulk body pool, `GeometryChanged` events and debris LOD hook in [physics](physics.md).
 - **Render readiness**: `FractureRenderSink` implemented by [geometry](../rendering/geometry.md); interior material support in [materials-shaders](../rendering/materials-shaders.md); deforming-mesh path for cages.
 - **Networking readiness**: per-cell reliable event streams in [replication](../networking/replication.md) (interface request above); late-join path.
-- **Test scenes**: shooting gallery (every material), explosion field (200 chunks per blast), building assembly collapse, BR cover arena with 150 bots, a city block soak, and a vehicle crash track.
+- **Test scenes**: shooting gallery (every material), explosion field (200 chunks per blast), building assembly collapse, a cover arena with 150 bots, a city block soak, and a vehicle crash track.
 - **Docs**: rustdoc with examples; `AGENT.md` with the invariants; a designer guide to authoring destructibles (recipes, budgets, relevance rules).
 
 ### Definition of done (v1, P5)
@@ -476,8 +462,8 @@ blocks and test oracles.
 - [ ] Agent surface registered with contract tests.
 
 v2 (P6) adds the networked `DestructionLog`, client replay, late-join catch-up within 200 ms,
-`DestructionRewind` for lag compensation, vehicle deformation replication and the BR cover
-arena at 150 players. v3 (P7) adds persistent destruction in online shards (logs handed
+`hit_relevant` chunks for lag compensation, vehicle deformation and its replication, and the
+cover arena at 150 participants. v3 (P7) adds persistent destruction in online shards (logs handed
 across shard boundaries), city-scale soak budgets and the proposed terrain craters if approved.
 
 ## Testing and acceptance criteria
@@ -489,12 +475,12 @@ across shard boundaries), city-scale soak budgets and the proposed terrain crate
 | Property | Applying log entries in order on a fresh replica yields the same relevant-chunk state as the server | Zero divergence across 10k random combat scripts |
 | Determinism (cook) | Fracture the same source, recipe and seed on 3 machines | Identical `ContentHash` |
 | Determinism (runtime) | Server and 4 replica clients, scripted 10-minute firefight, compare relevant state hash every tick | Bit-identical relevant state; cosmetic state may differ |
-| Late join | Join at random times during a 30-minute 150-bot match | Reconstructed state equals server state; ≤ 200 ms |
+| Late join | Join at random times during a 30-minute 150-bot session | Reconstructed state equals server state; ≤ 200 ms |
 | Rewind | Shots at walls destroyed within the window, at random view times | Verdicts match the analytic answer at view time 100% of the time |
 | Persistence | Destroy, unload the cell, reload; save and load | Identical relevant state and settled poses (≤ 1 mm) |
 | Golden | Collapse of the standard building assembly (removed-bond sequence per tick) | Matches approved golden; changes need human approval |
 | Perf | Bench table | Hard limits block merge; > 5% regression blocks unless approved |
-| Soak | 1-hour city block destruction soak plus a 150-bot BR soak | No memory growth > 1%; debris budget never exceeded beyond the hard limit; log bandwidth ≤ hard limit |
+| Soak | 1-hour city block destruction soak plus a 150-bot session soak | No memory growth > 1%; debris budget never exceeded beyond the hard limit; log bandwidth ≤ hard limit |
 | Fuzz | `FractureAsset`, `DestructionLogEntry`, `CellDestructionState` deserialisation; malformed log entries from the network | 1 CPU-hour nightly; zero crashes; malformed entries rejected with `DestructionError` |
 
 ## Implementing with AI
@@ -544,6 +530,8 @@ across shard boundaries), city-scale soak budgets and the proposed terrain crate
 ## Agent surface
 
 Registered under `destruction.`. Mutating commands need `world.write` and are audited.
+`destruction.simulate_collapse` and `destruction.replay_check` need `session.manage`;
+`destruction.fracture_preview` needs `session.manage` and `capture`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -563,7 +551,7 @@ Registered under `destruction.`. Mutating commands need `world.write` and are au
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
 | v1 | P5 | Cook-time fracture and patterns, support graphs, dormant/active runtime, damage, progressive collapse, debris pooling, persistence, events, editor tools | P6 needs networked destruction, late join and rewind |
-| v2 | P6 | `DestructionLog` with replay, compaction and late join, `DestructionRewind`, relevance classes enforced, vehicle deformation replication, BR cover at 150 players | P7 persistent online shards need logs to cross shard boundaries; city-scale soak misses budgets |
+| v2 | P6 | `DestructionLog` with replay, compaction and late join, `hit_relevant` chunks for rewind, relevance classes enforced, vehicle deformation and its replication, cover arena at 150 participants | P7 persistent online shards need logs to cross shard boundaries; city-scale soak misses budgets |
 | v3 | P7 | Persistent destruction in server-meshed worlds (log handoff with `ShardHandoff`), GPU cosmetic debris (non-authoritative), learned fracture-pattern generation for agent-authored assets, optional runtime fracture for unique hero moments | — (10-year target) |
 
 10-year notes: agents will mass-produce destructible props. The cook pipeline must check
@@ -576,8 +564,8 @@ headlessly before a human looks at it.
 - **Bandwidth spikes in big fights.** Mitigation: per-client relevancy by cell, bit-packed entries, compaction, and a budget metric with an alert.
 - **Collapse realism vs cost.** The simplified stress model can look wrong for unusual structures. Mitigation: designer overrides on bonds, collapse goldens, and a reduced-coordinate physics option later.
 - **Server-meshing handoff of logs** (v3). This is an open design point to settle with the replication writer.
-- **Interaction with navigation latency.** A tile rebuild after a collapse may lag by several ticks. Mitigation: navigation marks affected tiles as blocked immediately on `GeometryChanged`, then rebuilds asynchronously.
-- **Layer edge to world-partition** is not in the §8 spec (interface request above).
+- **Interaction with navigation latency.** A tile rebuild after a collapse may lag by several ticks. Mitigation: navigation keeps agents on their old corridors until the tile is repaired, and rebuilds from `GeometryChanged` in a distance-prioritised queue (see [navigation](../game-ai/navigation.md)).
+- **Layer edge to world-partition**: resolved. Both specs list it (interface request above).
 - **Proposed: terrain deformation (craters, ruts).** No module owns runtime heightfield modification. It would touch [terrain-foliage](../world/terrain-foliage.md), [physics](physics.md) heightfield colliders and [navigation](../game-ai/navigation.md). Suggest it becomes a terrain-foliage scope item rather than a new module. This needs a decision in the integration pass.
 
 ## Design decisions

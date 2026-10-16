@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -53,7 +53,7 @@ The first shippable chunk of P5 is the wiki's vertical slice, not a new layout: 
 
 **Out of scope for launch**: everything the wiki marks tier B or C (see the roadmap overview). Drop-in co-op is P6. A persistent online city is P7.
 
-**Who makes it**: Agents generate districts, props, ambient people, vehicles, weapons, UI, music beds and draft lines. One person approves a district before it ships, and a person signs the voice: the Brochure PA, Red Dirt FM and Clem. Agents do not ship those three unsigned. There is no art department and no capture stage staffed as a team. [Generative content](../modules/ai-tooling/generative-content.md) is at v2 and is the production path for meshes, textures, clips and draft dialogue. [Procedural generation](../modules/world/procedural-generation.md) builds blocks and interiors from the chapter state. The [asset pipeline](../modules/assets/asset-pipeline.md) cooks the city. The [world editor](../modules/editor/world-editor.md) and [graph tools](../modules/editor/graph-tools.md) are where approved missions and districts are laid. [Character rendering](../modules/rendering/character-rendering.md) and the [audio engine](../modules/audio/audio-engine.md) present them. The glaze rule is a validator, not a taste pass.
+**Who makes it**: Agents generate districts, props, ambient people, vehicles, weapons, UI, music beds and draft lines. One person approves a district before it ships, and a person signs the voice: the Brochure PA, Red Dirt FM and Clem. Agents do not ship those three unsigned. There is no art department and no capture stage staffed as a team. Agents in their own harness are the production path for meshes, textures, clips and draft dialogue, and the [asset database](../modules/assets/asset-database.md) holds their provenance and review state. [Procedural generation](../modules/world/procedural-generation.md) builds blocks and interiors from the chapter state. The [asset pipeline](../modules/assets/asset-pipeline.md) cooks the city. The [world editor](../modules/editor/world-editor.md) and [graph tools](../modules/editor/graph-tools.md) are where approved missions and districts are laid. [Character rendering](../modules/rendering/character-rendering.md) and the [audio engine](../modules/audio/audio-engine.md) present them. The glaze rule is a validator, not a taste pass.
 
 ## 3. Engine modules and maturity
 
@@ -62,7 +62,7 @@ Everything from P4 carries forward. New or hardened in P5:
 | Module | Level | What P5 needs |
 |---|---|---|
 | [Platform](../modules/core/platform.md) | ↑ | First console backend, suspend/resume, platform services |
-| [Asset database](../modules/assets/asset-database.md) | v2 | Provenance and review state at the city's asset count; embedding search for agents |
+| [Asset database](../modules/assets/asset-database.md) | v2 | Provenance and review state at the city's asset count, including the agent-made props, ambient people, vehicles and draft lines; search for agents. A person approves the district and signs the PA, the radio and Clem |
 | [World partition](../modules/world/world-partition.md) | v2 | Interiors (lolly fronts, count rooms, the donga), data layers per chapter build-out, repeated tower frames |
 | [Procedural generation](../modules/world/procedural-generation.md) | v2 | Teeth blocks and bare towers, the Drag's podiums, interior layouts, street dressing; the build-out state is data, not a second map |
 | [Time and weather](../modules/world/time-weather.md) | ↑ | Weather per chapter, the dust storm in *Camp Yellow Squeeze*, schedules on the world clock |
@@ -86,11 +86,10 @@ Everything from P4 carries forward. New or hardened in P5:
 | [UI runtime](../modules/gameplay/ui-runtime.md) | v2 | Localisation budget (10 languages, including RTL, as the engine target), accessibility, the pager and the phone |
 | [Player settings](../modules/gameplay/player-settings.md) | ↑ | Accessibility page, text and speech language, HDR calibration, ray tracing toggle, console Performance / Quality |
 | [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | v2 | Mission graphs for every Main, dialogue, the sequencer, cinematic cameras, pager messages |
-| [Editor shell](../modules/editor/editor-shell.md) | v2 | Retained UI, scale to the city team, AI assistant with multi-agent views |
+| [Editor shell](../modules/editor/editor-shell.md) | v2 | Retained UI, scale to the city team, task board and tool-call views for many harness sessions at once (the studio calls no model) |
 | [World editor](../modules/editor/world-editor.md) | ↑ | District tools, build-out scrubber, interior editing, the Glasshouse glaze rule as a validator |
 | [Graph tools](../modules/editor/graph-tools.md) | v2 | Quest and dialogue graphs, graph diff and merge |
 | [Collaboration](../modules/editor/collaboration.md) | v2 | Real-time multi-user editing with human and agent participants |
-| [Generative content](../modules/ai-tooling/generative-content.md) | v2 | Agents generate props, ambient people, vehicles and draft lines; a person approves the district and signs the PA, the radio and Clem |
 | [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | ↑ | Console packaging and certification checklists |
 
 ## 4. Milestones

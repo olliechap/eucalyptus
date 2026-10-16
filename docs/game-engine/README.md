@@ -1,11 +1,11 @@
-# Meridian: an AI-built Rust engine for GTA-scale worlds with Warzone-class responsiveness
+# Eucalyptus (codename Meridian): an AI-built Rust engine for GTA-scale worlds and responsive 150-participant sessions
 
 | | |
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -44,7 +44,7 @@ Build one engine that can ship:
 - **A GTA 6-scale single-player open world**: a dense, living city plus countryside, 200+ km² of
   playable space, seamless interiors, thousands of simulated pedestrians and vehicles, cinematic
   storytelling, no loading screens after boot.
-- **A Warzone-class online session**: 150 participants on the streamed city, a 60 Hz
+- **An Open City Session**: 150 participants on the streamed city, a 60 Hz
   server tick rising to 128 Hz in the densest sessions (flagship, P7) and in small sessions, client prediction, lag-compensated hit registration, and input-to-photon latency
   that feels instant.
 - **Both from the same codebase and content**, authored in a user-friendly editor where humans and
@@ -166,38 +166,38 @@ checkable, and cheap to review.
 
 ```mermaid
 flowchart LR
-    H[Human intent<br/>issue, roadmap item, editor request] --> P[Planner agent<br/>mer_agents]
-    P -->|task + acceptance tests| I[Implementer agents<br/>sandboxed workspaces]
-    K[Knowledge index<br/>specs, symbols, context packs] --> P
-    K --> I
-    I -->|drive engine headless| M[Engine MCP<br/>agent surfaces]
+    H[Human intent<br/>issue, roadmap item, task filed in the studio] --> B[Task board<br/>mer_agents]
+    B -->|task + acceptance tests| I[Agent in the developer's harness<br/>git worktree]
+    I -->|spec and symbol search, drive engine headless| M[Engine MCP<br/>agent surfaces, module catalogue]
     I --> V[Verification gates<br/>tests, goldens, perf, bots]
     V -->|findings| I
-    V -->|pass| R[Reviewer agent + human gate]
+    V -->|pass| R[Task in review<br/>a person marks it done]
     R -->|merge| C[Main branch]
     C --> T[Telemetry and playtests]
-    T -->|regressions become tasks| P
+    T -->|regressions become tasks| B
 ```
 
 1. **Intent** comes from a human (a roadmap item, an issue, or a task filed in the studio) or from telemetry (an automatically filed regression).
-2. **Planning**: `mer_agents` decomposes it into agent-sized tasks. Each task names the crate(s)
-   it may touch, the spec sections it implements, and the acceptance tests that define "done".
-3. **Context**: `mer_knowledge` hands each agent a *context pack*: the module spec, public APIs
-   of dependencies, relevant invariants, examples and recent changes, sized to the model's context.
-4. **Implementation** happens in a sandboxed workspace. Agents run the engine headless through
-   `mer_engine_mcp`, inspect state, capture frames and read metrics.
+2. **Planning**: a person, or an agent in their harness, splits it into agent-sized tasks on the
+   `mer_agents` task board. Each task names the crate(s) it may touch, the spec sections it
+   implements, and the acceptance tests that define "done".
+3. **Context**: the agent reads the module spec, public APIs of dependencies, relevant invariants,
+   examples and recent changes through `mer_engine_mcp` spec, symbol and decision search (the
+   `mer_knowledge` catalogue). The harness decides how much to load.
+4. **Implementation** happens in a git-worktree workspace. Agents run the engine headless through
+   `eucalyptus-mcp`, inspect state, capture frames and read metrics.
 5. **Verification**: `mer_verify` runs unit/property tests, golden tests, determinism checks,
    perf gates against budgets, and playtest bots. Failures come back as structured findings.
-6. **Review**: a reviewer agent checks the diff against the spec and invariants; humans review
-   anything in protected areas (§4.3).
+6. **Review**: the task moves to `review`, and a person marks it done. §4.3 says where that
+   review is required and where it is a spot check.
 7. **Feedback**: telemetry and bot playtests continuously generate new tasks.
 
 ### 4.2 What makes the engine agent-friendly
 
 - **Specs as context.** Each module doc in this folder is written to be fed directly to agents.
   Specs follow one template so agents always know where to look.
-- **Agent surface per module.** Every crate implements `AgentSurface` (from the layer-exempt
-  `mer_agent_surface` crate, served by [`mer_engine_mcp`](modules/ai-tooling/engine-mcp.md)) to
+- **Agent surface per module.** Every crate implements `AgentSurface` (from
+  `mer_agent_surface`, which sits at L0 by §7.1 rule 6, served by [`mer_engine_mcp`](modules/ai-tooling/engine-mcp.md)) to
   register commands, queries, schemas and invariants. Example: `physics_raycast`,
   `world_load_region`, `render_capture_frame`.
 - **Any harness.** The engine runs no model. Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code or
@@ -261,59 +261,75 @@ Runtime configurations are assembled from these crates:
 
 | Binary | Includes | Excludes |
 |---|---|---|
-| `meridian-editor` | All layers | — |
+| `mer_editor` (the studio) | All layers | — |
 | `game-client` | L0–L4, client parts of L5 (online SDK, telemetry) | L6, server-only code |
 | `game-server` (dedicated) | L0–L4 without rendering, audio and UI (feature `server`) | L6, client-only code |
-| `meridian-headless` | L0–L4 headless + `mer_engine_mcp` (feature `tools`) | Window, audio output |
+| `eucalyptus-mcp` (in `mer_engine_mcp`) | L0–L4 headless + `mer_engine_mcp` (feature `tools`) | Window, audio output |
 | Backend services | `mer_online`, `mer_telemetry` service crates | Engine runtime |
 
 ## 6. Cargo workspace and crate layout
 
-One workspace, one crate per module (D2). Folder names match module groups so docs and code
-line up one to one.
+One workspace, one crate per module (D2), plus the sub-crates each module spec names. Folder names
+match module groups so docs and code line up one to one. A crate that is not yet in
+`engine/Cargo.toml` is specified, not built; each module's Implementation status says which.
 
 ```text
-meridian/
+engine/
 ├── Cargo.toml                  # [workspace] members, shared [workspace.dependencies], lints
-├── rust-toolchain.toml         # pinned stable toolchain
+├── rust-toolchain.toml         # pinned toolchain (Rust 1.99)
 ├── deny.toml                   # cargo-deny: licences, advisories, bans
-├── xtask/                      # cargo xtask: build, cook, test gates, codegen, release
+├── xtask/                      # cargo xtask: check-deps (layer map in src/layers.rs), gates, codegen
 ├── crates/
 │   ├── core/
-│   │   ├── mer_kernel/         # core/runtime-kernel
+│   │   ├── mer_kernel/         # core/runtime-kernel; + mer_kernel_macros
 │   │   ├── mer_memory/
 │   │   ├── mer_math/
 │   │   ├── mer_ecs/            # + mer_ecs_macros
-│   │   ├── mer_platform/
-│   │   ├── mer_reflect/        # + mer_reflect_derive
-│   │   └── mer_diagnostics/
-│   ├── assets/   (mer_asset_pipeline, mer_io, mer_asset_db)
-│   ├── world/    (mer_world, mer_terrain, mer_procgen, mer_environment_sim)
+│   │   ├── mer_platform/       # + mer_platform_crash
+│   │   ├── mer_reflect/        # + mer_reflect_macros
+│   │   └── mer_diagnostics/    # + mer_diagnostics_macros
+│   ├── assets/   (mer_asset_pipeline + mer_asset_import, mer_ddc; mer_io;
+│   │              mer_asset_db + mer_asset_db_index)
+│   ├── world/    (mer_world + mer_world_cook, mer_terrain + mer_terrain_cook,
+│   │              mer_procgen + mer_procgen_nodes_offline, mer_weather)
 │   ├── rendering/(mer_rhi, mer_rhi_wgpu, mer_rhi_vulkan, mer_rhi_d3d12, mer_rhi_metal,
-│   │              mer_renderer, mer_geometry, mer_materials, mer_char_render,
-│   │              mer_lighting, mer_env_render, mer_post, mer_vfx)
-│   ├── simulation/(mer_physics, mer_vehicles, mer_destruction, mer_animation)
-│   ├── audio/    (mer_audio, mer_audio_world)
-│   ├── game-ai/  (mer_nav, mer_behavior, mer_population)
-│   ├── gameplay/ (mer_input, mer_gameplay, mer_script, mer_ui_core, mer_ui, mer_narrative, mer_settings)
-│   ├── networking/(mer_net_transport, mer_replication, mer_netcode, mer_anticheat, mer_online)
-│   ├── editor/   (mer_editor, mer_editor_world, mer_editor_graph, mer_collab)
-│   ├── ai-tooling/(mer_agents, mer_engine_mcp, mer_knowledge, mer_genai, mer_verify)
-│   └── build-ops/(mer_build, mer_package, mer_telemetry)
-├── apps/
-│   ├── meridian-editor/
-│   ├── meridian-headless/
-│   ├── game-client-template/
-│   └── game-server-template/
-├── services/                   # backend deployables (matchmaker, fleet, telemetry ingest)
-├── shaders/                    # shared shader library (Slang/WGSL)
-├── docs/                       # these specs, kept in-repo for agents
-└── games/                      # one folder per roadmap game (P1..P7), each a set of plugin crates
+│   │              mer_renderer + mer_renderer_vt, mer_geometry + mer_geometry_build,
+│   │              mer_materials + mer_shader_compiler, mer_char_render,
+│   │              mer_lighting + mer_lighting_bake,
+│   │              mer_env_render + mer_env_water, mer_env_render_cook,
+│   │              mer_post + mer_post_ml, mer_vfx + mer_vfx_graph)
+│   ├── simulation/(mer_physics + mer_physics_cook, mer_physics_simd, mer_vehicles,
+│   │              mer_destruction + mer_destruction_cook, mer_animation)
+│   ├── audio/    (mer_audio, mer_audio_types, mer_audio_world)
+│   ├── game-ai/  (mer_nav + mer_nav_build, mer_behavior + mer_behavior_intent,
+│   │              mer_inference (planned, L2), mer_population)
+│   ├── gameplay/ (mer_input, mer_gameplay + mer_gameplay_abilities, mer_gameplay_weapons,
+│   │              mer_gameplay_save, mer_gameplay_camera (planned), mer_script + mer_script_hot,
+│   │              mer_script_wasm, mer_script_graph, mer_script_bindgen, mer_ui_core, mer_ui,
+│   │              mer_narrative, mer_settings)
+│   ├── networking/(mer_net_transport + mer_net_transport_quic, mer_net_sim,
+│   │              mer_replication + mer_replication_macros, mer_replication_mesh,
+│   │              mer_netcode + mer_netcode_macros, mer_anticheat + mer_anticheat_integrity,
+│   │              mer_online + mer_online_svc)
+│   ├── editor/   (mer_editor + mer_editor_macros, mer_editor_world + mer_editor_world_tools,
+│   │              mer_editor_graph + mer_editor_graph_domains, mer_collab + mer_collab_server,
+│   │              mer_collab_vcs)
+│   ├── ai-tooling/(mer_agent_surface (L0), mer_agents, mer_engine_mcp + mer_knowledge,
+│   │              mer_engine_mcp_client, mer_verify + mer_verify_harness, mer_verify_bots)
+│   └── build-ops/(mer_build, mer_package, mer_telemetry + mer_telemetry_svc)
+├── content/                    # engine sample content (meshes/box.gltf)
+├── games/                      # one folder per roadmap game; two-up/ (P1) is the first
+├── services/                   # planned: backend deployables (matchmaker, fleet, telemetry ingest)
+└── shaders/                    # planned: shared shader library (Slang/WGSL)
 ```
+
+There is no `apps/` folder. The studio binary is `mer_editor`, and the MCP server binary
+`eucalyptus-mcp` lives in `mer_engine_mcp`. These specs live in `docs/game-engine/` at the
+repository root, outside `engine/`.
 
 Conventions:
 
-- Crate names are `mer_<name>`; proc-macro crates are `<crate>_macros` or `<crate>_derive`.
+- Crate names are `mer_<name>`; proc-macro crates are `<crate>_macros`.
 - Each crate has `src/lib.rs`, `tests/`, `benches/`, `examples/`, `AGENT.md` (a short pointer to
   its spec and invariants, generated from the spec), and an `agent_surface.rs` module.
 - Shared versions live in `[workspace.dependencies]`; crates never pin third-party versions themselves.
@@ -324,16 +340,20 @@ Conventions:
 ### 7.1 Layer rules
 
 1. A crate may depend on crates in lower layers.
-2. A crate may depend on a same-layer peer only if both module specs list that edge (the brief's
-   §8 is the canonical list). No cycles, ever.
+2. A crate may depend on a same-layer peer only if both module specs list that edge; `PEERS` in
+   `engine/xtask/src/layers.rs` records it once code uses it. No cycles, ever.
 3. Upward communication uses ECS components/events, or traits defined in the lower crate and
-   implemented in the higher one (e.g. `WaterQuery` defined by environment rendering, consumed by
-   vehicles via the trait).
+   implemented in the higher one (e.g. input's `AimAssist` trait, implemented by
+   gameplay-framework).
 4. L6 tooling may depend on anything; nothing in L0–L5 may depend on L6.
 5. Server builds must compile without `mer_renderer`, `mer_audio` and `mer_ui`; code that needs
    them is behind the `client` feature.
+6. `mer_agent_surface` sits at L0 so any crate can implement `AgentSurface` (EMCP-D1);
+   `mer_verify_harness` is a dev-dependency `check-deps` ignores (VER-D1). No other exemptions.
 
-`xtask check-deps` enforces 1–5 in CI from a machine-readable layer map.
+`xtask check-deps` checks rules 1, 2 and 4 in CI. It reads each crate's `[dependencies]` (not
+dev-dependencies) against the layer map in `engine/xtask/src/layers.rs`. Rule 5 is build-system's
+`server-ship` profile check.
 
 ### 7.2 Third-party dependency rules
 
@@ -342,6 +362,10 @@ Conventions:
 - Every third-party crate is wrapped behind a Meridian API in exactly one crate, so it can be
   replaced without touching consumers (this is what makes the "start with open source, replace
   later" plan workable).
+- On-device ML inference goes through one crate, `mer_inference` (planned, L2, owned by
+  [behaviour](modules/game-ai/behavior.md)), which wraps the ONNX runtime. `mer_behavior_intent`,
+  `mer_post_ml` and verification's learned bots use it; none wraps `ort` itself. D13 limits when a
+  shipped feature may use it.
 - Each module doc's "Open-source starting points" table records Tier 0 (use as-is), Tier 1
   (fork/wrap and improve), or Tier 2 (replace in-house) and the trigger for moving tiers.
 - `cargo-deny`, `cargo-audit` and `cargo-vet` run on every PR.
@@ -349,7 +373,7 @@ Conventions:
 ### 7.3 `unsafe` policy
 
 Allowed in: `mer_memory`, `mer_ecs`, `mer_kernel`, `mer_platform`, `mer_rhi*`, `mer_io`,
-`mer_audio` (real-time thread), `mer_physics` (SIMD kernels), `mer_script` (host boundary).
+`mer_audio` (real-time thread), `mer_physics_simd` (SIMD kernels), `mer_script` (host boundary).
 Everywhere else `#![forbid(unsafe_code)]`. Each `unsafe` block needs a `// SAFETY:` comment and a
 Miri or loom test.
 
@@ -386,10 +410,10 @@ CPU prepares frame N+1 while the GPU renders frame N, but input is sampled as la
 |---|---|---|
 | Main | `mer_kernel` | OS event pump, frame orchestration |
 | Workers (N = cores − 2) | `mer_kernel` | Work-stealing job pool; all systems, culling, physics, animation |
-| IO threads | `mer_io` | Async IO completion, decompression dispatch |
+| IO threads | `mer_io` | Completions of platform `PlatformFs::submit_reads`, decompression dispatch |
 | Audio RT | `mer_audio` | Real-time priority, lock-free queues only |
 | GPU submit | `mer_renderer` (via kernel) | Optional dedicated submission thread |
-| Network IO (server) | `mer_net_transport` | Batched socket IO (recvmmsg/io_uring) |
+| Network IO (server) | `mer_net_transport` | Batched datagrams through platform `NetSubmit` (PLAT-D8) |
 
 ### 8.3 Worlds
 
@@ -411,21 +435,23 @@ Each concern has one owning module; every other module follows the rules below.
 | Determinism | [runtime-kernel](modules/core/runtime-kernel.md) + [math](modules/core/math.md) | Simulation code uses `Rng` streams, fixed tick, ordered iteration in deterministic mode; no wall-clock reads |
 | Streaming | [io-streaming](modules/assets/io-streaming.md) + [world-partition](modules/world/world-partition.md) | Every asset type supports partial residency and async load; nothing blocks the main thread on IO |
 | Networking awareness | [replication](modules/networking/replication.md) | Gameplay state declares replication with attributes; client-only/server-only code behind features |
-| Security | [anti-cheat](modules/networking/anti-cheat.md) + [transport](modules/networking/transport.md) | Never trust client data; validate all network and mod input; WASM sandbox for untrusted code |
+| Security | [anti-cheat](modules/networking/anti-cheat.md) + [transport](modules/networking/transport.md) + [scripting](modules/gameplay/scripting.md) | Never trust client data; validate all network and mod input; WASM sandbox for untrusted code |
 | Error handling | Each crate | `thiserror` enums at crate boundaries; no panics on content or network input |
 | Hot reload | [scripting](modules/gameplay/scripting.md) + [asset-pipeline](modules/assets/asset-pipeline.md) | Code and assets reload without restarting; systems must tolerate component re-registration |
 | Scalability tiers | [reflection](modules/core/reflection.md) cvars + [diagnostics](modules/core/diagnostics.md) budgets | Every expensive feature exposes Low/Medium/High/Ultra settings and a dynamic-quality hook. [Player settings](modules/gameplay/player-settings.md) writes those cvars. It does not scale on its own |
-| Localisation and accessibility | [ui-runtime](modules/gameplay/ui-runtime.md) for strings, palettes, subtitles and the screen reader; [player settings](modules/gameplay/player-settings.md) for the saved choices | No hard-coded user-facing strings; use `LocKey`. Remapping, subtitles and colour-blind palettes are saved on the profile, not inside a difficulty preset |
+| Localisation and accessibility | [ui-runtime](modules/gameplay/ui-runtime.md) (strings, palettes, subtitles, captions, screen reader), [input](modules/gameplay/input.md) (remapping, timing aids), [post-upscaling](modules/rendering/post-upscaling.md) (colour filters, flash limiter), [player settings](modules/gameplay/player-settings.md) (saved choices) | No hard-coded user-facing strings; use `LocKey` (defined in [reflection](modules/core/reflection.md)). Remapping, subtitles and colour-blind palettes are saved on the profile, not inside a difficulty preset |
+| Saves and persistence | [gameplay-framework](modules/gameplay/gameplay-framework.md), [reflection](modules/core/reflection.md), [online-services](modules/networking/online-services.md) | Saved data is reflected, versioned and covered by a migration corpus; writes go through [platform](modules/core/platform.md) |
+| Replays and capture | [replication](modules/networking/replication.md) (recording), [gameplay-framework](modules/gameplay/gameplay-framework.md) (viewer, photo mode) | One player-facing recording format (`ReplayLog`); `InputRecorder` is for tests, bots and repro |
 | Player configuration | [player settings](modules/gameplay/player-settings.md) | Machine document stays on the computer. Profile document may roam from P3. Menus commit a document, then write cvars |
 | Testing | [verification](modules/ai-tooling/verification.md) | Every module ships unit, integration and perf tests; budgets are CI gates |
 | Agent surface | [engine-mcp](modules/ai-tooling/engine-mcp.md) | Every crate implements `AgentSurface` and keeps it in sync with its public API |
-| Provenance and licensing | [asset-database](modules/assets/asset-database.md) + [agent-orchestration](modules/ai-tooling/agent-orchestration.md) | Record origin, model and licence for generated code and content |
-| Privacy | [telemetry-liveops](modules/build-ops/telemetry-liveops.md) | Consent-gated telemetry, no PII in logs, regional data rules |
+| Provenance and licensing | [asset-database](modules/assets/asset-database.md) + [agent-orchestration](modules/ai-tooling/agent-orchestration.md) + [build-system](modules/build-ops/build-system.md) + [packaging-deployment](modules/build-ops/packaging-deployment.md) | Record origin, model and licence for generated code and content; every package ships a notices file |
+| Privacy | [telemetry-liveops](modules/build-ops/telemetry-liveops.md) + [online-services](modules/networking/online-services.md) | Consent-gated telemetry, no PII in logs, regional data rules; account data export and deletion |
 | Platform abstraction | [platform](modules/core/platform.md) + [rhi](modules/rendering/rhi.md) | No direct OS or graphics API calls outside these crates |
 
 ### 9.1 Scalability strategy at a glance
 
-How we reach GTA scale and Warzone responsiveness at the same time:
+How we reach GTA scale and competitive responsiveness at the same time:
 
 - **World scale**: hierarchical world partition with predictive streaming, HLOD, virtualised
   geometry, virtual textures and GPU-driven culling keep cost proportional to what is visible,
@@ -441,7 +467,7 @@ How we reach GTA scale and Warzone responsiveness at the same time:
 
 ## 10. Module index
 
-54 modules in 12 groups. Every module has one spec at `modules/<group>/<module>.md` that follows
+52 modules in 12 groups. Every module has one spec at `modules/<group>/<module>.md` that follows
 the shared template (purpose, what to build, how it works, API sketch, data formats, integration,
 budgets, open-source starting points, operational checklist, tests, AI implementation plan, agent
 surface, evolution, risks, decisions). [`core/ecs`](modules/core/ecs.md) is the reference example
@@ -474,7 +500,7 @@ the other specs match.
 | [World partition](modules/world/world-partition.md) | `mer_world` | Cells, streaming sources, HLOD, origin shifting, interiors |
 | [Terrain and foliage](modules/world/terrain-foliage.md) | `mer_terrain` | Heightfield terrain, layers, roads, GPU scatter |
 | [Procedural generation](modules/world/procedural-generation.md) | `mer_procgen` | Node-graph generators for terrain, cities, buildings, dressing |
-| [Time and weather](modules/world/time-weather.md) | `mer_environment_sim` | World clock, weather fronts, wind, wetness |
+| [Time and weather](modules/world/time-weather.md) | `mer_weather` | World clock, weather fronts, wind, wetness |
 
 ### Rendering (L2–L3)
 
@@ -499,7 +525,7 @@ the other specs match.
 | [Destruction](modules/simulation/destruction.md) | `mer_destruction` | Fracture, structural collapse, networked destruction |
 | [Animation](modules/simulation/animation.md) | `mer_animation` | Animation graphs, motion matching, IK, physical animation |
 
-### Audio (L2)
+### Audio (L2–L3)
 
 | Module | Crate | One-line summary |
 |---|---|---|
@@ -510,7 +536,7 @@ the other specs match.
 | Module | Crate | One-line summary |
 |---|---|---|
 | [Navigation](modules/game-ai/navigation.md) | `mer_nav` | Navmesh, pathfinding, crowds, lane graphs |
-| [Behaviour](modules/game-ai/behavior.md) | `mer_behavior` | NPC brains, perception, tactics, LLM-backed intent |
+| [Behaviour](modules/game-ai/behavior.md) | `mer_behavior` | NPC brains, perception, tactics, optional on-device intent (`mer_inference`) |
 | [Population](modules/game-ai/population.md) | `mer_population` | Living city: pedestrians, traffic, services, schedules |
 
 ### Gameplay (L2, L4)
@@ -547,11 +573,9 @@ the other specs match.
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Agent orchestration](modules/ai-tooling/agent-orchestration.md) | `mer_agents` | Task planning, role agents, sandboxes, approval gates |
-| [Engine MCP](modules/ai-tooling/engine-mcp.md) | `mer_engine_mcp` | Machine interface to every module's agent surface |
-| [Knowledge index](modules/ai-tooling/knowledge-index.md) | `mer_knowledge` | Code/spec index, context packs, freshness checks |
-| [Generative content](modules/ai-tooling/generative-content.md) | `mer_genai` | AI-generated meshes, textures, animation, audio, with conformance |
-| [Verification](modules/ai-tooling/verification.md) | `mer_verify` | Gates: goldens, determinism, perf, fuzzing, playtest bots |
+| [Agent orchestration](modules/ai-tooling/agent-orchestration.md) | `mer_agents` | Task board, plans, approval gates, merge queue, provenance, git-worktree workspaces |
+| [Engine MCP](modules/ai-tooling/engine-mcp.md) | `mer_engine_mcp` | Machine interface to every module's agent surface; module catalogue and spec, symbol and decision search |
+| [Verification](modules/ai-tooling/verification.md) | `mer_verify` | Gates: goldens, determinism, perf, fuzzing, playtest bots, doc freshness |
 
 ### Build and operations (L5)
 
@@ -582,7 +606,7 @@ Engine-wide decisions. Module-local decisions live in each module's "Design deci
 
 | ID | Decision | Rationale | Alternatives rejected |
 |---|---|---|---|
-| D1 | Codename Meridian, crate prefix `mer_` | Short, unique, greppable | — |
+| D1 | Codename Meridian, crate prefix `mer_`. The product is Eucalyptus; Meridian stays the codename and the `mer_` prefix. | Short, unique, greppable | — |
 | D2 | One Cargo workspace, one crate per module | Ownership, parallel builds, small agent context | Monolithic crate (slow builds, huge context); multi-repo (version skew) |
 | D3 | Archetype ECS on a work-stealing job system | Cache-friendly at million-entity scale; natural parallelism | Actor/object model (pointer chasing); sparse-set only ECS (slower iteration) |
 | D4 | Seven layers, downward-only dependencies | No cycles; testable crates | Free-form graph |
@@ -594,7 +618,7 @@ Engine-wide decisions. Module-local decisions live in each module's "Design deci
 | D10 | Fixed simulation tick decoupled from render rate | Determinism for netcode, replays, tests | Variable-step simulation |
 | D11 | `f64` world positions, camera-relative `f32` for GPU and physics islands | Precision across 100+ km | `f32` with origin shifting only (breaks networking and persistence) |
 | D12 | Player graphics stay on the machine; bindings and accessibility may roam | A desktop Ultra file is a bad laptop boot. See [player settings](modules/gameplay/player-settings.md) SET-D1 | One cloud file for display and graphics |
-| D13 | Agents reach the engine through one harness-neutral tool surface, served over MCP; the engine does not run models | New models and harnesses work without engine changes; developers keep the harness they already use | A built-in model loop (ties the engine to providers); one adapter per harness |
+| D13 | Agents reach the engine through one harness-neutral tool surface, served over MCP; the engine does not run models. No engine or tooling crate calls, routes or hosts a model; the harness does. A shipped game feature may run on-device inference (the ML upscaler, NPC intent) only through `mer_inference`, only when a person approves that feature, and never in deterministic or competitive modes. | New models and harnesses work without engine changes; developers keep the harness they already use | A built-in model loop (ties the engine to providers); one adapter per harness |
 
 ## 13. Glossary
 

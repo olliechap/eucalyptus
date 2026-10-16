@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -16,15 +16,15 @@
 | Layer | L3 World and systems |
 | Crate(s) | `mer_animation` |
 | Depends on | [physics](physics.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)), [asset-pipeline](../assets/asset-pipeline.md), [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md) |
-| Used by | [geometry](../rendering/geometry.md) (skinning matrices), [character-rendering](../rendering/character-rendering.md) (poses, facial weights, crowd clip samples), [behavior](../game-ai/behavior.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [replication](../networking/replication.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md), [graph-tools](../editor/graph-tools.md), [generative-content](../ai-tooling/generative-content.md) |
+| Used by | [geometry](../rendering/geometry.md) (skinning matrices), [behavior](../game-ai/behavior.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md) (starts lipsync with `LipsyncLine`), [graph-tools](../editor/graph-tools.md), [vfx](../rendering/vfx.md) (peer: notifies, socket transforms). Via data, no crate edge: [character-rendering](../rendering/character-rendering.md) (cooked clip layout, facial weights, crowd phase), [replication](../networking/replication.md) and [prediction-lag-compensation](../networking/prediction-lag-compensation.md) (`AnimNetState` and `AnimGraphInstance`, registered by gameplay) |
 | Phase first needed | P2 (v1 skeletal playback and graphs), net sync by P3, v2 motion matching and crowd LOD by P5, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** Clip sampling, a blend, a state machine, and a foot-reach clamp.
+**Done.** Scalar keyframe clips with linear sampling, a scalar blend, a state machine that switches by index, and a 1D foot-reach clamp. There is no `Skeleton` or `Pose` yet.
 
-**Still to do.** Motion matching, full-body IK, and authored clips.
+**Still to do.** The v1 runtime: `Skeleton`, `Pose`, cooked `AnimClip`, `AnimGraph` instances, root motion, notifies and `SkinningPalette`. Then `AnimNetState`, the IK solvers and motion matching.
 
 ## Purpose and scope
 
@@ -44,7 +44,7 @@ aligned with [gameplay-framework](../gameplay/gameplay-framework.md).
 - `IkSolver`: two-bone, FABRIK, look-at, full-body.
 - Physical animation: drive a physics ragdoll toward the animated pose and blend back.
 - Root motion, warp targets, and notifies (footsteps, action-finished).
-- Facial blendshape weights and a lipsync driver over audio viseme times.
+- Facial blendshape weights and the lipsync driver: narrative starts it with a `VisemeClip` and the line's start time (`LipsyncLine`); the driver samples the clip, writes the `VisemeFrame` component (defined here) and maps it to face channels.
 - LOD: budgeted update rates, and phase-only updates for crowd characters.
 - `AnimNetState`: replicated state id, phase and a few parameters. Not a full pose.
 - Retargeting between humanoid skeletons.
@@ -54,9 +54,9 @@ aligned with [gameplay-framework](../gameplay/gameplay-framework.md).
 
 - GPU skinning, blendshape application on vertices, hair, crowds drawing: [geometry](../rendering/geometry.md) and [character-rendering](../rendering/character-rendering.md).
 - Ragdoll bodies, joints, motors and `ClothSim`: [physics](physics.md). This crate calls `spawn_ragdoll` and `set_ragdoll_drive_targets`.
-- Graph canvas: [editor/graph-tools](../editor/graph-tools.md). `AnimGraph` implements `GraphModel`.
+- Graph canvas: [editor/graph-tools](../editor/graph-tools.md). Its L6 adapter maps `AnimGraph` to `GraphModel`.
 - NPC decisions that *choose* a stance or aim target: [behavior](../game-ai/behavior.md). They write graph parameters.
-- Viseme timing authoring: [audio-engine](../audio/audio-engine.md) exports `{phonemes: [(t_ms, viseme_id)]}`. This crate maps visemes to weights.
+- Viseme timing authoring: [audio-engine](../audio/audio-engine.md) exports `{phonemes: [(t_ms, viseme_id)]}`. Choosing the line and its start time: [narrative-cinematics](../gameplay/narrative-cinematics.md), which hands this crate the line's `VisemeClip`. This crate samples the clip and maps visemes to weights.
 - Hitboxes and rewind: [physics](physics.md) `RewindBuffer`. Animated hitbox poses are written by gameplay from this pose.
 
 ## What to build
@@ -76,7 +76,7 @@ aligned with [gameplay-framework](../gameplay/gameplay-framework.md).
 13. **Learned motion matching (v3)**: a small projection (Holden et al., "Learned Motion Matching", SIGGRAPH 2020) so the database stays resident when the set exceeds about 30 minutes of motion.
 14. **`IkSolver`**: `TwoBone` (analytic), `Fabrik` (Aristidou and Lasenby), `LookAt` (clamped slerp), `FullBody` (damped least squares, ≤ 16 iterations, ≤ 20 joints). Foot IK raycasts through physics `SceneQuery`.
 15. **Physical animation**: on a blend weight, spawn or reuse a `Ragdoll`, set motor targets from the animated local pose, read body transforms back, blend into `Pose` per bone.
-16. **Facial and lipsync**: 52 blendshape channels (ARKit-compatible names). A viseme table (15 visemes) maps audio timings to channels. Look-at of the eyes is a parameter, not a shader.
+16. **Facial and lipsync**: 52 blendshape channels (ARKit-compatible names). A viseme table (15 visemes) maps the `VisemeFrame` (viseme id and weight) to channels. Look-at of the eyes is a parameter, not a shader.
 17. **LOD policy**: Full (every tick), Half (every 2nd), Quarter, PhaseOnly (advance `phase`, no graph). Distances align with population tiers so a Minimal pedestrian is PhaseOnly.
 18. **`AnimNetState`**: `graph_hash: u64`, `state: u16`, `phase: u16` (0..65535 around the state), up to four `i16` parameters. Remote characters interpolate phase. The owning client predicts by re-simulating the graph.
 19. **Retarget**: bone-map plus proportion scale for v1; IK retarget (copy hand and foot goals onto the destination skeleton) for v2 when proportions differ by more than 15%.
@@ -212,7 +212,7 @@ pub struct SkinningPalette { pub current: Vec<Mat3x4>, pub previous: Vec<Mat3x4>
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RootMotionDelta { pub translation_m: Vec3, pub yaw_rad: f32 }
 
-/// Blend tree + state machines. Implements `GraphModel` for the editor.
+/// Blend tree + state machines. graph-tools adapts it to `GraphModel` in L6.
 #[derive(Clone, Debug, Reflect)]
 pub struct AnimGraph {
     pub id: AssetId,
@@ -255,6 +255,20 @@ pub enum AnimNotify {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AnimTag(pub u32);
+
+/// Cooked viseme timings for one voiced line: audio's `(t_ms, viseme_id)` record, as data.
+#[derive(Reflect, Clone, Debug)]
+pub struct VisemeClip { pub keys: Vec<(u32, u8)> }
+
+/// The one lipsync entry point. Narrative inserts it on the speaker when a voiced line starts;
+/// the lipsync driver samples `clip` from `start_s` and writes `VisemeFrame`.
+#[derive(Component, Clone, Debug)]
+pub struct LipsyncLine { pub clip: AssetRef<VisemeClip>, pub start_s: f64 }
+
+/// Active viseme on a speaking character. Written by the lipsync driver here; the facial driver
+/// maps it through the viseme table.
+#[derive(Component, Reflect, Clone, Copy, Debug)]
+pub struct VisemeFrame { pub viseme: u8, pub weight: f32 }
 
 /// Feature database for motion matching. Query is allocation-free.
 pub struct MotionDatabase { /* clips, features, optional learned projection */ }
@@ -300,7 +314,7 @@ physics themselves.
   the audio asset; this file is only the mapping.
 - **Notifies** live in the clip source (time, kind, payload) and survive compression.
 - **`AnimNetState` on the wire**: the component as above, quantised already (no further
-  quantisation). About 18 bytes before replication's delta encoding.
+  quantisation). About 20 bytes before replication's delta encoding.
 - **CVars owned**: `anim.lod_distances_m` ([8, 25, 80]), `anim.motion_queries_per_tick` (8),
   `anim.ik_budget_per_tick` (32 solvers), `anim.deterministic` (true on server and in replays),
   `anim.root_motion` (true), `anim.physical_blend_default` (0), `anim.face_channels` (52).
@@ -311,25 +325,27 @@ physics themselves.
 | Module | Animation consumes | Animation provides |
 |---|---|---|
 | [physics](physics.md) | `SceneQuery::batch_raycast` (foot IK, gathered before the job), `Ragdoll`, `spawn_ragdoll`, `set_ragdoll_drive_targets` | Animated pose as motor targets; no collider writes |
-| [ecs](../core/ecs.md) | `Component`, schedules, `Events` | `AnimGraphInstance`, `AnimNetState`, `Pose` storage, `AnimNotify` events |
+| [ecs](../core/ecs.md) | `Component`, schedules, `Events` | `AnimGraphInstance`, `AnimNetState`, `Pose` storage, `AnimNotify` events, `LipsyncLine` and `VisemeFrame` components |
 | [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookTarget` | Clip, graph and motion-database processors |
 | [geometry](../rendering/geometry.md) | — | `SkinningPalette` (`[Mat3x4]` current and previous) written in extract |
 | [character-rendering](../rendering/character-rendering.md) | — | Facial weights, crowd `phase`, cooked `.mclip` layout the groom cook parses |
 | [behavior](../game-ai/behavior.md) | Stance and aim parameters written by behaviour | `AnimNotify::ActionFinished`, graph parameter block |
 | [gameplay-framework](../gameplay/gameplay-framework.md) | Montage requests, movement speed, warp targets | `RootMotionDelta`, notifies, deterministic `evaluate` for prediction |
-| [replication](../networking/replication.md) | `Replicated` on components | `AnimNetState` as the replicated animation component |
-| [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | Snapshot restore of the instance during reconcile | `AnimGraphInstance::restore` |
-| [audio-engine](../audio/audio-engine.md) | Viseme timing `{phonemes: [(t_ms, viseme_id)]}` as asset data, not a crate dependency | — |
-| [narrative-cinematics](../gameplay/narrative-cinematics.md) | Sequencer track calls `evaluate` at a forced time | Pose and facial weights for cinematic characters |
-| [graph-tools](../editor/graph-tools.md) | `GraphModel` | `AnimGraph` adapter |
+| [replication](../networking/replication.md) | — (no crate edge; gameplay registers `AnimNetState` for replication) | `AnimNetState` as the replicated animation component |
+| [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | — (no crate edge; gameplay registers `AnimGraphInstance` as a predicted component) | `AnimGraphInstance::restore`, deterministic `evaluate` |
+| [audio-engine](../audio/audio-engine.md) | The 15 viseme ids of its timing record, as data, cooked into `VisemeClip`; no crate dependency | — |
+| [narrative-cinematics](../gameplay/narrative-cinematics.md) | Sequencer track calls `evaluate` at a forced time; a `LipsyncLine` (the line's `VisemeClip` and start time) per voiced line | Pose and facial weights for cinematic characters; `VisemeClip`, `LipsyncLine`, `VisemeFrame` and the one lipsync driver |
+| [vfx](../rendering/vfx.md) | — | `AnimNotify` events and bone/socket transforms in extract |
+| [graph-tools](../editor/graph-tools.md) | — (L6 depends on us) | `AnimGraph` data its `GraphModel` adapter wraps |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `anim.*` commands |
 
 **Interface requests**
 
 - **geometry**: bind skinning to `SkinningPalette` (this crate owns the name). Layout is contiguous `[Mat3x4]`, camera-relative, current and previous tick.
 - **behavior**: subscribe to `Events<AnimNotify>` and treat `ActionFinished { tag }` as the leaf-resume signal. No polling of `AnimGraphInstance`.
-- **physics**: `batch_raycast` must accept caller-provided in and out buffers (behaviour already requested this). Ragdoll `set_ragdoll_drive_targets` must accept a local-space quaternion per bone in skeleton order.
+- **physics**: none open. `batch_raycast` takes caller buffers, and `set_ragdoll_drive_targets` takes one local-space rotation per ragdoll bone in skeleton order.
 - **audio**: keep the viseme timing record stable (`t_ms: u32`, `viseme_id: u8`, 15 ids). Animation does not link `mer_audio`.
+- **narrative-cinematics**: start lipsync by inserting `LipsyncLine` (the line's `VisemeClip` and start time) on the speaker. This crate owns `VisemeFrame`, the sampling and the one facial driver; narrative defines no viseme type.
 - **character-rendering**: parse `.mclip` version 1 as documented above; do not call `AnimClip::sample` in-process from that crate.
 
 ## Performance budgets
@@ -349,7 +365,7 @@ client simulation budget is the "client critical path" row. Motion matching is a
 | Palette extract, 64 skeletons | ≤ 0.10 ms | 0.20 ms | Tracy `mer.animation.palette` |
 | `AnimNetState` size before delta compression | ≤ 24 B | 32 B | sizeof + schema test |
 | Server, 150 players, 60 Hz, graphs only (P6) | ≤ 1.2 ms | 1.8 ms | `bench_server_players` |
-| Server, 150 players, 128 Hz, IK off, P7 (v3) late circles | ≤ 0.8 ms | 1.2 ms | same, IK disabled |
+| Server, 150 participants, 128 Hz, IK off, P7 (v3) densest pockets | ≤ 0.8 ms | 1.2 ms | same, IK disabled |
 | Clip cook, 1 minute of motion | ≤ 2 s | 5 s | cook bench |
 | Allocations inside `evaluate` | 0 | 0 | allocation harness |
 
@@ -378,9 +394,9 @@ of the shipping tick if the Rust port matches hashes.
 
 ### Definition of done
 
-- [ ] P2: clip sample, graph, root motion and `SkinningPalette` drive one character in the platformer.
+- [ ] P2: clip sample, graph, root motion, foot IK and `SkinningPalette` drive Troy on the crane climb.
 - [ ] P3: `AnimNetState` replicates; owning client reconciles; 16 players stay inside the client budget.
-- [ ] P5 (v2): motion matching, IK, crowd PhaseOnly for 1,000 pedestrians, action-finished notifies.
+- [ ] P5 (v2): motion matching, full-body IK, crowd PhaseOnly for 1,000 pedestrians, action-finished notifies.
 - [ ] P6: server graph time for 150 players at 60 Hz within the hard limit; IK off in that mode.
 - [ ] P7 (v3): learned projection available for databases over 30 minutes; 2,000 PhaseOnly pedestrians; 128 Hz server row met.
 - [ ] `evaluate` allocates nothing; `#![forbid(unsafe_code)]`.
@@ -445,11 +461,11 @@ Registered under `anim.` with [engine-mcp](../ai-tooling/engine-mcp.md). Mutatio
 | Command | Input | Output | Side effects |
 |---|---|---|---|
 | `anim.list_graphs` | `{world}` | `[{entity, graph, state, phase}]` | None |
-| `anim.set_param` | `{entity, name, value}` | `{ok}` | Writes the parameter block |
-| `anim.play_montage` | `{entity, clip, slot}` | `{ok}` | Queues a montage for the next tick |
-| `anim.pose` | `{entity}` | `{bones: [{name, t, r}]}` | None |
-| `anim.palette_hash` | `{entity}` | `{hash}` | None |
-| `anim.step` | `{entity, dt_s}` | `{state, phase, notifies}` | Evaluates one instance in a paused world |
+| `anim.set_param` | `{world, entity, name, value}` | `{ok}` | Writes the parameter block |
+| `anim.play_montage` | `{world, entity, clip, slot}` | `{ok}` | Queues a montage for the next tick |
+| `anim.pose` | `{world, entity}` | `{bones: [{name, t, r}]}` | None |
+| `anim.palette_hash` | `{world, entity}` | `{hash}` | None |
+| `anim.step` | `{world, entity, dt_s}` | `{state, phase, notifies}` | Evaluates one instance in a paused world |
 | `anim.query_motion` | `{database, query}` | `{clip, time_s, cost}` | None |
 | `anim.validate_clip` | `{asset}` | `{duration_s, max_joint_error_mm}` | None |
 
@@ -457,7 +473,7 @@ Registered under `anim.` with [engine-mcp](../ai-tooling/engine-mcp.md). Mutatio
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P4 | Clips, graphs, root motion, IK feet, `AnimNetState`, palette. ozz wrapper allowed only if the sampler misses the P2 date and is deleted before P5 | Motion set too large to blend by hand, or crowd CPU over budget |
+| v1 | P2–P4 | Clips, graphs, root motion, IK feet, palette (P2); `AnimNetState` and aim offsets (P3); mount, dismount and rider lean (P4). ozz wrapper allowed only if the sampler misses the P2 date and is deleted before P5 | Motion set too large to blend by hand, or crowd CPU over budget |
 | v2 | P5–P6 | Motion matching, crowd PhaseOnly, physical blend, 150-player server graphs at 60 Hz | Database over 30 minutes misses the 50 µs query hard limit |
 | v3 | P7 | Learned projection, 2,000 PhaseOnly pedestrians, 128 Hz server row with IK off | — |
 

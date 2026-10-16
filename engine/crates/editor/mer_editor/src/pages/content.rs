@@ -54,7 +54,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
 
 const IMPORT_LATER: &str = "Importing FBX, EXR and other formats is not built yet. Copy .gltf, .png, .wav or .ron files into the project.";
 const GENERATE_LATER: &str =
-    "Generating assets needs the generative content module, which is not built yet.";
+    "Your agent makes assets and the studio imports them. Importing them is not built yet.";
 
 pub fn show(ui: &mut Ui, studio: &mut Studio) {
     let p = studio.palette;

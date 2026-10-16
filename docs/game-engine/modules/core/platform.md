@@ -6,7 +6,7 @@
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -17,7 +17,7 @@
 | Layer | L0 Foundation |
 | Crate(s) | `mer_platform` (public API + desktop backends), `mer_platform_<console>` private backend crates (NDA repos), `mer_platform_crash` (out-of-process crash handler binary) |
 | Depends on | [memory](memory.md), [math](math.md) |
-| Used by | [runtime-kernel](runtime-kernel.md) (threads, timers, OS pump), [rhi](../rendering/rhi.md) (surfaces), [input](../gameplay/input.md) (raw input, haptics), [io-streaming](../assets/io-streaming.md) (file primitives), [scripting](../gameplay/scripting.md) (dynamic libraries), [diagnostics](diagnostics.md) (crash hooks), [audio-engine](../audio/audio-engine.md) (device notifications), editor and apps |
+| Used by | [runtime-kernel](runtime-kernel.md) (threads, timers, OS pump), [rhi](../rendering/rhi.md) (surfaces), [input](../gameplay/input.md) (raw input, haptics), [io-streaming](../assets/io-streaming.md) (file primitives), [scripting](../gameplay/scripting.md) (dynamic libraries), [diagnostics](diagnostics.md) (crash hooks), [audio-engine](../audio/audio-engine.md) (`AudioDevice` output and microphone input), [transport](../networking/transport.md) (`NetSubmit` datagrams), [gameplay-framework](../gameplay/gameplay-framework.md) (save storage), [online-services](../networking/online-services.md) (store and console service primitives), editor and apps |
 | Phase first needed | P1 (v1 desktop), raw high-poll by P3, first console by P5, v3 all platforms by P7 |
 | Status | Design |
 
@@ -36,7 +36,7 @@ interface for windows and swapchain surfaces, raw input devices, high-resolution
 core topology, file system primitives, dynamic library loading, crash capture, and power/thermal
 state, across Windows, Linux (including Steam Deck-class handhelds), macOS and console backends.
 
-Responsiveness starts here. Warzone-class input latency needs raw mouse input at 1–8 kHz polling
+Responsiveness starts here. Competitive input latency in 150-participant sessions needs raw mouse input at 1–8 kHz polling
 with per-event hardware-close timestamps, gamepad reads off the main thread, and no OS message
 queue stalls. GTA-scale streaming needs file primitives that go straight to the fastest OS paths.
 Agents need the platform layer to be boring and identical everywhere, so everything above it can
@@ -52,6 +52,9 @@ be tested headless on Linux CI.
 - High-resolution monotonic clock, precise sleep-until, timer resolution control.
 - Threads and topology primitives: create named threads with stack size, affinity, priority/QoS class; CPU topology (P/E cores, cache groups); FP environment setup hook.
 - File system primitives (`PlatformFs`): open/read/write with OS-native async handles (IOCP, io_uring, kqueue/dispatch), memory-mapped files, directory enumeration, file watching (for hot reload), user/save/cache directory locations.
+- Save storage: the user save folder on PC, the platform save container and cloud sync on consoles and stores, committed atomically through `write_atomic`.
+- Store and console service primitives per backend: sign-in token, achievement unlock, entitlement check, presence text.
+- OS device and socket primitives (PLAT-D8): `AudioDevice` output and microphone input streams, and `NetSubmit` batched UDP datagrams.
 - Dynamic libraries (`DynLib`): load, symbol lookup, unload; shadow-copy loading so a DLL can be rebuilt while loaded.
 - Crash handling (`CrashHook`): signal/SEH handlers, minidump writing via an out-of-process handler, crash hooks registered by other modules.
 - Power and thermal state: battery, AC, thermal throttling level, OS game-mode hints.
@@ -63,11 +66,11 @@ be tested headless on Linux CI.
 - Action mapping, dead zones, aim assist, input timestamps per tick: [input](../gameplay/input.md) (consumes `RawInputEvent`).
 - IO scheduling, priorities, package format, decompression: [io-streaming](../assets/io-streaming.md) (built on `PlatformFs` async primitives).
 - Swapchain creation, present modes, GPU devices: [rhi](../rendering/rhi.md) (consumes `SurfaceHandle`).
-- Audio output devices and the audio thread: [audio-engine](../audio/audio-engine.md) (platform only forwards OS device-change notifications).
+- The mixer, voices, DSP and what runs on the audio thread: [audio-engine](../audio/audio-engine.md). Platform owns only the `AudioDevice` primitive (PLAT-D8).
 - Job scheduling and worker threads: [runtime-kernel](runtime-kernel.md) (uses platform thread primitives).
 - Crash report upload and symbol server: [telemetry-liveops](../build-ops/telemetry-liveops.md); crash report content: [diagnostics](diagnostics.md) (`CrashReport`).
-- Sockets: [transport](../networking/transport.md).
-- Platform store, identity, achievements: [online-services](../networking/online-services.md); packaging: [packaging-deployment](../build-ops/packaging-deployment.md).
+- Connections, reliability, encryption and the network IO threads: [transport](../networking/transport.md). Platform owns only the `NetSubmit` datagram primitive (PLAT-D8).
+- Accounts, catalogues and server checks (achievement and entitlement definitions, cross-platform linking, the UGC catalogue): [online-services](../networking/online-services.md); packaging: [packaging-deployment](../build-ops/packaging-deployment.md).
 
 ## What to build
 
@@ -89,6 +92,8 @@ be tested headless on Linux CI.
 16. **Headless backend**: no windows, synthetic input injection, deterministic fake clock option; used by servers, CI and agents.
 17. **Agent surface**: list windows/monitors/devices, inject raw input, simulate device hot-plug, focus loss, suspend/resume and thermal states; trigger test crashes in sandboxes.
 18. **Conformance suite**: one test suite run against every backend (desktop, headless, each console) so behaviour is identical.
+19. **Save storage**: `KnownDir::Saves` on PC; the platform save container on consoles and stores, with its cloud sync; every commit goes through `write_atomic` so a crash leaves the previous save. Callers ([gameplay-framework](../gameplay/gameplay-framework.md) `SaveGame`, [player-settings](../gameplay/player-settings.md)) pass bytes; they never see the container.
+20. **Store and console services**: per backend, a sign-in token, achievement unlock, entitlement check and presence text, behind one portable API. Definitions and server checks stay in [online-services](../networking/online-services.md).
 
 ## How it works
 
@@ -171,7 +176,7 @@ pacer and server tick loop depend on this for their jitter budgets.
    above this layer. GPU-direct paths (DirectStorage-class) are exposed as an optional capability
    (`PlatformCaps::gpu_direct_io`) with a handle io-streaming passes to [rhi](../rendering/rhi.md).
 
-Saves use atomic replace (write temp, fsync, rename / `ReplaceFileW`) so a crash never corrupts a save.
+Saves use atomic replace (write temp, fsync, rename / `ReplaceFileW`) so a crash never corrupts a save. On consoles and stores `write_atomic` under `KnownDir::Saves` commits into the platform save container, which owns cloud sync.
 
 ### Dynamic libraries and hot reload
 
@@ -241,6 +246,7 @@ impl Platform {
     pub fn system_settings(&self) -> SystemSettings;
     pub fn accessibility_hints(&self) -> AccessibilityHints;
     pub fn register_crash_hook(&self, hook: CrashHook) -> CrashHookId;
+    pub fn services(&self) -> &PlatformServices;
     pub fn heartbeat(&self);                // called by the kernel each frame
 }
 
@@ -371,7 +377,16 @@ impl PlatformFs {
     pub fn submit_reads(&self, ops: &[ReadOp]) -> Result<(), PlatformError>;
     pub fn poll_completions(&self, out: &mut Vec<Completion>);
     pub fn watch(&self, dir: &Path, recursive: bool) -> Result<WatchId, PlatformError>;
-    pub fn known_dir(&self, dir: KnownDir) -> PathBuf;   // Saves, Cache, Config, Logs, Temp
+    pub fn known_dir(&self, dir: KnownDir) -> PathBuf;   // Saves, Screenshots, Cache, Config, Logs, Temp
+}
+
+// ---------- Store and console services (per backend) ----------
+pub struct PlatformServices { /* backend SDK session; desktop without a store returns Unsupported */ }
+impl PlatformServices {
+    pub fn sign_in_token(&self) -> Result<Vec<u8>, PlatformError>;          // opaque; online-services verifies it
+    pub fn unlock_achievement(&self, platform_id: &str) -> Result<(), PlatformError>;
+    pub fn check_entitlement(&self, platform_id: &str) -> Result<bool, PlatformError>;
+    pub fn set_presence(&self, text: &str) -> Result<(), PlatformError>;
 }
 
 pub struct ReadOp { pub file: FileId, pub offset: u64, pub len: u32, pub buf: IoBuffer, pub user: u64 }
@@ -418,7 +433,7 @@ Platform keeps almost no authored content. What it does persist is small, versio
 - **Crash annotation buffer** (in the game process, 64 KB, preallocated): packed `{key_len u8, key, value_len u16, value}` records, no pointers. The out-of-process handler copies it next to the minidump. [diagnostics](diagnostics.md) owns the `CrashReport` JSON; we only own the bytes and the dump file.
 - **Minidump directory** `crashes/<session_id_hex>/`: `crash.dmp` (ours), `annotations.bin` (the buffer), then whatever diagnostics and rhi drop beside it. Upload is [telemetry-liveops](../build-ops/telemetry-liveops.md).
 - **Headless clock script** (tests only, RON): `{start_ns, steps: [{advance_ns, events: [RawInputEvent]}]}`. When `PlatformDesc::headless` and the fake clock are on, `now_ns` and `pump_events` follow the script and nothing else.
-- **Known-dir layout**: `Saves`, `Cache`, `Config`, `Logs`, `Temp` resolved per OS (Windows Known Folders, XDG, macOS Library). Saves go through `write_atomic` only.
+- **Known-dir layout**: `Saves`, `Screenshots`, `Cache`, `Config`, `Logs`, `Temp` resolved per OS (Windows Known Folders, XDG, macOS Library). `Saves` maps to the platform save container on consoles and stores. Saves go through `write_atomic` only.
 
 **CVars** (prefix `plat.`). Registering them needs [reflection](reflection.md); that edge is an interface request below, same shape as the kernel's.
 
@@ -446,14 +461,16 @@ No network messages. Datagram bytes, if the transport request below is accepted,
 | [reflection](reflection.md) | `CVar<T>` once the edge below is accepted | `PlatformCaps`, `PowerState`, `SystemSettings` as reflected snapshots |
 | [rhi](../rendering/rhi.md) | — | `SurfaceHandle`, resize / HDR / surface-lost events, `CrashHook` slot for GPU notes |
 | [input](../gameplay/input.md) | — | `RawInputEvent` (timestamped), `DeviceId`, `HapticsCommand`, focus events |
-| [io-streaming](../assets/io-streaming.md) | — | `PlatformFs` open, `submit_reads`, `poll_completions`, direct-IO flags, `gpu_direct_io` cap |
+| [io-streaming](../assets/io-streaming.md) | — | `PlatformFs` open, `submit_reads`, `poll_completions`, direct-IO flags, `gpu_direct_io` cap, `known_dir` for its screenshots and cache write mounts. All OS IO paths live here; io-streaming has no backend crate of its own |
 | [scripting](../gameplay/scripting.md) | — | `DynLib::load_shadowed` / `unload`, debounced `FileChanged` |
-| [audio-engine](../audio/audio-engine.md) | — | Device-change events today; `AudioDevice` if the request below is accepted |
-| [transport](../networking/transport.md) | — | Nothing yet. `NetSubmit` is the request below, not a protocol |
+| [audio-engine](../audio/audio-engine.md) | — | `AudioDevice` output and microphone input streams, device-change events, `ThreadPriority::RealTime` |
+| [transport](../networking/transport.md) | — | `NetSubmit`: `open_udp` with `UdpOptions`, `submit_datagrams`, `poll_datagrams`, GSO/GRO segment size; `spawn_thread` for its IO threads. Not a protocol |
 | [ui-runtime](../gameplay/ui-runtime.md) | — | `SystemSettings` (locale, reduced motion, text scale, high contrast) |
 | [post-upscaling](../rendering/post-upscaling.md) | — | `PowerState` and `ThermalState` for the frame cap and dynamic resolution |
 | [editor-shell](../editor/editor-shell.md) | — | Multi-window, DPI, file drop, IME |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — | Minidump path. They upload it |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | — | `write_atomic` and `KnownDir::Saves` (save storage, platform container and cloud sync) |
+| [online-services](../networking/online-services.md) | — | `PlatformServices`: sign-in token, achievement unlock, entitlement check, presence text |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` under `tools` | `plat.*` commands |
 
 **Interface requests**
@@ -462,7 +479,7 @@ No network messages. Datagram bytes, if the transport request below is accepted,
 - **Diagnostics → platform (peer L0)**: [diagnostics](diagnostics.md) asked to call `CrashHook`. Accepted. We store opaque bytes; we do not depend on diagnostics.
 - **Platform → reflection (peer L0)**: `#[cvar]` lives in `mer_reflect`. Same request the kernel made. Reflection does not depend on us.
 - **Input**: `RawInputEvent.t_ns` is the engine clock (`now_ns`), which the kernel's `TickClock` also reads, so no second conversion is required. `RawInputKind::PadMotion` is the gyro and accelerometer sample they asked for.
-- **Audio output** (not in brief §8's owned list): [audio-engine](../audio/audio-engine.md) needs enumerate / open / callback / hot-plug, plus a real-time priority (`ThreadPriority::RealTime` mapped to MMCSS "Pro Audio", Linux `SCHED_FIFO` via rtkit when permitted, macOS time-constraint threads). Accepted shape, implemented beside the existing thread API, not inside the mixer:
+- **Audio output and microphone input** (PLAT-D8): [audio-engine](../audio/audio-engine.md) needs enumerate / open / callback / hot-plug for output, an input stream for microphone capture, plus a real-time priority (`ThreadPriority::RealTime` mapped to MMCSS "Pro Audio", Linux `SCHED_FIFO` via rtkit when permitted, macOS time-constraint threads). Accepted shape, implemented beside the existing thread API, not inside the mixer:
 
 ```rust
 pub struct AudioDeviceInfo { pub name: String, pub sample_rate: u32, pub channels: u16 }
@@ -471,18 +488,33 @@ pub struct AudioDevice { /* backend voice */ }
 impl Platform {
     pub fn audio_devices(&self) -> Vec<AudioDeviceInfo>;
     pub fn open_audio(&self, desc: AudioDeviceDesc, cb: AudioCallback) -> Result<AudioDevice, PlatformError>;
+    pub fn audio_inputs(&self) -> Vec<AudioDeviceInfo>;
+    /// Microphone. Fails with `Unsupported` where the OS denies capture permission.
+    pub fn open_audio_input(&self, desc: AudioDeviceDesc, cb: AudioInputCallback) -> Result<AudioDevice, PlatformError>;
 }
 /// Invoked on the audio RT thread. `out` is interleaved f32. Must not allocate or lock.
 pub type AudioCallback = Box<dyn FnMut(&mut [f32]) + Send>;
+/// Invoked on the audio RT thread with captured PCM. `input` is interleaved f32. Must not allocate or lock.
+pub type AudioInputCallback = Box<dyn FnMut(&[f32]) + Send>;
 ```
 
-- **Batched datagrams** (transport asked for UDP submission inside this crate): accepted only as an OS primitive. `Connection`, reliability, and encryption stay in [transport](../networking/transport.md). v1 of that primitive is P3, with io_uring / IOCP / RIO.
+- **Batched datagrams** (transport asked for UDP submission inside this crate): accepted only as an OS primitive. `Connection`, reliability, and encryption stay in [transport](../networking/transport.md). v1 of that primitive is P3, with io_uring / IOCP / RIO. Transport's request for socket options and the GSO/GRO segment size is accepted: `open_udp` takes `UdpOptions`, and `DatagramOp` carries a segment size.
 
 ```rust
 pub struct SocketId(pub u32);
-pub struct DatagramOp { pub socket: SocketId, pub addr: std::net::SocketAddr, pub buf: IoBuffer, pub user: u64 }
+pub struct UdpOptions {
+    pub dual_stack: bool,                 // IPv6 socket that also accepts IPv4
+    pub reuse_port: bool,                 // SO_REUSEPORT sharding (Linux); ignored where unsupported
+    pub dscp: Option<u8>,                 // e.g. EF (46) for game traffic where allowed
+    pub send_buffer_bytes: Option<u32>,
+    pub recv_buffer_bytes: Option<u32>,
+}
+/// `gso_segment` > 0 sends `buf` as equal datagrams of that size (UDP GSO); receive completions
+/// report the GRO segment size the same way. 0 means one datagram.
+pub struct DatagramOp { pub socket: SocketId, pub addr: std::net::SocketAddr, pub buf: IoBuffer, pub gso_segment: u16, pub user: u64 }
 impl Platform {
-    pub fn open_udp(&self, bind: SocketAddr) -> Result<SocketId, PlatformError>;
+    pub fn open_udp(&self, bind: SocketAddr, opts: UdpOptions) -> Result<SocketId, PlatformError>;
+    pub fn udp_caps(&self) -> UdpCaps;    // gso, gro, reuse_port, max_gso_segments
     pub fn submit_datagrams(&self, ops: &[DatagramOp]) -> Result<(), PlatformError>;
     pub fn poll_datagrams(&self, out: &mut Vec<Completion>);
 }
@@ -552,7 +584,7 @@ Licences: MIT, Apache-2.0, or BSD-3-Clause (`rustix`, Crashpad-as-reference). No
 - [ ] Blocking `PlatformFs` plus `write_atomic` (kill the process mid-save in a test; the previous file remains).
 - [ ] In-process crash hook copies annotations with no allocation. Out-of-process dump is allowed to land in v1.x if the handler binary slips; it is required before P2.
 - [ ] `unsafe` only inside backend modules; every block has a `// SAFETY:` comment.
-- [ ] P1 arcade never calls Win32, evdev, or AppKit outside this crate.
+- [ ] P1 *Two-Up* never calls Win32, evdev, or AppKit outside this crate.
 
 v2 (P3) adds the raw-input thread at 8 kHz, gamepads and haptics, async `submit_reads`, shadow `DynLib`, and the out-of-process handler on all three desktops. First console backend is P5. v3 (P7) is every shipping platform, including handheld thermal profiles and `gpu_direct_io` where the OS has it.
 
@@ -589,8 +621,9 @@ A backend that cannot run a row (console without the devkit on CI) documents the
 9. **`DynLib` shadow load**. Gate: reload fixture.
 10. **Crash hook and `mer_platform_crash`**. Gate: child-process crash test. Human reviews the signal path.
 11. **Power, thermal, system settings**. Gate: headless can inject `ThermalState::Serious`.
-12. **`AudioDevice` and `NetSubmit`** only after audio and transport confirm the signatures above. Not P1.
+12. **`AudioDevice` (output and microphone input) and `NetSubmit`** to the signatures above. Not P1.
 13. **Agent surface**. Gate: contract tests for inject, hot-plug, and thermal.
+14. **Save storage and store services** per console or store backend. Gate: kill-mid-save test on each container; services return `Unsupported` on a desktop without a store.
 
 ### Context to give agents
 
@@ -622,7 +655,7 @@ Any `unsafe` outside the existing backend modules, the crash handler, real-time 
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `plat.`. Reads need `platform.read`. Inject, lifecycle, thermal, and `crash_test` need `platform.write` and are audited. `crash_test` is refused unless the session is headless.
+Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `plat.`. Reads need `world.read`. Inject, hot-plug, lifecycle and thermal need `world.write` and are audited. `crash_test` needs `session.manage`, is audited, and is refused unless the session is headless.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -646,9 +679,9 @@ Roadmap §4 marks desktop v1 at P1, gamepads at P2, raw high-poll at P3, the fir
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
 | v1 | P1 | Headless, Windows, Linux windows, keyboard and mouse, clock, threads, blocking FS, crash hook | P2 needs pads; pump budget missed |
-| v1.x | P2 | Gamepads, `.mmap`, basic rumble, macOS backend on the editor | P3 arena needs sub-frame mouse timestamps |
+| v1.x | P2 | Gamepads, `.mmap`, basic rumble, macOS backend on the editor | The P3 *Night Shift* deck needs sub-frame mouse timestamps |
 | ↑ | P3 | Raw-input thread, 8 kHz, haptics including adaptive triggers, async IO, shadow `DynLib`, out-of-process dumps on three desktops. This is the raw high-poll bar, not a v2 stamp | A console title is scheduled (P5), or `winit` misses the pump budget |
-| v2.x | P5–P6 | First `mer_platform_<console>`, Steam Deck thermal profile, `NetSubmit` on the server OS, `AudioDevice` native backends | Cert failures or a missing `gpu_direct_io` path on the flagship target |
+| v2.x | P5–P6 | First `mer_platform_<console>` with its save container and store services, Steam Deck thermal profile, `NetSubmit` on the server OS, `AudioDevice` native backends | Cert failures or a missing `gpu_direct_io` path on the flagship target |
 | v3 | P7 | Every shipping platform on the in-house window/input/IO backends, GPU-direct IO where the OS has it, crash dumps the platform SDK accepts | — (10-year target) |
 
 ## Risks and open questions
@@ -660,7 +693,7 @@ Roadmap §4 marks desktop v1 at P1, gamepads at P2, raw high-poll at P3, the fir
 - **Console code cannot live in this public repo.** Mitigation: private backend crates, same `Backend` trait, conformance suite as the contract.
 - **io_uring on older kernels.** Mitigation: epoll fallback and a cap bit so io-streaming does not assume submission queues.
 - **Exclusive fullscreen** still hitches on some drivers. Mitigation: borderless is the default; exclusive is opt-in per monitor and tested in the lab before a competitive playlist enables it.
-- **Open question**: `AudioDevice` and `NetSubmit` are not in brief §8's owned-type list. This doc accepts them as thin primitives. If the integration pass refuses, audio keeps using `cpal` and transport opens its own sockets, and both stay out of this crate.
+- **Settled by PLAT-D8**: `AudioDevice` (output and microphone input) and `NetSubmit` are thin OS primitives here. Audio does not use `cpal` directly and transport does not open its own sockets.
 - **Proposed**: no new module. Private console crates are backends of this one.
 
 ## Design decisions
@@ -674,7 +707,7 @@ Roadmap §4 marks desktop v1 at P1, gamepads at P2, raw high-poll at P3, the fir
 | PLAT-D5 | Headless is a backend with a fake clock | CI and agents need identical behaviour and deterministic time | `#[cfg]` scattered through every call |
 | PLAT-D6 | One monotonic clock for input, kernel, and audio correlation | Latency math falls apart with two timelines | `std::Instant` plus a conversion that drifts |
 | PLAT-D7 | Kernel may depend on platform; platform does not depend on the kernel | Threads and the pump have to live somewhere below the job system | Kernel calling Win32 itself |
-| PLAT-D8 | `AudioDevice` and `NetSubmit` are OS primitives only | Audio's mixer and transport's protocol are higher layers; putting them here would invert L0 | Leaving sockets and devices as ad-hoc `unsafe` in L2 |
+| PLAT-D8 | `AudioDevice` (output and input) and `NetSubmit` are OS primitives only | Audio's mixer and transport's protocol are higher layers; putting them here would invert L0 | Leaving sockets and devices as ad-hoc `unsafe` in L2 |
 | PLAT-D9 | Overflow coalesces motion and keeps buttons | Lost clicks are bugs; lost intermediate deltas are not | Dropping the newest event, including key-up |
 | PLAT-D10 | `unsafe` only in backends, each with `// SAFETY:` and a Miri test where the code is pure Rust | README §7.3 allows this crate and nowhere else in L0 except memory, ECS, and kernel | A safe wrapper that hides a blocking pump |
 

@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,8 +15,8 @@
 | Group | networking |
 | Layer | L3 World and systems |
 | Crate(s) | `mer_replication`, `mer_replication_macros` (`#[replicated]` attribute and `#[rpc]`), `mer_replication_mesh` (server meshing: shard links, handoff, gateway; feature `server`, needed from P7) |
-| Depends on | [transport](transport.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [world-partition](../world/world-partition.md), [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [diagnostics](../core/diagnostics.md) |
-| Used by | [prediction-lag-compensation](prediction-lag-compensation.md), [anti-cheat](anti-cheat.md), [online-services](online-services.md), [gameplay-framework](../gameplay/gameplay-framework.md), [vehicles](../simulation/vehicles.md), [destruction](../simulation/destruction.md), [animation](../simulation/animation.md), [time-weather](../world/time-weather.md), [editor-shell](../editor/editor-shell.md) (PIE), [verification](../ai-tooling/verification.md), [telemetry-liveops](../build-ops/telemetry-liveops.md) |
+| Depends on | [transport](transport.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [asset-database](../assets/asset-database.md) (`AssetId`, `ContentHash`), [world-partition](../world/world-partition.md), [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [diagnostics](../core/diagnostics.md) |
+| Used by | [prediction-lag-compensation](prediction-lag-compensation.md), [anti-cheat](anti-cheat.md), [online-services](online-services.md), [gameplay-framework](../gameplay/gameplay-framework.md), [vehicles](../simulation/vehicles.md) (via reflection attributes), [destruction](../simulation/destruction.md) (via a gameplay adapter), [animation](../simulation/animation.md) (via data, registered by gameplay), [narrative-cinematics](../gameplay/narrative-cinematics.md) (`#[replicated]` on the journal), [time-weather](../world/time-weather.md) (via data), [editor-shell](../editor/editor-shell.md) (PIE), [verification](../ai-tooling/verification.md), [telemetry-liveops](../build-ops/telemetry-liveops.md) (via metrics) |
 | Phase first needed | P3 (v1), v2 by P6, v3 (server meshing) by P7 |
 | Status | Design |
 
@@ -38,24 +38,24 @@ accumulation). It also carries RPCs and reliable events, manages authority and o
 records the server's state stream for replays, and (from P7) splits one persistent world across
 many servers with entity handoff.
 
-It is designed for two extremes from one codebase: 150 players and ~60k replicated entities on a
-64 km² battle royale map within 64 KB/s per client (README §2.4), and a persistent 200+ km²
-online world sharded across dozens of servers. Tick rates follow the
-[roadmap](../../roadmap/README.md): 16 players at 60 Hz in P3; in P6, 150 players at 60 Hz
-(≤ 12 ms server CPU per tick) with 128 Hz only for the smaller modes (48 players, 6v6; ≤ 6 ms);
-150 players at 128 Hz (late circles, ≤ 6 ms) from P7.
+It is designed for two extremes from one codebase: 150 participants and ~60k replicated entities
+in one session on the 11 km × 11 km Zone frame within 64 KB/s per client (README §2.4), and a
+persistent 200+ km² online world sharded across dozens of servers. Tick rates follow the
+[roadmap](../../roadmap/README.md): 16 clients at 60 Hz in P3; in P6, 150 participants at 60 Hz
+(≤ 12 ms server CPU per tick) with 128 Hz only for sessions of 48 or fewer (≤ 6 ms);
+150 participants at 128 Hz (densest pockets, ≤ 6 ms) from P7.
 
 **In scope**
 
 - Replicated component declaration (`#[replicated]`) and the `ReplicationRegistry` built from `mer_reflect`.
 - Network entity identity (`NetEntity`), spawn/despawn, templates, stable IDs for level-placed entities.
-- Interest management: spatial relevancy from world-partition, always-relevant sets, owner/team conditions, pluggable `RelevancyPolicy` (anti-cheat implements line-of-sight filtering).
+- Interest management: per-client cell selection (this module owns it, built on world-partition's batched `SpatialQuery::cell_membership`), always-relevant sets, owner/team conditions, pluggable `RelevancyPolicy` (anti-cheat implements line-of-sight filtering).
 - Priority accumulators and per-client bandwidth budgeting.
 - Snapshot ring, per-client acked baselines, field-level delta compression, serialise-once caching.
 - Snapshot (`Sequenced`) and event (`Reliable`) streams; RPCs in both directions.
 - Authority and ownership model, authority transfer, dormancy.
-- Server meshing: shard regions, ghost proxies across shard borders, `ShardHandoff`, replication gateway.
-- Replay recording (`ReplayLog`) for kill-cams, spectators, anti-cheat review, tests and bug repro.
+- Server meshing: the `ShardMap` (which shard owns which cells), shard regions, ghost proxies across shard borders, `ShardHandoff`, replication gateway.
+- Replay recording (`ReplayLog`), the one player-facing recording format: kill-cams, spectators and race replays (viewed in [gameplay-framework](../gameplay/gameplay-framework.md)'s replay viewer), anti-cheat review, tests and bug repro.
 - Client-side application of received state into the client world.
 
 **Out of scope (owned elsewhere)**
@@ -64,33 +64,34 @@ online world sharded across dozens of servers. Tick rates follow the
 - Prediction, reconciliation, interpolation buffers, lag compensation, clock sync, input transport: [prediction-lag-compensation](prediction-lag-compensation.md). Replication hands received state to netcode; netcode decides how it is presented.
 - Cheat detection and validation logic: [anti-cheat](anti-cheat.md) (it supplies a `RelevancyPolicy` and consumes `ReplayLog`).
 - Server allocation and session lifecycle: [online-services](online-services.md).
-- Spatial partition data structures and cell streaming: [world-partition](../world/world-partition.md); replication only queries them.
+- Spatial partition data structures and cell streaming: [world-partition](../world/world-partition.md); replication only queries them and hands it the shard's cells.
+- The replay viewer, spectator cameras and photo mode: [gameplay-framework](../gameplay/gameplay-framework.md). Test and repro input recordings: [input](../gameplay/input.md) `InputRecorder`.
 - Gameplay meaning of replicated data (abilities, weapons): [gameplay-framework](../gameplay/gameplay-framework.md).
 - Domain-specific net states (`VehicleNetState`, `AnimNetState`, `DestructionLog`, `EnvironmentSnapshot`): owned by their modules; replication transports them as replicated components or event streams.
 
 ## What to build
 
 1. **`#[replicated]` attribute and registry**: attribute on components (channel, condition, priority, update rate cap, quantisation profile) feeding `ReplicationRegistry`; field-level `#[net(...)]` attributes are read through `mer_reflect` and codecs come from transport's `NetCodec` derive. Registry hash exchanged at connect to reject mismatched builds.
-2. **`NetEntity` identity**: 32-bit network id (22-bit index + 10-bit generation) assigned by the server; stable precomputed ids for level-placed entities (hash of `LevelInstance` + local id) so they need no spawn message; per-client `NetEntity ↔ Entity` maps.
+2. **`NetEntity` identity**: 32-bit network id (22-bit index + 10-bit generation) assigned by the server; stable precomputed ids for level-placed entities (an index range per `LevelInstance` reserved at cook time, plus the local id; a hash would collide in 22 bits) so they need no spawn message; per-client `NetEntity ↔ Entity` maps.
 3. **Replication templates**: spawn messages reference a template (`AssetId` of an entity template/prefab) plus a delta of component values against the template defaults; clients spawn from local templates.
 4. **Change gathering**: per tick, a parallel system collects changed replicated components using ECS `Changed<T>` ticks into a compact per-tick change list; no full-world scan.
 5. **Snapshot ring and state cache**: ring of per-entity encoded component states for the last 128 ticks (1 s at 128 Hz), stored once per change and shared by all clients (not per client).
 6. **Baselines and acks**: per client, per entity, the last tick whose update the client acked (via transport `is_acked`); delta encode against that tick's state, or against the template if never acked.
 7. **Delta encoder**: field-level changed-bit masks per component; per component "changed" bit; per entity component presence mask; integer delta coding for slowly changing fields; serialise-once cache keyed by `(entity, baseline_tick, target_tick)`.
-8. **Interest management**: server-side spatial grid built on world-partition cells (`SpatialQuery`); per-class relevancy radii; always-relevant sets (own pawn, squad, game mode state); hysteresis to avoid flapping; dormancy for unchanged entities; `RelevancyPolicy` trait chain (spatial → gameplay conditions → anti-cheat visibility).
+8. **Interest management**: per-client cell selection, owned here, from world-partition's batched `SpatialQuery::cell_membership` (one call per tick for every client's view position); per-class relevancy radii; always-relevant sets (own pawn, squad, game mode state); hysteresis to avoid flapping; dormancy for unchanged entities; `RelevancyPolicy` trait chain (spatial → gameplay conditions → anti-cheat visibility).
 9. **Priority accumulator**: per client per relevant entity, accumulate `base_priority × distance_factor × view_factor × staleness`; sort partially (top-K selection) each send; reset on send; guarantees eventual update of every relevant entity.
 10. **Bandwidth budgeter**: per client byte budget per send from cvars and transport `available_bandwidth`; reserves for events/RPCs; fills snapshot packet with highest-priority deltas until full.
-11. **Event stream**: reliable ordered channel for spawn/despawn, authority changes, reliable RPCs and gameplay events; ordering relative to snapshots guaranteed by tick stamps.
+11. **Event stream**: reliable ordered channel for spawn/despawn, authority changes, reliable RPCs and gameplay events; ordering relative to snapshots guaranteed by tick stamps. Per-cell event streams, relevant by `CellId`, carry state that has no entity (destruction logs, `LayerStateMsg`).
 12. **RPCs**: `#[rpc(server|client|multicast, reliable|unreliable)]` on systems/functions generating typed message structs; client→server RPCs pass through validation hooks (`RpcValidator`) before execution; rate limits per RPC type.
 13. **Authority and ownership**: `Authority` component (`Server`, `Shard(id)`), `Owner(ConnectionId)` for client-controlled entities (input source, owner-only fields), authority transfer protocol for vehicles and pickups.
 14. **Client apply system**: decodes snapshots and events in `PreTick`, spawns/despawns proxies, writes server state into components or hands it to netcode buffers (`ReplicationSink` registered by netcode), fires `Replicated<T>` change events.
 15. **Large-world encoding**: `WorldPos` sent as cell id + cell-local quantised offset (1 mm default), with per-class precision profiles; velocity and rotation quantisation profiles.
-16. **Replay log**: server writes a `ReplayLog` (keyframes every 10 s + per-tick deltas of all replicated state + events + inputs metadata) to disk or object storage; clients can record locally received streams for kill-cams.
-17. **Replay playback**: a playback driver that feeds a `ReplayLog` into a client world as if it were a server (spectator, kill-cam, anti-cheat review, test repro), with seek via keyframes.
-18. **Server meshing** (`mer_replication_mesh`, P7): shard map over world-partition cells, shard links over transport, ghost proxies for entities within the border margin, `ShardHandoff` two-phase protocol, replication gateway process that merges shard streams per client.
+16. **Replay log**: server writes a `ReplayLog` (keyframes every 10 s + per-tick deltas of all replicated state + events + inputs metadata) to disk or object storage; clients can record locally received streams for kill-cams and race replays.
+17. **Replay playback**: a playback driver that feeds a `ReplayLog` into a client world as if it were a server (spectator, kill-cam, anti-cheat review, test repro), with seek via keyframes. Gameplay-framework's replay viewer drives it through `ReplayReader`.
+18. **Server meshing** (`mer_replication_mesh`, P7): the `ShardMap` over world-partition cells, owned here and handed to world-partition through `set_shard_cells`, shard links over transport, ghost proxies for entities within the border margin, `ShardHandoff` two-phase protocol, replication gateway process that merges shard streams per client.
 19. **Debugging and tooling**: per-client bandwidth breakdown by component/entity class, relevancy visualiser (debug draw of relevant sets per client), replication graph inspector in editor, packet-level diff of server vs client state ("desync detector").
 20. **Agent surface**: inspect registry, per-client relevancy and bandwidth, force relevancy, record/play replays, desync reports (see Agent surface).
-21. **Benchmarks and fixtures**: BR-scale synthetic match (150 bot clients, 60k entities, 64 km²), arena match (16 clients), persistent-world shard test (8 shards, 2,000 players).
+21. **Benchmarks and fixtures**: 150-participant synthetic session (150 bot clients, 60k entities, the Zone frame), Night Shift deck session (16 clients), persistent-world shard test (8 shards, 2,000 players).
 
 ## How it works
 
@@ -167,7 +168,7 @@ Per client (ClientView)
   entity a short list of `(tick, offset)` of its recent states; lookup is "latest state at or
   before `b`". If `b` has left the ring (client lagging > 1 s), the entity is sent against its
   template (full state), which is always valid.
-- **Memory**: BR scale, 60k entities with most dormant; ~3k changes per tick × ~24 B ≈ 72 KB
+- **Memory**: at 150-participant scale, 60k entities with most dormant; ~3k changes per tick × ~24 B ≈ 72 KB
   per tick × 128 ticks ≈ 9 MB state cache, plus per-client views ≈ 150 × 8k relevant × 16 B ≈
   19 MB. Total replication server memory budget: 64 MB.
 
@@ -188,18 +189,19 @@ for each changed component:
   whose baselines share a tick are written in the same group, so the baseline tick is sent once
   per group rather than once per entity; typical packets have 1–3 groups.
 - **Quantisation profiles** per class trade precision for bits: player pawns send position with
-  1 mm precision near the viewer (relevancy distance < 50 m) and 1 cm beyond; vehicles 2 mm; loot
-  items only on change with 1 cm. The profile is chosen per client per entity from relevancy
+  1 mm precision near the viewer (relevancy distance < 50 m) and 1 cm beyond; vehicles 2 mm; props
+  only on change with 1 cm. The profile is chosen per client per entity from relevancy
   distance, so the same entity can encode differently for two clients (cache key includes profile).
 - Positions are encoded relative to the entity's **cell** (world-partition 128 m cells): cell id
-  delta from the previous entity's cell (usually 0) + 3 × 17-bit offsets at 1 mm (±65 m around the
-  cell centre covers a 128 m cell with margin). This keeps `f64` world precision (D11) without
-  sending 64-bit floats.
+  delta from the previous entity's cell (usually 0) + x and z as 17-bit offsets at 1 mm (±65 m
+  around the cell centre covers a 128 m cell with margin) + y (vertical, math is Y-up) as a 22-bit
+  offset at ≈1 mm (±2,048 m, matching math's `QuantizedWorldPos`), because cells are 2D columns except in districts with 64 m vertical slabs. This keeps `f64`
+  world precision (D11) without sending 64-bit floats.
 
-Bandwidth estimate for BR (150 players): a relevant player pawn update averages ≈ 70 bits
+Bandwidth estimate for a 150-participant session: a relevant player pawn update averages ≈ 70 bits
 (position delta, rotation, velocity hint, animation state ref, flags). With ~40 visible players
 at 30 Hz effective average plus ~200 other changing entities, a client receives ≈ 40–55 KB/s,
-under the 64 KB/s average budget, with peaks in final circles capped at 128 KB/s by the budgeter.
+under the 64 KB/s average budget, with peaks in dense crowds capped at 128 KB/s by the budgeter.
 
 ### Interest management
 
@@ -207,7 +209,7 @@ under the 64 KB/s average budget, with peaks in final circles capped at 128 KB/s
 flowchart TB
     A[All replicated NetEntities] --> B[Always relevant<br/>own pawn, squad, GameMode state, owned items]
     A --> C[Spatial grid query<br/>world-partition cells around client's view position]
-    C --> D[Class radius filter<br/>pawn 1,000 m, vehicle 1,500 m, loot 150 m, ...]
+    C --> D[Class radius filter<br/>pawn 1,000 m, vehicle 1,500 m, prop 150 m, ...]
     D --> E[Gameplay conditions<br/>OwnerOnly, TeamOnly, custom]
     E --> F[RelevancyPolicy chain<br/>e.g. anti-cheat visibility]
     B --> G[Relevant set + hysteresis]
@@ -215,16 +217,17 @@ flowchart TB
     G --> H[Priority accumulator]
 ```
 
-- The server keeps a **replication grid** keyed by world-partition `CellId` at 128 m resolution,
-  updated incrementally when entities cross cells (moving entities only). Each client's candidate
-  set is the union of cells within its largest class radius around its **view position** (camera,
-  not pawn, so spectators and drones work).
+- Replication owns per-client cell selection. Once per tick it calls world-partition's
+  `SpatialQuery::cell_membership` with every client's **view position** (camera, not pawn, so
+  spectators and drones work); world-partition returns the cells in range and the entities in
+  each, keyed by `CellId` at 128 m resolution. Each client's candidate set is the union of cells
+  within its largest class radius. World-partition publishes no per-client interest sets.
 - **Class radii** are data (per `NetClass`), with scopes: weapons fire VFX events have their own
   audibility radius (gunshots relevant to 1,500 m as events even if the shooter is not replicated).
 - **Hysteresis**: entities enter at radius r and leave at 1.1 r, and must be irrelevant for 2 s
   before a despawn is sent, to avoid spawn/despawn churn at the boundary.
 - **Dormancy**: an entity whose replicated components have not changed for 2 s is dormant: it is
-  excluded from priority accumulation until it changes. Most loot and props are dormant; this is
+  excluded from priority accumulation until it changes. Most props are dormant; this is
   what keeps 60k entities affordable.
 - **`RelevancyPolicy` chain**: policies are trait objects registered at startup in order. Each
   sees candidate entities and can veto or scale priority. Anti-cheat registers a visibility policy
@@ -246,7 +249,7 @@ for each sent e: acc[c][e] = 0
 
 - `distance_factor` = `clamp(1 - d / radius, 0.05, 1)^2`; `view_factor` boosts entities in the
   client's view frustum (sent by the client as part of input) by up to 2×.
-- Update-rate caps per class (e.g. loot ≤ 2 Hz, distant pawns ≤ 20 Hz) prevent waste; minimum
+- Update-rate caps per class (e.g. props ≤ 2 Hz, distant pawns ≤ 20 Hz) prevent waste; minimum
   rates guarantee that every relevant entity is updated at least every 1 s (staleness term).
 - Owned and squad pawns bypass the accumulator (sent every send tick) since prediction and
   teammate awareness depend on them.
@@ -297,14 +300,16 @@ for each sent e: acc[c][e] = 0
                                            clients (one connection each)
 ```
 
-- **Shard map**: a function `CellId → ShardId` (rectangles of cells, rebalanced by load between
-  sessions and, in v3, live by splitting/merging regions). Published by online-services.
+- **Shard map**: `ShardMap`, a function `CellId → ShardId` (rectangles of cells, rebalanced by load
+  between sessions and, in v3, live by splitting/merging regions). Owned by `mer_replication_mesh`,
+  built from the region config online-services supplies as data. Each shard hands world-partition
+  its cells through `set_shard_cells`; world-partition never reads `ShardMap`.
 - **Ghosts**: each shard replicates entities within a 2-cell border margin to its neighbours as
   read-only ghosts so physics, AI perception and hit tests near the border see the other side.
 - **`ShardHandoff`**: when an authoritative entity crosses into a neighbour's region (with 16 m
   hysteresis), the owning shard sends `Prepare{entity, full state, handoff_tick}`; the receiver
   instantiates it as a pending authority; at `handoff_tick` (≥ 2 ticks ahead) the sender demotes
-  to ghost and the receiver promotes to authority (`Commit`). If `Commit` is not acked in 250 ms the
+  to ghost and the receiver promotes to authority (`Commit`). If `Commit` is not acked within 8 ticks the
   sender keeps authority (`Abort`). Inputs for player-owned entities are routed by the gateway to
   the current authority; around the handoff tick both shards receive them and the ownership tick
   decides which applies them.
@@ -322,8 +327,8 @@ for each sent e: acc[c][e] = 0
   (full-precision profile), events and RPC summaries; keyframes (full state of all replicated
   entities) every 10 s. Inputs are referenced, not duplicated, from netcode's input log when
   needed for anti-cheat review.
-- BR match (30 min) ≈ 150–300 MB compressed with zstd; uploaded to object storage by
-  online-services for review and kill-cam/theatre features.
+- A 30-minute 150-participant session ≈ 150–300 MB compressed with zstd; uploaded to object storage by
+  online-services for review, kill-cams and gameplay-framework's replay viewer.
 - Playback feeds the log through the same client apply path, so replay correctness is tested by
   the same code that runs live.
 
@@ -376,7 +381,7 @@ impl ReplicationRegistry {
 /// Per entity class: which components, radii, rates, base priority.
 #[derive(Clone, Debug, Reflect)]
 pub struct NetClassDesc {
-    pub name: String,                // "pawn", "vehicle", "loot", "projectile"
+    pub name: String,                // "pawn", "vehicle", "prop", "projectile"
     pub relevancy_radius_m: f32,
     pub base_priority: f32,
     pub min_hz: f32,                 // staleness guarantee
@@ -392,7 +397,8 @@ pub struct NetEntity(u32); // 22-bit index + 10-bit generation
 impl NetEntity {
     pub fn index(self) -> u32;
     pub fn generation(self) -> u16;
-    /// Deterministic id for level-placed entities (no spawn message needed).
+    /// Deterministic id for level-placed entities: the level's cook-time range base + `local`
+    /// (no spawn message needed).
     pub fn stable(level: LevelInstanceId, local: u32) -> NetEntity;
 }
 
@@ -593,12 +599,15 @@ pub struct RequestReload { pub weapon: NetEntity }
   (`Unreliable`, priority 1), `blob` (`Reliable { ordered: false }`, priority 0; large initial
   state such as destruction logs on join). Netcode adds its own `input` channel.
 - **Connect handshake payload** (first `events` message both ways): `{registry_schema_hash u64,
-  class_table_hash u64, tick_rate u16, server_tick u64, map AssetId, shard_map_version u64?}`.
+  class_table_hash u64, tick_rate u16, server_tick u64, map AssetId, shard_map_version u64?,
+  input_schema_hash u64 (netcode, from input), module_hashes [(name, ContentHash)] (client →
+  server: scripting's loaded-module list, for anti-cheat's mod allow-list)}`.
 - **Snapshot message**:
 
 ```text
 SnapshotMsg {
   server_tick: u64 (varint delta vs last snapshot tick sent to this client),
+  owner_slot: bytes (opaque; netcode's ServerTimingReport for this client),
   groups: [ { baseline_tick: u64 (delta vs server_tick, or TEMPLATE marker),
               entities: [EntityUpdate] } ],   // see "Delta encoding"
   despawn_hints: [NetEntity]                 // unreliable fast-path; authoritative despawn is an event
@@ -650,29 +659,30 @@ NetClassDesc(
 | [transport](transport.md) | `Endpoint`, `Connection`, `Channel`, `BitWriter`/`BitReader`, `NetCodec`, `is_acked`, `set_send_budget`, `available_bandwidth`, `TransportStats` | Channel layout; send budgets per connection |
 | [ecs](../core/ecs.md) | `World`, `Query`, `Changed<T>`, `Commands`, `Events<T>`, `Schedule` (`PreTick`, `PostTick`), `WorldSnapshot` (join-in-progress) | `NetId`, `Owner`, `Authority` components; `NetSpawned`/`NetDespawned`/`RpcReceived` events |
 | [reflection](../core/reflection.md) | `Reflect`, `TypeRegistry`, `FieldAttr` (replication hints), `Migration` (replays) | Registry schema export |
-| [world-partition](../world/world-partition.md) | `CellId`, `SpatialQuery`, `OriginShift` (client-side), server-side partition for interest | Streaming hints: client view positions as `StreamingSource` on the server (so cells near players are active) |
+| [world-partition](../world/world-partition.md) | `CellId`, `SpatialQuery` (batched `cell_membership` on servers, portal graph), `OriginShift` (client-side), `LayerStateMsg` as a per-cell event | Streaming hints: client view positions as `StreamingSource` on the server (so cells near players are active); per-client cell selection stays here; on meshed servers (v3) the shard's cells from `ShardMap`, through `set_shard_cells` |
 | [runtime-kernel](../core/runtime-kernel.md) | `JobSystem`, `Scope`, `TickClock` | — |
-| [prediction-lag-compensation](prediction-lag-compensation.md) | `ReplicationSink` implementations, `PredictedComponent` markers (to know which components skip direct writes) | Decoded server state with ticks, ownership, `NetEntity` maps, `Rpc` plumbing for hit claims, server ack of input ticks inside snapshots |
-| [anti-cheat](anti-cheat.md) | `RelevancyPolicy` (visibility), `RpcValidator` impls | `RpcRejected` events, `ReplayLog` for review, per-client sent-entity logs |
-| [gameplay-framework](../gameplay/gameplay-framework.md) | `#[replicated]` components, `#[rpc]` messages, `GameMode` relevancy conditions | Replication API, conditions, `Owner` |
-| [vehicles](../simulation/vehicles.md), [animation](../simulation/animation.md) | `VehicleNetState`, `AnimNetState` as replicated components with profiles | Transport of their net states |
-| [destruction](../simulation/destruction.md) | `DestructionLog` as an event stream plus `blob` catch-up on join | Ordered reliable delivery stamped with ticks |
-| [time-weather](../world/time-weather.md) | `EnvironmentSnapshot` as an always-relevant replicated resource | Replication of resources (singleton entities) |
-| [online-services](online-services.md) | Shard map publication, session info, replay upload destination | `ReplayManifest`, per-session bandwidth stats |
-| [telemetry-liveops](../build-ops/telemetry-liveops.md) | `TelemetrySink` | Per-client bandwidth, staleness, budget saturation aggregates |
-| [editor-shell](../editor/editor-shell.md) | `PieSession` | Multi-client PIE over loopback; replication inspector panel data |
-| [verification](../ai-tooling/verification.md) | Bot clients | Desync detector, BR-scale fixtures, bandwidth gates |
+| [prediction-lag-compensation](prediction-lag-compensation.md) | `ReplicationSink` implementations (trait defined here), `#[predicted]` marks read from reflection attributes; no crate edge to netcode | Decoded server state with ticks, ownership, `NetEntity` maps, `Rpc` plumbing, the `SnapshotMsg` owner slot netcode fills with `ServerTimingReport` |
+| [anti-cheat](anti-cheat.md) | `RelevancyPolicy` (visibility), `RpcValidator` impls | `ClientView`, `RpcRejected` events, `ReplayLog` for review, handshake `module_hashes`, per-client sent-entity logs |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | `#[replicated]` components, `#[rpc]` messages, `GameMode` relevancy conditions; population's components and signal phase vector registered by gameplay, with a tier-aware `RelevancyPolicy` | Replication API, conditions, `Owner`; `ReplayReader` for the replay viewer and spectators |
+| [vehicles](../simulation/vehicles.md), [animation](../simulation/animation.md) | `VehicleNetState`, `AnimNetState` as replicated components with profiles, registered by gameplay; their hints are reflection attributes (no crate edge) | Transport of their net states |
+| [narrative-cinematics](../gameplay/narrative-cinematics.md) | `MissionJournal` and the active line id, marked `#[replicated]` (narrative depends on `mer_replication_macros`) | Journal deltas to co-op clients and late joiners |
+| [destruction](../simulation/destruction.md) | `DestructionLog` entries, registered by a gameplay adapter (no crate edge), plus `blob` catch-up on join | Per-cell reliable event streams, relevant by `CellId`, stamped with ticks |
+| [time-weather](../world/time-weather.md) | `EnvironmentSnapshot` as an always-relevant replicated resource, `LightningStrike` events | Replication of resources (singleton entities) |
+| [online-services](online-services.md) | Session id, the shard region config (P7) and the replay upload destination, as config defined here (no crate edge to L5) | `ReplayManifest`, per-session bandwidth stats, replicated positions for the voice SFU; `ShardMap` stays in `mer_replication_mesh` |
+| [telemetry-liveops](../build-ops/telemetry-liveops.md) | — (L5 reads diagnostics metrics) | Per-client bandwidth, staleness, budget saturation aggregates as `Metrics` |
+| [editor-shell](../editor/editor-shell.md) | — | Multi-client PIE over loopback; replication inspector panel data |
+| [verification](../ai-tooling/verification.md) | — (bots connect through transport) | Desync detector, interest and bandwidth counters, 150-participant fixtures, bandwidth gates |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `net.repl.*` commands |
 
 **Interface requests**
 
-- **world-partition**: a server-side incremental "entity moved between cells" stream (or a
-  `SpatialQuery` variant that returns cell-bucketed entity lists for many query origins at once),
-  so 150 clients' candidate sets can be built without 150 independent queries per tick.
+- **world-partition**: answered by `SpatialQuery::cell_membership` (cell-bucketed entity lists for
+  many query origins in one pass) and `set_shard_cells` for meshed servers. Replication owns
+  per-client cell selection.
 - **ecs**: per-component-type change iteration across archetypes without a typed query (dynamic
   `Changed` by `ComponentId`), since the replication gatherer works from registry ids.
-- **reflection**: `FieldAttr` needs the `net(...)` hint family (`bits`, `range`, `precision`,
-  `delta`) recognised and exported to JSON Schema.
+- **reflection**: none. `#[net(...)]` hints stay opaque in `FieldAttr::extra` (REFL-D5); replication
+  parses them and exports them through `ReplicationRegistry::export_schema`.
 
 ## Performance budgets
 
@@ -681,23 +691,23 @@ Server measured on the dedicated-server reference VM; client on console baseline
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
-| P3: server replication CPU per 60 Hz tick, arena (16 clients, 2k entities) | ≤ 0.2 ms | 0.4 ms | `bench_arena_16` (roadmap P3 server tick ≤ 3 ms) |
-| P3: downstream per client, arena | ≤ 24 KB/s avg | 48 KB/s peak | 16-client bot soak (roadmap P3) |
-| P4: downstream per client, driving sandbox (8 players, 30 Hz vehicle replication) | ≤ 24 KB/s | 32 KB/s | 8-client soak (roadmap P4) |
-| P6: server replication CPU per 60 Hz tick, BR (150 clients, 60k entities, ~3k changes/tick), critical path with 14 workers | ≤ 2.5 ms | 3.5 ms | `bench_br_150x60` (roadmap P6 server tick ≤ 12 ms; ≤ 8 ms at P6 M1) |
+| P3: server replication CPU per 60 Hz tick, deck (16 clients, 2k entities) | ≤ 0.2 ms | 0.4 ms | `bench_repl_16x60` (roadmap P3 server tick ≤ 3 ms) |
+| P3: downstream per client, deck | ≤ 24 KB/s avg | 48 KB/s peak | 16-client bot soak (roadmap P3) |
+| P4: downstream per client, 8-client soak on the streamed roads (30 Hz vehicle replication) | ≤ 24 KB/s | 32 KB/s | 8-client soak (roadmap P4) |
+| P6: server replication CPU per 60 Hz tick, 150-participant session (150 clients, 60k entities, ~3k changes/tick), critical path with 14 workers | ≤ 2.5 ms | 3.5 ms | `bench_repl_150x60` (roadmap P6 server tick ≤ 12 ms; ≤ 8 ms at P6 M1) |
 | P6: same, total CPU summed across workers | ≤ 16 ms | 24 ms | same |
-| P6: server replication CPU per 128 Hz tick, small modes (48 clients, 20k entities) | ≤ 0.8 ms | 1.2 ms | `bench_resurgence_48x128` (roadmap P6 small modes ≤ 6 ms) |
-| P7: server replication CPU per 128 Hz tick, BR late circles (150 clients) | ≤ 1.5 ms | 2.5 ms | `bench_br_150x128` (roadmap P7 / README §2.4 ≤ 6 ms) |
+| P6: server replication CPU per 128 Hz tick, sessions of ≤ 48 (48 clients, 20k entities) | ≤ 0.8 ms | 1.2 ms | `bench_repl_48x128` (roadmap P6 sessions of ≤ 48, ≤ 6 ms) |
+| P7: server replication CPU per 128 Hz tick, densest pockets (150 clients) | ≤ 1.5 ms | 2.5 ms | `bench_repl_150x128` (roadmap P7 / README §2.4 ≤ 6 ms) |
 | P7: same, total CPU summed across workers | ≤ 10 ms | 16 ms | same |
-| Downstream per client, BR average over a match (P6, P7) | ≤ 48 KB/s | 64 KB/s | Bot match telemetry |
-| Downstream per client, BR peak (1 s window) | ≤ 96 KB/s | 128 KB/s | same |
+| Downstream per client, average over a session (P6, P7) | ≤ 48 KB/s | 64 KB/s | Bot session telemetry |
+| Downstream per client, peak (1 s window) | ≤ 96 KB/s | 128 KB/s | same |
 | Upstream per client (replication share: RPCs, acks overhead) | ≤ 4 KB/s | 8 KB/s | same (netcode inputs use the rest of 16 KB/s) |
 | Relevant-entity staleness, pawns within 100 m | ≤ 1 send interval | 2 intervals | Staleness histogram |
 | Relevant-entity staleness, any relevant entity | ≤ 500 ms p99 | 1 s | same |
 | Client apply CPU per snapshot (60 relevant players, 300 entities changed) | ≤ 0.25 ms | 0.5 ms | Client profile |
-| Server memory (state cache + client views) at BR scale | ≤ 48 MB | 64 MB | `net.repl.memory` |
+| Server memory (state cache + client views) at 150-participant scale | ≤ 48 MB | 64 MB | `net.repl.memory` |
 | Spawn-to-visible on client for a newly relevant entity | ≤ 1 RTT + 1 send interval | 2 RTT | Integration test |
-| Join-in-progress (BR mid-match) full state | ≤ 2 s on 10 Mbit/s | 4 s | Integration test |
+| Join-in-progress (150-participant session) full state | ≤ 2 s on 10 Mbit/s | 4 s | Integration test |
 | Replay log write cost on server | ≤ 0.1 ms per tick | 0.3 ms | `bench_replay_append` |
 | Server meshing handoff (P7): added latency seen by the owning client during an authority switch | ≤ 1 tick | 1 tick | Mesh test (roadmap P7) |
 | Server meshing handoff (P7): protocol completion (`Prepare` to `Commit` acked) | ≤ 3 ticks | 8 ticks (else `Abort`) | Mesh test |
@@ -711,7 +721,7 @@ Verify current versions and licences at implementation time.
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `lightyear` | latest stable (0.x) | 1 (reference + P3 bootstrap candidate) | Bevy-oriented replication with prediction, interpolation, rooms/interest, input handling; useful to bootstrap P3 behind our API | Coupled to Bevy types and schedules; per-client encode work (no serialise-once cache); interest management not designed for 60k entities; no server meshing | Mine for design and tests; if used, wrap behind `mer_replication` in P3 only. In-house v2 by P6 for serialise-once delta encoding, priority accumulators and BR-scale budgets |
+| `lightyear` | latest stable (0.x) | 1 (reference + P3 bootstrap candidate) | Bevy-oriented replication with prediction, interpolation, rooms/interest, input handling; useful to bootstrap P3 behind our API | Coupled to Bevy types and schedules; per-client encode work (no serialise-once cache); interest management not designed for 60k entities; no server meshing | Mine for design and tests; if used, wrap behind `mer_replication` in P3 only. In-house v2 by P6 for serialise-once delta encoding, priority accumulators and 150-participant budgets |
 | `bevy_replicon` | latest stable | Reference | Simple, well-tested server-authoritative replication patterns (visibility, ack-based deltas) | Bevy-coupled; whole-component deltas | Design reference for API ergonomics; test ideas |
 | `naia` | latest stable | Reference | Entity replication with scopes and delta-compressed properties | Smaller community; own ECS abstraction | Reference for property-level change tracking |
 | Unreal Engine Replication Graph and Iris (docs/talks) | UE5 | Reference only (proprietary) | Design reference: spatial grid nodes, dormancy, always-relevant lists, serialise-once (Iris) | Licence forbids code reuse | Concepts only |
@@ -720,7 +730,7 @@ Verify current versions and licences at implementation time.
 | `zstd` | latest stable | 0 | Replay chunk compression | — | Keep; consider trained dictionaries for snapshot chunks in v2 (20–30% smaller) |
 | `roaring` | latest stable | 0 | Large relevant-set bitmaps on gateways and replay indexes | — | Keep or replace with fixed bitsets where sets are dense |
 
-No open-source library meets the BR budgets with server meshing; the core of v2 is in-house.
+No open-source library meets the 150-participant budgets with server meshing; the core of v2 is in-house.
 Bootstrap crates must never leak into public types (`xtask check-deps` enforces).
 
 ## Everything needed to be fully operational
@@ -728,35 +738,35 @@ Bootstrap crates must never leak into public types (`xtask check-deps` enforces)
 - **Transport v1** with channels and ack notifications; loopback for PIE.
 - **ECS hooks**: dynamic change iteration (Interface request), `WorldSnapshot` for join-in-progress
   catch-up of large state.
-- **World-partition server mode** and spatial query batching (Interface request).
+- **World-partition server mode** and `SpatialQuery::cell_membership`.
 - **Macros**: `#[replicated]` and `#[rpc]` with compile errors that name the offending field and
   the missing attribute (agents read them).
 - **Data**: `net_classes.ron` and quantisation profiles for every game in the roadmap from P3;
   cook-time validation.
 - **Editor tooling** (consumes agent surface): replication inspector (per-client relevant set,
   priorities, bytes by component), relevancy debug draw in viewports, bandwidth timeline, desync
-  diff viewer, replay theatre (scrub, free camera).
+  diff viewer. The player-facing replay viewer (scrub, free camera) is gameplay-framework's.
 - **Bot clients** from verification that connect over real or loopback transport and drive inputs,
   for 150-client matches in CI.
-- **Replay storage**: object storage bucket and upload path via online-services; retention 30 days
-  for anti-cheat review (policy decision with legal).
+- **Replay storage**: object storage bucket and upload path via online-services; replays with an
+  anti-cheat case kept for its review window (14 days at P6; longer only by policy with legal).
 - **Docs**: rustdoc, `AGENT.md` with invariants, a "how to make a component replicated" guide with
   examples for designers using the editor (checkbox in inspector maps to the attribute via
   reflection for data-only components).
 
 ### Definition of done (v1, P3)
 
-- [ ] Items 1–14, 16, 17, 19–21 (arena fixture) exist behind the API in this doc; 15 for P4.
-- [ ] P3 arena shooter: 16 clients at 60 Hz, `cross_continent` profile, 1-hour soak with zero desyncs reported by the desync detector.
-- [ ] Downstream ≤ 24 KB/s average and ≤ 48 KB/s peak per client in the arena shooter; server tick ≤ 3 ms at 60 Hz (roadmap P3).
-- [ ] Replays of a full arena match play back with state hashes matching the live server at every keyframe.
+- [ ] Items 1–14 (7 without the serialise-once cache, which is v2), 16, 17, 19–21 (deck fixture) exist behind the API in this doc; 15 for P4.
+- [ ] P3 Night Shift deck: 16 clients at 60 Hz, `cross_continent` profile, 1-hour soak with zero desyncs reported by the desync detector.
+- [ ] Downstream ≤ 24 KB/s average and ≤ 48 KB/s peak per client on the deck; server tick ≤ 3 ms at 60 Hz (roadmap P3).
+- [ ] Replays of a full deck session play back with state hashes matching the live server at every keyframe.
 - [ ] Client→server RPCs validated and rate-limited; fuzzed decoders.
 - [ ] Agent surface registered with contract tests; replication inspector usable in PIE.
 
-v2 (P6) adds: serialise-once cache, priority accumulators and dormancy at BR scale, P6 budgets
+v2 (P6) adds: serialise-once cache, priority accumulators and dormancy at 150-participant scale, P6 budgets
 at hard-limit level (150 clients at 60 Hz, 48 clients at 128 Hz), anti-cheat visibility policy,
 join-in-progress for 150 players.
-v3 (P7) adds: 150 clients at 128 Hz in late circles within budget, `mer_replication_mesh` with
+v3 (P7) adds: 150 clients at 128 Hz in the densest pockets within budget, `mer_replication_mesh` with
 gateways and handoff, persistent world shard test
 (8 shards, 2,000 players, 2 hours) with zero lost or duplicated entities.
 
@@ -771,10 +781,10 @@ gateways and handoff, persistent world shard test
 | Fuzz | Snapshot, event, RPC and replay decoders on the client and RPC decoders on the server | Zero crashes; no allocation > 64 KB per input; 1 CPU-hour per target nightly |
 | Integration | Loopback and real UDP, 16 clients, each conditioner profile; join/leave mid-match; ownership transfer into vehicles | Zero desyncs; spawn-to-visible within budget |
 | Desync detector | Every 1 s in dev builds, server sends hash of each relevant entity's quantised state; client compares | Zero mismatches in the soak suites |
-| Golden | Bandwidth per component class for the standard arena and BR bot matches (stored baseline) | > 10% increase blocks merge unless approved |
-| Golden | Replay of a recorded arena match: state hashes at each keyframe | Match approved golden |
+| Golden | Bandwidth per component class for the standard deck and 150-participant bot sessions (stored baseline) | > 10% increase blocks merge unless approved |
+| Golden | Replay of a recorded deck session: state hashes at each keyframe | Match approved golden |
 | Perf | Budget table | Hard limits block merge; > 5% regression vs baseline blocks merge unless approved |
-| Scale soak | P6: 150 bot clients, 60k entities, 60 Hz, 30-minute BR match with circle shrink, plus a 48-client 128 Hz resurgence match; P7: BR switches to 128 Hz in late circles. `good_wifi` and `cross_continent` mixed | All budgets for the phase at hard-limit level; p99 staleness within limits; no memory growth > 1% |
+| Scale soak | P6: 150 bot clients, 60k entities, 60 Hz, 30-minute session on the Zone frame, plus a 48-client 128 Hz session; P7: 150 clients at 128 Hz in the densest pockets. `good_wifi` and `cross_continent` mixed | All budgets for the phase at hard-limit level; p99 staleness within limits; no memory growth > 1% |
 | Security | Malicious client sends unknown RPC ids, oversize payloads, out-of-range arguments, RPC floods | All rejected, counted, `RpcRejected` emitted; server tick time unaffected (< 2% change) |
 | Mesh (P7) | Entities crossing shard borders back and forth at high speed (aircraft at 500 km/h), shard kill during handoff | Zero lost/duplicated entities; authority always exactly one shard |
 
@@ -787,11 +797,11 @@ gateways and handoff, persistent world shard test
 3. **Naive full-state replication** (v0): every relevant entity full state every tick, no deltas; client apply path; NetEntity maps; spawn/despawn events. Gate: integration test, 4 clients loopback. This is the correctness oracle for later steps.
 4. **Baselines and delta encoding** with the state cache ring. Gate: delta round-trip property test; convergence property test vs v0.
 5. **RPCs and validators**. Gate: security tests, fuzzers.
-6. **Interest management (spatial grid, classes, hysteresis, dormancy)**. Gate: relevancy unit tests; arena budgets.
+6. **Interest management (spatial grid, classes, hysteresis, dormancy)**. Gate: relevancy unit tests; deck budgets.
 7. **Priority accumulator and budgeter**. Gate: fairness property test; bandwidth goldens.
 8. **Ownership/authority and netcode sinks** (with the netcode lead agent). Gate: vehicle-entry integration test.
 9. **Replay log and playback**. Gate: replay golden.
-10. **Serialise-once cache and parallel packet build** (v2). Gate: `bench_br_150x60` and `bench_resurgence_48x128` (P6); `bench_br_150x128` (P7).
+10. **Serialise-once cache and parallel packet build** (v2). Gate: `bench_repl_150x60` and `bench_repl_48x128` (P6); `bench_repl_150x128` (P7).
 11. **Join-in-progress** and blob catch-up. Gate: JIP budget test.
 12. **Tooling and agent surface**. Gate: contract tests.
 13. **Server meshing** (P7), split into: shard map + ghosts, handoff protocol (model-checked), gateway pipeline, cross-shard damage events. One agent each, lead agent integrates.
@@ -833,7 +843,8 @@ gateways and handoff, persistent world shard test
 ## Agent surface
 
 Registered under `net.repl.`. Read-only commands work on any server/client world in dev and
-headless sessions; mutating ones require `net.write` and are audit-logged.
+headless sessions and need `world.read`. `force_relevant` needs `net.simulate`, `replay_start` /
+`replay_stop` need `capture`, and `replay_play` needs `session.manage`. All calls are audit-logged.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -849,14 +860,14 @@ headless sessions; mutating ones require `net.write` and are audit-logged.
 | `net.repl.replay_play` | `{replay_id or path, world, from_tick?, speed}` | `{session}` | Plays back into a client world |
 | `net.repl.mesh_status` (P7) | — | `{shards: [{id, cells, entities, load}], pending_handoffs}` | None |
 
-Invariants exposed via `net.repl.invariants`: the nine invariants above.
+Invariants exposed via `surface.invariants {namespace: "net.repl"}`: the nine invariants above.
 
 ## Evolution path
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P3 | Registry, macros, baselines and deltas, events/RPCs, spatial relevancy with classes, simple priorities, ownership, replay log, PIE support, arena budgets | P6 BR fixture (150 × 60 Hz) or small-mode fixture (48 × 128 Hz) misses CPU or bandwidth hard limits |
-| v2 | P4–P6 | Serialise-once cache, priority accumulators with fairness guarantees, dormancy, visibility policy hook for anti-cheat, distance-based quantisation profiles, JIP at 150 players, trained-dictionary replay compression | P7 needs 150 × 128 Hz late circles, or a persistent world with more players than one server can hold (> 150–300) |
+| v1 | P3 | Registry, macros, baselines and deltas, events/RPCs, spatial relevancy with classes, simple priorities, ownership, replay log, PIE support, deck budgets | P6 150-participant fixture (150 × 60 Hz) or 48 × 128 Hz fixture misses CPU or bandwidth hard limits |
+| v2 | P4–P6 | Serialise-once cache, priority accumulators with fairness guarantees, dormancy, visibility policy hook for anti-cheat, distance-based quantisation profiles, JIP at 150 players, trained-dictionary replay compression | P7 needs 150 × 128 Hz in the densest pockets, or a persistent world with more players than one server can hold (> 150–300) |
 | v3 | P7 | Server meshing with gateways and live region rebalancing, cross-shard interactions, persistent entity storage hand-off to online-services persistence, ML-tuned priorities from telemetry (learned per-class importance) | — (10-year target) |
 
 10-year notes: agents will add hundreds of replicated components; the registry must flag
@@ -866,7 +877,7 @@ shards with simulation load, which is why they are separate processes.
 
 ## Risks and open questions
 
-- **BR bandwidth in final circles** (many players close together). Mitigation: per-distance
+- **Bandwidth in dense crowds** (many players close together). Mitigation: per-distance
   quantisation profiles, update-rate caps, animation net state compaction; measure with bot
   clusters in P6.
 - **Visibility-based relevancy causes pop-in** around corners (peeker's advantage worsens).
@@ -895,8 +906,8 @@ shards with simulation load, which is why they are separate processes.
 | REPL-D2 | Shared state cache with serialise-once per `(entity, baseline, profile)` | CPU scales with distinct baselines, not clients × entities | Per-client encoding |
 | REPL-D3 | Interest via world-partition cell grid + class radii + policy chain | Reuses the engine's spatial structure; cheap incremental updates; extensible (anti-cheat) | Per-client distance checks over all entities; proprietary graph |
 | REPL-D4 | Priority accumulators with min-rate guarantees | Fair, smooth bandwidth use under saturation | Fixed per-class rates (wastes bandwidth or starves) |
-| REPL-D5 | Dormancy by default for unchanged entities | Most of 60k BR entities are static loot/props | Always-active replication |
-| REPL-D6 | Positions as cell id + cell-local quantised offsets | Keeps `f64` world precision at ~51 bits per position | Raw `f64` (192 bits); `f32` (precision loss far from origin) |
+| REPL-D5 | Dormancy by default for unchanged entities | Most of 60k session entities are static props | Always-active replication |
+| REPL-D6 | Positions as cell id + cell-local quantised offsets | Keeps `f64` world precision at ~56 bits per position | Raw `f64` (192 bits); `f32` (precision loss far from origin) |
 | REPL-D7 | Separate event (reliable) and snapshot (sequenced) streams with tick stamps | Causality for spawns/RPCs without blocking state | Single reliable stream |
 | REPL-D8 | Server meshing through gateways, not direct client-to-many-shard connections | Client count decoupled from shard count; single connection per client; simpler client | Clients connect to every nearby shard (connection churn, NAT cost) |
 | REPL-D9 | Replays reuse the client apply path | One code path, tested live | Separate replay format and player |

@@ -5,7 +5,7 @@
 | Created | 2026-10-15 |
 | Author | Grok 4.7 |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,9 +15,9 @@
 | Group | gameplay |
 | Layer | L4 Gameplay |
 | Crate(s) | `mer_settings` |
-| Depends on | [reflection](../core/reflection.md), [platform](../core/platform.md), [input](input.md). No edge to [ui-runtime](ui-runtime.md): the game builds the screen from the catalogue |
-| Used by | Game crates (the menu), [online-services](../networking/online-services.md) (profile bytes from P3), [telemetry-liveops](../build-ops/telemetry-liveops.md) (the allow-listed event) |
-| Phase first needed | P2 (v1). P1 saves volume and bindings without this crate. v2 by P5, v3 by P7 |
+| Depends on | [reflection](../core/reflection.md) (`CVar`, `LocKey`), [platform](../core/platform.md), [input](input.md). No edge to [ui-runtime](ui-runtime.md): the game builds the screen from the catalogue |
+| Used by | Game crates (the menu), [online-services](../networking/online-services.md) (profile bytes from P3, moved by the game client; no crate edge), [telemetry-liveops](../build-ops/telemetry-liveops.md) (the allow-listed `SettingsApplied` event) |
+| Phase first needed | P2 (v1). P1 saves volume and bindings without this crate. Hardened at each phase through P6, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
@@ -119,11 +119,11 @@ These are the rules the menu is built to. The decision log records the ones that
 4. **Probe**: timed GPU pass plus VRAM. Cache the result with the GPU name.
 5. **Display transaction**: stage swapchain fields, present, countdown 15 s, commit or revert the machine document. Safe video path as above.
 6. **Menu model**: pages Display, Graphics, Audio, Controls, Accessibility, Interface, Gameplay. A page with no rows is hidden. One search box over name and description. Each row has a `LocKey` name, a `LocKey` description, a widget kind, and optional cost tags (`Gpu`, `Cpu`, `Vram`, `Latency`).
-7. **Controls page**: calls input's rebind, preset and accessibility APIs. Draws the stick while a dead-zone row is focused. Converts cm/360 and DPI into the scale input applies, using the game's current horizontal FOV.
+7. **Controls page**: calls input's rebind, preset and accessibility APIs. Draws the stick while a dead-zone row is focused. Converts cm/360 and DPI into the scale input applies with input's `look_scale_from_cm`, using the game's current horizontal FOV.
 8. **Locks**: `SessionLocks` pushed by the mode. A locked field cannot be written. The stored profile keeps the player's value for when the lock lifts.
 9. **First-launch card** and the brightness pattern.
 10. **Roaming**: export and import the profile document only. Reject machine fields on import.
-11. **Telemetry**: emit `settings.applied` through the sink when a machine or profile document commits. Props are the allow-list. No emit when consent is off.
+11. **Telemetry**: publish a `SettingsApplied` event with the allow-listed props when a machine or profile document commits. `TelemetrySink` is in L5, so this crate does not call it; the game client or [telemetry-liveops](../build-ops/telemetry-liveops.md) forwards the event as `settings.applied`, and consent applies there.
 12. **Agent surface**: read both documents, apply a profile in a headless session, dump the row catalogue.
 
 ## How it works
@@ -253,23 +253,21 @@ Volume: stored dB = `20 * log10((percent / 100)²)` for percent in 1..=100, and 
 
 | Module | Settings consumes | Settings provides |
 |---|---|---|
-| [reflection](../core/reflection.md) | `CVar::set`, `player_scope`, `cost` | Document migration via the same `Reflect` path |
+| [reflection](../core/reflection.md) | `CVar::set`, `player_scope`, `cost`, `LocKey` (row names, descriptions, the photosensitivity line) | Document migration via the same `Reflect` path |
 | [platform](../core/platform.md) | Monitors, modes, HDR and VRR flags, user directory, `AccessibilityHints`, virtual-device flag | Safe-video request at boot; mode changes through the window API |
-| [input](input.md) | `Rebinder`, `BindingProfile`, `required` on `InputAction` | Saved look and dead-zone numbers; cm/360 converted to scale |
+| [input](input.md) | `Rebinder`, `BindingProfile`, `required` on `InputAction`, `look_scale_from_cm` | Saved look and dead-zone numbers |
 | [ui-runtime](ui-runtime.md) | Nothing. No crate edge (same layer). The game's screen turns the catalogue into widgets, focus, `LocKey`s and glyphs | The row model, including the search string and lock reasons |
 | [post-upscaling](../rendering/post-upscaling.md) | Latency figure, competitive profile id, HDR calibration data | The player's post choices, already expressed as post's cvars |
 | [rhi](../rendering/rhi.md) | Present mode and frames in flight, as cvars RHI already owns | — |
-| [audio-engine](../audio/audio-engine.md) | Bus ids and dB cvars | Volume, device, HRTF, mono, dynamic range |
-| [online-services](../networking/online-services.md) | Opaque profile bytes and a timestamp per category | The profile document bytes. Machine bytes are not offered |
-| [telemetry-liveops](../build-ops/telemetry-liveops.md) | The sink and the consent bit | `settings.applied` only, with the props above |
+| [audio-engine](../audio/audio-engine.md) | Bus ids and dB cvars | Volume, device, HRTF, mono, dynamic range, and the speech language audio picks dialogue banks from |
+| [online-services](../networking/online-services.md) | Opaque profile bytes and a timestamp per category, handed over by the game client (no crate edge upward) | The profile document bytes. Machine bytes are not offered |
+| [telemetry-liveops](../build-ops/telemetry-liveops.md) | — (no crate edge upward) | A `SettingsApplied` event with only the props above, forwarded as `settings.applied` with consent applied by telemetry |
 | [anti-cheat](../networking/anti-cheat.md) | — | Nothing. Locks are not an integrity signal. Post's existing profile hash stays post's |
 
 **Interface requests**
 
-- [reflection](../core/reflection.md): `player_scope` and `cost` on `CVarDesc`. A set from this crate uses the same range checks as any other set.
-- [platform](../core/platform.md): `AccessibilityHints { reduced_motion: Option<bool>, high_contrast: Option<bool> }` with `None` when the OS does not say. `DeviceInfo` gains `virtual: bool`.
-- [input](input.md): `InputAction.required: bool`. A conversion entry point from `(cm_per_360, dpi, fov_deg)` to the look scale, so the menu does not invent a second mouse path.
-- [online-services](../networking/online-services.md): store and return opaque versioned profile bytes beside `PlayerProfile`. Do not add graphics fields to `PlayerProfile`.
+- Accepted: [reflection](../core/reflection.md) hosts `LocKey(u64)` and its `const` hash; ui-runtime keeps string tables and lookup. Row names, descriptions and the photosensitivity line use it, so this crate keeps no UI edge.
+- Landed: `player_scope` and `cost` on reflection's `CVarDesc`; platform's `AccessibilityHints` and `DeviceInfo.virtual_device`; input's `InputAction.required` and `look_scale_from_cm`; opaque versioned profile bytes beside online's `PlayerProfile`, with no graphics fields in it.
 
 ## Performance budgets
 
@@ -306,7 +304,7 @@ No crate covers machine-versus-profile, session locks and a confirm timeout toge
 - [ ] Custom survives editing one row.
 - [ ] Agent surface contract-tested.
 
-v2 (P5) adds the accessibility page, HDR calibration, ray tracing row, language split, and the console preset pair.
+There is no v2 step. Hardening at P5 adds the accessibility page, HDR calibration, ray tracing row, language split, and the console preset pair.
 v3 (P7) adds user-switch, suspend restore, and certification of the same pages on each platform.
 
 ## Testing and acceptance criteria
@@ -345,7 +343,7 @@ Human review: any new telemetry prop, any change to what a session is allowed to
 
 ## Agent surface
 
-Registered under `settings.`. Writes need `settings.write`.
+Registered under `settings.`. Writes need `world.write`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -360,8 +358,7 @@ Registered under `settings.`. Writes need `settings.write`.
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
 | — | P1 | No crate. Volume and key rebinding follow the P1 rules | The crane needs display, presets and a stick visualizer |
-| v1 | P2–P4 | Documents, presets, display transaction, controls, the rows in the phase table | A session must lock rows, and look is in centimetres |
-| v2 | P5–P6 | Accessibility page, HDR, ray tracing, console presets, roaming, voice, telemetry in dashboards | User switch and certification |
+| v1 | P2–P6 | P2: documents, presets, display transaction, controls. Then the rows in the phase table: locks, cm/360 and roaming (P3); distance and foliage (P4); accessibility, HDR, ray tracing and console presets (P5); voice and telemetry in dashboards (P6) | User switch and certification |
 | v3 | P7 | Per-user profile on a shared machine, suspend restore, certification on every platform | — |
 
 ## Risks and open questions

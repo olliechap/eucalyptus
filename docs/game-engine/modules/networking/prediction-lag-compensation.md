@@ -5,8 +5,8 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -16,8 +16,8 @@
 | Group | networking |
 | Layer | L3 World and systems |
 | Crate(s) | `mer_netcode`, `mer_netcode_macros` (`#[predicted]`, `#[interpolated]` attributes) |
-| Depends on | [replication](replication.md), [transport](transport.md), [physics](../simulation/physics.md) (`RewindBuffer`, `SceneQuery`), [input](../gameplay/input.md) (`InputFrame`), [ecs](../core/ecs.md), [runtime-kernel](../core/runtime-kernel.md), [math](../core/math.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) |
-| Used by | [gameplay-framework](../gameplay/gameplay-framework.md), [vehicles](../simulation/vehicles.md), [animation](../simulation/animation.md), [anti-cheat](anti-cheat.md), [verification](../ai-tooling/verification.md) (bots), [editor-shell](../editor/editor-shell.md) (PIE net debugging), [telemetry-liveops](../build-ops/telemetry-liveops.md) |
+| Depends on | [replication](replication.md), [transport](transport.md), [physics](../simulation/physics.md) (`RewindBuffer::view_at`, `SceneQuery`, `step_subset`), [input](../gameplay/input.md) (`InputFrame`), [ecs](../core/ecs.md), [runtime-kernel](../core/runtime-kernel.md), [math](../core/math.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) |
+| Used by | [gameplay-framework](../gameplay/gameplay-framework.md), [vehicles](../simulation/vehicles.md) (via gameplay registration), [animation](../simulation/animation.md) (via data, registered by gameplay), [anti-cheat](anti-cheat.md), [verification](../ai-tooling/verification.md) (bots), [editor-shell](../editor/editor-shell.md) (PIE net debugging), [telemetry-liveops](../build-ops/telemetry-liveops.md) (via metrics) |
 | Phase first needed | P3 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
@@ -61,15 +61,15 @@ tick, ≥ 99% of corrections imperceptible (< 5 cm visual snap), rewind window �
 - Moving bytes, RTT estimation primitives, channels: [transport](transport.md).
 - What state is sent to whom, deltas, ownership assignment: [replication](replication.md).
 - Raw input, action mapping, sub-tick sample timestamps: [input](../gameplay/input.md) (`InputFrame`).
-- Collision queries and the collider history storage: [physics](../simulation/physics.md) (`SceneQuery`, `RewindBuffer`). Netcode decides *when* and *how far* to rewind.
+- Collision queries and the collider history storage: [physics](../simulation/physics.md) (`SceneQuery`, `RewindBuffer`, which also keeps removed hit-relevant statics such as destroyed cover). Netcode decides *when* and *how far* to rewind.
 - Game rules for damage, weapon spread and recoil, ability prediction keys: [gameplay-framework](../gameplay/gameplay-framework.md). Netcode provides the tick and input sequence that prediction keys are derived from.
 - Deciding whether a claim is cheating beyond physical plausibility: [anti-cheat](anti-cheat.md) consumes verdicts and claim statistics.
 - Animation pose sync: [animation](../simulation/animation.md) (`AnimNetState`); netcode interpolates it like any interpolated component.
 
 ## What to build
 
-1. **`ClockSync`**: estimates server tick offset from transport packet timestamps and server-reported input-buffer occupancy; drives a client **simulation lead** of `RTT/2 + input buffer target + jitter margin`; adjusts by time dilation (tick period scaled 0.95–1.05) instead of jumps; hard resync only on > 250 ms error.
-2. **Tick-rate negotiation**: server announces tick rate (60 or 128 Hz) and mode at connect and on mode changes (late-game 128 Hz switch on a tick boundary agreed 1 s ahead); client simulation tick matches the server tick rate for predicted entities.
+1. **`ClockSync`**: estimates server tick offset from transport packet timestamps and server-reported input-buffer occupancy; drives a client **simulation lead** of `RTT/2 + input buffer target + jitter margin`; adjusts by time dilation (tick period scaled within ±`kernel.max_time_scale_nudge`, see Interface requests) instead of jumps; hard resync only on > 250 ms error.
+2. **Tick-rate negotiation**: server announces tick rate (60 or 128 Hz) and mode at connect and on mode changes (the P7 densest-pocket 128 Hz switch on a tick boundary agreed 1 s ahead); client simulation tick matches the server tick rate for predicted entities.
 3. **Input sender**: each client tick, take the `InputFrame` from `mer_input`, stamp it with the client tick and sub-tick sample time, append to `InputHistory`, and send the last N inputs (default 6, adaptive with loss) delta-coded on an `Unreliable` channel in the same packet as the next flush.
 4. **Server input buffer**: per client jitter buffer keyed by tick; target depth adaptive (0.5–3 ticks) from measured arrival jitter; reports occupancy and drops back to the client in each snapshot so `ClockSync` converges.
 5. **Missing-input policy**: if a client's input for tick T is absent when T is simulated, repeat the last input with decaying analogue values, mark the tick `InputSynthesized`, and accept the real input late only for non-competitive cosmetic fields. Counted for anti-cheat (lag switch detection).
@@ -126,8 +126,9 @@ tick, ≥ 99% of corrections imperceptible (< 5 cm visual snap), rewind window �
 
 It maintains `lead_target = srtt/2 + buffer_target + 2·rttvar` and steers the actual lead using
 occupancy: if the server reports the client's inputs arrive with less than `buffer_target` ticks
-of slack, the client runs slightly faster (tick period × 0.97) until occupancy recovers; with too
-much slack it runs slower (× 1.03). Changes are bounded to ±5% so they are invisible. This
+of slack, the client runs slightly faster (shorter tick period) until occupancy recovers; with too
+much slack it runs slower. Changes go through `TickClock::nudge_time_scale`, which clamps them to
+±`kernel.max_time_scale_nudge` (0.02 by default; the cvar range allows up to 0.05), so they are invisible. This
 (Overwatch-style "time dilation") avoids discrete jumps that would cause input loss or
 double-ticks. Errors over 250 ms trigger a hard resync: drop prediction history, snap to the
 server tick + lead, and re-request a full owned-entity state.
@@ -157,9 +158,10 @@ sequenceDiagram
     C->>C: Reconciler compares history[T] vs server @T
 ```
 
-- Input frames are small (≈ 8–14 bytes delta-coded: buttons bitfield, two quantised analogue
-  axes, aim yaw/pitch deltas at 1/64 degree, sub-tick fire offset 8 bits). Six redundant frames
-  per packet ≈ 60–80 bytes at 128 Hz ≈ 9 KB/s upstream including headers, inside the 16 KB/s budget.
+- Input frames are small (typically 50–90 bits, ≤ 200 bits worst case, per [input](../gameplay/input.md):
+  buttons, quantised axes, absolute yaw/pitch at 16/15 bits, 8-bit sub-tick edge times). Six
+  redundant frames per packet ≈ 40–70 bytes; with transport's 34-byte overhead and framing that is
+  ≈ 10–15 KB/s upstream at 128 Hz and ≈ 5–7 KB/s at 60 Hz (caps: 16 KB/s P6, 8 KB/s P3).
 - **Sub-tick precision**: `InputFrame` carries the sample time of a fire/press within the tick
   (8 bits of 1/256 tick). The weapon system uses it for the exact firing direction and the view
   time of the shot; movement still integrates per tick. This is what makes 60 Hz servers feel
@@ -225,14 +227,15 @@ flowchart TB
  when a HitClaim for view_time V arrives at server tick S:
    1. validate V:  S - V ≤ max_rewind; V ≈ S - (client lead + interp_delay) ± tolerance
    2. collect shots this tick; group by view time (bucket to 1/8 tick)
-   3. for each bucket: physics.rewind_view(V) -> temporary hitbox set (interpolated between ticks)
-   4. re-trace each claim with SceneQuery against the rewound hitbox set + current static world
+   3. for each bucket: RewindBuffer::view_at(statics, V) -> RewoundView (interpolated between ticks)
+   4. re-trace each claim against the RewoundView (rewound hitboxes + statics, removed cover included)
    5. apply favour caps and cover rule; emit HitVerdict
 ```
 
-- Rewinding never moves the real physics bodies: physics materialises a **rewound query view** of
-  hitbox colliders (interpolated between the two stored ticks bracketing V) in a separate query
-  structure, and the trace runs against that plus the current static world. No restore step and
+- Rewinding never moves the real physics bodies: physics' `RewindBuffer::view_at` returns a
+  `RewoundView<'a>` of hitbox colliders (interpolated between the two stored ticks bracketing V)
+  that borrows the buffer and the statics. Hit-relevant statics removed after V (destroyed cover)
+  are still in it, so the trace sees what the shooter saw. No restore step and
   no interference with the live simulation; many buckets can be evaluated in parallel jobs.
 - **View time validation**: the server knows each client's lead and interp delay (clients report
   their interp delay in inputs; the server bounds it to its allowed range). A claimed V outside
@@ -258,7 +261,7 @@ sequenceDiagram
     N->>N: local trace vs interpolated targets -> cosmetic impact VFX now
     N->>S: HitClaim {T, f, V, origin, dir, weapon, seed, claimed target + hitbox}
     S->>S: validate tick window, fire rate (with gameplay), V plausibility
-    S->>P: rewind_view(V) + SceneQuery raycast/sweep (spread from seed)
+    S->>P: view_at(V) -> RewoundView, raycast/sweep (spread from seed)
     P-->>S: hit result
     S->>G: HitVerdict Confirmed/Adjusted/Rejected
     G-->>N: damage events via replication (hit marker, kill feed)
@@ -348,7 +351,7 @@ impl ClockSync {
     pub fn interpolation_time(&self) -> f64;          // fractional server tick being rendered
     pub fn lead_ms(&self) -> f32;
     pub fn interp_delay_ms(&self) -> f32;
-    pub fn time_dilation(&self) -> f32;               // 0.95..=1.05
+    pub fn time_dilation(&self) -> f32;               // within 1 ± kernel.max_time_scale_nudge
     /// Fed by netcode systems from transport packets and snapshot headers.
     pub fn on_server_report(&mut self, report: &ServerTimingReport, stats: &TransportStats);
 }
@@ -363,7 +366,7 @@ pub struct ServerTimingReport {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
-pub struct TickRate { pub hz: u16 } // 30, 60 or 128
+pub struct TickRate { pub hz: u16 } // 60 or 128
 
 // ---------- Inputs ----------
 /// Client: inputs by tick, kept until acked + max rewind. Server: per-client jitter buffer.
@@ -395,6 +398,9 @@ impl Reconciler {
     pub fn on_server_state(&mut self, entity: Entity, tick: u64, state: PredictedStateRef<'_>);
     /// Runs in PreTick: compare, rollback and re-simulate if needed. Returns ticks re-simulated.
     pub fn reconcile(&mut self, world: &mut World, inputs: &InputHistory) -> ReconcileReport;
+    /// Drops predicted entries gameplay tagged with `key` (its `PredictionKey` value) when the
+    /// server rejects that activation. Netcode stores the key; it does not interpret it.
+    pub fn discard_tagged(&mut self, key: u32);
     pub fn stats(&self) -> &PredictionStats;
 }
 
@@ -435,7 +441,7 @@ pub struct HitClaim {
     pub weapon: NetEntity,
     pub fire_tick: u64,
     #[net(bits = 8)] pub sub_tick: u8,          // 1/256 tick
-    pub view_time: f64,                          // fractional server tick of rendered targets
+    pub view_time: TickTime,                     // server tick + fraction of rendered targets
     pub origin: WorldPos,
     pub direction: QuantizedDir,
     pub shot_index: u16,                         // seeds spread
@@ -466,8 +472,8 @@ impl LagCompensator {
                    physics: &PhysicsWorld, rewind: &RewindBuffer,
                    out: &mut Vec<(ConnectionId, HitVerdict)>);
     /// Generic rewound query for gameplay (melee, explosions with LoS, ability targeting).
-    pub fn with_rewound_view<R>(&self, view_time: f64, rewind: &RewindBuffer,
-                                f: impl FnOnce(&dyn SceneQuery) -> R) -> Result<R, NetcodeError>;
+    pub fn with_rewound_view<R>(&self, view_time: TickTime, rewind: &RewindBuffer, statics: &SceneQuery,
+                                f: impl FnOnce(&RewoundView<'_>) -> R) -> Result<R, NetcodeError>;
     pub fn max_rewind_ticks(&self) -> u32;
 }
 
@@ -500,8 +506,8 @@ impl EnginePlugin for NetcodePlugin { /* registers sinks with replication, syste
 
 #[derive(thiserror::Error, Debug)]
 pub enum NetcodeError {
-    #[error("view time {view:.2} outside rewind window (now {now}, max {max_ticks} ticks)")]
-    OutsideRewindWindow { view: f64, now: u64, max_ticks: u32 },
+    #[error("view time {view:?} outside rewind window (now {now}, max {max_ticks} ticks)")]
+    OutsideRewindWindow { view: TickTime, now: u64, max_ticks: u32 },
     #[error("world not in deterministic mode; rollback requires it")]
     NotDeterministic,
     #[error("desync at frame {frame}: local {local:#x} remote {remote:#x}")]
@@ -535,7 +541,9 @@ fn move_character(
   u8, view_dir QuantizedDir, frames: [InputFrame delta-coded vs previous frame], hit_claims: [HitClaim]}`.
   Hit claims ride with the fire input so the server has both in the same tick.
 - **`InputFrame` wire layout** is owned by [input](../gameplay/input.md); netcode adds only the
-  tick framing and redundancy. Typical encoded frame 8–14 bytes.
+  tick framing and redundancy. Typical encoded frame 50–90 bits, worst case ≤ 200 bits. Netcode
+  supplies the `InputBitWriter`/`InputBitReader` adapters and sends the `InputSchema` hash in the
+  connect handshake.
 - **Server timing report**: appended by replication to each snapshot for the owner as
   `ServerTimingReport` (≈ 10 bytes).
 - **Verdict delivery**: `HitVerdict` is not sent directly; gameplay emits damage/hit-marker events
@@ -548,7 +556,7 @@ fn move_character(
 
 | CVar | Default | Meaning |
 |---|---|---|
-| `netcode.tick_hz` | 60 | Server tick rate for the mode (60 or 128; 30 for vehicle-only P4 sessions) |
+| `netcode.tick_hz` | 60 | Server tick rate for the mode (60 or 128) |
 | `netcode.input_redundancy` | 6 | Inputs per packet (adaptive up to 12 under loss) |
 | `netcode.input_buffer_target_ticks` | 1.0 | Server jitter buffer target (adaptive 0.5–3) |
 | `netcode.max_lead_ms` | 300 | Maximum client lead accepted by the server |
@@ -566,38 +574,38 @@ fn move_character(
 
 | Module | Netcode consumes | Netcode provides |
 |---|---|---|
-| [replication](replication.md) | `ReplicationSink`, `Owner`, `NetEntity`, `Rpc`, snapshot ticks, `ServerTimingReport` slot in snapshots | Sinks for predicted/interpolated components; `PredictedComponent` markers so replication sends owner-precision state |
+| [replication](replication.md) | `ReplicationSink`, `Owner`, `NetEntity`, `Rpc`, snapshot ticks, the `SnapshotMsg` owner slot for `ServerTimingReport`, handshake fields | Sinks for predicted/interpolated components; `#[predicted]` marks as reflection attributes, so replication sends owner-precision state with no crate edge back; `input_schema_hash` for the handshake |
 | [transport](transport.md) | `Packet` timestamps, `TransportStats`, `Unreliable` channel | `input` channel declaration |
-| [physics](../simulation/physics.md) | `RewindBuffer` (hitbox history, rewound query view), `SceneQuery` (`raycast`, `sweep`, `batch_raycast`), `PhysicsWorld` stepping | Rewind requests with fractional view times; prediction re-simulation steps |
-| [input](../gameplay/input.md) | `InputFrame` (timestamped, network-serialisable), `InputRecorder` | Per-tick input delivery to server gameplay (`CurrentInput` component) |
+| [physics](../simulation/physics.md) | `RewindBuffer` (`view_at(statics, TickTime) -> RewoundView<'a>`, `rewound_batch_raycast`, `pose_at`; removed hit-relevant statics such as destroyed cover stay in it), `SceneQuery` (`raycast`, `sweep`, `batch_raycast`), `PhysicsSnapshot`, `PhysicsWorld::step_subset`, deterministic stepping | Rewind requests with `TickTime` view times; prediction re-simulation steps through `step_subset` |
+| [input](../gameplay/input.md) | `InputFrame` (timestamped, network-serialisable), `InputSchema` hash, `InputRecorder` | `InputBitWriter`/`InputBitReader` adapters, the handshake schema check, per-tick input delivery to server gameplay (`CurrentInput` component) |
 | [ecs](../core/ecs.md) | `SnapshotFilter` column snapshot/restore, `WorldSnapshot`, deterministic executor, `Schedule` subsets | `PredictionSet`, `PredictionContext` |
-| [runtime-kernel](../core/runtime-kernel.md) | `TickClock` with adjustable tick period (time dilation), `TaskPriority::Critical`, latency markers | Clock dilation requests |
-| [gameplay-framework](../gameplay/gameplay-framework.md) | Weapon fire events, ability prediction keys, damage application | `HitClaim` construction helpers, `LagCompensator`, `HitResolved` events, `PredictionContext` |
-| [vehicles](../simulation/vehicles.md) | `VehicleNetState` prediction hooks | Owned-vehicle prediction and interpolation for remote vehicles |
-| [animation](../simulation/animation.md) | `AnimNetState` | Interpolation of animation state/phase for remote characters |
+| [runtime-kernel](../core/runtime-kernel.md) | `TickClock::nudge_time_scale` (time dilation, clamped to ±`kernel.max_time_scale_nudge`), `NetReceive`/`NetSend` phases, `TaskPriority::Critical`, latency markers | Clock dilation requests |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | — (gameplay is L4 and calls into netcode) | `PredictedComponent`, `InputHistory`, `HitClaim` construction helpers, `LagCompensator`, `HitVerdict`, `HitResolved` events, `Reconciler` (`discard_tagged` for prediction keys), `PredictionContext` |
+| [vehicles](../simulation/vehicles.md) | `VehicleNetState` and pure `step_vehicle`, registered by gameplay as `PredictedComponent` (no crate edge) | Owned-vehicle prediction and interpolation for remote vehicles |
+| [animation](../simulation/animation.md) | `AnimNetState`, registered by gameplay as an interpolated component (no crate edge) | Interpolation of animation state/phase for remote characters |
 | [anti-cheat](anti-cheat.md) | — | `HitResolved` (verdicts, disagreement), synthesized-input counts, view-time clamps, input window violations |
-| [telemetry-liveops](../build-ops/telemetry-liveops.md) | `TelemetrySink` | Prediction error, rewind distance, hit agreement, latency breakdown aggregates |
-| [verification](../ai-tooling/verification.md) | `PlaytestBot` | Hit-reg accuracy suite, bot input drivers, net debug captures |
-| [editor-shell](../editor/editor-shell.md) | `PieSession` | Prediction/rewind overlays, net capture viewer |
-| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `net.code.*` commands |
+| [telemetry-liveops](../build-ops/telemetry-liveops.md) | — (L5 reads diagnostics metrics) | Prediction error, rewind distance, hit agreement, latency breakdown aggregates as `Metrics` |
+| [verification](../ai-tooling/verification.md) | — (its `PlaytestBot` drives netcode from L6) | Bot client support, `HitVerdict`, misprediction metrics, hit-reg accuracy suite, net debug captures |
+| [editor-shell](../editor/editor-shell.md) | — | Prediction/rewind overlays, misprediction counters, net capture viewer |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `netcode.*` commands |
 
 **Interface requests**
 
-- **physics**: (1) a rewound query view: `RewindBuffer::view_at(fractional_tick) -> impl SceneQuery`
-  over hitbox colliders interpolated between stored ticks, without mutating the live world;
-  (2) subset stepping for prediction: step only listed bodies against static geometry and
-  kinematic proxies (`PhysicsWorld::step_subset`), deterministic on the same build and platform.
-- **runtime-kernel**: `TickClock` must accept a bounded tick-period scale (0.95–1.05) per world
-  for time dilation, without affecting the render clock.
+- **physics**: both requests resolved. `RewindBuffer::view_at(statics, TickTime) -> RewoundView<'a>`
+  serves sweeps, melee and `with_rewound_view` without mutating the live world, and
+  `PhysicsWorld::step_subset` steps only listed bodies for re-simulation.
+- **runtime-kernel (answered)**: `TickClock::nudge_time_scale` clamps to
+  `kernel.max_time_scale_nudge`; the cvar range allows up to 0.05 without affecting the render
+  clock, and the default stays 0.02. At 0.02 a 100 ms RTT step (a 50 ms lead change) takes about
+  2.5 s, which misses the 2 s target; a person decides whether the default or the target moves.
 - **ecs**: run a schedule restricted to one system set (`PredictionSet`) and to a filtered
   entity subset, for re-simulation.
-- **replication**: reserve a per-owner `ServerTimingReport` field in snapshot messages.
 
 ## Performance budgets
 
 Per-phase targets follow the [roadmap](../../roadmap/README.md): P3 16 players at 60 Hz (server
-tick ≤ 3 ms); P6 150 players at 60 Hz (≤ 12 ms) and 128 Hz small modes of 48 players and 6v6
-(≤ 6 ms); P7 150 players at 128 Hz in late circles (≤ 6 ms, README §2.4).
+tick ≤ 3 ms); P6 150 participants at 60 Hz (≤ 12 ms) and 128 Hz for sessions of 48 or fewer
+(≤ 6 ms); P7 150 participants at 128 Hz in the densest pockets (≤ 6 ms, README §2.4).
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
@@ -606,11 +614,11 @@ tick ≤ 3 ms); P6 150 players at 60 Hz (≤ 12 ms) and 128 Hz small modes of 48
 | Client interpolation of 150 remote pawns + 300 vehicles/props per frame | ≤ 0.15 ms | 0.3 ms | `bench_interp_450` |
 | Added input latency from netcode on the local pawn | 0 ticks | 0 ticks | Latency markers (README §2.3 ≤ 25 ms competitive) |
 | P3: server lag compensation per 60 Hz tick (16 players, ≤ 40 shots) | ≤ 0.1 ms | 0.2 ms | `bench_rewind_16x60` |
-| P6: server lag compensation per 60 Hz tick, BR (150 players, ≤ 200 shots, 20 hitboxes each) | ≤ 0.6 ms | 1.0 ms | `bench_rewind_150x60` |
-| P6: server lag compensation per 128 Hz tick, small modes (48 players, ≤ 100 shots) | ≤ 0.25 ms | 0.4 ms | `bench_rewind_48x128` |
-| P7: server lag compensation per 128 Hz tick, BR late circles (150 players, ≤ 120 shots) | ≤ 0.4 ms | 0.7 ms | `bench_rewind_150x128` |
+| P6: server lag compensation per 60 Hz tick (150 players, ≤ 200 shots, 20 hitboxes each) | ≤ 0.6 ms | 1.0 ms | `bench_rewind_150x60` |
+| P6: server lag compensation per 128 Hz tick, sessions of ≤ 48 (≤ 100 shots) | ≤ 0.25 ms | 0.4 ms | `bench_rewind_48x128` |
+| P7: server lag compensation per 128 Hz tick, densest pockets (150 players, ≤ 120 shots) | ≤ 0.4 ms | 0.7 ms | `bench_rewind_150x128` |
 | Server input buffer handling, 150 clients | ≤ 0.05 ms per tick | 0.1 ms | Server profile |
-| Hit registration agreement (server confirms client claim) at ≤ 150 ms RTT | ≥ 99% (P6, P7); ≥ 98% (P3) | 98% / 97% | Hit-reg accuracy suite (roadmap P6) |
+| Hit registration agreement (server confirms client claim) at ≤ 150 ms RTT | ≥ 99% (P3, P6, P7) | 98% | Hit-reg accuracy suite (roadmap P3, P6) |
 | Hit verdict latency | ≤ RTT + 1 tick for 99% | RTT + 2 ticks | Server/client timestamp correlation |
 | Misprediction visible snaps (> 5 cm) | ≤ 1% of corrections | 2% | Prediction error telemetry (README §2.4) |
 | Reconciliations per minute, `good_wifi` profile, normal play | ≤ 6 | 20 | Bot soak |
@@ -632,21 +640,21 @@ Prediction, reconciliation and hit registration are in-house. They have to sit o
 
 ## Everything needed to be fully operational
 
-- **Physics requests** in Integration points: `RewindBuffer::view_at` and `PhysicsWorld::step_subset`. Hit registration and re-simulation are blocked on those.
-- **Kernel request**: `TickClock` period scale 0.95–1.05 per world.
-- **Replication request**: `ServerTimingReport` on the owner snapshot.
+- **Physics**: `RewindBuffer::view_at`, `rewound_batch_raycast` and `PhysicsWorld::step_subset`, all in the physics spec.
+- **Kernel**: `kernel.max_time_scale_nudge` with a range up to 0.05 (default 0.02, answered); the default or the clock target is a person decision.
+- **Replication**: the `SnapshotMsg` owner slot for `ServerTimingReport`.
 - **Conditioner profiles** from [transport](transport.md): `lan`, `good_wifi`, `cross_continent`, `mobile_hotspot`, `terrible`. The hit-reg suite runs on all of them.
 - **Bot drivers**: [verification](../ai-tooling/verification.md) `PlaytestBot` plus `InputRecorder` traces for the scripted shooters.
 - **PIE**: two local clients and a listen or dedicated server, with the prediction and rewind overlays from the debug tools in "What to build".
-- **Mode table**: 16 players at 60 Hz (P3); 150 players at 60 Hz and ≤ 48 players at 128 Hz (P6); 150 players at 128 Hz only as a P7 late-circle mode. Match config comes from [online-services](online-services.md), which must not advertise the P7 mode early.
+- **Mode table**: 16 players at 60 Hz (P3); 150 players at 60 Hz and ≤ 48 players at 128 Hz (P6); 150 players at 128 Hz only in P7's densest pockets. Match config comes from [online-services](online-services.md), which must not advertise the P7 mode early.
 - **Captures**: `.mnetcap` attached to bug reports when prediction error exceeds the snap threshold.
 
 ### Definition of done
 
 - [ ] All 23 "What to build" items exist behind the API in this doc.
-- [ ] P3: 16 players, 60 Hz, hit agreement ≥ 98% at ≤ 150 ms RTT, reconcile hard limit met, added local input delay is 0 ticks.
+- [ ] P3: 16 players, 60 Hz, hit agreement ≥ 99% at ≤ 150 ms RTT, reconcile hard limit met, added local input delay is 0 ticks.
 - [ ] P6: 150-player rewind bench at 60 Hz meets the 1.0 ms hard limit and sits inside the 12 ms server tick. The 128 Hz bench is the ≤ 48-player one (0.4 ms hard limit, 6 ms tick). A 150-player 128 Hz bench is not a P6 gate.
-- [ ] P7: the 150-player 128 Hz late-circle bench meets the 0.7 ms hard limit inside a 6 ms tick.
+- [ ] P7: the 150-player 128 Hz bench meets the 0.7 ms hard limit inside a 6 ms tick.
 - [ ] ≥ 99% of corrections under 5 cm on the `good_wifi` bot soak at P6 (98% is not the P6 bar; see the budget table).
 - [ ] Misprediction does not play a second footstep or a second shot sound (`first_time_predicted`).
 - [ ] Rollback mode desync on the P1-scale fixture is detected by checksum within one interval.
@@ -662,10 +670,10 @@ as agreement. `Rejected` on a claim the client presented as a hit counts as disa
 
 | Kind | What | Pass threshold |
 |---|---|---|
-| Unit | Dilation stays in 0.95–1.05, input window drop, view-time clamp, cover rule, redundancy dedupe, predicted-spawn expiry | All branches of those paths |
+| Unit | Dilation stays inside ±`kernel.max_time_scale_nudge`, input window drop, view-time clamp, cover rule, redundancy dedupe, predicted-spawn expiry | All branches of those paths |
 | Property | Re-simulate tick T from the stored state and the same `InputFrame` | Bit-identical predicted components on one client, one build, 1k scripted ticks, zero drift |
 | Integration | Two clients, `good_wifi`, scripted duel, 60 Hz | Verdict within RTT + 2 ticks for every shot; damage only from `Confirmed` or `Adjusted` |
-| Hit-reg | Suite at ≤ 150 ms RTT | Agreement ≥ 98% (P3 gate), ≥ 99% (P6 and P7 gates). Hard floor 97% at P3 and 98% at P6/P7, matching the budget table |
+| Hit-reg | Suite at ≤ 150 ms RTT | Agreement ≥ 99% (P3, P6 and P7 gates). Hard floor 98%, matching the budget table |
 | Negative | View time older than `netcode.max_rewind_ms`, origin off the shooter, fire faster than the weapon | `Rejected(TooOld \| OriginMismatch \| FireRate)`; gameplay applies no damage |
 | Golden | `.mnetcap` of the scripted duel | Byte match, or a human-approved diff |
 | Perf | `bench_resim_window`, `bench_interp_450`, `bench_rewind_16x60`, `bench_rewind_150x60`, `bench_rewind_48x128`, `bench_rollback_8` | Hard limits block merge; > 5% regression versus baseline blocks merge |
@@ -685,22 +693,22 @@ misconfiguration in P6, not a performance goal. The 6 ms ceiling at 128 Hz is th
 
 1. **`ClockSync` and `ServerTimingReport` parsing**, dilation only, 60 Hz fixed. Context: "Clock sync and time dilation". Gate: the 100 ms RTT-step test. Do not negotiate 128 Hz in this task.
 2. **Input sender, redundancy, server jitter buffer, synthesized-input flag.** Context: input pipeline and [input](../gameplay/input.md) `InputFrame`. Gate: loss of 5 consecutive packets still delivers every tick; out-of-window inputs are dropped.
-3. **`PredictedComponent`, history ring, `Reconciler`, `PredictionSet`.** Physics subset step may be a kinematic stub until `PhysicsWorld::step_subset` exists. Gate: property test (re-sim matches).
+3. **`PredictedComponent`, history ring, `Reconciler`, `PredictionSet`.** Physics re-simulation uses `PhysicsWorld::step_subset`. Gate: property test (re-sim matches).
 4. **`NetVisualOffset` and `first_time_predicted`.** Gate: a resimulated tick does not emit a second footstep event.
 5. **`InterpolationBuffer` for remote pawns.** Gate: `bench_interp_450` and the starvation counter on `cross_continent`.
-6. **`LagCompensator` and `HitClaim` / `HitVerdict`**, blocked on `RewindBuffer::view_at`. Gate: negative tests and the 16-player hit-reg suite.
+6. **`LagCompensator` and `HitClaim` / `HitVerdict`** on `RewindBuffer::rewound_batch_raycast`, and `with_rewound_view` on `RewindBuffer::view_at`. Gate: negative tests, a destroyed-cover fixture and the 16-player hit-reg suite.
 7. **Projectiles, favour cap, cover rule.** Gate: a target in cover for > `cover_grace_ms` rejects; a legal sub-tick shot confirms.
 8. **`RollbackSession` on the P1 fixture.** Separate from the shooter path. Gate: checksum test. Human review on the determinism requirement.
 9. **P6 benches:** `bench_rewind_150x60` and `bench_rewind_48x128` only. Gate: hard limits inside 12 ms (150 players, 60 Hz) and 6 ms (≤ 48 players, 128 Hz).
 10. **Agent surface and `.mnetcap`.** Gate: contract tests.
-11. **P7, later:** `bench_rewind_150x128` and the late-circle tick switch. Not scheduled against a P6 branch.
+11. **P7, later:** `bench_rewind_150x128` and the densest-pocket tick switch. Not scheduled against a P6 branch.
 
 ### Context each task needs
 
 This doc's matching subsection, the neighbour API named in the task (physics `RewindBuffer` and
 `SceneQuery`, replication `Owner` / `NetEntity`, input `InputFrame`), the crate `AGENT.md`, and
-the budget row the task's bench must hit. Task 6 does not start until the physics view exists;
-the agent stops and reports the interface request instead of inventing a second collider history.
+the budget row the task's bench must hit. Task 6 builds `with_rewound_view` on physics' `RewoundView`;
+the agent never invents a second collider history.
 
 ### Invariants to put in every prompt
 
@@ -709,7 +717,7 @@ the agent stops and reports the interface request instead of inventing a second 
 3. Simulation state snaps to the server correction. `NetVisualOffset` is render-only.
 4. Lag compensation reads a rewound query view. It does not move live physics bodies.
 5. One-shot cosmetics (footsteps, muzzle, predicted VFX) run only when `first_time_predicted` is true.
-6. Time dilation stays inside 0.95–1.05. Errors under 250 ms do not jump the clock.
+6. Time dilation stays inside ±`kernel.max_time_scale_nudge`. Errors under 250 ms do not jump the clock.
 7. P6 does not require 150 players at 128 Hz. That bench is P7.
 8. Same client, same build, same input and state → the re-sim matches the original prediction. Cross-platform bit identity is not required.
 
@@ -729,9 +737,10 @@ Changes to `max_rewind_ms`, `max_favor_ms`, or the cover rule; any competitive m
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `netcode.`. The integration
-table's `net.code.*` name is this namespace. Mutations and fault injection need `world.write`
-and an audit entry. Tools follow `AgentSurface` (`Permission`, not the kernel `Scope`).
+Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `netcode.`. Reads need
+`world.read`. `inject_latency` needs `net.simulate`; `hitreg_scenario` needs `session.manage` and
+`net.simulate`, plus `perf.measure` for its timings; `capture` needs `capture`. All calls are
+audit-logged. Tools follow `AgentSurface` (`Permission`, not the kernel `Scope`).
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -740,7 +749,7 @@ and an audit entry. Tools follow `AgentSurface` (`Permission`, not the kernel `S
 | `netcode.prediction` | `{entity}` | Last `ReconcileReport`, visual error, history depth | None |
 | `netcode.hit` | `{match_tick}` | `HitResolved` rows for that tick | None |
 | `netcode.inject_latency` | `{profile}` | `{applied}` | Dev and PIE only; sets the transport conditioner |
-| `netcode.hitreg_scenario` | `{scenario, profile, tick_hz}` | Agreement, p99 rewind µs, disagreement samples | Runs the suite headless. Refuses `tick_hz: 128` when `players` > 48 unless `phase: "P7"` is set |
+| `netcode.hitreg_scenario` | `{scenario, profile, tick_hz, players, phase?}` | Agreement, p99 rewind µs, disagreement samples | Runs the suite headless. Refuses `tick_hz: 128` when `players` > 48 unless `phase: "P7"` is set |
 | `netcode.capture` | `{seconds}` | `.mnetcap` id | Writes a capture in the session |
 
 Invariants exposed to agents: the eight invariants above. `netcode.hitreg_scenario` is the gate
@@ -752,7 +761,7 @@ that keeps a P6 run off the 150-player 128 Hz bench.
 |---|---|---|---|
 | v1 | P3–P5 | 16 players at 60 Hz: prediction, reconcile, interpolation, hitscan rewind, sub-tick fire. Rollback mode for the small deterministic games. Vehicles interpolate; owned-vehicle prediction can be kinematic | P6 public tests at 150 players, or the resim window misses 1.5 ms once vehicles predict for real |
 | v2 | P6 | 150 players at 60 Hz inside 12 ms, with lag compensation ≤ 1.0 ms. 128 Hz only for modes of ≤ 48 players, inside 6 ms, lag compensation ≤ 0.4 ms. Adaptive buffers, projectile catch-up, cover rule, owned vehicles | The sim can hold 150 players at 128 Hz inside 6 ms, which is a P7 requirement, not a P6 one |
-| v3 | P7 | Late-circle switch to 128 Hz with 150 players still connected, lag compensation ≤ 0.7 ms inside that 6 ms tick. Prediction state survives a shard handoff by replay of `InputHistory` on the destination, not by copying hitbox memory | — |
+| v3 | P7 | Switch to 128 Hz in the densest pockets with 150 players still connected, lag compensation ≤ 0.7 ms inside that 6 ms tick. Prediction state survives a shard handoff by replay of `InputHistory` on the destination, not by copying hitbox memory | — |
 
 P4 and P5 keep the v1 shooter path and add vehicle interpolation (P4) and longer-lived sessions
 (P5). They do not move the 150-player budget earlier. The roadmap marks those phases as "↑" on
@@ -760,7 +769,7 @@ this module: same netcode, more callers.
 
 ## Risks and open questions
 
-- **`RewindBuffer::view_at` and `step_subset` are not in physics yet.** Mitigation: hit registration and dynamic re-simulation stay blocked (see Everything needed). Do not keep a private collider copy in this crate.
+- **Clock convergence at the kernel's 0.02 nudge cap.** A 100 ms RTT step needs about 2.5 s, over the 2 s target. Mitigation: the kernel cvar allows 0.05; until a person decides, the 4 s hard limit still holds. Do not keep a private collider copy or clock in this crate.
 - **Re-sim cost once the owned vehicle is in `PredictionSet`.** Mitigation: `bench_resim_window` includes the vehicle. If it misses 1.5 ms, shrink the predicted component set before lowering the tick rate.
 - **Cover rule versus high-ping shooters.** A legal hit can become `Rejected(TargetInCover)`. Mitigation: the rule is on only in competitive modes, and `max_favor_ms` stays a human-tuned cvar. Open question: per-weapon grace. Not in v2.
 - **A system in `PredictionSet` reads wall-clock time or an unseeded `Rng`.** Re-sim then diverges every tick. Mitigation: the property test, and a lint that `PredictionSet` systems do not call `Instant::now`.
@@ -774,9 +783,9 @@ this module: same netcode, more callers.
 | ID | Decision | Rationale | Alternatives rejected |
 |---|---|---|---|
 | NC-D1 | Server re-traces every claim | The client's trace is a cosmetic hint | Accepting the claimed hitbox when the rewind "almost" agrees |
-| NC-D2 | Time dilation, ±5%, hard resync only past 250 ms | Jumps drop or double inputs | Snapping the client tick whenever the offset drifts |
+| NC-D2 | Time dilation inside ±`kernel.max_time_scale_nudge` (0.05 requested), hard resync only past 250 ms | Jumps drop or double inputs | Snapping the client tick whenever the offset drifts |
 | NC-D3 | Sim state snaps; only `NetVisualOffset` eases | Gameplay and hit registration need the corrected pose immediately | Easing the authoritative position |
 | NC-D4 | Rewind is a query view | The live tick must not stall on a restore of 150 bodies | Mutate-and-restore of the physics world |
-| NC-D5 | Shooter history is predicted columns, not world snapshots | 64 KB per owned group fits the client; a world snapshot does not fit a 150-player re-sim | GGPO-style full snapshots on the BR path |
-| NC-D6 | P6 128 Hz is ≤ 48 players; 150 players at 128 Hz is P7 | Matches README §2.4 and the phase table in the writing brief | A single "128 Hz battle royale" budget used as the P6 gate |
+| NC-D5 | Shooter history is predicted columns, not world snapshots | 64 KB per owned group fits the client; a world snapshot does not fit a 150-player re-sim | GGPO-style full snapshots on the 150-player path |
+| NC-D6 | P6 128 Hz is ≤ 48 players; 150 players at 128 Hz is P7 | Matches README §2.4 and the [roadmap](../../roadmap/README.md) phase table | A single 150-player 128 Hz budget used as the P6 gate |
 | NC-D7 | `RollbackSession` is a second mode | Fighting and arcade need different bounds (≤ 8 frames, deterministic world) | One rollback loop for shooters and fighting games |

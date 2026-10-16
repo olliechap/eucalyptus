@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Claude Opus 5.5 (high) |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,16 +15,16 @@
 | Group | gameplay |
 | Layer | L4 Gameplay |
 | Crate(s) | `mer_script` (host, `ScriptHost`), `mer_script_hot` (Rust dylib hot reload), `mer_script_wasm` (WASM component sandbox), `mer_script_graph` (visual-script compiler and runtime), `mer_script_bindgen` (build-time binding generator) |
-| Depends on | core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [platform](../core/platform.md) `DynLib`, [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [diagnostics](../core/diagnostics.md)), [asset-database](../assets/asset-database.md), [asset-pipeline](../assets/asset-pipeline.md) (graph and WASM cook processors), [gameplay-framework](gameplay-framework.md) (host API) |
+| Depends on | core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [platform](../core/platform.md) `DynLib`, [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [diagnostics](../core/diagnostics.md)), [asset-database](../assets/asset-database.md), [asset-pipeline](../assets/asset-pipeline.md) (graph and WASM cook processors), [io-streaming](../assets/io-streaming.md) (read-only mod mount), [gameplay-framework](gameplay-framework.md) (host API) |
 | Used by | Game crates under `games/*`, mods, [graph-tools](../editor/graph-tools.md), [editor-shell](../editor/editor-shell.md), [packaging-deployment](../build-ops/packaging-deployment.md) (mod packages), [agent-orchestration](../ai-tooling/agent-orchestration.md) (trial code), [verification](../ai-tooling/verification.md) |
 | Phase first needed | P1 (stub hot reload), v1 visual scripting by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** Visual-script gates, numbers, and a `Wind` node that writes `height * per_metre` while the gate is open. `ScriptHost` loads a gameplay cdylib that exports `mer_game_version` and reloads it while an ECS RON snapshot is restored.
+**Done.** Visual-script gates, numbers, and a `Wind` node that writes `height * per_metre` while the gate is open, evaluated as a linear node list. `ScriptHost` loads a gameplay cdylib that exports `mer_game_version` and reloads it while an ECS RON snapshot is restored.
 
-**Still to do.** WASM, type migration across a real game crate, and the under-2s reload on the P1 game.
+**Still to do.** WASM, `#[script_api]` and bindgen, the `GraphProgram` IR with its type checker and back ends, the `register`/`unregister` plugin ABI, type migration across a real game crate, the agent surface, and the under-2 s reload on the P1 game.
 
 ## Purpose and scope
 
@@ -57,10 +57,12 @@ are described as JSON Schema for agents, and are versioned.
 
 **Out of scope (owned elsewhere)**
 
-- Graph editing UI: [graph-tools](../editor/graph-tools.md) (consumes this crate's `GraphModel` implementation).
+- Graph editing UI: [graph-tools](../editor/graph-tools.md). Its visual-script adapter lives in L6 and reads this crate's graph data, node descriptors and debug hooks (GRAPH-D2).
 - Gameplay types and rules themselves: [gameplay-framework](gameplay-framework.md) (exposes them through `#[script_api]`).
 - Building, compiling and caching Rust crates: [build-system](../build-ops/build-system.md) (`xtask` hot build).
 - Mod packaging, signing and distribution: [packaging-deployment](../build-ops/packaging-deployment.md) (`ModPackage`).
+- The UGC catalogue (mod identity, versions, hashes, capabilities): [online-services](../networking/online-services.md).
+- Mounting mod files: [io-streaming](../assets/io-streaming.md)'s read-only mod mount, which allows only the overrides the `ModManifest` declares.
 - Agent task planning and approval for promoting trial code: [agent-orchestration](../ai-tooling/agent-orchestration.md).
 - Asset hot reload: [asset-pipeline](../assets/asset-pipeline.md) (`AssetChanged`); this crate only reloads code and graph programs.
 - Quest/dialogue graphs: [narrative-cinematics](narrative-cinematics.md) has its own graph runtimes; it may embed `GraphProgram` nodes through game-level glue (see Risks).
@@ -85,7 +87,7 @@ are described as JSON Schema for agents, and are versioned.
 16. **Graph back ends**: Rust code generator (readable, formatted, `#![forbid(unsafe_code)]`, compiled into the game crate for shipping) and WASM generator (for mods, via Rust → `wasm32` target or direct WASM emission).
 17. **Debugger protocol**: breakpoints, stepping, variable inspection for graphs and WASM (DWARF for WASM where available), exposed to the editor and the agent surface.
 18. **AI trial pipeline**: agent-generated gameplay logic is first compiled as a WASM module with a restricted capability set and run in headless gates; promotion to native Rust is a separate reviewed change. The host records `ChangeProvenance` IDs on trial modules.
-19. **Mod loader**: loads `ModPackage` contents (WASM modules, graph programs, assets, manifest), resolves dependencies and load order, verifies signatures, applies capability prompts.
+19. **Mod loader**: reads `.mmod` packages through io-streaming's read-only mod mount (WASM modules, graph programs, assets, manifest), resolves dependencies and load order, verifies signatures, applies capability prompts, and hands the mount the asset overrides the manifest declares.
 20. **Diagnostics**: per-module CPU time, fuel used, memory, traps, host-call counts; budget monitors per module; spans `mer.script.<module>.<system>`.
 21. **Agent surface**: list modules, load/unload, hot reload, compile/run graphs, inspect capabilities, debug, run trial modules (see Agent surface).
 
@@ -241,7 +243,7 @@ its `ChangeProvenance`. The runtime never depends on L6 types.
 
 ## Public API sketch
 
-Signatures only. Canonical names from the brief: `ScriptHost`, `HotReload`, `WasmModule`,
+Signatures only. Canonical names: `ScriptHost`, `HotReload`, `WasmModule`,
 `HostCapability`, `ScriptApi`, `GraphProgram`.
 
 ```rust
@@ -364,7 +366,7 @@ pub struct CapabilityGrant { pub granted: CapabilitySet, pub granted_by: GrantSo
 
 // ---------- Generated API ----------
 /// Marks items as part of the ScriptApi; drives bindgen. The attribute is defined in
-/// `mer_reflect_derive` as reflection metadata, so crates below or beside scripting (gameplay,
+/// `mer_reflect_macros` as reflection metadata, so crates below or beside scripting (gameplay,
 /// UI, narrative) can annotate items without depending on `mer_script`.
 /// #[script_api(stability = "stable", since = "1.2")]
 /// pub fn apply_effect(target: Entity, effect: AssetRef<GameplayEffect>) -> Option<ActiveEffectHandle>;
@@ -407,9 +409,6 @@ impl GraphCompiler {
 #[derive(Clone, Debug, Reflect)]
 pub struct GraphDiagnostic { pub node: NodeId, pub pin: Option<PinId>, pub severity: Severity, pub message: String }
 
-/// Implements graph-tools' `GraphModel` trait for script graphs.
-pub struct ScriptGraphModel { /* ... */ }
-
 // ---------- Debugging ----------
 pub trait ScriptDebugger {
     fn set_breakpoint(&mut self, at: DebugLoc) -> BreakpointId;   // NodeId for graphs, wasm offset/line for WASM
@@ -442,7 +441,7 @@ pub enum ScriptError {
 
 ## Data formats and schemas
 
-- **`ModManifest` (`manifest.ron`)**: `{id, name, version, api: "meridian:game@MAJOR.MINOR", kind: Wasm|Graph, capabilities: [..], deterministic: bool, side: Client|Server|Both, depends: [{id, version_req}], load_after: [..]}`. Validated against a JSON Schema exported by `mer_reflect`.
+- **`ModManifest` (`manifest.ron`)**: `{id, name, version, api: "meridian:game@MAJOR.MINOR", kind: Wasm|Graph, capabilities: [..], deterministic: bool, side: Client|Server|Both, depends: [{id, version_req}], load_after: [..], overrides: [asset path prefix]}`. `overrides` lists the base assets the mod may replace; the mod mount refuses any other. Validated against a JSON Schema exported by `mer_reflect`.
 - **WIT package `meridian:game@MAJOR.MINOR`**: generated from `ScriptApi`; one interface per capability group (`ecs-read`, `ecs-write`, `spawn`, `events`, `ui`, `audio`, `net`, `storage`, `log`) so linking only the granted interfaces enforces capabilities. Checked into the repo as a generated artefact for diffing.
 - **Graph asset (`.mgraph`)**: `{nodes: [{id, kind: ApiItemRef|Core, pos, pin_defaults}], edges: [{from: (node, pin), to: (node, pin)}], variables, api_version}` in RON; cooked to `GraphProgram` binary (`mer_reflect` fast binary) by an [asset-pipeline](../assets/asset-pipeline.md) `Processor`.
 - **AOT artefact (`.mwasm-<platform>`)**: header `{magic "MWAOT", runtime_version, wasm_hash: ContentHash, platform, signature}` + native code; produced by the cook farm; signature checked at load.
@@ -462,24 +461,28 @@ pub enum ScriptError {
 | [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor`, spans | Per-module CPU/fuel/memory/trap metrics |
 | [asset-database](../assets/asset-database.md) | `AssetId`, `AssetRef<T>`, `Provenance` | Graph and mod asset types |
 | [asset-pipeline](../assets/asset-pipeline.md) | `Processor` registration, `AssetChanged` | Graph → `GraphProgram` processor; WASM AOT processor per platform |
+| [io-streaming](../assets/io-streaming.md) | The read-only mod mount in the `Vfs` mount stack | The manifest's `overrides`, which the mount enforces |
 | [gameplay-framework](gameplay-framework.md) | `#[script_api]`-annotated functions, components, events | — (gameplay does not depend on scripting) |
-| [ui-runtime](ui-runtime.md), [narrative-cinematics](narrative-cinematics.md) | `#[script_api]`-annotated items found in the type registry at startup (no crate edge) | — |
-| [graph-tools](../editor/graph-tools.md) | `GraphModel` trait, `NodeDesc`, `PinType` | `ScriptGraphModel`, node descriptors, diagnostics with node IDs, live debug data |
-| [editor-shell](../editor/editor-shell.md) | `Panel` trait | Script module panel, hot-reload status, debugger panel (implemented in editor crates) |
+| [input](input.md), [ui-runtime](ui-runtime.md), [narrative-cinematics](narrative-cinematics.md) | `#[script_api]`-annotated items found in the type registry at startup (no crate edge) | — |
+| [graph-tools](../editor/graph-tools.md) | — (graph-tools depends on this crate; its adapter lives in L6) | `ScriptGraph` and `GraphProgram` data, node descriptors, diagnostics with node IDs, live debug data |
+| [editor-shell](../editor/editor-shell.md) | — (no crate edge upward) | `HotReload` and `ScriptHost` state for the script module panel, hot-reload status and debugger panel (implemented in editor crates) |
 | [build-system](../build-ops/build-system.md) | `xtask hot-build`, `xtask codegen` | Bindgen step; hot-reload lints (`xtask check-hot-reload`) |
-| [packaging-deployment](../build-ops/packaging-deployment.md) | `ModPackage` contents, signatures | Mod loader; AOT artefacts per platform |
-| [verification](../ai-tooling/verification.md) | `TestSuite`, `Gate` | Trial-module run reports (traps, capability use, budgets) |
+| [packaging-deployment](../build-ops/packaging-deployment.md) | `ModPackage` contents read as `.mmod` files, and their signatures (no crate edge upward) | `ModManifest` schema and `AotTarget` for the packer; mod loader; AOT artefacts per platform |
+| [verification](../ai-tooling/verification.md) | — (verification runs trial modules through the agent surface; no crate edge upward) | Trial-module run reports (traps, capability use, budgets) |
 | [agent-orchestration](../ai-tooling/agent-orchestration.md) | — | Trial pipeline hooks; promotion reports |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `script.*` commands; `ScriptApi` schema as agent-readable catalogue |
-| [anti-cheat](../networking/anti-cheat.md) | — | Loaded-module list and `ContentHash`es, published through the agent surface and replication handshake data; a direct crate edge is not in the brief (see Risks) |
+| [anti-cheat](../networking/anti-cheat.md) | — | Loaded-module list and `ContentHash`es, carried in the replication connect handshake; no crate edge (AC-D7) |
+| [online-services](../networking/online-services.md) | — | `ModManifest` identity, version, hash and capabilities for the UGC catalogue, as data through packaging (no crate edge) |
 
 **Interface requests**
 
 - [reflection](../core/reflection.md): stable `type_path` and `schema_hash` per registered type, and registry support for unregistering/re-registering types at runtime (hot reload).
-- [reflection](../core/reflection.md): host the `#[script_api(stability, since)]` attribute (in `mer_reflect_derive`) and reflect free functions as well as types, so any crate can expose items to scripts without a dependency on `mer_script`; bindgen reads the registry.
+- [reflection](../core/reflection.md): host the `#[script_api(stability, since)]` attribute (in `mer_reflect_macros`) and reflect free functions as well as types, so any crate can expose items to scripts without a dependency on `mer_script`; bindgen reads the registry.
 - [platform](../core/platform.md): `DynLib::unload` must be supported on desktop development platforms, and a file-watch primitive with debounced change events.
 - [graph-tools](../editor/graph-tools.md): `GraphModel` must allow the model to supply diagnostics per node/pin and live debug values (breakpoint hit, watch values).
 - [packaging-deployment](../build-ops/packaging-deployment.md): `ModPackage` carries the manifest above and per-platform AOT artefacts; signing keys are platform-specific.
+- [replication](../networking/replication.md): answered. The connect handshake carries the loaded-module list `module_hashes [(name, ContentHash)]`; anti-cheat allow-lists client mods from it (AC-D7).
+- [io-streaming](../assets/io-streaming.md): a read-only mod mount in the mount stack that applies only the overrides a `ModManifest` declares.
 
 ## Performance budgets
 
@@ -526,23 +529,23 @@ compile them to WASM components.
 
 - **Build integration**: `xtask hot-build` (incremental dylib build with shared target dir and sccache), `xtask codegen` (bindgen → WIT, node descriptors, schemas), `xtask check-hot-reload` lint (no statics/thread-locals/`'static` borrows in gameplay dylibs), API compatibility check in CI.
 - **Project templates**: each `games/*` template splits into a static shell plus gameplay dylib crates, with `GamePlugin` implementations and hot reload wired.
-- **Guest SDK**: `meridian-mod-sdk` Rust crate (generated guest bindings, query-view helpers, test harness), a mod template, and docs; a second SDK example in one other component-model language to prove language neutrality.
+- **Guest SDK**: `mer_mod_sdk` Rust crate (generated guest bindings, query-view helpers, test harness), a mod template, and docs; a second SDK example in one other component-model language to prove language neutrality.
 - **Editor**: script module panel (loaded modules, status, budgets, capabilities), hot-reload status toasts with timings and migration warnings, graph debugger (breakpoints, watches, step), capability prompt UI for mods, API browser generated from `ScriptApi`.
 - **Platform work**: AOT pipeline per console target, signing keys, loader that maps signed artefacts; desktop JIT allowed.
 - **Security review**: threat model for the WASM boundary (capability escape, memory-view bugs, resource exhaustion), external audit before UGC launch (P7).
 - **Content**: example graphs (door, pickup, timed trap, quest step), example WASM mods (new game mode, HUD widget, NPC behaviour tweak).
 - **Docs**: rustdoc; `AGENT.md` with invariants; modder guide; "write gameplay with hot reload" guide.
 
-### Definition of done (v1 P1, v2 P3)
+### Definition of done (S at P1, v1 at P2, v2 at P5)
 
 - [ ] P1: `ScriptHost`, `GamePlugin`, full-swap hot reload with state preservation under 2 s on the P1 game; static linking in shipping builds.
-- [ ] P1: `#[script_api]` and bindgen produce schemas and docs for gameplay types; agent surface lists the API.
-- [ ] P3: WASM sandbox with capabilities, limits, deterministic mode and batched queries; one shipped sample mod runs on a dedicated server deterministically.
-- [ ] P3: visual scripts: type checker, interpreter in PIE, Rust back end used for one shipped feature of the P3 game.
-- [ ] P3: AI trial pipeline used for at least 10 agent-generated gameplay tasks, with promotion reports.
+- [ ] P2: `#[script_api]` and bindgen produce schemas and docs for gameplay types; agent surface lists the API.
+- [ ] P2: visual scripts: type checker, interpreter in PIE, Rust back end; the P2 tier gates and wind run on them.
+- [ ] P5: WASM sandbox with capabilities, limits, deterministic mode and batched queries; trial gameplay code runs in it.
+- [ ] P5: AI trial pipeline used for at least 10 agent-generated gameplay tasks, with promotion reports.
 - [ ] All hard-limit budgets met; WASM boundary fuzzed; Miri/loom coverage on guest-memory views.
 
-v3 (P7): function-level patching default, console AOT for mods, UGC at scale (thousands of mods,
+v3 (P7): WASM mods sandboxed on private servers, running deterministically; function-level patching default, console AOT for mods, UGC at scale (thousands of mods,
 load-order resolution, signed distribution), external security audit passed.
 
 ## Testing and acceptance criteria
@@ -615,8 +618,9 @@ load-order resolution, signed distribution), external security audit passed.
 
 ## Agent surface
 
-Registered under `script.`. Loading modules requires `script.load`; granting capabilities beyond
-the trial default requires `script.grant` (human-approved scope). All calls audited.
+Registered under `script.`. Loading, unloading and running modules or graphs needs `world.write`;
+`script.hot_reload` and `script.trial_run` also need `session.manage`. Granting capabilities
+beyond the trial default needs `admin`, which only humans and the orchestrator hold. All calls audited.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -639,8 +643,8 @@ Invariants exposed: the eight invariants from "Implementing with AI".
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P4 | `GamePlugin`, full-swap hot reload with reflection snapshots, `#[script_api]` with schemas/docs, `ScriptHost` for native modules | P3 needs sandboxed AI trial code and visual scripts for designers |
-| v2 | P5–P6 | WASM sandbox (capabilities, limits, deterministic), batched queries, visual scripts (interpreter + Rust/WASM back ends), debugger, mod loader, AI trial pipeline, function-level patching | UGC mods at scale for P7, console AOT needs, or interpreter speed limiting designers |
+| v1 | P2–P4 | `GamePlugin`, full-swap hot reload with reflection snapshots, `#[script_api]` with schemas/docs, `ScriptHost` for native modules, visual scripts (type checker, interpreter, Rust back end) | P5 needs sandboxed trial gameplay code and visual scripting for missions |
+| v2 | P5–P6 | WASM sandbox (capabilities, limits, deterministic), batched queries, the WASM back end for graphs, visual scripting for missions, debugger, mod loader, AI trial pipeline, function-level patching | P7 private-server mods, console AOT needs, or interpreter speed limiting designers |
 | v3 | P7 | Console AOT for mods, signed UGC distribution, thousands of mods with load-order resolution, graph JIT if needed, cross-architecture deterministic WASM, external security audit | — (10-year target) |
 
 10-year notes: agents will write most gameplay code. The trial-then-promote flow makes agent code
@@ -656,8 +660,8 @@ engine extensions as well, not only mods.
 - **WASM boundary vulnerabilities** (memory-view bugs). Mitigation: bounds checks on every view, fuzzing, human review, external audit before UGC.
 - **Visual-script performance cliffs** when designers build heavy logic in the interpreter. Mitigation: per-graph cost metrics in editor, automatic warning above 0.1 ms/tick, compiled back ends for shipping.
 - **API churn breaking mods.** Mitigation: stability levels, compat checker, host supports current and previous major `ScriptApi` versions.
-- **Proposed: narrative-cinematics → scripting edge.** Quest and dialogue graphs will want "run script node" actions. The brief does not list this L4 peer edge. Options: add the edge (narrative depends on scripting), or have game-level glue crates register script-backed narrative actions through a trait narrative owns. Current lean: trait in narrative, implemented by a small adapter in `mer_script` — which also needs an edge. Decision needed in integration pass.
-- **Proposed: anti-cheat → scripting edge** (or a data contract) so servers can allow-list client mods by `ContentHash`. Current workaround: module hashes travel in connection handshake data owned by replication.
+- **Narrative and scripting.** Settled by NAR-D5: narrative owns a `QuestHook` trait, and game-level glue that links both crates implements it with script-backed actions and registers it at startup. Neither crate depends on the other.
+- **Mod allow-listing depends on the replication handshake.** Anti-cheat reads module `ContentHash`es from its `module_hashes` field (AC-D7) with no crate edge, so a change to that field is a change to scripting, replication and anti-cheat together.
 - **Open question**: should ability tasks ([gameplay-framework](gameplay-framework.md)) share the `GraphProgram` runtime? Current lean: not in v2; revisit in v3 once `GraphState` snapshots are proven for rollback.
 
 ## Design decisions

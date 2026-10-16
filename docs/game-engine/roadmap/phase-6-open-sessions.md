@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -46,7 +46,7 @@ This is Aus Vegas with another person in it, and a night of that is a finished s
 
 **Out of scope**: persistent properties, server meshing, a second map, battle-royale rules (no drop, no loot table, no shrinking zone, no last player standing). Those rules are not in the wiki. Persistence is P7.
 
-**Who makes it**: Almost nothing new is drawn. The city, the birds and the weapons are the P5 library. Agents generate the session UI, the weekly Swing Sheet headlines, and any prop the Monday board needs that the city does not already have. A person approves every live headline before Monday. [Generative content](../modules/ai-tooling/generative-content.md) stays at v2 for those few new bits. [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) delivers the pager and the board. [Packaging and deployment](../modules/build-ops/packaging-deployment.md) ships the turnover. [Telemetry and live ops](../modules/build-ops/telemetry-liveops.md) is where a regression becomes a task. Agent orchestration runs the live-ops agents. A person still approves the patch.
+**Who makes it**: Almost nothing new is drawn. The city, the birds and the weapons are the P5 library. Agents generate the session UI, the weekly Swing Sheet headlines, and any prop the Monday board needs that the city does not already have. A person approves every live headline before Monday. The [asset database](../modules/assets/asset-database.md) checks those few new bits like any other agent-made asset. [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) delivers the pager and the board. [Packaging and deployment](../modules/build-ops/packaging-deployment.md) ships the turnover. [Telemetry and live ops](../modules/build-ops/telemetry-liveops.md) is where a regression becomes a task. Live-ops agents work tasks from the [agent orchestration](../modules/ai-tooling/agent-orchestration.md) board. A person still approves the patch.
 
 ## 3. Engine modules and maturity
 
@@ -72,7 +72,7 @@ Everything from P5 carries forward. New or hardened in P6:
 | [Anti-cheat](../modules/networking/anti-cheat.md) | v2 | Statistical detection, client integrity plugin, replay review, enforcement |
 | [Online services](../modules/networking/online-services.md) | v2 | Fleet autoscaling, session finding, parties, cross-play identity, proximity voice, entitlements |
 | [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | ↑ | The weekly Swing Sheet board and the Count Night pager, delivered live |
-| [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | ↑ | Live-ops agents: telemetry triage, bounty-board proposals, hotfix preparation (human-approved) |
+| [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | ↑ | Live-ops tasks for harness agents: telemetry triage, bounty-board proposals, hotfix preparation (human-approved) |
 | [Verification](../modules/ai-tooling/verification.md) | ↑ | 150-client bot soaks, server tick gates at 60/128 Hz, exploit-finding bots, cross-play tests |
 | [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | v2 | Live patches without downtime, the weekly board as content, multi-platform submission |
 | [Telemetry and live ops](../modules/build-ops/telemetry-liveops.md) | v2 | Real-time dashboards, remote config, regression auto-filing |

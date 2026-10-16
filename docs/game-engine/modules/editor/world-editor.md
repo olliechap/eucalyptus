@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 Extra High |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,8 +15,8 @@
 | Group | editor |
 | Layer | L6 Tooling |
 | Crate(s) | `mer_editor_world` (viewports, gizmos, outliner, tools), `mer_editor_world_tools` (terrain, foliage, spline and procgen tool panels; split for build times) |
-| Depends on | [editor-shell](editor-shell.md), [world-partition](../world/world-partition.md), [terrain-foliage](../world/terrain-foliage.md), [procedural-generation](../world/procedural-generation.md), [time-weather](../world/time-weather.md), [renderer](../rendering/renderer.md) and other rendering modules, [physics](../simulation/physics.md) (scene queries for placement), [asset-database](../assets/asset-database.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md) |
-| Used by | Level designers, artists and agents; [collaboration](collaboration.md) (presence in viewports and outliner); [engine-mcp](../ai-tooling/engine-mcp.md) (world editing tools) |
+| Depends on | [editor-shell](editor-shell.md), [world-partition](../world/world-partition.md), [terrain-foliage](../world/terrain-foliage.md), [procedural-generation](../world/procedural-generation.md), [time-weather](../world/time-weather.md), [renderer](../rendering/renderer.md) and other rendering modules, [physics](../simulation/physics.md) (scene queries for placement), [asset-database](../assets/asset-database.md), [ecs](../core/ecs.md) (`EntityGuid`), [reflection](../core/reflection.md), [collaboration](collaboration.md) (`Presence`, `LockRequest`) |
+| Used by | Level designers, artists and agents. The `world_editor.*` tools register with [engine-mcp](../ai-tooling/engine-mcp.md) through `AgentSurface` (no crate edge) |
 | Phase first needed | P2 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -369,8 +369,9 @@ pub enum WorldEditorError {
 }
 ```
 
-`EntityGuid` is the stable 128-bit identity of a placed entity in source files (independent of
-the runtime `Entity` handle); see Data formats.
+`EntityGuid(u64)` is the persistent identity of a placed entity, defined by [ecs](../core/ecs.md)
+and persisted by [world-partition](../world/world-partition.md) in cell source files. It is
+independent of the runtime `Entity` handle; see Data formats.
 
 ## Data formats and schemas
 
@@ -380,7 +381,7 @@ the runtime `Entity` handle); see Data formats.
   + override patches, components by type name). Level instances are one file each with the
   instance transform and override patches.
 - **World index** `World/<world>/index.mwi` (derived, regenerated if missing, not hand edited):
-  memory-mappable sorted table of `{guid u128, cell CellId, bounds Aabb(f64 centre + f32 extent),
+  memory-mappable sorted table of `{guid u64, cell CellId, bounds Aabb(f64 centre + f32 extent),
   type u32, layer u16, folder u32, name offset}` plus a string pool and token inverted index.
   Rebuild from cell folders takes ≤ 10 min for 50M entities on 16 cores.
 - **Terrain edits**: stored by [terrain-foliage](../world/terrain-foliage.md) per heightfield tile;
@@ -398,6 +399,7 @@ the runtime `Entity` handle); see Data formats.
 | Module | World editor consumes | World editor provides |
 |---|---|---|
 | [editor-shell](editor-shell.md) | `Panel`, `PanelCtx`, `EditorCommand`, `Transaction`, `Selection`, `InspectorWidget`, `PieSession` | Viewport panels, tool commands, prefab override base values for the inspector |
+| [ecs](../core/ecs.md) | `EntityGuid(u64)`, `entity_by_guid` | Picking, selection and actor files keyed by `EntityGuid` |
 | [world-partition](../world/world-partition.md) | `WorldPartition`, `CellId`, `CellState`, `DataLayer`, `HlodSet`, `LevelInstance`, `SpatialQuery`, `StreamingSource` | Editor streaming source (camera + region); cell save/invalidate requests; HLOD rebuild triggers |
 | [terrain-foliage](../world/terrain-foliage.md) | `Terrain`, `HeightfieldTile`, `TerrainLayer`, `FoliageType`, `ScatterRule`, `SplineRoad` | Brush strokes as tile-region edits; foliage instance edits; road spline edits |
 | [procedural-generation](../world/procedural-generation.md) | `ProcGraph`, `GenContext`, `GenOutput`, `CityLayout` | Region-run controls, ghost preview, bake to entities |
@@ -416,10 +418,9 @@ the runtime `Entity` handle); see Data formats.
 - [renderer](../rendering/renderer.md): expose the visibility buffer instance-ID channel for
   async readback of a pixel or rectangle (`View::request_id_readback(rect) -> ReadbackTicket`),
   and an HLOD instance-table lookup so HLOD pixels resolve to source entity GUIDs.
-- [world-partition](../world/world-partition.md): own a stable source-identity type
-  (`EntityGuid`, 128-bit) for placed entities and expose per-cell summaries
-  (`entity count, memory estimate, bounds`) used by `RegionLoader::estimate`. If world-partition
-  prefers, `EntityGuid` can be a typed alias over `AssetId`'s GUID representation.
+- [world-partition](../world/world-partition.md): expose per-cell summaries
+  (`entity count, memory estimate, bounds`) used by `RegionLoader::estimate`. The identity
+  request is settled: ecs defines `EntityGuid(u64)` and world-partition persists it.
 - [terrain-foliage](../world/terrain-foliage.md): a brush-edit API that takes a GPU brush stamp
   and returns a tile-region delta (for undo) without full-tile copies.
 
@@ -555,8 +556,9 @@ v3 (P7) adds: 50M-entity budgets met, budget heatmaps, collaborative presence at
 
 ## Agent surface
 
-Registered under `world_editor.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Mutating
-tools need `EditorWrite` and produce staged transactions when called from assistant runs.
+Registered under `world_editor.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Reads need
+`world.read`. Mutating tools need `editor.drive` and produce staged transactions when an agent
+calls them. `world_editor.capture` and `world_editor.procgen.preview` also need `capture`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|

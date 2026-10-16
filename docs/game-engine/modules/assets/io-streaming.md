@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Claude Opus 5.5 (high) |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -14,10 +14,10 @@
 |---|---|
 | Group | assets |
 | Layer | L1 Data |
-| Crate(s) | `mer_io` (scheduler, VFS, packages, residency), `mer_io_backends` (io_uring, IOCP/DirectStorage-class, macOS dispatch IO, console backends behind private features) |
+| Crate(s) | `mer_io` (scheduler, VFS, packages, residency, and the backend adapters over platform `PlatformFs` async submission; OS paths such as io_uring, IOCP, dispatch IO and console SDKs live in [platform](../core/platform.md)) |
 | Depends on | [memory](../core/memory.md), [platform](../core/platform.md), [runtime-kernel](../core/runtime-kernel.md), [math](../core/math.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md), [asset-database](asset-database.md) (IDs, runtime registry) |
-| Used by | [world-partition](../world/world-partition.md), [renderer](../rendering/renderer.md), [geometry](../rendering/geometry.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [terrain-foliage](../world/terrain-foliage.md), [asset-pipeline](asset-pipeline.md) (dev mounts), [packaging-deployment](../build-ops/packaging-deployment.md) (package format), every module that loads assets |
-| Phase first needed | P2 (v1: loose files + simple packages), v2 by P4 (streaming open world), v3 by P7 |
+| Used by | [world-partition](../world/world-partition.md), [renderer](../rendering/renderer.md) (also the screenshots write mount), [geometry](../rendering/geometry.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [terrain-foliage](../world/terrain-foliage.md), [asset-pipeline](asset-pipeline.md) (dev mounts), [packaging-deployment](../build-ops/packaging-deployment.md) (package format), [scripting](../gameplay/scripting.md) (mod mount, P7), every module that loads assets |
+| Phase first needed | P1 (stub: sync loads), P2 (v1: loose files + simple packages), v2 by P4 (streaming open world), v3 by P7 |
 | Status | Design |
 
 ## Implementation status
@@ -38,11 +38,11 @@ runs short.
 
 **In scope**
 
-- Async IO scheduler over platform-native backends: io_uring (Linux), IOCP and a DirectStorage-class path with GPU decompression (Windows), dispatch IO (macOS), console SDK backends (private features).
+- Async IO scheduler over platform `PlatformFs::submit_reads` / `poll_completions` (platform owns io_uring, IOCP, dispatch IO and console SDK paths; README §9 platform abstraction, PLAT-D8), plus GPU decompression through platform's optional `gpu_direct_io` capability on Windows, with the portable GDeflate compute path as the default.
 - Request model: `IoRequest` with `IoPriority`, `Deadline`, byte range or asset sub-resource, destination (CPU memory or GPU upload), cancellation and re-prioritisation.
 - Package/container format `.mpak` with random access, block compression, sub-resource tables, integrity hashes and locality-ordered layout.
 - Compression codecs: zstd (default, with dictionaries for small assets), LZ4 (fast path for latency-critical data), GDeflate (GPU-decompressible), and a pluggable slot for an Oodle-class commercial codec.
-- Virtual file system (`Vfs`): mount stack of loose dev files, cooked-on-demand dev data, shipped packages, DLC and patch overlays.
+- Virtual file system (`Vfs`): mount stack of loose dev files, cooked-on-demand dev data, shipped packages, DLC and patch overlays, and a read-only mod mount (P7); write mounts for screenshots and caches.
 - Residency manager (`ResidencyManager`): per-category memory budgets, reference-counted `StreamHandle<T>`, partial residency levels (mips, LODs, audio chunks), priority-scored eviction, response to `MemoryPressure`.
 - Prefetch: `PrefetchHint` intake from world-partition, camera prediction and gameplay (e.g. a mission about to start), converted into low-priority requests that are promoted as deadlines approach.
 - Decode stage: type-specific decoders registered by consumer modules, run on kernel jobs after bytes arrive.
@@ -56,12 +56,13 @@ runs short.
 - Asset identity and redirects: [asset-database](asset-database.md).
 - Producing packages for shipping and patches (content-defined chunking, manifests): [packaging-deployment](../build-ops/packaging-deployment.md) (it writes `.mpak` using `PackageFormat`).
 - Cooking: [asset-pipeline](asset-pipeline.md).
-- Save-game IO: [gameplay-framework](../gameplay/gameplay-framework.md) (uses `Vfs` write mounts but owns its format).
+- Save-game IO: [gameplay-framework](../gameplay/gameplay-framework.md) owns the format; writes go through platform `PlatformFs::write_atomic`, which owns save storage, console containers and cloud sync. `Vfs` has no save path.
+- OS IO calls (io_uring, IOCP, dispatch IO, console SDKs, DirectStorage-class queues): [platform](../core/platform.md).
 
 ## What to build
 
-1. **Backend trait and implementations** (`mer_io_backends`): `IoBackend` with batched submit/complete; io_uring with registered buffers and files, IOCP with unbuffered overlapped reads, DirectStorage-class queue with GPU decompression, dispatch IO, and a portable thread-pool fallback for tests.
-2. **IO threads**: one submission/completion thread per physical device (allowed thread exception per brief §4), pinned via `mer_platform` affinity, doing no decoding.
+1. **Backend adapters** (in `mer_io`): an internal `IoBackend` trait with batched submit/complete over platform's `PlatformFs::submit_reads` / `poll_completions` (which use io_uring with registered buffers, IOCP with unbuffered overlapped reads, dispatch IO, or a console SDK), the optional GPU-direct path over platform's `gpu_direct_io` handle, and a portable thread-pool fallback for tests. This crate makes no OS calls.
+2. **IO threads**: one submission/completion thread per physical device (allowed thread exception per README §8.2), created with platform `spawn_thread` and pinned via its affinity, doing no decoding.
 3. **Request queue and scheduler**: multi-level queue by `IoPriority`, earliest-deadline-first within a level, aging to prevent starvation, per-device queue-depth targets, adjacent-range coalescing, cancellation, and live re-prioritisation.
 4. **`StreamHandle<T>`**: typed, reference-counted handle with state (`Pending`, `Partial(level)`, `Resident`, `Failed`) readable without locks from any job; dropping the last handle makes data evictable.
 5. **Decode pipeline**: `AssetDecoder` trait registered per asset type; after bytes land, the decoder runs as a kernel job at `TaskPriority` mapped from the request's priority, producing the runtime representation in the destination allocator.
@@ -69,7 +70,7 @@ runs short.
 7. **GPU decompression path**: GDeflate blocks submitted through a `GpuUploadSink` trait (implemented by the RHI) so compressed bytes go straight from disk to a GPU staging buffer and are decompressed by a compute pass.
 8. **`.mpak` reader**: memory-mapped header and table of contents, block table, sub-resource lookup by `AssetId` + level, integrity check per block (xxh3 for speed) and per package (blake3 Merkle root, signed).
 9. **`PackageFormat` writer library**: the layout and writer API used by the pipeline (dev packages) and packaging (ship packages): locality ordering, alignment, block compression, dictionary training.
-10. **`Vfs` and mounts**: mount stack with priorities (patch > DLC > base > dev loose > cook-on-demand); resolution by `AssetId` (via `RuntimeRegistry`) or path; write mounts for saves, screenshots and caches.
+10. **`Vfs` and mounts**: mount stack with priorities (patch > DLC > mod > base > dev loose > cook-on-demand); resolution by `AssetId` (via `RuntimeRegistry`) or path. A read-only mod mount (P7 private servers) serves only the overrides its `ModManifest.overrides` lists: scripting's mod loader passes that allow-set as plain `AssetId` data, so `mer_io` does not depend on scripting, and any other lookup falls through. Write mounts for screenshots (renderer, photo mode) and caches. Saves do not use `Vfs`; they go through platform `write_atomic`.
 11. **`MountSource` trait**: lets other crates provide mounts (the pipeline's derived-data cache mount, network mount for consoles and remote devkits, in-memory mount for tests).
 12. **Residency manager**: per-category budgets mapped to `MemTag`s, priority scoring, LRU-K eviction within score bands, partial-level eviction (drop top mips before whole textures), pinning for gameplay-critical data, memory-pressure response.
 13. **Prefetch intake**: `PrefetchHint` queue with confidence and expected-need time; converts to `Prefetch` requests and promotes them to `Near`/`Visible` as time-to-need shrinks.
@@ -187,6 +188,7 @@ GDeflate or CPU zstd on 2–4 worker cores must sustain ≥ 1.5 GB/s decompresse
 priority  mount                               present in
   100     patch overlay (.mpak)                 shipping
    90     DLC / live content (.mpak)            shipping
+   70     mod packages (.mmod, read-only)       shipping, P7; only allowed overrides
    50     base packages (.mpak)                 shipping
    20     loose cooked files (DDC mount)        dev (MountSource from asset-pipeline)
    10     cook-on-demand (DDC miss → cook)      dev editor only
@@ -195,7 +197,12 @@ priority  mount                               present in
 
 Resolution walks mounts from high to low priority and returns the first hit, caching the
 result per `AssetId` in a lock-free map that is invalidated per mount change. Patch overlays
-therefore replace assets without rewriting base packages.
+therefore replace assets without rewriting base packages. A mod mount answers only for asset ids in
+the allow-set its loader passed, so a mod cannot override anything its capabilities do not grant.
+
+Write mounts (`screenshots/`, `cache/`) sit outside the read stack. They map to platform known
+directories and are never resolved for reads. Saves are not a mount: they go through platform
+`write_atomic`.
 
 ### Residency
 
@@ -296,7 +303,7 @@ pub enum IoSource {
     Asset { id: AssetId, level: u8 },
     /// Explicit range of an asset's payload (VT page, geometry page).
     AssetRange { id: AssetId, offset: u64, len: u32 },
-    /// Path in the Vfs (dev tools, config, saves).
+    /// Path in the Vfs (dev tools, config). Saves use platform write_atomic.
     Path { path: VfsPath, offset: u64, len: Option<u64> },
 }
 
@@ -378,7 +385,10 @@ impl Vfs {
     pub fn resolve_path(&self, path: &VfsPath) -> Option<ResolvedRange>;
     /// Drop cached resolutions for these assets (hot reload, patch applied).
     pub fn invalidate(&self, ids: &[AssetId]);
-    pub fn open_write(&self, path: &VfsPath) -> Result<VfsWriter, IoError>; // saves, caches
+    /// Write mounts only (screenshots, caches). Saves use platform PlatformFs::write_atomic.
+    pub fn open_write(&self, path: &VfsPath) -> Result<VfsWriter, IoError>;
+    /// Read-only mod mount; `allowed` is the mod's ModManifest.overrides set, resolved to AssetIds.
+    pub fn mount_mod(&self, mount: Box<dyn MountSource>, allowed: &[AssetId]) -> MountId;
 }
 
 /// Implemented by packages (built in), loose dev files (built in), the asset-pipeline DDC
@@ -510,7 +520,7 @@ fn update_texture_levels(
 
 | Module | IO consumes | IO provides |
 |---|---|---|
-| [platform](../core/platform.md) | `PlatformFs` (open, direct IO flags, file handles), thread/affinity primitives | — |
+| [platform](../core/platform.md) | `PlatformFs` (open, direct IO flags, file handles, `submit_reads`, `poll_completions`, `known_dir`), `gpu_direct_io` cap, `spawn_thread` and affinity | — |
 | [runtime-kernel](../core/runtime-kernel.md) | `JobSystem`, `TaskPriority`, `JobHandle` | — |
 | [memory](../core/memory.md) | `MemTag`, `MemoryBudget`, `MemoryPressure` events, `Pool<T>` for request slots | Residency usage in `BudgetReport` |
 | [asset-database](asset-database.md) | `AssetId`, `ContentHash`, `RuntimeRegistry` (redirects, types, package hints), `AssetType` | — |
@@ -518,21 +528,25 @@ fn update_texture_levels(
 | [diagnostics](../core/diagnostics.md) | `tracing`, `Metrics`, `BudgetMonitor` | `mer.io.*` spans; deadline-miss and hitch attribution |
 | [asset-pipeline](asset-pipeline.md) | `MountSource` implementation (DDC mount, cook-on-demand) | `PackageFormat` writer for dev packages; `Vfs::invalidate` for hot reload |
 | [world-partition](../world/world-partition.md) | — | `Io::load`, `PrefetchHint`, `StreamHandle<T>`, `ResidencyManager::set_sources`, cell manifests |
-| [renderer](../rendering/renderer.md), [geometry](../rendering/geometry.md) | Coverage feedback (`report_coverage`) | `IoRequest` with `AssetRange` for VT and geometry pages, `IoDestination::Gpu` |
+| [renderer](../rendering/renderer.md), [geometry](../rendering/geometry.md) | Coverage feedback (`report_coverage`) | `IoRequest` with `AssetRange` for VT and geometry pages, `IoDestination::Gpu`; the screenshots write mount (renderer) |
 | [rhi](../rendering/rhi.md) | `GpuUploadSink` implementation | GDeflate blocks and staging requests |
 | [audio-engine](../audio/audio-engine.md) | — | Chunked streaming of music/dialogue (`Audio` category); audio thread reads through lock-free handles only |
 | [animation](../simulation/animation.md), [physics](../simulation/physics.md) (collision data) | `AssetDecoder` impls | Typed loads |
 | [packaging-deployment](../build-ops/packaging-deployment.md) | — | `PackageFormat` writer, signing, mount priorities for patches and DLC |
-| [gameplay-framework](../gameplay/gameplay-framework.md) | — | `Vfs::open_write` for saves |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | — | Nothing for saves: they go through platform `write_atomic` |
+| [scripting](../gameplay/scripting.md) | Mod override allow-set (plain `AssetId`s) from its mod loader | `Vfs::mount_mod` for `.mmod` packages (P7) |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — | Streaming stats and hitch heatmaps |
 | [engine-mcp](../ai-tooling/engine-mcp.md), [verification](../ai-tooling/verification.md) | `AgentSurface` | `io.*` commands, IO traces, device simulator |
 
 **Interface requests**
 
-- **Brief §8 peer edge**: [asset-pipeline](asset-pipeline.md) needs a dependency on `mer_io`
-  (both L1) to implement `MountSource` for its derived-data cache and to write dev `.mpak`
-  packages. The edge is one-directional (pipeline → io); `mer_io` never depends on the pipeline.
-  Not listed in §8; flagged for the integration pass.
+- **Peer edge (README §7.1)**: [asset-pipeline](asset-pipeline.md) depends on `mer_io` (both L1)
+  to implement `MountSource` for its derived-data cache and to write dev `.mpak` packages. The
+  edge is one-directional (pipeline → io); `mer_io` never depends on the pipeline. Both specs list
+  it, so it is accepted.
+- **platform**: OS async reads live in `mer_io` over `PlatformFs` (PLAT-D8); there is no separate backends crate. Platform
+  provides `submit_reads`, `poll_completions`, direct-IO flags, the `gpu_direct_io` handle and a
+  `Screenshots` known directory.
 - **rhi**: implement `GpuUploadSink` (defined here so L1 does not depend on L2). Needs a copy
   queue, a staging ring and a GDeflate compute decompressor.
 - **memory**: add `MemTag::Io` (in-flight buffers) and per-`StreamCategory` sub-tags; deliver
@@ -576,10 +590,9 @@ Verify current versions and licences at implementation time.
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `io-uring` (MIT/Apache-2.0) | latest stable 0.x | 1 | Linux backend: SQ/CQ rings, registered buffers and files, linked ops | Low-level; no scheduler; kernel-version feature differences | Wrap in `IoBackend`; we own batching, registered-buffer pools and feature detection. Why: our scheduler, not a generic runtime, must decide ordering |
-| `tokio` / `glommio` | latest stable | Reference only | Design reference for async runtimes and thread-per-core IO | General-purpose executors conflict with kernel jobs and priorities | Not used at runtime; IO threads are ours (brief §4 exception). Why: one scheduler for priorities and deadlines |
-| `windows` crate (MIT/Apache-2.0) | latest stable | 0 | IOCP, unbuffered overlapped reads, DirectStorage-class COM bindings | Thin bindings only | Keep; our backend logic sits on top |
-| DirectStorage SDK (Microsoft, proprietary redistributable) | latest | 0 (Windows only, flag licence) | GPU decompression and batched NVMe reads on Windows | Windows-only; licence needs human approval; vendor-controlled | Behind `mer_io_backends` feature; own GDeflate compute path (via RHI) as the portable fallback. Why: same `.mpak` must run everywhere |
+| `io-uring` (MIT/Apache-2.0) | latest stable 0.x | Not a dependency here | Linux submission, wrapped once in platform's Linux backend (README §7.2: one wrapper per crate) | Low-level; no scheduler; kernel-version feature differences | We own batching and ordering above `submit_reads`. Why: our scheduler, not a generic runtime, must decide ordering |
+| `tokio` / `glommio` | latest stable | Reference only | Design reference for async runtimes and thread-per-core IO | General-purpose executors conflict with kernel jobs and priorities | Not used at runtime; IO threads are ours (README §8.2 exception). Why: one scheduler for priorities and deadlines |
+| DirectStorage SDK (Microsoft, proprietary redistributable) | latest | 0 (Windows only, flag licence) | GPU decompression and batched NVMe reads on Windows | Windows-only; licence needs human approval; vendor-controlled | Wrapped in platform's Windows backend behind a feature (`gpu_direct_io`); own GDeflate compute path (via RHI) as the portable fallback. Why: same `.mpak` must run everywhere |
 | GDeflate reference codec (open source in the DirectStorage repo, permissive; verify) | latest | 1 | CPU encoder for the cook and CPU fallback decoder | Encoder speed; reference quality | Port encoder hot loops to SIMD Rust in v2; GPU decoder shader lives with the RHI. Why: cook time and portability |
 | `zstd` crate over libzstd (BSD-3-Clause option of the BSD/GPL dual licence; confirm in `deny.toml`) | latest stable | 0 → 1 | Default CPU codec, dictionary training | FFI; one context per thread required | Pool decoder contexts per worker; in v2 evaluate a pure-Rust decoder for Miri-testable paths. Why: per-block parallel decode with zero allocation |
 | `lz4_flex` (MIT) | latest stable | 0 | Low-latency codec for small and critical data | Lower ratio | Keep |
@@ -594,8 +607,8 @@ scale; the scheduler, residency manager and `.mpak` are in-house from v1.
 
 ## Everything needed to be fully operational
 
-- **Backends** for Linux, Windows and macOS in v1; console backends with platform SDKs behind
-  private features (NDA repos) by P6.
+- **Platform async submission** (`submit_reads`) on Linux, Windows and macOS in v1; console paths
+  in platform's private backend crates (NDA repos) by P6.
 - **Decoders** registered by consumers: textures (renderer), geometry pages (geometry), audio
   chunks (audio-engine), animation clips (animation), collision (physics), cell data (world-partition).
 - **RHI work**: `GpuUploadSink` implementation with a dedicated copy queue and GDeflate compute shader.
@@ -614,11 +627,11 @@ scale; the scheduler, residency manager and `.mpak` are in-house from v1.
 
 ### Definition of done (v1, P2; v2, P4)
 
-- [ ] v1: all "What to build" items 1–12, 14, 16, 19 exist behind this API (Linux, Windows, macOS backends; CPU codecs; loose and `.mpak` mounts; residency with budgets).
-- [ ] v1: P2 platformer loads entirely through `mer_io` with zero main-thread blocking outside `LoadingScope`.
+- [ ] v1: all "What to build" items 1–12, 14, 16, 19 exist behind this API (over platform's Linux, Windows, macOS submission; CPU codecs; loose and `.mpak` mounts; residency with budgets).
+- [ ] v1: P2 *Sky Pool Drop* loads entirely through `mer_io` with zero main-thread blocking outside `LoadingScope`.
 - [ ] v1: fuzzing of `.mpak` reader clean; Miri/loom clean on rings and handle epochs.
 - [ ] v2: GPU decompression path, prefetch intake, bandwidth governor, IO recorder/replayer and device simulator (items 7, 13, 15, 17, 18, 20).
-- [ ] v2: P4 driving sandbox passes the 300 km/h 1-hour soak with zero `Visible` deadline misses.
+- [ ] v2: the P4 Zone frame passes the 300 km/h 1-hour soak with zero `Visible` deadline misses.
 - [ ] All hard-limit budgets met; targets tracked.
 - [ ] Agent surface registered with contract tests.
 
@@ -653,7 +666,7 @@ layouts from recorded traces.
 6. **VFS and mounts** (loose, package, in-memory). Gate: mount-order unit tests, resolve bench.
 7. **CPU codecs and decode pipeline** (`AssetDecoder`, parallel block decode). Gate: throughput benches.
 8. **Residency manager**: budgets, scoring, eviction, levels, pressure. Gate: residency property tests, pressure stress test.
-9. **Native backends**: io_uring, IOCP, dispatch IO (one agent per backend). Gate: backend parity test, throughput bench on reference hardware.
+9. **Native backend adapters** over platform `submit_reads` (io_uring, IOCP and dispatch IO are platform's task 8). Gate: backend parity test, throughput bench on reference hardware.
 10. **GPU path** with the RHI team's `GpuUploadSink`. Gate: GPU decompress bench, parity with CPU decode.
 11. **Prefetch intake and bandwidth governor**. Gate: drive/fly soak on simulator, then on hardware.
 12. **IO recorder/replayer, telemetry, overlay data, agent surface**. Gate: contract tests; replay determinism (same trace → same schedule on simulator).
@@ -692,8 +705,9 @@ layouts from recorded traces.
 ## Agent surface
 
 Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `io.` namespace.
-Mutating or simulation commands need the `io.debug` scope and are audit-logged; none are
-available in shipping builds.
+Reads need `world.read`. `io.load`, `io.hint`, `io.set_budget` and `io.pressure` need
+`world.write`; `io.device_profile` and `io.trace_replay` need `session.manage`; trace start and
+stop need `capture`. Mutating commands are audit-logged; none are available in shipping builds.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -716,9 +730,9 @@ Invariants exposed to agents (`io.invariants`): the eight invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P3 | Fallback + io_uring + IOCP + dispatch backends, scheduler, `.mpak` v1, CPU codecs, residency with budgets, loose/DDC/package mounts | P4 open world: any `Visible` miss in drive soak, or CPU decode > 15% of a core at 300 km/h |
+| v1 | P2–P3 | Fallback plus adapters over platform io_uring, IOCP and dispatch submission, scheduler, `.mpak` v1, CPU codecs, residency with budgets, loose/DDC/package mounts | P4 open world: any `Visible` miss in drive soak, or CPU decode > 15% of a core at 300 km/h |
 | v2 | P4–P5 | GPU decompression, prefetch + governor, IO traces and offline layout tuning, in-house rings, Eytzinger TOC, coverage feedback from renderer | P6/P7: fast-travel budget missed, console backends needed, 500 km/h flight soak fails |
-| v3 | P6–P7 | Console backends, learned prefetch (model trained on recorded traces predicting next-needed manifests), per-title layout optimisation in the cook, networked streaming for cloud/edge clients | — (10-year target) |
+| v3 | P6–P7 | Console paths through platform, trace-driven prefetch tables (built offline from recorded traces; no model at runtime), read-only mod mount, per-title layout optimisation in the cook, networked streaming for cloud/edge clients | — (10-year target) |
 
 10-year notes: storage will be faster, but worlds and asset density will grow faster still, and
 latency under contention will remain the hard part. Keep the request model (priority, deadline,

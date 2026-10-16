@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Claude Opus 5.5 (high) |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -14,10 +14,10 @@
 |---|---|
 | Group | assets |
 | Layer | L1 Data |
-| Crate(s) | `mer_asset_pipeline` (cook graph, scheduling, hot reload, plugin registry), `mer_asset_import` (built-in importers), `mer_ddc` (derived-data cache: local CAS + remote client); cook-farm worker binary in `apps/` |
-| Depends on | [memory](../core/memory.md), [math](../core/math.md), [reflection](../core/reflection.md), [platform](../core/platform.md), [runtime-kernel](../core/runtime-kernel.md), [diagnostics](../core/diagnostics.md), [ecs](../core/ecs.md) (entity templates only), [asset-database](asset-database.md); requested peer edge to [io-streaming](io-streaming.md) (see Integration points) |
-| Used by | Processor plugins from [geometry](../rendering/geometry.md), [materials-shaders](../rendering/materials-shaders.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [destruction](../simulation/destruction.md), [terrain-foliage](../world/terrain-foliage.md), [world-partition](../world/world-partition.md); [editor-shell](../editor/editor-shell.md), [generative-content](../ai-tooling/generative-content.md), [build-system](../build-ops/build-system.md), [packaging-deployment](../build-ops/packaging-deployment.md) |
-| Phase first needed | P2 (v1), v2 by P4, v3 by P7 |
+| Crate(s) | `mer_asset_pipeline` (cook graph, scheduling, hot reload, plugin registry), `mer_asset_import` (built-in importers), `mer_ddc` (derived-data cache: local CAS + remote client); cook-farm worker binary (planned) in `mer_asset_pipeline` |
+| Depends on | [memory](../core/memory.md), [math](../core/math.md), [reflection](../core/reflection.md), [platform](../core/platform.md), [runtime-kernel](../core/runtime-kernel.md), [diagnostics](../core/diagnostics.md), [ecs](../core/ecs.md) (entity templates only), [asset-database](asset-database.md), [io-streaming](io-streaming.md) (peer L1 edge; both specs list it, see Integration points) |
+| Used by | Processor plugins from [geometry](../rendering/geometry.md), [materials-shaders](../rendering/materials-shaders.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [destruction](../simulation/destruction.md), [terrain-foliage](../world/terrain-foliage.md), [world-partition](../world/world-partition.md); [editor-shell](../editor/editor-shell.md), [engine-mcp](../ai-tooling/engine-mcp.md) (`pipeline.import`, how a harness hands in files it made), [build-system](../build-ops/build-system.md), [packaging-deployment](../build-ops/packaging-deployment.md) |
+| Phase first needed | P1 (stub: loose files), P2 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
@@ -55,6 +55,7 @@ Two properties matter more than any individual importer:
 - Hot reload: watch sources, re-import, re-cook, publish `AssetChanged` so running editors and games swap data.
 - Processor plugin API so higher-layer modules register their own processors without the pipeline depending on them.
 - Cook reports: what was cooked, cache hit rates, slowest steps, budget violations per asset.
+- Import of harness-made files with `Origin::Generated` provenance, and their post-processing to engine limits (decimate to the triangle cap, resize textures, loudness-normalise, UV and LOD-ready source checks, skeleton retarget) against asset-database budget profiles.
 
 **Out of scope (owned elsewhere)**
 
@@ -63,7 +64,7 @@ Two properties matter more than any individual importer:
 - Final shipping packages, patches, chunking and DLC: [packaging-deployment](../build-ops/packaging-deployment.md) (it consumes `CookedArtifact`s).
 - CI orchestration and build profiles: [build-system](../build-ops/build-system.md) (it invokes cooks).
 - Algorithms inside domain processors (meshlet clustering, shader compilation, ACL-class compression): the owning modules ([geometry](../rendering/geometry.md), [materials-shaders](../rendering/materials-shaders.md), [animation](../simulation/animation.md)); the pipeline hosts and schedules them.
-- AI content generation: [generative-content](../ai-tooling/generative-content.md) (it hands generated sources to the pipeline like any import).
+- Running models to make content: no engine crate does this (README D13). A harness makes the files outside the engine and imports them here (item 21). Review is a task on the [agent-orchestration](../ai-tooling/agent-orchestration.md) task board.
 - Procedural world baking logic: [procedural-generation](../world/procedural-generation.md) (registers as processors).
 
 ## What to build
@@ -83,11 +84,12 @@ Two properties matter more than any individual importer:
 13. **Hot reload service**: source watcher (through `PlatformFs` watch) → debounce (100 ms) → re-import → re-cook affected artifacts at interactive priority → write to DDC → `Vfs::invalidate` → `AssetChanged` event → consumers reload.
 14. **Cook-on-demand mount**: implements `MountSource` from [io-streaming](io-streaming.md) so the editor and dev builds read cooked data straight from the DDC and cook missing artifacts on first request.
 15. **Dev package writer**: optional `.mpak` dev packages per cell for fast dev-build boot, using `PackageFormat` from io-streaming.
-16. **Conformance and budget checks**: per-asset-class budgets (triangle count, texture size, audio length, bone count) evaluated after processing; violations become `ValidationResult`s on the record.
+16. **Budget checks**: after processing, the pipeline extracts the metrics (triangle count, texture size, audio length, bone count) and runs [asset-database](asset-database.md)'s `budget.profile` rule; violations become `ValidationResult`s on the record. The pipeline defines no budget check of its own.
 17. **Cook reports**: per-run JSON and HTML report (cache hit rate, step timings, top-N slowest assets, budget violations, determinism mismatches) for humans, CI and agents.
 18. **Editor integration**: import dialog with settings inspector, drag-and-drop import, re-import, cook status panel, per-asset "why did this re-cook" explanation (key diff).
 19. **Agent surface**: import, cook, explain cache key diffs, query cook status and reports (see Agent surface).
 20. **Fixture corpus**: curated source assets for every importer (valid, edge-case and malformed), plus synthetic large-world corpora for farm benchmarks.
+21. **Harness-made file import**: `pipeline.import` with a `provenance` of `Origin::Generated` (the harness reports model, version, prompt hash and task). `OnImport` rules run first (provenance, consent for voice and likeness, budget profile). On a budget-profile failure the pipeline runs one post-processing pass (decimate to the triangle cap, resize textures, EBU R128 loudness-normalise, UV and LOD-ready checks, retarget onto a named skeleton), records it as a second provenance entry, and re-checks. A second failure leaves error findings; the review task on the task board stays open until a person marks it done. Files go through the same crash-isolated importers as any untrusted file.
 
 ## How it works
 
@@ -498,19 +500,19 @@ impl Processor for MeshletProcessor {
 | [geometry](../rendering/geometry.md), [materials-shaders](../rendering/materials-shaders.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [destruction](../simulation/destruction.md), [world-partition](../world/world-partition.md), [terrain-foliage](../world/terrain-foliage.md), [procedural-generation](../world/procedural-generation.md) | `Processor` implementations (e.g. `MeshletProcessor`) registered via `EnginePlugin` | IR types, `CookCtx`, scheduling, caching, `AssetChanged` for their runtime reload |
 | [renderer](../rendering/renderer.md), [physics](../simulation/physics.md), all runtime consumers | — | `AssetChanged` event for hot reload |
 | [editor-shell](../editor/editor-shell.md) | — | Import dialogs data, cook status, key explanations |
-| [generative-content](../ai-tooling/generative-content.md) | — | Import path for generated sources; conformance (budget) checks |
 | [build-system](../build-ops/build-system.md) | — | `xtask cook` entry point, cook reports as CI artifacts |
 | [packaging-deployment](../build-ops/packaging-deployment.md) | — | `CookedArtifact`s and manifests for ship packaging |
 | [verification](../ai-tooling/verification.md) | — | Determinism double-cook results, golden cooked artifacts |
-| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `pipeline.*` commands |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `pipeline.*` commands; `pipeline.import` for harness-made files (item 21) |
+| [agent-orchestration](../ai-tooling/agent-orchestration.md) | — | Import and cook reports that a review task links to; no crate edge |
 
 **Interface requests**
 
-- **Brief §8 dependency list**: add the peer edge `asset-pipeline → io-streaming` (L1 → L1,
-  one-directional). Needed for `MountSource` (DDC mount), `PackageFormat` (dev packages) and
-  `Vfs::invalidate` (hot reload). Mirrors the request in [io-streaming](io-streaming.md).
-- **Brief §8 dependency list**: the pipeline uses `mer_ecs` only to publish `AssetChanged` and
-  compile entity templates; this is within "core/*" but worth noting for the dependency map.
+- **Peer edge `asset-pipeline → io-streaming`** (L1 → L1, one-directional; README §7.1): needed
+  for `MountSource` (DDC mount), `PackageFormat` (dev packages) and `Vfs::invalidate` (hot reload).
+  Both specs list it, so it is accepted; `PEERS` records it once code uses it.
+- **`mer_ecs` use**: the pipeline uses `mer_ecs` only to publish `AssetChanged` and compile
+  entity templates; this is a downward edge to L0, noted for the dependency map.
 - **asset-database**: needs `CookTargetKey` (defined there) and batched `set_cooked` for farm
   results (thousands per second).
 - **memory**: add `MemTag::AssetPipeline`.
@@ -595,8 +597,8 @@ an `Importer` or `Processor` implementation, so replacing one never touches the 
 
 ### Definition of done (v1, P2)
 
-- [ ] Items 1–9, 12–14, 16–20 of "What to build" exist behind this API (farm, double-cook harness and dev packages may follow in v2).
-- [ ] The full P2 platformer cooks for PC client, PC server and editor targets from a clean checkout with one command.
+- [ ] Items 1–9, 12–14, 16–21 of "What to build" exist behind this API (farm, double-cook harness and dev packages may follow in v2).
+- [ ] The full P2 *Sky Pool Drop* content cooks for PC client, PC server and editor targets from a clean checkout with one command.
 - [ ] Re-running the cook with no changes executes zero steps (100% cache hits).
 - [ ] Hot reload meets the README budgets for textures, materials and meshes in the editor.
 - [ ] Two machines cooking the same revision produce identical artifact hashes.
@@ -679,8 +681,8 @@ only the `Processor` trait, the IR types and the determinism rules from this doc
 ## Agent surface
 
 Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `pipeline.` namespace.
-Commands that cook or import need the `assets.write` scope; farm commands need `pipeline.farm`.
-All are audit-logged.
+Reads need `asset.read`. Commands that cook or import need `asset.write`; commands that run on the
+cook farm need `admin`. All are audit-logged.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -706,7 +708,7 @@ determinism rules table as structured data.
 |---|---|---|---|
 | v1 | P2–P3 | Local cooking, local DDC, built-in importers/processors, hot reload, DDC mount, database integration, reports, agent surface | P4 world cook > 2 h locally, or team > 20 machines (shared cache needed) |
 | v2 | P4–P5 | Shared DDC (REAPI), cook farm, double-cook harness, GPU processors, dev `.mpak`, RDO texture encoding, streaming glTF import | Flagship warm cook > 1 h, DDC > 50 TB, or regional teams see remote latency > budget |
-| v3 | P6–P7 | In-house cache service (release pinning, regional replication, tiered storage), ML processors (learned texture compression, neural LOD) with per-GPU-class determinism, predictive pre-cook (cook what agents are about to need from task plans), cook-graph-aware CI sharding | — (10-year target) |
+| v3 | P6–P7 | In-house cache service (release pinning, regional replication, tiered storage), predictive pre-cook (cook what agents are about to need from task plans), cook-graph-aware CI sharding | — (10-year target) |
 
 10-year notes: agents will import and regenerate content in bulk, so the pipeline must treat
 "10,000 assets changed in the last minute" as normal. Content addressing and determinism are
@@ -725,12 +727,12 @@ what make that cheap: unchanged outputs are free, and every output is reproducib
   processor crate either bumps `version()` or leaves goldens unchanged.
 - **DDC size growth** across many targets and tiers. Mitigation: per-target retention policies,
   shared blobs across actions, measure in P4.
-- **Peer-edge request** (`asset-pipeline → io-streaming`) not yet in the brief's §8. If rejected,
-  the alternative is to move `MountSource` and `PackageFormat` into a tiny L1 crate both depend on;
-  flagged for the integration pass.
+- **Peer edge** (`asset-pipeline → io-streaming`): listed in both specs (README §7.1). If it ever
+  has to go, the alternative is to move `MountSource` and `PackageFormat` into a tiny L1 crate both
+  depend on.
 - **Proposed: cook farm and shared cache service ownership.** The coordinator and cache servers
   are deployable services; they could belong to [build-system](../build-ops/build-system.md) as
-  infrastructure. Current lean: code lives here (`apps/` binaries), operations in build-ops.
+  infrastructure. Current lean: code lives here (binaries in `mer_asset_pipeline`; there is no `apps/` folder), operations in build-ops.
 - **Open question**: should procedural generation bakes run as processors (cached, farm-able)
   or as a separate offline tool? Current lean: processors, so they get caching and determinism checks.
 

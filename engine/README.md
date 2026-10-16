@@ -78,9 +78,8 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_build` | L5 | The names of the checks the workspace runs |
 | `mer_agents` | L6 | The task board people and agents share, how each agent harness connects, and opening a terminal with one at work (no model call) |
 | `mer_engine_mcp` | L6 | The MCP server `eucalyptus-mcp`: engine, asset, session, ECS and task tools for any agent harness |
-| `mer_knowledge` | L6 | Spec excerpts, a symbol index, and the module catalogue |
+| `mer_knowledge` | L6 | The module catalogue reader, spec excerpts and a symbol index (part of the engine MCP module) |
 | `mer_verify` | L6 | Golden bytes, a perf gate, replay comparison, a traversal cursor |
-| `mer_genai` | L6 | A review queue for generated source |
 | `mer_editor` | L6 | The studio: task board and review, World, Content, Changes, agent activity and the module map ([guide](../docs/studio.md)) |
 | `mer_editor_world` | L6 | Snapping, placement, an outliner, prefabs, the viewport camera and light |
 | `mer_editor_graph` | L6 | One node-graph document for materials, animation, and visual scripts |

@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,8 +15,8 @@
 | Group | networking |
 | Layer | L5 Product and services |
 | Crate(s) | `mer_online` (client SDK, shared proto types), `mer_online_svc` (axum/tonic services: matchmaker, fleet, accounts, voice signal, persistence) |
-| Depends on | [transport](transport.md), [replication](replication.md), [gameplay-framework](../gameplay/gameplay-framework.md) (data contracts only, no `mer_gameplay` crate edge), [diagnostics](../core/diagnostics.md); downward extra: [anti-cheat](anti-cheat.md) |
-| Used by | Game client and dedicated server, [audio-engine](../audio/audio-engine.md) (decoded voice PCM), [telemetry-liveops](../build-ops/telemetry-liveops.md), [packaging-deployment](../build-ops/packaging-deployment.md) (server image identity) |
+| Depends on | [transport](transport.md), [replication](replication.md), [gameplay-framework](../gameplay/gameplay-framework.md) (data contracts only, no `mer_gameplay` crate edge), [diagnostics](../core/diagnostics.md); downward extras: [platform](../core/platform.md) (`PlatformServices`, client SDK), [anti-cheat](anti-cheat.md), [audio-engine](../audio/audio-engine.md) (`push_voice`, client SDK); as data: [packaging-deployment](../build-ops/packaging-deployment.md) (server image digest) |
+| Used by | Game client and dedicated server, [telemetry-liveops](../build-ops/telemetry-liveops.md); as data: [packaging-deployment](../build-ops/packaging-deployment.md) (entitlement ids) |
 | Phase first needed | P3 (v1); co-op sessions at P4; v2 at P6; v3 at P7 |
 | Status | Design |
 
@@ -33,8 +33,8 @@ who they are on a platform, and what persists after the match. The match itself 
 server running the simulation crates. This module allocates that process, fills it, and stores
 the account around it.
 
-P3 runs 16-player matches in two regions. P6 runs a live 150-player battle royale (60 Hz) and
-128 Hz modes of at most 48 players, with parties, cross-play and proximity voice, at a closed-beta
+P3 runs 16-player matches in two regions. P6 runs live 150-participant sessions (60 Hz) and
+128 Hz sessions of at most 48, with parties, cross-play and proximity voice, at a closed-beta
 target of 10k concurrent players. P7 adds the persistent profile, inventory and economy ledger
 for the flagship online mode.
 
@@ -45,9 +45,12 @@ for the flagship online mode.
 - Lobbies and parties (`PartyId`).
 - Accounts and platform identity (Steam, PSN, Xbox, Epic) linked to one profile.
 - Friends and presence.
-- Voice chat: Opus, proximity and party channels (`VoiceChannel`).
+- Voice chat: Opus encode and decode, proximity and party channels (`VoiceChannel`). Microphone PCM comes from [audio-engine](../audio/audio-engine.md), which captures it through platform `AudioDevice`.
 - Persistence: profiles, inventory snapshots, an append-only economy ledger.
-- Leaderboards, entitlements and store hooks (the store itself is a platform or a vendor).
+- Leaderboards and store hooks (the store itself is a platform or a vendor).
+- Achievement and entitlement definitions, cross-platform account linking, and the server checks. [Platform](../core/platform.md) owns the per-backend primitives (`PlatformServices`: sign-in token, achievement unlock, entitlement check, presence text).
+- UGC catalogue: mod identity, versions, hashes and capabilities (P7 private servers). [Packaging](../build-ops/packaging-deployment.md) hands over the metadata; [scripting](../gameplay/scripting.md) owns the `ModManifest`.
+- Account data export and deletion across profile, inventory, ledger and voice metadata.
 - Region pick from ping beacons.
 - Rust services on `axum` and `tonic`.
 
@@ -56,7 +59,8 @@ for the flagship online mode.
 - The simulation tick, hits and replication: the dedicated server binary, built from [replication](replication.md), [prediction-lag-compensation](prediction-lag-compensation.md) and gameplay. This module starts that binary; it does not tick it.
 - UDP transport, encryption and NAT: [transport](transport.md).
 - Cheat detection and review: [anti-cheat](anti-cheat.md). This module applies `EnforcementRequest`.
-- Voice rendering and HRTF: [audio-engine](../audio/audio-engine.md). This module delivers PCM frames and a direction.
+- Voice rendering, HRTF and microphone capture: [audio-engine](../audio/audio-engine.md). This module encodes the captured PCM and delivers decoded PCM frames and a direction.
+- Store and console service primitives per backend: [platform](../core/platform.md).
 - Crash and gameplay analytics pipelines: [telemetry-liveops](../build-ops/telemetry-liveops.md).
 - Container build and patch bytes: [packaging-deployment](../build-ops/packaging-deployment.md).
 - In-game phone fiction: [narrative-cinematics](../gameplay/narrative-cinematics.md). That phone is quest data, not this service.
@@ -66,20 +70,23 @@ for the flagship online mode.
 1. **Service processes**: `matchmaker`, `fleet`, `accounts`, `presence`, `voice-signal`, `persistence`. Each is a `tonic` gRPC service plus a small `axum` health and metrics port. Shared types live in `mer_online` as the proto contract (`prost`).
 2. **`MatchRequest` / `MatchTicket`**: a party asks for a mode, a region list and a skill snapshot. The ticket is the queued object. State: `Queued → Proposed → Accepted → Allocated → Failed | Cancelled`.
 3. **Matchmaker loop**: once a second, group tickets by mode and region. Skill uses OpenSkill (Weng–Lin, plackett-luce for more than two teams). Latency is a hard cap (default 150 ms RTT to the region's beacon) before skill widens. Parties are atomic: a party of 4 is never split.
-4. **`ServerAllocation`**: ask the fleet for a ready process in that region with the mode's resource class (P3: 2 vCPU; P6 BR: 8 vCPU, 16 GB; P6 small 128 Hz: 4 vCPU). Return IP, port and a join token.
+4. **`ServerAllocation`**: ask the fleet for a ready process in that region with the mode's resource class (P3: 2 vCPU; P6 150-participant: 16 vCPU, 32 GB, the README §2.1 reference VM; P6 ≤ 48 at 128 Hz: 4 vCPU). Return IP, port and a join token.
 5. **Fleet controller**: a Kubernetes controller in the Agones shape: `Ready`, `Allocated`, `Shutdown`. Scale on queue time, not on CPU of the sim (the sim's 12 ms / 6 ms budgets are the server binary's problem). Min replicas per region stay warm for the mode.
-6. **`Session`**: the running match record (id, mode, region, allocation, player list, tick rate). The id is the same `u128` anti-cheat calls `MatchId`. Tick rate is 60 Hz for 150-player BR. 128 Hz is stored only when the mode's max players is ≤ 48, until P7.
-7. **Join path**: client sends the join token on the game UDP handshake ([transport](transport.md) `ConnectToken`). The server checks the token with the session service. Tokens last 60 s and bind the account id.
+6. **`Session`**: the running match record (id, mode, region, allocation, player list, tick rate). The id is the same `u128` anti-cheat calls `MatchId`. Tick rate is 60 Hz for 150-participant sessions. 128 Hz is stored only when the mode's max players is ≤ 48, until P7.
+7. **Join path**: client sends the join token on the game UDP handshake ([transport](transport.md) `ConnectToken`). The server checks the token's HMAC locally, so the handshake makes no service call. Tokens last 30 s, the `ConnectToken` expiry, and bind the account id.
 8. **`PlayerProfile`**: display name, linked platform ids, region preference, skill ratings per mode, bans. Created at first login.
-9. **Platform bridges**: login verifies a Steam session ticket, a PSN/Xbox token or an Epic token, then links it to the profile. Cross-play is on unless the party opts out. Platform friends are imported as presence keys, not copied into our social graph wholesale.
+9. **Platform bridges**: login verifies the token from platform's `sign_in_token` (a Steam session ticket, a PSN/Xbox token or an Epic token) on the server, then links it to the profile. Cross-play is on unless the party opts out. Platform friends are imported as presence keys, not copied into our social graph wholesale.
 10. **`PartyId` and lobbies**: a party has a leader, a member cap (4 at P6), a voice channel and a shared ticket. Invites are account-to-account. A lobby is a party plus a ready check.
 11. **Presence and friends**: online / in-match / offline, joinable bit, current mode. Friends are mutual. Block list is checked before presence is shown.
-12. **`VoiceChannel`**: party voice (everyone in the party) and proximity voice (spatial). Transport is Opus, 20 ms frames, 24 kbps, DTX on. A selective forwarding unit sends a listener at most 8 speakers, chosen by distance then by party membership. The client SDK decodes to PCM and hands frames to audio with a position.
+12. **`VoiceChannel`**: party voice (everyone in the party) and proximity voice (spatial). Transport is Opus, 20 ms frames, 24 kbps, DTX on. A selective forwarding unit sends a listener at most 8 speakers, chosen by distance then by party membership. The client SDK encodes the microphone PCM audio-engine captures, decodes received frames to PCM, and hands them to audio with a position.
 13. **Persistence**: profile document, inventory snapshot (opaque blob whose schema gameplay versions), economy ledger (append-only entries: grant, spend, reason, idempotency key). No silent overwrite of a balance.
 14. **Leaderboards**: per mode, per season, daily and all-time. Writes are from the dedicated server at match end, signed with the server's match key, not from the client.
-15. **Entitlements**: a hook trait `EntitlementSource` with a platform implementation and a dev implementation. The store UI is game UI. This module answers "does this account own this id?".
+15. **Entitlements**: a hook trait `EntitlementSource` with a platform implementation (over `PlatformServices::check_entitlement`, confirmed by a server check) and a dev implementation. The store UI is game UI. This module answers "does this account own this id?" and owns the entitlement definitions.
 16. **Ping beacons**: UDP echo in each region. The client SDK measures median RTT of 5 samples and sends the vector with the ticket.
 17. **Admin and agent surface**: inspect a ticket, a session and a profile; drain a region; cancel a ticket. No command grants currency without an idempotency key and an audit entry.
+18. **Achievements**: achievement definitions per game and the server check that a progress event is real. The client unlocks through platform's `unlock_achievement` only after that check.
+19. **UGC catalogue**: per mod, its identity, versions, content hashes and capabilities, from the metadata packaging uploads with each `ModPackage`. Private servers (P7) list and fetch mods from it. The catalogue does not run or verify mod code; scripting's loader does.
+20. **Account data export and deletion**: one request exports profile, inventory snapshots, ledger entries and voice metadata for an account, and one request deletes them. Every request is audited.
 
 ## How it works
 
@@ -104,9 +111,8 @@ flowchart LR
 Tickets sit in a region queue. Every 1 s the matcher takes the oldest ticket as a seed and adds
 tickets whose skill interval overlaps and whose ping to that region is ≤ `online.max_rtt_ms`
 (default 150). The skill window starts at the party's rating σ and grows by 1 σ every 15 s, capped
-at 4 σ. A 150-player battle royale fills to 150 or starts at 120 after 90 s if the queue is not
-empty (backfill continues until the plane leaves; the plane time is gameplay's, the fill rule is
-ours). A party that does not fit is skipped, not split. Proposed groups get 10 s to accept.
+at 4 σ. Sessions are drop-in: a party joins a running session in the region that has room for it, up
+to the cap (150), or a new session is allocated. A party that does not fit is skipped, not split. Proposed groups get 10 s to accept.
 Decline returns everyone else to the queue with their original queue time.
 
 OpenSkill's Weng–Lin update runs at match end on placements the dedicated server submits. The
@@ -122,12 +128,12 @@ p95 queue time exceeds 60 s for 5 minutes. Scale-in never kills an `Allocated` p
 
 Tick rate in the match config: 60 for any mode that allows more than 48 players. 128 only when
 the mode cap is ≤ 48. P7 is the first version that may set 128 with a cap of 150, and only for
-the late-circle switch the sim owns. This service records the switch; it does not perform it.
+the densest-pocket switch the sim owns. This service records the switch; it does not perform it.
 
 ### Voice
 
 The SFU is per match, in the match's region, either in-process on the dedicated server for
-≤ 48 players or a sidecar for 150-player matches (the sidecar avoids the 12 ms sim budget).
+≤ 48 players or a sidecar for 150-participant sessions (the sidecar avoids the 12 ms sim budget).
 Speakers send 20 ms Opus frames. The SFU forwards a subset: party members first, then nearest
 by the server's replicated positions, cap 8. Frames older than 200 ms are dropped. The client
 SDK decodes on a job and passes PCM plus `WorldPos` to [audio-engine](../audio/audio-engine.md).
@@ -178,6 +184,7 @@ pub struct ServerAllocation {
     pub endpoint: SocketAddr,
     pub token: ConnectToken,
     pub resource_class: ResourceClass,
+    pub image: ImageDigest,          // the server image packaging published
 }
 
 #[derive(Clone, Debug)]
@@ -244,26 +251,28 @@ above are the in-process view of those messages.
 - **Inventory snapshot**: opaque bytes plus a `mer_reflect` schema hash. This service stores and returns them; gameplay interprets them.
 - **Ledger entry**: `{account, currency, delta i64, reason, idempotency_key, schema_hash}`. Stored append-only. Balance is a fold.
 - **Voice frame**: Opus packet, 20 ms, plus a speaker id. No position in the packet; the listener uses replicated positions.
-- **CVars / service config** (remote config can override the non-security ones): `online.max_rtt_ms` (150), `online.skill_widen_s` (15), `online.br_min_players` (120), `online.br_cap` (150), `online.small_mode_cap` (48), `online.voice_speakers` (8), `online.voice_bitrate` (24000), `online.token_ttl_s` (60).
+- **UGC catalogue entry**: `{mod_id, version, content_hash, capabilities, api}`, copied from the `ModManifest` metadata packaging uploads.
+- **Account export**: one archive per request with the profile document, inventory snapshots, ledger entries and voice metadata (never voice audio, which is not recorded).
+- **CVars / service config** (remote config can override the non-security ones): `online.max_rtt_ms` (150), `online.skill_widen_s` (15), `online.session_cap` (150), `online.small_mode_cap` (48), `online.voice_speakers` (8), `online.voice_bitrate` (24000), `online.token_ttl_s` (30, as transport's `net.token_expiry_s`).
 
 ## Integration points
 
 | Module | Online consumes | Online provides |
 |---|---|---|
-| [transport](transport.md) | `ConnectToken`, UDP for beacons and the game handshake | Join tokens, beacon endpoints |
-| [replication](replication.md) | Player positions for the proximity SFU (read on the sidecar, not inside the 12 ms tick) | `Session` id stamped into the match |
+| [transport](transport.md) | `ConnectToken` format (the join token rides in `user_data`), `RelayProvider`, UDP for beacons and the game handshake | Join tokens, server-shared token keys and their rotation, beacon endpoints |
+| [replication](replication.md) | Player positions for the proximity SFU (read on the sidecar, not inside the 12 ms tick), `ReplayManifest`, per-session bandwidth stats | `Session` id stamped into the match, replay upload destination, the P7 shard region config as data (`ShardMap` itself is replication's) |
 | [gameplay-framework](../gameplay/gameplay-framework.md) | `MatchResult` and inventory bytes produced by the server binary | Profile, entitlements, ledger. No `mer_gameplay` dependency |
+| [player-settings](../gameplay/player-settings.md) | The profile document as opaque versioned bytes (from P3) | Those bytes and a timestamp per category, as stored; no machine settings |
 | [anti-cheat](anti-cheat.md) | `EnforcementRequest`, integrity stamp | Sanctions on `PlayerProfile`; ranked refuses `integrity: dev` |
 | [diagnostics](../core/diagnostics.md) | `Metrics` | Service metrics: queue time, allocations, voice drops |
-| [audio-engine](../audio/audio-engine.md) | — | Decoded PCM, speaker id, and the speaker's `WorldPos` for the voice emitter |
-| [telemetry-liveops](../build-ops/telemetry-liveops.md) | Remote config for the cvars above | Account id and session id as join keys. Telemetry does not read the ledger |
-| [packaging-deployment](../build-ops/packaging-deployment.md) | Server container image id | The fleet runs that image and nothing else |
+| [audio-engine](../audio/audio-engine.md) | `AudioEngine::push_voice` (P6, client); microphone PCM that audio-engine captures through platform `AudioDevice` | Decoded 48 kHz PCM, speaker, and the speaker's `WorldPos` for the voice emitter |
+| [platform](../core/platform.md) | `PlatformServices`: sign-in token, achievement unlock, entitlement check, presence text (client SDK) | Achievement and entitlement definitions and server checks; presence text to set |
+| [telemetry-liveops](../build-ops/telemetry-liveops.md) | Remote config for the cvars above, applied as cvar values (no crate edge) | Account id, session id, consent bit and region as join keys. Telemetry does not read the ledger |
+| [packaging-deployment](../build-ops/packaging-deployment.md) | Server image digest and UGC distribution metadata (mod identity, hash, capabilities), as data | `ServerAllocation.image`; the fleet runs that image and nothing else; entitlement id strings; the UGC catalogue |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `online.*` commands |
 
 **Interface requests**
 
-- **transport**: `ConnectToken` must be able to carry the 64-byte join token opaquely. If the current token is only a handshake nonce, extend it; do not invent a second handshake.
-- **audio-engine**: a `VoicePcm` push (samples, speaker, position, sample rate 48 kHz) on the client. The audio doc already expects decoded PCM from `VoiceChannel`; this is the concrete shape.
 - **gameplay-framework**: keep producing `MatchResult` and inventory bytes in the server binary. This module will not take a dependency on `Inventory` or `SaveGame`.
 
 ## Performance budgets
@@ -273,7 +282,7 @@ These are control-plane budgets, not the simulation tick. The dedicated server's
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
 | P3: queue to allocation, 16-player, two regions | p50 ≤ 20 s | p95 ≤ 60 s | matchmaker load test |
-| P6: queue to allocation, 150-player, population to fill | p50 ≤ 45 s | p95 ≤ 120 s | 10k-CCU test |
+| P6: session find, per region at the target population | p50 ≤ 45 s | p95 ≤ 120 s | 10k-CCU test (roadmap P6) |
 | Allocation to process `Ready` | p95 ≤ 20 s | 30 s | fleet test; one retry then fail |
 | Profile read, same region | p99 ≤ 80 ms | 150 ms | API bench |
 | Ledger append | p99 ≤ 100 ms | 250 ms | API bench; idempotent retry safe |
@@ -300,9 +309,9 @@ These are control-plane budgets, not the simulation tick. The dedicated server's
 - **Clusters**: at least two regions at P3, the live set at P6, with warm pools and ping beacons.
 - **Identity apps**: Steam, and the console/Epic apps when those platforms ship. Dev tokens for CI.
 - **Server image**: the dedicated-server container from packaging, with a health port that reports the first idle tick.
-- **Keys**: match-result signing key, join-token HMAC key, rotated with the build. Not in the client.
+- **Keys**: match-result signing key and join-token HMAC key, rotated with the build; the server-shared `ConnectToken` key, rotated every 24 h with two keys valid during overlap (transport). None in the client.
 - **Sanctions**: a consumer of `EnforcementRequest` that writes `PlayerProfile.sanctions`.
-- **Voice sidecar** image for 150-player matches, same region as the sim.
+- **Voice sidecar** image for 150-participant sessions, same region as the sim.
 - **Ledger store**: append-only table, backups, idempotency unique key.
 - **Load tests**: ticket flood, 150-fill, 10k CCU, voice cap.
 - **On-call metrics**: queue time, `Ready` failures, ledger retry age, SFU drop rate.
@@ -311,7 +320,7 @@ These are control-plane budgets, not the simulation tick. The dedicated server's
 
 - [ ] P3: two regions, 16-player matches, accounts, parties, beacons. Queue budgets met.
 - [ ] P4: a co-op session can be allocated without matchmaking skill (private `Session`).
-- [ ] P6: 150-player fill, 128 Hz only on modes with cap ≤ 48, proximity voice at 8 speakers, cross-play link, entitlements hook, 10k CCU test passed once.
+- [ ] P6: 150-participant session fill, 128 Hz only on modes with cap ≤ 48, proximity voice at 8 speakers, cross-play link, entitlements hook, 10k CCU test passed once.
 - [ ] Ranked queue rejects `integrity: dev` and sanctioned accounts.
 - [ ] Ledger retries do not double-grant.
 - [ ] Client SDK and services share proto tests. No `mer_gameplay` dependency in `mer_online`.
@@ -324,7 +333,7 @@ These are control-plane budgets, not the simulation tick. The dedicated server's
 | Unit | Window growth, party atomicity, token expiry, idempotent ledger | All branches |
 | Contract | Proto compatibility against the previous release | No removed fields |
 | Integration | Queue → allocate → join token accepted by a local server | End to end under 30 s in CI |
-| Load | 150-player fill and 10k CCU | Budgets in the table |
+| Load | 150-participant session fill and 10k CCU | Budgets in the table |
 | Voice | 8th speaker forwarded, 9th dropped, stale frame dropped | 100% on the fixture |
 | Security | Client-submitted placement | Rejected; only the server key is accepted |
 | Failure | Persistence down during match end | Retry with the same key; one ledger row |
@@ -365,11 +374,11 @@ These are control-plane budgets, not the simulation tick. The dedicated server's
 
 ### Human review required
 
-Identity flows, ledger writes, sanction application, retention of voice (default: not recorded), and cross-play policy.
+Identity flows, ledger writes, sanction application, account data export and deletion, retention of voice (default: not recorded), and cross-play policy.
 
 ## Agent surface
 
-Registered under `online.`. Mutations need `online.operate` and an audit entry.
+Registered under `online.`. Every command reads or changes live services, so all need `admin`. `cancel_ticket` and `drain_region` declare `SideEffect::External`, which the engine server refuses in v1; the harness or a person does that work. All calls are audit-logged.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -386,17 +395,18 @@ No agent command grants currency. That stays a signed server result or a human l
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P3–P5 | Two regions, 16-player and co-op sessions, accounts, parties, beacons, dev entitlements | Public 150-player tests |
-| v2 | P6 | Fleet autoscale, 150-player fill, cross-play, proximity voice, store hooks, sanctions. 128 Hz only for ≤ 48 players | Persistent online mode |
-| v3 | P7 | Profile, inventory and ledger at flagship scale; sessions that live across a server mesh; 128 Hz late circles recorded on the session when the sim switches | — |
+| v1 | P3–P5 | Two regions, 16-player and co-op sessions, accounts with data export and deletion, parties, beacons, dev entitlements | Public 150-player tests |
+| v2 | P6 | Fleet autoscale, 150-participant session fill, cross-play, proximity voice, store hooks, sanctions. 128 Hz only for ≤ 48 players | Persistent online mode |
+| v3 | P7 | Profile, inventory and ledger at flagship scale; the UGC catalogue for private-server mods; achievement and entitlement definitions on every certified platform; sessions that live across a server mesh; 128 Hz in the densest pockets recorded on the session when the sim switches | — |
 
 ## Risks and open questions
 
-- **Queue time versus population.** A 150-player mode feels dead below a region population. Mitigation: the 120-player start and cross-region overflow when ping allows. The cap stays 150.
+- **Session find versus population.** A region with few players has few sessions to join. Mitigation: drop-in joins to running sessions, and cross-region overflow when ping allows. The cap stays 150.
 - **Agones lock-in.** Mitigation: the fleet trait is small (`allocate`, `ready`, `shutdown`). A second backend is a port, not a rewrite of matchmaking.
 - **Voice cost at 150 players.** Mitigation: sidecar, cap 8, DTX. If mouth-to-ear exceeds 150 ms, drop bitrate before adding speakers.
 - **Ledger and gameplay schema drift.** Mitigation: schema hash on the blob; refuse to load a snapshot the running gameplay cannot migrate.
 - **Open question**: whether proximity voice is recorded for review. Default is no. A yes requires a privacy decision, not a code default.
+- **Open question**: how account deletion meets the append-only ledger (remove rows, or keep an anonymised fold). A person decides with legal; the export and delete requests ship either way.
 - **Proposed:** no new module. The SFU stays in `mer_online_svc`.
 
 ## Design decisions

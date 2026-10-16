@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -32,7 +32,7 @@
 `mer_memory` decides where every byte of CPU memory comes from and who it is charged to. A GTA-scale
 open world on a 24 GB console budget lives or dies on memory discipline: streaming must know how
 much room it has, simulation must never allocate on the hot path, and a hitch caused by a
-fragmented heap or a page-fault storm is a Warzone-class failure. This crate provides the global
+fragmented heap or a page-fault storm is a competitive failure. This crate provides the global
 allocator, the specialised allocators that hot paths use (frame arenas, pools, slabs), a tag on
 every allocation so budgets are enforceable per subsystem, and the pressure signals that let
 streaming and caches shrink before the platform kills the process.
@@ -630,8 +630,8 @@ told before thresholds are crossed), allocation-site budgets in CI for every cra
 ## Agent surface
 
 Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `mem.` namespace through
-the adapter in [diagnostics](diagnostics.md). Mutating commands require `engine.control` and are
-audit-logged.
+the adapter in [diagnostics](diagnostics.md). Reads need `world.read`. Mutating commands
+(`mem.leak_mark`, `mem.simulate_pressure`) need `session.manage` and are audit-logged.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|

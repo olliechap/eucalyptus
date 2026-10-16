@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-14 |
-| Updated by | Claude Opus 5.5 (high) |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,16 +15,16 @@
 | Group | rendering |
 | Layer | L3 World and systems |
 | Crate(s) | `mer_lighting`, `mer_lighting_bake` (offline/low-end bake processor, `tools` feature) |
-| Depends on | [renderer](renderer.md), [geometry](geometry.md), [materials-shaders](materials-shaders.md), [rhi](rhi.md), core/* |
+| Depends on | [renderer](renderer.md), [geometry](geometry.md), [materials-shaders](materials-shaders.md), [rhi](rhi.md), [asset-pipeline](../assets/asset-pipeline.md) (bake and card processors), [world-partition](../world/world-partition.md) (peer: cells, `OriginShift`), core/* |
 | Used by | [environment](environment.md), [post-upscaling](post-upscaling.md) (exposure inputs), [vfx](vfx.md) (lit particles), [character-rendering](character-rendering.md), [world-editor](../editor/world-editor.md) (lighting preview) |
-| Phase first needed | P2 (v1 direct + shadows), v2 by P5 (real-time GI), v3 by P7 |
+| Phase first needed | P2 (v1 direct, cascaded shadows, screen-space GI), real-time GI and VSM by P4, v2 by P5 (RT GI, night city), v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
 **Done.** Light cluster bins, cascade split distances, and an occlusion factor.
 
-**Still to do.** GPU clustered shading, cascaded shadow maps, and screen-space GI.
+**Still to do.** GPU clustered shading, cascaded shadow maps, screen-space GI and AO, and light probes for P2; then VSM, the GI caches, denoisers and the `light.*` surface.
 
 ## Purpose and scope
 
@@ -39,7 +39,7 @@ mode inside an 8.3 ms GPU frame by degrading gracefully.
 
 - Light components (point, spot, rect/disk/tube area, directional sun/moon, sky light, emissive-mesh lights) and their GPU light list.
 - Clustered (froxel) light culling for opaque and translucent paths; tiled culling for the deferred resolve.
-- Shadows: virtual shadow maps (VSM) for sun and local lights, ray-traced shadows on capable hardware, contact shadows, cached shadow pages for static geometry.
+- Shadows: cascaded shadow maps (P2–P3), virtual shadow maps (VSM) for sun and local lights, ray-traced shadows on capable hardware, contact shadows, cached shadow pages for static geometry.
 - Real-time GI: screen-space probes plus a world-space surface cache and radiance cache, traced by hardware ray tracing (HWRT) or signed-distance-field (SDF) software tracing as fallback.
 - Many-light sampling via ReSTIR DI for thousands of shadowed emitters; ReSTIR GI for path-traced mode.
 - Reflections: screen-space traces, hit-lighting from the surface cache, HWRT reflections on high tier; probe fallback.
@@ -64,7 +64,7 @@ mode inside an 8.3 ms GPU frame by degrading gracefully.
 1. **Light components**: `PointLight`, `SpotLight`, `AreaLight` (rect, disk, tube), `DirectionalLight`, `SkyLight`, `EmissiveMeshLight`; all `#[derive(Component, Reflect)]` with physical units (lumens, candela, lux, nits) and IES profile support.
 2. **GPU light list**: per-frame packed light buffer built from `Changed<T>` light components during `Extract`, with persistent slots so static lights cost nothing per frame.
 3. **Clustered light culling**: froxel grid (default 64 × 36 × 32, log-depth slices) with per-froxel light index lists built in a compute pass; shared by opaque resolve, translucency, volumetric fog and particles.
-4. **Virtual shadow maps**: 16k × 16k virtual resolution per light (clipmap of 16 levels for the sun), 128 × 128 texel pages in a physical pool, page marking from visible depth, static/dynamic page caching with invalidation by moved instances.
+4. **Virtual shadow maps**: 16k × 16k virtual resolution per light (clipmap of 16 levels for the sun), 128 × 128 texel pages in a physical pool, page marking from visible depth, static/dynamic page caching with invalidation by moved instances. Cascaded shadow maps for the sun are the P2–P3 bootstrap; VSM arrives in P4.
 5. **Ray-traced shadows**: HWRT shadow rays for sun and important local lights on tiers with RT, with one-sample-per-pixel plus denoise; soft shadows from area lights.
 6. **Contact shadows**: screen-space short rays (≤ 0.5 m) for small-scale detail VSM misses.
 7. **ReSTIR DI many-light sampler**: reservoir-based spatio-temporal resampling for thousands of shadowed lights, with a light BVH or regional light grid for initial candidates.
@@ -214,7 +214,7 @@ async compute :           | surface cache update | radiance cache update | GTAO 
 
 ## Public API sketch
 
-Signatures only. `Light` components are the canonical "`Light` components" from the brief.
+Signatures only. The `Light` components below are canonical names owned by this crate.
 
 ```rust
 // ---------- Light components ----------
@@ -313,7 +313,7 @@ pub enum DenoiseSignal { Shadow, DiffuseIndirect, Specular, Ao }
 pub trait Denoiser: Send + Sync + 'static {
     fn name(&self) -> &'static str;
     fn supports(&self, signal: DenoiseSignal) -> bool;
-    fn add_passes(&self, graph: &mut PassBuilder, inputs: DenoiseInputs, ctx: &FrameContext) -> DenoiseOutputs;
+    fn add_passes(&self, graph: &mut RenderGraph, inputs: DenoiseInputs, ctx: &FrameContext) -> DenoiseOutputs;
 }
 
 pub struct DenoiseInputs {
@@ -379,11 +379,11 @@ pub enum LightingError {
 | [environment](environment.md) | Sky radiance (SH + cubemap), atmosphere transmittance LUT, sun/moon direction and illuminance | `RadianceCache`, `froxel_lights`, `shadow_atlas` for volumetric fog and clouds; wetness-driven roughness hook |
 | [post-upscaling](post-upscaling.md) | — | `lit_hdr`, average luminance histogram input, per-pixel `diffuse_indirect`/`specular` for upscaler guide channels |
 | [vfx](vfx.md) | — | `froxel_lights`, `RadianceCache` bindings for lit particles |
-| [character-rendering](character-rendering.md) | `SkinProfile` (for transmission in shadows) | Shadow terms, GI, contact shadows; per-light channels for cinematic rigs |
-| [time-weather](../world/time-weather.md) | `WorldClock` (sun/moon, night-light schedules), `SurfaceWetness` | — |
+| [character-rendering](character-rendering.md) | Skin transmission data through its registered `ShadingModel` (materials extension point; no crate edge, character-rendering depends on us) | Shadow terms, GI, contact shadows; per-light channels for cinematic rigs |
+| [time-weather](../world/time-weather.md) | No crate edge: sun, moon, clock time and wetness arrive through [environment](environment.md) | — |
 | [world-partition](../world/world-partition.md) | `CellId`, `CellState` (bake data and point clouds stream with cells), `OriginShift` | — |
 | [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `DerivedDataCache` | `LightBakeProcessor`, IES importer |
-| [destruction](../simulation/destruction.md) | `DamageEvent` regions | `RadianceCache::invalidate`, VSM static invalidation |
+| [destruction](../simulation/destruction.md) | No crate edge: fracture swaps arrive as `GpuScene` static-bounds-changed events | — |
 | [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor` | Per-pass GPU timings, page and texel counts |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `light.*` commands |
 
@@ -403,7 +403,7 @@ share is ≤ 6.0 ms single-player High and ≤ 2.5 ms competitive.
 |---|---|---|---|
 | Total lighting GPU, single-player High, city day | ≤ 5.0 ms | 6.0 ms | `GpuTimestamp` per pass, `bench_city_day` capture |
 | Total lighting GPU, single-player High, city night (rain) | ≤ 5.5 ms | 6.5 ms | `bench_city_night_rain` |
-| Total lighting GPU, competitive tier (Medium GI, 1080p) | ≤ 2.0 ms | 2.5 ms | `bench_br_circle` |
+| Total lighting GPU, competitive tier (Medium GI, 1080p) | ≤ 2.0 ms | 2.5 ms | `bench_150_pocket` |
 | Clustered culling, 20k visible lights | ≤ 0.25 ms | 0.4 ms | `bench_froxel_cull` |
 | VSM page render, steady camera | ≤ 0.6 ms | 1.0 ms | `bench_vsm_steady` |
 | VSM page render, 300 km/h drive | ≤ 1.2 ms | 2.0 ms | `bench_vsm_drive` |
@@ -457,14 +457,16 @@ denoisers and bakes, behind traits, so it can be removed without touching consum
 ### Definition of done (v1, P2)
 
 - [ ] Light components, GPU light list, clustered culling and direct lighting working on all backends.
-- [ ] VSM with static/dynamic caching for sun and local lights; contact shadows.
-- [ ] GTAO, SSR and baked probe-volume GI via `mer_lighting_bake`.
+- [ ] Cascaded shadow maps for the sun; contact shadows.
+- [ ] Screen-space GI (screen probes, screen traces only), GTAO, SSR and baked probe-volume GI via `mer_lighting_bake`.
 - [ ] Temporal + à-trous denoisers behind `Denoiser`.
 - [ ] Debug views and agent surface registered and tested.
-- [ ] Hard-limit budgets met on P2 platformer level at Low/Medium/High.
+- [ ] Hard-limit budgets met on the P2 crane at Low/Medium/High.
 
-v2 (P5) adds: surface cache, radiance cache, screen probes, SDF and HWRT tracing, hybrid
-reflections, night-city aggregation, ReSTIR DI; all "target" budgets met in the 4 km² city.
+P4 adds: VSM with static/dynamic caching for sun and local lights; real-time GI from the surface
+cache, radiance cache and SDF-traced screen probes.
+v2 (P5) adds: HWRT tracing, hybrid reflections, night-city aggregation, ReSTIR DI; all "target"
+budgets met in the 4 km² city.
 v3 (P7) adds: path-traced tier with ReSTIR GI + ML denoiser, 200 km² scale soak, flagship night
 city at hard limits.
 
@@ -533,7 +535,9 @@ city at hard limits.
 
 ## Agent surface
 
-Namespace `light.`. Mutating commands need `render.write` scope and are audit-logged.
+Namespace `light.`. Reads need `world.read`; `light.capture` and `light.golden_compare` need
+`capture`; `light.set_settings`, `light.set_tier` and `light.debug_view` need `world.write`
+(`asset.write` too with `persist: true`); `light.bake` needs `asset.write`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -554,8 +558,8 @@ Invariants exposed (`light.invariants`): the six invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P4 | Clustered direct lighting, VSM with caching, contact shadows, GTAO, SSR, baked probe GI, temporal/à-trous denoisers, path-traced reference, FidelityFX wrappers | P5 city needs dynamic time-of-day GI that baking cannot cover (bake keys > 8 per cell or bake time > 1 h per km²) |
-| v2 | P5–P6 | Surface cache, radiance cache, screen probes, SDF + HWRT tracing, hybrid reflections, ReSTIR DI, night-city aggregation; in-house denoisers replace FidelityFX | Flagship 200 km² needs path-traced tier, or v2 misses High budgets at night by > 10% |
+| v1 | P2–P4 | Clustered direct lighting, cascaded shadows, contact shadows, screen-space GI, GTAO, SSR, baked probe GI, temporal/à-trous denoisers, path-traced reference, FidelityFX wrappers; P4 adds VSM with caching and SDF-traced real-time GI (surface cache, radiance cache, screen probes) | P5 night city needs hardware-RT GI and reflections and night-light aggregation |
+| v2 | P5–P6 | HWRT tracing, hybrid reflections, ReSTIR DI, night-city aggregation; in-house denoisers replace FidelityFX | Flagship 200 km² needs path-traced tier, or v2 misses High budgets at night by > 10% |
 | v3 | P7 | Path-traced tier with ReSTIR GI, ML denoiser (in-house, trained on our path-traced goldens), neural radiance cache option, work-graph driven VSM page rendering when RHI exposes it | — (10-year target) |
 
 10-year note: hardware RT will be universal; the SDF path should become a fallback only for
@@ -576,7 +580,7 @@ handhelds, and the engine should treat path tracing plus ML denoise as the defau
 
 | ID | Decision | Rationale | Alternatives rejected |
 |---|---|---|---|
-| LIGHT-D1 | Virtual shadow maps as the primary shadow method | Consistent texel density across huge view distances; caching fits mostly-static cities | Cascaded shadow maps (resolution cliffs, redraws every cascade); RT-only (foliage cost, non-RT tiers) |
+| LIGHT-D1 | Virtual shadow maps as the primary shadow method from P4 (cascaded maps bootstrap P2–P3) | Consistent texel density across huge view distances; caching fits mostly-static cities | Cascaded shadow maps (resolution cliffs, redraws every cascade); RT-only (foliage cost, non-RT tiers) |
 | LIGHT-D2 | Hybrid GI: screen probes + surface cache + radiance cache, traced by HWRT or SDF | Proven at open-world scale; scales from SDF to HWRT to path tracing with one data model | Voxel cone tracing (leaks, memory); DDGI-only (low-frequency, probe placement in cities); baked-only (no dynamic time of day) |
 | LIGHT-D3 | ReSTIR DI for many shadowed lights | Cost independent of light count; needed for night city | Per-light shadow maps (cost scales with lights) |
 | LIGHT-D4 | Physical light units throughout | Matches camera exposure in post, consistent across content and generated assets | Artist-relative units (inconsistent day/night) |

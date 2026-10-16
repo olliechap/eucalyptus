@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,27 +15,28 @@
 | Group | build-ops |
 | Layer | L5 Product and services |
 | Crate(s) | `mer_telemetry` (client and server SDK), `mer_telemetry_svc` (ingest, config, experiments) |
-| Depends on | [diagnostics](../core/diagnostics.md), [transport](../networking/transport.md) or HTTPS, [online-services](../networking/online-services.md); downward extra: [anti-cheat](../networking/anti-cheat.md) for case export |
-| Used by | Game client, dedicated server, [agent-orchestration](../ai-tooling/agent-orchestration.md) (telemetry-originated tasks), live-ops staff |
-| Phase first needed | P1 (local crash reports); v1 at P3; v2 at P6; v3 at P7 |
+| Depends on | [diagnostics](../core/diagnostics.md), [transport](../networking/transport.md) or HTTPS, [online-services](../networking/online-services.md), [world-partition](../world/world-partition.md) (`CellId`), [player-settings](../gameplay/player-settings.md) (consumes its `SettingsApplied` event); downward extra: [anti-cheat](../networking/anti-cheat.md) for case export |
+| Used by | Game client, dedicated server, [agent-orchestration](../ai-tooling/agent-orchestration.md) (regression task requests over HTTP; no crate edge), live-ops staff |
+| Phase first needed | P1 (stub: reads local crash reports); v1 at P3; v2 at P6; v3 at P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** A local crash report file with symbol names.
+**Done.** `LocalReport` writes a local crash report file with symbol names. It duplicates `mer_diagnostics::write_crash_report`; diagnostics owns the local report.
 
-**Still to do.** A crash-rate figure, upload, and remote config. Nothing is sent.
+**Still to do.** Remove `LocalReport` and read diagnostics' `CrashReport` instead, a crash-free figure across closed playtests that return their local reports, a build id in the report, the event registry and sink, consent, upload and ingest, symbolication, remote config, experiments, heatmaps, alerts and the agent surface. Nothing is sent.
 
 ## Purpose and scope
 
 `mer_telemetry` carries operational data off the machine and pushes live configuration back.
-Diagnostics already records spans, metrics and crash dumps in process. This module uploads what
-policy allows, stores it, serves dashboards and alerts, and distributes signed remote config
+Diagnostics records spans and metrics and writes the local `CrashReport`; platform writes the
+dump. This module uploads what policy allows, stores it, serves dashboards and alerts, and distributes signed remote config
 and experiments. It is also the path that turns a budget regression into a task for the agent
 loop, with a human gate on anything that changes gameplay.
 
-P1 writes crash dumps to disk. P3 uploads crashes, frame time, network and match events for the
-16-player game. P6 runs live ops for the 150-player service: remote cvars, experiments, heatmaps
+Diagnostics writes the local `CrashReport`; this module uploads it. At P1 and P2 it only reads
+local reports. P3 uploads crashes, frame time, network and session events for
+*Night Shift* and its 16-client session. P6 runs live ops for the 150-participant service: remote cvars, experiments, heatmaps
 and regression tasks. P7 keeps the same pipeline at flagship concurrency.
 
 **In scope**
@@ -55,7 +56,7 @@ and regression tasks. P7 keeps the same pipeline at flagship concurrency.
 - In-process metrics, Tracy, and the debug overlay: [diagnostics](../core/diagnostics.md). This module reads `Metrics` and `CrashReport`.
 - Detection models and review decisions: [anti-cheat](../networking/anti-cheat.md). This module stores the events they emit.
 - Account login and the economy ledger: [online-services](../networking/online-services.md). Events may carry an account id and a session id.
-- The planner, the worktree and the merge: [agent-orchestration](../ai-tooling/agent-orchestration.md). This module files a task payload with `TaskOrigin::Telemetry`.
+- The planner, the worktree and the merge: [agent-orchestration](../ai-tooling/agent-orchestration.md). This module posts orchestration's JSON task request (`source = "telemetry"`) to its HTTP API, with no crate edge.
 - Building the dedicated server: [packaging-deployment](../build-ops/packaging-deployment.md). Symbol bundles are an artifact that pipeline publishes.
 
 ## What to build
@@ -66,7 +67,7 @@ and regression tasks. P7 keeps the same pipeline at flagship concurrency.
 4. **Uploader**: a job (not the sim tick) posts batches over HTTPS. Target size 32 KB, interval 30 s, sooner if the ring is half full. Lossy drop of `perf.*` when the ring overflows; never drop `crash` or `economy` (economy events are counts, not the ledger).
 5. **`CrashUpload`**: minidump plus build id, GPU name and the last 50 `mer.*` span names. Upload retries for 24 h. The symbol server (debuginfod-compatible or a simple index of the build's symbols) symbolicates in the ingest service.
 6. **Performance stream**: frame time, hitch flag, camera cell id, sim tick microseconds, downstream bytes. Sampled: 1 Hz steady, every hitch. This is what heatmaps aggregate.
-7. **Gameplay events**: match start and end, death, weapon used. The game registers them. The SDK does not scrape ECS.
+7. **Gameplay events**: session start and end, death, weapon used. The game registers them. The SDK does not scrape ECS.
 8. **Ingest service**: validate schema, drop unknown names, write to a column store partitioned by day and region. p99 durable under 200 ms.
 9. **`RemoteConfig`**: a document of `{cvar, value, rollout_percent, region, build_min}`. Signed. Clients poll every 60 s and on session start. A value that fails the cvar's type or range is ignored and reported. Last good document is cached.
 10. **`Experiment`**: id, variants, metric name, assignment salt. Assignment is `hash(account_id, experiment_id) % 100`. Exposure is an event the first time the client applies the variant. Analysis is offline; this crate does not pick a winner.
@@ -96,14 +97,15 @@ flowchart LR
 
 `emit` reserves a slot in a fixed ring (4,096 events or 1 MB, whichever fills first) and returns.
 It does not allocate and does not take a lock across the upload. The upload job runs on the
-kernel pool at `TaskPriority::Background`. Crashes bypass the ring: the crash handler writes a
-local file (P1) and, when consent and network allow, queues that file first.
+kernel pool at `TaskPriority::Background`. Crashes bypass the ring: platform writes the dump and
+diagnostics writes the local `CrashReport` beside it. This module writes no crash file. When
+consent and network allow (from P3), it queues that report first.
 
 Sampling keeps the competitive frame cheap. Steady perf is 1 Hz. A hitch (frame > 2× budget,
 the README §2.3 definition) records one event with the current `CellId` if the world is loaded.
 The dedicated server records tick microseconds every tick into a histogram and emits the
 histogram once a second, not 60 or 128 events a second. That histogram is how live ops sees
-the 12 ms (150 players, 60 Hz) and 6 ms (≤ 48 players, 128 Hz) ceilings. A 150-player 128 Hz
+the 12 ms (150 participants, 60 Hz) and 6 ms (≤ 48 participants, 128 Hz) ceilings. A 150-participant 128 Hz
 tick is not expected in P6 telemetry; if it appears, the alert fires as a misconfiguration.
 
 ### Ingest and privacy
@@ -117,7 +119,8 @@ by build can be anonymous).
 `settings.applied` is registered with exactly these props: `preset`, `width`, `height`,
 `upscaler`, `frame_cap`, `hdr`, `device_kind`. Bindings, centimetres per turn, and DPI are not
 props. The schema lint rejects a build that adds them. [Player settings](../gameplay/player-settings.md)
-emits the event. Dashboards may chart it from P6.
+publishes a `SettingsApplied` ECS event and does not call this module; `mer_telemetry` consumes
+that event and emits `settings.applied`. Dashboards may chart it from P6.
 
 Heatmap aggregation runs nightly: group by `CellId`, write counts, delete raw positions past
 24 h. Staff queries read the counts.
@@ -217,21 +220,22 @@ impl TelemetryClient {
 
 | Module | Telemetry consumes | Telemetry provides |
 |---|---|---|
-| [diagnostics](../core/diagnostics.md) | `Metrics`, `CrashReport`, `BudgetMonitor` alerts | Upload of those signals. In-process overlay stays in diagnostics |
+| [diagnostics](../core/diagnostics.md) | `Metrics`, the local `CrashReport` it writes, `BudgetMonitor` alerts | Upload of those signals (crash upload from P3). In-process overlay and the local report stay in diagnostics |
+| [player-settings](../gameplay/player-settings.md) | `SettingsApplied` ECS event (allow-listed props only) | The `settings.applied` telemetry event; nothing flows back |
 | [online-services](../networking/online-services.md) | Account id, session id, consent bit, region | Remote config for `online.*` cvars that are not locked |
 | [transport](../networking/transport.md) | Optional: diagnostics already exports `TransportStats` | HTTPS is the upload path; UDP is not used for telemetry |
 | [anti-cheat](../networking/anti-cheat.md) | `ViolationEvent` summaries (kind, severity, session). No feature rows with view angles in the public warehouse | Storage and the review dashboard feed |
 | [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | Tick histograms, prediction-error and hit-agreement aggregates the sim already emits as metrics | The 12 ms / 6 ms alerts |
 | [world-partition](../world/world-partition.md) | `CellId` on hitch and death events | `Heatmap` buckets at cell size |
-| [agent-orchestration](../ai-tooling/agent-orchestration.md) | — | `RegressionTask` payloads (`TaskOrigin::Telemetry`) |
-| [verification](../ai-tooling/verification.md) | Perf baselines | Live comparison against the same budget names |
+| [agent-orchestration](../ai-tooling/agent-orchestration.md) | — | `RegressionTask` as a JSON task request (`source = "telemetry"`) over HTTP; no crate edge |
+| [verification](../ai-tooling/verification.md) | Budget names and limits, read from the baseline JSON files (no crate edge to L6) | Live comparison against the same budget names |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `telemetry.*` commands |
 
 **Interface requests**
 
 - **diagnostics**: `CrashReport` should include build id, GPU id and the recent span-name ring so `CrashUpload` does not scrape process memory itself.
 - **online-services**: a consent bit on `PlayerProfile` and a region id on `Session`. Telemetry will not store a second profile.
-- **agent-orchestration**: accept a `RegressionTask` as `TaskOrigin::Telemetry` without a code suggestion. The orchestration doc already has `TaskOrigin::Telemetry`.
+- **agent-orchestration**: accept a `RegressionTask` as a JSON task request with `source = "telemetry"` and no code suggestion, over its HTTP API (no crate edge).
 
 ## Performance budgets
 
@@ -254,12 +258,12 @@ The server tick ceilings (P6: ≤ 12 ms at 150 players and 60 Hz; ≤ 6 ms at 12
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `tracing-opentelemetry` export (MIT / Apache-2.0) | latest stable; verify at implementation time | 1 | Optional trace export from diagnostics into the same ingest | Volume at 150-player scale if unsampled | Sample. Default path is our event batches, not full traces |
+| `tracing-opentelemetry` export (MIT / Apache-2.0) | latest stable; verify at implementation time | 1 | Optional trace export from diagnostics into the same ingest | Volume at 150-participant scale if unsampled | Sample. Default path is our event batches, not full traces |
 | ClickHouse or DuckDB (Apache-2.0 / MIT) | current stable | 0 | Column store for events and heatmap buckets | Ops burden | Use one. Do not build a database. ClickHouse if we already run it; DuckDB is enough for P3 |
 | Grafana (AGPL-3.0) | current | 0, flag the licence | Dashboards | AGPL: do not link it into the game; run it as a separate service | Allowed as an external tool. Do not vendor the code into a game crate |
 | `reqwest` or `hyper` (MIT / Apache-2.0) | latest stable | 0 | HTTPS upload | None | Keep |
 | `zstd` (BSD-3) | latest stable | 0 | Batch compression | BSD-3; flag in `cargo-deny` | Keep |
-| `minidump` / `symbolic` (MPL-2.0) | latest stable | 1 | Symbolication | MPL-2.0 file-level copyleft; flag it | Use as a sidecar, not linked into `mer_telemetry` client. Replace with debuginfod if MPL is rejected |
+| `minidump` / `symbolic` (MIT; checked on crates.io 2026-10-16, minidump 0.27, symbolic 14.x) | latest stable | 1 | Symbolication in the ingest service | Large dependency trees | Use as a sidecar in the ingest service, not linked into the `mer_telemetry` client. A human vet audit is still needed when they are added |
 | Remote-config SaaS | — | Rejected for v1 | — | Data residency and lock-in | In-house signed documents over our ingest |
 
 ## Everything needed to be fully operational
@@ -271,13 +275,13 @@ The server tick ceilings (P6: ≤ 12 ms at 150 players and 60 Hz; ≤ 6 ms at 12
 - **Dashboard pack** and alert rules for tick p99, crash-free rate, and queue time.
 - **Signing key** for config, distinct from the join-token key, rotated on a published schedule.
 - **Task sink** in agent-orchestration for `RegressionTask`.
-- **Dev default**: `NullSink` plus local crash files, so a developer build does not upload.
+- **Dev default**: `NullSink`, so a developer build does not upload. Local crash reports are diagnostics' files.
 
 ### Definition of done
 
-- [ ] P1: a crash writes a local dump with build id. No network required.
-- [ ] P3: consented clients upload perf and match events; crashes symbolicate; remote config flips a test cvar within 60 s.
-- [ ] P6: heatmaps, experiments, alerts, and a regression task filed from a sustained tick-budget breach. 150-player matches report the 60 Hz histogram. 128 Hz alerts apply only to modes with cap ≤ 48.
+- [ ] P1: reads the local `CrashReport` that diagnostics wrote, with build id. No network required.
+- [ ] P3: consented clients upload perf and session events and the local crash reports; crashes symbolicate; remote config flips a test cvar within 60 s.
+- [ ] P6: heatmaps, experiments, alerts, and a regression task filed from a sustained tick-budget breach. 150-participant sessions report the 60 Hz histogram. 128 Hz alerts apply only to modes with cap ≤ 48.
 - [ ] Schema lint rejects an event that adds an email or IP property.
 - [ ] Consent off produces zero bytes on the wire (crash policy excepted only where the region document allows).
 - [ ] Locked cvars cannot be set by a config document.
@@ -302,14 +306,14 @@ The server tick ceilings (P6: ≤ 12 ms at 150 players and 60 Hz; ≤ 6 ms at 12
 
 1. **Registry, `TelemetryEvent`, `MemorySink`**. Gate: unit tests.
 2. **Ring and `BatchingSink`**. Gate: drop-policy test and `bench_emit`.
-3. **Local crash file (P1)**. Gate: dump contains build id.
+3. **Read local crash reports (P1)**: find diagnostics' `CrashReport` directories and count them for playtest builds. Gate: a fixture report is found with its build id.
 4. **HTTPS uploader and ingest validation**. Gate: integration test.
 5. **Consent gate and schema lint**. Gate: privacy tests. Human review on the lint rules.
 6. **Remote config signature and apply**. Gate: bad signature ignored; locked cvar rejected.
 7. **Experiments**. Gate: property test on the hash.
 8. **Heatmap aggregation**. Gate: raw position deleted after the window in the test store.
 9. **Alerts and `RegressionTask`**. Gate: one task per open breach.
-10. **Symbolication sidecar**. Gate: fixture crash. Human review because of the MPL dependency.
+10. **Symbolication sidecar**. Gate: fixture crash. Human records the vet audit for the new dependencies.
 
 ### Invariants
 
@@ -326,7 +330,7 @@ The server tick ceilings (P6: ≤ 12 ms at 150 players and 60 Hz; ≤ 6 ms at 12
 - Emitting per tick instead of a histogram.
 - Putting the account id on every perf event by default.
 - Letting a config document set `netcode.max_rewind_ms` or weapon damage.
-- Linking the MPL symbolication crate into the game client.
+- Linking the symbolication crates into the game client instead of the ingest sidecar.
 - Filing a task that includes a proposed patch. The task is a measurement.
 
 ### Human review required
@@ -335,7 +339,7 @@ The event registry's privacy annotations, region crash policy, config signing, e
 
 ## Agent surface
 
-Registered under `telemetry.`. Config publish needs `telemetry.publish` and an audit entry.
+Registered under `telemetry.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Reads need `catalogue.read`. `telemetry.config_publish` is live config, so it needs a human principal and an audit entry (README §4.3); agents prepare documents with `telemetry.config_preview`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -346,21 +350,21 @@ Registered under `telemetry.`. Config publish needs `telemetry.publish` and an a
 | `telemetry.experiments` | — | Active experiments | None |
 | `telemetry.tasks` | `{since}` | Open `RegressionTask` ids | None |
 
-`telemetry.config_publish` refuses locked cvars. It does not apply the document to a live match in progress beyond the normal 60 s poll.
+`telemetry.config_publish` refuses locked cvars. It does not apply the document to a live session in progress beyond the normal 60 s poll.
 
 ## Evolution path
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P1–P5 | Local crashes, then upload, perf, match events, remote config, symbolication | A live 150-player service |
+| S | P1–P2 | Reads diagnostics' local crash reports | *Night Shift* (P3) needs uploads |
+| v1 | P3–P5 | Upload (including crash reports), perf, session events, remote config, symbolication | A live 150-participant service |
 | v2 | P6 | Experiments, heatmaps, alerts, regression tasks, regional residency. Monitors 60 Hz at 150 players and 128 Hz only for small modes | Flagship concurrency and persistent-world seasons |
-| v3 | P7 | The same pipeline at flagship CCU, including the late-circle 128 Hz / 150-player tick as a monitored budget, and season-long heatmap retention | — |
+| v3 | P7 | The same pipeline at flagship CCU, including the 128 Hz / 150-participant tick in the densest pockets as a monitored budget, and season-long heatmap retention | — |
 
 ## Risks and open questions
 
 - **Volume.** Unsampled traces will drown ingest. Mitigation: histograms and 1 Hz perf. Full traces stay a sampled opt-in.
 - **AGPL dashboard.** Mitigation: Grafana runs beside the service, not in the game binary. If policy forbids AGPL in the org, swap the dashboard tool without changing events.
-- **MPL symbolication.** Mitigation: sidecar. Open question: debuginfod instead, if MPL is rejected.
 - **Consent and crash usefulness.** A region with crashes off will have a blind spot. Mitigation: the local dump still exists on the player's machine for support they opt into.
 - **Heatmaps feeling like surveillance.** Mitigation: 128 m cells, 24 h raw retention, no account id on the position event.
 - **Proposed:** no new module. Ingest stays `mer_telemetry_svc`.

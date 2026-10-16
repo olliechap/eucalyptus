@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
 | Last updated | 2026-10-15 |
-| Updated by | Grok 4.7 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -14,10 +14,10 @@
 |---|---|
 | Group | editor |
 | Layer | L6 Tooling |
-| Crate(s) | `mer_editor` (shell, panels framework, transactions, PIE), `mer_editor_macros` (panel/command derives), app binary `apps/meridian-editor` |
+| Crate(s) | `mer_editor` (the studio: shell, pages, panels framework, transactions, PIE; also the `mer_editor` binary), `mer_editor_macros` (panel/command derives) |
 | Depends on | All L0–L5 modules as needed; peers [engine-mcp](../ai-tooling/engine-mcp.md) and [agent-orchestration](../ai-tooling/agent-orchestration.md); UI core crate `mer_ui_core` from [ui-runtime](../gameplay/ui-runtime.md) (v2) |
-| Used by | [world-editor](world-editor.md), [graph-tools](graph-tools.md), [collaboration](collaboration.md), every module that contributes editor panels; [engine-mcp](../ai-tooling/engine-mcp.md) for editor automation |
-| Phase first needed | P2 (v1), v2 by P5, v3 by P7 |
+| Used by | [world-editor](world-editor.md), [graph-tools](graph-tools.md), [collaboration](collaboration.md), every module that contributes editor panels. The `editor.*` surface registers with [engine-mcp](../ai-tooling/engine-mcp.md) through `AgentSurface`, so there is no edge back |
+| Phase first needed | P1 (stub: launcher, log, inspector, agent Run and Launch), v1 by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
@@ -30,8 +30,9 @@
 
 The editor shell is the application that people open to make games with Meridian. It owns the
 window, the docking layout, the panel framework, the command system, undo/redo, selection, the
-reflection-driven inspector, the content browser, play-in-editor (PIE) and the embedded AI
-assistant. Every other editor module (world editing, graphs, collaboration) and every runtime
+reflection-driven inspector, the content browser, play-in-editor (PIE) and the task board where
+people file work for agents and review it. The studio runs no model: Run and Launch open the
+person's own harness in a terminal, and the studio files tasks for it (README D13). Every other editor module (world editing, graphs, collaboration) and every runtime
 module that wants an editor panel plugs into this shell; none of them builds its own window,
 undo stack or settings screen.
 
@@ -49,7 +50,7 @@ The shell has two audiences with equal weight:
 - Editor application lifecycle: project launcher, templates, open/close project, crash recovery, auto-save.
 - Window and docking: multi-window, dockable tabs, saved layouts, role-based workspaces.
 - Panel framework (`Panel` trait), menus, toolbars, status bar, notifications, modal dialogs.
-- Command system (`EditorCommand`), keymaps, command palette with fuzzy and natural-language search.
+- Command system (`EditorCommand`), keymaps, command palette with fuzzy search.
 - Transactions and undo/redo built on `mer_reflect` `Patch`es, including grouping, merging and agent-authored transactions.
 - Selection model shared by all panels.
 - Property inspector auto-generated from `mer_reflect` metadata (`InspectorWidget` trait for custom widgets).
@@ -57,7 +58,7 @@ The shell has two audiences with equal weight:
 - Output log, notifications, problem list (validation errors with "fix" actions).
 - Settings: editor preferences, project settings, cvar browser.
 - PIE orchestration (`PieSession`): client/server worlds, multi-client local testing with simulated latency, simulate-in-editor, eject/possess.
-- Agent work and review: file tasks with context, follow an agent's plan and progress, review its diff, accept or reject, provenance display. The harness runs the model and holds the conversation.
+- Agent work and review: file tasks with context, open the person's harness on a task (Run, Launch), follow its progress on the task, review its diff, mark it done or send it back, provenance display. The harness runs the model and holds the conversation.
 - Onboarding: guided tutorials, contextual help, empty-state guidance, sample projects.
 - Theming, high-DPI, accessibility (screen reader, keyboard-only use, colour-blind safe palettes, text scaling).
 - Editor-side profiling HUD (editor's own frame cost, panel costs).
@@ -67,7 +68,7 @@ The shell has two audiences with equal weight:
 - 3D viewports, gizmos, outliner, terrain and placement tools: [world-editor](world-editor.md).
 - Node-graph editing UI: [graph-tools](graph-tools.md).
 - Multi-user sessions, presence, locking, version control: [collaboration](collaboration.md) (the shell provides the hooks and UI slots).
-- The agent runtime, planning and model routing: [agent-orchestration](../ai-tooling/agent-orchestration.md); the shell only hosts task review.
+- The task store, plans and harness launch: [agent-orchestration](../ai-tooling/agent-orchestration.md); model calls: the person's harness (README D13). The shell hosts the board and task review.
 - The machine interface itself: [engine-mcp](../ai-tooling/engine-mcp.md); the shell registers editor commands with it.
 - In-game UI widgets and HUD: [ui-runtime](../gameplay/ui-runtime.md) (shares `mer_ui_core` with the editor in v2).
 - Asset importing and cooking logic: [asset-pipeline](../assets/asset-pipeline.md); the shell triggers it and shows progress.
@@ -76,33 +77,33 @@ The shell has two audiences with equal weight:
 ## What to build
 
 1. **Editor application (`EditorApp`)**: boots the engine with feature `editor`, creates the `EditorWorld`, loads plugins, restores the last layout, and runs the editor frame loop on `mer_kernel` (`FrameLoop` with an editor phase set).
-2. **Project launcher**: start screen listing recent projects, templates (2D arcade, third-person, arena shooter, open-world, empty), sample projects per roadmap phase, and "Describe your game" (natural-language project bootstrap handed to the assistant).
+2. **Project launcher**: start screen listing recent projects, templates (2D arcade, third-person, arena shooter, open-world, empty), sample projects per roadmap phase, and "Describe your game" (files a task for the person's harness).
 3. **Project model**: `project.meridian` manifest (name, engine version, enabled plugins, target platforms, content roots), project settings stored as reflected assets, version-upgrade wizard with migration preview.
 4. **Docking and windows**: dockable tabs, splits, floating windows across monitors, maximise-panel, tab overflow, per-workspace layouts saved to `layouts/*.ron`; "reset layout" always available.
 5. **Workspaces**: role presets that change layout, toolbar and default tools: *Level design*, *Art and lighting*, *Animation*, *Gameplay and scripting*, *Audio*, *Networking and playtest*, *Performance*. Users can clone and edit presets.
 6. **Panel framework (`Panel` trait)**: registration from any crate via `EditorPlugin`, lifecycle hooks, state persistence, per-panel frame-time accounting, lazy creation, and "panel failed" fallback that shows the error instead of crashing the editor.
 7. **Command system (`EditorCommand`)**: every user action is a named, reflected command with arguments, enablement condition, undo behaviour, keybinding and help text. Menus, toolbars, palette, keymaps, macros and agents all invoke commands; nothing performs edits directly from widget code.
-8. **Command palette**: `Ctrl+P`/`Cmd+P`; fuzzy search over commands, assets, entities, settings and docs; natural-language fallback ("make the sun set later") routed to the assistant as a proposed command sequence the user confirms.
+8. **Command palette**: `Ctrl+P`/`Cmd+P`; fuzzy search over commands, assets, entities, settings and docs; a request nothing matches ("make the sun set later") can be filed as a task for the person's harness.
 9. **Keymaps**: default, plus importable presets (Unreal-like, Unity-like, Blender-like); conflict detection; per-context bindings (viewport vs graph vs text).
 10. **Transaction system (`Transaction`)**: groups `mer_reflect` `Patch`es plus structural ops (spawn/despawn/asset create/delete) into one undoable unit; merge rules for continuous drags; per-document and global undo stacks; persistent history across restarts.
 11. **Selection model (`Selection`)**: typed, multi-kind selection (entities, assets, graph nodes, keyframes, terrain regions) with primary item, change events, and selection sets; synchronised across panels and to collaborators.
 12. **Property inspector**: auto-generated from `TypeInfo`/`FieldAttr` (ranges, units, enums, colour, curves, asset refs, entity refs), multi-object editing with mixed-value display, search/filter fields, favourites, reset-to-default, "show diff from prefab", inline validation, and per-field "why is this value this?" provenance.
 13. **Custom inspector widgets (`InspectorWidget` trait)**: modules override presentation for their types (curve editor, gradient, colour grading wheel, physics material preview) without forking the generator.
-14. **Content browser**: folder tree, collections and smart filters, text and semantic search (asset-database embeddings), thumbnails rendered in preview worlds, drag-and-drop into viewports/inspector, import by drag from the OS, reference viewer, "where is this used?", bulk rename/move with redirect creation, provenance badges (human/AI, licence).
+14. **Content browser**: folder tree, collections and smart filters, text search (asset-database), thumbnails rendered in preview worlds, drag-and-drop into viewports/inspector, import by drag from the OS, reference viewer, "where is this used?", bulk rename/move with redirect creation, provenance badges (human/AI, licence).
 15. **Import flow UI**: import dialog with presets per asset type, progress and cook status per asset, errors with suggested fixes; hot-reload indicator when source files change.
 16. **Output log and problems panel**: filterable structured log from `tracing`; a problems list aggregating validation rules, build errors, missing references and budget violations, each with "go to" and, where available, a one-click fix command.
 17. **Notifications**: non-modal toasts with progress, cancel and "show details"; a notification centre history; no modal dialogs for long operations.
 18. **Settings and cvar browser**: editor preferences, project settings, per-platform overrides, and a searchable cvar browser (all `#[cvar]`s) with live editing in PIE and "save as project default".
 19. **PIE orchestration (`PieSession`)**: play in the active viewport or new windows; modes: standalone, listen server + N clients, dedicated server + N clients; per-client simulated latency/loss via `NetConditioner`; eject (free camera) and possess; pause/step tick; "keep changes made during play" per property.
 20. **Simulate-in-editor**: run simulation schedules on a copy of the `EditorWorld` without a player, for physics/AI/population tuning.
-21. **Agent work and review**: file a task with context attached (selection, asset, panel, log lines), show the agent's plan, live progress, resulting changes as a reviewable diff (property diffs, viewport before/after, graph diffs, code diffs), accept/reject per change, and provenance. The conversation with the model stays in the harness, which the studio can start but never replaces.
+21. **Agent work and review**: file a task with context attached (selection, asset, panel, log lines), show the agent's plan, live progress, resulting changes as a reviewable diff (property diffs, viewport before/after, graph diffs, code diffs), accept/reject per change, and provenance. Run and Launch open the person's harness in a terminal on the task (AGT-D12); the conversation with the model stays in the harness, which the studio can start but never replaces.
 22. **Diff review UI**: shared component that renders a `Transaction` or `Changelist` as a reviewable diff, used by task review and [collaboration](collaboration.md).
-23. **Onboarding and help**: first-run tour per workspace, interactive tutorials as data (steps bound to commands and UI anchors), empty-state guidance in every panel, contextual help (`F1`) linking to docs, "show me" (assistant performs the step while highlighting UI).
+23. **Onboarding and help**: first-run tour per workspace, interactive tutorials as data (steps bound to commands and UI anchors), empty-state guidance in every panel, contextual help (`F1`) linking to docs, "show me" (the tutorial runs the step's command while highlighting UI).
 24. **Theming and accessibility**: light/dark/high-contrast themes, colour-blind-safe palettes for state colours, UI scale 75–250%, full keyboard navigation, screen-reader tree via AccessKit-class bridge, reduced-motion option.
 25. **Crash safety**: auto-save every 2 minutes and on PIE start; transaction journal for crash recovery; panel isolation so a faulty panel is disabled rather than taking down the editor.
 26. **Editor performance HUD**: editor frame time, per-panel cost, PIE world costs, memory, and a "why is the editor slow?" report.
 27. **Editor plugin API (`EditorPlugin`)**: lets runtime modules and games register panels, commands, inspector widgets, asset actions, menus, tutorials and workspaces.
-28. **Agent surface**: `editor.*` commands to run any `EditorCommand`, read layout/selection, manage PIE, capture panel screenshots, and drive the assistant (see Agent surface).
+28. **Agent surface**: `editor.*` commands to run any `EditorCommand`, read layout/selection, manage PIE and capture panel screenshots (see Agent surface).
 
 ## How it works
 
@@ -146,7 +147,7 @@ Layout rules that make it usable:
 
 ```mermaid
 flowchart LR
-    subgraph EditorProcess[meridian-editor process]
+    subgraph EditorProcess[mer_editor process]
         UI[Shell UI<br/>docking, panels, palette] --> CMD[Command dispatcher]
         AIP[Task board and review] --> CMD
         MCP[mer_engine_mcp<br/>editor.* tools] --> CMD
@@ -159,12 +160,12 @@ flowchart LR
         PIE --> CW[(ClientWorld x N)]
         EW -->|snapshot| PIE
     end
-    AGT[mer_agents<br/>agent runs] <--> AIP
+    AGT[mer_agents<br/>task board, harness launch] <--> AIP
     AGT <--> MCP
     COL <--> REMOTE[Other editors and agents]
 ```
 
-- **One dispatcher**: UI widgets, the palette, keymaps, macros, the assistant and external agents
+- **One dispatcher**: UI widgets, the palette, keymaps, macros and agents (through `editor.drive`)
   all produce `EditorCommand`s. The dispatcher checks enablement and permissions, opens a
   `Transaction`, runs the command, commits, and broadcasts.
 - **The `EditorWorld`** (a `mer_ecs` `World` with `WorldKind::Editor`) holds the open level's
@@ -187,7 +188,7 @@ sequenceDiagram
     participant E as EditorWorld / assets
     participant C as mer_collab
     W->>D: invoke("transform.set", args)
-    D->>D: can_execute? permission scope?
+    D->>D: can_execute? permission?
     D->>T: begin("Move Streetlight_042", author)
     T->>E: apply edit
     E->>R: diff(before, after) -> Patch
@@ -298,10 +299,11 @@ flowchart TB
   normal undo history; rejecting undoes it.
 - **Context chips**: the user attaches the current selection, a log line, a problem, or a panel
   ("use what I'm looking at"). The task carries IDs, not screenshots, plus an optional viewport
-  capture when the agent role requests it.
-- **Permission prompts**: if an agent requests a scope it does not have (for example editing
-  code or a protected asset), the studio asks the person on the task; approvals are recorded as
-  `ApprovalGate` decisions in [agent-orchestration](../ai-tooling/agent-orchestration.md).
+  capture when the task asks for it.
+- **Permission prompts**: if an agent needs a permission it does not have (for example editing
+  code or a protected asset), the studio asks the person on the task. The answer is a note on the
+  task; the task board stays the one approval record
+  ([agent-orchestration](../ai-tooling/agent-orchestration.md)).
 - **Code changes** proposed by agents (gameplay Rust or scripts) open as a diff with test results
   attached; accepting hot-reloads via [scripting](../gameplay/scripting.md) and records provenance.
 
@@ -320,11 +322,11 @@ test (see Testing) with a time target for a first-time user who has watched a 3-
 
 ### UI stack and editor frame
 
-- **v1 (P2–P3)**: immediate-mode UI with `egui` for all shell panels, rendered by
+- **v1 (P2–P4)**: immediate-mode UI with `egui` for all shell panels, rendered by
   `mer_renderer` as an overlay pass into the editor swapchain (D8). Docking via a tiles/dock
   crate wrapped behind the `Panel` trait so panels never import `egui` types directly except
   inside a `ui` adapter module (lint-enforced).
-- **v2 (P4+)**: retained UI on `mer_ui_core` (shared with [ui-runtime](../gameplay/ui-runtime.md)):
+- **v2 (P5+)**: retained UI on `mer_ui_core` (shared with [ui-runtime](../gameplay/ui-runtime.md)):
   reactive bindings, virtualised lists, GPU text, proper accessibility tree. Panels migrate one by
   one because the `Panel` trait hides the toolkit.
 - **Editor frame**: the editor runs its own `Frame` schedule at display rate (capped at 144 Hz,
@@ -436,7 +438,7 @@ pub trait EditorCommand: Reflect + Send + 'static {
     fn can_execute(&self, ctx: &CommandCtx<'_>) -> Result<(), Disabled>;
     /// Runs inside an open Transaction; returns Undo::Tracked unless the command is read-only.
     fn execute(&self, ctx: &mut CommandCtx<'_>) -> Result<Undo, CommandError>;
-    fn required_scope(&self) -> Scope { Scope::EditorWrite }
+    fn required_permission(&self) -> Permission { Permission::EditorDrive }
 }
 
 pub enum Undo { Tracked, NotUndoable, ReadOnly }
@@ -544,8 +546,8 @@ pub enum EditorError {
     Command { id: &'static str, reason: String },
     #[error("nothing to undo in document {0:?}")]
     NothingToUndo(DocumentId),
-    #[error("permission scope {0:?} required")]
-    Permission(Scope),
+    #[error("permission {0:?} required")]
+    Permission(Permission),
     #[error("PIE failed to start: {0}")]
     Pie(String),
     #[error(transparent)]
@@ -593,13 +595,13 @@ impl EditorPlugin for LightingPlugin {
 - **Transaction journal** `.meridian/journal/<session>.mtj`: append-only, length-prefixed records
   `{tx_id u64, time, author, document, ops: [TxOp in mer_reflect binary]}`, blake3 checksum per
   record so a torn final record is detected and dropped on recovery.
-- **Command registry export**: JSON `[{id, label, args_schema: JSON Schema, scope, undo, keybindings, contexts}]`,
+- **Command registry export**: JSON `[{id, label, args_schema: JSON Schema, permission, undo, keybindings, contexts}]`,
   generated at startup and served to agents (`editor.list_commands`) and to the palette.
 - **Tutorials**: `Tutorial` asset (RON): steps `{ text: LocKey, anchor: UiAnchor, await: CommandId | Condition, hint_command?: CommandId }`.
 - **Workspace presets**: RON `{ id, name, layout, toolbar: [CommandId], default_tool, panels_visible }`.
 - **CVars owned**: `editor.undo_budget_mb` (512), `editor.autosave_interval_s` (120),
   `editor.max_fps` (144), `editor.unfocused_fps` (10), `editor.tx_merge_window_ms` (500),
-  `editor.ui_scale` (1.0), `editor.pie.default_mode` (`Standalone`), `editor.assistant.require_review` (true; can only be turned off per agent role by a project admin).
+  `editor.ui_scale` (1.0), `editor.pie.default_mode` (`Standalone`), `editor.agent.require_review` (true; only a project admin can turn it off).
 
 ## Integration points
 
@@ -621,8 +623,8 @@ impl EditorPlugin for LightingPlugin {
 | [world-editor](world-editor.md) | `Viewport` panels, `EditorTool`s, `Outliner` | `Panel`, `EditorCommand`, `Transaction`, `Selection`, `PanelCtx` |
 | [graph-tools](graph-tools.md) | `GraphEditorWidget` as document panels | Document tabs, per-document undo stacks, diff review component |
 | [collaboration](collaboration.md) | `CollabSession`, `Presence`, `Operation`, `ParticipantKind`, `Changelist`, `LockRequest` | Committed `Transaction` stream; `apply_remote`; presence UI slots in outliner, inspector, tabs |
-| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface`, `ToolDesc`, `Scope`/`Permission`, `AuditEntry` | `editor.*` tools; every `EditorCommand` auto-exposed as a tool |
-| [agent-orchestration](../ai-tooling/agent-orchestration.md) | `Task`, `TaskPlan`, `AgentRun`, `ApprovalGate`, `ChangeProvenance` | Task board and review; approval prompts; human accept/reject decisions |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface`, `ToolDesc`, `Permission`, `AuditEntry` (from `mer_agent_surface`), the registry, the module catalogue (`mer_knowledge`) | `editor.*` tools; every `EditorCommand` auto-exposed as a tool |
+| [agent-orchestration](../ai-tooling/agent-orchestration.md) | `TaskStore`, `Task`, `TaskPlan`, `HARNESSES`, `open_terminal`, `ApprovalGate`, `ChangeProvenance` | Task board and review; Run and Launch; a person's done or send-back on a task |
 | [verification](../ai-tooling/verification.md) | `TestSuite`, `Finding` | Problems panel shows findings; UI tests run through headless editor |
 | [packaging-deployment](../build-ops/packaging-deployment.md), [build-system](../build-ops/build-system.md) | `PlatformTarget`, `PackageManifest`, `BuildProfile`, `xtask` commands | "Build and publish" dialog, build progress |
 
@@ -631,12 +633,11 @@ impl EditorPlugin for LightingPlugin {
 - [memory](../core/memory.md): add `MemTag::Editor` (and `MemTag::EditorUndo` if the memory
   module prefers fine-grained tags) for transaction patches, thumbnails and panel caches.
 - [reflection](../core/reflection.md): `FieldAttr` needs editor hints `advanced`, `multiline`,
-  `color`, `hidden`, `category` and `tooltip: LocKey`; the brief lists "editor hints" generally,
-  this names the minimum set. `Patch` must support computing an inverse (`Patch::invert(&before)`).
-- [engine-mcp](../ai-tooling/engine-mcp.md): `Scope` needs at least `EditorRead`, `EditorWrite`,
-  `EditorPie`, `EditorProjectAdmin`.
+  `color`, `hidden`, `category` and `tooltip: LocKey`; this is the minimum set of editor hints. `Patch` must support computing an inverse (`Patch::invert(&before)`).
+- [engine-mcp](../ai-tooling/engine-mcp.md): resolved. The studio uses engine-mcp's `Permission`:
+  `editor.drive` for every editor tool, PIE included, and `admin` for project creation.
 - [ui-runtime](../gameplay/ui-runtime.md): `mer_ui_core` must provide a docking layout primitive
-  and virtualised list/tree widgets by P4 for the v2 editor migration.
+  and virtualised list/tree widgets by P5 for the v2 editor migration.
 
 ## Performance budgets
 
@@ -694,8 +695,8 @@ docking, matching, dialogs and accessibility only.
 - **UI rendering**: `mer_renderer` overlay pass for UI, offscreen render targets for headless
   editor tests, icon atlas pipeline, font assets (UI font with full Latin/Cyrillic/Greek/CJK
   fallback, monospace font for logs/code).
-- **Content**: project templates for each roadmap phase (P1 arcade, P2 platformer, P3 arena,
-  P4 driving, P5 city block, P6 battle-royale slice), sample assets licensed for redistribution,
+- **Content**: project templates for each roadmap phase (P1 *Two-Up*, P2 *Sky Pool Drop*, P3
+  *Night Shift*, P4 *Scrub Derby*, P5 a city block, P6 an Open City Session with 150 participants), sample assets licensed for redistribution,
   tutorial assets for each workspace, default themes and keymap presets.
 - **Accessibility**: screen-reader labels on every control (`LocKey`), keyboard focus order,
   high-contrast theme, colour-blind-safe state colours tested with simulators.
@@ -722,11 +723,11 @@ docking, matching, dialogs and accessibility only.
 - [ ] All hard-limit performance budgets met; targets tracked.
 - [ ] Screen reader can reach and operate launcher, palette, inspector and play controls.
 - [ ] `editor.*` agent surface registered with contract tests; every command reachable by agents.
-- [ ] P2 platformer was built in this editor by designers using GUI tools only (no hand-written Rust for level content).
+- [ ] *Sky Pool Drop* was built in this editor by designers using GUI tools only (no hand-written Rust for level content).
 
-v2 (P4) adds: `mer_ui_core` retained UI for outliner, inspector, content browser and log;
+v2 (P5) adds: `mer_ui_core` retained UI for outliner, inspector, content browser and log;
 dedicated server + 4 clients PIE; full keymap presets; 5 languages; crash recovery from journal.
-v3 (P7) adds: flagship-scale budgets on the P7 world; assistant handles multi-hour agent runs
+v3 (P7) adds: flagship-scale budgets on the P7 world; task review handles multi-hour agent runs
 with incremental review; usability targets met for 90% of first-time users.
 
 ## Testing and acceptance criteria
@@ -751,7 +752,7 @@ with incremental review; usability targets met for 90% of first-time users.
 
 ### Task slicing (in order)
 
-1. **API skeleton**: `mer_editor` with all public types from this doc as stubs; `apps/meridian-editor` opens an empty window. Context: API sketch, workspace conventions.
+1. **API skeleton**: `mer_editor` with all public types from this doc as stubs; the `mer_editor` binary opens an empty window. Context: API sketch, workspace conventions.
 2. **Dispatcher and command derive**: `EditorCommand` derive macro, registry, JSON export, keymaps. Gate: unit tests; command JSON schema golden.
 3. **Transaction manager**: patches + inverses, structural ops, merge rules, per-document stacks. Gate: undo/redo property test against the snapshot model.
 4. **Shell UI v1**: `egui` adapter behind `PanelCtx`, docking, menus, toolbar, status bar, layouts. Gate: layout round trip; golden screenshots.
@@ -759,12 +760,12 @@ with incremental review; usability targets met for 90% of first-time users.
 6. **Content browser + import UI** over asset-database. Gate: scroll and search budgets with 100k synthetic assets.
 7. **Output log, problems, notifications**. Gate: log virtualisation bench (1M lines).
 8. **PIE**: snapshot start, standalone, then listen + N, then dedicated + N with conditioners; keep-changes diff. Gate: PIE start budgets; W3 UI test.
-9. **Task review with per-change diffs**: staging groups, plan card, before/after, accept/reject. Context: agent-orchestration `AgentRun`/`ApprovalGate` APIs. Gate: W4 UI test with a scripted fake agent.
+9. **Task review with per-change diffs**: staging groups, plan card, before/after, accept/reject. Context: agent-orchestration `TaskStore`/`ApprovalGate` APIs. Gate: W4 UI test with a scripted fake agent.
 10. **Launcher, templates, onboarding, tutorials**. Gate: W1 UI test; tutorial step anchors resolve.
 11. **Accessibility and themes**. Gate: accessibility audit test.
 12. **Agent surface** (`editor.*`) and parity test. Gate: agent parity test for 100% of commands.
 13. **Crash safety**: journal, auto-save, panel isolation. Gate: crash-recovery nightly.
-14. **v2 migration (P4)**: one task per panel moving from `egui` adapter to `mer_ui_core`, golden screenshots updated by human approval.
+14. **v2 migration (P5)**: one task per panel moving from `egui` adapter to `mer_ui_core`, golden screenshots updated by human approval.
 
 Panels contributed by other modules (lighting panel, network inspector, ECS system graph) are
 tasks in those modules' crates that depend only on the `Panel`/`EditorCommand` API.
@@ -793,12 +794,12 @@ tasks in those modules' crates that depend only on the `Panel`/`EditorCommand` A
 - Adding modal dialogs for long operations; use notifications with progress.
 - Breaking layouts by renaming `PanelId`s; panel IDs are stable API.
 - Tuning golden screenshots by loosening the diff threshold instead of fixing the regression.
-- Making the assistant auto-accept to make a UI test pass.
+- Making task review auto-accept agent changes to make a UI test pass.
 
 ### Human review required
 
 - Default layouts, workspace presets, keymap defaults and onboarding content (UX decisions).
-- Any change to transaction semantics, journal format, permission scopes or assistant
+- Any change to transaction semantics, journal format, permissions or the
   review/auto-accept policy.
 - Golden screenshot updates and usability-test threshold changes.
 
@@ -806,12 +807,13 @@ tasks in those modules' crates that depend only on the `Panel`/`EditorCommand` A
 
 Registered under `editor.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Every
 `EditorCommand` is also auto-exposed as `editor.cmd.<id>` with its reflected argument schema.
-Mutating tools require `EditorWrite`; PIE tools require `EditorPie`; all are audit-logged and
+Every tool needs `editor.drive`; `editor.panel.capture` also needs `capture`, and
+`editor.project.create` also needs `admin`. All are audit-logged and
 produce transactions tagged with the calling agent.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
-| `editor.list_commands` | `{filter?}` | `[{id, label, args_schema, scope, undo}]` | None |
+| `editor.list_commands` | `{filter?}` | `[{id, label, args_schema, permission, undo}]` | None |
 | `editor.invoke` | `{id, args, stage?: bool}` | `{tx_id?, result}` | Runs a command in a transaction (staged for review if `stage`) |
 | `editor.selection.get` | — | `{items, primary}` | None |
 | `editor.selection.set` | `{items}` | `{ok}` | Changes selection (not undoable) |
@@ -826,7 +828,7 @@ produce transactions tagged with the calling agent.
 | `editor.pie.stop` | `{session_id, keep: [change_id]}` | `{tx_id?}` | Stops PIE, copies kept changes |
 | `editor.stage.list` | — | `[{group_id, author, tx_count, summary}]` | None |
 | `editor.stage.review` | `{group_id}` | Diff (properties, entities, assets, code) | None |
-| `editor.project.create` | `{template, path, name}` | `{project}` | Creates project on disk (`EditorProjectAdmin`) |
+| `editor.project.create` | `{template, path, name}` | `{project}` | Creates project on disk (`admin`) |
 
 Invariants exposed (`editor.invariants`): the seven invariants above.
 
@@ -836,7 +838,7 @@ Invariants exposed (`editor.invariants`): the seven invariants above.
 |---|---|---|---|
 | v1 | P2–P4 | `egui`-based shell, docking, commands, transactions, inspector, content browser, PIE (standalone, listen + N), task review with staging, launcher and templates | Inspector or outliner over budget on P4 world sizes; accessibility gaps block usability targets; multi-window docking needs |
 | v2 | P5–P6 | Retained UI on `mer_ui_core`, dedicated-server PIE with 4+ clients, crash-safe journal, localisation, keymap presets, problem auto-fixes | Flagship content team size (100+ concurrent users and agents) or multi-hour agent runs strain review UX |
-| v3 | P7 | Review at scale (agent runs summarised by intent, risk-ranked changes), voice and natural-language driving of any command, adaptive layouts that learn per user, remote/cloud editor sessions streaming the viewport, usability ≥ 90% | — (10-year target) |
+| v3 | P7 | Review at scale (agent runs summarised by intent, risk-ranked changes), any command driven from the person's harness through `editor.drive`, adaptive layouts that learn per user, remote/cloud editor sessions streaming the viewport, usability ≥ 90% | — (10-year target) |
 
 10-year notes: most edits will be made by agents; the shell's main job becomes making those
 edits understandable and reversible. Review UX (summaries, before/after, risk ranking, group
@@ -872,6 +874,6 @@ undo) matters more than widget count.
 | EDSHELL-D4 | PIE from in-memory snapshot, client/server via loopback | Fast play start; real netcode paths (ECS-D8) | Reload from disk (slow); shared world (hides net bugs) |
 | EDSHELL-D5 | AI changes staged until accepted | Humans stay in control (README principle 10); undo of a whole agent run | Direct commits by agents (silent changes) |
 | EDSHELL-D6 | Role-based workspaces over one configurable shell | Non-programmers see only relevant tools; experts customise | Separate apps per role (fragmented) |
-| EDSHELL-D7 | One search box for commands, assets, entities, settings and natural language | Discoverability for new users and speed for experts | Separate menus and finders only |
+| EDSHELL-D7 | One search box for commands, assets, entities and settings, which files a task when nothing matches | Discoverability for new users and speed for experts | Separate menus and finders only |
 | EDSHELL-D8 | `EditorPlugin` as module-local extension wrapper over `EnginePlugin` | Editor-only registration stays out of runtime builds | Registering editor items through `EnginePlugin` directly (leaks editor types into runtime crates) |
 | EDSHELL-D9 | Author-scoped undo; never revert another participant's op | Predictable behaviour with collaborators and agents | Global linear undo (surprising, destructive) |

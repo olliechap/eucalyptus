@@ -46,7 +46,6 @@ const LAYERS: &[(&str, u8)] = &[
     ("mer_engine_mcp", 6),
     ("mer_knowledge", 6),
     ("mer_verify", 6),
-    ("mer_genai", 6),
     ("mer_editor", 6),
     ("mer_collab", 6),
     ("mer_editor_world", 6),

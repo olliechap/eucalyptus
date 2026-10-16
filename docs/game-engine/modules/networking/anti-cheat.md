@@ -4,8 +4,8 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-14 |
-| Updated by | Grok 4.7 Extra High |
+| Last updated | 2026-10-15 |
+| Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
 | Status | Draft |
@@ -15,8 +15,8 @@
 | Group | networking |
 | Layer | L4 Gameplay |
 | Crate(s) | `mer_anticheat` (server validators, detection, review); `mer_anticheat_integrity` (client plugin trait, off in dedicated-server builds) |
-| Depends on | [replication](replication.md), [prediction-lag-compensation](prediction-lag-compensation.md), [gameplay-framework](../gameplay/gameplay-framework.md), [diagnostics](../core/diagnostics.md); downward extras: [physics](../simulation/physics.md), [destruction](../simulation/destruction.md), [transport](transport.md) |
-| Used by | [online-services](online-services.md) (enforcement), [telemetry-liveops](../build-ops/telemetry-liveops.md) (event export), [verification](../ai-tooling/verification.md) (exploit-hunter cases) |
+| Depends on | [replication](replication.md), [prediction-lag-compensation](prediction-lag-compensation.md), [gameplay-framework](../gameplay/gameplay-framework.md), [diagnostics](../core/diagnostics.md); downward extras: [physics](../simulation/physics.md) (`RewindBuffer::view_at`), [transport](transport.md) |
+| Used by | [online-services](online-services.md) (enforcement), [telemetry-liveops](../build-ops/telemetry-liveops.md) (event export) |
 | Phase first needed | P3 (v1 server validation); v2 at P6; v3 at P7 |
 | Status | Design |
 
@@ -36,7 +36,7 @@ review, and checks that the client build is the one we shipped. It does not repl
 
 P3 ships rule checks for 16 players. P6 adds statistical and model-based detection, a review
 queue and an integrity plugin for 150-player matches. P7 hardens the same pipeline for 128 Hz
-late circles and a persistent world.
+in the densest pockets and a persistent world.
 
 **In scope**
 
@@ -53,7 +53,7 @@ late circles and a persistent world.
 - Hit rewind and `HitVerdict`: [prediction-lag-compensation](prediction-lag-compensation.md). This crate reads `HitResolved`.
 - What is replicated and how: [replication](replication.md). This crate supplies a `RelevancyPolicy` and an `RpcValidator`.
 - Weapon numbers, movement limits, `DamageLog`: [gameplay-framework](../gameplay/gameplay-framework.md).
-- Collider history: [physics](../simulation/physics.md) `RewindBuffer`. Destroyed cover: [destruction](../simulation/destruction.md) `DestructionRewind::removed_since`.
+- Collider history, including destroyed cover: [physics](../simulation/physics.md) `RewindBuffer`, which keeps removed hit-relevant statics. No destruction edge.
 - Sockets, encryption, IP rate limits: [transport](transport.md). This crate consumes ban-list and malformed-packet counters.
 - Account bans, matchmaking, and the player record: [online-services](online-services.md).
 - Dashboards and upload: [telemetry-liveops](../build-ops/telemetry-liveops.md).
@@ -65,7 +65,7 @@ late circles and a persistent world.
 1. **`ServerValidator` trait**: a named check with a cadence in ticks and a pure `inspect` over server state. The scheduler runs due validators in a job and collects `ViolationEvent`s.
 2. **Movement validator**: compare the pawn's server displacement to the mode's speed envelope (walk, sprint, vehicle, falling). Teleports only through authored warps. Uses a sweep when the displacement exceeds the envelope.
 3. **Fire-rate validator**: token bucket from `WeaponStats`. A claim that exceeds the bucket becomes `ViolationEvent::FireRate` and is rejected if netcode has not already rejected it (`HitRejectReason::FireRate`).
-4. **Line-of-sight validator**: for a sample of confirmed hits, re-trace at the claim's view time through `RewindBuffer` and treat cover removed after that time as still present (`DestructionRewind::removed_since`). Disagreement raises a violation; it does not change the verdict the player already received.
+4. **Line-of-sight validator**: for a sample of confirmed hits, re-trace at the claim's view time through `RewindBuffer::view_at`, whose `RewoundView` still holds cover removed after that time. Disagreement raises a violation; it does not change the verdict the player already received.
 5. **Input validator**: analogue magnitude ≤ 1 after the dead zone, view angular speed under the mode cap, and `InputSynthesized` rate. A client that is synthesized too often is flagged for lag-switch review, not instantly removed.
 6. **RPC and spawn validators**: `RpcValidator` implementations for rate and argument ranges. Rejected RPCs are the replication `RpcRejected` event, counted here.
 7. **Information hiding**: a `RelevancyPolicy` that drops entities outside fog, team rules and line of sight, with hysteresis so targets do not flicker. Cadence is the policy's `cadence_ticks` (default 4).
@@ -75,7 +75,7 @@ late circles and a persistent world.
 11. **Report pipeline**: a client report becomes a case with low priority. Reports alone never ban.
 12. **`IntegrityProvider` trait**: `attest` at connect, `heartbeat` every 30 s, `module_digest`. Implementations: `DevNull` (editor, PIE), `SignedBuild` (hash of the executable and allow-listed modules versus a manifest), `VendorPlugin` (optional, not linked unless the platform feature is on).
 13. **Enforcement events**: `EnforcementRequest` emitted for online services. This crate does not store bans.
-14. **Obfuscation of client-only secrets**: no unreleased loot tables, no unrevealed objective locations, no other players' inventory in replicated state. This is a checklist on replication registrations, enforced by a test that fails if a component marked `Hidden` is relevant.
+14. **Obfuscation of client-only secrets**: no unrevealed objective locations, no other players' inventory in replicated state. This is a checklist on replication registrations, enforced by a test that fails if a component marked `Hidden` is relevant.
 15. **Metrics**: violations per minute, false-positive rate on the clean bot set, validator CPU, model latency. Spans `mer.anticheat.<check>`.
 16. **Agent surface**: list cases, run a validator on a replay slice, explain a score (see Agent surface).
 
@@ -85,7 +85,7 @@ late circles and a persistent world.
 flowchart TD
   TICK[Server tick] --> VAL[Validator scheduler<br/>due checks only]
   VAL --> PHYS[Movement, fire rate, input]
-  VAL --> LOS[LoS sample<br/>RewindBuffer + DestructionRewind]
+  VAL --> LOS[LoS sample<br/>RewindBuffer::view_at]
   HIT[HitResolved] --> FEAT[Feature extractor<br/>job, ≤ 1 Hz per player]
   DMG[DamageLog] --> FEAT
   FEAT --> MODEL[DetectionModel<br/>off the tick]
@@ -127,9 +127,9 @@ validator share that bucket so they cannot disagree.
 
 ### Line of sight
 
-The trace is the same `SceneQuery` the lag compensator used, at the claim's view time, plus
-cover that `DestructionRewind::removed_since` says was removed *after* that time (the client
-could not have seen through it yet). A miss on a shot the server already confirmed is a
+The trace runs against the same `RewoundView` the lag compensator used (`RewindBuffer::view_at`
+at the claim's view time). It still holds cover removed *after* that time, because the client
+could not have seen through it yet. A miss on a shot the server already confirmed is a
 violation, not a damage undo. Undo-on-cheat is a P7 open question; v1 and v2 record only.
 
 ### Detection off the tick
@@ -278,22 +278,21 @@ in this crate. They share rate-limit state with `AntiCheatServer`.
 | [replication](replication.md) | `RelevancyPolicy` slot, `ClientView`, `RpcValidator`, `RpcRejected`, `ReplayLog`, handshake module hashes | `VisibilityPolicy`, RPC validators, per-client violation counts |
 | [prediction-lag-compensation](prediction-lag-compensation.md) | `HitResolved`, `HitRejectReason`, synthesized-input counts, view-time clamps | — (does not change verdicts) |
 | [gameplay-framework](../gameplay/gameplay-framework.md) | Movement envelopes, `WeaponStats`, interaction ranges, `DamageLog` | `ViolationEvent`s gameplay may show as a server log line |
-| [physics](../simulation/physics.md) | `RewindBuffer`, `SceneQuery` | — |
-| [destruction](../simulation/destruction.md) | `DestructionRewind::removed_since` | — |
+| [physics](../simulation/physics.md) | `RewindBuffer::view_at` (`RewoundView`, with removed hit-relevant statics), `SceneQuery` | — |
 | [transport](transport.md) | Malformed-packet and rate-limit counters; IP ban list is *applied* by transport | Account-level ban requests go to online services, not to the IP list, except a short transport ban on packet floods the transport already detected |
 | [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor` | Spans `mer.anticheat.*`, violation counters |
 | [online-services](online-services.md) | — (L5 depends downward on this crate) | `EnforcementRequest`, `ReviewCase` ids, integrity stamp `dev` / `signed` |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — | `ViolationEvent` and model scores as export rows. No crate edge upward |
 | [scripting](../gameplay/scripting.md) | Handshake `ContentHash` list via replication | Allow-list check. No dependency on `mer_script` |
 | [post-upscaling](../rendering/post-upscaling.md) | — | Interface request: a profile hash to include in attest |
-| [verification](../ai-tooling/verification.md) | Exploit-hunter findings as candidate cases | Validator fixtures and the clean-bot false-positive set |
+| [verification](../ai-tooling/verification.md) | Exploit-hunter `Finding`s as candidate cases, and the clean-bot soak as the false-positive baseline, both as data (no crate edge to L6) | — |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `anticheat.*` commands |
 
 **Interface requests**
 
 - **post-upscaling**: `PostStack` should expose `integrity_hash() -> ContentHash` of the active competitive post profile (no frame generation, no hidden zoom). Anti-cheat will put it in the attestation. Until that exists, attest covers the executable and modules only.
-- **transport**: a read-only counter API for malformed packets and rate-limit drops per `ConnectionId`, if it is not already on `TransportStats`. This crate must not own the IP ban list.
-- **replication**: handshake field for the scripting module-hash list (already the scripting doc's workaround). This crate only reads it.
+- **transport**: answered. `TransportStats` carries `malformed_packets` and `rate_limited_drops` per `ConnectionId`. This crate does not own the IP ban list.
+- **replication**: answered. The handshake carries `module_hashes [(name, ContentHash)]`, scripting's loaded-module list. This crate only reads it.
 
 ## Performance budgets
 
@@ -304,7 +303,7 @@ Server CPU for *this crate*, inside the phase tick budget. Model scoring is excl
 | P3: validators per 60 Hz tick, 16 players, ≤ 40 shots | ≤ 0.15 ms | 0.30 ms | `bench_ac_16` (tick budget ≤ 3 ms) |
 | P6: validators per 60 Hz tick, 150 players | ≤ 0.50 ms | 0.80 ms | `bench_ac_150x60` (tick budget ≤ 12 ms) |
 | P6: validators per 128 Hz tick, ≤ 48 players | ≤ 0.25 ms | 0.40 ms | `bench_ac_48x128` (tick budget ≤ 6 ms) |
-| P7: validators per 128 Hz tick, 150 players, late circles | ≤ 0.35 ms | 0.50 ms | `bench_ac_150x128` (tick budget ≤ 6 ms). Not a P6 gate |
+| P7: validators per 128 Hz tick, 150 players, densest pockets | ≤ 0.35 ms | 0.50 ms | `bench_ac_150x128` (tick budget ≤ 6 ms). Not a P6 gate |
 | Feature extract, per player, off tick | ≤ 0.05 ms | 0.10 ms | job timer, ≤ 1 Hz |
 | Model score, one row, off tick | ≤ 0.20 ms | 0.50 ms | `bench_ac_model` |
 | Visibility policy, per client, per cadence | ≤ 0.02 ms | 0.05 ms | replication relevancy bench |
@@ -366,7 +365,7 @@ Rule checks, the visibility policy and the case file are in-house. There is no p
 2. **Movement and fire-rate validators** against gameplay fixtures. Gate: injected-fault integration.
 3. **Visibility policy** as a `RelevancyPolicy`. Gate: a client never receives an entity the policy drops (replication test).
 4. **Input and RPC validators**. Gate: flood does not move server tick by more than 2%.
-5. **LoS sampler** using `RewindBuffer` and `DestructionRewind`. Gate: destroyed-cover fixture.
+5. **LoS sampler** using `RewindBuffer::view_at`. Gate: destroyed-cover fixture.
 6. **`SignedBuild` attest and heartbeat**. Gate: integrity tests. `VendorPlugin` is a later task with human review.
 7. **Feature rows and the model walker**. Gate: score bench and the labelled set.
 8. **Agent surface and review open**. Gate: contract tests.
@@ -396,7 +395,7 @@ New validator kinds, model updates, the auto-restrict list, any `VendorPlugin` c
 
 ## Agent surface
 
-Registered under `anticheat.`. Case mutations need `anticheat.review` permission and an audit entry. Tools follow `AgentSurface`.
+Registered under `anticheat.`. Reads need `world.read`. `anticheat.decide` declares `SideEffect::External`, which the engine server refuses in v1, so a human analyst makes every decision outside the engine. Every call is audit-logged. Tools follow `AgentSurface`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
