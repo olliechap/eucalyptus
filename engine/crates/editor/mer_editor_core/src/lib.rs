@@ -16,6 +16,8 @@ pub mod keymap;
 mod selection;
 mod store;
 mod transaction;
+#[cfg(test)]
+mod transaction_tests;
 
 pub use error::{CommandError, Disabled, EditorError};
 pub use ids::{Author, DocumentId, ParticipantId, ParticipantKind, TxGroupId, TxId};

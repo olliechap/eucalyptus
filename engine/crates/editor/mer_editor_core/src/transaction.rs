@@ -864,6 +864,8 @@ impl TransactionManager {
             if let Some(tx) = self.txs.get_mut(&id) {
                 tx.state = if redo { TxState::Done } else { TxState::Undone };
                 tx.seq = seq;
+                // Only the step just committed takes merges; a step undone or redone is closed.
+                tx.merge_key = None;
             }
             let stack = self.stack(document, who);
             if redo {
