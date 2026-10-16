@@ -1,0 +1,404 @@
+//! The gate runner: runs a suite's gates as processes with timeouts and retries, and writes a
+//! [`GateReport`].
+//!
+//! Gates run one after another from the engine folder. Each attempt's output goes to
+//! `<run>/<gate>.log`, and tests that use `#[mer_test]` write their records to
+//! `<run>/<gate>.tests.jsonl`. Runs land in `<project>/.eucalyptus/verify/runs/<run id>/`.
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::gate::{Gate, GateRegistry, GateRun};
+use crate::report::{BuildRef, GateOutcome, GateReport, GateResult, REPORT_SCHEMA};
+use crate::settings::VerifySettings;
+use crate::suite::TestSuite;
+use crate::VerifyError;
+
+/// Where runs are written, relative to the project root.
+pub const RUNS_DIR: &str = ".eucalyptus/verify/runs";
+
+/// Milliseconds since the Unix epoch.
+pub fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// What one process run of a gate gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attempt {
+    pub passed: bool,
+    pub timed_out: bool,
+    /// The exit code, when the process exited on its own.
+    pub code: Option<i32>,
+}
+
+/// Runs gates.
+pub struct GateRunner {
+    project_root: PathBuf,
+    registry: GateRegistry,
+    settings: VerifySettings,
+    runs_dir: PathBuf,
+}
+
+impl GateRunner {
+    pub fn new(project_root: &Path, registry: GateRegistry, settings: VerifySettings) -> Self {
+        Self {
+            project_root: project_root.to_path_buf(),
+            registry,
+            settings,
+            runs_dir: project_root.join(RUNS_DIR),
+        }
+    }
+
+    /// Writes runs somewhere else than [`RUNS_DIR`].
+    pub fn with_runs_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.runs_dir = dir.into();
+        self
+    }
+
+    pub fn registry(&self) -> &GateRegistry {
+        &self.registry
+    }
+
+    pub fn settings(&self) -> &VerifySettings {
+        &self.settings
+    }
+
+    pub fn project_root(&self) -> &Path {
+        &self.project_root
+    }
+
+    /// Runs every gate of `suite` and writes the report into a new run folder. A gate that
+    /// cannot start fails; it is never skipped silently.
+    pub fn run(&self, suite: &TestSuite, build: &BuildRef) -> Result<GateReport, VerifyError> {
+        let started_ms = unix_ms();
+        let run_id = format!("R-{started_ms}");
+        let dir = self.runs_dir.join(&run_id);
+        fs::create_dir_all(&dir).map_err(|err| VerifyError::io(&dir, err))?;
+        let mut results = Vec::new();
+        for id in &suite.gates {
+            let gate = self.registry.get(id)?;
+            results.push(self.run_gate(gate, suite, &dir));
+        }
+        let mut report = GateReport {
+            schema: REPORT_SCHEMA.into(),
+            run_id,
+            started_ms,
+            finished_ms: unix_ms(),
+            suite: suite.clone(),
+            build: build.clone(),
+            verdict: GateReport::verdict_of(&results, suite.trigger),
+            results,
+            hash: String::new(),
+            signature: None,
+        };
+        report.seal();
+        report.write(&dir)?;
+        Ok(report)
+    }
+
+    /// The program and arguments a gate runs in `suite`, or why it is skipped.
+    pub fn command(&self, gate: &Gate, suite: &TestSuite) -> Result<Vec<String>, String> {
+        match &gate.run {
+            GateRun::External => Err("results come from another step".into()),
+            GateRun::Exec { program, args } => Ok(std::iter::once(program.clone())
+                .chain(args.iter().cloned())
+                .collect()),
+            GateRun::Cargo(args) => {
+                let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+                let mut out = vec![cargo];
+                for arg in args {
+                    if arg != "{crates}" {
+                        out.push(arg.clone());
+                        continue;
+                    }
+                    let every = gate.scope.crates.is_empty()
+                        || gate.scope.crates.iter().any(|name| name == "*");
+                    if suite.whole_workspace && every {
+                        out.push("--workspace".into());
+                        continue;
+                    }
+                    let crates: Vec<&String> = suite
+                        .crates
+                        .iter()
+                        .filter(|krate| every || gate.scope.covers_crate(krate))
+                        .collect();
+                    if crates.is_empty() {
+                        return Err("no crate in its scope changed".into());
+                    }
+                    for krate in crates {
+                        out.push("-p".into());
+                        out.push(krate.clone());
+                    }
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    fn run_gate(&self, gate: &Gate, suite: &TestSuite, dir: &Path) -> GateResult {
+        let started = Instant::now();
+        let mut result = GateResult {
+            gate: gate.id.clone(),
+            kind: gate.kind,
+            outcome: GateOutcome::Skipped,
+            detail: String::new(),
+            attempts: 0,
+            duration_ms: 0,
+            command: Vec::new(),
+            log: None,
+            findings: Vec::new(),
+        };
+        let command = match self.command(gate, suite) {
+            Ok(command) => command,
+            Err(why) => {
+                result.detail = why;
+                return result;
+            }
+        };
+        result.command = command.clone();
+        let log_name = format!("{}.log", gate.id);
+        let log = dir.join(&log_name);
+        result.log = Some(log_name);
+        let retries = gate
+            .flake_policy
+            .retries
+            .unwrap_or(self.settings.flake_retries);
+        let mut failures = 0;
+        for attempt in 0..=retries {
+            result.attempts = attempt + 1;
+            let tests = dir.join(format!("{}.tests.jsonl", gate.id));
+            match self.attempt(&command, gate.timeout(), &log, &tests) {
+                Ok(run) if run.passed => {
+                    result.outcome = if failures == 0 {
+                        GateOutcome::Pass
+                    } else {
+                        GateOutcome::Flaky
+                    };
+                    result.detail = if failures == 0 {
+                        String::new()
+                    } else {
+                        format!("failed {failures} time(s), then passed")
+                    };
+                    break;
+                }
+                Ok(run) if run.timed_out => {
+                    result.outcome = GateOutcome::TimedOut;
+                    result.detail = format!("took longer than {} s", gate.timeout_s);
+                    break;
+                }
+                Ok(run) => {
+                    failures += 1;
+                    result.outcome = GateOutcome::Fail;
+                    result.detail = match run.code {
+                        Some(code) => format!("exited with {code}"),
+                        None => "stopped by a signal".into(),
+                    };
+                }
+                Err(err) => {
+                    result.outcome = GateOutcome::Fail;
+                    result.detail = format!("could not run: {err}");
+                    break;
+                }
+            }
+        }
+        result.duration_ms = started.elapsed().as_millis() as u64;
+        result
+    }
+
+    /// One process run with output appended to `log`.
+    pub fn attempt(
+        &self,
+        command: &[String],
+        timeout: Duration,
+        log: &Path,
+        tests: &Path,
+    ) -> Result<Attempt, VerifyError> {
+        let (program, args) = command
+            .split_first()
+            .ok_or_else(|| VerifyError::tool("gate", "empty command"))?;
+        let out = File::options()
+            .create(true)
+            .append(true)
+            .open(log)
+            .map_err(|err| VerifyError::io(log, err))?;
+        let err = out.try_clone().map_err(|err| VerifyError::io(log, err))?;
+        let mut child = Command::new(program)
+            .args(args)
+            .current_dir(self.project_root.join("engine"))
+            .env("CARGO_TERM_COLOR", "never")
+            .env(mer_verify_harness_env(), tests)
+            .stdin(Stdio::null())
+            .stdout(out)
+            .stderr(err)
+            .spawn()
+            .map_err(|err| VerifyError::tool(program, err))?;
+        wait_with_timeout(&mut child, timeout, program)
+    }
+}
+
+/// The harness's test log variable, named here so this crate does not link the harness.
+fn mer_verify_harness_env() -> &'static str {
+    "MER_VERIFY_TEST_LOG"
+}
+
+/// Waits for `child`, killing it after `timeout`.
+pub(crate) fn wait_with_timeout(
+    child: &mut std::process::Child,
+    timeout: Duration,
+    program: &str,
+) -> Result<Attempt, VerifyError> {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Ok(Attempt {
+                    passed: status.success(),
+                    timed_out: false,
+                    code: status.code(),
+                })
+            }
+            Ok(None) if started.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(Attempt {
+                    passed: false,
+                    timed_out: true,
+                    code: None,
+                });
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(err) => return Err(VerifyError::tool(program, err)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gate::{parse_gates, GateId, Trigger};
+    use crate::graph::CrateGraph;
+    use crate::report::Verdict;
+    use crate::suite::{ChangedPath, ImpactHints};
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mer_verify_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("engine")).unwrap();
+        dir
+    }
+
+    fn gates(text: &str) -> GateRegistry {
+        let graph = CrateGraph::from_rows(&[
+            ("mer_a", "engine/a", &[]),
+            ("mer_b", "engine/b", &["mer_a"]),
+        ]);
+        GateRegistry::new(parse_gates("verify/gates/t.ron", text).unwrap(), graph).unwrap()
+    }
+
+    const GATES: &str = r#"[
+        (id: "gate.pass", kind: Lint, scope: (always: true), triggers: [PreMerge], owner: "qa",
+         timeout_s: 120, run: Cargo(["--version"])),
+        (id: "gate.fail", kind: Unit, scope: (crates: ["mer_b"]), triggers: [PreMerge], owner: "qa",
+         timeout_s: 120, flake_policy: (retries: Some(1)), run: Cargo(["no-such-subcommand", "{crates}"])),
+        (id: "gate.ci", kind: Fuzz, scope: (always: true), triggers: [PreMerge], owner: "qa",
+         timeout_s: 1, run: External),
+    ]"#;
+
+    #[test]
+    fn crates_expand_per_scope_and_skip_when_none_changed() {
+        let root = temp("expand");
+        let runner = GateRunner::new(&root, gates(GATES), VerifySettings::default());
+        let gate = runner
+            .registry()
+            .get(&GateId::new("gate.fail"))
+            .unwrap()
+            .clone();
+        let suite = TestSuite::impacted(
+            &[ChangedPath::modified("engine/a/src/lib.rs")],
+            &ImpactHints::default(),
+            Trigger::PreMerge,
+            runner.registry(),
+        );
+        let command = runner.command(&gate, &suite).unwrap();
+        assert_eq!(&command[1..], ["no-such-subcommand", "-p", "mer_b"]);
+        let docs = TestSuite::impacted(
+            &[ChangedPath::modified("docs/x.md")],
+            &ImpactHints::default(),
+            Trigger::PreMerge,
+            runner.registry(),
+        );
+        assert_eq!(
+            runner.command(&gate, &docs).unwrap_err(),
+            "no crate in its scope changed"
+        );
+        let all = TestSuite::all(Trigger::PreMerge, runner.registry());
+        assert_eq!(
+            &runner.command(&gate, &all).unwrap()[1..],
+            ["no-such-subcommand", "-p", "mer_b"]
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_run_writes_a_report_with_each_outcome() {
+        let root = temp("run");
+        let runner = GateRunner::new(&root, gates(GATES), VerifySettings::default());
+        let suite = TestSuite::impacted(
+            &[ChangedPath::modified("engine/b/src/lib.rs")],
+            &ImpactHints::default(),
+            Trigger::PreMerge,
+            runner.registry(),
+        );
+        let report = runner.run(&suite, &BuildRef::default()).unwrap();
+        let outcome = |id: &str| {
+            report
+                .results
+                .iter()
+                .find(|r| r.gate.as_str() == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(outcome("gate.pass").outcome, GateOutcome::Pass);
+        let failed = outcome("gate.fail");
+        assert_eq!(failed.outcome, GateOutcome::Fail);
+        assert_eq!(failed.attempts, 2, "one retry from the gate's flake policy");
+        assert_eq!(outcome("gate.ci").outcome, GateOutcome::Skipped);
+        assert_eq!(report.verdict, Verdict::Fail);
+        assert!(report.hash_ok());
+        let dir = root.join(RUNS_DIR).join(&report.run_id);
+        let written = fs::read_to_string(dir.join("report.json")).unwrap();
+        assert_eq!(GateReport::from_json(&written).unwrap(), report);
+        assert!(fs::read_to_string(dir.join("gate.pass.log"))
+            .unwrap()
+            .contains("cargo"));
+        assert!(fs::read_to_string(dir.join("summary.md"))
+            .unwrap()
+            .contains("Verdict: **fail**"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_gate_times_out() {
+        let root = temp("timeout");
+        let registry = gates(
+            r#"[(id: "gate.slow", kind: Soak, scope: (always: true), triggers: [Nightly], owner: "qa",
+                timeout_s: 1, run: Exec(program: "sleep", args: ["30"]))]"#,
+        );
+        let runner = GateRunner::new(&root, registry, VerifySettings::default());
+        let report = runner
+            .run(
+                &TestSuite::all(Trigger::Nightly, runner.registry()),
+                &BuildRef::default(),
+            )
+            .unwrap();
+        assert_eq!(report.results[0].outcome, GateOutcome::TimedOut);
+        assert!(report.results[0].duration_ms < 10_000);
+        let _ = fs::remove_dir_all(&root);
+    }
+}

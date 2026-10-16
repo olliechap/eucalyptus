@@ -1,6 +1,11 @@
 //! Verification: the gates a change must pass, and the machinery behind them.
 //!
+//! - [`gate`]: [`Gate`] definitions, read from `verify/gates/*.ron` (a protected path).
+//! - [`suite`]: [`TestSuite::impacted`] picks the gates a change must pass, and says why.
+//! - [`runner`]: [`GateRunner`] runs them as processes and writes a [`GateReport`].
 //! - [`VerifyError`]: every failure, as a value.
+//!
+//! The `mer-verify` binary is the command line over all of it (`mer-verify help`).
 //!
 //! The test attribute and fixtures every crate uses are in `mer_verify_harness`. The older
 //! helpers below ([`golden_bytes`], [`PerfGate`], [`sequences_match`], [`Traversal`]) stay for
@@ -10,9 +15,19 @@
 
 mod error;
 pub mod gate;
+pub mod graph;
+pub mod report;
+pub mod runner;
+pub mod settings;
+pub mod suite;
 
 pub use error::VerifyError;
-pub use gate::GateId;
+pub use gate::{Gate, GateId, GateKind, GateRegistry, GateRun, PathSet, Trigger};
+pub use graph::CrateGraph;
+pub use report::{BuildRef, GateOutcome, GateReport, GateResult, Verdict};
+pub use runner::GateRunner;
+pub use settings::VerifySettings;
+pub use suite::{ChangedPath, ImpactHints, SelectionReason, TestSuite};
 
 /// Ok when two byte strings are equal.
 pub fn golden_bytes(actual: &[u8], expected: &[u8]) -> Result<(), String> {

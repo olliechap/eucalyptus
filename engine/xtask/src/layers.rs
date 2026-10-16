@@ -87,6 +87,8 @@ const PEERS: &[(&str, &str)] = &[
     ("mer_editor", "mer_collab_vcs"),
     // The studio wraps the shell's toolkit-free core (EDSHELL-D10).
     ("mer_editor", "mer_editor_core"),
+    // Verification reads specs and settings through the engine MCP module's knowledge crate.
+    ("mer_verify", "mer_knowledge"),
     // The harness re-exports its own attribute macro.
     ("mer_verify_harness", "mer_verify_harness_macros"),
 ];
