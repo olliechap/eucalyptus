@@ -1,0 +1,9 @@
+These sounds come from OpenGameArt.org entries whose only listed licence is CC0 (Creative Commons Zero 1.0,
+https://creativecommons.org/publicdomain/zero/1.0/). The licence is stated in each page's 'License(s)' field (checked 2026-10-16).
+
+- applause-in-a-large-hall-or-church by eXpl0it3r
+  page: https://opengameart.org/content/applause-in-a-large-hall-or-church
+  files: https://opengameart.org/sites/default/files/applause-clapping-church-crowd-immersive.wav
+- crowd-shoutingspeaking-ambience by StarNinjas
+  page: https://opengameart.org/content/crowd-shoutingspeaking-ambience
+  files: https://opengameart.org/sites/default/files/crowd_shouting_0.ogg
