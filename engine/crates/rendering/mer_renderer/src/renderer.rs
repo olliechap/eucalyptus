@@ -337,10 +337,23 @@ impl Renderer {
             }
         }
 
-        // View uniforms, with last frame's camera for motion vectors.
+        // Jitter from the feature that owns the sequence (post's TAA), then view uniforms with
+        // last frame's camera for motion vectors.
+        let mut views = input.views.to_vec();
+        for view in &mut views {
+            let frame = self.frame;
+            if let Some(jitter) = self
+                .features
+                .iter_mut()
+                .filter(|slot| slot.enabled)
+                .find_map(|slot| slot.feature.jitter(view, frame))
+            {
+                view.jitter = jitter;
+            }
+        }
         let origin = self.scene.origin();
         let mut view_buffers = Vec::new();
-        for view in input.views {
+        for view in &views {
             let buffer = match self.view_buffers.get(&view.id) {
                 Some(buffer) => *buffer,
                 None => {
@@ -381,7 +394,7 @@ impl Renderer {
             .map(|slot| slot.feature.name())
             .collect();
         let mut graph = RenderGraph::new();
-        for view in input.views {
+        for view in &views {
             graph.begin_view(view.id);
             if view.kind != ViewKind::Shadow {
                 let output = match view.target {
@@ -437,7 +450,7 @@ impl Renderer {
             scene: scene_stats,
             serial: 0,
         };
-        let mut frame_ctx = FrameContext::new(input.views.to_vec(), self.frame, view_buffers);
+        let mut frame_ctx = FrameContext::new(views.clone(), self.frame, view_buffers);
         frame_ctx.time = input.time;
         let mut encoder = device.encoder_labeled(
             QueueKind::Graphics,
@@ -449,7 +462,7 @@ impl Renderer {
                 .queue(QueueKind::Graphics)
                 .submit(vec![encoder.finish()], &[], &[])?;
         self.outputs.clear();
-        for view in input.views {
+        for view in &views {
             if let Some(texture) = executed.exported(&format!("view{}/{OUTPUT}", view.id.0)) {
                 self.outputs.insert(view.id, texture);
             }

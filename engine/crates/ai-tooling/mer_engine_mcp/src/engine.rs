@@ -213,7 +213,7 @@ mod tests {
         let status = call("engine_status", json!({})).unwrap();
         assert!(status["modules"]["total"].as_u64().unwrap() >= 50);
         assert!(status["modules"]["started"].as_u64().unwrap() > 0);
-        assert_eq!(status["games"], json!(["two-up"]));
+        assert_eq!(status["games"], json!(["sky-pool-drop", "two-up"]));
     }
 
     #[test]
