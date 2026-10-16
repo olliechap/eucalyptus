@@ -93,14 +93,7 @@ fn sidebar(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
                     )
                     .truncate(),
                 );
-                let game = studio
-                    .project
-                    .games
-                    .first()
-                    .map_or("Eucalyptus".to_string(), |game| {
-                        format!("Eucalyptus · {game}")
-                    });
-                widgets::text(ui, &game, size::TINY, p.text3);
+                game_switcher(ui, studio);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::icon_button(ui, Icon::Sidebar, "Hide sidebar (Ctrl B)").clicked() {
@@ -132,28 +125,48 @@ fn sidebar(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
     }
     ui.add_space(14.0);
 
-    // Places.
+    // Places, in their groups.
     let [todo, running, review] = studio.project.open_counts();
-    for page in Page::MAIN {
-        let badge = match page {
-            Page::Tasks if review > 0 => Some((review.to_string(), p.review)),
-            Page::Tasks if todo + running > 0 => Some(((todo + running).to_string(), p.text3)),
-            Page::Changes if !studio.project.changes.files.is_empty() => {
-                Some((studio.project.changes.files.len().to_string(), p.text3))
+    for (heading, pages) in Page::SECTIONS {
+        if !heading.is_empty() {
+            if collapsed {
+                ui.add_space(6.0);
+                widgets::divider(ui);
+                ui.add_space(6.0);
+            } else {
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    widgets::section(ui, heading);
+                });
+                ui.add_space(2.0);
             }
-            _ => None,
-        };
-        if widgets::nav_item(
-            ui,
-            page_icon(page),
-            page.label(),
-            studio.page == page,
-            badge,
-            collapsed,
-        )
-        .clicked()
-        {
-            studio.run(Command::Go(page));
+        }
+        for &page in pages {
+            let badge = match page {
+                Page::Tasks if todo + running > 0 => Some(((todo + running).to_string(), p.text3)),
+                Page::Review if review > 0 => Some((review.to_string(), p.review)),
+                Page::Changes if !studio.project.changes.files.is_empty() => {
+                    Some((studio.project.changes.files.len().to_string(), p.text3))
+                }
+                _ => page.arrives().map(|phase| (phase.to_string(), p.text3)),
+            };
+            let response = widgets::nav_item(
+                ui,
+                page_icon(page),
+                page.label(),
+                studio.page == page,
+                badge,
+                collapsed,
+            );
+            let hint = match (page.shortcut(), page.arrives()) {
+                (Some(digit), _) => format!("{} (Ctrl {digit})", page.label()),
+                (None, Some(phase)) => format!("{}: mostly arrives in {phase}", page.label()),
+                (None, None) => page.label().to_string(),
+            };
+            if response.on_hover_text(hint).clicked() {
+                studio.run(Command::Go(page));
+            }
         }
     }
 
@@ -166,14 +179,21 @@ fn sidebar(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
         .map(|task| (task.updated_ms, task.id, task.state, task.title.clone()))
         .collect();
     open.sort_by_key(|task| std::cmp::Reverse(task.0));
-    if !collapsed && !open.is_empty() {
+    // Only as many as fit above the footer, so the two never overlap.
+    const FOOTER: f32 = 120.0;
+    let room = ((ui.available_height() - FOOTER - 40.0) / 32.0)
+        .floor()
+        .max(0.0) as usize;
+    let total_open = open.len();
+    if !collapsed && !open.is_empty() && room > 0 {
         ui.add_space(18.0);
         ui.horizontal(|ui| {
             ui.add_space(10.0);
             widgets::section(ui, "OPEN TASKS");
         });
         ui.add_space(4.0);
-        for (_, id, state, title) in open.into_iter().take(8) {
+        let shown = room.min(8);
+        for (_, id, state, title) in open.into_iter().take(shown) {
             let selected = studio.page == Page::Tasks && studio.tasks.selected == Some(id);
             let (rect, response) = widgets::row(ui, 30.0, selected);
             ui.painter().circle_filled(
@@ -191,6 +211,19 @@ fn sidebar(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
             );
             if response.on_hover_text(state.label()).clicked() {
                 studio.run(Command::OpenTask(id));
+            }
+        }
+        if total_open > shown {
+            let (rect, response) = widgets::row(ui, 26.0, false);
+            ui.painter().text(
+                pos2(rect.left() + 32.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                format!("{} more on the board", total_open - shown),
+                theme::body(size::SMALL),
+                p.text3,
+            );
+            if response.clicked() {
+                studio.run(Command::Go(Page::Tasks));
             }
         }
     }
@@ -213,6 +246,48 @@ fn sidebar(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
         ui.add_space(4.0);
         presence(ui, studio, collapsed);
     });
+}
+
+/// The game the studio shows, under the project name. A menu when there are several.
+fn game_switcher(ui: &mut Ui, studio: &mut Studio) {
+    let p = studio.palette;
+    let games = studio.project.games.clone();
+    let current = studio.game().map(str::to_string);
+    match (games.len(), current) {
+        (0, _) | (_, None) => {
+            widgets::text(ui, "Eucalyptus · no game yet", size::TINY, p.text3);
+        }
+        (1, Some(game)) => {
+            widgets::text(ui, &format!("Eucalyptus · {game}"), size::TINY, p.text3);
+        }
+        (_, Some(game)) => {
+            let mut picked = None;
+            ui.scope(|ui| {
+                ui.spacing_mut().button_padding = vec2(0.0, 0.0);
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+                egui::ComboBox::from_id_salt("sidebar_game")
+                    .selected_text(
+                        egui::RichText::new(format!("{game} · {} games", games.len()))
+                            .font(theme::body(size::TINY))
+                            .color(p.text3),
+                    )
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        for name in &games {
+                            if ui.selectable_label(*name == game, name).clicked() {
+                                picked = Some(name.clone());
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("The game the studio shows: its settings, tasks and content");
+            });
+            if let Some(name) = picked {
+                studio.run(Command::SetGame(name));
+            }
+        }
+    }
 }
 
 /// A full-width row for New task and Search, with its shortcut.
@@ -332,11 +407,16 @@ pub fn page_icon(page: Page) -> Icon {
     match page {
         Page::Home => Icon::Home,
         Page::Tasks => Icon::Tasks,
-        Page::World => Icon::World,
-        Page::Content => Icon::Content,
+        Page::Review => Icon::Review,
         Page::Changes => Icon::Changes,
         Page::Agents => Icon::Agents,
         Page::Engine => Icon::Engine,
+        Page::World => Icon::World,
+        Page::Story => Icon::Book,
+        Page::Content => Icon::Content,
+        Page::Reports => Icon::Chart,
+        Page::Builds => Icon::Build,
+        Page::Live => Icon::Signal,
         Page::Settings => Icon::Settings,
     }
 }
@@ -646,6 +726,137 @@ pub fn soon(ui: &mut Ui, tone: Tone, icon: Option<Icon>, label: &str, reason: &s
     ui.add_enabled_ui(false, |ui| {
         widgets::button(ui, tone, icon, label).on_disabled_hover_text(reason);
     });
+}
+
+/// A part of a page that is designed but not built: what it will show, what it waits on and
+/// when it arrives, with its controls drawn disabled so the page already has its final shape.
+pub struct Planned<'a> {
+    pub icon: Icon,
+    pub title: &'a str,
+    /// What it will do, in a sentence or two.
+    pub body: &'a str,
+    /// The roadmap phase it arrives in, such as `P3`.
+    pub phase: &'a str,
+    /// What it waits on: a module, a crate or a file format.
+    pub needs: &'a str,
+    /// Controls it will have, drawn disabled.
+    pub controls: &'a [&'a str],
+}
+
+impl Planned<'_> {
+    /// The task "File a task" files for it.
+    pub fn task(&self) -> (String, String) {
+        (
+            format!("Build {} in the studio", self.title.to_lowercase()),
+            format!(
+                "{} It needs {}. Planned for {}.",
+                self.body, self.needs, self.phase
+            ),
+        )
+    }
+}
+
+/// Draws a [`Planned`] card. True when "File a task" was clicked.
+pub fn planned(ui: &mut Ui, planned: &Planned<'_>) -> bool {
+    let p = theme::palette(ui.ctx());
+    let mut file = false;
+    widgets::card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let (tile, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+            ui.painter().rect_filled(tile, 8, p.raised);
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(tile.center(), Vec2::splat(17.0)),
+                planned.icon,
+                p.text2,
+            );
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal(|ui| {
+                    widgets::strong(ui, planned.title, size::BODY);
+                    widgets::pill(ui, &format!("Coming in {}", planned.phase), p.text3);
+                });
+                widgets::text(
+                    ui,
+                    &format!("Needs {}", planned.needs),
+                    size::SMALL,
+                    p.text3,
+                );
+            });
+        });
+        ui.add_space(8.0);
+        widgets::paragraph(ui, planned.body, p.text2);
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let reason = format!(
+                "Arrives in {} with {}. Nothing to do here yet.",
+                planned.phase, planned.needs
+            );
+            for control in planned.controls {
+                soon(ui, Tone::Secondary, None, control, &reason);
+            }
+            if widgets::button(ui, Tone::Ghost, Some(Icon::Plus), "File a task")
+                .on_hover_text("File a task to build this, for an agent to pick up")
+                .clicked()
+            {
+                file = true;
+            }
+        });
+    });
+    file
+}
+
+/// A page made only of planned parts, under the usual header. Files a task for the part
+/// whose button was clicked.
+pub fn planned_page(
+    ui: &mut Ui,
+    studio: &mut Studio,
+    title: &str,
+    subtitle: &str,
+    parts: &[Planned<'_>],
+) {
+    header(ui, title, subtitle, |_| {});
+    let mut file = None;
+    egui::ScrollArea::vertical()
+        .id_salt(title)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            Frame::new()
+                .inner_margin(Margin {
+                    left: 28,
+                    right: 28,
+                    top: 0,
+                    bottom: 32,
+                })
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 12.0;
+                    for part in parts {
+                        if planned(ui, part) {
+                            file = Some(part.task());
+                        }
+                    }
+                });
+        });
+    if let Some((title, intent)) = file {
+        file_task(studio, &title, &intent);
+    }
+}
+
+/// Files a feature task from a page and says so.
+pub fn file_task(studio: &mut Studio, title: &str, intent: &str) {
+    match studio
+        .project
+        .create_task(title, intent, mer_agents::TaskKind::Feature)
+    {
+        Ok(id) => {
+            studio.toast(format!("Filed task #{id}"));
+            studio.run(Command::OpenTask(id));
+        }
+        Err(error) => studio.toast_failure(format!("The task was not filed. {error}")),
+    }
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use std::path::Path;
 use mer_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
-use mer_agents::{Task, TaskChange, TaskKind, TaskState, TaskStore};
+use mer_agents::{Check, CheckOutcome, Task, TaskChange, TaskKind, TaskMeta, TaskState, TaskStore};
 use serde_json::{json, Value};
 
 /// The task board in `<project>/.eucalyptus/tasks/`. Agents can move tasks up to `review`;
@@ -39,6 +39,107 @@ fn task_json(task: &Task) -> Value {
 /// States an agent may set. `done` is left to a person.
 const AGENT_STATES: [&str; 4] = ["todo", "in_progress", "review", "cancelled"];
 
+/// Rows `tasks_list` returns when the call does not say.
+const PAGE: u64 = 200;
+
+/// The plan fields a task can carry, as JSON schema properties. Names follow `TaskMeta`.
+fn meta_schema() -> serde_json::Map<String, Value> {
+    let text = |about: &str| json!({ "type": "string", "description": about });
+    let list = |about: &str| json!({ "type": "array", "items": { "type": "string" }, "description": about });
+    let mut props = serde_json::Map::new();
+    props.insert(
+        "game".into(),
+        text("The game under engine/games/, such as two-up."),
+    );
+    props.insert(
+        "milestone".into(),
+        text("The roadmap milestone, such as P1 M2."),
+    );
+    props.insert(
+        "area".into(),
+        text("A place in the world: region, district, cell or level."),
+    );
+    props.insert(
+        "chapter".into(),
+        text("A place in the story: chapter or mission."),
+    );
+    props.insert("labels".into(), list("Free labels."));
+    props.insert(
+        "priority".into(),
+        json!({ "enum": ["low", "normal", "high", "urgent"] }),
+    );
+    props.insert(
+        "risk".into(),
+        json!({ "enum": ["autonomous", "review_required", "human_required"], "description": "human_required when a named person must approve: protected areas, security, live changes." }),
+    );
+    props.insert(
+        "origin".into(),
+        text("Where the task came from: a person, a milestone, a telemetry alert, a finding."),
+    );
+    props.insert("assignee".into(), text("A person's name or a harness id."));
+    props.insert(
+        "approvers".into(),
+        list("Roles from agents/people.ron, or people's names, who may approve it."),
+    );
+    props.insert(
+        "depends_on".into(),
+        json!({ "type": "array", "items": { "type": "integer", "minimum": 1 } }),
+    );
+    props.insert(
+        "spec_refs".into(),
+        list("Spec sections, such as docs/game-engine/modules/core/kernel.md#ticks."),
+    );
+    props.insert(
+        "write_set".into(),
+        list("Files the work changes, relative to the project root."),
+    );
+    props.insert(
+        "attachments".into(),
+        list("Replays, captures, reports or URLs that go with the task."),
+    );
+    props
+}
+
+/// The plan fields named in `args`, for `TaskChange::meta`.
+fn meta_fields(args: &Args<'_>) -> Option<serde_json::Map<String, Value>> {
+    let fields: serde_json::Map<String, Value> = meta_schema()
+        .keys()
+        .filter_map(|key| Some((key.clone(), args.get(key)?.clone())))
+        .collect();
+    (!fields.is_empty()).then_some(fields)
+}
+
+fn checks(args: &Args<'_>) -> Result<Vec<Check>, ToolError> {
+    let Some(list) = args.get("checks").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    list.iter()
+        .enumerate()
+        .map(|(index, check)| {
+            let field = |key: &str| {
+                check
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            };
+            let outcome = CheckOutcome::parse(&field("outcome")).ok_or_else(|| {
+                ToolError::invalid(
+                    format!("/checks/{index}/outcome"),
+                    "pass, fail, pending or skipped",
+                )
+            })?;
+            Ok(Check {
+                name: field("name"),
+                outcome,
+                detail: field("detail"),
+                link: field("link"),
+                ..Check::default()
+            })
+        })
+        .collect()
+}
+
 impl AgentSurface for TaskSurface {
     fn namespace(&self) -> &'static str {
         "tasks"
@@ -57,13 +158,22 @@ impl AgentSurface for TaskSurface {
             ToolDesc::new(
                 "tasks_list",
                 "List tasks",
-                "Lists tasks on the board with their state. By default only open tasks (todo, in_progress, review).",
+                "Lists tasks on the board with their state, newest first. By default only open tasks (todo, in_progress, review), 200 at a time; pass offset for the next page. Filter by kind, game, milestone, area, chapter, assignee or text.",
                 Permission::CatalogueRead,
             )
             .input(json!({
                 "type": "object",
                 "properties": {
-                    "state": { "enum": filters, "default": "open" }
+                    "state": { "enum": filters, "default": "open" },
+                    "kind": { "enum": kinds.clone() },
+                    "game": { "type": "string" },
+                    "milestone": { "type": "string" },
+                    "area": { "type": "string" },
+                    "chapter": { "type": "string" },
+                    "assignee": { "type": "string" },
+                    "text": { "type": "string", "description": "Words that must all appear in the title or intent." },
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "default": PAGE }
                 },
                 "additionalProperties": false
             })),
@@ -85,34 +195,57 @@ impl AgentSurface for TaskSurface {
                 "Adds a task to the board in the todo state, for work you found but should not do now.",
                 Permission::TaskWrite,
             )
-            .input(json!({
-                "type": "object",
-                "properties": {
-                    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-                    "intent": { "type": "string", "description": "What should be true when it is done." },
-                    "kind": { "enum": kinds, "default": "feature" }
-                },
-                "required": ["title"],
-                "additionalProperties": false
-            })),
+            .input({
+                let mut props = meta_schema();
+                props.insert("title".into(), json!({ "type": "string", "minLength": 1, "maxLength": 200 }));
+                props.insert("intent".into(), json!({ "type": "string", "description": "What should be true when it is done." }));
+                props.insert("kind".into(), json!({ "enum": kinds.clone(), "default": "feature" }));
+                json!({
+                    "type": "object",
+                    "properties": props,
+                    "required": ["title"],
+                    "additionalProperties": false
+                })
+            }),
             ToolDesc::new(
                 "tasks_update",
                 "Update a task",
-                "Moves a task to a new state and/or adds a note. Set in_progress when you start and review when you finish, with a note on what changed and how to check it. Only a person can mark a task done.",
+                "Moves a task to a new state and/or adds a note. Set in_progress when you start and review when you finish, with a note on what changed and how to check it, write_set listing the files you changed, and checks with the gates and tests you ran. Plan fields given are set; null clears one. Only a person can mark a task done.",
                 Permission::TaskWrite,
             )
-            .input(json!({
-                "type": "object",
-                "properties": {
-                    "id": id,
-                    "state": { "enum": AGENT_STATES },
-                    "note": { "type": "string", "maxLength": 4000 },
-                    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-                    "intent": { "type": "string" }
-                },
-                "required": ["id"],
-                "additionalProperties": false
-            })),
+            .input({
+                let mut props = meta_schema();
+                props.insert("id".into(), id.clone());
+                props.insert("state".into(), json!({ "enum": AGENT_STATES }));
+                props.insert("note".into(), json!({ "type": "string", "maxLength": 4000 }));
+                props.insert("title".into(), json!({ "type": "string", "minLength": 1, "maxLength": 200 }));
+                props.insert("intent".into(), json!({ "type": "string" }));
+                props.insert("kind".into(), json!({ "enum": kinds }));
+                props.insert(
+                    "checks".into(),
+                    json!({
+                        "type": "array",
+                        "description": "Results that back the work up. A check with an existing name replaces it.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string", "minLength": 1 },
+                                "outcome": { "enum": ["pass", "fail", "pending", "skipped"] },
+                                "detail": { "type": "string" },
+                                "link": { "type": "string", "description": "A report path or URL." }
+                            },
+                            "required": ["name", "outcome"],
+                            "additionalProperties": false
+                        }
+                    }),
+                );
+                json!({
+                    "type": "object",
+                    "properties": props,
+                    "required": ["id"],
+                    "additionalProperties": false
+                })
+            }),
         ]
     }
 
@@ -125,28 +258,62 @@ impl AgentSurface for TaskSurface {
         let value = match tool {
             "tasks_list" => {
                 let filter = args.str("state").unwrap_or("open");
-                let tasks: Vec<Value> = self
-                    .store
-                    .list()
-                    .map_err(io)?
-                    .iter()
-                    .filter(|task| match filter {
+                let same = |key: &str, value: &str| {
+                    args.str(key)
+                        .is_none_or(|want| want.eq_ignore_ascii_case(value))
+                };
+                let words: Vec<String> = args
+                    .str("text")
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect();
+                let mut tasks = self.store.list().map_err(io)?;
+                tasks.retain(|task| {
+                    let text = format!("{} {}", task.title, task.intent).to_lowercase();
+                    (match filter {
                         "all" => true,
                         "open" => task.state.is_open(),
                         name => task.state.as_str() == name,
-                    })
+                    }) && same("kind", task.kind.as_str())
+                        && same("game", &task.meta.game)
+                        && same("milestone", &task.meta.milestone)
+                        && same("area", &task.meta.area)
+                        && same("chapter", &task.meta.chapter)
+                        && same("assignee", &task.meta.assignee)
+                        && words.iter().all(|word| text.contains(word.as_str()))
+                });
+                tasks.reverse();
+                let total = tasks.len();
+                let offset = args.u64("offset").unwrap_or(0) as usize;
+                let limit = args.u64("limit").unwrap_or(PAGE) as usize;
+                let page: Vec<Value> = tasks
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
                     .map(|task| {
-                        json!({
+                        let mut row = json!({
                             "id": task.id,
                             "title": task.title,
                             "kind": task.kind.as_str(),
                             "state": task.state.as_str(),
                             "notes": task.notes.len(),
                             "updated_ms": task.updated_ms
-                        })
+                        });
+                        for key in ["game", "milestone", "area", "chapter", "assignee"] {
+                            if let Some(value) = serde_json::to_value(&task.meta)
+                                .ok()
+                                .and_then(|meta| meta.get(key).cloned())
+                            {
+                                row[key] = value;
+                            }
+                        }
+                        row
                     })
                     .collect();
-                json!({ "count": tasks.len(), "tasks": tasks })
+                let next = (offset + page.len() < total).then_some(offset + page.len());
+                json!({ "count": page.len(), "total": total, "next_offset": next, "tasks": page })
             }
             "tasks_get" => task_json(&self.get(args.required_u64("id")?)?),
             "tasks_create" => {
@@ -154,13 +321,19 @@ impl AgentSurface for TaskSurface {
                     .str("kind")
                     .and_then(TaskKind::parse)
                     .unwrap_or_default();
+                let meta = match meta_fields(&args) {
+                    Some(fields) => serde_json::from_value::<TaskMeta>(Value::Object(fields))
+                        .map_err(|err| ToolError::invalid("", err.to_string()))?,
+                    None => TaskMeta::default(),
+                };
                 let task = self
                     .store
-                    .create(
+                    .create_with(
                         args.required_str("title")?,
                         args.str("intent").unwrap_or(""),
                         kind,
                         &ctx.client,
+                        meta,
                     )
                     .map_err(io)?;
                 task_json(&task)
@@ -173,11 +346,18 @@ impl AgentSurface for TaskSurface {
                     note: args.str("note").map(str::to_string),
                     title: args.str("title").map(str::to_string),
                     intent: args.str("intent").map(str::to_string),
+                    kind: args.str("kind").and_then(TaskKind::parse),
+                    meta: meta_fields(&args),
+                    checks: checks(&args)?,
+                    ..TaskChange::default()
                 };
                 let task = self
                     .store
                     .apply(id, &ctx.client, change)
-                    .map_err(io)?
+                    .map_err(|err| match err.kind() {
+                        std::io::ErrorKind::InvalidInput => ToolError::invalid("", err.to_string()),
+                        _ => io(err),
+                    })?
                     .ok_or_else(|| ToolError::not_found(format!("task {id}"), "It was removed."))?;
                 task_json(&task)
             }
@@ -221,6 +401,30 @@ mod tests {
         assert_eq!(open["count"], 1);
         let finished = call("tasks_list", json!({ "state": "done" })).unwrap();
         assert_eq!(finished["count"], 0);
+        let planned = call(
+            "tasks_create",
+            json!({ "title": "Ring art", "milestone": "P1 M2", "area": "ring", "approvers": ["art-lead"] }),
+        )
+        .unwrap();
+        assert_eq!(planned["milestone"], "P1 M2");
+        let checked = call(
+            "tasks_update",
+            json!({ "id": 2, "write_set": ["art/ring.png"], "checks": [{ "name": "goldens", "outcome": "pass" }] }),
+        )
+        .unwrap();
+        assert_eq!(checked["write_set"][0], "art/ring.png");
+        assert_eq!(checked["checks"][0]["by"], "claude-code");
+        let ring = call("tasks_list", json!({ "milestone": "p1 m2" })).unwrap();
+        assert_eq!(
+            (ring["count"].clone(), ring["tasks"][0]["area"].clone()),
+            (json!(1), json!("ring"))
+        );
+        let paged = call("tasks_list", json!({ "limit": 1 })).unwrap();
+        assert_eq!(
+            (paged["total"].clone(), paged["next_offset"].clone()),
+            (json!(2), json!(1))
+        );
+        assert!(call("tasks_update", json!({ "id": 2, "risk": "sometimes" })).is_err());
         assert!(matches!(
             call("tasks_get", json!({ "id": 7 })),
             Err(ToolError::NotFound { .. })

@@ -16,37 +16,89 @@ use crate::theme::{self, FontReport, Palette};
 pub enum Page {
     Home,
     Tasks,
-    World,
-    Content,
+    Review,
     Changes,
     Agents,
     Engine,
+    World,
+    Story,
+    Content,
+    Reports,
+    Builds,
+    Live,
     Settings,
 }
 
 impl Page {
-    /// In sidebar order. Settings sits in the sidebar footer.
-    pub const MAIN: [Page; 7] = [
+    /// In sidebar order. Settings sits in the sidebar footer. `Ctrl 1` to `Ctrl 9` reach the
+    /// first nine.
+    pub const MAIN: [Page; 12] = [
         Page::Home,
         Page::Tasks,
-        Page::World,
-        Page::Content,
+        Page::Review,
         Page::Changes,
         Page::Agents,
         Page::Engine,
+        Page::World,
+        Page::Story,
+        Page::Content,
+        Page::Reports,
+        Page::Builds,
+        Page::Live,
+    ];
+
+    /// The sidebar's groups: a heading (empty for the first) and its pages, in `MAIN` order.
+    pub const SECTIONS: [(&'static str, &'static [Page]); 3] = [
+        (
+            "",
+            &[
+                Page::Home,
+                Page::Tasks,
+                Page::Review,
+                Page::Changes,
+                Page::Agents,
+                Page::Engine,
+            ],
+        ),
+        ("GAME", &[Page::World, Page::Story, Page::Content]),
+        ("SHIP", &[Page::Reports, Page::Builds, Page::Live]),
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Page::Home => "Home",
             Page::Tasks => "Tasks",
-            Page::World => "World",
-            Page::Content => "Content",
+            Page::Review => "Review",
             Page::Changes => "Changes",
             Page::Agents => "Agents",
             Page::Engine => "Engine",
+            Page::World => "World",
+            Page::Story => "Story",
+            Page::Content => "Content",
+            Page::Reports => "Reports",
+            Page::Builds => "Builds",
+            Page::Live => "Live",
             Page::Settings => "Settings",
         }
+    }
+
+    /// The roadmap phase a page mostly waits for, shown beside it in the sidebar. `None` when
+    /// most of the page works today.
+    pub fn arrives(self) -> Option<&'static str> {
+        match self {
+            Page::Story => Some("P5"),
+            Page::Live => Some("P6"),
+            _ => None,
+        }
+    }
+
+    /// The `Ctrl` digit that opens the page.
+    pub fn shortcut(self) -> Option<usize> {
+        Page::MAIN
+            .iter()
+            .position(|page| *page == self)
+            .filter(|index| *index < 9)
+            .map(|index| index + 1)
     }
 }
 
@@ -58,7 +110,8 @@ pub enum ThemeChoice {
     Light,
 }
 
-/// Preferences, kept in `<project>/.eucalyptus/studio.json`.
+/// A person's preferences, the same in every project: `studio.json` in their user settings
+/// folder (see [`Settings::path`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -66,6 +119,9 @@ pub struct Settings {
     /// Interface zoom: 1.0 is 100%.
     pub scale: f32,
     pub sidebar_open: bool,
+    /// The person at the studio. Tasks they file and approvals they give carry this name, and
+    /// `agents/people.ron` gives it roles.
+    pub name: String,
 }
 
 impl Default for Settings {
@@ -74,12 +130,75 @@ impl Default for Settings {
             theme: ThemeChoice::Dark,
             scale: 1.0,
             sidebar_open: true,
+            name: String::new(),
         }
     }
 }
 
 impl Settings {
-    pub const FILE: &'static str = ".eucalyptus/studio.json";
+    /// Where older studios kept these, inside the project. Read once when the user file is
+    /// missing.
+    pub const OLD_FILE: &'static str = ".eucalyptus/studio.json";
+
+    /// `$EUCALYPTUS_CONFIG_DIR/studio.json`, else the platform's user settings folder:
+    /// `~/.config/eucalyptus` (or `$XDG_CONFIG_HOME`), `%APPDATA%\Eucalyptus` on Windows.
+    pub fn path() -> Option<PathBuf> {
+        let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+        let dir = env("EUCALYPTUS_CONFIG_DIR")
+            .map(PathBuf::from)
+            .or_else(|| env("XDG_CONFIG_HOME").map(|dir| PathBuf::from(dir).join("eucalyptus")))
+            .or_else(|| env("APPDATA").map(|dir| PathBuf::from(dir).join("Eucalyptus")))
+            .or_else(|| env("HOME").map(|dir| PathBuf::from(dir).join(".config/eucalyptus")))?;
+        Some(dir.join("studio.json"))
+    }
+
+    /// Where the preferences live, for people to read.
+    pub fn location() -> String {
+        let path = Self::path().map_or_else(
+            || "studio.json in your user settings folder".to_string(),
+            |path| path.display().to_string().replace('\\', "/"),
+        );
+        match std::env::var_os("HOME") {
+            Some(home) => path.replacen(&home.to_string_lossy().replace('\\', "/"), "~", 1),
+            None => path,
+        }
+    }
+
+    fn load(root: &Path) -> Self {
+        let read = |path: PathBuf| {
+            std::fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        };
+        Self::path()
+            .and_then(read)
+            .or_else(|| read(root.join(Self::OLD_FILE)))
+            .unwrap_or_default()
+    }
+
+    fn save(&self) {
+        let Some(path) = Self::path() else {
+            return;
+        };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(json) = serde_json::to_vec_pretty(self) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+}
+
+/// What the studio remembers about one project: `<project>/.eucalyptus/studio-project.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectPrefs {
+    /// The game the studio shows, when the project has several.
+    pub game: Option<String>,
+}
+
+impl ProjectPrefs {
+    pub const FILE: &'static str = ".eucalyptus/studio-project.json";
 
     fn load(root: &Path) -> Self {
         std::fs::read(root.join(Self::FILE))
@@ -110,6 +229,8 @@ pub enum Command {
     OpenChange(String),
     /// Show a setting, by key, on the Settings page.
     OpenSetting(String),
+    /// Show this game across the studio.
+    SetGame(String),
     ToggleSidebar,
     ToggleTheme,
     Refresh,
@@ -144,17 +265,23 @@ pub struct Studio {
     pub project: Project,
     pub page: Page,
     pub settings: Settings,
+    pub prefs: ProjectPrefs,
     pub fonts: FontReport,
     pub palette: Palette,
     pub finder: Finder,
     pub toasts: Vec<Toast>,
     pub home: pages::home::State,
     pub tasks: pages::tasks::State,
+    pub review: pages::review::State,
     pub world: pages::world::State,
+    pub story: pages::story::State,
     pub content: pages::content::State,
     pub changes: pages::changes::State,
     pub agents: pages::agents::State,
     pub engine: pages::engine::State,
+    pub reports: pages::reports::State,
+    pub builds: pages::builds::State,
+    pub live: pages::live::State,
     pub settings_page: pages::settings::State,
     commands: Vec<Command>,
     /// Terminals Run and Launch opened, until their program exits.
@@ -165,23 +292,31 @@ impl Studio {
     /// Opens the project at `root` and styles `ctx`.
     pub fn new(ctx: &Context, root: &Path) -> Self {
         let fonts = theme::install_fonts(ctx);
-        let project = Project::open(root);
+        let mut project = Project::open(root);
         let settings = Settings::load(&project.root);
+        let prefs = ProjectPrefs::load(&project.root);
+        project.person = settings.name.clone();
         let mut studio = Self {
             project,
             page: Page::Home,
             palette: Palette::dark(),
             settings,
+            prefs,
             fonts,
             finder: Finder::default(),
             toasts: Vec::new(),
             home: Default::default(),
             tasks: Default::default(),
+            review: Default::default(),
             world: Default::default(),
+            story: Default::default(),
             content: Default::default(),
             changes: Default::default(),
             agents: Default::default(),
             engine: Default::default(),
+            reports: Default::default(),
+            builds: Default::default(),
+            live: Default::default(),
             settings_page: Default::default(),
             commands: Vec::new(),
             launches: Vec::new(),
@@ -192,6 +327,22 @@ impl Studio {
 
     pub fn root(&self) -> &PathBuf {
         &self.project.root
+    }
+
+    /// The game the studio shows: the one picked in the sidebar, else the first.
+    pub fn game(&self) -> Option<&str> {
+        let games = &self.project.games;
+        self.prefs
+            .game
+            .as_deref()
+            .filter(|game| games.iter().any(|known| known == game))
+            .or(games.first().map(String::as_str))
+    }
+
+    /// The person at the studio, as their tasks and approvals record them: their name, or
+    /// `studio` until they give one.
+    pub fn person(&self) -> &str {
+        self.project.author()
     }
 
     /// Queues a command for the end of the frame.
@@ -228,7 +379,8 @@ impl Studio {
         let before = self.settings.clone();
         change(&mut self.settings);
         if self.settings != before {
-            self.settings.save(&self.project.root);
+            self.settings.save();
+            self.project.person = self.settings.name.trim().to_string();
             self.apply_settings(ctx);
         }
     }
@@ -291,6 +443,8 @@ impl Studio {
             Key::Num5,
             Key::Num6,
             Key::Num7,
+            Key::Num8,
+            Key::Num9,
         ];
         for (key, page) in digits.into_iter().zip(Page::MAIN) {
             if pressed(command(key)) {
@@ -332,6 +486,12 @@ impl Studio {
                     self.settings_page.open(&group, key);
                 }
             }
+            Command::SetGame(game) => {
+                if self.prefs.game.as_deref() != Some(game.as_str()) {
+                    self.prefs.game = Some(game);
+                    self.prefs.save(&self.project.root);
+                }
+            }
             Command::ToggleSidebar => self.change_settings(ctx, |settings| {
                 settings.sidebar_open = !settings.sidebar_open
             }),
@@ -342,6 +502,8 @@ impl Studio {
                 }
             }),
             Command::Refresh => {
+                self.project.reload_tasks_now();
+                self.project.reload_people();
                 self.project.reload_modules();
                 self.project.reload_harnesses();
                 self.project.refresh_assets();
@@ -356,6 +518,9 @@ impl Studio {
                 match mer_agents::open_terminal(&self.project.root, harness, task) {
                     Ok(launch) => {
                         self.launches.push(launch);
+                        if let Some(id) = task {
+                            self.project.record_run(id, harness.id);
+                        }
                         self.toast(match task {
                             Some(id) => format!("Opening {} on task #{id}", harness.name),
                             None => format!("Opening {}", harness.name),
@@ -378,7 +543,20 @@ mod tests {
         assert_eq!(settings.theme, ThemeChoice::Light);
         assert_eq!(settings.scale, 1.0);
         assert!(settings.sidebar_open);
+        assert_eq!(settings.name, "");
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
+    }
+
+    #[test]
+    fn the_first_nine_pages_have_digits_and_sections_cover_the_sidebar() {
+        assert_eq!(Page::Home.shortcut(), Some(1));
+        assert_eq!(Page::Content.shortcut(), Some(9));
+        assert_eq!(Page::Live.shortcut(), None);
+        let listed: Vec<Page> = Page::SECTIONS
+            .iter()
+            .flat_map(|(_, pages)| pages.iter().copied())
+            .collect();
+        assert_eq!(listed, Page::MAIN);
     }
 }

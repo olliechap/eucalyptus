@@ -60,7 +60,8 @@ impl AuditEntry {
 ///
 /// The studio reads it to show what agents are doing. Several servers may append to the same
 /// file; each entry is one `write` of one line. At 4 MiB the file moves to `audit.1.jsonl`,
-/// replacing the previous one.
+/// the older segments move up one (`audit.2.jsonl` and so on), and the oldest past
+/// [`AuditLog::SEGMENTS`] is dropped, so about 32 MiB of history stays readable.
 ///
 /// The log is a record, not tamper evidence. Hash chaining and signed segments (EMCP-D5)
 /// are still to do.
@@ -72,6 +73,9 @@ pub struct AuditLog {
 
 impl AuditLog {
     pub const FILE: &'static str = ".eucalyptus/audit.jsonl";
+
+    /// Older segments kept beside the live file.
+    pub const SEGMENTS: usize = 7;
 
     pub fn for_project(root: &Path) -> Self {
         Self::at(root.join(Self::FILE))
@@ -93,7 +97,13 @@ impl AuditLog {
             fs::create_dir_all(parent)?;
         }
         if fs::metadata(&self.path).is_ok_and(|meta| meta.len() >= self.max_bytes) {
-            fs::rename(&self.path, self.path.with_extension("1.jsonl"))?;
+            for index in (1..Self::SEGMENTS).rev() {
+                let older = self.segment(index);
+                if older.is_file() {
+                    fs::rename(&older, self.segment(index + 1))?;
+                }
+            }
+            fs::rename(&self.path, self.segment(1))?;
         }
         let mut line = serde_json::to_string(entry).map_err(io::Error::other)?;
         line.push('\n');
@@ -104,19 +114,46 @@ impl AuditLog {
             .write_all(line.as_bytes())
     }
 
-    /// The last `count` entries, oldest first. Lines that do not parse are skipped.
+    /// Segment `index`: 0 is the live file, 1 the newest rolled one.
+    pub fn segment(&self, index: usize) -> PathBuf {
+        if index == 0 {
+            self.path.clone()
+        } else {
+            self.path.with_extension(format!("{index}.jsonl"))
+        }
+    }
+
+    /// The last `count` entries across the live file and its rolled segments, oldest first.
+    /// Lines that do not parse are skipped.
     pub fn tail(&self, count: usize) -> Vec<AuditEntry> {
-        let Ok(text) = fs::read_to_string(&self.path) else {
-            return Vec::new();
-        };
-        let mut entries: Vec<AuditEntry> = text
-            .lines()
-            .rev()
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .take(count)
-            .collect();
+        let mut entries = Vec::new();
+        for index in 0..=Self::SEGMENTS {
+            if entries.len() >= count {
+                break;
+            }
+            let Ok(text) = fs::read_to_string(self.segment(index)) else {
+                if index == 0 {
+                    continue;
+                }
+                break;
+            };
+            entries.extend(
+                text.lines()
+                    .rev()
+                    .filter_map(|line| serde_json::from_str::<AuditEntry>(line).ok())
+                    .take(count - entries.len()),
+            );
+        }
         entries.reverse();
         entries
+    }
+
+    /// How many lines the live file and its segments hold, without parsing them.
+    pub fn count(&self) -> usize {
+        (0..=Self::SEGMENTS)
+            .filter_map(|index| fs::read(self.segment(index)).ok())
+            .map(|bytes| bytes.iter().filter(|byte| **byte == b'\n').count())
+            .sum()
     }
 }
 
@@ -136,7 +173,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mer_audit_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let mut log = AuditLog::at(dir.join("audit.jsonl"));
-        log.max_bytes = 400;
+        log.max_bytes = 150;
         for index in 0..6 {
             let mut entry =
                 AuditEntry::new("test", "asset_list", &serde_json::json!({ "n": index }));
@@ -151,6 +188,14 @@ mod tests {
         assert_eq!(tail[1].args["n"], 5);
         assert_eq!(tail[1].outcome, Outcome::Denied);
         assert!(dir.join("audit.1.jsonl").is_file());
+        assert!(
+            dir.join("audit.2.jsonl").is_file(),
+            "older segments are kept"
+        );
+        let all = log.tail(100);
+        assert_eq!(all.len(), 6, "the tail reads back through the segments");
+        assert_eq!(all[0].args["n"], 0);
+        assert_eq!(log.count(), 6);
         let big = "x".repeat(MAX_ARGS_BYTES + 1);
         let entry = AuditEntry::new("test", "t", &serde_json::json!({ "big": big }));
         assert!(entry.args["truncated"].as_u64().unwrap() > MAX_ARGS_BYTES as u64);

@@ -24,4 +24,7 @@ pub use harness::{
     SERVER_NAME, SERVER_PROGRAM,
 };
 pub use launch::{open_terminal, Launch, LaunchPlan, Os, LAUNCH_DIR, LINUX_TERMINALS};
-pub use tasks::{Task, TaskChange, TaskKind, TaskNote, TaskState, TaskStore};
+pub use tasks::{
+    Check, CheckOutcome, FileDecision, Priority, Risk, Task, TaskChange, TaskKind, TaskMeta,
+    TaskNote, TaskRun, TaskState, TaskStore,
+};

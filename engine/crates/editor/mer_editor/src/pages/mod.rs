@@ -2,11 +2,16 @@
 //! is selected, a `detail` for the panel on the right.
 
 pub mod agents;
+pub mod builds;
 pub mod changes;
 pub mod content;
 pub mod engine;
 pub mod home;
+pub mod live;
+pub mod reports;
+pub mod review;
 pub mod settings;
+pub mod story;
 pub mod tasks;
 pub mod world;
 
@@ -21,7 +26,12 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     match studio.page {
         Page::Home => home::show(ui, studio),
         Page::Tasks => tasks::show(ui, studio),
+        Page::Review => review::show(ui, studio),
         Page::World => world::show(ui, studio),
+        Page::Story => story::show(ui, studio),
+        Page::Reports => reports::show(ui, studio),
+        Page::Builds => builds::show(ui, studio),
+        Page::Live => live::show(ui, studio),
         Page::Content => content::show(ui, studio),
         Page::Changes => changes::show(ui, studio),
         Page::Agents => agents::show(ui, studio),

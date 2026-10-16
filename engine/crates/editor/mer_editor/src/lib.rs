@@ -14,6 +14,7 @@
 mod git;
 mod icons;
 mod pages;
+mod people;
 mod project;
 mod shell;
 mod studio;
@@ -21,8 +22,9 @@ mod theme;
 mod viewport;
 mod widgets;
 
+pub use people::People;
 pub use project::{find_project_root, Project};
-pub use studio::{Command, Page, Settings, Studio, ThemeChoice};
+pub use studio::{Command, Page, ProjectPrefs, Settings, Studio, ThemeChoice};
 pub use theme::Palette;
 
 /// The studio window: title and logical size.
