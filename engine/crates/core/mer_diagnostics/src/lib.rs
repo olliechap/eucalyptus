@@ -5,22 +5,38 @@
 
 #![forbid(unsafe_code)]
 
+mod capture;
+
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use mer_math::Vec3;
 use mer_memory::MemTag;
 
+pub use capture::{log_capture, CapturedRecord, LogCapture};
+
 static INSTALLED: Mutex<bool> = Mutex::new(false);
 
+/// Installs the process-wide `tracing` subscriber once: the developer log on stderr at `INFO`,
+/// and the structured capture that [`log_capture`] reads.
 pub fn init_tracing() {
-    let mut installed = INSTALLED.lock().expect("tracing init");
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    use tracing_subscriber::Layer;
+
+    let mut installed = INSTALLED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if *installed {
         return;
     }
-    let _ = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
+    let console = tracing_subscriber::fmt::layer()
         .with_target(false)
+        .with_writer(std::io::stderr)
+        .with_filter(tracing_subscriber::filter::LevelFilter::INFO);
+    let _ = tracing_subscriber::registry()
+        .with(console)
+        .with(capture::layer())
         .try_init();
     *installed = true;
 }
