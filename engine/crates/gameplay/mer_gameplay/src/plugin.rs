@@ -93,7 +93,10 @@ fn controllers(world: &mut World) {
         if world.get::<Pawn>(pawn).is_none() {
             continue;
         }
-        let intent = world.get::<ControllerInput>(c).map(|i| i.0).unwrap_or_default();
+        let intent = world
+            .get::<ControllerInput>(c)
+            .map(|i| i.0)
+            .unwrap_or_default();
         let _ = world.insert(pawn, PawnInput(intent));
         fed.push(pawn.to_bits());
     }
@@ -226,7 +229,10 @@ fn checkpoints(world: &mut World) {
 }
 
 fn respawn(world: &mut World) {
-    let rules = world.resource::<RespawnRules>().copied().unwrap_or_default();
+    let rules = world
+        .resource::<RespawnRules>()
+        .copied()
+        .unwrap_or_default();
     for pawn in sorted(world.entities_with::<RespawnPoint>()) {
         let Some(t) = world.get::<WorldTransform>(pawn) else {
             continue;
@@ -293,12 +299,18 @@ fn camera(world: &mut World) {
         let Some(t) = world.get::<WorldTransform>(target) else {
             continue;
         };
-        let intent = world.get::<PawnInput>(target).map(|i| i.0).unwrap_or_default();
+        let intent = world
+            .get::<PawnInput>(target)
+            .map(|i| i.0)
+            .unwrap_or_default();
         let crouched = world
             .get::<CharacterMovement>(target)
             .is_some_and(|m| m.crouched);
         let mut filter = QueryFilter::default();
-        if let Some(body) = world.resource::<PhysicsWorld>().and_then(|p| p.body_of(target)) {
+        if let Some(body) = world
+            .resource::<PhysicsWorld>()
+            .and_then(|p| p.body_of(target))
+        {
             filter = filter.exclude_body(body);
         }
         let view = rig.update(

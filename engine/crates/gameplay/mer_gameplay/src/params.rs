@@ -143,8 +143,8 @@ impl Component for MovementParams {}
 impl MovementParams {
     /// Parses a `.move.ron` asset and validates it.
     pub fn from_ron(text: &str) -> Result<Self, GameplayError> {
-        let params: Self = mer_reflect::from_ron(text)
-            .map_err(|e| GameplayError::InvalidParams(e.to_string()))?;
+        let params: Self =
+            mer_reflect::from_ron(text).map_err(|e| GameplayError::InvalidParams(e.to_string()))?;
         params.validate()?;
         Ok(params)
     }
@@ -155,8 +155,8 @@ impl MovementParams {
 
     /// Every number finite, sizes positive, ranges ordered.
     pub fn validate(&self) -> Result<(), GameplayError> {
-        let json = serde_json::to_value(self)
-            .map_err(|e| GameplayError::InvalidParams(e.to_string()))?;
+        let json =
+            serde_json::to_value(self).map_err(|e| GameplayError::InvalidParams(e.to_string()))?;
         if let Some(map) = json.as_object() {
             for (name, value) in map {
                 match value.as_f64() {
@@ -184,7 +184,9 @@ impl MovementParams {
         ];
         for (name, v) in positive {
             if v <= 0.0 {
-                return Err(GameplayError::InvalidParams(format!("{name} must be above 0")));
+                return Err(GameplayError::InvalidParams(format!(
+                    "{name} must be above 0"
+                )));
             }
         }
         if self.crouch_half_height > self.standing_half_height {

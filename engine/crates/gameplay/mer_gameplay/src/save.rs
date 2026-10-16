@@ -230,7 +230,8 @@ impl SaveCodec {
                 .iter()
                 .find(|m| m.from == from)
                 .ok_or(SaveError::MissingMigration(from))?;
-            (migration.apply)(&mut value).map_err(|message| SaveError::Migration { from, message })?;
+            (migration.apply)(&mut value)
+                .map_err(|message| SaveError::Migration { from, message })?;
         }
         serde_json::from_value(value).map_err(|e| SaveError::Corrupt(e.to_string()))
     }

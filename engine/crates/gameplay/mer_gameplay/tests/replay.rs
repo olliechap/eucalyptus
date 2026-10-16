@@ -8,8 +8,10 @@ fn fwd() -> MoveIntent {
     MoveIntent::forward_at(FACE_PLUS_X)
 }
 
+type Lane = fn(&Course) -> mer_math::WorldPos;
+
 /// One script per lane: vault, climb until hanging, ladder up and over, gap jump, slide.
-fn scripts() -> Vec<(fn(&Course) -> mer_math::WorldPos, Script)> {
+fn scripts() -> Vec<(Lane, Script)> {
     vec![
         (
             |c| c.vault,

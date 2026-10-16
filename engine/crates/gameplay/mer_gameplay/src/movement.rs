@@ -7,8 +7,8 @@
 use mer_ecs::Component;
 use mer_math::{Quat, Transform, Vec3, WorldPos};
 use mer_physics::{
-    move_and_slide, serde_math, CharacterShape, Collider, MoveResult, OverlapHit, QueryFilter,
-    Ray, SceneQuery, ShapeRef,
+    move_and_slide, serde_math, CharacterShape, Collider, MoveResult, OverlapHit, QueryFilter, Ray,
+    SceneQuery, ShapeRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -338,11 +338,7 @@ fn ground_tick(
 ) -> WorldPos {
     let p = s.params;
     let dt = s.dt;
-    if intent.crouch || (m.crouched && !headroom(s, feet)) {
-        m.crouched = true;
-    } else {
-        m.crouched = false;
-    }
+    m.crouched = intent.crouch || (m.crouched && !headroom(s, feet));
     let h = flat(m.velocity);
     let speed = h.length();
     if edges.crouch && m.mode == MovementMode::Sprinting && speed >= p.slide_min_speed {
@@ -689,10 +685,7 @@ fn climb_tick(
     };
     let chest = s
         .query
-        .raycast(
-            &Ray::new(center_of(feet, &shape), into, reach),
-            &s.filter,
-        )
+        .raycast(&Ray::new(center_of(feet, &shape), into, reach), &s.filter)
         .filter(climbable);
     let Some(chest) = chest else {
         let_go(m, Vec3::ZERO);
@@ -704,8 +697,7 @@ fn climb_tick(
     m.facing_yaw = yaw_of(into);
     if up_in > 0.0 {
         let hands = feet.offset(UP * (shape.height() + 0.05));
-        if s
-            .query
+        if s.query
             .raycast(&Ray::new(hands, into, reach), &s.filter)
             .is_none()
         {

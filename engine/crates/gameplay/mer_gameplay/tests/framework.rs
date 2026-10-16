@@ -51,13 +51,23 @@ fn requests_autosave_and_checkpoint_saves_run_in_the_saves_system() {
     }
     // The pawn walks through the checkpoint at x = 5 in about 1.3 s.
     h.run(&Script::new().hold(100, fwd()));
-    let ticket = h.world.resource_mut::<Saves>().unwrap().request_save("manual", SaveKind::Manual);
+    let ticket = h
+        .world
+        .resource_mut::<Saves>()
+        .unwrap()
+        .request_save("manual", SaveKind::Manual);
     h.step(fwd());
     let saves = h.world.resource_mut::<Saves>().unwrap();
     let outcomes = saves.take_outcomes();
     let kinds: Vec<_> = outcomes.iter().map(|o| (o.slot.as_str(), o.kind)).collect();
-    assert!(kinds.contains(&("autosave", Some(SaveKind::Auto))), "{kinds:?}");
-    assert!(kinds.contains(&("checkpoint", Some(SaveKind::Checkpoint))), "{kinds:?}");
+    assert!(
+        kinds.contains(&("autosave", Some(SaveKind::Auto))),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.contains(&("checkpoint", Some(SaveKind::Checkpoint))),
+        "{kinds:?}"
+    );
     let manual = outcomes.iter().find(|o| o.ticket == ticket).unwrap();
     assert_eq!(manual.result, Ok(()));
     let bytes = saves.storage.read("checkpoint").unwrap();
@@ -67,7 +77,10 @@ fn requests_autosave_and_checkpoint_saves_run_in_the_saves_system() {
     let missing = saves.request_load("nothing_here");
     h.step(fwd());
     let saves = h.world.resource_mut::<Saves>().unwrap();
-    let outcome = saves.take_outcomes().into_iter().find(|o| o.ticket == missing);
+    let outcome = saves
+        .take_outcomes()
+        .into_iter()
+        .find(|o| o.ticket == missing);
     assert_eq!(
         outcome.unwrap().result,
         Err(SaveError::NotFound("nothing_here".into()))
@@ -112,7 +125,10 @@ fn damaged_and_newer_files_are_refused() {
     let last = bad_hash.len() - 1;
     bad_hash[last] ^= 1;
     assert_eq!(codec.decode(&bad_hash), Err(SaveError::ChecksumMismatch));
-    assert_eq!(codec.decode(&bytes[..bytes.len() - 5]), Err(SaveError::Truncated));
+    assert_eq!(
+        codec.decode(&bytes[..bytes.len() - 5]),
+        Err(SaveError::Truncated)
+    );
     assert_eq!(codec.decode(&bytes[..10]), Err(SaveError::Truncated));
     assert_eq!(codec.decode(b"PNG"), Err(SaveError::Truncated));
     assert_eq!(codec.decode(b"NOTASAVEFILE"), Err(SaveError::BadMagic));
@@ -139,7 +155,9 @@ fn damaged_and_newer_files_are_refused() {
         })
     );
     // A good frame around a payload that is not a SaveGame.
-    let junk = codec.encode_payload(SAVE_SCHEMA, b"{\"header\": 5}").unwrap();
+    let junk = codec
+        .encode_payload(SAVE_SCHEMA, b"{\"header\": 5}")
+        .unwrap();
     assert!(matches!(codec.decode(&junk), Err(SaveError::Corrupt(_))));
 }
 
@@ -191,12 +209,19 @@ fn dir_storage_replaces_files_whole() {
     game.header.playtime_secs = 99.0;
     let second = codec.encode(&game).unwrap();
     storage.write("slot_a", &second).unwrap();
-    assert_eq!(codec.decode(&storage.read("slot_a").unwrap()).unwrap(), game);
+    assert_eq!(
+        codec.decode(&storage.read("slot_a").unwrap()).unwrap(),
+        game
+    );
     let names: Vec<_> = std::fs::read_dir(&root)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(names, vec!["slot_a.msav".to_string()], "temp file left behind");
+    assert_eq!(
+        names,
+        vec!["slot_a.msav".to_string()],
+        "temp file left behind"
+    );
     for bad in ["", "../escape", "a/b", "dot.dot", &"x".repeat(65)] {
         assert_eq!(
             storage.write(bad, &first),
@@ -266,7 +291,10 @@ fn participants_save_their_own_blobs() {
 #[test]
 fn movement_params_load_from_ron_and_match_the_template() {
     let text = include_str!("../templates/default.move.ron");
-    assert_eq!(MovementParams::from_ron(text).unwrap(), MovementParams::default());
+    assert_eq!(
+        MovementParams::from_ron(text).unwrap(),
+        MovementParams::default()
+    );
     let tuned = MovementParams::from_ron("(climb_speed: 2.0, jump_height: 0.8)").unwrap();
     assert_eq!(tuned.climb_speed, 2.0);
     assert_eq!(tuned.jump_height, 0.8);
@@ -295,7 +323,10 @@ fn settings_and_cvars_tune_movement() {
     assert_eq!(p.step_height_m, 0.45);
     let mut values = Values::new();
     values.set("gameplay.move.step_height_m", SettingValue::Float(0.3));
-    values.set("gameplay.save.autosave_interval_secs", SettingValue::Int(120));
+    values.set(
+        "gameplay.save.autosave_interval_secs",
+        SettingValue::Int(120),
+    );
     let resolved = catalogue.resolve(&values, None);
     p.apply_settings(&resolved);
     assert!((p.step_height_m - 0.3).abs() < 1e-6);
@@ -305,7 +336,9 @@ fn settings_and_cvars_tune_movement() {
     assert_eq!(saves.autosave_interval_secs, 120.0);
 
     let mut cvars = mer_reflect::CVarRegistry::new();
-    cvars.set("gameplay.move.climb_speed", "f64", &2.5f64).unwrap();
+    cvars
+        .set("gameplay.move.climb_speed", "f64", &2.5f64)
+        .unwrap();
     cvars.set("gameplay.move.ladder_tag", "i64", &4i64).unwrap();
     cvars.set("gameplay.move.radius", "f64", &-1.0f64).unwrap();
     let mut p = MovementParams::default();
@@ -341,7 +374,9 @@ fn camera_sits_behind_the_shoulder_with_no_lag() {
     let want = Quat::from_axis_angle(Vec3::UP, 1.0);
     assert!((view.rotation.y - want.y).abs() < 1e-6 && (view.rotation.w - want.w).abs() < 1e-6);
     // First person sits at the eye.
-    h.world.insert(controller, CameraRig::first_person()).unwrap();
+    h.world
+        .insert(controller, CameraRig::first_person())
+        .unwrap();
     h.step(MoveIntent::idle_at(0.0));
     let view = *h.world.get::<CameraView>(controller).unwrap();
     let rel = view.position.relative_to(h.position());

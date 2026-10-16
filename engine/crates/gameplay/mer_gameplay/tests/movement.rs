@@ -91,7 +91,11 @@ fn stop_means_stop() {
     });
     assert!(stopped_in <= 6, "took {stopped_in} ticks");
     let rest = h.position();
-    assert!(rest.0.x - moving.0.x < 0.3, "slid {}", rest.0.x - moving.0.x);
+    assert!(
+        rest.0.x - moving.0.x < 0.3,
+        "slid {}",
+        rest.0.x - moving.0.x
+    );
     for _ in 0..60 {
         h.step(idle());
     }
@@ -160,7 +164,10 @@ fn coyote_time_allows_a_late_jump() {
     until(&mut h, fwd(), 120, |h| mode(h) == MovementMode::Falling);
     h.step(fwd());
     h.step(fwd().with_jump());
-    assert!(h.movement().unwrap().velocity.y > 4.0, "coyote jump refused");
+    assert!(
+        h.movement().unwrap().velocity.y > 4.0,
+        "coyote jump refused"
+    );
 }
 
 #[test]
@@ -260,9 +267,15 @@ fn climb_moves_at_climb_speed() {
     let trace = h.run(&harness::Script::new().hold(120, fwd()));
     let end = h.position();
     // 1.5 m/s for 2 s.
-    assert!(((end.0.y - start.0.y) - 3.0).abs() < 1e-3, "{start:?} -> {end:?}");
+    assert!(
+        ((end.0.y - start.0.y) - 3.0).abs() < 1e-3,
+        "{start:?} -> {end:?}"
+    );
     assert!((end.0.x - start.0.x).abs() < 1e-3);
-    assert!(trace.samples.iter().all(|s| s.mode == MovementMode::Climbing));
+    assert!(trace
+        .samples
+        .iter()
+        .all(|s| s.mode == MovementMode::Climbing));
     for s in trace.samples.windows(2) {
         let dy = s[1].position.0.y - s[0].position.0.y;
         assert!((dy - 1.5 / 60.0).abs() < 1e-4, "dy {dy}");
@@ -282,7 +295,11 @@ fn empty_stamina_hangs_rather_than_falls() {
     // Two seconds of stamina at one per second.
     assert!((119..=122).contains(&ticks), "hung after {ticks} ticks");
     let hang_y = y(&h);
-    assert!((hang_y - start - 3.0).abs() < 0.05, "climbed {}", hang_y - start);
+    assert!(
+        (hang_y - start - 3.0).abs() < 0.05,
+        "climbed {}",
+        hang_y - start
+    );
     // Still pushing up: no climbing, no falling.
     let trace = h.run(&harness::Script::new().hold(180, fwd()));
     for s in &trace.samples {
@@ -292,7 +309,10 @@ fn empty_stamina_hangs_rather_than_falls() {
     }
     // Letting go of the stick does not drop the pawn either.
     let trace = h.run(&harness::Script::new().hold(30, idle()));
-    assert!(trace.samples.iter().all(|s| s.mode == MovementMode::Climbing));
+    assert!(trace
+        .samples
+        .iter()
+        .all(|s| s.mode == MovementMode::Climbing));
 }
 
 #[test]
@@ -348,7 +368,9 @@ fn ladder_down_to_the_bottom() {
     until(&mut h, fwd(), 300, |h| mode(h) == MovementMode::Ladder);
     h.run(&harness::Script::new().hold(40, fwd()));
     assert!(y(&h) > 1.0);
-    until(&mut h, fwd().back(), 120, |h| mode(h) == MovementMode::Walking);
+    until(&mut h, fwd().back(), 120, |h| {
+        mode(h) == MovementMode::Walking
+    });
     assert!(y(&h).abs() < 0.03);
 }
 

@@ -6,13 +6,11 @@
 
 use mer_ecs::{Entity, ExecutorMode, World, WorldDesc};
 use mer_math::{DVec3, Quat, Vec2, Vec3, WorldPos};
-use mer_physics::{
-    Collider, PhysicsPlugin, PhysicsWorldDesc, ShapeRef, SimJobs, WorldTransform,
-};
+use mer_physics::{Collider, PhysicsPlugin, PhysicsWorldDesc, ShapeRef, SimJobs, WorldTransform};
 
 use crate::{
-    spawn_player, Checkpoint, ControllerInput, ControllerKind, GameplayError, GameplayPlugin,
-    MoveIntent, MovementMode, MovementParams, CharacterMovement, PlayerId, RespawnRules,
+    spawn_player, CharacterMovement, Checkpoint, ControllerInput, ControllerKind, GameplayError,
+    GameplayPlugin, MoveIntent, MovementMode, MovementParams, PlayerId, RespawnRules,
 };
 
 pub fn wp(x: f64, y: f64, z: f64) -> WorldPos {
