@@ -1,8 +1,20 @@
-//! Golden bytes, a perf gate, replay comparison, and a traversal cursor.
-//! Image diffing of a rendered tier is the caller's pixels. This crate does not play a game.
+//! Verification: the gates a change must pass, and the machinery behind them.
+//!
+//! - [`VerifyError`]: every failure, as a value.
+//!
+//! The test attribute and fixtures every crate uses are in `mer_verify_harness`. The older
+//! helpers below ([`golden_bytes`], [`PerfGate`], [`sequences_match`], [`Traversal`]) stay for
+//! callers that compare bytes or walk waypoints.
 
 #![forbid(unsafe_code)]
 
+mod error;
+pub mod gate;
+
+pub use error::VerifyError;
+pub use gate::GateId;
+
+/// Ok when two byte strings are equal.
 pub fn golden_bytes(actual: &[u8], expected: &[u8]) -> Result<(), String> {
     if actual == expected {
         Ok(())
@@ -15,6 +27,7 @@ pub fn golden_bytes(actual: &[u8], expected: &[u8]) -> Result<(), String> {
     }
 }
 
+/// A single-sample time limit.
 #[derive(Clone, Copy, Debug)]
 pub struct PerfGate {
     pub name: &'static str,
@@ -27,10 +40,12 @@ impl PerfGate {
     }
 }
 
+/// True when two recorded sequences are equal.
 pub fn sequences_match<T: PartialEq>(left: &[T], right: &[T]) -> bool {
     left == right
 }
 
+/// A cursor over waypoints, in order.
 #[derive(Clone, Debug)]
 pub struct Traversal {
     points: Vec<[f32; 3]>,

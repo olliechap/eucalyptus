@@ -49,6 +49,9 @@ const LAYERS: &[(&str, u8)] = &[
     ("mer_engine_mcp", 6),
     ("mer_knowledge", 6),
     ("mer_verify", 6),
+    // A dev-dependency of any crate (VER-D1); dev-dependencies are not checked.
+    ("mer_verify_harness", 6),
+    ("mer_verify_harness_macros", 6),
     ("mer_editor", 6),
     ("mer_editor_core", 6),
     ("mer_collab", 6),
@@ -84,6 +87,8 @@ const PEERS: &[(&str, &str)] = &[
     ("mer_editor", "mer_collab_vcs"),
     // The studio wraps the shell's toolkit-free core (EDSHELL-D10).
     ("mer_editor", "mer_editor_core"),
+    // The harness re-exports its own attribute macro.
+    ("mer_verify_harness", "mer_verify_harness_macros"),
 ];
 
 pub fn check_layers(root: &Path) -> Result<(), String> {

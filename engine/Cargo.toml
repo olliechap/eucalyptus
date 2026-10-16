@@ -38,6 +38,8 @@ members = [
     "crates/ai-tooling/mer_engine_mcp",
     "crates/ai-tooling/mer_knowledge",
     "crates/ai-tooling/mer_verify",
+    "crates/ai-tooling/mer_verify_harness",
+    "crates/ai-tooling/mer_verify_harness_macros",
     "crates/build-ops/mer_telemetry",
     "crates/build-ops/mer_build",
     "crates/build-ops/mer_package",
@@ -93,6 +95,8 @@ mer_agents = { path = "crates/ai-tooling/mer_agents" }
 mer_engine_mcp = { path = "crates/ai-tooling/mer_engine_mcp" }
 mer_knowledge = { path = "crates/ai-tooling/mer_knowledge" }
 mer_verify = { path = "crates/ai-tooling/mer_verify" }
+mer_verify_harness = { path = "crates/ai-tooling/mer_verify_harness" }
+mer_verify_harness_macros = { path = "crates/ai-tooling/mer_verify_harness_macros" }
 mer_telemetry = { path = "crates/build-ops/mer_telemetry" }
 mer_build = { path = "crates/build-ops/mer_build" }
 mer_editor_core = { path = "crates/editor/mer_editor_core" }
