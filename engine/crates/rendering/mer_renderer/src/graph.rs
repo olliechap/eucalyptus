@@ -587,14 +587,16 @@ impl RenderGraph {
     }
 
     /// Declares a pass. `setup` runs at compile time, in insertion-point order, and returns the
-    /// closure that records the pass.
+    /// closure that records the pass. Inside a view the name gets the view prefix
+    /// (`view0/renderer.gbuffer`), like resources.
     pub fn add_pass<F>(&mut self, name: &str, point: InsertionPoint, kind: PassKind, setup: F)
     where
         F: FnOnce(&mut PassBuilder<'_>) -> PassExecutor + Send + 'static,
     {
         let order = self.passes.len() as u32;
+        let name = self.scoped_name(self.current_view, name);
         self.passes.push(PassDecl {
-            name: name.to_string(),
+            name,
             point,
             kind,
             view: self.current_view,
@@ -2088,7 +2090,6 @@ mod tests {
     /// gbuffer -> lighting -> tonemap -> output, plus an unused pass.
     fn deferred_graph() -> RenderGraph {
         let mut graph = RenderGraph::new();
-        graph.begin_view(ViewId(0));
         let output = graph.import_placeholder("scene.output");
         graph.create_texture("gbuffer", desc());
         graph.create_texture("hdr", GraphTextureDesc::new(64, 64, Format::Rgba16Float));
@@ -2125,7 +2126,6 @@ mod tests {
             pb.color_target(0, unused, LoadOp::Clear([0.0; 4]), StoreOp::Store);
             noop()
         });
-        graph.end_view();
         graph
     }
 
@@ -2151,7 +2151,7 @@ mod tests {
         assert!(report
             .slots
             .iter()
-            .any(|s| s == &vec!["view0/gbuffer".to_string(), "view0/ldr_temp".to_string()]),
+            .any(|s| s == &vec!["gbuffer".to_string(), "ldr_temp".to_string()]),
             "{report:?}"
         );
         assert!(report.allocated_bytes < report.transient_bytes);
@@ -2325,7 +2325,10 @@ mod tests {
             graph.end_view();
         }
         let compiled = graph.compile(&options()).unwrap();
-        assert_eq!(compiled.execution_order(), vec!["depth", "depth", "hzb", "hzb"]);
+        assert_eq!(
+            compiled.execution_order(),
+            vec!["view3/depth", "view4/depth", "view3/hzb", "view4/hzb"]
+        );
         let names: Vec<&str> = compiled.resources().iter().map(|r| r.name.as_str()).collect();
         assert!(names.contains(&"view3/depth") && names.contains(&"view4/depth"));
         assert!(names.contains(&"view4/hzb.previous"));
