@@ -21,7 +21,7 @@ use crate::studio::{Command, Page, Settings, Studio};
 use crate::theme::{self, radius, size};
 use crate::widgets::{self, Tone};
 
-const SHORTCUTS: [(&str, &str); 8] = [
+const SHORTCUTS: [(&str, &str); 10] = [
     (
         "Ctrl K",
         "Search tasks, assets, modules, settings and actions",
@@ -39,6 +39,8 @@ const SHORTCUTS: [(&str, &str); 8] = [
     ),
     ("Esc", "Close the detail panel or the search"),
     ("F5", "Look for changes on disk now"),
+    ("Ctrl Z", "Undo your last edit in the focused document"),
+    ("Ctrl Shift Z or Ctrl Y", "Redo"),
 ];
 
 /// Studio preferences kept in `studio.json`: `crate::editing` reads and writes them.
@@ -1645,6 +1647,7 @@ fn about(ui: &mut Ui, studio: &Studio, actions: &mut Vec<Action>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::studio::ThemeChoice;
 
     #[test]
     fn the_page_shortcuts_list_the_sidebar_order() {

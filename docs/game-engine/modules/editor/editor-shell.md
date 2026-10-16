@@ -14,7 +14,7 @@
 |---|---|
 | Group | editor |
 | Layer | L6 Tooling |
-| Crate(s) | `mer_editor` (the studio: shell, pages, panels framework, transactions, PIE; also the `mer_editor` binary), `mer_editor_macros` (panel/command derives) |
+| Crate(s) | `mer_editor` (the studio: shell, pages, panels framework, transactions, PIE; also the `mer_editor` binary), `mer_editor_macros` (panel/command derives), `mer_editor_core` (toolkit-free commands, transactions, selection, layouts and panel registry) |
 | Depends on | All L0–L5 modules as needed; peers [engine-mcp](../ai-tooling/engine-mcp.md) and [agent-orchestration](../ai-tooling/agent-orchestration.md); UI core crate `mer_ui_core` from [ui-runtime](../gameplay/ui-runtime.md) (v2) |
 | Used by | [world-editor](world-editor.md), [graph-tools](graph-tools.md), [collaboration](collaboration.md), every module that contributes editor panels. The `editor.*` surface registers with [engine-mcp](../ai-tooling/engine-mcp.md) through `AgentSurface`, so there is no edge back |
 | Phase first needed | P1 (stub: launcher, output log, inspector, cvar panel, standalone PIE, agent Run and Launch), v1 by P2, v2 by P5, v3 by P7 |

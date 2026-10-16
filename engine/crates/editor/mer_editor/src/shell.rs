@@ -841,6 +841,46 @@ fn index(studio: &Studio) -> Vec<Found> {
             Command::Refresh,
         )
         .keywords("reload rescan look again f5"),
+        Found::new(
+            Group::Actions,
+            Icon::Refresh,
+            "Undo".into(),
+            "Ctrl Z",
+            Command::Undo,
+        )
+        .keywords("undo take back revert last change edit"),
+        Found::new(
+            Group::Actions,
+            Icon::Refresh,
+            "Redo".into(),
+            "Ctrl Shift Z",
+            Command::Redo,
+        )
+        .keywords("redo again ctrl y edit"),
+        Found::new(
+            Group::Actions,
+            Icon::Changes,
+            "Edit history".into(),
+            "World",
+            Command::ShowHistory,
+        )
+        .keywords("undo history transactions changes who when edits"),
+        Found::new(
+            Group::Actions,
+            Icon::Layers,
+            "Reset the World layout".into(),
+            "Action",
+            Command::Edit("layout.reset".into(), serde_json::json!({"page": "world"})),
+        )
+        .keywords("dock panels tabs layout reset restore default workspace"),
+        Found::new(
+            Group::Actions,
+            Icon::Cursor,
+            "Clear the selection".into(),
+            "Action",
+            Command::Edit("selection.clear".into(), serde_json::json!({})),
+        )
+        .keywords("deselect select none"),
     ]);
     if project.games.len() > 1 {
         let current = studio.game();
