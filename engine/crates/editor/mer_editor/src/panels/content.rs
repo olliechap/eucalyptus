@@ -83,8 +83,9 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                     theme::body(size::TINY),
                     p.text3,
                 );
-                // A mesh drags into the World view, which places it where it is dropped.
-                let response = if *kind == AssetKind::Mesh {
+                // A mesh or a prefab drags into the World view, which places it where it drops.
+                let placeable = *kind == AssetKind::Mesh || path.ends_with(".prefab.ron");
+                let response = if placeable {
                     let response = response.interact(egui::Sense::click_and_drag());
                     if response.drag_started() {
                         response
@@ -99,7 +100,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                         "selection.set".into(),
                         json!({"items": [item]}),
                     ));
-                    if *kind == AssetKind::Mesh {
+                    if placeable {
                         crate::pages::world::select(studio, path.clone());
                     }
                 }

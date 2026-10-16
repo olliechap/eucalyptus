@@ -541,7 +541,11 @@ impl Studio {
                 self.run(Command::Go(page));
             }
         }
-        if !self.finder.open && pressed(KeyboardShortcut::new(Modifiers::NONE, Key::Escape)) {
+        // World keeps Escape for its own selection and tools.
+        if !self.finder.open
+            && self.page != Page::World
+            && pressed(KeyboardShortcut::new(Modifiers::NONE, Key::Escape))
+        {
             pages::close_detail(self);
         }
     }

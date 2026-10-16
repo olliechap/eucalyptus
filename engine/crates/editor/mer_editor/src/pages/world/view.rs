@@ -185,6 +185,13 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     let Some(level) = studio.world.level.as_mut() else {
         return;
     };
+    // An undo or a delete can take away the instance open for editing.
+    if level
+        .open_prefab
+        .is_some_and(|root| level.doc.actor(root).is_none_or(|a| a.prefab.is_none()))
+    {
+        level.open_prefab = None;
+    }
     let response = ui.allocate_rect(area, Sense::click_and_drag());
     studio.world.view_rect = Some(area);
     let size = [
@@ -234,7 +241,8 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                 f64::from(area.height()),
             );
             level.physics(&BTreeSet::new());
-            let source = mer_editor_world::placement::Source::Mesh(asset.0.clone());
+            let source = mer_editor_world::placement::Source::parse(&asset.0)
+                .unwrap_or_else(|| mer_editor_world::placement::Source::Mesh(asset.0.clone()));
             if dropped.is_some() {
                 tool.consumed = true;
                 let align = super::tools::snap(level, &settings).align_to_normal;
@@ -359,6 +367,27 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         );
     }
     status(&painter, area, level, &settings);
+    if let Some(root) = level.open_prefab {
+        let name = level
+            .doc
+            .actor(root)
+            .map_or("the prefab", |a| a.name.as_str());
+        let galley = painter.layout(
+            format!("Editing {name} in place: the rest of the level is dimmed. Close it in the inspector, or press Escape with nothing selected."),
+            theme::body(size::SMALL),
+            Color32::WHITE,
+            area.width() - 32.0,
+        );
+        let rect = Rect::from_min_size(
+            pos2(
+                area.left() + 8.0,
+                area.bottom() - 34.0 - galley.size().y - 8.0,
+            ),
+            galley.size() + vec2(16.0, 8.0),
+        );
+        painter.rect_filled(rect, 6, Color32::from_rgba_unmultiplied(30, 80, 60, 225));
+        painter.galley(rect.min + vec2(8.0, 4.0), galley, Color32::WHITE);
+    }
     if level.tool != Tool::Select {
         tool_options(ui, area, level, &settings);
     }
@@ -642,7 +671,8 @@ fn empty(ui: &mut Ui, studio: &mut Studio) {
 
 /// Level shortcuts while World shows the open level: Ctrl S saves; Q W E R pick the tool;
 /// Delete removes; Ctrl D duplicates; Ctrl C and Ctrl V copy and paste; the arrow keys nudge
-/// (Page Up and Page Down for up and down); Escape clears the selection.
+/// (Page Up and Page Down for up and down); Escape clears the selection, then closes an open
+/// prefab.
 pub fn shortcuts(ctx: &egui::Context, studio: &mut Studio) {
     // A gizmo drag has the keyboard for typed numbers and Escape.
     if ctx.egui_wants_keyboard_input()
@@ -690,6 +720,11 @@ pub fn shortcuts(ctx: &egui::Context, studio: &mut Studio) {
                     level.tool = tool;
                 }
             }
+        }
+    }
+    if selected.is_empty() && plain(Key::Escape) {
+        if let Some(level) = studio.world.level.as_mut() {
+            level.open_prefab = None;
         }
     }
     let Some(level) = studio.world.level.as_ref() else {

@@ -826,4 +826,91 @@ mod tests {
         let edit = WorldEdit::from_args(&args).unwrap();
         assert_eq!(edit.spawn[0], actor);
     }
+
+    /// Make a prefab, place a second instance, override a part, apply it to the prefab (the
+    /// other instance follows) and break an instance: each is one undo step.
+    #[test]
+    fn prefabs_make_place_apply_and_break_as_one_undo_step_each() {
+        let mut core = EditorCore::new();
+        let mut doc = level();
+        let before = doc.snapshot().hash;
+        let path = "world/test/prefabs/table.prefab.ron";
+        let make = prefab_create(&doc, &[1, 2], path, "Table set").unwrap();
+        assert_eq!(
+            make.despawn,
+            [1, 2],
+            "the root of the selection and its children"
+        );
+        run(&mut core, &mut doc, &make);
+        let root = make.select.clone().unwrap()[0];
+        assert_eq!(
+            doc.parts_of(root).len(),
+            2,
+            "the table and its cup are parts"
+        );
+        assert!(doc.actor(1).is_none());
+        assert_eq!(doc.world_xform(root).position, Vec3d::new(1.0, 0.0, 0.0));
+        undo(&mut core, &mut doc);
+        assert_eq!(doc.snapshot().hash, before);
+        assert!(
+            doc.peek_prefab(path).is_err(),
+            "undo takes the new file back"
+        );
+        run(&mut core, &mut doc, &make);
+
+        let place = prefab_place(&doc, path, &Xform::at(Vec3d::new(5.0, 0.0, 0.0)), None).unwrap();
+        run(&mut core, &mut doc, &place);
+        let other = place.spawn[0].guid;
+        let cup_of = |doc: &WorldDocument, root: u64| {
+            doc.parts_of(root)
+                .into_iter()
+                .find(|a| a.name == "Cup")
+                .map(|a| a.guid)
+                .unwrap()
+        };
+        assert_eq!(
+            doc.world_xform(cup_of(&doc, other)).position,
+            Vec3d::new(5.0, 1.0, 0.0)
+        );
+        let cup = cup_of(&doc, root);
+        let moved = set_world_transforms(
+            &doc,
+            "Move cup",
+            &[(cup, Xform::at(Vec3d::new(1.0, 2.0, 0.0)))],
+        );
+        run(&mut core, &mut doc, &moved);
+        let prefab = doc.peek_prefab(path).unwrap();
+        assert_eq!(
+            crate::prefab::overrides_of(&prefab, doc.parts_of(root)).len(),
+            1
+        );
+
+        let mid = doc.snapshot().hash;
+        let apply = prefab_apply(&doc, root).unwrap();
+        run(&mut core, &mut doc, &apply);
+        let prefab = doc.peek_prefab(path).unwrap();
+        assert!(crate::prefab::overrides_of(&prefab, doc.parts_of(root)).is_empty());
+        assert_eq!(
+            doc.world_xform(cup_of(&doc, other)).position,
+            Vec3d::new(5.0, 2.0, 0.0),
+            "the other instance follows the prefab"
+        );
+        undo(&mut core, &mut doc);
+        assert_eq!(doc.snapshot().hash, mid);
+        assert_eq!(
+            doc.world_xform(cup_of(&doc, other)).position,
+            Vec3d::new(5.0, 1.0, 0.0)
+        );
+
+        let split = prefab_break(&doc, other).unwrap();
+        run(&mut core, &mut doc, &split);
+        assert!(doc.actor(other).unwrap().prefab.is_none());
+        assert!(
+            doc.parts_of(other).is_empty(),
+            "its parts are plain actors now"
+        );
+        assert!(prefab_break(&doc, other).is_err());
+        undo(&mut core, &mut doc);
+        assert_eq!(doc.snapshot().hash, mid);
+    }
 }

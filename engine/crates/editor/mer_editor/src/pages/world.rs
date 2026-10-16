@@ -748,15 +748,19 @@ pub(crate) fn select(studio: &mut Studio, path: String) {
         "selection.set".into(),
         serde_json::json!({"items": [{"kind": "asset", "path": path}]}),
     ));
-    studio.world.view.reset();
-    // With a level open the mesh becomes what the Place tool places; otherwise it previews.
+    use mer_editor_world::placement::Source;
+    let source = Source::parse(&path).unwrap_or_else(|| Source::Mesh(path.clone()));
+    let prefab = matches!(source, Source::Prefab(_));
+    // With a level open the asset becomes what the Place tool places; otherwise a mesh previews.
     match studio.world.level.as_mut() {
-        Some(level) => {
-            level.place.source = mer_editor_world::placement::Source::Mesh(path.clone());
-        }
+        Some(level) => level.place.source = source,
+        None if prefab => return,
         None => studio.world.tab = Tab::Preview,
     }
-    studio.world.path = Some(path);
+    if !prefab {
+        studio.world.view.reset();
+        studio.world.path = Some(path);
+    }
 }
 
 fn mesh_row(ui: &Ui, rect: Rect, depth: usize, label: &str, selected: bool, p: &theme::Palette) {
