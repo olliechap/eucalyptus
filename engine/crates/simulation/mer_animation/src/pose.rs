@@ -103,8 +103,8 @@ impl Pose {
     /// Like [`Pose::blend_toward`] with a weight per joint, scaled by `t`.
     pub fn blend_masked(&mut self, other: &Pose, t: f32, mask: &[f32]) {
         let n = self.len().min(other.len()).min(mask.len());
-        for i in 0..n {
-            let w = t * mask[i];
+        for (i, m) in mask.iter().enumerate().take(n) {
+            let w = t * m;
             if w > 0.0 {
                 self.blend_joint(other, i, w);
             }

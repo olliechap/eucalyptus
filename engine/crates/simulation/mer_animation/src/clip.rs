@@ -188,7 +188,7 @@ impl AnimClip {
             if n == 0 || channel.values.len() != n * stride {
                 return bad("a channel's values do not match its key times");
             }
-            if channel.times.windows(2).any(|w| !(w[1] >= w[0]))
+            if channel.times.windows(2).any(|w| w[1] < w[0])
                 || channel.times.iter().any(|t| !t.is_finite())
                 || channel.values.iter().any(|v| !v.is_finite())
             {
@@ -473,7 +473,7 @@ pub fn notifies_crossed(
     looping: bool,
     out: &mut Vec<AnimNotify>,
 ) {
-    if markers.is_empty() || !(advance_s >= 0.0) || !from_s.is_finite() {
+    if markers.is_empty() || advance_s.is_nan() || advance_s < 0.0 || !from_s.is_finite() {
         return;
     }
     let dur = duration_s as f64;

@@ -72,9 +72,7 @@ struct MachineRt {
 
 impl MachineRt {
     fn alpha(&self) -> f32 {
-        if self.previous.is_none() && !self.from_frozen {
-            1.0
-        } else if self.fade_len <= 0.0 {
+        if (self.previous.is_none() && !self.from_frozen) || self.fade_len <= 0.0 {
             1.0
         } else {
             (self.fade / self.fade_len).clamp(0.0, 1.0)
@@ -717,17 +715,17 @@ impl AnimGraphInstance {
                 };
                 let (temp, _) = split(scratch)?;
                 let mut first = true;
-                for i in 0..n {
-                    if w[i] <= 0.0 {
+                for (i, &wi) in w.iter().enumerate().take(n) {
+                    if wi <= 0.0 {
                         continue;
                     }
                     if first {
                         self.eval_clip(graph, member(i), phase, out)?;
-                        out.begin_sum(w[i]);
+                        out.begin_sum(wi);
                         first = false;
                     } else {
                         self.eval_clip(graph, member(i), phase, temp)?;
-                        out.add_to_sum(temp, w[i]);
+                        out.add_to_sum(temp, wi);
                     }
                 }
                 out.finish_sum();

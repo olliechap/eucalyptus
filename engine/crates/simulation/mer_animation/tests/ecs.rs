@@ -134,7 +134,7 @@ fn step(s: &mut Scene, tick: u32) -> usize {
         let t = tick as f32 / 60.0;
         inst.set_float("speed", 1.0 + (t * (0.3 + i as f32 * 0.1)).sin())
             .unwrap();
-        inst.set_bool("still", (tick / 90 + i as u32) % 4 == 0)
+        inst.set_bool("still", (tick / 90 + i as u32).is_multiple_of(4))
             .unwrap();
     }
     s.world.run_schedule();
