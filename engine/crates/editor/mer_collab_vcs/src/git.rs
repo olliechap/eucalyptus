@@ -126,6 +126,18 @@ impl GitBackend {
         Self::open_with(dir, options)
     }
 
+    /// The branch and every changed file, from one `git status`.
+    pub fn snapshot(&self) -> Result<(HeadInfo, Vec<FileStatus>), VcsError> {
+        let out = self.run(&[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--untracked-files=all",
+        ])?;
+        Ok(parse::status_v2(&out))
+    }
+
     /// The name local locks are taken under.
     pub fn person(&self) -> &str {
         &self.person

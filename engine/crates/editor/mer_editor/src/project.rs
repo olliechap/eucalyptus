@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use mer_agent_surface::{AuditEntry, AuditLog, CallContext, Grants, Registry, ToolDesc};
@@ -13,6 +14,8 @@ use mer_agents::{
     SERVER_NAME,
 };
 use mer_asset_pipeline::{scan_assets as scan_files, AssetFormat, AssetKind};
+use mer_collab::{CollabPolicy, SourceState, SourceStates, VcsProvider};
+use mer_collab_vcs::GitBackend;
 use mer_knowledge::settings::{config_dir, load_catalogue, load_values};
 use mer_knowledge::{load_modules, ModuleSpec};
 use mer_reflect::settings::{Catalogue, Problem, Scope, SettingValue, Values};
@@ -105,6 +108,14 @@ pub struct Project {
     /// `assets` is only the first part of the project.
     pub assets_truncated: bool,
     pub changes: Changes,
+    /// The repository, once it opened. Calls that change it run on a job (`crate::collab`).
+    pub vcs: Option<Arc<GitBackend>>,
+    /// Hard-lock patterns, submit checks and the agent changelist limit, from the settings.
+    pub policy: CollabPolicy,
+    /// Each changed or locked file's state, for badges, by path from the repository root.
+    pub sources: SourceStates,
+    /// The project folder's path inside the repository, `/`-terminated, empty at the top.
+    pub repo_prefix: String,
     pub tools: Vec<ToolDesc>,
     pub harnesses: Vec<HarnessStatus>,
     /// True once `eucalyptus-mcp` has been built, so harnesses start it quickly.
@@ -161,6 +172,10 @@ impl Project {
             assets: Vec::new(),
             assets_truncated: false,
             changes: Changes::default(),
+            vcs: None,
+            policy: CollabPolicy::default(),
+            sources: SourceStates::default(),
+            repo_prefix: String::new(),
             tools,
             harnesses: Vec::new(),
             server_built: false,
@@ -202,6 +217,7 @@ impl Project {
         if let Some(changes) = take(&mut self.pending_changes) {
             if changes != self.changes {
                 self.changes = changes;
+                self.reread_sources();
                 self.generation += 1;
             }
         }
@@ -261,11 +277,66 @@ impl Project {
         self.pending_assets = Some(spawn(move || scan_assets(&root)));
     }
 
-    /// Re-runs `git status` in the background.
+    /// Re-runs `git status` in the background. Opens the repository first when it is not open,
+    /// or reopens it when the person's name changed, so locks carry their name.
     pub fn refresh_changes(&mut self) {
         self.last_changes = Instant::now();
-        let root = self.root.clone();
-        self.pending_changes = Some(spawn(move || git::status(&root)));
+        let opened = self.open_vcs();
+        self.pending_changes = Some(spawn(move || match &opened {
+            Ok(vcs) => git::status(Ok(vcs)),
+            Err(error) => git::status(Err(error)),
+        }));
+    }
+
+    /// The repository, opened on first use.
+    pub fn open_vcs(&mut self) -> Result<Arc<GitBackend>, String> {
+        let person = self.person.trim().to_string();
+        if let Some(vcs) = &self.vcs {
+            if person.is_empty() || vcs.person() == person {
+                return Ok(vcs.clone());
+            }
+        }
+        let vcs = git::open(&self.root, &person)?;
+        self.repo_prefix = self
+            .root
+            .strip_prefix(vcs.root())
+            .ok()
+            .map(git::slash)
+            .filter(|prefix| !prefix.is_empty())
+            .map(|prefix| format!("{prefix}/"))
+            .unwrap_or_default();
+        self.vcs = Some(vcs.clone());
+        Ok(vcs)
+    }
+
+    /// The source-control state of a file, by its path from the project folder.
+    pub fn source_state(&self, path: &str) -> SourceState {
+        self.sources.get(&format!("{}{path}", self.repo_prefix))
+    }
+
+    fn reread_sources(&mut self) {
+        self.sources =
+            SourceStates::new(&self.changes.statuses(), &self.changes.locks, &self.policy);
+    }
+
+    /// Writes a project file, unless it needs a hard lock that someone else holds: then it
+    /// refuses and says who. Every studio save over a project file goes through here.
+    pub fn write_file(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        let (root, path) = match &self.vcs {
+            Some(vcs) => (
+                vcs.root().to_path_buf(),
+                format!("{}{path}", self.repo_prefix),
+            ),
+            None => (self.root.clone(), path.to_string()),
+        };
+        mer_collab::write_guarded(
+            &root,
+            Path::new(&path),
+            bytes,
+            &self.policy,
+            &self.changes.locks,
+        )
+        .map_err(|err| err.to_string())
     }
 
     /// Reloads the module specs and their settings.
@@ -310,6 +381,8 @@ impl Project {
             .map(|game| (game.clone(), load(config_dir(Scope::Game, Some(game)))))
             .collect();
         self.settings_problems.extend(problems);
+        self.policy = CollabPolicy::from_values(&self.project_values);
+        self.reread_sources();
         self.generation += 1;
     }
 
