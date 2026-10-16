@@ -9,8 +9,8 @@ Recommended changes to the shared engine for this game. Add a row only when a la
 | Wind (`mer_weather`) | A gust boost a game sets on the wind field, felt everywhere at once | The game runs its own gust schedule, so the warning and the push line up for every reader of the field | Done, a386114 |
 | Animation parameters (`mer_gameplay`) | An `external` animation parameter for the `External` movement mode | The anim parameters must cover every movement mode, or the merged animation code does not build | Done, cf07d6a |
 | Moving platforms (`mer_physics`, `mer_gameplay`) | Carry a grounded pawn with the kinematic body it stands on | The hoist cage and the trolley move; the game rides the cage in `External` mode and places Troy itself | Needed |
-| New-game template text (`mer_knowledge`) | Drop the template's "starter code arrives with gameplay framework v1" and "design notes are all Open" lines once a game has code and a decided design | The generated README went stale as soon as the game was written | Needed |
-| Studio guide (`docs/studio.md`) | Describe the new-game Systems step | The guide does not mention the step fd46ed4 added | Needed |
+| New-game template text (`mer_knowledge`) | Drop the template's "starter code arrives with gameplay framework v1" and "design notes are all Open" lines once a game has code and a decided design | The generated README went stale as soon as the game was written | Done, 00db7f4 |
+| Studio guide (`docs/studio.md`) | Describe the new-game Systems step | The guide does not mention the step fd46ed4 added | Done, 00db7f4 |
 | UI text (`mer_ui`) | Text shadow, `font-family`, descendant selectors and a ring meter | `07-look.md` asks for white type with a soft shadow and no panels, and a stamina ring; the HUD uses faint panels and the meter bar until then | Done, 5cef0dd |
 | Static mesh tangents (`mer_renderer`, `mer_materials`) | Tangents in the static vertex format, so glTF normal maps can draw | The figures and props import with normal maps that the client has to leave off | Done, 7b52839 |
 | Sky backdrop (`mer_env_render`, `mer_lighting`) | A sky the deferred path draws behind the scene that matches the `SkyLight` | The client draws the sky as emissive walls far out | Needed |
@@ -41,9 +41,13 @@ Character movement does not move a pawn with the body under it. The game works a
 
 The template README says the game has no gameplay code and that the design is Open. A game that grows past that has to rewrite it by hand.
 
+Done: `mer_knowledge::new_game::refresh_readme` drops the README's "does nothing yet" and "starter code arrives" lines once `src/` holds more than the plugin the flow wrote, and replaces the "all Open" line with the Decided and Open notes once one is Decided. `xtask check-settings` reports a README that still has those lines. No studio page or `games_*` tool calls the refresh yet. The test is in `mer_knowledge/src/new_game/tests.rs`.
+
 ### Studio guide
 
 `docs/studio.md` lists the new-game steps without Systems.
+
+Done: the guide's New game section describes the optional Systems step and the modules each choice adds.
 
 ### UI text
 
