@@ -1,15 +1,18 @@
-//! The Sky Pool Drop binary. `--headless --bot` plays every round with the traversal bot and
-//! prints each result.
+//! The Sky Pool Drop binary. With no flags it opens the game's window. `--headless --bot` plays
+//! every round with the traversal bot and prints each result. `--shots DIR` opens the window, lets
+//! the bot play and saves screenshots of each round's key moments.
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use mer_gameplay::MemorySaveStorage;
 use sky_pool_drop::bot::{play_round, Bot};
+use sky_pool_drop::client::{self, ClientOptions};
 use sky_pool_drop::round::Round;
 use sky_pool_drop::session::{Session, SessionDesc, Start};
 
-const USAGE: &str =
-    "usage: sky-pool-drop [--headless --bot] [--round N] [--checkpoint] [--seed N] [--workers N]";
+const USAGE: &str = "usage: sky-pool-drop [--headless --bot] [--round N] [--checkpoint] \
+     [--seed N] [--workers N] [--shots DIR] [--silent] [--size WxH]";
 
 #[derive(Debug, Default)]
 struct Args {
@@ -19,6 +22,9 @@ struct Args {
     checkpoint: bool,
     seed: u64,
     workers: usize,
+    shots: Option<PathBuf>,
+    silent: bool,
+    size: Option<(u32, u32)>,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -32,6 +38,15 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--headless" => args.headless = true,
             "--bot" => args.bot = true,
             "--checkpoint" => args.checkpoint = true,
+            "--silent" => args.silent = true,
+            "--shots" => args.shots = Some(PathBuf::from(value("--shots")?)),
+            "--size" => {
+                let text = value("--size")?;
+                let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
+                let w = w.parse().map_err(|e| format!("--size: {e}"))?;
+                let h = h.parse().map_err(|e| format!("--size: {e}"))?;
+                args.size = Some((w, h));
+            }
             "--round" => {
                 let n: usize = value("--round")?
                     .parse()
@@ -133,7 +148,21 @@ fn main() -> ExitCode {
             Err(format!("--headless needs --bot\n{USAGE}"))
         }
     } else {
-        Err("the windowed client is not built yet; run with --headless --bot".into())
+        let defaults = ClientOptions::default();
+        let (width, height) = args.size.unwrap_or((defaults.width, defaults.height));
+        client::run(ClientOptions {
+            width,
+            height,
+            round: args.round,
+            shots: args.shots.clone(),
+            silent: args.silent,
+            seed: args.seed,
+            workers: if args.workers == 0 {
+                defaults.workers
+            } else {
+                args.workers
+            },
+        })
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

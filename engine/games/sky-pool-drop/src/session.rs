@@ -35,7 +35,8 @@ use crate::tuning::{Tuning, TuningError};
 use crate::wind::{round_field, wind_at, Gusts};
 
 /// Lachie's one line, as Troy surfaces on the night run.
-pub const LACHIE_LINE: &str = "Off the plan, mate. Walls come Tuesday.";
+/// Lachie's line after Troy's first landing, as string table ids (speaker, line).
+pub const LACHIE_LINE: (&str, &str) = ("speaker.lachie", "line.lachie.walls_tuesday");
 const UP: Vec3 = Vec3::UP;
 /// Distance walked per footstep event, metres.
 const STRIDE_M: f32 = 0.75;
@@ -203,7 +204,7 @@ pub struct Session {
     /// The last water landing's card and the judges' cards.
     pub card: Option<ScoreCard>,
     pub cards: Vec<(String, i32)>,
-    /// The subtitle on screen and its seconds left.
+    /// The subtitle on screen as string table ids (speaker, line) and its seconds left.
     pub subtitle: Option<(String, String, f32)>,
     pub results: Vec<RoundResult>,
     /// Script faults, for the log.
@@ -577,10 +578,10 @@ impl Session {
             ScriptCommand::CallTen => self.events.push(GameEvent::CallTen),
             ScriptCommand::CrowdCheer => self.events.push(GameEvent::CrowdCheer),
             ScriptCommand::LachieLine => {
-                self.subtitle = Some(("Lachie".into(), LACHIE_LINE.into(), 4.0));
+                self.subtitle = Some((LACHIE_LINE.0.into(), LACHIE_LINE.1.into(), 4.0));
                 self.events.push(GameEvent::Subtitle {
-                    speaker: "Lachie".into(),
-                    line: LACHIE_LINE.into(),
+                    speaker: LACHIE_LINE.0.into(),
+                    line: LACHIE_LINE.1.into(),
                 });
             }
         }

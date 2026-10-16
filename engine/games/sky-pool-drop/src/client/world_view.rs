@@ -1,0 +1,976 @@
+//! The greybox on the GPU: every scene piece as a box, the mast and jib as lattices, the
+//! ladders as rails and rungs, Troy and the crowd as figures, and the lights of each round.
+
+use std::path::Path;
+
+use mer_gameplay::camera::quat_mul;
+use mer_lighting::{LightDesc, LightingHandle, SkyLight};
+use mer_materials::material::EMISSIVE_FACTOR;
+use mer_materials::{ParameterValue, PbrMaterialData, SharedRuntime};
+use mer_math::{DVec3, Quat, Vec3, WorldPos};
+use mer_physics::WorldTransform;
+use mer_reflect::settings::SettingValue;
+use mer_renderer::{
+    GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData, Renderer, FLAG_HIDDEN,
+};
+
+use super::figure::{load_figure, srgb, FigurePart, Tint};
+use crate::crowd::Mood;
+use crate::round::{Phase, Round};
+use crate::scene::{Piece, Shape, Surface};
+use crate::session::Session;
+
+fn at(v: Vec3) -> WorldPos {
+    WorldPos(DVec3::new(v.x as f64, v.y as f64, v.z as f64))
+}
+
+fn v3(p: [f64; 3]) -> Vec3 {
+    Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32)
+}
+
+/// Rotation that turns +X onto `dir`.
+fn rotation_to(dir: Vec3) -> Quat {
+    let d = dir.normalize_or_zero();
+    let horizontal = (d.x * d.x + d.z * d.z).sqrt();
+    let yaw = Quat::from_axis_angle(Vec3::UP, (-d.z).atan2(d.x));
+    let pitch = Quat::from_axis_angle(Vec3::Z, d.y.atan2(horizontal));
+    quat_mul(yaw, pitch)
+}
+
+/// A box placement: centre, rotation and full size.
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    centre: Vec3,
+    rotation: Quat,
+    size: Vec3,
+}
+
+/// A bar of square section `thick` from `a` to `b`.
+fn bar(a: Vec3, b: Vec3, thick: f32) -> Placed {
+    let d = b - a;
+    Placed {
+        centre: a + d * 0.5,
+        rotation: rotation_to(d),
+        size: Vec3::new(d.length(), thick, thick),
+    }
+}
+
+/// The material names the greybox uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Mat {
+    Crane,
+    CraneDark,
+    Concrete,
+    ConcreteDark,
+    Asphalt,
+    Deck,
+    Tile,
+    Water,
+    Grating,
+    Steel,
+    Cab,
+    Counterweight,
+    Couch,
+    Wood,
+    White,
+    Rebar,
+    Crowd(u8),
+    Card,
+    Lamp,
+    Neon,
+    Ground,
+}
+
+/// Linear colour, roughness, metallic, and emitted radiance as a share of the round's white.
+fn look(m: Mat) -> ([f32; 4], f32, f32, f32) {
+    match m {
+        Mat::Crane => (srgb(0xe8b417), 0.55, 0.2, 0.0),
+        Mat::CraneDark => (srgb(0x8a6c10), 0.6, 0.2, 0.0),
+        Mat::Concrete => (srgb(0x9a9a96), 0.9, 0.0, 0.0),
+        Mat::ConcreteDark => (srgb(0x6e6e6a), 0.95, 0.0, 0.0),
+        Mat::Asphalt => (srgb(0x3b3d40), 0.95, 0.0, 0.0),
+        Mat::Ground => (srgb(0x4a4d4f), 1.0, 0.0, 0.0),
+        Mat::Deck => (srgb(0xd9d0bf), 0.7, 0.0, 0.0),
+        Mat::Tile => (srgb(0xf2f4f5), 0.3, 0.0, 0.0),
+        Mat::Water => (srgb(0x3fd0d4), 0.05, 0.0, 0.25),
+        Mat::Grating => (srgb(0x707478), 0.6, 0.6, 0.0),
+        Mat::Steel => (srgb(0x55595e), 0.5, 0.8, 0.0),
+        Mat::Cab => (srgb(0xf0f0ee), 0.5, 0.0, 0.0),
+        Mat::Counterweight => (srgb(0x1c1c1c), 0.8, 0.0, 0.0),
+        Mat::Couch => (srgb(0x6b7c8f), 0.9, 0.0, 0.0),
+        Mat::Wood => (srgb(0x8a6a4a), 0.7, 0.0, 0.0),
+        Mat::White => (srgb(0xf4f4f4), 0.4, 0.0, 0.0),
+        Mat::Rebar => (srgb(0x7a4a2a), 0.8, 0.4, 0.0),
+        Mat::Crowd(i) => {
+            const SHIRTS: [u32; 6] = [0xc0392b, 0x2e86c1, 0x27ae60, 0xf1c40f, 0x8e44ad, 0xecf0f1];
+            (srgb(SHIRTS[i as usize % SHIRTS.len()]), 0.8, 0.0, 0.0)
+        }
+        Mat::Card => (srgb(0xffffff), 0.6, 0.0, 0.05),
+        Mat::Lamp => (srgb(0xfff2cc), 0.5, 0.0, 0.6),
+        Mat::Neon => (srgb(0xff3fa4), 0.5, 0.0, 1.0),
+    }
+}
+
+fn piece_mat(piece: &Piece) -> Mat {
+    let n = piece.name.as_str();
+    let has = |t: &str| piece.has_tag(t);
+    match piece.surface {
+        Surface::Water => Mat::Water,
+        _ if n == "street" => Mat::Asphalt,
+        _ if has("counterweight") => Mat::Counterweight,
+        _ if has("cab") => Mat::Cab,
+        _ if has("trolley") => Mat::CraneDark,
+        _ if has("hoist") => Mat::Grating,
+        _ if has("rest") || has("grating") || has("landing") => Mat::Grating,
+        _ if has("pendant") => Mat::Steel,
+        _ if has("crane") => Mat::Crane,
+        _ if has("rebar") => Mat::Rebar,
+        _ if has("basin") || has("coping") || has("board") => Mat::Tile,
+        _ if n == "unit.couch" => Mat::Couch,
+        _ if n == "unit.lamp" => Mat::Lamp,
+        _ if has("furniture") => Mat::White,
+        _ if has("bar") => Mat::Wood,
+        _ if has("deck") && !has("frame") => Mat::Deck,
+        _ if has("core") => Mat::ConcreteDark,
+        _ => Mat::Concrete,
+    }
+}
+
+/// The light of one round.
+#[derive(Clone, Copy, Debug)]
+pub struct RoundLight {
+    /// Direction the sun's (or moon's) light travels.
+    pub sun_dir: Vec3,
+    pub sun_lux: f32,
+    pub sun_color: [f32; 3],
+    pub sky_upper: [f32; 3],
+    pub sky_lower: [f32; 3],
+    pub sky_nits: f32,
+    /// `r.post.exposure`: scales nits to display.
+    pub exposure: f32,
+    pub night: bool,
+}
+
+/// Mid-morning, midday with haze, late gold afternoon, and night.
+pub fn round_light(round: Option<Round>) -> RoundLight {
+    let sun = |elev_deg: f32, az_deg: f32| {
+        // Azimuth from north, clockwise; the light travels away from the sun.
+        let (e, a) = (elev_deg.to_radians(), az_deg.to_radians());
+        let to_sun = Vec3::new(e.cos() * a.sin(), e.sin(), -e.cos() * a.cos());
+        to_sun * -1.0
+    };
+    match round {
+        Some(Round::TierTwo) => RoundLight {
+            sun_dir: sun(68.0, 160.0),
+            sun_lux: 100_000.0,
+            sun_color: [1.0, 0.98, 0.95],
+            sky_upper: [0.62, 0.74, 0.88],
+            sky_lower: [0.55, 0.55, 0.52],
+            sky_nits: 9000.0,
+            exposure: 1.0 / 60_000.0,
+            night: false,
+        },
+        Some(Round::TierThree) => RoundLight {
+            sun_dir: sun(14.0, 285.0),
+            sun_lux: 40_000.0,
+            sun_color: [1.0, 0.72, 0.45],
+            sky_upper: [0.55, 0.62, 0.8],
+            sky_lower: [0.6, 0.5, 0.42],
+            sky_nits: 3500.0,
+            exposure: 1.0 / 22_000.0,
+            night: false,
+        },
+        Some(Round::NightRun) => RoundLight {
+            sun_dir: sun(40.0, 200.0),
+            sun_lux: 0.3,
+            sun_color: [0.7, 0.8, 1.0],
+            sky_upper: [0.05, 0.08, 0.2],
+            sky_lower: [0.06, 0.04, 0.08],
+            sky_nits: 2.0,
+            exposure: 1.0 / 40.0,
+            night: true,
+        },
+        // Tier one and the menus: mid-morning, soft and clear.
+        _ => RoundLight {
+            sun_dir: sun(38.0, 110.0),
+            sun_lux: 80_000.0,
+            sun_color: [1.0, 0.96, 0.9],
+            sky_upper: [0.48, 0.66, 0.92],
+            sky_lower: [0.5, 0.5, 0.48],
+            sky_nits: 7000.0,
+            exposure: 1.0 / 50_000.0,
+            night: false,
+        },
+    }
+}
+
+struct Figure {
+    parts: Vec<InstanceId>,
+}
+
+/// Instances, materials and lights for one session.
+pub struct WorldView {
+    cube: GeometryId,
+    materials: Vec<(Mat, MaterialId)>,
+    /// Instances of pieces the game moves, with the piece's half-size.
+    movers: Vec<(usize, InstanceId, Vec3)>,
+    troy: Figure,
+    troy_parts_capsule: bool,
+    crowd: Vec<(Figure, InstanceId)>,
+    sky: Vec<InstanceId>,
+    sky_mat: MaterialId,
+    pub light: RoundLight,
+    shown_round: Option<Option<Round>>,
+    runtime: SharedRuntime,
+    names: usize,
+    sky_index: usize,
+}
+
+/// A view error: a renderer or material failure, as text.
+pub type ViewError = String;
+
+fn err(e: impl std::fmt::Display) -> ViewError {
+    e.to_string()
+}
+
+impl WorldView {
+    /// Builds the scene's instances. `content` is the game's content folder.
+    pub fn new(
+        r: &mut Renderer,
+        runtime: SharedRuntime,
+        s: &Session,
+        content: &Path,
+    ) -> Result<Self, ViewError> {
+        let device = r.device().clone();
+        let mesh = r
+            .scene_mut()
+            .meshes_mut()
+            .upload(&device, &MeshData::cube(0.5))
+            .map_err(err)?;
+        let cube = r.scene_mut().meshes_mut().single(mesh).map_err(err)?;
+        let mut view = Self {
+            cube,
+            materials: Vec::new(),
+            movers: Vec::new(),
+            troy: Figure { parts: Vec::new() },
+            troy_parts_capsule: false,
+            crowd: Vec::new(),
+            sky: Vec::new(),
+            sky_mat: MaterialId::DEFAULT,
+            light: round_light(None),
+            shown_round: None,
+            runtime,
+            names: 0,
+            sky_index: 0,
+        };
+        let light = view.light;
+        for m in [
+            Mat::Crane,
+            Mat::CraneDark,
+            Mat::Concrete,
+            Mat::ConcreteDark,
+            Mat::Asphalt,
+            Mat::Ground,
+            Mat::Deck,
+            Mat::Tile,
+            Mat::Water,
+            Mat::Grating,
+            Mat::Steel,
+            Mat::Cab,
+            Mat::Counterweight,
+            Mat::Couch,
+            Mat::Wood,
+            Mat::White,
+            Mat::Rebar,
+            Mat::Card,
+            Mat::Lamp,
+            Mat::Neon,
+        ]
+        .into_iter()
+        .chain((0..6).map(Mat::Crowd))
+        {
+            let id = view.add_pbr(r, mat_name(m), material(m, &light))?;
+            view.materials.push((m, id));
+        }
+        view.build_scene(r, s).map_err(err)?;
+        view.build_troy(r, content)?;
+        view.build_crowd(r, s, content)?;
+        view.build_sky(r)?;
+        Ok(view)
+    }
+
+    /// Adds a standard material instance and returns its renderer material.
+    fn add_pbr(
+        &mut self,
+        r: &mut Renderer,
+        name: String,
+        mut data: PbrMaterialData,
+    ) -> Result<MaterialId, ViewError> {
+        self.names += 1;
+        data.name = format!("spd.{}.{name}", self.names);
+        let instance = data.to_instance().map_err(err)?;
+        let mut rt = self.runtime.lock().map_err(err)?;
+        rt.add_instance(r.scene_mut(), instance).map_err(err)
+    }
+
+    /// Waits for every material pipeline, for captures.
+    pub fn wait_for_materials(&self) {
+        if let Ok(mut rt) = self.runtime.lock() {
+            rt.wait_idle(std::time::Duration::from_secs(300));
+        }
+    }
+
+    fn mat(&self, m: Mat) -> MaterialId {
+        self.materials
+            .iter()
+            .find(|(k, _)| *k == m)
+            .map_or(MaterialId::DEFAULT, |(_, id)| *id)
+    }
+
+    fn spawn(
+        &self,
+        r: &mut Renderer,
+        p: Placed,
+        m: Mat,
+    ) -> Result<InstanceId, mer_renderer::RenderError> {
+        let mut desc = InstanceDesc::new(self.cube, at(p.centre));
+        desc.rotation = p.rotation;
+        desc.scale = p.size;
+        desc.material = self.mat(m);
+        r.scene_mut().spawn(desc)
+    }
+
+    fn build_scene(
+        &mut self,
+        r: &mut Renderer,
+        s: &Session,
+    ) -> Result<(), mer_renderer::RenderError> {
+        // A wide ground past the street's edge.
+        self.spawn(
+            r,
+            Placed {
+                centre: Vec3::new(0.0, -1.05, 0.0),
+                rotation: Quat::IDENTITY,
+                size: Vec3::new(4000.0, 2.0, 4000.0),
+            },
+            Mat::Ground,
+        )?;
+        for (i, piece) in s.scene.pieces.iter().enumerate() {
+            match piece.surface {
+                Surface::Checkpoint => continue,
+                Surface::Ladder => {
+                    self.ladder(r, piece)?;
+                    continue;
+                }
+                Surface::Mast if piece.name == "mast" => {
+                    self.mast(r, piece)?;
+                    continue;
+                }
+                Surface::Water => {
+                    if let Shape::Box { min, max } = piece.shape {
+                        // The surface only, a hand's depth below the deck.
+                        let (min, max) = (v3(min), v3(max));
+                        let top = max.y - 0.02;
+                        self.spawn(
+                            r,
+                            Placed {
+                                centre: Vec3::new(
+                                    (min.x + max.x) * 0.5,
+                                    top - 0.05,
+                                    (min.z + max.z) * 0.5,
+                                ),
+                                rotation: Quat::IDENTITY,
+                                size: Vec3::new(max.x - min.x, 0.1, max.z - min.z),
+                            },
+                            Mat::Water,
+                        )?;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let (centre, rotation, size) = piece_box(piece);
+            let id = self.spawn(
+                r,
+                Placed {
+                    centre,
+                    rotation,
+                    size,
+                },
+                piece_mat(piece),
+            )?;
+            if piece.mover.is_some() {
+                self.movers.push((i, id, size));
+            }
+            if piece.name == "jib.top_chord" {
+                self.jib_lattice(r, piece)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The mast as four corner posts with rings and diagonals on each face.
+    fn mast(&mut self, r: &mut Renderer, piece: &Piece) -> Result<(), mer_renderer::RenderError> {
+        let Shape::Box { min, max } = piece.shape else {
+            return Ok(());
+        };
+        let (min, max) = (v3(min), v3(max));
+        let post = 0.16;
+        let inset = post * 0.5;
+        let corners = [
+            Vec3::new(min.x + inset, 0.0, min.z + inset),
+            Vec3::new(max.x - inset, 0.0, min.z + inset),
+            Vec3::new(max.x - inset, 0.0, max.z - inset),
+            Vec3::new(min.x + inset, 0.0, max.z - inset),
+        ];
+        let h = max.y - min.y;
+        for c in corners {
+            self.spawn(
+                r,
+                Placed {
+                    centre: Vec3::new(c.x, min.y + h * 0.5, c.z),
+                    rotation: Quat::IDENTITY,
+                    size: Vec3::new(post, h, post),
+                },
+                Mat::Crane,
+            )?;
+        }
+        let step = 2.2;
+        let mut y = min.y;
+        let mut flip = false;
+        while y + step <= max.y + 0.01 {
+            for k in 0..4 {
+                let (a, b) = (corners[k], corners[(k + 1) % 4]);
+                let lift = |p: Vec3, dy: f32| Vec3::new(p.x, y + dy, p.z);
+                self.spawn(r, bar(lift(a, step), lift(b, step), 0.08), Mat::Crane)?;
+                let (from, to) = if flip { (a, b) } else { (b, a) };
+                self.spawn(r, bar(lift(from, 0.0), lift(to, step), 0.06), Mat::Crane)?;
+            }
+            flip = !flip;
+            y += step;
+        }
+        Ok(())
+    }
+
+    /// Diagonals from the jib's top chord to its two bottom chords, and cross bars.
+    fn jib_lattice(
+        &mut self,
+        r: &mut Renderer,
+        piece: &Piece,
+    ) -> Result<(), mer_renderer::RenderError> {
+        let Some(top) = piece.beam_top() else {
+            return Ok(());
+        };
+        let (from, to) = (top.from.0, top.to.0);
+        let y_top = from.y as f32 - 0.4;
+        let y_bottom = 169.2 + 0.15;
+        let mut x = from.x as f32 + 1.0;
+        let end = (to.x as f32 - 2.0).min(60.0);
+        let mut flip = false;
+        while x + 2.0 <= end {
+            for z in [-1.0f32, 1.0] {
+                let (a, b) = if flip {
+                    (Vec3::new(x, y_top, 0.0), Vec3::new(x + 2.0, y_bottom, z))
+                } else {
+                    (Vec3::new(x, y_bottom, z), Vec3::new(x + 2.0, y_top, 0.0))
+                };
+                self.spawn(r, bar(a, b, 0.07), Mat::Crane)?;
+            }
+            self.spawn(
+                r,
+                bar(
+                    Vec3::new(x, y_bottom, -1.0),
+                    Vec3::new(x, y_bottom, 1.0),
+                    0.07,
+                ),
+                Mat::Crane,
+            )?;
+            flip = !flip;
+            x += 2.0;
+        }
+        Ok(())
+    }
+
+    /// A ladder volume as two rails and rungs every 0.3 m on its face.
+    fn ladder(&mut self, r: &mut Renderer, piece: &Piece) -> Result<(), mer_renderer::RenderError> {
+        let Shape::Box { min, max } = piece.shape else {
+            return Ok(());
+        };
+        let (min, max) = (v3(min), v3(max));
+        let z = (min.z + max.z) * 0.5;
+        let h = max.y - min.y;
+        for x in [min.x + 0.05, max.x - 0.05] {
+            self.spawn(
+                r,
+                Placed {
+                    centre: Vec3::new(x, min.y + h * 0.5, z),
+                    rotation: Quat::IDENTITY,
+                    size: Vec3::new(0.06, h, 0.06),
+                },
+                Mat::Steel,
+            )?;
+        }
+        let mut y = min.y + 0.3;
+        while y < max.y {
+            self.spawn(
+                r,
+                bar(
+                    Vec3::new(min.x + 0.05, y, z),
+                    Vec3::new(max.x - 0.05, y, z),
+                    0.035,
+                ),
+                Mat::Steel,
+            )?;
+            y += 0.3;
+        }
+        Ok(())
+    }
+
+    fn figure_parts(
+        &mut self,
+        r: &mut Renderer,
+        parts: &[FigurePart],
+    ) -> Result<Vec<(GeometryId, MaterialId)>, ViewError> {
+        let device = r.device().clone();
+        let mut out = Vec::new();
+        for part in parts {
+            let mesh = r
+                .scene_mut()
+                .meshes_mut()
+                .upload(&device, &part.mesh)
+                .map_err(err)?;
+            let geometry = r.scene_mut().meshes_mut().single(mesh).map_err(err)?;
+            let material = self.add_pbr(r, part.name.clone(), part.material.clone())?;
+            out.push((geometry, material));
+        }
+        Ok(out)
+    }
+
+    fn build_troy(&mut self, r: &mut Renderer, content: &Path) -> Result<(), ViewError> {
+        let path = content.join("meshes/troy/troy_standin.glb");
+        let runtime = self.runtime.clone();
+        match load_figure(&path, Tint::Troy, &runtime) {
+            Ok(parts) => {
+                for (geometry, material) in self.figure_parts(r, &parts)? {
+                    let mut desc = InstanceDesc::new(geometry, WorldPos::ORIGIN);
+                    desc.material = material;
+                    self.troy
+                        .parts
+                        .push(r.scene_mut().spawn(desc).map_err(err)?);
+                }
+            }
+            Err(e) => {
+                eprintln!("sky-pool-drop: Troy's model did not load ({e}); drawing a capsule");
+                self.troy_parts_capsule = true;
+                let hi_vis = self.add_pbr(
+                    r,
+                    "troy.capsule".into(),
+                    tint(srgb(super::figure::HI_VIS), 0.8),
+                )?;
+                let mut desc = InstanceDesc::new(self.cube, WorldPos::ORIGIN);
+                desc.material = hi_vis;
+                self.troy
+                    .parts
+                    .push(r.scene_mut().spawn(desc).map_err(err)?);
+            }
+        }
+        Ok(())
+    }
+
+    fn build_crowd(
+        &mut self,
+        r: &mut Renderer,
+        s: &Session,
+        content: &Path,
+    ) -> Result<(), ViewError> {
+        const FILES: [&str; 8] = [
+            "crowd_m_casual",
+            "crowd_w_casual",
+            "crowd_m_hoodie",
+            "crowd_w_dress",
+            "crowd_m_beach",
+            "crowd_w_punk",
+            "crowd_m_suit",
+            "crowd_w_suit",
+        ];
+        let mut models: Vec<Option<Vec<(GeometryId, MaterialId)>>> = Vec::new();
+        for file in FILES {
+            let path = content.join(format!("meshes/crowd/{file}.glb"));
+            let runtime = self.runtime.clone();
+            models.push(match load_figure(&path, Tint::Materials, &runtime) {
+                Ok(parts) => Some(self.figure_parts(r, &parts)?),
+                Err(e) => {
+                    eprintln!("sky-pool-drop: {file} did not load ({e}); drawing a box");
+                    None
+                }
+            });
+        }
+        // As many figures as the night crowd can hold; hidden until placed.
+        let most = (s.tuning.crowd.night_people as usize).max(s.crowd.people.len());
+        for i in 0..most {
+            let parts = match &models[i % models.len()] {
+                Some(parts) => parts
+                    .iter()
+                    .map(|(geometry, material)| {
+                        let mut desc = InstanceDesc::new(*geometry, WorldPos::ORIGIN);
+                        desc.material = *material;
+                        desc.flags |= FLAG_HIDDEN;
+                        r.scene_mut().spawn(desc)
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(err)?,
+                None => {
+                    let mut desc = InstanceDesc::new(self.cube, WorldPos::ORIGIN);
+                    desc.material = self.mat(Mat::Crowd(i as u8));
+                    desc.flags |= FLAG_HIDDEN;
+                    vec![r.scene_mut().spawn(desc).map_err(err)?]
+                }
+            };
+            let mut card = InstanceDesc::new(self.cube, WorldPos::ORIGIN);
+            card.material = self.mat(Mat::Card);
+            card.flags |= FLAG_HIDDEN;
+            let card = r.scene_mut().spawn(card).map_err(err)?;
+            self.crowd.push((Figure { parts }, card));
+        }
+        Ok(())
+    }
+
+    /// A ring of far emissive walls and a lid, so the sky reads at every height.
+    fn build_sky(&mut self, r: &mut Renderer) -> Result<(), ViewError> {
+        self.sky_mat = self.add_pbr(r, "sky".into(), sky_material(&self.light))?;
+        self.sky_index = self.names;
+        let far = 1800.0;
+        let walls = [
+            (
+                Vec3::new(0.0, 600.0, -far),
+                Vec3::new(2.0 * far, 1400.0, 10.0),
+            ),
+            (
+                Vec3::new(0.0, 600.0, far),
+                Vec3::new(2.0 * far, 1400.0, 10.0),
+            ),
+            (
+                Vec3::new(-far, 600.0, 0.0),
+                Vec3::new(10.0, 1400.0, 2.0 * far),
+            ),
+            (
+                Vec3::new(far, 600.0, 0.0),
+                Vec3::new(10.0, 1400.0, 2.0 * far),
+            ),
+            (
+                Vec3::new(0.0, 1300.0, 0.0),
+                Vec3::new(2.0 * far, 10.0, 2.0 * far),
+            ),
+        ];
+        for (centre, size) in walls {
+            let mut desc = InstanceDesc::new(self.cube, at(centre));
+            desc.scale = size;
+            desc.material = self.sky_mat;
+            desc.flags = 0;
+            self.sky.push(r.scene_mut().spawn(desc).map_err(err)?);
+        }
+        Ok(())
+    }
+
+    /// Sets the sun, sky, exposure and night lights for `round`, once per change.
+    pub fn set_round(&mut self, r: &mut Renderer, lighting: &LightingHandle, s: &Session) {
+        let round = s.round;
+        if self.shown_round == Some(round) {
+            return;
+        }
+        self.shown_round = Some(round);
+        let light = round_light(round);
+        self.light = light;
+        // Emission is set against the exposure, so glows change with the round.
+        if let Ok(mut rt) = self.runtime.lock() {
+            let mut set = |index: usize, data: PbrMaterialData| {
+                let name = format!("spd.{index}.{}", data.name);
+                let _ =
+                    rt.set_parameter(&name, EMISSIVE_FACTOR, ParameterValue::Vec3(data.emissive));
+            };
+            for (k, (m, _)) in self.materials.clone().into_iter().enumerate() {
+                let mut data = material(m, &light);
+                data.name = mat_name(m);
+                set(k + 1, data);
+            }
+            let mut sky = sky_material(&light);
+            sky.name = "sky".into();
+            set(self.sky_index, sky);
+        }
+        lighting.clear_lights();
+        lighting.set_light(
+            1,
+            LightDesc::directional(light.sun_dir, light.sun_lux).with_color(light.sun_color),
+        );
+        lighting.set_sky(SkyLight {
+            intensity_scale: light.sky_nits,
+            upper_hemisphere_color: light.sky_upper,
+            lower_hemisphere_color: light.sky_lower,
+        });
+        let exposure = light.exposure as f64;
+        r.apply_settings(&|key| {
+            (key == "r.post.exposure").then_some(SettingValue::Float(exposure))
+        });
+        if light.night {
+            let pool = s
+                .scene
+                .marker("pool.centre")
+                .map(|m| v3(m.pos))
+                .unwrap_or(Vec3::new(32.0, 127.7, 0.0));
+            // The pool glows from inside.
+            lighting.set_light(
+                10,
+                LightDesc::point(at(pool + Vec3::new(0.0, -0.6, 0.0)), 6000.0, 14.0)
+                    .with_color([0.25, 0.85, 0.9]),
+            );
+            // String lights over the deck.
+            for (k, x) in [24.0f32, 29.0, 35.0, 41.0].into_iter().enumerate() {
+                for (j, z) in [-7.0f32, 6.0].into_iter().enumerate() {
+                    lighting.set_light(
+                        20 + (k * 2 + j) as u64,
+                        LightDesc::point(at(Vec3::new(x, 130.6, z)), 900.0, 9.0)
+                            .with_color([1.0, 0.85, 0.6]),
+                    );
+                }
+            }
+            // Work lights on the crane: down the mast, along the jib and over the platform.
+            lighting.set_light(
+                40,
+                LightDesc::spot(
+                    at(Vec3::new(1.5, 172.5, 0.0)),
+                    Vec3::new(1.0, -0.35, 0.0),
+                    60_000.0,
+                    70.0,
+                    0.35,
+                    0.6,
+                )
+                .with_color([1.0, 0.95, 0.85])
+                .with_shadows(true),
+            );
+            lighting.set_light(
+                41,
+                LightDesc::spot(
+                    at(Vec3::new(0.0, 172.5, 2.0)),
+                    Vec3::new(0.0, -1.0, 0.15),
+                    20_000.0,
+                    40.0,
+                    0.5,
+                    0.9,
+                )
+                .with_color([1.0, 0.95, 0.85]),
+            );
+            lighting.set_light(
+                42,
+                LightDesc::point(at(Vec3::new(-2.6, 149.5, 3.6)), 3000.0, 12.0)
+                    .with_color([1.0, 0.9, 0.7]),
+            );
+            lighting.set_light(
+                43,
+                LightDesc::point(at(Vec3::new(2.6, 136.5, 3.0)), 3000.0, 12.0)
+                    .with_color([1.0, 0.9, 0.7]),
+            );
+            // Neon Dirt's glow a few blocks south.
+            if let Ok(neon) = s.scene.marker("neon_dirt") {
+                lighting.set_light(
+                    50,
+                    LightDesc::point(at(v3(neon.pos)), 4.0e6, 380.0).with_color([1.0, 0.25, 0.64]),
+                );
+            }
+        }
+    }
+
+    /// Moves what moves: the hoist and trolley, Troy, and the crowd.
+    pub fn sync(&mut self, r: &mut Renderer, s: &Session) {
+        for (i, id, size) in &self.movers {
+            let Some(e) = s.loaded.entities.get(*i) else {
+                continue;
+            };
+            if let Some(t) = s.world.get::<WorldTransform>(*e) {
+                let _ = r
+                    .scene_mut()
+                    .set_transform(*id, t.position, t.rotation, *size);
+            }
+        }
+        self.sync_troy(r, s);
+        self.sync_crowd(r, s);
+    }
+
+    fn sync_troy(&mut self, r: &mut Renderer, s: &Session) {
+        let feet = s.feet();
+        let m = s.movement();
+        let yaw = m.map_or(0.0, |m| m.facing_yaw);
+        let crouched = m.is_some_and(|m| m.crouched);
+        // The model faces +z; yaw 0 faces -z.
+        let mut rotation = Quat::from_axis_angle(Vec3::UP, yaw + std::f32::consts::PI);
+        if let Some(fall) = s.fall.filter(|_| matches!(s.phase, Phase::Falling)) {
+            let dir = fall.tilt_dir;
+            if dir.length() > 0.1 && fall.tilt_deg.abs() > 0.5 {
+                let axis = Vec3::UP.cross(dir).normalize_or_zero();
+                rotation = quat_mul(
+                    Quat::from_axis_angle(axis, fall.tilt_deg.to_radians()),
+                    rotation,
+                );
+            }
+        }
+        let hidden = matches!(s.phase, Phase::Landed { .. }) || s.round.is_none();
+        let (pos, scale) = if self.troy_parts_capsule {
+            let h = if crouched { 1.2 } else { 1.8 };
+            (
+                feet.offset(Vec3::new(0.0, h * 0.5, 0.0)),
+                Vec3::new(0.55, h, 0.4),
+            )
+        } else {
+            let squash = if crouched { 0.7 } else { 1.0 };
+            (feet, Vec3::new(1.0, squash, 1.0))
+        };
+        for id in &self.troy.parts {
+            let _ = r.scene_mut().set_transform(*id, pos, rotation, scale);
+            let _ = r.scene_mut().set_flags(
+                *id,
+                if hidden {
+                    FLAG_HIDDEN
+                } else {
+                    mer_renderer::FLAG_CAST_SHADOW
+                },
+            );
+        }
+    }
+
+    fn sync_crowd(&mut self, r: &mut Renderer, s: &Session) {
+        let show = s.round.is_some();
+        for (i, (figure, card)) in self.crowd.iter().enumerate() {
+            let person = s.crowd.people.get(i).filter(|_| show);
+            let Some(p) = person else {
+                for id in figure.parts.iter().chain(std::iter::once(card)) {
+                    let _ = r.scene_mut().set_flags(*id, FLAG_HIDDEN);
+                }
+                continue;
+            };
+            let rot = Quat::from_axis_angle(Vec3::UP, p.facing_yaw + std::f32::consts::PI);
+            let hop = if p.mood == Mood::Cheering {
+                ((s.tick as f32 * 0.25 + i as f32).sin().abs()) * 0.12
+            } else {
+                0.0
+            };
+            let pos = p.position.offset(Vec3::new(0.0, hop, 0.0));
+            for id in &figure.parts {
+                let scale = if figure.parts.len() == 1 {
+                    Vec3::new(0.5, 1.7, 0.35)
+                } else {
+                    Vec3::ONE
+                };
+                let at = if figure.parts.len() == 1 {
+                    pos.offset(Vec3::new(0.0, 0.85, 0.0))
+                } else {
+                    pos
+                };
+                let _ = r.scene_mut().set_transform(*id, at, rot, scale);
+                let _ = r.scene_mut().set_flags(*id, mer_renderer::FLAG_CAST_SHADOW);
+            }
+            // A judge holds a card over their head after a landing.
+            match p.card {
+                Some(_) => {
+                    let fwd = rot.rotate(Vec3::new(0.0, 0.0, 1.0));
+                    let at = pos.offset(Vec3::new(0.0, 2.15, 0.0) + fwd * 0.1);
+                    let _ =
+                        r.scene_mut()
+                            .set_transform(*card, at, rot, Vec3::new(0.45, 0.35, 0.03));
+                    let _ = r.scene_mut().set_flags(*card, 0);
+                }
+                None => {
+                    let _ = r.scene_mut().set_flags(*card, FLAG_HIDDEN);
+                }
+            }
+        }
+    }
+}
+
+/// A flat tint as a standard material.
+pub fn tint(color: [f32; 4], roughness: f32) -> PbrMaterialData {
+    PbrMaterialData {
+        base_color: color,
+        metallic: 0.0,
+        roughness,
+        ..PbrMaterialData::default()
+    }
+}
+
+fn mat_name(m: Mat) -> String {
+    format!("{m:?}")
+        .to_ascii_lowercase()
+        .replace(['(', ')'], "")
+}
+
+fn material(m: Mat, light: &RoundLight) -> PbrMaterialData {
+    let (color, roughness, metallic, glow) = look(m);
+    // Emission is a share of what reads as white at this round's exposure.
+    let white = 1.0 / light.exposure.max(1e-9);
+    let glow = if light.night && matches!(m, Mat::Lamp | Mat::Water | Mat::Neon) {
+        glow * 1.6
+    } else {
+        glow
+    };
+    PbrMaterialData {
+        base_color: color,
+        emissive: [
+            color[0] * glow * white,
+            color[1] * glow * white,
+            color[2] * glow * white,
+        ],
+        roughness,
+        metallic,
+        ..PbrMaterialData::default()
+    }
+}
+
+fn sky_material(light: &RoundLight) -> PbrMaterialData {
+    let white = 1.0 / light.exposure.max(1e-9);
+    let c = light.sky_upper;
+    let k = if light.night { 0.35 } else { 0.85 };
+    PbrMaterialData {
+        base_color: [0.0, 0.0, 0.0, 1.0],
+        emissive: [c[0] * k * white, c[1] * k * white, c[2] * k * white],
+        roughness: 1.0,
+        metallic: 0.0,
+        ..PbrMaterialData::default()
+    }
+}
+
+/// A piece's box for drawing: centre, rotation and full size.
+fn piece_box(piece: &Piece) -> (Vec3, Quat, Vec3) {
+    match &piece.shape {
+        Shape::Box { min, max } => {
+            let (min, max) = (v3(*min), v3(*max));
+            (
+                (min + max) * 0.5,
+                Quat::from_axis_angle(Vec3::UP, piece.yaw_deg.to_radians()),
+                max - min,
+            )
+        }
+        Shape::Capsule { a, b, radius } => {
+            let (a, b) = (v3(*a), v3(*b));
+            let p = bar(a, b, radius * 2.0);
+            (
+                p.centre,
+                p.rotation,
+                p.size + Vec3::new(radius * 2.0, 0.0, 0.0),
+            )
+        }
+        Shape::Beam {
+            from,
+            to,
+            width,
+            depth,
+        } => {
+            let (from, to) = (v3(*from), v3(*to));
+            let d = to - from;
+            let rot = rotation_to(d);
+            let down = rot.rotate(Vec3::UP) * (-0.5 * depth);
+            (
+                from + d * 0.5 + down,
+                rot,
+                Vec3::new(d.length(), *depth, *width),
+            )
+        }
+    }
+}

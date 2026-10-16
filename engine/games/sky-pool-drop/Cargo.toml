@@ -40,6 +40,7 @@ mer_weather = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+winit = { workspace = true }
 
 [[bin]]
 name = "sky-pool-drop"

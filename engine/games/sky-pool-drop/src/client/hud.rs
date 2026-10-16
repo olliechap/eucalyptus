@@ -1,0 +1,577 @@
+//! The HUD and the menus, drawn with `mer_ui`. Everything goes through [`hud_frame`]: it reads
+//! the session and the menu state, updates the widgets, and returns what the player chose.
+
+use std::path::Path;
+
+use mer_math::Vec3;
+use mer_reflect::LocKey;
+use mer_ui::{
+    Button, Compass, LocArg, Meter, Panel, Prompt, PropValue, ReactiveCx, ScreenId, ScreenLayer,
+    StringTable, Subtitle, Text, TextSource, Toast, UiAction, UiError, UiFrameInput, UiNodeId,
+    UiRootDesc, UiTree,
+};
+
+use crate::progress::Progress;
+use crate::round::{Phase, Round};
+use crate::session::{GameEvent, RoundResult, Session, Start};
+
+/// Which screen the client shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Screen {
+    Title,
+    Rounds,
+    Playing,
+    Paused,
+    Result(Box<RoundResult>),
+}
+
+/// What the player chose in a menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MenuCommand {
+    Play,
+    Quit,
+    Start(Round, Start),
+    Resume,
+    Checkpoint,
+    Restart,
+    RoundSelect,
+    TitleScreen,
+    Back,
+}
+
+/// What the HUD reads each frame besides the session.
+pub struct HudInput<'a> {
+    pub screen: &'a Screen,
+    pub events: &'a [GameEvent],
+    /// The camera's heading in degrees, clockwise from north.
+    pub heading_deg: f32,
+    /// Key or button labels for prompts.
+    pub interact: String,
+    pub jump: String,
+    pub moving: String,
+    pub dt: f32,
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
+}
+
+fn key(id: &str) -> TextSource {
+    TextSource::key(id)
+}
+
+fn args(id: &str, list: &[(&str, LocArg)]) -> TextSource {
+    TextSource::Loc(
+        LocKey::from_id(id),
+        list.iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect(),
+    )
+}
+
+fn round_key(round: Round) -> String {
+    format!("round.{}", round.index() + 1)
+}
+
+/// The round's title as an argument, already looked up.
+fn round_arg(ui: &UiTree, round: Round) -> LocArg {
+    LocArg::Str(ui.strings().get(LocKey::from_id(&round_key(round))))
+}
+
+fn one_decimal(v: f32) -> LocArg {
+    LocArg::Str(format!("{v:.1}"))
+}
+
+/// The UI tree, its HUD widgets and the open menu.
+pub struct Hud {
+    pub ui: UiTree,
+    cx: ReactiveCx,
+    top_left: UiNodeId,
+    round_text: UiNodeId,
+    height_text: UiNodeId,
+    top_right: UiNodeId,
+    wind_text: UiNodeId,
+    compass_row: UiNodeId,
+    compass: UiNodeId,
+    toast_row: UiNodeId,
+    toast: UiNodeId,
+    prompt_row: UiNodeId,
+    prompt: UiNodeId,
+    meter_row: UiNodeId,
+    meter: UiNodeId,
+    subtitle_row: UiNodeId,
+    subtitle: UiNodeId,
+    card_fill: UiNodeId,
+    card_score: UiNodeId,
+    card_lines: [UiNodeId; 4],
+    menu: Option<(ScreenId, Screen)>,
+    toast_left: f32,
+    shown: Vec<(UiNodeId, String)>,
+}
+
+impl Hud {
+    /// Builds the HUD with the game's font, strings and theme from `content`.
+    pub fn new(content: &Path, width: f32, height: f32, scale: f32) -> Result<Self, UiError> {
+        let mut ui = UiTree::new(UiRootDesc {
+            width,
+            height,
+            scale,
+        });
+        ui.text_system()
+            .load_font(&content.join("fonts/BarlowCondensed-Bold.ttf"))?;
+        let strings = std::fs::read_to_string(content.join("ui/strings.en.ron"))
+            .map_err(|e| UiError::Strings(e.to_string()))?;
+        ui.strings_mut().add(StringTable::from_ron("en", &strings)?);
+        let theme = std::fs::read_to_string(content.join("ui/theme.uss"))
+            .map_err(|e| UiError::Style(e.to_string()))?;
+        ui.add_style_sheet(&theme)?;
+        let cx = ReactiveCx::new();
+        let (_, root) = ui.push_screen(ScreenLayer::Hud);
+        let panel = |ui: &mut UiTree, class: &str| -> Result<UiNodeId, UiError> {
+            let node = ui.insert(root, Panel)?;
+            ui.add_class(node, class);
+            Ok(node)
+        };
+        let top_left = panel(&mut ui, "top-left")?;
+        let round_text = ui.insert(top_left, Text::new(TextSource::Raw(String::new())))?;
+        ui.add_class(round_text, "big");
+        let height_text = ui.insert(top_left, Text::new(TextSource::Raw(String::new())))?;
+        let top_right = panel(&mut ui, "top-right")?;
+        let wind_text = ui.insert(top_right, Text::new(TextSource::Raw(String::new())))?;
+        let compass_row = panel(&mut ui, "top-centre")?;
+        let compass = ui.insert(
+            compass_row,
+            Compass::new(160.0)
+                .with_mark(0.0, Some(TextSource::Raw("N".into())))
+                .with_mark(90.0, Some(TextSource::Raw("E".into())))
+                .with_mark(180.0, Some(TextSource::Raw("S".into())))
+                .with_mark(270.0, Some(TextSource::Raw("W".into()))),
+        )?;
+        let toast_row = panel(&mut ui, "toast-row")?;
+        let toast = ui.insert(toast_row, Toast::new(TextSource::Raw(String::new())))?;
+        let prompt_row = panel(&mut ui, "prompt-row")?;
+        let prompt = ui.insert(
+            prompt_row,
+            Prompt::new(
+                TextSource::Raw(String::new()),
+                TextSource::Raw(String::new()),
+            ),
+        )?;
+        let meter_row = panel(&mut ui, "meter-row")?;
+        let grip = ui.insert(meter_row, Text::new(key("hud.stamina")))?;
+        ui.add_class(grip, "small");
+        let meter = ui.insert(meter_row, Meter::new(1.0, 0.25))?;
+        let subtitle_row = panel(&mut ui, "subtitle-row")?;
+        let subtitle = ui.insert(
+            subtitle_row,
+            Subtitle::new(
+                TextSource::Raw(String::new()),
+                TextSource::Raw(String::new()),
+            ),
+        )?;
+        let card_fill = panel(&mut ui, "fill")?;
+        let card = ui.insert(card_fill, Panel)?;
+        ui.add_class(card, "card");
+        let card_score = ui.insert(card, Text::new(TextSource::Raw(String::new())))?;
+        ui.add_class(card_score, "score");
+        let mut card_lines = [card_score; 4];
+        for line in &mut card_lines {
+            *line = ui.insert(card, Text::new(TextSource::Raw(String::new())))?;
+        }
+        let mut hud = Self {
+            ui,
+            cx,
+            top_left,
+            round_text,
+            height_text,
+            top_right,
+            wind_text,
+            compass_row,
+            compass,
+            toast_row,
+            toast,
+            prompt_row,
+            prompt,
+            meter_row,
+            meter,
+            subtitle_row,
+            subtitle,
+            card_fill,
+            card_score,
+            card_lines,
+            menu: None,
+            toast_left: 0.0,
+            shown: Vec::new(),
+        };
+        for node in [
+            hud.top_left,
+            hud.top_right,
+            hud.compass_row,
+            hud.toast_row,
+            hud.prompt_row,
+            hud.meter_row,
+            hud.subtitle_row,
+            hud.card_fill,
+        ] {
+            hud.show(node, false);
+        }
+        Ok(hud)
+    }
+
+    fn show(&mut self, node: UiNodeId, on: bool) {
+        let value = if on { "flex" } else { "none" };
+        if let Some(entry) = self.shown.iter_mut().find(|(n, _)| *n == node) {
+            if entry.1 == value {
+                return;
+            }
+            entry.1 = value.to_string();
+        } else {
+            self.shown.push((node, value.to_string()));
+        }
+        self.ui.set_style(node, "display", value);
+    }
+
+    fn text(&mut self, node: UiNodeId, prop: &'static str, text: TextSource) {
+        self.ui.set_prop(node, prop, PropValue::Text(text));
+    }
+
+    fn close_menu(&mut self) {
+        if let Some((id, _)) = self.menu.take() {
+            self.ui.pop_screen(id);
+        }
+    }
+
+    fn button(
+        &mut self,
+        parent: UiNodeId,
+        id: &str,
+        label: TextSource,
+    ) -> Result<UiNodeId, UiError> {
+        let node = self.ui.insert(parent, Button::new(label))?;
+        self.ui.set_id(node, id);
+        self.ui.add_class(node, "menu-button");
+        Ok(node)
+    }
+
+    /// Opens the menu for `screen`, replacing any other.
+    fn open_menu(
+        &mut self,
+        screen: &Screen,
+        progress: &Progress,
+        current: Option<Round>,
+    ) -> Result<(), UiError> {
+        self.close_menu();
+        if *screen == Screen::Playing {
+            return Ok(());
+        }
+        let (id, root) = self.ui.push_screen(ScreenLayer::Menu);
+        let fill = self.ui.insert(root, Panel)?;
+        self.ui.add_class(fill, "fill");
+        let menu = self.ui.insert(fill, Panel)?;
+        self.ui.add_class(menu, "menu");
+        let mut first = None;
+        let title = |hud: &mut Self, text: TextSource, class: &str| -> Result<(), UiError> {
+            let node = hud.ui.insert(menu, Text::new(text))?;
+            hud.ui.add_class(node, class);
+            Ok(())
+        };
+        match screen {
+            Screen::Title => {
+                title(self, key("menu.title"), "title")?;
+                title(self, key("menu.tagline"), "hint")?;
+                first = Some(self.button(menu, "play", key("menu.play"))?);
+                self.button(menu, "quit", key("menu.quit"))?;
+                title(self, key("menu.controls"), "hint")?;
+            }
+            Screen::Rounds => {
+                title(self, key("menu.rounds"), "big")?;
+                for round in Round::ALL {
+                    let name = round_arg(&self.ui, round);
+                    let i = round.index();
+                    let label = if !progress.is_unlocked(round) {
+                        args("menu.round_locked", &[("round", name)])
+                    } else if let Some(best) = progress.best[i] {
+                        args(
+                            "menu.round_best",
+                            &[("round", name), ("score", one_decimal(best))],
+                        )
+                    } else {
+                        args("menu.round", &[("round", name)])
+                    };
+                    let b = self.button(menu, &format!("round.{}", i + 1), label)?;
+                    if !progress.is_unlocked(round) {
+                        self.ui.set_disabled(b, true);
+                    } else if first.is_none() || current == Some(round) {
+                        first = Some(b);
+                    }
+                    let ask = self
+                        .ui
+                        .insert(menu, Text::new(key(&format!("round.ask.{}", i + 1))))?;
+                    self.ui.add_class(ask, "hint");
+                }
+                self.button(menu, "back", key("menu.back"))?;
+            }
+            Screen::Paused => {
+                title(self, key("pause.title"), "big")?;
+                first = Some(self.button(menu, "resume", key("pause.resume"))?);
+                self.button(menu, "checkpoint", key("pause.checkpoint"))?;
+                self.button(menu, "restart", key("pause.restart"))?;
+                self.button(menu, "rounds", key("pause.rounds"))?;
+                self.button(menu, "title", key("pause.title_screen"))?;
+                title(self, key("menu.controls"), "hint")?;
+            }
+            Screen::Result(result) => {
+                let name = round_arg(&self.ui, result.round);
+                title(self, args("result.title", &[("round", name)]), "big")?;
+                let score = result.card.shown();
+                let score_text = if result.card.ten {
+                    key("card.ten")
+                } else {
+                    args("card.score", &[("score", one_decimal(score))])
+                };
+                title(self, score_text, "score")?;
+                for line in card_lines(result) {
+                    title(self, line, "small")?;
+                }
+                if progress.finished && result.round == Round::NightRun {
+                    title(self, key("result.finished"), "hint")?;
+                }
+                if let Some(next) = result.round.next().filter(|r| progress.is_unlocked(*r)) {
+                    first = Some(self.button(menu, "next", key("result.next"))?);
+                    let _ = next;
+                }
+                let again = self.button(menu, "again", key("result.again"))?;
+                first.get_or_insert(again);
+                self.button(menu, "rounds", key("result.rounds"))?;
+            }
+            Screen::Playing => {}
+        }
+        if let Some(node) = first {
+            self.ui.focus(node);
+        }
+        self.menu = Some((id, screen.clone()));
+        Ok(())
+    }
+}
+
+/// The score card's lines under the score.
+fn card_lines(result: &RoundResult) -> Vec<TextSource> {
+    let c = &result.card;
+    let mut lines = vec![
+        args(
+            "card.line",
+            &[("m", LocArg::Str(format!("{:.2}", c.offset_m)))],
+        ),
+        args("card.speed", &[("v", one_decimal(c.speed_m_s))]),
+        args(
+            "card.tilt",
+            &[("deg", LocArg::Int(c.tilt_deg.round() as i64))],
+        ),
+    ];
+    if result.cards.len() >= 3 {
+        let card = |i: usize| LocArg::Int(result.cards[i].1 as i64);
+        lines.push(args(
+            "card.judges",
+            &[("a", card(0)), ("b", card(1)), ("c", card(2))],
+        ));
+    }
+    lines
+}
+
+fn bearing_deg(v: Vec3) -> f32 {
+    v.x.atan2(-v.z).to_degrees().rem_euclid(360.0)
+}
+
+/// One frame of HUD and menus: shows what the session and screen call for, runs the UI, and
+/// returns the menu choices made this frame.
+pub fn hud_frame(
+    hud: &mut Hud,
+    s: &Session,
+    input: &HudInput<'_>,
+    ui_input: &UiFrameInput,
+) -> Vec<MenuCommand> {
+    hud.ui.set_viewport(input.width, input.height, input.scale);
+    let progress = s.progress();
+    // Menus follow the screen.
+    let wanted_menu = !matches!(input.screen, Screen::Playing);
+    let open = hud.menu.as_ref().map(|(_, screen)| screen.clone());
+    if wanted_menu && open.as_ref() != Some(input.screen) {
+        if let Err(e) = hud.open_menu(input.screen, &progress, s.round) {
+            eprintln!("sky-pool-drop: menu: {e}");
+        }
+    } else if !wanted_menu && open.is_some() {
+        hud.close_menu();
+    }
+
+    let playing = s.round.is_some() && matches!(input.screen, Screen::Playing | Screen::Paused);
+    let feet = s.feet();
+    let movement = s.movement();
+
+    // Round and height, top left.
+    hud.show(hud.top_left, playing);
+    hud.show(hud.top_right, playing);
+    hud.show(hud.compass_row, playing);
+    if let Some(round) = s.round.filter(|_| playing) {
+        let name = round_arg(&hud.ui, round);
+        hud.text(
+            hud.round_text,
+            "text",
+            args("hud.round", &[("round", name)]),
+        );
+        let m = feet.0.y.max(0.0).round() as i64;
+        hud.text(
+            hud.height_text,
+            "text",
+            args("hud.height", &[("m", LocArg::Int(m))]),
+        );
+        let wind = s.troy_wind;
+        let speed = (wind.x * wind.x + wind.z * wind.z).sqrt();
+        hud.text(
+            hud.wind_text,
+            "text",
+            args("hud.wind", &[("speed", LocArg::Int(speed.round() as i64))]),
+        );
+        hud.ui
+            .set_prop(hud.compass, "heading", PropValue::Float(input.heading_deg));
+        if speed > 0.3 {
+            hud.ui
+                .set_prop(hud.compass, "target", PropValue::Float(bearing_deg(wind)));
+        }
+    }
+
+    // Toasts from this frame's events.
+    let mut toast = None;
+    for event in input.events {
+        toast = match event {
+            GameEvent::CheckpointReached(_) => Some(key("hud.checkpoint")),
+            GameEvent::GustWarning => Some(key("hud.gust")),
+            GameEvent::Slab(_) => Some(key("hud.slab")),
+            GameEvent::NewBest(_, score) => {
+                Some(args("hud.new_best", &[("score", one_decimal(*score))]))
+            }
+            GameEvent::Unlocked(round) => {
+                let name = round_arg(&hud.ui, *round);
+                Some(args("hud.unlocked", &[("round", name)]))
+            }
+            _ => None,
+        }
+        .or(toast);
+    }
+    if let Some(text) = toast {
+        hud.text(hud.toast, "text", text);
+        hud.toast_left = 2.2;
+    }
+    hud.toast_left = (hud.toast_left - input.dt).max(0.0);
+    let alpha = (hud.toast_left / 0.4).min(1.0);
+    hud.show(hud.toast_row, playing && hud.toast_left > 0.0);
+    hud.ui.set_prop(hud.toast, "alpha", PropValue::Float(alpha));
+
+    // Prompts: the start, tier one's lessons, and the camera beat's skip.
+    let taught = progress.taught;
+    let tier_one = s.round == Some(Round::TierOne);
+    let mode = movement.map(|m| m.mode);
+    let near_ladder = tier_one
+        && s.phase == Phase::Climbing
+        && feet.0.y < 135.5
+        && mode.is_some_and(|m| m.is_grounded());
+    let at_jump = tier_one && s.beam.is_none() && feet.0.x > 19.0 && feet.0.y > 140.0;
+    let prompt = match s.phase {
+        Phase::InCage => Some(("prompt.ride", input.interact.clone())),
+        Phase::CameraBeat => Some(("prompt.skip", input.jump.clone())),
+        Phase::Falling if tier_one && !taught[2] => Some(("prompt.steer", input.moving.clone())),
+        _ if near_ladder && !taught[0] => Some(("prompt.climb", input.interact.clone())),
+        _ if at_jump && !taught[1] => Some(("prompt.jump", input.jump.clone())),
+        _ => None,
+    };
+    hud.show(
+        hud.prompt_row,
+        playing && prompt.is_some() && *input.screen == Screen::Playing,
+    );
+    if let Some((action, control)) = prompt {
+        hud.text(hud.prompt, "action", key(action));
+        hud.text(hud.prompt, "control", TextSource::Raw(control));
+    }
+
+    // Grip, while climbing or getting it back.
+    let climbing = mode.is_some_and(|m| {
+        matches!(
+            m,
+            mer_gameplay::MovementMode::Ladder | mer_gameplay::MovementMode::Climbing
+        )
+    });
+    let stamina = movement.map_or(100.0, |m| m.stamina);
+    hud.show(hud.meter_row, playing && (climbing || stamina < 99.5));
+    hud.ui
+        .set_prop(hud.meter, "value", PropValue::Float(stamina / 100.0));
+
+    // Lachie's line.
+    hud.show(hud.subtitle_row, playing && s.subtitle.is_some());
+    if let Some((speaker, line, _)) = &s.subtitle {
+        hud.text(hud.subtitle, "speaker", key(speaker));
+        hud.text(hud.subtitle, "text", key(line));
+    }
+
+    // The score card while the crowd holds up their cards.
+    let landed = matches!(s.phase, Phase::Landed { .. }) && s.card.is_some();
+    hud.show(hud.card_fill, playing && landed);
+    if let (true, Some(card)) = (landed, s.card) {
+        let score = if card.ten {
+            key("card.ten")
+        } else {
+            args("card.score", &[("score", one_decimal(card.shown()))])
+        };
+        hud.text(hud.card_score, "text", score);
+        let result = RoundResult {
+            round: s.round.unwrap_or(Round::TierOne),
+            card,
+            cards: s.cards.clone(),
+            slabs: s.stats.slabs,
+            misses: Vec::new(),
+            time_s: 0.0,
+            new_best: false,
+        };
+        for (i, line) in card_lines(&result).into_iter().enumerate() {
+            if let Some(node) = hud.card_lines.get(i).copied() {
+                hud.text(node, "text", line);
+            }
+        }
+    }
+
+    let out = hud.ui.update(&mut hud.cx, ui_input);
+    let mut commands = Vec::new();
+    for c in out.commands {
+        let command = match (&c.action, c.id.as_deref()) {
+            (UiAction::Closed, _) => {
+                hud.menu = None;
+                Some(MenuCommand::Back)
+            }
+            (UiAction::Activated, Some(id)) => match id {
+                "play" => Some(MenuCommand::Play),
+                "quit" => Some(MenuCommand::Quit),
+                "back" => Some(MenuCommand::Back),
+                "resume" => Some(MenuCommand::Resume),
+                "checkpoint" => Some(MenuCommand::Checkpoint),
+                "restart" => Some(MenuCommand::Restart),
+                "rounds" => Some(MenuCommand::RoundSelect),
+                "title" => Some(MenuCommand::TitleScreen),
+                "again" => match input.screen {
+                    Screen::Result(r) => Some(MenuCommand::Start(r.round, Start::Hoist)),
+                    _ => None,
+                },
+                "next" => match input.screen {
+                    Screen::Result(r) => {
+                        r.round.next().map(|n| MenuCommand::Start(n, Start::Hoist))
+                    }
+                    _ => None,
+                },
+                other => other
+                    .strip_prefix("round.")
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .and_then(|n| Round::from_index(n.wrapping_sub(1)))
+                    .map(|r| MenuCommand::Start(r, Start::Hoist)),
+            },
+            _ => None,
+        };
+        commands.extend(command);
+    }
+    commands
+}

@@ -590,7 +590,11 @@ mod tests {
     #[test]
     fn shipped_tuning_matches_the_mechanics_page() {
         let t = Tuning::shipped().unwrap();
-        assert_eq!(t, Tuning::default(), "content/tuning.ron and Default differ");
+        assert_eq!(
+            t,
+            Tuning::default(),
+            "content/tuning.ron and Default differ"
+        );
         assert_eq!(t.moves.run_m_s, 4.5);
         assert_eq!(t.beam.wind_push_per_m_s, 0.12);
         assert_eq!(t.fall.spread_cap_m_s, 18.0);

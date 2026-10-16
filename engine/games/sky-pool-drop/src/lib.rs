@@ -3,12 +3,14 @@
 //!
 //! The design is in `docs/`. This library is the game's core, headless: the scene as data, the
 //! tuning, Troy's moves on top of the engine's character movement, wind, rounds and rules, the
-//! crowd, the camera, sound events and the view model the HUD will bind to.
+//! crowd, the camera, sound events and the view model the HUD binds to. `client` is the windowed
+//! game on top of it.
 
 #![forbid(unsafe_code)]
 
 pub mod bot;
 pub mod camera;
+pub mod client;
 pub mod crowd;
 pub mod progress;
 pub mod round;
