@@ -255,7 +255,6 @@
             default: false,
             scope: Session,
             phase: 2,
-            live: true,
             spec: "Data formats and schemas",
         ),
         (
