@@ -1,0 +1,1124 @@
+//! Physics v1 behaviour: stacking, queries, filters, triggers, events, joints, the character
+//! controller, ECS sync and settings.
+
+use mer_ecs::{Entity, World, WorldDesc};
+use mer_kernel::JobSystem;
+use mer_math::{DVec3, Quat, Transform, Vec3, WorldPos};
+use mer_physics::*;
+
+fn wp(x: f64, y: f64, z: f64) -> WorldPos {
+    WorldPos(DVec3::new(x, y, z))
+}
+
+fn desc() -> PhysicsWorldDesc {
+    PhysicsWorldDesc {
+        deterministic: true,
+        ..PhysicsWorldDesc::default()
+    }
+}
+
+fn floor(world: &mut PhysicsWorld, entity: Option<Entity>) -> (BodyHandle, ColliderHandle) {
+    let body = world
+        .create_body(&BodyDesc {
+            entity,
+            ..BodyDesc::fixed(wp(0.0, -0.5, 0.0))
+        })
+        .unwrap();
+    let collider = world
+        .attach_collider(
+            body,
+            &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(50.0, 0.5, 50.0))),
+        )
+        .unwrap();
+    (body, collider)
+}
+
+fn add_box(
+    world: &mut PhysicsWorld,
+    kind: BodyKind,
+    at: WorldPos,
+    half: Vec3,
+    entity: Option<Entity>,
+) -> (BodyHandle, ColliderHandle) {
+    let body = world
+        .create_body(&BodyDesc {
+            entity,
+            ..BodyDesc::new(kind, at)
+        })
+        .unwrap();
+    let collider = world
+        .attach_collider(body, &ColliderDesc::new(ShapeRef::cuboid(half)))
+        .unwrap();
+    (body, collider)
+}
+
+fn pos_y(world: &PhysicsWorld, body: BodyHandle) -> f64 {
+    world.body_pose(body).unwrap().0 .0.y
+}
+
+#[test]
+fn a_stack_of_boxes_settles_and_sleeps() {
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    let jobs = JobSystem::new(0);
+    floor(&mut world, None);
+    let mut boxes = Vec::new();
+    for i in 0..6 {
+        let (b, _) = add_box(
+            &mut world,
+            BodyKind::Dynamic,
+            wp(0.0, 0.5 + f64::from(i) * 1.0, 0.0),
+            Vec3::new(0.5, 0.5, 0.5),
+            None,
+        );
+        boxes.push(b);
+    }
+    for _ in 0..600 {
+        world.step(&jobs, 1.0 / 60.0);
+    }
+    for (i, b) in boxes.iter().enumerate() {
+        let (p, _) = world.body_pose(*b).unwrap();
+        let expected = 0.5 + i as f64;
+        assert!(
+            (p.0.y - expected).abs() < 0.01,
+            "box {i} at y {} not {expected}",
+            p.0.y
+        );
+        assert!(
+            p.0.x.abs() < 0.01 && p.0.z.abs() < 0.01,
+            "box {i} drifted to {p:?}"
+        );
+        assert_eq!(world.is_sleeping(*b), Some(true), "box {i} is awake");
+    }
+    let stats = world.stats();
+    assert_eq!((stats.dynamic, stats.statics, stats.sleeping), (6, 1, 6));
+}
+
+#[test]
+fn bodies_rotate_and_honour_mass_and_damping() {
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+        gravity: Vec3::ZERO,
+        ..desc()
+    })
+    .unwrap();
+    let jobs = JobSystem::new(0);
+    let spinner = world
+        .create_body(&BodyDesc {
+            angular_velocity: Vec3::new(0.0, 2.0, 0.0),
+            angular_damping: 0.0,
+            ..BodyDesc::dynamic(wp(0.0, 0.0, 0.0))
+        })
+        .unwrap();
+    world
+        .attach_collider(spinner, &ColliderDesc::new(ShapeRef::sphere(0.5)))
+        .unwrap();
+    let heavy = world
+        .create_body(&BodyDesc {
+            mass: MassProps::Explicit {
+                mass: 40.0,
+                center_of_mass: Vec3::ZERO,
+                inertia: Vec3::new(1.0, 1.0, 1.0),
+            },
+            linear_velocity: Vec3::new(1.0, 0.0, 0.0),
+            linear_damping: 1.0,
+            ..BodyDesc::dynamic(wp(10.0, 0.0, 0.0))
+        })
+        .unwrap();
+    world
+        .attach_collider(heavy, &ColliderDesc::new(ShapeRef::sphere(0.5)))
+        .unwrap();
+    assert!((world.mass(heavy).unwrap() - 40.0).abs() < 1e-3);
+    let ball_mass = world.mass(spinner).unwrap();
+    let expected = 1000.0 * 4.0 / 3.0 * std::f32::consts::PI * 0.125;
+    assert!(
+        (ball_mass - expected).abs() / expected < 1e-3,
+        "{ball_mass}"
+    );
+    for _ in 0..30 {
+        world.step(&jobs, 1.0 / 60.0);
+    }
+    let (_, rot) = world.body_pose(spinner).unwrap();
+    // Half a second at 2 rad/s is one radian about Y.
+    let angle = 2.0 * rot.y.atan2(rot.w);
+    assert!((angle - 1.0).abs() < 0.01, "angle {angle}");
+    let (lin, _) = world.body_velocity(heavy).unwrap();
+    assert!(lin.x < 0.7 && lin.x > 0.5, "damped velocity {}", lin.x);
+}
+
+#[test]
+fn raycasts_hit_the_nearest_collider_and_respect_filters() {
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    floor(&mut world, None);
+    let (near, near_c) = add_box(
+        &mut world,
+        BodyKind::Static,
+        wp(0.0, 1.0, -5.0),
+        Vec3::new(0.5, 0.5, 0.5),
+        None,
+    );
+    let far_body = world
+        .create_body(&BodyDesc::fixed(wp(0.0, 1.0, -10.0)))
+        .unwrap();
+    let far_c = world
+        .attach_collider(
+            far_body,
+            &ColliderDesc {
+                layer: CollisionLayer::new(5).unwrap(),
+                user_tag: 77,
+                ..ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.5, 0.5, 0.5)))
+            },
+        )
+        .unwrap();
+    // Queries work before any step.
+    let q = world.query();
+    let ray = Ray::new(wp(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, -1.0), 100.0);
+    let hit = q.raycast(&ray, &QueryFilter::default()).unwrap();
+    assert_eq!(hit.collider, near_c);
+    assert_eq!(hit.body, near);
+    assert!((hit.distance - 4.5).abs() < 1e-4);
+    assert!((hit.normal.z - 1.0).abs() < 1e-4);
+    assert!((hit.position.0.z + 4.5).abs() < 1e-4);
+
+    let skip_near = QueryFilter::default().exclude_body(near);
+    let hit = q.raycast(&ray, &skip_near).unwrap();
+    assert_eq!(hit.collider, far_c);
+    assert_eq!(hit.user_tag, 77);
+
+    let only_default = QueryFilter::default().layers(CollisionLayer::DEFAULT.mask());
+    let hit = q.raycast(&ray, &only_default.exclude_body(near));
+    assert!(hit.is_none(), "layer 5 must be filtered out");
+
+    let tagged = QueryFilter::default().any_tags(64);
+    assert_eq!(q.raycast(&ray, &tagged).unwrap().collider, far_c);
+
+    let mut all = Vec::new();
+    q.raycast_all(&ray, &QueryFilter::default(), &mut all);
+    assert_eq!(
+        all.iter().map(|h| h.collider).collect::<Vec<_>>(),
+        vec![near_c, far_c]
+    );
+
+    // Too short, and a non-finite ray, hit nothing.
+    assert!(q
+        .raycast(
+            &Ray::new(wp(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, -1.0), 2.0),
+            &QueryFilter::default()
+        )
+        .is_none());
+    assert!(q
+        .raycast(
+            &Ray::new(wp(f64::NAN, 1.0, 0.0), Vec3::new(0.0, 0.0, -1.0), 2.0),
+            &QueryFilter::default()
+        )
+        .is_none());
+}
+
+#[test]
+fn sweeps_overlaps_and_closest_points() {
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    let (_, floor_c) = floor(&mut world, None);
+    let (_, wall_c) = add_box(
+        &mut world,
+        BodyKind::Static,
+        wp(5.0, 1.0, 0.0),
+        Vec3::new(0.5, 1.0, 2.0),
+        None,
+    );
+    let q = world.query();
+    let hit = q
+        .sweep(
+            &ShapeRef::sphere(0.5),
+            wp(0.0, 1.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::X,
+            10.0,
+            &QueryFilter::default(),
+        )
+        .unwrap();
+    assert_eq!(hit.collider, wall_c);
+    assert!((hit.distance - 4.0).abs() < 1e-3, "{}", hit.distance);
+    assert!((hit.normal.x + 1.0).abs() < 1e-3, "{:?}", hit.normal);
+    assert!((hit.position.0.x - 4.5).abs() < 1e-3);
+
+    let mut out = Vec::new();
+    q.overlap(
+        &ShapeRef::cuboid(Vec3::new(0.5, 0.5, 0.5)),
+        wp(4.5, 0.2, 0.0),
+        Quat::IDENTITY,
+        &QueryFilter::default(),
+        &mut out,
+    );
+    let mut ids: Vec<_> = out.iter().map(|h| h.collider).collect();
+    ids.sort();
+    let mut want = vec![floor_c, wall_c];
+    want.sort();
+    assert_eq!(ids, want);
+
+    let p = q
+        .closest_point(wp(5.0, 1.5, 3.0), 2.0, &QueryFilter::default())
+        .unwrap();
+    assert_eq!(p.collider, wall_c);
+    assert!((p.distance - 1.0).abs() < 1e-4);
+    assert!(q
+        .closest_point(wp(20.0, 10.0, 0.0), 1.0, &QueryFilter::default())
+        .is_none());
+}
+
+#[test]
+fn batch_raycast_matches_single_rays_for_any_worker_count() {
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+        batch_ray_bucket: 7,
+        ..desc()
+    })
+    .unwrap();
+    floor(&mut world, None);
+    for i in 0..10 {
+        add_box(
+            &mut world,
+            BodyKind::Static,
+            wp(f64::from(i) * 2.0 - 10.0, 1.0, -6.0),
+            Vec3::new(0.5, 1.0, 0.5),
+            None,
+        );
+    }
+    let q = world.query();
+    let rays: Vec<Ray> = (0..100)
+        .map(|i| {
+            let x = f64::from(i) * 0.2 - 10.0;
+            Ray::new(wp(x, 1.0, 0.0), Vec3::new(0.0, -0.1, -1.0), 50.0)
+        })
+        .collect();
+    let single: Vec<Option<RayHit>> = rays
+        .iter()
+        .map(|r| q.raycast(r, &QueryFilter::default()))
+        .collect();
+    for workers in [0, 1, 3] {
+        let jobs = JobSystem::new(workers);
+        let mut out = vec![None; rays.len() + 2];
+        q.batch_raycast(&jobs, &rays, &QueryFilter::default(), &mut out);
+        assert_eq!(&out[..rays.len()], &single[..], "workers {workers}");
+        assert!(out[rays.len()..].iter().all(Option::is_none));
+    }
+}
+
+#[test]
+fn collision_matrix_and_layers_filter_contacts() {
+    let ghost = CollisionLayer::new(3).unwrap();
+    let mut matrix = CollisionMatrix::all();
+    matrix.set(CollisionLayer::DEFAULT, ghost, false);
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc { matrix, ..desc() }).unwrap();
+    let jobs = JobSystem::new(0);
+    floor(&mut world, None);
+    let solid = add_box(
+        &mut world,
+        BodyKind::Dynamic,
+        wp(-2.0, 2.0, 0.0),
+        Vec3::new(0.5, 0.5, 0.5),
+        None,
+    )
+    .0;
+    let ghost_body = world
+        .create_body(&BodyDesc::dynamic(wp(2.0, 2.0, 0.0)))
+        .unwrap();
+    world
+        .attach_collider(
+            ghost_body,
+            &ColliderDesc {
+                layer: ghost,
+                ..ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.5, 0.5, 0.5)))
+            },
+        )
+        .unwrap();
+    for _ in 0..120 {
+        world.step(&jobs, 1.0 / 60.0);
+    }
+    assert!((pos_y(&world, solid) - 0.5).abs() < 0.02);
+    assert!(
+        pos_y(&world, ghost_body) < -3.0,
+        "ghost fell through the floor"
+    );
+    let text = mer_reflect::to_ron(&world.desc().matrix).unwrap();
+    let m2: CollisionMatrix = mer_reflect::from_ron(&text).unwrap();
+    assert!(!m2.collides(CollisionLayer::DEFAULT, ghost));
+    assert!(mer_reflect::from_ron::<CollisionMatrix>("[1, 2]").is_err());
+}
+
+#[test]
+fn triggers_report_enter_and_exit_for_dynamic_and_kinematic_bodies() {
+    let mut ecs = World::new(WorldDesc::default());
+    let sensor_e = ecs.spawn();
+    let ball_e = ecs.spawn();
+    let mover_e = ecs.spawn();
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    let jobs = JobSystem::new(0);
+    let sensor = world
+        .create_body(&BodyDesc {
+            entity: Some(sensor_e),
+            ..BodyDesc::fixed(wp(0.0, 3.0, 0.0))
+        })
+        .unwrap();
+    world
+        .attach_collider(
+            sensor,
+            &ColliderDesc {
+                sensor: true,
+                ..ColliderDesc::new(ShapeRef::cuboid(Vec3::new(2.0, 0.5, 2.0)))
+            },
+        )
+        .unwrap();
+    let ball = world
+        .create_body(&BodyDesc {
+            entity: Some(ball_e),
+            ..BodyDesc::dynamic(wp(0.0, 6.0, 0.0))
+        })
+        .unwrap();
+    world
+        .attach_collider(ball, &ColliderDesc::new(ShapeRef::sphere(0.25)))
+        .unwrap();
+    let mover = world
+        .create_body(&BodyDesc {
+            entity: Some(mover_e),
+            ..BodyDesc::kinematic(wp(-6.0, 3.0, 0.0))
+        })
+        .unwrap();
+    world
+        .attach_collider(mover, &ColliderDesc::new(ShapeRef::capsule(0.5, 0.3)))
+        .unwrap();
+    let mut log = Vec::new();
+    for tick in 0..120 {
+        let x = -6.0 + f64::from(tick) * 0.1;
+        world
+            .set_kinematic_target(mover, wp(x, 3.0, 0.0), Quat::IDENTITY)
+            .unwrap();
+        world.step(&jobs, 1.0 / 60.0);
+        for e in world.events() {
+            match e {
+                CollisionEvent::TriggerEnter { sensor, other } => {
+                    log.push(("enter", *sensor, *other, tick))
+                }
+                CollisionEvent::TriggerExit { sensor, other } => {
+                    log.push(("exit", *sensor, *other, tick))
+                }
+                _ => {}
+            }
+        }
+    }
+    let count = |kind: &str, who: Entity| {
+        log.iter()
+            .filter(|(k, s, o, _)| *k == kind && *s == sensor_e && *o == who)
+            .count()
+    };
+    assert_eq!(count("enter", ball_e), 1, "{log:?}");
+    assert_eq!(count("exit", ball_e), 1, "{log:?}");
+    assert_eq!(count("enter", mover_e), 1, "{log:?}");
+    assert_eq!(count("exit", mover_e), 1, "{log:?}");
+}
+
+#[test]
+fn contact_impact_sleep_and_wake_events() {
+    let mut ecs = World::new(WorldDesc::default());
+    let floor_e = ecs.spawn();
+    let box_e = ecs.spawn();
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    let jobs = JobSystem::new(0);
+    floor(&mut world, Some(floor_e));
+    let (b, _) = add_box(
+        &mut world,
+        BodyKind::Dynamic,
+        wp(0.0, 3.0, 0.0),
+        Vec3::new(0.5, 0.5, 0.5),
+        Some(box_e),
+    );
+    let mut seen = Vec::new();
+    for _ in 0..240 {
+        world.step(&jobs, 1.0 / 60.0);
+        seen.extend(world.events().iter().cloned());
+    }
+    let begins = seen
+        .iter()
+        .filter(|e| matches!(e, CollisionEvent::ContactBegin { .. }))
+        .count();
+    assert!(begins >= 1);
+    let impact = seen.iter().find_map(|e| match e {
+        CollisionEvent::Impact {
+            impulse, normal, ..
+        } => Some((*impulse, *normal)),
+        _ => None,
+    });
+    let (impulse, normal) = impact.expect("an impact when the box lands");
+    // About 1000 kg landing at 6.3 m/s.
+    assert!(impulse > 1000.0, "impulse {impulse}");
+    assert!(normal.y.abs() > 0.9);
+    assert!(seen.contains(&CollisionEvent::Sleep { body: box_e }));
+    world
+        .apply_impulse(b, Vec3::new(0.0, 5000.0, 0.0), wp(0.0, 0.5, 0.0))
+        .unwrap();
+    world.step(&jobs, 1.0 / 60.0);
+    assert!(world
+        .events()
+        .contains(&CollisionEvent::Wake { body: box_e }));
+}
+
+#[test]
+fn joints_hold_bodies_and_break_above_their_force() {
+    let mut ecs = World::new(WorldDesc::default());
+    let joint_e = ecs.spawn();
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    let jobs = JobSystem::new(0);
+    let (bob, _) = add_box(
+        &mut world,
+        BodyKind::Dynamic,
+        wp(1.0, 5.0, 0.0),
+        Vec3::new(0.1, 0.1, 0.1),
+        None,
+    );
+    let rope = world
+        .create_joint(&JointDesc {
+            frame_b: Transform {
+                translation: Vec3::new(0.0, 5.0, 0.0),
+                ..Transform::IDENTITY
+            },
+            ..JointDesc::new(bob, None, JointKind::Distance { max: 1.0 })
+        })
+        .unwrap();
+    for _ in 0..240 {
+        world.step(&jobs, 1.0 / 60.0);
+    }
+    let (p, _) = world.body_pose(bob).unwrap();
+    let r = p.distance(wp(0.0, 5.0, 0.0));
+    assert!(r <= 1.02, "rope stretched to {r}");
+    assert!(world.contains_joint(rope));
+
+    // A weld that cannot hold a heavy body breaks and reports it.
+    let (anchor, _) = add_box(
+        &mut world,
+        BodyKind::Static,
+        wp(10.0, 5.0, 0.0),
+        Vec3::new(0.1, 0.1, 0.1),
+        None,
+    );
+    let (heavy, _) = add_box(
+        &mut world,
+        BodyKind::Dynamic,
+        wp(10.0, 4.0, 0.0),
+        Vec3::new(0.5, 0.5, 0.5),
+        None,
+    );
+    let weld = world
+        .create_joint(&JointDesc {
+            frame_a: Transform {
+                translation: Vec3::new(0.0, -1.0, 0.0),
+                ..Transform::IDENTITY
+            },
+            break_force: Some(500.0),
+            entity: Some(joint_e),
+            ..JointDesc::new(anchor, Some(heavy), JointKind::Fixed)
+        })
+        .unwrap();
+    let mut broken = false;
+    for _ in 0..30 {
+        world.step(&jobs, 1.0 / 60.0);
+        broken |= world
+            .events()
+            .contains(&CollisionEvent::JointBroken { joint: joint_e });
+    }
+    assert!(broken);
+    assert!(!world.contains_joint(weld));
+    assert!(pos_y(&world, heavy) < 3.5);
+
+    assert!(matches!(
+        world.create_joint(&JointDesc::new(
+            heavy,
+            None,
+            JointKind::Revolute {
+                axis: Vec3::ZERO,
+                limits: None
+            }
+        )),
+        Err(PhysicsError::InvalidJoint(_))
+    ));
+}
+
+#[test]
+fn bad_input_is_rejected_with_errors() {
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    let body = world
+        .create_body(&BodyDesc::dynamic(wp(0.0, 0.0, 0.0)))
+        .unwrap();
+    let bad_shapes = [
+        ShapeRef::sphere(f32::NAN),
+        ShapeRef::sphere(-1.0),
+        ShapeRef::cuboid(Vec3::new(1.0, 0.0, 1.0)),
+        ShapeRef::ConvexHull {
+            points: vec![Vec3::ZERO; 3],
+        },
+        ShapeRef::TriMesh {
+            vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Z],
+            indices: vec![[0, 1, 9]],
+        },
+        ShapeRef::HeightField {
+            rows: 1,
+            cols: 4,
+            heights: vec![0.0; 4],
+            scale: Vec3::ONE,
+        },
+        ShapeRef::HeightField {
+            rows: 2,
+            cols: 2,
+            heights: vec![0.0; 3],
+            scale: Vec3::ONE,
+        },
+    ];
+    for shape in bad_shapes {
+        let err = world
+            .attach_collider(body, &ColliderDesc::new(shape.clone()))
+            .unwrap_err();
+        assert!(
+            matches!(err, PhysicsError::InvalidShape(_)),
+            "{shape:?}: {err}"
+        );
+    }
+    assert!(matches!(
+        world.create_body(&BodyDesc::dynamic(wp(f64::INFINITY, 0.0, 0.0))),
+        Err(PhysicsError::InvalidValue(_))
+    ));
+    assert!(matches!(
+        world.create_body(&BodyDesc::dynamic(wp(10_000.0, 0.0, 0.0))),
+        Err(PhysicsError::OutOfRegion { .. })
+    ));
+    assert!(matches!(
+        world.create_body(&BodyDesc {
+            rotation: Quat {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 0.0
+            },
+            ..BodyDesc::dynamic(wp(0.0, 0.0, 0.0))
+        }),
+        Err(PhysicsError::InvalidValue(_))
+    ));
+    world.destroy_body(body).unwrap();
+    assert!(matches!(
+        world.destroy_body(body),
+        Err(PhysicsError::StaleHandle(_))
+    ));
+    assert!(PhysicsWorld::new(PhysicsWorldDesc {
+        tick_hz: 5,
+        ..desc()
+    })
+    .is_err());
+}
+
+#[test]
+fn convex_hull_trimesh_and_heightfield_collide_and_answer_rays() {
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    let jobs = JobSystem::new(0);
+    // A 10 x 10 m height field, flat at y = 0, left of the origin.
+    let ground = world
+        .create_body(&BodyDesc::fixed(wp(-10.0, 0.0, 0.0)))
+        .unwrap();
+    let hf = world
+        .attach_collider(
+            ground,
+            &ColliderDesc::new(ShapeRef::HeightField {
+                rows: 3,
+                cols: 3,
+                heights: vec![0.0; 9],
+                scale: Vec3::new(10.0, 1.0, 10.0),
+            }),
+        )
+        .unwrap();
+    // Two triangles making a 10 x 10 m floor at y = 0, right of the origin.
+    let mesh_body = world
+        .create_body(&BodyDesc::fixed(wp(10.0, 0.0, 0.0)))
+        .unwrap();
+    let mesh = world
+        .attach_collider(
+            mesh_body,
+            &ColliderDesc::new(ShapeRef::TriMesh {
+                vertices: vec![
+                    Vec3::new(-5.0, 0.0, -5.0),
+                    Vec3::new(5.0, 0.0, -5.0),
+                    Vec3::new(5.0, 0.0, 5.0),
+                    Vec3::new(-5.0, 0.0, 5.0),
+                ],
+                indices: vec![[0, 2, 1], [0, 3, 2]],
+            }),
+        )
+        .unwrap();
+    let q = world.query();
+    let down = |x: f64| Ray::new(wp(x, 5.0, 1.0), Vec3::new(0.0, -1.0, 0.0), 10.0);
+    assert_eq!(
+        q.raycast(&down(-10.0), &QueryFilter::default())
+            .unwrap()
+            .collider,
+        hf
+    );
+    let hit = q.raycast(&down(10.0), &QueryFilter::default()).unwrap();
+    assert_eq!(hit.collider, mesh);
+    assert!((hit.distance - 5.0).abs() < 1e-4);
+
+    let hull_points = vec![
+        Vec3::new(-0.5, -0.5, -0.5),
+        Vec3::new(0.5, -0.5, -0.5),
+        Vec3::new(0.0, -0.5, 0.5),
+        Vec3::new(0.0, 0.5, 0.0),
+    ];
+    let mut rocks = Vec::new();
+    for x in [-10.0, 10.0] {
+        let b = world
+            .create_body(&BodyDesc::dynamic(wp(x, 3.0, 0.0)))
+            .unwrap();
+        world
+            .attach_collider(
+                b,
+                &ColliderDesc::new(ShapeRef::ConvexHull {
+                    points: hull_points.clone(),
+                }),
+            )
+            .unwrap();
+        rocks.push(b);
+    }
+    for _ in 0..180 {
+        world.step(&jobs, 1.0 / 60.0);
+    }
+    for b in rocks {
+        let y = pos_y(&world, b);
+        assert!(y > 0.3 && y < 0.8, "hull rests on the ground, y = {y}");
+    }
+}
+
+#[test]
+fn static_changes_raise_geometry_changed() {
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    let (b, _) = add_box(
+        &mut world,
+        BodyKind::Static,
+        wp(3.0, 1.0, 0.0),
+        Vec3::new(1.0, 1.0, 1.0),
+        None,
+    );
+    let changes = world.take_geometry_changes();
+    assert_eq!(changes.len(), 1);
+    assert!((changes[0].min.0.x - 2.0).abs() < 1e-4 && (changes[0].max.0.y - 2.0).abs() < 1e-4);
+    world.destroy_body(b).unwrap();
+    assert_eq!(world.take_geometry_changes().len(), 1);
+    assert!(world.take_geometry_changes().is_empty());
+}
+
+#[test]
+fn origin_offsets_keep_far_positions_precise() {
+    let origin = wp(150_000.0, 20.0, -80_000.0);
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc { origin, ..desc() }).unwrap();
+    let jobs = JobSystem::new(0);
+    let ground = world.create_body(&BodyDesc::fixed(origin)).unwrap();
+    world
+        .attach_collider(
+            ground,
+            &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(20.0, 0.5, 20.0))),
+        )
+        .unwrap();
+    let ball = world
+        .create_body(&BodyDesc::dynamic(origin.offset(Vec3::new(1.0, 3.0, 0.0))))
+        .unwrap();
+    world
+        .attach_collider(ball, &ColliderDesc::new(ShapeRef::sphere(0.5)))
+        .unwrap();
+    for _ in 0..180 {
+        world.step(&jobs, 1.0 / 60.0);
+    }
+    let (p, _) = world.body_pose(ball).unwrap();
+    assert!((p.0.x - 150_001.0).abs() < 1e-3, "{p:?}");
+    assert!((p.0.y - 21.0).abs() < 0.01, "{p:?}");
+    let hit = world
+        .query()
+        .raycast(
+            &Ray::new(
+                origin.offset(Vec3::new(1.0, 10.0, 0.0)),
+                Vec3::new(0.0, -1.0, 0.0),
+                20.0,
+            ),
+            &QueryFilter::default(),
+        )
+        .unwrap();
+    assert_eq!(hit.body, ball);
+    assert!((hit.position.0.y - 21.5).abs() < 0.01);
+}
+
+// ------------------------------------------------------------------ character controller
+
+fn character_world() -> PhysicsWorld {
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    floor(&mut world, None);
+    world
+}
+
+fn walk(
+    world: &PhysicsWorld,
+    from: WorldPos,
+    step: Vec3,
+    ticks: usize,
+    settings: &MoveSettings,
+) -> (WorldPos, MoveResult) {
+    let shape = CharacterShape::default();
+    let q = world.query();
+    let mut at = from;
+    let mut last = None;
+    for _ in 0..ticks {
+        let r = move_and_slide(&q, &shape, at, step, settings, &QueryFilter::default());
+        at = r.position;
+        last = Some(r);
+    }
+    (at, last.unwrap())
+}
+
+#[test]
+fn character_walks_on_flat_ground_and_reports_it() {
+    let world = character_world();
+    let settings = MoveSettings::default();
+    let (at, r) = walk(
+        &world,
+        wp(0.0, 0.0, 0.0),
+        Vec3::new(0.1, -0.01, 0.0),
+        30,
+        &settings,
+    );
+    assert!((at.0.x - 3.0).abs() < 1e-3, "{at:?}");
+    assert!(at.0.y >= 0.0 && at.0.y < 0.03, "{at:?}");
+    let ground = r.grounded.expect("grounded");
+    assert!(ground.normal.y > 0.99);
+}
+
+#[test]
+fn character_slides_along_walls() {
+    let mut world = character_world();
+    add_box(
+        &mut world,
+        BodyKind::Static,
+        wp(0.0, 1.5, -2.0),
+        Vec3::new(10.0, 1.5, 0.5),
+        None,
+    );
+    let settings = MoveSettings::default();
+    // Diagonal into the wall at z = -1.5: keeps the x part, stops at the wall.
+    let (at, r) = walk(
+        &world,
+        wp(0.0, 0.0, 0.0),
+        Vec3::new(0.1, 0.0, -0.1),
+        40,
+        &settings,
+    );
+    let radius = f64::from(CharacterShape::default().radius);
+    assert!(at.0.z > -1.5 + radius - 1e-3, "inside the wall: {at:?}");
+    assert!(
+        at.0.z < -1.5 + radius + 0.05,
+        "did not reach the wall: {at:?}"
+    );
+    assert!(at.0.x > 3.9, "did not slide along: {at:?}");
+    assert!(r.hit_steep);
+}
+
+#[test]
+fn character_stops_at_the_slope_limit_and_walks_gentle_ramps() {
+    let mut world = character_world();
+    let ramp = |world: &mut PhysicsWorld, z: f64, degrees: f32| {
+        let angle = degrees.to_radians();
+        let body = world
+            .create_body(&BodyDesc {
+                rotation: Quat::from_axis_angle(Vec3::Z, angle),
+                ..BodyDesc::fixed(wp(5.0, 0.0, z))
+            })
+            .unwrap();
+        world
+            .attach_collider(
+                body,
+                &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(4.0, 0.05, 1.5))),
+            )
+            .unwrap();
+    };
+    ramp(&mut world, 0.0, 30.0);
+    ramp(&mut world, 10.0, 65.0);
+    let settings = MoveSettings::default();
+    let gravity = Vec3::new(0.0, -0.05, 0.0);
+    let (gentle, _) = walk(
+        &world,
+        wp(0.0, 0.0, 0.0),
+        Vec3::new(0.1, 0.0, 0.0) + gravity,
+        90,
+        &settings,
+    );
+    assert!(gentle.0.y > 1.0, "climbed the 30 degree ramp: {gentle:?}");
+    let (steep, _) = walk(
+        &world,
+        wp(0.0, 0.0, 10.0),
+        Vec3::new(0.1, 0.0, 0.0) + gravity,
+        90,
+        &settings,
+    );
+    assert!(steep.0.y < 0.3, "must not climb 65 degrees: {steep:?}");
+    assert!(steep.0.x < 5.0, "stopped at the slope: {steep:?}");
+}
+
+#[test]
+fn character_steps_up_low_ledges_only() {
+    let mut world = character_world();
+    add_box(
+        &mut world,
+        BodyKind::Static,
+        wp(3.0, 0.15, 0.0),
+        Vec3::new(1.0, 0.15, 1.0),
+        None,
+    );
+    add_box(
+        &mut world,
+        BodyKind::Static,
+        wp(3.0, 0.4, 10.0),
+        Vec3::new(1.0, 0.4, 1.0),
+        None,
+    );
+    let settings = MoveSettings::default();
+    let step = Vec3::new(0.1, -0.02, 0.0);
+    let (low, _) = walk(&world, wp(0.0, 0.0, 0.0), step, 30, &settings);
+    assert!((low.0.y - 0.3).abs() < 0.05, "stepped onto 0.3 m: {low:?}");
+    assert!(low.0.x > 2.7, "kept going after the step: {low:?}");
+    let (high, _) = walk(&world, wp(0.0, 0.0, 10.0), step, 30, &settings);
+    assert!(high.0.y < 0.05, "0.8 m is too high to step: {high:?}");
+    assert!(high.0.x < 2.0 - 0.3);
+}
+
+#[test]
+fn character_snaps_to_ground_going_downhill_and_ignores_sensors() {
+    let mut world = character_world();
+    // A 20 degree ramp falling towards +x; its surface is y = 1.047 - 0.364 (x - 3.017).
+    let ramp = world
+        .create_body(&BodyDesc {
+            rotation: Quat::from_axis_angle(Vec3::Z, (-20f32).to_radians()),
+            ..BodyDesc::fixed(wp(3.0, 1.0, 0.0))
+        })
+        .unwrap();
+    world
+        .attach_collider(
+            ramp,
+            &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(3.0, 0.05, 1.5))),
+        )
+        .unwrap();
+    let trigger = world
+        .create_body(&BodyDesc::fixed(wp(3.0, 1.5, 0.0)))
+        .unwrap();
+    world
+        .attach_collider(
+            trigger,
+            &ColliderDesc {
+                sensor: true,
+                ..ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.5, 1.0, 1.0)))
+            },
+        )
+        .unwrap();
+    let shape = CharacterShape::default();
+    let q = world.query();
+    let mut at = wp(1.5, 1.65, 0.0);
+    for tick in 0..25 {
+        let r = move_and_slide(
+            &q,
+            &shape,
+            at,
+            Vec3::new(0.1, 0.0, 0.0),
+            &MoveSettings::default(),
+            &QueryFilter::default(),
+        );
+        assert!(
+            r.grounded.is_some(),
+            "lost the ground at tick {tick}: {r:?}"
+        );
+        at = r.position;
+    }
+    assert!((at.0.x - 4.0).abs() < 0.02, "{at:?}");
+    assert!((at.0.y - 0.73).abs() < 0.05, "{at:?}");
+
+    // Without snapping the same walk leaves the ground.
+    let no_snap = MoveSettings {
+        snap_down: 0.0,
+        ..MoveSettings::default()
+    };
+    let mut at = wp(1.5, 1.65, 0.0);
+    let mut airborne = false;
+    for _ in 0..25 {
+        let r = move_and_slide(
+            &q,
+            &shape,
+            at,
+            Vec3::new(0.1, 0.0, 0.0),
+            &no_snap,
+            &QueryFilter::default(),
+        );
+        airborne |= r.grounded.is_none();
+        at = r.position;
+    }
+    assert!(airborne);
+}
+
+#[test]
+fn character_pushes_out_of_overlaps() {
+    let mut world = character_world();
+    add_box(
+        &mut world,
+        BodyKind::Static,
+        wp(0.5, 1.0, 0.0),
+        Vec3::new(0.5, 1.0, 1.0),
+        None,
+    );
+    let shape = CharacterShape::default();
+    let q = world.query();
+    let r = move_and_slide(
+        &q,
+        &shape,
+        wp(0.0, 0.0, 0.0),
+        Vec3::ZERO,
+        &MoveSettings::default(),
+        &QueryFilter::default(),
+    );
+    assert!(
+        r.position.0.x < -f64::from(shape.radius) + 0.01,
+        "{:?}",
+        r.position
+    );
+}
+
+// --------------------------------------------------------------------------- ECS sync
+
+#[test]
+fn ecs_bodies_fall_send_events_and_follow_teleports() {
+    let mut ecs = World::new(WorldDesc::default());
+    PhysicsPlugin::new(desc()).install(&mut ecs).unwrap();
+    let ground = ecs.spawn();
+    ecs.insert(ground, WorldTransform::at(wp(0.0, -0.5, 0.0)))
+        .unwrap();
+    ecs.insert(
+        ground,
+        Collider::new(ShapeRef::cuboid(Vec3::new(20.0, 0.5, 20.0))),
+    )
+    .unwrap();
+    let crate_e = ecs.spawn();
+    ecs.insert(crate_e, WorldTransform::at(wp(0.0, 4.0, 0.0)))
+        .unwrap();
+    ecs.insert(crate_e, RigidBody::dynamic()).unwrap();
+    ecs.insert(crate_e, Velocity::default()).unwrap();
+    ecs.insert(
+        crate_e,
+        Collider::new(ShapeRef::cuboid(Vec3::new(0.5, 0.5, 0.5))),
+    )
+    .unwrap();
+    let bad = ecs.spawn();
+    ecs.insert(bad, WorldTransform::default()).unwrap();
+    ecs.insert(bad, Collider::new(ShapeRef::sphere(-1.0)))
+        .unwrap();
+
+    let mut begin = false;
+    for _ in 0..120 {
+        ecs.run_schedule();
+        begin |= ecs
+            .read_events::<CollisionEvent>()
+            .iter()
+            .any(|e| matches!(e, CollisionEvent::ContactBegin { .. }));
+    }
+    assert!(begin);
+    let t = ecs.get::<WorldTransform>(crate_e).unwrap();
+    assert!((t.position.0.y - 0.5).abs() < 0.02, "{t:?}");
+    let physics = ecs.resource::<PhysicsWorld>().unwrap();
+    let errors = physics.sync_errors();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].0, bad);
+    let body = physics.body_of(crate_e).unwrap();
+    assert_eq!(physics.body_kind(body), Some(BodyKind::Dynamic));
+
+    // Writing the transform teleports the body.
+    ecs.get_mut::<WorldTransform>(crate_e).unwrap().position = wp(5.0, 0.5, 0.0);
+    ecs.run_schedule();
+    let t = ecs.get::<WorldTransform>(crate_e).unwrap();
+    assert!((t.position.0.x - 5.0).abs() < 0.01, "{t:?}");
+
+    // Despawning removes the body.
+    ecs.despawn(crate_e).unwrap();
+    ecs.run_schedule();
+    let physics = ecs.resource::<PhysicsWorld>().unwrap();
+    assert!(!physics.contains_body(body));
+    assert!(ecs
+        .snapshot_ron()
+        .unwrap()
+        .contains("mer_physics::Collider"));
+}
+
+#[test]
+fn ecs_joints_connect_entities() {
+    let mut ecs = World::new(WorldDesc::default());
+    PhysicsPlugin::new(desc()).install(&mut ecs).unwrap();
+    let bob = ecs.spawn();
+    ecs.insert(bob, WorldTransform::at(wp(1.0, 5.0, 0.0)))
+        .unwrap();
+    ecs.insert(bob, RigidBody::dynamic()).unwrap();
+    ecs.insert(bob, Collider::new(ShapeRef::sphere(0.1)))
+        .unwrap();
+    let rope = ecs.spawn();
+    ecs.insert(
+        rope,
+        Joint {
+            body_a: bob,
+            body_b: None,
+            frame_a: Transform::IDENTITY,
+            frame_b: Transform {
+                translation: Vec3::new(0.0, 5.0, 0.0),
+                ..Transform::IDENTITY
+            },
+            kind: JointKind::Distance { max: 1.0 },
+            break_force: None,
+            break_torque: None,
+        },
+    )
+    .unwrap();
+    for _ in 0..180 {
+        ecs.run_schedule();
+    }
+    let p = ecs.get::<WorldTransform>(bob).unwrap().position;
+    assert!(p.distance(wp(0.0, 5.0, 0.0)) <= 1.02, "{p:?}");
+}
+
+// --------------------------------------------------------------------------- settings
+
+#[test]
+fn settings_file_and_cvars_configure_the_world() {
+    use mer_reflect::settings::{Catalogue, ModuleSettings, SettingValue, Values};
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../../docs/game-engine/modules/simulation/physics.settings.ron"
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let module = ModuleSettings::from_ron(&text).unwrap();
+    let catalogue = Catalogue::new(vec![module]);
+    let defaults = PhysicsWorldDesc::from_settings(&catalogue.resolve(&Values::new(), None));
+    assert_eq!(defaults.substeps, 4);
+    assert_eq!(defaults.batch_ray_bucket, 64);
+    assert!((defaults.gravity.y + 9.81).abs() < 1e-6);
+    assert!(!defaults.deterministic);
+
+    let mut saved = Values::new();
+    saved.set("physics.gravity", SettingValue::Float(3.0));
+    saved.set("physics.substeps", SettingValue::Int(2));
+    saved.set("physics.deterministic", SettingValue::Bool(true));
+    let tuned = PhysicsWorldDesc::from_settings(&catalogue.resolve(&saved, None));
+    assert!((tuned.gravity.y + 3.0).abs() < 1e-6);
+    assert_eq!(tuned.substeps, 2);
+    assert!(tuned.deterministic);
+
+    let mut cvars = mer_reflect::CVarRegistry::new();
+    cvars.set("physics.sleep_time_s", "f64", &1.5f64).unwrap();
+    cvars
+        .set("physics.batch_ray_bucket", "i64", &16i64)
+        .unwrap();
+    let mut d = PhysicsWorldDesc::default();
+    d.apply_cvars(&cvars);
+    assert!((d.sleep_time_s - 1.5).abs() < 1e-6);
+    assert_eq!(d.batch_ray_bucket, 16);
+    for key in SETTING_KEYS {
+        assert!(catalogue.setting(key).is_some(), "{key} is not declared");
+    }
+}
