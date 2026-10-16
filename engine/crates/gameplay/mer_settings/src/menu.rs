@@ -2,7 +2,7 @@
 //! UI widgets; this crate has no edge to the UI runtime.
 
 use mer_platform::Side;
-use mer_reflect::settings::{Catalogue, Cost, Kind, Setting, SettingValue, PRESET_KEY};
+use mer_reflect::settings::{Catalogue, Cost, Kind, Setting, SettingValue};
 use mer_reflect::LocKey;
 
 use crate::store::SettingsStore;
@@ -58,7 +58,9 @@ impl Page {
             "r.post.flash_limiter",
             "r.post.colorblind_filter",
         ];
-        if ACCESS.contains(&key) || key.starts_with("ui.subtitles.") || key.starts_with("input.access.")
+        if ACCESS.contains(&key)
+            || key.starts_with("ui.subtitles.")
+            || key.starts_with("input.access.")
         {
             Page::Accessibility
         } else if key.starts_with("plat.")
@@ -66,7 +68,7 @@ impl Page {
             || key == crate::PRESENT_MODE_KEY
         {
             Page::Display
-        } else if key == PRESET_KEY
+        } else if key == crate::QUALITY_PRESET_KEY
             || key.starts_with("r.")
             || key.starts_with("rhi.")
             || key.starts_with("vfx.")
@@ -170,7 +172,10 @@ pub fn row_keys(key: &str) -> (LocKey, LocKey) {
 pub fn source_strings(catalogue: &Catalogue) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for page in Page::ALL {
-        out.push((format!("settings.page.{}", page.id()), page_name(page).into()));
+        out.push((
+            format!("settings.page.{}", page.id()),
+            page_name(page).into(),
+        ));
     }
     for (_, s) in catalogue.settings().filter(|(_, s)| s.player.is_some()) {
         out.push((format!("setting.{}.name", s.key), s.name.clone()));
@@ -225,7 +230,9 @@ fn widget(s: &Setting) -> RowWidget {
 
 fn stick_of(key: &str) -> Option<Side> {
     match key {
-        "input.pad.left_inner" | "input.pad.left_outer" | "input.pad.dead_zone_shape"
+        "input.pad.left_inner"
+        | "input.pad.left_outer"
+        | "input.pad.dead_zone_shape"
         | "input.pad.curve" => Some(Side::Left),
         "input.pad.right_inner" | "input.pad.right_outer" => Some(Side::Right),
         _ => None,
@@ -270,7 +277,9 @@ pub fn build_menu(store: &SettingsStore, opts: &MenuOptions) -> Vec<MenuPage> {
             state,
             cost: s.cost.clone(),
             stick: stick_of(&s.key),
-            recommended: (s.key == PRESET_KEY).then(|| recommended.clone()).flatten(),
+            recommended: (s.key == crate::QUALITY_PRESET_KEY)
+                .then(|| recommended.clone())
+                .flatten(),
         };
         if let Some(p) = pages.iter_mut().find(|p| p.page == page) {
             p.rows.push(row);

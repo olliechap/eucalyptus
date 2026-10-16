@@ -31,15 +31,15 @@ pub use document::{
     SCHEMA_VERSION,
 };
 pub use menu::{
-    build_menu, row_keys, search, source_strings, MenuOptions, MenuPage, MenuRow, Page,
-    RowOption, RowState, RowWidget,
+    build_menu, row_keys, search, source_strings, MenuOptions, MenuPage, MenuRow, Page, RowOption,
+    RowState, RowWidget,
 };
 pub use mer_reflect::settings::{Tier, PRESET_KEY};
 pub use probe::{recommend, AdapterCaps, AdapterFacts, AdapterKind, VENDOR_APPLE};
 pub use store::{
     safe_video_values, write_cvar, DisplayChange, ImportReport, P1Files, QualityPreset,
     SettingsStore, BRIGHTNESS_KEY, CONFIRM_TIMEOUT_KEY, P1_VOLUME_KEYS, PRESENT_MODE_KEY,
-    SAFE_VIDEO_KEY,
+    QUALITY_PRESET_KEY, SAFE_VIDEO_KEY,
 };
 
 /// Errors at the crate boundary.

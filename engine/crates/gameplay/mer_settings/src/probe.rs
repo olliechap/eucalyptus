@@ -105,13 +105,34 @@ mod tests {
 
     #[test]
     fn recommendations_follow_memory_kind_and_caps() {
-        assert_eq!(recommend(&facts(AdapterKind::Software, 0, false)), Tier::Low);
-        assert_eq!(recommend(&facts(AdapterKind::Integrated, 2048, false)), Tier::Low);
-        assert_eq!(recommend(&facts(AdapterKind::Integrated, 8192, false)), Tier::Medium);
-        assert_eq!(recommend(&facts(AdapterKind::Discrete, 3072, true)), Tier::Low);
-        assert_eq!(recommend(&facts(AdapterKind::Discrete, 6144, true)), Tier::Medium);
-        assert_eq!(recommend(&facts(AdapterKind::Discrete, 16384, false)), Tier::High);
-        assert_eq!(recommend(&facts(AdapterKind::Discrete, 16384, true)), Tier::Ultra);
+        assert_eq!(
+            recommend(&facts(AdapterKind::Software, 0, false)),
+            Tier::Low
+        );
+        assert_eq!(
+            recommend(&facts(AdapterKind::Integrated, 2048, false)),
+            Tier::Low
+        );
+        assert_eq!(
+            recommend(&facts(AdapterKind::Integrated, 8192, false)),
+            Tier::Medium
+        );
+        assert_eq!(
+            recommend(&facts(AdapterKind::Discrete, 3072, true)),
+            Tier::Low
+        );
+        assert_eq!(
+            recommend(&facts(AdapterKind::Discrete, 6144, true)),
+            Tier::Medium
+        );
+        assert_eq!(
+            recommend(&facts(AdapterKind::Discrete, 16384, false)),
+            Tier::High
+        );
+        assert_eq!(
+            recommend(&facts(AdapterKind::Discrete, 16384, true)),
+            Tier::Ultra
+        );
         let mut deck = facts(AdapterKind::Discrete, 16384, true);
         deck.handheld = true;
         assert_eq!(recommend(&deck), Tier::Medium);

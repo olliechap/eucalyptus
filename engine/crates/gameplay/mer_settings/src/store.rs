@@ -6,9 +6,7 @@ use std::path::{Path, PathBuf};
 
 use mer_input::{BindingProfile, InputRuntime, InputTuning, StickPreview};
 use mer_platform::{DisplaySettings, Side, WindowMode};
-use mer_reflect::settings::{
-    Catalogue, PlayerScope, Resolved, SettingValue, Tier, Values, PRESET_KEY,
-};
+use mer_reflect::settings::{Catalogue, PlayerScope, Resolved, SettingValue, Tier, Values};
 use mer_reflect::CVarRegistry;
 
 use crate::document::{
@@ -18,9 +16,9 @@ use crate::document::{
 use crate::probe::{recommend, AdapterFacts};
 use crate::SettingsError;
 
-/// The quality preset row (`settings.preset`), declared by this module and defined in
-/// reflection so the studio can preview presets.
-pub const QUALITY_PRESET_KEY: &str = PRESET_KEY;
+/// The quality preset row. Reflection names the same key (`PRESET_KEY`) so the studio can
+/// preview presets.
+pub const QUALITY_PRESET_KEY: &str = "settings.preset";
 
 /// Seconds a new display mode waits for confirmation before it reverts.
 pub const CONFIRM_TIMEOUT_KEY: &str = "settings.confirm_timeout_s";
@@ -38,7 +36,9 @@ pub const P1_VOLUME_KEYS: [&str; 3] = ["snd.master_db", "snd.music_db", "snd.sfx
 pub enum QualityPreset {
     Tier(Tier),
     /// Rows were edited after choosing `base`; they are stored one by one.
-    Custom { base: Tier },
+    Custom {
+        base: Tier,
+    },
 }
 
 /// A display change waiting for the player to confirm it.
@@ -232,7 +232,10 @@ impl SettingsStore {
             .tier
             .or_else(|| self.catalogue.default_tier())
             .unwrap_or(Tier::High);
-        if self.tiered_rows().any(|k| self.machine.values.get(k).is_some()) {
+        if self
+            .tiered_rows()
+            .any(|k| self.machine.values.get(k).is_some())
+        {
             QualityPreset::Custom { base }
         } else {
             QualityPreset::Tier(base)
@@ -242,7 +245,7 @@ impl SettingsStore {
     fn tiered_rows(&self) -> impl Iterator<Item = &str> {
         self.catalogue
             .settings()
-            .filter(|(_, s)| s.tiers.is_some() && s.player.is_some() && s.key != PRESET_KEY)
+            .filter(|(_, s)| s.tiers.is_some() && s.player.is_some() && s.key != QUALITY_PRESET_KEY)
             .map(|(_, s)| s.key.as_str())
     }
 
@@ -253,7 +256,7 @@ impl SettingsStore {
             self.machine.values.remove(&key);
         }
         let value = SettingValue::Text(tier.as_str().to_string());
-        self.store_row(PRESET_KEY, PlayerScope::Machine, value);
+        self.store_row(QUALITY_PRESET_KEY, PlayerScope::Machine, value);
         self.save()
     }
 
@@ -278,14 +281,15 @@ impl SettingsStore {
                 key: key.to_string(),
                 message,
             })?;
-        if key == PRESET_KEY {
-            let tier = value
-                .as_str()
-                .and_then(Tier::parse)
-                .ok_or_else(|| SettingsError::Invalid {
-                    key: key.to_string(),
-                    message: "not a preset".into(),
-                })?;
+        if key == QUALITY_PRESET_KEY {
+            let tier =
+                value
+                    .as_str()
+                    .and_then(Tier::parse)
+                    .ok_or_else(|| SettingsError::Invalid {
+                        key: key.to_string(),
+                        message: "not a preset".into(),
+                    })?;
             return self.apply_preset(tier);
         }
         if setting.tiers.is_some() {
@@ -573,7 +577,10 @@ pub fn safe_video_values() -> Vec<(&'static str, SettingValue)> {
     }
     .to_settings();
     out.push((PRESENT_MODE_KEY, SettingValue::Text("fifo".into())));
-    out.push((PRESET_KEY, SettingValue::Text(Tier::Low.as_str().into())));
+    out.push((
+        QUALITY_PRESET_KEY,
+        SettingValue::Text(Tier::Low.as_str().into()),
+    ));
     out
 }
 
@@ -593,4 +600,12 @@ pub fn write_cvar(
         key: key.to_string(),
         message: e.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn preset_key_matches_reflection() {
+        assert_eq!(super::QUALITY_PRESET_KEY, mer_reflect::settings::PRESET_KEY);
+    }
 }
