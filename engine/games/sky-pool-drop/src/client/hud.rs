@@ -353,6 +353,9 @@ impl Hud {
     }
 }
 
+/// Seconds after a splash before the score card shows.
+const CARD_DELAY_S: f32 = 0.8;
+
 /// The score card's lines under the score.
 fn card_lines(result: &RoundResult) -> Vec<TextSource> {
     let c = &result.card;
@@ -511,7 +514,11 @@ pub fn hud_frame(
     }
 
     // The score card while the crowd holds up their cards.
-    let landed = matches!(s.phase, Phase::Landed { .. }) && s.card.is_some();
+    // The splash reads first; the card comes up after it.
+    let landed = match s.phase {
+        Phase::Landed { left_s } => left_s < s.tuning.landing.card_s - CARD_DELAY_S,
+        _ => false,
+    } && s.card.is_some();
     hud.show(hud.card_fill, playing && landed);
     if let (true, Some(card)) = (landed, s.card) {
         let score = if card.ten {

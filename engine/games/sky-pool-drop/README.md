@@ -102,6 +102,7 @@ Everything the game loads at run time is in `content/`:
 - scripts and sequences;
 - UI strings and theme;
 - sounds and their bank;
+- particle effects (the splash and the slab dust);
 - meshes, textures and fonts.
 
 `content/CREDITS.md` lists where each asset came from and its licence.

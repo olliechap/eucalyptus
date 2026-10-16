@@ -171,13 +171,14 @@ fn arms(scene: &SceneIr) -> Vec<([f32; 3], Vec<u16>)> {
 
 /// Lowers the arms of a T-posed mesh by `angle` radians, weighted by the arm joints' skin
 /// weights, so a bind pose reads as standing.
-fn lower_arms(scene: &SceneIr, positions: &mut [[f32; 3]], normals: &mut [[f32; 3]], angle: f32) {
-    let Some(mesh) = scene.meshes.first() else {
-        return;
-    };
-    if mesh.joints.len() != positions.len() || mesh.weights.len() != positions.len() {
-        return;
-    }
+fn lower_arms(scene: &SceneIr, m: &mut Merged, angle: f32) {
+    let Merged {
+        positions,
+        normals,
+        joints,
+        weights,
+        ..
+    } = m;
     for (pivot, set) in arms(scene) {
         // The arm points along +x or -x; turn it down about z.
         let a = if pivot[0] >= 0.0 { -angle } else { angle };
@@ -185,8 +186,8 @@ fn lower_arms(scene: &SceneIr, positions: &mut [[f32; 3]], normals: &mut [[f32; 
         let rot = |v: [f32; 3]| [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]];
         for (v, (p, n)) in positions.iter_mut().zip(normals.iter_mut()).enumerate() {
             let w: f32 = (0..4)
-                .filter(|k| set.contains(&mesh.joints[v][*k]))
-                .map(|k| mesh.weights[v][k])
+                .filter(|k| set.contains(&joints[v][*k]))
+                .map(|k| weights[v][k])
                 .sum();
             if w <= 0.0 {
                 continue;
@@ -204,12 +205,115 @@ fn lower_arms(scene: &SceneIr, positions: &mut [[f32; 3]], normals: &mut [[f32; 
     }
 }
 
-/// Reads a figure's first mesh in the bind pose, lowers its arms and splits it by colour.
+/// Every mesh of a scene in one list, in the bind pose, with joints renumbered to the first
+/// skin's. Unskinned meshes are placed by their node.
+struct Merged {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    joints: Vec<[u16; 4]>,
+    weights: Vec<[f32; 4]>,
+    /// Triangles with their glTF material.
+    tris: Vec<(Option<u32>, [u32; 3])>,
+}
+
+fn merge(scene: &SceneIr) -> Merged {
+    let mut m = Merged {
+        positions: Vec::new(),
+        normals: Vec::new(),
+        uvs: Vec::new(),
+        joints: Vec::new(),
+        weights: Vec::new(),
+        tris: Vec::new(),
+    };
+    let first_skin = scene.skins.first();
+    for (index, mesh) in scene.meshes.iter().enumerate() {
+        let node = scene
+            .nodes
+            .iter()
+            .position(|n| n.mesh == Some(index as u32));
+        let skin = node.and_then(|n| scene.nodes[n].skin);
+        let skinned = skin.is_some()
+            && mesh.joints.len() == mesh.positions.len()
+            && mesh.weights.len() == mesh.positions.len();
+        // This skin's joint i is the first skin's joint remap[i], matched by name.
+        let remap: Vec<u16> = match (skin.and_then(|k| scene.skins.get(k as usize)), first_skin) {
+            (Some(own), Some(first)) => own
+                .joints
+                .iter()
+                .map(|j| {
+                    first
+                        .joints
+                        .iter()
+                        .position(|f| f.name == j.name)
+                        .unwrap_or(0) as u16
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let place = match node {
+            Some(n) if !skinned => Some(scene.world_matrix(n as u32)),
+            _ => None,
+        };
+        let base = m.positions.len() as u32;
+        for v in 0..mesh.positions.len() {
+            let mut p = mesh.positions[v];
+            let mut n = mesh.normals.get(v).copied().unwrap_or([0.0, 1.0, 0.0]);
+            if let Some(w) = place {
+                // Column-major: w[c][r].
+                p = std::array::from_fn(|r| {
+                    w[0][r] * p[0] + w[1][r] * p[1] + w[2][r] * p[2] + w[3][r]
+                });
+                n = std::array::from_fn(|r| w[0][r] * n[0] + w[1][r] * n[1] + w[2][r] * n[2]);
+            }
+            m.positions.push(p);
+            m.normals.push(n);
+            m.uvs.push(mesh.uv0.get(v).copied().unwrap_or([0.0, 0.0]));
+            if skinned {
+                let j = mesh.joints[v];
+                m.joints
+                    .push(j.map(|i| remap.get(i as usize).copied().unwrap_or(i)));
+                m.weights.push(mesh.weights[v]);
+            } else {
+                m.joints.push([0; 4]);
+                m.weights.push([0.0; 4]);
+            }
+        }
+        let submeshes: Vec<(u32, u32, Option<u32>)> = if mesh.submeshes.is_empty() {
+            vec![(0, mesh.indices.len() as u32, None)]
+        } else {
+            mesh.submeshes
+                .iter()
+                .map(|s| (s.first_index, s.index_count, s.material))
+                .collect()
+        };
+        for (first, count, material) in submeshes {
+            let range = first as usize..(first + count) as usize;
+            for tri in mesh.indices[range].as_chunks::<3>().0 {
+                m.tris.push((material, tri.map(|i| i + base)));
+            }
+        }
+    }
+    m
+}
+
+/// How a figure is loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pose {
+    /// The bind pose with the arms lowered and the feet moved to y = 0, for a static mesh.
+    Standing,
+    /// The bind pose as authored, with joints and weights kept, for GPU skinning.
+    Skinned,
+}
+
+/// Reads every mesh of a figure in the bind pose and splits it by colour. `feet_y` of the
+/// result is the lowest point, which a skinned figure is placed by.
 pub fn load_figure(
     path: &Path,
     tint: Tint,
+    pose: Pose,
     runtime: &SharedRuntime,
-) -> Result<Vec<FigurePart>, AssetError> {
+) -> Result<(Vec<FigurePart>, f32), AssetError> {
     let read = |p: &Path| {
         std::fs::read(p).map_err(|e| {
             AssetError::Io(IoError::Read {
@@ -223,70 +327,67 @@ pub fn load_figure(
     let scene = import_gltf_scene(&name, &bytes, &mut |rel: &str| {
         read(&path.with_file_name(rel))
     })?;
-    let mesh = scene
-        .meshes
-        .first()
-        .ok_or_else(|| AssetError::Gltf("the file has no mesh".into()))?;
+    if scene.meshes.is_empty() {
+        return Err(AssetError::Gltf("the file has no mesh".into()));
+    }
     let file = path
         .file_stem()
         .map_or_else(String::new, |s| s.to_string_lossy().to_string());
     if tint == Tint::Materials {
         upload_textures(&file, &scene, runtime);
     }
-    let uvs = if mesh.uv0.len() == mesh.positions.len() {
-        mesh.uv0.clone()
-    } else {
-        vec![[0.0, 0.0]; mesh.positions.len()]
-    };
-    let mut positions = mesh.positions.clone();
-    let mut normals = mesh.normals.clone();
-    if normals.len() != positions.len() {
-        normals = vec![[0.0, 1.0, 0.0]; positions.len()];
+    let mut merged = merge(&scene);
+    if pose == Pose::Standing {
+        lower_arms(&scene, &mut merged, 1.25);
     }
-    lower_arms(&scene, &mut positions, &mut normals, 1.25);
-    // Feet on the ground, centred.
-    let min_y = positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
-    for p in &mut positions {
-        p[1] -= min_y;
+    let min_y = merged
+        .positions
+        .iter()
+        .map(|p| p[1])
+        .fold(f32::INFINITY, f32::min);
+    if pose == Pose::Standing {
+        // Feet on the ground.
+        for p in &mut merged.positions {
+            p[1] -= min_y;
+        }
     }
+    let Merged {
+        positions,
+        normals,
+        uvs,
+        joints,
+        weights,
+        tris,
+    } = merged;
     let mut parts: Vec<(u32, Vec<u32>)> = Vec::new();
     let mut push = |key: u32, tri: [u32; 3]| match parts.iter_mut().find(|(k, _)| *k == key) {
         Some((_, list)) => list.extend(tri),
         None => parts.push((key, tri.to_vec())),
     };
-    let submeshes: Vec<(u32, u32, Option<u32>)> = if mesh.submeshes.is_empty() {
-        vec![(0, mesh.indices.len() as u32, None)]
-    } else {
-        mesh.submeshes
-            .iter()
-            .map(|s| (s.first_index, s.index_count, s.material))
-            .collect()
-    };
-    for (first, count, material) in submeshes {
+    for (material, tri) in tris {
         let material_name = material
             .and_then(|m| scene.materials.get(m as usize))
             .map(|m| m.name.to_ascii_lowercase())
             .unwrap_or_default();
-        let range = first as usize..(first + count) as usize;
-        for tri in mesh.indices[range].as_chunks::<3>().0 {
-            let tri = *tri;
-            let key = match tint {
-                Tint::Troy => {
-                    if material_name.contains("hair") || material_name.contains("eye") {
-                        HAIR
-                    } else {
-                        let c = tri.map(|i| positions[i as usize]);
-                        let y = (c[0][1] + c[1][1] + c[2][1]) / 3.0;
-                        let x = (c[0][0] + c[1][0] + c[2][0]) / 3.0;
-                        band(y, x)
-                    }
+        let key = match tint {
+            Tint::Troy => {
+                if material_name.contains("hair") || material_name.contains("eye") {
+                    HAIR
+                } else {
+                    // Bands are measured from the feet.
+                    let c = tri.map(|i| positions[i as usize]);
+                    let y = (c[0][1] + c[1][1] + c[2][1]) / 3.0
+                        - if pose == Pose::Skinned { min_y } else { 0.0 };
+                    let x = (c[0][0] + c[1][0] + c[2][0]) / 3.0;
+                    band(y, x)
                 }
-                Tint::Materials => 0x1000000 + material.unwrap_or(0),
-            };
-            push(key, tri);
-        }
+            }
+            Tint::Materials => 0x1000000 + material.unwrap_or(0),
+        };
+        push(key, tri);
     }
-    Ok(parts
+    let skinned = pose == Pose::Skinned;
+    let parts = parts
         .into_iter()
         .map(|(key, indices)| {
             let (name, material) = if key >= 0x1000000 {
@@ -313,6 +414,10 @@ pub fn load_figure(
                     part.positions.push(positions[i as usize]);
                     part.normals.push(normals[i as usize]);
                     part.uvs.push(uvs[i as usize]);
+                    if skinned {
+                        part.joints.push(joints[i as usize]);
+                        part.weights.push(weights[i as usize]);
+                    }
                 }
                 out.push(*slot);
             }
@@ -323,5 +428,6 @@ pub fn load_figure(
                 material,
             }
         })
-        .collect())
+        .collect();
+    Ok((parts, min_y))
 }

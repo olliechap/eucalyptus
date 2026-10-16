@@ -14,7 +14,7 @@ use mer_renderer::{
     GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData, Renderer, FLAG_HIDDEN,
 };
 
-use super::figure::{load_figure, srgb, FigurePart, Tint};
+use super::figure::{load_figure, srgb, FigurePart, Pose, Tint};
 use crate::crowd::Mood;
 use crate::round::{Phase, Round};
 use crate::scene::{Piece, Shape, Surface};
@@ -554,8 +554,8 @@ impl WorldView {
     fn build_troy(&mut self, r: &mut Renderer, content: &Path) -> Result<(), ViewError> {
         let path = content.join("meshes/troy/troy_standin.glb");
         let runtime = self.runtime.clone();
-        match load_figure(&path, Tint::Troy, &runtime) {
-            Ok(parts) => {
+        match load_figure(&path, Tint::Troy, Pose::Standing, &runtime) {
+            Ok((parts, _)) => {
                 for (geometry, material) in self.figure_parts(r, &parts)? {
                     let mut desc = InstanceDesc::new(geometry, WorldPos::ORIGIN);
                     desc.material = material;
@@ -602,13 +602,15 @@ impl WorldView {
         for file in FILES {
             let path = content.join(format!("meshes/crowd/{file}.glb"));
             let runtime = self.runtime.clone();
-            models.push(match load_figure(&path, Tint::Materials, &runtime) {
-                Ok(parts) => Some(self.figure_parts(r, &parts)?),
-                Err(e) => {
-                    eprintln!("sky-pool-drop: {file} did not load ({e}); drawing a box");
-                    None
-                }
-            });
+            models.push(
+                match load_figure(&path, Tint::Materials, Pose::Standing, &runtime) {
+                    Ok((parts, _)) => Some(self.figure_parts(r, &parts)?),
+                    Err(e) => {
+                        eprintln!("sky-pool-drop: {file} did not load ({e}); drawing a box");
+                        None
+                    }
+                },
+            );
         }
         // As many figures as the night crowd can hold; hidden until placed.
         let most = (s.tuning.crowd.night_people as usize).max(s.crowd.people.len());
@@ -918,7 +920,7 @@ fn material(m: Mat, light: &RoundLight) -> PbrMaterialData {
     // At night the city below glows a dim sodium orange, so the ground is not a black void.
     if light.night && matches!(m, Mat::Ground | Mat::Asphalt) {
         let city = [1.0, 0.55, 0.22];
-        let share = if m == Mat::Ground { 0.05 } else { 0.03 };
+        let share = if m == Mat::Ground { 0.012 } else { 0.008 };
         emissive = city.map(|c| c * share * white);
     }
     PbrMaterialData {

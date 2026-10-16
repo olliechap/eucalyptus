@@ -4,6 +4,7 @@
 //! each round's key moments.
 
 pub mod controls;
+pub mod effects;
 pub mod figure;
 pub mod hud;
 pub mod sound;
@@ -26,6 +27,7 @@ use mer_platform::{
 use mer_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId, ViewTarget};
 use mer_rhi::{DeviceDesc, Instance, InstanceDesc, Swapchain, SwapchainDesc};
 use mer_ui::{UiFeature, UiFrameHandle, UiFrameInput};
+use mer_vfx::VfxFeature;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -36,6 +38,7 @@ use crate::progress::Progress;
 use crate::round::{Phase, Round};
 use crate::session::{GameEvent, Session, SessionDesc, Start};
 use controls::{Controls, INTERACT, JUMP, MOVE};
+use effects::Effects;
 use hud::{hud_frame, Hud, HudInput, MenuCommand, Screen};
 use sound::Sound;
 use world_view::WorldView;
@@ -209,6 +212,9 @@ struct ShotRun {
     taken: Vec<String>,
     step: u32,
     round_ticks: u64,
+    /// Tier one first plays a deliberate miss for the dust shot.
+    missing: bool,
+    missed: bool,
 }
 
 struct Game {
@@ -217,6 +223,7 @@ struct Game {
     renderer: Renderer,
     lighting: LightingHandle,
     ui_frame: UiFrameHandle,
+    effects: Effects,
     view: WorldView,
     hud: Hud,
     controls: Controls,
@@ -312,6 +319,11 @@ impl Game {
         renderer
             .add_feature(Box::new(lighting_feature))
             .map_err(|e| e.to_string())?;
+        let vfx_feature = VfxFeature::new();
+        let vfx = vfx_feature.vfx();
+        renderer
+            .add_feature(Box::new(vfx_feature))
+            .map_err(|e| e.to_string())?;
         let ui_feature = UiFeature::new();
         let ui_frame = ui_feature.handle();
         renderer
@@ -332,6 +344,10 @@ impl Game {
             let _ = e;
         }
         let view = WorldView::new(&mut renderer, runtime, &session, &content)?;
+        let water_y = session
+            .scene
+            .marker("pool.centre")
+            .map_or(127.7, |m| m.pos[1]);
         let hud = Hud::new(
             &content,
             size.width as f32,
@@ -356,6 +372,7 @@ impl Game {
             renderer,
             lighting,
             ui_frame,
+            effects: Effects::new(vfx, &content.join("vfx"), water_y),
             view,
             hud,
             controls,
@@ -382,6 +399,8 @@ impl Game {
                 taken: Vec::new(),
                 step: 0,
                 round_ticks: 0,
+                missing: false,
+                missed: false,
             });
         } else if let Some(round) = options.round {
             game.start(round, Start::Hoist);
@@ -545,6 +564,12 @@ impl Game {
             scale: self.window.scale_factor() as f32,
         };
         let commands = hud_frame(&mut self.hud, &self.session, &input, ui_input);
+        self.effects.play(
+            &self.events,
+            self.session.round,
+            self.session.feet(),
+            self.session.tick,
+        );
         self.events.clear();
         self.ui_frame.submit(&self.hud.ui);
         let mut keep_going = true;
@@ -673,12 +698,23 @@ impl Game {
                     println!("shots: {} taken in {}", run.taken.len(), run.dir.display());
                     return Ok(false);
                 };
-                self.start(round, Start::Hoist);
-                run.bot = Some(Bot::new(round, Start::Hoist));
-                run.queue = vec![Shot {
-                    tick: self.session.tick + 20,
-                    name: format!("r{}-a-cage", round.index() + 1),
-                }];
+                run.missing = round == Round::TierOne && !run.missed;
+                if run.missing {
+                    // Off the end of the tie-in onto the deck, short of the pool.
+                    self.start(round, Start::Checkpoint);
+                    run.bot = Some(
+                        Bot::new(round, Start::Checkpoint)
+                            .aiming_at(crate::scene::pos([23.0, 127.7, 0.0])),
+                    );
+                    run.queue.clear();
+                } else {
+                    self.start(round, Start::Hoist);
+                    run.bot = Some(Bot::new(round, Start::Hoist));
+                    run.queue = vec![Shot {
+                        tick: self.session.tick + 20,
+                        name: format!("r{}-a-cage", round.index() + 1),
+                    }];
+                }
                 run.round_ticks = 0;
                 run.step = 2;
                 return Ok(true);
@@ -704,8 +740,11 @@ impl Game {
                     name: format!("r{r}-{what}"),
                 })
             };
+            let missing = run.missing;
             for event in self.events[before..].iter().cloned() {
                 match event {
+                    GameEvent::Slab(_) => add(14, "m-slab-dust"),
+                    _ if missing => {}
                     GameEvent::HoistStarted => add(150, "b-hoist"),
                     GameEvent::HoistStopped => add(40, "c-landing"),
                     GameEvent::Hanging => add(20, "d-hang"),
@@ -714,17 +753,20 @@ impl Game {
                     GameEvent::OnBeam => add(150, "g-beam"),
                     GameEvent::Jumped => add(8, "h-jump"),
                     GameEvent::FallStarted => add(45, "i-fall"),
-                    GameEvent::Splash(_) => add(40, "j-card"),
+                    GameEvent::Splash(_) => {
+                        add(12, "j-splash");
+                        add(70, "k-card");
+                    }
                     _ => {}
                 }
             }
-            if r == 1 && run.round_ticks == 1300 {
+            if r == 1 && run.round_ticks == 1300 && !run.missing {
                 self.set_screen(Screen::Paused);
                 self.shot(run, "r1-pause")?;
                 self.set_screen(Screen::Playing);
             }
             if let Screen::Result(_) = self.screen {
-                self.shot(run, &format!("r{r}-k-result"))?;
+                self.shot(run, &format!("r{r}-l-result"))?;
                 run.rounds.remove(0);
                 run.step = 1;
                 return Ok(true);
@@ -747,6 +789,12 @@ impl Game {
             if !run.taken.contains(&name) {
                 self.shot(run, &name)?;
             }
+        }
+        if run.missing && run.taken.iter().any(|n| n.ends_with("m-slab-dust")) {
+            run.missing = false;
+            run.missed = true;
+            self.end_round();
+            run.step = 1;
         }
         let _ = dt;
         Ok(true)
