@@ -522,7 +522,7 @@ platform limit. Untagged memory above 256 MB fails CI soak tests.
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
 | `mimalloc` (Rust bindings to Microsoft mimalloc) | 0.1.x bindings, mimalloc v2/v3 (verify at implementation time) | 1 | Backend for `MeridianAlloc` in P1 | No native tagging; segment ownership hidden behind C API; console ports need our patches | Wrap as backend; v1 tags large allocations with headers only. Fork in P3 to add per-tag segments (small-object tagging without headers) and console page providers. Why: per-subsystem budgets need exact accounting without per-object overhead |
-| `bumpalo` | 3.x | 0 → 2 | `Arena` and frame arenas in P1 | Heap-backed chunks (no virtual reservation), no per-thread ring, no budget hooks | Use in P1; replace with in-house `VirtualRange`-backed bump allocator in P2 (tiny code, needs exact control over commit and reset) |
+| `bumpalo` | 3.x | 0 → 2 | `Arena` in P1 (frame arenas are in-house `VirtualRange` from P1) | Heap-backed chunks (no virtual reservation), no per-thread ring, no budget hooks | Use in P1; replace with in-house `VirtualRange`-backed bump allocator in P2 (tiny code, needs exact control over commit and reset) |
 | `slab`, `sharded-slab` | latest stable | 0 → 2 | Bootstrap `Pool<T>` | `slab` is single-threaded; `sharded-slab` lacks magazines and tags | Use for P1; in-house pools with magazines and generational handles by P2 |
 | `allocator-api2` | latest stable | 0 | Allocator-parameterised `Vec`/`HashMap` on stable Rust | Shim until `allocator_api` stabilises | Keep; drop when std stabilises the API |
 | `memmap2` | latest stable | 0 | Not used here; [io-streaming](../assets/io-streaming.md) uses it and reports via `BudgetReservation` | — | — |
@@ -564,7 +564,7 @@ Licences: mimalloc MIT; bumpalo, slab, sharded-slab, allocator-api2 MIT/Apache-2
 - [ ] `mem.*` agent surface works through the diagnostics adapter.
 
 v2 (P4) adds: per-tag segments in the forked backend (exact small-object tagging), in-house
-pools and arenas, console page providers, fragmentation within target over 1-hour soak.
+pools and `Arena`, console page providers, fragmentation within target over 1-hour soak.
 v3 (P7) adds: flagship 24 GB budget profile validated by soak, predictive pressure (streaming
 told before thresholds are crossed), allocation-site budgets in CI for every crate.
 
@@ -591,12 +591,12 @@ told before thresholds are crossed), allocation-site budgets in CI for every cra
 
 1. **API skeleton**: every public type from this doc as stubs; compile-only.
 2. **Global allocator with large-allocation headers and tag counters** over the backend. Gate: tag property tests, `bench_tag_overhead`.
-3. **Frame allocator and arenas** (v1 on `bumpalo`). Gate: Miri, kernel integration test.
+3. **Frame allocator and arenas** (frame allocator on `VirtualRange`, v1 `Arena` on `bumpalo`). Gate: Miri, kernel integration test.
 4. **Pools** (v1 wrapped). Gate: pool property tests.
 5. **Budgets, reports, pressure** with profile loading. Gate: pressure tests.
 6. **Staging ledger, guards, leak tracker**. Gate: guard and leak tests.
 7. **Diagnostics adapter for metrics, cvars and agent surface** (task lives in the diagnostics crate).
-8. **v2**: in-house `VirtualRange` bump allocators, magazine pools, per-tag segment fork of the backend (separate agents; the backend fork is human-reviewed line by line).
+8. **v2**: in-house `VirtualRange` bump allocator for `Arena`, magazine pools, per-tag segment fork of the backend (separate agents; the backend fork is human-reviewed line by line).
 9. **Console page providers** (private backends, under NDA repos).
 
 ### Context to give agents
@@ -650,8 +650,8 @@ Invariants exposed to agents (`mem.invariants`): the seven invariants from "Impl
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P1–P3 | Wrapped mimalloc-class backend with large-allocation headers; bumpalo-backed arenas; wrapped pools; budgets, pressure, guards, leak sampling | Small-object tagging inaccuracy > 5% in reports; frame arena commit cost visible in traces; P4 streaming needs per-cell arenas with virtual reservation |
-| v2 | P4–P5 | Forked backend with per-tag segments; in-house virtual-memory bump allocators and magazine pools; console page providers; large pages on server | Flagship soak fragmentation > 1.15; pressure reacts too late for 300 km/h streaming |
+| v1 | P1–P3 | Wrapped mimalloc-class backend with large-allocation headers; `VirtualRange` frame arenas; bumpalo-backed `Arena`; wrapped pools; budgets, pressure, guards, leak sampling | Small-object tagging inaccuracy > 5% in reports; frame arena commit cost visible in traces; P4 streaming needs per-cell arenas with virtual reservation |
+| v2 | P4–P5 | Forked backend with per-tag segments; in-house virtual-memory bump allocator for `Arena` and magazine pools; console page providers; large pages on server | Flagship soak fragmentation > 1.15; pressure reacts too late for 300 km/h streaming |
 | v3 | P6–P7 | Predictive pressure (streaming forecasts from [world-partition](../world/world-partition.md)), per-crate allocation budgets enforced in CI, unified CPU/GPU budget view on unified-memory consoles, compaction for long-lived pools in persistent servers | — (10-year target) |
 
 10-year notes: unified memory on consoles and APUs will make CPU and GPU budgets one number. v3

@@ -586,7 +586,7 @@ v3 (P7) adds: hybrid-core aware scheduling tuned per console, fiber-backed waits
 5. **ProfilerHooks + diagnostics wiring** (pairs with the diagnostics task). Gate: Tracy capture shows named jobs.
 6. **Deterministic and shuffle modes**. Gate: determinism test across worker counts (with the ECS team).
 7. **Agent surface**. Gate: contract tests.
-8. **v2 pool** (P2–P3): per-priority Chase-Lev deques, injector, aging, help-while-waiting, park/unpark. One agent per sub-part (deques, counters, parking, topology), integrated by a lead agent. Gate: loom suite + all priority/starvation tests + perf targets.
+8. **v2 pool** (P4): per-priority Chase-Lev deques, injector, aging, help-while-waiting, park/unpark. One agent per sub-part (deques, counters, parking, topology), integrated by a lead agent. Gate: loom suite + all priority/starvation tests + perf targets.
 9. **Pacer and latency markers** (P3), paired with the rhi low-latency adapter. Gate: pacing soak, input-sample budget.
 10. **Server loop** (P3): tick-deadline sleep, CPU accounting. Gate: server tick soak.
 
