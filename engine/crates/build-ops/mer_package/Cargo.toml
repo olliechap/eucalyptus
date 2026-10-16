@@ -41,5 +41,10 @@ serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
 zip = { workspace = true, optional = true }
 
+[dev-dependencies]
+# The PSO warm-up test runs the materials cook's payload through `PsoWarmup` on a real device.
+mer_materials = { workspace = true }
+mer_rhi = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
