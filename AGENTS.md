@@ -39,4 +39,4 @@ cargo test -p two_up
 cargo run -p mer_editor
 ```
 
-`cargo run -p mer_editor` opens the studio ([guide](docs/studio.md)). The studio does not call a model and does not use the network.
+`cargo run -p mer_editor` opens the studio ([guide](docs/studio.md)). The studio does not call a model. It uses the network only for Git Sync, Push and LFS locks, when a person presses them.
