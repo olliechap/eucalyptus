@@ -32,7 +32,10 @@ pub use plan::{
     first_phase, layer_number, plugin_name, slug, AnswerEffect, Answers, Plan, PlannedFile,
     PlannedModule, PlannedSetting, PlannedTask, PlannedTemplate,
 };
-pub use scaffold::{load_manifest, today, Created, GameManifest, MANIFEST_FILE};
+pub use scaffold::{
+    game_progress, load_manifest, outgrown_readme_lines, refresh_readme, refreshed_readme, today,
+    Created, GameManifest, GameProgress, MANIFEST_FILE,
+};
 
 /// Why a game could not be planned or made.
 #[derive(Debug, thiserror::Error)]
