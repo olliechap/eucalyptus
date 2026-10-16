@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-16 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started. Three-OS signed archives and PC store packages are skipped until a game exists.
+**Done.** `mer_package` builds the P1 signed desktop archive and the P2 PC store pieces. `PackageManifest` is canonical RON in `manifest.mpman`: files sorted by path with size, blake3 hash, role and FastCDC chunks, the `.mpak` mounts, the `.mreg` hash, the PSO payload and the notices. `manifest_hash` is blake3 over the file with that field zeroed, so the same inputs give the same bytes. `manifest.sig` is a detached ed25519 signature. Key files must live outside the project, and a dev key cannot sign or pass verification for a shipping manifest. `Packager::pack` stages the per-OS image (a `.app` bundle on macOS), hashes and chunks files on the kernel job pool, and signs the manifest. `write_archive` writes the zip in path order with fixed timestamps and modes, so two packs match byte for byte. `verify_archive`, `extract_archive` and `verify_install` fail closed on a bad signature, a changed, missing or extra file, or a lost execute bit. Code signing runs `signtool`, or `codesign` with notarisation, only when its `MER_*` variables are set, and otherwise says it skipped and what to set. `crates_from_metadata` lists linked crates from `cargo metadata` (no build, dev or proc-macro crates) with their licence texts, and content rows come from a RON or JSON list. A crate with no licence text or a content row with no licence fails the pack, which writes `NOTICES.txt` and `notices.json`. `ChunkStore` stores FastCDC v2020 chunks at `chunks/aa/bb/<hex>`, and a golden test pins the cut points. `PatchPlan` lists missing chunks, boot files first. `StoreUploader` has `Sideload` (the zip), `SteamPipe` (a depot content folder and build scripts that never set a build live) and `FirstPartyDepot` (the chunk store and signed manifests, with `install_from_depot`). Upload stops before running any store tool unless `--upload` is given and `MER_STEAMCMD` with `MER_STEAM_LOGIN`, or `MER_DEPOT_SYNC`, are set outside the repo. It then says what to set. `PsoWarmup` passes each `pso_manifest.ron` entry to a `PipelinePrewarm`, reports progress, resumes after a cancel, and records the payload and `DriverId` so it runs again only after a change. `mer-package` and `cargo run -p xtask -- package` build the game in release, or take `--binary`, and write the archive and notices or a store build. `package.jobs` and `package.chunk_avg_kib` are read from `config/packaging-deployment.ron`.
 
-**Still to do.** The `mer_package` crate: the P1 signed desktop archive first (with its notices file), then manifests, the FastCDC chunk store and patch planner, the mod packer, server images, store adapters, certification reports and the agent surface.
+**Still to do.** The RHI side of the warm-up: an implementation of `PipelinePrewarm` over `PipelineCache`, which is one line with `PrewarmFn` in the game or a crate above the RHI, and the first-launch hitch gate on the reference GPU. The round trip through io-streaming's `PackageFormat` and its `.mpak` merkle roots; the manifest records whole-file blake3 hashes for now. Real code signing, notarisation and store upload have only run against stand-in tools; they need a person with the certificates and store accounts. The Epic adapter. The delta applicator, the `CurrentCell` patch phase and live patch apply with a mount swap. DLC entitlements, the mod packer, console targets, server images, certification reports, streaming hosts and the agent surface. `CiStep::Package` in `mer_build`.
 
 ## Purpose and scope
 
