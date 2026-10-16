@@ -448,6 +448,12 @@ fn found(studio: &Studio) -> Vec<Found> {
         kind: "Module",
         command: Command::OpenModule(spec.name.clone()),
     }));
+    all.extend(project.settings.settings().map(|(module, setting)| Found {
+        icon: Icon::Settings,
+        title: format!("{} ({})", setting.name, module.module),
+        kind: "Setting",
+        command: Command::OpenSetting(setting.key.clone()),
+    }));
     all.extend(project.changes.files.iter().map(|file| Found {
         icon: Icon::Changes,
         title: file.path.clone(),

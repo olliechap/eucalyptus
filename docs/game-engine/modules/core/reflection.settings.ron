@@ -1,0 +1,33 @@
+// Reflection settings. Format: docs/game-engine/settings.md.
+//
+// Reflection also registers math.strict and math.assert_fp_env for math. Those keys carry math's
+// prefix, so they are declared in math.settings.ron.
+(
+    module: "reflection",
+    prefixes: ["reflect."],
+    settings: [
+        (
+            key: "reflect.reject_unknown_fields",
+            name: "Reject unknown fields",
+            help: "Fails a RON or JSON load when it names a field the type does not have, instead of skipping it.",
+            section: "Loading",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            phase: 1,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "reflect.trace_value_encodes",
+            name: "Count value encodes",
+            help: "Counts every slow-path value encode, so per-tick code that uses it shows up in the frame's metrics.",
+            section: "Debugging",
+            kind: Toggle,
+            default: false,
+            scope: Session,
+            phase: 1,
+            spec: "Data formats and schemas",
+        ),
+    ],
+    rules: [],
+)

@@ -1,0 +1,60 @@
+// Packaging and deployment settings. Format: docs/game-engine/settings.md.
+//
+// The four settings in "Data formats and schemas". Packing runs as a tools process for the whole
+// project, so they are Project settings. Signing keys and store credentials live in a secret
+// store and are never settings.
+(
+    module: "packaging-deployment",
+    prefixes: ["package."],
+    settings: [
+        (
+            key: "package.jobs",
+            name: "Packing processes",
+            help: "Processes that pack and chunk files in parallel. 0 uses the core count minus 1.",
+            section: "Packing",
+            kind: Int(min: 0, max: 256),
+            default: 0,
+            unit: "processes",
+            scope: Project,
+            phase: 1,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "package.chunk_avg_kib",
+            name: "Patch chunk size",
+            help: "Average size of the content-defined chunks that patches download. Changing it reshapes every chunk, so the next patch is a full download.",
+            section: "Packing",
+            kind: Int(min: 32, max: 512),
+            default: 128,
+            unit: "KiB",
+            scope: Project,
+            phase: 4,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "package.require_aot_on_console",
+            name: "Require AOT for console mods",
+            help: "Refuses to pack a console mod without compiled AOT code. Consoles cannot run JIT code.",
+            section: "Mods",
+            kind: Toggle,
+            default: true,
+            scope: Project,
+            phase: 5,
+            spec: "Data formats and schemas",
+        ),
+        (
+            // The spec gives true in development and false in shipping when the store's policy
+            // says so. Off is the conservative shipping value.
+            key: "package.allow_jit_mods_on_pc",
+            name: "Allow JIT mods on PC",
+            help: "Packs PC mods that run their WASM through the JIT, with no AOT code. Development turns it on, and shipping leaves it off when the store's policy forbids JIT.",
+            section: "Mods",
+            kind: Toggle,
+            default: false,
+            scope: Project,
+            phase: 5,
+            spec: "Data formats and schemas",
+        ),
+    ],
+    rules: [],
+)

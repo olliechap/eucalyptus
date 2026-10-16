@@ -1,10 +1,12 @@
 //! Milestone 1 slice of `mer_reflect`: RON round-trip, a typed cvar table, a small JSON Schema
-//! export, and a `Value` tree with a binary encoding.
+//! export, a `Value` tree with a binary encoding, and the module [`settings`] catalogue.
 //!
 //! The derive macro, binary patches, and migrations from the reflection spec are later work.
 //! Types that already implement `serde` can be stored and loaded.
 
 #![forbid(unsafe_code)]
+
+pub mod settings;
 
 use std::collections::BTreeMap;
 

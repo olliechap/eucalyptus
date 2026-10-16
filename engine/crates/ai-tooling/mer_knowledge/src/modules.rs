@@ -30,6 +30,8 @@ pub struct ModuleSpec {
     pub todo: String,
     /// Every `## ` heading, in order.
     pub sections: Vec<String>,
+    /// Every heading below the title (`##`, `###` and deeper), in order.
+    pub headings: Vec<String>,
 }
 
 impl ModuleSpec {
@@ -42,6 +44,12 @@ impl ModuleSpec {
         };
         let mut in_status = false;
         for line in text.lines() {
+            if line.starts_with("##") {
+                let heading = line.trim_start_matches('#').trim();
+                if !heading.is_empty() {
+                    spec.headings.push(heading.to_string());
+                }
+            }
             if let Some(title) = line.strip_prefix("# ") {
                 if spec.title.is_empty() {
                     spec.title = title.split(" (").next().unwrap_or(title).trim().to_string();
@@ -159,6 +167,7 @@ mod tests {
             spec.sections,
             ["Implementation status", "Purpose and scope"]
         );
+        assert_eq!(spec.headings, spec.sections);
         assert!(spec.started());
         let empty = ModuleSpec::parse(
             "x",

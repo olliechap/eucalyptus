@@ -108,6 +108,8 @@ pub enum Command {
     OpenAsset(String),
     OpenModule(String),
     OpenChange(String),
+    /// Show a setting, by key, on the Settings page.
+    OpenSetting(String),
     ToggleSidebar,
     ToggleTheme,
     Refresh,
@@ -153,6 +155,7 @@ pub struct Studio {
     pub changes: pages::changes::State,
     pub agents: pages::agents::State,
     pub engine: pages::engine::State,
+    pub settings_page: pages::settings::State,
     commands: Vec<Command>,
     /// Terminals Run and Launch opened, until their program exits.
     launches: Vec<Launch>,
@@ -179,6 +182,7 @@ impl Studio {
             changes: Default::default(),
             agents: Default::default(),
             engine: Default::default(),
+            settings_page: Default::default(),
             commands: Vec::new(),
             launches: Vec::new(),
         };
@@ -320,6 +324,13 @@ impl Studio {
             Command::OpenChange(path) => {
                 self.page = Page::Changes;
                 self.changes.select(path);
+            }
+            Command::OpenSetting(key) => {
+                if let Some(module) = self.project.settings.owner(&key) {
+                    let group = module.group.clone();
+                    self.page = Page::Settings;
+                    self.settings_page.open(&group, key);
+                }
             }
             Command::ToggleSidebar => self.change_settings(ctx, |settings| {
                 settings.sidebar_open = !settings.sidebar_open

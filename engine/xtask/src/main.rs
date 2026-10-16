@@ -13,11 +13,48 @@ fn main() {
                 }
             }
         }
+        Some("check-settings") => check_settings(args.next()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- check-deps");
+            eprintln!("       cargo run -p xtask -- check-settings [module]");
             eprintln!("Open the studio with: cargo run -p mer_editor");
             std::process::exit(2);
         }
+    }
+}
+
+/// Checks every module's settings file, the rules between them and any saved values. With a
+/// module name, prints only that module's problems.
+fn check_settings(module: Option<String>) {
+    let project = workspace_root().join("..");
+    let problems = match mer_knowledge::settings::check_project(&project) {
+        Ok(problems) => problems,
+        Err(err) => {
+            eprintln!("could not read the settings: {err}");
+            std::process::exit(1);
+        }
+    };
+    let problems: Vec<_> = problems
+        .into_iter()
+        .filter(|problem| module.as_ref().is_none_or(|name| &problem.module == name))
+        .collect();
+    for problem in &problems {
+        eprintln!("{problem}");
+    }
+    let catalogue = mer_knowledge::settings::load_catalogue(&project)
+        .map(|loaded| loaded.catalogue)
+        .unwrap_or_default();
+    let live = catalogue.settings().filter(|(_, s)| s.live).count();
+    let rules = catalogue.rules().count();
+    if problems.is_empty() {
+        println!(
+            "settings check ok: {} settings in {} modules, {live} live, {rules} rules",
+            catalogue.len(),
+            catalogue.modules().len()
+        );
+    } else {
+        eprintln!("{} settings problems", problems.len());
+        std::process::exit(1);
     }
 }
 

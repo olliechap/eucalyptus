@@ -14,6 +14,7 @@
 //! | `session` | open, step, snapshot, restore, close headless worlds | `session.manage` |
 //! | `ecs` | spawn, set, despawn, query, schedule inside a session | `world.read`, `world.write` |
 //! | `tasks` | list, get, create, update the task board | `catalogue.read`, `task.write` |
+//! | `settings` | list module settings, read a game's values and broken rules, change live ones | `catalogue.read`, `asset.write` |
 //!
 //! The server opens no port and calls no model. Paths stay inside the project root.
 
@@ -23,6 +24,7 @@ mod assets;
 mod engine;
 mod mcp;
 mod sessions;
+mod settings;
 mod tasks;
 
 use std::path::Path;
@@ -36,6 +38,7 @@ pub use sessions::{
     ComponentType, EcsSurface, Name, SessionSurface, SessionSystem, Sessions, SharedSessions,
     Transform, Velocity, TICK_HZ,
 };
+pub use settings::SettingsSurface;
 pub use tasks::TaskSurface;
 
 /// Every engine surface for the project at `root`. Calls are audited to
@@ -48,5 +51,6 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(SessionSurface(sessions.clone()))?;
     registry.register(EcsSurface(sessions))?;
     registry.register(TaskSurface::new(root))?;
+    registry.register(SettingsSurface::new(root))?;
     Ok(registry)
 }

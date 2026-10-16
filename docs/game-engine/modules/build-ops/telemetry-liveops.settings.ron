@@ -1,0 +1,76 @@
+// Telemetry and live ops settings. Format: docs/game-engine/settings.md.
+//
+// The cvars in "Data formats and schemas" and the optional trace export. Nothing uploads by
+// default: upload needs the player's consent, and the ingest address, signing keys and tokens
+// are never settings.
+(
+    module: "telemetry-liveops",
+    prefixes: ["telemetry."],
+    settings: [
+        (
+            key: "telemetry.upload",
+            name: "Telemetry upload",
+            help: "Lets the game upload telemetry and crash reports. It is on only for players who consented, and live ops can turn it off remotely without a patch.",
+            section: "Upload",
+            kind: Toggle,
+            default: false,
+            scope: Game,
+            phase: 3,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "telemetry.perf_hz",
+            name: "Performance samples",
+            help: "How often frame time, sim tick time and network counters are recorded. Every hitch is also recorded.",
+            section: "Upload",
+            kind: Int(min: 1, max: 10),
+            default: 1,
+            unit: "Hz",
+            scope: Game,
+            phase: 3,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "telemetry.batch_s",
+            name: "Upload interval",
+            help: "Time between batch uploads. A batch goes sooner when the event buffer is half full.",
+            section: "Upload",
+            kind: Int(min: 5, max: 600),
+            default: 30,
+            unit: "s",
+            scope: Game,
+            phase: 3,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "telemetry.trace_export",
+            name: "Trace export",
+            help: "Also sends sampled diagnostics traces to the same ingest. Off by default because full traces are large.",
+            section: "Upload",
+            kind: Toggle,
+            default: false,
+            scope: Game,
+            phase: 3,
+            spec: "Open-source starting points",
+        ),
+        (
+            key: "telemetry.config_poll_s",
+            name: "Remote config check",
+            help: "How often the game fetches the signed remote config document. It also fetches one at session start.",
+            section: "Remote config",
+            kind: Int(min: 10, max: 180),
+            default: 60,
+            unit: "s",
+            scope: Game,
+            phase: 3,
+            spec: "Data formats and schemas",
+        ),
+    ],
+    rules: [
+        (
+            when: On("telemetry.trace_export"),
+            then: On("telemetry.upload"),
+            why: "Trace export goes to the same ingest, so it needs telemetry upload on.",
+        ),
+    ],
+)

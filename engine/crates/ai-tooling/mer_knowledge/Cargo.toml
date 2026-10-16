@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+mer_reflect = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

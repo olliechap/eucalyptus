@@ -47,7 +47,7 @@ pub enum Permission {
     WorldWrite,
     /// Create and update tasks on the project's task board.
     TaskWrite,
-    /// Reserved: write assets in the project. No tool uses it yet.
+    /// Write project files: today the saved settings (`settings_set`), later assets.
     AssetWrite,
     /// Reserved: drive a running studio. No tool uses it yet.
     EditorDrive,

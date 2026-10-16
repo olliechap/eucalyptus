@@ -1,0 +1,62 @@
+// Asset database settings. Format: docs/game-engine/settings.md.
+//
+// These are the four cvars in "Data formats and schemas". They tune the editor's and agents'
+// tools, so they are Project settings. Shipping builds hold only the read-only `.mreg`.
+(
+    module: "asset-database",
+    prefixes: ["assetdb."],
+    settings: [
+        (
+            // The spec gives 256 MB in the editor and 0 at runtime. Records exist only in tools
+            // builds, so this declares the tools value.
+            key: "assetdb.record_cache_mb",
+            name: "Record cache",
+            help: "Memory for recently used asset records. Shipping builds have no record database and use 0.",
+            section: "Index",
+            kind: Int(min: 0, max: 8192),
+            default: 256,
+            unit: "MB",
+            scope: Project,
+            phase: 2,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "assetdb.search_batch_ms",
+            name: "Search index delay",
+            help: "Longest wait before record changes reach the full-text index. Structured queries are always current.",
+            section: "Index",
+            kind: Int(min: 50, max: 2000),
+            default: 500,
+            unit: "ms",
+            scope: Project,
+            phase: 2,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "assetdb.sub_asset_id_policy",
+            name: "Sub-asset IDs",
+            help: "How IDs for the meshes, materials and clips inside one source file are derived. Node name keeps IDs when nodes are reordered.",
+            section: "Import",
+            kind: Choice([
+                (value: "node_name", name: "Node name"),
+                (value: "stable_index", name: "Stable index"),
+            ]),
+            default: "node_name",
+            scope: Project,
+            phase: 2,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "assetdb.validate_on_save",
+            name: "Validate on save",
+            help: "Runs the on-save validation rules in the editor before a save completes.",
+            section: "Validation",
+            kind: Toggle,
+            default: true,
+            scope: Project,
+            phase: 2,
+            spec: "Data formats and schemas",
+        ),
+    ],
+    rules: [],
+)
