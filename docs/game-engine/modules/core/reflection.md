@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** `derive_reflect!`, RON, a binary `Value` codec that rejects hostile input (bounded nesting, bounded preallocation), typed cvars (a cvar keeps the type it was first set with), and JSON Schema export built with `serde_json`.
+**Done.** `derive_reflect!`, RON, a binary `Value` codec that rejects hostile input (bounded nesting, bounded preallocation), typed cvars (a cvar keeps the type it was first set with), and JSON Schema export built with `serde_json`. `Value` also has `I64`, `F64` and `Enum`. The `patch` module diffs two values into a `Patch` of set, replace, insert and remove operations by `Path`, applies it, inverts it, and converts it to and from a `Value` and JSON; editor transactions store their undo as these patches.
 
 **Still to do.** A proc-macro derive, migrations, `LocKey`, `#[script_api]` and function reflection, and the rest of this spec.
 
