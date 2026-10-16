@@ -1426,42 +1426,6 @@ pub fn planned(ui: &mut Ui, planned: &Planned<'_>) -> bool {
     file
 }
 
-/// A page made only of planned parts, under the usual header. Files a task for the part
-/// whose button was clicked.
-pub fn planned_page(
-    ui: &mut Ui,
-    studio: &mut Studio,
-    title: &str,
-    subtitle: &str,
-    parts: &[Planned<'_>],
-) {
-    header(ui, title, subtitle, |_| {});
-    let mut file = None;
-    egui::ScrollArea::vertical()
-        .id_salt(title)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            Frame::new()
-                .inner_margin(Margin {
-                    left: 28,
-                    right: 28,
-                    top: 0,
-                    bottom: 32,
-                })
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 12.0;
-                    for part in parts {
-                        if planned(ui, part) {
-                            file = Some(part.task());
-                        }
-                    }
-                });
-        });
-    if let Some((title, intent)) = file {
-        file_task(studio, &title, &intent);
-    }
-}
-
 /// Files a feature task from a page and says so.
 pub fn file_task(studio: &mut Studio, title: &str, intent: &str) {
     match studio

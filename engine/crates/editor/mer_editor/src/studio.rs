@@ -537,8 +537,9 @@ impl Studio {
                     }
                     Page::Content => {
                         self.content.filter = text;
-                        self.content.kind = None;
+                        self.content.shelf = None;
                         self.content.folder = None;
+                        self.content.only_in_folder = false;
                     }
                     Page::Changes => self.changes.filter = text,
                     // Settings and Engine keep their filters to themselves for now, so those

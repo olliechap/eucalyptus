@@ -539,9 +539,13 @@ fn fleet_panel(ui: &mut Ui, studio: &mut Studio) {
         ui.spacing_mut().item_spacing.y = 0.0;
         let width = ui.available_width();
         // Columns: name, task (flex), last call, failures, cost, stop.
-        let (last_w, fail_w, cost_w, stop_w) = (190.0, 86.0, 64.0, 70.0);
-        let task_w = (width - name_width - last_w - fail_w - cost_w - stop_w).max(120.0);
-        let columns = [name_width, task_w, last_w, fail_w, cost_w, stop_w];
+        let fixed = [name_width, 190.0, 86.0, 64.0, 70.0];
+        // In a narrow window the fixed columns give way so the task keeps 120 px and the row
+        // stays inside the card.
+        let scale = ((width - 120.0) / fixed.iter().sum::<f32>()).min(1.0);
+        let [name_w, last_w, fail_w, cost_w, stop_w] = fixed.map(|w| w * scale);
+        let task_w = width - name_w - last_w - fail_w - cost_w - stop_w;
+        let columns = [name_w, task_w, last_w, fail_w, cost_w, stop_w];
         let (head, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
         let mut x = head.left();
         for (label, w) in ["Client", "Working on", "Last call", "Failed", "Cost", ""]
