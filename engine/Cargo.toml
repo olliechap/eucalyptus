@@ -110,3 +110,4 @@ egui-wgpu = "0.36"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
 tracy-client = { version = "0.19", default-features = false, features = ["enable", "ondemand", "only-localhost"] }
+cpal = { version = "0.18", default-features = false }
