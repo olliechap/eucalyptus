@@ -51,6 +51,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("mer_verify", 6),
     ("mer_editor", 6),
     ("mer_collab", 6),
+    ("mer_collab_vcs", 6),
     ("mer_editor_world", 6),
     ("mer_editor_graph", 6),
 ];
@@ -73,6 +74,9 @@ const PEERS: &[(&str, &str)] = &[
     ("mer_editor", "mer_agents"),
     ("mer_editor", "mer_engine_mcp"),
     ("mer_editor", "mer_knowledge"),
+    ("mer_collab_vcs", "mer_collab"),
+    ("mer_editor", "mer_collab"),
+    ("mer_editor", "mer_collab_vcs"),
 ];
 
 pub fn check_layers(root: &Path) -> Result<(), String> {

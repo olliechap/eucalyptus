@@ -61,8 +61,19 @@ milestone, area or chapter) with the riskiest work first: protected areas, work 
 named person, failing checks and relaxed gates. Approve a group of low-risk tasks at once, and
 look at the spot-check sample the page draws from work that went through without review.
 
-**Changes** (`Ctrl 4`) shows the same files grouped by the task that claims them, with images
-before and after side by side and a lock badge on files in a protected area.
+**Changes** (`Ctrl 4`) shows the same files grouped by the task that claims them, by changelist
+or by folder, with images before and after side by side and a lock badge on files in a protected
+area. Tick a file's box to stage it; right-click it to lock it or move it to a changelist. The
+commit box under the list commits the staged files or one changelist: Check runs the pre-submit
+checks, and Commit runs them again and commits when nothing blocks it. Pick a done task there and
+the button reads Land task, with the task's trailers under the message. Turn on Push to send the
+commit straight after. The header has the branch picker, Sync and Push; History shows past
+commits with their trailers and files.
+
+Binary files that match `collab.hard_lock_patterns` need a lock to commit, and the studio will not
+save over one someone else has locked. Locks are Git LFS locks when the remote offers them, and a
+record on this machine otherwise; the chip at the right of the toolbar says which. Sync, Push and
+LFS locks are the only things that use the network, and only when you press them.
 
 ## Roles
 
@@ -84,7 +95,7 @@ honest people from approving what is not theirs, and the history shows who did w
 | Home `Ctrl 1` | File a task, see what waits for you, and see recent agent activity. |
 | Tasks `Ctrl 2` | Work the board: filter by kind, game, milestone, area or chapter; review, approve, send back, add notes, cancel, reopen. |
 | Review `Ctrl 3` | Review everything waiting, grouped and riskiest first, and approve low-risk work in batches. |
-| Changes `Ctrl 4` | Read what changed since the last commit, grouped by task, file by file. |
+| Changes `Ctrl 4` | Review what changed, stage, lock, commit, sync and push, and read the history. |
 | Agents `Ctrl 5` | Set up and launch a harness, see every agent working and every tool call, and try any tool yourself. |
 | Engine `Ctrl 6` | See what each engine module has built, how mature it is, what is next, and file a task for it. |
 | World `Ctrl 7` | Look at a mesh at its real size from any angle, or side-on for a 2D game. Drag to orbit, scroll to zoom, double-click to reset. |

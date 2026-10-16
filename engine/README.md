@@ -86,7 +86,8 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_editor` | L6 | The studio: task board and review, World, Content, Changes, agent activity and the module map ([guide](../docs/studio.md)) |
 | `mer_editor_world` | L6 | Snapping, placement, an outliner, prefabs, the viewport camera and light |
 | `mer_editor_graph` | L6 | One node-graph document for materials, animation, and visual scripts |
-| `mer_collab` | L6 | Git status parsing, file locks, review notes |
+| `mer_collab` | L6 | The version-control provider API, changelists, lock policy and enforcement, pre-submit checks, provenance trailers for agent work |
+| `mer_collab_vcs` | L6 | The Git and Git LFS backend: status, diff, history, submit, branches, sync, push, LFS tracking and locks |
 
 Not started: world partition, terrain, procedural generation, vehicles,
 destruction, population, and networking.

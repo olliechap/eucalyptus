@@ -6,6 +6,12 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+mer_asset_db = { workspace = true }
+mer_asset_pipeline = { workspace = true }
+mer_io = { workspace = true }
+mer_reflect = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
