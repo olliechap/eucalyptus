@@ -30,6 +30,10 @@ pub enum MovementMode {
     Mantling,
     Climbing,
     Ladder,
+    /// Another system moves the pawn this tick, such as a game's own fall model or a lift the
+    /// pawn rides. Movement leaves the feet where they are and changes nothing else; the owner
+    /// writes the pawn's transform and sets the next mode when it hands the pawn back.
+    External,
 }
 
 impl MovementMode {
@@ -217,6 +221,7 @@ pub fn step_movement(
         MovementMode::Mantling => mantle_tick(s, m, feet),
         MovementMode::Climbing => climb_tick(s, m, feet, &intent, edges, rm),
         MovementMode::Ladder => ladder_tick(s, m, feet, &intent, edges, rm),
+        MovementMode::External => feet,
     };
     if m.mode == before {
         m.mode_time += s.dt;
@@ -754,7 +759,28 @@ fn ladder_tick(
         return air_move(s, m, feet, intent, rm);
     }
     let into = grip.out * -1.0;
-    let mut up_in = intent.move_axis.y;
+    // Stamina, when the game drains it on ladders: hang in place when it runs out, climb again
+    // after a rest. With both ladder drains at 0 the ladder is free.
+    let moving = intent.move_axis.length() > 1e-3;
+    if m.hanging {
+        m.stamina = (m.stamina + p.hang_regen * dt).min(p.stamina_max);
+        if m.stamina >= p.stamina_resume.min(p.stamina_max) && p.hang_regen > 0.0 {
+            m.hanging = false;
+        }
+    } else {
+        let drain = if moving {
+            p.ladder_drain_moving
+        } else {
+            p.ladder_drain_idle
+        };
+        if drain > 0.0 {
+            m.stamina = (m.stamina - drain * dt).max(0.0);
+            if m.stamina <= 0.0 {
+                m.hanging = true;
+            }
+        }
+    }
+    let mut up_in = if m.hanging { 0.0 } else { intent.move_axis.y };
     let exit_y = grip.top - f64::from(p.ladder_exit_margin);
     if up_in > 0.0 && feet.0.y >= exit_y - 1e-4 {
         if let Some(plan) = plan_ledge(s, feet, into, Ledge::Over) {
@@ -792,6 +818,7 @@ fn ladder_tick(
     if up_in < 0.0 && r.grounded.is_some() {
         m.mode = MovementMode::Walking;
         m.ladder = None;
+        m.hanging = false;
         m.grounded = true;
         m.velocity = Vec3::ZERO;
         return landed(&r, p.skin);

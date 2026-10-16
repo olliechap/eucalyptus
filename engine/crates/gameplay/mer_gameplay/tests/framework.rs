@@ -385,6 +385,28 @@ fn camera_sits_behind_the_shoulder_with_no_lag() {
 }
 
 #[test]
+fn camera_pivot_offset_moves_the_view() {
+    let (mut h, _) =
+        TraversalHarness::on_course(0, MovementParams::default(), |c| c.vault).unwrap();
+    let controller = h.controller;
+    h.world
+        .insert(
+            controller,
+            CameraRig {
+                pivot_offset: Vec3::new(0.0, 1.0, -0.5),
+                ..CameraRig::default()
+            },
+        )
+        .unwrap();
+    h.run(&Script::new().hold(5, MoveIntent::idle_at(0.0)));
+    let view = *h.world.get::<CameraView>(controller).unwrap();
+    let rel = view.position.relative_to(h.position());
+    assert!((rel.x - 0.55).abs() < 1e-4, "{rel:?}");
+    assert!((rel.y - 2.6).abs() < 1e-4, "{rel:?}");
+    assert!((rel.z - 2.7).abs() < 1e-4, "{rel:?}");
+}
+
+#[test]
 fn camera_is_pulled_in_front_of_walls() {
     let (mut h, _) = TraversalHarness::on_course(0, MovementParams::default(), |c| {
         harness::wp(8.5, 0.0, c.tall_wall.0.z)
