@@ -112,7 +112,7 @@ impl IkSolver for TwoBoneIk {
         let r0 = Quat::from_axis_angle(local_axis(ga.rotation, axis0), ac_ab_1 - ac_ab_0);
         let r1 = Quat::from_axis_angle(local_axis(gb.rotation, axis0), ba_bc_1 - ba_bc_0);
         let r2 = Quat::from_axis_angle(local_axis(ga.rotation, axis1), ac_at_0);
-        let ra = qnorm(qmul(pose.rotation[a as usize], qmul(r0, r2)));
+        let ra = qnorm(qmul(pose.rotation[a as usize], qmul(r2, r0)));
         let rb = qnorm(qmul(pose.rotation[b as usize], r1));
         if !(ra.x.is_finite() && ra.w.is_finite() && rb.x.is_finite() && rb.w.is_finite()) {
             return Err(AnimError::IkDiverged);
@@ -352,20 +352,27 @@ impl FootIk {
             let target = Vec3::new(anim.x, anim.y + report_offsets[i], anim.z);
             report.targets[i] = target;
             let foot_rotation = ankle_before.rotation;
-            TwoBoneIk.solve(
-                pose,
-                &IkGoal {
-                    chain: [leg.hip, leg.knee, leg.ankle],
-                    target,
-                    pole: s.knee_forward,
-                    weight: 1.0,
-                },
-                &ctx,
-            )?;
+            let moved = (target - ankle_before.translation).length() > 1e-6;
+            if moved {
+                TwoBoneIk.solve(
+                    pose,
+                    &IkGoal {
+                        chain: [leg.hip, leg.knee, leg.ankle],
+                        target,
+                        pole: s.knee_forward,
+                        weight: 1.0,
+                    },
+                    &ctx,
+                )?;
+            }
             // Keep the foot's model-space rotation, tilted toward the ground normal.
             let mut want_rot = foot_rotation;
+            let mut tilted = false;
             if let Some(hit) = ground[i] {
-                if s.max_tilt > 0.0 && w > 0.0 && vfinite(hit.normal) && hit.normal.y > 0.1 {
+                let flat = hit.normal.y > 1.0 - 1e-6;
+                if s.max_tilt > 0.0 && w > 0.0 && vfinite(hit.normal) && hit.normal.y > 0.1 && !flat
+                {
+                    tilted = true;
                     let tilt = qfrom_to(Vec3::UP, hit.normal);
                     let limited = crate::math::slerp(Quat::IDENTITY, tilt, w);
                     let angle = 2.0 * limited.w.clamp(-1.0, 1.0).acos();
@@ -377,10 +384,12 @@ impl FootIk {
                     want_rot = qnorm(qmul(limited, foot_rotation));
                 }
             }
-            let knee = global(pose, skeleton, leg.knee);
-            let ankle = leg.ankle as usize;
-            pose.rotation[ankle] = qnorm(qmul(knee.rotation.inverse(), want_rot));
-            pose.flags[ankle] = BoneFlag::Ik;
+            if moved || tilted {
+                let knee = global(pose, skeleton, leg.knee);
+                let ankle = leg.ankle as usize;
+                pose.rotation[ankle] = qnorm(qmul(knee.rotation.inverse(), want_rot));
+                pose.flags[ankle] = BoneFlag::Ik;
+            }
         }
         Ok(report)
     }

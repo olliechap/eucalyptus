@@ -360,17 +360,21 @@ impl AnimGraphInstance {
         }
     }
 
-    /// Moves a clip node's cursor by `advance_s` seconds of clip time, gathering its notifies
-    /// and root motion.
-    fn step_clip(
+    /// Moves a clip cursor from normalised `phase` by `advance_s` seconds of clip time,
+    /// gathering its notifies and root motion. Returns the new phase. `started` is false on
+    /// the first tick, so a marker at 0 fires.
+    #[allow(clippy::too_many_arguments)]
+    fn clip_motion(
         &mut self,
         graph: &BoundGraph,
         node: u16,
+        phase: f32,
+        started: bool,
         advance_s: f32,
         weight: f32,
         emit: bool,
         notifies: &mut Vec<AnimNotify>,
-    ) {
+    ) -> f32 {
         let BNode::Clip {
             clip,
             looping,
@@ -379,14 +383,12 @@ impl AnimGraphInstance {
             ..
         } = &graph.nodes[node as usize]
         else {
-            return;
+            return phase;
         };
         let clip = &graph.clips[*clip as usize];
         let dur = clip.duration_s;
-        let rt = self.nodes[node as usize];
-        let from = rt.phase * dur;
-        // A marker at 0 fires on the first tick after the node starts.
-        let from_notify = if rt.started { from } else { -1e-6 };
+        let from = phase * dur;
+        let from_notify = if started { from } else { -1e-6 };
         let advance = advance_s.max(0.0);
         if emit {
             clip.notifies_crossed(from_notify, advance, *looping, notifies);
@@ -396,24 +398,15 @@ impl AnimGraphInstance {
             let d = clip.root_delta_span(&graph.skeleton, from, advance, *looping);
             self.root_motion.add_scaled(&d, weight);
         }
-        let phase = if dur <= 0.0 {
-            if *looping {
-                0.0
-            } else {
-                1.0
-            }
+        if dur <= 0.0 {
+            return if *looping { 0.0 } else { 1.0 };
+        }
+        let t = from + advance;
+        if *looping {
+            (t % dur) / dur
         } else {
-            let t = from + advance;
-            if *looping {
-                (t % dur) / dur
-            } else {
-                (t / dur).min(1.0)
-            }
-        };
-        let rt = &mut self.nodes[node as usize];
-        rt.phase = phase;
-        rt.started = true;
-        rt.stamp = self.tick;
+            (t / dur).min(1.0)
+        }
     }
 
     fn advance(
@@ -434,7 +427,19 @@ impl AnimGraphInstance {
                 if let Some((p, authored)) = sync {
                     rate *= (self.float(*p).abs() / authored).clamp(0.0, MAX_SYNC_RATE);
                 }
-                self.step_clip(graph, node, dt * rate, weight, emit, notifies);
+                let rt = self.nodes[node as usize];
+                let phase = self.clip_motion(
+                    graph,
+                    node,
+                    rt.phase,
+                    rt.started,
+                    dt * rate,
+                    weight,
+                    emit,
+                    notifies,
+                );
+                self.nodes[node as usize].phase = phase;
+                self.mark(node);
             }
             b @ (BNode::Blend1D { .. } | BNode::Blend2D { .. }) => {
                 let mut w = [0.0; MAX_BLEND_POINTS];
@@ -479,15 +484,15 @@ impl AnimGraphInstance {
                     0.0
                 };
                 let (_, looping) = Self::clip_info(graph, members[leader]);
+                // Members are sampled at the space's phase; their own cursors are not used.
                 for i in 0..n {
                     let m = members[i];
                     let (dur, _) = Self::clip_info(graph, m);
-                    // Members follow the space's phase.
-                    self.nodes[m as usize].phase = rt.phase;
-                    self.nodes[m as usize].started = rt.started;
-                    self.step_clip(
+                    self.clip_motion(
                         graph,
                         m,
+                        rt.phase,
+                        rt.started,
                         dphase * dur,
                         weight * w[i],
                         emit && i == leader,
@@ -671,6 +676,30 @@ impl AnimGraphInstance {
         }
     }
 
+    /// Samples clip node `node` at normalised `phase`, holding its root when it gives root
+    /// motion.
+    fn eval_clip(
+        &self,
+        graph: &BoundGraph,
+        node: u16,
+        phase: f32,
+        out: &mut Pose,
+    ) -> Result<(), AnimError> {
+        let BNode::Clip {
+            clip, root_motion, ..
+        } = &graph.nodes[node as usize]
+        else {
+            return Ok(());
+        };
+        let clip = &graph.clips[*clip as usize];
+        let t = phase * clip.duration_s;
+        clip.sample(&graph.skeleton, t, out)?;
+        if *root_motion && self.root_motion_enabled {
+            clip.strip_root(&graph.skeleton, t, out);
+        }
+        Ok(())
+    }
+
     fn eval(
         &self,
         graph: &BoundGraph,
@@ -679,19 +708,12 @@ impl AnimGraphInstance {
         scratch: &mut [Pose],
         last: &mut [Pose],
     ) -> Result<(), AnimError> {
-        let skeleton = &graph.skeleton;
         match &graph.nodes[node as usize] {
-            BNode::Clip {
-                clip, root_motion, ..
-            } => {
-                let clip = &graph.clips[*clip as usize];
-                let t = self.nodes[node as usize].phase * clip.duration_s;
-                clip.sample(skeleton, t, out)?;
-                if *root_motion && self.root_motion_enabled {
-                    clip.strip_root(skeleton, t, out);
-                }
+            BNode::Clip { .. } => {
+                self.eval_clip(graph, node, self.nodes[node as usize].phase, out)?;
             }
             b @ (BNode::Blend1D { .. } | BNode::Blend2D { .. }) => {
+                let phase = self.nodes[node as usize].phase;
                 let mut w = [0.0; MAX_BLEND_POINTS];
                 let (n, _) = self.blend_weights(b, &mut w);
                 let member = |i: usize| match b {
@@ -699,20 +721,18 @@ impl AnimGraphInstance {
                     BNode::Blend2D { points, .. } => points[i].1,
                     _ => 0,
                 };
-                let Some((temp, rest)) = scratch.split_first_mut() else {
-                    return Err(AnimError::Graph("no scratch pose".into()));
-                };
+                let (temp, _) = split(scratch)?;
                 let mut first = true;
                 for i in 0..n {
                     if w[i] <= 0.0 {
                         continue;
                     }
                     if first {
-                        self.eval(graph, member(i), out, rest, last)?;
+                        self.eval_clip(graph, member(i), phase, out)?;
                         out.begin_sum(w[i]);
                         first = false;
                     } else {
-                        self.eval(graph, member(i), temp, rest, last)?;
+                        self.eval_clip(graph, member(i), phase, temp)?;
                         out.add_to_sum(temp, w[i]);
                     }
                 }
