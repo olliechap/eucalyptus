@@ -3,6 +3,7 @@
 //! and the menus and HUD. `--shots DIR` lets the bot play every round and saves screenshots of
 //! each round's key moments.
 
+pub mod anim;
 pub mod controls;
 pub mod effects;
 pub mod figure;
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use mer_char_render::CharacterFeature;
 use mer_gameplay::{DirSaveStorage, MemorySaveStorage, SaveStorage};
 use mer_lighting::{GiMethod, LightingDebug, LightingFeature, LightingHandle};
 use mer_materials::{
@@ -304,6 +306,12 @@ impl Game {
             },
         )
         .map_err(|e| e.to_string())?;
+        // Skinned characters draw into the G-buffer after the deferred feature clears it.
+        let character_feature = CharacterFeature::new();
+        let characters = character_feature.characters();
+        renderer
+            .add_feature(Box::new(character_feature))
+            .map_err(|e| e.to_string())?;
         let mut materials = MaterialRuntime::new(&device, MaterialSettings::default())
             .map_err(|e| e.to_string())?;
         materials
@@ -343,7 +351,7 @@ impl Game {
             // A first run has no profile yet.
             let _ = e;
         }
-        let view = WorldView::new(&mut renderer, runtime, &session, &content)?;
+        let view = WorldView::new(&mut renderer, runtime, Some(characters), &session, &content)?;
         let water_y = session
             .scene
             .marker("pool.centre")
@@ -670,8 +678,10 @@ impl Game {
     }
 
     fn shot(&mut self, run: &mut ShotRun, name: &str) -> Result<(), String> {
-        // Frames first, so the temporal passes (AO, GI, TAA) and materials settle.
+        // Frames first, so the temporal passes (AO, GI, TAA) and materials settle. Effects run
+        // on game time, so particles age between shots as they would in play.
         self.view.wait_for_materials();
+        self.time = self.time.max(self.session.tick as f32 * self.session.dt);
         for _ in 0..SHOT_WARM_FRAMES {
             self.time += self.session.dt;
             self.draw(&UiFrameInput::default(), self.session.dt, None)?;
