@@ -10,19 +10,29 @@
 
 pub mod anim;
 mod codec;
+pub mod cook;
+pub mod ddc;
 mod fbx_import;
 mod gltf_import;
+pub mod hot_reload;
 pub mod ir;
 mod mesh;
 mod raster;
+mod settings;
 mod texture;
 
 pub use anim::{compress_clip, AnimSettings, CompressedClip, ANIM_PROCESSOR_VERSION};
 pub use codec::{f16_to_f32, f32_to_f16};
+pub use cook::{
+    decode_audio, encode_audio, importer_for, texture_preview, texture_usage, Artifact, CookMode,
+    CookReport, CookTarget, Cooker, SourceCook, COOKED_DIR,
+};
+pub use ddc::{CacheKey, DdcStats, DerivedDataCache, DDC_DIR};
 pub use fbx_import::{
     import_fbx, run_fbx_worker, FbxWorker, FBX_IMPORTER_VERSION, MAX_FBX_BYTES, WORKER_PROGRAM,
 };
 pub use gltf_import::{encode_base64, import_gltf_scene, make_glb, GLTF_IMPORTER_VERSION};
+pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload};
 pub use ir::{
     AnimationIr, MaterialIr, MeshIr, Pixels, SceneIr, SkeletonIr, TextureIr, TextureUsage,
 };
@@ -34,6 +44,7 @@ pub use raster::{
     decode_exr, decode_png_texture, encode_exr, is_exr, linear_to_srgb8, srgb_decode, srgb_encode,
     MAX_IMAGE_PIXELS,
 };
+pub use settings::PipelineSettings;
 pub use texture::{
     bc4_decode_block, bc4_encode_block, bc7_decode_block, bc7_encode_block, cook_texture, psnr,
     Compression, CookedTexture, TextureFormat, TEXTURE_PROCESSOR_VERSION,
@@ -861,6 +872,9 @@ impl DerivedCache {
         self.entries.get(&hash).map(Vec::as_slice)
     }
 }
+
+#[cfg(test)]
+mod cook_tests;
 
 #[cfg(test)]
 mod tests {

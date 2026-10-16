@@ -1,0 +1,432 @@
+//! Cook, cache, hot reload and release tests over a scratch project.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use mer_asset_db::{
+    types, AssetDb, AssetId, ContentHash, DbSettings, Origin, ProvenanceEntry, UserId,
+};
+use mer_io::package::VerifyMode;
+use mer_io::{PackageMount, Vfs};
+
+use crate::cook::{decode_audio, CookMode, CookTarget, Cooker};
+use crate::hot_reload::{ChangeKind, HotReload};
+use crate::texture::CookedTexture;
+use crate::{
+    decode_cooked_mesh, encode_png, AssetError, CompressedClip, PipelineSettings, TextureFormat,
+};
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("mer-cook-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("content")).unwrap();
+        Self(dir)
+    }
+    fn content(&self) -> PathBuf {
+        self.0.join("content")
+    }
+    fn write(&self, path: &str, bytes: &[u8]) {
+        let full = self.content().join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, bytes).unwrap();
+    }
+    fn cooker(&self) -> Cooker {
+        let settings = PipelineSettings {
+            local_parallelism: 2,
+            hot_reload_debounce_ms: 0,
+            ddc_local_max_gb: 1,
+        };
+        Cooker::with_settings(&self.0, &self.content(), settings).unwrap()
+    }
+    fn db(&self) -> AssetDb {
+        AssetDb::open(&self.content(), DbSettings::default()).unwrap()
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn wav(sample: i16) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend(b"RIFF");
+    b.extend(38u32.to_le_bytes());
+    b.extend(b"WAVE");
+    b.extend(b"fmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(48000u32.to_le_bytes());
+    b.extend(96000u32.to_le_bytes());
+    b.extend(2u16.to_le_bytes());
+    b.extend(16u16.to_le_bytes());
+    b.extend(b"data");
+    b.extend(4u32.to_le_bytes());
+    b.extend(sample.to_le_bytes());
+    b.extend((-sample).to_le_bytes());
+    b
+}
+
+/// A triangle glTF whose positions live in `tri.bin`.
+fn tri_gltf() -> &'static str {
+    r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"tri.bin","byteLength":36}],
+"bufferViews":[{"buffer":0,"byteLength":36}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+"meshes":[{"name":"tri","primitives":[{"attributes":{"POSITION":0}}]}],
+"nodes":[{"name":"tri","mesh":0}]}"#
+}
+
+fn tri_bin(scale: f32) -> Vec<u8> {
+    [0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, scale, 0.0]
+        .iter()
+        .flat_map(|v: &f32| v.to_le_bytes())
+        .collect()
+}
+
+fn fill(project: &Project) {
+    project.write("chars/rig.glb", &crate::gltf_import::tests::skinned_glb());
+    project.write("props/tri.gltf", tri_gltf().as_bytes());
+    project.write("props/tri.bin", &tri_bin(1.0));
+    let png = encode_png(4, 4, &[200u8; 64]).unwrap();
+    project.write("textures/wall.png", &png);
+    project.write("textures/wall_n.png", &png);
+    project.write("sounds/blip.wav", &wav(1000));
+    project.write("data/tuning.ron", b"(speed: 3)");
+}
+
+fn artifact<'a>(report: &'a crate::CookReport, path: &str) -> &'a crate::Artifact {
+    let source = report.sources.iter().find(|s| s.path == path).unwrap();
+    source.artifacts.iter().find(|a| a.id == source.id).unwrap()
+}
+
+#[test]
+fn development_cooks_every_type_and_the_second_cook_hits_the_cache() {
+    let project = Project::new("dev");
+    fill(&project);
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let report = cooker
+        .cook(&mut db, &CookTarget::editor(), CookMode::Development, None)
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    assert_eq!(report.sources.len(), 6);
+    assert_eq!(report.ddc.hits, 0);
+
+    // The skinned scene gives sub-assets of every kind.
+    let rig = report
+        .sources
+        .iter()
+        .find(|s| s.path == "chars/rig.glb")
+        .unwrap();
+    let kinds: Vec<&str> = rig.artifacts.iter().map(|a| a.type_id.as_str()).collect();
+    for kind in [
+        types::TEXTURE,
+        types::MATERIAL,
+        types::MESH,
+        types::SKELETON,
+        types::ANIMATION,
+        types::SCENE,
+    ] {
+        assert!(kinds.contains(&kind), "{kind} in {kinds:?}");
+    }
+    let mesh = rig
+        .artifacts
+        .iter()
+        .find(|a| a.type_id == types::MESH)
+        .unwrap();
+    assert_eq!(mesh.sub_path.as_deref(), Some("mesh/body"));
+    assert_eq!(db.get(mesh.id).unwrap().parent, Some(rig.id));
+    assert_eq!(decode_cooked_mesh(&mesh.bytes).unwrap().triangle_count(), 1);
+    let clip = rig
+        .artifacts
+        .iter()
+        .find(|a| a.type_id == types::ANIMATION)
+        .unwrap();
+    assert_eq!(CompressedClip::decode(&clip.bytes).unwrap().tracks.len(), 2);
+
+    // Editor textures are uncompressed; the normal map is linear.
+    let wall = CookedTexture::decode(&artifact(&report, "textures/wall.png").bytes).unwrap();
+    assert_eq!(wall.format, TextureFormat::Rgba8Srgb);
+    let normal = CookedTexture::decode(&artifact(&report, "textures/wall_n.png").bytes).unwrap();
+    assert_eq!(normal.format, TextureFormat::Rgba8);
+    let audio = decode_audio(&artifact(&report, "sounds/blip.wav").bytes).unwrap();
+    assert_eq!(audio.samples.len(), 2);
+
+    // The glTF's buffer is a build dependency of the scene.
+    let tri = db.by_path("props/tri.gltf").unwrap();
+    let bin = db.by_path("props/tri.bin").unwrap();
+    assert_eq!(db.get(bin).unwrap().type_id, types::FILE);
+    assert!(db
+        .graph()
+        .dependents(bin, mer_asset_db::EdgeMask::ALL)
+        .contains(&tri));
+
+    // A second cook, even with a fresh database, comes from the cache.
+    let mut again = project.db();
+    let second = cooker
+        .cook(
+            &mut again,
+            &CookTarget::editor(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    assert_eq!(second.ddc.misses, 0, "{:?}", second.ddc);
+    assert!(second.ddc.hits > 0);
+    assert!(second.artifacts().all(|a| a.cache_hit));
+    let first: Vec<_> = report.artifacts().map(|a| (a.id, a.hash)).collect();
+    let next: Vec<_> = second.artifacts().map(|a| (a.id, a.hash)).collect();
+    assert_eq!(first, next, "same ids and bytes");
+
+    // Another target misses, and compresses its textures.
+    let client = cooker
+        .cook(
+            &mut again,
+            &CookTarget::pc_client(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    assert!(client.ddc.misses > 0);
+    let wall = CookedTexture::decode(&artifact(&client, "textures/wall.png").bytes).unwrap();
+    assert_eq!(wall.format, TextureFormat::Bc7Srgb);
+    let normal = CookedTexture::decode(&artifact(&client, "textures/wall_n.png").bytes).unwrap();
+    assert_eq!(normal.format, TextureFormat::Bc5);
+}
+
+#[test]
+fn hot_reload_recooks_each_type_and_dependents() {
+    let project = Project::new("hot");
+    fill(&project);
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let target = CookTarget::editor();
+    cooker
+        .cook(&mut db, &target, CookMode::Development, None)
+        .unwrap();
+    let vfs = Vfs::new();
+    let mut hot = HotReload::new(&cooker, target.clone());
+    assert!(hot
+        .poll(&cooker, &mut db, Some(&vfs), Instant::now())
+        .unwrap()
+        .is_empty());
+
+    let png = encode_png(2, 2, &[10u8; 16]).unwrap();
+    let edits: Vec<(&str, Vec<u8>)> = vec![
+        ("textures/wall.png", png),
+        ("sounds/blip.wav", wav(-2000)),
+        ("data/tuning.ron", b"(speed: 4)".to_vec()),
+    ];
+    for (path, bytes) in &edits {
+        let id = db.by_path(path).unwrap();
+        let before = db.get(id).unwrap().cooked[0].hash;
+        project.write(path, bytes);
+        let changes = hot
+            .poll(&cooker, &mut db, Some(&vfs), Instant::now())
+            .unwrap();
+        assert_eq!(changes.len(), 1, "{path}: {changes:?}");
+        let change = &changes[0];
+        assert_eq!(change.kind, ChangeKind::Modified);
+        assert_eq!(change.asset, Some(id));
+        assert_eq!(change.recooked, [id], "{path}");
+        assert!(change.errors.is_empty(), "{:?}", change.errors);
+        assert_ne!(
+            db.get(id).unwrap().cooked[0].hash,
+            before,
+            "{path} re-cooked"
+        );
+    }
+
+    // A scene re-imports when its bytes change.
+    let rig = db.by_path("chars/rig.glb").unwrap();
+    let mesh = db
+        .children(rig)
+        .into_iter()
+        .find(|c| db.get(*c).unwrap().type_id == types::MESH)
+        .unwrap();
+    let before = db.get(mesh).unwrap().cooked[0].hash;
+    let mut doc = crate::gltf_import::tests::skinned_glb();
+    let at = doc
+        .windows(12)
+        .position(|w| w == [0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0].as_slice())
+        .unwrap();
+    doc[at + 2..at + 4].copy_from_slice(&[0, 64]); // x of the second position: 1.0 -> 2.0
+    project.write("chars/rig.glb", &doc);
+    let changes = hot
+        .poll(&cooker, &mut db, Some(&vfs), Instant::now())
+        .unwrap();
+    assert_eq!(changes[0].recooked, [rig]);
+    assert!(changes[0].artifacts.contains(&mesh));
+    assert_ne!(db.get(mesh).unwrap().cooked[0].hash, before);
+
+    // Editing a glTF's buffer re-cooks the glTF that reads it.
+    let tri = db.by_path("props/tri.gltf").unwrap();
+    let bin = db.by_path("props/tri.bin").unwrap();
+    let tri_mesh = AssetId::derive(tri, "mesh/tri");
+    let mesh_before = db.get(tri_mesh).unwrap().cooked[0].hash;
+    project.write("props/tri.bin", &tri_bin(2.0));
+    let changes = hot
+        .poll(&cooker, &mut db, Some(&vfs), Instant::now())
+        .unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].asset, Some(bin));
+    assert!(changes[0].dependents.contains(&tri));
+    assert_eq!(changes[0].recooked, [tri]);
+    assert_ne!(db.get(tri_mesh).unwrap().cooked[0].hash, mesh_before);
+}
+
+#[test]
+fn the_watcher_waits_for_the_debounce() {
+    let project = Project::new("debounce");
+    project.write("data/a.ron", b"(a: 1)");
+    let mut watch =
+        crate::hot_reload::ContentWatch::new(&project.content(), Duration::from_millis(100));
+    let t0 = Instant::now();
+    project.write("data/a.ron", b"(a: 22)");
+    assert!(watch.poll(t0).is_empty(), "too soon");
+    assert!(watch.poll(t0 + Duration::from_millis(50)).is_empty());
+    let ready = watch.poll(t0 + Duration::from_millis(150));
+    assert_eq!(ready, [("data/a.ron".to_string(), ChangeKind::Modified)]);
+    project.write("data/b.ron", b"(b: 1)");
+    std::fs::remove_file(project.content().join("data/a.ron")).unwrap();
+    let later = t0 + Duration::from_secs(1);
+    assert!(watch.poll(later).is_empty());
+    let ready = watch.poll(later + Duration::from_millis(100));
+    assert_eq!(
+        ready,
+        [
+            ("data/a.ron".to_string(), ChangeKind::Removed),
+            ("data/b.ron".to_string(), ChangeKind::Added)
+        ]
+    );
+}
+
+fn license_everything(db: &mut AssetDb, content: &Path) {
+    let ids: Vec<(AssetId, String)> = db
+        .records()
+        .filter(|r| r.parent.is_none() && r.provenance.is_empty())
+        .filter_map(|r| r.source_path.clone().map(|p| (r.id, p)))
+        .collect();
+    let mut txn = db.write();
+    for (id, path) in ids {
+        let bytes = std::fs::read(content.join(path)).unwrap();
+        txn.append_provenance(
+            id,
+            ProvenanceEntry::new(
+                ContentHash::of(&bytes),
+                Origin::Human {
+                    user: UserId::new("u:alice"),
+                    tool: Some("blender".into()),
+                },
+                "CC0-1.0",
+            ),
+        );
+    }
+    txn.commit().unwrap();
+}
+
+/// The exit criterion: import, edit, hot reload, cook, ship; release refuses an unapproved
+/// generated asset until a person approves it.
+#[test]
+fn content_round_trips_to_a_shipped_package() {
+    let project = Project::new("ship");
+    fill(&project);
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let target = CookTarget::pc_client();
+
+    // Import and a development cook.
+    cooker
+        .cook(&mut db, &target, CookMode::Development, None)
+        .unwrap();
+    license_everything(&mut db, &project.content());
+
+    // An agent-made prop arrives with generated provenance.
+    let prop = tri_gltf().replace("tri.bin", "hook.bin");
+    project.write("props/hook.gltf", prop.as_bytes());
+    project.write("props/hook.bin", &tri_bin(3.0));
+    cooker.register_sources(&mut db).unwrap();
+    let hook = db.by_path("props/hook.gltf").unwrap();
+    let mut txn = db.write();
+    txn.append_provenance(
+        hook,
+        ProvenanceEntry::new(
+            ContentHash::of(prop.as_bytes()),
+            Origin::Generated {
+                model: "model".into(),
+                model_version: "1".into(),
+                prompt_hash: ContentHash::of(b"a hook"),
+                backend: "claude-code".into(),
+                task: Some("T-40".into()),
+                run: None,
+            },
+            "LicenseRef-Studio-Internal",
+        ),
+    );
+    txn.commit().unwrap();
+
+    // Edit and hot reload.
+    let mut hot = HotReload::new(&cooker, target.clone());
+    project.write("data/tuning.ron", b"(speed: 9)");
+    let changes = hot.poll(&cooker, &mut db, None, Instant::now()).unwrap();
+    assert_eq!(changes.len(), 1);
+    license_everything(&mut db, &project.content());
+    let tuning = db.by_path("data/tuning.ron").unwrap();
+    let mut txn = db.write();
+    txn.append_provenance(
+        tuning,
+        ProvenanceEntry::new(
+            ContentHash::of(b"(speed: 9)"),
+            Origin::Human {
+                user: UserId::new("u:alice"),
+                tool: None,
+            },
+            "CC0-1.0",
+        ),
+    );
+    txn.commit().unwrap();
+
+    // Release refuses the unapproved generated prop.
+    let out = project.0.join("ship");
+    let err = cooker
+        .cook(&mut db, &target, CookMode::Release, Some(&out))
+        .unwrap_err();
+    let AssetError::Blocked(lines) = &err else {
+        panic!("{err}")
+    };
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("props/hook.gltf") && l.contains("T-40")),
+        "{lines:?}"
+    );
+    assert!(!out.join("pc-client/content.mpak").exists());
+
+    // A person approves it on the board; the release cook ships.
+    let mut txn = db.write();
+    txn.approve(hook, ContentHash::of(prop.as_bytes()), UserId::new("u:bob"));
+    txn.commit().unwrap();
+    let report = cooker
+        .cook(&mut db, &target, CookMode::Release, Some(&out))
+        .unwrap();
+    let package = report.package.clone().unwrap();
+    assert!(report.manifest.as_ref().unwrap().is_file());
+
+    // Mount the package and read the edited data back.
+    let vfs = Vfs::new();
+    vfs.mount(
+        Box::new(PackageMount::open(&package, VerifyMode::Always).unwrap()),
+        mer_io::priority::BASE,
+    );
+    assert_eq!(vfs.read("data/tuning.ron").unwrap(), b"(speed: 9)");
+    for artifact in report.artifacts() {
+        assert_eq!(vfs.read_asset(artifact.id, 0).unwrap(), artifact.bytes);
+    }
+    let manifest = std::fs::read_to_string(report.manifest.unwrap()).unwrap();
+    assert!(manifest.contains("props/hook.gltf"));
+}
