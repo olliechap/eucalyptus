@@ -1,0 +1,65 @@
+name: playtest
+
+# Downloadable Sky Pool Drop builds for Windows, macOS and Linux. Each is a sideload archive from
+# mer-package, signed with a throwaway development key made on the runner, so it is a playtest
+# build and not a release: no store, no platform code signing, no notarisation.
+# It runs when the game or this workflow changes, and on demand from the Actions tab
+# ("Run workflow"), because macOS and Windows runner minutes cost more on a private repository.
+on:
+  push:
+    branches: [main]
+    paths:
+      - engine/games/sky-pool-drop/**
+      - .github/workflows/playtest.yml
+  pull_request:
+    paths:
+      - engine/games/sky-pool-drop/**
+      - .github/workflows/playtest.yml
+  workflow_dispatch:
+
+concurrency:
+  group: playtest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+          - os: macos-latest
+            platform: macos
+          - os: ubuntu-latest
+            platform: linux
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: engine
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # libudev and ALSA headers build the gamepad and audio device backends.
+      - name: system packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev
+      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+          key: playtest
+      - name: development key
+        run: cargo run --release -p mer_package --bin mer-package -- keygen --out "$RUNNER_TEMP/dev.key"
+      - name: package
+        run: >
+          cargo run --release -p mer_package --bin mer-package --
+          package --game sky_pool_drop --bin sky-pool-drop --product sky-pool-drop
+          --content games/sky-pool-drop/content
+          --out "$RUNNER_TEMP/dist" --key "$RUNNER_TEMP/dev.key"
+      # The archive keeps the executable bits that the artifact upload would drop from a folder.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sky-pool-drop-${{ matrix.platform }}
+          path: ${{ runner.temp }}/dist/*.zip
+          if-no-files-found: error

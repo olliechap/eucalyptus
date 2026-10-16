@@ -1,0 +1,38 @@
+// The landing call. Every water landing gets the crowd's cheer. On the night run a ten gets the
+// crowd's "TEN!" call, and the first night landing of a session gets Lachie's line 1.5 s later.
+(
+    graph_version: 1,
+    api_version: (major: 1, minor: 0),
+    nodes: [
+        (id: 1, kind: "event.custom", params: {"name": "landed"}),
+        (id: 2, kind: "flow.sequence", params: {"outputs": 3}),
+        (id: 3, kind: "host.call", params: {"item": "spd.crowd.cheer"}),
+        (id: 4, kind: "host.get", params: {"item": "spd.round.is_night"}),
+        (id: 5, kind: "host.get", params: {"item": "spd.landing.score"}),
+        (id: 6, kind: "host.get", params: {"item": "spd.landing.ten_at"}),
+        (id: 7, kind: "cmp.ge"),
+        (id: 8, kind: "bool.and"),
+        (id: 9, kind: "flow.branch"),
+        (id: 10, kind: "host.call", params: {"item": "spd.call_ten"}),
+        (id: 11, kind: "flow.branch"),
+        (id: 12, kind: "flow.do_once", params: {"start_closed": false}),
+        (id: 13, kind: "flow.delay", pin_defaults: {"ticks": 90}),
+        (id: 14, kind: "host.call", params: {"item": "spd.lachie.line"}),
+    ],
+    links: [
+        (from: (node: 1, pin: "then"), to: (node: 2, pin: "in")),
+        (from: (node: 2, pin: "then_0"), to: (node: 3, pin: "in")),
+        (from: (node: 5, pin: "value"), to: (node: 7, pin: "a")),
+        (from: (node: 6, pin: "value"), to: (node: 7, pin: "b")),
+        (from: (node: 4, pin: "value"), to: (node: 8, pin: "a")),
+        (from: (node: 7, pin: "result"), to: (node: 8, pin: "b")),
+        (from: (node: 2, pin: "then_1"), to: (node: 9, pin: "in")),
+        (from: (node: 8, pin: "result"), to: (node: 9, pin: "condition")),
+        (from: (node: 9, pin: "true"), to: (node: 10, pin: "in")),
+        (from: (node: 2, pin: "then_2"), to: (node: 11, pin: "in")),
+        (from: (node: 4, pin: "value"), to: (node: 11, pin: "condition")),
+        (from: (node: 11, pin: "true"), to: (node: 12, pin: "in")),
+        (from: (node: 12, pin: "completed"), to: (node: 13, pin: "in")),
+        (from: (node: 13, pin: "completed"), to: (node: 14, pin: "in")),
+    ],
+)

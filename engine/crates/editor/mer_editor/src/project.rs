@@ -794,7 +794,7 @@ mod tests {
     #[test]
     fn opens_this_repository() {
         let mut project = Project::open(&repo());
-        assert_eq!(project.games, ["two-up"]);
+        assert_eq!(project.games, ["sky-pool-drop", "two-up"]);
         assert!(project.modules.len() >= 50);
         assert!(project.tools.iter().any(|tool| tool.name == "tasks_create"));
         assert!(project.harnesses[0].configured, "the repo ships .mcp.json");

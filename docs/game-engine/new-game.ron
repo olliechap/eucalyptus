@@ -8,7 +8,7 @@
 // names the question in the step list and the summary.
 //   kind: Name      the game's name; the folder and crate are made from it
 //   kind: One       pick one option
-//   kind: Many(min) pick at least `min` options
+//   kind: Many(min) pick at least `min` options; Many(min: 0) is optional
 //   kind: Text      free text, optional
 // Each option says in one line what choosing it does (`says`). An option with a `phase` above
 // `engine_phase` is shown greyed out with that phase and cannot be picked yet. An option with
@@ -214,6 +214,33 @@
                     says: "A streamed city with traffic, crowds and generated blocks.",
                     phase: 5,
                     modules: ["world-partition", "terrain-foliage", "time-weather", "procedural-generation", "population", "navigation", "behavior", "vehicles"],
+                ),
+            ],
+        ),
+        (
+            id: "systems",
+            label: "Systems",
+            kind: Many(min: 0),
+            title: "Does it need any of these?",
+            help: "Optional. Each one adds its engine modules to the game. Leave them all unticked if it needs none; you can add a module later.",
+            options: [
+                (
+                    id: "wind",
+                    name: "Wind and weather",
+                    says: "Wind that rises with height and gusts, for movement, sound and the camera to read.",
+                    modules: ["time-weather"],
+                ),
+                (
+                    id: "crowds",
+                    name: "People who walk around and react",
+                    says: "A navmesh baked from the level and a crowd that reacts to what the player does.",
+                    modules: ["navigation", "behavior"],
+                ),
+                (
+                    id: "cutscenes",
+                    name: "Camera moves and cutscenes",
+                    says: "Authored camera shots and sequences that play during the game.",
+                    modules: ["narrative-cinematics"],
                 ),
             ],
         ),

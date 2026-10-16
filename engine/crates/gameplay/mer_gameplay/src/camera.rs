@@ -99,6 +99,10 @@ pub struct CameraRig {
     pub yaw: f32,
     pub pitch: f32,
     pub started: bool,
+    /// World-space offset added to the pivot, in metres, such as a lead toward where the
+    /// target is heading or a little sway. The game sets it; the rig keeps it until changed.
+    #[serde(default, with = "serde_math::vec3")]
+    pub pivot_offset: Vec3,
 }
 
 impl Default for CameraRig {
@@ -110,6 +114,7 @@ impl Default for CameraRig {
             yaw: 0.0,
             pitch: 0.0,
             started: false,
+            pivot_offset: Vec3::ZERO,
         }
     }
 }
@@ -180,10 +185,15 @@ impl CameraRig {
             Quat::from_axis_angle(Vec3::X, self.pitch),
         );
         let drop = if crouched { p.crouch_drop } else { 0.0 };
+        let offset = if self.pivot_offset.length().is_finite() {
+            self.pivot_offset
+        } else {
+            Vec3::ZERO
+        };
         let position = match self.mode {
             CameraMode::FirstPerson => feet.offset(Vec3::UP * (p.eye_height - drop)),
             CameraMode::ThirdPerson => {
-                let pivot = feet.offset(Vec3::UP * (p.pivot_height - drop));
+                let pivot = feet.offset(Vec3::UP * (p.pivot_height - drop) + offset);
                 let ball = ShapeRef::sphere(p.collision_radius);
                 let reach = |from: WorldPos, dir: Vec3, dist: f32| {
                     query

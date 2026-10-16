@@ -1,0 +1,25 @@
+// Troy's animation states mapped to clips of the stand-in, troy_standin.glb: the Quaternius
+// universal base character, a 65-joint UE-style rig with 30 clips (docs/decisions.md,
+// 2026-10-16). `Clip("name")` plays that clip; `Procedural` is posed by code until a clip exists.
+// When Troy's own model arrives, only this file changes.
+(
+    rig: "troy_standin.glb",
+    joints: 65,
+    states: {
+        "idle": Clip("Idle_Loop"),
+        "walk": Clip("Walk_Loop"),
+        "run": Clip("Jog_Fwd_Loop"),
+        "sprint": Clip("Sprint_Loop"),
+        "crouch.idle": Clip("Crouch_Idle_Loop"),
+        "crouch.walk": Clip("Crouch_Fwd_Loop"),
+        "hoist.ride": Clip("Idle_Rail_Loop"),
+        "ladder.climb": Procedural,
+        "ladder.hang": Procedural,
+        "ladder.top": Clip("ClimbUp_1m"),
+        "jump.start": Clip("Jump_Start"),
+        "fall": Clip("Jump_Loop"),
+        "land.water": Clip("Swim_Idle_Loop"),
+        "land.slab": Clip("Hit_Knockback"),
+        "celebrate": Clip("Yes"),
+    },
+)

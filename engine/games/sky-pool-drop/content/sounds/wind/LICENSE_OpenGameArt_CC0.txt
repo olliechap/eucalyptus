@@ -1,0 +1,12 @@
+These sounds come from OpenGameArt.org entries whose only listed licence is CC0 (Creative Commons Zero 1.0,
+https://creativecommons.org/publicdomain/zero/1.0/). The licence is stated in each page's 'License(s)' field (checked 2026-10-16).
+
+- mild-wind-background-noise by Bashar3A
+  page: https://opengameart.org/content/mild-wind-background-noise
+  files: https://opengameart.org/sites/default/files/wind%20background%20noise%202.wav
+- short-wind-sound by remaxim
+  page: https://opengameart.org/content/short-wind-sound
+  files: https://opengameart.org/sites/default/files/short%20wind%20sound.wav
+- wind-whoosh-loop by SketchMan3
+  page: https://opengameart.org/content/wind-whoosh-loop
+  files: https://opengameart.org/sites/default/files/wind%20woosh%20loop.ogg
