@@ -376,6 +376,7 @@ fn menu_lists_live_player_rows_and_draws_with_ui_widgets() {
         [
             Page::Display,
             Page::Graphics,
+            Page::Audio,
             Page::Controls,
             Page::Interface
         ]
@@ -386,6 +387,10 @@ fn menu_lists_live_player_rows_and_draws_with_ui_widgets() {
         .collect();
     assert!(all.contains(&"plat.window_mode"));
     assert!(all.contains(&"input.pad.left_inner"));
+    assert!(
+        all.contains(&"snd.master_db"),
+        "the mixer reads the volume rows"
+    );
     assert!(
         !all.contains(&"vfx.tier"),
         "graphics rows the engine does not read stay hidden"
