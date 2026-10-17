@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -84,15 +84,29 @@ Everything from P1 carries forward. New or hardened in P2:
 
 ## Engine call surface
 
-Phase 1 behaviour stays. This phase adds engine modules only. Sky Pool Drop is not written: no crane, pool, Troy, or landing content.
+Phase 1 behaviour stays. Phase 2 has not shipped. Of the exit criteria in §7, only determinism is met.
 
-Callable on top of phase 1: `load_mesh` of `meshes/box.gltf` into positions and indices (a later call, after that file changes on disk, returns the new vertex count), a perspective `draw_mesh` of that box in the studio, a drag that orbits onto a different face, and one editor light in that view whose move changes which face is bright, `weld_positions`, `mesh_bounds`, and an in-memory derived cache; async `Vfs` reads, `order_reads`, uncompressed `.mpak` packages, and a residency budget; asset metadata, dependencies, search, provenance, and `validate`; render-graph order, text quads, and transient alias slots; frustum culling, a CPU depth-pyramid test, instances, and discrete LODs; a material graph that emits WGSL and a PSO key cache; linear-blend skinning; light cluster bins, cascade splits, and an occlusion factor; analytic sky, height fog, and wind; tonemap, grade, bloom, and a history blend; a CPU particle `burst`; 3D spheres, a capsule push, and a sphere raycast on a fixed step; clips, blend, a state machine, and foot reach; stereo gains, `spatial_gains`, and a height shelf; a triangle navmesh query and a vertex `path`; a crowd score with combat off; gamepad curves and haptics; movement modes, checkpoints, and a save blob; visual-script gates and a `Wind` node; menus, HUD values, `Bindings::resolve`, and controller focus; a camera beat; git porcelain, file locks, and review notes; one graph document for three kinds; snap, surface placement, `project_top`, and `lights_at`; a template name, left-panel tabs, the box preview in Content's detail, and Settings for the engine pin and the module map; golden bytes, a perf gate, and a traversal cursor. Content suggestions and headless place / edit / PIE ticks are recorded locally. They do not call a model and they do not open a port.
+**The game.** *Sky Pool Drop* is playable from `engine/games/sky-pool-drop/` ([README](../../../engine/games/sky-pool-drop/README.md)). It has the four rounds from the hoist to the pool; a stand-in Troy, GPU-skinned, with imported clips; the crane and the level-forty pool as a greybox scene in RON, dressed with CC0 meshes and textures; the wind and its gusts; the judges and the night-run crowd on a navmesh; the HUD, the menus and saved progress; the tier-three camera beat; the splash and the slab dust; the night-run work lights; and the post chain and the GPU sky. Its tests land every round from the hoist and from its checkpoint, and match replays across worker counts. `--headless --bot` runs the traversal bot. CI packages dev-signed playtest archives for Windows, macOS and Linux (`.github/workflows/playtest.yml`). They are not store builds. The engine changes the game asked for are in its [engine improvements](../../../engine/games/sky-pool-drop/docs/engine-improvements.md).
 
-The studio module map does not move a ring. Asset pipeline, renderer, VFX, character rendering, lighting, environment, navigation, behaviour, narrative, the editor shell, and the world editor stay Stub. Packaging stays not started. S in the phase table is Stub. A row is v1 only when the sentence in the table above is met.
+**The studio and the agents.** The studio has the [world editor](../modules/editor/world-editor.md) v1 on World and [graph tools](../modules/editor/graph-tools.md) v1 on Graphs. Play in World's header runs the game as its own program: Standalone in the game's window, or Simulate, where the traversal bot plays and the studio pauses, steps and stops it ([editor shell](../modules/editor/editor-shell.md)). When a person lets agents drive it, a running studio serves its `editor_*` tools to them through a file mailbox in `.eucalyptus/studio/` ([engine MCP](../modules/ai-tooling/engine-mcp.md)). Placement, dressing and lighting [content agents](../modules/ai-tooling/agent-orchestration.md) work through those tools and leave one staged run for a person to accept or reject. [Verification](../modules/ai-tooling/verification.md) has a pre-merge bot gate and a nightly screenshot gate for each round. `mer-verify` runs them; CI does not run them yet. The studio still calls no model and opens no port: Play talks to the game over stdin and stdout, and agents reach the studio through files. Each module spec's Implementation status says what else it has.
 
-The Miri component is not published for toolchain 1.99.0, so the ECS tests were not run under Miri. Hard-limit benches stay ignored.
+**How the studio shows it.** The Engine page measures modules against the phase of the latest game under `engine/games/`, which is now P2. It reads the version due from each spec's "Phase first needed", and whether a module is started from its **Done.** paragraph. It does not record which version a module has reached, so it never moves a ring. It shows no module that P2 needs as not started.
 
-Still outside this tree: GPU deferred shading, GPU particles, GPU occlusion, GPU TAA, FBX, EXR, block compression, animation compression, Git LFS transfer, and PC store packages. zstd, OpenUSD, and DirectStorage are not dependencies, and their licences are not chosen.
+**Rows met.** A row is at its level only when the sentence in the table above is met by the code. Met here means the engine does what the sentence says, and where the sentence names *Sky Pool Drop* content, the game has it. It does not mean the §6 budgets are measured. S in the phase table is Stub.
+
+Met (26): asset pipeline; IO and streaming; renderer (the deferred path; there is no visibility buffer); geometry; materials and shaders; character rendering; lighting and GI; time and weather; environment rendering; post and upscaling; VFX; physics; animation; navigation; behaviour; input; gameplay framework; scripting; UI runtime; narrative and cinematics; editor shell (Play runs the game as its own program, not in the viewport, and new-game templates carry no starter code); world editor; graph tools; collaboration; agent orchestration; engine MCP (agents place and move actors and edit the three graph kinds; other asset edits are not commands yet).
+
+Not met (5):
+
+- **Asset database**: the task board does not call `approve`, and the game records its assets' sources and licences in `content/assets.json` and `content/CREDITS.md`, not in the asset database.
+- **Audio engine**: every *Sky Pool Drop* sound is posted in 2D with no position, and the wind bed changes with the round, not with height. The landing call plays.
+- **Player settings**: the GPU probe has no timed pass, and no game shows the settings menu.
+- **Verification**: no golden is approved, so the screenshot gates fail with "no golden". The bot lands every round.
+- **Packaging and deployment**: the packager writes store builds, but none has been uploaded, and no game's package runs the install-time PSO warm-up.
+
+The game does not use some of what the met rows built. It imports its glTF and WAV files at run time and ships `content/` uncooked. Troy plays one clip at a time, without the animation graph or foot IK. It sends no rumble. The crane is its RON scene, not a world-editor level.
+
+**Still outside this tree**: the visibility-buffer path, two-pass occlusion, BC6H and ASTC, TAAU and upscalers, virtual shadow maps, drawing translucent materials, the golden approval page, store upload and real code signing, a nightly CI run, and measured budgets: the 249 baselines in `verify/baselines/` hold no samples. zstd, OpenUSD and DirectStorage are not dependencies, and their licences are not chosen. The Miri component is not published for toolchain 1.99.0, so the ECS tests were not run under Miri. Hard-limit benches stay ignored.
 
 ## 4. Milestones
 
@@ -103,6 +117,8 @@ Still outside this tree: GPU deferred shading, GPU particles, GPU occlusion, GPU
 | M3 All four rounds | Base, three tiers and the night run, built in the editor; visual scripting for wind and the landing call | A traversal bot lands every round |
 | M4 Polish | Menus, saves, the player-settings menu, the feel-spec latency targets on this crane | Budgets green for 10 nightly runs; no hitch above 2× budget |
 | M5 Ship | PC store release | Exit criteria met |
+
+Where they stand: M1 is not met as written. Troy climbs the greybox crane, but the greybox is a RON scene, not a glTF import. M2 is not met: §6 is not measured, and there has been no blind feel test. M3's done-when is met: the bot lands every round from the hoist and from each checkpoint, and the wind and the landing call are visual scripts. The rounds are the RON scene, not built in the editor. M4 and M5 are not met.
 
 ## 5. How developers and AI agents build it
 
@@ -143,8 +159,10 @@ Still outside this tree: GPU deferred shading, GPU particles, GPU occlusion, GPU
 - [ ] Crash-free sessions ≥ 99.5% across closed playtests that return their local reports.
 - [ ] The crane built in the editor by designers and artists.
 - [ ] Content round-trip: import → edit → hot reload → cook → ship works for every asset type used.
-- [ ] Physics and animation deterministic at fixed tick (replay tests pass across worker counts).
+- [x] Physics and animation deterministic at fixed tick (replay tests pass across worker counts).
 - [ ] P1 and P2 replay suites run in CI.
+
+The determinism box is ticked from `mer_physics/tests/determinism.rs` (0, 1, 2 and 4 workers) and `mer_animation/tests/ecs.rs` (0, 1, 2 and 4 workers), which pass. The rest are open. The game is not on a store. No budget is measured, and no nightly run exists. Nothing computes a crash-free rate across playtests yet ([telemetry](../modules/build-ops/telemetry-liveops.md)). The crane is a RON scene in the game's content, not built in the editor. The game ships its content uncooked. CI's `cargo test` runs the *Sky Pool Drop* replays, but *Two-Up* is not written, so P1 has no replay suite.
 
 ## 8. Risks
 
