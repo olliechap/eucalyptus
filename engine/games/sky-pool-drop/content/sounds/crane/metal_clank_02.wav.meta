@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eecf7f531e46",
+    type: "mer.audio",
+    importer: (
+        name: "wav",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "sound",
+        "third-party",
+    ],
+    description: Some("metal clank 02"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:8bf550be2b5f7f0c41b4d062765b46c4630c3a60618270becee87f969c57c43d",
+            origin: ThirdParty(
+                source_url: "https://opengameart.org/content/100-cc0-metal-and-wood-sfx",
+                vendor: Some("opengameart.org"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("rubberduck"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

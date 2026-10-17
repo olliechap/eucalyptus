@@ -19,10 +19,10 @@ use mer_platform::{
 };
 use mer_reflect::settings::{Catalogue, Kind, ModuleSettings, SettingValue, Tier};
 use mer_reflect::{CVarRegistry, LocKey};
-use mer_rhi::{AdapterInfo, DeviceType};
+use mer_rhi::Device;
 use mer_settings::{
-    build_menu, AdapterCaps, AdapterFacts, AdapterKind, LoadReport, MenuOptions, MenuRow, Page,
-    QualityPreset, RowWidget, SettingsError, SettingsStore, QUALITY_PRESET_KEY,
+    build_menu, AdapterFacts, AdapterKind, LoadReport, MenuOptions, MenuRow, Page, QualityPreset,
+    RowWidget, SettingsError, SettingsStore, QUALITY_PRESET_KEY,
 };
 use mer_ui::{LocArg, SubtitleSettings, TextSource};
 
@@ -93,53 +93,17 @@ pub fn catalogue() -> Catalogue {
     Catalogue::new(modules)
 }
 
-/// The probe's facts from the RHI's adapter info, or `None` when the probe could not tell this
-/// GPU apart: the RHI reports no video memory for a hardware GPU, which the probe would read as
-/// the smallest card.
-pub fn adapter_facts(info: &AdapterInfo) -> Option<AdapterFacts> {
-    let kind = if info.is_software() {
-        AdapterKind::Software
-    } else {
-        match info.device_type {
-            DeviceType::Discrete => AdapterKind::Discrete,
-            DeviceType::Integrated => AdapterKind::Integrated,
-            DeviceType::Cpu => AdapterKind::Software,
-            DeviceType::Virtual | DeviceType::Other => AdapterKind::Unknown,
-        }
-    };
-    let caps = AdapterCaps {
-        ray_tracing: info.caps.ray_query || info.caps.ray_pipelines,
-        mesh_shaders: info.caps.mesh_shaders,
-        bindless: info.caps.bindless,
-    };
-    facts(
-        &info.name,
-        info.vendor_id,
-        kind,
-        info.dedicated_memory_bytes,
-        caps,
-    )
+/// The probe's facts for the window's device: the RHI's adapter info and the engine's canned
+/// timed pass (`mer_settings::adapter_facts`). `None` when the probe could not tell this GPU
+/// apart: a hardware GPU the RHI reports no video memory for whose timed pass did not run,
+/// which the probe would read as a middling card.
+pub fn adapter_facts(device: &Device) -> Option<AdapterFacts> {
+    known(mer_settings::adapter_facts(device))
 }
 
-fn facts(
-    name: &str,
-    vendor: u32,
-    kind: AdapterKind,
-    memory_bytes: u64,
-    caps: AdapterCaps,
-) -> Option<AdapterFacts> {
-    let vram_mb = memory_bytes / (1024 * 1024);
-    if vram_mb == 0 && kind != AdapterKind::Software {
-        return None;
-    }
-    Some(AdapterFacts {
-        name: name.to_string(),
-        vendor,
-        kind,
-        vram_mb,
-        caps,
-        handheld: false,
-    })
+fn known(facts: AdapterFacts) -> Option<AdapterFacts> {
+    let told = facts.kind == AdapterKind::Software || facts.vram_mb > 0 || facts.pass_us.is_some();
+    told.then_some(facts)
 }
 
 /// The renderer's quality tier for a preset.
@@ -982,9 +946,17 @@ mod tests {
 
     #[test]
     fn the_probe_starts_a_software_gpu_on_low_and_leaves_an_unknown_one() {
-        let caps = AdapterCaps::default();
+        let gpu = |name: &str, kind, vram_mb, pass_us| AdapterFacts {
+            name: name.into(),
+            vendor: 0x10de,
+            kind,
+            vram_mb,
+            caps: mer_settings::AdapterCaps::default(),
+            handheld: false,
+            pass_us,
+        };
         let (mut settings, _) = Settings::open(None);
-        let software = facts("llvmpipe", 0x10005, AdapterKind::Software, 0, caps);
+        let software = known(gpu("llvmpipe", AdapterKind::Software, 0, None));
         assert!(software.is_some());
         assert_eq!(settings.first_launch(software.as_ref()), Some(Tier::Low));
         assert_eq!(settings.quality(), Tier::Low);
@@ -993,13 +965,18 @@ mod tests {
             row(&view, QUALITY_PRESET_KEY).note.is_some(),
             "the probe's pick"
         );
-        // A hardware GPU the RHI reports no memory for is left at the default.
-        assert_eq!(facts("GPU", 0x10de, AdapterKind::Discrete, 0, caps), None);
+        // A hardware GPU the RHI reports no memory for, with no timed pass, is left at the
+        // default.
+        assert_eq!(known(gpu("GPU", AdapterKind::Discrete, 0, None)), None);
         let (mut settings, _) = Settings::open(None);
         assert_eq!(settings.first_launch(None), None);
         assert_eq!(settings.quality(), Tier::High);
+        // The timed pass ranks it: the canned 1080p frame in 12 ms is Medium.
+        let timed = known(gpu("GPU", AdapterKind::Discrete, 0, Some(12_000)));
+        assert_eq!(settings.first_launch(timed.as_ref()), Some(Tier::Medium));
         // With its memory known, a 12 GB card is recommended High.
-        let big = facts("GPU", 0x10de, AdapterKind::Discrete, 12 << 30, caps);
+        let (mut settings, _) = Settings::open(None);
+        let big = known(gpu("Big GPU", AdapterKind::Discrete, 12 << 10, None));
         assert_eq!(settings.first_launch(big.as_ref()), Some(Tier::High));
     }
 

@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eeebf0d05c30",
+    type: "mer.audio",
+    importer: (
+        name: "wav",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "sound",
+        "third-party",
+    ],
+    description: Some("ui whoosh"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:9b57a93e8ee4b08d81a5116a2551c12c42e316ef1db53208e828b70fe5750714",
+            origin: ThirdParty(
+                source_url: "https://opengameart.org/content/wind-whoosh-loop",
+                vendor: Some("opengameart.org"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("SketchMan3"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

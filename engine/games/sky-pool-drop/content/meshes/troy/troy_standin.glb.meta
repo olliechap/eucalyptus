@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eec89946b476",
+    type: "mer.scene",
+    importer: (
+        name: "gltf",
+        version: 3,
+        settings: {},
+    ),
+    tags: [
+        "model",
+        "third-party",
+    ],
+    description: Some("Troy stand-in: rigged man (Superhero_Male body, buzzed hair) with 30 clips"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:98f77fc4c412f0084ae0c624afd7ae370e270a26062a5aca4b4c8611285a5657",
+            origin: ThirdParty(
+                source_url: "https://quaternius.itch.io/universal-base-characters | https://quaternius.itch.io/universal-animation-library | https://quaternius.itch.io/universal-animation-library-2",
+                vendor: Some("quaternius.itch.io"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("Quaternius"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

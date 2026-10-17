@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eedefabadcac",
+    type: "mer.audio",
+    importer: (
+        name: "wav",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "sound",
+        "third-party",
+    ],
+    description: Some("step concrete 01"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:e150d21b3e429499be905ca612ec3e62f112834d3c3ffc19515e7146cbd145fe",
+            origin: ThirdParty(
+                source_url: "https://kenney.nl/assets/impact-sounds",
+                vendor: Some("kenney.nl"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("Kenney (www.kenney.nl)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

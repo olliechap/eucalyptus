@@ -3,23 +3,16 @@ mod layers;
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
-        Some("check-deps") => {
-            let root = workspace_root();
-            match layers::check_layers(&root) {
-                Ok(()) => println!("layer check ok"),
-                Err(err) => {
-                    eprintln!("{err}");
-                    std::process::exit(1);
-                }
-            }
-        }
+        Some("check-deps") => check_deps(),
         Some("check-settings") => check_settings(args.next()),
+        Some("ci") => ci(),
         Some("package") => package(args.collect()),
         Some("repro") => verify(&["repro"], args.collect()),
         Some("budgets-sync") => verify(&["budgets-sync"], args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
+            eprintln!("       cargo run -p xtask -- ci");
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
             eprintln!("       cargo run -p xtask -- repro <finding id>");
             eprintln!("       cargo run -p xtask -- budgets-sync [--check | --write]");
@@ -27,6 +20,80 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+fn check_deps() {
+    match layers::check_layers(&workspace_root()) {
+        Ok(()) => println!("layer check ok"),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Runs the engine workflow's checks in its order and stops at the first that fails, so a
+/// change can be checked on this machine when CI cannot run. cargo-deny runs when it is
+/// installed; without it the licence and source check is skipped and says so.
+fn ci() {
+    let steps: [(&str, &[&str]); 3] = [
+        ("format", &["fmt", "--all", "--", "--check"]),
+        (
+            "clippy",
+            &[
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        ),
+        ("test", &["test"]),
+    ];
+    for (name, args) in steps {
+        println!("== {name}");
+        if !cargo(args) {
+            eprintln!("ci: {name} failed");
+            std::process::exit(1);
+        }
+    }
+    println!("== layer check");
+    check_deps();
+    println!("== settings check");
+    check_settings(None);
+    println!("== cargo deny");
+    if cargo_quiet(&["deny", "--version"]) {
+        if !cargo(&["deny", "check", "licenses", "sources"]) {
+            eprintln!("ci: cargo deny failed");
+            std::process::exit(1);
+        }
+    } else {
+        println!("cargo-deny is not installed, so licences and sources were not checked");
+        println!("(cargo install cargo-deny --locked)");
+    }
+    println!("ci ok");
+}
+
+/// Runs cargo with these arguments in the workspace and says whether it succeeded.
+fn cargo(args: &[&str]) -> bool {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    std::process::Command::new(cargo)
+        .args(args)
+        .current_dir(workspace_root())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn cargo_quiet(args: &[&str]) -> bool {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    std::process::Command::new(cargo)
+        .args(args)
+        .current_dir(workspace_root())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// Checks every module's settings file, the rules between them, any saved values and the

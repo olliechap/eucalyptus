@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eea438837f6d",
+    type: "mer.scene",
+    importer: (
+        name: "gltf",
+        version: 3,
+        settings: {},
+    ),
+    tags: [
+        "model",
+        "third-party",
+    ],
+    description: Some("Crowd person: Ultimate Modular Men \'Beach\' on the shared 62-joint rig"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:6ca86c9d4ef8481a82bf2cbc62d64187a987b0ecaab63baad84464a67ea1b346",
+            origin: ThirdParty(
+                source_url: "https://quaternius.com/packs/ultimatemodularcharacters.html | https://quaternius.itch.io/universal-animation-library | https://quaternius.itch.io/universal-animation-library-2 | https://kaylousberg.itch.io/kaykit-character-animations",
+                vendor: Some("quaternius.com"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("Quaternius | Kay Lousberg (www.kaylousberg.com)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

@@ -37,6 +37,7 @@ mod resources;
 pub mod settings;
 mod sprites;
 mod swapchain;
+mod timed_pass;
 mod types;
 mod validation;
 
@@ -78,6 +79,10 @@ pub use sprites::{
     render_offscreen as render_sprites_offscreen, SpriteDraw, SpriteRenderer, SpriteVertex,
 };
 pub use swapchain::{PresentMode, Surface, Swapchain, SwapchainDesc, SwapchainImage};
+pub use timed_pass::{
+    run_timed_pass, run_timed_pass_headless, PassClock, TimedPass, TimedPassDesc,
+    FRAME_PIXELS_1080P,
+};
 pub use types::{
     f16_to_f32, f32_to_f16, AddressMode, BufferDesc, BufferUsage, CompareFunction, FilterMode,
     Format, FormatClass, IndexFormat, LoadOp, MemoryLocation, SamplerDesc, ShaderStages,

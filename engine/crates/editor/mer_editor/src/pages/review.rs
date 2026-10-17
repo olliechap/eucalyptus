@@ -292,6 +292,7 @@ fn approve(studio: &mut Studio, ids: &[u64]) {
         if ids.len() == 2 { "task" } else { "tasks" }
     );
     let mut failed = 0;
+    let mut first_error = None;
     for &id in ids {
         let change = TaskChange {
             state: Some(TaskState::Done),
@@ -302,8 +303,9 @@ fn approve(studio: &mut Studio, ids: &[u64]) {
             }),
             ..TaskChange::default()
         };
-        if studio.project.update_task(id, change).is_err() {
+        if let Err(err) = studio.project.update_task(id, change) {
             failed += 1;
+            first_error.get_or_insert(err);
         }
     }
     let done = ids.len() - failed;
@@ -314,7 +316,8 @@ fn approve(studio: &mut Studio, ids: &[u64]) {
         ));
     } else {
         studio.toast_failure(format!(
-            "Approved {done}; {failed} did not change. Their files may be in use."
+            "Approved {done}; {failed} did not change. {}",
+            first_error.unwrap_or_default()
         ));
     }
 }

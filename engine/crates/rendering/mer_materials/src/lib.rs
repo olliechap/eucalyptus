@@ -56,7 +56,7 @@ pub use pso::{
     PsoRecord, MPSO_FORMAT, PSO_FORMAT, PSO_MANIFEST_FILE,
 };
 pub use runtime::{
-    InstanceStatus, MaterialCounters, MaterialDraw, MaterialRuntime, PsoKey, SharedRuntime,
+    InstanceStatus, MaterialCounters, MaterialDraw, MaterialRuntime, PsoCook, PsoKey, SharedRuntime,
 };
 pub use settings::{MaterialSettings, MATERIAL_SETTINGS};
 pub use shader::{MaterialPass, SceneLayouts, VertexPath, MATERIAL_TEMPLATE_WGSL};

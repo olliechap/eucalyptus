@@ -18,7 +18,8 @@ Recommended changes to the shared engine for this game. Add a row only when a la
 | Character fade (`mer_char_render`, `mer_renderer`) | A per-character fade, drawn as a dither that TAA blends | Troy fades out when a wall pushes the camera into him. Characters draw with the standard material, so a masked material could not fade him | Done, 208833e |
 | Sky ambient (`mer_env_render`) | `AnalyticSky::ambient`: the sky that lights the scene can differ from the drawn one | A sky that reads as the palette's #8EC5F0 through AgX is far bluer than a real one; lighting with it turned every shadow blue | Done, dfa9d9d |
 | Play in the studio (`mer_kernel::pie`, `mer_editor_core::pie`, the studio's World header) | Play that builds the game and runs it as its own program, talking over stdin and stdout, with pause and step for a game that takes them | Phase 2 asks for PIE in the editor shell and run-PIE for agents; the game had to be started from a terminal | Done, 1c85cd7 and 3415709 |
-| Adapter memory (`mer_rhi`) | Fill `AdapterInfo::dedicated_memory_bytes` from the backend | It is 0 on every adapter, so `mer_settings`' probe, which ranks a GPU by its memory, would call every hardware GPU low-end. The game's Settings applies the probe only when the memory is known or the adapter is software, and otherwise starts at High | Open |
+| Adapter memory (`mer_rhi`) | Fill `AdapterInfo::dedicated_memory_bytes` from the backend | It is 0 on every adapter, so `mer_settings`' probe, which ranked a GPU by its memory, would have called every hardware GPU low-end. The probe now ranks a GPU with unknown memory by the RHI's timed pass, up to High, and the game's first launch takes that pick | Open: `wgpu` does not report the memory, so it waits for the RHI's native backends |
+| Cooked content at run time (`mer_io`, `mer_asset_pipeline`, `mer_audio`) | Load the cook's meshes, textures and sounds from its `.mpak` through io-streaming, so a package can ship the cooked content | The game decodes its glTF and WAV files itself, so its package carries `content/` uncooked. CI's playtest cook checks the content and writes the licence report, and its `.mpak` is left out | Open |
 | Foot IK and blend parameters (`mer_animation`) | Foot IK that keeps the foot's sole above the ground it found and can keep the feet on a narrow support, and an eased float parameter (or blend weights a fading-out state holds) | The engine's foot IK moves a foot only up or down and keeps the clip's height over the ground, so a blend tips a toe into the deck and a foot stands past a beam's edge; a state fading out reads the live speed, so a grab that zeroes it snaps the stride. The game runs its own pass after the schedule and eases the speed itself | Open |
 
 ## Details
@@ -81,7 +82,13 @@ Done: `mer_env_render::EnvironmentFeature` draws the sky behind the scene at the
 
 ### Adapter memory
 
-`mer_settings::AdapterFacts` takes dedicated VRAM, and the player-settings spec has the probe pick Recommended from a short timed pass plus that memory. `mer_rhi`'s `AdapterInfo` always reports 0 bytes, so the client's `adapter_facts` (`src/client/settings.rs`) returns no facts for a hardware adapter, and the first launch keeps the High preset. When the RHI reports the memory, `adapter_facts` passes it through and the probe's Recommended applies with no game change.
+`mer_settings::AdapterFacts` takes dedicated VRAM, and the player-settings spec has the probe pick Recommended from a short timed pass plus that memory. `mer_rhi`'s `AdapterInfo` always reports 0 bytes, because `wgpu` does not say and the RHI forbids the unsafe calls into its backends that would. The client's `adapter_facts` (`src/client/settings.rs`) returned no facts for a hardware adapter, and the first launch kept the High preset.
+
+Worked around: the client now takes the facts from `mer_settings::adapter_facts` on the window's device, which runs the RHI's canned timed pass, and the probe ranks a hardware GPU with no memory by that pass, up to High for a discrete card. A GPU the pass could not measure still starts on High. When the RHI reports the memory, the probe uses it with no game change, and a 12 GB card with ray tracing can get Ultra.
+
+### Cooked content at run time
+
+The asset pipeline cooks the game's content into a `.mpak` (about 70 MB for the PC client), but the client and its sound load `content/` themselves: the scene RON, glTF meshes and their textures, WAV files, fonts and the theme. Packing the `.mpak` would ship the content twice. The playtest workflow runs `eucalyptus-cook cook --target pc-client --playtest` as a gate, so a budget or provenance error stops the build, and gives its `licences.json` to `mer-package --content-licences`. The archive carries `content/` without its `.meta` files. A loader for cooked meshes, textures and sounds through io-streaming would let the package carry the cook's output instead.
 
 ### Foot IK and blend parameters
 

@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eefe818cfbd5",
+    type: "mer.texture",
+    importer: (
+        name: "png",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "texture",
+        "third-party",
+    ],
+    description: Some("concrete_stained roughness map, tileable"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:50f462bf8940ca106cf6dfb3c458d9c5404ac8dbc8b336ce6168705d898a1333",
+            origin: ThirdParty(
+                source_url: "https://ambientcg.com/a/Concrete036",
+                vendor: Some("ambientcg.com"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("ambientCG (Lennart Demes)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

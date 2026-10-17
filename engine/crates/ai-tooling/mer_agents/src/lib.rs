@@ -5,7 +5,8 @@
 //! sides share:
 //!
 //! - [`TaskStore`]: tasks on disk in `.eucalyptus/tasks/`. People file them in the studio,
-//!   agents read and update them over MCP, and both see the same history.
+//!   agents read and update them over MCP, and both see the same history. A person marking a
+//!   task done approves its generated and third-party assets ([`approve_task_assets`]).
 //! - [`HARNESSES`]: how to connect Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code.
 //! - [`open_terminal`]: the studio's Run and Launch, which open a terminal at the project with
 //!   a harness running in it.
@@ -17,11 +18,13 @@
 
 #![forbid(unsafe_code)]
 
+mod approval;
 mod content;
 mod harness;
 mod launch;
 mod tasks;
 
+pub use approval::{approve_task_assets, content_folders, is_person, task_assets, AssetApproval};
 pub use content::{ContentAgent, ContentScene, CONTENT_AGENTS, CONTENT_LABEL};
 pub use harness::{
     find_program, task_prompt, ConfigFormat, Harness, BUILD_ARGS, HARNESSES, SERVER_ARGS,

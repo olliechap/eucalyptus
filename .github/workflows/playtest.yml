@@ -3,24 +3,32 @@ name: playtest
 # Downloadable Sky Pool Drop builds for Windows, macOS and Linux. Each is a sideload archive from
 # mer-package, signed with a throwaway development key made on the runner, so it is a playtest
 # build and not a release: no store, no platform code signing, no notarisation.
-# It runs when the game or this workflow changes, and on demand from the Actions tab
-# ("Run workflow"), because macOS and Windows runner minutes cost more on a private repository.
-# A pull request packages Linux only, to catch packaging failures before merge; main and a manual
-# run package all three platforms.
+# Before packing, a playtest cook checks the content against the asset database (provenance,
+# licences and budgets; an error stops the build) and writes the licence report the notices
+# list the content from. The game still reads its glTF and WAV files itself, so the archive
+# carries content/ uncooked, without the database's .meta files, and the cooked .mpak is not
+# shipped. The PSO payload is written with no GPU and packed beside content/; the game warms it
+# on first launch.
+# A merge to main that changes the game or this workflow packages Linux, which checks the cook
+# and the packaging and leaves a Linux build. Windows and macOS builds are made on demand from
+# the Actions tab ("Run workflow", then pick a platform), because their runner minutes bill at
+# twice and ten times the Linux rate on a private repository.
 on:
   push:
     branches: [main]
     paths:
       - engine/games/sky-pool-drop/**
       - .github/workflows/playtest.yml
-  pull_request:
-    paths:
-      - engine/games/sky-pool-drop/**
-      - .github/workflows/playtest.yml
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to package (Windows bills 2x the minutes, macOS 10x)
+        type: choice
+        options: [windows, macos, linux, all]
+        default: windows
 
 concurrency:
-  group: playtest-${{ github.ref }}
+  group: playtest-${{ github.ref }}-${{ inputs.platform || 'push' }}
   cancel-in-progress: true
 
 jobs:
@@ -28,8 +36,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(github.event_name == 'pull_request' && '["linux"]' || '["windows", "macos", "linux"]') }}
+        platform: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '["linux"]' || inputs.platform == 'all' && '["windows", "macos", "linux"]' || format('["{0}"]', inputs.platform)) }}
     runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || matrix.platform == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
+    # About ten minutes with a warm cache; a cold Windows or macOS build takes longer.
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: engine
@@ -47,11 +57,20 @@ jobs:
           key: playtest
       - name: development key
         run: cargo run --release -p mer_package --bin mer-package -- keygen --out "$RUNNER_TEMP/dev.key"
+      - name: content cook
+        run: >
+          cargo run --release -p mer_asset_pipeline --bin eucalyptus-cook --
+          cook --project games/sky-pool-drop --target pc-client --playtest
+          --out "$RUNNER_TEMP/cooked"
+      - name: PSO payload
+        run: cargo run --release -p sky_pool_drop --example pso_payload -- "$RUNNER_TEMP/pso"
       - name: package
         run: >
           cargo run --release -p mer_package --bin mer-package --
           package --game sky_pool_drop --bin sky-pool-drop --product sky-pool-drop
           --content games/sky-pool-drop/content
+          --pso "$RUNNER_TEMP/pso"
+          --content-licences "$RUNNER_TEMP/cooked/pc-client/licences.json"
           --out "$RUNNER_TEMP/dist" --key "$RUNNER_TEMP/dev.key"
       # The archive keeps the executable bits that the artifact upload would drop from a folder.
       - uses: actions/upload-artifact@v4

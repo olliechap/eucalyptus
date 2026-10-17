@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-ef05cdc0d3d5",
+    type: "mer.texture",
+    importer: (
+        name: "png",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "texture",
+        "third-party",
+    ],
+    description: Some("crane_paint_yellow roughness map, tileable"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:285b4c4a60bac4328581e02dd4f1de5cb5cbd960310efbe0235bd294b2eb0d7c",
+            origin: ThirdParty(
+                source_url: "https://ambientcg.com/a/PaintedMetal001",
+                vendor: Some("ambientcg.com"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("ambientCG (Lennart Demes)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

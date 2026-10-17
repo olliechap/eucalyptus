@@ -335,8 +335,9 @@ impl Game {
                 },
             )
             .map_err(|e| e.to_string())?;
+        crate::install::warm_pipelines(&device);
         if report.first_launch {
-            settings.first_launch(adapter_facts(device.info()).as_ref());
+            settings.first_launch(adapter_facts(&device).as_ref());
         }
         let swapchain = device
             .create_swapchain(

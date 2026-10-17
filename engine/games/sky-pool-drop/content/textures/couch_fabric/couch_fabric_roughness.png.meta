@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-ef0137be34e0",
+    type: "mer.texture",
+    importer: (
+        name: "png",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "texture",
+        "third-party",
+    ],
+    description: Some("couch_fabric roughness map, tileable"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:177c37e51fe7af76768b4089b8c06974cea39e073f4d7570a812b31f0e74c432",
+            origin: ThirdParty(
+                source_url: "https://ambientcg.com/a/Fabric030",
+                vendor: Some("ambientcg.com"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("ambientCG (Lennart Demes)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

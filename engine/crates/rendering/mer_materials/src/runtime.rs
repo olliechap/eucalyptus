@@ -466,11 +466,7 @@ impl MaterialRuntime {
     }
 
     fn compile_options(&self, switches: &BTreeMap<String, bool>) -> CompileOptions {
-        CompileOptions {
-            switches: switches.clone(),
-            includes: self.includes.clone(),
-            limits: Some(self.settings.cost_limits()),
-        }
+        compile_options(&self.settings, &self.includes, switches)
     }
 
     fn check_material(&self, material: &Material) -> Result<(), MaterialError> {
@@ -621,19 +617,7 @@ impl MaterialRuntime {
         path: VertexPath,
         two_sided: bool,
     ) -> PsoRecord {
-        let label = if two_sided {
-            format!("{material}.two_sided")
-        } else {
-            material.to_string()
-        };
-        material_pipeline(
-            &label,
-            compiled,
-            MaterialPass::GBuffer,
-            path,
-            two_sided,
-            &self.layouts,
-        )
+        record(material, compiled, path, two_sided, &self.layouts)
     }
 
     // ---------- Instances ----------
@@ -1494,49 +1478,24 @@ impl MaterialRuntime {
     /// paths, and the cull states the material and its instances use. Fails over
     /// `mat.max_permutations` for one material or `mat.surface_permutation_budget` in all.
     pub fn pso_manifest(&mut self) -> Result<PsoManifest, MaterialError> {
-        let mut manifest = PsoManifest::default();
-        let mut surface = 0u32;
-        let names: Vec<String> = self.materials.keys().cloned().collect();
-        for name in names {
-            let material = self.materials[&name].material.clone();
-            if !material.graph.domain.is_deferred() {
-                continue;
-            }
-            let permutations = switch_permutations(&material.graph);
-            let count = permutations.len() as u32 * VertexPath::BOTH.len() as u32;
-            if count > self.settings.max_permutations {
-                return Err(MaterialError::PermutationBudget {
-                    module: name,
-                    count,
-                    budget: self.settings.max_permutations,
-                });
-            }
-            surface += count;
-            let mut culls = BTreeSet::from([material.two_sided]);
+        let instances = &self.instances;
+        let materials = self.materials.iter().map(|(name, entry)| {
+            let mut culls = BTreeSet::from([entry.material.two_sided]);
             culls.extend(
-                self.instances
+                instances
                     .values()
-                    .filter(|i| i.material == name)
+                    .filter(|i| &i.material == name)
                     .map(|i| i.two_sided),
             );
-            for switches in permutations {
-                let compiled = material.graph.compile(&self.compile_options(&switches))?;
-                self.store.add(&compiled);
-                for two_sided in &culls {
-                    for path in VertexPath::BOTH {
-                        manifest.add(self.record(&name, &compiled, path, *two_sided));
-                    }
-                }
-            }
-        }
-        if surface > self.settings.surface_permutation_budget {
-            return Err(MaterialError::PermutationBudget {
-                module: "the Surface domain".into(),
-                count: surface,
-                budget: self.settings.surface_permutation_budget,
-            });
-        }
-        Ok(manifest)
+            (&entry.material, culls)
+        });
+        manifest_for(
+            &self.settings,
+            &self.includes,
+            &self.layouts,
+            materials,
+            &mut self.store,
+        )
     }
 
     /// Writes the PSO payload folder (`pso_manifest.ron` and `blobs/*.mpso`) for packaging.
@@ -1576,6 +1535,175 @@ impl MaterialRuntime {
             .or(slot.pending.as_ref())
             .map(|m| m.compiled.wgsl.clone())
     }
+}
+
+/// The PSO payload without a device, for a build machine with no GPU: the pipelines a
+/// [`MaterialRuntime`] with the same settings, includes, materials and cull states requests,
+/// entry for entry, so a payload cooked here prewarms what that runtime draws.
+///
+/// A runtime learns its cull states from the instances it is given; here the caller names
+/// them with [`PsoCook::add_cull`], or covers both when instances come from content at run
+/// time.
+#[derive(Clone, Debug, Default)]
+pub struct PsoCook {
+    settings: MaterialSettings,
+    includes: BTreeMap<String, String>,
+    layouts: SceneLayouts,
+    materials: BTreeMap<String, (Material, BTreeSet<bool>)>,
+}
+
+impl PsoCook {
+    pub fn new(settings: MaterialSettings) -> Self {
+        Self {
+            settings,
+            ..Self::default()
+        }
+    }
+
+    /// The same include text the runtime is given with `set_include`.
+    pub fn set_include(&mut self, name: impl Into<String>, text: impl Into<String>) {
+        self.includes.insert(name.into(), text.into());
+    }
+
+    /// Adds a material, culled as it says. Its graph compiles in [`PsoCook::manifest`].
+    pub fn add_material(&mut self, material: Material) -> Result<(), MaterialError> {
+        if self.materials.contains_key(&material.name) {
+            return Err(MaterialError::Duplicate(material.name));
+        }
+        let domain = material.graph.domain;
+        if !domain.is_built() {
+            return Err(MaterialError::DomainNotBuilt(domain.name()));
+        }
+        let culls = BTreeSet::from([material.two_sided]);
+        self.materials
+            .insert(material.name.clone(), (material, culls));
+        Ok(())
+    }
+
+    /// A cull state an instance of `material` uses: its `two_sided`.
+    pub fn add_cull(&mut self, material: &str, two_sided: bool) -> Result<(), MaterialError> {
+        let (_, culls) = self
+            .materials
+            .get_mut(material)
+            .ok_or_else(|| MaterialError::Unknown(material.to_string()))?;
+        culls.insert(two_sided);
+        Ok(())
+    }
+
+    /// The manifest [`MaterialRuntime::pso_manifest`] gives for the same materials and cull
+    /// states, with the shaders it names.
+    fn build(&self) -> Result<(PsoManifest, ShaderStore), MaterialError> {
+        let mut store = ShaderStore::default();
+        let materials = self
+            .materials
+            .values()
+            .map(|(material, culls)| (material, culls.clone()));
+        let manifest = manifest_for(
+            &self.settings,
+            &self.includes,
+            &self.layouts,
+            materials,
+            &mut store,
+        )?;
+        Ok((manifest, store))
+    }
+
+    pub fn manifest(&self) -> Result<PsoManifest, MaterialError> {
+        self.build().map(|(manifest, _)| manifest)
+    }
+
+    /// Writes the PSO payload folder (`pso_manifest.ron` and `blobs/*.mpso`), as
+    /// [`MaterialRuntime::cook`] does.
+    pub fn cook(&self, dir: &Path) -> Result<PsoManifest, MaterialError> {
+        let (manifest, store) = self.build()?;
+        write_payload(dir, &manifest, &store)?;
+        Ok(manifest)
+    }
+}
+
+fn compile_options(
+    settings: &MaterialSettings,
+    includes: &BTreeMap<String, String>,
+    switches: &BTreeMap<String, bool>,
+) -> CompileOptions {
+    CompileOptions {
+        switches: switches.clone(),
+        includes: includes.clone(),
+        limits: Some(settings.cost_limits()),
+    }
+}
+
+/// A material's G-buffer pipeline for one vertex path and cull state. A two-sided one is
+/// labelled `<material>.two_sided`.
+fn record(
+    material: &str,
+    compiled: &CompiledGraph,
+    path: VertexPath,
+    two_sided: bool,
+    layouts: &SceneLayouts,
+) -> PsoRecord {
+    let label = if two_sided {
+        format!("{material}.two_sided")
+    } else {
+        material.to_string()
+    };
+    material_pipeline(
+        &label,
+        compiled,
+        MaterialPass::GBuffer,
+        path,
+        two_sided,
+        layouts,
+    )
+}
+
+/// Every pipeline `materials` can request, each with the cull states it is drawn with:
+/// each static-switch permutation and both vertex paths. Shared by
+/// [`MaterialRuntime::pso_manifest`] and [`PsoCook`], so the two agree. Materials no pass
+/// draws are left out.
+fn manifest_for<'a>(
+    settings: &MaterialSettings,
+    includes: &BTreeMap<String, String>,
+    layouts: &SceneLayouts,
+    materials: impl IntoIterator<Item = (&'a Material, BTreeSet<bool>)>,
+    store: &mut ShaderStore,
+) -> Result<PsoManifest, MaterialError> {
+    let mut manifest = PsoManifest::default();
+    let mut surface = 0u32;
+    for (material, culls) in materials {
+        if !material.graph.domain.is_deferred() {
+            continue;
+        }
+        let permutations = switch_permutations(&material.graph);
+        let count = permutations.len() as u32 * VertexPath::BOTH.len() as u32;
+        if count > settings.max_permutations {
+            return Err(MaterialError::PermutationBudget {
+                module: material.name.clone(),
+                count,
+                budget: settings.max_permutations,
+            });
+        }
+        surface += count;
+        for switches in permutations {
+            let compiled = material
+                .graph
+                .compile(&compile_options(settings, includes, &switches))?;
+            store.add(&compiled);
+            for two_sided in &culls {
+                for path in VertexPath::BOTH {
+                    manifest.add(record(&material.name, &compiled, path, *two_sided, layouts));
+                }
+            }
+        }
+    }
+    if surface > settings.surface_permutation_budget {
+        return Err(MaterialError::PermutationBudget {
+            module: "the Surface domain".into(),
+            count: surface,
+            budget: settings.surface_permutation_budget,
+        });
+    }
+    Ok(manifest)
 }
 
 /// The default material's parameters for an instance: the uber fallback while its pipelines

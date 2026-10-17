@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eea6bc37153d",
+    type: "mer.scene",
+    importer: (
+        name: "gltf",
+        version: 3,
+        settings: {},
+    ),
+    tags: [
+        "model",
+        "third-party",
+    ],
+    description: Some("Crowd person: Ultimate Modular Men \'Casual_Hoodie\' on the shared 62-joint rig"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:a93297a34ed8846355cbb2d3c2e11b3820d694b32ef6973423a977b9388d1a4b",
+            origin: ThirdParty(
+                source_url: "https://quaternius.com/packs/ultimatemodularcharacters.html | https://quaternius.itch.io/universal-animation-library | https://quaternius.itch.io/universal-animation-library-2 | https://kaylousberg.itch.io/kaykit-character-animations",
+                vendor: Some("quaternius.com"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("Quaternius | Kay Lousberg (www.kaylousberg.com)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)
