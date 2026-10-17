@@ -5,20 +5,21 @@
 use std::sync::Arc;
 
 use mer_ecs::{Entity, ExecutorMode, World, WorldDesc};
+use mer_gameplay::camera::quat_mul;
 use mer_gameplay::{
-    spawn_player, CameraRig, CameraView, CharacterMovement, ControllerInput, ControllerKind,
-    GameplayError, GameplayPlugin, MoveIntent, MovementMode, MovementParams, PlayerId,
-    RespawnPoint, RespawnRequest, RespawnRules, RootMotion, SaveError, SaveKind, SaveStorage,
-    Saves,
+    spawn_player, CameraParams, CameraRig, CameraView, CharacterMovement, ControllerInput,
+    ControllerKind, GameplayError, GameplayPlugin, MoveIntent, MovementMode, MovementParams,
+    PlayerId, RespawnPoint, RespawnRequest, RespawnRules, RootMotion, SaveError, SaveKind,
+    SaveStorage, Saves,
 };
 use mer_math::{Quat, Vec3, WorldPos};
 use mer_physics::{
     BodyHandle, LayerMask, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, Ray,
-    SceneQuery, SimJobs, WorldTransform,
+    SceneQuery, ShapeRef, SimJobs, WorldTransform,
 };
 use mer_weather::WindField;
 
-use crate::camera::{Framing, GameCamera};
+use crate::camera::{self, Framing, GameCamera, JUMP_HEADROOM_M};
 use crate::crowd::{bake_deck, Crowd};
 use crate::progress::{Progress, ProgressSave, PROFILE_SLOT};
 use crate::round::{Phase, Round};
@@ -353,6 +354,65 @@ impl Session {
         self.camera
             .beat_view()
             .or_else(|| self.world.get::<CameraView>(self.controller).copied())
+    }
+
+    /// Whether Troy stands at the round's jump spot: past the checkpoint, on foot, and within
+    /// the round's jump zone of its jump marker.
+    pub fn at_jump_spot(&self) -> bool {
+        let Some(round) = self.round else {
+            return false;
+        };
+        if self.phase != Phase::Walking || !self.checkpoint_reached {
+            return false;
+        }
+        let spec = round.spec();
+        let Ok(marker) = self.scene.marker(spec.jump_marker) else {
+            return false;
+        };
+        let feet = self.feet().0;
+        let (dx, dy, dz) = (
+            feet.x - marker.pos[0],
+            feet.y - marker.pos[1],
+            feet.z - marker.pos[2],
+        );
+        (dx * dx + dz * dz).sqrt() <= spec.jump_zone_m && dy.abs() <= 2.0
+    }
+
+    /// How far the jump framing lifts the camera's pivot this tick, looking along `yaw`: enough
+    /// that the camera sits the tuned height above Troy even where a wall right behind him
+    /// stops its boom, and never into anything overhead.
+    fn jump_rise(&self, yaw: f32) -> f32 {
+        let (Some(query), Some(rig)) = (self.query(), self.world.get::<CameraRig>(self.controller))
+        else {
+            return 0.0;
+        };
+        let c = &self.tuning.camera;
+        let mut filter = QueryFilter::default().layers(rig.params.collision_layers);
+        if let Some(body) = self.body_of(self.troy) {
+            filter = filter.exclude_body(body);
+        }
+        let rotation = quat_mul(
+            Quat::from_axis_angle(UP, yaw),
+            Quat::from_axis_angle(Vec3::X, -c.jump_pitch_deg.to_radians()),
+        );
+        let (back, right) = (rotation.rotate(Vec3::Z), rotation.rotate(Vec3::X));
+        let ball = ShapeRef::sphere(rig.params.collision_radius);
+        let reach = |from: WorldPos, dir: Vec3, dist: f32| {
+            query
+                .sweep(&ball, from, Quat::IDENTITY, dir, dist, &filter)
+                .map_or(dist, |h| h.distance.clamp(0.0, dist))
+        };
+        // Where Troy will be when the rig runs, after this tick's movement.
+        let step = self.movement().map_or(Vec3::ZERO, |m| {
+            Vec3::new(m.velocity.x, 0.0, m.velocity.z) * self.dt
+        });
+        let pivot = self
+            .feet()
+            .offset(step + UP * CameraParams::default().pivot_height);
+        let shoulder = pivot.offset(right * reach(pivot, right, c.shoulder_m));
+        let boom = reach(shoulder, back, c.jump_distance_m);
+        let headroom = reach(pivot, UP, c.jump_height_m + JUMP_HEADROOM_M);
+        camera::jump_rise(c.jump_height_m, boom, back.y, headroom)
     }
 
     fn query(&self) -> Option<Arc<SceneQuery>> {
@@ -799,14 +859,20 @@ impl Session {
         // Camera framing for the rig.
         let framing = match self.phase {
             Phase::Falling => Framing::Fall,
+            _ if self.at_jump_spot() => Framing::Jump,
             Phase::Walking | Phase::Climbing if self.beam.is_some() => Framing::Beam,
             _ => Framing::Follow,
         };
+        let rise = if framing == Framing::Jump {
+            self.jump_rise(input.look_yaw)
+        } else {
+            0.0
+        };
         let drift = self.fall.map_or(Vec3::ZERO, |f| f.velocity);
         if let Some(mut rig) = self.world.get::<CameraRig>(self.controller).cloned() {
-            if let Some(pitch) = self
-                .camera
-                .apply(&mut rig, framing, wind, drift, dt, &self.tuning)
+            if let Some(pitch) =
+                self.camera
+                    .apply(&mut rig, framing, wind, drift, rise, dt, &self.tuning)
             {
                 intent.look_pitch = pitch;
             }

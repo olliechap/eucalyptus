@@ -71,3 +71,4 @@ Without a drawn sky, the far background was the clear colour, so the client drew
 ### Camera collision layers
 
 `CameraParams::collision_layers` (default every layer) limits the layers the camera's sphere sweep hits. The game puts pieces tagged `lattice` on their own layer and leaves it out of the rig's mask, so the camera passes through the mast. The client hides lattice bars within 0.6 m of the camera, and those across its sight of Troy, so a post does not fill the frame or stand in front of him. Tests: `mer_gameplay/tests/framework.rs` (`camera_passes_through_layers_it_does_not_collide_with`) and the game's `tests/camera.rs`.
+| Character fade (`mer_char_render`, `mer_renderer`) | A per-character fade, drawn as a dither that TAA blends | Troy fades out when a wall pushes the camera into him. Characters draw with the standard material, so a masked material could not fade him | Done, 208833e |

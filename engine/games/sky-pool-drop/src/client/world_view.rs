@@ -366,6 +366,8 @@ pub struct WorldView {
     characters: Option<Characters>,
     rigs: Vec<Rig>,
     lattice: Vec<LatticeBar>,
+    /// How faded Troy is now, 0 solid to 1 gone.
+    troy_fade: f32,
     troy_clips: ClipMap,
     crowd_clips: CrowdClipMap,
     pub light: RoundLight,
@@ -411,6 +413,7 @@ impl WorldView {
             characters,
             rigs: Vec::new(),
             lattice: Vec::new(),
+            troy_fade: 0.0,
             troy_clips: ClipMap::shipped()?,
             crowd_clips: CrowdClipMap::shipped()?,
             light: round_light(None),
@@ -465,6 +468,31 @@ impl WorldView {
         let instance = data.to_instance().map_err(err)?;
         let mut rt = self.runtime.lock().map_err(err)?;
         rt.add_instance(r.scene_mut(), instance).map_err(err)
+    }
+
+    /// Fades Troy out as the camera comes within `near` metres of his body, gone at `gone`,
+    /// should a wall ever push it that close.
+    pub fn fade_troy(&mut self, camera: WorldPos, feet: Option<WorldPos>, near: f32, gone: f32) {
+        let v = |p: WorldPos| Vec3::new(p.0.x as f32, p.0.y as f32, p.0.z as f32);
+        let fade = feet.map_or(0.0, |feet| {
+            let feet = v(feet);
+            let d = segment_gap(
+                v(camera),
+                v(camera),
+                feet + Vec3::UP * 0.3,
+                feet + Vec3::UP * 1.7,
+            );
+            ((near - d) / (near - gone).max(1e-3)).clamp(0.0, 1.0)
+        });
+        if fade == self.troy_fade {
+            return;
+        }
+        self.troy_fade = fade;
+        if let (Some(characters), Some(figure)) = (&self.characters, &self.troy.skinned) {
+            for id in &figure.chars {
+                let _ = characters.set_fade(*id, fade);
+            }
+        }
     }
 
     /// Waits for every material pipeline, for captures.
