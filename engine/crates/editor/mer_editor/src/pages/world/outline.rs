@@ -201,6 +201,16 @@ pub fn select(studio: &mut Studio, guids: &[u64], command: &str) {
         .iter()
         .map(|g| serde_json::json!({"kind": "entity", "entity": g}))
         .collect();
+    // The shell's toggle takes one item at a time.
+    if command == "selection.toggle" {
+        for item in items {
+            studio.run(Command::Edit(
+                command.into(),
+                serde_json::json!({ "item": item }),
+            ));
+        }
+        return;
+    }
     studio.run(Command::Edit(
         command.into(),
         serde_json::json!({ "items": items }),

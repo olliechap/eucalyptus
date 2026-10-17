@@ -533,6 +533,9 @@ pub fn prefab_create(
     let root_guid = fresh_guid();
     let mut root = Actor::new(root_guid, name).with_prefab(path);
     root.parent = parent;
+    root.folder = doc
+        .actor(roots[0])
+        .map_or_else(String::new, |a| a.folder.clone());
     let local = parent
         .map_or(Xform::IDENTITY, |p| doc.world_xform(p))
         .relative(&origin);

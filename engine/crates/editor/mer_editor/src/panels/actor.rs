@@ -266,7 +266,7 @@ fn arrange(ui: &mut Ui, studio: &mut Studio, guids: &[u64]) -> Option<WorldEdit>
     if guids.len() > 1 {
         ui.add_space(4.0);
         for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 widgets::cell(
                     ui,
                     &format!("Along {name}"),
@@ -424,7 +424,8 @@ fn prefab(ui: &mut Ui, studio: &mut Studio, guids: &[u64]) -> Option<WorldEdit> 
                                 )
                             };
                             widgets::paragraph(ui, &text, p.text2);
-                            if ui.button(format!("Apply to {path}")).clicked() {
+                            widgets::paragraph(ui, &path, p.text3);
+                            if widgets::button(ui, Tone::Primary, None, "Apply").clicked() {
                                 planned = Some(apply);
                                 ui.close();
                             }

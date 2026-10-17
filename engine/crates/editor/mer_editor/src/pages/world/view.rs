@@ -127,6 +127,8 @@ pub fn toolbar(ui: &mut Ui, studio: &mut Studio) {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_min_width(260.0);
+                ui.set_min_width(260.0);
+                ui.spacing_mut().slider_width = 190.0;
                 widgets::section(ui, "LIGHTING PREVIEW");
                 let mut scrub = level.preview.hour.is_some();
                 ui.horizontal(|ui| {

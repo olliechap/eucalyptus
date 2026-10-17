@@ -711,6 +711,9 @@ fn field(ui: &mut Ui, studio: &mut Studio, row: &Row, key: &str) -> Option<Edit>
             let count = parts.len().max(1) as f32;
             let gap = ui.spacing().item_spacing.x;
             let width = ((ui.available_width() - gap * (count - 1.0)) / count).clamp(28.0, 64.0);
+            // Narrow columns: let each field shrink to its share instead of its usual minimum.
+            ui.spacing_mut().interact_size.x = ui.spacing().interact_size.x.min(width);
+            ui.spacing_mut().button_padding.x = ui.spacing().button_padding.x.min(3.0);
             for part in &mut parts {
                 changed |= ui
                     .add_sized(

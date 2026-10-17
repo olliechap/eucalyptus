@@ -1753,4 +1753,41 @@ mod tests {
             before
         );
     }
+
+    /// Ctrl-click in the outliner or the view adds and removes one actor at a time.
+    #[test]
+    fn ctrl_click_toggles_actors_in_the_selection() {
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let mut studio = Studio::new(&ctx, &root);
+        studio.page = crate::studio::Page::World;
+        let sample = levels(&mut studio)
+            .into_iter()
+            .find(|p| p.world == "sample" && p.level == "main")
+            .expect("the sample level");
+        open_level(&mut studio, sample);
+        frame(&ctx, &mut studio, Vec::new());
+        let guids: Vec<u64> = studio
+            .world
+            .level
+            .as_ref()
+            .expect("open")
+            .doc
+            .actors()
+            .take(2)
+            .map(|a| a.guid)
+            .collect();
+        let step = |studio: &mut Studio, guids: &[u64], command: &str| {
+            outline::select(studio, guids, command);
+            frame(&ctx, studio, Vec::new());
+            frame(&ctx, studio, Vec::new());
+            selected_actors(studio)
+        };
+        step(&mut studio, &guids[..1], "selection.set");
+        assert_eq!(step(&mut studio, &guids[1..], "selection.toggle"), guids);
+        assert_eq!(
+            step(&mut studio, &guids[..1], "selection.toggle"),
+            &guids[1..]
+        );
+    }
 }
