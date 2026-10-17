@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use mer_agent_surface::{CallContext, Grants};
 use mer_agents::{Harness, HARNESSES};
-use mer_engine_mcp::{engine_registry, McpServer};
+use mer_engine_mcp::{serve_registry, McpServer, StudioWatch};
 
 const USAGE: &str = "\
 eucalyptus-mcp: the Eucalyptus engine's tools for agents
@@ -19,7 +19,10 @@ Usage:
   eucalyptus-mcp setup HARNESS [--root DIR]         Print the config that connects a harness.
 
 --root is the project folder (default: the current folder).
---read-only hides tools that change the project, such as tasks_update.
+--read-only hides tools that change the project, such as tasks_update, and every
+editor_* tool of a running studio.
+While a person's studio serves the project (Agents > Let agents drive this studio),
+its editor_* tools are listed and called through DIR/.eucalyptus/studio/.
 Images from `call` are saved under DIR/.eucalyptus/captures/.
 Setup guide: docs/agents.md
 ";
@@ -58,19 +61,21 @@ fn main() -> ExitCode {
 }
 
 fn serve(root: &Path, grants: Grants) -> Result<(), String> {
-    let registry = engine_registry(root, grants).map_err(|err| err.to_string())?;
+    let read_only = !grants.allows(mer_agent_surface::Permission::EditorDrive);
+    let registry = serve_registry(root, grants).map_err(|err| err.to_string())?;
     eprintln!(
         "eucalyptus-mcp: serving {} with {} tools over stdio",
         root.display(),
         registry.allowed_tools().len()
     );
+    let mut watch = StudioWatch::new(root, read_only);
     McpServer::new(registry)
-        .serve_stdio()
+        .serve_stdio_watching(move |client| watch.tick(client))
         .map_err(|err| format!("stdio: {err}"))
 }
 
 fn tools(root: &Path, grants: Grants) -> Result<(), String> {
-    let registry = engine_registry(root, grants).map_err(|err| err.to_string())?;
+    let registry = serve_registry(root, grants).map_err(|err| err.to_string())?;
     for tool in registry.tools() {
         let marker = if registry.grants().allows(tool.permission) {
             ""
@@ -98,7 +103,7 @@ fn call(
         Some(text) => serde_json::from_str(text).map_err(|err| format!("arguments: {err}"))?,
         None => serde_json::json!({}),
     };
-    let mut registry = engine_registry(root, grants).map_err(|err| err.to_string())?;
+    let mut registry = serve_registry(root, grants).map_err(|err| err.to_string())?;
     let output = registry
         .call(tool, &args, &CallContext::new("cli"))
         .map_err(|err| err.to_string())?;
