@@ -4,9 +4,10 @@
 //!
 //! Without the `tools` feature this crate is the small part a game links: [`verify_install`]
 //! checks a signed install, and [`warmup`] runs the PSO warm-up on first launch or after a
-//! driver change. With `tools` (the default) it is also the packer behind the `mer-package`
-//! command: [`pack::Packager`], [`archive`], [`notices`], [`chunk`], [`store`] and
-//! [`codesign`].
+//! driver change. With `prewarm` it also runs that warm-up on the game's device in one call
+//! (`prewarm::warm_pipelines`). With `tools` (the default) it is also the packer behind the
+//! `mer-package` command: [`pack::Packager`], [`archive`], [`notices`], [`chunk`], [`store`]
+//! and [`codesign`].
 //!
 //! Spec: `docs/game-engine/modules/build-ops/packaging-deployment.md`.
 
@@ -31,6 +32,8 @@ pub mod notices;
 pub mod pack;
 #[cfg(feature = "tools")]
 pub mod plan;
+#[cfg(feature = "prewarm")]
+pub mod prewarm;
 #[cfg(feature = "tools")]
 pub mod settings;
 #[cfg(feature = "tools")]
