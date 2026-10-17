@@ -9,7 +9,7 @@ use mer_platform::window_attributes;
 use mer_rhi::{ClearColor, Gpu};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
 pub fn run(root: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
@@ -19,6 +19,7 @@ pub fn run(root: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         window: None,
         state: None,
         next_frame: None,
+        wake: event_loop.create_proxy(),
     };
     event_loop.run_app(&mut app)?;
     Ok(())
@@ -30,6 +31,9 @@ struct StudioLoop {
     state: Option<FrameState>,
     /// When egui asked to be drawn again, for animations and polling the project.
     next_frame: Option<Instant>,
+    /// Wakes the loop when another thread asks for a frame, such as the agents' link when a
+    /// call arrives.
+    wake: EventLoopProxy<()>,
 }
 
 struct FrameState {
@@ -45,6 +49,12 @@ impl ApplicationHandler for StudioLoop {
             return;
         }
         let ctx = egui::Context::default();
+        let wake = self.wake.clone();
+        ctx.set_request_repaint_callback(move |info| {
+            if info.delay.is_zero() {
+                let _ = wake.send_event(());
+            }
+        });
         let studio = Studio::new(&ctx, &self.root);
         let window = match event_loop
             .create_window(window_attributes(&studio_window(&studio.project.name)))
@@ -131,6 +141,12 @@ impl ApplicationHandler for StudioLoop {
                     window.request_redraw();
                 }
             }
+        }
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
         }
     }
 

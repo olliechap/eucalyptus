@@ -47,7 +47,7 @@ pub use panel::{
 pub use pie::{Pie, PieDesc, PieMode, PieStartAt, PieState, PieStatus, PieTarget};
 pub use selection::{Selection, SelectionItem};
 pub use store::MemoryStore;
-pub use surface::{EditorSession, EditorSurface};
+pub use surface::{EditorSession, EditorSurface, EditorTools};
 pub use transaction::{
     Clock, HistoryFilter, StagedGroup, Transaction, TransactionManager, TransactionSummary,
     TxBuilder, TxEvent, TxOp, TxState, TxStore, TxTarget, UndoOutcome, DEFAULT_MERGE_WINDOW_MS,

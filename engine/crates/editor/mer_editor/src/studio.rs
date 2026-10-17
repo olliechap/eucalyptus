@@ -139,6 +139,8 @@ pub struct Settings {
     pub undo_budget_mb: u64,
     /// `editor.keymap`: the shortcut preset.
     pub keymap: String,
+    /// `editor.agent.serve`: agents connected to this project get this studio's editor tools.
+    pub serve_agents: bool,
     /// Docked page layouts the person arranged, by page.
     pub layouts: crate::editing::Layouts,
     /// Other modules' Studio-scope settings by key, such as `world_editor.snap.grid_m` or
@@ -156,6 +158,7 @@ impl Default for Settings {
             merge_window_ms: mer_editor_core::DEFAULT_MERGE_WINDOW_MS,
             undo_budget_mb: mer_editor_core::DEFAULT_UNDO_BUDGET_MB,
             keymap: "default".into(),
+            serve_agents: false,
             layouts: Default::default(),
             values: Default::default(),
         }
@@ -337,6 +340,8 @@ pub struct Studio {
     pub docks: crate::dock::Docks,
     /// Docked panels' own state.
     pub panels: crate::panels::State,
+    /// This studio's editor tools, served to agents while the person lets them drive it.
+    pub serve: crate::serve::State,
     /// Play: the launcher the studio set and whether a game ran last frame.
     pub play: crate::play::State,
     commands: Vec<Command>,
@@ -379,6 +384,7 @@ impl Studio {
             editing: Default::default(),
             docks: Default::default(),
             panels: Default::default(),
+            serve: Default::default(),
             play: Default::default(),
             commands: Vec::new(),
             launches: Vec::new(),
@@ -482,6 +488,7 @@ impl Studio {
                 self.toast_failure(error.to_string());
             }
         }
+        crate::serve::poll(self, &ctx);
         let mut failures = Vec::new();
         self.launches.retain_mut(|launch| match launch.poll() {
             None => true,

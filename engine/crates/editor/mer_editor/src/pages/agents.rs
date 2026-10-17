@@ -34,7 +34,6 @@ const FLEET_ROWS: usize = 12;
 const ROW: f32 = 32.0;
 const LOG_HEIGHT: f32 = 440.0;
 
-const DRIVE_LATER: &str = "Agents cannot drive the open studio yet. That needs the editor.drive permission, which is reserved.";
 const STOP_LATER: &str =
     "Stopping a run needs agent-orchestration's kill switch, which arrives in P5.";
 const PAUSE_LATER: &str = "Pausing every agent needs agent-orchestration's kill switch (the agents.paused setting) to be enforced, which arrives in P5.";
@@ -944,22 +943,7 @@ fn connect(ui: &mut Ui, studio: &mut Studio) {
     if widgets::code_line(ui, &server) {
         studio.run(Command::Copy(server.clone(), "the server command"));
     }
-    ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            widgets::strong(ui, "Let agents drive this studio", size::BODY);
-            widgets::text(
-                ui,
-                "Agents could open pages and select things here while you watch.",
-                size::SMALL,
-                p.text3,
-            );
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            widgets::pill(ui, "Coming later", p.text3).on_hover_text(DRIVE_LATER);
-        });
-    });
+    crate::serve::panel(ui, studio);
 }
 
 /// Counts of each client and tool in `entries`, most first.

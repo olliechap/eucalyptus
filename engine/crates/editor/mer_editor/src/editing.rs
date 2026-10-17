@@ -24,6 +24,7 @@ use mer_reflect::Value;
 use serde_json::{json, Value as Json};
 
 use crate::project::Project;
+use crate::serve::SERVE_SETTING;
 use crate::studio::{Settings, Studio, ThemeChoice};
 
 /// The studio settings kept in `studio.json`. editor-shell declares them.
@@ -81,6 +82,7 @@ pub fn studio_values(prefs: &Settings) -> Values {
         MERGE_WINDOW_SETTING,
         UNDO_BUDGET_SETTING,
         KEYMAP_SETTING,
+        SERVE_SETTING,
     ] {
         if let Some(value) = studio_value(prefs, key) {
             values.set(key, value);
@@ -106,6 +108,7 @@ pub fn studio_value(prefs: &Settings, key: &str) -> Option<SettingValue> {
         MERGE_WINDOW_SETTING => SettingValue::Int(prefs.merge_window_ms as i64),
         UNDO_BUDGET_SETTING => SettingValue::Int(prefs.undo_budget_mb as i64),
         KEYMAP_SETTING => SettingValue::Text(prefs.keymap.clone()),
+        SERVE_SETTING => SettingValue::Bool(prefs.serve_agents),
         other if kept_by_key(other) => return prefs.values.get(other).cloned(),
         _ => return None,
     })
@@ -134,6 +137,10 @@ pub fn set_studio_value(prefs: &mut Settings, key: &str, value: &SettingValue) -
         },
         KEYMAP_SETTING => match value.as_str() {
             Some(name) => prefs.keymap = name.to_string(),
+            None => return false,
+        },
+        SERVE_SETTING => match value.as_bool() {
+            Some(on) => prefs.serve_agents = on,
             None => return false,
         },
         // Other modules' Studio settings, such as the world editor's snapping and graph tools'
@@ -517,25 +524,31 @@ impl Studio {
             self.settings_changed(ctx);
         }
         if let Ok(invoked) = &result {
-            for request in &invoked.requests {
-                if request.kind == "layout.reset" {
-                    let page = request.args["page"].as_str().unwrap_or("world").to_string();
-                    crate::dock::reset(self, &page);
-                }
-                // Play reads the level from disk: save the open level's changes first. The
-                // build has only just begun, so the game finds them.
-                if request.kind == mer_editor_core::pie::commands::AUTOSAVE
-                    && self
-                        .world
-                        .level
-                        .as_ref()
-                        .is_some_and(|level| level.doc.is_dirty())
-                {
-                    crate::pages::world::save_level(self);
-                }
-            }
+            self.host_requests(&invoked.requests);
         }
         result
+    }
+
+    /// Does what a command asked the studio to do after it ran, for the person's commands and
+    /// agents' alike.
+    pub(crate) fn host_requests(&mut self, requests: &[mer_editor_core::HostRequest]) {
+        for request in requests {
+            if request.kind == "layout.reset" {
+                let page = request.args["page"].as_str().unwrap_or("world").to_string();
+                crate::dock::reset(self, &page);
+            }
+            // Play reads the level from disk: save the open level's changes first. The
+            // build has only just begun, so the game finds them.
+            if request.kind == mer_editor_core::pie::commands::AUTOSAVE
+                && self
+                    .world
+                    .level
+                    .as_ref()
+                    .is_some_and(|level| level.doc.is_dirty())
+            {
+                crate::pages::world::save_level(self);
+            }
+        }
     }
 
     /// Runs an edit and says how it went in a toast.

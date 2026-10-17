@@ -28,7 +28,9 @@
 
 **Done (Play v1).** Play runs the project's game as its own program (EDSHELL-D12). `mer_editor_core::pie` holds the session: `Pie` builds the game's binary with `cargo build --offline` in the background, starts it with the `--pie` flags of `mer_kernel::pie`, and talks to it over the child's stdin and stdout, so nothing opens a port. A session goes building, starting, running or paused, stopping, then stopped or failed, and every failure is a sentence a person can act on: the first compiler error, a game that exits or stays silent for 30 s before it says hello, a crash with its last lines, a protocol from another engine version. The commands `pie.start`, `pie.pause`, `pie.resume`, `pie.step`, `pie.stop` and `pie.status` drive it, so the Play button, `Ctrl K`, the shortcuts (`Alt P`, `Shift F5`, `F10`) and agents (`editor_cmd_pie_*` on the `EditorSurface`) share one path, and none is an undo step. World's header has Play and its menu: Standalone, Simulate, where Play starts, and the server modes (P3) and replays (P6) greyed out. While a game runs, the header shows its state and tick, pause, step and Stop. Play saves the open level first. It passes the level to the game when the level is in the game's folder, and the editor camera when `editor.pie.start_at` asks for it; the game's hello says what it honours. The game's lines go to the output log under `pie`, its build's under `pie.build`. Stop asks the game to exit and ends it after 5 s. The level is as it was, because the game never gets the editor's documents. Sky Pool Drop takes the flags. Standalone opens its window, which takes Stop but not pause or step yet. Simulate runs it with no window while the traversal bot plays, with pause, step and Stop, and each status carries its round, phase and scores. `editor.pie.default_mode` (standalone and simulate), `editor.pie.start_at` and `editor.pie.build_profile` are live.
 
-**Still to do.** Serving the `editor_*` tools from the running studio (the MCP server runs in its own process), `editor_inspect`, `editor_layout_get` and `editor_layout_set`, `editor_panel_capture`, `editor_problems`, journal replay after a crash, edits to entities and asset data as commands, other workspaces and floating windows, the other keymap presets, the rest of PIE (Play drawn in the studio's viewport, which `editor.pie.windowed` waits on; pause and step in Sky Pool Drop's window, whose client loop needs the kernel's `TickGate`; a camera start in Sky Pool Drop; eject and possess; keep changes at Stop; Play saves kept apart from the player's in Standalone; the listen and dedicated server modes with network conditions in P3; replays in P6; Play from a packaged studio with no cargo), the GPU viewport, levels and transform tools, onboarding tutorials and contextual help, starter template code for new games, high contrast and screen-reader support, and the performance HUD.
+**Done (serving agents).** The running studio serves its `editor_*` tools to agents ([Serving agents from the studio](#serving-agents-from-the-studio)). With `editor.agent.serve` on (Agents > Let agents drive this studio), `mer_editor::serve` keeps `mer_engine_mcp`'s `StudioHost` running, publishes `EditorTools` for every registered command, and runs agents' calls on its frame within `mcp.sync_budget_us`, through the same dispatcher, transactions and store as the person's edits; each run's changes are one staged group, which the person accepts or rejects in History. The Agents page shows the switch, whether it is serving, the agents connected, their recent calls with outcome and time, and Stop serving, and files placement, dressing and lighting tasks for agent-orchestration's content agents with the open level and selection. `world_editor.find` returns components on request, so agents read and set lights. Play's `pie.*` commands are served too (`editor_cmd_pie_start` and the rest), and what a command asks of its host, such as `pie.start` saving the open level, happens for an agent's call as for the person's. Scripted harness tests drive a placement suggestion, and a Simulate session from start to stop, end to end through the served studio.
+
+**Still to do.** `editor_inspect`, `editor_layout_get` and `editor_layout_set`, `editor_panel_capture`, `editor_problems`, journal replay after a crash, edits to entities and asset data as commands, other workspaces and floating windows, the other keymap presets, the rest of PIE (Play drawn in the studio's viewport, which `editor.pie.windowed` waits on; pause and step in Sky Pool Drop's window, whose client loop needs the kernel's `TickGate`; a camera start in Sky Pool Drop; eject and possess; keep changes at Stop; Play saves kept apart from the player's in Standalone; the listen and dedicated server modes with network conditions in P3; replays in P6; Play from a packaged studio with no cargo), the GPU viewport, levels and transform tools, onboarding tutorials and contextual help, starter template code for new games, high contrast and screen-reader support, and the performance HUD.
 
 ## Purpose and scope
 
@@ -370,6 +372,40 @@ Nothing opens a port. The protocol is `mer_kernel::pie`, version 1:
   ([agent-orchestration](../ai-tooling/agent-orchestration.md)).
 - **Code changes** proposed by agents (gameplay Rust or scripts) open as a diff with test results
   attached; accepting hot-reloads via [scripting](../gameplay/scripting.md) and records provenance.
+
+### Serving agents from the studio
+
+The studio's editor surface reaches agents only by the person's invitation: the Studio setting
+`editor.agent.serve`, off by default, which the Agents page and the Settings page switch. While it
+is on, agents connected to the project through `eucalyptus-mcp` list the studio's `editor_*`
+tools beside the engine's, and their calls reach this studio through the project's mailbox in
+`.eucalyptus/studio/` ([engine-mcp](../ai-tooling/engine-mcp.md#serving-a-running-studio),
+EMCP-D12). The studio opens no port and calls no model (EDSHELL-D13).
+
+- **On the frame.** A background thread reads and writes the mailbox; the frame takes the calls
+  waiting and runs them through `EditorTools` on the studio's own `EditorCore` and store, until
+  `mcp.sync_budget_us` is spent (at least one per frame). A call slower than
+  `mcp.sync_call_warn_us` is logged and marked slow. The rest wait for the next frame, which
+  the link wakes.
+- **As the agent.** Each change is the agent's (`Author::agent`), staged while
+  `editor.agent.require_review` is on. A connection's changes form one group, or the `run` an
+  `editor_invoke` names, such as `task-12`, so a person accepts or rejects a whole suggestion.
+  The person's own undo never takes back an agent's change (EDSHELL-D9); `stage.accept` and
+  `stage.reject` stay with the person.
+- **Focus.** A call that names no document works in the level open in World, else the settings
+  document. `host.json` tells agents the page, level, selection count and staged groups.
+- **Every command**, Play's `pie.*` among them, is served as `editor_cmd_<id>`. What a command
+  asks of its host after it runs, such as `pie.start`'s `pie.autosave`, is done for an agent's
+  call as for the person's. Commands registered later, such as a plugin's, are served as soon as
+  they are registered: the studio publishes its tools again when the command count changes, and
+  servers tell their clients the list changed.
+- **Seeing it.** The Agents page shows whether the studio is serving, the agents connected, and
+  their recent calls with outcome, staged or not, and time. The first staged change of each run
+  raises a toast that points to History. Stop serving, or turning the setting off, removes the
+  tools from every server at once; calls already taken are answered with an error.
+- **Permissions stay with the server.** Its registry checks grants and schemas and audits the
+  call before it reaches the mailbox; the studio checks them again. A `--read-only` server gets
+  no studio tools.
 
 ### Core user workflows (acceptance-tested)
 
@@ -952,3 +988,4 @@ undo) matters more than widget count.
 | EDSHELL-D10 | Commands, transactions, selection, layouts and the panel registry live in `mer_editor_core`, a layer 6 crate with no UI toolkit in its API | Tests and agents drive the shell without a window; the studio converts layouts to `egui_dock` at its edge | Keeping them in `mer_editor` (tied to `egui`, hard to test headless) |
 | EDSHELL-D12 | Play v1 runs the game as a child process built by cargo and talks to it over stdin and stdout (`mer_kernel::pie`) | One studio plays any game with no `unsafe` and no second event loop; a game crash cannot take the studio down; the game runs as a player runs it; no port opens | Loading the game as a library (no stable ABI, needs `unsafe`); hosting its worlds in the studio now (EDSHELL-D4, waits on a studio built with the game); a local TCP control port (the studio opens no ports) |
 | EDSHELL-D11 | The journal is `.eucalyptus/journal/<session>.mtj` with an FNV-1a check per record, and layouts are saved in `studio.json` | One project folder for studio files; no new hash dependency for a crash check | `.meridian/journal/` with blake3, and `layouts/<workspace>.ron` (both wait on a decision) |
+| EDSHELL-D13 | The running studio serves agents through `mer_engine_mcp`'s file mailbox, only while the person turns on `editor.agent.serve`, and runs their calls on its frame | The studio stays free of ports and protocols, and the harness keeps one MCP server; running on the frame keeps one writer for the studio's documents with no locks, and the budget keeps frames smooth; an invitation keeps an agent out of a person's studio until they want it there | An MCP server inside the studio (opens a port or needs the harness to start the studio); running calls on the link's thread behind a lock (a second writer for every document) |

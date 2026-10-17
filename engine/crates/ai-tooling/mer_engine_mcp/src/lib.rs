@@ -16,8 +16,11 @@
 //! | `tasks` | list, get, create, update the task board | `catalogue.read`, `task.write` |
 //! | `settings` | list module settings, read a game's values and broken rules, change live ones | `catalogue.read`, `asset.write` |
 //! | `games` | new-game questions, a dry-run plan, and making the game | `catalogue.read`, `asset.write` |
+//! | `editor` | a person's open studio: `editor_status`, and while it serves, its commands, history, selection and staged review | `catalogue.read`, `editor.drive` |
 //!
-//! The server opens no port and calls no model. Paths stay inside the project root.
+//! [`serve_registry`] adds the `editor` namespace, which reaches a running studio through the
+//! files of [`studio`]'s mailbox in `.eucalyptus/studio/`. The server opens no port and calls
+//! no model. Paths stay inside the project root.
 
 #![forbid(unsafe_code)]
 
@@ -27,6 +30,7 @@ mod games;
 mod mcp;
 mod sessions;
 mod settings;
+pub mod studio;
 mod tasks;
 
 use std::path::Path;
@@ -42,6 +46,7 @@ pub use sessions::{
     Transform, Velocity, TICK_HZ,
 };
 pub use settings::SettingsSurface;
+pub use studio::{StudioHost, StudioLink, StudioSurface, StudioWatch};
 pub use tasks::TaskSurface;
 
 /// Every engine surface for the project at `root`. Calls are audited to
@@ -56,5 +61,15 @@ pub fn engine_registry(root: &Path, grants: Grants) -> Result<Registry, Registry
     registry.register(TaskSurface::new(root))?;
     registry.register(SettingsSurface::new(root))?;
     registry.register(GamesSurface::new(root))?;
+    Ok(registry)
+}
+
+/// What `eucalyptus-mcp` serves: every engine surface, and the `editor` namespace that reaches a
+/// person's running studio. The studio's own playground uses [`engine_registry`], so the studio
+/// never calls itself through its mailbox.
+pub fn serve_registry(root: &Path, grants: Grants) -> Result<Registry, RegistryError> {
+    let mut registry = engine_registry(root, grants.clone())?;
+    registry.register(StudioSurface::new(root, grants))?;
+    registry.refresh();
     Ok(registry)
 }

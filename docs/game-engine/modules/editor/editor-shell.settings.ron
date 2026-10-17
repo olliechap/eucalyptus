@@ -273,6 +273,18 @@
             spec: "Data formats and schemas",
         ),
         (
+            key: "editor.agent.serve",
+            name: "Let agents drive this studio",
+            help: "Agents connected to this project through eucalyptus-mcp get this studio's editor tools: they read the open level and stage changes you accept or reject. Off, they get the engine's tools only. Nothing opens a port.",
+            section: "Agents",
+            kind: Toggle,
+            default: false,
+            scope: Studio,
+            phase: 2,
+            live: true,
+            spec: "Serving agents from the studio",
+        ),
+        (
             key: "editor.perf_hud",
             name: "Studio performance HUD",
             help: "Shows the studio's frame time, the cost of each panel, Play world costs and memory.",

@@ -152,6 +152,44 @@ fn find_reads_the_outliner_search() {
         assert!(!first[key].is_null(), "{key} in {first}");
     }
     assert!(out["tx_id"].is_null(), "a read makes no transaction");
+    assert!(
+        first.get("components").is_none(),
+        "components only when asked"
+    );
+}
+
+#[test]
+fn find_returns_components_that_world_edit_takes_back() {
+    let (mut registry, session) = setup(Grants::all());
+    let lamp = |registry: &mut Registry| {
+        call(
+            registry,
+            "world_editor.find",
+            json!({"query": "name:Lamp", "components": true}),
+        )
+        .unwrap()["result"]["actors"][0]
+            .clone()
+    };
+    let found = lamp(&mut registry);
+    let mut light = found["components"]["Light"].clone();
+    assert!(light["intensity"].is_number(), "{found}");
+    light["intensity"] = json!(1234.0);
+    call(
+        &mut registry,
+        "world.edit",
+        json!({"set": [{"guid": found["guid"], "component": "Light", "value": light}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        lamp(&mut registry)["components"]["Light"]["intensity"],
+        1234.0
+    );
+    undo(&mut registry);
+    assert_eq!(
+        lamp(&mut registry)["components"]["Light"]["intensity"],
+        found["components"]["Light"]["intensity"]
+    );
+    drop(session);
 }
 
 #[test]

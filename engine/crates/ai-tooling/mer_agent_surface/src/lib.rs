@@ -21,8 +21,9 @@ mod audit;
 mod registry;
 mod schema;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::Value;
 
@@ -49,7 +50,8 @@ pub enum Permission {
     TaskWrite,
     /// Write project files: today the saved settings (`settings_set`), later assets.
     AssetWrite,
-    /// Reserved: drive a running studio. No tool uses it yet.
+    /// Drive a person's running studio through its `editor_*` tools. Its edits are staged for
+    /// the person to accept.
     EditorDrive,
 }
 
@@ -291,14 +293,40 @@ impl ToolError {
 pub struct CallContext {
     /// The harness or person, such as `claude-code` or `studio`.
     pub client: String,
+    /// The agent run the call belongs to, when the adapter knows one, such as one harness
+    /// connection. The editor stages every change of one run as one group for review.
+    pub run: Option<String>,
 }
 
 impl CallContext {
     pub fn new(client: impl Into<String>) -> Self {
         Self {
             client: client.into(),
+            run: None,
         }
     }
+
+    pub fn with_run(mut self, run: impl Into<String>) -> Self {
+        self.run = Some(run.into());
+        self
+    }
+}
+
+/// A `&'static str` with the text of `text`, for tool names and descriptions that arrive at
+/// run time (a studio's commands, a catalogue read from a file). Each distinct text is leaked
+/// once per process, so memory grows only with the number of different names.
+pub fn intern(text: &str) -> &'static str {
+    static TEXTS: OnceLock<Mutex<BTreeMap<String, &'static str>>> = OnceLock::new();
+    let texts = TEXTS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let mut texts = texts
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(found) = texts.get(text) {
+        return found;
+    }
+    let leaked: &'static str = Box::leak(text.to_string().into_boxed_str());
+    texts.insert(text.to_string(), leaked);
+    leaked
 }
 
 /// Read access to arguments that already passed the tool's input schema.
@@ -353,8 +381,18 @@ pub trait AgentSurface: Send {
     /// One line about the namespace, shown by discovery.
     fn summary(&self) -> &'static str;
 
-    /// The tools. Called once, when the surface is registered.
+    /// The tools. Called when the surface is registered, and again after [`refresh`] says
+    /// they changed.
+    ///
+    /// [`refresh`]: AgentSurface::refresh
     fn tools(&self) -> Vec<ToolDesc>;
+
+    /// Looks again at what the surface offers. True when its tools changed since the last
+    /// [`tools`](AgentSurface::tools) call, such as when a studio it serves opened or closed.
+    /// [`Registry::refresh`] calls it. Most surfaces never change, which is the default.
+    fn refresh(&mut self) -> bool {
+        false
+    }
 
     /// Runs `tool`. The registry has already checked its permission and input schema.
     fn call(
@@ -396,6 +434,16 @@ mod tests {
         };
         assert!(denied.to_string().contains("`task.write`"));
         assert_eq!(denied.code(), "permission_denied");
+    }
+
+    #[test]
+    fn interned_text_is_shared_and_runs_ride_on_the_context() {
+        let a = intern(&format!("editor_cmd_{}", "x"));
+        let b = intern("editor_cmd_x");
+        assert!(std::ptr::eq(a, b));
+        let ctx = CallContext::new("claude-code").with_run("task-3");
+        assert_eq!(ctx.run.as_deref(), Some("task-3"));
+        assert_eq!(CallContext::new("cli").run, None);
     }
 
     #[test]
