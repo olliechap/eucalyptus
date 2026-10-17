@@ -24,7 +24,8 @@ mer_lighting = { workspace = true }
 mer_materials = { workspace = true }
 mer_math = { workspace = true }
 mer_narrative = { workspace = true }
-mer_package = { workspace = true }
+# The installed game's first-launch PSO warm-up (`mer_package::prewarm`).
+mer_package = { workspace = true, features = ["prewarm"] }
 mer_nav = { workspace = true }
 mer_memory = { workspace = true }
 mer_physics = { workspace = true }
@@ -47,7 +48,7 @@ winit = { workspace = true }
 [dev-dependencies]
 # The studio's Play drives the game binary in tests/pie.rs, as the studio does.
 mer_editor_core = { workspace = true }
-# tests/install.rs packs a stand-in install with the PSO payload, as CI does.
+# tests/install.rs packs a stand-in install with the engine's PSO payload, as CI does.
 mer_package = { workspace = true, features = ["tools"] }
 # Troy's graph opens and validates as the studio's Graphs page does (src/troy_anim.rs).
 mer_editor_graph = { workspace = true }
