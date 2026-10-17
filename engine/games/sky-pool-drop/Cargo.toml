@@ -42,6 +42,10 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 winit = { workspace = true }
 
+[dev-dependencies]
+# The studio's Play drives the game binary in tests/pie.rs, as the studio does.
+mer_editor_core = { workspace = true }
+
 [[bin]]
 name = "sky-pool-drop"
 path = "src/main.rs"

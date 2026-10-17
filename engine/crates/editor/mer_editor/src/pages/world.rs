@@ -177,7 +177,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         "World",
         "Build levels: place, move and light actors. Preview meshes at real size and map the cells.",
         |ui| {
-            play_menu(ui);
+            crate::play::controls(ui, studio);
             crate::dock::menu(ui, studio, "world");
             if widgets::button(ui, Tone::Secondary, Some(Icon::Plus), "New level")
                 .on_hover_text("Start an empty level in a world folder")
@@ -336,76 +336,6 @@ fn update_list(studio: &mut Studio) {
         studio.world.path = None;
     }
     studio.world.list = Some(MeshList { key, meshes, tree });
-}
-
-/// Play, with every way to play listed and what each waits on.
-fn play_menu(ui: &mut Ui) {
-    let response = widgets::button(ui, Tone::Primary, Some(Icon::Play), "Play")
-        .on_hover_text("Ways to play, and when each arrives");
-    egui::Popup::menu(&response)
-        .width(320.0)
-        .show(|ui| {
-            ui.set_min_width(320.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            widgets::section(ui, "PLAY IN THE STUDIO");
-            ui.add_space(2.0);
-            let runtime = "the game runtime hosted in the studio";
-            let network = "multi-client Play with network conditions, and a network debug view";
-            menu_row(ui, Icon::Play, "Standalone", "P2", runtime);
-            menu_row(ui, Icon::People, "Listen server + 2 clients", "P3", network);
-            menu_row(ui, Icon::Signal, "Dedicated server + 2 clients", "P3", network);
-            menu_row(ui, Icon::Signal, "Network conditions...", "P3", network);
-            ui.add_space(4.0);
-            widgets::divider(ui);
-            ui.add_space(4.0);
-            menu_row(ui, Icon::Refresh, "Open a replay...", "P6", "replays in World");
-            ui.add_space(6.0);
-            let p = theme::palette(ui.ctx());
-            // A left-aligned layout, so the menu's justified layout does not stretch the words.
-            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                widgets::paragraph(
-                    ui,
-                    "None of these run yet. Until Play arrives, the game runs from its own folder outside the studio.",
-                    p.text3,
-                );
-            });
-        });
-}
-
-/// A menu entry that cannot be used yet, with its phase.
-fn menu_row(ui: &mut Ui, icon: Icon, label: &str, phase: &str, needs: &str) {
-    let p = theme::palette(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-    icons::paint(
-        ui.painter(),
-        Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), Vec2::splat(15.0)),
-        icon,
-        p.text3,
-    );
-    ui.painter().text(
-        pos2(rect.left() + 28.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        theme::body(size::SMALL + 0.5),
-        p.text3,
-    );
-    phase_tag(ui, pos2(rect.right() - 4.0, rect.center().y), phase);
-    response.on_hover_text(format!("Arrives in {phase} with {needs}."));
-}
-
-/// A small "P3" tag ending at `right_center`.
-fn phase_tag(ui: &Ui, right_center: egui::Pos2, phase: &str) {
-    let p = theme::palette(ui.ctx());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(phase.to_string(), theme::strong(size::TINY), p.text2);
-    let rect = Rect::from_min_max(
-        right_center - vec2(galley.size().x + 14.0, 10.0),
-        right_center + vec2(0.0, 10.0),
-    );
-    ui.painter().rect_filled(rect, radius::PILL, p.raised);
-    ui.painter()
-        .galley(rect.center() - galley.size() / 2.0, galley, p.text2);
 }
 
 /// A disabled ruler button for the Measure tool.

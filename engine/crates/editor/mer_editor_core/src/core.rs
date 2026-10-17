@@ -10,6 +10,7 @@ use crate::error::EditorError;
 use crate::ids::{Author, DocumentId};
 use crate::keymap::Keymap;
 use crate::panel::{EditorPlugin, EditorRegistry, Panels};
+use crate::pie::Pie;
 use crate::selection::Selection;
 use crate::transaction::{TransactionManager, TxStore};
 
@@ -30,6 +31,8 @@ pub struct EditorCore {
     /// `editor.agent.require_review`: agent changes wait for a person. On unless a project
     /// admin turns it off.
     pub review_agents: bool,
+    /// Play in the editor: the game, how it is built and run, and the session.
+    pub pie: Pie,
 }
 
 impl Default for EditorCore {
@@ -46,6 +49,9 @@ impl EditorCore {
         if let Err(error) = builtin::register(&mut dispatcher) {
             tracing::error!(target: "mer.editor", %error, "A built-in command did not register");
         }
+        if let Err(error) = crate::pie::register(&mut dispatcher) {
+            tracing::error!(target: "mer.editor", %error, "A Play command did not register");
+        }
         Self {
             dispatcher,
             transactions: TransactionManager::new(),
@@ -56,6 +62,7 @@ impl EditorCore {
             }),
             panels: Panels::default(),
             review_agents: true,
+            pie: Pie::new(),
         }
     }
 
@@ -97,6 +104,7 @@ impl EditorCore {
                 store,
                 transactions: &mut self.transactions,
                 selection: &mut self.selection,
+                pie: &mut self.pie,
                 document,
                 stage,
                 review_agents: self.review_agents,

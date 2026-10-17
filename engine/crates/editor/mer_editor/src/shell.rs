@@ -883,6 +883,57 @@ fn index(studio: &Studio) -> Vec<Found> {
             Command::Edit("selection.clear".into(), serde_json::json!({})),
         )
         .keywords("deselect select none"),
+        Found::new(
+            Group::Actions,
+            Icon::Play,
+            "Play".into(),
+            "Alt P",
+            Command::Edit("pie.start".into(), serde_json::json!({})),
+        )
+        .keywords("play in editor pie run start launch test playtest game"),
+        Found::new(
+            Group::Actions,
+            Icon::Engine,
+            "Simulate".into(),
+            "Play",
+            Command::Edit(
+                "pie.start".into(),
+                serde_json::json!({"mode": "simulate_only"}),
+            ),
+        )
+        .keywords("play simulate headless bot no window pie run"),
+        Found::new(
+            Group::Actions,
+            Icon::Stop,
+            "Stop Play".into(),
+            "Shift F5",
+            Command::Edit("pie.stop".into(), serde_json::json!({})),
+        )
+        .keywords("stop end quit close game pie"),
+        Found::new(
+            Group::Actions,
+            Icon::Pause,
+            "Pause Play".into(),
+            "Play",
+            Command::Edit("pie.pause".into(), serde_json::json!({})),
+        )
+        .keywords("pause freeze hold game pie"),
+        Found::new(
+            Group::Actions,
+            Icon::Play,
+            "Resume Play".into(),
+            "Play",
+            Command::Edit("pie.resume".into(), serde_json::json!({})),
+        )
+        .keywords("resume continue unpause game pie"),
+        Found::new(
+            Group::Actions,
+            Icon::ChevronRight,
+            "Step one tick".into(),
+            "F10",
+            Command::Edit("pie.step".into(), serde_json::json!({"ticks": 1})),
+        )
+        .keywords("step tick frame advance game pie"),
     ]);
     if project.games.len() > 1 {
         let current = studio.game();

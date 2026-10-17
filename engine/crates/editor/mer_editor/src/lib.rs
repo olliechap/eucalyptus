@@ -19,6 +19,7 @@ mod icons;
 mod pages;
 mod panels;
 mod people;
+mod play;
 mod project;
 mod shell;
 mod studio;

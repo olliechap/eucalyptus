@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-16 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -26,7 +26,9 @@
 
 **Done (shell v1).** `mer_editor_core` holds the toolkit-free shell: `EditorCommand`, `CommandDispatcher` (register, invoke, invoke by id with JSON arguments, search for the palette, permission and author checks), `TransactionManager` (a stack per document, author-scoped undo, merge keys within `editor.tx_merge_window_ms`, groups, staged agent work, history with author and time, an undo memory of `editor.undo_budget_mb`), `TxOp` patches from `mer_reflect::patch`, a journal of every step in `.eucalyptus/journal/`, `Selection` with a generation, the keymap for `editor.keymap`, `Layout`, and `Panel`, `PanelDesc`, `EditorPlugin` and `EditorRegistry`. The studio routes Settings page, inspector and cvar edits through `settings.set`, `settings.reset` and `inspector.set`, so `Ctrl Z`, `Ctrl Shift Z` and `Ctrl Y` undo and redo them in the focused document. World is docked with `egui_dock`: viewport, outliner, inspector, content, output log, cvars and edit history, which a person drags, splits, tabs and closes. The layout is saved per person in `studio.json` and the Panels menu has Reset layout. The inspector draws numbers with ranges and units, toggles, text, choices, vectors, colours, nested structs and lists from a schema, edits several settings of one kind at once, showing a dash where their values differ, and refuses a value outside the rules with the reason. It shows a setting, an asset's facts and a mesh's measures. The output log reads the `mer_diagnostics` capture ring with level filters and search. The `editor_*` tools are registered on an `EditorSurface` and covered by contract tests.
 
-**Still to do.** Serving the `editor_*` tools from the running studio (the MCP server runs in its own process), `editor_inspect`, `editor_layout_get` and `editor_layout_set`, `editor_panel_capture`, `editor_problems`, journal replay after a crash, edits to entities and asset data as commands, other workspaces and floating windows, the other keymap presets, PIE, the GPU viewport, levels and transform tools, onboarding tutorials and contextual help, starter template code for new games, high contrast and screen-reader support, and the performance HUD.
+**Done (Play v1).** Play runs the project's game as its own program (EDSHELL-D12). `mer_editor_core::pie` holds the session: `Pie` builds the game's binary with `cargo build --offline` in the background, starts it with the `--pie` flags of `mer_kernel::pie`, and talks to it over the child's stdin and stdout, so nothing opens a port. A session goes building, starting, running or paused, stopping, then stopped or failed, and every failure is a sentence a person can act on: the first compiler error, a game that exits or stays silent for 30 s before it says hello, a crash with its last lines, a protocol from another engine version. The commands `pie.start`, `pie.pause`, `pie.resume`, `pie.step`, `pie.stop` and `pie.status` drive it, so the Play button, `Ctrl K`, the shortcuts (`Alt P`, `Shift F5`, `F10`) and agents (`editor_cmd_pie_*` on the `EditorSurface`) share one path, and none is an undo step. World's header has Play and its menu: Standalone, Simulate, where Play starts, and the server modes (P3) and replays (P6) greyed out. While a game runs, the header shows its state and tick, pause, step and Stop. Play saves the open level first. It passes the level to the game when the level is in the game's folder, and the editor camera when `editor.pie.start_at` asks for it; the game's hello says what it honours. The game's lines go to the output log under `pie`, its build's under `pie.build`. Stop asks the game to exit and ends it after 5 s. The level is as it was, because the game never gets the editor's documents. Sky Pool Drop takes the flags. Standalone opens its window, which takes Stop but not pause or step yet. Simulate runs it with no window while the traversal bot plays, with pause, step and Stop, and each status carries its round, phase and scores. `editor.pie.default_mode` (standalone and simulate), `editor.pie.start_at` and `editor.pie.build_profile` are live.
+
+**Still to do.** Serving the `editor_*` tools from the running studio (the MCP server runs in its own process), `editor_inspect`, `editor_layout_get` and `editor_layout_set`, `editor_panel_capture`, `editor_problems`, journal replay after a crash, edits to entities and asset data as commands, other workspaces and floating windows, the other keymap presets, the rest of PIE (Play drawn in the studio's viewport, which `editor.pie.windowed` waits on; pause and step in Sky Pool Drop's window, whose client loop needs the kernel's `TickGate`; a camera start in Sky Pool Drop; eject and possess; keep changes at Stop; Play saves kept apart from the player's in Standalone; the listen and dedicated server modes with network conditions in P3; replays in P6; Play from a packaged studio with no cargo), the GPU viewport, levels and transform tools, onboarding tutorials and contextual help, starter template code for new games, high contrast and screen-reader support, and the performance HUD.
 
 ## Purpose and scope
 
@@ -275,6 +277,66 @@ flowchart TB
 - **Pause and step**: pause stops `Tick` schedules; step runs exactly one tick across all PIE
   worlds; used heavily for netcode debugging together with the network inspector panel.
 
+#### Play v1: the game as its own program (EDSHELL-D12)
+
+The diagram above is the in-process design (EDSHELL-D4). Play v1 runs the game as a child
+process instead, for four reasons:
+
+- The studio is one program for every project, and each game is its own crate with its own
+  binary. Rust has no stable ABI, so loading a game library into the studio would need `unsafe`
+  code, which the studio forbids, and a rebuild of both for every engine change.
+- winit allows one event loop per process. A game that opens its own window cannot run inside the
+  studio's process.
+- A game that panics or hangs takes down only itself. The studio reports why it ended.
+- The game runs exactly as a player runs it: its own `main`, its own settings and assets. Play
+  tests the real game, not a studio-hosted copy of it.
+
+```mermaid
+flowchart TB
+    A[Play pressed] --> B[pie.start saves the open level]
+    B --> C["cargo build --offline -p game --bins<br/>on a thread, lines to the output log"]
+    C -->|error| X[Failed, with the first compiler error]
+    C --> D["Start the game's binary with --pie flags<br/>stdin and stdout piped"]
+    D --> E[Game writes its hello, what it honours]
+    E --> F[Running or Paused, status lines with its tick<br/>pause, resume, step N on stdin]
+    F --> G[Stop: stop on stdin, ended after 5 s]
+    G --> H[Stopped, the studio takes focus back]
+```
+
+Nothing opens a port. The protocol is `mer_kernel::pie`, version 1:
+
+| Direction | What | Form |
+|---|---|---|
+| Studio to game, at start | Flags | `--pie`, `--pie-mode standalone\|simulate`, `--pie-start player_start\|camera`, `--pie-camera x,y,z,yaw_deg,pitch_deg`, `--pie-level <folder relative to the project>`, `--pie-paused`; the game's own flags follow |
+| Game to studio | Hello, once | A stdout line `@pie {"pie":"hello","protocol":1,"game","window","pause","step","start","level","tick_hz","note"}`: what it honours, where it started, and a note for the person |
+| Game to studio | Status | `@pie {"pie":"status","tick","paused","detail"}` on a change, after a step, on request, and a few times a second; `detail` is the game's own facts as JSON |
+| Game to studio | Bye | `@pie {"pie":"bye","code","reason"}` before it exits |
+| Studio to game | Commands | stdin lines `pause`, `resume`, `step N`, `status`, `stop`; the end of stdin means stop |
+| Game to studio | Log | Every other stdout and stderr line, into the output log under `pie` |
+
+- **What a game honours.** The game says in its hello whether it takes pause and step, and
+  whether it started from the camera. The studio greys out what it does not take and says why.
+  Pause and step are not optimistic: the header and `pie.status` follow the game's own status,
+  so the tick shown is the game's. `TickGate` in `mer_kernel::pie` lets a fixed-tick loop pause,
+  resume and run single steps.
+- **Modes in v1.** Standalone opens the game's window as a player sees it. Simulate runs the game
+  with no window and no player; the game decides what simulates (Sky Pool Drop's traversal bot
+  plays), and keeps its progress in memory. Listen server and dedicated server wait on phase 3's
+  transport and replication, and refuse with that reason.
+- **The level.** Play saves the open level's changes first (spec item 25), because the game
+  reads levels from disk. A level in the game's folder goes to the game with `--pie-level`;
+  another level stays in the editor and the game starts at its own default, and the session's
+  note says so. The editor's documents are never handed to the game, so Stop leaves the level as
+  it was.
+- **Building.** `editor.pie.build_profile` picks the cargo profile: the studio's own by default,
+  so the first Play reuses the engine the studio was built with. Builds run with `--offline`,
+  because the studio uses the network only for Git Sync, Push and LFS locks; a build that needs a
+  download says to run `cargo fetch`.
+- **Later modes.** Server modes can run as several child processes on the same protocol, or as
+  in-process worlds per EDSHELL-D4 in a studio built with the game linked in; phase 3 decides.
+  Play in the viewport, eject and possess, and keep changes need the game's world in the studio
+  and wait on that. The `pie.*` commands, their arguments and `PieStatus` stay as they are.
+
 ### Agent work and review workflow
 
 ```text
@@ -515,6 +577,9 @@ pub trait InspectorWidget: Send + Sync + 'static {
 }
 
 // ---------- PIE ----------
+// v1 (EDSHELL-D12) is mer_editor_core::pie: Pie (one session at a time), PieSession, PieDesc,
+// PieMode, PieStatus and the pie.* commands; the game's side is mer_kernel::pie. The sketch
+// below is the in-process design that later modes grow into.
 pub struct PieSession { /* worlds, views, conditioners, start snapshot */ }
 
 pub struct PieDesc {
@@ -829,9 +894,10 @@ produce transactions tagged with the calling agent.
 | `editor.layout.get` / `editor.layout.set` | `{workspace?}` / `{layout}` | Layout RON/JSON | Changes layout |
 | `editor.panel.capture` | `{panel_id, scale?}` | PNG + accessibility tree JSON | None |
 | `editor.problems` | `{severity?}` | `[{id, message, target, fixes: [command]}]` | None |
-| `editor.pie.start` | `PieDesc` | `{session_id, worlds}` | Starts PIE |
-| `editor.pie.step` / `editor.pie.pause` | `{session_id, ticks?}` / `{paused}` | `{tick}` | Advances/pauses |
-| `editor.pie.stop` | `{session_id, keep: [change_id]}` | `{tx_id?}` | Stops PIE, copies kept changes |
+| `editor.pie.start` | `PieDesc`; v1: `{mode?, start_at?, paused?, level?, args?}` | v1: `PieStatus` with `session_id` and `state`; later `worlds` | Saves the open level, builds and starts the game |
+| `editor.pie.step` / `editor.pie.pause` / `editor.pie.resume` | `{session_id?, ticks?}` / `{session_id?, paused?}` / `{session_id?}` | `PieStatus` with the game's `tick` | Advances or pauses, for games that take it |
+| `editor.pie.status` | `{session_id?}` | `PieStatus`: state, tick, what the game honours, its `detail`, an error in words, its newest log lines; `{state: "idle"}` before any run | None |
+| `editor.pie.stop` | `{session_id?}`; later `keep: [change_id]` | `PieStatus`; later `{tx_id?}` | Stops the game; later copies kept changes |
 | `editor.stage.list` | — | `[{group_id, author, tx_count, summary}]` | None |
 | `editor.stage.review` | `{group_id}` | Diff (properties, entities, assets, code) | None |
 | `editor.project.create` | `{template, path, name}` | `{project}` | Creates project on disk (`admin`) |
@@ -884,4 +950,5 @@ undo) matters more than widget count.
 | EDSHELL-D8 | `EditorPlugin` as module-local extension wrapper over `EnginePlugin` | Editor-only registration stays out of runtime builds | Registering editor items through `EnginePlugin` directly (leaks editor types into runtime crates) |
 | EDSHELL-D9 | Author-scoped undo; never revert another participant's op | Predictable behaviour with collaborators and agents | Global linear undo (surprising, destructive) |
 | EDSHELL-D10 | Commands, transactions, selection, layouts and the panel registry live in `mer_editor_core`, a layer 6 crate with no UI toolkit in its API | Tests and agents drive the shell without a window; the studio converts layouts to `egui_dock` at its edge | Keeping them in `mer_editor` (tied to `egui`, hard to test headless) |
+| EDSHELL-D12 | Play v1 runs the game as a child process built by cargo and talks to it over stdin and stdout (`mer_kernel::pie`) | One studio plays any game with no `unsafe` and no second event loop; a game crash cannot take the studio down; the game runs as a player runs it; no port opens | Loading the game as a library (no stable ABI, needs `unsafe`); hosting its worlds in the studio now (EDSHELL-D4, waits on a studio built with the game); a local TCP control port (the studio opens no ports) |
 | EDSHELL-D11 | The journal is `.eucalyptus/journal/<session>.mtj` with an FNV-1a check per record, and layouts are saved in `studio.json` | One project folder for studio files; no new hash dependency for a crash check | `.meridian/journal/` with blake3, and `layouts/<workspace>.ron` (both wait on a decision) |
