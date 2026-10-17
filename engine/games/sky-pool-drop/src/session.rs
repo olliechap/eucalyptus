@@ -582,7 +582,8 @@ impl Session {
         );
     }
 
-    fn cage_feet(&self) -> WorldPos {
+    /// Where Troy stands in the hoist cage: the cage marker at the cage floor's height.
+    pub fn cage_feet(&self) -> WorldPos {
         let c = self
             .scene
             .marker("hoist.cage")

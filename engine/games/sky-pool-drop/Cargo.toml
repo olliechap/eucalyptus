@@ -33,6 +33,7 @@ mer_reflect = { workspace = true }
 mer_renderer = { workspace = true }
 mer_rhi = { workspace = true }
 mer_script = { workspace = true }
+mer_settings = { workspace = true }
 mer_telemetry = { workspace = true }
 mer_ui = { workspace = true }
 mer_vfx = { workspace = true }

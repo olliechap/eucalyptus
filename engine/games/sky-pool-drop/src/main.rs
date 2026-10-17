@@ -152,6 +152,7 @@ fn window(args: &Args) -> Result<(), String> {
         } else {
             args.workers
         },
+        display: args.size.is_none() && args.shots.is_none(),
     })
 }
 
