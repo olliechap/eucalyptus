@@ -56,13 +56,46 @@ impl Sun {
     }
 }
 
+/// Nits of daytime sky per lux of sun in [`SkyBrightness::Sun`]: a 100 000 lux sun gives an
+/// 8 000 nit sky.
+pub const DEFAULT_NITS_PER_LUX: f32 = 0.08;
+
+/// Where the drawn sky's brightness and tint come from. The sky's shape (the gradient, the glow
+/// around the sun and the darker ground) is the same in every mode; the sun disc always comes
+/// from the sun.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SkyBrightness {
+    /// From the sun: `nits_per_lux` times its illuminance, dimmed as it sets down to
+    /// [`AnalyticSky::night_floor`]. With [`crate::EnvironmentFeature::with_lighting`] the
+    /// feature hands lighting the matching ambient.
+    Sun { nits_per_lux: f32 },
+    /// Matches two hemisphere radiances in nits, per channel: the sky's cosine-weighted average
+    /// over the upper hemisphere is `upper`, and over the lower one `lower`. What lighting's
+    /// `SkyLight::radiance` gives. With lighting the feature hands lighting the same pair.
+    Hemispheres { upper: [f32; 3], lower: [f32; 3] },
+    /// Lighting's sky light, read every frame: a `SkyLight` component, else
+    /// `LightingHandle::set_sky`. The sky is drawn as [`SkyBrightness::Hemispheres`] of it and
+    /// the feature leaves lighting's sky alone. Needs
+    /// [`crate::EnvironmentFeature::with_lighting`]; until lighting has a sky, and in the CPU
+    /// references, it is [`SkyBrightness::Sun`] at [`DEFAULT_NITS_PER_LUX`].
+    Lighting,
+}
+
+impl Default for SkyBrightness {
+    fn default() -> Self {
+        Self::Sun {
+            nits_per_lux: DEFAULT_NITS_PER_LUX,
+        }
+    }
+}
+
 /// The analytic sky: the crate's `sky_rgb` colour at the zenith, whiter toward the horizon, a
 /// glow around the sun, dimmer ground below the horizon, and the sun disc.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AnalyticSky {
-    /// Luminance scale of a daytime sky in nits.
-    pub luminance_nits: f32,
-    /// Share of the daytime brightness left at night.
+    /// How bright the sky is, and its tint.
+    pub brightness: SkyBrightness,
+    /// Share of the daytime brightness left at night, in [`SkyBrightness::Sun`].
     pub night_floor: f32,
     /// Strength of the glow around the sun.
     pub glow: f32,
@@ -74,7 +107,7 @@ pub struct AnalyticSky {
 impl Default for AnalyticSky {
     fn default() -> Self {
         Self {
-            luminance_nits: 8_000.0,
+            brightness: SkyBrightness::default(),
             night_floor: 0.002,
             glow: 2.0,
             ground_albedo: 0.25,
@@ -105,24 +138,84 @@ fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
-/// Sky radiance in nits seen along `dir` (any length) with the sun at `sun`.
-pub fn sky_radiance(sky: &AnalyticSky, sun: &Sun, dir: Vec3) -> [f32; 3] {
-    let d = dir.normalize_or_zero();
-    let s = sun_direction(sun.to_sun);
+/// The sky's shape along unit `d`, before [`SkyScale`]: unitless, about 0.2 to 1 overhead.
+fn sky_shape(sky: &AnalyticSky, s: Vec3, sun_color: [f32; 3], d: Vec3) -> [f32; 3] {
     let base = sky_rgb(s.y);
     let top = base[0].max(base[1]).max(base[2]);
     let horizon = mix3(base, [top * 1.3, top * 1.3, top * 1.35], 0.5);
     let w = (1.0 - d.y.max(0.0)).powi(4);
     let mut c = mix3(base, horizon, w);
     let cos = d.dot(s).clamp(-1.0, 1.0);
-    let g = sky.glow * ((cos + 1.0) * 0.5).powi(32);
+    let g = sky.glow.max(0.0) * ((cos + 1.0) * 0.5).powi(32);
     let l = luma(base);
-    c = [0, 1, 2].map(|i| c[i] + g * l * sun.color[i]);
-    let ground = horizon.map(|h| h * sky.ground_albedo);
-    c = mix3(c, ground, smoothstep(0.0, 0.1, -d.y));
-    let day = sky.night_floor + (1.0 - sky.night_floor) * smoothstep(-0.1, 0.2, s.y);
-    let scale = sky.luminance_nits * day;
-    let mut out = c.map(|v| v * scale);
+    c = [0, 1, 2].map(|i| c[i] + g * l * sun_color[i]);
+    let ground = horizon.map(|h| h * sky.ground_albedo.max(0.0));
+    mix3(c, ground, smoothstep(0.0, 0.1, -d.y))
+}
+
+/// Share of the shape's upper-hemisphere scale used along `d`: 1 above the horizon, falling to
+/// 0 at 0.1 below it, the band where the shape fades to the ground.
+fn upper_share(d_y: f32) -> f32 {
+    1.0 - smoothstep(0.0, 0.1, -d_y)
+}
+
+/// What the sky's shape is multiplied by to give nits, per channel, above the horizon
+/// (`upper`) and below it (`lower`); between them it blends over the ground band.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SkyScale {
+    pub upper: [f32; 3],
+    pub lower: [f32; 3],
+}
+
+fn non_negative3(c: [f32; 3]) -> [f32; 3] {
+    c.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 })
+}
+
+/// The [`SkyScale`] for `sky`'s brightness with the sun at `sun`.
+pub fn sky_scale(sky: &AnalyticSky, sun: &Sun) -> SkyScale {
+    let s = sun_direction(sun.to_sun);
+    match sky.brightness {
+        SkyBrightness::Hemispheres { upper, lower } => {
+            // Per channel, the shape's own hemisphere averages scaled to the targets. The
+            // averaging rings stay clear of the horizon band, so each hemisphere sees one scale.
+            let (up, down) = hemisphere_averages(|d| sky_shape(sky, s, sun.color, d));
+            let ratio =
+                |want: [f32; 3], have: [f32; 3]| [0, 1, 2].map(|i| want[i] / have[i].max(1e-6));
+            SkyScale {
+                upper: ratio(non_negative3(upper), up),
+                lower: ratio(non_negative3(lower), down),
+            }
+        }
+        SkyBrightness::Sun { .. } | SkyBrightness::Lighting => {
+            let nits_per_lux = match sky.brightness {
+                SkyBrightness::Sun { nits_per_lux } => nits_per_lux,
+                _ => DEFAULT_NITS_PER_LUX,
+            };
+            let floor = sky.night_floor.clamp(0.0, 1.0);
+            let day = floor + (1.0 - floor) * smoothstep(-0.1, 0.2, s.y);
+            let nits = non_negative3([nits_per_lux * sun.illuminance_lux * day; 3]);
+            SkyScale {
+                upper: nits,
+                lower: nits,
+            }
+        }
+    }
+}
+
+/// Sky radiance in nits seen along `dir` (any length) with the sun at `sun`.
+pub fn sky_radiance(sky: &AnalyticSky, sun: &Sun, dir: Vec3) -> [f32; 3] {
+    sky_radiance_scaled(sky, sun, &sky_scale(sky, sun), dir)
+}
+
+/// [`sky_radiance`] with the scale already worked out, as the GPU pass gets it.
+pub fn sky_radiance_scaled(sky: &AnalyticSky, sun: &Sun, scale: &SkyScale, dir: Vec3) -> [f32; 3] {
+    let d = dir.normalize_or_zero();
+    let s = sun_direction(sun.to_sun);
+    let c = sky_shape(sky, s, sun.color, d);
+    let k = upper_share(d.y);
+    let mut out =
+        [0, 1, 2].map(|i| c[i] * (scale.lower[i] + (scale.upper[i] - scale.lower[i]) * k));
+    let cos = d.dot(s).clamp(-1.0, 1.0);
     let r = sun.angular_radius_rad.max(1e-4);
     if sky.sun_disc && cos >= r.cos() && d.y > -0.01 {
         let disc = (sun.illuminance_lux / (std::f32::consts::PI * r * r)).min(SUN_DISC_MAX_NITS);
@@ -138,6 +231,13 @@ pub fn sky_ambient(sky: &AnalyticSky, sun: &Sun) -> ([f32; 3], [f32; 3]) {
         sun_disc: false,
         ..*sky
     };
+    let scale = sky_scale(sky, sun);
+    hemisphere_averages(|d| sky_radiance_scaled(&no_disc, sun, &scale, d))
+}
+
+/// Cosine-weighted averages of `f` over the upper and lower hemispheres, on 128 rays each in
+/// equal-area rings. The lowest ring is about 14 degrees off the horizon.
+fn hemisphere_averages(f: impl Fn(Vec3) -> [f32; 3]) -> ([f32; 3], [f32; 3]) {
     let mut up = [0.0f32; 3];
     let mut down = [0.0f32; 3];
     let mut weight = 0.0f32;
@@ -149,8 +249,8 @@ pub fn sky_ambient(sky: &AnalyticSky, sun: &Sun) -> ([f32; 3], [f32; 3]) {
         for seg in 0..segments {
             let phi = (seg as f32 + 0.5) / segments as f32 * std::f32::consts::TAU;
             let (x, z) = (sin_t * phi.cos(), sin_t * phi.sin());
-            let a = sky_radiance(&no_disc, sun, Vec3::new(x, cos_t, z));
-            let b = sky_radiance(&no_disc, sun, Vec3::new(x, -cos_t, z));
+            let a = f(Vec3::new(x, cos_t, z));
+            let b = f(Vec3::new(x, -cos_t, z));
             for i in 0..3 {
                 up[i] += a[i];
                 down[i] += b[i];
@@ -273,6 +373,78 @@ mod tests {
         };
         let dark = sky_radiance(&sky, &night, Vec3::Y);
         assert!(luma(dark) > 0.0 && luma(dark) < luma(zenith) * 0.01);
+    }
+
+    #[test]
+    fn brightness_follows_the_sun_or_two_hemispheres() {
+        let sky = AnalyticSky::default();
+        let sun = Sun::default();
+        // A high sun at 100 000 lux keeps the old 8 000 nit sky.
+        assert_eq!(sky_scale(&sky, &sun).upper, [8_000.0; 3]);
+        let dir = Vec3::new(-0.3, 0.6, 0.5);
+        let full = sky_radiance(&sky, &sun, dir);
+        let dim = Sun {
+            illuminance_lux: 25_000.0,
+            ..sun
+        };
+        let quarter = sky_radiance(&sky, &dim, dir);
+        for i in 0..3 {
+            assert!(
+                (quarter[i] - full[i] * 0.25).abs() < 1e-3 * full[i],
+                "{quarter:?}"
+            );
+        }
+
+        // Two hemispheres: the ambient lighting would see is exactly them, per channel.
+        let upper = [900.0, 1_100.0, 1_500.0];
+        let lower = [200.0, 180.0, 150.0];
+        let tinted = AnalyticSky {
+            brightness: SkyBrightness::Hemispheres { upper, lower },
+            ..sky
+        };
+        let (up, down) = sky_ambient(&tinted, &sun);
+        for i in 0..3 {
+            assert!((up[i] - upper[i]).abs() < 1e-3 * upper[i], "{up:?}");
+            assert!((down[i] - lower[i]).abs() < 1e-3 * lower[i], "{down:?}");
+        }
+        // The shape stays: whiter toward the horizon, brighter toward the sun.
+        let zenith = sky_radiance(&tinted, &sun, Vec3::Y);
+        let horizon = sky_radiance(&tinted, &sun, Vec3::new(-1.0, 0.05, 0.0));
+        assert!(horizon[0] / horizon[2] > zenith[0] / zenith[2]);
+        let toward = sky_radiance(&tinted, &sun, Vec3::new(0.4, 0.5, 0.2));
+        let away = sky_radiance(&tinted, &sun, Vec3::new(-0.4, 0.5, -0.2));
+        assert!(luma(toward) > luma(away));
+        // Twice the hemispheres, twice the sky; the sun disc is the sun's alone.
+        let doubled = AnalyticSky {
+            brightness: SkyBrightness::Hemispheres {
+                upper: upper.map(|v| v * 2.0),
+                lower: lower.map(|v| v * 2.0),
+            },
+            ..sky
+        };
+        let twice = sky_radiance(&doubled, &sun, dir);
+        let once = sky_radiance(&tinted, &sun, dir);
+        assert!((twice[1] - once[1] * 2.0).abs() < 1e-3 * once[1]);
+        let disc = sky_radiance(&tinted, &sun, sun.to_sun);
+        assert!(disc[1] > SUN_DISC_MAX_NITS * 0.9);
+        // Negative or broken values draw black, not NaN.
+        let broken = AnalyticSky {
+            brightness: SkyBrightness::Hemispheres {
+                upper: [f32::NAN, -1.0, 5.0],
+                lower: [f32::INFINITY, 0.0, 1.0],
+            },
+            ..sky
+        };
+        assert!(sky_radiance(&broken, &sun, dir)
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.0));
+
+        // The CPU references read lighting's mode as the default sun.
+        let lit = AnalyticSky {
+            brightness: SkyBrightness::Lighting,
+            ..sky
+        };
+        assert_eq!(sky_radiance(&lit, &sun, dir), full);
     }
 
     #[test]

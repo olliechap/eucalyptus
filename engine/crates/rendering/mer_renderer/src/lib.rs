@@ -20,12 +20,14 @@ pub mod shaders;
 pub mod view;
 
 pub use deferred::{
-    DebugView, DeferredFeature, DirectDrawFeature, DirectionalLight, DrawTemplate, SceneDraw,
-    ScenePipelines, SpriteFeature, SpriteQueue, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS,
-    DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS,
-    GBUFFER_MOTION, GBUFFER_NORMAL, OUTPUT, OVERDRAW, SCENE_HDR, SHADOW_DEPTH,
+    gbuffer_uses, DebugView, DeferredFeature, DirectDrawFeature, DirectionalLight, DrawTemplate,
+    SceneDraw, ScenePipelines, SpriteFeature, SpriteQueue, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS,
+    DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
+    GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, OUTPUT, OVERDRAW, SCENE_HDR, SHADOW_DEPTH,
 };
-pub use feature::{BuildContext, PrepareContext, QualityTier, RenderFeature};
+pub use feature::{
+    order_features, BuildContext, PrepareContext, QualityTier, RenderFeature, ResourceUse, UseKind,
+};
 pub use graph::{
     AliasReport, BufferRead, BufferWrite, CompileOptions, CompiledGraph, ExecutedGraph,
     GraphBarrier, GraphBuffer, GraphBufferDesc, GraphTexture, GraphTextureDesc, HistoryTexture,
@@ -63,6 +65,10 @@ pub enum RenderError {
     BadMesh(String),
     #[error("feature {0} is already registered")]
     DuplicateFeature(String),
+    /// Features whose [`RenderFeature::uses`] contradict each other: each pair says which
+    /// feature has to build first, for which resource, at which point.
+    #[error("features cannot be ordered: {0}")]
+    FeatureOrder(String),
     #[error(transparent)]
     Rhi(#[from] RhiError),
 }

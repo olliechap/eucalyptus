@@ -43,6 +43,11 @@ fn adapters_report_caps_as_json() {
         "every wgpu adapter we use runs compute"
     );
     assert_eq!(device.caps().tier, FeatureTier::T0);
+    // The device asks for the WebGPU defaults or the adapter's better limits, so a storage
+    // binding sees at least 128 MiB.
+    let binding = device.caps().max_storage_buffer_binding_size;
+    assert!(binding >= 128 << 20, "{binding}");
+    assert!(json.contains(&format!("\"max_storage_buffer_binding_size\":{binding}")));
     assert!(!probe().is_empty());
 }
 

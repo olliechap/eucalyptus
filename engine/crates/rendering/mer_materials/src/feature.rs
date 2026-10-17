@@ -3,10 +3,11 @@
 use std::sync::{Arc, Mutex};
 
 use mer_reflect::settings::SettingValue;
+use mer_renderer::deferred::gbuffer_uses;
 use mer_renderer::{
     BuildContext, DebugView, DrawTemplate, InsertionPoint, PassKind, PrepareContext, RenderError,
-    RenderFeature, RenderGraph, ScenePipelines, View, ViewKind, GBUFFER_ALBEDO, GBUFFER_DEPTH,
-    GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL,
+    RenderFeature, RenderGraph, ResourceUse, ScenePipelines, UseKind, View, ViewKind,
+    GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL,
 };
 use mer_rhi::{Device, GpuTimestamp, LoadOp, RhiError, StoreOp, TimestampPool};
 
@@ -63,8 +64,8 @@ impl PassClock {
 }
 
 /// Draws every ready material instance into the G-buffer after the renderer's G-buffer pass.
-/// Add it after `renderer.deferred`. It shares its [`crate::MaterialRuntime`] with the game
-/// and tools through a [`SharedRuntime`].
+/// Its uses put it after `renderer.deferred`'s G-buffer clear in any add order. It shares its
+/// [`crate::MaterialRuntime`] with the game and tools through a [`SharedRuntime`].
 pub struct MaterialFeature {
     runtime: SharedRuntime,
     pipelines: Option<ScenePipelines>,
@@ -110,6 +111,11 @@ fn gpu_error(message: String) -> RenderError {
 impl RenderFeature for MaterialFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    /// Draws material instances into the G-buffer.
+    fn uses(&self) -> Vec<ResourceUse> {
+        gbuffer_uses(InsertionPoint::MaterialResolve, UseKind::Modify)
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {

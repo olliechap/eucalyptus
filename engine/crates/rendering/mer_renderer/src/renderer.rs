@@ -11,7 +11,9 @@ use mer_rhi::{
 };
 
 use crate::deferred::{DebugView, DeferredFeature, DirectDrawFeature, SpriteFeature, OUTPUT};
-use crate::feature::{BuildContext, PrepareContext, QualityTier, RenderFeature};
+use crate::feature::{
+    order_features, BuildContext, PrepareContext, QualityTier, RenderFeature, ResourceUse,
+};
 use crate::graph::{AliasReport, CompileOptions, GraphTextureDesc, RenderGraph, ResourcePool};
 use crate::math::Mat4;
 use crate::scene::{GpuScene, SceneStats};
@@ -97,6 +99,7 @@ pub struct FrameReport {
 struct FeatureSlot {
     feature: Box<dyn RenderFeature>,
     enabled: bool,
+    uses: Vec<ResourceUse>,
 }
 
 #[derive(Clone, Copy)]
@@ -189,7 +192,10 @@ impl Renderer {
         self.settings
     }
 
-    /// Registers a feature, removing the ones it [`RenderFeature::replaces`].
+    /// Registers a feature, removing the ones it [`RenderFeature::replaces`], and orders the
+    /// features by their [`RenderFeature::uses`] ([`crate::order_features`]), so the order
+    /// they are added in does not matter. Uses that contradict another feature's are a
+    /// [`RenderError::FeatureOrder`], and nothing changes.
     pub fn add_feature(&mut self, mut feature: Box<dyn RenderFeature>) -> Result<(), RenderError> {
         if self
             .features
@@ -198,6 +204,19 @@ impl Renderer {
         {
             return Err(RenderError::DuplicateFeature(feature.name().to_string()));
         }
+        let replaced = feature.replaces();
+        let uses = feature.uses();
+        let kept: Vec<&FeatureSlot> = self
+            .features
+            .iter()
+            .filter(|slot| !replaced.contains(&slot.feature.name()))
+            .collect();
+        let mut table: Vec<(&str, &[ResourceUse])> = kept
+            .iter()
+            .map(|slot| (slot.feature.name(), slot.uses.as_slice()))
+            .collect();
+        table.push((feature.name(), uses.as_slice()));
+        order_features(&table)?;
         let mut ctx = PrepareContext {
             device: &self.device,
             shaders: &self.shaders,
@@ -207,13 +226,21 @@ impl Renderer {
             frame: self.frame,
         };
         feature.register(&mut ctx)?;
-        let replaced = feature.replaces();
         self.features
             .retain(|slot| !replaced.contains(&slot.feature.name()));
         self.features.push(FeatureSlot {
             feature,
             enabled: true,
+            uses,
         });
+        let table: Vec<(&str, &[ResourceUse])> = self
+            .features
+            .iter()
+            .map(|slot| (slot.feature.name(), slot.uses.as_slice()))
+            .collect();
+        let order = order_features(&table)?;
+        let mut slots: Vec<Option<FeatureSlot>> = self.features.drain(..).map(Some).collect();
+        self.features = order.into_iter().filter_map(|i| slots[i].take()).collect();
         Ok(())
     }
 
@@ -239,7 +266,8 @@ impl Renderer {
         }
     }
 
-    /// Feature names with whether each is enabled, in build order.
+    /// Feature names with whether each is enabled, in build order: ordered by their
+    /// [`RenderFeature::uses`], else in the order they were added.
     pub fn features(&self) -> Vec<(&'static str, bool)> {
         self.features
             .iter()

@@ -13,7 +13,7 @@ Recommended changes to the shared engine for this game. Add a row only when a la
 | Studio guide (`docs/studio.md`) | Describe the new-game Systems step | The guide does not mention the step fd46ed4 added | Done, 00db7f4 |
 | UI text (`mer_ui`) | Text shadow, `font-family`, descendant selectors and a ring meter | `07-look.md` asks for white type with a soft shadow and no panels, and a stamina ring; the HUD uses faint panels and the meter bar until then | Done, 5cef0dd |
 | Static mesh tangents (`mer_renderer`, `mer_materials`) | Tangents in the static vertex format, so glTF normal maps can draw | The figures and props import with normal maps that the client has to leave off | Done, 7b52839 |
-| Sky backdrop (`mer_env_render`, `mer_lighting`) | A sky the deferred path draws behind the scene that matches the `SkyLight` | The client draws the sky as emissive walls far out | Needed |
+| Sky backdrop (`mer_env_render`, `mer_lighting`) | A sky the deferred path draws behind the scene that matches the `SkyLight` | The client draws the sky as emissive walls far out | Done, d03193d |
 
 ## Details
 
@@ -66,3 +66,5 @@ Done: a static vertex is 48 bytes with a tangent (`MeshData::tangents`, the bita
 ### Sky backdrop
 
 Without a drawn sky, the far background is the clear colour. The client places large emissive boxes far out, tinted from each round's sky light.
+
+Done: `mer_env_render::EnvironmentFeature` draws the sky behind the scene at the Lighting insertion point. With `AnalyticSky { brightness: SkyBrightness::Lighting, .. }` and `with_lighting`, the drawn sky follows lighting's sky light every frame: its average over each hemisphere equals the `SkyLight`'s two radiances, per channel, and the gradient, sun glow and disc come from the sun. The feature then leaves the game's `SkyLight` alone. The default, `SkyBrightness::Sun`, scales the sky from the sun's lux instead. The client moves onto the feature and drops its emissive dome in its own change. The steps are in the environment spec's implementation status. Tests are in `mer_env_render/src/sky.rs` and `tests/gpu.rs`.

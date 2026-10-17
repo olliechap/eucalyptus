@@ -38,7 +38,7 @@ use mer_rhi::{
     VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
-use crate::feature::{BuildContext, PrepareContext, RenderFeature};
+use crate::feature::{BuildContext, PrepareContext, RenderFeature, ResourceUse, UseKind};
 use crate::graph::{
     BufferRead, GraphBuffer, GraphTextureDesc, InsertionPoint, PassBuilder, PassContext, PassKind,
     RenderGraph, TextureRead,
@@ -56,6 +56,23 @@ pub const GBUFFER_NORMAL: &str = "gbuffer.normal";
 pub const GBUFFER_EMISSIVE: &str = "gbuffer.emissive";
 pub const GBUFFER_MOTION: &str = "gbuffer.motion";
 pub const GBUFFER_IDS: &str = "gbuffer.ids";
+/// The G-buffer's colour targets, in slot order.
+pub const GBUFFER_COLORS: [&str; 5] = [
+    GBUFFER_ALBEDO,
+    GBUFFER_NORMAL,
+    GBUFFER_EMISSIVE,
+    GBUFFER_MOTION,
+    GBUFFER_IDS,
+];
+
+/// One [`ResourceUse`] of `kind` at `point` for each G-buffer colour target and its depth.
+pub fn gbuffer_uses(point: InsertionPoint, kind: UseKind) -> Vec<ResourceUse> {
+    GBUFFER_COLORS
+        .iter()
+        .chain(std::iter::once(&GBUFFER_DEPTH))
+        .map(|name| ResourceUse::new(point, name, kind))
+        .collect()
+}
 pub const GBUFFER_DEPTH: &str = "gbuffer.depth";
 /// Lit HDR colour, `Rgba16Float`.
 pub const SCENE_HDR: &str = "scene.hdr";
@@ -651,6 +668,29 @@ impl RenderFeature for DeferredFeature {
         Self::NAME
     }
 
+    /// Creates and clears the G-buffer, shadow depth and lit HDR, and writes stand-in lighting
+    /// and tonemapping that a lighting or post feature replaces.
+    fn uses(&self) -> Vec<ResourceUse> {
+        let mut uses = gbuffer_uses(InsertionPoint::VisibilityBuffer, UseKind::Write);
+        uses.extend(
+            GBUFFER_COLORS
+                .iter()
+                .chain(&[GBUFFER_DEPTH, SHADOW_DEPTH, SCENE_HDR])
+                .map(|name| ResourceUse::creates(name)),
+        );
+        uses.extend([
+            ResourceUse::new(
+                InsertionPoint::VisibilityBuffer,
+                SHADOW_DEPTH,
+                UseKind::Write,
+            ),
+            ResourceUse::new(InsertionPoint::Lighting, SCENE_HDR, UseKind::Fallback),
+            ResourceUse::new(InsertionPoint::Post, SCENE_HDR, UseKind::Read),
+            ResourceUse::new(InsertionPoint::Post, OUTPUT, UseKind::Fallback),
+        ]);
+        uses
+    }
+
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         let device = ctx.device;
         let fragment = ShaderStages::FRAGMENT;
@@ -1123,6 +1163,15 @@ impl SpriteFeature {
 impl RenderFeature for SpriteFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    /// Draws over the output, clearing it first when nothing has drawn there.
+    fn uses(&self) -> Vec<ResourceUse> {
+        vec![ResourceUse::new(
+            InsertionPoint::Ui,
+            OUTPUT,
+            UseKind::Modify,
+        )]
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {

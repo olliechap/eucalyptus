@@ -1,10 +1,13 @@
 //! The GPU environment pass: the analytic sky where nothing was drawn and height fog over
 //! everything, in one fullscreen pass on the lit HDR (`scene.hdr`) at
-//! [`InsertionPoint::Lighting`]. Add the feature after lighting so it runs after the resolve.
+//! [`InsertionPoint::Lighting`]. Its uses put it after lighting's resolve whatever order the
+//! features were added in.
 //!
 //! The sun comes from lighting's `lighting.sun` uniform when lighting is in the graph, so sky,
-//! fog and lit surfaces agree; otherwise from [`EnvironmentHandle::set_sun`]. With a
-//! [`LightingHandle`] the feature also hands lighting the sky's two-hemisphere ambient.
+//! fog and lit surfaces agree; otherwise from [`EnvironmentHandle::set_sun`]. The sky's
+//! brightness follows [`AnalyticSky::brightness`]: the sun's illuminance, two given hemisphere
+//! radiances, or lighting's sky light. With a [`LightingHandle`] the feature hands lighting the
+//! sky's two-hemisphere ambient, except when the sky follows lighting's own sky light.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -14,7 +17,8 @@ use mer_renderer::deferred::ready_pipeline;
 use mer_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use mer_renderer::{
     BufferRead, BuildContext, InsertionPoint, PassKind, PrepareContext, RenderError, RenderFeature,
-    RenderGraph, TextureRead, View, ViewId, ViewKind, GBUFFER_DEPTH, SCENE_HDR,
+    RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind, GBUFFER_DEPTH,
+    SCENE_HDR,
 };
 use mer_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
@@ -23,19 +27,24 @@ use mer_rhi::{
     TimestampPool,
 };
 
-use crate::sky::{sky_ambient, AnalyticSky, FogSettings, Sun, SUN_DISC_MAX_NITS};
+use crate::sky::{
+    sky_ambient, sky_scale, AnalyticSky, FogSettings, SkyBrightness, Sun, SUN_DISC_MAX_NITS,
+};
 
 /// The sky and fog pass, as it appears in the graph and in timings.
 pub const SKY_FOG_PASS: &str = "env.sky_fog";
 
 const ENV_WGSL: &str = r#"
 struct EnvParams {
-    // Daytime luminance in nits, night floor, glow, ground albedo.
+    // Glow, ground albedo, unused, unused.
     sky: vec4<f32>,
     // Density, fog height, inscatter, sky distance.
     fog: vec4<f32>,
     // Sky on, fog on, sun disc on, disc limit in nits.
     flags: vec4<f32>,
+    // The shape's scale to nits above the horizon (rgb), and below it.
+    upper: vec4<f32>,
+    lower: vec4<f32>,
 };
 struct SunUniform {
     // Direction to the sun, angular radius.
@@ -84,12 +93,12 @@ fn sky_radiance(d: vec3<f32>, disc: bool) -> vec3<f32> {
     let h4 = h2 * h2;
     let h8 = h4 * h4;
     let h16 = h8 * h8;
-    let g = params.sky.z * h16 * h16;
+    let g = params.sky.x * h16 * h16;
     c = c + g * luma(base) * sun.color.rgb;
-    let ground = horizon * params.sky.w;
-    c = mix(c, ground, smoothstep(0.0, 0.1, -d.y));
-    let day = params.sky.y + (1.0 - params.sky.y) * smoothstep(-0.1, 0.2, s.y);
-    var out = c * (params.sky.x * day);
+    let ground = horizon * params.sky.y;
+    let below = smoothstep(0.0, 0.1, -d.y);
+    c = mix(c, ground, below);
+    var out = c * mix(params.lower.rgb, params.upper.rgb, 1.0 - below);
     let r = max(sun.dir.w, 1e-4);
     if (disc && cs >= cos(r) && d.y > -0.01) {
         out = out + min(sun.color.w / (3.14159265 * r * r), params.flags.w) * sun.color.rgb;
@@ -321,6 +330,15 @@ impl RenderFeature for EnvironmentFeature {
         Self::NAME
     }
 
+    /// Draws the sky and blends fog over the lit HDR, after lighting has written it.
+    fn uses(&self) -> Vec<ResourceUse> {
+        vec![ResourceUse::new(
+            InsertionPoint::Lighting,
+            SCENE_HDR,
+            UseKind::Modify,
+        )]
+    }
+
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         let stages = ShaderStages::FRAGMENT;
         let entries = [
@@ -356,7 +374,7 @@ impl RenderFeature for EnvironmentFeature {
         self.gpu = Some(Gpu {
             pipeline,
             layout,
-            params: uniform("env.params", 48)?,
+            params: uniform("env.params", 80)?,
             sun: uniform("env.sun", 32)?,
         });
         if ctx.device.caps().timestamps_in_encoders {
@@ -382,11 +400,24 @@ impl RenderFeature for EnvironmentFeature {
         };
         let sun = lit_sun.unwrap_or(own_sun);
         self.active = sky_on || (fog.enabled && fog.height_fog.density > 0.0);
-        let values: [f32; 12] = [
-            sky.luminance_nits.max(0.0),
-            sky.night_floor.clamp(0.0, 1.0),
+        // Lighting's sky light, as the hemispheres to match; before lighting has one, the sun.
+        let follows_lighting = sky.brightness == SkyBrightness::Lighting;
+        let sky = match sky.brightness {
+            SkyBrightness::Lighting => AnalyticSky {
+                brightness: match self.lighting.as_ref().and_then(|l| l.sky_radiance()) {
+                    Some((upper, lower)) => SkyBrightness::Hemispheres { upper, lower },
+                    None => SkyBrightness::default(),
+                },
+                ..sky
+            },
+            _ => sky,
+        };
+        let scale = sky_scale(&sky, &sun);
+        let values: [f32; 20] = [
             sky.glow.max(0.0),
             sky.ground_albedo.max(0.0),
+            0.0,
+            0.0,
             fog.height_fog.density.max(0.0),
             fog.height_fog.height,
             fog.inscatter.max(0.0),
@@ -395,12 +426,20 @@ impl RenderFeature for EnvironmentFeature {
             if fog.enabled { 1.0 } else { 0.0 },
             if sky.sun_disc { 1.0 } else { 0.0 },
             SUN_DISC_MAX_NITS,
+            scale.upper[0],
+            scale.upper[1],
+            scale.upper[2],
+            0.0,
+            scale.lower[0],
+            scale.lower[1],
+            scale.lower[2],
+            0.0,
         ];
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         ctx.device.write_buffer(gpu.params, 0, &bytes)?;
         ctx.device.write_buffer(gpu.sun, 0, &own_sun.to_bytes())?;
         if let Some(lighting) = &self.lighting {
-            if sky_on && self.fed != Some((sky, sun)) {
+            if sky_on && !follows_lighting && self.fed != Some((sky, sun)) {
                 let (upper, lower) = sky_ambient(&sky, &sun);
                 lighting.set_sky(SkyLight {
                     intensity_scale: 1.0,
