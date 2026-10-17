@@ -295,6 +295,49 @@ fn a_skinned_character_renders_where_its_joint_puts_it() {
 }
 
 #[test]
+fn a_faded_character_loses_that_share_of_its_pixels() {
+    let Some((mut r, characters, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let mut cube = MeshData::cube(0.5);
+    cube.joints = vec![[0, 0, 0, 0]; cube.positions.len()];
+    cube.weights = vec![[1.0, 0.0, 0.0, 0.0]; cube.positions.len()];
+    let mesh = characters.add_mesh(&device, r.scene_mut(), &cube).unwrap();
+    let material = r
+        .scene_mut()
+        .add_material(SkinProfile::with_albedo([0.8, 0.8, 0.8]).standard_material());
+    let id = characters
+        .spawn(
+            r.scene_mut(),
+            CharacterDesc::new(mesh, material, WorldPos::ORIGIN),
+        )
+        .unwrap();
+    r.set_debug_view(DebugView::Albedo);
+    let mut drawn = |fade: f32| {
+        characters.set_fade(id, fade).unwrap();
+        let image = r
+            .render_and_capture(&[camera()], ViewId(0))
+            .unwrap()
+            .to_rgba8()
+            .unwrap();
+        image.chunks(4).filter(|p| p[0] > 0).count()
+    };
+    let solid = drawn(0.0);
+    assert!(solid > 100, "{solid} pixels");
+    let half = drawn(0.5);
+    let share = half as f32 / solid as f32;
+    assert!((0.35..0.65).contains(&share), "{half} of {solid} pixels");
+    assert_eq!(drawn(1.0), 0);
+    // Out of range fades are clamped; unknown characters are refused.
+    characters.set_fade(id, 3.0).unwrap();
+    assert_eq!(characters.fade(id), Some(1.0));
+    characters.despawn(r.scene_mut(), id);
+    assert!(characters.set_fade(id, 0.5).is_err());
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+#[test]
 fn static_meshes_are_refused() {
     let Some((mut r, characters, _)) = setup() else {
         return;

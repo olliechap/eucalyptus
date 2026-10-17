@@ -263,6 +263,11 @@ struct GBufferOut {
 
 @fragment
 fn fs_gbuffer(in: VsOut, @builtin(front_facing) front: bool) -> GBufferOut {
+    return gbuffer_out(in, front);
+}
+
+// `fs_gbuffer`'s output, for fragment shaders that wrap it.
+fn gbuffer_out(in: VsOut, front: bool) -> GBufferOut {
     let info = instance_info[in.ids.x];
     let s = material_surface(materials[info.y], in.uv);
     var n = normalize(in.normal);
