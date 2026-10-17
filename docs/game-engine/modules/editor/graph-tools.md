@@ -34,7 +34,7 @@ Agents reach `graph.open`, `describe`, `catalogue`, `domains`, `add_node`, `remo
 
 Small additive changes outside the editor: `NodeOp::summary` in `mer_materials`, `GraphNode::{templates, kind, summary}` in `mer_animation`, `NodeSignature`, `node_signature` and `default_params` in `mer_script`, and the graph formats in `mer_asset_pipeline`.
 
-**Still to do.** Network-simplex layering and Brandes and Köpf coordinates (the layout uses longest-path layers and least-squares heights), a selection layout that keeps clear of the nodes around it, a skinned test character and real clips in the animation preview (it plays stand-in leg cycles), stepping through a running script, `graph.merge3`, `graph.preview.capture`, `graph.debug.values`, serving the tools from the running studio, the generate benchmark (8 of 10 prompts), the usability study, the golden graph corpus, the benchmarks in the budget table, and everything in v2 and v3.
+**Still to do.** Network-simplex layering and Brandes and Köpf coordinates (the layout uses longest-path layers and least-squares heights), a selection layout that keeps clear of the nodes around it, a skinned test character and real clips in the animation preview (it plays stand-in leg cycles), stepping through a running script, `graph.merge3`, `graph.preview.capture`, `graph.debug.values`, the generate benchmark (8 of 10 prompts), the usability study, the golden graph corpus, the benchmarks in the budget table, and everything in v2 and v3.
 
 ## Purpose and scope
 
