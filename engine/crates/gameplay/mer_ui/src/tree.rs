@@ -352,7 +352,8 @@ impl UiTree {
         if i == 0 {
             return;
         }
-        if let Some(p) = self.nodes[i as usize].parent {
+        let parent = self.nodes[i as usize].parent;
+        if let Some(p) = parent {
             self.nodes[p as usize].children.retain(|c| *c != i);
             let (pt, ct) = (self.nodes[p as usize].taffy, self.nodes[i as usize].taffy);
             let _ = self.layout.remove_child(pt, ct);
@@ -372,6 +373,9 @@ impl UiTree {
                 }
             }
             self.free.push(n);
+        }
+        if let Some(p) = parent {
+            self.renew_emptied_layout_node(p);
         }
         for slot in &mut self.bindings {
             if slot.alive && self.nodes[slot.node.index as usize].generation != slot.node.generation
@@ -1355,6 +1359,39 @@ impl UiTree {
             self.nodes.push(node);
         }
         index
+    }
+
+    /// Gives node `i` a new layout node when it has lost its last child and its old one still
+    /// lists absolutely positioned children. Taffy refreshes that list only when it lays the
+    /// node out as a container, so a node left with no children would keep the removed boxes
+    /// and the next layout would round them and panic: popping the only screen did this.
+    fn renew_emptied_layout_node(&mut self, i: u32) {
+        let old = self.nodes[i as usize].taffy;
+        let stale = self.nodes[i as usize].children.is_empty()
+            && self
+                .layout
+                .hoisted_children(old)
+                .is_ok_and(|hoisted| !hoisted.is_empty());
+        if !stale {
+            return;
+        }
+        let style = self.nodes[i as usize].taffy_style.clone();
+        let Ok(fresh) = self.layout.new_leaf_with_context(style, i) else {
+            return;
+        };
+        if let Some(p) = self.nodes[i as usize].parent {
+            let pt = self.nodes[p as usize].taffy;
+            let at = self
+                .layout
+                .children(pt)
+                .ok()
+                .and_then(|c| c.iter().position(|c| *c == old));
+            if let Some(at) = at {
+                let _ = self.layout.replace_child_at_index(pt, at, fresh);
+            }
+        }
+        let _ = self.layout.remove(old);
+        self.nodes[i as usize].taffy = fresh;
     }
 
     fn id_of(&self, index: u32) -> UiNodeId {

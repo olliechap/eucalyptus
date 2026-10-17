@@ -10,12 +10,12 @@ mer_input = { workspace = true }
 mer_math = { workspace = true }
 mer_platform = { workspace = true }
 mer_reflect = { workspace = true }
+mer_renderer = { workspace = true }
 mer_rhi = { workspace = true }
+# The Settings screen is drawn with the UI runtime's widgets (player-settings spec).
+mer_ui = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
-
-[dev-dependencies]
-mer_ui = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

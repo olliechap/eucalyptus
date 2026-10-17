@@ -2,11 +2,13 @@
 //! hard short one on a slab, a light buzz when grip runs low, a rising buzz with the gust
 //! whistle and a low rumble while the gust pushes, and a clunk when the hoist starts and stops.
 //!
-//! Every effect goes to player one through [`HapticsPlayer::play`], which scales it by the
-//! player's Vibration row (`input.haptics.vibration`, applied by the Settings screen), so 0%
-//! sends nothing. Input sends the result to the pads on its next sample.
+//! The engine plays, mixes and scales the rumble: every cue goes to player one through
+//! [`HapticsPlayer::play_cue`], which scales it by the player's Vibration row
+//! (`input.haptics.vibration`, applied by the Settings screen), so 0% sends nothing, and input
+//! sends the result to the pads on its next sample. This file keeps only which of the game's
+//! events rumble, and how.
 
-use mer_input::{HapticEffect, HapticsPlayer, PlayerSlot};
+use mer_input::{HapticCue, HapticEffect, HapticsPlayer, LowWarning, PlayerSlot};
 
 use crate::session::GameEvent;
 use crate::tuning::Tuning;
@@ -26,48 +28,28 @@ const WARNING: u8 = 1;
 const GUST: u8 = 0;
 
 /// The water: heavy motor first, a little buzz for the spray.
-pub const WATER: HapticEffect = HapticEffect {
-    low: 1.0,
-    high: 0.4,
-    duration_ms: 350,
-};
+pub const WATER: HapticEffect = HapticEffect::new(1.0, 0.4, 350);
 
 /// A slab: both motors hard, short.
-pub const SLAB: HapticEffect = HapticEffect {
-    low: 1.0,
-    high: 0.8,
-    duration_ms: 200,
-};
+pub const SLAB: HapticEffect = HapticEffect::new(1.0, 0.8, 200);
 
 /// Grip running low: a light tick on the fast motor.
-pub const GRIP_TICK: HapticEffect = HapticEffect {
-    low: 0.0,
-    high: 0.4,
-    duration_ms: 150,
-};
+pub const GRIP_TICK: HapticEffect = HapticEffect::new(0.0, 0.4, 150);
 
 /// The gust warning: a buzz on the fast motor for the whistle's 0.5 s.
-pub const GUST_WARNING: HapticEffect = HapticEffect {
-    low: 0.0,
-    high: 0.25,
-    duration_ms: 500,
-};
+pub const GUST_WARNING: HapticEffect = HapticEffect::new(0.0, 0.25, 500);
 
 /// The hoist starting or stopping: a clunk.
-pub const HOIST_CLUNK: HapticEffect = HapticEffect {
-    low: 0.6,
-    high: 0.2,
-    duration_ms: 180,
-};
+pub const HOIST_CLUNK: HapticEffect = HapticEffect::new(0.6, 0.2, 180);
 
 /// The gust's push: a low rumble for the gust's rise, hold and fall.
 pub fn gust(tuning: &Tuning) -> HapticEffect {
     let w = &tuning.wind;
-    HapticEffect {
-        low: 0.3,
-        high: 0.0,
-        duration_ms: ((w.gust_rise_s + w.gust_hold_s + w.gust_fall_s) * 1000.0) as u32,
-    }
+    HapticEffect::new(
+        0.3,
+        0.0,
+        ((w.gust_rise_s + w.gust_hold_s + w.gust_fall_s) * 1000.0) as u32,
+    )
 }
 
 /// The water rumble's strength for a score out of ten: a clean ten slips in at 0.25, a flat
@@ -77,14 +59,14 @@ pub fn water_intensity(score: f32) -> f32 {
     0.7 - 0.45 * clean
 }
 
-/// The rumble an event starts, with its intensity and priority.
-pub fn cue(event: &GameEvent, tuning: &Tuning) -> Option<(HapticEffect, f32, u8)> {
+/// The rumble an event starts.
+pub fn cue(event: &GameEvent, tuning: &Tuning) -> Option<HapticCue> {
     Some(match event {
-        GameEvent::Splash(card) => (WATER, water_intensity(card.shown()), LANDING),
-        GameEvent::Slab(_) => (SLAB, 1.0, LANDING),
-        GameEvent::HoistStarted | GameEvent::HoistStopped => (HOIST_CLUNK, 1.0, HOIST),
-        GameEvent::GustWarning => (GUST_WARNING, 1.0, WARNING),
-        GameEvent::GustStarted => (gust(tuning), 1.0, GUST),
+        GameEvent::Splash(card) => HapticCue::new(WATER, LANDING).at(water_intensity(card.shown())),
+        GameEvent::Slab(_) => HapticCue::new(SLAB, LANDING),
+        GameEvent::HoistStarted | GameEvent::HoistStopped => HapticCue::new(HOIST_CLUNK, HOIST),
+        GameEvent::GustWarning => HapticCue::new(GUST_WARNING, WARNING),
+        GameEvent::GustStarted => HapticCue::new(gust(tuning), GUST),
         _ => return None,
     })
 }
@@ -92,12 +74,14 @@ pub fn cue(event: &GameEvent, tuning: &Tuning) -> Option<(HapticEffect, f32, u8)
 /// Turns the frame's events and Troy's grip into rumble.
 #[derive(Clone, Debug)]
 pub struct Rumble {
-    grip_armed: bool,
+    grip: LowWarning,
 }
 
 impl Default for Rumble {
     fn default() -> Self {
-        Self { grip_armed: true }
+        Self {
+            grip: LowWarning::new(GRIP_LOW, GRIP_REARM),
+        }
     }
 }
 
@@ -117,18 +101,12 @@ impl Rumble {
         now_ns: u64,
     ) {
         for event in events {
-            if let Some((effect, intensity, priority)) = cue(event, tuning) {
-                haptics.play(P0, effect, intensity, priority, now_ns);
+            if let Some(cue) = cue(event, tuning) {
+                haptics.play_cue(P0, cue, now_ns);
             }
         }
-        match grip {
-            Some(g) if g < GRIP_LOW && self.grip_armed => {
-                self.grip_armed = false;
-                haptics.play(P0, GRIP_TICK, 1.0, GRIP, now_ns);
-            }
-            Some(g) if g >= GRIP_REARM => self.grip_armed = true,
-            None => self.grip_armed = true,
-            _ => {}
+        if self.grip.update(grip) {
+            haptics.play_cue(P0, HapticCue::new(GRIP_TICK, GRIP), now_ns);
         }
     }
 

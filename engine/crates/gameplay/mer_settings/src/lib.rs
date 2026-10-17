@@ -16,16 +16,50 @@
 //! - The GPU probe turns adapter facts (memory, kind, caps and the time of the RHI's canned
 //!   timed pass) into a recommended preset and caches it with the GPU's name, so the pass runs
 //!   once per GPU. With no adapter it is skipped.
-//! - The menu model lists the rows the engine reads, page by page, with `LocKey` names. The
-//!   game draws it with UI widgets; this crate has no edge to the UI runtime.
+//! - The menu model lists the rows the engine reads, page by page, with `LocKey` names.
+//! - [`PlayerSettings`] is the menu as a game shows it: the engine's player rows (built in)
+//!   and any the game registers, narrowed to the rows the game honours, with the display rows a
+//!   monitor offers, volumes as 0 to 100 and the preset's Custom and Recommended notes.
+//!   [`SettingsScreen`] draws it with `mer_ui` widgets on a menu screen any game can open from
+//!   its menus; the game supplies its class names ([`ScreenStyle`]) and any rows of its own.
 //! - The phase 1 volume and binding files are imported once.
+//!
+//! A game's Settings screen, in outline:
+//!
+//! ```no_run
+//! use mer_settings::{PlayerSettings, PlayerSettingsDesc, ScreenEffect, ScreenStyle, SettingsScreen};
+//! use mer_ui::{UiFrameInput, ReactiveCx, UiRootDesc, UiTree};
+//!
+//! let (mut settings, _report) =
+//!     PlayerSettings::open(PlayerSettingsDesc::rows(&["snd.master_db", "ui.scale"]), None);
+//! let mut ui = UiTree::new(UiRootDesc::default());
+//! ui.add_style_sheet(mer_settings::SCREEN_STYLE).unwrap();
+//! let mut screen = SettingsScreen::new(ScreenStyle::default());
+//! let mut cx = ReactiveCx::new();
+//! let mut page = None;
+//! // Each frame while Settings is open:
+//! let state = settings.screen_state(page, &[], [Default::default(); 2]);
+//! screen.show(&mut ui, &state).unwrap();
+//! for command in ui.update(&mut cx, &UiFrameInput::default()).commands {
+//!     let Some(command) = screen.command(&command) else { continue };
+//!     match settings.run(command, state.view.page, &[]).unwrap() {
+//!         ScreenEffect::Page(p) => page = Some(p),
+//!         ScreenEffect::Changed => { /* apply the settings to the renderer, mixer and input */ }
+//!         ScreenEffect::Display(_mode) => { /* apply the mode to the window */ }
+//!         ScreenEffect::Leave(_mode) => screen.close(&mut ui),
+//!         ScreenEffect::None => {}
+//!     }
+//! }
+//! ```
 
 #![forbid(unsafe_code)]
 
 mod document;
 mod gpu;
 mod menu;
+mod player;
 mod probe;
+mod screen;
 mod store;
 
 pub use document::{
@@ -39,7 +73,16 @@ pub use menu::{
 };
 pub use mer_reflect::settings::{Tier, PRESET_KEY};
 pub use mer_rhi::{TimedPass, TimedPassDesc};
+pub use player::{
+    db_to_percent, device_facts, engine_modules, known_facts, percent_to_db, renderer_tier,
+    PlayerSettings, PlayerSettingsDesc, RowControl, RowInput, ScreenEffect, SettingsView, ViewRow,
+    ENGINE_SETTINGS,
+};
 pub use probe::{recommend, timed_tier, AdapterCaps, AdapterFacts, AdapterKind, VENDOR_APPLE};
+pub use screen::{
+    ScreenCommand, ScreenState, ScreenStyle, SettingsScreen, BACK_ID, KEEP_ID, REVERT_ID,
+    SCREEN_STRINGS, SCREEN_STYLE,
+};
 pub use store::{
     safe_video_values, write_cvar, DisplayChange, ImportReport, P1Files, QualityPreset,
     SettingsStore, BRIGHTNESS_KEY, CONFIRM_TIMEOUT_KEY, P1_VOLUME_KEYS, PRESENT_MODE_KEY,

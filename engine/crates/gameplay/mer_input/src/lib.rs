@@ -10,8 +10,10 @@
 //! - Rebinding listens for keys, mouse buttons, pad buttons, triggers and sticks, detects
 //!   conflicts and offers a swap, refuses to strip a required action, and keeps keyboard and
 //!   gamepad overrides apart in a [`BindingProfile`].
-//! - [`HapticsPlayer`] scales rumble by the player's vibration setting and sends it to the
-//!   player's pads through platform haptics.
+//! - [`HapticsPlayer`] plays rumble effects with envelopes and priorities, mixes what plays at
+//!   the top priority, scales it by the player's vibration setting (0 is off) and sends it to
+//!   the player's pads through platform haptics. A game says how its events rumble with
+//!   [`HapticCue`]s, and [`LowWarning`] cues one once as a value runs low.
 //! - [`InputRecorder`] records raw samples; [`InputRuntime::replay`] reproduces every action
 //!   state bit for bit.
 //! - [`InputPlugin`] samples devices once per frame in the kernel's `InputSample` phase.
@@ -40,7 +42,8 @@ pub use control::{stick_axes, trigger_axis, Control, ControlKey, DeviceFamily};
 pub use device::{DeviceKindChanged, DeviceManager};
 pub use error::InputError;
 pub use haptics::{
-    HapticEffect, HapticHandle, HapticPulse, HapticQueue, HapticsPlayer, HapticsSink,
+    HapticCue, HapticEffect, HapticEnvelope, HapticHandle, HapticPulse, HapticQueue, HapticsPlayer,
+    HapticsSink, LowWarning,
 };
 pub use map::{ActionMap, PlayerSlot, STICK_PRESS};
 pub use modifier::{
