@@ -1,20 +1,27 @@
 //! The PSO payload the package carries covers what the client's materials request, and an
-//! installed package warms it once per driver. The GPU tests return early with no adapter.
+//! installed package warms it once per driver. The payload is the engine's standard one
+//! (`PsoCook::standard`, which `mer-materials pso-payload` writes in CI), and the warm-up is the
+//! engine's (`mer_package::prewarm`). The GPU tests return early with no adapter.
 
 use mer_materials::{
     standard_material, MaterialDomain, MaterialInstance, MaterialRuntime, MaterialSettings,
-    STANDARD_OPAQUE,
+    PsoCook, STANDARD_OPAQUE,
 };
 use mer_package::codesign::CodeSignConfig;
 use mer_package::notices::{CrateNotice, Notices};
 use mer_package::pack::{PackRequest, Packager};
+use mer_package::prewarm::{warm_install, warm_pipelines};
 use mer_package::settings::PackageSettings;
 use mer_package::sign::SigningKey;
 use mer_package::warmup::WarmupOutcome;
 use mer_package::{Arch, KeyKind, PcOs, PcStore, PlatformTarget};
 use mer_renderer::{Renderer, RendererDesc};
 use mer_rhi::Device;
-use sky_pool_drop::install::{pso_cook, warm_install, write_pso_payload};
+
+/// The payload CI packs for the game.
+fn pso_cook() -> PsoCook {
+    PsoCook::standard(MaterialSettings::default()).unwrap()
+}
 
 fn temp(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("spd_install_{name}_{}", std::process::id()));
@@ -25,7 +32,7 @@ fn temp(name: &str) -> std::path::PathBuf {
 #[test]
 fn the_payload_is_the_client_materials_pipelines() {
     // Both cull states of the standard opaque material, each on both vertex paths.
-    let manifest = pso_cook().unwrap().manifest().unwrap();
+    let manifest = pso_cook().manifest().unwrap();
     assert_eq!(manifest.records.len(), 4);
     let Ok(device) = Device::headless() else {
         return;
@@ -58,7 +65,7 @@ fn an_installed_package_warms_its_pipelines_once_per_driver() {
     };
     let dir = temp("warm");
     let pso = dir.join("pso");
-    write_pso_payload(&pso).unwrap();
+    pso_cook().cook(&pso).unwrap();
     let exe = dir.join("sky-pool-drop");
     std::fs::write(&exe, b"stand-in executable").unwrap();
     let notices = Notices::new(
@@ -131,7 +138,9 @@ fn an_installed_package_warms_its_pipelines_once_per_driver() {
     let blob = std::fs::read_dir(&blobs).unwrap().next().unwrap().unwrap();
     std::fs::write(blob.path(), b"changed").unwrap();
     std::fs::remove_file(&record).unwrap();
-    let err = warm_install(&image.dir, &device, &record).unwrap_err();
+    let err = warm_install(&image.dir, &device, &record)
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("differs from the package manifest"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -144,6 +153,6 @@ fn a_game_run_from_cargo_has_no_package_to_warm() {
     let dir = temp("cargo");
     std::fs::create_dir_all(&dir).unwrap();
     assert!(warm_install(&dir, &device, &dir.join("record.ron")).is_err());
-    assert!(sky_pool_drop::install::warm_pipelines(&device).is_none());
+    assert!(warm_pipelines("sky-pool-drop", &device).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

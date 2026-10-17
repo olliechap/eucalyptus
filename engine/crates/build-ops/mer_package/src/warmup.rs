@@ -178,6 +178,14 @@ struct WarmupRecord {
     finished: bool,
 }
 
+/// An installed package's PSO payload that passed [`PsoWarmup::checked_install`].
+#[derive(Clone, Debug)]
+pub struct InstalledPayload {
+    pub warmup: PsoWarmup,
+    /// The payload folder, which the materials' prewarmer loads its blobs from.
+    pub dir: PathBuf,
+}
+
 /// The warm-up for one PSO payload, with its record file.
 #[derive(Clone, Debug)]
 pub struct PsoWarmup {
@@ -223,6 +231,42 @@ impl PsoWarmup {
             )));
         }
         Ok(Some(warmup))
+    }
+
+    /// The warm-up of the installed package at `root`, with its payload folder, once the
+    /// package's files pass the first-launch check: it reads the manifest only when the
+    /// manifest's own hash matches, and the payload only when every payload file's size and
+    /// hash match the manifest. `None` when the package ships no PSO payload.
+    ///
+    /// It does not check the signature. A playtest package is signed with a key made on the CI
+    /// runner and thrown away, so the game holds no key to trust; [`crate::verify_install`]
+    /// checks a package against the keys a game ships.
+    pub fn checked_install(
+        root: &Path,
+        record: impl Into<PathBuf>,
+    ) -> Result<Option<InstalledPayload>, PackageError> {
+        let path = root.join(crate::MANIFEST_FILE);
+        let bytes = std::fs::read(&path).map_err(|err| PackageError::io(&path, err))?;
+        let manifest = PackageManifest::from_bytes(&bytes)?;
+        let Some(pso) = &manifest.pso_payload else {
+            return Ok(None);
+        };
+        for file in manifest
+            .files
+            .iter()
+            .filter(|f| f.role == crate::FileRole::Pso)
+        {
+            let (hash, size) = Digest::of_file(&root.join(&file.path))?;
+            if hash != file.hash || size != file.size {
+                return Err(PackageError::Warmup(format!(
+                    "{} differs from the package manifest",
+                    file.path
+                )));
+            }
+        }
+        let dir = root.join(&pso.dir);
+        Ok(Self::from_install(root, &manifest, record)?
+            .map(|warmup| InstalledPayload { warmup, dir }))
     }
 
     pub fn entries(&self) -> &[PsoEntry] {

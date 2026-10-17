@@ -9,8 +9,9 @@ name: playtest
 # licences and budgets; an error stops the build) and writes the licence report the notices
 # list the content from. Games still read their glTF and WAV files themselves, so the archive
 # carries content/ uncooked, without the database's .meta files, and the cooked .mpak is not
-# shipped. A game with a PSO payload example has it written with no GPU and packed beside
-# content/, and warms it on first launch.
+# shipped. Every game's package carries the engine's PSO payload beside content/, written with
+# no GPU by mer-materials (with the game's own materials from content/materials/ when it has
+# that folder); a game warms it on first launch with mer_package::prewarm::warm_pipelines.
 # A merge to main that changes Sky Pool Drop or this workflow packages Linux, which checks the
 # cook and the packaging and leaves a Linux build. Windows and macOS builds are made on demand
 # from the Actions tab ("Run workflow", then pick a game and a platform), because their runner
@@ -75,19 +76,21 @@ jobs:
           cargo run --release -p mer_asset_pipeline --bin eucalyptus-cook --
           cook --project "games/$GAME" --target pc-client --playtest
           --out "$RUNNER_TEMP/cooked"
-      # A game with an examples/pso_payload.rs gets its pipelines warmed on first launch.
+      # The engine's payload writer, for every game: the standard material's pipelines, and
+      # the game's own materials when it has content/materials/.
       - name: PSO payload
         run: |
-          if [ -f "games/$GAME/examples/pso_payload.rs" ]; then
-            cargo run --release -p "$CRATE" --example pso_payload -- "$RUNNER_TEMP/pso"
-            echo "PSO_ARGS=--pso $RUNNER_TEMP/pso" >> "$GITHUB_ENV"
+          args=(pso-payload --out "$RUNNER_TEMP/pso")
+          if [ -d "games/$GAME/content/materials" ]; then
+            args+=(--material "games/$GAME/content/materials")
           fi
+          cargo run --release -p mer_materials --bin mer-materials -- "${args[@]}"
       - name: package
         run: >
           cargo run --release -p mer_package --bin mer-package --
           package --game "$CRATE" --bin "$GAME" --product "$GAME"
           --content "games/$GAME/content"
-          $PSO_ARGS
+          --pso "$RUNNER_TEMP/pso"
           --content-licences "$RUNNER_TEMP/cooked/pc-client/licences.json"
           --out "$RUNNER_TEMP/dist" --key "$RUNNER_TEMP/dev.key"
       # The archive keeps the executable bits that the artifact upload would drop from a folder.

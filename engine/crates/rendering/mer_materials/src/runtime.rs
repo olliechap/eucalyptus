@@ -1590,6 +1590,28 @@ impl PsoCook {
         Ok(())
     }
 
+    /// Adds a material in both cull states, for instances that come from content at run time
+    /// and may override its `two_sided`.
+    pub fn add_material_both_sides(&mut self, material: Material) -> Result<(), MaterialError> {
+        let name = material.name.clone();
+        self.add_material(material)?;
+        for two_sided in [false, true] {
+            self.add_cull(&name, two_sided)?;
+        }
+        Ok(())
+    }
+
+    /// The engine's standard payload: what a runtime with these settings and the standard
+    /// opaque material ([`STANDARD_OPAQUE`](crate::STANDARD_OPAQUE)) requests when its instances
+    /// come from content, such as glTF files, which decide at run time which of their materials
+    /// are double-sided. That is the standard material in both cull states, on both vertex
+    /// paths. A game whose runtime holds more materials adds them to the cook.
+    pub fn standard(settings: MaterialSettings) -> Result<Self, MaterialError> {
+        let mut cook = Self::new(settings);
+        cook.add_material_both_sides(crate::standard_material(crate::MaterialDomain::Surface))?;
+        Ok(cook)
+    }
+
     /// The manifest [`MaterialRuntime::pso_manifest`] gives for the same materials and cull
     /// states, with the shaders it names.
     fn build(&self) -> Result<(PsoManifest, ShaderStore), MaterialError> {

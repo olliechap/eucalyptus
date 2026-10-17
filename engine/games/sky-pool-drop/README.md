@@ -42,7 +42,7 @@ cargo run --release -p sky_pool_drop
 
 ALSA (`libasound2-dev`) is for sound and udev (`libudev-dev`) is for gamepads. The game needs a Vulkan driver. With no sound device it plays silently.
 
-The build puts the game at `engine/target/release/sky-pool-drop` (`sky-pool-drop.exe` on Windows). Run from the repository, it reads `engine/games/sky-pool-drop/content/`. A packaged build keeps `content/` beside the executable, or in `Contents/Resources/content` inside a macOS app bundle. Set `SPD_CONTENT=<folder>` to point the game at another copy. Progress and best scores save to the platform's save folder for `sky-pool-drop`. A packaged build also carries the PSO payload in `pso/` (written by `cargo run -p sky_pool_drop --example pso_payload -- <dir>`); on first launch, and after a driver change, it compiles those pipelines before the first frame and records that it did in the platform's cache folder for `sky-pool-drop`.
+The build puts the game at `engine/target/release/sky-pool-drop` (`sky-pool-drop.exe` on Windows). Run from the repository, it reads `engine/games/sky-pool-drop/content/`. A packaged build keeps `content/` beside the executable, or in `Contents/Resources/content` inside a macOS app bundle. Set `SPD_CONTENT=<folder>` to point the game at another copy. Progress and best scores save to the platform's save folder for `sky-pool-drop`. A packaged build also carries the PSO payload in `pso/` (written by the engine's `cargo run -p mer_materials --bin mer-materials -- pso-payload --out <dir>`); on first launch, and after a driver change, it compiles those pipelines before the first frame (`mer_package::prewarm`) and records that it did in the platform's cache folder for `sky-pool-drop`.
 
 ### Command line
 
