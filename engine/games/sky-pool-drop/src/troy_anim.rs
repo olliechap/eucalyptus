@@ -126,6 +126,7 @@ pub fn foot_rig(skeleton: &Skeleton) -> Result<FootIk, AnimError> {
         max_tilt: 0.35,
         // The glTF rig faces +Z.
         knee_forward: Vec3::Z,
+        ..FootIkSettings::default()
     };
     Ok(ik)
 }

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mer_animation::fixture::{biped, biped_cycle, biped_pose, two_bone};
+use mer_animation::fixture::{biped, biped_cycle, biped_pose, biped_with_balls, two_bone};
 use mer_animation::*;
 use mer_asset_pipeline::ir::{
     mat_mul, AnimChannelIr, AnimPath, AnimationIr, Interpolation, Transform as IrTransform,
@@ -791,7 +791,9 @@ fn foot_ik_plants_feet_on_uneven_ground_and_drops_the_pelvis() {
             normal: up,
         }),
     ];
-    let report = ik.solve(&mut pose, &skel, &ground, DT).unwrap();
+    let report = ik
+        .solve(&mut pose, &skel, Placement::default(), &ground, DT)
+        .unwrap();
     assert!((report.pelvis_offset + 0.1).abs() < 1e-6);
     let m = models(&pose, &skel);
     let at = |name: &str| m[skel.find(name).unwrap() as usize].translation;
@@ -814,11 +816,18 @@ fn foot_ik_plants_feet_on_uneven_ground_and_drops_the_pelvis() {
     let mut pose = Pose::rest(&skel);
     let mut ik2 = ik.clone();
     ik2.offsets = [0.0; 3];
-    ik2.solve(&mut pose, &skel, &[None, None], DT).unwrap();
+    ik2.solve(&mut pose, &skel, Placement::default(), &[None, None], DT)
+        .unwrap();
     assert_eq!(pose, Pose::rest(&skel), "no ground, no change");
     ik2.settings.follow_speed = 1.2;
     let r = ik2
-        .solve(&mut Pose::rest(&skel), &skel, &ground, 0.05)
+        .solve(
+            &mut Pose::rest(&skel),
+            &skel,
+            Placement::default(),
+            &ground,
+            0.05,
+        )
         .unwrap();
     assert!((r.foot_offsets[0] - 0.06).abs() < 1e-6 && (r.pelvis_offset + 0.06).abs() < 1e-6);
     assert!(FootIk::from_names(
@@ -828,6 +837,235 @@ fn foot_ik_plants_feet_on_uneven_ground_and_drops_the_pelvis() {
         ["thigh_r", "calf_r", "foot_r"]
     )
     .is_err());
+}
+
+/// The biped's foot rig with the balls of its feet.
+fn feet_rig(skel: &Skeleton) -> FootIk {
+    FootIk::from_names(
+        skel,
+        "pelvis",
+        ["thigh_l", "calf_l", "foot_l"],
+        ["thigh_r", "calf_r", "foot_r"],
+    )
+    .unwrap()
+    .with_balls(skel, ["ball_l", "ball_r"])
+    .unwrap()
+}
+
+const FLAT: [Option<GroundHit>; 2] = [
+    Some(GroundHit {
+        height: 0.0,
+        normal: Vec3::UP,
+    }),
+    Some(GroundHit {
+        height: 0.0,
+        normal: Vec3::UP,
+    }),
+];
+
+#[test]
+fn the_sole_clamp_lifts_a_toe_or_a_heel_out_of_the_ground() {
+    let skel = Skeleton::from_ir(&biped_with_balls()).unwrap();
+    let joint = |n: &str| skel.find(n).unwrap() as usize;
+    // The left foot points its toe 0.4 rad down, putting the ball 4.3 cm into the ground; the
+    // right foot is flat, its ankle 5 cm up.
+    let toe_down = || {
+        let mut pose = Pose::rest(&skel);
+        pose.rotation[joint("foot_l")] = Quat::from_axis_angle(Vec3::X, 0.4);
+        pose
+    };
+    let at = |pose: &Pose, n: &str| models(pose, &skel)[joint(n)].translation;
+    let ball_before = at(&toe_down(), "ball_l");
+    assert!(ball_before.y < -0.04, "{ball_before:?}");
+
+    // Off by default: the clip's height over the ground, toe in it.
+    let mut ik = feet_rig(&skel);
+    let mut pose = toe_down();
+    ik.solve(&mut pose, &skel, Placement::default(), &FLAT, DT)
+        .unwrap();
+    assert!(close(at(&pose, "ball_l"), ball_before, 1e-5));
+
+    // On, snapping: the ball on the ground and the ankle at least 7 cm up.
+    ik.settings.sole = Some(SoleClamp {
+        lift_speed: 0.0,
+        ..SoleClamp::default()
+    });
+    let mut pose = toe_down();
+    let report = ik
+        .solve(&mut pose, &skel, Placement::default(), &FLAT, DT)
+        .unwrap();
+    assert!(
+        at(&pose, "ball_l").y.abs() < 1e-3,
+        "{:?}",
+        at(&pose, "ball_l")
+    );
+    assert!((report.lifts[0] + ball_before.y).abs() < 1e-3);
+    assert!(
+        (at(&pose, "foot_r").y - 0.07).abs() < 1e-3,
+        "the heel under the ankle"
+    );
+    assert!((report.lifts[1] - 0.02).abs() < 1e-3);
+    // The foot keeps its turn: the ball is where the toe-down foot puts it over the ankle.
+    let lifted = at(&pose, "ball_l") - at(&pose, "foot_l");
+    assert!(close(lifted, ball_before - Vec3::new(0.1, 0.05, 0.0), 1e-3));
+
+    // A lift follows at its speed, no further than its most, and only over ground found.
+    ik.settings.sole = Some(SoleClamp {
+        lift_speed: 1.2,
+        max_lift: 0.03,
+        ..SoleClamp::default()
+    });
+    ik.lifts = [0.0; 2];
+    let r = ik
+        .solve(&mut toe_down(), &skel, Placement::default(), &FLAT, 0.01)
+        .unwrap();
+    assert!((r.lifts[0] - 0.012).abs() < 1e-6, "{:?}", r.lifts);
+    for _ in 0..10 {
+        ik.solve(&mut toe_down(), &skel, Placement::default(), &FLAT, 0.01)
+            .unwrap();
+    }
+    assert!((ik.lifts[0] - 0.03).abs() < 1e-6, "{:?}", ik.lifts);
+    ik.settings.sole = Some(SoleClamp {
+        lift_speed: 0.0,
+        ..SoleClamp::default()
+    });
+    let r = ik
+        .solve(
+            &mut toe_down(),
+            &skel,
+            Placement::default(),
+            &[None, None],
+            DT,
+        )
+        .unwrap();
+    assert_eq!(r.lifts, [0.0; 2]);
+    // In the air (weight 0) nothing lifts.
+    ik.weight = 0.0;
+    let r = ik
+        .solve(&mut toe_down(), &skel, Placement::default(), &FLAT, DT)
+        .unwrap();
+    assert_eq!(r.lifts, [0.0; 2]);
+    // A ball must be under its ankle.
+    let rig = FootIk::from_names(
+        &skel,
+        "pelvis",
+        ["thigh_l", "calf_l", "foot_l"],
+        ["thigh_r", "calf_r", "foot_r"],
+    )
+    .unwrap();
+    assert!(rig.clone().with_balls(&skel, ["ball_r", "ball_l"]).is_err());
+    assert!(rig.with_balls(&skel, ["ball_l", "nope"]).is_err());
+}
+
+#[test]
+fn a_support_brings_the_feet_in_over_a_narrow_beam_and_lets_them_go() {
+    let skel = Skeleton::from_ir(&biped_with_balls()).unwrap();
+    let joint = |n: &str| skel.find(n).unwrap() as usize;
+    let at = |pose: &Pose, n: &str| models(pose, &skel)[joint(n)].translation;
+    // The stance is 20 cm wide; the beam lets the feet 5 cm either side of its line.
+    let beam = FootSupport::new(WorldPos::ORIGIN, Vec3::Z, 0.05);
+    let mut ik = feet_rig(&skel);
+    ik.settings.support_ease_s = 0.0;
+    ik.support = Some(beam);
+    let mut pose = Pose::rest(&skel);
+    let report = ik
+        .solve(&mut pose, &skel, Placement::default(), &FLAT, DT)
+        .unwrap();
+    assert_eq!(report.support_weight, 1.0);
+    // The rest pose's legs are straight, so a foot moved in reaches 1.7 mm short of the floor.
+    for (ankle, ball, x) in [("foot_l", "ball_l", 0.05), ("foot_r", "ball_r", -0.05)] {
+        let a = at(&pose, ankle);
+        assert!(
+            (a.x - x).abs() < 1e-3 && (a.y - 0.05).abs() < 2e-3,
+            "{ankle} {a:?}"
+        );
+        assert!((at(&pose, ball).x - x).abs() < 1e-3);
+    }
+    // The probes look under where the feet go.
+    let probes = ik.probes(&Pose::rest(&skel), &skel, Placement::default());
+    assert!((probes[0].origin.0.x - 0.05).abs() < 1e-6);
+    assert!((probes[1].origin.0.x + 0.05).abs() < 1e-6);
+
+    // A toe turned out past the edge brings the whole foot in, ankle and ball.
+    let mut splayed = Pose::rest(&skel);
+    splayed.rotation[joint("foot_l")] =
+        Quat::from_axis_angle(Vec3::UP, std::f32::consts::FRAC_PI_2);
+    ik.support = Some(FootSupport::new(WorldPos::ORIGIN, Vec3::Z, 0.15));
+    ik.solve(&mut splayed, &skel, Placement::default(), &FLAT, DT)
+        .unwrap();
+    assert!((at(&splayed, "ball_l").x - 0.15).abs() < 1e-3);
+    assert!((at(&splayed, "foot_l").x - 0.03).abs() < 1e-3);
+    assert!(
+        (at(&splayed, "foot_r").x + 0.1).abs() < 1e-3,
+        "inside already"
+    );
+
+    // Easing: a quarter of the way in a quarter of the ease, and back out after the game
+    // clears the support, which is kept until the feet are out.
+    ik.settings.support_ease_s = 0.2;
+    ik.support = None;
+    ik.solve(
+        &mut Pose::rest(&skel),
+        &skel,
+        Placement::default(),
+        &FLAT,
+        0.2,
+    )
+    .unwrap();
+    assert_eq!((ik.support_weight, ik.support_held), (0.0, None));
+    ik.support = Some(beam);
+    let mut pose = Pose::rest(&skel);
+    ik.solve(&mut pose, &skel, Placement::default(), &FLAT, 0.05)
+        .unwrap();
+    assert!((at(&pose, "foot_l").x - 0.0875).abs() < 1e-3);
+    for _ in 0..3 {
+        ik.solve(
+            &mut Pose::rest(&skel),
+            &skel,
+            Placement::default(),
+            &FLAT,
+            0.05,
+        )
+        .unwrap();
+    }
+    assert_eq!(ik.support_weight, 1.0);
+    ik.support = None;
+    // Out of the ground following too, as in a jump: the support still eases out.
+    ik.weight = 0.0;
+    let mut pose = Pose::rest(&skel);
+    ik.solve(&mut pose, &skel, Placement::default(), &FLAT, 0.1)
+        .unwrap();
+    assert!((at(&pose, "foot_l").x - 0.075).abs() < 1e-3);
+    assert_eq!(ik.support_held, Some(beam));
+    ik.solve(
+        &mut Pose::rest(&skel),
+        &skel,
+        Placement::default(),
+        &FLAT,
+        0.1,
+    )
+    .unwrap();
+    assert_eq!((ik.support_weight, ik.support_held), (0.0, None));
+
+    // The support is in world space: a character turned a quarter and standing at (5, 2, 0)
+    // keeps its feet within a beam along world X through that point.
+    let placement = Placement::new(
+        WorldPos(DVec3::new(5.0, 2.0, 0.0)),
+        Quat::from_axis_angle(Vec3::UP, std::f32::consts::FRAC_PI_2),
+    );
+    let mut ik = feet_rig(&skel);
+    ik.settings.support_ease_s = 0.0;
+    ik.support = Some(FootSupport::new(
+        WorldPos(DVec3::new(0.0, 2.0, 0.0)),
+        Vec3::X,
+        0.05,
+    ));
+    let mut pose = Pose::rest(&skel);
+    ik.solve(&mut pose, &skel, placement, &FLAT, DT).unwrap();
+    for joint_name in ["foot_l", "foot_r", "ball_l", "ball_r"] {
+        let world = placement.to_world(at(&pose, joint_name));
+        assert!(world.0.z.abs() <= 0.05 + 1e-3, "{joint_name} at {world:?}");
+    }
 }
 
 // ---------------------------------------------------------------- palette
