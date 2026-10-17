@@ -11,8 +11,13 @@
 //! mer-package verify <archive.zip> --trust <key.pub>... [--dev]
 //! mer-package keygen --out <file> [--release]
 //! mer-package notices --game <crate> --out <dir> [--platform ..] [--arch ..] [--features ..]
-//!     [--content-licences <file>] [--licence-texts <dir>]
+//!     [--content <dir>] [--content-licences <file>] [--licence-texts <dir>]
 //! ```
+//!
+//! `--content` is the content cook's output for the target (`eucalyptus-cook cook --out <dir>`
+//! writes `<dir>/<target>/`): its `content.mpak` and `notices/` ship in the package's content
+//! folder, its `licences.json` gives the content rows unless `--content-licences` names another
+//! list, and the licence texts in `notices/` are written into `NOTICES.txt`.
 //!
 //! The signing key is a file outside the repo, given by `--key` or `MER_PACKAGE_KEY`. Code
 //! signing and store upload run only when their tools are configured in the environment; the
@@ -24,8 +29,8 @@ use std::process::ExitCode;
 use mer_package::archive::{archive_stem, verify_archive, write_archive};
 use mer_package::codesign::{CodeSignConfig, CodeSignOutcome};
 use mer_package::notices::{
-    cargo_metadata, crates_from_metadata, load_content_licences, Notices, NOTICES_JSON_FILE,
-    NOTICES_TEXT_FILE,
+    cargo_metadata, crates_from_metadata, load_content_licences, load_content_texts, Notices,
+    COOK_LICENCE_REPORT, COOK_NOTICES_DIR, NOTICES_JSON_FILE, NOTICES_TEXT_FILE,
 };
 use mer_package::pack::{PackRequest, Packager};
 use mer_package::settings::PackageSettings;
@@ -49,10 +54,13 @@ package options:
   --binary <file>                  a built binary to pack instead of building the game
   --bin <name>                     the game's binary target (default: the crate name)
   --features <a,b>                 the game crate's features for the build and the notices
-  --content <dir>                  cooked content: .mpak packages, the .mreg registry
+  --content <dir>                  cooked content: a content cook's output for the target
+                                   (content.mpak and notices/), or .mpak packages and the
+                                   .mreg registry
   --runtime <dir>                  files that sit beside the binary
   --pso <dir>                      the PSO payload (pso_manifest.ron and its blobs)
-  --content-licences <file>        content attribution rows (RON or JSON)
+  --content-licences <file>        content attribution rows (RON or JSON; default: the
+                                   cook's licences.json in --content)
   --licence-texts <dir>            licence text overrides, <crate>-<version>.txt or <crate>.txt
   --product <name>                 product name (default: the crate name)
   --version <text>                 version (default: the crate version)
@@ -276,11 +284,22 @@ fn notices(args: &Args, game: &Game, product: &str) -> Result<Notices, String> {
     let texts = args.path("licence-texts");
     let crates = crates_from_metadata(&metadata, &game.name, texts.as_deref())
         .map_err(|err| err.to_string())?;
-    let content = match args.path("content-licences") {
+    let cooked = args.path("content");
+    let licences = args.path("content-licences").or_else(|| {
+        let report = cooked.as_ref()?.join(COOK_LICENCE_REPORT);
+        report.is_file().then_some(report)
+    });
+    let content = match licences {
         Some(path) => load_content_licences(&path).map_err(|err| err.to_string())?,
         None => Vec::new(),
     };
-    Notices::new(product, crates, content).map_err(|err| err.to_string())
+    let texts = match cooked.map(|dir| dir.join(COOK_NOTICES_DIR)) {
+        Some(dir) if dir.is_dir() => load_content_texts(&dir).map_err(|err| err.to_string())?,
+        _ => Vec::new(),
+    };
+    Ok(Notices::new(product, crates, content)
+        .map_err(|err| err.to_string())?
+        .with_content_texts(texts))
 }
 
 fn package(args: &Args) -> Result<(), String> {
@@ -349,10 +368,11 @@ fn package(args: &Args) -> Result<(), String> {
     );
     let notices = notices(args, &game, &product)?;
     println!(
-        "notices: {} crates ({} third-party), {} content rows",
+        "notices: {} crates ({} third-party), {} content rows, {} content licence texts",
         notices.crates.len(),
         notices.third_party().count(),
-        notices.content.len()
+        notices.content.len(),
+        notices.content_texts.len()
     );
 
     let request = PackRequest {
@@ -520,6 +540,7 @@ fn notices_only(args: &Args) -> Result<(), String> {
         "arch",
         "features",
         "out",
+        "content",
         "content-licences",
         "licence-texts",
         "product",

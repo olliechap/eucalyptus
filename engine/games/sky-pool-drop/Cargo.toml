@@ -20,7 +20,6 @@ mer_env_render = { workspace = true }
 mer_gameplay = { workspace = true }
 mer_geometry = { workspace = true }
 mer_input = { workspace = true }
-mer_io = { workspace = true }
 mer_kernel = { workspace = true }
 mer_lighting = { workspace = true }
 mer_materials = { workspace = true }

@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** `Skeleton` comes from the importer's skin (`from_ir`, `from_scene`) with parents, rest pose, inverse binds and a content hash. `AnimClip` maps an imported clip onto a skeleton with step, linear and cubic keys, or reads the pipeline's compressed clip (`from_compressed`, `cook`). Sampling writes local TRS into a `Pose` without allocating. `Pose` keeps a flag per bone and writes the `SkinningPalette`: `[Mat3x4]` world times inverse bind, camera-relative, current and previous. `AnimGraph` is a versioned RON asset with float, bool, int and event parameters. Its nodes are clips, 1D and 2D blend spaces, lerp, additive and layered blends with a bone mask, and state machines. Transitions have conditions and timed crossfades, and an interrupted crossfade fades out of a frozen pose. `AnimGraphInstance::evaluate` is a pure function of graph, parameters, phases and `dt`. In-place clips follow the capsule through speed-synced playback. Root-motion clips hold their root joint in place and publish a `RootMotionDelta`. Notifies (`Footstep`, `ActionFinished`, named cues) fire once per crossing, from the state being entered. `TwoBoneIk` is analytic. `FootIk` plants both feet on ground hits, lowers the pelvis and tilts the feet to the ground. `AnimationPlugin` runs `anim.evaluate` after physics on the fixed tick: it raycasts foot probes through `SceneQuery`, spends `anim.ik_budget_per_tick` in entity order, and sends notify events. `anim.palette` writes palettes in extract. Gameplay writes graph parameters from movement and adds root motion inside its movement step (`mer_gameplay::anim`). Pose and palette hashes match across 0, 1, 2 and 4 workers. `anim.root_motion`, `anim.ik_budget_per_tick` and `anim.deterministic` are read. An ignored test imports the Troy stand-in (65 joints, 30 clips) and samples and skins every clip. The phase 1 scalar `Clip`, `blend`, `AnimMachine` and `foot_reach` remain.
+**Done.** `Skeleton` comes from the importer's skin (`from_ir`, `from_scene`) with parents, rest pose, inverse binds and a content hash. `AnimClip` maps an imported clip onto a skeleton with step, linear and cubic keys, or reads the pipeline's compressed clip (`from_compressed`, `cook`). Sampling writes local TRS into a `Pose` without allocating. `Pose` keeps a flag per bone and writes the `SkinningPalette`: `[Mat3x4]` world times inverse bind, camera-relative, current and previous. `AnimGraph` is a versioned RON asset with float, bool, int and event parameters. A float parameter can ease (`ease_s`): the graph reads a value that follows the one set, closing 1 - 1/e of the gap in `ease_s` seconds, in its blend spaces, weights, speed sync and conditions (ANIM-D9). Its nodes are clips, 1D and 2D blend spaces, lerp, additive and layered blends with a bone mask, and state machines. Transitions have conditions and timed crossfades, and an interrupted crossfade fades out of a frozen pose. `AnimGraphInstance::evaluate` is a pure function of graph, parameters, phases and `dt`. In-place clips follow the capsule through speed-synced playback. Root-motion clips hold their root joint in place and publish a `RootMotionDelta`. Notifies (`Footstep`, `ActionFinished`, named cues) fire once per crossing, from the state being entered. `TwoBoneIk` is analytic. `FootIk` plants both feet on ground hits, lowers the pelvis and tilts the feet to the ground. A `SoleClamp` (`FootIkSettings::sole`) lifts a planted foot until the ball of the foot (`FootIk::with_balls`) and the ankle are each at least their height over the ground found. A `FootSupport` (`FootIk::support`, a line in world space and a half width) brings each foot in across the line until its ankle and ball are within it, easing in and out over `support_ease_s`, and its probe looks under where the foot goes. Both are off by default. `AnimationPlugin` runs `anim.evaluate` after physics on the fixed tick: it raycasts foot probes through `SceneQuery`, spends `anim.ik_budget_per_tick` in entity order, and sends notify events. A game orders a system that writes parameters before `EVALUATE` and one that adjusts the evaluated pose after it (`World::add_system_after`). `anim.palette` writes palettes in extract. Gameplay writes graph parameters from movement and adds root motion inside its movement step (`mer_gameplay::anim`). Pose and palette hashes match across 0, 1, 2 and 4 workers. `anim.root_motion`, `anim.ik_budget_per_tick` and `anim.deterministic` are read. The phase 1 scalar `Clip`, `blend`, `AnimMachine` and `foot_reach` remain.
 
-**Still to do.** Montages and slot nodes. Sockets and the retarget map on `Skeleton`, and retargeting. ACL variable bit rate, the `.mclip` format, and notifies stored in the cooked clip. Clip and graph cook processors and graph hot reload. `AnimNetState`. Motion matching. FABRIK, look-at, hand IK and full-body IK. Physical animation, facial weights and lipsync. LOD update rates. Warp targets. Gameplay applies root-motion translation but not yaw. Foot probes are single raycasts per entity, not one batch, because a batch takes one filter. A machine nested in a state keeps its state when the outer state is entered again. Debug views, `mer.animation.*` spans, the agent surface and `Reflect` on the runtime types.
+**Still to do.** Montages and slot nodes. Sockets and the retarget map on `Skeleton`, and retargeting. ACL variable bit rate, the `.mclip` format, and notifies stored in the cooked clip. Clip and graph cook processors and graph hot reload. `AnimNetState`, which will carry eased parameters' values as well as their set values. Motion matching. FABRIK, look-at, hand IK and full-body IK. Physical animation, facial weights and lipsync. LOD update rates. Warp targets. Gameplay applies root-motion translation but not yaw. Foot probes are single raycasts per entity, not one batch, because a batch takes one filter. A machine nested in a state keeps its state when the outer state is entered again. Debug views, `mer.animation.*` spans, the agent surface and `Reflect` on the runtime types.
 
 ## Purpose and scope
 
@@ -300,14 +300,41 @@ pub enum AnimError {
 `IkCtx` carries the precomputed foot raycast hits (`SceneQuery` results). Solvers do not call
 physics themselves.
 
+Foot IK takes its tuning and what it carries between ticks on the `FootIk` component:
+
+```rust
+pub struct FootIk {
+    pub pelvis: u16,
+    pub legs: [LegChain; 2],                // hip, knee, ankle, ball (optional)
+    pub settings: FootIkSettings,           // probes, raise and drop, follow, tilt, sole, support ease
+    pub weight: f32,                        // 0 in the air: no ground following
+    pub support: Option<FootSupport>,       // set by the game while the character is on one
+    // offsets, lifts and the support's weight, carried between ticks
+}
+
+/// Lifts a planted foot until its ball and its ankle are this high over the ground found.
+pub struct SoleClamp { pub ball: f32, pub ankle: f32, pub max_lift: f32, pub lift_speed: f32 }
+
+/// A narrow support in world space: the feet stay within `half_width` of the line.
+pub struct FootSupport { pub point: WorldPos, pub along: Vec3, pub half_width: f32 }
+
+impl FootIk {
+    pub fn with_balls(self, skeleton: &Skeleton, balls: [&str; 2]) -> Result<Self, AnimError>;
+    pub fn probes(&self, pose: &Pose, skeleton: &Skeleton, placement: Placement) -> [FootProbe; 2];
+    pub fn solve(&mut self, pose: &mut Pose, skeleton: &Skeleton, placement: Placement,
+                 ground: &[Option<GroundHit>; 2], dt_s: f32) -> Result<FootIkReport, AnimError>;
+}
+```
+
 ## Data formats and schemas
 
 - **Skeleton (`.mskel`, RON)**: names, parents, bind transforms, sockets, humanoid chain map.
 - **Clip (`.mclip`)**: `{magic "MCLP", version u16, skeleton_hash u64, duration_s f32, rate f32,
   flags u16, root_track_bytes u32, acl_bytes u32}` then the ACL payload and the stripped root
   track. Version is the word character-rendering's cook checks. Reject clips longer than 60 s.
-- **Graph (`.magraph`, RON)**: parameters, machines, nodes, transitions, bone masks. Cook validates
-  that every transition target exists and that the default state is reachable.
+- **Graph (`.magraph`, RON)**: parameters (a float may carry `ease_s`), machines, nodes,
+  transitions, bone masks. Cook validates that every transition target exists and that the
+  default state is reachable.
 - **Motion database (`.mmatch`)**: feature rows (quantised i16), clip index, optional learned
   projection matrix (`f16`). Built offline from a clip list and a skeleton.
 - **Viseme map (RON)**: 15 viseme ids → weights on the 52 face channels. Audio timings stay in
@@ -498,3 +525,5 @@ Registered under `anim.` with [engine-mcp](../ai-tooling/engine-mcp.md). Mutatio
 | ANIM-D6 | IK raycasts gathered before the job | Solvers stay pure and parallel | Raycast inside `solve` |
 | ANIM-D7 | In-house runtime after P2; ACL for compression | No crate covers graphs, matching and net state together | Depend on ozz permanently |
 | ANIM-D8 | `#![forbid(unsafe_code)]` | Not on the README unsafe list | SIMD `unsafe` in the sampler before a measured miss |
+| ANIM-D9 | A float parameter eases over its own `ease_s`, and the whole graph reads the eased value | It also smooths a speed that jumps inside one state, not only a state fading out. It is one number per parameter in the instance, with no second parameter source through `advance` and `eval`, and it is the time constant games already wrote by hand. Conditions read it too, so a graph has one meaning per name | A fading-out state keeps the blend weights it had, which fixes only the crossfade and still advances the frozen state's phases at rates its weights no longer match; a smoothing time on each blend space, which every space reading the same speed would repeat |
+| ANIM-D10 | The sole clamp and the narrow support are part of `FootIk::solve`, off by default, with the support in world space | They need the foot's target before the two-bone solve and the probes before the raycasts, so a pass after `anim.evaluate` solved each leg twice and could not move a probe; a world-space line is what a game knows about a beam or a ledge | A game's own pass after the schedule; a support in model space, which goes stale as the capsule turns between setting it and the solve |

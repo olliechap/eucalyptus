@@ -247,3 +247,104 @@ fn the_ik_budget_limits_solves_in_entity_order() {
     step(&mut s, 0);
     assert!(s.world.get::<Pose>(s.actors[1]).is_some());
 }
+
+/// The pose's hash as a system ordered after `anim.evaluate` saw it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct SeenAfter(u64);
+
+impl mer_ecs::Resource for SeenAfter {}
+
+#[test]
+fn feet_stay_on_a_narrow_beam_through_physics() {
+    let mut world = World::new(WorldDesc::default());
+    world.set_executor(ExecutorMode::Deterministic);
+    world.insert_resource(SimJobs::new(0));
+    // Added before the plugin, still after its evaluation.
+    world.insert_resource(SeenAfter::default());
+    world.add_system_after(
+        EVALUATE,
+        mer_ecs::SystemDesc {
+            name: "test.after_evaluate",
+            reads: &[ANIM_ACCESS],
+            writes: &[],
+        },
+        |world| {
+            let e = world.entities_with::<FootIk>()[0];
+            let hash = world.get::<Pose>(e).unwrap().hash();
+            world.insert_resource(SeenAfter(hash));
+        },
+    );
+    PhysicsPlugin::new(PhysicsWorldDesc {
+        deterministic: true,
+        ..PhysicsWorldDesc::default()
+    })
+    .install(&mut world)
+    .unwrap();
+    AnimationPlugin::default().install(&mut world);
+    // A floor, and 30 cm over it a beam 10 cm wide along Z: narrower than the 20 cm stance.
+    block(&mut world, wp(-20.0, -1.0, -20.0), wp(20.0, 0.0, 20.0));
+    block(&mut world, wp(-0.05, 0.0, -3.0), wp(0.05, 0.3, 3.0));
+    let skel = Arc::new(Skeleton::from_ir(&mer_animation::fixture::biped_with_balls()).unwrap());
+    let idle = Arc::new(AnimClip::from_ir(&biped_pose("idle", 2.0, 0.0, 0.0), &skel).unwrap());
+    let graph = AnimGraph::from_ron(GRAPH)
+        .unwrap()
+        .bind(Arc::clone(&skel), |_| Some(Arc::clone(&idle)))
+        .unwrap();
+    let mut foot = FootIk::from_names(
+        &skel,
+        "pelvis",
+        ["thigh_l", "calf_l", "foot_l"],
+        ["thigh_r", "calf_r", "foot_r"],
+    )
+    .unwrap()
+    .with_balls(&skel, ["ball_l", "ball_r"])
+    .unwrap();
+    foot.settings.sole = Some(SoleClamp::default());
+    let actor = world.spawn();
+    world
+        .insert(actor, WorldTransform::at(wp(0.0, 0.3, 0.0)))
+        .unwrap();
+    world
+        .insert(actor, AnimGraphInstance::new(Arc::clone(&graph)))
+        .unwrap();
+    world.insert(actor, Pose::default()).unwrap();
+    world.insert(actor, foot).unwrap();
+    let ankles = |world: &World| {
+        let pose = world.get::<Pose>(actor).unwrap();
+        let mut model = vec![Transform::IDENTITY; skel.len()];
+        pose.model_transforms(&skel, &mut model);
+        ["foot_l", "foot_r", "ball_l", "ball_r"]
+            .map(|n| model[skel.find(n).unwrap() as usize].translation)
+    };
+    // Without the support the probes miss the beam and find the floor: the feet go down off
+    // its sides and the pelvis follows.
+    for _ in 0..30 {
+        world.run_schedule();
+    }
+    let [left, right, ..] = ankles(&world);
+    assert!(left.y < -0.2 && right.y < -0.2, "{left:?} {right:?}");
+    assert!(left.x > 0.09, "{left:?}");
+    // Seen after evaluation: this tick's pose.
+    assert_eq!(
+        world.resource::<SeenAfter>().unwrap().0,
+        world.get::<Pose>(actor).unwrap().hash()
+    );
+    // With the beam as the support (2 cm in from its edges) the feet come in over its top.
+    world.get_mut::<FootIk>(actor).unwrap().support =
+        Some(FootSupport::new(wp(0.0, 0.3, 0.0), Vec3::Z, 0.03));
+    for _ in 0..60 {
+        world.run_schedule();
+    }
+    let ik = world.get::<FootIk>(actor).unwrap();
+    assert_eq!(ik.support_weight, 1.0);
+    assert!(
+        ik.offsets.iter().all(|o| o.abs() < 1e-3),
+        "{:?}",
+        ik.offsets
+    );
+    for p in ankles(&world) {
+        assert!(p.x.abs() <= 0.03 + 1e-3, "{p:?} is off the beam");
+        assert!(p.y >= -1e-3, "{p:?} is in the beam");
+    }
+    assert_eq!(world.resource::<AnimStats>().unwrap().errors, 0);
+}

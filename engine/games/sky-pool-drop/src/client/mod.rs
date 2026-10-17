@@ -17,7 +17,9 @@ pub mod world_view;
 
 use std::path::{Path, PathBuf};
 
-use mer_client::{Camera, Client, ClientDesc, Features, SettingsStep, SHOT_WARM_FRAMES};
+use mer_client::{
+    Camera, Client, ClientDesc, Content, ContentSource, Features, SettingsStep, SHOT_WARM_FRAMES,
+};
 use mer_gameplay::{DirSaveStorage, MemorySaveStorage, SaveStorage};
 use mer_math::{DVec3, WorldPos};
 use mer_platform::{known_dir, now_ns, KnownDir};
@@ -72,12 +74,22 @@ impl Default for ClientOptions {
     }
 }
 
-/// The game's content folder: `SPD_CONTENT` when set; else beside the executable as packaged on
-/// Windows and Linux (`<exe dir>/content`), or in a macOS bundle's `Contents/Resources/content`;
-/// else the crate's own `content/` when run with cargo.
-pub fn content_dir() -> PathBuf {
-    let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("content");
-    mer_client::content_dir("SPD_CONTENT", "scenes", dev)
+/// The crate's own `content/`, which a cargo run reads.
+pub fn dev_content_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("content")
+}
+
+/// Where the game's content comes from: `SPD_CONTENT` when set (the cook's `content.mpak`, a
+/// folder holding it, or a content folder); else the cooked package beside the executable as
+/// packaged on Windows and Linux (`<exe dir>/content/content.mpak`), or in a macOS bundle's
+/// `Contents/Resources/content`; else the crate's own `content/` when run with cargo.
+pub fn content_source() -> ContentSource {
+    mer_client::content_source("SPD_CONTENT", dev_content_dir())
+}
+
+/// The crate's own content folder, opened, for tests and tools.
+pub fn dev_content() -> Content {
+    Content::open(ContentSource::Folder(dev_content_dir())).expect("the crate's content folder")
 }
 
 /// `SPD_LIGHT_DEBUG` shows one lighting term for checking screenshots: `ao`, `indirect`,
@@ -102,6 +114,7 @@ pub fn client_desc(options: &ClientOptions) -> ClientDesc {
     desc.silent = options.silent;
     desc.settings = settings::desc();
     desc.input = controls::input_desc();
+    desc.content = Some(content_source());
     desc
 }
 
@@ -266,7 +279,6 @@ impl mer_client::Game for SkyPoolDrop {
 impl SkyPoolDrop {
     /// The session and everything the game draws, in the client's renderer.
     fn new(client: &mut Client, options: ClientOptions) -> Result<Self, String> {
-        let content = content_dir();
         let shots = options.shots.is_some();
         let desc =
             SessionDesc::shipped(options.workers, options.seed).map_err(|e| e.to_string())?;
@@ -288,7 +300,7 @@ impl SkyPoolDrop {
             materials,
             Some(characters),
             &session,
-            &content,
+            &client.content,
         )?;
         // Troy's graph runs in the session, so his pose follows the fixed tick.
         if let Some(graph) = view.troy_graph() {
@@ -302,19 +314,20 @@ impl SkyPoolDrop {
             .map_or(127.7, |m| m.pos[1]);
         let (width, height) = client.size();
         let hud = Hud::new(
-            &content,
+            &client.content,
             width as f32,
             height as f32,
             client.scale_factor(),
             &client.settings.strings(),
         )
         .map_err(|e| format!("UI: {e}"))?;
+        let content = &client.content;
         let sound = client.audio.as_mut().and_then(|audio| {
-            Sound::new(audio, &content.join("sounds"))
+            Sound::new(audio, content)
                 .map_err(|e| eprintln!("{PROGRAM}: sound did not start: {e}"))
                 .ok()
         });
-        let effects = Effects::new(client.features.vfx.clone(), &content.join("vfx"), water_y);
+        let effects = Effects::new(client.features.vfx.clone(), content, water_y);
         Ok(Self {
             options,
             effects,

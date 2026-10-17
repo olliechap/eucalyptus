@@ -71,7 +71,9 @@ pub struct PaletteCamera(pub WorldPos);
 impl Resource for PaletteCamera {}
 
 /// Installs the animation systems. Install it after `mer_physics::PhysicsPlugin` (and after
-/// gameplay, so evaluation sees this tick's movement).
+/// gameplay, so evaluation sees this tick's movement). A game's system that writes parameters
+/// goes `add_system_before(EVALUATE, …)`; one that adjusts the evaluated pose goes
+/// `add_system_after(EVALUATE, …)`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AnimationPlugin {
     pub config: AnimConfig,
@@ -229,7 +231,9 @@ fn evaluate_system(world: &mut World) {
             .map(|(mut e, hit)| {
                 if let (Some(foot), Some(ground)) = (e.job.foot.as_mut(), hit) {
                     let skeleton = Arc::clone(&e.job.instance.graph().skeleton);
-                    if let Err(err) = foot.solve(&mut e.job.pose, &skeleton, &ground, dt) {
+                    let placement = e.job.placement;
+                    if let Err(err) = foot.solve(&mut e.job.pose, &skeleton, placement, &ground, dt)
+                    {
                         e.error.get_or_insert(err);
                     }
                 }

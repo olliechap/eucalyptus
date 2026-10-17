@@ -2,7 +2,6 @@
 //! ladders as rails and rungs, Troy and the crowd as figures, and the light of each round: its
 //! sun and lamps, the sky and haze `mer_env_render` draws, and the exposure `mer_post` meters.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use mer_env_render::{AnalyticSky, FogSettings, HeightFog, SkyBrightness};
@@ -20,8 +19,9 @@ use mer_renderer::{
 };
 
 use mer_animation::BoundGraph;
+use mer_asset_pipeline::SceneIr;
 use mer_char_render::{CharacterDesc, CharacterId, CharacterMeshId, Characters};
-use mer_client::Features;
+use mer_client::{Content, Features};
 
 use super::anim::{Palette, Rig};
 use super::figure::{load_figure, srgb, FigurePart, Pose, Tint};
@@ -31,7 +31,7 @@ use crate::lattice::{self, segment_gap, Bar, ChordPiece};
 use crate::round::{Phase, Round};
 use crate::scene::{Piece, Shape, Surface};
 use crate::session::Session;
-use crate::troy_anim::{graph_clips, troy_graph};
+use crate::troy_anim::{graph_clips, troy_graph, TROY_RIG};
 
 fn at(v: Vec3) -> WorldPos {
     WorldPos(DVec3::new(v.x as f64, v.y as f64, v.z as f64))
@@ -408,13 +408,13 @@ fn err(e: impl std::fmt::Display) -> ViewError {
 }
 
 impl WorldView {
-    /// Builds the scene's instances. `content` is the game's content folder.
+    /// Builds the scene's instances, with Troy and the crowd from the game's content.
     pub fn new(
         r: &mut Renderer,
         runtime: SharedRuntime,
         characters: Option<Characters>,
         s: &Session,
-        content: &Path,
+        content: &Content,
     ) -> Result<Self, ViewError> {
         let device = r.device().clone();
         let mesh = r
@@ -791,18 +791,19 @@ impl WorldView {
         Ok(out)
     }
 
-    /// Loads a model for GPU skinning: its rig with `clips`, and each part as a character mesh.
+    /// Makes a model's scene ready for GPU skinning: its rig with `clips`, and each part as a
+    /// character mesh.
     fn skinned_model<'a>(
         &mut self,
         r: &mut Renderer,
-        path: &Path,
+        scene: &SceneIr,
         tint: Tint,
         clips: impl IntoIterator<Item = &'a str>,
     ) -> Result<SkinnedModel, ViewError> {
         let characters = self.characters.clone().ok_or("no character feature")?;
-        let rig = Rig::load(path, clips)?;
+        let rig = Rig::from_scene(scene, clips)?;
         let runtime = self.runtime.clone();
-        let (parts, feet_y) = load_figure(path, tint, Pose::Skinned, &runtime).map_err(err)?;
+        let (parts, feet_y) = load_figure(scene, tint, Pose::Skinned, &runtime).map_err(err)?;
         let device = r.device().clone();
         let mut out = Vec::new();
         for part in parts {
@@ -841,13 +842,13 @@ impl WorldView {
         })
     }
 
-    fn build_troy(&mut self, r: &mut Renderer, content: &Path) -> Result<(), ViewError> {
-        let path = content.join("meshes/troy/troy_standin.glb");
-        if self.characters.is_some() {
+    fn build_troy(&mut self, r: &mut Renderer, content: &Content) -> Result<(), ViewError> {
+        let scene = content.scene(TROY_RIG).map_err(err);
+        if let (Some(_), Ok(scene)) = (&self.characters, &scene) {
             let graph = troy_graph().map_err(err)?;
             let clips = graph_clips(&graph);
             let model = self
-                .skinned_model(r, &path, Tint::Troy, clips.iter().map(String::as_str))
+                .skinned_model(r, scene, Tint::Troy, clips.iter().map(String::as_str))
                 .and_then(|model| {
                     let bound = self.rigs[model.rig].bind(&graph)?;
                     Ok((model, bound))
@@ -864,7 +865,9 @@ impl WorldView {
             }
         }
         let runtime = self.runtime.clone();
-        match load_figure(&path, Tint::Troy, Pose::Standing, &runtime) {
+        match scene.and_then(|scene| {
+            load_figure(&scene, Tint::Troy, Pose::Standing, &runtime).map_err(err)
+        }) {
             Ok((parts, _)) => {
                 for (geometry, material) in self.figure_parts(r, &parts)? {
                     let mut desc = InstanceDesc::new(geometry, WorldPos::ORIGIN);
@@ -896,7 +899,7 @@ impl WorldView {
         &mut self,
         r: &mut Renderer,
         s: &Session,
-        content: &Path,
+        content: &Content,
     ) -> Result<(), ViewError> {
         const FILES: [&str; 8] = [
             "crowd_m_casual",
@@ -917,10 +920,12 @@ impl WorldView {
         let clip_names: Vec<String> = self.crowd_clips.clips().map(str::to_string).collect();
         let mut models = Vec::new();
         for file in FILES {
-            let path = content.join(format!("meshes/crowd/{file}.glb"));
-            if self.characters.is_some() {
+            let scene = content
+                .scene(&format!("meshes/crowd/{file}.glb"))
+                .map_err(err);
+            if let (Some(_), Ok(scene)) = (&self.characters, &scene) {
                 let clips = clip_names.iter().map(String::as_str);
-                match self.skinned_model(r, &path, Tint::Materials, clips) {
+                match self.skinned_model(r, scene, Tint::Materials, clips) {
                     Ok(model) => {
                         models.push(Model::Skinned(model));
                         continue;
@@ -930,7 +935,9 @@ impl WorldView {
             }
             let runtime = self.runtime.clone();
             models.push(
-                match load_figure(&path, Tint::Materials, Pose::Standing, &runtime) {
+                match scene.and_then(|scene| {
+                    load_figure(&scene, Tint::Materials, Pose::Standing, &runtime).map_err(err)
+                }) {
                     Ok((parts, _)) => Model::Still(self.figure_parts(r, &parts)?),
                     Err(e) => {
                         eprintln!("sky-pool-drop: {file} did not load ({e}); drawing a box");

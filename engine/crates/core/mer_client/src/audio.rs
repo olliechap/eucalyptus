@@ -1,9 +1,8 @@
 //! Sound output: the audio engine on the output device, or headless when there is none.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
-use mer_asset_pipeline::decode_wav;
+use mer_asset_pipeline::Content;
 use mer_audio::{AudioConfig, AudioEngine, ContainerNode, SoundBank};
 
 /// The audio engine and the device it plays on. The client applies the player's mix and
@@ -42,25 +41,35 @@ impl Audio {
         })
     }
 
-    /// Loads `dir/bank.ron` and every sample its events play, from `dir/<media>.wav`.
-    pub fn load_bank_dir(&mut self, dir: &Path) -> Result<SoundBank, String> {
-        let text = std::fs::read_to_string(dir.join("bank.ron")).map_err(|e| e.to_string())?;
-        let bank = SoundBank::from_ron(&text).map_err(|e| e.to_string())?;
-        for name in bank_media(&bank) {
-            let path = dir.join(format!("{name}.wav"));
-            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let wav = decode_wav(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    /// Loads the bank at `bank` in the game's content (such as `sounds/bank.ron`) and every
+    /// sample its events play, from `<media>.wav` in the bank's folder. The samples are read
+    /// together, from the content folder or the cook's package.
+    pub fn load_bank(&mut self, content: &Content, bank: &str) -> Result<SoundBank, String> {
+        let text = content.text(bank).map_err(|e| e.to_string())?;
+        let sounds = SoundBank::from_ron(&text).map_err(|e| format!("{bank}: {e}"))?;
+        let folder = bank.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let media: Vec<String> = bank_media(&sounds).into_iter().collect();
+        let paths: Vec<String> = media
+            .iter()
+            .map(|name| match folder {
+                "" => format!("{name}.wav"),
+                folder => format!("{folder}/{name}.wav"),
+            })
+            .collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let pcm = content.sounds(&paths).map_err(|e| e.to_string())?;
+        for (name, wav) in media.iter().zip(pcm) {
             self.engine
                 .load_media(
-                    &name,
+                    name,
                     &wav.samples,
                     usize::from(wav.channels),
                     wav.sample_rate,
                 )
                 .map_err(|e| format!("{name}: {e}"))?;
         }
-        self.engine.load_bank(&bank).map_err(|e| e.to_string())?;
-        Ok(bank)
+        self.engine.load_bank(&sounds).map_err(|e| e.to_string())?;
+        Ok(sounds)
     }
 
     /// Mixes `dt` seconds of sound when there is no device, so voices still advance and end.
@@ -108,6 +117,7 @@ fn media_of(node: &ContainerNode, out: &mut BTreeSet<String>) {
 
 #[cfg(test)]
 mod tests {
+    use mer_asset_pipeline::ContentSource;
     use mer_audio::SoundEventId;
 
     use super::*;
@@ -145,19 +155,20 @@ mod tests {
     )"#;
 
     #[test]
-    fn a_bank_folder_loads_with_every_sample_its_events_play() {
+    fn a_bank_loads_with_every_sample_its_events_play() {
         let dir = std::env::temp_dir().join(format!("mer_client_bank_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("ui")).unwrap();
-        std::fs::write(dir.join("bank.ron"), BANK).unwrap();
-        std::fs::write(dir.join("ui/beep.wav"), tone(4_800)).unwrap();
+        std::fs::create_dir_all(dir.join("sounds/ui")).unwrap();
+        std::fs::write(dir.join("sounds/bank.ron"), BANK).unwrap();
+        std::fs::write(dir.join("sounds/ui/beep.wav"), tone(4_800)).unwrap();
+        let content = Content::open(ContentSource::Folder(dir.clone())).unwrap();
         let mut audio = Audio::open(AudioConfig::default(), true, "test").unwrap();
         assert_eq!(audio.device, None, "silent plays headless");
         // A sample the bank names is missing: the error names the file.
-        let err = audio.load_bank_dir(&dir).unwrap_err();
-        assert!(err.contains("boop.wav"), "{err}");
-        std::fs::write(dir.join("ui/boop.wav"), tone(2_400)).unwrap();
-        let bank = audio.load_bank_dir(&dir).unwrap();
+        let err = audio.load_bank(&content, "sounds/bank.ron").unwrap_err();
+        assert!(err.contains("sounds/ui/boop.wav"), "{err}");
+        std::fs::write(dir.join("sounds/ui/boop.wav"), tone(2_400)).unwrap();
+        let bank = audio.load_bank(&content, "sounds/bank.ron").unwrap();
         assert_eq!(
             bank_media(&bank).into_iter().collect::<Vec<_>>(),
             ["ui/beep", "ui/boop"]

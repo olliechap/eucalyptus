@@ -12,7 +12,11 @@
 //!   characters, materials with the standard surface material, lighting and shadows, the
 //!   analytic sky and height fog, particles, post (auto exposure, TAA, bloom, AgX) and the UI;
 //! - input (`mer_input`) with the game's actions and the menus' bridge, and sound
-//!   (`mer_audio`) on the output device, or headless.
+//!   (`mer_audio`) on the output device, or headless;
+//! - the game's content ([`Content`]) from the source the game names
+//!   ([`ClientDesc::content`]): its `content/` folder from cargo, or the cook's `content.mpak`
+//!   in its package ([`content_source`] finds which), read through io-streaming with the same
+//!   calls for both.
 //!
 //! The game is then made in the client, the client applies the player's settings (each feature
 //! reads its rows from the module settings files through the player's settings), and the game
@@ -42,8 +46,9 @@ pub use audio::{bank_media, Audio};
 pub use client::{
     Camera, Client, ClientDesc, SettingsStep, MAX_FRAME_S, OFFSCREEN_VIEW, WINDOW_VIEW,
 };
-pub use content::{content_dir, packaged_content};
+pub use content::{content_source, packaged_content};
 pub use features::{Features, FEATURES};
 pub use input::{Input, InputDesc, PLAYER};
+pub use mer_asset_pipeline::{Content, ContentSource};
 pub use run::{frame, run, start_game, Game};
 pub use starter::{EmptyScene, QUIT, SHOT_WARM_FRAMES};

@@ -26,5 +26,19 @@
             approved_at_unix_ms: None,
             at_unix_ms: 1792216371420,
         ),
+        (
+            produced: "b3:550f4f605cd3833135a097ce1998445af0ac52c4352e4ad683a17702e314121e",
+            origin: Agent(
+                role: "game developer",
+                run: "commit 4d37ba4",
+                task: None,
+            ),
+            licence: "CC0-1.0",
+            attribution: None,
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792227145302,
+        ),
     ],
 )

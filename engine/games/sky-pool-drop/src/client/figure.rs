@@ -1,11 +1,8 @@
 //! People from their glTF files, in the bind pose with the arms lowered, split into tinted parts.
 //! Troy's hi-vis singlet, shorts and boots are tints by height band until his own model exists.
 
-use std::path::Path;
-
 use mer_asset_pipeline::ir::{AlphaMode, MaterialIr, Pixels, TextureSource};
-use mer_asset_pipeline::{import_gltf_scene, AssetError, SceneIr};
-use mer_io::IoError;
+use mer_asset_pipeline::{AssetError, SceneIr};
 use mer_materials::{PbrAlphaMode, PbrMaterialData, SharedRuntime};
 use mer_renderer::MeshData;
 
@@ -306,39 +303,25 @@ pub enum Pose {
     Skinned,
 }
 
-/// Reads every mesh of a figure in the bind pose and splits it by colour. `feet_y` of the
+/// Every mesh of a figure's scene, as the game's content loads it, in the bind pose and split
+/// by colour. Parts and textures are named after the scene (its file's stem). `feet_y` of the
 /// result is the lowest point, which a skinned figure is placed by.
 pub fn load_figure(
-    path: &Path,
+    scene: &SceneIr,
     tint: Tint,
     pose: Pose,
     runtime: &SharedRuntime,
 ) -> Result<(Vec<FigurePart>, f32), AssetError> {
-    let read = |p: &Path| {
-        std::fs::read(p).map_err(|e| {
-            AssetError::Io(IoError::Read {
-                path: p.display().to_string(),
-                message: e.to_string(),
-            })
-        })
-    };
-    let bytes = read(path)?;
-    let name = path.to_string_lossy().to_string();
-    let scene = import_gltf_scene(&name, &bytes, &mut |rel: &str| {
-        read(&path.with_file_name(rel))
-    })?;
     if scene.meshes.is_empty() {
-        return Err(AssetError::Gltf("the file has no mesh".into()));
+        return Err(AssetError::Gltf(format!("{} has no mesh", scene.name)));
     }
-    let file = path
-        .file_stem()
-        .map_or_else(String::new, |s| s.to_string_lossy().to_string());
+    let file = scene.name.clone();
     if tint == Tint::Materials {
-        upload_textures(&file, &scene, runtime);
+        upload_textures(&file, scene, runtime);
     }
-    let mut merged = merge(&scene);
+    let mut merged = merge(scene);
     if pose == Pose::Standing {
-        lower_arms(&scene, &mut merged, 1.25);
+        lower_arms(scene, &mut merged, 1.25);
     }
     let min_y = merged
         .positions

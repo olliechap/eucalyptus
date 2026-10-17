@@ -42,7 +42,7 @@ cargo run --release -p sky_pool_drop
 
 ALSA (`libasound2-dev`) is for sound and udev (`libudev-dev`) is for gamepads. The game needs a Vulkan driver. With no sound device it plays silently.
 
-The build puts the game at `engine/target/release/sky-pool-drop` (`sky-pool-drop.exe` on Windows). Run from the repository, it reads `engine/games/sky-pool-drop/content/`. A packaged build keeps `content/` beside the executable, or in `Contents/Resources/content` inside a macOS app bundle. Set `SPD_CONTENT=<folder>` to point the game at another copy. Progress and best scores save to the platform's save folder for `sky-pool-drop`. A packaged build also carries the PSO payload in `pso/` (written by the engine's `cargo run -p mer_materials --bin mer-materials -- pso-payload --out <dir>`); on first launch, and after a driver change, it compiles those pipelines before the first frame (`mer_package::prewarm`) and records that it did in the platform's cache folder for `sky-pool-drop`.
+The build puts the game at `engine/target/release/sky-pool-drop` (`sky-pool-drop.exe` on Windows). Run from the repository, it reads `engine/games/sky-pool-drop/content/`. A packaged build reads the cooked `content/content.mpak` beside the executable, or in `Contents/Resources/content` inside a macOS app bundle, with the content's licence texts and credits in `content/notices/`. Both load through the engine's game client with the same calls. Set `SPD_CONTENT=<path>` to point the game at another copy: a cooked `content.mpak`, a folder that holds one, or a content folder. Progress and best scores save to the platform's save folder for `sky-pool-drop`. A packaged build also carries the PSO payload in `pso/` (written by the engine's `cargo run -p mer_materials --bin mer-materials -- pso-payload --out <dir>`); on first launch, and after a driver change, it compiles those pipelines before the first frame (`mer_package::prewarm`) and records that it did in the platform's cache folder for `sky-pool-drop`.
 
 ### Command line
 
@@ -106,7 +106,7 @@ Everything the game loads at run time is in `content/`:
 - particle effects (the splash and the slab dust);
 - meshes, textures and fonts.
 
-`content/CREDITS.md` lists where each asset came from and its licence.
+`content/CREDITS.md` lists where each asset came from and its licence. A package carries this folder cooked into `content/content.mpak`, with `CREDITS.md`, the licence texts and `assets.json` beside it in `content/notices/`.
 
 ### Scene format
 

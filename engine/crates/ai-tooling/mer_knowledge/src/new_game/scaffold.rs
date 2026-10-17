@@ -364,8 +364,9 @@ mod tests {{
 /// The README's Play section.
 fn play_text(plan: &Plan) -> String {
     format!(
-        "The game's program is `src/main.rs`, `{}`. Run with no flags, it opens the game's window through the engine's game client, `mer_client`, which shows an empty lit scene until the game draws its own; Esc closes it. The studio's Play builds it and runs it through the engine's Play adapter, `mer_kernel::pie::PieGame`: Standalone opens the same window, and Simulate runs the plugin's app with no window at a fixed tick, which Play pauses, steps and stops.",
-        plan.slug
+        "The game's program is `src/main.rs`, `{}`. Run with no flags, it opens the game's window through the engine's game client, `mer_client`, which shows an empty lit scene until the game draws its own; Esc closes it. It loads its content through the client's `Content`: from `content/` under cargo, from the cook's `content.mpak` when packaged, or from the package or folder `{}_CONTENT` names. The studio's Play builds it and runs it through the engine's Play adapter, `mer_kernel::pie::PieGame`: Standalone opens the same window, and Simulate runs the plugin's app with no window at a fixed tick, which Play pauses, steps and stops.",
+        plan.slug,
+        plan.crate_name.to_uppercase()
     )
 }
 
@@ -376,12 +377,16 @@ pub fn main_rs(plan: &Plan) -> String {
 }
 
 fn main_source(name: &str, plugin: &str, slug: &str, crate_name: &str) -> String {
+    let content_var = format!("{}_CONTENT", crate_name.to_uppercase());
     // Names go in constants, so the code is laid out as rustfmt lays it out whatever they are.
     format!(
         r#"//! The game's program. With no flags it opens the game's window through the engine's game
 //! client (`mer_client`), which shows an empty lit scene until the game draws its own; Esc
 //! closes it. `--size WxH` keeps the window at that size, `--silent` plays no sound, and
 //! `--shot PATH` saves one settled screenshot and quits.
+//!
+//! Its content comes through the client: the cook's `content.mpak` beside a packaged program,
+//! `content/` under cargo, or the package or folder named by `{content_var}`.
 //!
 //! The studio's Play builds it and runs it with `--pie` flags, through the engine's Play adapter
 //! (`mer_kernel::pie::PieGame`): Standalone opens the same window, and Simulate runs the plugin's
@@ -399,11 +404,16 @@ use {crate_name}::{plugin} as Plugin;
 const NAME: &str = {name:?};
 /// The program's name, which is the game's folder name.
 const PROGRAM: &str = "{slug}";
+/// The environment variable that names another package or content folder to load.
+const CONTENT_VAR: &str = "{content_var}";
+/// The game's content folder, which cargo runs load.
+const DEV_CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/content");
 
 /// Opens the game's window and runs it until the player closes it.
 fn window(args: &ClientArgs) -> Result<(), String> {{
     let mut desc = ClientDesc::new(NAME, PROGRAM);
     desc.input = EmptyScene::input();
+    desc.content = Some(mer_client::content_source(CONTENT_VAR, DEV_CONTENT));
     args.apply(&mut desc);
     let shot = args.shot.clone();
     mer_client::run(desc, |client| Ok(EmptyScene::new(client)?.with_shot(shot)))

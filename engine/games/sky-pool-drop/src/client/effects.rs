@@ -3,8 +3,8 @@
 //! share of white) are scaled by the round's exposure when the effect is loaded for that round.
 
 use std::collections::HashMap;
-use std::path::Path;
 
+use mer_client::Content;
 use mer_math::{Vec3, WorldPos};
 use mer_vfx::{EmitterModule, SpawnVfx, Vfx, VfxImportance, VfxSeed, VfxSystem, VfxSystemId};
 
@@ -47,19 +47,21 @@ fn for_light(asset: &VfxSystem, light: &RoundLight) -> VfxSystem {
 }
 
 impl Effects {
-    /// Reads every effect in `vfx_dir`. A missing or bad file is reported and skipped.
-    pub fn new(vfx: Vfx, vfx_dir: &Path, water_y: f64) -> Self {
+    /// Reads every effect from `vfx/` in the game's content. A missing or bad file is reported
+    /// and skipped.
+    pub fn new(vfx: Vfx, content: &Content, water_y: f64) -> Self {
         let mut assets = HashMap::new();
         for name in EFFECTS {
-            let path = vfx_dir.join(format!("{name}.mvfx"));
-            match std::fs::read_to_string(&path)
+            let path = format!("vfx/{name}.mvfx");
+            match content
+                .text(&path)
                 .map_err(|e| e.to_string())
                 .and_then(|text| VfxSystem::from_ron(&text).map_err(|e| e.to_string()))
             {
                 Ok(asset) => {
                     assets.insert(name, asset);
                 }
-                Err(e) => eprintln!("sky-pool-drop: effect {}: {e}", path.display()),
+                Err(e) => eprintln!("sky-pool-drop: effect {path}: {e}"),
             }
         }
         Self {
@@ -129,9 +131,9 @@ mod tests {
 
     #[test]
     fn the_shipped_effects_parse_and_scale_with_exposure() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("content/vfx");
+        let content = crate::client::dev_content();
         for name in EFFECTS {
-            let text = std::fs::read_to_string(dir.join(format!("{name}.mvfx"))).unwrap();
+            let text = content.text(&format!("vfx/{name}.mvfx")).unwrap();
             let asset = VfxSystem::from_ron(&text).unwrap();
             let day = for_light(&asset, &round_light(Some(Round::TierOne)));
             let night = for_light(&asset, &round_light(Some(Round::NightRun)));
