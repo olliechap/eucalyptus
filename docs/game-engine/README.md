@@ -281,7 +281,7 @@ Runtime configurations are assembled from these crates:
 | Binary | Includes | Excludes |
 |---|---|---|
 | `mer_editor` (the studio) | All layers | — |
-| `game-client` | L0–L4, client parts of L5 (online SDK, telemetry) | L6, server-only code |
+| `game-client` (each game's program, on `mer_client`) | L0–L4, client parts of L5 (the game client, the package's warm-up, online SDK, telemetry) | L6, server-only code |
 | `game-server` (dedicated) | L0–L4 without rendering, audio and UI (feature `server`) | L6, client-only code |
 | `eucalyptus-mcp` (in `mer_engine_mcp`) | L0–L4 headless + `mer_engine_mcp` (feature `tools`) | Window, audio output |
 | Backend services | `mer_online`, `mer_telemetry` service crates | Engine runtime |
@@ -301,6 +301,7 @@ engine/
 ├── crates/
 │   ├── core/
 │   │   ├── mer_kernel/         # core/runtime-kernel; + mer_kernel_macros
+│   │   ├── mer_client/         # core/runtime-kernel's game client (L5): window, features, frame loop
 │   │   ├── mer_memory/
 │   │   ├── mer_math/
 │   │   ├── mer_ecs/            # + mer_ecs_macros
@@ -500,7 +501,7 @@ the other specs match.
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Runtime kernel](modules/core/runtime-kernel.md) | `mer_kernel` | Job system, frame/tick loop, plugins, time |
+| [Runtime kernel](modules/core/runtime-kernel.md) | `mer_kernel`, `mer_client` (L5) | Job system, frame/tick loop, plugins, time; the game client every game's window runs on |
 | [Memory](modules/core/memory.md) | `mer_memory` | Allocators, arenas, pools, tagged budgets |
 | [Math](modules/core/math.md) | `mer_math` | SIMD math, `f64` world coordinates, bounds, RNG, noise, quantisation |
 | [ECS](modules/core/ecs.md) | `mer_ecs` | Archetype entity-component-system, schedules, change detection |

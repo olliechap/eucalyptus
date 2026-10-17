@@ -45,6 +45,9 @@ const LAYERS: &[(&str, u8)] = &[
     ("mer_telemetry", 5),
     ("mer_build", 5),
     ("mer_package", 5),
+    // The game client, owned by runtime-kernel: it assembles L0 to L4 and calls packaging's
+    // first-launch warm-up (runtime-kernel spec, "Game client").
+    ("mer_client", 5),
     ("mer_agents", 6),
     ("mer_engine_mcp", 6),
     ("mer_knowledge", 6),
@@ -84,6 +87,9 @@ const PEERS: &[(&str, &str)] = &[
     // Player settings draws its Settings screen with the UI runtime's widgets (player-settings
     // spec, Dependencies).
     ("mer_settings", "mer_ui"),
+    // The game client runs the installed package's first-launch PSO warm-up (runtime-kernel
+    // and packaging-deployment specs).
+    ("mer_client", "mer_package"),
     ("mer_engine_mcp", "mer_agents"),
     ("mer_engine_mcp", "mer_knowledge"),
     ("mer_editor", "mer_agents"),

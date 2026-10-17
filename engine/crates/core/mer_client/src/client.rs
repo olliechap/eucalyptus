@@ -1,0 +1,558 @@
+//! The client a game runs in: its window, GPU device and swapchain, the renderer with the
+//! standard features, the player's settings, input and sound, and the frame's clock.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use mer_audio::{AudioConfig, MixSettings};
+use mer_math::{Quat, WorldPos};
+use mer_platform::{
+    known_dir, monitors, window_attributes, DisplaySettings, KnownDir, MonitorInfo, Side,
+    WindowDesc, WindowMode,
+};
+use mer_reflect::settings::Tier;
+use mer_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId, ViewTarget};
+use mer_rhi::{Device, DeviceDesc, Instance, InstanceDesc, Swapchain, SwapchainDesc};
+use mer_settings::{
+    device_facts, renderer_tier, Page, PlayerSettings, PlayerSettingsDesc, ScreenCommand,
+    ScreenEffect, ScreenState,
+};
+use winit::event_loop::ActiveEventLoop;
+use winit::window::{CursorGrabMode, Window};
+
+use crate::audio::Audio;
+use crate::features::Features;
+use crate::input::{Input, InputDesc, PLAYER};
+
+/// The view a window frame draws.
+pub const WINDOW_VIEW: ViewId = ViewId(0);
+/// The view an offscreen frame draws and [`Client::render`] captures. It is not the window's,
+/// so the temporal passes keep one view's history.
+pub const OFFSCREEN_VIEW: ViewId = ViewId(1);
+/// The longest frame [`Client::begin_frame`] reports, in seconds, so a stall does not throw
+/// the game forward.
+pub const MAX_FRAME_S: f32 = 0.1;
+
+/// How a game's client starts.
+pub struct ClientDesc {
+    /// The window's title.
+    pub title: String,
+    /// The program's name, such as `sky-pool-drop`: the folder the player's settings are saved
+    /// in, the package the first-launch warm-up checks, the GPU device's label, and what
+    /// messages on stderr start with.
+    pub program: String,
+    /// The window's inner size in logical pixels, unless `display` picks one.
+    pub width: u32,
+    pub height: u32,
+    /// Open the window as the player's display settings say (mode, monitor and resolution).
+    /// False keeps a window of `width` by `height`, as a `--size` flag or a screenshot run asks.
+    pub display: bool,
+    /// A screenshot run: draw offscreen, so frames can be captured, never capture the cursor,
+    /// keep the player's settings at their defaults in memory, and leave gamepads and sound off.
+    pub offscreen: bool,
+    /// Play no sound.
+    pub silent: bool,
+    /// The rows of the engine's Settings screen the game honours. Rows left out read as unset,
+    /// so their modules keep the defaults in their settings files.
+    pub settings: PlayerSettingsDesc,
+    /// The game's input actions and contexts.
+    pub input: InputDesc,
+    /// The audio engine's configuration.
+    pub audio: AudioConfig,
+}
+
+impl ClientDesc {
+    /// A 1280 by 720 window titled `title` that opens as the player's display settings say,
+    /// with sound, every live player row and no actions of the game's own.
+    pub fn new(title: impl Into<String>, program: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            program: program.into(),
+            width: 1280,
+            height: 720,
+            display: true,
+            offscreen: false,
+            silent: false,
+            settings: PlayerSettingsDesc::default(),
+            input: InputDesc::default(),
+            audio: AudioConfig::default(),
+        }
+    }
+}
+
+/// Where the world is drawn from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    pub position: WorldPos,
+    pub rotation: Quat,
+    /// Vertical field of view in radians.
+    pub fov_y: f32,
+}
+
+impl Camera {
+    pub fn new(position: WorldPos, rotation: Quat, fov_y: f32) -> Self {
+        Self {
+            position,
+            rotation,
+            fov_y,
+        }
+    }
+
+    /// A camera at `eye` looking at `target`, with +Y up.
+    pub fn looking_at(eye: WorldPos, target: WorldPos, fov_y: f32) -> Self {
+        let view = View::perspective(WINDOW_VIEW, eye, 1.0, 1, 1).looking_at(target);
+        Self::new(eye, view.rotation, fov_y)
+    }
+}
+
+/// What the Settings screen does next after [`Client::run_settings`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsStep {
+    /// Stay on the page: nothing changed, or the client has applied what did.
+    Stay,
+    /// Show this page.
+    Page(Page),
+    /// Leave the Settings screen. A display mode the player did not keep is already back.
+    Leave,
+}
+
+/// The window and what draws to it.
+struct WindowParts {
+    window: Arc<Window>,
+    swapchain: Swapchain,
+}
+
+/// A game's client: its window and GPU, the renderer with the standard features, the player's
+/// settings, input and sound. [`crate::run`] opens it and hands it to the game each frame.
+pub struct Client {
+    program: String,
+    window: Option<WindowParts>,
+    /// The size an offscreen client with no window draws at.
+    headless_size: (u32, u32),
+    pub renderer: Renderer,
+    pub features: Features,
+    pub settings: PlayerSettings,
+    pub input: Input,
+    /// `None` when the audio engine could not start.
+    pub audio: Option<Audio>,
+    /// Seconds of game time the next frame draws at; [`Client::begin_frame`] moves it on.
+    pub time: f32,
+    monitors: Vec<MonitorInfo>,
+    quality: Option<Tier>,
+    offscreen: bool,
+    captured: bool,
+    last: Instant,
+    /// The frame time [`Client::begin_frame`] took this frame, for the sound's idle mix.
+    frame_dt: Option<f32>,
+}
+
+impl Client {
+    /// Opens the window and everything that draws to it, in this order: the player's settings,
+    /// the window (as their display settings say, or `width` by `height`), the GPU device for
+    /// it, the package's first-launch PSO warm-up, the first launch's quality pick, the
+    /// swapchain, the renderer and its features, input and sound.
+    pub fn open(event_loop: &ActiveEventLoop, desc: ClientDesc) -> Result<Self, String> {
+        let program = desc.program.clone();
+        // The player's settings live in the save folder; a screenshot run keeps the defaults.
+        let settings_dir = if desc.offscreen {
+            None
+        } else {
+            known_dir(&program, KnownDir::Saves).ok()
+        };
+        let (mut settings, report) =
+            PlayerSettings::open(desc.settings.clone(), settings_dir.as_deref());
+        let window_desc = WindowDesc {
+            title: desc.title.clone(),
+            width: desc.width,
+            height: desc.height,
+        };
+        let display = settings.display();
+        let attributes = if desc.display {
+            display.window_attributes(&window_desc)
+        } else {
+            window_attributes(&window_desc)
+        };
+        let window = event_loop
+            .create_window(attributes)
+            .map_err(|e| format!("could not open a window: {e}"))?;
+        let window = Arc::new(window);
+        if desc.display && display.mode == WindowMode::Exclusive {
+            if let Err(e) = display.apply(&window) {
+                eprintln!("{program}: display: {e}");
+            }
+        }
+        let size = window.inner_size();
+        let instance = Instance::new(&InstanceDesc::default()).map_err(|e| e.to_string())?;
+        let surface = instance
+            .create_surface(Arc::clone(&window))
+            .map_err(|e| e.to_string())?;
+        let adapter = instance
+            .adapter_for_surface(&surface)
+            .ok_or("no GPU adapter can draw to the window")?;
+        let device = instance
+            .create_device(adapter, &device_desc(&program))
+            .map_err(|e| e.to_string())?;
+        // The first launch of a package warms its PSO payload (`mer_package::prewarm`).
+        mer_package::prewarm::warm_pipelines(&program, &device);
+        if report.first_launch {
+            if let Err(e) = settings.first_launch(device_facts(&device).as_ref()) {
+                eprintln!("{program}: settings: {e}");
+            }
+        }
+        let swapchain = device
+            .create_swapchain(
+                surface,
+                &SwapchainDesc::new([size.width.max(1), size.height.max(1)]),
+            )
+            .map_err(|e| e.to_string())?;
+        let output_format = swapchain.format();
+        let parts = WindowParts { window, swapchain };
+        Self::finish(desc, settings, &device, output_format, Some(parts))
+    }
+
+    /// A client with no window on a headless GPU device, for tests and tools: it always draws
+    /// offscreen, at `width` by `height`, with the player's settings at their defaults in
+    /// memory, no gamepads and no sound device.
+    pub fn headless(mut desc: ClientDesc) -> Result<Self, String> {
+        desc.offscreen = true;
+        let (settings, _) = PlayerSettings::open(desc.settings.clone(), None);
+        let device =
+            Device::headless_with(&device_desc(&desc.program)).map_err(|e| e.to_string())?;
+        let output_format = RendererDesc::default().output_format;
+        Self::finish(desc, settings, &device, output_format, None)
+    }
+
+    fn finish(
+        desc: ClientDesc,
+        settings: PlayerSettings,
+        device: &Device,
+        output_format: mer_rhi::Format,
+        window: Option<WindowParts>,
+    ) -> Result<Self, String> {
+        let program = desc.program;
+        let mut renderer = Renderer::new(
+            device,
+            RendererDesc {
+                output_format,
+                ..RendererDesc::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let features = Features::add(&mut renderer)?;
+        let input = Input::new(desc.input, !desc.offscreen);
+        if let Some(e) = input.pad_error() {
+            eprintln!("{program}: gamepads are off ({e})");
+        }
+        let audio = match Audio::open(desc.audio, desc.silent || desc.offscreen, &program) {
+            Ok(audio) => Some(audio),
+            Err(e) => {
+                eprintln!("{program}: sound did not start: {e}");
+                None
+            }
+        };
+        Ok(Self {
+            program,
+            window,
+            headless_size: (desc.width.max(1), desc.height.max(1)),
+            renderer,
+            features,
+            settings,
+            input,
+            audio,
+            time: 0.0,
+            monitors: Vec::new(),
+            quality: None,
+            offscreen: desc.offscreen,
+            captured: false,
+            last: Instant::now(),
+            frame_dt: None,
+        })
+    }
+
+    /// The program's name, as [`ClientDesc::program`].
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
+    /// The window, when the client has one.
+    pub fn window(&self) -> Option<&Window> {
+        self.window.as_ref().map(|parts| parts.window.as_ref())
+    }
+
+    /// Whether frames draw offscreen (a screenshot run, or a client with no window).
+    pub fn offscreen(&self) -> bool {
+        self.offscreen
+    }
+
+    /// The size frames draw at, in physical pixels: the window's inner size, at least 1 by 1.
+    pub fn size(&self) -> (u32, u32) {
+        match &self.window {
+            Some(parts) => {
+                let size = parts.window.inner_size();
+                (size.width.max(1), size.height.max(1))
+            }
+            None => self.headless_size,
+        }
+    }
+
+    /// The window's scale factor, 1 with no window.
+    pub fn scale_factor(&self) -> f32 {
+        self.window().map_or(1.0, |w| w.scale_factor() as f32)
+    }
+
+    /// Resizes the swapchain to the window's new inner size.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if let Some(parts) = &mut self.window {
+            let _ = parts.swapchain.resize([width.max(1), height.max(1)]);
+        }
+    }
+
+    /// Starts a frame of play: the seconds since the last one (at most [`MAX_FRAME_S`]), added
+    /// to [`Client::time`]. A display mode the player did not keep goes back when its countdown
+    /// runs out. Screenshot runs, which step on the game's own clock, leave it out.
+    pub fn begin_frame(&mut self) -> f32 {
+        let now = Instant::now();
+        let dt = (now - self.last).as_secs_f32().min(MAX_FRAME_S);
+        self.last = now;
+        self.time += dt;
+        self.frame_dt = Some(dt);
+        if let Some(display) = self.settings.tick(dt) {
+            self.apply_display(&display);
+        }
+        dt
+    }
+
+    /// Restarts the frame clock, so the first frame after a long load is not one long step.
+    pub fn restart_clock(&mut self) {
+        self.last = Instant::now();
+    }
+
+    /// Ends a frame: mixes the frame's sound when there is no device. The runner calls it.
+    pub(crate) fn end_frame(&mut self) {
+        if let (Some(dt), Some(audio)) = (self.frame_dt.take(), &mut self.audio) {
+            audio.idle(dt);
+        }
+    }
+
+    /// Applies the player's settings: the preset's quality tier and every row the renderer's
+    /// features read, from the module settings files and the player's saved values; the
+    /// mixer's volumes; and input's dead zones, look and rumble strength. A game reads the rest
+    /// (UI scale, subtitles) from [`Client::settings`] when it needs them.
+    pub fn apply_settings(&mut self) {
+        let tier = self.settings.quality();
+        if self.quality != Some(tier) {
+            self.renderer.set_quality(renderer_tier(tier));
+            self.quality = Some(tier);
+        }
+        let settings = &self.settings;
+        self.renderer.apply_settings(&|k| settings.value(k));
+        if let Some(audio) = &mut self.audio {
+            audio
+                .engine
+                .set_mix_settings(MixSettings::from_settings(|k| settings.value(k)));
+        }
+        if let Err(e) = self.settings.apply_input(&mut self.input.runtime) {
+            eprintln!("{}: settings: {e}", self.program);
+        }
+    }
+
+    /// Puts the window in `display`'s mode.
+    pub fn apply_display(&mut self, display: &DisplaySettings) {
+        if let Some(window) = self.window() {
+            if let Err(e) = display.apply(window) {
+                eprintln!("{}: display: {e}", self.program);
+            }
+        }
+    }
+
+    /// Lists the monitors again, for the Settings screen's display rows. Call it when the
+    /// screen opens.
+    pub fn refresh_monitors(&mut self) {
+        self.monitors = self.window().map(monitors).unwrap_or_default();
+    }
+
+    /// The monitors the display rows offer, as last listed.
+    pub fn monitors(&self) -> &[MonitorInfo] {
+        &self.monitors
+    }
+
+    /// What the Settings screen shows on `page` this frame, with the player's sticks.
+    pub fn settings_screen(&self, page: Page) -> ScreenState {
+        let map = self.input.map();
+        let raw = [Side::Left, Side::Right].map(|side| map.raw_stick(PLAYER, side));
+        self.settings.screen_state(Some(page), &self.monitors, raw)
+    }
+
+    /// Carries out what the player did on the Settings screen, open on `page`: saves and
+    /// applies a changed row, puts the window in a new display mode or back, and says what the
+    /// screen does next.
+    pub fn run_settings(&mut self, command: ScreenCommand, page: Page) -> SettingsStep {
+        match self.settings.run(command, page, &self.monitors) {
+            Ok(ScreenEffect::None) => SettingsStep::Stay,
+            Ok(ScreenEffect::Page(page)) => SettingsStep::Page(page),
+            Ok(ScreenEffect::Changed) => {
+                self.apply_settings();
+                SettingsStep::Stay
+            }
+            Ok(ScreenEffect::Display(display)) => {
+                self.apply_display(&display);
+                SettingsStep::Stay
+            }
+            Ok(ScreenEffect::Leave(display)) => {
+                if let Some(display) = display {
+                    self.apply_display(&display);
+                }
+                SettingsStep::Leave
+            }
+            Err(e) => {
+                eprintln!("{}: settings: {e}", self.program);
+                SettingsStep::Stay
+            }
+        }
+    }
+
+    /// Captures the cursor for mouse look (locked, or confined where it cannot lock) and hides
+    /// it, or lets it go. Raw mouse motion reaches input only while it is captured. Offscreen
+    /// clients never capture it.
+    pub fn capture_cursor(&mut self, capture: bool) {
+        let grab = capture && !self.offscreen;
+        if grab == self.captured {
+            return;
+        }
+        let Some(parts) = &self.window else {
+            return;
+        };
+        self.captured = grab;
+        let window = &parts.window;
+        if grab {
+            let _ = window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+        } else {
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+        }
+        window.set_cursor_visible(!grab);
+    }
+
+    /// Whether the cursor is captured.
+    pub fn cursor_captured(&self) -> bool {
+        self.captured
+    }
+
+    /// Draws the world from `camera` at [`Client::time`], with the UI the game last submitted
+    /// on top: to the window, or offscreen, where `capture` saves the frame as a PNG. A frame
+    /// the window cannot show is reported on stderr and skipped.
+    pub fn render(&mut self, camera: &Camera, capture: Option<&Path>) -> Result<(), String> {
+        let (w, h) = self.size();
+        let mut view = View::perspective(WINDOW_VIEW, camera.position, camera.fov_y, w, h);
+        view.rotation = camera.rotation;
+        let time = self.time;
+        let offscreen = self.offscreen;
+        match self.window.as_mut().filter(|_| !offscreen) {
+            Some(parts) => {
+                if capture.is_some() {
+                    return Err("frames are captured offscreen; open the client offscreen".into());
+                }
+                match parts.swapchain.acquire() {
+                    Ok(Some(image)) => {
+                        let view = view.with_target(ViewTarget::Texture(image.texture()));
+                        if let Err(e) = self.renderer.render(&FrameInput {
+                            views: std::slice::from_ref(&view),
+                            time,
+                        }) {
+                            eprintln!("{}: frame: {e}", self.program);
+                        }
+                        parts.swapchain.present(image);
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("{}: swapchain: {e}", self.program),
+                }
+                Ok(())
+            }
+            None => {
+                view.id = OFFSCREEN_VIEW;
+                self.renderer
+                    .render(&FrameInput {
+                        views: std::slice::from_ref(&view),
+                        time,
+                    })
+                    .map_err(|e| e.to_string())?;
+                match capture {
+                    Some(path) => self.save_capture(path),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
+
+    /// The last offscreen frame, as 8-bit RGBA rows: width, height and pixels.
+    pub fn capture(&self) -> Result<(u32, u32, Vec<u8>), String> {
+        let image = self
+            .renderer
+            .capture(OFFSCREEN_VIEW)
+            .map_err(|e| e.to_string())?;
+        let rgba = image.to_rgba8().ok_or("capture is not 8-bit RGBA")?;
+        Ok((image.width, image.height, rgba))
+    }
+
+    fn save_capture(&self, path: &Path) -> Result<(), String> {
+        let (width, height, rgba) = self.capture()?;
+        let png =
+            mer_asset_pipeline::encode_png(width, height, &rgba).map_err(|e| e.to_string())?;
+        std::fs::write(path, png).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Takes a screenshot of a settled frame, as a cut: waits for every material pipeline,
+    /// starts post's history afresh (exposure settled, new TAA history), draws `warm` frames
+    /// `dt` apart on [`Client::time`], then draws once more and saves it to `path`. `draw`
+    /// draws one frame of the game with [`Client::render`], passing on the capture path it is
+    /// given. Prints the shot and its settled exposure on stdout.
+    pub fn shot(
+        &mut self,
+        path: &Path,
+        warm: usize,
+        dt: f32,
+        mut draw: impl FnMut(&mut Client, Option<&Path>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if !self.offscreen {
+            return Err("screenshots are drawn offscreen; open the client offscreen".into());
+        }
+        // Frames first, so the temporal passes (AO, GI, TAA) and materials settle.
+        self.features.wait_for_materials();
+        self.features.post.reset_history();
+        for _ in 0..warm {
+            self.time += dt;
+            draw(self, None)?;
+        }
+        draw(self, Some(path))?;
+        // The settled exposure, for checking the look without opening the picture.
+        match self
+            .features
+            .post
+            .exposure(self.renderer.device(), OFFSCREEN_VIEW)
+        {
+            Ok(e) => println!(
+                "shot {} (EV100 {:.1}, metered {:.1})",
+                path.display(),
+                e.ev100,
+                e.metered_ev100
+            ),
+            Err(_) => println!("shot {}", path.display()),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn request_redraw(&self) {
+        if let Some(window) = self.window() {
+            window.request_redraw();
+        }
+    }
+}
+
+fn device_desc(program: &str) -> DeviceDesc {
+    DeviceDesc {
+        label: program.into(),
+        max_frames_in_flight: 2,
+    }
+}
