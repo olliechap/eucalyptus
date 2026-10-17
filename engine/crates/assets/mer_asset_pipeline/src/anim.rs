@@ -4,7 +4,7 @@
 //! the same bits on every platform. The cooked format is `MANI`.
 
 use crate::codec::{Reader, Wire, Writer};
-use crate::ir::{AnimPath, AnimationIr};
+use crate::ir::{AnimChannelIr, AnimPath, AnimationIr, Interpolation};
 use crate::AssetError;
 
 /// The animation processor's version. Bump it on any change to cooked clip bytes.
@@ -255,6 +255,35 @@ impl CompressedClip {
             }
         }
         out
+    }
+
+    /// The clip as linear keys, one per frame at the cook's sample rate, with the values
+    /// [`CompressedClip::frame`] gives (rotations renormalised). A clip loaded from a package
+    /// reaches the same IR a source import gives, so the same code plays both.
+    pub fn to_ir(&self) -> AnimationIr {
+        let times: Vec<f32> = (0..self.frame_count)
+            .map(|f| (f as f32 / self.sample_rate).min(self.duration))
+            .collect();
+        let channels = self
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(index, track)| AnimChannelIr {
+                node: track.node,
+                path: track.path,
+                interpolation: Interpolation::Linear,
+                times: times.clone(),
+                values: (0..self.frame_count)
+                    .flat_map(|f| self.frame(index, f))
+                    .collect(),
+                components: track.channels.len() as u32,
+            })
+            .collect();
+        AnimationIr {
+            name: self.name.clone(),
+            duration: self.duration,
+            channels,
+        }
     }
 
     /// Bytes of quantised data, for reports.

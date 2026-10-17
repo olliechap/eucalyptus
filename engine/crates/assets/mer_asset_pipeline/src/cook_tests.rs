@@ -539,7 +539,14 @@ fn playtest_cooks_check_budgets_and_report_licences() {
     assert_eq!(row("sounds/blip.wav")["licence"], "CC0-1.0");
     assert_eq!(row("sounds/blip.wav")["attribution"], "Kenney");
     assert_eq!(row("sounds/blip.wav")["cooked"], true);
-    assert_eq!(row("fonts/Display.ttf")["cooked"], false);
+    // The font has an asset record, so it is packed as it is.
+    assert_eq!(row("fonts/Display.ttf")["cooked"], true);
+    let vfs = Vfs::new();
+    vfs.mount(
+        Box::new(PackageMount::open(report.package.as_ref().unwrap(), VerifyMode::Always).unwrap()),
+        mer_io::priority::BASE,
+    );
+    assert_eq!(vfs.read("fonts/Display.ttf").unwrap(), b"font bytes");
     assert_eq!(row("data/tuning.ron")["origin"], "person u:alice");
     let md = std::fs::read_to_string(out.join("pc-client").join(crate::LICENCE_REPORT_MD)).unwrap();
     assert!(md.contains("## Ship-blockers (2)"), "{md}");
@@ -555,4 +562,50 @@ fn playtest_cooks_check_budgets_and_report_licences() {
         )
         .unwrap_err();
     assert!(err.to_string().contains("data/broken.ron"), "{err}");
+}
+
+#[test]
+fn cooked_scene_records_round_trip_and_refuse_version_one() {
+    use crate::cook::{CookedScene, CookedSceneTexture};
+    use crate::ir::{NodeIr, TextureUsage};
+
+    let scene = CookedScene {
+        name: "s".into(),
+        nodes: vec![
+            NodeIr {
+                name: "root".into(),
+                children: vec![1],
+                ..NodeIr::default()
+            },
+            NodeIr {
+                name: "body".into(),
+                parent: Some(0),
+                mesh: Some(0),
+                ..NodeIr::default()
+            },
+        ],
+        roots: vec![0],
+        meshes: vec![AssetId::from_path("m")],
+        materials: vec![AssetId::from_path("mat")],
+        textures: vec![CookedSceneTexture {
+            name: "wall".into(),
+            usage: TextureUsage::Linear,
+            id: AssetId::from_path("textures/wall.png"),
+            external: Some("textures/wall.png".into()),
+        }],
+        skins: Vec::new(),
+        animations: Vec::new(),
+    };
+    let bytes = scene.encode();
+    assert_eq!(CookedScene::decode(&bytes).unwrap(), scene);
+    for cut in 0..bytes.len() {
+        assert!(CookedScene::decode(&bytes[..cut]).is_err());
+    }
+    let mut bad = scene.clone();
+    bad.nodes[1].mesh = Some(1);
+    assert!(CookedScene::decode(&bad.encode()).is_err());
+    let mut old = bytes.clone();
+    old[4] = 1;
+    let err = CookedScene::decode(&old).unwrap_err().to_string();
+    assert!(err.contains("cook the content again"), "{err}");
 }

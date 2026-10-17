@@ -26,7 +26,7 @@ use crate::anim::{compress_clip, AnimSettings, ANIM_PROCESSOR_VERSION};
 use crate::codec::{Reader, Writer};
 use crate::ddc::{CacheKey, DdcStats, DerivedDataCache};
 use crate::ir::{
-    AlphaMode, MaterialIr, SceneIr, SkeletonIr, TextureRef, TextureSource, TextureUsage, Transform,
+    AlphaMode, MaterialIr, NodeIr, SceneIr, SkeletonIr, TextureRef, TextureSource, TextureUsage,
 };
 use crate::mesh::{encode_cooked_mesh, optimize_mesh, MESH_PROCESSOR_VERSION};
 use crate::settings::PipelineSettings;
@@ -37,14 +37,27 @@ use crate::{
 };
 
 /// Version of the cook step itself (record layout, scene and material formats, the metrics
-/// a record holds).
-pub const COOK_VERSION: u32 = 2;
+/// a record holds, which files it packs).
+pub const COOK_VERSION: u32 = 3;
+/// The cooked scene format's version. Version 2 keeps every node field and lists the scene's
+/// meshes and textures, so a scene loads back from a package (`crate::content`).
+const MSCN_VERSION: u16 = 2;
 const IMAGE_IMPORTER_VERSION: u32 = 1;
 const AUDIO_IMPORTER_VERSION: u32 = 1;
 const DATA_IMPORTER_VERSION: u32 = 1;
 
 /// Where a release cook writes, relative to the project root.
 pub const COOKED_DIR: &str = ".eucalyptus/cooked";
+
+/// The package a release or playtest cook writes in `<out>/<target>/`.
+pub const PACKAGE_FILE: &str = "content.mpak";
+/// The cook's manifest beside the package: every artifact with its type, path, hash and size.
+pub const COOK_MANIFEST_FILE: &str = "manifest.ron";
+/// The folder beside the package that holds the content's notices as they are: licence texts
+/// (`LICENSE*`, `LICENCE*`, `COPYING*`, `COPYRIGHT*`, `NOTICE*`, `UNLICENSE*`, `OFL*`), credits
+/// (`CREDITS*`, `AUTHORS*`) and the source list (`assets.json`), at their content paths.
+/// Packaging ships them beside the package.
+pub const NOTICES_DIR: &str = "notices";
 
 /// The licence report a release or playtest cook writes beside its manifest: one row per
 /// source with provenance (`asset`, `licence`, `attribution` and where it came from), the
@@ -218,6 +231,8 @@ pub struct CookReport {
     pub manifest: Option<PathBuf>,
     /// The licence report (`licences.json`), for release and playtest cooks.
     pub licences: Option<PathBuf>,
+    /// The content's notices copied beside the package ([`NOTICES_DIR`]), as content paths.
+    pub notices: Vec<String>,
 }
 
 impl CookReport {
@@ -288,6 +303,17 @@ impl CookReport {
         }
         if let Some(path) = &self.licences {
             out.push(format!("licences {}", path.display()));
+        }
+        if !self.notices.is_empty() {
+            out.push(format!(
+                "notices {} {}",
+                self.notices.len(),
+                if self.notices.len() == 1 {
+                    "file"
+                } else {
+                    "files"
+                }
+            ));
         }
         out
     }
@@ -467,10 +493,12 @@ impl Cooker {
     }
 
     /// Registers and cooks every source for `target`, then runs the asset database's rules
-    /// for the mode with the extracted metrics and the project's budget profiles. A release
-    /// cook returns [`AssetError::Blocked`] when anything blocks, and a playtest cook when an
-    /// error does; otherwise both write `<out>/<target>/content.mpak`, `manifest.ron` and
-    /// the licence report (`out` defaults to `<project>/.eucalyptus/cooked`).
+    /// for the mode with the extracted metrics and the project's budget profiles. Plain files
+    /// with an asset record (fonts, scripts, style sheets) are packed as they are, after the
+    /// importable sources, unless an import read them (a glTF's buffers). A release cook
+    /// returns [`AssetError::Blocked`] when anything blocks, and a playtest cook when an error
+    /// does; otherwise both write `<out>/<target>/content.mpak`, `manifest.ron`, the licence
+    /// report and the content's notices (`out` defaults to `<project>/.eucalyptus/cooked`).
     pub fn cook(
         &self,
         db: &mut AssetDb,
@@ -481,7 +509,13 @@ impl Cooker {
         self.load_budget_profiles(db)?;
         let ids = self.register_sources(db)?;
         let before = self.ddc.stats();
-        let sources = self.cook_sources(db, &ids, target)?;
+        let mut sources = self.cook_sources(db, &ids, target)?;
+        let read: BTreeSet<String> = sources
+            .iter()
+            .flat_map(|source| source.references.iter().cloned())
+            .collect();
+        let plain = self.plain_sources(db, &read);
+        sources.extend(self.cook_sources(db, &plain, target)?);
         let after = self.ddc.stats();
         let validation = db.validate_assets(mode.trigger(), None);
         let refused: Vec<String> = validation
@@ -515,6 +549,7 @@ impl Cooker {
             package: None,
             manifest: None,
             licences: None,
+            notices: Vec::new(),
         };
         if mode.packages() {
             let errors = report.errors();
@@ -529,8 +564,27 @@ impl Cooker {
             report.package = Some(package);
             report.manifest = Some(manifest);
             report.licences = Some(write_licence_report(db, &report, &dir)?);
+            report.notices = copy_notices(&self.content_root, &dir.join(NOTICES_DIR))?;
         }
         Ok(report)
+    }
+
+    /// Plain files to pack as they are: sources with an asset record of type `mer.file` that
+    /// no importer reads and no import in this cook read, sorted by path.
+    fn plain_sources(&self, db: &AssetDb, read: &BTreeSet<String>) -> Vec<AssetId> {
+        let mut plain: Vec<(&str, AssetId)> = db
+            .records()
+            .filter(|record| record.parent.is_none() && record.importer.is_some())
+            .filter(|record| record.type_id == types::FILE)
+            .filter_map(|record| Some((record.source_path.as_deref()?, record.id)))
+            .filter(|(path, _)| {
+                importer_for(path).is_none()
+                    && !read.contains(*path)
+                    && self.content_root.join(path).is_file()
+            })
+            .collect();
+        plain.sort();
+        plain.into_iter().map(|(_, id)| id).collect()
     }
 
     /// Cooks the given sources (already registered) and records the results in the
@@ -547,7 +601,7 @@ impl Cooker {
             let (Some(path), Some(importer)) = (&record.source_path, &record.importer) else {
                 continue;
             };
-            if importer_for(path).is_none() {
+            if importer_for(path).is_none() && record.type_id != types::FILE {
                 continue;
             }
             let bytes = std::fs::read(self.content_root.join(path))
@@ -883,6 +937,15 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
                 job.bytes.clone(),
             ));
         }
+        // A plain file (a font, a script, a style sheet) is packed as it is.
+        types::FILE => {
+            outputs.push(Output::main(
+                job.id,
+                types::FILE,
+                &stem(&job.path),
+                job.bytes.clone(),
+            ));
+        }
         other => return Err(AssetError::Cook(format!("no cook step for {other}"))),
     }
     metrics.push((metrics::SOURCE_BYTES.into(), job.bytes.len() as f64));
@@ -1084,30 +1147,143 @@ fn process_scene(
         });
     }
     // The scene itself, at the source id.
-    let mut w = Writer::with_magic(b"MSCN", 1);
-    w.str(&scene.name);
-    w.len(scene.nodes.len());
-    for node in &scene.nodes {
-        w.str(&node.name);
-        w.put(&node.parent);
-        put_transform(&mut w, &node.transform);
-        w.put(&node.mesh.map(|m| mesh_ids[m as usize].1.to_bytes()));
-        w.put(&node.skin.map(|s| skin_ids[s as usize].1.to_bytes()));
-    }
-    w.put(&scene.roots);
-    let ids = |list: &[(String, AssetId)]| -> Vec<[u8; 16]> {
-        list.iter().map(|(_, id)| id.to_bytes()).collect()
+    let ids =
+        |list: &[(String, AssetId)]| -> Vec<AssetId> { list.iter().map(|(_, id)| *id).collect() };
+    let record = CookedScene {
+        name: scene.name.clone(),
+        nodes: scene.nodes.clone(),
+        roots: scene.roots.clone(),
+        meshes: ids(&mesh_ids),
+        materials: ids(&material_ids),
+        textures: scene
+            .textures
+            .iter()
+            .zip(&texture_asset)
+            .map(|(texture, id)| CookedSceneTexture {
+                name: texture.name.clone(),
+                usage: texture.usage,
+                id: *id,
+                external: match &texture.source {
+                    TextureSource::External(path) => Some(path.clone()),
+                    TextureSource::Embedded(_) => None,
+                },
+            })
+            .collect(),
+        skins: ids(&skin_ids),
+        animations: ids(&anim_ids),
     };
-    w.put(&ids(&material_ids));
-    w.put(&ids(&anim_ids));
-    outputs.push(Output::main(source, types::SCENE, &scene.name, w.finish()));
+    outputs.push(Output::main(
+        source,
+        types::SCENE,
+        &scene.name,
+        record.encode(),
+    ));
     Ok(outputs)
 }
 
-fn put_transform(w: &mut Writer, t: &Transform) {
-    w.put(&t.translation);
-    w.put(&t.rotation);
-    w.put(&t.scale);
+/// A cooked scene (`MSCN`): its nodes as imported, and its parts as asset ids. Meshes,
+/// materials, skeletons, clips and embedded textures are sub-assets of the scene's source in
+/// the same package; an external texture is its image's own asset. Node `mesh` and `skin`
+/// indices index [`CookedScene::meshes`] and [`CookedScene::skins`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct CookedScene {
+    pub name: String,
+    pub nodes: Vec<NodeIr>,
+    pub roots: Vec<u32>,
+    pub meshes: Vec<AssetId>,
+    pub materials: Vec<AssetId>,
+    pub textures: Vec<CookedSceneTexture>,
+    pub skins: Vec<AssetId>,
+    pub animations: Vec<AssetId>,
+}
+
+/// One texture of a cooked scene, in the order of the scene's textures.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CookedSceneTexture {
+    pub name: String,
+    pub usage: TextureUsage,
+    /// The cooked texture. [`AssetId::NONE`] for an external image that is not a source.
+    pub id: AssetId,
+    /// The content path of an external image; `None` for one embedded in the scene file.
+    pub external: Option<String>,
+}
+
+impl CookedScene {
+    pub fn encode(&self) -> Vec<u8> {
+        let ids =
+            |list: &[AssetId]| -> Vec<[u8; 16]> { list.iter().map(|id| id.to_bytes()).collect() };
+        let mut w = Writer::with_magic(b"MSCN", MSCN_VERSION);
+        w.str(&self.name);
+        w.put(&self.nodes);
+        w.put(&self.roots);
+        w.put(&ids(&self.meshes));
+        w.put(&ids(&self.materials));
+        w.len(self.textures.len());
+        for texture in &self.textures {
+            w.str(&texture.name);
+            w.put(&texture.usage);
+            w.put(&texture.id.to_bytes());
+            w.put(&texture.external);
+        }
+        w.put(&ids(&self.skins));
+        w.put(&ids(&self.animations));
+        w.finish()
+    }
+
+    /// Reads `MSCN` and checks every index. Version 1 scenes do not list their meshes and
+    /// textures, so they ask for the content to be cooked again.
+    pub fn decode(bytes: &[u8]) -> Result<Self, AssetError> {
+        let (mut r, version) = Reader::with_magic(bytes, b"MSCN", MSCN_VERSION, "cooked scene")?;
+        if version < MSCN_VERSION {
+            return Err(r.err(&format!(
+                "version {version} does not list its parts; cook the content again"
+            )));
+        }
+        let ids = |r: &mut Reader<'_>| -> Result<Vec<AssetId>, AssetError> {
+            Ok(r.get::<Vec<[u8; 16]>>()?
+                .into_iter()
+                .map(AssetId::from_bytes)
+                .collect())
+        };
+        let name = r.str()?;
+        let nodes: Vec<NodeIr> = r.get()?;
+        let roots: Vec<u32> = r.get()?;
+        let meshes = ids(&mut r)?;
+        let materials = ids(&mut r)?;
+        let count = r.len(22)?;
+        let mut textures = Vec::with_capacity(count);
+        for _ in 0..count {
+            textures.push(CookedSceneTexture {
+                name: r.str()?,
+                usage: r.get()?,
+                id: AssetId::from_bytes(r.get()?),
+                external: r.get()?,
+            });
+        }
+        let skins = ids(&mut r)?;
+        let animations = ids(&mut r)?;
+        r.end()?;
+        let n = nodes.len() as u32;
+        let bad_node = nodes.iter().any(|node| {
+            node.parent.is_some_and(|p| p >= n)
+                || node.children.iter().any(|c| *c >= n)
+                || node.mesh.is_some_and(|m| m as usize >= meshes.len())
+                || node.skin.is_some_and(|s| s as usize >= skins.len())
+        });
+        if bad_node || roots.iter().any(|root| *root >= n) {
+            return Err(r.err("a node index is out of range"));
+        }
+        Ok(Self {
+            name,
+            nodes,
+            roots,
+            meshes,
+            materials,
+            textures,
+            skins,
+            animations,
+        })
+    }
 }
 
 /// `MMAT`: factors, alpha, and texture slots as asset ids with their UV set.
@@ -1155,11 +1331,67 @@ pub fn encode_material(material: &MaterialIr, textures: &[AssetId]) -> Vec<u8> {
     w.finish()
 }
 
+/// Reads `MMAT` back. `textures` are the asset ids of the scene's textures in order
+/// ([`CookedScene::textures`]); each slot's id becomes the index of the first texture with it.
+pub fn decode_material(bytes: &[u8], textures: &[AssetId]) -> Result<MaterialIr, AssetError> {
+    let (mut r, _) = Reader::with_magic(bytes, b"MMAT", 1, "cooked material")?;
+    let mut material = MaterialIr {
+        name: r.str()?,
+        base_color: r.get()?,
+        metallic: r.f32()?,
+        roughness: r.f32()?,
+        normal_scale: r.f32()?,
+        occlusion_strength: r.f32()?,
+        emissive: r.get()?,
+        ..MaterialIr::default()
+    };
+    material.alpha_mode = match r.u8()? {
+        0 => AlphaMode::Opaque,
+        1 => AlphaMode::Mask(r.f32()?),
+        2 => AlphaMode::Blend,
+        _ => return Err(r.err("bad alpha mode")),
+    };
+    material.double_sided = r.bool()?;
+    for slot in [
+        &mut material.base_color_texture,
+        &mut material.metallic_roughness_texture,
+        &mut material.normal_texture,
+        &mut material.occlusion_texture,
+        &mut material.emissive_texture,
+    ] {
+        *slot = match r.u8()? {
+            0 => None,
+            1 => {
+                let id = AssetId::from_bytes(r.get()?);
+                let uv_set = r.u32()?;
+                let texture = textures.iter().position(|t| *t == id).ok_or_else(|| {
+                    r.err("a texture slot names a texture the scene does not list")
+                })?;
+                Some(TextureRef {
+                    texture: texture as u32,
+                    uv_set,
+                })
+            }
+            _ => return Err(r.err("bad texture slot")),
+        };
+    }
+    r.end()?;
+    Ok(material)
+}
+
 /// `MSKL`: joints parent-first with rest poses and inverse bind matrices.
 pub fn encode_skeleton(skin: &SkeletonIr) -> Vec<u8> {
     let mut w = Writer::with_magic(b"MSKL", 1);
     w.put(skin);
     w.finish()
+}
+
+/// Reads `MSKL` back.
+pub fn decode_skeleton(bytes: &[u8]) -> Result<SkeletonIr, AssetError> {
+    let (mut r, _) = Reader::with_magic(bytes, b"MSKL", 1, "cooked skeleton")?;
+    let skin = r.get()?;
+    r.end()?;
+    Ok(skin)
 }
 
 /// `MAUD`: PCM16 when every sample fits exactly, else f32.
@@ -1271,20 +1503,20 @@ fn write_release(
             });
         }
     }
-    let package = dir.join("content.mpak");
+    let package = dir.join(PACKAGE_FILE);
     let summary = writer
         .write_to(&package)
         .map_err(|e| AssetError::Cook(e.to_string()))?;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     let manifest = Manifest {
         target: target.name.clone(),
-        package: "content.mpak".into(),
+        package: PACKAGE_FILE.into(),
         merkle_root: summary.merkle_root.to_hex(),
         assets: entries,
     };
     let text = ron::ser::to_string_pretty(&manifest, ron::ser::PrettyConfig::default())
         .map_err(|e| AssetError::Cook(e.to_string()))?;
-    let manifest_path = dir.join("manifest.ron");
+    let manifest_path = dir.join(COOK_MANIFEST_FILE);
     mer_asset_db::write_atomic(&manifest_path, text.as_bytes())?;
     Ok((package, manifest_path))
 }
@@ -1427,6 +1659,68 @@ fn write_licence_report(
     }
     mer_asset_db::write_atomic(&dir.join(LICENCE_REPORT_MD), md.as_bytes())?;
     Ok(json_path)
+}
+
+/// True for a file the content's notices include: a licence text, credits, or the source list.
+/// Files an importer reads and `.meta` sidecars are not notices.
+pub fn is_notice_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".meta") || importer_for(&lower).is_some() {
+        return false;
+    }
+    lower == mer_asset_db::SOURCE_LIST_FILE
+        || [
+            "license",
+            "licence",
+            "copying",
+            "copyright",
+            "notice",
+            "unlicense",
+            "ofl",
+            "credits",
+            "authors",
+        ]
+        .iter()
+        .any(|start| lower.starts_with(start))
+}
+
+/// Copies the content's notices ([`is_notice_file`]) into `dir` at their content paths,
+/// replacing what a cook left there before. Returns their paths, sorted.
+fn copy_notices(content_root: &Path, dir: &Path) -> Result<Vec<String>, AssetError> {
+    let fail =
+        |path: &Path, e: std::io::Error| AssetError::Cook(format!("{}: {e}", path.display()));
+    if dir.exists() {
+        std::fs::remove_dir_all(dir).map_err(|e| fail(dir, e))?;
+    }
+    let mut found = Vec::new();
+    let mut pending = vec![content_root.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        let entries = std::fs::read_dir(&folder).map_err(|e| fail(&folder, e))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| fail(&folder, e))?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                pending.push(path);
+            } else if is_notice_file(&name) {
+                if let Some(rel) = relative(content_root, &path) {
+                    found.push(rel);
+                }
+            }
+        }
+    }
+    found.sort();
+    for rel in &found {
+        let target = dir.join(rel);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| fail(parent, e))?;
+        }
+        std::fs::copy(content_root.join(rel), &target).map_err(|e| fail(&target, e))?;
+    }
+    Ok(found)
 }
 
 /// Pixels of a cooked texture's top level as RGBA8, for previews.

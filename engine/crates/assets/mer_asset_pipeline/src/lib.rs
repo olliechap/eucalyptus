@@ -24,8 +24,10 @@ mod texture;
 pub use anim::{compress_clip, AnimSettings, CompressedClip, ANIM_PROCESSOR_VERSION};
 pub use codec::{f16_to_f32, f32_to_f16};
 pub use cook::{
-    decode_audio, encode_audio, importer_for, texture_preview, texture_usage, Artifact, CookMode,
-    CookReport, CookTarget, Cooker, SourceCook, COOKED_DIR, LICENCE_REPORT_JSON, LICENCE_REPORT_MD,
+    decode_audio, decode_material, decode_skeleton, encode_audio, importer_for, is_notice_file,
+    texture_preview, texture_usage, Artifact, CookMode, CookReport, CookTarget, CookedScene,
+    CookedSceneTexture, Cooker, SourceCook, COOKED_DIR, COOK_MANIFEST_FILE, LICENCE_REPORT_JSON,
+    LICENCE_REPORT_MD, NOTICES_DIR, PACKAGE_FILE,
 };
 pub use ddc::{CacheKey, DdcStats, DerivedDataCache, DDC_DIR};
 pub use fbx_import::{
