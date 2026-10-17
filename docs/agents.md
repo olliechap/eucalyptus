@@ -14,6 +14,8 @@ flowchart LR
     R -. audit.jsonl .-> F[(.eucalyptus/)]
     T -. tasks/*.json .-> F
     F -.-> U[Studio]
+    R -- editor tools --> M[(.eucalyptus/studio/<br/>mailbox)]
+    M -- calls and results --> U
 ```
 
 ## Quick start with Claude Code
@@ -82,6 +84,8 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 | | `settings_set`: save a game or project setting the engine reads, or reset it | `asset.write` |
 | `games` | `games_questions`, `games_plan`: the new-game questions, and a dry run of what an answer set makes | `catalogue.read` |
 | | `games_create`: make the game, its settings and its starter tasks; refuses a folder that exists | `asset.write` |
+| `editor` | `editor_status`: whether a person's studio is open on the project and lets agents drive it, and what they have open | `catalogue.read` |
+| | While a studio serves ([below](#drive-a-running-studio)): `editor_invoke`, one `editor_cmd_*` per studio command (such as `editor_cmd_world_editor_find` and `editor_cmd_world_editor_place`), `editor_list_commands`, `editor_history`, `editor_undo`, `editor_redo`, `editor_selection_get`, `editor_selection_set`, `editor_stage_list`, `editor_stage_review`, `editor_invariants` | `editor.drive` |
 
 Sessions start paused at tick 0 and advance only when stepped, 60 ticks per simulated second.
 `session_step` returns a state hash; equal hashes mean equal state, which makes determinism easy
@@ -203,11 +207,48 @@ exits.
 | Windows | A new console window, through `cmd /c start` |
 | Linux | `$TERMINAL` if set, else the first found of `xdg-terminal-exec`, `x-terminal-emulator`, Ptyxis, GNOME Terminal, Console, Konsole, Xfce Terminal, MATE Terminal, Ghostty, kitty, Alacritty, WezTerm, foot and xterm |
 
+## Drive a running studio
+
+An agent can work in the studio you have open: read the open level, place and move things, and
+leave its changes staged for you to accept or reject. The studio opens no network port and calls
+no model. It and the agent's `eucalyptus-mcp` meet in files under `.eucalyptus/studio/`
+([engine-mcp](game-engine/modules/ai-tooling/engine-mcp.md#serving-a-running-studio)).
+
+1. Open the studio (`cargo run -p mer_editor` from `engine/`) and open a level in **World**.
+2. On **Agents**, turn on **Let agents drive this studio** (the `editor.agent.serve` setting).
+   It says how many tools it serves, which agents are connected, and their recent calls.
+3. Start your harness on the project as usual, or press **Run** on a task. Its `eucalyptus-mcp`
+   lists the studio's `editor_*` tools beside the engine's. A harness that was already running
+   is told the tool list changed (`notifications/tools/list_changed`); if it does not show them,
+   reconnect the server (in Claude Code, `/mcp`).
+4. Ask for something in the level, such as "Put two crates beside the lamp." The agent calls
+   `editor_status`, reads with `editor_cmd_world_editor_find`, and changes things with
+   `editor_invoke`. Each change is the agent's and is staged: you see it in the level, a toast
+   says so, and History lists it as one group for the agent's run.
+5. Accept or reject the group in History. An agent cannot accept its own work.
+6. **Stop serving** on Agents, or turning the setting off, takes the tools away at once.
+
+Every studio call is in the audit log under the agent's name, like any other call.
+`editor_status` answers with or without a studio, and says what to do next when none is serving.
+A call waits up to `mcp.studio_call_timeout_ms` (30 s) for the studio; if the studio did not take
+it by then, it did not run. Only one studio serves a project at a time. Commands added later,
+such as play-in-editor's, are served as soon as the studio registers them.
+
+### Content agents
+
+Agents > **Content agents** files a task for a placement, dressing or lighting suggestion: type
+what you want, and the task carries your ask, the open level, your selection and a brief that
+tells the agent how to work through the studio. **File and run** also starts a harness on it.
+The agent stages its suggestion as one run, `task-<id>`, and moves the task to review with the
+group's id. Without a task, the MCP prompts `placement`, `dressing` and `lighting` give the same
+brief; in Claude Code, `/mcp__eucalyptus__lighting "warm evening light in the square"`.
+
 ## Permissions
 
 A server grants every permission unless it starts with `--read-only`. Read-only servers hide the
-tools that change the project (`tasks_create`, `tasks_update`, `settings_set`, `games_create`). Sessions stay available because
-they live in memory and never touch the project.
+tools that change the project (`tasks_create`, `tasks_update`, `settings_set`, `games_create`)
+and every studio tool, and refuse them if called. Sessions stay available because they live in
+memory and never touch the project.
 
 | Permission | Allows |
 |---|---|
@@ -218,7 +259,7 @@ they live in memory and never touch the project.
 | `world.read` / `world.write` | Querying and changing worlds inside sessions |
 | `task.write` | Filing and updating tasks |
 | `asset.write` | Writing project files: today, saved settings |
-| `editor.drive` | Reserved; no tool uses it yet |
+| `editor.drive` | Driving a running studio through its `editor_*` tools. Its changes are staged for the person to accept |
 
 Paths are relative to the project root and cannot leave it.
 
@@ -237,6 +278,7 @@ The same tools work from a shell, which is handy for checking a result by hand:
 ```bash
 eucalyptus-mcp tools
 eucalyptus-mcp call engine_status
+eucalyptus-mcp call editor_status
 eucalyptus-mcp call asset_preview '{"path": "engine/content/meshes/box.gltf", "yaw": 30}'
 ```
 
@@ -298,8 +340,9 @@ Rules that keep tools easy for models:
 
 ## Not built yet
 
-- **A live studio link.** Agents work in their own sessions and on the task board. Driving the open
-  studio (selection, panels, the viewport) needs the reserved `editor.drive` permission.
+- **Studio pages and panels.** Agents drive the studio's commands, history, selection and
+  staged review. Inspecting panels, layouts, panel captures and the problems list are still to
+  do.
 - **Game sessions.** Sessions load the sandbox components, not a game's plugin.
 - **Scale and trust features from the spec:** capability tokens, signed audit segments,
   `mer://` resources for large results, tool profiles, and an HTTP transport. See
