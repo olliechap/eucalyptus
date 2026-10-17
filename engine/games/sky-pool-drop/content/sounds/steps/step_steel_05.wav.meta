@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eee70ed7a76d",
+    type: "mer.audio",
+    importer: (
+        name: "wav",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "sound",
+        "third-party",
+    ],
+    description: Some("step steel 05"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:47b74aa439f597b8223488c61dfc834a44deb5e5cdbaea05a4b266e9842b9b87",
+            origin: ThirdParty(
+                source_url: "https://kenney.nl/assets/impact-sounds",
+                vendor: Some("kenney.nl"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("Kenney (www.kenney.nl)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

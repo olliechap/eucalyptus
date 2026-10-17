@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eeccc8877092",
+    type: "mer.audio",
+    importer: (
+        name: "wav",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "sound",
+        "third-party",
+    ],
+    description: Some("hoist start clunk"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:fe83fa91653c3303e1a2d7234afbd58f14d38c478666e5a1e564e1891cd6eb58",
+            origin: ThirdParty(
+                source_url: "https://kenney.nl/assets/impact-sounds",
+                vendor: Some("kenney.nl"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("Kenney (www.kenney.nl)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

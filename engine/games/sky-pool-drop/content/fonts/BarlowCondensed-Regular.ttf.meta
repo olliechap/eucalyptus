@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eea3b2494d63",
+    type: "mer.file",
+    importer: (
+        name: "file",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "font",
+        "third-party",
+    ],
+    description: Some("display font, bold condensed sans (Regular)"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:36a9b0271d183517bc678c7f901addea55e518231a3c36d007a982a75f0ab03d",
+            origin: ThirdParty(
+                source_url: "https://fonts.google.com/specimen/Barlow+Condensed",
+                vendor: Some("fonts.google.com"),
+            ),
+            licence: "OFL-1.1",
+            attribution: Some("Jeremy Tribby, The Barlow Project Authors"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

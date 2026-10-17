@@ -94,11 +94,10 @@ Phase 1 behaviour stays. Phase 2 has not shipped. Of the exit criteria in §7, o
 
 **Rows met.** A row is at its level only when the sentence in the table above is met by the code. Met here means the engine does what the sentence says, and where the sentence names *Sky Pool Drop* content, the game has it. It does not mean the §6 budgets are measured. S in the phase table is Stub.
 
-Met (26): asset pipeline; IO and streaming; renderer (the deferred path; there is no visibility buffer); geometry; materials and shaders; character rendering; lighting and GI; time and weather; environment rendering; post and upscaling; VFX; physics; animation; navigation; behaviour; input; gameplay framework; scripting; UI runtime; narrative and cinematics; editor shell (Play runs the game as its own program, not in the viewport, and new-game templates carry no starter code); world editor; graph tools; collaboration; agent orchestration; engine MCP (agents place and move actors and edit the three graph kinds; other asset edits are not commands yet).
+Met (27): asset database (no person has approved the game's third-party files yet, so a release cook of it refuses until one marks the task done); asset pipeline; IO and streaming; renderer (the deferred path; there is no visibility buffer); geometry; materials and shaders; character rendering; lighting and GI; time and weather; environment rendering; post and upscaling; VFX; physics; animation; navigation; behaviour; input; gameplay framework; scripting; UI runtime; narrative and cinematics; editor shell (Play runs the game as its own program, not in the viewport, and new-game templates carry no starter code); world editor; graph tools; collaboration; agent orchestration; engine MCP (agents place and move actors and edit the three graph kinds; other asset edits are not commands yet).
 
-Not met (5):
+Not met (4):
 
-- **Asset database**: the task board does not call `approve`, and the game records its assets' sources and licences in `content/assets.json` and `content/CREDITS.md`, not in the asset database.
 - **Audio engine**: every *Sky Pool Drop* sound is posted in 2D with no position, and the wind bed changes with the round, not with height. The landing call plays.
 - **Player settings**: the GPU probe has no timed pass, and no game shows the settings menu.
 - **Verification**: no golden is approved, so the screenshot gates fail with "no golden". The bot lands every round.

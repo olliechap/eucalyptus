@@ -1,8 +1,12 @@
-//! `eucalyptus-cook`: cook a project's content, check it, or run the FBX import worker.
+//! `eucalyptus-cook`: cook a project's content, check it, record where it came from, or run
+//! the FBX import worker.
 //!
 //! ```text
-//! eucalyptus-cook cook [--project DIR] [--content DIR] [--target NAME] [--release] [--out DIR]
+//! eucalyptus-cook cook [--project DIR] [--content DIR] [--target NAME] [--release|--playtest] [--out DIR]
 //! eucalyptus-cook validate [--project DIR] [--content DIR] [--ship]
+//! eucalyptus-cook provenance import|check [--project DIR] [--content DIR] [--list FILE]
+//! eucalyptus-cook provenance agent --role ROLE --run RUN [--task ID] --licence SPDX
+//!     [--project DIR] [--content DIR] PATH...
 //! eucalyptus-cook ddc-stats [--project DIR]
 //! eucalyptus-cook fbx-worker
 //! ```
@@ -10,24 +14,42 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use mer_asset_db::{AssetDb, DbSettings, Trigger};
+use mer_asset_db::{
+    is_spdx_expression, now_unix_ms, types, AssetDb, ContentHash, DbSettings, ImporterMeta, Origin,
+    ProvenanceEntry, SourceList, Trigger, SOURCE_LIST_FILE,
+};
 use mer_asset_pipeline::{
-    AssetError, CookMode, CookTarget, Cooker, DerivedDataCache, PipelineSettings, DDC_DIR,
+    importer_for, AssetError, CookMode, CookTarget, Cooker, DerivedDataCache, PipelineSettings,
+    DDC_DIR,
 };
 
 const USAGE: &str = "usage:
-  eucalyptus-cook cook [--project DIR] [--content DIR] [--target editor|pc-client|pc-server] [--release] [--out DIR]
+  eucalyptus-cook cook [--project DIR] [--content DIR] [--target editor|pc-client|pc-server] [--release|--playtest] [--out DIR]
   eucalyptus-cook validate [--project DIR] [--content DIR] [--ship]
+  eucalyptus-cook provenance import|check [--project DIR] [--content DIR] [--list FILE]
+  eucalyptus-cook provenance agent --role ROLE --run RUN [--task ID] --licence SPDX [--project DIR] [--content DIR] PATH...
   eucalyptus-cook ddc-stats [--project DIR]
-  eucalyptus-cook fbx-worker";
+  eucalyptus-cook fbx-worker
+
+provenance import writes a ThirdParty entry into the .meta of every file in the content's
+source list (assets.json by default) and checks each file's size and SHA-256 first.
+provenance check exits 1 when the database and the list disagree.
+provenance agent records that an agent wrote the current bytes of each PATH (content-relative).";
 
 struct Args {
     project: PathBuf,
     content: Option<PathBuf>,
     target: String,
     release: bool,
+    playtest: bool,
     ship: bool,
     out: Option<PathBuf>,
+    list: Option<PathBuf>,
+    role: Option<String>,
+    run: Option<String>,
+    task: Option<String>,
+    licence: Option<String>,
+    paths: Vec<String>,
 }
 
 fn parse(rest: &[String]) -> Result<Args, String> {
@@ -36,8 +58,15 @@ fn parse(rest: &[String]) -> Result<Args, String> {
         content: None,
         target: "editor".into(),
         release: false,
+        playtest: false,
         ship: false,
         out: None,
+        list: None,
+        role: None,
+        run: None,
+        task: None,
+        licence: None,
+        paths: Vec::new(),
     };
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
@@ -51,12 +80,132 @@ fn parse(rest: &[String]) -> Result<Args, String> {
             "--content" => args.content = Some(PathBuf::from(value()?)),
             "--target" => args.target = value()?,
             "--out" => args.out = Some(PathBuf::from(value()?)),
+            "--list" => args.list = Some(PathBuf::from(value()?)),
+            "--role" => args.role = Some(value()?),
+            "--run" => args.run = Some(value()?),
+            "--task" => args.task = Some(value()?),
+            "--licence" => args.licence = Some(value()?),
             "--release" => args.release = true,
+            "--playtest" => args.playtest = true,
             "--ship" => args.ship = true,
-            other => return Err(format!("unknown option {other}")),
+            other if other.starts_with("--") => return Err(format!("unknown option {other}")),
+            path => args.paths.push(path.to_string()),
         }
     }
+    if args.release && args.playtest {
+        return Err("--release and --playtest are two different cooks; give one".into());
+    }
     Ok(args)
+}
+
+/// The asset type and importer for a content path: its importer, or a plain file.
+fn type_of(path: &str) -> (String, ImporterMeta) {
+    match importer_for(path) {
+        Some((type_id, name, version)) => (
+            type_id.to_string(),
+            ImporterMeta {
+                name: name.into(),
+                version,
+                ..ImporterMeta::default()
+            },
+        ),
+        None => (
+            types::FILE.to_string(),
+            ImporterMeta {
+                name: "file".into(),
+                version: 1,
+                ..ImporterMeta::default()
+            },
+        ),
+    }
+}
+
+fn provenance(action: &str, args: &Args, content: &std::path::Path) -> Result<bool, AssetError> {
+    let mut db = AssetDb::open(content, DbSettings::load(&args.project)?)?;
+    match action {
+        "import" | "check" => {
+            let list_path = args
+                .list
+                .clone()
+                .unwrap_or_else(|| content.join(SOURCE_LIST_FILE));
+            let list = SourceList::load(&list_path)?;
+            if action == "import" {
+                let import = db.import_source_list(&list, &type_of)?;
+                println!(
+                    "{}: {} new .meta files, {} with a new entry, {} unchanged",
+                    list_path.display(),
+                    import.created.len(),
+                    import.appended.len(),
+                    import.unchanged
+                );
+            }
+            let problems = db.check_source_list(&list);
+            for problem in &problems {
+                println!("differs: {problem}");
+            }
+            println!(
+                "{} listed files; {}",
+                list.files.len(),
+                if problems.is_empty() {
+                    "the database agrees with the list".to_string()
+                } else {
+                    format!("{} differences", problems.len())
+                }
+            );
+            Ok(problems.is_empty())
+        }
+        "agent" => {
+            let (Some(role), Some(run), Some(licence)) = (&args.role, &args.run, &args.licence)
+            else {
+                return Err(AssetError::Cook(
+                    "provenance agent needs --role, --run and --licence".into(),
+                ));
+            };
+            if !is_spdx_expression(licence) {
+                return Err(AssetError::Cook(format!(
+                    "--licence {licence} is not an SPDX expression"
+                )));
+            }
+            if args.paths.is_empty() {
+                return Err(AssetError::Cook("give the content paths to record".into()));
+            }
+            let origin = Origin::Agent {
+                role: role.clone(),
+                run: run.clone(),
+                task: args.task.clone(),
+            };
+            let mut planned = Vec::new();
+            for path in &args.paths {
+                let bytes = std::fs::read(content.join(path))
+                    .map_err(|e| AssetError::Cook(format!("{path}: {e}")))?;
+                let (type_id, importer) = type_of(path);
+                let id = db.ensure_source(path, &type_id, importer)?;
+                let hash = ContentHash::of(&bytes);
+                let already = db
+                    .get(id)
+                    .and_then(|record| record.provenance.for_hash(hash))
+                    .is_some_and(|entry| entry.origin == origin && &entry.licence == licence);
+                if already {
+                    println!("{path}: already recorded");
+                } else {
+                    planned.push((id, path, hash));
+                }
+            }
+            let mut txn = db.write();
+            for (id, path, hash) in &planned {
+                let mut entry = ProvenanceEntry::new(*hash, origin.clone(), licence.clone());
+                entry.at_unix_ms = now_unix_ms();
+                txn.append_provenance(*id, entry);
+                println!("{path}: agent {role}, run {run}, {licence}");
+            }
+            txn.commit()?;
+            println!("{} entries recorded", planned.len());
+            Ok(true)
+        }
+        other => Err(AssetError::Cook(format!(
+            "unknown provenance action {other}; one of import, check, agent"
+        ))),
+    }
 }
 
 fn run(command: &str, args: Args) -> Result<bool, AssetError> {
@@ -77,6 +226,8 @@ fn run(command: &str, args: Args) -> Result<bool, AssetError> {
             let mut db = AssetDb::open(&content, DbSettings::load(&args.project)?)?;
             let mode = if args.release {
                 CookMode::Release
+            } else if args.playtest {
+                CookMode::Playtest
             } else {
                 CookMode::Development
             };
@@ -85,6 +236,16 @@ fn run(command: &str, args: Args) -> Result<bool, AssetError> {
                 println!("{line}");
             }
             Ok(report.errors().is_empty())
+        }
+        "provenance" => {
+            let Some(action) = args.paths.first().cloned() else {
+                return Err(AssetError::Cook(
+                    "provenance needs an action: import, check or agent".into(),
+                ));
+            };
+            let mut args = args;
+            args.paths.remove(0);
+            provenance(&action, &args, &content)
         }
         "validate" => {
             let cooker = Cooker::new(&args.project, &content)?;

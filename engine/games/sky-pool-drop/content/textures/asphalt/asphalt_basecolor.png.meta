@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eef66ba7468b",
+    type: "mer.texture",
+    importer: (
+        name: "png",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "texture",
+        "third-party",
+    ],
+    description: Some("asphalt basecolor map, tileable"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:23a3f26ad6a1672d5049defd2a8fdafdeff4fcef2e48fef0917762a4a6fd12e1",
+            origin: ThirdParty(
+                source_url: "https://ambientcg.com/a/Road012A",
+                vendor: Some("ambientcg.com"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("ambientCG (Lennart Demes)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

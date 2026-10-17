@@ -430,3 +430,129 @@ fn content_round_trips_to_a_shipped_package() {
     let manifest = std::fs::read_to_string(report.manifest.unwrap()).unwrap();
     assert!(manifest.contains("props/hook.gltf"));
 }
+
+/// Budgets see the extracted metrics; a playtest cook writes the package and the licence
+/// report while reporting what would block a release.
+#[test]
+fn playtest_cooks_check_budgets_and_report_licences() {
+    let project = Project::new("playtest");
+    fill(&project);
+    project.write("fonts/Display.ttf", b"font bytes");
+    std::fs::create_dir_all(project.0.join("assetdb")).unwrap();
+    std::fs::write(
+        project.0.join(mer_asset_db::BUDGET_PROFILES_PATH),
+        r#"[
+            (name: "sound", asset_types: ["mer.audio"], limits: [("audio_seconds", 1.0)]),
+            (name: "rig", asset_types: ["mer.scene"], paths: ["chars/"], limits: [("bones", 1.0)], severity: Warning),
+            (name: "data", asset_types: ["mer.data"], limits: [("source_bytes", 4.0)], severity: Warning),
+        ]"#,
+    )
+    .unwrap();
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let target = CookTarget::pc_client();
+    let report = cooker
+        .cook(&mut db, &target, CookMode::Development, None)
+        .unwrap();
+    let metric = |path: &str, key: &str| {
+        db.get(db.by_path(path).unwrap())
+            .unwrap()
+            .metric(key)
+            .unwrap_or_else(|| panic!("{path} has no {key}"))
+    };
+    let blip = metric("sounds/blip.wav", mer_asset_db::metrics::AUDIO_SECONDS);
+    assert!((blip - 2.0 / 48_000.0).abs() < 1e-9, "{blip}");
+    assert_eq!(metric("chars/rig.glb", mer_asset_db::metrics::BONES), 2.0);
+    assert_eq!(
+        metric("data/tuning.ron", mer_asset_db::metrics::SOURCE_BYTES),
+        10.0
+    );
+    assert_eq!(
+        metric("textures/wall.png", mer_asset_db::metrics::HEIGHT),
+        4.0
+    );
+    let budget: Vec<String> = report
+        .validation
+        .results
+        .iter()
+        .filter(|r| r.rule == "budget.profile")
+        .map(|r| r.message.clone())
+        .collect();
+    assert_eq!(budget.len(), 2, "{budget:?}");
+    assert!(budget
+        .iter()
+        .any(|m| m.contains("bones 2 is over 1 (budget profile rig)")));
+    assert!(budget.iter().any(|m| m.contains("profile data")));
+
+    // Third-party bytes from a list, and a font beside them, all unapproved.
+    license_everything(&mut db, &project.content());
+    let font = db
+        .ensure_source(
+            "fonts/Display.ttf",
+            types::FILE,
+            mer_asset_db::ImporterMeta {
+                name: "file".into(),
+                version: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let blip = db.by_path("sounds/blip.wav").unwrap();
+    let mut txn = db.write();
+    for (id, bytes) in [(font, b"font bytes".to_vec()), (blip, wav(1000))] {
+        let mut entry = ProvenanceEntry::new(
+            ContentHash::of(&bytes),
+            Origin::ThirdParty {
+                source_url: "https://kenney.nl/assets/interface-sounds".into(),
+                vendor: Some("kenney.nl".into()),
+            },
+            "CC0-1.0",
+        );
+        entry.attribution = Some("Kenney".into());
+        txn.append_provenance(id, entry);
+    }
+    txn.commit().unwrap();
+
+    // Release refuses; playtest ships and says why release would not.
+    let out = project.0.join("out");
+    let err = cooker
+        .cook(&mut db, &target, CookMode::Release, Some(&out))
+        .unwrap_err();
+    let AssetError::Blocked(lines) = &err else {
+        panic!("{err}")
+    };
+    assert!(lines
+        .iter()
+        .any(|l| l.contains("sounds/blip.wav") && l.contains("provenance.third_party")));
+    assert!(lines.iter().any(|l| l.contains("fonts/Display.ttf")));
+    let report = cooker
+        .cook(&mut db, &target, CookMode::Playtest, Some(&out))
+        .unwrap();
+    assert!(report.package.as_ref().unwrap().is_file());
+    let json = std::fs::read_to_string(report.licences.as_ref().unwrap()).unwrap();
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+    let row = |asset: &str| {
+        rows.iter()
+            .find(|row| row["asset"] == asset)
+            .unwrap_or_else(|| panic!("no row for {asset}"))
+    };
+    assert_eq!(row("sounds/blip.wav")["licence"], "CC0-1.0");
+    assert_eq!(row("sounds/blip.wav")["attribution"], "Kenney");
+    assert_eq!(row("sounds/blip.wav")["cooked"], true);
+    assert_eq!(row("fonts/Display.ttf")["cooked"], false);
+    assert_eq!(row("data/tuning.ron")["origin"], "person u:alice");
+    let md = std::fs::read_to_string(out.join("pc-client").join(crate::LICENCE_REPORT_MD)).unwrap();
+    assert!(md.contains("## Ship-blockers (2)"), "{md}");
+
+    // A playtest still refuses an error.
+    project.write("data/broken.ron", b"(speed: ");
+    let err = cooker
+        .cook(
+            &mut db,
+            &target,
+            CookMode::Playtest,
+            Some(&project.0.join("out2")),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("data/broken.ron"), "{err}");
+}

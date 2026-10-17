@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eed37d402b1a",
+    type: "mer.audio",
+    importer: (
+        name: "wav",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "sound",
+        "third-party",
+    ],
+    description: Some("call ten female"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:9a692e1865501769e89728cdcf1ba909436db8cfaa0375234fea21dec89c4406",
+            origin: ThirdParty(
+                source_url: "https://kenney.nl/assets/voiceover-pack",
+                vendor: Some("kenney.nl"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("Kenney (www.kenney.nl)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

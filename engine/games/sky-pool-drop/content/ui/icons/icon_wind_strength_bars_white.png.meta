@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-ef1e26ee4bc2",
+    type: "mer.texture",
+    importer: (
+        name: "png",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "icon",
+        "third-party",
+    ],
+    description: Some("three rising bars (wind-strength stand-in; no wind icon in the packs), white"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:fbf42526dc60ad69797d2c6a6d7ceef69a662abbdda1fe52692c31deb5b59da2",
+            origin: ThirdParty(
+                source_url: "https://kenney.nl/assets/game-icons",
+                vendor: Some("kenney.nl"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("Kenney (www.kenney.nl)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

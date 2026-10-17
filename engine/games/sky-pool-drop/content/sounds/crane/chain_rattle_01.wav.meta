@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eec9afc315e8",
+    type: "mer.audio",
+    importer: (
+        name: "wav",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "sound",
+        "third-party",
+    ],
+    description: Some("chain rattle 01"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:6c89a673d2b730625e863dd9c88b2d9f451e6b624f076c9e307f14d9e446ecf1",
+            origin: ThirdParty(
+                source_url: "https://opengameart.org/content/chain-winch-sounds",
+                vendor: Some("opengameart.org"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("bart"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eeecf16b9485",
+    type: "mer.audio",
+    importer: (
+        name: "wav",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "sound",
+        "third-party",
+    ],
+    description: Some("splash big 01"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:8ee68166f2b6f2ee3c72b4ea0849d4302c79579a5b1687acc560b10758f6b1b5",
+            origin: ThirdParty(
+                source_url: "https://opengameart.org/content/40-cc0-water-splash-slime-sfx",
+                vendor: Some("opengameart.org"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("rubberduck"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)
