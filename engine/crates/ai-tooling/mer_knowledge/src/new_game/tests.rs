@@ -116,11 +116,16 @@ fn recommended_answers_make_a_third_person_3d_game() {
         preset.file,
         "engine/games/sky-pool-drop/config/player-settings.ron"
     );
-    // Sky Pool Drop was made with this flow, so its folder exists and Create is blocked.
-    assert!(plan
-        .blocked
-        .as_deref()
-        .is_some_and(|why| why.contains("sky-pool-drop")));
+    // Create is blocked exactly when the game's folder already exists, as Sky Pool Drop's
+    // does while it is in this repository.
+    if engine_root().join(&plan.folder).exists() {
+        assert!(plan
+            .blocked
+            .as_deref()
+            .is_some_and(|why| why.contains("sky-pool-drop")));
+    } else {
+        assert_eq!(plan.blocked, None);
+    }
     let titles: Vec<&str> = plan.tasks.iter().map(|task| task.title.as_str()).collect();
     assert!(titles.contains(&"Write the promise for Sky Pool Drop"));
     assert!(titles.contains(&"Greybox the first scene of Sky Pool Drop"));
@@ -306,7 +311,8 @@ fn the_check_finds_answers_that_break_a_rule() {
     assert!(broken[0].contains("world levels"), "{}", broken[0]);
 }
 
-/// A copy of what Create reads: the specs, the questions file and a workspace manifest.
+/// A copy of what Create reads: the specs, the questions file and a workspace manifest whose
+/// only game is two-up, so the tests do not depend on which games the repository holds.
 fn temp_project(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("mer_new_game_{name}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -317,11 +323,16 @@ fn temp_project(name: &str) -> PathBuf {
     );
     fs::create_dir_all(root.join("engine/games/two-up")).unwrap();
     fs::write(root.join("engine/games/two-up/Cargo.toml"), "").unwrap();
-    fs::copy(
-        real.join("engine/Cargo.toml"),
-        root.join("engine/Cargo.toml"),
-    )
-    .unwrap();
+    let manifest = fs::read_to_string(real.join("engine/Cargo.toml")).unwrap();
+    let manifest: String = manifest
+        .lines()
+        .filter(|line| {
+            let member = line.trim();
+            !member.starts_with("\"games/") || member == "\"games/two-up\","
+        })
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(root.join("engine/Cargo.toml"), manifest).unwrap();
     root
 }
 

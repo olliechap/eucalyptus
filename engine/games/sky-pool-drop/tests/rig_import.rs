@@ -1,13 +1,9 @@
-//! A real rig: the Troy stand-in (65 joints, 30 clips). The file is not in the repository, so
-//! the test is ignored and skips when the file is missing. Run it with
-//! `cargo test -p mer_animation --test troy -- --ignored --nocapture`, or point
-//! `MER_TROY_GLB` at another copy.
+//! Troy's stand-in rig (65 joints, 30 clips) imports, rests in its bind pose, and samples and
+//! cooks every clip within tolerance.
 
 use mer_animation::*;
 use mer_asset_pipeline::{import_gltf_scene, AnimSettings};
 use mer_math::{DVec3, Quat, Transform, WorldPos};
-
-const DEFAULT_PATH: &str = "/home/user/spd-assets/ready/meshes/troy/troy_standin.glb";
 
 fn max_dev(m: &Mat3x4, want: &Mat3x4) -> f32 {
     let mut d = 0.0f32;
@@ -20,13 +16,10 @@ fn max_dev(m: &Mat3x4, want: &Mat3x4) -> f32 {
 }
 
 #[test]
-#[ignore = "needs the Troy stand-in on disk"]
 fn troy_imports_samples_and_skins() {
-    let path = std::env::var("MER_TROY_GLB").unwrap_or_else(|_| DEFAULT_PATH.to_string());
-    let Ok(bytes) = std::fs::read(&path) else {
-        eprintln!("skipped: {path} is missing");
-        return;
-    };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("content/meshes/troy/troy_standin.glb");
+    let bytes = std::fs::read(&path).unwrap();
     let scene = import_gltf_scene("troy_standin.glb", &bytes, &mut |p| {
         Err(mer_asset_pipeline::AssetError::Gltf(format!(
             "no external file {p}"

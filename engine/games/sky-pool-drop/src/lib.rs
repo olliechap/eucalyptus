@@ -23,6 +23,7 @@ pub mod score;
 pub mod scripts;
 pub mod session;
 pub mod troy;
+pub mod troy_anim;
 pub mod tuning;
 pub mod wind;
 

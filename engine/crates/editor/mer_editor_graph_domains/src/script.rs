@@ -815,10 +815,10 @@ mod tests {
         }
     }
 
-    /// The game's script files.
+    /// Real game scripts, copied from Sky Pool Drop so the engine's tests do not depend on a
+    /// game's folder.
     fn game_scripts() -> Vec<(String, String)> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../games/sky-pool-drop/content/scripts");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts");
         let mut files: Vec<(String, String)> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -829,11 +829,7 @@ mod tests {
             })
             .collect();
         files.sort();
-        assert!(
-            !files.is_empty(),
-            "the game has scripts in {}",
-            dir.display()
-        );
+        assert!(!files.is_empty(), "test scripts in {}", dir.display());
         files
     }
 

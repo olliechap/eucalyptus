@@ -3,6 +3,7 @@
 //! sun and lamps, the sky and haze `mer_env_render` draws, and the exposure `mer_post` meters.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use mer_env_render::{AnalyticSky, EnvironmentHandle, FogSettings, HeightFog, SkyBrightness};
 use mer_gameplay::camera::quat_mul;
@@ -18,16 +19,18 @@ use mer_renderer::{
     FLAG_HIDDEN,
 };
 
+use mer_animation::BoundGraph;
 use mer_char_render::{CharacterDesc, CharacterId, CharacterMeshId, Characters};
 
-use super::anim::{Animator, Rig};
+use super::anim::{Palette, Rig};
 use super::figure::{load_figure, srgb, FigurePart, Pose, Tint};
-use crate::clips::{loops, state_for, ClipMap, CrowdClipMap};
+use crate::clips::CrowdClipMap;
 use crate::crowd::Mood;
 use crate::lattice::{self, segment_gap, Bar, ChordPiece};
 use crate::round::{Phase, Round};
 use crate::scene::{Piece, Shape, Surface};
 use crate::session::Session;
+use crate::troy_anim::{graph_clips, troy_graph};
 
 fn at(v: Vec3) -> WorldPos {
     WorldPos(DVec3::new(v.x as f64, v.y as f64, v.z as f64))
@@ -367,7 +370,7 @@ struct Figure {
 struct SkinnedFigure {
     chars: Vec<CharacterId>,
     rig: usize,
-    anim: Animator,
+    anim: Palette,
     /// The model's lowest point in the bind pose, lifted to the feet.
     feet_y: f32,
 }
@@ -394,7 +397,8 @@ pub struct WorldView {
     chords: Vec<DrawnChord>,
     /// How faded Troy is now, 0 solid to 1 gone.
     troy_fade: f32,
-    troy_clips: ClipMap,
+    /// Troy's animation graph bound to his model, for the session to evaluate.
+    troy_graph: Option<Arc<BoundGraph>>,
     crowd_clips: CrowdClipMap,
     pub light: RoundLight,
     shown_round: Option<Option<Round>>,
@@ -441,7 +445,7 @@ impl WorldView {
             lattice: Vec::new(),
             chords: Vec::new(),
             troy_fade: 0.0,
-            troy_clips: ClipMap::shipped()?,
+            troy_graph: None,
             crowd_clips: CrowdClipMap::shipped()?,
             light: round_light(None),
             shown_round: None,
@@ -845,7 +849,7 @@ impl WorldView {
         Ok(SkinnedFigure {
             chars,
             rig: model.rig,
-            anim: Animator::new(&self.rigs[model.rig]),
+            anim: Palette::new(&self.rigs[model.rig]),
             feet_y: model.feet_y,
         })
     }
@@ -853,15 +857,18 @@ impl WorldView {
     fn build_troy(&mut self, r: &mut Renderer, content: &Path) -> Result<(), ViewError> {
         let path = content.join("meshes/troy/troy_standin.glb");
         if self.characters.is_some() {
-            let map = self.troy_clips.clone();
-            let clips = map
-                .states
-                .keys()
-                .filter_map(|state| map.clip(state))
-                .chain([PROCEDURAL_STAND_IN]);
-            match self.skinned_model(r, &path, Tint::Troy, clips) {
-                Ok(model) => {
+            let graph = troy_graph().map_err(err)?;
+            let clips = graph_clips(&graph);
+            let model = self
+                .skinned_model(r, &path, Tint::Troy, clips.iter().map(String::as_str))
+                .and_then(|model| {
+                    let bound = self.rigs[model.rig].bind(&graph)?;
+                    Ok((model, bound))
+                });
+            match model {
+                Ok((model, bound)) => {
                     self.troy.skinned = Some(self.spawn_skinned(r, &model)?);
+                    self.troy_graph = Some(bound);
                     return Ok(());
                 }
                 Err(e) => {
@@ -1101,6 +1108,11 @@ impl WorldView {
         }
     }
 
+    /// Troy's animation graph bound to his model, once he is skinned.
+    pub fn troy_graph(&self) -> Option<Arc<BoundGraph>> {
+        self.troy_graph.clone()
+    }
+
     /// Moves what moves: the hoist and trolley, Troy, and the crowd.
     pub fn sync(&mut self, r: &mut Renderer, s: &Session) {
         for (i, id, size) in &self.movers {
@@ -1136,10 +1148,14 @@ impl WorldView {
         }
         let hidden = matches!(s.phase, Phase::Landed { .. }) || s.round.is_none();
         if let Some(fig) = self.troy.skinned.as_mut() {
-            let state = state_for(s.phase, m);
-            let clip = self.troy_clips.clip(state).unwrap_or(PROCEDURAL_STAND_IN);
-            fig.anim
-                .play(&self.rigs[fig.rig], clip, loops(clip), game_time(s), 0.0);
+            // The session evaluates his graph each tick; until it has one he stands at rest.
+            let rig = &self.rigs[fig.rig];
+            match s.troy_pose() {
+                Some(pose) => fig.anim.show(rig, pose),
+                None => fig
+                    .anim
+                    .show(rig, &mer_animation::Pose::rest(&rig.skeleton)),
+            }
             let scale = if hidden { Vec3::ZERO } else { Vec3::ONE };
             let pos = feet.offset(Vec3::new(0.0, -fig.feet_y, 0.0));
             pose_figure(r, self.characters.as_ref(), fig, pos, rotation, scale);
@@ -1180,7 +1196,7 @@ impl WorldView {
                 }
                 if let Some(fig) = figure.skinned.as_mut() {
                     let rig = &self.rigs[fig.rig];
-                    fig.anim.play(rig, "", false, now, 0.0);
+                    fig.anim.play(rig, "", now, 0.0);
                     pose_figure(
                         r,
                         self.characters.as_ref(),
@@ -1196,7 +1212,7 @@ impl WorldView {
             if let Some(fig) = figure.skinned.as_mut() {
                 let clip = self.crowd_clips.clip(p.mood, p.card.is_some(), night, i);
                 let rig = &self.rigs[fig.rig];
-                fig.anim.play(rig, clip, true, now, i as f32 * 0.37);
+                fig.anim.play(rig, clip, now, i as f32 * 0.37);
                 let pos = p.position.offset(Vec3::new(0.0, -fig.feet_y, 0.0));
                 pose_figure(r, self.characters.as_ref(), fig, pos, rot, Vec3::ONE);
             } else {
@@ -1236,10 +1252,6 @@ impl WorldView {
         }
     }
 }
-
-/// Troy's procedural states (the ladder climb and the hang) hold this clip until they are
-/// posed by code: his hands forward on a rail reads as holding the rungs.
-const PROCEDURAL_STAND_IN: &str = "Idle_Rail_Loop";
 
 /// Game time for animation, from the session's fixed ticks.
 fn game_time(s: &Session) -> f64 {

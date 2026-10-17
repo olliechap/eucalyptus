@@ -49,6 +49,9 @@ winit = { workspace = true }
 mer_editor_core = { workspace = true }
 # tests/install.rs packs a stand-in install with the PSO payload, as CI does.
 mer_package = { workspace = true, features = ["tools"] }
+# Troy's graph opens and validates as the studio's Graphs page does (src/troy_anim.rs).
+mer_editor_graph = { workspace = true }
+mer_editor_graph_domains = { workspace = true }
 
 [[bin]]
 name = "sky-pool-drop"
