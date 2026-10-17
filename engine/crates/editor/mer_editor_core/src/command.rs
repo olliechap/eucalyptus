@@ -16,6 +16,7 @@ use serde_json::{json, Value as Json};
 
 use crate::error::{CommandError, Disabled, EditorError};
 use crate::ids::{Author, DocumentId, TxGroupId, TxId};
+use crate::pie::Pie;
 use crate::selection::{Selection, SelectionItem};
 use crate::transaction::{apply_ops, TransactionManager, TxOp, TxStore, TxTarget, UndoOutcome};
 
@@ -149,6 +150,7 @@ pub struct CommandCtx<'a> {
     store: &'a mut dyn TxStore,
     transactions: &'a mut TransactionManager,
     selection: &'a mut Selection,
+    pie: &'a mut Pie,
     author: Author,
     document: DocumentId,
     label: Option<String>,
@@ -164,6 +166,7 @@ impl<'a> CommandCtx<'a> {
             store: env.store,
             transactions: env.transactions,
             selection: env.selection,
+            pie: env.pie,
             author: author.clone(),
             document: env.document,
             label: None,
@@ -202,6 +205,15 @@ impl<'a> CommandCtx<'a> {
 
     pub fn store(&self) -> &dyn TxStore {
         self.store
+    }
+
+    /// Play in the editor: the game it runs and its session.
+    pub fn pie(&self) -> &Pie {
+        self.pie
+    }
+
+    pub fn pie_mut(&mut self) -> &mut Pie {
+        self.pie
     }
 
     pub fn read(&self, target: &TxTarget) -> Result<Value, CommandError> {
@@ -371,6 +383,8 @@ pub struct CommandEnv<'a> {
     pub store: &'a mut dyn TxStore,
     pub transactions: &'a mut TransactionManager,
     pub selection: &'a mut Selection,
+    /// Play in the editor, which the `pie.*` commands drive.
+    pub pie: &'a mut Pie,
     pub document: DocumentId,
     /// Holds the result for review, even when a person ran it.
     pub stage: bool,

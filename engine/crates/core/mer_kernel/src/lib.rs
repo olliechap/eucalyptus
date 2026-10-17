@@ -2,8 +2,13 @@
 //! frame loop that runs phase callbacks.
 //!
 //! This crate does not depend on `mer_diagnostics`. Diagnostics depends on the kernel instead.
+//!
+//! [`pie`] is the game's side of Play in the studio: the `--pie` flags, the control channel
+//! over stdin and stdout, and a gate for pause and step.
 
 #![forbid(unsafe_code)]
+
+pub mod pie;
 
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};

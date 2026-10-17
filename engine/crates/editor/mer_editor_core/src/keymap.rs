@@ -47,6 +47,10 @@ impl Keymap {
                 bind("Ctrl+Z", "edit.undo"),
                 bind("Ctrl+Shift+Z", "edit.redo"),
                 bind("Ctrl+Y", "edit.redo"),
+                // Play: Alt P as in Unreal; stop and step as in a debugger.
+                bind("Alt+P", "pie.start"),
+                bind("Shift+F5", "pie.stop"),
+                bind("F10", "pie.step"),
             ],
         }
     }
