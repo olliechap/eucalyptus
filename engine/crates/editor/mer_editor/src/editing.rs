@@ -51,7 +51,7 @@ impl Default for Editing {
             core.dispatcher.register::<ResetSetting>(),
             core.dispatcher.register::<ResetLayout>(),
             core.dispatcher.register::<mer_editor_world::WorldEdit>(),
-            // The world editor's agent tools, so the palette and agents reach the same commands.
+            // The world editor's agent tools, for agents that drive the studio once it serves them.
             mer_editor_world::agent::register(&mut core.dispatcher),
         ] {
             if let Err(error) = result {
