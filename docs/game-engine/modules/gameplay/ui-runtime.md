@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -17,7 +17,7 @@
 | Layer | L4 Gameplay |
 | Crate(s) | `mer_ui_core` (layout, text shaping, styling, reactive core; shared with the editor), `mer_ui` (game runtime: widgets, HUD, rendering feature, localisation, accessibility) |
 | Depends on | [renderer](../rendering/renderer.md) (`RenderFeature`, `View`), [rhi](../rendering/rhi.md) (via renderer), [materials-shaders](../rendering/materials-shaders.md) (`MaterialDomain::Ui`), [input](input.md), core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [platform](../core/platform.md) text/IME events, [math](../core/math.md), [memory](../core/memory.md), [diagnostics](../core/diagnostics.md)), assets/* ([asset-database](../assets/asset-database.md), [asset-pipeline](../assets/asset-pipeline.md) font/atlas processors, [io-streaming](../assets/io-streaming.md)) |
-| Used by | Game crates, [narrative-cinematics](narrative-cinematics.md) (subtitles, phone UI, choices), [scripting](scripting.md) (reads UI's `#[script_api]` items from the type registry; no crate edge), [editor-shell](../editor/editor-shell.md) (shares `mer_ui_core`), [world-editor](../editor/world-editor.md) (UI designer viewport) |
+| Used by | Game crates, [player-settings](player-settings.md) (its Settings screen is drawn with these widgets; a same-layer edge listed in `xtask`'s peers), [narrative-cinematics](narrative-cinematics.md) (subtitles, phone UI, choices), [scripting](scripting.md) (reads UI's `#[script_api]` items from the type registry; no crate edge), [editor-shell](../editor/editor-shell.md) (shares `mer_ui_core`), [world-editor](../editor/world-editor.md) (UI designer viewport) |
 | Phase first needed | P1 (stub), v1 by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
@@ -393,6 +393,7 @@ pub enum UiError {
 | [platform](../core/platform.md) | Text/IME events, clipboard, safe-area insets, screen-reader bridge, on-screen keyboard | — |
 | [asset-database](../assets/asset-database.md), [asset-pipeline](../assets/asset-pipeline.md), [io-streaming](../assets/io-streaming.md) | `AssetRef`, font/template/string-table processors, streaming of string tables and CJK font subsets | UI asset types and processors |
 | [gameplay-framework](gameplay-framework.md) | ECS components read via reflection bindings (health, ammo, inventory, prompts, kill events) | `UiCommand`s handled by game systems (no crate edge either way) |
+| [player-settings](player-settings.md) | — | Menu screens, the Panel, Text, Button, Toggle, Slider, Choice, List and StickView widgets, `UiCommand`s and string tables for its Settings screen (`SettingsScreen`) |
 | [narrative-cinematics](narrative-cinematics.md) | — | `SubtitleLine` queue, choice/dialogue widgets, phone/messages screen widgets |
 | [audio-engine](../audio/audio-engine.md) | The caption key and direction audio-engine carries on `SoundEvent`s, forwarded by games as `CaptionEvent` (no crate edge). Dialogue subtitles come from narrative's `SubtitleLine`, not from audio | UI sound hooks that game code posts as `SoundEventId`s (style hooks name the event) |
 | [post-upscaling](../rendering/post-upscaling.md) | HDR paper white (through renderer `FrameContext`) | The UI layer for post's final composite. Screen-wide colour-blind filters are post cvars that player settings writes |
