@@ -28,7 +28,7 @@ pub struct Effects {
 
 /// Scales an effect's colours from a share of white to nits at `light`'s exposure.
 fn for_light(asset: &VfxSystem, light: &RoundLight) -> VfxSystem {
-    let white = 1.0 / light.exposure.max(1e-9);
+    let white = 1.0 / light.exposure().max(1e-9);
     // Unlit dust and spray would glow in the dark; at night they take some of the scene's dark.
     let k = if light.night { 0.35 * white } else { white };
     let mut out = asset.clone();

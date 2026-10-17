@@ -6,7 +6,7 @@ use mer_ecs::World;
 use mer_gameplay::harness::{Script, TraversalHarness, FACE_PLUS_X};
 use mer_gameplay::*;
 use mer_math::{Quat, Vec3};
-use mer_physics::WorldTransform;
+use mer_physics::{CollisionLayer, LayerMask, WorldTransform};
 
 fn fwd() -> MoveIntent {
     MoveIntent::forward_at(FACE_PLUS_X)
@@ -427,6 +427,25 @@ fn camera_is_pulled_in_front_of_walls() {
     let view = *h.world.get::<CameraView>(controller).unwrap();
     assert!(view.position.0.x < 10.0 - 0.19, "{:?}", view.position);
     assert!(view.position.0.x > h.position().0.x + 0.5);
+}
+
+#[test]
+fn camera_passes_through_layers_it_does_not_collide_with() {
+    let (mut h, _) = TraversalHarness::on_course(0, MovementParams::default(), |c| {
+        harness::wp(8.5, 0.0, c.tall_wall.0.z)
+    })
+    .unwrap();
+    let controller = h.controller;
+    let mut rig = CameraRig::default();
+    // The course is on the default layer, so the sweep sees nothing.
+    rig.params.collision_layers = LayerMask::ALL.without(CollisionLayer::DEFAULT);
+    h.world.insert(controller, rig).unwrap();
+    let face_minus_x = std::f32::consts::FRAC_PI_2;
+    h.run(&Script::new().hold(3, MoveIntent::idle_at(face_minus_x)));
+    let view = *h.world.get::<CameraView>(controller).unwrap();
+    let rel = view.position.relative_to(h.position());
+    assert!(view.position.0.x > 10.0, "{:?}", view.position);
+    assert!((rel.x - 3.2).abs() < 1e-3, "{rel:?}");
 }
 
 #[test]

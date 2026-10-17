@@ -1,7 +1,8 @@
 //! The windowed client: a winit window through `mer_platform`, the deferred renderer with
-//! materials, lighting and the UI pass, input through `mer_input`, sound through `mer_audio`,
-//! and the menus and HUD. `--shots DIR` lets the bot play every round and saves screenshots of
-//! each round's key moments.
+//! materials, lighting, the analytic sky and haze, post (auto exposure, TAA, bloom, AgX) and the
+//! UI pass, input through `mer_input`, sound through `mer_audio`, and the menus and HUD.
+//! `--shots DIR` lets the bot play every round and saves screenshots of each round's key
+//! moments.
 
 pub mod anim;
 pub mod controls;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use mer_char_render::CharacterFeature;
+use mer_env_render::EnvironmentFeature;
 use mer_gameplay::{DirSaveStorage, MemorySaveStorage, SaveStorage};
 use mer_lighting::{GiMethod, LightingDebug, LightingFeature, LightingHandle};
 use mer_materials::{
@@ -26,6 +28,7 @@ use mer_platform::{
     known_dir, now_ns, raw_from_device_event, raw_from_window_event, window_attributes, KnownDir,
     WindowDesc,
 };
+use mer_post::PostFeature;
 use mer_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId, ViewTarget};
 use mer_rhi::{DeviceDesc, Instance, InstanceDesc, Swapchain, SwapchainDesc};
 use mer_ui::{UiFeature, UiFrameHandle, UiFrameInput};
@@ -43,7 +46,7 @@ use controls::{Controls, INTERACT, JUMP, MOVE};
 use effects::Effects;
 use hud::{hud_frame, Hud, HudInput, MenuCommand, Screen};
 use sound::Sound;
-use world_view::WorldView;
+use world_view::{Look, WorldView};
 
 /// How the client starts.
 #[derive(Clone, Debug)]
@@ -223,7 +226,7 @@ struct Game {
     window: Arc<Window>,
     swapchain: Swapchain,
     renderer: Renderer,
-    lighting: LightingHandle,
+    look: Look,
     ui_frame: UiFrameHandle,
     effects: Effects,
     view: WorldView,
@@ -324,13 +327,25 @@ impl Game {
         let lighting_feature = LightingFeature::new();
         let lighting = lighting_feature.handle();
         light_debug(&lighting);
+        // The analytic sky and height fog go on the lit image, so they come after lighting.
+        let environment_feature = EnvironmentFeature::new().with_lighting(lighting.clone());
+        let environment = environment_feature.handle();
         renderer
             .add_feature(Box::new(lighting_feature))
+            .map_err(|e| e.to_string())?;
+        renderer
+            .add_feature(Box::new(environment_feature))
             .map_err(|e| e.to_string())?;
         let vfx_feature = VfxFeature::new();
         let vfx = vfx_feature.vfx();
         renderer
             .add_feature(Box::new(vfx_feature))
+            .map_err(|e| e.to_string())?;
+        // Auto exposure, TAA, bloom and the AgX tonemap, from the lit image to the screen.
+        let post_feature = PostFeature::new();
+        let post = post_feature.handle();
+        renderer
+            .add_feature(Box::new(post_feature))
             .map_err(|e| e.to_string())?;
         let ui_feature = UiFeature::new();
         let ui_frame = ui_feature.handle();
@@ -378,7 +393,11 @@ impl Game {
             window,
             swapchain,
             renderer,
-            lighting,
+            look: Look {
+                lighting,
+                environment,
+                post,
+            },
             ui_frame,
             effects: Effects::new(vfx, &content.join("vfx"), water_y),
             view,
@@ -554,8 +573,7 @@ impl Game {
         dt: f32,
         capture: Option<&Path>,
     ) -> Result<bool, String> {
-        self.view
-            .set_round(&mut self.renderer, &self.lighting, &self.session);
+        self.view.set_round(&self.look, &self.session);
         self.view.sync(&mut self.renderer, &self.session);
         let size = self.window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
@@ -585,6 +603,8 @@ impl Game {
             keep_going &= self.command(c);
         }
         let (pos, rot, fov) = self.camera();
+        let troy = self.session.round.is_some().then(|| self.session.feet());
+        self.view.clear_lattice(&mut self.renderer, pos, troy);
         let mut view = View::perspective(ViewId(0), pos, fov, w, h);
         view.rotation = rot;
         if self.offscreen {
@@ -682,6 +702,8 @@ impl Game {
         // on game time, so particles age between shots as they would in play.
         self.view.wait_for_materials();
         self.time = self.time.max(self.session.tick as f32 * self.session.dt);
+        // Each shot is a cut: exposure starts settled and TAA builds fresh history.
+        self.look.post.reset_history();
         for _ in 0..SHOT_WARM_FRAMES {
             self.time += self.session.dt;
             self.draw(&UiFrameInput::default(), self.session.dt, None)?;
@@ -689,7 +711,16 @@ impl Game {
         let path = run.dir.join(format!("{name}.png"));
         self.draw(&UiFrameInput::default(), self.session.dt, Some(&path))?;
         run.taken.push(name.to_string());
-        println!("shot {}", path.display());
+        // The settled exposure, for checking the look without opening the picture.
+        match self.look.post.exposure(self.renderer.device(), ViewId(1)) {
+            Ok(e) => println!(
+                "shot {} (EV100 {:.1}, metered {:.1})",
+                path.display(),
+                e.ev100,
+                e.metered_ev100
+            ),
+            Err(_) => println!("shot {}", path.display()),
+        }
         Ok(())
     }
 
