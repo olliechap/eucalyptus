@@ -6,6 +6,7 @@ pub mod builds;
 pub mod changes;
 pub mod content;
 pub mod engine;
+pub mod goldens;
 pub mod graphs;
 pub mod home;
 pub mod live;
@@ -35,6 +36,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         Page::World => world::show(ui, studio),
         Page::Story => story::show(ui, studio),
         Page::Reports => reports::show(ui, studio),
+        Page::Goldens => goldens::show(ui, studio),
         Page::Builds => builds::show(ui, studio),
         Page::Live => live::show(ui, studio),
         Page::Content => content::show(ui, studio),

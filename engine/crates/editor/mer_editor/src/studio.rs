@@ -26,6 +26,8 @@ pub enum Page {
     /// Material, animation and script graphs (graph tools).
     Graphs,
     Reports,
+    /// Golden proposals beside the goldens they would replace, approved by a person.
+    Goldens,
     Builds,
     Live,
     Settings,
@@ -37,7 +39,7 @@ pub enum Page {
 impl Page {
     /// In sidebar order. Settings sits in the sidebar footer. `Ctrl 1` to `Ctrl 9` reach the
     /// first nine.
-    pub const MAIN: [Page; 13] = [
+    pub const MAIN: [Page; 14] = [
         Page::Home,
         Page::Tasks,
         Page::Review,
@@ -49,6 +51,7 @@ impl Page {
         Page::Content,
         Page::Graphs,
         Page::Reports,
+        Page::Goldens,
         Page::Builds,
         Page::Live,
     ];
@@ -70,7 +73,10 @@ impl Page {
             "GAME",
             &[Page::World, Page::Story, Page::Content, Page::Graphs],
         ),
-        ("SHIP", &[Page::Reports, Page::Builds, Page::Live]),
+        (
+            "SHIP",
+            &[Page::Reports, Page::Goldens, Page::Builds, Page::Live],
+        ),
     ];
 
     pub fn label(self) -> &'static str {
@@ -86,6 +92,7 @@ impl Page {
             Page::Content => "Content",
             Page::Graphs => "Graphs",
             Page::Reports => "Reports",
+            Page::Goldens => "Goldens",
             Page::Builds => "Builds",
             Page::Live => "Live",
             Page::Settings => "Settings",
@@ -258,6 +265,8 @@ pub enum Command {
     Go(Page),
     NewTask,
     OpenTask(u64),
+    /// Show the golden proposals, of one task when there is one.
+    OpenGoldens(Option<u64>),
     OpenAsset(String),
     /// Open a material, animation or script graph on the Graphs page, by project path.
     OpenGraph(String),
@@ -330,6 +339,7 @@ pub struct Studio {
     pub agents: pages::agents::State,
     pub engine: pages::engine::State,
     pub reports: pages::reports::State,
+    pub goldens: pages::goldens::State,
     pub builds: pages::builds::State,
     pub live: pages::live::State,
     pub settings_page: pages::settings::State,
@@ -377,6 +387,7 @@ impl Studio {
             agents: Default::default(),
             engine: Default::default(),
             reports: Default::default(),
+            goldens: Default::default(),
             builds: Default::default(),
             live: Default::default(),
             settings_page: Default::default(),
@@ -636,6 +647,11 @@ impl Studio {
                 self.tasks.selected = Some(id);
                 self.reveal_task(id);
             }
+            Command::OpenGoldens(task) => {
+                self.page = Page::Goldens;
+                self.goldens.view = pages::goldens::View::Waiting;
+                self.goldens.task = task;
+            }
             Command::OpenAsset(path) => {
                 self.page = Page::Content;
                 self.content.selected = Some(path);
@@ -701,6 +717,7 @@ impl Studio {
                 self.project.reload_harnesses();
                 self.project.refresh_assets();
                 self.project.refresh_changes();
+                self.project.refresh_goldens_now();
                 self.toast("Refreshed");
             }
             Command::Copy(text, what) => {
