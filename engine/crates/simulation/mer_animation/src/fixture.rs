@@ -1,5 +1,6 @@
-//! Small neutral fixtures for tests: a two-bone arm, a ten-joint biped, and procedural clips
-//! built as importer output (`SkeletonIr`, `AnimationIr`). Joint `i` is scene node `i`.
+//! Small neutral fixtures for tests: a two-bone arm, a ten-joint biped (and one with the balls
+//! of its feet), and procedural clips built as importer output (`SkeletonIr`, `AnimationIr`).
+//! Joint `i` is scene node `i`.
 
 use mer_asset_pipeline::ir::{
     AnimChannelIr, AnimPath, AnimationIr, Interpolation, JointIr, SkeletonIr, Transform,
@@ -68,6 +69,19 @@ pub fn biped() -> SkeletonIr {
         inverse_bind: inverse_binds(&joints),
         joints,
     }
+}
+
+/// [`biped`] with the ball of each foot: `ball_l` and `ball_r`, 12 cm in front of the ankle on
+/// the floor, after the biped's ten joints.
+pub fn biped_with_balls() -> SkeletonIr {
+    let mut ir = biped();
+    ir.name = "biped_with_balls".into();
+    ir.joints
+        .push(joint("ball_l", Some(4), [0.0, -0.05, 0.12], 10));
+    ir.joints
+        .push(joint("ball_r", Some(7), [0.0, -0.05, 0.12], 11));
+    ir.inverse_bind = inverse_binds(&ir.joints);
+    ir
 }
 
 fn x_rotation(angle: f32) -> [f32; 4] {

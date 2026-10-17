@@ -1,4 +1,5 @@
-//! IK: an analytic two-bone solver and foot IK with pelvis adjustment.
+//! IK: an analytic two-bone solver, and foot IK with pelvis adjustment, a sole clamp and a
+//! narrow support.
 //!
 //! Solvers are pure: ground heights arrive precomputed in [`IkCtx`] (gathered from physics
 //! before the IK pass), so a solve never calls physics and never allocates.
@@ -145,15 +146,79 @@ fn compose_child(parent: &Transform, child: &Transform) -> Transform {
     crate::math::compose(parent, child)
 }
 
-/// One leg for foot IK: hip, knee and ankle joints.
+/// One leg for foot IK: hip, knee and ankle joints, and the ball of the foot when the rig
+/// names one ([`FootIk::with_balls`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LegChain {
     pub hip: u16,
     pub knee: u16,
     pub ankle: u16,
+    /// A joint under the ankle at the ball of the foot. With it the sole clamp and a support
+    /// hold the front of the foot as well as the ankle.
+    pub ball: Option<u16>,
 }
 
-/// Foot IK tuning. Distances are metres.
+/// Keeps a planted sole out of the ground foot IK found under it. Foot IK keeps each foot at
+/// the clip's height over the ground, so where a clip, or a blend of two, has a toe or a heel
+/// below its floor, the foot goes into the ground; this lifts it until the ball of the foot and
+/// the ankle are each at least this high over the ground. Heights are metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoleClamp {
+    /// Lowest the ball joint goes; 0 puts it on the ground. Needs ball joints.
+    pub ball: f32,
+    /// Lowest the ankle goes; the heel is under it.
+    pub ankle: f32,
+    /// Most a foot is lifted.
+    pub max_lift: f32,
+    /// How fast a lift follows, in metres per second; 0 snaps.
+    pub lift_speed: f32,
+}
+
+impl Default for SoleClamp {
+    /// The ball on the ground and the ankle at least 7 cm up, as a human rig stands; lifts of
+    /// up to 12 cm, following at 3 m/s.
+    fn default() -> Self {
+        Self {
+            ball: 0.0,
+            ankle: 0.07,
+            max_lift: 0.12,
+            lift_speed: 3.0,
+        }
+    }
+}
+
+/// A narrow support the feet stay on, such as a beam or a ledge: a line along its top and how
+/// far either side of it the feet may go, in world space. Each foot moves across the line until
+/// its ankle and its ball are within `half_width`, and its probe looks for the ground there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FootSupport {
+    /// A point on the line.
+    pub point: WorldPos,
+    /// The line's direction; only its level part counts.
+    pub along: Vec3,
+    /// How far either side of the line the feet may go, metres. A game keeps its own margin
+    /// inside the support's edge by passing less than the support's half width.
+    pub half_width: f32,
+}
+
+impl FootSupport {
+    pub fn new(point: WorldPos, along: Vec3, half_width: f32) -> Self {
+        Self {
+            point,
+            along,
+            half_width,
+        }
+    }
+
+    /// The level unit direction across the line, or zero when `along` is vertical.
+    pub fn across(&self) -> Vec3 {
+        let a = Vec3::new(self.along.x, 0.0, self.along.z).normalize_or_zero();
+        Vec3::new(-a.z, 0.0, a.x)
+    }
+}
+
+/// Foot IK tuning. Distances are metres. The defaults leave the sole clamp off, and the
+/// support's ease matters only when a game sets a [`FootSupport`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FootIkSettings {
     /// Probes start this far above the animated ankle.
@@ -170,6 +235,11 @@ pub struct FootIkSettings {
     pub max_tilt: f32,
     /// Direction knees bend toward when a leg is straight (model space; the rig's forward).
     pub knee_forward: Vec3,
+    /// Keeps each sole out of the ground; `None` keeps the clip's height over it.
+    pub sole: Option<SoleClamp>,
+    /// Seconds the feet take to come in over a [`FootSupport`], and to go back to the clip's
+    /// stance after one; 0 snaps.
+    pub support_ease_s: f32,
 }
 
 impl Default for FootIkSettings {
@@ -182,6 +252,8 @@ impl Default for FootIkSettings {
             follow_speed: 3.0,
             max_tilt: 0.5,
             knee_forward: Vec3::Z,
+            sole: None,
+            support_ease_s: 0.2,
         }
     }
 }
@@ -193,16 +265,27 @@ pub struct FootProbe {
     pub max_dist: f32,
 }
 
-/// Feet planted on uneven ground: two legs, a pelvis, settings and the smoothed offsets.
+/// Feet planted on uneven ground: two legs, a pelvis, settings, an optional narrow support and
+/// what is carried between ticks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FootIk {
     pub pelvis: u16,
     pub legs: [LegChain; 2],
     pub settings: FootIkSettings,
-    /// 0 turns foot IK off (for example in the air), 1 is full.
+    /// 0 turns ground following off (for example in the air), 1 is full.
     pub weight: f32,
+    /// A narrow support to keep the feet on, which a game sets while the character stands on
+    /// one and clears after. The feet come in over it, and go back to the clip's stance, over
+    /// `settings.support_ease_s`, whatever `weight` is, so a jump off a beam does not snap them.
+    pub support: Option<FootSupport>,
     /// Smoothed offsets carried between ticks: left foot, right foot, pelvis.
     pub offsets: [f32; 3],
+    /// Each foot's lift out of the ground by the sole clamp, carried between ticks.
+    pub lifts: [f32; 2],
+    /// How far in over a support the feet are, 0 to 1, carried between ticks.
+    pub support_weight: f32,
+    /// The support the feet are on, kept while they ease back out after `support` clears.
+    pub support_held: Option<FootSupport>,
 }
 
 impl Component for FootIk {}
@@ -212,8 +295,77 @@ impl Component for FootIk {}
 pub struct FootIkReport {
     pub pelvis_offset: f32,
     pub foot_offsets: [f32; 2],
+    /// Each foot's lift out of the ground by the sole clamp.
+    pub lifts: [f32; 2],
+    /// How far in over the support the feet are, 0 to 1.
+    pub support_weight: f32,
     /// Model-space ankle targets.
     pub targets: [Vec3; 2],
+}
+
+/// A support in model space at its current weight.
+#[derive(Clone, Copy, Debug)]
+struct ModelSupport {
+    centre: Vec3,
+    across: Vec3,
+    half: f32,
+    weight: f32,
+}
+
+impl ModelSupport {
+    fn new(support: &FootSupport, weight: f32, placement: Placement) -> Option<Self> {
+        let across = placement
+            .rotation
+            .inverse()
+            .rotate(support.across())
+            .normalize_or_zero();
+        let usable = weight > 0.0 && support.half_width.is_finite() && across.length() > 0.5;
+        usable.then(|| Self {
+            centre: placement.to_model(support.point),
+            across,
+            half: support.half_width.max(0.0),
+            weight: weight.min(1.0),
+        })
+    }
+
+    /// The move across the line that brings a foot with its ankle at `ankle` and its ball at
+    /// `ball` within the half width, at the support's weight.
+    fn shift(&self, ankle: Vec3, ball: Option<Vec3>) -> Vec3 {
+        let off = |p: Vec3| (p - self.centre).dot(self.across);
+        let (mut lo, mut hi) = (off(ankle), off(ankle));
+        if let Some(b) = ball {
+            lo = lo.min(off(b));
+            hi = hi.max(off(b));
+        }
+        let d = if hi > self.half {
+            self.half - hi
+        } else if lo < -self.half {
+            -self.half - lo
+        } else {
+            0.0
+        };
+        self.across * (d * self.weight)
+    }
+}
+
+/// `value` moved toward `target` by at most `speed * dt`; a speed of 0 (or no `dt`) snaps.
+fn follow(value: f32, target: f32, speed: f32, dt: f32) -> f32 {
+    let step = if speed > 0.0 && dt > 0.0 {
+        speed * dt
+    } else {
+        f32::INFINITY
+    };
+    let d = target - value;
+    let out = if d.abs() <= step {
+        target
+    } else {
+        value + d.signum() * step
+    };
+    if out.is_finite() {
+        out
+    } else {
+        0.0
+    }
 }
 
 impl FootIk {
@@ -234,6 +386,7 @@ impl FootIk {
                 hip: find(names[0])?,
                 knee: find(names[1])?,
                 ankle: find(names[2])?,
+                ball: None,
             };
             if skeleton.parent(chain.knee) != Some(chain.hip)
                 || skeleton.parent(chain.ankle) != Some(chain.knee)
@@ -247,14 +400,56 @@ impl FootIk {
             legs: [leg(left)?, leg(right)?],
             settings: FootIkSettings::default(),
             weight: 1.0,
+            support: None,
             offsets: [0.0; 3],
+            lifts: [0.0; 2],
+            support_weight: 0.0,
+            support_held: None,
         })
     }
 
-    /// The two foot probes for a pose placed in the world.
+    /// Names the ball of each foot, left then right: a joint under that leg's ankle.
+    pub fn with_balls(mut self, skeleton: &Skeleton, balls: [&str; 2]) -> Result<Self, AnimError> {
+        for (leg, name) in self.legs.iter_mut().zip(balls) {
+            let ball = skeleton
+                .find(name)
+                .ok_or_else(|| AnimError::Ik(format!("no joint named {name}")))?;
+            let mut at = skeleton.parent(ball);
+            let mut steps = 0;
+            while at.is_some_and(|j| j != leg.ankle) && steps <= skeleton.len() {
+                at = at.and_then(|j| skeleton.parent(j));
+                steps += 1;
+            }
+            if at != Some(leg.ankle) {
+                return Err(AnimError::Ik(format!("{name} is not under the ankle")));
+            }
+            leg.ball = Some(ball);
+        }
+        Ok(self)
+    }
+
+    /// The support the feet are on or easing off, at its current weight, in model space.
+    fn model_support(&self, placement: Placement) -> Option<ModelSupport> {
+        let support = self.support.or(self.support_held)?;
+        ModelSupport::new(&support, self.support_weight, placement)
+    }
+
+    /// Model-space position of `leg`'s ball, if it has one in the pose.
+    fn ball_of(pose: &Pose, skeleton: &Skeleton, leg: &LegChain) -> Option<Vec3> {
+        let ball = leg.ball.filter(|b| (*b as usize) < pose.len())?;
+        Some(global(pose, skeleton, ball).translation)
+    }
+
+    /// The two foot probes for a pose placed in the world. On a support each probe looks
+    /// under where the support brings the ankle.
     pub fn probes(&self, pose: &Pose, skeleton: &Skeleton, placement: Placement) -> [FootProbe; 2] {
+        let support = self.model_support(placement);
         std::array::from_fn(|i| {
-            let ankle = global(pose, skeleton, self.legs[i].ankle).translation;
+            let leg = &self.legs[i];
+            let mut ankle = global(pose, skeleton, leg.ankle).translation;
+            if let Some(s) = support {
+                ankle = ankle + s.shift(ankle, Self::ball_of(pose, skeleton, leg));
+            }
             let top = Vec3::new(ankle.x, ankle.y.max(0.0) + self.settings.probe_up, ankle.z);
             FootProbe {
                 origin: placement.to_world(top),
@@ -275,13 +470,40 @@ impl FootIk {
         }
     }
 
+    /// Moves the support's weight one tick toward its support, or toward none.
+    fn ease_support(&mut self, dt_s: f32) {
+        let ease = self.settings.support_ease_s;
+        let step = if ease > 0.0 && ease.is_finite() {
+            dt_s.max(0.0) / ease
+        } else {
+            1.0
+        };
+        let w = if self.support_weight.is_finite() {
+            self.support_weight.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if let Some(s) = self.support {
+            self.support_held = Some(s);
+            self.support_weight = (w + step).min(1.0);
+        } else {
+            self.support_weight = (w - step).max(0.0);
+            if self.support_weight == 0.0 {
+                self.support_held = None;
+            }
+        }
+    }
+
     /// Plants the feet on `ground` (one hit per leg, `None` where a probe found nothing),
     /// lowering the pelvis so the lower foot can reach. Offsets move toward their targets at
-    /// `follow_speed` over `dt_s`.
+    /// `follow_speed` over `dt_s`. On a [`FootSupport`] each foot comes in across it, and with a
+    /// [`SoleClamp`] a foot whose ball or ankle is under its floor lifts out of the ground.
+    /// `placement` is where the pose stands in the world, for the support.
     pub fn solve(
         &mut self,
         pose: &mut Pose,
         skeleton: &Skeleton,
+        placement: Placement,
         ground: &[Option<GroundHit>; 2],
         dt_s: f32,
     ) -> Result<FootIkReport, AnimError> {
@@ -293,30 +515,21 @@ impl FootIk {
         };
         // Target offsets: how far each foot's ground is from the capsule's floor.
         let mut want = [0.0f32; 3];
+        let mut found = [false; 2];
         for i in 0..2 {
             if let Some(hit) = ground[i] {
                 if hit.height.is_finite() {
                     want[i] = hit.height.clamp(-s.max_drop, s.max_raise) * w;
+                    found[i] = true;
                 }
             }
         }
         want[2] = want[0].min(want[1]).min(0.0).max(-s.max_drop);
-        let step = if s.follow_speed > 0.0 && dt_s > 0.0 {
-            s.follow_speed * dt_s
-        } else {
-            f32::INFINITY
-        };
         for (o, t) in self.offsets.iter_mut().zip(want) {
-            let d = t - *o;
-            *o = if d.abs() <= step {
-                t
-            } else {
-                *o + d.signum() * step
-            };
-            if !o.is_finite() {
-                *o = 0.0;
-            }
+            *o = follow(*o, t, s.follow_speed, dt_s);
         }
+        self.ease_support(dt_s);
+        let support = self.model_support(placement);
         let report_offsets = self.offsets;
         // Pelvis down (or up) in model space, written in its parent's space.
         let pelvis = self.pelvis as usize;
@@ -339,6 +552,8 @@ impl FootIk {
         let mut report = FootIkReport {
             pelvis_offset: report_offsets[2],
             foot_offsets: [report_offsets[0], report_offsets[1]],
+            lifts: [0.0; 2],
+            support_weight: support.map_or(0.0, |s| s.weight),
             targets: [Vec3::ZERO; 2],
         };
         let ctx = IkCtx {
@@ -349,22 +564,8 @@ impl FootIk {
             // The animated ankle before the pelvis moved, raised by the ground offset.
             let ankle_before = global(pose, skeleton, leg.ankle);
             let anim = ankle_before.translation - Vec3::new(0.0, report_offsets[2], 0.0);
-            let target = Vec3::new(anim.x, anim.y + report_offsets[i], anim.z);
-            report.targets[i] = target;
+            let mut target = Vec3::new(anim.x, anim.y + report_offsets[i], anim.z);
             let foot_rotation = ankle_before.rotation;
-            let moved = (target - ankle_before.translation).length() > 1e-6;
-            if moved {
-                TwoBoneIk.solve(
-                    pose,
-                    &IkGoal {
-                        chain: [leg.hip, leg.knee, leg.ankle],
-                        target,
-                        pole: s.knee_forward,
-                        weight: 1.0,
-                    },
-                    &ctx,
-                )?;
-            }
             // Keep the foot's model-space rotation, tilted toward the ground normal.
             let mut want_rot = foot_rotation;
             let mut tilted = false;
@@ -383,6 +584,46 @@ impl FootIk {
                     };
                     want_rot = qnorm(qmul(limited, foot_rotation));
                 }
+            }
+            // Where the ball ends up for an ankle at `at`: it turns with the foot.
+            let ball_rel = Self::ball_of(pose, skeleton, leg)
+                .map(|b| foot_rotation.inverse().rotate(b - ankle_before.translation));
+            let ball_at = |at: Vec3| ball_rel.map(|r| at + want_rot.rotate(r));
+            if let Some(sup) = support {
+                target = target + sup.shift(target, ball_at(target));
+            }
+            // Out of the ground the probe found: the ball and the ankle over their floors.
+            let lift = match s.sole {
+                Some(sole) if found[i] && w > 0.0 => {
+                    let floor = report_offsets[i];
+                    let mut need = floor + sole.ankle - target.y;
+                    if let Some(b) = ball_at(target) {
+                        need = need.max(floor + sole.ball - b.y);
+                    }
+                    need.clamp(0.0, sole.max_lift.max(0.0)) * w
+                }
+                _ => 0.0,
+            };
+            let speed = s.sole.map_or(0.0, |sole| sole.lift_speed);
+            self.lifts[i] = follow(self.lifts[i], lift, speed, dt_s);
+            if s.sole.is_none() {
+                self.lifts[i] = 0.0;
+            }
+            target.y += self.lifts[i];
+            report.lifts[i] = self.lifts[i];
+            report.targets[i] = target;
+            let moved = (target - ankle_before.translation).length() > 1e-6;
+            if moved {
+                TwoBoneIk.solve(
+                    pose,
+                    &IkGoal {
+                        chain: [leg.hip, leg.knee, leg.ankle],
+                        target,
+                        pole: s.knee_forward,
+                        weight: 1.0,
+                    },
+                    &ctx,
+                )?;
             }
             if moved || tilted {
                 let knee = global(pose, skeleton, leg.knee);
