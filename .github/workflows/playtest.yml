@@ -9,24 +9,26 @@ name: playtest
 # carries content/ uncooked, without the database's .meta files, and the cooked .mpak is not
 # shipped. The PSO payload is written with no GPU and packed beside content/; the game warms it
 # on first launch.
-# It runs when the game or this workflow changes, and on demand from the Actions tab
-# ("Run workflow"), because macOS and Windows runner minutes cost more on a private repository.
-# A pull request packages Linux only, to catch packaging failures before merge; main and a manual
-# run package all three platforms.
+# A merge to main that changes the game or this workflow packages Linux, which checks the cook
+# and the packaging and leaves a Linux build. Windows and macOS builds are made on demand from
+# the Actions tab ("Run workflow", then pick a platform), because their runner minutes bill at
+# twice and ten times the Linux rate on a private repository.
 on:
   push:
     branches: [main]
     paths:
       - engine/games/sky-pool-drop/**
       - .github/workflows/playtest.yml
-  pull_request:
-    paths:
-      - engine/games/sky-pool-drop/**
-      - .github/workflows/playtest.yml
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to package (Windows bills 2x the minutes, macOS 10x)
+        type: choice
+        options: [windows, macos, linux, all]
+        default: windows
 
 concurrency:
-  group: playtest-${{ github.ref }}
+  group: playtest-${{ github.ref }}-${{ inputs.platform || 'push' }}
   cancel-in-progress: true
 
 jobs:
@@ -34,8 +36,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(github.event_name == 'pull_request' && '["linux"]' || '["windows", "macos", "linux"]') }}
+        platform: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '["linux"]' || inputs.platform == 'all' && '["windows", "macos", "linux"]' || format('["{0}"]', inputs.platform)) }}
     runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || matrix.platform == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
+    # About ten minutes with a warm cache; a cold Windows or macOS build takes longer.
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: engine

@@ -1,13 +1,23 @@
 name: engine
 
+# The engine's checks. `cargo run -p xtask -- ci` runs the same steps on a local machine.
 on:
   push:
     branches: [main]
   pull_request:
 
+# A newer push to the same pull request, or a newer merge to main, cancels the run it
+# supersedes, so runner minutes go only to the latest commit.
+concurrency:
+  group: engine-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    # A full run takes about six minutes; a hung GPU test stops here instead of using the
+    # runner's six-hour default.
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: engine
