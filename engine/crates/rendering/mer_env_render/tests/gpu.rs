@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use mer_env_render::{
     fog_amount_ray, fog_inscatter, sky_radiance, AnalyticSky, EnvironmentFeature,
-    EnvironmentHandle, FogSettings, HeightFog, Sun, SKY_FOG_PASS,
+    EnvironmentHandle, FogSettings, HeightFog, SkyBrightness, Sun, SKY_FOG_PASS,
 };
-use mer_lighting::{LightDesc, LightingFeature};
+use mer_lighting::{LightDesc, LightingFeature, SkyLight};
 use mer_math::{DVec3, Vec3, WorldPos};
 use mer_renderer::{
     BuildContext, FrameInput, GeometryId, InsertionPoint, InstanceDesc, MaterialParams, MeshData,
@@ -354,4 +354,71 @@ fn the_sky_follows_lightings_sun_and_feeds_its_ambient() {
     let got = image[(y * SIZE + x) as usize];
     assert!(rel(got[1], want[1]) < 0.01, "{got:?} vs {want:?}");
     assert!(rig.env.draws() >= 2);
+}
+
+#[test]
+fn the_sky_follows_lightings_sky_light_and_leaves_it_alone() {
+    let lighting = LightingFeature::new();
+    let handle = lighting.handle();
+    let Some(mut rig) = Rig::new(false, Some(lighting)) else {
+        return;
+    };
+    handle.set_light(
+        1,
+        LightDesc::directional(Vec3::new(-1.0, -0.4, 0.0).normalize_or_zero(), 80_000.0),
+    );
+    let sky_light = SkyLight {
+        intensity_scale: 3_000.0,
+        upper_hemisphere_color: [0.5, 0.6, 0.9],
+        lower_hemisphere_color: [0.4, 0.35, 0.3],
+    };
+    handle.set_sky(sky_light);
+    rig.env.set_sky(AnalyticSky {
+        brightness: SkyBrightness::Lighting,
+        ..AnalyticSky::default()
+    });
+    rig.env.set_fog(no_fog());
+    // Away from the sun, with the horizon across the view.
+    let view = camera(at(0.0, 0.0, 0.0), at(-1.0, 0.2, 0.3));
+    rig.render(&view);
+    let image = rig.render(&view);
+    let lit_sun = handle.sun().expect("lighting publishes the sun");
+    let sun = Sun {
+        to_sun: lit_sun.to_sun,
+        angular_radius_rad: lit_sun.angular_radius_rad,
+        color: lit_sun.color,
+        illuminance_lux: lit_sun.illuminance_lux,
+    };
+    let (upper, lower) = sky_light.radiance();
+    assert_eq!(
+        handle.sky_radiance(),
+        Some((upper, lower)),
+        "the feature leaves lighting's sky alone"
+    );
+    let follows = AnalyticSky {
+        brightness: SkyBrightness::Hemispheres { upper, lower },
+        ..AnalyticSky::default()
+    };
+    let mut worst = 0.0f32;
+    for (x, y) in [(8, 4), (32, 16), (56, 30), (20, 44), (40, 60)] {
+        let want = sky_radiance(&follows, &sun, pixel_dir(&view, x, y));
+        let got = image[(y * SIZE + x) as usize];
+        for c in 0..3 {
+            worst = worst.max(rel(got[c], want[c]));
+        }
+    }
+    assert!(worst < 0.01, "worst {worst}");
+
+    // A sky light twice as bright doubles the sky.
+    let (x, y) = (32, 16);
+    let before = image[(y * SIZE + x) as usize];
+    handle.set_sky(SkyLight {
+        intensity_scale: 6_000.0,
+        ..sky_light
+    });
+    let after = rig.render(&view)[(y * SIZE + x) as usize];
+    assert!(
+        rel(after[1], before[1] * 2.0) < 0.01,
+        "{before:?} then {after:?}"
+    );
 }

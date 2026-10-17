@@ -356,6 +356,13 @@ impl LightingHandle {
         self.lock().packed.clone()
     }
 
+    /// The sky's two hemisphere radiances in nits that the resolve uses: a [`SkyLight`]
+    /// component's (from the last extract), else [`Self::set_sky`]'s. `None` without either.
+    pub fn sky_radiance(&self) -> Option<([f32; 3], [f32; 3])> {
+        let s = self.lock();
+        s.ecs_sky.or(s.sky)
+    }
+
     /// The sun of the last frame, if any.
     pub fn sun(&self) -> Option<SunState> {
         self.lock().sun
