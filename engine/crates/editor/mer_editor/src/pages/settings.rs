@@ -731,6 +731,11 @@ fn studio_place(ui: &mut Ui, studio: &Studio, view: &View, actions: &mut Vec<Act
     about(ui, studio, actions);
 }
 
+/// The name field on Settings, under Studio.
+fn name_field() -> egui::Id {
+    egui::Id::new("settings-you-name")
+}
+
 /// The person at the studio: their name, and the roles `agents/people.ron` gives them.
 fn you(ui: &mut Ui, studio: &Studio, actions: &mut Vec<Action>) {
     let p = studio.palette;
@@ -745,14 +750,24 @@ fn you(ui: &mut Ui, studio: &Studio, actions: &mut Vec<Action>) {
             p.text2,
         );
         ui.add_space(8.0);
-        let mut name = studio.settings.name.clone();
+        // The draft lives in egui's memory while the field has focus, so typing survives the
+        // frames before it is saved when the field loses focus.
+        let mut name = ui
+            .data(|data| data.get_temp::<String>(name_field()))
+            .unwrap_or_else(|| studio.settings.name.clone());
         ui.horizontal(|ui| {
             widgets::text(ui, "Name", size::SMALL + 0.5, p.text2);
             let field = ui.add(
                 egui::TextEdit::singleline(&mut name)
+                    .id(name_field())
                     .hint_text("Your name")
                     .desired_width(220.0),
             );
+            if field.has_focus() {
+                ui.data_mut(|data| data.insert_temp(name_field(), name.clone()));
+            } else {
+                ui.data_mut(|data| data.remove::<String>(name_field()));
+            }
             if field.lost_focus() && name.trim() != studio.settings.name {
                 actions.push(Action::Name(name.trim().to_string()));
             }
@@ -1671,6 +1686,51 @@ mod tests {
             must("Frames in flight is at most 1"),
             "Frames in flight must be at most 1"
         );
+    }
+
+    /// The name field keeps what is typed over several frames and saves it on Enter.
+    #[test]
+    fn the_name_field_takes_typing() {
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let mut studio = Studio::new(&ctx, &root);
+        studio.settings.name.clear();
+        studio.page = Page::Settings;
+        studio.settings_page.place = Place::Studio;
+        let frame = |studio: &mut Studio, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| studio.show(ui))
+                .textures_delta
+                .clear();
+        };
+        frame(&mut studio, Vec::new());
+        ctx.memory_mut(|memory| memory.request_focus(name_field()));
+        frame(&mut studio, Vec::new());
+        for typed in ["Sam", " ", "Lee"] {
+            frame(&mut studio, vec![egui::Event::Text(typed.into())]);
+        }
+        frame(&mut studio, Vec::new());
+        assert_eq!(studio.settings.name, "", "nothing is saved while typing");
+        frame(
+            &mut studio,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        frame(&mut studio, Vec::new());
+        assert_eq!(studio.settings.name, "Sam Lee");
+        assert_eq!(studio.project.person, "Sam Lee");
     }
 
     /// Every place, a search, a preset preview and the detail panel, in both themes.
