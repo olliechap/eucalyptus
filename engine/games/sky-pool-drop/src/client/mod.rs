@@ -336,7 +336,8 @@ impl Game {
                 },
             )
             .map_err(|e| e.to_string())?;
-        crate::install::warm_pipelines(&device);
+        // The first launch of a package warms its PSO payload (`mer_package::prewarm`).
+        mer_package::prewarm::warm_pipelines("sky-pool-drop", &device);
         if report.first_launch {
             if let Err(e) = settings.first_launch(device_facts(&device).as_ref()) {
                 eprintln!("sky-pool-drop: settings: {e}");

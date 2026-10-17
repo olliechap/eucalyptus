@@ -164,7 +164,8 @@ level as you left it. The arrow beside Play picks a way to play:
   Stop to come back.
 - **Simulate** runs the game with no window and no player. Pause, step one tick and resume it
   from the header. Sky Pool Drop's traversal bot plays its rounds, and the header shows the tick;
-  hover it for the round, the phase and the scores.
+  hover it for the round, the phase and the scores. A game with no window yet, such as one New
+  game just made, simulates in Standalone too and says so.
 - **Start from** picks the player start or the editor camera. A game that cannot start from the
   camera starts at its own start and says so.
 
@@ -194,7 +195,9 @@ added later. The last step lists the modules the game uses and leaves out, every
 differs from the engine's (hover a name for its key), the quality preset, the files and the starter
 tasks. Nothing is written until Create. Create makes `engine/games/<name>/` as a plugin crate in
 the workspace with `game.ron`, `config/`, `content/` and design notes that are all Open, files the
-starter tasks, and shows the new game. Values the engine does not read yet wait in `game.ron`. The
+starter tasks, and shows the new game. The crate has a small program, named after the folder, so
+the new game runs from Play straight away: until it has a window, Standalone and Simulate both run
+it with no window, and you can pause, step and stop it. Values the engine does not read yet wait in `game.ron`. The
 questions are data in `docs/game-engine/new-game.ron`, and agents get the same flow from the
 `games_*` tools. The new game's README says it has no gameplay code and that its design notes are
 all Open. Once the game has code or a note is marked Decided,

@@ -1,4 +1,5 @@
-//! Writing a planned game: its crate, manifest, settings, design notes and workspace entry.
+//! Writing a planned game: its crate (a plugin and a program Play runs), manifest, settings,
+//! design notes and workspace entry.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -160,6 +161,7 @@ impl NewGame {
         };
         write("Cargo.toml".into(), cargo_toml(plan))?;
         write("src/lib.rs".into(), lib_rs(plan))?;
+        write("src/main.rs".into(), main_rs(plan))?;
         write("README.md".into(), self.readme(plan, manifest))?;
         let header = format!(
             "{} was made in the new-game flow ({}). The studio and the games_* tools read this file.\nSettings the engine reads are saved in config/; `waiting` lists the ones it does not read yet.\n",
@@ -210,8 +212,8 @@ impl NewGame {
 
     fn readme(&self, plan: &Plan, manifest: &GameManifest) -> String {
         let mut out = format!(
-            "# {}\n\n`{}` is a game plugin.{DOES_NOTHING_YET}\n\nMade with the new-game questions on {}.",
-            plan.name, plan.crate_name, manifest.created
+            "# {}\n\n`{}` is a game plugin with a program, `{}`, that the studio's Play runs.{DOES_NOTHING_YET}\n\nMade with the new-game questions on {}.",
+            plan.name, plan.crate_name, plan.slug, manifest.created
         );
         if plan.description.is_empty() {
             out.push_str("\n\n");
@@ -259,8 +261,11 @@ impl NewGame {
             ));
         }
         out.push_str(&format!(
-            "\nPlayers start at the {} quality preset.\n\n## Design\n\n{ALL_OPEN}\n\nFrom `engine/`:\n\n```bash\ncargo test -p {}\n```\n",
-            plan.preset, plan.crate_name
+            "\nPlayers start at the {} quality preset.\n\n## Play\n\n{}\n\n## Design\n\n{ALL_OPEN}\n\nFrom `engine/`:\n\n```bash\ncargo test -p {}\ncargo run -p {} -- --pie --pie-mode simulate\n```\n\nThe second runs the game as Play's Simulate does. Type `step 10`, `resume`, `pause`, `status` or `stop`.\n",
+            plan.preset,
+            play_text(plan),
+            plan.crate_name,
+            plan.crate_name
         ));
         out
     }
@@ -304,6 +309,11 @@ pub fn cargo_toml(plan: &Plan) -> String {
     for name in &plan.crates {
         out.push_str(&format!("{name} = {{ workspace = true }}\n"));
     }
+    // The program Play runs is named after the game's folder, as the playtest workflow expects.
+    out.push_str(&format!(
+        "\n[[bin]]\nname = \"{}\"\npath = \"src/main.rs\"\n",
+        plan.slug
+    ));
     out.push_str("\n[lints.rust]\nunsafe_code = \"forbid\"\n");
     out
 }
@@ -350,10 +360,76 @@ mod tests {{
     )
 }
 
+/// The README's Play section.
+fn play_text(plan: &Plan) -> String {
+    format!(
+        "The game's program is `src/main.rs`, `{}`. The studio's Play builds it and runs it through the engine's Play adapter, `mer_kernel::pie::PieGame`. Until the game has a window, Standalone and Simulate both run its plugin's app with no window at a fixed tick, and Play pauses, steps and stops it.",
+        plan.slug
+    )
+}
+
+/// The game's program: Play's side of the game through the engine's adapter, with no window.
+pub fn main_rs(plan: &Plan) -> String {
+    main_source(&plan.name, &plan.plugin, &plan.slug, &plan.crate_name)
+}
+
+fn main_source(name: &str, plugin: &str, slug: &str, crate_name: &str) -> String {
+    // Names go in constants, so the code is laid out as rustfmt lays it out whatever they are.
+    format!(
+        r#"//! The game's program. The studio's Play builds it and runs it with `--pie` flags, through
+//! the engine's Play adapter (`mer_kernel::pie::PieGame`). It has no window yet, so Standalone
+//! and Simulate both run the plugin's app with no window at its fixed tick, and Play pauses,
+//! steps and stops it.
+
+use std::process::ExitCode;
+
+use mer_kernel::pie::{{PieArgs, PieGame}};
+use mer_kernel::{{App, AppDesc}};
+
+use {crate_name}::{plugin} as Plugin;
+
+/// What people call the game.
+const NAME: &str = {name:?};
+/// The program's name, which is the game's folder name.
+const PROGRAM: &str = "{slug}";
+
+fn main() -> ExitCode {{
+    let play = match PieArgs::take(std::env::args().skip(1)) {{
+        Ok((Some(play), _)) => play,
+        Ok((None, _)) => {{
+            eprintln!(
+                "{{PROGRAM}} has no window yet. Run it from the studio's Play, or with --pie --pie-mode simulate."
+            );
+            return ExitCode::from(2);
+        }}
+        Err(e) => {{
+            eprintln!("{{PROGRAM}}: {{e}}");
+            return ExitCode::from(2);
+        }}
+    }};
+    let desc = AppDesc::default();
+    let game = PieGame::new(NAME, desc.tick_rate);
+    let result = game.run(&play, |_| {{
+        let mut app = App::new(desc).map_err(|e| e.to_string())?;
+        app.add_plugin(&Plugin).map_err(|e| e.to_string())?;
+        Ok(app)
+    }});
+    match result {{
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {{
+            eprintln!("{{PROGRAM}}: {{e}}");
+            ExitCode::FAILURE
+        }}
+    }}
+}}
+"#,
+    )
+}
+
 /// How far a game made by the new-game flow has grown past what the flow wrote.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GameProgress {
-    /// `src/` holds more than the plugin the flow wrote.
+    /// `src/` holds more than the plugin and the program the flow wrote.
     pub has_code: bool,
     /// Design notes in `docs/` whose `Status:` line says Decided, by file name.
     pub decided: Vec<String>,
@@ -362,7 +438,7 @@ pub struct GameProgress {
 }
 
 /// Reads how far the game in `engine/games/<manifest.slug>/` has grown: whether its `src/`
-/// is still the plugin the flow wrote, and which design notes are Decided.
+/// is still the plugin and the program the flow wrote, and which design notes are Decided.
 pub fn game_progress(root: &Path, manifest: &GameManifest) -> GameProgress {
     let folder = root.join(GAMES_DIR).join(&manifest.slug);
     let mut sources = Vec::new();
@@ -372,9 +448,17 @@ pub fn game_progress(root: &Path, manifest: &GameManifest) -> GameProgress {
         &super::plan::plugin_name(&manifest.slug),
         &manifest.slug,
     );
+    let program = main_source(
+        &manifest.name,
+        &super::plan::plugin_name(&manifest.slug),
+        &manifest.slug,
+        &manifest.crate_name,
+    );
     let lib = folder.join("src").join("lib.rs");
-    let has_code = sources.iter().any(|path| *path != lib)
-        || fs::read_to_string(&lib).is_ok_and(|text| text != scaffold);
+    let main = folder.join("src").join("main.rs");
+    let has_code = sources.iter().any(|path| *path != lib && *path != main)
+        || fs::read_to_string(&lib).is_ok_and(|text| text != scaffold)
+        || fs::read_to_string(&main).is_ok_and(|text| text != program);
     let mut progress = GameProgress {
         has_code,
         ..GameProgress::default()

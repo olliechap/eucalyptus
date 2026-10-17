@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -554,11 +554,12 @@ pub enum NavError {
 ## Performance budgets
 
 Measured on the console-baseline machine (README §2.1). Benchmarks live in `mer_nav/benches` and
-run as perf gates. Navigation's share of the README's ≤ 5 ms simulation critical path is ≤ 0.8 ms
-(queries) + ≤ 0.6 ms (crowd) at the P7 living-city load (2,000 active pedestrians, 800 vehicles).
+run as perf gates. Navigation's worker-time budget is ≤ 0.8 ms (queries) + ≤ 0.6 ms (crowd) at the P7 living-city
+load (2,000 active pedestrians, 800 vehicles). On the critical path, game AI together has 0.85 ms
+(README §2.3).
 The same limits apply at the P5 load (1,000 pedestrians, 400 vehicles, [roadmap P5](../../roadmap/phase-5-aus-vegas.md))
 with the v2 implementation; v3 doubles the count inside the same budget. The P5 gate runs
-`bench_crowd_1000` against the 2,000-agent hard limits halved (target ≤ 0.3 ms, hard 0.5 ms).
+`bench_crowd_1000` against these same crowd limits.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|

@@ -13,7 +13,6 @@ pub mod camera;
 pub mod client;
 pub mod clips;
 pub mod crowd;
-pub mod install;
 pub mod lattice;
 pub mod pie;
 pub mod progress;

@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -527,8 +527,11 @@ Console-baseline reference machine (README §2.1), flagship content density.
 | Server partition + batched cell-membership query, 150 clients | ≤ 0.25 ms per tick | 0.5 ms | `mer.world.server_membership` span |
 | Cook: incremental HLOD rebuild after editing one building | ≤ 20 s | 60 s | cook farm metric |
 
+Phase exit gates use the Target column: the P4 gate needs 0 pop-ins in `drive_300` and the
+deadline ratio at target. Hard limits are where daily CI fails.
+
 Engine context: the README's ≤ 5 ms simulation critical path at 60 fps gives world partition
-≤ 1.0 ms on the critical path (planner + sync-point activation); decode work runs off the
+≤ 0.75 ms on the critical path (planner + sync-point activation, README §2.3); decode work runs off the
 critical path on workers.
 
 ## Open-source starting points

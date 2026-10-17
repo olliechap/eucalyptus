@@ -610,6 +610,12 @@ impl NewGame {
                 ),
             },
             PlannedFile {
+                path: format!("{folder}/src/main.rs"),
+                what: format!(
+                    "The program the studio's Play runs, {slug}. It simulates the plugin with no window yet"
+                ),
+            },
+            PlannedFile {
                 path: format!("{folder}/README.md"),
                 what: "What the game is, its template and how to test it".into(),
             },

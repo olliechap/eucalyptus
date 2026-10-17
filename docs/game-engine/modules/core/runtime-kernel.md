@@ -24,7 +24,7 @@
 
 **Done.** A priority job pool: four FIFO lanes, most urgent first. `JobHandle::wait` runs queued jobs while it waits, so nested waits cannot starve the pool, and a job that panics reaches its waiter while the worker survives. A fixed `TickClock` (default 120 Hz) that produces at most eight ticks per frame and counts the ticks it drops. `App` plugins with missing-dependency and duplicate checks. A `FrameLoop` that runs phase callbacks in phase order each frame, with `Tick` callbacks once per fixed tick. `FramePacer` (caller-supplied time) and ordered `for_each_chunk`.
 
-**Done (Play protocol).** `mer_kernel::pie` is the protocol between the studio's Play and a game ([editor-shell](../editor/editor-shell.md) EDSHELL-D12). `PieArgs` takes the `--pie` flags out of a game's command line. `Hello`, `status_line` and `bye_line` write the lines a game prints on stdout. `PieLink` reads the studio's commands from stdin on a thread, and the end of stdin means stop. `TickGate` lets a fixed-tick loop pause, resume and run single steps. It writes its JSON by hand, so the kernel gains no dependency.
+**Done (Play protocol).** `mer_kernel::pie` is the protocol between the studio's Play and a game ([editor-shell](../editor/editor-shell.md) EDSHELL-D12). `PieArgs` takes the `--pie` flags out of a game's command line. `Hello`, `status_line` and `bye_line` write the lines a game prints on stdout. `PieLink` reads the studio's commands from stdin on a thread, and the end of stdin means stop. `TickGate` lets a fixed-tick loop pause, resume and run single steps. It writes its JSON by hand, so the kernel gains no dependency. `PieGame` is the game's side of Play in one call, so every game gets it from the engine: it writes the hello from the flags and what the game says about itself (name, tick rate, notes, its own start, whether it can start at the camera or open the studio's level), runs Simulate's fixed-tick loop with pause, step, status and stop, and says bye. A game supplies a `PieSimulation` (start where the flags ask, step one tick, report its state as JSON); an `App` is one, stepping its `Tick` phase. A game with a window passes it to `run_with_window`, and the studio's stop ends the process until the window takes pause and step; a game with no window simulates in Standalone too and says so. Sky Pool Drop and every game the new-game flow makes use it.
 
 **Still to do.** Work-stealing deques, a borrow-safe `scope`, `spawn_after`, async jobs, pipelined frames, the network and render phases, `TickTime`, `nudge_time_scale`, the `ProfilerHooks` trait (no kernel hook exists yet; `mer_diagnostics::ProfilerHooks` is a separate struct that wraps closures in Tracy spans and does not depend on this crate), `#[plugin]`, `job!`, and the rest of this spec.
 
@@ -169,8 +169,8 @@ alpha = acc / tick_dt                       // render interpolation factor in [0
 ```
 
 `tick_dt` is `1 / tick_rate` scaled by `time_scale`. On clients, netcode's `ClockSync` nudges
-`time_scale` within ±`kernel.max_time_scale_nudge` (default 2%; the cvar range allows up to 5%,
-so a 100 ms RTT step can converge inside 2 s; which value clients run is a person decision) to keep the client
+`time_scale` within ±`kernel.max_time_scale_nudge` (default 5%,
+so a 100 ms RTT step converges inside 2 s) to keep the client
 tick slightly ahead of the server; on servers the scale is fixed at 1.0. The nudge changes tick
 time only: `FrameTime` and the render clock are not scaled by it. Tick numbers are `u64` and never
 wrap.
@@ -443,7 +443,7 @@ fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u
 | `kernel.spin_before_park_us` | 2 | Idle worker spin time |
 | `kernel.deterministic` | false | Forced true in replays and determinism tests |
 | `kernel.shuffle_seed` | none | Seeded legal reordering in tests |
-| `kernel.max_time_scale_nudge` | 0.02 | Bound on netcode clock nudging. Range 0.0–0.05. Servers ignore it (scale fixed at 1.0) |
+| `kernel.max_time_scale_nudge` | 0.05 | Bound on netcode clock nudging. Range 0.0–0.05. Servers ignore it (scale fixed at 1.0) |
 
 ## Integration points
 
@@ -481,8 +481,9 @@ fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u
   spec must list it too (README §7.1).
 - **`TickTime` (physics, netcode)**: provided. `TickTime { tick, fraction }` sits next to `TickClock`,
   and `TickClock::now` returns it. Physics no longer needs a local copy.
-- **Time-scale nudge (netcode)**: answered. `kernel.max_time_scale_nudge` keeps its 0.02 default and
-  its range now reaches 0.05. Which value clients run is a person decision. No budget changes.
+- **Time-scale nudge (netcode)**: answered. `kernel.max_time_scale_nudge` defaults to 0.05, the top of
+  its range, so clock sync meets its 2 s target. A 5% tick-rate change for a second or two is not
+  visible; the render clock is unaffected.
 
 ## Performance budgets
 

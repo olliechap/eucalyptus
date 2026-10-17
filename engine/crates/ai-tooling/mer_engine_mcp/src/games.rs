@@ -416,6 +416,7 @@ mod tests {
         assert_eq!(made["game"], "tin-roof");
         assert!(root.join("engine/games/tin-roof/game.ron").is_file());
         assert!(root.join("engine/games/tin-roof/src/lib.rs").is_file());
+        assert!(root.join("engine/games/tin-roof/src/main.rs").is_file());
         let tasks = TaskStore::for_project(&root).list().unwrap();
         assert!(tasks.len() >= 3, "{tasks:?}");
         assert!(tasks.iter().all(|task| task.meta.game == "tin-roof"));
