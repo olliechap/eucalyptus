@@ -137,6 +137,7 @@ fn recommended_answers_make_a_third_person_3d_game() {
     assert!(plan.tasks.iter().all(|task| !task.intent.contains('{')));
     let paths: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
     assert!(paths.contains(&"engine/games/sky-pool-drop/Cargo.toml"));
+    assert!(paths.contains(&"engine/games/sky-pool-drop/src/main.rs"));
     assert!(paths.contains(&"engine/games/sky-pool-drop/docs/11-open.md"));
     assert!(paths.contains(&"engine/Cargo.toml"));
 }
@@ -383,6 +384,22 @@ fn create_writes_the_game_and_refuses_it_twice() {
     let lib = fs::read_to_string(folder.join("src/lib.rs")).unwrap();
     assert!(lib.contains("pub struct SkyPoolDropPlugin;"));
     assert!(lib.contains("\"sky-pool-drop\""));
+    // A program named after the folder, which Play's Simulate runs through the engine's adapter.
+    assert!(
+        cargo.contains("\n[[bin]]\nname = \"sky-pool-drop\"\npath = \"src/main.rs\"\n"),
+        "{cargo}"
+    );
+    let program = fs::read_to_string(folder.join("src/main.rs")).unwrap();
+    assert!(
+        program.contains("use sky_pool_drop::SkyPoolDropPlugin as Plugin;"),
+        "{program}"
+    );
+    assert!(program.contains("const NAME: &str = \"Sky Pool Drop\";"));
+    assert!(program.contains("const PROGRAM: &str = \"sky-pool-drop\";"));
+    assert!(program.contains("PieGame::new(NAME, desc.tick_rate)"));
+    assert!(created
+        .files
+        .contains(&"engine/games/sky-pool-drop/src/main.rs".to_string()));
     let manifest = load_manifest(&root, "sky-pool-drop").unwrap().unwrap();
     assert_eq!(manifest, created.manifest);
     assert_eq!(manifest.template, "3d_third_person");
@@ -476,6 +493,11 @@ fn the_readme_drops_template_lines_the_game_has_outgrown() {
     assert!(progress.open.contains(&"00-promise.md".to_string()));
     let fresh = fs::read_to_string(folder.join("README.md")).unwrap();
     assert!(fresh.contains("It loads and does nothing else yet."));
+    assert!(
+        fresh.contains("\n## Play\n\nThe game's program is `src/main.rs`, `lift-shaft`."),
+        "{fresh}"
+    );
+    assert!(fresh.contains("cargo run -p lift_shaft -- --pie --pie-mode simulate"));
     assert!(fresh.contains("Until then the game has no gameplay code."));
     assert!(fresh.contains("are all Open"));
     assert_eq!(refreshed_readme(&fresh, &progress), None);
@@ -513,7 +535,9 @@ fn the_readme_drops_template_lines_the_game_has_outgrown() {
     assert!(refresh_readme(&root, "lift-shaft").unwrap());
     let readme = fs::read_to_string(folder.join("README.md")).unwrap();
     assert!(
-        readme.contains("`lift_shaft` is a game plugin.\n"),
+        readme.contains(
+            "`lift_shaft` is a game plugin with a program, `lift-shaft`, that the studio's Play runs.\n"
+        ),
         "{readme}"
     );
     assert!(
@@ -546,6 +570,16 @@ fn the_readme_drops_template_lines_the_game_has_outgrown() {
     let lib = folder.join("src/lib.rs");
     let text = fs::read_to_string(&lib).unwrap();
     fs::write(&lib, text.replace("adds no game state", "adds the rules")).unwrap();
+    assert!(game_progress(&root, &manifest).has_code);
+    fs::write(&lib, text).unwrap();
+    // So does a program that does more than the flow's.
+    let main = folder.join("src/main.rs");
+    let program = fs::read_to_string(&main).unwrap();
+    fs::write(
+        &main,
+        program.replace("run(&play", "run_with_window(&play, window"),
+    )
+    .unwrap();
     assert!(game_progress(&root, &manifest).has_code);
     assert!(!refresh_readme(&root, "two-up").unwrap());
     // With every note Decided the line says so.

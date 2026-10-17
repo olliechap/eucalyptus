@@ -432,3 +432,36 @@ fn an_unpacked_install_verifies_and_warms_up_once_per_driver() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_first_launch_check_reads_only_a_payload_that_matches_the_manifest() {
+    let dir = temp_dir("checked");
+    let signer = key(KeyKind::Dev, "e2e-checked");
+    let image = pack(&dir.join("pack"), &signer);
+    let cache = dir.join("cache/pso_warmup.ron");
+    let payload = PsoWarmup::checked_install(&image.dir, &cache)
+        .unwrap()
+        .unwrap();
+    assert_eq!(payload.warmup.entries().len(), 4);
+    assert_eq!(payload.dir, image.dir.join("pso"));
+
+    // A changed manifest is not trusted, and a changed blob is not read.
+    let manifest = image.dir.join(mer_package::MANIFEST_FILE);
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text.replacen("1.0.0", "1.0.1", 1)).unwrap();
+    assert!(matches!(
+        PsoWarmup::checked_install(&image.dir, &cache),
+        Err(PackageError::HashMismatch)
+    ));
+    std::fs::write(&manifest, &text).unwrap();
+    std::fs::write(image.dir.join("pso/blobs/0001.mpso"), b"changed").unwrap();
+    let err = PsoWarmup::checked_install(&image.dir, &cache).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("pso/blobs/0001.mpso differs from the package manifest"),
+        "{err}"
+    );
+    // A folder that is not a package has no manifest to read.
+    assert!(PsoWarmup::checked_install(&dir, &cache).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
