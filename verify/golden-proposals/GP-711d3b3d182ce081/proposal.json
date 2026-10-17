@@ -1,0 +1,23 @@
+{
+  "id": "GP-711d3b3d182ce081",
+  "key": {
+    "test": "sky_pool_drop.tier2",
+    "variant": "r2-i-fall",
+    "platform": "linux",
+    "gpu_class": "llvmpipe-llvm-20.1.2-256-bits",
+    "build_config": "debug-640x360"
+  },
+  "format": "png",
+  "hash": "91c0958d87350cbc62cc60f35b1fb033241bdf279ba6d3e696f055aa398bd58b",
+  "task": "T-201",
+  "proposed_by": {
+    "kind": "agent",
+    "name": "claude-code"
+  },
+  "proposed_ms": 1792230124366,
+  "replaces": null,
+  "comparison": null,
+  "status": {
+    "state": "pending"
+  }
+}
