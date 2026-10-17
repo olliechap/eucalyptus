@@ -14,7 +14,8 @@ use mer_physics::WorldTransform;
 use mer_post::exposure::exposure_from_ev100;
 use mer_post::{ExposureMode, ExposureSettings, PostHandle};
 use mer_renderer::{
-    GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData, Renderer, FLAG_HIDDEN,
+    GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData, Renderer, FLAG_CAST_SHADOW,
+    FLAG_HIDDEN,
 };
 
 use mer_char_render::{CharacterDesc, CharacterId, CharacterMeshId, Characters};
@@ -278,6 +279,29 @@ pub struct Look {
     pub post: PostHandle,
 }
 
+/// How close a lattice bar's centre line may come to the camera before it is hidden, metres.
+const LATTICE_CLEAR_M: f32 = 0.6;
+
+/// One drawn bar of a lattice, for clearing it from in front of the camera.
+struct LatticeBar {
+    id: InstanceId,
+    a: Vec3,
+    b: Vec3,
+    hidden: bool,
+}
+
+/// Distance from `p` to the segment `a`..`b`.
+fn segment_distance(p: Vec3, a: Vec3, b: Vec3) -> f32 {
+    let ab = b - a;
+    let len2 = ab.dot(ab);
+    let t = if len2 > 0.0 {
+        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p - (a + ab * t)).length()
+}
+
 struct Figure {
     parts: Vec<InstanceId>,
     /// A box standing in for a model that did not load.
@@ -312,6 +336,7 @@ pub struct WorldView {
     crowd: Vec<(Figure, InstanceId)>,
     characters: Option<Characters>,
     rigs: Vec<Rig>,
+    lattice: Vec<LatticeBar>,
     troy_clips: ClipMap,
     crowd_clips: CrowdClipMap,
     pub light: RoundLight,
@@ -356,6 +381,7 @@ impl WorldView {
             crowd: Vec::new(),
             characters,
             rigs: Vec::new(),
+            lattice: Vec::new(),
             troy_clips: ClipMap::shipped()?,
             crowd_clips: CrowdClipMap::shipped()?,
             light: round_light(None),
@@ -461,8 +487,8 @@ impl WorldView {
                     self.ladder(r, piece)?;
                     continue;
                 }
-                Surface::Mast if piece.name == "mast" => {
-                    self.mast(r, piece)?;
+                _ if piece.has_tag("lattice") => {
+                    self.lattice(r, piece)?;
                     continue;
                 }
                 Surface::Water => {
@@ -508,8 +534,13 @@ impl WorldView {
         Ok(())
     }
 
-    /// The mast as four corner posts with rings and diagonals on each face.
-    fn mast(&mut self, r: &mut Renderer, piece: &Piece) -> Result<(), mer_renderer::RenderError> {
+    /// A lattice box such as the mast: four corner posts with rings and diagonals on each face,
+    /// a bay at a time so the bays next to the camera can be cleared.
+    fn lattice(
+        &mut self,
+        r: &mut Renderer,
+        piece: &Piece,
+    ) -> Result<(), mer_renderer::RenderError> {
         let Shape::Box { min, max } = piece.shape else {
             return Ok(());
         };
@@ -522,33 +553,68 @@ impl WorldView {
             Vec3::new(max.x - inset, 0.0, max.z - inset),
             Vec3::new(min.x + inset, 0.0, max.z - inset),
         ];
-        let h = max.y - min.y;
-        for c in corners {
-            self.spawn(
-                r,
-                Placed {
-                    centre: Vec3::new(c.x, min.y + h * 0.5, c.z),
-                    rotation: Quat::IDENTITY,
-                    size: Vec3::new(post, h, post),
-                },
-                Mat::Crane,
-            )?;
-        }
         let step = 2.2;
+        let mut y = min.y;
+        while y < max.y - 1e-3 {
+            let top = (y + step).min(max.y);
+            for c in corners {
+                let (a, b) = (Vec3::new(c.x, y, c.z), Vec3::new(c.x, top, c.z));
+                let placed = Placed {
+                    centre: (a + b) * 0.5,
+                    rotation: Quat::IDENTITY,
+                    size: Vec3::new(post, top - y, post),
+                };
+                self.spawn_lattice_bar(r, placed, a, b)?;
+            }
+            y = top;
+        }
         let mut y = min.y;
         let mut flip = false;
         while y + step <= max.y + 0.01 {
             for k in 0..4 {
                 let (a, b) = (corners[k], corners[(k + 1) % 4]);
                 let lift = |p: Vec3, dy: f32| Vec3::new(p.x, y + dy, p.z);
-                self.spawn(r, bar(lift(a, step), lift(b, step), 0.08), Mat::Crane)?;
+                let (ring_a, ring_b) = (lift(a, step), lift(b, step));
+                self.spawn_lattice_bar(r, bar(ring_a, ring_b, 0.08), ring_a, ring_b)?;
                 let (from, to) = if flip { (a, b) } else { (b, a) };
-                self.spawn(r, bar(lift(from, 0.0), lift(to, step), 0.06), Mat::Crane)?;
+                let (diag_a, diag_b) = (lift(from, 0.0), lift(to, step));
+                self.spawn_lattice_bar(r, bar(diag_a, diag_b, 0.06), diag_a, diag_b)?;
             }
             flip = !flip;
             y += step;
         }
         Ok(())
+    }
+
+    fn spawn_lattice_bar(
+        &mut self,
+        r: &mut Renderer,
+        placed: Placed,
+        a: Vec3,
+        b: Vec3,
+    ) -> Result<(), mer_renderer::RenderError> {
+        let id = self.spawn(r, placed, Mat::Crane)?;
+        self.lattice.push(LatticeBar {
+            id,
+            a,
+            b,
+            hidden: false,
+        });
+        Ok(())
+    }
+
+    /// Hides the lattice bars within arm's reach of the camera. The camera passes through the
+    /// mast's lattice, and a post or brace that close would fill the frame.
+    pub fn clear_near_camera(&mut self, r: &mut Renderer, camera: WorldPos) {
+        let eye = Vec3::new(camera.0.x as f32, camera.0.y as f32, camera.0.z as f32);
+        for bar in &mut self.lattice {
+            let near = segment_distance(eye, bar.a, bar.b) < LATTICE_CLEAR_M;
+            if near != bar.hidden {
+                bar.hidden = near;
+                let flags = if near { FLAG_HIDDEN } else { FLAG_CAST_SHADOW };
+                let _ = r.scene_mut().set_flags(bar.id, flags);
+            }
+        }
     }
 
     /// Diagonals from the jib's top chord to its two bottom chords, and cross bars.
@@ -1209,7 +1275,10 @@ mod tests {
                 panic!("{round:?} is not on auto exposure");
             };
             assert!(min_ev100 <= light.ev100 && light.ev100 <= max_ev100);
-            assert!(max_ev100 - min_ev100 <= 3.0 + 1e-4, "{round:?} drifts too far");
+            assert!(
+                max_ev100 - min_ev100 <= 3.0 + 1e-4,
+                "{round:?} drifts too far"
+            );
             assert!(light.sky().luminance_nits > 0.0);
         }
         let night = round_light(Some(Round::NightRun));

@@ -13,8 +13,8 @@ use mer_gameplay::{
 };
 use mer_math::{Quat, Vec3, WorldPos};
 use mer_physics::{
-    BodyHandle, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, Ray, SceneQuery,
-    SimJobs, WorldTransform,
+    BodyHandle, LayerMask, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, Ray,
+    SceneQuery, SimJobs, WorldTransform,
 };
 use mer_weather::WindField;
 
@@ -24,7 +24,7 @@ use crate::progress::{Progress, ProgressSave, PROFILE_SLOT};
 use crate::round::{Phase, Round};
 use crate::scene::{
     build_physics, piece_index, pos, yaw_rad, LoadedScene, SceneError, SceneFile, Surface,
-    SKELETON_ROW,
+    LATTICE_LAYER, SKELETON_ROW,
 };
 use crate::score::{score_landing, PoolLine, ScoreCard};
 use crate::scripts::{ScriptCommand, Scripts, LANDED, ROUND_LANDED, ROUND_START};
@@ -253,7 +253,10 @@ impl Session {
             pos(cage.pos),
             yaw_rad(cage.yaw_deg),
         )?;
-        let _ = world.insert(controller, CameraRig::default());
+        let mut rig = CameraRig::default();
+        // The camera sees through the mast's lattice instead of pinning against its outline.
+        rig.params.collision_layers = LayerMask::ALL.without(LATTICE_LAYER);
+        let _ = world.insert(controller, rig);
         let mut saves = Saves::new(storage);
         saves.participants.push(Arc::new(ProgressSave));
         saves.autosave_interval_secs = 0.0;

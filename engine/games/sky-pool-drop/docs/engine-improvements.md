@@ -14,6 +14,7 @@ Recommended changes to the shared engine for this game. Add a row only when a la
 | UI text (`mer_ui`) | Text shadow, `font-family`, descendant selectors and a ring meter | `07-look.md` asks for white type with a soft shadow and no panels, and a stamina ring; the HUD uses faint panels and the meter bar until then | Needed |
 | Static mesh tangents (`mer_renderer`, `mer_materials`) | Tangents in the static vertex format, so glTF normal maps can draw | The figures and props import with normal maps that the client has to leave off | Needed |
 | Sky backdrop (`mer_env_render`, `mer_lighting`) | A sky the deferred path draws behind the scene that matches the `SkyLight` | The client drew the sky as an emissive dome far out | Done, 9038877 |
+| Camera collision layers (`mer_gameplay`) | A layer mask for the camera's sweep, so it can pass through see-through geometry | The mast is an open lattice with a solid box collider. At the top of the tier one and tier two ladders the camera popped into Troy's back and stayed pinned to the mast | Done, e1f4ea7 |
 
 ## Details
 
@@ -56,3 +57,7 @@ The static vertex format has no tangent, so normal maps cannot be sampled. The c
 ### Sky backdrop
 
 Without a drawn sky, the far background was the clear colour, so the client drew an emissive dome tinted from each round's sky light. `mer_env_render`'s sky and fog pass (9038877) now draws the analytic sky where nothing was drawn and hands lighting the sky's ambient. The client uses it and has dropped the dome.
+
+### Camera collision layers
+
+`CameraParams::collision_layers` (default every layer) limits the layers the camera's sphere sweep hits. The game puts pieces tagged `lattice` on their own layer and leaves it out of the rig's mask, so the camera passes through the mast. The client hides lattice bars within 0.6 m of the camera so a post at arm's length does not fill the frame. Tests: `mer_gameplay/tests/framework.rs` (`camera_passes_through_layers_it_does_not_collide_with`) and the game's `tests/camera.rs`.

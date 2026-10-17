@@ -123,7 +123,7 @@ Each piece has:
   - `Hoist`;
   - `Checkpoint`;
   - `Mast`: the lattice, climbable on every face;
-- `tags`, free labels such as `crane`, `deck`, `walk` or `round:2` (the client picks a piece's look from them);
+- `tags`, free labels such as `crane`, `deck`, `walk` or `round:2` (the client picks a piece's look from them). A `lattice` box is drawn as open steel, and the camera passes through it instead of pulling in against its outline;
 - `shape`, one of:
   - `Box(min, max)`;
   - `Beam(from, to, width, depth)`, with `from` and `to` on the top centre line;
