@@ -115,6 +115,9 @@ const PEERS: &[(&str, &str)] = &[
     ("mer_editor_world", "mer_editor_core"),
     // The studio's World page edits levels through the world editor.
     ("mer_editor", "mer_editor_world"),
+    // The studio's Goldens page approves golden proposals through verification's store, and
+    // gives it the task board as the approval record (verification spec, "Goldens").
+    ("mer_editor", "mer_verify"),
 ];
 
 pub fn check_layers(root: &Path) -> Result<(), String> {

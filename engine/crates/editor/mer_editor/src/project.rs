@@ -21,6 +21,7 @@ use mer_knowledge::{load_modules, ModuleSpec};
 use mer_reflect::settings::{Catalogue, Problem, Scope, SettingValue, Values};
 
 use crate::git::{self, Changes};
+use crate::goldens::Goldens;
 use crate::people::People;
 
 /// How many audit lines the activity views keep at first; [`Project::load_older_activity`]
@@ -108,6 +109,8 @@ pub struct Project {
     /// `assets` is only the first part of the project.
     pub assets_truncated: bool,
     pub changes: Changes,
+    /// Approved goldens and golden proposals, from `goldens/` and `verify/golden-proposals/`.
+    pub goldens: Goldens,
     /// The repository, once it opened. Calls that change it run on a job (`crate::collab`).
     pub vcs: Option<Arc<GitBackend>>,
     /// Hard-lock patterns, submit checks and the agent changelist limit, from the settings.
@@ -136,9 +139,11 @@ pub struct Project {
     people_stamp: Vec<Option<SystemTime>>,
     pending_assets: Option<Receiver<(Vec<Asset>, bool)>>,
     pending_changes: Option<Receiver<Changes>>,
+    pending_goldens: Option<Receiver<Goldens>>,
     last_poll: Instant,
     last_assets: Instant,
     last_changes: Instant,
+    last_goldens: Instant,
 }
 
 impl Project {
@@ -172,6 +177,7 @@ impl Project {
             assets: Vec::new(),
             assets_truncated: false,
             changes: Changes::default(),
+            goldens: Goldens::default(),
             vcs: None,
             policy: CollabPolicy::default(),
             sources: SourceStates::default(),
@@ -190,14 +196,17 @@ impl Project {
             people_stamp: Vec::new(),
             pending_assets: None,
             pending_changes: None,
+            pending_goldens: None,
             last_poll: long_ago,
             last_assets: long_ago,
             last_changes: long_ago,
+            last_goldens: long_ago,
             root,
         };
         project.reload_modules();
         project.reload_harnesses();
         project.reload_tasks_now();
+        project.refresh_goldens_now();
         project.people_stamp = project.people_files_stamp();
         project.poll(Watch {
             assets: true,
@@ -218,6 +227,12 @@ impl Project {
             if changes != self.changes {
                 self.changes = changes;
                 self.reread_sources();
+                self.generation += 1;
+            }
+        }
+        if let Some(goldens) = take(&mut self.pending_goldens) {
+            if goldens != self.goldens {
+                self.goldens = goldens;
                 self.generation += 1;
             }
         }
@@ -262,6 +277,12 @@ impl Project {
         {
             self.refresh_assets();
         }
+        // Agents propose goldens while the studio is open; the folders are small.
+        if self.pending_goldens.is_none() && self.last_goldens.elapsed() >= Duration::from_secs(2) {
+            self.last_goldens = Instant::now();
+            let root = self.root.clone();
+            self.pending_goldens = Some(spawn(move || Goldens::scan(&root)));
+        }
         let change_every = if watch.changes { 3 } else { 20 };
         if self.pending_changes.is_none()
             && self.last_changes.elapsed() >= Duration::from_secs(change_every)
@@ -275,6 +296,17 @@ impl Project {
         self.last_assets = Instant::now();
         let root = self.root.clone();
         self.pending_assets = Some(spawn(move || scan_assets(&root)));
+    }
+
+    /// Rereads the goldens now, after the studio approved or rejected some.
+    pub fn refresh_goldens_now(&mut self) {
+        self.pending_goldens = None;
+        self.last_goldens = Instant::now();
+        let goldens = Goldens::scan(&self.root);
+        if goldens != self.goldens {
+            self.goldens = goldens;
+            self.generation += 1;
+        }
     }
 
     /// Re-runs `git status` in the background. Opens the repository first when it is not open,
@@ -565,6 +597,22 @@ impl Project {
     pub fn may_approve(&self, id: u64) -> Result<(), String> {
         let task = self.task(id).ok_or_else(|| format!("task {id} is gone"))?;
         self.people.may_approve(task, &[], self.person.trim())
+    }
+
+    /// Whether the person at the studio may approve goldens proposed on task `id`, and if not,
+    /// why: a named person who may approve the task and the `goldens/` protected area. The
+    /// golden store also checks that a person marked the task done.
+    pub fn may_approve_goldens(&self, id: u64) -> Result<(), String> {
+        let task = self.task(id).ok_or_else(|| format!("task {id} is gone"))?;
+        let person = self.person.trim();
+        if !mer_agents::is_person(person) {
+            return Err(
+                "Approving a golden records who did it. Add your name in Settings, under Studio."
+                    .into(),
+            );
+        }
+        self.people
+            .may_approve(task, &[mer_verify::golden::GOLDENS_DIR.to_string()], person)
     }
 
     /// Rereads `agents/people.ron` and `agents/protected-areas.ron`.

@@ -315,7 +315,7 @@ fn actions(
         TaskState::Review => {
             let (_, rejected) = tally(task, &evidence.reviewable);
             if d.confirm_approve {
-                confirm_approve(ui, studio, d, change);
+                confirm_approve(ui, studio, d, evidence, change);
                 return;
             }
             ui.horizontal_wrapped(|ui| {
@@ -396,6 +396,23 @@ fn actions(
                         ..TaskChange::default()
                     });
                 }
+                if task.state == TaskState::Done && evidence.goldens[0] > 0 {
+                    let waiting = evidence.goldens[0];
+                    if widgets::button(
+                        ui,
+                        Tone::Primary,
+                        Some(Icon::Image),
+                        &format!(
+                            "Approve {waiting} {}",
+                            if waiting == 1 { "golden" } else { "goldens" }
+                        ),
+                    )
+                    .on_hover_text("The task is done, so its proposed goldens can be approved")
+                    .clicked()
+                    {
+                        studio.run(Command::OpenGoldens(Some(task.id)));
+                    }
+                }
                 if let Some(by) = task.approved_by() {
                     widgets::text(
                         ui,
@@ -409,8 +426,15 @@ fn actions(
     }
 }
 
-/// "Approve as <name>?", since Done is the record that the work merged.
-fn confirm_approve(ui: &mut Ui, studio: &Studio, d: &mut Detail, change: &mut Option<TaskChange>) {
+/// "Approve as <name>?", since Done is the record that the work merged, and what else it
+/// approves: the assets in its batch, and the goldens it lets a person approve.
+fn confirm_approve(
+    ui: &mut Ui,
+    studio: &Studio,
+    d: &mut Detail,
+    evidence: &Evidence,
+    change: &mut Option<TaskChange>,
+) {
     let p = studio.palette;
     egui::Frame::new()
         .fill(p.accent_soft)
@@ -429,6 +453,29 @@ fn confirm_approve(ui: &mut Ui, studio: &Studio, d: &mut Detail, change: &mut Op
                 "Done is the record that it merged, under your name."
             };
             widgets::text(ui, hint, size::SMALL, p.text2);
+            if let Some(count) = d.review.batch.count().filter(|count| *count > 0) {
+                widgets::text(
+                    ui,
+                    &format!(
+                        "It also approves the {count} generated or third-party {} in its batch.",
+                        if count == 1 { "file" } else { "files" }
+                    ),
+                    size::SMALL,
+                    p.text2,
+                );
+            }
+            if evidence.goldens[0] > 0 {
+                widgets::text(
+                    ui,
+                    &format!(
+                        "Then its {} proposed {} can be approved on Goldens.",
+                        evidence.goldens[0],
+                        if evidence.goldens[0] == 1 { "golden" } else { "goldens" }
+                    ),
+                    size::SMALL,
+                    p.text2,
+                );
+            }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if widgets::button(ui, Tone::Primary, Some(Icon::Check), "Approve").clicked() {

@@ -15,6 +15,7 @@ mod collab;
 mod dock;
 mod editing;
 mod git;
+mod goldens;
 mod icons;
 mod pages;
 mod panels;

@@ -473,6 +473,19 @@ impl TaskStore {
         }
     }
 
+    /// The person who marked the task `reference` names (`T-12`, `#12`, `12`) done, read from
+    /// its file now. `None` while it is open, when no such task is on the board, or when what
+    /// moved it to done was not a person ([`crate::is_person`]). This is the record a golden
+    /// proposal on the task waits for before a person may approve it.
+    pub fn done_by(&self, reference: &str) -> Option<String> {
+        let task = self.get(crate::task_ref(reference)?).ok()??;
+        if task.state != TaskState::Done {
+            return None;
+        }
+        let by = task.approved_by()?.trim();
+        crate::is_person(by).then(|| by.to_string())
+    }
+
     pub fn create(
         &self,
         title: &str,
@@ -819,6 +832,36 @@ mod tests {
         assert!(!moved(TaskState::InProgress).changes_requested());
         let done = moved(TaskState::Review);
         assert_eq!(done.approved_by(), None);
+        fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn done_by_names_the_person_who_marked_it_done() {
+        let store = store("done_by");
+        let task = store
+            .create("Goldens", "", TaskKind::Test, "claude-code")
+            .unwrap();
+        let reference = format!("T-{}", task.id);
+        let to = |state, author: &str| {
+            let change = TaskChange {
+                state: Some(state),
+                ..TaskChange::default()
+            };
+            store.apply(task.id, author, change).unwrap().unwrap();
+        };
+        to(TaskState::Review, "claude-code");
+        assert_eq!(store.done_by(&reference), None, "in review");
+        to(TaskState::Done, "studio");
+        assert_eq!(store.done_by(&reference), None, "the studio with no name");
+        to(TaskState::Review, "Ollie");
+        to(TaskState::Done, "Ollie");
+        assert_eq!(store.done_by(&reference).as_deref(), Some("Ollie"));
+        assert_eq!(
+            store.done_by(&format!("#{}", task.id)).as_deref(),
+            Some("Ollie")
+        );
+        assert_eq!(store.done_by("T-999"), None, "not on the board");
+        assert_eq!(store.done_by("crane"), None);
         fs::remove_dir_all(store.dir()).unwrap();
     }
 

@@ -292,6 +292,24 @@ pub struct Proposal {
     pub status: ProposalStatus,
 }
 
+impl Proposal {
+    /// True while it waits for a person.
+    pub fn is_pending(&self) -> bool {
+        self.status == ProposalStatus::Pending
+    }
+}
+
+/// A proposal as a reviewer sees it ([`FsGoldenStore::review`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProposalReview {
+    pub proposed: Artefact,
+    /// The golden approved for the proposal's key now, when there is one.
+    pub golden: Option<(GoldenEntry, Artefact)>,
+    /// The proposed artefact against that golden, with the heatmap for images. `None` when the
+    /// key has no golden yet.
+    pub comparison: Option<Comparison>,
+}
+
 /// How to compare an artefact with its golden.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -552,6 +570,58 @@ impl FsGoldenStore {
             .proposal_dir(&proposal.id)?
             .join(format!("actual.{}", proposal.format.extension()));
         Artefact::read(&path, proposal.format)
+    }
+
+    /// Every approved golden, sorted by key. Index files that do not read are skipped.
+    pub fn entries(&self) -> Result<Vec<GoldenEntry>, VerifyError> {
+        let index = self.goldens.join("index");
+        let tests = match fs::read_dir(&index) {
+            Ok(tests) => tests,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(VerifyError::io(&index, err)),
+        };
+        let mut out = Vec::new();
+        for test in tests.flatten().filter(|entry| entry.path().is_dir()) {
+            for file in fs::read_dir(test.path()).into_iter().flatten().flatten() {
+                let path = file.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                let entry = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<GoldenEntry>(&text).ok());
+                if let Some(entry) = entry.filter(|entry| self.entry_path(&entry.key) == path) {
+                    out.push(entry);
+                }
+            }
+        }
+        out.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(out)
+    }
+
+    /// What a person looks at before approving `proposal`: the proposed artefact, the golden
+    /// approved for its key now (which may have changed since it was proposed), and the two
+    /// compared with the project's thresholds, with the FLIP heatmap for images.
+    pub fn review(&self, proposal: &Proposal) -> Result<ProposalReview, VerifyError> {
+        let proposed = self.proposed(proposal)?;
+        let golden = self.load(&proposal.key)?;
+        let comparison = golden.as_ref().map(|(entry, artefact)| {
+            let comparator = match &proposed {
+                Artefact::Image(_) => Comparator::image(&self.settings, Vec::new()),
+                Artefact::Bytes(_) => Comparator::Exact,
+            };
+            compare_artefacts(
+                &proposal.key,
+                Some((&entry.hash, artefact)),
+                &proposed,
+                &comparator,
+            )
+        });
+        Ok(ProposalReview {
+            proposed,
+            golden,
+            comparison,
+        })
     }
 
     /// Every proposal, oldest first. Unreadable folders are skipped.
@@ -928,7 +998,14 @@ mod tests {
 
         let second = store.propose(&key(), &changed, &agent, "T-2").unwrap();
         let proposal = store.proposal(&second).unwrap().unwrap();
+        assert!(proposal.is_pending());
         assert_eq!(proposal.replaces.as_deref(), Some(entry.hash.as_str()));
+        let review = store.review(&proposal).unwrap();
+        assert_eq!(review.proposed, changed);
+        assert_eq!(review.golden.as_ref().unwrap().0.hash, entry.hash);
+        let against = review.comparison.unwrap();
+        assert!(!against.passed && against.heatmap.is_some());
+        assert_eq!(store.entries().unwrap(), std::slice::from_ref(&entry));
         assert!(!proposal.comparison.unwrap().passed);
         let dir = store.proposal_dir(&second).unwrap();
         assert!(dir.join("heatmap.png").exists() && dir.join("golden.png").exists());
@@ -952,6 +1029,15 @@ mod tests {
         let comparison = store.compare(&key(), &image, &cmp).unwrap();
         assert!(!comparison.passed && comparison.golden.is_none());
         assert!(comparison.detail.contains("no approved golden"));
+        assert!(store.entries().unwrap().is_empty());
+        let id = store
+            .propose(&key(), &image, &Principal::Agent("a".into()), "T-1")
+            .unwrap();
+        let review = store
+            .review(&store.proposal(&id).unwrap().unwrap())
+            .unwrap();
+        assert!(review.golden.is_none() && review.comparison.is_none());
+        assert_eq!(review.proposed, image);
 
         let bytes = Artefact::Bytes(b"state 42".to_vec());
         let golden = Artefact::Bytes(b"state 42".to_vec());

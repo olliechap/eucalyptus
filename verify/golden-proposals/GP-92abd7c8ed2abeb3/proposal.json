@@ -1,0 +1,23 @@
+{
+  "id": "GP-92abd7c8ed2abeb3",
+  "key": {
+    "test": "sky_pool_drop.tier2",
+    "variant": "r2-g-beam",
+    "platform": "linux",
+    "gpu_class": "llvmpipe-llvm-20.1.2-256-bits",
+    "build_config": "debug-640x360"
+  },
+  "format": "png",
+  "hash": "7ecc987089d8be9b621d0cdc791efef947bded55c62277e09d09286edabba113",
+  "task": "T-201",
+  "proposed_by": {
+    "kind": "agent",
+    "name": "claude-code"
+  },
+  "proposed_ms": 1792230124044,
+  "replaces": null,
+  "comparison": null,
+  "status": {
+    "state": "pending"
+  }
+}

@@ -82,16 +82,22 @@ pub fn content_folders(project: &Path, game: &str) -> Vec<String> {
         .collect()
 }
 
+/// The task number a reference names: `T-12`, `task-12`, `#12` or `12`. Generated assets and
+/// golden proposals name the task that reviews them this way.
+pub fn task_ref(reference: &str) -> Option<u64> {
+    let reference = reference.trim();
+    let digits = reference
+        .strip_prefix("T-")
+        .or_else(|| reference.strip_prefix("t-"))
+        .or_else(|| reference.strip_prefix("task-"))
+        .or_else(|| reference.strip_prefix('#'))
+        .unwrap_or(reference);
+    digits.parse::<u64>().ok()
+}
+
 /// True when a generated entry's task names task `id`.
 fn names_task(task: &str, id: u64) -> bool {
-    let task = task.trim();
-    let digits = task
-        .strip_prefix("T-")
-        .or_else(|| task.strip_prefix("t-"))
-        .or_else(|| task.strip_prefix("task-"))
-        .or_else(|| task.strip_prefix('#'))
-        .unwrap_or(task);
-    digits.parse::<u64>() == Ok(id)
+    task_ref(task) == Some(id)
 }
 
 /// `*` matches within one folder, `**` across folders. A pattern with no wildcard matches the
@@ -241,6 +247,8 @@ mod tests {
         assert!(names_task("12", 12));
         assert!(!names_task("T-120", 12));
         assert!(!names_task("crane", 12));
+        assert_eq!(task_ref(" T-201 "), Some(201));
+        assert_eq!(task_ref("T-"), None);
         let path = "engine/games/sky-pool-drop/content/meshes/troy/troy.glb";
         assert!(glob("engine/games/sky-pool-drop/content/meshes/**", path));
         assert!(glob("engine/games/sky-pool-drop/content/meshes/troy", path));
