@@ -331,6 +331,9 @@ pub struct Camera {
     pub jump_height_m: f32,
     pub jump_pitch_deg: f32,
     pub jump_fov_deg: f32,
+    /// At a jump spot inside a lattice (the jib's truss, right above the pool): how far to the
+    /// side of the lattice's centre line the camera keeps, so it looks past the truss.
+    pub jump_side_m: f32,
     /// Troy fades out as the camera comes within `fade_near_m` of him and is gone at
     /// `fade_gone_m`, should a wall ever push it that close.
     pub fade_near_m: f32,
@@ -356,6 +359,7 @@ impl Default for Camera {
             jump_height_m: 4.0,
             jump_pitch_deg: 55.0,
             jump_fov_deg: 78.0,
+            jump_side_m: 2.5,
             fade_near_m: 1.0,
             fade_gone_m: 0.5,
         }

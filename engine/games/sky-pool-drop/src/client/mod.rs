@@ -573,7 +573,8 @@ impl Game {
         dt: f32,
         capture: Option<&Path>,
     ) -> Result<bool, String> {
-        self.view.set_round(&self.look, &self.session);
+        let lit = self.screen.lit_round(self.session.round);
+        self.view.set_round(&self.look, lit, &self.session);
         self.view.sync(&mut self.renderer, &self.session);
         let size = self.window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));

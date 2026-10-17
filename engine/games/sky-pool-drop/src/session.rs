@@ -378,10 +378,40 @@ impl Session {
         (dx * dx + dz * dz).sqrt() <= spec.jump_zone_m && dy.abs() <= 2.0
     }
 
-    /// How far the jump framing lifts the camera's pivot this tick, looking along `yaw`: enough
-    /// that the camera sits the tuned height above Troy even where a wall right behind him
-    /// stops its boom, and never into anything overhead.
-    fn jump_rise(&self, yaw: f32) -> f32 {
+    /// How far the jump framing shifts the camera's pivot sideways this tick, looking along
+    /// `yaw`: at a jump spot inside a lattice (the jib, right above the pool) the camera keeps
+    /// to one side of the lattice's line, so it sees the pool and the slab past the truss.
+    fn jump_side(&self, yaw: f32) -> Vec3 {
+        let Some(top) = self
+            .round
+            .and_then(|r| r.spec().jump_lattice)
+            .and_then(|name| self.scene.piece(name).ok())
+            .and_then(|p| p.beam_top())
+        else {
+            return Vec3::ZERO;
+        };
+        let c = &self.tuning.camera;
+        let rotation = quat_mul(
+            Quat::from_axis_angle(UP, yaw),
+            Quat::from_axis_angle(Vec3::X, -c.jump_pitch_deg.to_radians()),
+        );
+        let (back, right) = (rotation.rotate(Vec3::Z), rotation.rotate(Vec3::X));
+        let boom = right * c.shoulder_m + back * c.jump_distance_m;
+        let f = |p: WorldPos| Vec3::new(p.0.x as f32, p.0.y as f32, p.0.z as f32);
+        let from = f(top.from);
+        camera::jump_side(
+            f(self.feet()),
+            Vec3::new(boom.x, 0.0, boom.z),
+            from,
+            f(top.to) - from,
+            c.jump_side_m,
+        )
+    }
+
+    /// How far the jump framing lifts the camera's pivot this tick, looking along `yaw` with the
+    /// pivot shifted by `side`: enough that the camera sits the tuned height above Troy even
+    /// where a wall right behind him stops its boom, and never into anything overhead.
+    fn jump_rise(&self, yaw: f32, side: Vec3) -> f32 {
         let (Some(query), Some(rig)) = (self.query(), self.world.get::<CameraRig>(self.controller))
         else {
             return 0.0;
@@ -408,7 +438,7 @@ impl Session {
         });
         let pivot = self
             .feet()
-            .offset(step + UP * CameraParams::default().pivot_height);
+            .offset(step + side + UP * CameraParams::default().pivot_height);
         let shoulder = pivot.offset(right * reach(pivot, right, c.shoulder_m));
         let boom = reach(shoulder, back, c.jump_distance_m);
         let headroom = reach(pivot, UP, c.jump_height_m + JUMP_HEADROOM_M);
@@ -863,16 +893,17 @@ impl Session {
             Phase::Walking | Phase::Climbing if self.beam.is_some() => Framing::Beam,
             _ => Framing::Follow,
         };
-        let rise = if framing == Framing::Jump {
-            self.jump_rise(input.look_yaw)
+        let (rise, side) = if framing == Framing::Jump {
+            let side = self.jump_side(input.look_yaw);
+            (self.jump_rise(input.look_yaw, side), side)
         } else {
-            0.0
+            (0.0, Vec3::ZERO)
         };
         let drift = self.fall.map_or(Vec3::ZERO, |f| f.velocity);
         if let Some(mut rig) = self.world.get::<CameraRig>(self.controller).cloned() {
             if let Some(pitch) =
                 self.camera
-                    .apply(&mut rig, framing, wind, drift, rise, dt, &self.tuning)
+                    .apply(&mut rig, framing, wind, drift, rise, side, dt, &self.tuning)
             {
                 intent.look_pitch = pitch;
             }

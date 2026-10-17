@@ -1,9 +1,10 @@
 //! The camera keeps Troy framed where the crane crowds it.
 
 use mer_gameplay::MemorySaveStorage;
-use mer_math::DVec3;
+use mer_math::{DVec3, Vec3};
 use sky_pool_drop::bot::Bot;
 use sky_pool_drop::camera::Framing;
+use sky_pool_drop::lattice::{self, Bar};
 use sky_pool_drop::round::{Phase, Round};
 use sky_pool_drop::session::{Session, SessionDesc, Start};
 
@@ -138,5 +139,99 @@ fn the_jump_spot_frames_troy_and_the_pool_in_every_round() {
             "{round:?}: the camera came within {closest:.2} m"
         );
         println!("{round:?}: {checked} ticks at the jump spot, closest {closest:.2} m");
+    }
+}
+
+/// The jib's chords as bars: Troy walks the top one, so the client never hides them.
+fn jib_chords(s: &Session) -> Vec<Bar> {
+    use sky_pool_drop::scene::Shape;
+    s.scene
+        .pieces
+        .iter()
+        .filter(|p| p.has_tag("jib"))
+        .filter_map(|p| match p.shape {
+            Shape::Beam {
+                from,
+                to,
+                width,
+                depth,
+            } => {
+                let down = Vec3::new(0.0, -0.5 * depth, 0.0);
+                Some(Bar {
+                    a: f32s(DVec3::new(from[0], from[1], from[2])) + down,
+                    b: f32s(DVec3::new(to[0], to[1], to[2])) + down,
+                    thick: width.max(depth),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn f32s(p: DVec3) -> Vec3 {
+    Vec3::new(p.x as f32, p.y as f32, p.z as f32)
+}
+
+/// At every round's jump spot no lattice bar the client leaves drawn, nor the jib's chords,
+/// stands across the camera's sight of Troy's chest or of the pool's centre. Tier three and the
+/// night run jump from inside the jib's truss, right above the pool.
+#[test]
+fn no_lattice_covers_the_jump_spots_sight_of_troy_or_the_pool() {
+    let mut s = Session::new(
+        SessionDesc::shipped(0, 7).unwrap(),
+        MemorySaveStorage::default(),
+    )
+    .unwrap();
+    let pool = s.scene.marker("pool.centre").unwrap().pos;
+    let pool = Vec3::new(pool[0] as f32, pool[1] as f32, pool[2] as f32);
+    let bars = lattice::scene_bars(&s.scene);
+    let chords = jib_chords(&s);
+    assert!(chords.len() >= 3, "the jib's chords are missing");
+    for round in Round::ALL {
+        s.start_round(round, Start::Hoist).unwrap();
+        let mut bot = Bot::new(round, Start::Hoist);
+        let (mut settled, mut checked) = (0, 0);
+        let mut jumped = false;
+        for _ in 0..60 * 120 {
+            let input = bot.act(&s);
+            s.step(input);
+            jumped |= s.phase == Phase::Falling;
+            if !jumped && s.camera.framing == Framing::Jump {
+                settled += 1;
+                if settled > 40 {
+                    let eye = f32s(s.camera_view().unwrap().position.0);
+                    let feet = f32s(s.feet().0);
+                    let chest = feet + Vec3::new(0.0, 1.0, 0.0);
+                    let sights = lattice::sight_ends(eye, feet);
+                    let drawn = bars
+                        .iter()
+                        .filter(|b| !lattice::cleared(b, eye, Some(&sights)))
+                        .chain(&chords);
+                    for bar in drawn {
+                        for (what, at) in [("Troy's chest", chest), ("the pool", pool)] {
+                            let gap = lattice::segment_gap(eye, at, bar.a, bar.b);
+                            assert!(
+                                gap > bar.reach(),
+                                "{round:?}: the bar from {:?} to {:?} covers the camera's \
+                                 sight of {what} (camera at {eye:?})",
+                                bar.a,
+                                bar.b
+                            );
+                        }
+                    }
+                    checked += 1;
+                }
+            } else {
+                settled = 0;
+            }
+            if s.phase == Phase::Over {
+                break;
+            }
+        }
+        assert_eq!(s.phase, Phase::Over, "{round:?} did not finish");
+        assert!(
+            checked > 10,
+            "{round:?}: the jump framing settled for {checked} ticks"
+        );
     }
 }

@@ -23,6 +23,9 @@ pub struct RoundSpec {
     /// How near the jump marker, across, Troy is at the jump spot, where the camera opens to
     /// frame the pool and the slab.
     pub jump_zone_m: f64,
+    /// The beam whose lattice the jump spot sits in, if any. The pool lies right under the
+    /// jib, so there the jump camera keeps to one side of the beam's line to see past its truss.
+    pub jump_lattice: Option<&'static str>,
     /// Height of the round's walk, where its wind is quoted.
     pub walk_height: f64,
     /// How far the trolley sits from where the scene puts it, along +x.
@@ -72,6 +75,7 @@ impl Round {
                 checkpoint: 1,
                 jump_marker: "jump.tier1",
                 jump_zone_m: 5.5,
+                jump_lattice: None,
                 walk_height: 140.8,
                 trolley_offset_x: 0.0,
                 camera_beat: false,
@@ -82,6 +86,7 @@ impl Round {
                 jump_marker: "jump.tier2",
                 // The core's roof is the run-up: the camera opens as Troy steps onto it.
                 jump_zone_m: 5.0,
+                jump_lattice: None,
                 walk_height: 156.8,
                 trolley_offset_x: 0.0,
                 camera_beat: false,
@@ -91,6 +96,7 @@ impl Round {
                 checkpoint: 3,
                 jump_marker: "jump.tier3",
                 jump_zone_m: 4.0,
+                jump_lattice: Some("jib.top_chord"),
                 walk_height: 171.0,
                 trolley_offset_x: 0.0,
                 camera_beat: true,
@@ -100,6 +106,7 @@ impl Round {
                 checkpoint: 3,
                 jump_marker: "jump.night",
                 jump_zone_m: 4.0,
+                jump_lattice: Some("jib.top_chord"),
                 walk_height: 171.0,
                 trolley_offset_x: 4.0,
                 camera_beat: false,

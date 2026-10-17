@@ -24,6 +24,7 @@ use super::anim::{Animator, Rig};
 use super::figure::{load_figure, srgb, FigurePart, Pose, Tint};
 use crate::clips::{loops, state_for, ClipMap, CrowdClipMap};
 use crate::crowd::Mood;
+use crate::lattice::{self, segment_gap, Bar};
 use crate::round::{Phase, Round};
 use crate::scene::{Piece, Shape, Surface};
 use crate::session::Session;
@@ -338,56 +339,11 @@ pub struct Look {
     pub post: PostHandle,
 }
 
-/// How close a lattice bar's centre line may come to the camera before it is hidden, metres.
-const LATTICE_CLEAR_M: f32 = 0.6;
-/// How close a lattice bar's centre line may come to the camera's sight of Troy, metres.
-const SIGHT_CLEAR_M: f32 = 0.3;
-/// The sight lines stop this far short of Troy, so the bars he stands beside stay.
-const SIGHT_STOP_M: f32 = 0.5;
-/// Heights on Troy the camera keeps a clear sight of: head and hips.
-const SIGHT_HEIGHTS_M: [f32; 2] = [1.6, 0.8];
-
 /// One drawn bar of a lattice, for clearing it from in front of the camera.
 struct LatticeBar {
     id: InstanceId,
-    a: Vec3,
-    b: Vec3,
+    bar: Bar,
     hidden: bool,
-}
-
-/// The closest distance between the segments `p1`..`q1` and `p2`..`q2` (Ericson, *Real-Time
-/// Collision Detection*, 5.1.9).
-fn segment_gap(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> f32 {
-    let (d1, d2, r) = (q1 - p1, q2 - p2, p1 - p2);
-    let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
-    let eps = 1e-8;
-    let (s, t) = if a <= eps && e <= eps {
-        (0.0, 0.0)
-    } else if a <= eps {
-        (0.0, (f / e).clamp(0.0, 1.0))
-    } else {
-        let c = d1.dot(r);
-        if e <= eps {
-            ((-c / a).clamp(0.0, 1.0), 0.0)
-        } else {
-            let b = d1.dot(d2);
-            let denom = a * e - b * b;
-            let s = if denom > eps {
-                ((b * f - c * e) / denom).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let t = (b * s + f) / e;
-            if t < 0.0 {
-                ((-c / a).clamp(0.0, 1.0), 0.0)
-            } else if t > 1.0 {
-                (((b - c) / a).clamp(0.0, 1.0), 1.0)
-            } else {
-                (s, t)
-            }
-        }
-    };
-    ((p1 + d1 * s) - (p2 + d2 * t)).length()
 }
 
 struct Figure {
@@ -604,7 +560,7 @@ impl WorldView {
                     continue;
                 }
                 _ if piece.has_tag("lattice") => {
-                    self.lattice(r, piece)?;
+                    self.spawn_lattice(r, lattice::box_lattice(piece))?;
                     continue;
                 }
                 Surface::Water => {
@@ -644,146 +600,52 @@ impl WorldView {
                 self.movers.push((i, id, size));
             }
             if piece.name == "jib.top_chord" {
-                self.jib_lattice(r, piece)?;
+                self.spawn_lattice(r, lattice::jib_truss(piece))?;
             }
         }
         Ok(())
     }
 
-    /// A lattice box such as the mast: four corner posts with rings and diagonals on each face,
-    /// a bay at a time so the bays next to the camera can be cleared.
-    fn lattice(
+    /// Draws `bars` as lattice the camera can clear from in front of it.
+    fn spawn_lattice(
         &mut self,
         r: &mut Renderer,
-        piece: &Piece,
+        bars: Vec<Bar>,
     ) -> Result<(), mer_renderer::RenderError> {
-        let Shape::Box { min, max } = piece.shape else {
-            return Ok(());
-        };
-        let (min, max) = (v3(min), v3(max));
-        let post = 0.16;
-        let inset = post * 0.5;
-        let corners = [
-            Vec3::new(min.x + inset, 0.0, min.z + inset),
-            Vec3::new(max.x - inset, 0.0, min.z + inset),
-            Vec3::new(max.x - inset, 0.0, max.z - inset),
-            Vec3::new(min.x + inset, 0.0, max.z - inset),
-        ];
-        let step = 2.2;
-        let mut y = min.y;
-        while y < max.y - 1e-3 {
-            let top = (y + step).min(max.y);
-            for c in corners {
-                let (a, b) = (Vec3::new(c.x, y, c.z), Vec3::new(c.x, top, c.z));
-                let placed = Placed {
-                    centre: (a + b) * 0.5,
+        for bar in bars {
+            let placed = if bar.upright() {
+                Placed {
+                    centre: (bar.a + bar.b) * 0.5,
                     rotation: Quat::IDENTITY,
-                    size: Vec3::new(post, top - y, post),
-                };
-                self.spawn_lattice_bar(r, placed, a, b)?;
-            }
-            y = top;
+                    size: Vec3::new(bar.thick, (bar.b.y - bar.a.y).abs(), bar.thick),
+                }
+            } else {
+                self::bar(bar.a, bar.b, bar.thick)
+            };
+            let id = self.spawn(r, placed, Mat::Crane)?;
+            self.lattice.push(LatticeBar {
+                id,
+                bar,
+                hidden: false,
+            });
         }
-        let mut y = min.y;
-        let mut flip = false;
-        while y + step <= max.y + 0.01 {
-            for k in 0..4 {
-                let (a, b) = (corners[k], corners[(k + 1) % 4]);
-                let lift = |p: Vec3, dy: f32| Vec3::new(p.x, y + dy, p.z);
-                let (ring_a, ring_b) = (lift(a, step), lift(b, step));
-                self.spawn_lattice_bar(r, bar(ring_a, ring_b, 0.08), ring_a, ring_b)?;
-                let (from, to) = if flip { (a, b) } else { (b, a) };
-                let (diag_a, diag_b) = (lift(from, 0.0), lift(to, step));
-                self.spawn_lattice_bar(r, bar(diag_a, diag_b, 0.06), diag_a, diag_b)?;
-            }
-            flip = !flip;
-            y += step;
-        }
-        Ok(())
-    }
-
-    fn spawn_lattice_bar(
-        &mut self,
-        r: &mut Renderer,
-        placed: Placed,
-        a: Vec3,
-        b: Vec3,
-    ) -> Result<(), mer_renderer::RenderError> {
-        let id = self.spawn(r, placed, Mat::Crane)?;
-        self.lattice.push(LatticeBar {
-            id,
-            a,
-            b,
-            hidden: false,
-        });
         Ok(())
     }
 
     /// Hides the lattice bars within arm's reach of the camera and those across its sight of
-    /// Troy at `target` (his feet). The camera passes through the mast's lattice, and a post at
-    /// arm's length would fill the frame or stand in front of him.
+    /// Troy at `target` (his feet); see [`lattice::cleared`].
     pub fn clear_lattice(&mut self, r: &mut Renderer, camera: WorldPos, target: Option<WorldPos>) {
         let v = |p: WorldPos| Vec3::new(p.0.x as f32, p.0.y as f32, p.0.z as f32);
         let eye = v(camera);
-        let sights = target.map(|feet| {
-            SIGHT_HEIGHTS_M.map(|h| {
-                let d = v(feet) + Vec3::UP * h - eye;
-                let len = d.length();
-                let keep = ((len - SIGHT_STOP_M) / len.max(1e-6)).max(0.0);
-                eye + d * keep
-            })
-        });
+        let sights = target.map(|feet| lattice::sight_ends(eye, v(feet)));
         for bar in &mut self.lattice {
-            let near = segment_gap(eye, eye, bar.a, bar.b) < LATTICE_CLEAR_M
-                || sights.is_some_and(|ends| {
-                    ends.iter()
-                        .any(|end| segment_gap(eye, *end, bar.a, bar.b) < SIGHT_CLEAR_M)
-                });
+            let near = lattice::cleared(&bar.bar, eye, sights.as_ref());
             if near != bar.hidden {
                 bar.hidden = near;
                 let flags = if near { FLAG_HIDDEN } else { FLAG_CAST_SHADOW };
                 let _ = r.scene_mut().set_flags(bar.id, flags);
             }
         }
-    }
-
-    /// Diagonals from the jib's top chord to its two bottom chords, and cross bars.
-    fn jib_lattice(
-        &mut self,
-        r: &mut Renderer,
-        piece: &Piece,
-    ) -> Result<(), mer_renderer::RenderError> {
-        let Some(top) = piece.beam_top() else {
-            return Ok(());
-        };
-        let (from, to) = (top.from.0, top.to.0);
-        let y_top = from.y as f32 - 0.4;
-        let y_bottom = 169.2 + 0.15;
-        let mut x = from.x as f32 + 1.0;
-        let end = (to.x as f32 - 2.0).min(60.0);
-        let mut flip = false;
-        while x + 2.0 <= end {
-            for z in [-1.0f32, 1.0] {
-                let (a, b) = if flip {
-                    (Vec3::new(x, y_top, 0.0), Vec3::new(x + 2.0, y_bottom, z))
-                } else {
-                    (Vec3::new(x, y_bottom, z), Vec3::new(x + 2.0, y_top, 0.0))
-                };
-                self.spawn(r, bar(a, b, 0.07), Mat::Crane)?;
-            }
-            self.spawn(
-                r,
-                bar(
-                    Vec3::new(x, y_bottom, -1.0),
-                    Vec3::new(x, y_bottom, 1.0),
-                    0.07,
-                ),
-                Mat::Crane,
-            )?;
-            flip = !flip;
-            x += 2.0;
-        }
-        Ok(())
     }
 
     /// A ladder volume as two rails and rungs every 0.3 m on its face.
@@ -1022,8 +884,7 @@ impl WorldView {
     }
 
     /// Sets the sun, sky, fog, exposure and night lights for `round`, once per change.
-    pub fn set_round(&mut self, look: &Look, s: &Session) {
-        let round = s.round;
+    pub fn set_round(&mut self, look: &Look, round: Option<Round>, s: &Session) {
         if self.shown_round == Some(round) {
             return;
         }
@@ -1391,49 +1252,6 @@ fn piece_box(piece: &Piece) -> (Vec3, Quat, Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn segment_gaps() {
-        let v = Vec3::new;
-        let o = Vec3::ZERO;
-        // A point and a segment.
-        assert!(
-            (segment_gap(
-                v(0.0, 1.0, 0.0),
-                v(0.0, 1.0, 0.0),
-                v(-1.0, 0.0, 0.0),
-                v(1.0, 0.0, 0.0)
-            ) - 1.0)
-                .abs()
-                < 1e-6
-        );
-        // Past the segment's end.
-        assert!(
-            (segment_gap(v(3.0, 0.0, 0.0), v(3.0, 0.0, 0.0), o, v(1.0, 0.0, 0.0)) - 2.0).abs()
-                < 1e-6
-        );
-        // Crossing segments 0.5 apart.
-        assert!(
-            (segment_gap(
-                v(-1.0, 0.0, 0.0),
-                v(1.0, 0.0, 0.0),
-                v(0.0, -1.0, 0.5),
-                v(0.0, 1.0, 0.5)
-            ) - 0.5)
-                .abs()
-                < 1e-6
-        );
-        // Parallel segments.
-        assert!(
-            (segment_gap(o, v(1.0, 0.0, 0.0), v(0.5, 0.3, 0.0), v(2.0, 0.3, 0.0)) - 0.3).abs()
-                < 1e-6
-        );
-        // Skew, closest at an end.
-        assert!(
-            (segment_gap(o, v(1.0, 0.0, 0.0), v(2.0, -1.0, 0.0), v(2.0, 1.0, 0.0)) - 1.0).abs()
-                < 1e-6
-        );
-    }
 
     #[test]
     fn auto_exposure_stays_near_each_rounds_key() {
