@@ -3,10 +3,12 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use egui::{pos2, vec2, Align, Layout, Rect, Sense, Ui, Vec2};
-use mer_agents::{CheckOutcome, FileDecision, Task, TaskChange};
+use mer_agents::{CheckOutcome, FileDecision, Task, TaskChange, TaskState};
 use mer_asset_pipeline::AssetKind;
+use mer_verify::ProposalStatus;
 
 use super::model::Standing;
 use crate::git::Status;
@@ -49,6 +51,8 @@ pub struct Evidence {
     /// Images and sounds a person can accept or reject one by one.
     pub reviewable: Vec<Asset>,
     pub standing: Standing,
+    /// The task's golden proposals: waiting, approved and rejected.
+    pub goldens: [usize; 3],
 }
 
 impl Evidence {
@@ -120,6 +124,10 @@ impl Evidence {
         let mut reviewable: Vec<Asset> = Vec::new();
         let mut add = |path: &str| {
             let kind = AssetKind::of(Path::new(path));
+            // Goldens and their proposals are reviewed on the Goldens page, beside each other.
+            if path.starts_with("goldens/") || path.starts_with("verify/golden-proposals/") {
+                return;
+            }
             if !matches!(kind, Some(AssetKind::Image | AssetKind::Audio))
                 || reviewable.iter().any(|asset| asset.path == path)
             {
@@ -156,6 +164,14 @@ impl Evidence {
                 }
             }
         }
+        let mut goldens = [0; 3];
+        for proposal in project.goldens.of_task(task.id) {
+            goldens[match proposal.status {
+                ProposalStatus::Pending => 0,
+                ProposalStatus::Approved { .. } => 1,
+                ProposalStatus::Rejected { .. } => 2,
+            }] += 1;
+        }
         Self {
             key: (
                 task.id,
@@ -166,12 +182,14 @@ impl Evidence {
             files,
             reviewable,
             standing,
+            goldens,
         }
     }
 
     /// True when there is anything to show beyond who may approve.
     pub fn has_any(&self, task: &Task) -> bool {
-        !self.files.is_empty()
+        self.goldens != [0; 3]
+            || !self.files.is_empty()
             || !task.checks.is_empty()
             || !task.meta.attachments.is_empty()
             || !task.runs.is_empty()
@@ -188,6 +206,56 @@ pub struct Review {
     pub focus_note: bool,
     pub show_all: bool,
     pub show_files: bool,
+    pub batch: Batch,
+}
+
+/// The generated and third-party files approving a task in review approves with it, read in
+/// the background since it hashes each file.
+#[derive(Default)]
+pub struct Batch {
+    /// The task id and change time it was read for.
+    for_task: Option<(u64, u64)>,
+    pending: Option<Receiver<Result<Vec<String>, String>>>,
+    /// Project-relative paths, or why they did not read.
+    pub found: Option<Result<Vec<String>, String>>,
+}
+
+impl Batch {
+    /// Reads the batch again when the task changed, and takes in a finished read.
+    pub fn poll(&mut self, ctx: &egui::Context, root: &Path, task: &Task) {
+        let key = (task.id, task.updated_ms);
+        if self.for_task != Some(key) {
+            self.for_task = Some(key);
+            self.found = None;
+            let (root, task) = (root.to_path_buf(), task.clone());
+            let (send, receive) = channel();
+            std::thread::spawn(move || {
+                let _ = send.send(mer_agents::task_assets(&root, &task));
+            });
+            self.pending = Some(receive);
+        }
+        let Some(receiver) = &self.pending else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(found) => {
+                self.found = Some(found);
+                self.pending = None;
+            }
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Err(TryRecvError::Disconnected) => self.pending = None,
+        }
+    }
+
+    /// How many files approving the task approves, once read.
+    pub fn count(&self) -> Option<usize> {
+        match &self.found {
+            Some(Ok(paths)) => Some(paths.len()),
+            _ => None,
+        }
+    }
 }
 
 /// How many of the reviewable files are accepted and rejected.
@@ -301,6 +369,82 @@ pub fn show(
             attachment_row(ui, studio, path, &mut commands);
         }
         ui.add_space(8.0);
+    }
+
+    let [waiting, approved, rejected] = evidence.goldens;
+    if waiting + approved + rejected > 0 {
+        let mut parts = Vec::new();
+        for (count, word) in [
+            (waiting, "waiting"),
+            (approved, "approved"),
+            (rejected, "rejected"),
+        ] {
+            if count > 0 {
+                parts.push(format!("{count} {word}"));
+            }
+        }
+        sub(ui, &p, &format!("Goldens · {}", parts.join(", ")));
+        let hint = match task.state {
+            _ if waiting == 0 => "Its proposed goldens are closed.",
+            TaskState::Done => "Marked done: its goldens can be approved now.",
+            _ => "A proposed golden is approved after the task is done, on the Goldens page.",
+        };
+        widgets::text(ui, hint, size::SMALL, p.text3);
+        ui.add_space(2.0);
+        let label = if waiting > 0 && task.state == TaskState::Done {
+            format!("Approve {waiting} goldens")
+        } else {
+            "Review goldens".to_string()
+        };
+        if widgets::button(ui, Tone::Secondary, Some(Icon::Image), &label)
+            .on_hover_text("Each proposed image beside its approved golden and the difference")
+            .clicked()
+        {
+            commands.push(Command::OpenGoldens(Some(task.id)));
+        }
+        ui.add_space(8.0);
+    }
+
+    if task.state == TaskState::Review {
+        review.batch.poll(ui.ctx(), &studio.project.root, task);
+        match &review.batch.found {
+            Some(Ok(paths)) if !paths.is_empty() => {
+                sub(
+                    ui,
+                    &p,
+                    &format!("Assets · {} approved with the task", paths.len()),
+                );
+                widgets::text(
+                    ui,
+                    "Generated and third-party files in its batch. A release cook refuses them until a person approves.",
+                    size::SMALL,
+                    p.text3,
+                );
+                for path in paths.iter().take(4) {
+                    widgets::text(ui, path, size::SMALL, p.text2).on_hover_text(path);
+                }
+                if paths.len() > 4 {
+                    widgets::text(
+                        ui,
+                        &format!("and {} more", paths.len() - 4),
+                        size::SMALL,
+                        p.text3,
+                    );
+                }
+                ui.add_space(8.0);
+            }
+            Some(Err(error)) => {
+                sub(ui, &p, "Assets");
+                widgets::text(
+                    ui,
+                    &format!("Its batch did not read: {error}"),
+                    size::SMALL,
+                    p.danger,
+                );
+                ui.add_space(8.0);
+            }
+            _ => {}
+        }
     }
 
     if !task.runs.is_empty() {

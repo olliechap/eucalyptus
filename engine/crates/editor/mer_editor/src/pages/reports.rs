@@ -3,7 +3,8 @@
 //!
 //! Everything here is read from files: task checks, the settings and people files, and what
 //! sits under each `verify/` folder (gate definitions in `gates/`, nightly reports named by
-//! date, scenario results, goldens) plus `.mrec` replays and `.mnetcap` captures. Nothing is
+//! date, scenario results) plus `.mrec` replays and `.mnetcap` captures. Goldens and their
+//! proposals have their own page (`pages::goldens`); this one counts them. Nothing is
 //! measured here, and `mer_verify` does not write these reports yet, so a project shows only
 //! what its own tools have written.
 
@@ -213,21 +214,12 @@ pub struct Recording {
     pub capture: bool,
 }
 
-/// Golden files in one folder.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Goldens {
-    pub dir: String,
-    pub approved: usize,
-    pub proposed: usize,
-}
-
 /// What the background scan found.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scan {
     pub gates: Vec<Gate>,
     pub series: Vec<Series>,
     pub recordings: Vec<Recording>,
-    pub goldens: Vec<Goldens>,
     /// Files under `verify/` that would not read, with why.
     pub unreadable: Vec<(String, String)>,
     /// Green nights each phase plan asks for, by game: `(nights, plan path)`.
@@ -496,11 +488,9 @@ pub fn scan(root: &Path, games: &[String]) -> Scan {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
             match name.as_str() {
-                "gates" | "captures" | "scenarios" | "bots" | "baselines" => continue,
-                "goldens" => {
-                    scan.goldens.extend(goldens(&folder, &relative));
-                    continue;
-                }
+                // Goldens and their proposals are read through mer_verify's store instead.
+                "gates" | "captures" | "scenarios" | "bots" | "baselines" | "goldens"
+                | "golden-proposals" => continue,
                 _ => {}
             }
             let gates: Vec<&Gate> = usable
@@ -583,70 +573,6 @@ fn ron_files(dir: &Path) -> Vec<PathBuf> {
         .collect();
     files.sort();
     files
-}
-
-/// Images under each folder of `goldens/`, with those under a `proposed` folder counted apart.
-fn goldens(dir: &Path, relative: &dyn Fn(&Path) -> String) -> Vec<Goldens> {
-    fn count(dir: &Path, proposed: bool, tally: &mut (usize, usize)) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.filter_map(Result::ok) {
-            let path = entry.path();
-            if path.is_dir() {
-                let inside = proposed || entry.file_name() == "proposed";
-                count(&path, inside, tally);
-            } else if matches!(
-                path.extension().and_then(|ext| ext.to_str()),
-                Some("png" | "exr" | "wav")
-            ) {
-                if proposed {
-                    tally.1 += 1;
-                } else {
-                    tally.0 += 1;
-                }
-            }
-        }
-    }
-    let mut out = Vec::new();
-    let mut loose = (0, 0);
-    let mut folders: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .collect();
-    folders.sort();
-    for path in folders {
-        if path.is_dir() {
-            let mut tally = (0, 0);
-            let proposed = path.file_name().is_some_and(|name| name == "proposed");
-            count(&path, proposed, &mut tally);
-            if tally != (0, 0) {
-                out.push(Goldens {
-                    dir: relative(&path),
-                    approved: tally.0,
-                    proposed: tally.1,
-                });
-            }
-        } else if matches!(
-            path.extension().and_then(|ext| ext.to_str()),
-            Some("png" | "exr" | "wav")
-        ) {
-            loose.0 += 1;
-        }
-    }
-    if loose.0 > 0 {
-        out.insert(
-            0,
-            Goldens {
-                dir: relative(dir),
-                approved: loose.0,
-                proposed: 0,
-            },
-        );
-    }
-    out
 }
 
 /// `.mrec` and `.mnetcap` files under a game, skipping its content folders.
@@ -742,6 +668,33 @@ pub fn problems(project: &Project, scan: Option<&Scan>) -> Vec<Problem> {
             });
         }
     }
+    // Golden proposals already name the task a person approves them on.
+    let mut waiting: Vec<(&str, usize)> = Vec::new();
+    for proposal in project.goldens.proposals.iter().filter(|p| p.is_pending()) {
+        match waiting.iter_mut().find(|(task, _)| *task == proposal.task) {
+            Some((_, count)) => *count += 1,
+            None => waiting.push((&proposal.task, 1)),
+        }
+    }
+    for (task, count) in waiting {
+        out.push(Problem {
+            source: Source::Report,
+            severity: Severity::Pending,
+            title: if count == 1 {
+                "1 proposed golden waits for a person".to_string()
+            } else {
+                format!("{count} proposed goldens wait for a person")
+            },
+            detail: format!("Task {task} · approved on Goldens once a person marks the task done"),
+            link: match mer_agents::task_ref(task) {
+                Some(id) => Link::Task(id),
+                None => Link::Page(Page::Goldens),
+            },
+            key: format!("goldens proposed on {task}"),
+            attachments: Vec::new(),
+            spec_refs: vec![format!("{VERIFY_SPEC}#goldens")],
+        });
+    }
     if let Some(scan) = scan {
         for series in &scan.series {
             let what = series_title(series);
@@ -766,29 +719,6 @@ pub fn problems(project: &Project, scan: Option<&Scan>) -> Vec<Problem> {
                     spec_refs: vec![format!("{VERIFY_SPEC}#{}", spec_anchor(&series.name))],
                 });
             }
-        }
-        for goldens in scan.goldens.iter().filter(|goldens| goldens.proposed > 0) {
-            out.push(Problem {
-                source: Source::Report,
-                severity: Severity::Pending,
-                title: format!(
-                    "{} proposed {} wait for a person",
-                    goldens.proposed,
-                    if goldens.proposed == 1 {
-                        "golden"
-                    } else {
-                        "goldens"
-                    }
-                ),
-                detail: format!(
-                    "{} · a golden changes only with a person's approval",
-                    goldens.dir
-                ),
-                link: Link::File(goldens.dir.clone()),
-                key: format!("{} proposed", goldens.dir),
-                attachments: vec![goldens.dir.clone()],
-                spec_refs: vec![format!("{VERIFY_SPEC}#goldens")],
-            });
         }
         for (path, error) in &scan.unreadable {
             out.push(Problem {
@@ -1713,32 +1643,39 @@ fn recordings_section(ui: &mut Ui, studio: &mut Studio) {
             );
         }
     }
-    if !scan.goldens.is_empty() {
+    let goldens = &studio.project.goldens;
+    if !goldens.proposals.is_empty() || !goldens.approved.is_empty() {
         ui.add_space(20.0);
         widgets::section(ui, "GOLDENS");
         ui.add_space(6.0);
+        let mut open = false;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
-            for goldens in &scan.goldens {
-                ui.horizontal(|ui| {
-                    widgets::cell(ui, &goldens.dir, 420.0, theme::mono(size::SMALL), p.text2);
+            ui.horizontal(|ui| {
+                widgets::text(
+                    ui,
+                    &format!("{} approved", goldens.approved.len()),
+                    size::SMALL + 0.5,
+                    p.text2,
+                );
+                let waiting = goldens.pending();
+                if waiting > 0 {
                     widgets::text(
                         ui,
-                        &format!("{} approved", goldens.approved),
-                        size::SMALL,
-                        p.text2,
+                        &format!("· {waiting} waiting for a person"),
+                        size::SMALL + 0.5,
+                        p.review,
                     );
-                    if goldens.proposed > 0 {
-                        widgets::text(
-                            ui,
-                            &format!("· {} proposed", goldens.proposed),
-                            size::SMALL,
-                            p.review,
-                        );
-                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    open = widgets::button(ui, Tone::Secondary, Some(Icon::Image), "Open Goldens")
+                        .clicked();
                 });
-            }
+            });
         });
+        if open {
+            studio.run(Command::Go(Page::Goldens));
+        }
     }
 }
 
@@ -1830,7 +1767,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let game = dir.join("engine/games/demo");
         std::fs::create_dir_all(game.join("verify/soak")).unwrap();
-        std::fs::create_dir_all(game.join("verify/goldens/base/proposed")).unwrap();
         std::fs::create_dir_all(game.join("tests")).unwrap();
         std::fs::create_dir_all(dir.join("engine/verify/gates")).unwrap();
         std::fs::write(dir.join("engine/verify/gates/net_soak_16.ron"), SOAK_GATE).unwrap();
@@ -1846,8 +1782,6 @@ mod tests {
             .unwrap();
         }
         std::fs::write(game.join("verify/soak/broken.ron"), "(night: ").unwrap();
-        std::fs::write(game.join("verify/goldens/base/a.png"), b"x").unwrap();
-        std::fs::write(game.join("verify/goldens/base/proposed/a.png"), b"x").unwrap();
         std::fs::write(game.join("tests/run.mrec"), b"MREC").unwrap();
         let scan = scan(&dir, &["demo".to_string()]);
         assert_eq!(scan.gates.len(), 1);
@@ -1858,23 +1792,21 @@ mod tests {
         assert_eq!(soak.streak(), 1);
         assert_eq!(soak.reports[1].misses.len(), 1);
         assert_eq!(scan.unreadable.len(), 1);
-        assert_eq!(
-            scan.goldens,
-            [Goldens {
-                dir: "engine/games/demo/verify/goldens/base".into(),
-                approved: 1,
-                proposed: 1
-            }]
-        );
         assert_eq!(scan.recordings.len(), 1);
+        let store = crate::goldens::store(&dir);
+        let shot = mer_verify::Artefact::Image(mer_verify::Image::filled(4, 4, [9, 9, 9, 255]));
+        let key = mer_verify::GoldenKey::new("demo.base", "a", "linux", None, "debug");
+        let agent = mer_verify::Principal::Agent("claude-code".into());
+        mer_verify::GoldenStore::propose(&store, &key, &shot, &agent, "T-7").unwrap();
         let project = crate::project::Project::open(&dir);
+        assert_eq!(project.goldens.pending(), 1, "{:?}", project.goldens.error);
         let found = problems(&project, Some(&scan));
         assert!(found
             .iter()
             .any(|problem| problem.title == "16-client soak failed on 2026-10-02"));
-        assert!(found
-            .iter()
-            .any(|problem| problem.title.contains("proposed golden")));
+        assert!(found.iter().any(|problem| problem.title
+            == "1 proposed golden waits for a person"
+            && problem.link == Link::Task(7)));
         assert!(found
             .iter()
             .any(|problem| problem.title == "broken.ron does not read"));
