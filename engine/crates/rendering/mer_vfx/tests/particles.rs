@@ -8,8 +8,8 @@ use mer_renderer::{
 };
 use mer_rhi::Device;
 use mer_vfx::{
-    PassTimings, SpawnVfx, Vfx, VfxFeature, VfxSeed, VfxState, VfxSystem, VfxSystemId,
-    EXAMPLE_EFFECT,
+    heap_page_limit, PassTimings, SpawnVfx, Vfx, VfxFeature, VfxSeed, VfxState, VfxSystem,
+    VfxSystemId, EXAMPLE_EFFECT,
 };
 
 const SIZE: u32 = 64;
@@ -232,5 +232,32 @@ fn budgets_cap_live_particles_on_the_gpu() {
     let stats = vfx.stats();
     assert!(stats.category_particles.iter().sum::<u32>() <= 400);
     assert_eq!(stats.culled, 1);
+    assert!(device.take_validation_errors().is_empty());
+}
+
+#[test]
+fn the_heap_grows_to_the_devices_storage_binding_limit() {
+    let Some((mut r, vfx, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    // 512 MB asks for more than the WebGPU default binding of 128 MiB holds (682 pages).
+    r.apply_settings(&|key| (key == "vfx.heap_mb").then_some(SettingValue::Int(512)));
+    let asked = vfx.settings().heap_pages();
+    assert!(asked > 682, "{asked}");
+    let caps = device.caps();
+    let limit = heap_page_limit(caps.max_storage_buffer_binding_size, caps.max_buffer_size);
+    assert_eq!(vfx.budgets().heap_pages, asked.min(limit));
+    // A heap at the limit is made and bound whole without errors.
+    let system = load(
+        &vfx,
+        "SpawnBurst(at_s: 0.0, count: 64), Lifetime(min_s: 5.0, max_s: 5.0)",
+        64,
+    );
+    let id = vfx
+        .spawn(SpawnVfx::new(system, at(0.0, 0.0, 0.0), VfxSeed(4)))
+        .unwrap();
+    frame(&mut r, 1.0 / 60.0);
+    assert_eq!(vfx.read_alive(&device, id).unwrap(), vec![64]);
     assert!(device.take_validation_errors().is_empty());
 }

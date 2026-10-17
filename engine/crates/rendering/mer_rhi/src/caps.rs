@@ -176,6 +176,9 @@ pub struct DeviceCaps {
     pub max_texture_dimension_2d: u32,
     pub max_color_attachments: u32,
     pub max_storage_buffers_per_stage: u32,
+    /// Largest range of a storage buffer one binding can see, in bytes. The WebGPU default is
+    /// 128 MiB; desktop drivers usually allow far more.
+    pub max_storage_buffer_binding_size: u64,
     pub max_buffer_size: u64,
 }
 
@@ -238,6 +241,11 @@ impl DeviceCaps {
             max_texture_dimension_2d: limits.max_texture_dimension_2d,
             max_color_attachments: limits.max_color_attachments,
             max_storage_buffers_per_stage: limits.max_storage_buffers_per_shader_stage,
+            max_storage_buffer_binding_size: if compute {
+                limits.max_storage_buffer_binding_size
+            } else {
+                0
+            },
             max_buffer_size: limits.max_buffer_size,
         }
     }
@@ -272,6 +280,10 @@ impl DeviceCaps {
         out.number(
             "max_storage_buffers_per_stage",
             self.max_storage_buffers_per_stage as f64,
+        );
+        out.number(
+            "max_storage_buffer_binding_size",
+            self.max_storage_buffer_binding_size as f64,
         );
         out.number("max_buffer_size", self.max_buffer_size as f64);
         out.finish()

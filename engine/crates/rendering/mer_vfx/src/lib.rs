@@ -21,7 +21,7 @@ pub use asset::{
     VfxCategory, VfxDeterminism, VfxSystem, ASSET_VERSION, EMITTER_PARAMS_BYTES, EXAMPLE_EFFECT,
     MAX_EMITTER_PARTICLES, MAX_KEYS, STEP_HZ,
 };
-pub use feature::{ParticleSample, Vfx, VfxFeature, MAX_STEPS_PER_FRAME};
+pub use feature::{heap_page_limit, ParticleSample, Vfx, VfxFeature, MAX_STEPS_PER_FRAME};
 pub use settings::{VfxSettings, VfxTier, SETTING_KEYS};
 pub use timing::PassTimings;
 pub use world::{

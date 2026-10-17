@@ -53,10 +53,9 @@ const DRAW_PASS: &str = "vfx.draw";
 const JOB_STRIDE: u64 = 80;
 const JOB_REGION: u64 = MAX_RECORDS as u64 * JOB_STRIDE;
 const UNIFORM_REGION: u64 = 256;
-/// Bitonic stages for up to 2^24 sorted particles.
-const MAX_SORT_STAGES: u64 = 24 * 25 / 2;
-/// Largest particle buffer bound at once: the WebGPU default storage binding limit.
-const MAX_BINDING_BYTES: u64 = 128 << 20;
+/// The bitonic sort orders up to 2^`MAX_SORT_LOG2` particles per view.
+const MAX_SORT_LOG2: u64 = 24;
+const MAX_SORT_STAGES: u64 = MAX_SORT_LOG2 * (MAX_SORT_LOG2 + 1) / 2;
 const WORKGROUP: u32 = 64;
 const MAX_GROUPS: u32 = 65_535;
 
@@ -730,6 +729,16 @@ fn view_group(layout: BindGroupLayout, buffer: Buffer) -> BindGroupDesc {
     )
 }
 
+/// The most heap pages a device can hold. The particle buffer is bound whole, so it must fit
+/// in one storage binding (`DeviceCaps::max_storage_buffer_binding_size`) and one buffer, and
+/// the sort takes at most 2^24 particles. `vfx.heap_mb` asks for less than this on most GPUs.
+pub fn heap_page_limit(storage_binding_bytes: u64, buffer_bytes: u64) -> u32 {
+    let page_bytes = PAGE_PARTICLES as u64 * PARTICLE_BYTES;
+    let bound = storage_binding_bytes.min(buffer_bytes) / page_bytes;
+    let sorted = (1u64 << MAX_SORT_LOG2) / PAGE_PARTICLES as u64;
+    bound.min(sorted).clamp(1, u32::MAX as u64) as u32
+}
+
 fn sort_stages(n: u32) -> Vec<(u32, u32)> {
     let mut stages = Vec::new();
     let mut k = 2;
@@ -859,9 +868,8 @@ impl RenderFeature for VfxFeature {
             TextureUsage::SAMPLED,
         ))?;
         self.timings.create(device, &[SIM_PASS, DRAW_PASS]);
-        let limit = (MAX_BINDING_BYTES.min(device.caps().max_buffer_size)
-            / (PAGE_PARTICLES as u64 * PARTICLE_BYTES))
-            .min(u32::MAX as u64) as u32;
+        let caps = device.caps();
+        let limit = heap_page_limit(caps.max_storage_buffer_binding_size, caps.max_buffer_size);
         self.lock().world.set_page_limit(limit);
         self.gpu = Some(Gpu {
             view_layout,
@@ -1293,4 +1301,32 @@ fn view_buffers<'a>(
         bufs.entry_capacity = n;
     }
     Some(bufs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_heap_grows_with_the_storage_binding_limit() {
+        let page = PAGE_PARTICLES as u64 * PARTICLE_BYTES;
+        // The WebGPU default binding of 128 MiB holds 682 pages.
+        assert_eq!(heap_page_limit(128 << 20, 2 << 30), 682);
+        // A 2 GiB binding holds the 384 MB the Ultra tier asks for; a smaller buffer limit wins.
+        assert_eq!(heap_page_limit(2 << 30, 4 << 30), 4096);
+        assert_eq!(
+            heap_page_limit(2 << 30, 256 << 20),
+            (256 << 20) / page as u32
+        );
+        // The sort's 2^24 particles cap it, and a tiny device still gets a page.
+        assert_eq!(heap_page_limit(u64::MAX, u64::MAX), 4096);
+        assert_eq!(heap_page_limit(0, u64::MAX), 1);
+        let ultra = crate::VfxSettings {
+            heap_mb: 384,
+            ..Default::default()
+        }
+        .heap_pages();
+        assert!(ultra > heap_page_limit(128 << 20, 2 << 30));
+        assert!(ultra < heap_page_limit(1 << 30, 2 << 30));
+    }
 }
