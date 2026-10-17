@@ -495,7 +495,8 @@ pub fn stress(items: &[Item], edges: &[(usize, usize)], iterations: u32) -> Vec<
         .iter()
         .map(|i| i.size[0].max(i.size[1]))
         .fold(0.0, f32::max);
-    let unit = span + 100.0;
+    // Room between linked states for a transition arrow and its label.
+    let unit = span + 180.0;
     let target = |i: usize, j: usize| {
         let h = if hops[i][j] == usize::MAX {
             longest + 1

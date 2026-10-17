@@ -331,7 +331,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     let mut lay_out = false;
     let mut decide = None;
     let title = match &proposal {
-        Some(request) => format!("Proposal for {}", file_name(&request.record.asset)),
+        Some(request) => format!("Proposal for {}", stem(&request.record.asset)),
         None => stem(&asset).to_string(),
     };
     shell::header(ui, &title, &subtitle, |ui| {
@@ -449,8 +449,12 @@ pub(crate) fn arrange(ctx: &egui::Context, studio: &mut Studio, asset: &str) {
     command.nodes = nodes;
     match studio.edit_command(Some(ctx), &command) {
         Ok(_) => {
+            // Frame the new positions, not this frame's cached ones.
+            let docs = &studio.graphs.docs;
+            let view = studio.graphs.views.entry(asset.to_string()).or_default();
+            let _ = view.refresh(docs, asset);
             if whole {
-                studio.graphs.view(asset).frame_all = true;
+                view.frame_all = true;
             }
         }
         Err(error) => studio.toast_failure(format!("The graph was not laid out. {error}")),

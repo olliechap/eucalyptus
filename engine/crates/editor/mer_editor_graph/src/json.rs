@@ -62,21 +62,37 @@ pub fn json_to_value(json: &Json) -> Value {
 }
 
 pub fn value_to_json(value: &Value) -> Json {
+    to_json(value, false)
+}
+
+/// For text people and agents read: an `f32` as its shortest decimal (`0.86`, not
+/// `0.8600000143051147`). Reading it back gives the same `f32` through a template
+/// ([`value_like`]), but not always without one.
+pub fn value_to_readable_json(value: &Value) -> Json {
+    to_json(value, true)
+}
+
+fn to_json(value: &Value, short: bool) -> Json {
     match value {
         Value::Unit => Json::Null,
         Value::Bool(v) => Json::Bool(*v),
         Value::I32(v) => (*v).into(),
         Value::I64(v) => (*v).into(),
         Value::F32(v) => {
-            serde_json::Number::from_f64(f64::from(*v)).map_or(Json::Null, Json::Number)
+            let wide = if short {
+                v.to_string().parse::<f64>().unwrap_or(f64::from(*v))
+            } else {
+                f64::from(*v)
+            };
+            serde_json::Number::from_f64(wide).map_or(Json::Null, Json::Number)
         }
         Value::F64(v) => serde_json::Number::from_f64(*v).map_or(Json::Null, Json::Number),
         Value::Str(text) => Json::String(text.clone()),
-        Value::List(items) => Json::Array(items.iter().map(value_to_json).collect()),
+        Value::List(items) => Json::Array(items.iter().map(|v| to_json(v, short)).collect()),
         Value::Struct { fields, .. } => Json::Object(
             fields
                 .iter()
-                .map(|(name, value)| (name.clone(), value_to_json(value)))
+                .map(|(name, value)| (name.clone(), to_json(value, short)))
                 .collect::<Map<String, Json>>(),
         ),
         Value::Enum { variant, payload } => {
@@ -84,7 +100,7 @@ pub fn value_to_json(value: &Value) -> Json {
                 Json::String(variant.clone())
             } else {
                 let mut map = Map::new();
-                map.insert(variant.clone(), value_to_json(payload));
+                map.insert(variant.clone(), to_json(payload, short));
                 Json::Object(map)
             }
         }
@@ -173,6 +189,14 @@ pub fn value_like(json: &Json, like: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readable_floats_are_short_and_read_back_through_a_template() {
+        let v = Value::List(vec![Value::F32(0.86), Value::F32(24.0)]);
+        assert_eq!(value_to_readable_json(&v), serde_json::json!([0.86, 24.0]));
+        let back = value_like(&value_to_readable_json(&v), &v);
+        assert_eq!(back, v);
+    }
 
     #[test]
     fn floats_an_f32_holds_stay_f32_and_round_trip() {

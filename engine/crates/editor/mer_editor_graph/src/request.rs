@@ -212,6 +212,11 @@ pub fn draft(
         ),
     };
     let ask = ask.trim();
+    // The person's words as a sentence, so the intent reads on.
+    let said = match ask.chars().last() {
+        Some('.' | '?' | '!') | None => ask.to_string(),
+        Some(_) => format!("{ask}."),
+    };
     let read = format!(
         "The graph is attached: {dir}/graph.txt has it as compact text with what each node kind does, and {base} is its file as it was when this task was filed.",
         base = request.base()
@@ -221,14 +226,14 @@ pub fn draft(
             let title = format!("Explain the graph {name}{scope}");
             let mut intent = format!("Explain what {asset}{scope} does, in plain words, for the people who work on it. {read} Answer in a note on this task. Change no files.");
             if !ask.is_empty() {
-                intent.push_str(&format!(" They asked: {ask}"));
+                intent.push_str(&format!(" They asked: {said}"));
             }
             (title, intent)
         }
         RequestKind::Generate => {
             let title = format!("Change the graph {name}: {}", first_words(ask, 8));
             let intent = format!(
-                "Change {asset}{scope}: {ask} {read} Write the whole changed graph, in the same file format, to {proposal}. Keep the ids of nodes you keep. Do not edit {asset} itself: the studio shows your proposal as a diff on the Graphs page, and a person applies or discards it.",
+                "Change {asset}{scope}: {said} {read} Write the whole changed graph, in the same file format, to {proposal}. Keep the ids of nodes you keep. Do not edit {asset} itself: the studio shows your proposal as a diff on the Graphs page, and a person applies or discards it.",
                 proposal = request.proposal_path()
             );
             (title, intent)

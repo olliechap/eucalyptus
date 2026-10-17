@@ -12,7 +12,6 @@ use std::sync::Arc;
 use mer_reflect::{Patch, PatchOp, Path, PathSeg, Value};
 
 use crate::doc::{DocComment, DocLink, DocNode, GraphDoc, Subgraph, REROUTE, TOP};
-use crate::json::value_to_json;
 use crate::types::{
     Compat, GraphDiagnostic, GraphDomain, GraphError, GraphStyle, Link, NodeDesc, NodeId,
     NodeKindId, NodePins, PinDesc, PinDir, PinRef, PinType, PreviewKind, Severity,
@@ -824,13 +823,13 @@ impl Graph {
             && !matches!(&node.params, Value::Struct { fields, .. } if fields.is_empty())
         {
             line.push(' ');
-            line.push_str(&value_to_json(&node.params).to_string());
+            line.push_str(&crate::json::value_to_readable_json(&node.params).to_string());
         }
         if !matches!(&node.defaults, Value::Struct { fields, .. } if fields.is_empty())
             && !matches!(node.defaults, Value::Unit)
         {
             line.push_str(" defaults ");
-            line.push_str(&value_to_json(&node.defaults).to_string());
+            line.push_str(&crate::json::value_to_readable_json(&node.defaults).to_string());
         }
         if !node.comment.is_empty() {
             line.push_str(&format!(" // {}", node.comment));
@@ -989,7 +988,7 @@ impl GraphModel for Graph {
             ));
             if !matches!(link.params, Value::Unit) {
                 out.push(' ');
-                out.push_str(&value_to_json(&link.params).to_string());
+                out.push_str(&crate::json::value_to_readable_json(&link.params).to_string());
             }
             out.push('\n');
         }
