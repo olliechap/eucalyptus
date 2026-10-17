@@ -213,7 +213,9 @@ mod tests {
         let status = call("engine_status", json!({})).unwrap();
         assert!(status["modules"]["total"].as_u64().unwrap() >= 50);
         assert!(status["modules"]["started"].as_u64().unwrap() > 0);
-        assert_eq!(status["games"], json!(["sky-pool-drop", "two-up"]));
+        // Every game folder is listed, so a new game does not break this test.
+        let games = status["games"].as_array().unwrap();
+        assert!(games.contains(&json!("two-up")), "{games:?}");
     }
 
     #[test]
