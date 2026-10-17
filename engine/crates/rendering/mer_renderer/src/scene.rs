@@ -562,6 +562,12 @@ impl GpuScene {
         self.instances.get(slot as usize).map(|i| self.sphere(i))
     }
 
+    /// World-from-model matrix of an instance this frame, relative to the origin.
+    pub fn transform(&self, id: InstanceId) -> Option<Mat4> {
+        let slot = self.slot(id)?;
+        Some(self.matrix(&self.instances[slot as usize].current))
+    }
+
     /// World bounding sphere of an instance, relative to the origin.
     pub fn bounds(&self, id: InstanceId) -> Option<(Vec3, f32)> {
         let slot = self.slot(id)?;

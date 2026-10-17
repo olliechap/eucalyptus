@@ -247,7 +247,7 @@ fn a_skinned_character_renders_where_its_joint_puts_it() {
     );
     assert_eq!(
         r.feature_counters(CharacterFeature::NAME),
-        vec![("characters", 1), ("skinned_vertices", 24)]
+        vec![("characters", 1), ("skinned_vertices", 24), ("drawn", 2)]
     );
     let depth = r.capture(ViewId(1)).unwrap().to_f32().unwrap();
     assert!(
@@ -291,6 +291,80 @@ fn a_skinned_character_renders_where_its_joint_puts_it() {
     characters.despawn(r.scene_mut(), id);
     assert!(characters.is_empty());
     assert!(r.scene().is_empty());
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn each_view_draws_only_the_characters_in_its_frustum() {
+    let Some((mut r, characters, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let mesh = characters
+        .add_mesh(&device, r.scene_mut(), &two_bone_bar())
+        .unwrap();
+    let material = r
+        .scene_mut()
+        .add_material(SkinProfile::with_albedo([0.2, 0.4, 0.6]).standard_material());
+    // One bar in front of the camera, and one 4 m to its right, outside the view.
+    let seen = characters
+        .spawn(
+            r.scene_mut(),
+            CharacterDesc::new(mesh, material, at(0.0, -1.0, 0.0)),
+        )
+        .unwrap();
+    let aside = characters
+        .spawn(
+            r.scene_mut(),
+            CharacterDesc::new(mesh, material, at(4.0, -1.0, 0.0)),
+        )
+        .unwrap();
+    let (near_bounds, aside_bounds) = (
+        characters.bounds(r.scene(), seen).unwrap(),
+        characters.bounds(r.scene(), aside).unwrap(),
+    );
+    assert!((near_bounds.1 - aside_bounds.1).abs() < 1e-6);
+    // A second view from the same place looks the other way and sees neither.
+    let behind = View::perspective(ViewId(1), at(0.0, 0.0, 4.0), 1.0, SIZE, SIZE)
+        .looking_at(at(0.0, 0.0, 8.0));
+    let views = [camera(), behind];
+    r.set_debug_view(DebugView::Albedo);
+    let image = r
+        .render_and_capture(&views, ViewId(0))
+        .unwrap()
+        .to_rgba8()
+        .unwrap();
+    assert_eq!(characters.drawn(ViewId(0)), 1);
+    assert_eq!(characters.drawn(ViewId(1)), 0);
+    assert_ne!(pixel(&image, SIZE / 2, SIZE / 2), [0, 0, 0]);
+    // Right of the first bar, where the second bar's upper half will reach, is empty.
+    let right_side = |image: &[u8]| {
+        (0..SIZE)
+            .flat_map(|y| (40..SIZE).map(move |x| (x, y)))
+            .filter(|&(x, y)| pixel(image, x, y) != [0, 0, 0])
+            .count()
+    };
+    assert_eq!(right_side(&image), 0);
+    let passes = &r.last_report().passes;
+    assert!(passes.iter().any(|p| p == "view0/char.gbuffer"));
+    assert!(!passes.iter().any(|p| p == "view1/char.gbuffer"));
+    assert_eq!(
+        r.feature_counters(CharacterFeature::NAME),
+        vec![("characters", 2), ("skinned_vertices", 56), ("drawn", 1)]
+    );
+
+    // Its upper joint reaches 3 m left, into the view: the bounds follow the pose.
+    let reach = [Mat4::IDENTITY, Mat4::translation(Vec3::new(-3.0, 0.0, 0.0))];
+    characters.set_pose(r.scene_mut(), aside, &reach).unwrap();
+    assert!(characters.bounds(r.scene(), aside).unwrap().1 > aside_bounds.1 + 1.0);
+    let image = r
+        .render_and_capture(&views, ViewId(0))
+        .unwrap()
+        .to_rgba8()
+        .unwrap();
+    assert_eq!(characters.drawn(ViewId(0)), 2);
+    assert_eq!(characters.drawn(ViewId(1)), 0);
+    assert!(right_side(&image) > 40, "the reaching half is drawn");
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
 
