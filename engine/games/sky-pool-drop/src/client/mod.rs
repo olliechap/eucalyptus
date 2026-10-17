@@ -35,7 +35,9 @@ use mer_post::PostFeature;
 use mer_reflect::settings::Tier;
 use mer_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId, ViewTarget};
 use mer_rhi::{DeviceDesc, Instance, InstanceDesc, Swapchain, SwapchainDesc};
-use mer_settings::{source_strings, Page};
+use mer_settings::{
+    device_facts, renderer_tier, Page, PlayerSettings, ScreenCommand, ScreenEffect,
+};
 use mer_ui::{UiFeature, UiFrameHandle, UiFrameInput};
 use mer_vfx::VfxFeature;
 use winit::application::ApplicationHandler;
@@ -51,7 +53,6 @@ use controls::{Controls, INTERACT, JUMP, MOVE};
 use effects::Effects;
 use hud::{hud_frame, Hud, HudInput, MenuCommand, Screen};
 use rumble::Rumble;
-use settings::{adapter_facts, quality_tier, Settings};
 use sound::Sound;
 use world_view::{Look, WorldView};
 
@@ -250,7 +251,7 @@ struct Game {
     rumble: Rumble,
     /// The player's settings, the screen Settings goes back to, the quality tier the renderer
     /// has, and the monitors the display rows offer.
-    settings: Settings,
+    settings: PlayerSettings,
     settings_back: Screen,
     quality: Option<Tier>,
     monitors: Vec<MonitorInfo>,
@@ -297,7 +298,7 @@ impl Game {
         } else {
             known_dir("sky-pool-drop", KnownDir::Saves).ok()
         };
-        let (mut settings, report) = Settings::open(settings_dir.as_deref());
+        let (mut settings, report) = settings::open(settings_dir.as_deref());
         let desc = WindowDesc {
             title: "Sky Pool Drop".into(),
             width: options.width,
@@ -337,7 +338,9 @@ impl Game {
             .map_err(|e| e.to_string())?;
         crate::install::warm_pipelines(&device);
         if report.first_launch {
-            settings.first_launch(adapter_facts(&device).as_ref());
+            if let Err(e) = settings.first_launch(device_facts(&device).as_ref()) {
+                eprintln!("sky-pool-drop: settings: {e}");
+            }
         }
         let swapchain = device
             .create_swapchain(
@@ -425,7 +428,7 @@ impl Game {
             size.width as f32,
             size.height as f32,
             window.scale_factor() as f32,
-            &source_strings(settings.store.catalogue()),
+            &settings.strings(),
         )
         .map_err(|e| format!("UI: {e}"))?;
         let controls = Controls::new(!shots);
@@ -518,15 +521,17 @@ impl Game {
     fn apply_settings(&mut self) {
         let tier = self.settings.quality();
         if self.quality != Some(tier) {
-            self.renderer.set_quality(quality_tier(tier));
+            self.renderer.set_quality(renderer_tier(tier));
             self.quality = Some(tier);
         }
         let settings = &self.settings;
         self.renderer.apply_settings(&|k| settings.value(k));
         if let Some(sound) = &mut self.sound {
-            sound.set_mix(settings.mix());
+            sound.set_mix(mer_audio::MixSettings::from_settings(|k| settings.value(k)));
         }
-        self.settings.apply_input(&mut self.controls.runtime);
+        if let Err(e) = self.settings.apply_input(&mut self.controls.runtime) {
+            eprintln!("sky-pool-drop: settings: {e}");
+        }
     }
 
     fn apply_display(&mut self, display: &DisplaySettings) {
@@ -535,29 +540,27 @@ impl Game {
         }
     }
 
-    /// One row of the open Settings page changed.
-    fn edit_setting(&mut self, index: usize, input: settings::Input) {
+    /// What the player did on the open Settings page: the engine carries it out and says what
+    /// changed. Leaving goes back to the screen Settings was opened from, and a display mode
+    /// not kept goes back too.
+    fn settings_command(&mut self, command: ScreenCommand) {
         let Screen::Settings(page) = self.screen else {
             return;
         };
-        let view = self.settings.view(Some(page), &self.monitors);
-        let Some(row) = view.rows.get(index) else {
-            return;
-        };
-        match self.settings.edit(row, input) {
-            Ok(Some(display)) => self.apply_display(&display),
-            Ok(None) => self.apply_settings(),
+        match self.settings.run(command, page, &self.monitors) {
+            Ok(ScreenEffect::None) => {}
+            Ok(ScreenEffect::Page(page)) => self.set_screen(Screen::Settings(page)),
+            Ok(ScreenEffect::Changed) => self.apply_settings(),
+            Ok(ScreenEffect::Display(display)) => self.apply_display(&display),
+            Ok(ScreenEffect::Leave(display)) => {
+                if let Some(display) = display {
+                    self.apply_display(&display);
+                }
+                let back = std::mem::replace(&mut self.settings_back, Screen::Title);
+                self.set_screen(back);
+            }
             Err(e) => eprintln!("sky-pool-drop: settings: {e}"),
         }
-    }
-
-    /// Leaves Settings for the screen it was opened from. A display mode not kept goes back.
-    fn leave_settings(&mut self) {
-        if let Some(display) = self.settings.revert_display() {
-            self.apply_display(&display);
-        }
-        let back = std::mem::replace(&mut self.settings_back, Screen::Title);
-        self.set_screen(back);
     }
 
     fn start(&mut self, round: Round, start: Start) {
@@ -586,8 +589,13 @@ impl Game {
     fn command(&mut self, c: MenuCommand) -> bool {
         if let Some(sound) = &mut self.sound {
             match c {
-                MenuCommand::Back | MenuCommand::RevertDisplay => sound.ui_back(),
-                MenuCommand::Setting(..) | MenuCommand::SettingsPage(_) => sound.ui_click(),
+                MenuCommand::Back
+                | MenuCommand::Settings(ScreenCommand::Back | ScreenCommand::RevertDisplay) => {
+                    sound.ui_back()
+                }
+                MenuCommand::Settings(ScreenCommand::Edit { .. } | ScreenCommand::Page(_)) => {
+                    sound.ui_click()
+                }
                 _ => sound.ui_confirm(),
             }
         }
@@ -619,28 +627,17 @@ impl Game {
                 self.end_round();
                 self.set_screen(Screen::Title);
             }
-            MenuCommand::Settings => {
+            MenuCommand::OpenSettings => {
                 self.settings_back = self.screen.clone();
                 self.monitors = monitors(&self.window);
                 self.set_screen(Screen::Settings(Page::Display));
             }
-            MenuCommand::SettingsPage(page) => self.set_screen(Screen::Settings(page)),
-            MenuCommand::Setting(index, input) => self.edit_setting(index, input),
-            MenuCommand::KeepDisplay => {
-                if let Err(e) = self.settings.keep_display() {
-                    eprintln!("sky-pool-drop: settings: {e}");
-                }
-            }
-            MenuCommand::RevertDisplay => {
-                if let Some(display) = self.settings.revert_display() {
-                    self.apply_display(&display);
-                }
-            }
+            MenuCommand::Settings(command) => self.settings_command(command),
             MenuCommand::Back => match self.screen {
                 Screen::Paused => self.set_screen(Screen::Playing),
                 Screen::Rounds => self.set_screen(Screen::Title),
                 Screen::Result(_) => self.set_screen(Screen::Rounds),
-                Screen::Settings(_) => self.leave_settings(),
+                Screen::Settings(_) => self.settings_command(ScreenCommand::Back),
                 _ => {}
             },
         }
@@ -705,15 +702,14 @@ impl Game {
         self.view.sync(&mut self.renderer, &self.session);
         let size = self.window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
-        let view = match self.screen {
-            Screen::Settings(page) => Some(self.settings.view(Some(page), &self.monitors)),
+        let map = self.controls.map();
+        let state = match self.screen {
+            Screen::Settings(page) => {
+                let raw = [Side::Left, Side::Right].map(|side| map.raw_stick(PlayerSlot(0), side));
+                Some(self.settings.screen_state(Some(page), &self.monitors, raw))
+            }
             _ => None,
         };
-        let map = self.controls.map();
-        let sticks = [Side::Left, Side::Right].map(|side| {
-            self.settings
-                .stick(side, map.raw_stick(PlayerSlot(0), side))
-        });
         let input = HudInput {
             screen: &self.screen,
             events: &self.events,
@@ -725,9 +721,7 @@ impl Game {
             width: w as f32,
             height: h as f32,
             scale: self.window.scale_factor() as f32 * self.settings.ui_scale(),
-            settings: view.as_ref(),
-            confirm_s: self.settings.confirm_left_s(),
-            sticks,
+            settings: state.as_ref(),
             subtitles: self.settings.subtitles(),
         };
         let commands = hud_frame(&mut self.hud, &self.session, &input, ui_input);

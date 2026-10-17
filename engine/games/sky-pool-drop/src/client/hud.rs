@@ -3,22 +3,21 @@
 //!
 //! The HUD screen's root carries the `hud` class, so `content/ui/theme.uss` styles everything
 //! under it as `07-look.md` asks: white type with a soft shadow, no panels, and the grip as a
-//! ring. The menus keep their panels.
+//! ring. The menus keep their panels. The Settings screen is the engine's
+//! (`mer_settings::SettingsScreen`) in the menus' classes.
 
 use std::path::Path;
 
-use mer_input::StickPreview;
-use mer_math::{Vec2, Vec3};
-use mer_platform::Side;
+use mer_math::Vec3;
 use mer_reflect::LocKey;
-use mer_settings::Page;
+use mer_settings::{Page, ScreenCommand, ScreenState, SettingsScreen};
 use mer_ui::{
-    Button, Choice, Compass, List, LocArg, Panel, Prompt, PropValue, ReactiveCx, RingMeter,
-    ScreenId, ScreenLayer, Slider, StickView, StringTable, Subtitle, SubtitleSettings, Text,
-    TextSource, Toast, Toggle, UiAction, UiError, UiFrameInput, UiNodeId, UiRootDesc, UiTree,
+    Button, Compass, LocArg, Panel, Prompt, PropValue, ReactiveCx, RingMeter, ScreenId,
+    ScreenLayer, StringTable, Subtitle, SubtitleSettings, Text, TextSource, Toast, UiAction,
+    UiError, UiFrameInput, UiNodeId, UiRootDesc, UiTree,
 };
 
-use crate::client::settings::{Control, Input, SettingsView};
+use crate::client::settings::screen_style;
 use crate::progress::Progress;
 use crate::round::{Phase, Round};
 use crate::session::{GameEvent, RoundResult, Session, Start};
@@ -60,13 +59,9 @@ pub enum MenuCommand {
     TitleScreen,
     Back,
     /// Open the Settings screen.
-    Settings,
-    SettingsPage(Page),
-    /// A row of the Settings page changed: its index in the view, and the control's value.
-    Setting(usize, Input),
-    /// Keep the display mode on screen, or go back to the last one kept.
-    KeepDisplay,
-    RevertDisplay,
+    OpenSettings,
+    /// What the player did on the Settings screen.
+    Settings(ScreenCommand),
 }
 
 /// What the HUD reads each frame besides the session.
@@ -84,11 +79,7 @@ pub struct HudInput<'a> {
     pub height: f32,
     pub scale: f32,
     /// The Settings screen, while it is open.
-    pub settings: Option<&'a SettingsView>,
-    /// Seconds before a staged display change reverts.
-    pub confirm_s: Option<f32>,
-    /// Each stick through the player's dead zone, left then right, for the visualiser.
-    pub sticks: [StickPreview; 2],
+    pub settings: Option<&'a ScreenState>,
     pub subtitles: SubtitleSettings,
 }
 
@@ -143,18 +134,15 @@ pub struct Hud {
     menu: Option<(ScreenId, Screen)>,
     toast_left: f32,
     shown: Vec<(UiNodeId, String)>,
-    /// The Settings page as built, its rows' nodes by index, the stick visualiser and its
-    /// label, and the countdown line.
-    settings_built: Option<SettingsView>,
-    setting_nodes: Vec<(UiNodeId, usize)>,
-    stick: Option<(UiNodeId, UiNodeId)>,
-    confirm_text: Option<UiNodeId>,
+    /// The engine's Settings screen.
+    settings: SettingsScreen,
     subtitles: Option<SubtitleSettings>,
 }
 
 impl Hud {
-    /// Builds the HUD with the game's font, strings and theme from `content`, and `extra`
-    /// strings (the settings rows' names from the engine's catalogue).
+    /// Builds the HUD with the game's font, strings and theme from `content`, over `extra`
+    /// strings (the Settings screen's and its rows' English text from the engine). A string of
+    /// the game's with the same id wins.
     pub fn new(
         content: &Path,
         width: f32,
@@ -176,7 +164,9 @@ impl Hud {
             .map_err(|e| UiError::Strings(e.to_string()))?;
         let mut table = StringTable::from_ron("en", &strings)?;
         for (id, text) in extra {
-            table.insert(id, text.clone())?;
+            if table.get(LocKey::from_id(id)).is_none() {
+                table.insert(id, text.clone())?;
+            }
         }
         ui.strings_mut().add(table);
         let theme = std::fs::read_to_string(content.join("ui/theme.uss"))
@@ -260,10 +250,7 @@ impl Hud {
             menu: None,
             toast_left: 0.0,
             shown: Vec::new(),
-            settings_built: None,
-            setting_nodes: Vec::new(),
-            stick: None,
-            confirm_text: None,
+            settings: SettingsScreen::new(screen_style()),
             subtitles: None,
         };
         for node in [
@@ -300,121 +287,11 @@ impl Hud {
 
     fn close_menu(&mut self) {
         if let Some((id, _)) = self.menu.take() {
-            self.ui.pop_screen(id);
-        }
-        self.settings_built = None;
-        self.setting_nodes.clear();
-        self.stick = None;
-        self.confirm_text = None;
-    }
-
-    /// Shows the values of `view`, which has the layout already built, without building the
-    /// page again.
-    fn settings_values(&mut self, view: &SettingsView) {
-        for (node, i) in self.setting_nodes.clone() {
-            let value = match view.rows.get(i).map(|r| &r.control) {
-                Some(Control::Toggle(on)) => PropValue::Bool(*on),
-                Some(Control::Slider { value, .. }) => PropValue::Float(*value),
-                Some(Control::Choice { index, .. }) => PropValue::Int(*index as i64),
-                None => continue,
-            };
-            self.ui.set_prop(node, "value", value);
-        }
-        self.settings_built = Some(view.clone());
-    }
-
-    /// The Settings row that has focus, by its index in the view.
-    fn focused_row(&self) -> Option<usize> {
-        let node = self.ui.focused()?;
-        self.setting_nodes
-            .iter()
-            .find(|(n, _)| *n == node)
-            .map(|(_, i)| *i)
-    }
-
-    /// The Settings page: page tabs, a countdown while a display change waits, the rows, the
-    /// stick visualiser on a page with dead-zone rows, and Back. `focus` is the key of the row
-    /// to focus again after a rebuild.
-    fn settings_page(
-        &mut self,
-        menu: UiNodeId,
-        view: &SettingsView,
-        focus: Option<&str>,
-    ) -> Result<Option<UiNodeId>, UiError> {
-        let title = self.ui.insert(menu, Text::new(key("settings.title")))?;
-        self.ui.add_class(title, "big");
-        let tabs = self.ui.insert(menu, Panel)?;
-        self.ui.add_class(tabs, "tabs");
-        let mut first = None;
-        for page in &view.pages {
-            let tab = self
-                .ui
-                .insert(tabs, Button::new(TextSource::from(page.title())))?;
-            self.ui.set_id(tab, &format!("page.{}", page.id()));
-            self.ui.add_class(tab, "tab");
-            if *page == view.page {
-                self.ui.add_class(tab, "tab-current");
-                first = Some(tab);
+            if Some(id) != self.settings.screen() {
+                self.ui.pop_screen(id);
             }
         }
-        if view.confirming {
-            let panel = self.ui.insert(menu, Panel)?;
-            self.ui.add_class(panel, "confirm");
-            let text = self
-                .ui
-                .insert(panel, Text::new(TextSource::Raw(String::new())))?;
-            self.confirm_text = Some(text);
-            let buttons = self.ui.insert(panel, Panel)?;
-            self.ui.add_class(buttons, "tabs");
-            let keep = self.button(buttons, "display.keep", key("settings.keep"))?;
-            self.button(buttons, "display.revert", key("settings.revert"))?;
-            first = Some(keep);
-        }
-        // The rows scroll in a list, so a long page keeps the tabs and Back on screen.
-        let list = self.ui.insert(menu, List)?;
-        self.ui.add_class(list, "setting-list");
-        let mut sticks = false;
-        for (i, row) in view.rows.iter().enumerate() {
-            let label = TextSource::from(row.name);
-            let node = match &row.control {
-                Control::Toggle(on) => self.ui.insert(list, Toggle::new(label, *on))?,
-                Control::Slider {
-                    value,
-                    min,
-                    max,
-                    step,
-                } => self
-                    .ui
-                    .insert(list, Slider::new(label, *value, *min, *max, *step))?,
-                Control::Choice { options, index } => self
-                    .ui
-                    .insert(list, Choice::new(label, options.clone(), *index))?,
-            };
-            self.ui.add_class(node, "setting");
-            self.setting_nodes.push((node, i));
-            if focus == Some(row.key.as_str()) && !view.confirming {
-                first = Some(node);
-            }
-            if let Some(note) = &row.note {
-                let n = self.ui.insert(list, Text::new(note.clone()))?;
-                self.ui.add_class(n, "hint");
-            }
-            sticks |= row.stick.is_some();
-        }
-        if sticks {
-            let panel = self.ui.insert(menu, Panel)?;
-            self.ui.add_class(panel, "stick-row");
-            let label = self
-                .ui
-                .insert(panel, Text::new(key("settings.stick.left")))?;
-            self.ui.add_class(label, "small");
-            let still = mer_input::InputTuning::default().preview(Side::Left, Vec2::ZERO);
-            let view = self.ui.insert(panel, StickView::new(still))?;
-            self.ui.add_class(view, "stick");
-            self.stick = Some((view, label));
-        }
-        self.button(menu, "back", key("menu.back"))?;
-        Ok(first)
+        self.settings.close(&mut self.ui);
     }
 
     fn button(
@@ -429,18 +306,16 @@ impl Hud {
         Ok(node)
     }
 
-    /// Opens the menu for `screen`, replacing any other. The Settings screen draws `settings`
-    /// and focuses the row `focus` again.
+    /// Opens the menu for `screen`, replacing any other. The Settings screen is drawn by
+    /// [`SettingsScreen::show`] instead.
     fn open_menu(
         &mut self,
         screen: &Screen,
         progress: &Progress,
         current: Option<Round>,
-        settings: Option<&SettingsView>,
-        focus: Option<&str>,
     ) -> Result<(), UiError> {
         self.close_menu();
-        if *screen == Screen::Playing {
+        if matches!(screen, Screen::Playing | Screen::Settings(_)) {
             return Ok(());
         }
         let (id, root) = self.ui.push_screen(ScreenLayer::Menu);
@@ -525,14 +400,7 @@ impl Hud {
                 first.get_or_insert(again);
                 self.button(menu, "rounds", key("result.rounds"))?;
             }
-            Screen::Settings(_) => {
-                self.ui.add_class(menu, "settings");
-                if let Some(view) = settings {
-                    first = self.settings_page(menu, view, focus)?;
-                    self.settings_built = Some(view.clone());
-                }
-            }
-            Screen::Playing => {}
+            Screen::Settings(_) | Screen::Playing => {}
         }
         if let Some(node) = first {
             self.ui.focus(node);
@@ -589,52 +457,25 @@ pub fn hud_frame(
     // Menus follow the screen.
     let wanted_menu = !matches!(input.screen, Screen::Playing);
     let open = hud.menu.as_ref().map(|(_, screen)| screen.clone());
-    // The Settings page is built again when what it shows changes, focused where it was.
-    let mut stale = matches!(input.screen, Screen::Settings(_))
-        && hud.settings_built.as_ref() != input.settings;
-    // When only values changed they are set in place, so the list keeps its scroll.
-    if let (true, Some(built), Some(view)) = (stale, &hud.settings_built, input.settings) {
-        if open.as_ref() == Some(input.screen) && built.same_layout(view) {
-            hud.settings_values(view);
-            stale = false;
+    match (input.screen, input.settings) {
+        // The engine's Settings screen sets changed values in place, or builds the page again
+        // focused where it was.
+        (Screen::Settings(_), Some(state)) => {
+            if !matches!(open, Some(Screen::Settings(_))) {
+                hud.close_menu();
+            }
+            match hud.settings.show(&mut hud.ui, state) {
+                Ok(id) => hud.menu = Some((id, input.screen.clone())),
+                Err(e) => eprintln!("sky-pool-drop: settings: {e}"),
+            }
         }
-    }
-    if wanted_menu && (open.as_ref() != Some(input.screen) || stale) {
-        let focus = match (&open, &hud.settings_built) {
-            (Some(Screen::Settings(_)), Some(built)) => hud
-                .focused_row()
-                .and_then(|i| built.rows.get(i))
-                .map(|r| r.key.clone()),
-            _ => None,
-        };
-        if let Err(e) = hud.open_menu(
-            input.screen,
-            &progress,
-            s.round,
-            input.settings,
-            focus.as_deref(),
-        ) {
-            eprintln!("sky-pool-drop: menu: {e}");
+        _ if wanted_menu && open.as_ref() != Some(input.screen) => {
+            if let Err(e) = hud.open_menu(input.screen, &progress, s.round) {
+                eprintln!("sky-pool-drop: menu: {e}");
+            }
         }
-    } else if !wanted_menu && open.is_some() {
-        hud.close_menu();
-    }
-    // The countdown, and the stick of the focused dead-zone row (the left one otherwise).
-    if let (Some(node), Some(left)) = (hud.confirm_text, input.confirm_s) {
-        let secs = LocArg::Int(left.ceil() as i64);
-        hud.text(node, "text", args("settings.confirm", &[("s", secs)]));
-    }
-    if let Some((view, label)) = hud.stick {
-        let side = hud
-            .focused_row()
-            .and_then(|i| hud.settings_built.as_ref()?.rows.get(i)?.stick)
-            .unwrap_or(Side::Left);
-        let (preview, name) = match side {
-            Side::Left => (input.sticks[0], "settings.stick.left"),
-            Side::Right => (input.sticks[1], "settings.stick.right"),
-        };
-        hud.ui.set_prop(view, "stick", PropValue::Stick(preview));
-        hud.text(label, "text", key(name));
+        _ if !wanted_menu && open.is_some() => hud.close_menu(),
+        _ => {}
     }
     if hud.subtitles != Some(input.subtitles) {
         hud.subtitles = Some(input.subtitles);
@@ -782,26 +623,18 @@ pub fn hud_frame(
     let out = hud.ui.update(&mut hud.cx, ui_input);
     let mut commands = Vec::new();
     for c in out.commands {
-        let row = hud
-            .setting_nodes
-            .iter()
-            .find(|(n, _)| *n == c.node)
-            .map(|(_, i)| *i);
+        if let Some(command) = hud.settings.command(&c) {
+            // The UI's back action closed the screen.
+            if !hud.settings.is_open() {
+                hud.menu = None;
+            }
+            commands.push(MenuCommand::Settings(command));
+            continue;
+        }
         let command = match (&c.action, c.id.as_deref()) {
             (UiAction::Closed, _) => {
                 hud.menu = None;
-                hud.settings_built = None;
-                hud.setting_nodes.clear();
                 Some(MenuCommand::Back)
-            }
-            (UiAction::Changed(value), _) if row.is_some() => {
-                let input = match value {
-                    PropValue::Bool(on) => Some(Input::Bool(*on)),
-                    PropValue::Float(v) => Some(Input::Float(*v)),
-                    PropValue::Int(i) => Some(Input::Index((*i).max(0) as usize)),
-                    _ => None,
-                };
-                row.zip(input).map(|(i, v)| MenuCommand::Setting(i, v))
             }
             (UiAction::Activated, Some(id)) => match id {
                 "play" => Some(MenuCommand::Play),
@@ -812,13 +645,7 @@ pub fn hud_frame(
                 "restart" => Some(MenuCommand::Restart),
                 "rounds" => Some(MenuCommand::RoundSelect),
                 "title" => Some(MenuCommand::TitleScreen),
-                "settings" => Some(MenuCommand::Settings),
-                "display.keep" => Some(MenuCommand::KeepDisplay),
-                "display.revert" => Some(MenuCommand::RevertDisplay),
-                page if page.starts_with("page.") => Page::ALL
-                    .into_iter()
-                    .find(|p| page.strip_prefix("page.") == Some(p.id()))
-                    .map(MenuCommand::SettingsPage),
+                "settings" => Some(MenuCommand::OpenSettings),
                 "again" => match input.screen {
                     Screen::Result(r) => Some(MenuCommand::Start(r.round, Start::Hoist)),
                     _ => None,
@@ -897,18 +724,17 @@ mod tests {
 
     #[test]
     fn settings_open_from_the_title_and_pause_menus_and_edit_a_row() {
-        use crate::client::settings::Settings;
         use crate::session::SessionDesc;
         use mer_gameplay::MemorySaveStorage;
+        use mer_math::Vec2;
+        use mer_settings::{RowInput, ScreenEffect};
         use mer_ui::Dir;
 
-        let (mut settings, _) = Settings::open(None);
+        let (mut settings, _) = crate::client::settings::open(None);
         let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("content");
-        let strings = mer_settings::source_strings(settings.store.catalogue());
-        let mut hud = Hud::new(&content, 1280.0, 720.0, 1.0, &strings).unwrap();
+        let mut hud = Hud::new(&content, 1280.0, 720.0, 1.0, &settings.strings()).unwrap();
         for screen in [Screen::Title, Screen::Paused] {
-            hud.open_menu(&screen, &Progress::default(), None, None, None)
-                .unwrap();
+            hud.open_menu(&screen, &Progress::default(), None).unwrap();
             hud.ui.update(&mut hud.cx, &UiFrameInput::default());
             assert_eq!(hud.ui.find("#settings").len(), 1, "{screen:?}");
         }
@@ -917,8 +743,7 @@ mod tests {
             MemorySaveStorage::default(),
         )
         .unwrap();
-        let still = mer_input::InputTuning::default().preview(Side::Left, Vec2::ZERO);
-        let frame = |hud: &mut Hud, view: &SettingsView, screen: &Screen, ui: &UiFrameInput| {
+        let frame = |hud: &mut Hud, state: &ScreenState, screen: &Screen, ui: &UiFrameInput| {
             let input = HudInput {
                 screen,
                 events: &[],
@@ -930,25 +755,25 @@ mod tests {
                 width: 1280.0,
                 height: 720.0,
                 scale: 1.0,
-                settings: Some(view),
-                confirm_s: None,
-                sticks: [still, still],
+                settings: Some(state),
                 subtitles: SubtitleSettings::default(),
             };
             hud_frame(hud, &s, &input, ui)
         };
 
-        // The Controls page: a widget per row and the stick visualiser.
+        // The Controls page: a widget per row and the stick visualiser, in the menus' classes.
         let screen = Screen::Settings(Page::Controls);
-        let view = settings.view(Some(Page::Controls), &[]);
-        frame(&mut hud, &view, &screen, &UiFrameInput::default());
-        assert_eq!(hud.setting_nodes.len(), view.rows.len());
-        assert!(hud.stick.is_some());
-        assert_eq!(hud.ui.find(".tab").len(), view.pages.len());
-        let kinds: Vec<&str> = hud
-            .setting_nodes
+        let state = settings.screen_state(Some(Page::Controls), &[], [Vec2::ZERO; 2]);
+        frame(&mut hud, &state, &screen, &UiFrameInput::default());
+        let rows = hud.settings.row_nodes();
+        assert_eq!(rows.len(), state.view.rows.len());
+        assert!(hud.settings.stick_view().is_some());
+        assert_eq!(hud.ui.find(".tab").len(), state.view.pages.len());
+        assert_eq!(hud.ui.find(".menu").len(), 1);
+        assert_eq!(hud.ui.find(".settings").len(), 1);
+        let kinds: Vec<&str> = rows
             .iter()
-            .filter_map(|(n, _)| hud.ui.widget(*n).map(|w| w.type_name()))
+            .filter_map(|n| hud.ui.widget(*n).map(|w| w.type_name()))
             .collect();
         for kind in ["Toggle", "Slider", "Choice"] {
             assert!(kinds.contains(&kind), "{kind}");
@@ -957,52 +782,83 @@ mod tests {
 
         // Left on the master volume (at 100%) asks for 95%; the page comes back focused on it.
         let screen = Screen::Settings(Page::Audio);
-        let view = settings.view(Some(Page::Audio), &[]);
-        frame(&mut hud, &view, &screen, &UiFrameInput::default());
-        let master = view
+        let state = settings.screen_state(Some(Page::Audio), &[], [Vec2::ZERO; 2]);
+        frame(&mut hud, &state, &screen, &UiFrameInput::default());
+        let master = state
+            .view
             .rows
             .iter()
             .position(|r| r.key == "snd.master_db")
             .unwrap();
-        let node = hud.setting_nodes[master].0;
+        let node = hud.settings.row_node(master).unwrap();
         hud.ui.focus(node);
         let left = UiFrameInput {
             navigate: Some(Dir::Left),
             ..UiFrameInput::default()
         };
-        let commands = frame(&mut hud, &view, &screen, &left);
-        assert_eq!(commands, [MenuCommand::Setting(master, Input::Float(95.0))]);
-        settings
-            .edit(&view.rows[master], Input::Float(95.0))
-            .unwrap();
-        let view = settings.view(Some(Page::Audio), &[]);
-        frame(&mut hud, &view, &screen, &UiFrameInput::default());
-        assert_eq!(hud.focused_row(), Some(master));
-        assert_eq!(hud.settings_built.as_ref(), Some(&view));
+        let commands = frame(&mut hud, &state, &screen, &left);
+        let edit = ScreenCommand::Edit {
+            row: master,
+            input: RowInput::Float(95.0),
+        };
+        assert_eq!(commands, [MenuCommand::Settings(edit)]);
+        assert_eq!(
+            settings.run(edit, Page::Audio, &[]).unwrap(),
+            ScreenEffect::Changed
+        );
+        let state = settings.screen_state(Some(Page::Audio), &[], [Vec2::ZERO; 2]);
+        frame(&mut hud, &state, &screen, &UiFrameInput::default());
+        assert_eq!(hud.settings.focused_row(&hud.ui), Some(master));
+        assert_eq!(hud.settings.built(), Some(&state.view));
         // Only the value changed, so the row was not built again and the list kept its scroll.
-        assert_eq!(hud.setting_nodes[master].0, node);
+        assert_eq!(hud.settings.row_node(master), Some(node));
+
+        // Back leaves the screen as a command; the client then shows the menu it came from.
+        let back = hud.ui.find(&format!("#{}", mer_settings::BACK_ID))[0];
+        hud.ui.focus(back);
+        let accept = UiFrameInput {
+            accept: true,
+            ..UiFrameInput::default()
+        };
+        let commands = frame(&mut hud, &state, &screen, &accept);
+        assert_eq!(commands, [MenuCommand::Settings(ScreenCommand::Back)]);
+        let input = HudInput {
+            screen: &Screen::Title,
+            events: &[],
+            heading_deg: 0.0,
+            interact: String::new(),
+            jump: String::new(),
+            moving: String::new(),
+            dt: 1.0 / 60.0,
+            width: 1280.0,
+            height: 720.0,
+            scale: 1.0,
+            settings: None,
+            subtitles: SubtitleSettings::default(),
+        };
+        hud_frame(&mut hud, &s, &input, &UiFrameInput::default());
+        assert!(!hud.settings.is_open());
+        assert_eq!(hud.ui.find("#settings").len(), 1);
     }
 
     #[test]
     fn the_settings_page_fits_a_short_window_with_back_on_screen() {
-        use crate::client::settings::Settings;
         use crate::session::SessionDesc;
         use mer_gameplay::MemorySaveStorage;
+        use mer_math::Vec2;
 
-        let (settings, _) = Settings::open(None);
+        let (settings, _) = crate::client::settings::open(None);
         let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("content");
-        let strings = mer_settings::source_strings(settings.store.catalogue());
         let (w, h) = (960.0, 540.0);
-        let mut hud = Hud::new(&content, w, h, 1.0, &strings).unwrap();
+        let mut hud = Hud::new(&content, w, h, 1.0, &settings.strings()).unwrap();
         let s = Session::new(
             SessionDesc::shipped(0, 7).unwrap(),
             MemorySaveStorage::default(),
         )
         .unwrap();
-        let still = mer_input::InputTuning::default().preview(Side::Left, Vec2::ZERO);
         for page in [Page::Audio, Page::Controls] {
             let screen = Screen::Settings(page);
-            let view = settings.view(Some(page), &[]);
+            let state = settings.screen_state(Some(page), &[], [Vec2::ZERO; 2]);
             let input = HudInput {
                 screen: &screen,
                 events: &[],
@@ -1014,14 +870,12 @@ mod tests {
                 width: w,
                 height: h,
                 scale: 1.0,
-                settings: Some(&view),
-                confirm_s: None,
-                sticks: [still, still],
+                settings: Some(&state),
                 subtitles: SubtitleSettings::default(),
             };
             hud_frame(&mut hud, &s, &input, &UiFrameInput::default());
             hud_frame(&mut hud, &s, &input, &UiFrameInput::default());
-            let back = hud.ui.find("#back")[0];
+            let back = hud.ui.find(&format!("#{}", mer_settings::BACK_ID))[0];
             let rect = hud.ui.layout_rect(back).unwrap();
             assert!(
                 rect.y >= 0.0 && rect.bottom() <= h,
@@ -1060,7 +914,7 @@ mod tests {
             Some("RingMeter")
         );
         // The menus keep their panels and bold type.
-        hud.open_menu(&Screen::Title, &Progress::default(), None, None, None)
+        hud.open_menu(&Screen::Title, &Progress::default(), None)
             .unwrap();
         hud.ui.update(&mut hud.cx, &UiFrameInput::default());
         let menu = hud.ui.find(".menu")[0];
