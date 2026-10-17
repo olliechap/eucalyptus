@@ -11,7 +11,8 @@ pub mod sky;
 pub use feature::{EnvironmentFeature, EnvironmentHandle, SKY_FOG_PASS};
 pub use sky::{
     composite, fog_amount_ray, fog_inscatter, fog_optical_depth, sky_ambient, sky_radiance,
-    AnalyticSky, FogSettings, Sun, SUN_DISC_MAX_NITS,
+    sky_radiance_scaled, sky_scale, AnalyticSky, FogSettings, SkyBrightness, SkyScale, Sun,
+    DEFAULT_NITS_PER_LUX, SUN_DISC_MAX_NITS,
 };
 
 use mer_math::{DVec3, Vec3, WorldPos};

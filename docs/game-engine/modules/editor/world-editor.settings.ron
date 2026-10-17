@@ -40,6 +40,7 @@
             default: 1.0,
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -95,6 +96,7 @@
             default: "auto",
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Gizmos and precision",
         ),
         (
@@ -130,6 +132,7 @@
             unit: "m",
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Public API sketch",
         ),
         (
@@ -143,6 +146,7 @@
             unit: "deg",
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Public API sketch",
         ),
         (
@@ -155,6 +159,7 @@
             default: 0.1,
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Public API sketch",
         ),
         (
@@ -167,6 +172,7 @@
             default: false,
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Public API sketch",
         ),
         (
@@ -179,6 +185,7 @@
             default: false,
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Public API sketch",
         ),
         (
@@ -203,6 +210,7 @@
             unit: "rows",
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Outliner at scale",
         ),
         (

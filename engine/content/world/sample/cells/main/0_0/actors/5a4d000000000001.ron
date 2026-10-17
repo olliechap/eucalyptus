@@ -1,0 +1,32 @@
+Actor(
+    guid: "5a4d000000000001",
+    name: "Floor",
+    parent: None,
+    folder: "",
+    prefab: None,
+    components: (
+        Collider: Collider(
+            shape: Box,
+            size: [24.0, 0.2, 24.0],
+            offset: [0.0, -0.1, 0.0],
+            surface: "concrete",
+            sensor: false,
+        ),
+        MaterialTint: MaterialTint(
+            color: [0.55, 0.56, 0.58],
+            roughness: 0.6,
+            metallic: 0.0,
+            emissive: [0.0, 0.0, 0.0],
+        ),
+        StaticMesh: StaticMesh(
+            shape: Plane,
+            size: [24.0, 0.0, 24.0],
+            asset: "",
+        ),
+        Transform: Transform(
+            position: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+        ),
+    ),
+)

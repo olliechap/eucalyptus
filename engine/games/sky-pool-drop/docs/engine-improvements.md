@@ -13,7 +13,7 @@ Recommended changes to the shared engine for this game. Add a row only when a la
 | Studio guide (`docs/studio.md`) | Describe the new-game Systems step | The guide does not mention the step fd46ed4 added | Done, 00db7f4 |
 | UI text (`mer_ui`) | Text shadow, `font-family`, descendant selectors and a ring meter | `07-look.md` asks for white type with a soft shadow and no panels, and a stamina ring; the HUD uses faint panels and the meter bar until then | Done, 5cef0dd |
 | Static mesh tangents (`mer_renderer`, `mer_materials`) | Tangents in the static vertex format, so glTF normal maps can draw | The figures and props import with normal maps that the client has to leave off | Done, 7b52839 |
-| Sky backdrop (`mer_env_render`, `mer_lighting`) | A sky the deferred path draws behind the scene that matches the `SkyLight` | The client drew the sky as an emissive dome far out | Done, 9038877 |
+| Sky backdrop (`mer_env_render`, `mer_lighting`) | A sky the deferred path draws behind the scene that matches the `SkyLight` | The client drew the sky as an emissive dome far out | Done, 9038877 and d03193d |
 | Camera collision layers (`mer_gameplay`) | A layer mask for the camera's sweep, so it can pass through see-through geometry | The mast is an open lattice with a solid box collider. At the top of the tier one and tier two ladders the camera popped into Troy's back and stayed pinned to the mast | Done, e1f4ea7 |
 
 ## Details
@@ -67,6 +67,8 @@ Done: a static vertex is 48 bytes with a tangent (`MeshData::tangents`, the bita
 ### Sky backdrop
 
 Without a drawn sky, the far background was the clear colour, so the client drew an emissive dome tinted from each round's sky light. `mer_env_render`'s sky and fog pass (9038877) now draws the analytic sky where nothing was drawn and hands lighting the sky's ambient. The client uses it and has dropped the dome.
+
+Done: `mer_env_render::EnvironmentFeature` draws the sky behind the scene at the Lighting insertion point. With `AnalyticSky { brightness: SkyBrightness::Lighting, .. }` and `with_lighting`, the drawn sky follows lighting's sky light every frame: its average over each hemisphere equals the `SkyLight`'s two radiances, per channel, and the gradient, sun glow and disc come from the sun. The feature then leaves the game's `SkyLight` alone. The default, `SkyBrightness::Sun`, scales the sky from the sun's lux instead. The steps are in the environment spec's implementation status. Tests are in `mer_env_render/src/sky.rs` and `tests/gpu.rs`.
 
 ### Camera collision layers
 

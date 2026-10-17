@@ -19,21 +19,25 @@
 //! 3. `char.shadow_depth` (raster, shadow views): depth of characters that cast shadows. A fade
 //!    does not reach the shadow.
 //!
-//! Add the feature after the deferred feature (the renderer's default order), so its G-buffer
-//! draw follows the clear.
+//! Each view draws only the characters whose posed bounding sphere touches its frustum (see
+//! [`Characters::drawn`]). The sphere follows the pose: every joint moves the mesh's bind
+//! sphere, and the skinned mesh lies inside the sphere around all of the moved ones.
+//!
+//! The feature's declared uses put its draws after the deferred feature's G-buffer clear in
+//! any add order.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mer_math::{Quat, Vec3, WorldPos};
-use mer_renderer::deferred::ready_pipeline;
+use mer_renderer::deferred::{gbuffer_uses, ready_pipeline};
 use mer_renderer::mesh::RangeAllocator;
 use mer_renderer::shaders::{GBUFFER_WGSL, SCENE_WGSL, VIEW_WGSL};
 use mer_renderer::{
     BufferRead, BufferWrite, BuildContext, GpuScene, InsertionPoint, InstanceDesc, InstanceId,
     Mat4, MaterialId, MeshData, PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph,
-    View, ViewKind, FLAG_CAST_SHADOW, FLAG_HIDDEN, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
-    GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, SHADOW_DEPTH,
+    ResourceUse, UseKind, View, ViewId, ViewKind, FLAG_CAST_SHADOW, FLAG_HIDDEN, GBUFFER_ALBEDO,
+    GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, SHADOW_DEPTH,
 };
 use mer_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -249,6 +253,10 @@ struct MeshEntry {
     index_count: u32,
     joints: u32,
     geometry: mer_renderer::GeometryId,
+    /// Model-space bounding sphere of the bind pose.
+    sphere: (Vec3, f32),
+    /// Some vertex has no weight, so it stays at its bind position whatever the pose.
+    unweighted: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -258,6 +266,8 @@ struct CharacterEntry {
     out_first: u32,
     joints: u32,
     cast_shadow: bool,
+    /// Model-space bounding sphere of the current pose.
+    sphere: (Vec3, f32),
     /// 0 solid to 1 gone.
     fade: f32,
 }
@@ -272,6 +282,8 @@ struct State {
     output: Option<Buffer>,
     output_alloc: RangeAllocator,
     stats: CharacterStats,
+    /// Characters each view drew last frame, after culling.
+    drawn: BTreeMap<ViewId, u32>,
 }
 
 impl Default for State {
@@ -286,6 +298,7 @@ impl Default for State {
             output: None,
             output_alloc: RangeAllocator::new(INITIAL_VERTICES),
             stats: CharacterStats::default(),
+            drawn: BTreeMap::new(),
         }
     }
 }
@@ -324,6 +337,11 @@ impl Characters {
         } else {
             mesh.normals.clone()
         };
+        let sphere = scene
+            .meshes()
+            .geometry(geometry)
+            .map_or((Vec3::ZERO, 0.0), |g| g.sphere);
+        let unweighted = mesh.weights.iter().any(|w| w.iter().sum::<f32>() <= 1e-6);
         let mut bytes = Vec::with_capacity(mesh.positions.len() * SOURCE_STRIDE as usize);
         let mut joints = 0u32;
         for (i, p) in mesh.positions.iter().enumerate() {
@@ -394,6 +412,8 @@ impl Characters {
             index_count: range.index_count,
             joints,
             geometry,
+            sphere,
+            unweighted,
         });
         Ok(CharacterMeshId(state.meshes.len() as u32 - 1))
     }
@@ -441,6 +461,7 @@ impl Characters {
                 out_first,
                 joints: mesh.joints,
                 cast_shadow: desc.cast_shadow,
+                sphere: mesh.sphere,
                 fade: 0.0,
             },
         );
@@ -467,12 +488,16 @@ impl Characters {
         joints: &[Mat4],
     ) -> Result<(), CharacterError> {
         let mut state = self.lock();
+        let state = &mut *state;
         let entry = state
             .characters
             .get_mut(&id.0)
             .ok_or(CharacterError::UnknownCharacter(id))?;
         scene.set_skin(entry.instance, joints)?;
         entry.joints = joints.len() as u32;
+        if let Some(mesh) = state.meshes.get(entry.mesh.0 as usize) {
+            entry.sphere = posed_sphere(mesh.sphere, joints, mesh.joints, mesh.unweighted);
+        }
         Ok(())
     }
 
@@ -544,6 +569,20 @@ impl Characters {
         self.lock().stats
     }
 
+    /// Characters `view` drew last frame after culling to its frustum; 0 for a view that drew
+    /// none or was not rendered.
+    pub fn drawn(&self, view: ViewId) -> u32 {
+        self.lock().drawn.get(&view).copied().unwrap_or(0)
+    }
+
+    /// World bounding sphere of a character's current pose, relative to the scene origin: what
+    /// views cull it with.
+    pub fn bounds(&self, scene: &GpuScene, id: CharacterId) -> Option<(Vec3, f32)> {
+        let state = self.lock();
+        let entry = state.characters.get(&id.0)?;
+        world_sphere(scene, entry.instance, entry.sphere)
+    }
+
     /// Reads a character's skinned vertices back from the last frame. Blocks until the GPU is
     /// done, so it is for tests and tools.
     pub fn read_skinned(
@@ -586,6 +625,82 @@ impl Characters {
     }
 }
 
+/// The largest factor `m` scales a length by: its longest basis column.
+fn max_scale(m: &Mat4) -> f32 {
+    (0..3)
+        .map(|c| (0..3).map(|r| m.at(r, c) * m.at(r, c)).sum::<f32>().sqrt())
+        .fold(0.0, f32::max)
+}
+
+/// The sphere around `spheres`, centred on their bounding box.
+fn enclosing(spheres: &[(Vec3, f32)]) -> (Vec3, f32) {
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for (c, r) in spheres {
+        for (i, v) in [c.x, c.y, c.z].into_iter().enumerate() {
+            lo[i] = lo[i].min(v - r);
+            hi[i] = hi[i].max(v + r);
+        }
+    }
+    let center = Vec3::new(
+        (lo[0] + hi[0]) * 0.5,
+        (lo[1] + hi[1]) * 0.5,
+        (lo[2] + hi[2]) * 0.5,
+    );
+    let radius = spheres
+        .iter()
+        .map(|(c, r)| (*c - center).length() + r)
+        .fold(0.0, f32::max);
+    (center, radius)
+}
+
+/// A model-space sphere holding every vertex of a mesh with bind sphere `bind` and
+/// `mesh_joints` joints, skinned by `joints` as the skinning pass does. Weights are normalised,
+/// so a skinned vertex is a blend of where each of its joints puts it, and each joint puts the
+/// bind sphere inside a moved sphere. A joint the palette lacks adds nothing, which blends
+/// toward the model origin, and a vertex with no weight stays where it was bound.
+fn posed_sphere(
+    bind: (Vec3, f32),
+    joints: &[Mat4],
+    mesh_joints: u32,
+    unweighted: bool,
+) -> (Vec3, f32) {
+    let used = &joints[..joints.len().min(mesh_joints as usize)];
+    let mut spheres: Vec<(Vec3, f32)> = used
+        .iter()
+        .map(|m| (m.transform_point(bind.0), bind.1 * max_scale(m)))
+        .collect();
+    if used.len() < mesh_joints as usize {
+        spheres.push((Vec3::ZERO, 0.0));
+    }
+    if unweighted || used.is_empty() {
+        spheres.push(bind);
+    }
+    enclosing(&spheres)
+}
+
+/// A model-space sphere placed by the instance's transform, relative to the scene origin.
+fn world_sphere(
+    scene: &GpuScene,
+    instance: InstanceId,
+    sphere: (Vec3, f32),
+) -> Option<(Vec3, f32)> {
+    let m = scene.transform(instance)?;
+    Some((m.transform_point(sphere.0), sphere.1 * max_scale(&m)))
+}
+
+/// True unless the sphere is wholly outside one of the planes. A sphere that is not finite,
+/// such as from a broken pose, is always drawn.
+fn sphere_in_frustum(planes: &[[f32; 4]; 6], (center, radius): (Vec3, f32)) -> bool {
+    if !(center.x.is_finite() && center.y.is_finite() && center.z.is_finite())
+        || !radius.is_finite()
+    {
+        return true;
+    }
+    planes
+        .iter()
+        .all(|p| p[0] * center.x + p[1] * center.y + p[2] * center.z + p[3] >= -radius)
+}
+
 fn mat4_from_rows(rows: &[f32; 12]) -> Mat4 {
     let mut m = Mat4::IDENTITY;
     for r in 0..3 {
@@ -602,6 +717,9 @@ struct Draw {
     index_count: u32,
     base_vertex: i32,
     cast_shadow: bool,
+    instance: InstanceId,
+    /// Model-space bounding sphere of the pose.
+    sphere: (Vec3, f32),
 }
 
 struct Gpu {
@@ -688,6 +806,17 @@ fn grow(
 impl RenderFeature for CharacterFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    /// Draws characters into the G-buffer and shadow depth the deferred path cleared.
+    fn uses(&self) -> Vec<ResourceUse> {
+        let mut uses = gbuffer_uses(InsertionPoint::VisibilityBuffer, UseKind::Modify);
+        uses.push(ResourceUse::new(
+            InsertionPoint::VisibilityBuffer,
+            SHADOW_DEPTH,
+            UseKind::Modify,
+        ));
+        uses
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -808,6 +937,7 @@ impl RenderFeature for CharacterFeature {
                 }
             }
         }
+        state.drawn.clear();
         let mut jobs = Vec::new();
         let mut visible = Vec::new();
         self.draws.clear();
@@ -838,6 +968,8 @@ impl RenderFeature for CharacterFeature {
                 index_count: mesh.index_count,
                 base_vertex: entry.out_first as i32,
                 cast_shadow: entry.cast_shadow,
+                instance: entry.instance,
+                sphere: entry.sphere,
             });
             start += mesh.vertex_count;
         }
@@ -926,7 +1058,26 @@ impl RenderFeature for CharacterFeature {
         if !shadow && graph.texture(GBUFFER_ALBEDO).is_none() {
             return;
         }
-        let draws = self.draws.clone();
+        // Cull to the view's frustum, with the jitter its uniforms carry.
+        let planes = view
+            .jitter_matrix()
+            .mul(&view.view_proj(ctx.scene.origin()))
+            .frustum_planes();
+        let draws: Vec<(u32, Draw)> = self
+            .draws
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| !shadow || d.cast_shadow)
+            .filter(|(_, d)| {
+                world_sphere(ctx.scene, d.instance, d.sphere)
+                    .is_none_or(|s| sphere_in_frustum(&planes, s))
+            })
+            .map(|(k, d)| (k as u32, *d))
+            .collect();
+        self.shared.lock().drawn.insert(view.id, draws.len() as u32);
+        if draws.is_empty() {
+            return;
+        }
         let indices = ctx.scene.meshes().indices();
         let view_layout = ctx.view_layout;
         let visible_layout = gpu.visible_layout;
@@ -995,16 +1146,13 @@ impl RenderFeature for CharacterFeature {
                 );
                 ctx.encoder.set_vertex_buffer(0, output, 0);
                 ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
-                for (k, draw) in draws.iter().enumerate() {
-                    if shadow && !draw.cast_shadow {
-                        continue;
-                    }
+                for (k, draw) in &draws {
                     ctx.encoder.draw_indexed(
                         draw.index_count,
                         1,
                         draw.first_index,
                         draw.base_vertex,
-                        k as u32,
+                        *k,
                     );
                 }
                 ctx.end_render_pass();
@@ -1017,9 +1165,114 @@ impl RenderFeature for CharacterFeature {
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {
+        let drawn: u32 = self.shared.lock().drawn.values().sum();
         vec![
             ("characters", self.draws.len() as u64),
             ("skinned_vertices", self.total_vertices as u64),
+            ("drawn", drawn as u64),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mer_math::Transform;
+
+    use super::*;
+    use crate::{skin_point, SkinWeights};
+
+    fn joint(translation: Vec3, rotation: Quat, scale: f32) -> Transform {
+        Transform {
+            translation,
+            rotation,
+            scale: Vec3::new(scale, scale, scale),
+        }
+    }
+
+    #[test]
+    fn the_posed_sphere_holds_every_skinned_vertex() {
+        // Points of a 2 m bar, and its bind sphere.
+        let points: Vec<Vec3> = (0..9)
+            .flat_map(|i| {
+                let y = i as f32 * 0.25;
+                [(-0.2, -0.2), (0.2, -0.2), (0.2, 0.2), (-0.2, 0.2)]
+                    .map(|(x, z)| Vec3::new(x, y, z))
+            })
+            .collect();
+        let bind = (Vec3::new(0.0, 1.0, 0.0), (1.0f32 + 0.08).sqrt());
+        assert!(points
+            .iter()
+            .all(|p| (*p - bind.0).length() <= bind.1 + 1e-5));
+        let pose = [
+            joint(Vec3::new(3.0, 0.0, 0.0), Quat::IDENTITY, 1.0),
+            joint(
+                Vec3::new(-1.0, 2.0, 0.5),
+                Quat::from_axis_angle(Vec3::Z, 1.2),
+                1.5,
+            ),
+        ];
+        let matrices: Vec<Mat4> = pose
+            .iter()
+            .map(|t| Mat4::from_transform(t, Vec3::ZERO))
+            .collect();
+        let weights = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.3, 0.7, 0.0, 0.0],
+            [0.1, 0.3, 0.0, 0.0],
+            [0.5, 0.0, 0.5, 0.0], // joint 2 is not in the pose
+            [0.0, 0.0, 0.0, 0.0], // stays bound
+        ];
+        let inside = |sphere: (Vec3, f32), p: Vec3| (p - sphere.0).length() <= sphere.1 + 1e-4;
+        for (unweighted, palette) in [(false, 2), (true, 2), (false, 1)] {
+            let sphere = posed_sphere(bind, &matrices[..palette], 3, unweighted);
+            for w in &weights {
+                if !unweighted && w.iter().sum::<f32>() == 0.0 {
+                    continue;
+                }
+                let skin = SkinWeights {
+                    joints: [0, 1, 2, 0],
+                    weights: *w,
+                };
+                for p in &points {
+                    let skinned = if w.iter().sum::<f32>() == 0.0 {
+                        *p
+                    } else {
+                        skin_point(*p, &pose[..palette], skin)
+                    };
+                    assert!(
+                        inside(sphere, skinned),
+                        "{skinned:?} outside {sphere:?} ({w:?}, palette {palette})"
+                    );
+                }
+            }
+        }
+        // The identity pose keeps the bind sphere.
+        let still = posed_sphere(bind, &[Mat4::IDENTITY; 2], 2, false);
+        assert!((still.0 - bind.0).length() < 1e-6 && (still.1 - bind.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn spheres_outside_a_plane_are_culled_and_broken_ones_kept() {
+        let view = mer_renderer::View::perspective(
+            ViewId(0),
+            WorldPos(mer_math::DVec3::new(0.0, 0.0, 4.0)),
+            1.0,
+            64,
+            64,
+        )
+        .looking_at(WorldPos::ORIGIN);
+        let planes = view.view_proj(WorldPos::ORIGIN).frustum_planes();
+        assert!(sphere_in_frustum(&planes, (Vec3::ZERO, 1.0)));
+        assert!(!sphere_in_frustum(
+            &planes,
+            (Vec3::new(4.0, 1.0, 0.0), 1.04)
+        ));
+        assert!(!sphere_in_frustum(&planes, (Vec3::new(0.0, 0.0, 6.0), 1.0)));
+        assert!(sphere_in_frustum(&planes, (Vec3::new(4.0, 1.0, 0.0), 2.5)));
+        assert!(sphere_in_frustum(
+            &planes,
+            (Vec3::new(f32::NAN, 0.0, 0.0), 1.0)
+        ));
     }
 }

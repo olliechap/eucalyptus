@@ -1,0 +1,35 @@
+Actor(
+    guid: "5a4d000000000002",
+    name: "Box A",
+    parent: None,
+    folder: "Props",
+    prefab: None,
+    components: (
+        Collider: Collider(
+            shape: Box,
+            size: [1.0, 1.0, 1.0],
+            offset: [0.0, 0.0, 0.0],
+            surface: "wood",
+            sensor: false,
+        ),
+        MaterialTint: MaterialTint(
+            color: [0.8, 0.45, 0.2],
+            roughness: 0.6,
+            metallic: 0.0,
+            emissive: [0.0, 0.0, 0.0],
+        ),
+        StaticMesh: StaticMesh(
+            shape: Box,
+            size: [1.0, 1.0, 1.0],
+            asset: "",
+        ),
+        Tags: Tags(
+            tags: ["prop"],
+        ),
+        Transform: Transform(
+            position: [-2.0, 0.5, -1.0],
+            rotation: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+        ),
+    ),
+)

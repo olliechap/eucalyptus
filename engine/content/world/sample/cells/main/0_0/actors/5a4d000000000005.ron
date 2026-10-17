@@ -1,0 +1,32 @@
+Actor(
+    guid: "5a4d000000000005",
+    name: "Ramp",
+    parent: None,
+    folder: "",
+    prefab: None,
+    components: (
+        Collider: Collider(
+            shape: Box,
+            size: [5.0, 0.3, 2.0],
+            offset: [0.0, 0.0, 0.0],
+            surface: "wood",
+            sensor: false,
+        ),
+        MaterialTint: MaterialTint(
+            color: [0.4, 0.6, 0.4],
+            roughness: 0.6,
+            metallic: 0.0,
+            emissive: [0.0, 0.0, 0.0],
+        ),
+        StaticMesh: StaticMesh(
+            shape: Box,
+            size: [5.0, 0.3, 2.0],
+            asset: "",
+        ),
+        Transform: Transform(
+            position: [3.0, 0.75, 0.0],
+            rotation: [0.0, 0.0, 15.0],
+            scale: [1.0, 1.0, 1.0],
+        ),
+    ),
+)

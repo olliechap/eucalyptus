@@ -1,0 +1,26 @@
+Actor(
+    guid: "5a4d000000000006",
+    name: "Mesh box",
+    parent: None,
+    folder: "Props",
+    prefab: None,
+    components: (
+        Collider: Collider(
+            shape: Box,
+            size: [1.0, 1.0, 1.0],
+            offset: [0.5, 0.5, 0.5],
+            surface: "wood",
+            sensor: false,
+        ),
+        StaticMesh: StaticMesh(
+            shape: Asset,
+            size: [1.0, 1.0, 1.0],
+            asset: "engine/content/meshes/box.gltf",
+        ),
+        Transform: Transform(
+            position: [0.5, 0.0, 2.5],
+            rotation: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+        ),
+    ),
+)

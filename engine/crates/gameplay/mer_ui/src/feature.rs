@@ -4,7 +4,7 @@
 
 use mer_renderer::{
     BuildContext, InsertionPoint, PassKind, PrepareContext, RenderError, RenderFeature,
-    RenderGraph, View, ViewKind, OUTPUT,
+    RenderGraph, ResourceUse, UseKind, View, ViewKind, OUTPUT,
 };
 use mer_rhi::{LoadOp, StoreOp};
 
@@ -67,6 +67,15 @@ fn render_error(error: UiRenderError) -> RenderError {
 impl RenderFeature for UiFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    /// Draws over the output, clearing it first when nothing has drawn there.
+    fn uses(&self) -> Vec<ResourceUse> {
+        vec![ResourceUse::new(
+            InsertionPoint::Ui,
+            OUTPUT,
+            UseKind::Modify,
+        )]
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
