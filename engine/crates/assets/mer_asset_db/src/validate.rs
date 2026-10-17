@@ -140,17 +140,40 @@ pub trait ValidationRule: Send + Sync {
 /// Limits for one class of asset. Loaded from `assetdb/budget_profiles.ron`.
 ///
 /// An asset is checked against the profile its `.meta` names (`budget: Some("prop.large")`,
-/// inherited by its sub-assets), or, when it names none, against every profile whose
-/// `asset_types` lists its type. A named profile with `asset_types` checks only those types.
+/// inherited by its sub-assets), or, when it names none, against every profile that selects
+/// it: one whose `asset_types` lists its type and whose `paths` hold its source path, where
+/// an empty list matches anything and a profile with neither list selects nothing. A named
+/// profile with `asset_types` checks only those types.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BudgetProfile {
     pub name: String,
     #[serde(default)]
     pub asset_types: Vec<String>,
+    /// Content path prefixes the profile covers, such as `meshes/troy/`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
     /// `(metric, limit)`: `("triangles", 20000.0)`. Metric names are in [`crate::metrics`].
     pub limits: Vec<(String, f64)>,
     #[serde(default)]
     pub severity: Severity,
+}
+
+impl BudgetProfile {
+    /// True when the profile checks an asset of `type_id` at source `path` that names no
+    /// profile of its own.
+    pub fn selects(&self, type_id: &str, path: Option<&str>) -> bool {
+        if self.asset_types.is_empty() && self.paths.is_empty() {
+            return false;
+        }
+        let typed = self.asset_types.is_empty() || self.asset_types.iter().any(|t| t == type_id);
+        let placed = self.paths.is_empty()
+            || path.is_some_and(|path| {
+                self.paths
+                    .iter()
+                    .any(|prefix| path.starts_with(prefix.as_str()))
+            });
+        typed && placed
+    }
 }
 
 /// Where a project keeps its budget profiles, relative to the project root.
@@ -192,6 +215,7 @@ pub fn builtin_rules() -> Vec<Box<dyn ValidationRule>> {
         Box::new(ProvenanceRequired),
         Box::new(LicenceRequired),
         Box::new(GeneratedApproval),
+        Box::new(ThirdPartyProvenance),
         Box::new(ConsentRequired),
         Box::new(BudgetRule),
         Box::new(DevOnlyReferences),
@@ -360,6 +384,67 @@ impl ValidationRule for GeneratedApproval {
     }
 }
 
+/// `provenance.third_party`: bought or downloaded content names the page it came from and an
+/// SPDX licence, and ships only once a person has checked them and approved those bytes on
+/// the task board. Before a release an unapproved entry is a ship-blocker; before other cooks
+/// it is a note.
+pub struct ThirdPartyProvenance;
+
+impl ValidationRule for ThirdPartyProvenance {
+    fn id(&self) -> &'static str {
+        "provenance.third_party"
+    }
+    fn triggers(&self) -> TriggerMask {
+        TriggerMask::CONTENT
+    }
+    fn check(&self, ctx: &ValidationCtx<'_>, record: &AssetRecord) -> Vec<ValidationResult> {
+        let mut out = Vec::new();
+        for entry in &record.provenance.entries {
+            let Origin::ThirdParty { source_url, .. } = &entry.origin else {
+                continue;
+            };
+            if source_url.trim().is_empty() {
+                out.push(ValidationResult::new(
+                    record.id,
+                    self.id(),
+                    Severity::Error,
+                    "a third-party entry names no source URL",
+                ));
+            }
+            if !is_spdx_expression(&entry.licence) {
+                out.push(ValidationResult::new(
+                    record.id,
+                    self.id(),
+                    Severity::Error,
+                    format!(
+                        "a third-party entry has no SPDX licence (`{}`)",
+                        entry.licence
+                    ),
+                ));
+            }
+        }
+        let current = record
+            .source_hash
+            .and_then(|hash| record.provenance.for_hash(hash));
+        if let Some(entry) = current {
+            if matches!(entry.origin, Origin::ThirdParty { .. }) && entry.approved_by.is_none() {
+                let severity = if ctx.trigger == Trigger::PreShip {
+                    Severity::ShipBlocker
+                } else {
+                    Severity::Info
+                };
+                out.push(ValidationResult::new(
+                    record.id,
+                    self.id(),
+                    severity,
+                    "third-party content is not approved; a person checks its source and licence and marks its review task done",
+                ));
+            }
+        }
+        out
+    }
+}
+
 /// Tags that mark a recorded voice or a real person's likeness.
 pub const CONSENT_TAGS: [&str; 2] = ["voice", "likeness"];
 
@@ -439,10 +524,13 @@ impl ValidationRule for BudgetRule {
                 }
                 None => Vec::new(),
             },
-            None => profiles
-                .iter()
-                .filter(|profile| profile.asset_types.contains(&record.type_id))
-                .collect(),
+            None => {
+                let path = ctx.source_of(record).source_path.as_deref();
+                profiles
+                    .iter()
+                    .filter(|profile| profile.selects(&record.type_id, path))
+                    .collect()
+            }
         };
         let mut out = Vec::new();
         for profile in applicable {

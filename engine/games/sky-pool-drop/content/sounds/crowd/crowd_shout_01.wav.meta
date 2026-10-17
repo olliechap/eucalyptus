@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eed5262d84d5",
+    type: "mer.audio",
+    importer: (
+        name: "wav",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "sound",
+        "third-party",
+    ],
+    description: Some("crowd shout 01"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:65d633e7bee5a0094902e0d6151e6e0d7d8f4f90e53e7ea070bcbff25dba37dd",
+            origin: ThirdParty(
+                source_url: "https://opengameart.org/content/crowd-shoutingspeaking-ambience",
+                vendor: Some("opengameart.org"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("StarNinjas"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

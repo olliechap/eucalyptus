@@ -1,0 +1,30 @@
+(
+    format: 1,
+    id: "01a147ef-6134-74ff-a472-93c47afc1b40",
+    type: "mer.file",
+    importer: (
+        name: "file",
+        version: 1,
+        settings: {},
+    ),
+    tags: [],
+    description: None,
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:36b57f4708a7e402a2137a651e5fc92b04fe76dc6a2f173fa0e3170892b6800f",
+            origin: Agent(
+                role: "game developer",
+                run: "commit 497cef3",
+                task: None,
+            ),
+            licence: "CC0-1.0",
+            attribution: None,
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792208232757,
+        ),
+    ],
+)

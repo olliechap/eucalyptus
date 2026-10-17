@@ -476,3 +476,256 @@ fn settings_come_from_saved_values() {
     });
     assert_eq!(txn.commit().unwrap().on_save, None);
 }
+
+fn third_party(bytes: &[u8], url: &str, licence: &str) -> ProvenanceEntry {
+    let mut entry = ProvenanceEntry::new(
+        ContentHash::of(bytes),
+        Origin::ThirdParty {
+            source_url: url.into(),
+            vendor: vendor_of(url),
+        },
+        licence,
+    );
+    entry.attribution = Some("Kenney".into());
+    entry
+}
+
+#[test]
+fn third_party_content_needs_a_source_a_licence_and_an_approval_to_ship() {
+    let dir = Scratch::new("third_party");
+    let bytes = b"downloaded chair";
+    dir.file("props/chair.glb", bytes);
+    dir.file("props/stool.glb", b"stool");
+    let mut db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    let mut txn = db.write();
+    let chair = txn.create(NewAsset {
+        path: "props/chair.glb".into(),
+        type_id: types::SCENE.into(),
+        importer: importer("gltf"),
+        provenance: vec![third_party(
+            bytes,
+            "https://kenney.nl/assets/furniture-kit",
+            "CC0-1.0",
+        )],
+        ..Default::default()
+    });
+    let stool = txn.create(NewAsset {
+        path: "props/stool.glb".into(),
+        type_id: types::SCENE.into(),
+        importer: importer("gltf"),
+        provenance: vec![third_party(b"stool", " ", "free to use")],
+        ..Default::default()
+    });
+    txn.commit().unwrap();
+    db.set_source_hash(chair, ContentHash::of(bytes));
+    db.set_source_hash(stool, ContentHash::of(b"stool"));
+
+    let rule = |report: &ValidationReport, id: AssetId| -> Vec<(Severity, String)> {
+        report
+            .for_asset(id)
+            .filter(|r| r.rule == "provenance.third_party")
+            .map(|r| (r.severity, r.message.clone()))
+            .collect()
+    };
+    let dev = db.validate_assets(Trigger::PreCook, None);
+    let chair_dev = rule(&dev, chair);
+    assert_eq!(chair_dev.len(), 1, "{chair_dev:?}");
+    assert_eq!(chair_dev[0].0, Severity::Info);
+    let stool_dev = rule(&dev, stool);
+    assert!(stool_dev
+        .iter()
+        .any(|(s, m)| *s == Severity::Error && m.contains("source URL")));
+    assert!(stool_dev
+        .iter()
+        .any(|(s, m)| *s == Severity::Error && m.contains("SPDX")));
+
+    let ship = db.check(Trigger::PreShip, Some(&[chair]));
+    assert!(ship.blocks());
+    assert_eq!(rule(&ship, chair)[0].0, Severity::ShipBlocker);
+
+    // A person approves the downloaded bytes; then they ship.
+    let mut txn = db.write();
+    txn.approve(chair, ContentHash::of(bytes), UserId::new("Ollie"));
+    txn.commit().unwrap();
+    assert!(!db.check(Trigger::PreShip, Some(&[chair])).blocks());
+    let reopened = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    let entry = &reopened.get(chair).unwrap().provenance.entries[0];
+    assert_eq!(entry.approved_by, Some(UserId::new("Ollie")));
+    assert!(entry.approved_at_unix_ms.is_some());
+
+    // A person's own work has nothing to approve.
+    dir.file("art/sketch.png", b"sketch");
+    let mut txn = db.write();
+    let sketch = txn.create(NewAsset {
+        path: "art/sketch.png".into(),
+        type_id: types::TEXTURE.into(),
+        importer: importer("png"),
+        provenance: vec![human(b"sketch")],
+        ..Default::default()
+    });
+    txn.commit().unwrap();
+    let mut txn = db.write();
+    txn.approve(sketch, ContentHash::of(b"sketch"), UserId::new("Ollie"));
+    assert!(matches!(txn.commit(), Err(AssetDbError::Approval(_))));
+}
+
+#[test]
+fn budget_profiles_select_by_type_and_path() {
+    let profiles = parse_budget_profiles(
+        r#"[
+            (name: "character.troy", asset_types: ["mer.scene"], paths: ["meshes/troy/"], limits: [("triangles", 100.0), ("bones", 70.0)]),
+            (name: "sound", asset_types: ["mer.audio"], limits: [("audio_seconds", 30.0)]),
+            (name: "anything.under.ui", paths: ["ui/"], limits: [("source_bytes", 10.0)], severity: Warning),
+            (name: "named.only", limits: [("source_bytes", 1.0)]),
+        ]"#,
+        "budget_profiles.ron",
+    )
+    .unwrap();
+    let troy = &profiles[0];
+    assert!(troy.selects(types::SCENE, Some("meshes/troy/troy.glb")));
+    assert!(!troy.selects(types::SCENE, Some("meshes/crowd/a.glb")));
+    assert!(!troy.selects(types::TEXTURE, Some("meshes/troy/skin.png")));
+    assert!(profiles[1].selects(types::AUDIO, None));
+    assert!(profiles[2].selects(types::DATA, Some("ui/strings.ron")));
+    assert!(!profiles[3].selects(types::DATA, Some("ui/strings.ron")));
+
+    let mut db = AssetDb::new();
+    db.set_budget_profiles(profiles);
+    let mut txn = db.write();
+    let mut create = |path: &str, type_id: &str| {
+        txn.create(NewAsset {
+            path: path.into(),
+            type_id: type_id.into(),
+            importer: importer("x"),
+            ..Default::default()
+        })
+    };
+    let man = create("meshes/troy/troy.glb", types::SCENE);
+    let crowd = create("meshes/crowd/a.glb", types::SCENE);
+    let wind = create("sounds/wind.wav", types::AUDIO);
+    let strings = create("ui/strings.ron", types::DATA);
+    txn.commit().unwrap();
+    let set = |db: &mut AssetDb, id, key: &str, value: f64| {
+        let mut map = db.get(id).unwrap().metadata.clone();
+        map.insert(key.into(), SettingValue::Float(value));
+        db.set_metadata(id, map);
+    };
+    set(&mut db, man, metrics::TRIANGLES, 500.0);
+    set(&mut db, man, metrics::BONES, 65.0);
+    set(&mut db, crowd, metrics::TRIANGLES, 500.0);
+    set(&mut db, wind, metrics::AUDIO_SECONDS, 31.5);
+    set(&mut db, strings, metrics::SOURCE_BYTES, 40.0);
+    let report = db.check(Trigger::PreCook, None);
+    let over = |id| -> Vec<String> {
+        report
+            .for_asset(id)
+            .filter(|r| r.rule == "budget.profile")
+            .map(|r| r.message.clone())
+            .collect()
+    };
+    let troy_over = over(man);
+    assert_eq!(troy_over.len(), 1, "{troy_over:?}");
+    assert!(troy_over[0].contains("character.troy"));
+    assert!(over(crowd).is_empty());
+    assert!(over(wind)[0].contains("audio_seconds 31.5 is over 30"));
+    assert_eq!(over(strings).len(), 1);
+}
+
+#[test]
+fn a_source_list_imports_as_third_party_provenance_and_stays_consistent() {
+    let dir = Scratch::new("source_list");
+    dir.file("meshes/chair.glb", b"chair bytes");
+    dir.file("fonts/Display.ttf", b"font bytes");
+    let sha = |bytes: &[u8]| -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let list_text = format!(
+        r#"{{
+        "generated": "2026-10-16",
+        "set": "test set",
+        "files": [
+          {{"path": "meshes/chair.glb", "kind": "model", "what": "a deck chair",
+            "source_url": "https://kenney.nl/assets/furniture-kit", "download_url": "https://kenney.nl/x.zip",
+            "author": "Kenney (www.kenney.nl)", "licence": "CC0 1.0 Universal", "licence_stated": "License.txt",
+            "sha256": "{}", "bytes": 11, "changes": "", "notes": "", "triangles": 12}},
+          {{"path": "fonts/Display.ttf", "kind": "font", "what": "display font",
+            "source_url": "https://fonts.google.com/specimen/Barlow", "author": "The Barlow Project Authors",
+            "licence": "SIL Open Font License 1.1", "sha256": "{}", "bytes": 10}}
+        ]}}"#,
+        sha(b"chair bytes"),
+        sha(b"font bytes")
+    );
+    let list = SourceList::parse(&list_text, "assets.json").unwrap();
+    let mut db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    assert_eq!(db.check_source_list(&list).len(), 2, "no .meta yet");
+    let type_of = |path: &str| -> (String, ImporterMeta) {
+        if path.ends_with(".glb") {
+            (types::SCENE.into(), importer("gltf"))
+        } else {
+            (types::FILE.into(), importer("file"))
+        }
+    };
+    let import = db.import_source_list(&list, &type_of).unwrap();
+    assert_eq!(import.created.len(), 2);
+    assert!(db.check_source_list(&list).is_empty());
+
+    let chair = db.by_path("meshes/chair.glb").unwrap();
+    let record = db.get(chair).unwrap();
+    assert_eq!(record.description.as_deref(), Some("a deck chair"));
+    assert_eq!(record.tags, ["model", "third-party"]);
+    let entry = &record.provenance.entries[0];
+    assert_eq!(entry.licence, "CC0-1.0");
+    assert_eq!(entry.attribution.as_deref(), Some("Kenney (www.kenney.nl)"));
+    assert_eq!(entry.at_unix_ms, 1_792_108_800_000);
+    assert_eq!(
+        entry.origin,
+        Origin::ThirdParty {
+            source_url: "https://kenney.nl/assets/furniture-kit".into(),
+            vendor: Some("kenney.nl".into()),
+        }
+    );
+    let font = db.by_path("fonts/Display.ttf").unwrap();
+    assert_eq!(
+        db.get(font).unwrap().provenance.entries[0].licence,
+        "OFL-1.1"
+    );
+
+    // A second import changes nothing; the .meta files read back the same.
+    let meta = std::fs::read(dir.0.join("meshes/chair.glb.meta")).unwrap();
+    let again = db.import_source_list(&list, &type_of).unwrap();
+    assert_eq!(again.unchanged, 2);
+    assert!(again.created.is_empty() && again.appended.is_empty());
+    let reopened = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    assert!(reopened.check_source_list(&list).is_empty());
+    assert_eq!(
+        std::fs::read(dir.0.join("meshes/chair.glb.meta")).unwrap(),
+        meta
+    );
+
+    // The list and the database disagree: a changed licence, changed bytes, an unlisted file.
+    let mut relicensed = list.clone();
+    relicensed.files[0].licence = "CC BY 4.0".into();
+    let problems = reopened.check_source_list(&relicensed);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("CC-BY-4.0"), "{}", problems[0]);
+    let mut short = list.clone();
+    short.files.remove(1);
+    let problems = reopened.check_source_list(&short);
+    assert!(problems[0].contains("fonts/Display.ttf has third-party provenance but is not in"));
+    dir.file("meshes/chair.glb", b"chair bytes, edited");
+    let problems = reopened.check_source_list(&list);
+    assert!(
+        problems[0].contains("bytes; the list says 11"),
+        "{problems:?}"
+    );
+    let mut db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    assert!(db.import_source_list(&list, &type_of).is_err());
+    let mut unknown = list.clone();
+    unknown.files[1].licence = "free for any use".into();
+    dir.file("meshes/chair.glb", b"chair bytes");
+    assert!(db.import_source_list(&unknown, &type_of).is_err());
+}

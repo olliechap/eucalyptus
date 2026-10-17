@@ -422,20 +422,32 @@ pub struct TaskChange {
 /// one task file atomically, after re-reading it, so writers rarely lose each other's
 /// changes; two writers that change the same task in the same instant keep the later one.
 /// The folder is git-ignored by default. A team that wants a shared board can commit it.
+///
+/// A store opened for a project approves a task's assets when a person marks it done
+/// ([`crate::approve_task_assets`]): the move to done fails, and the task stays as it was,
+/// when the batch cannot be approved.
 #[derive(Clone, Debug)]
 pub struct TaskStore {
     dir: PathBuf,
+    project: Option<PathBuf>,
 }
 
 impl TaskStore {
     pub const DIR: &'static str = ".eucalyptus/tasks";
 
     pub fn for_project(root: &Path) -> Self {
-        Self::at(root.join(Self::DIR))
+        Self {
+            dir: root.join(Self::DIR),
+            project: Some(root.to_path_buf()),
+        }
     }
 
+    /// A store in `dir` with no project, so marking a task done approves no assets.
     pub fn at(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            project: None,
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -560,10 +572,21 @@ impl TaskStore {
             }
         }
         let state = change.state.filter(|state| *state != task.state);
-        let text = change
+        let mut text = change
             .note
             .map(|note| note.trim().to_string())
             .unwrap_or_default();
+        if let (Some(TaskState::Done), Some(project)) = (state, &self.project) {
+            let approval = crate::approval::approve_task_assets(project, &task, author)
+                .map_err(|reason| io::Error::new(ErrorKind::PermissionDenied, reason))?;
+            if let Some(line) = approval.note() {
+                text = if text.is_empty() {
+                    line
+                } else {
+                    format!("{text}\n{line}")
+                };
+            }
+        }
         if state.is_some() || !text.is_empty() {
             task.notes.push(TaskNote {
                 at_ms: now,

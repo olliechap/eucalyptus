@@ -34,7 +34,7 @@
 - Normal maps use the mesh's stored tangent, in glTF's convention: the map's +Y points where V decreases. A mesh without tangents, and every skinned mesh, gets a frame from screen derivatives with the same convention. Back faces of two-sided materials flip the frame.
 - Permutations are static switches, the static and skinned vertex paths, masked discard and two-sided cull state. The cook enforces `mat.max_permutations` and `mat.surface_permutation_budget`. Deferred materials stay under `mat.cost_samples_max` and `mat.cost_alu_max`.
 - The PSO cache is keyed by the hash of a pipeline's manifest entry and sits on the RHI pipeline cache.
-- The cook writes a versioned PSO manifest (`pso_manifest.ron`, format 1) and `.mpso` shader blobs. `PsoPrewarmer` warms a device from them through `mer_package`'s install-time warm-up.
+- The cook writes a versioned PSO manifest (`pso_manifest.ron`, format 1) and `.mpso` shader blobs. `PsoPrewarmer` warms a device from them through `mer_package`'s install-time warm-up. `PsoCook` writes the same payload with no device, from the settings, includes, materials and cull states a runtime would have, so a build machine without a GPU can cook it; a test checks it matches the runtime's manifest entry for entry. *Sky Pool Drop*'s package carries one and warms it on first launch.
 - Hot reload of graphs and WGSL includes, from calls or watched files, swaps pipelines at the frame boundary (`mat.hot_reload`). A failed compile keeps the last good pipeline.
 - While an instance's pipelines compile, the renderer's default material draws it with fallback parameters (`mat.uber_fallback`).
 - `r.mat.debug_bins` colours the G-buffer by material module.

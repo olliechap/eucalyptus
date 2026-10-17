@@ -42,7 +42,8 @@ pub struct PackRequest {
     pub executable: PathBuf,
     /// Files that sit beside the binary, such as shared libraries.
     pub runtime_dir: Option<PathBuf>,
-    /// Cooked content: `.mpak` packages, the `.mreg` registry, loose cooked files.
+    /// Cooked content: `.mpak` packages, the `.mreg` registry, loose cooked files. A game that
+    /// ships uncooked content gives its content folder; its `.meta` sidecars are left out.
     pub content_dir: Option<PathBuf>,
     /// The materials cook's PSO payload: `pso_manifest.ron` and its blobs.
     pub pso_dir: Option<PathBuf>,
@@ -90,6 +91,9 @@ impl Layout {
         }
     }
 }
+
+/// The extension of the asset database's sidecar files, which never ship.
+const ASSET_DB_SIDECAR: &str = "meta";
 
 /// A signed install image on disk.
 #[derive(Clone, Debug)]
@@ -193,6 +197,9 @@ impl Packager {
         if let Some(dir) = &req.content_dir {
             for rel in files_under(dir)? {
                 let role = match Path::new(&rel).extension().and_then(|ext| ext.to_str()) {
+                    // The asset database's `.meta` sidecars stay in the project: a package
+                    // never holds the database, so uncooked content ships without them.
+                    Some(ASSET_DB_SIDECAR) => continue,
                     Some("mpak") => FileRole::Package,
                     Some("mreg") => FileRole::Registry,
                     _ => FileRole::Content,
@@ -551,6 +558,8 @@ pub(crate) mod tests {
         write("content/base.mpak", &noise(700_000, 2));
         write("content/game.mreg", b"registry");
         write("content/loose/readme.txt", b"loose cooked file\n");
+        // An asset database sidecar, which the package leaves out.
+        write("content/loose/readme.txt.meta", b"(id: \"fixture\")\n");
         write(
             "pso/pso_manifest.ron",
             b"[\n    (name: \"opaque\"),\n    (name: \"shadow\"),\n    (name: \"ui\"),\n]\n",

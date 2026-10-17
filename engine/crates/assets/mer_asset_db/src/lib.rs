@@ -7,8 +7,10 @@
 //! (hashes, edges, metrics, sub-assets). Validation rules ([`builtin_rules`]) run at import,
 //! before a cook and before a release, where an unapproved generated asset blocks the cook.
 //!
-//! Approvals are data here ([`WriteTxn::approve`]); the task board or the studio records one
-//! when a person marks an asset's review task done.
+//! Approvals are data here ([`WriteTxn::approve`]); the task board records one when a person
+//! marks an asset's review task done. A game's source list of downloaded files
+//! ([`SourceList`], `assets.json`) imports as `ThirdParty` provenance and is checked against
+//! the database.
 
 #![forbid(unsafe_code)]
 
@@ -19,6 +21,7 @@ mod meta;
 mod provenance;
 mod record;
 mod search;
+mod sources;
 mod validate;
 
 pub use db::{
@@ -37,10 +40,13 @@ pub use record::{
     metrics, types, AssetRecord, CookTargetKey, CookedEntry, ImporterMeta, MetadataMap,
 };
 pub use search::{tokenize, AssetQuery, QueryPage, Scored, TextIndex};
+pub use sources::{
+    spdx_for_licence_name, vendor_of, SourceFile, SourceImport, SourceList, SOURCE_LIST_FILE,
+};
 pub use validate::{
     builtin_rules, edge_word, load_budget_profiles, parse_budget_profiles, BudgetProfile, Severity,
-    Trigger, TriggerMask, ValidationCtx, ValidationReport, ValidationResult, ValidationRule,
-    BUDGET_PROFILES_PATH, CONSENT_TAGS,
+    ThirdPartyProvenance, Trigger, TriggerMask, ValidationCtx, ValidationReport, ValidationResult,
+    ValidationRule, BUDGET_PROFILES_PATH, CONSENT_TAGS,
 };
 
 /// Errors from the asset database.

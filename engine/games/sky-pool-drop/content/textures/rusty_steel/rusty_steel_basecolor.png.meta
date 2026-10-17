@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-ef11d7cbab6a",
+    type: "mer.texture",
+    importer: (
+        name: "png",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "texture",
+        "third-party",
+    ],
+    description: Some("rusty_steel basecolor map, tileable"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:b1a37347107a84de5e40f1b47cf4881f4bb746f364d9ad21d0e4d6af168a4299",
+            origin: ThirdParty(
+                source_url: "https://ambientcg.com/a/Rust009",
+                vendor: Some("ambientcg.com"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("ambientCG (Lennart Demes)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

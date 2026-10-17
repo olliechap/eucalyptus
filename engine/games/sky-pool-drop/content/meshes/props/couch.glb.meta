@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eeafc087964c",
+    type: "mer.scene",
+    importer: (
+        name: "gltf",
+        version: 3,
+        settings: {},
+    ),
+    tags: [
+        "model",
+        "third-party",
+    ],
+    description: Some("long couch with chaise, 0.85 m tall"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:2ff3728844d9f6cb585ac872ecf9fc88165dcc1bd2f1a7cc5eda707d760603bb",
+            origin: ThirdParty(
+                source_url: "https://kenney.nl/assets/furniture-kit",
+                vendor: Some("kenney.nl"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("Kenney (www.kenney.nl)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eeb84be109eb",
+    type: "mer.scene",
+    importer: (
+        name: "gltf",
+        version: 3,
+        settings: {},
+    ),
+    tags: [
+        "model",
+        "third-party",
+    ],
+    description: Some("floor-standing party speaker, 1.0 m"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:56179f48f884cef125ae2be7992319c59aa2dfdae94d8d620e520f3152a033ac",
+            origin: ThirdParty(
+                source_url: "https://kenney.nl/assets/furniture-kit",
+                vendor: Some("kenney.nl"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("Kenney (www.kenney.nl)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

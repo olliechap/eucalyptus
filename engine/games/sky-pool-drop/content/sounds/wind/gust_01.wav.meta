@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eeef6ee7b80e",
+    type: "mer.audio",
+    importer: (
+        name: "wav",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "sound",
+        "third-party",
+    ],
+    description: Some("gust 01"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:2cbaab7c580f3ca55d357668c23a59f54a14887671952f5c44dc19f2d7d6e185",
+            origin: ThirdParty(
+                source_url: "https://opengameart.org/content/short-wind-sound",
+                vendor: Some("opengameart.org"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("remaxim"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)
