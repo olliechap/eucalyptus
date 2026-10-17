@@ -42,8 +42,10 @@ pub struct PackRequest {
     pub executable: PathBuf,
     /// Files that sit beside the binary, such as shared libraries.
     pub runtime_dir: Option<PathBuf>,
-    /// Cooked content: `.mpak` packages, the `.mreg` registry, loose cooked files. A game that
-    /// ships uncooked content gives its content folder; its `.meta` sidecars are left out.
+    /// Cooked content: `.mpak` packages, the `.mreg` registry, loose cooked files. A content
+    /// cook's output folder (`content.mpak` and its `notices/`) ships without the cook's
+    /// reports ([`COOK_REPORTS`]). A game that ships uncooked content gives its content folder;
+    /// its `.meta` sidecars are left out.
     pub content_dir: Option<PathBuf>,
     /// The materials cook's PSO payload: `pso_manifest.ron` and its blobs.
     pub pso_dir: Option<PathBuf>,
@@ -94,6 +96,10 @@ impl Layout {
 
 /// The extension of the asset database's sidecar files, which never ship.
 const ASSET_DB_SIDECAR: &str = "meta";
+
+/// What a content cook writes beside its package for people and tools (`mer_asset_pipeline`'s
+/// manifest and licence report), which a package leaves out: its notices carry the report.
+pub const COOK_REPORTS: [&str; 3] = ["manifest.ron", "licences.json", "licences.md"];
 
 /// A signed install image on disk.
 #[derive(Clone, Debug)]
@@ -195,7 +201,15 @@ impl Packager {
         }
         let mut registries = 0;
         if let Some(dir) = &req.content_dir {
-            for rel in files_under(dir)? {
+            let files = files_under(dir)?;
+            // A cook's output: its package at the top, its reports beside it.
+            let cooked = files
+                .iter()
+                .any(|rel| !rel.contains('/') && rel.ends_with(".mpak"));
+            for rel in files {
+                if cooked && COOK_REPORTS.contains(&rel.as_str()) {
+                    continue;
+                }
                 let role = match Path::new(&rel).extension().and_then(|ext| ext.to_str()) {
                     // The asset database's `.meta` sidecars stay in the project: a package
                     // never holds the database, so uncooked content ships without them.
@@ -675,6 +689,61 @@ pub(crate) mod tests {
             crate::verify_install(&image.dir, &[key.public_key()], crate::VerifyPolicy::DEV)
                 .is_ok()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A content cook's output ships its package and notices; its reports stay behind.
+    #[test]
+    fn a_cook_output_ships_its_package_and_notices_without_its_reports() {
+        let dir = temp_dir("pack-cooked");
+        let target = PlatformTarget::pc(PcOs::Linux, Arch::X86_64, PcStore::Sideload);
+        let mut request = fixture_request(&dir, target);
+        let cooked = dir.join("cooked/pc-client");
+        for (rel, bytes) in [
+            ("content.mpak", noise(50_000, 4)),
+            ("manifest.ron", b"(assets: [])".to_vec()),
+            ("licences.json", b"[]".to_vec()),
+            ("licences.md", b"# Licence report".to_vec()),
+            (
+                "notices/fonts/OFL.txt",
+                b"SIL Open Font License 1.1".to_vec(),
+            ),
+            ("notices/CREDITS.md", b"# Credits".to_vec()),
+        ] {
+            let path = cooked.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        request.content_dir = Some(cooked);
+        let packer = Packager::new(&PackageSettings {
+            jobs: 2,
+            chunk_avg_kib: 32,
+        })
+        .unwrap();
+        let image = packer
+            .pack(
+                &request,
+                &dir.join("image"),
+                &test_key(KeyKind::Dev, "cooked"),
+                &CodeSignConfig::default(),
+            )
+            .unwrap();
+        let content: Vec<&str> = image
+            .manifest
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .filter(|path| path.starts_with("content/"))
+            .collect();
+        assert_eq!(
+            content,
+            [
+                "content/content.mpak",
+                "content/notices/CREDITS.md",
+                "content/notices/fonts/OFL.txt",
+            ]
+        );
+        assert_eq!(image.manifest.mpaks.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
