@@ -325,6 +325,16 @@ pub struct Camera {
     /// Beam sway in metres per m/s of wind.
     pub sway_m_per_m_s: f32,
     pub beat_length_s: f32,
+    /// At the jump spot: how far back the camera pulls out, how high above Troy's pivot it
+    /// sits, how far it pitches down and how wide it sees.
+    pub jump_distance_m: f32,
+    pub jump_height_m: f32,
+    pub jump_pitch_deg: f32,
+    pub jump_fov_deg: f32,
+    /// Troy fades out as the camera comes within `fade_near_m` of him and is gone at
+    /// `fade_gone_m`, should a wall ever push it that close.
+    pub fade_near_m: f32,
+    pub fade_gone_m: f32,
 }
 
 impl Default for Camera {
@@ -342,6 +352,12 @@ impl Default for Camera {
             fall_lead_s: 0.3,
             sway_m_per_m_s: 0.004,
             beat_length_s: 4.0,
+            jump_distance_m: 5.0,
+            jump_height_m: 4.0,
+            jump_pitch_deg: 55.0,
+            jump_fov_deg: 78.0,
+            fade_near_m: 1.0,
+            fade_gone_m: 0.5,
         }
     }
 }
@@ -484,6 +500,14 @@ impl Tuning {
                     "gust_every_min_s must be above 0 and not above gust_every_max_s".into(),
                 ));
             }
+        }
+        let c = &self.camera;
+        if c.fade_gone_m >= c.fade_near_m || c.jump_pitch_deg >= 90.0 || c.jump_fov_deg >= 179.0 {
+            return Err(TuningError::Invalid(
+                "camera: fade_gone_m must be below fade_near_m, jump_pitch_deg below 90 and \
+                 jump_fov_deg below 179"
+                    .into(),
+            ));
         }
         if self.moves.walk_half_stick_m_s >= self.moves.run_m_s {
             return Err(TuningError::Invalid(

@@ -1,4 +1,4 @@
-//! The game's camera framings on `mer_gameplay`'s camera rig (follow, beam, fall) and the
+//! The game's camera framings on `mer_gameplay`'s camera rig (follow, beam, jump, fall) and the
 //! tier-three camera beat on `mer_narrative`'s sequencer.
 
 use std::sync::Arc;
@@ -18,6 +18,9 @@ pub enum Framing {
     Follow,
     /// On a beam: further back and higher, wider with the wind.
     Beam,
+    /// At the round's jump spot: risen, pulled out and pitched down so the pool and the slab
+    /// are both in frame.
+    Jump,
     /// In the fall: above and behind, pitched down, leading the drift.
     Fall,
 }
@@ -59,6 +62,8 @@ pub struct GameCamera {
     now: Shot,
     blend_t: f32,
     sway_s: f32,
+    /// How far the jump framing raises the pivot now, eased toward what the session asks.
+    rise_m: f32,
     beat: Arc<Sequence>,
     sequencer: Sequencer,
     pub beat_played: bool,
@@ -73,6 +78,7 @@ impl GameCamera {
             now: follow,
             blend_t: 1.0,
             sway_s: 0.0,
+            rise_m: 0.0,
             beat: Arc::new(Sequence::from_ron(TIER_THREE_BEAT)?),
             sequencer: Sequencer::new(),
             beat_played: false,
@@ -103,6 +109,13 @@ impl GameCamera {
                         * (wind_speed / 15.0).clamp(0.0, 1.0),
                 ..follow
             },
+            Framing::Jump => Shot {
+                distance: c.jump_distance_m,
+                pivot: follow.pivot + self.rise_m,
+                fov: c.jump_fov_deg,
+                pitch: Some(-c.jump_pitch_deg.to_radians()),
+                ..follow
+            },
             Framing::Fall => Shot {
                 distance: c.fall_distance_m,
                 shoulder: 0.0,
@@ -113,16 +126,27 @@ impl GameCamera {
         }
     }
 
-    /// Sets the rig for this tick. Returns the pitch to hold, if the framing holds one.
+    /// Sets the rig for this tick. `rise` is how far the jump framing should lift the pivot
+    /// (see [`jump_rise`]). Returns the pitch to hold, if the framing holds one.
+    #[allow(clippy::too_many_arguments)]
     pub fn apply(
         &mut self,
         rig: &mut CameraRig,
         framing: Framing,
         wind: Vec3,
         drift: Vec3,
+        rise: f32,
         dt: f32,
         t: &Tuning,
     ) -> Option<f32> {
+        // Up at once, so a wall that stops the boom never drops the camera onto Troy; down
+        // eased, so the camera settles when the wall passes.
+        let rise = rise.max(0.0);
+        if rise >= self.rise_m {
+            self.rise_m = rise;
+        } else {
+            self.rise_m += (rise - self.rise_m) * (1.0 - (-dt / RISE_EASE_S).exp());
+        }
         if framing != self.framing {
             self.from = self.now;
             self.framing = framing;
@@ -145,7 +169,7 @@ impl GameCamera {
                 dir * ((self.sway_s * 1.7).sin() * t.camera.sway_m_per_m_s * speed)
             }
             Framing::Fall => Vec3::new(drift.x, 0.0, drift.z) * t.camera.fall_lead_s,
-            Framing::Follow => Vec3::ZERO,
+            Framing::Follow | Framing::Jump => Vec3::ZERO,
         };
         self.now.pitch
     }
@@ -183,6 +207,21 @@ impl GameCamera {
     }
 }
 
+/// Seconds the jump framing's rise takes to come down once a wall behind Troy has passed.
+const RISE_EASE_S: f32 = 0.4;
+
+/// How far to lift the jump framing's pivot so the camera sits `height` above it. `reach` is
+/// how far the camera's boom gets before a wall stops it (the core behind the tier one grating
+/// stops it at once), `boom_up` the boom's upward share at the jump pitch, and `headroom` the
+/// clear space above the pivot.
+pub fn jump_rise(height: f32, reach: f32, boom_up: f32, headroom: f32) -> f32 {
+    let wanted = (height - reach.max(0.0) * boom_up.max(0.0)).max(0.0);
+    wanted.min((headroom - JUMP_HEADROOM_M).max(0.0))
+}
+
+/// Space kept between the risen pivot and anything above it, metres.
+pub const JUMP_HEADROOM_M: f32 = 0.3;
+
 /// A sequencer camera as a camera view.
 pub fn cinematic_view(c: &CinematicCamera) -> CameraView {
     let d = (c.look_at - c.position).normalize_or_zero();
@@ -214,11 +253,27 @@ mod tests {
         let mut rig = CameraRig::default();
         let wind = Vec3::new(0.0, 0.0, 15.0);
         for _ in 0..18 {
-            cam.apply(&mut rig, Framing::Beam, wind, Vec3::ZERO, 1.0 / 60.0, &t);
+            cam.apply(
+                &mut rig,
+                Framing::Beam,
+                wind,
+                Vec3::ZERO,
+                0.0,
+                1.0 / 60.0,
+                &t,
+            );
         }
         assert!(rig.params.follow_distance > 3.2 && rig.params.follow_distance < 6.0);
         for _ in 0..30 {
-            cam.apply(&mut rig, Framing::Beam, wind, Vec3::ZERO, 1.0 / 60.0, &t);
+            cam.apply(
+                &mut rig,
+                Framing::Beam,
+                wind,
+                Vec3::ZERO,
+                0.0,
+                1.0 / 60.0,
+                &t,
+            );
         }
         assert!((rig.params.follow_distance - 6.0).abs() < 1e-4);
         assert!((rig.params.fov_deg - 78.0).abs() < 1e-3);
@@ -230,12 +285,45 @@ mod tests {
                 Framing::Fall,
                 wind,
                 Vec3::new(2.0, -20.0, 0.0),
+                0.0,
                 1.0 / 60.0,
                 &t,
             );
         }
         assert!((pitch.unwrap() + 50f32.to_radians()).abs() < 1e-4);
         assert!((rig.pivot_offset.x - 0.6).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_jump_framing_rises_where_a_wall_stops_the_boom() {
+        let t = Tuning::default();
+        let up = t.camera.jump_pitch_deg.to_radians().sin();
+        // Open space behind: the boom's own lift is enough, so the pivot stays.
+        assert_eq!(jump_rise(4.0, 5.0, up, 10.0), 0.0);
+        // A wall right behind (the core): the pivot rises nearly all the way.
+        assert!((jump_rise(4.0, 0.3, up, 10.0) - (4.0 - 0.3 * up)).abs() < 1e-5);
+        // Something overhead caps the rise below it.
+        assert!((jump_rise(4.0, 0.0, up, 1.0) - (1.0 - JUMP_HEADROOM_M)).abs() < 1e-5);
+        assert_eq!(jump_rise(4.0, 0.0, up, 0.1), 0.0);
+
+        let mut cam = GameCamera::new().unwrap();
+        let mut rig = CameraRig::default();
+        let mut pitch = None;
+        for _ in 0..120 {
+            pitch = cam.apply(
+                &mut rig,
+                Framing::Jump,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                3.0,
+                1.0 / 60.0,
+                &t,
+            );
+        }
+        let follow = CameraParams::default().pivot_height;
+        assert!((rig.params.pivot_height - (follow + 3.0)).abs() < 0.01);
+        assert!((rig.params.follow_distance - t.camera.jump_distance_m).abs() < 1e-4);
+        assert!((pitch.unwrap() + t.camera.jump_pitch_deg.to_radians()).abs() < 1e-4);
     }
 
     #[test]

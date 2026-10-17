@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use mer_env_render::{
-    fog_amount_ray, fog_inscatter, sky_radiance, AnalyticSky, EnvironmentFeature,
+    fog_amount_ray, fog_inscatter, sky_ambient, sky_radiance, AnalyticSky, EnvironmentFeature,
     EnvironmentHandle, FogSettings, HeightFog, SkyBrightness, Sun, SKY_FOG_PASS,
 };
 use mer_lighting::{LightDesc, LightingFeature, SkyLight};
@@ -368,6 +368,29 @@ fn the_sky_follows_lightings_sun_and_feeds_its_ambient() {
     let got = image[(y * SIZE + x) as usize];
     assert!(rel(got[1], want[1]) < 0.01, "{got:?} vs {want:?}");
     assert!(rig.env.draws() >= 2);
+    // Lighting gets the sky's ambient.
+    let fed = |handle: &mer_lighting::LightingHandle| handle.sky_radiance().unwrap();
+    let (upper, _) = fed(&handle);
+    let (want_up, _) = sky_ambient(&sky, &sun);
+    assert!(rel(upper[1], want_up[1]) < 1e-3, "{upper:?} vs {want_up:?}");
+
+    // With its own ambient, lighting gets that and the drawn sky stays.
+    let lights = SkyBrightness::Hemispheres {
+        upper: [300.0, 320.0, 360.0],
+        lower: [60.0, 60.0, 55.0],
+    };
+    rig.env.set_sky(AnalyticSky {
+        ambient: Some(lights),
+        ..sky
+    });
+    let image = rig.render(&view);
+    let (upper, lower) = fed(&handle);
+    assert!(
+        rel(upper[2], 360.0) < 1e-3 && rel(lower[0], 60.0) < 1e-3,
+        "{upper:?} {lower:?}"
+    );
+    let got = image[(y * SIZE + x) as usize];
+    assert!(rel(got[1], want[1]) < 0.01, "{got:?} vs {want:?}");
 }
 
 #[test]
