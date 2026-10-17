@@ -101,6 +101,7 @@ honest people from approving what is not theirs, and the history shows who did w
 | World `Ctrl 7` | Look at a mesh at its real size from any angle, or side-on for a 2D game. Drag to orbit, scroll to zoom, double-click to reset. The page is docked: drag a panel's tab to move it, split beside another, or close it. **Panels** reopens a closed panel and resets the layout. |
 | Story `Ctrl 8` | Chapters, missions, dialogue and the cast. Arrives in phase 5. |
 | Content `Ctrl 9` | Browse every asset by kind and folder, with thumbnails and facts. |
+| Graphs | Edit material, animation and visual-script graphs, opened from Content. |
 | Reports | See problems, soak and matrix trends, replays, captures and crash reports. |
 | Builds | See each platform's package and its certification checklist. |
 | Live | See what players run, by environment and region. Arrives in phase 6. |
@@ -108,6 +109,34 @@ honest people from approving what is not theirs, and the history shows who did w
 
 `Ctrl K` searches tasks, assets, modules, settings, changed files and actions. On a Mac, `Ctrl` is
 `Cmd`.
+
+### Graphs
+
+Open a material or script graph (`.mgraph`) or an animation graph (`.magraph`) from Content, or
+pick one on Graphs. Each open graph is a tab. Right click, `Tab` or `Space` opens the palette at the pointer;
+drag from a pin to connect, and pins that fit light up while you drag. A link that cannot work is
+refused with the reason, and where the graph allows it a conversion node goes between. Problems
+show on their nodes and in the list on the left. The detail panel previews the graph (the
+material on a sphere, plane or cube; the animation on a test skeleton you can drive with its
+parameters) and edits the selected node. Double-click a state machine node to open it, and a wire
+to put a reroute point on it. **Changes** draws what changed since the file was saved. **Lay out**
+arranges the graph, or the selection when more than two nodes are selected. Every edit is one undo
+step; `Ctrl S` saves.
+
+| Keys | Does |
+|---|---|
+| `Tab`, `Space`, right click | Add a node |
+| `Delete`, `Backspace` | Delete the selection |
+| `Ctrl C`, `Ctrl V`, `Ctrl D` | Copy, paste, duplicate (pasted nodes get new ids) |
+| `Ctrl A`, `Esc` | Select all, select none |
+| `C` | Put the selection in a comment box |
+| `F`, `Home` | Frame the selection or the whole graph |
+
+**Ask an agent** in the detail panel files a task for your own agent with the graph attached; the
+studio calls no model. Explain asks for an explanation as a note on the task. Generate asks for a
+changed graph. When your agent writes it back, **Review** opens it as a proposal drawn as changes
+to your graph. Nothing changes until you press **Apply**, which is one undo step and keeps edits
+you made since, or **Discard**.
 
 ### New game
 
@@ -191,6 +220,8 @@ ignores, apart from the roles files in `agents/`.
 | `.eucalyptus/studio-project.json` | The game you picked for this project |
 | `.eucalyptus/journal/` | Every edit of each studio session, newest 20 sessions kept. The studio does not read it back yet |
 | `.eucalyptus/launch/` | The scripts Run and Launch give the terminal. Safe to delete. |
+| `.eucalyptus/graph_usage.ron` | Your favourite and most used graph nodes, for the palette |
+| `.eucalyptus/graph-requests/` | One folder per Explain or Generate request: the graph as it was, the request, and the proposal your agent writes back |
 | `agents/people.ron`, `agents/protected-areas.ron` | Roles and protected areas, shared through git |
 
 The studio looks for changes every second, so a task an agent moves shows up on its own.
