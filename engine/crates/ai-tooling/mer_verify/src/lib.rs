@@ -49,7 +49,7 @@ pub use finding::{Finding, FindingDraft, FindingKind, FindingStore, Severity};
 pub use gate::{Gate, GateId, GateKind, GateRegistry, GateRun, PathSet, Trigger};
 pub use golden::{
     Artefact, Comparator, Comparison, FsGoldenStore, GoldenEntry, GoldenKey, GoldenStore,
-    Principal, Proposal, TaskBoard,
+    Principal, Proposal, ProposalReview, ProposalStatus, TaskBoard,
 };
 pub use graph::CrateGraph;
 pub use image::{flip, FlipResult, Image, Rect};
