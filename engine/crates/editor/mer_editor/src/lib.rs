@@ -426,6 +426,65 @@ mod tests {
         assert_ne!(second.rgba, first.rgba);
     }
 
+    /// An animation graph opens from its file, plays on the test biped in the preview, opens
+    /// its state machine, and makes a new machine from a new Machine node as one undo step.
+    #[test]
+    fn an_animation_graph_plays_and_opens_its_machines() {
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let mut studio = Studio::new(&ctx, &root);
+        let asset = "engine/content/graphs/locomotion.magraph";
+        crate::pages::graphs::open(&mut studio, asset);
+        let graph = studio.graphs.docs.graph(asset).unwrap().clone();
+        assert_eq!(graph.doc.domain, mer_editor_graph::GraphDomain::AnimBlend);
+        assert!(mer_editor_graph::GraphModel::validate(&graph).is_empty());
+        for _ in 0..3 {
+            test_frame(&ctx, &mut studio, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let anim = &studio.graphs.preview.anim;
+        let preview = anim.preview().expect("the graph binds to the test biped");
+        assert!(preview.time > 0.0, "it plays");
+        assert_eq!(preview.states()[0].1, "idle");
+
+        studio.graphs.view(asset).enter("machine:locomotion");
+        test_frame(&ctx, &mut studio, vec![]);
+        test_frame(&ctx, &mut studio, vec![]);
+
+        studio
+            .edit(
+                None,
+                "graph.edit",
+                serde_json::json!({"asset": asset, "ops": [
+                    {"op": "add_node", "kind": "anim.machine", "pos": [0.0, 400.0], "name": "m"},
+                    {"op": "add_subgraph", "id": "machine:machine", "title": "machine", "domain": "anim.state_machine"},
+                ]}),
+            )
+            .unwrap();
+        let doc = |studio: &Studio| studio.graphs.docs.graph(asset).unwrap().doc.clone();
+        assert_eq!(doc(&studio).subgraphs.len(), 2);
+        assert_eq!(
+            doc(&studio).nodes_in("machine:machine").count(),
+            1,
+            "an entry"
+        );
+        studio.graphs.view(asset).enter("machine:machine");
+        test_frame(&ctx, &mut studio, vec![]);
+        test_frame(
+            &ctx,
+            &mut studio,
+            vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+        assert_eq!(doc(&studio).subgraphs.len(), 1, "one undo step");
+        test_frame(&ctx, &mut studio, vec![]);
+    }
+
     /// Dragging a wire on the canvas: a fitting pin links, a pin that needs a conversion links
     /// through a new conversion node and says so, and a pin that does not fit is refused with
     /// the reason. Each link is one undo step.

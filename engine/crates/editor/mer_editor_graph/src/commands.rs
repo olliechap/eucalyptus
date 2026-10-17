@@ -551,6 +551,10 @@ pub enum EditOp {
         at: [f32; 2],
         graph: String,
     },
+    /// Adds a subgraph, such as a new state machine, with the nodes its domain starts with.
+    AddSubgraph {
+        sub: crate::doc::Subgraph,
+    },
 }
 
 /// A node by id, or by the name an earlier op in the same batch gave a new node.
@@ -589,7 +593,8 @@ impl EditOp {
     /// nodes}`, `{op: "link" | "unlink", from, from_pin, to, to_pin}`, `{op: "set_value",
     /// node, path, value}`, `{op: "set_link", from, from_pin, to, to_pin, params}`,
     /// `{op: "set_extra", path, value}`, `{op: "move", node, pos}` or
-    /// `{op: "comment", id?, text?, rect?, graph?}` or `{op: "paste", text, at?, graph?}`.
+    /// `{op: "comment", id?, text?, rect?, graph?}`, `{op: "paste", text, at?, graph?}` or
+    /// `{op: "add_subgraph", id, title?, domain}`.
     pub fn parse(op: &Json) -> Result<EditOp, CommandError> {
         let name = op.get("op").and_then(Json::as_str).unwrap_or("");
         let text = |field: &str| str_arg(op, field);
@@ -681,6 +686,21 @@ impl EditOp {
                 rect: op.get("rect").and_then(rect_of),
                 graph,
             },
+            "add_subgraph" => {
+                let id = text("id")?;
+                let domain = text("domain")?;
+                EditOp::AddSubgraph {
+                    sub: crate::doc::Subgraph {
+                        title: op
+                            .get("title")
+                            .and_then(Json::as_str)
+                            .map_or_else(|| id.clone(), str::to_string),
+                        id,
+                        domain: GraphDomain::parse(&domain)
+                            .ok_or_else(|| arg_err(&format!("unknown domain `{domain}`")))?,
+                    },
+                }
+            }
             other => return Err(arg_err(&format!("unknown op `{other}`"))),
         })
     }
@@ -822,6 +842,7 @@ fn run_op(
             applied.added.extend(pasted.comments);
             pasted.patch
         }
+        EditOp::AddSubgraph { sub } => graph.add_subgraph(sub).map_err(fail)?,
         EditOp::Comment {
             id,
             text,
@@ -874,6 +895,7 @@ fn op_label(op: &EditOp) -> &'static str {
         EditOp::Move { .. } => "Move",
         EditOp::Comment { .. } => "Comment",
         EditOp::Paste { .. } => "Paste",
+        EditOp::AddSubgraph { .. } => "Add subgraph",
     }
 }
 
@@ -951,18 +973,19 @@ impl EditorCommand for GraphEdit {
 impl CommandSpec for GraphEdit {
     const ID: &'static str = "graph.edit";
     fn info() -> CommandInfo {
-        CommandInfo::new(Self::ID, "Edit a graph", "Applies a list of graph edits as one undoable change: add_node (with a $name later ops can use), remove, link, unlink, set_value, set_link, set_extra, move and comment. Returns the new node ids and the graph's diagnostics after the edit.")
+        CommandInfo::new(Self::ID, "Edit a graph", "Applies a list of graph edits as one undoable change: add_node (with a $name later ops can use), remove, link, unlink, set_value, set_link, set_extra, move, comment, paste and add_subgraph. Returns the new node ids and the graph's diagnostics after the edit.")
             .args(schema(json!({
                 "ops": {"type": "array", "minItems": 1, "items": {
                     "type": "object",
                     "properties": {
-                        "op": {"type": "string", "enum": ["add_node", "remove", "link", "unlink", "set_value", "set_link", "set_extra", "move", "comment", "paste"]},
+                        "op": {"type": "string", "enum": ["add_node", "remove", "link", "unlink", "set_value", "set_link", "set_extra", "move", "comment", "paste", "add_subgraph"]},
                         "kind": {"type": "string"}, "name": {"type": "string"}, "graph": {"type": "string"},
                         "pos": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
                         "params": {}, "nodes": {"type": "array"},
                         "from": {}, "from_pin": {"type": "string"}, "to": {}, "to_pin": {"type": "string"},
                         "node": {}, "path": {"type": "string"}, "value": {},
                         "id": {}, "text": {"type": "string"},
+                        "title": {"type": "string"}, "domain": {"type": "string"},
                         "at": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
                         "rect": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}
                     },

@@ -1,0 +1,122 @@
+(
+    version: 1,
+    name: "locomotion",
+    parameters: [
+        (
+            name: "speed",
+            kind: Float(0.0),
+        ),
+    ],
+    nodes: [
+        (
+            name: "idle",
+            node: Clip((
+                clip: "idle",
+                rate: 1.0,
+                looping: true,
+                root_motion: false,
+                speed_sync: None,
+                notifies: [],
+            )),
+        ),
+        (
+            name: "walk",
+            node: Clip((
+                clip: "walk",
+                rate: 1.0,
+                looping: true,
+                root_motion: false,
+                speed_sync: None,
+                notifies: [],
+            )),
+        ),
+        (
+            name: "run",
+            node: Clip((
+                clip: "run",
+                rate: 1.0,
+                looping: true,
+                root_motion: false,
+                speed_sync: None,
+                notifies: [],
+            )),
+        ),
+        (
+            name: "move",
+            node: BlendSpace1D(
+                param: "speed",
+                points: [
+                    (1.5, "walk"),
+                    (4.0, "run"),
+                ],
+                speed_sync: true,
+            ),
+        ),
+        (
+            name: "main",
+            node: Machine("locomotion"),
+        ),
+    ],
+    machines: [
+        (
+            name: "locomotion",
+            default: "idle",
+            states: [
+                (
+                    name: "idle",
+                    node: "idle",
+                ),
+                (
+                    name: "moving",
+                    node: "move",
+                ),
+            ],
+            transitions: [
+                (
+                    from: "idle",
+                    to: "moving",
+                    duration: 0.2,
+                    when: [
+                        Greater("speed", 0.1),
+                    ],
+                ),
+                (
+                    from: "moving",
+                    to: "idle",
+                    duration: 0.25,
+                    when: [
+                        Less("speed", 0.1),
+                    ],
+                ),
+            ],
+        ),
+    ],
+    root: "main",
+    editor: (
+        positions: [
+            (1199879347756968, (-520.0, 0.0)),
+            (2964105027627783, (-520.0, 170.0)),
+            (7803519470114263, (-520.0, 340.0)),
+            (2379522713427851, (-520.0, 510.0)),
+            (3590085193675607, (-260.0, 0.0)),
+            (5790584495345612, (-0.0, 0.0)),
+            (8486237149923902, (-520.0, -40.0)),
+            (6272075152089574, (220.0, 0.0)),
+            (7952387586652186, (-220.0, -0.000013987645)),
+        ],
+        reroutes: [],
+        links: [],
+        comments: [],
+        ids: [
+            ("node/idle", 1199879347756968),
+            ("node/walk", 2964105027627783),
+            ("node/run", 7803519470114263),
+            ("node/move", 2379522713427851),
+            ("node/main", 3590085193675607),
+            ("output", 5790584495345612),
+            ("machine:locomotion/entry", 8486237149923902),
+            ("machine:locomotion/state/idle", 6272075152089574),
+            ("machine:locomotion/state/moving", 7952387586652186),
+        ],
+    ),
+)

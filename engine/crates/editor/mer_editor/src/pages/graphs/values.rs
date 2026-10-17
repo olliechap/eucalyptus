@@ -121,15 +121,24 @@ pub fn edit(ui: &mut Ui, id: egui::Id, name: &str, value: &mut Value, choices: &
     }
 }
 
+/// A choice as the drop-down shows it; an empty choice reads `none`.
+fn shown(choice: &str) -> String {
+    if choice.is_empty() {
+        "none".into()
+    } else {
+        choice.replace('_', " ")
+    }
+}
+
 fn pick(ui: &mut Ui, id: egui::Id, current: &mut String, choices: &[String]) -> bool {
     let mut changed = false;
     egui::ComboBox::from_id_salt(id)
-        .selected_text(current.replace('_', " "))
+        .selected_text(shown(current))
         .width(150.0)
         .show_ui(ui, |ui| {
             for choice in choices {
                 if ui
-                    .selectable_label(current == choice, choice.replace('_', " "))
+                    .selectable_label(current == choice, shown(choice))
                     .clicked()
                     && current != choice
                 {

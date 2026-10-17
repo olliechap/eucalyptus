@@ -1218,6 +1218,11 @@ fn named_defaults(
                     format!("/{section}/{i}/default/{}", fields[0].0),
                     fields[0].1.clone(),
                 ),
+                // A unit variant, such as an event parameter, has no value to set.
+                Value::Str(kind) => {
+                    widgets::fact(ui, &name.replace('_', " "), kind);
+                    continue;
+                }
                 other => (format!("/{section}/{i}/default"), other.clone()),
             };
             let mut changed = false;

@@ -5,21 +5,29 @@
 //! crate. Compiling and running graphs stay in the domain crates.
 //!
 //! - [`material`]: `mer_materials` graphs (`.mgraph`), with the GPU preview in [`preview`].
+//! - [`animation`]: `mer_animation` graphs (`.magraph`): a blend tree and its state machines,
+//!   with the skeleton preview in [`anim_preview`].
 //!
 //! [`register`] adds every adapter to the graph registry; the studio calls it at start.
 
 #![forbid(unsafe_code)]
 
+pub mod anim_preview;
+pub mod animation;
 pub mod material;
 pub mod preview;
 
 use std::sync::Arc;
 
+pub use anim_preview::AnimPreview;
+pub use animation::AnimationAdapter;
 pub use material::MaterialAdapter;
+pub use mer_animation::{ParamKind, ParamValue};
 pub use mer_materials::MaterialGraph;
 pub use preview::{MaterialPreview, PreviewFrame, PreviewRenderer, PreviewShape};
 
 /// Registers every domain adapter with the graph registry. Calling it again changes nothing.
 pub fn register() {
     mer_editor_graph::register_domain(Arc::new(MaterialAdapter::new()));
+    mer_editor_graph::register_domain(Arc::new(AnimationAdapter::new()));
 }

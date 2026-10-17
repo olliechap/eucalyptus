@@ -858,7 +858,17 @@ pub fn show(ui: &mut Ui, state: &mut ViewState, ctx: &CanvasCtx<'_>) -> Vec<Acti
             if let Some(id) = cache.layouts.hit_node(g) {
                 if let Some(node) = cache.graph.doc.node(id) {
                     if let Some(sub) = cache.graph.adapter().opens(&cache.graph.doc, node) {
-                        state.enter(&sub);
+                        if !cache.graph.doc.subgraphs.iter().any(|s| s.id == sub.id) {
+                            let label = format!("Add {}", sub.title);
+                            actions.push(Action::Edit(
+                                GraphEdit::new(
+                                    ctx.asset,
+                                    vec![EditOp::AddSubgraph { sub: sub.clone() }],
+                                )
+                                .labelled(label),
+                            ));
+                        }
+                        state.enter(&sub.id);
                     }
                 }
             } else if style == GraphStyle::Dataflow {

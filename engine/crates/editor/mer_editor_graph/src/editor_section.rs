@@ -44,6 +44,10 @@ pub struct EditorSection {
     pub links: Vec<(u64, String, u64, String)>,
     #[serde(default)]
     pub comments: Vec<CommentEntry>,
+    /// Node ids by the names a domain gives its nodes, for domains with no ids of their own,
+    /// so a renamed node keeps its id and its place.
+    #[serde(default)]
+    pub ids: Vec<(String, u64)>,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +101,7 @@ impl EditorSection {
                     graph: c.graph.clone(),
                 })
                 .collect(),
+            ids: Vec::new(),
         }
     }
 
@@ -105,6 +110,7 @@ impl EditorSection {
             && self.reroutes.is_empty()
             && self.links.is_empty()
             && self.comments.is_empty()
+            && self.ids.is_empty()
     }
 
     /// Reads the section from a domain file's RON text, ignoring everything else.

@@ -85,9 +85,23 @@ pub trait GraphDomainAdapter: Send + Sync + 'static {
     fn check_node(&self, _node: &DocNode) -> Result<(), String> {
         Ok(())
     }
-    /// The subgraph a node opens on double click, such as a state machine node's states.
-    fn opens(&self, _doc: &GraphDoc, _node: &DocNode) -> Option<String> {
+    /// The subgraph a node opens on double click, such as a state machine node's states. The
+    /// page adds it to the document first when the document does not have it yet.
+    fn opens(&self, _doc: &GraphDoc, _node: &DocNode) -> Option<Subgraph> {
         None
+    }
+    /// The nodes a new subgraph of `domain` starts with, such as a state machine's entry.
+    fn subgraph_starter(&self, _domain: GraphDomain) -> Vec<(NodeKindId, [f32; 2])> {
+        Vec::new()
+    }
+    /// The parameters a new node of `desc`'s kind starts with in `doc`. Domains that name
+    /// their nodes give each new node a name no other node has.
+    fn fresh_params(&self, _doc: &GraphDoc, desc: &NodeDesc) -> Value {
+        desc.params.clone()
+    }
+    /// Checks a link's parameters still make a valid domain link, after an edit.
+    fn check_link(&self, _domain: GraphDomain, _params: &Value) -> Result<(), String> {
+        Ok(())
     }
     /// The values a text or enum parameter may take, for a drop-down. Empty for free text.
     fn param_choices(&self, _doc: &GraphDoc, _node: &DocNode, _param: &str) -> Vec<String> {
@@ -399,7 +413,7 @@ impl Graph {
             )));
         }
         Ok(DocNode::new(id, kind, pos)
-            .with_params(desc.params.clone())
+            .with_params(self.adapter.fresh_params(&self.doc, desc))
             .in_graph(graph))
     }
 
@@ -650,10 +664,53 @@ impl Graph {
             .doc
             .link_index(link)
             .ok_or_else(|| GraphError::UnknownLink(link.to_string()))?;
+        let graph = self
+            .doc
+            .node(link.from.node)
+            .map(|n| n.graph.clone())
+            .unwrap_or_default();
+        self.adapter
+            .check_link(self.doc.graph_domain(&graph), &params)
+            .map_err(GraphError::Domain)?;
         Ok(Patch::new(vec![PatchOp::Replace {
             path: root("links").index(at as u32).field("params"),
             value: params,
         }]))
+    }
+
+    /// Adds a subgraph and the nodes the domain starts one with. Refuses an id already used.
+    pub fn add_subgraph(&self, sub: &Subgraph) -> Result<Patch, GraphError> {
+        if sub.id == TOP || self.doc.subgraphs.iter().any(|s| s.id == sub.id) {
+            return Err(GraphError::Domain(format!(
+                "there is already a subgraph {}",
+                sub.id
+            )));
+        }
+        if !self.adapter.domains().contains(&sub.domain) {
+            return Err(GraphError::Domain(format!(
+                "{} graphs have no {} subgraphs",
+                self.doc.domain.title(),
+                sub.domain.title().to_lowercase()
+            )));
+        }
+        let mut ops = vec![op_insert(
+            root("subgraphs"),
+            self.doc.subgraphs.len(),
+            sub.to_value(),
+        )];
+        let mut probe = self.clone();
+        probe.doc.subgraphs.push(sub.clone());
+        for (kind, pos) in self.adapter.subgraph_starter(sub.domain) {
+            let id = probe.doc.fresh_id();
+            let node = probe.new_node(id, &kind, pos, &sub.id)?;
+            ops.push(op_insert(
+                root("nodes"),
+                probe.doc.nodes.len(),
+                node.to_value(),
+            ));
+            probe.doc.nodes.push(node);
+        }
+        Ok(Patch::new(ops))
     }
 
     /// Changes the domain's own sections, such as material parameters, by a patch relative to
