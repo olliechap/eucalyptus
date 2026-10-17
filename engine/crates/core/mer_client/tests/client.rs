@@ -1,0 +1,161 @@
+//! The game client on a headless GPU device (lavapipe on a machine with none): the standard
+//! features, the player's settings, the starter scene and its screenshot.
+
+use mer_client::{
+    frame, start_game, Camera, Client, ClientDesc, EmptyScene, Game, SettingsStep, FEATURES,
+    OFFSCREEN_VIEW, SHOT_WARM_FRAMES,
+};
+use mer_math::WorldPos;
+use mer_settings::{Page, PlayerSettingsDesc, ScreenCommand};
+
+fn desc() -> ClientDesc {
+    let mut desc = ClientDesc::new("Lift Shaft", "lift-shaft");
+    desc.width = 160;
+    desc.height = 90;
+    desc
+}
+
+fn temp(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("mer_client_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn the_client_draws_with_the_standard_features_and_the_players_settings() {
+    let mut desc = desc();
+    desc.settings = PlayerSettingsDesc::rows(&["snd.master_db", "ui.scale"]);
+    let mut client = Client::headless(desc).unwrap();
+    let features: Vec<&str> = client
+        .renderer
+        .features()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    for name in FEATURES {
+        assert!(features.contains(&name), "{name} in {features:?}");
+    }
+    assert!(client.offscreen() && client.window().is_none() && client.audio.is_some());
+    assert_eq!(client.size(), (160, 90));
+    assert_eq!(client.scale_factor(), 1.0);
+    // The player's rows the game honours read through; the rest stay unset.
+    client.apply_settings();
+    assert!(client.settings.value("snd.master_db").is_some());
+    assert_eq!(client.settings.value("snd.music_db"), None);
+    // An offscreen client never takes the cursor.
+    client.capture_cursor(true);
+    assert!(!client.cursor_captured());
+    // The Settings screen moves between pages and leaves.
+    assert_eq!(
+        client.run_settings(ScreenCommand::Page(Page::Audio), Page::Display),
+        SettingsStep::Page(Page::Audio)
+    );
+    assert_eq!(
+        client.run_settings(ScreenCommand::Back, Page::Audio),
+        SettingsStep::Leave
+    );
+    let state = client.settings_screen(Page::Audio);
+    assert!(!state.view.rows.is_empty());
+    // A frame draws offscreen, and only offscreen frames are captured.
+    let camera = Camera::looking_at(
+        WorldPos(mer_math::DVec3::new(0.0, 2.0, 6.0)),
+        WorldPos::ORIGIN,
+        1.0,
+    );
+    client.render(&camera, None).unwrap();
+    let (w, h, rgba) = client.capture().unwrap();
+    assert_eq!((w, h, rgba.len()), (160, 90, 160 * 90 * 4));
+    assert!(client.renderer.capture(OFFSCREEN_VIEW).is_ok());
+}
+
+/// The mean of a band of rows, as RGB.
+fn band(rgba: &[u8], width: u32, rows: std::ops::Range<u32>) -> [f32; 3] {
+    let mut sum = [0.0f32; 3];
+    let mut n = 0.0;
+    for y in rows {
+        for x in 0..width {
+            let i = ((y * width + x) * 4) as usize;
+            for c in 0..3 {
+                sum[c] += f32::from(rgba[i + c]);
+            }
+            n += 1.0;
+        }
+    }
+    sum.map(|s| s / n)
+}
+
+#[test]
+fn the_empty_scene_shows_a_lit_ground_under_a_sky_and_saves_a_shot() {
+    let dir = temp("starter");
+    let path = dir.join("starter.png");
+    let client = Client::headless(desc()).unwrap();
+    let (mut client, mut scene) = start_game(client, |client| {
+        EmptyScene::new(client).map(|scene| scene.with_shot(Some(path.clone())))
+    })
+    .unwrap();
+    // The shot draws its warm frames and the capture, then quits.
+    assert!(!frame(&mut client, &mut scene).unwrap());
+    let png = std::fs::read(&path).unwrap();
+    assert_eq!(&png[1..4], b"PNG");
+    assert!(client.time >= SHOT_WARM_FRAMES as f32 / 60.0 - 1e-4);
+    let (w, h, rgba) = client.capture().unwrap();
+    let sky = band(&rgba, w, 0..h / 6);
+    let ground = band(&rgba, w, h * 5 / 6..h);
+    // A blue sky over a lit ground: neither black, nor one flat colour.
+    assert!(sky[2] > sky[0], "sky {sky:?}");
+    assert!(sky.iter().sum::<f32>() > 150.0, "sky {sky:?}");
+    assert!(ground.iter().sum::<f32>() > 30.0, "ground {ground:?}");
+    assert!(
+        (sky[2] - ground[2]).abs() > 10.0,
+        "sky {sky:?} ground {ground:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A game that counts its frames and quits after three.
+struct Count {
+    frames: u32,
+    started: bool,
+}
+
+impl Game for Count {
+    fn start(&mut self, client: &mut Client) -> Result<(), String> {
+        self.started = client.settings.value("ui.scale").is_some();
+        Ok(())
+    }
+
+    fn frame(&mut self, client: &mut Client) -> Result<bool, String> {
+        let dt = client.begin_frame();
+        assert!((0.0..=mer_client::MAX_FRAME_S).contains(&dt));
+        client.input.sample(false);
+        self.frames += 1;
+        client.render(&EmptyScene::camera(client.time), None)?;
+        Ok(self.frames < 3)
+    }
+}
+
+#[test]
+fn a_game_starts_after_the_settings_and_runs_frame_by_frame() {
+    let client = Client::headless(desc()).unwrap();
+    let (mut client, mut game) = start_game(client, |_| {
+        Ok(Count {
+            frames: 0,
+            started: false,
+        })
+    })
+    .unwrap();
+    assert!(game.started, "start comes after the settings are applied");
+    while frame(&mut client, &mut game).unwrap() {}
+    assert_eq!(game.frames, 3);
+    // A capture needs an offscreen client; a shot refuses a window but runs offscreen.
+    let dir = temp("count");
+    let path = dir.join("count.png");
+    client
+        .shot(&path, 2, 0.5, |client, capture| {
+            client.render(&EmptyScene::camera(client.time), capture)
+        })
+        .unwrap();
+    assert!(path.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}

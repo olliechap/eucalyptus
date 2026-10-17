@@ -164,8 +164,9 @@ level as you left it. The arrow beside Play picks a way to play:
   Stop to come back.
 - **Simulate** runs the game with no window and no player. Pause, step one tick and resume it
   from the header. Sky Pool Drop's traversal bot plays its rounds, and the header shows the tick;
-  hover it for the round, the phase and the scores. A game with no window yet, such as one New
-  game just made, simulates in Standalone too and says so.
+  hover it for the round, the phase and the scores. A game with no window simulates in Standalone too
+  and says so. A game New game makes opens its window in Standalone, with the engine's empty lit
+  scene until it draws its own.
 - **Start from** picks the player start or the editor camera. A game that cannot start from the
   camera starts at its own start and says so.
 

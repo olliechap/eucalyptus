@@ -14,9 +14,9 @@
 |---|---|
 | Group | core |
 | Layer | L0 Foundation |
-| Crate(s) | `mer_kernel`, `mer_kernel_macros` (`#[plugin]`, `job!` helpers) |
+| Crate(s) | `mer_kernel`, `mer_kernel_macros` (`#[plugin]`, `job!` helpers), `mer_client` (the game client, at L5: see [Game client](#game-client)) |
 | Depends on | [memory](memory.md); [platform](platform.md), [math](math.md) and [reflection](reflection.md) as assumed peer L0 edges (see Interface requests) |
-| Used by | Every runtime module (all parallel work is kernel jobs); [ecs](ecs.md) executor; [diagnostics](diagnostics.md) (implements the `ProfilerHooks` trait; diagnostics depends on the kernel, not the reverse); apps and editor through `App` |
+| Used by | Every runtime module (all parallel work is kernel jobs); [ecs](ecs.md) executor; [diagnostics](diagnostics.md) (implements the `ProfilerHooks` trait; diagnostics depends on the kernel, not the reverse); apps and editor through `App`; games through `mer_client`, which opens their window and runs their frames |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -26,7 +26,9 @@
 
 **Done (Play protocol).** `mer_kernel::pie` is the protocol between the studio's Play and a game ([editor-shell](../editor/editor-shell.md) EDSHELL-D12). `PieArgs` takes the `--pie` flags out of a game's command line. `Hello`, `status_line` and `bye_line` write the lines a game prints on stdout. `PieLink` reads the studio's commands from stdin on a thread, and the end of stdin means stop. `TickGate` lets a fixed-tick loop pause, resume and run single steps. It writes its JSON by hand, so the kernel gains no dependency. `PieGame` is the game's side of Play in one call, so every game gets it from the engine: it writes the hello from the flags and what the game says about itself (name, tick rate, notes, its own start, whether it can start at the camera or open the studio's level), runs Simulate's fixed-tick loop with pause, step, status and stop, and says bye. A game supplies a `PieSimulation` (start where the flags ask, step one tick, report its state as JSON); an `App` is one, stepping its `Tick` phase. A game with a window passes it to `run_with_window`, and the studio's stop ends the process until the window takes pause and step; a game with no window simulates in Standalone too and says so. Sky Pool Drop and every game the new-game flow makes use it.
 
-**Still to do.** Work-stealing deques, a borrow-safe `scope`, `spawn_after`, async jobs, pipelined frames, the network and render phases, `TickTime`, `nudge_time_scale`, the `ProfilerHooks` trait (no kernel hook exists yet; `mer_diagnostics::ProfilerHooks` is a separate struct that wraps closures in Tracy spans and does not depend on this crate), `#[plugin]`, `job!`, and the rest of this spec.
+**Done (game client).** `mer_client` runs a game's window, so every game gets one from the engine ([Game client](#game-client)). `mer_client::run(desc, make)` owns the winit event loop. `Client::open` opens, in order, the player's settings (`mer_settings`, in the save folder named after the program, with the rows the game honours), the window as their display settings say or at a fixed size (`mer_platform`), the GPU device for it and its swapchain (`mer_rhi`), the package's first-launch PSO warm-up (`mer_package::prewarm`), the first launch's quality pick from the GPU probe, the renderer with the standard features (`Features`: skinned characters, materials with the standard surface material, lighting, the analytic sky and height fog, particles, post and the UI), input with the game's actions and the menus' bridge (`mer_input`, `mer_ui`), and sound on the output device or headless (`mer_audio`). The game is made in the client, the client applies the player's settings (each feature reads its rows from the module settings files through them), and then the game starts. Each frame the client hands the game itself (`Game::frame`): the game steps its world, submits its UI and draws with `Client::render`. The client pushes the window's input (raw mouse motion only while the cursor is captured), resizes the swapchain, tells sound about focus, mixes headless sound, and carries out the Settings screen (`run_settings`). A screenshot run (`ClientDesc::offscreen`) draws offscreen with the defaults, and `Client::shot` saves a settled frame as a PNG. `ClientArgs` takes `--size`, `--silent` and `--shot`, `content_dir` finds a game's content from cargo or its package, and `EmptyScene` is the lit ground, box and orbiting camera a new game shows until it draws its own. Play's Standalone opens the same window through `PieGame::run_with_window`. Sky Pool Drop and every game the new-game flow makes run on it. Tests: `mer_client/tests/client.rs`, on a headless device.
+
+**Still to do.** Work-stealing deques, a borrow-safe `scope`, `spawn_after`, async jobs, pipelined frames, the network and render phases, `TickTime`, `nudge_time_scale`, the `ProfilerHooks` trait (no kernel hook exists yet; `mer_diagnostics::ProfilerHooks` is a separate struct that wraps closures in Tracy spans and does not depend on this crate), `#[plugin]`, `job!`, and the rest of this spec. For the game client: its window taking pause and step from the studio's Play, frame pacing and the kernel's frame loop under it (the client's frame is the window's redraw, with the frame time capped at 0.1 s), more than one window or view, and the templates' starter scenes (the empty scene stands in for them).
 
 ## Purpose and scope
 
@@ -205,6 +207,29 @@ stable tie-break on plugin name, calls `build` (register types, resources, syste
 polling (plugins may wait for async setup such as shader cache load), then `finish`, then starts
 the frame loop. Shutdown runs `shutdown` in reverse order, drains jobs with a 2 s timeout, and
 logs any job still running by tag.
+
+### Game client
+
+`mer_client` is the game client of README §5's `game-client` configuration: what every game links
+to open its window and run. It is a crate of this module, not of the modules it assembles,
+because a window's frame is the kernel's concern (the frame loop, startup and shutdown), and no
+crate below can hold it: it puts together platform's window and display, the RHI's device and
+swapchain, the renderer and every standard render feature, input, the UI runtime, player
+settings and the audio engine, which sit from L0 to L4, so it sits at **L5**. It also runs
+[packaging](../build-ops/packaging-deployment.md)'s first-launch warm-up
+(`mer_package::prewarm::warm_pipelines`), a same-layer edge both specs list and `PEERS` records.
+Nothing below L5 may depend on it, so a dedicated server leaves it out.
+
+A game supplies only what is its own, as a `mer_client::Game`: it makes its world or session and
+its scene in the client (`make`), starts where its command line asks (`start`), and each frame
+steps its world, submits its UI and draws from its camera (`frame`), and pauses on focus loss if
+it wants (`focus`). The client owns the window, the GPU, the renderer and its features, the
+player's settings, input and sound, and keeps the order that makes frames come out the same:
+features in their order (characters, materials, lighting, the sky and fog, particles, post, UI),
+the player's settings applied once the game is made and before it starts, and a screenshot as a
+cut (materials compiled, post's history reset, ten warm frames, then the capture, on an
+offscreen view of its own). Render settings stay where they are: each feature reads its own rows
+from its module's settings file, through the player's settings, when the client applies them.
 
 ### Deterministic mode
 
@@ -463,6 +488,7 @@ fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u
 | [transport](../networking/transport.md) | — | Server-mode loop with tick-deadline sleep |
 | [input](../gameplay/input.md) | — | `InputSample` phase scheduled at the pacer's late-sample deadline |
 | [editor-shell](../editor/editor-shell.md) | — | Pause/step, PIE `App` instances, plugin manifest |
+| [packaging-deployment](../build-ops/packaging-deployment.md) | `prewarm::warm_pipelines` (peer L5 edge from `mer_client`) | The game client runs it on the window's device before the renderer asks for pipelines |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` trait | `kernel.*` commands (see Agent surface) |
 | [verification](../ai-tooling/verification.md) | — | Deterministic and shuffle modes; headless `step_ticks` |
 
@@ -481,6 +507,9 @@ fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u
   spec must list it too (README §7.1).
 - **`TickTime` (physics, netcode)**: provided. `TickTime { tick, fraction }` sits next to `TickClock`,
   and `TickClock::now` returns it. Physics no longer needs a local copy.
+- **Game client → packaging (peer L5)**: `mer_client` calls `mer_package::prewarm` on first
+  launch. Packaging depends on nothing in this module at L5, so no cycle; both specs list the edge
+  and `PEERS` records it.
 - **Time-scale nudge (netcode)**: answered. `kernel.max_time_scale_nudge` defaults to 0.05, the top of
   its range, so clock sync meets its 2 s target. A 5% tick-rate change for a second or two is not
   visible; the render clock is unaffected.

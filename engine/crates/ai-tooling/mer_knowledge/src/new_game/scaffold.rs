@@ -1,5 +1,5 @@
-//! Writing a planned game: its crate (a plugin and a program Play runs), manifest, settings,
-//! design notes and workspace entry.
+//! Writing a planned game: its crate (a plugin, and a program that opens the game's window and
+//! that Play runs), manifest, settings, design notes and workspace entry.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -261,9 +261,10 @@ impl NewGame {
             ));
         }
         out.push_str(&format!(
-            "\nPlayers start at the {} quality preset.\n\n## Play\n\n{}\n\n## Design\n\n{ALL_OPEN}\n\nFrom `engine/`:\n\n```bash\ncargo test -p {}\ncargo run -p {} -- --pie --pie-mode simulate\n```\n\nThe second runs the game as Play's Simulate does. Type `step 10`, `resume`, `pause`, `status` or `stop`.\n",
+            "\nPlayers start at the {} quality preset.\n\n## Play\n\n{}\n\n## Design\n\n{ALL_OPEN}\n\nFrom `engine/`:\n\n```bash\ncargo test -p {}\ncargo run -p {}\ncargo run -p {} -- --pie --pie-mode simulate\n```\n\nThe second opens the game's window; after `--`, `--size 1280x720` keeps it at that size, `--silent` plays no sound, and `--shot PATH` saves one settled screenshot as a PNG and quits. The third runs the game as Play's Simulate does. Type `step 10`, `resume`, `pause`, `status` or `stop`.\n",
             plan.preset,
             play_text(plan),
+            plan.crate_name,
             plan.crate_name,
             plan.crate_name
         ));
@@ -363,12 +364,13 @@ mod tests {{
 /// The README's Play section.
 fn play_text(plan: &Plan) -> String {
     format!(
-        "The game's program is `src/main.rs`, `{}`. The studio's Play builds it and runs it through the engine's Play adapter, `mer_kernel::pie::PieGame`. Until the game has a window, Standalone and Simulate both run its plugin's app with no window at a fixed tick, and Play pauses, steps and stops it.",
+        "The game's program is `src/main.rs`, `{}`. Run with no flags, it opens the game's window through the engine's game client, `mer_client`, which shows an empty lit scene until the game draws its own; Esc closes it. The studio's Play builds it and runs it through the engine's Play adapter, `mer_kernel::pie::PieGame`: Standalone opens the same window, and Simulate runs the plugin's app with no window at a fixed tick, which Play pauses, steps and stops.",
         plan.slug
     )
 }
 
-/// The game's program: Play's side of the game through the engine's adapter, with no window.
+/// The game's program: its window through the engine's game client, and Play's side of the
+/// game through the engine's adapter.
 pub fn main_rs(plan: &Plan) -> String {
     main_source(&plan.name, &plan.plugin, &plan.slug, &plan.crate_name)
 }
@@ -376,13 +378,18 @@ pub fn main_rs(plan: &Plan) -> String {
 fn main_source(name: &str, plugin: &str, slug: &str, crate_name: &str) -> String {
     // Names go in constants, so the code is laid out as rustfmt lays it out whatever they are.
     format!(
-        r#"//! The game's program. The studio's Play builds it and runs it with `--pie` flags, through
-//! the engine's Play adapter (`mer_kernel::pie::PieGame`). It has no window yet, so Standalone
-//! and Simulate both run the plugin's app with no window at its fixed tick, and Play pauses,
-//! steps and stops it.
+        r#"//! The game's program. With no flags it opens the game's window through the engine's game
+//! client (`mer_client`), which shows an empty lit scene until the game draws its own; Esc
+//! closes it. `--size WxH` keeps the window at that size, `--silent` plays no sound, and
+//! `--shot PATH` saves one settled screenshot and quits.
+//!
+//! The studio's Play builds it and runs it with `--pie` flags, through the engine's Play adapter
+//! (`mer_kernel::pie::PieGame`): Standalone opens the same window, and Simulate runs the plugin's
+//! app with no window at its fixed tick, which Play pauses, steps and stops.
 
 use std::process::ExitCode;
 
+use mer_client::{{ClientArgs, ClientDesc, EmptyScene, CLIENT_USAGE}};
 use mer_kernel::pie::{{PieArgs, PieGame}};
 use mer_kernel::{{App, AppDesc}};
 
@@ -393,13 +400,36 @@ const NAME: &str = {name:?};
 /// The program's name, which is the game's folder name.
 const PROGRAM: &str = "{slug}";
 
+/// Opens the game's window and runs it until the player closes it.
+fn window(args: &ClientArgs) -> Result<(), String> {{
+    let mut desc = ClientDesc::new(NAME, PROGRAM);
+    desc.input = EmptyScene::input();
+    args.apply(&mut desc);
+    let shot = args.shot.clone();
+    mer_client::run(desc, |client| Ok(EmptyScene::new(client)?.with_shot(shot)))
+}}
+
+/// The plugin's app, which Play's Simulate steps at its fixed tick.
+fn app(desc: AppDesc) -> Result<App, String> {{
+    let mut app = App::new(desc).map_err(|e| e.to_string())?;
+    app.add_plugin(&Plugin).map_err(|e| e.to_string())?;
+    Ok(app)
+}}
+
 fn main() -> ExitCode {{
-    let play = match PieArgs::take(std::env::args().skip(1)) {{
-        Ok((Some(play), _)) => play,
-        Ok((None, _)) => {{
-            eprintln!(
-                "{{PROGRAM}} has no window yet. Run it from the studio's Play, or with --pie --pie-mode simulate."
-            );
+    // The studio's Play passes `--pie` flags; take them out before the window's own.
+    let (play, rest) = match PieArgs::take(std::env::args().skip(1)) {{
+        Ok(taken) => taken,
+        Err(e) => {{
+            eprintln!("{{PROGRAM}}: {{e}}");
+            return ExitCode::from(2);
+        }}
+    }};
+    let args = match ClientArgs::take(rest) {{
+        Ok((args, rest)) if rest.is_empty() => args,
+        Ok((_, rest)) => {{
+            eprintln!("{{PROGRAM}}: unknown argument {{}}", rest[0]);
+            eprintln!("usage: {{PROGRAM}} {{CLIENT_USAGE}}");
             return ExitCode::from(2);
         }}
         Err(e) => {{
@@ -407,13 +437,14 @@ fn main() -> ExitCode {{
             return ExitCode::from(2);
         }}
     }};
-    let desc = AppDesc::default();
-    let game = PieGame::new(NAME, desc.tick_rate);
-    let result = game.run(&play, |_| {{
-        let mut app = App::new(desc).map_err(|e| e.to_string())?;
-        app.add_plugin(&Plugin).map_err(|e| e.to_string())?;
-        Ok(app)
-    }});
+    let result = match &play {{
+        Some(play) => {{
+            let desc = AppDesc::default();
+            let game = PieGame::new(NAME, desc.tick_rate);
+            game.run_with_window(play, || window(&args), |_| app(desc))
+        }}
+        None => window(&args),
+    }};
     match result {{
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {{

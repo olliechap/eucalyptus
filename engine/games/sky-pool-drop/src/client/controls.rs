@@ -1,20 +1,13 @@
-//! Keyboard, mouse and gamepad through `mer_input`: the play context, the engine's menu
-//! context, the look angles, and the step from action states to [`SpdInput`].
+//! Keyboard, mouse and gamepad through `mer_input`: the play context, the look angles, and the
+//! step from action states to [`SpdInput`]. The client (`mer_client`) owns the devices, the
+//! action map and the engine's menu context.
 
-use mer_input::{
-    ActionMap, Binding, Control, DeviceFamily, InputAction, InputContext, InputRuntime,
-    InputTuning, Modifier, PlayerSlot, Trigger,
-};
+use mer_client::{Input, InputDesc, PLAYER as P0};
+use mer_input::{Binding, Control, InputAction, InputContext, InputTuning, Modifier, Trigger};
 use mer_math::Vec2;
-use mer_platform::{
-    now_ns, GamepadBackend, KeyCode, MouseButton, PadButton, RawInput, RawInputDesc, RawInputEvent,
-    Side,
-};
-use mer_ui::{ui_actions, UiFrameInput, UiInputBridge};
+use mer_platform::{KeyCode, MouseButton, PadButton, Side};
 
 use crate::troy::SpdInput;
-
-const P0: PlayerSlot = PlayerSlot(0);
 
 pub const MOVE: InputAction = InputAction::axis2d("spd.move").required();
 pub const LOOK: InputAction = InputAction::axis2d("spd.look");
@@ -84,86 +77,45 @@ pub fn play_context() -> InputContext {
         .bind(held(PAUSE, Control::Gamepad(PadButton::Start)))
 }
 
-/// Raw devices, the action map, the menu bridge and the look angles.
+/// Sky Pool Drop's actions and the play context, for the client's input.
+pub fn input_desc() -> InputDesc {
+    InputDesc {
+        actions: vec![
+            MOVE, LOOK, MOUSE_LOOK, JUMP, CROUCH, SPRINT, INTERACT, PAUSE,
+        ],
+        contexts: vec![play_context()],
+    }
+}
+
+/// The look angles and the pause edge, read from the client's input.
 pub struct Controls {
-    pub raw: RawInput,
-    pub runtime: InputRuntime,
-    pub bridge: UiInputBridge,
     pub look_yaw: f32,
     pub look_pitch: f32,
     pause_was: bool,
 }
 
-impl Controls {
-    pub fn new(native_pads: bool) -> Self {
-        let mut actions = vec![
-            MOVE, LOOK, MOUSE_LOOK, JUMP, CROUCH, SPRINT, INTERACT, PAUSE,
-        ];
-        actions.extend(ui_actions());
-        let mut map = ActionMap::new(&actions);
-        map.push_context(play_context());
-        let gamepads = if native_pads {
-            GamepadBackend::Native
-        } else {
-            GamepadBackend::Headless
-        };
-        let raw = RawInput::new(RawInputDesc {
-            gamepads,
-            ..RawInputDesc::default()
-        });
+impl Default for Controls {
+    fn default() -> Self {
         Self {
-            raw,
-            runtime: InputRuntime::new(map),
-            bridge: UiInputBridge::new(P0),
             look_yaw: 0.0,
             look_pitch: -0.25,
             pause_was: false,
         }
     }
+}
 
-    /// Why gamepads are not available, when they are not.
-    pub fn pad_error(&self) -> Option<&str> {
-        self.raw.backend_error()
-    }
-
-    pub fn push(&mut self, event: RawInputEvent) {
-        self.raw.push(event);
-    }
-
-    /// Samples devices for this frame. With a menu open the menu context takes everything.
-    pub fn sample(&mut self, menu_open: bool) {
-        self.bridge.sync(&mut self.runtime.map, menu_open);
-        self.runtime.sample(&mut self.raw, now_ns());
-    }
-
-    pub fn map(&self) -> &ActionMap {
-        &self.runtime.map
-    }
-
-    /// The device family the player used last, for prompt labels.
-    pub fn family(&self) -> DeviceFamily {
-        self.runtime
-            .devices
-            .last_kind(P0)
-            .map_or(DeviceFamily::KeyboardMouse, DeviceFamily::of_kind)
-    }
-
-    /// The menu's input this frame.
-    pub fn ui_frame(&mut self, dt: f32) -> UiFrameInput {
-        self.bridge.frame(&self.runtime.map, dt)
-    }
-
+impl Controls {
     /// True on the frame Pause is pressed.
-    pub fn pause_pressed(&mut self) -> bool {
-        let down = self.runtime.map.pressed(P0, PAUSE.id);
+    pub fn pause_pressed(&mut self, input: &Input) -> bool {
+        let down = input.map().pressed(P0, PAUSE.id);
         let pressed = down && !self.pause_was;
         self.pause_was = down;
         pressed
     }
 
     /// Turns the camera from the mouse and the right stick, and builds Troy's input.
-    pub fn play_input(&mut self, dt: f32) -> SpdInput {
-        let map = &self.runtime.map;
+    pub fn play_input(&mut self, input: &Input, dt: f32) -> SpdInput {
+        let map = input.map();
         let mouse = map.axis2d(P0, MOUSE_LOOK.id);
         let pad = map.axis2d(P0, LOOK.id);
         let (yaw, pitch) = look_turn(map.tuning(P0), mouse, pad, dt);
@@ -185,15 +137,6 @@ impl Controls {
             sprint: map.pressed(P0, SPRINT.id),
             interact: map.pressed(P0, INTERACT.id),
             pause: false,
-        }
-    }
-
-    /// The labels of an action's first keyboard and first gamepad binding.
-    pub fn label(&self, action: InputAction) -> String {
-        let controls = self.runtime.map.bindings_for(P0, action.id);
-        match mer_ui::control_label(&controls, self.family()) {
-            mer_ui::TextSource::Raw(s) => s,
-            mer_ui::TextSource::Loc(..) => String::new(),
         }
     }
 }
