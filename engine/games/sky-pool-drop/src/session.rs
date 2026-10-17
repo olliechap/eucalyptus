@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use mer_animation::{
-    placement_of, AnimError, AnimGraphInstance, AnimationPlugin, BoundGraph, FootIk, ModelFacing,
+    AnimError, AnimGraphInstance, AnimationPlugin, BoundGraph, FootIk, FootSupport, ModelFacing,
     Pose,
 };
 use mer_ecs::{Component, Entity, ExecutorMode, SystemDesc, World, WorldDesc};
@@ -37,7 +37,7 @@ use crate::scripts::{ScriptCommand, Scripts, LANDED, ROUND_LANDED, ROUND_START};
 use crate::troy::{
     beam_push, beam_stick, curve_stick, fall_step, FallOutcome, FallState, FallStep, SpdInput,
 };
-use crate::troy_anim::{ease_pace, foot_rig, stage, Feet, RoundParams};
+use crate::troy_anim::{beam_support, foot_rig, stage, RoundParams};
 use crate::tuning::{Tuning, TuningError};
 use crate::wind::{round_field, wind_at, Gusts};
 
@@ -235,41 +235,35 @@ fn hit_surface(tag: u32) -> Option<Surface> {
     Surface::from_tag(tag)
 }
 
-/// The system that hands the round's parameters to Troy's graph, after the gameplay
-/// framework's and before `anim.evaluate`.
+/// The system that hands the round's parameters to Troy's graph and the beam to his foot IK,
+/// after the gameplay framework's parameters and before `anim.evaluate`.
 pub const ROUND_ANIM: &str = "spd.round_anim";
 
-/// The round's parameters for Troy's graph, set by the session before each tick, and the
-/// eased pace carried between ticks.
+/// The round's parameters for Troy's graph and the beam his feet stay on, set by the session
+/// before each tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RoundAnim {
     pub params: RoundParams,
-    pub pace: f32,
-    /// The fixed tick, seconds.
-    pub dt: f32,
+    /// The beam he walks, as his foot IK's support ([`beam_support`]).
+    pub support: Option<FootSupport>,
 }
 
 impl Component for RoundAnim {}
 
 fn round_anim(world: &mut World) {
     for e in world.entities_with::<RoundAnim>() {
-        let Some(mut round) = world.get::<RoundAnim>(e).copied() else {
+        let Some(round) = world.get::<RoundAnim>(e).copied() else {
             continue;
         };
         let params = round.params;
         if let Some(graph) = world.get_mut::<AnimGraphInstance>(e) {
             params.write(graph);
-            // `gameplay.anim_params` has just written his speed.
-            if let Some(mer_animation::ParamValue::Float(speed)) = graph.param("speed") {
-                round.pace = ease_pace(round.pace, speed, round.dt);
-            }
-            let _ = graph.set_float("pace", round.pace);
         }
-        let _ = world.insert(e, round);
-        if params.feet_on_floor() {
-            if let Some(ik) = world.get_mut::<FootIk>(e) {
+        if let Some(ik) = world.get_mut::<FootIk>(e) {
+            if params.feet_on_floor() {
                 ik.weight = 1.0;
             }
+            ik.support = round.support;
         }
     }
 }
@@ -381,32 +375,23 @@ impl Session {
     }
 
     /// Gives Troy his animation graph, bound to his model: from the next tick the engine's
-    /// animation plugin evaluates it after physics, with foot IK, into his [`Pose`], and the
-    /// session then keeps his feet on the beam and out of the ground ([`Feet`]). Headless
-    /// sessions leave it out.
+    /// animation plugin evaluates it after physics, with foot IK on the ground, the hoist's
+    /// floor and the beam he walks, into his [`Pose`]. Headless sessions leave it out.
     pub fn animate(&mut self, graph: Arc<BoundGraph>) -> Result<(), SessionError> {
         let foot = foot_rig(&graph.skeleton)?;
-        let feet = Feet::new(&graph.skeleton)?;
         let pose = Pose::rest(&graph.skeleton);
         let mut instance = AnimGraphInstance::new(graph);
         let params = self.round_anim();
         params.write(&mut instance);
+        let support = self.beam_support();
         let troy = self.troy;
         let world = &mut self.world;
         let _ = world.insert(troy, instance);
         let _ = world.insert(troy, pose);
         let _ = world.insert(troy, foot);
-        let _ = world.insert(troy, feet);
         // The glTF rig faces +Z; entities face -Z.
         let _ = world.insert(troy, ModelFacing(std::f32::consts::PI));
-        let _ = world.insert(
-            troy,
-            RoundAnim {
-                params,
-                pace: 0.0,
-                dt: self.dt,
-            },
-        );
+        let _ = world.insert(troy, RoundAnim { params, support });
         Ok(())
     }
 
@@ -430,34 +415,18 @@ impl Session {
         }
     }
 
-    /// Troy's feet after the engine's foot IK, on the beam he walks and out of the ground.
-    fn plant_feet(&mut self) {
-        let troy = self.troy;
-        let world = &self.world;
-        let (Some(mut feet), Some(mut pose), Some(ik), Some(anim)) = (
-            world.get::<Feet>(troy).cloned(),
-            world.get::<Pose>(troy).cloned(),
-            world.get::<FootIk>(troy),
-            world.get::<AnimGraphInstance>(troy),
-        ) else {
-            return;
-        };
-        let skeleton = Arc::clone(&anim.graph().skeleton);
-        let beam = self.beam.and_then(|i| self.scene.pieces[i].beam_top());
-        let placement = placement_of(world, troy);
-        if feet
-            .apply(&mut pose, &skeleton, ik, placement, beam, self.dt)
-            .is_ok()
-        {
-            let _ = self.world.insert(troy, pose);
-        }
-        let _ = self.world.insert(troy, feet);
+    /// The beam Troy walks, as his feet's support.
+    fn beam_support(&self) -> Option<FootSupport> {
+        self.beam
+            .and_then(|i| self.scene.pieces[i].beam_top())
+            .map(|b| beam_support(&b))
     }
 
     fn write_round_anim(&mut self) {
         let params = self.round_anim();
+        let support = self.beam_support();
         if let Some(round) = self.world.get_mut::<RoundAnim>(self.troy) {
-            round.params = params;
+            *round = RoundAnim { params, support };
         }
     }
 
@@ -1130,7 +1099,6 @@ impl Session {
         self.write_round_anim();
         self.world.run_schedule();
         self.after_physics(before, before_cp, jump_pressed);
-        self.plant_feet();
         self.crowd.tick(dt, &self.tuning);
         if let Some((_, _, left)) = &mut self.subtitle {
             *left -= dt;
