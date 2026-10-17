@@ -6,8 +6,7 @@
 //! ring. The menus keep their panels. The Settings screen is the engine's
 //! (`mer_settings::SettingsScreen`) in the menus' classes.
 
-use std::path::Path;
-
+use mer_client::Content;
 use mer_math::Vec3;
 use mer_reflect::LocKey;
 use mer_settings::{Page, ScreenCommand, ScreenState, SettingsScreen};
@@ -144,7 +143,7 @@ impl Hud {
     /// strings (the Settings screen's and its rows' English text from the engine). A string of
     /// the game's with the same id wins.
     pub fn new(
-        content: &Path,
+        content: &Content,
         width: f32,
         height: f32,
         scale: f32,
@@ -157,10 +156,14 @@ impl Hud {
         });
         // The theme picks between the two by weight; bold heads the chain.
         for face in ["Bold", "Regular"] {
-            ui.text_system()
-                .load_font(&content.join(format!("fonts/BarlowCondensed-{face}.ttf")))?;
+            let path = format!("fonts/BarlowCondensed-{face}.ttf");
+            let font = content
+                .read(&path)
+                .map_err(|e| UiError::Font(e.to_string()))?;
+            ui.text_system().add_font(path, font)?;
         }
-        let strings = std::fs::read_to_string(content.join("ui/strings.en.ron"))
+        let strings = content
+            .text("ui/strings.en.ron")
             .map_err(|e| UiError::Strings(e.to_string()))?;
         let mut table = StringTable::from_ron("en", &strings)?;
         for (id, text) in extra {
@@ -169,7 +172,8 @@ impl Hud {
             }
         }
         ui.strings_mut().add(table);
-        let theme = std::fs::read_to_string(content.join("ui/theme.uss"))
+        let theme = content
+            .text("ui/theme.uss")
             .map_err(|e| UiError::Style(e.to_string()))?;
         ui.add_style_sheet(&theme)?;
         let cx = ReactiveCx::new();
@@ -674,7 +678,7 @@ mod tests {
     use super::*;
 
     fn hud() -> Hud {
-        let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("content");
+        let content = crate::client::dev_content();
         let mut hud = Hud::new(&content, 1280.0, 720.0, 1.0, &[]).unwrap();
         hud.ui.update(&mut hud.cx, &UiFrameInput::default());
         hud
@@ -731,7 +735,7 @@ mod tests {
         use mer_ui::Dir;
 
         let (mut settings, _) = crate::client::settings::open(None);
-        let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("content");
+        let content = crate::client::dev_content();
         let mut hud = Hud::new(&content, 1280.0, 720.0, 1.0, &settings.strings()).unwrap();
         for screen in [Screen::Title, Screen::Paused] {
             hud.open_menu(&screen, &Progress::default(), None).unwrap();
@@ -848,7 +852,7 @@ mod tests {
         use mer_math::Vec2;
 
         let (settings, _) = crate::client::settings::open(None);
-        let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("content");
+        let content = crate::client::dev_content();
         let (w, h) = (960.0, 540.0);
         let mut hud = Hud::new(&content, w, h, 1.0, &settings.strings()).unwrap();
         let s = Session::new(

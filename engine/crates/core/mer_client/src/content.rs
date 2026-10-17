@@ -2,27 +2,38 @@
 
 use std::path::{Path, PathBuf};
 
-/// A game's content folder: the folder named by the environment variable `env` when it is set;
-/// else beside the executable, as `mer_package` lays a package out on Windows and Linux
-/// (`<exe dir>/content`) or in a macOS app bundle (`Contents/Resources/content`), when that
-/// folder holds `marker` (a file or folder every copy of the content has); else `dev`, the
-/// crate's own content folder when the game runs from cargo.
-pub fn content_dir(env: &str, marker: &str, dev: impl Into<PathBuf>) -> PathBuf {
-    if let Some(dir) = std::env::var_os(env) {
-        return PathBuf::from(dir);
+use mer_asset_pipeline::{ContentSource, PACKAGE_FILE};
+
+/// A game's content source: the path in the environment variable `env` when it is set (a
+/// package file, a folder holding the cook's `content.mpak`, or a content folder); else what a
+/// package keeps beside the executable ([`packaged_content`]); else the folder `dev`, the
+/// crate's own `content/` when the game runs from cargo.
+pub fn content_source(env: &str, dev: impl Into<PathBuf>) -> ContentSource {
+    if let Some(path) = std::env::var_os(env) {
+        return ContentSource::at(PathBuf::from(path));
     }
-    let packaged = std::env::current_exe()
+    std::env::current_exe()
         .ok()
-        .and_then(|exe| packaged_content(&exe, marker));
-    packaged.unwrap_or_else(|| dev.into())
+        .and_then(|exe| packaged_content(&exe))
+        .unwrap_or_else(|| ContentSource::Folder(dev.into()))
 }
 
-/// The content folder a package keeps beside `exe`, when it holds `marker`.
-pub fn packaged_content(exe: &Path, marker: &str) -> Option<PathBuf> {
-    let dir = exe.parent()?.to_path_buf();
+/// The content a package keeps beside `exe`, where `mer_package` lays it out: `<exe dir>/content`
+/// on Windows and Linux, or `Contents/Resources/content` in a macOS app bundle. That is the
+/// cook's `content.mpak` when the folder holds one, else the folder itself, for a game that
+/// ships its source files.
+pub fn packaged_content(exe: &Path) -> Option<ContentSource> {
+    let dir = exe.parent()?;
     [dir.join("content"), dir.join("../Resources/content")]
         .into_iter()
-        .find(|d| d.join(marker).exists())
+        .find_map(|folder| {
+            let package = folder.join(PACKAGE_FILE);
+            if package.is_file() {
+                Some(ContentSource::Package(package))
+            } else {
+                folder.is_dir().then_some(ContentSource::Folder(folder))
+            }
+        })
 }
 
 #[cfg(test)]
@@ -33,20 +44,31 @@ mod tests {
     fn a_package_keeps_its_content_beside_the_program_or_in_the_bundle() {
         let root = std::env::temp_dir().join(format!("mer_client_content_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        // The cook's package beside the program.
         let flat = root.join("flat");
-        std::fs::create_dir_all(flat.join("content/scenes")).unwrap();
+        std::fs::create_dir_all(flat.join("content/notices")).unwrap();
+        std::fs::write(flat.join("content").join(PACKAGE_FILE), b"mpak").unwrap();
         assert_eq!(
-            packaged_content(&flat.join("game"), "scenes"),
-            Some(flat.join("content"))
+            packaged_content(&flat.join("game")),
+            Some(ContentSource::Package(
+                flat.join("content").join(PACKAGE_FILE)
+            ))
         );
-        // A macOS bundle keeps it in Contents/Resources beside Contents/MacOS.
+        // A macOS bundle keeps it in Contents/Resources beside Contents/MacOS; this one ships
+        // its source files.
         let bundle = root.join("Game.app/Contents");
         std::fs::create_dir_all(bundle.join("MacOS")).unwrap();
         std::fs::create_dir_all(bundle.join("Resources/content/scenes")).unwrap();
-        let found = packaged_content(&bundle.join("MacOS/game"), "scenes").unwrap();
-        assert!(found.join("scenes").is_dir(), "{}", found.display());
-        // A folder without the marker is not the game's content.
-        assert_eq!(packaged_content(&flat.join("game"), "sounds"), None);
+        let found = packaged_content(&bundle.join("MacOS/game")).unwrap();
+        assert!(!found.is_package());
+        assert!(
+            found.path().join("scenes").is_dir(),
+            "{}",
+            found.path().display()
+        );
+        // A program with nothing beside it has no packaged content.
+        std::fs::create_dir_all(root.join("bare")).unwrap();
+        assert_eq!(packaged_content(&root.join("bare/game")), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -54,13 +76,13 @@ mod tests {
     fn the_variable_wins_and_cargo_runs_read_the_crate() {
         let dev = PathBuf::from("/nowhere/content");
         assert_eq!(
-            content_dir("MER_CLIENT_TEST_UNSET_CONTENT", "scenes", dev.clone()),
-            dev
+            content_source("MER_CLIENT_TEST_UNSET_CONTENT", dev.clone()),
+            ContentSource::Folder(dev.clone())
         );
         std::env::set_var("MER_CLIENT_TEST_CONTENT", "/elsewhere");
         assert_eq!(
-            content_dir("MER_CLIENT_TEST_CONTENT", "scenes", dev),
-            PathBuf::from("/elsewhere")
+            content_source("MER_CLIENT_TEST_CONTENT", dev),
+            ContentSource::Folder(PathBuf::from("/elsewhere"))
         );
     }
 }

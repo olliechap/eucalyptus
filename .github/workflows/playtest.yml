@@ -6,12 +6,14 @@ name: playtest
 # from mer-package, signed with a throwaway development key made on the runner, so it is a
 # playtest build and not a release: no store, no platform code signing, no notarisation.
 # Before packing, a playtest cook checks the content against the asset database (provenance,
-# licences and budgets; an error stops the build) and writes the licence report the notices
-# list the content from. Games still read their glTF and WAV files themselves, so the archive
-# carries content/ uncooked, without the database's .meta files, and the cooked .mpak is not
-# shipped. Every game's package carries the engine's PSO payload beside content/, written with
-# no GPU by mer-materials (with the game's own materials from content/materials/ when it has
-# that folder); a game warms it on first launch with mer_package::prewarm::warm_pipelines.
+# licences and budgets; an error stops the build) and cooks it for the PC client: content.mpak,
+# the licence report the notices list the content from, and the content's notices (licence
+# texts, credits and the source list). The archive's content/ is that content.mpak with the
+# notices beside it, and NOTICES.txt carries the licence texts; a game loads the package
+# through the engine's game client (mer_client's Content), as it loads content/ from cargo.
+# Every game's package carries the engine's PSO payload beside content/, written with no GPU
+# by mer-materials (with the game's own materials from content/materials/ when it has that
+# folder); a game warms it on first launch with mer_package::prewarm::warm_pipelines.
 # A merge to main that changes Sky Pool Drop or this workflow packages Linux, which checks the
 # cook and the packaging and leaves a Linux build. Windows and macOS builds are made on demand
 # from the Actions tab ("Run workflow", then pick a game and a platform), because their runner
@@ -89,7 +91,7 @@ jobs:
         run: >
           cargo run --release -p mer_package --bin mer-package --
           package --game "$CRATE" --bin "$GAME" --product "$GAME"
-          --content "games/$GAME/content"
+          --content "$RUNNER_TEMP/cooked/pc-client"
           --pso "$RUNNER_TEMP/pso"
           --content-licences "$RUNNER_TEMP/cooked/pc-client/licences.json"
           --out "$RUNNER_TEMP/dist" --key "$RUNNER_TEMP/dev.key"

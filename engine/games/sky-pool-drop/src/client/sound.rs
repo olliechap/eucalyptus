@@ -8,10 +8,8 @@
 //! [`HEIGHT`] (Troy's height above the street) brings the wind bed up and opens its filter, and
 //! [`DECK_GAP`] (how far he is above or below the party) brings the crowd up as he nears the deck.
 
-use std::path::Path;
-
 use mer_audio::{AudioEngine, EmitterPose, EventInstance, ListenerPose, ParamId, SoundEventId};
-use mer_client::Audio;
+use mer_client::{Audio, Content};
 use mer_ecs::{Entity, World, WorldDesc};
 use mer_math::{Quat, Vec3, WorldPos};
 
@@ -188,12 +186,15 @@ fn stop(engine: &mut AudioEngine, which: EventInstance, fade_ms: u16) {
 }
 
 impl Sound {
-    /// Loads the bank and its media from `sounds` into the client's audio engine.
-    pub fn new(audio: &mut Audio, sounds: &Path) -> Result<Self, String> {
+    /// The game's sound bank, in its content.
+    pub const BANK: &'static str = "sounds/bank.ron";
+
+    /// Loads the bank and its media from the game's content into the client's audio engine.
+    pub fn new(audio: &mut Audio, content: &Content) -> Result<Self, String> {
         // The emitters only need ids of their own; nothing else lives in this world.
         let mut ids = World::new(WorldDesc::default());
         let emitters = [ids.spawn(), ids.spawn(), ids.spawn(), ids.spawn()];
-        audio.load_bank_dir(sounds)?;
+        audio.load_bank(content, Self::BANK)?;
         Ok(Self {
             motor: EventInstance::NONE,
             wind: EventInstance::NONE,
@@ -353,7 +354,7 @@ mod tests {
     /// A headless engine with the game's bank, as the screenshot run has.
     fn quiet() -> (Audio, Sound) {
         let mut audio = Audio::headless(AudioConfig::default()).unwrap();
-        let sound = Sound::new(&mut audio, &sounds()).unwrap();
+        let sound = Sound::new(&mut audio, &crate::client::dev_content()).unwrap();
         (audio, sound)
     }
 

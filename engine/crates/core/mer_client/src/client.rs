@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+use mer_asset_pipeline::{Content, ContentSource};
 use mer_audio::{AudioConfig, MixSettings};
 use mer_math::{Quat, WorldPos};
 use mer_platform::{
@@ -60,6 +61,9 @@ pub struct ClientDesc {
     pub input: InputDesc,
     /// The audio engine's configuration.
     pub audio: AudioConfig,
+    /// Where the game's content comes from ([`crate::content_source`] finds it). `None` for a
+    /// game that loads none.
+    pub content: Option<ContentSource>,
 }
 
 impl ClientDesc {
@@ -77,6 +81,7 @@ impl ClientDesc {
             settings: PlayerSettingsDesc::default(),
             input: InputDesc::default(),
             audio: AudioConfig::default(),
+            content: None,
         }
     }
 }
@@ -136,6 +141,8 @@ pub struct Client {
     pub input: Input,
     /// `None` when the audio engine could not start.
     pub audio: Option<Audio>,
+    /// The game's content, from [`ClientDesc::content`]; empty when it names none.
+    pub content: Content,
     /// Seconds of game time the next frame draws at; [`Client::begin_frame`] moves it on.
     pub time: f32,
     monitors: Vec<MonitorInfo>,
@@ -151,7 +158,7 @@ impl Client {
     /// Opens the window and everything that draws to it, in this order: the player's settings,
     /// the window (as their display settings say, or `width` by `height`), the GPU device for
     /// it, the package's first-launch PSO warm-up, the first launch's quality pick, the
-    /// swapchain, the renderer and its features, input and sound.
+    /// swapchain, the renderer and its features, input, the game's content and sound.
     pub fn open(event_loop: &ActiveEventLoop, desc: ClientDesc) -> Result<Self, String> {
         let program = desc.program.clone();
         // The player's settings live in the save folder; a screenshot run keeps the defaults.
@@ -244,6 +251,10 @@ impl Client {
         if let Some(e) = input.pad_error() {
             eprintln!("{program}: gamepads are off ({e})");
         }
+        let content = match desc.content {
+            Some(source) => Content::open(source.clone()).map_err(|e| format!("{source}: {e}"))?,
+            None => Content::empty(),
+        };
         let audio = match Audio::open(desc.audio, desc.silent || desc.offscreen, &program) {
             Ok(audio) => Some(audio),
             Err(e) => {
@@ -260,6 +271,7 @@ impl Client {
             settings,
             input,
             audio,
+            content,
             time: 0.0,
             monitors: Vec::new(),
             quality: None,

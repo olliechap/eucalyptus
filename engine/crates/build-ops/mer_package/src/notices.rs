@@ -17,6 +17,14 @@ pub const NOTICES_TEXT_FILE: &str = "NOTICES.txt";
 /// `notices.json`.
 pub const NOTICES_JSON_FILE: &str = "notices.json";
 
+/// The licence report a content cook writes beside its package (`mer_asset_pipeline`'s
+/// `LICENCE_REPORT_JSON`): the content rows' default when `--content` is a cook's output.
+pub const COOK_LICENCE_REPORT: &str = "licences.json";
+/// The folder of a cook's output that holds the content's notices as they are: licence texts,
+/// credits and the source list (`mer_asset_pipeline`'s `NOTICES_DIR`). It ships in the
+/// package's content folder, and the licence texts in it are written into `NOTICES.txt`.
+pub const COOK_NOTICES_DIR: &str = "notices";
+
 /// One crate linked into the build.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CrateNotice {
@@ -45,12 +53,21 @@ pub struct ContentNotice {
     pub attribution: String,
 }
 
+/// A licence text that ships with the content, at its content path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContentText {
+    pub path: String,
+    pub text: String,
+}
+
 /// Everything the notices files say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notices {
     pub product: String,
     pub crates: Vec<CrateNotice>,
     pub content: Vec<ContentNotice>,
+    /// The content's licence texts, sorted by path.
+    pub content_texts: Vec<ContentText>,
 }
 
 #[derive(Serialize)]
@@ -59,6 +76,14 @@ struct JsonNotices<'a> {
     generated_by: &'static str,
     crates: Vec<JsonCrate<'a>>,
     content: &'a [ContentNotice],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    content_texts: Vec<JsonText<'a>>,
+}
+
+#[derive(Serialize)]
+struct JsonText<'a> {
+    path: &'a str,
+    text_hash: String,
 }
 
 #[derive(Serialize)]
@@ -112,7 +137,15 @@ impl Notices {
             product: product.into(),
             crates,
             content,
+            content_texts: Vec::new(),
         })
+    }
+
+    /// Adds the content's licence texts ([`load_content_texts`]).
+    pub fn with_content_texts(mut self, mut texts: Vec<ContentText>) -> Self {
+        texts.sort_by(|a, b| a.path.cmp(&b.path));
+        self.content_texts = texts;
+        self
     }
 
     pub fn third_party(&self) -> impl Iterator<Item = &CrateNotice> {
@@ -189,6 +222,26 @@ impl Notices {
                 }
             }
         }
+        if !self.content_texts.is_empty() {
+            out.push_str("\n== Content licence texts ==\n\n");
+            out.push_str(
+                "These ship with the content, in its notices folder with its credits and \
+                 source list.\n",
+            );
+            for text in &self.content_texts {
+                out.push_str(&format!("\n---- {} ----\n", text.path));
+                let hash = Digest::of(text.text.as_bytes());
+                match written.get(&hash) {
+                    Some(first) => out.push_str(&format!("Same licence text as {first} above.\n")),
+                    None => {
+                        out.push('\n');
+                        out.push_str(text.text.trim_end());
+                        out.push('\n');
+                        written.insert(hash, text.path.clone());
+                    }
+                }
+            }
+        }
         out
     }
 
@@ -210,6 +263,14 @@ impl Notices {
                 })
                 .collect(),
             content: &self.content,
+            content_texts: self
+                .content_texts
+                .iter()
+                .map(|text| JsonText {
+                    path: &text.path,
+                    text_hash: Digest::of(text.text.as_bytes()).to_hex(),
+                })
+                .collect(),
         };
         let mut text = serde_json::to_string_pretty(&doc)
             .map_err(|err| PackageError::format(NOTICES_JSON_FILE, err))?;
@@ -312,6 +373,42 @@ pub fn crates_from_metadata(
         });
     }
     Ok(out)
+}
+
+/// True for a licence text by its file name: `LICENSE*`, `LICENCE*`, `COPYING*`, `COPYRIGHT*`,
+/// `NOTICE*`, `UNLICENSE*` or `OFL*`.
+pub fn is_licence_text(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "license",
+        "licence",
+        "copying",
+        "copyright",
+        "notice",
+        "unlicense",
+        "ofl",
+    ]
+    .iter()
+    .any(|start| lower.starts_with(start))
+}
+
+/// The licence texts under a cook's notices folder ([`COOK_NOTICES_DIR`]), at their content
+/// paths, sorted. Credits and the source list beside them ship as files and are not texts.
+pub fn load_content_texts(dir: &Path) -> Result<Vec<ContentText>, PackageError> {
+    let mut texts = Vec::new();
+    for rel in crate::verify::files_under(dir)? {
+        let name = rel.rsplit('/').next().unwrap_or(&rel);
+        if !is_licence_text(name) {
+            continue;
+        }
+        let path = dir.join(&rel);
+        let bytes = std::fs::read(&path).map_err(|err| PackageError::io(&path, err))?;
+        let text = String::from_utf8(bytes)
+            .map_err(|err| PackageError::format(path.display().to_string(), err.utf8_error()))?;
+        texts.push(ContentText { path: rel, text });
+    }
+    texts.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(texts)
 }
 
 /// Content attribution rows from a RON or JSON list of `{asset, licence, attribution}`.
@@ -733,6 +830,49 @@ pub(crate) mod tests {
             .contains("content sounds/wind.wav has no licence"));
         assert!(crates_from_metadata(&fixture(&dir, true), "alpha", None).is_err());
         assert!(crates_from_metadata("{}", "game", None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn content_licence_texts_from_a_cook_are_written_once_each() {
+        let dir = temp_dir("content-texts");
+        let notices_dir = dir.join(COOK_NOTICES_DIR);
+        for (rel, text) in [
+            ("fonts/OFL.txt", "SIL Open Font License 1.1\n"),
+            ("meshes/LICENSE_Kit.txt", "CC0 1.0\n"),
+            ("sounds/LICENSE_Kit.txt", "CC0 1.0\n"),
+            ("CREDITS.md", "# Credits\n"),
+            ("assets.json", "{}\n"),
+        ] {
+            let path = notices_dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let texts = load_content_texts(&notices_dir).unwrap();
+        let paths: Vec<&str> = texts.iter().map(|t| t.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "fonts/OFL.txt",
+                "meshes/LICENSE_Kit.txt",
+                "sounds/LICENSE_Kit.txt"
+            ]
+        );
+        let notices = Notices::new("game", Vec::new(), Vec::new())
+            .unwrap()
+            .with_content_texts(texts);
+        let text = notices.to_text();
+        assert!(text.contains("== Content licence texts =="), "{text}");
+        assert!(text.contains("---- fonts/OFL.txt ----\n\nSIL Open Font License 1.1\n"));
+        assert!(text.contains(
+            "---- sounds/LICENSE_Kit.txt ----\nSame licence text as meshes/LICENSE_Kit.txt above."
+        ));
+        assert!(!text.contains("# Credits"));
+        let json = notices.to_json().unwrap();
+        assert!(json.contains("\"path\": \"fonts/OFL.txt\""), "{json}");
+        // Without texts, the JSON keeps its old shape.
+        let plain = Notices::new("game", Vec::new(), Vec::new()).unwrap();
+        assert!(!plain.to_json().unwrap().contains("content_texts"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -7,10 +7,10 @@
 //! binds it. Each test reads the tour's ticks.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use mer_animation::{placement_of, AnimGraph, Pose, Skeleton, EVALUATE};
+use mer_asset_pipeline::SceneIr;
 use mer_gameplay::{MemorySaveStorage, MovementMode};
 use mer_math::{Quat, Transform, Vec2, Vec3, WorldPos};
 use mer_physics::{PhysicsWorld, QueryFilter, Ray};
@@ -105,6 +105,13 @@ struct Tour {
     plan: Vec<&'static str>,
 }
 
+/// Troy's model as the game's content loads it from the crate's folder.
+fn troy_scene() -> SceneIr {
+    sky_pool_drop::client::dev_content()
+        .scene(TROY_RIG)
+        .unwrap()
+}
+
 fn animated() -> (Session, Arc<Skeleton>) {
     let mut s = Session::new(
         SessionDesc::shipped(0, 7).unwrap(),
@@ -112,10 +119,7 @@ fn animated() -> (Session, Arc<Skeleton>) {
     )
     .unwrap();
     let graph = troy_graph().unwrap();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("content")
-        .join(TROY_RIG);
-    let (rig, bound) = bind_troy(&path, &graph).unwrap();
+    let (rig, bound) = bind_troy(&troy_scene(), &graph).unwrap();
     s.animate(bound).unwrap();
     (s, rig.skeleton)
 }
@@ -658,10 +662,7 @@ fn the_pop_check_finds_a_cut() {
         MemorySaveStorage::default(),
     )
     .unwrap();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("content")
-        .join(TROY_RIG);
-    let (rig, bound) = bind_troy(&path, &graph).unwrap();
+    let (rig, bound) = bind_troy(&troy_scene(), &graph).unwrap();
     s.animate(bound).unwrap();
     let mut rec = Recorder::new(rig.skeleton);
     // The ride, the walk to the ladder and the climb.
