@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use mer_asset_db::{
-    is_spdx_expression, parse_budget_profiles, AssetDb, DbSettings, Origin, SourceList,
-    BUDGET_PROFILES_PATH, SOURCE_LIST_FILE,
+    is_spdx_expression, parse_budget_profiles, AssetDb, ContentHash, DbSettings, Origin,
+    SourceList, BUDGET_PROFILES_PATH, SOURCE_LIST_FILE,
 };
 use mer_asset_pipeline::{importer_for, scan_assets};
 
@@ -43,10 +43,19 @@ fn every_source_says_where_it_came_from() {
     let mut sources = 0;
     for record in db.records().filter(|r| r.parent.is_none()) {
         let path = record.source_path.clone().unwrap_or_default();
+        let bytes = std::fs::read(content().join(&path)).unwrap();
+        // The entry for the file's current bytes: a changed file needs a new one, or a
+        // release cook refuses it for want of a licence.
         let entry = record
             .provenance
-            .latest()
-            .unwrap_or_else(|| panic!("{path} has a .meta with no provenance"));
+            .for_hash(ContentHash::of(&bytes))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{path} has no provenance for its current bytes; for the game's own data run \
+                     `eucalyptus-cook provenance agent --project games/sky-pool-drop --role \
+                     \"game developer\" --run \"commit <sha>\" --licence CC0-1.0 {path}`"
+                )
+            });
         assert!(
             is_spdx_expression(&entry.licence),
             "{path}: {}",
