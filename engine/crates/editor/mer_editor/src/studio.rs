@@ -23,6 +23,8 @@ pub enum Page {
     World,
     Story,
     Content,
+    /// Material, animation and script graphs (graph tools).
+    Graphs,
     Reports,
     Builds,
     Live,
@@ -35,7 +37,7 @@ pub enum Page {
 impl Page {
     /// In sidebar order. Settings sits in the sidebar footer. `Ctrl 1` to `Ctrl 9` reach the
     /// first nine.
-    pub const MAIN: [Page; 12] = [
+    pub const MAIN: [Page; 13] = [
         Page::Home,
         Page::Tasks,
         Page::Review,
@@ -45,6 +47,7 @@ impl Page {
         Page::World,
         Page::Story,
         Page::Content,
+        Page::Graphs,
         Page::Reports,
         Page::Builds,
         Page::Live,
@@ -63,7 +66,10 @@ impl Page {
                 Page::Engine,
             ],
         ),
-        ("GAME", &[Page::World, Page::Story, Page::Content]),
+        (
+            "GAME",
+            &[Page::World, Page::Story, Page::Content, Page::Graphs],
+        ),
         ("SHIP", &[Page::Reports, Page::Builds, Page::Live]),
     ];
 
@@ -78,6 +84,7 @@ impl Page {
             Page::World => "World",
             Page::Story => "Story",
             Page::Content => "Content",
+            Page::Graphs => "Graphs",
             Page::Reports => "Reports",
             Page::Builds => "Builds",
             Page::Live => "Live",
@@ -132,8 +139,13 @@ pub struct Settings {
     pub undo_budget_mb: u64,
     /// `editor.keymap`: the shortcut preset.
     pub keymap: String,
+    /// `editor.agent.serve`: agents connected to this project get this studio's editor tools.
+    pub serve_agents: bool,
     /// Docked page layouts the person arranged, by page.
     pub layouts: crate::editing::Layouts,
+    /// Other modules' Studio-scope settings by key, such as `world_editor.snap.grid_m` or
+    /// `graph.lod_zoom_threshold`.
+    pub values: std::collections::BTreeMap<String, mer_reflect::settings::SettingValue>,
 }
 
 impl Default for Settings {
@@ -146,7 +158,9 @@ impl Default for Settings {
             merge_window_ms: mer_editor_core::DEFAULT_MERGE_WINDOW_MS,
             undo_budget_mb: mer_editor_core::DEFAULT_UNDO_BUDGET_MB,
             keymap: "default".into(),
+            serve_agents: false,
             layouts: Default::default(),
+            values: Default::default(),
         }
     }
 }
@@ -245,6 +259,8 @@ pub enum Command {
     NewTask,
     OpenTask(u64),
     OpenAsset(String),
+    /// Open a material, animation or script graph on the Graphs page, by project path.
+    OpenGraph(String),
     OpenModule(String),
     OpenChange(String),
     /// Show a setting, by key, on the Settings page.
@@ -309,6 +325,7 @@ pub struct Studio {
     pub world: pages::world::State,
     pub story: pages::story::State,
     pub content: pages::content::State,
+    pub graphs: pages::graphs::State,
     pub changes: pages::changes::State,
     pub agents: pages::agents::State,
     pub engine: pages::engine::State,
@@ -323,6 +340,10 @@ pub struct Studio {
     pub docks: crate::dock::Docks,
     /// Docked panels' own state.
     pub panels: crate::panels::State,
+    /// This studio's editor tools, served to agents while the person lets them drive it.
+    pub serve: crate::serve::State,
+    /// Play: the launcher the studio set and whether a game ran last frame.
+    pub play: crate::play::State,
     commands: Vec<Command>,
     /// Terminals Run and Launch opened, until their program exits.
     launches: Vec<Launch>,
@@ -351,6 +372,7 @@ impl Studio {
             world: Default::default(),
             story: Default::default(),
             content: Default::default(),
+            graphs: Default::default(),
             changes: Default::default(),
             agents: Default::default(),
             engine: Default::default(),
@@ -362,9 +384,13 @@ impl Studio {
             editing: Default::default(),
             docks: Default::default(),
             panels: Default::default(),
+            serve: Default::default(),
+            play: Default::default(),
             commands: Vec::new(),
             launches: Vec::new(),
         };
+        let graph_root = studio.project.root.clone();
+        studio.graphs.docs.set_root(Some(graph_root));
         studio.apply_settings(ctx);
         studio.apply_core_settings();
         studio.open_journal();
@@ -443,10 +469,14 @@ impl Studio {
     /// One frame: poll the project, read shortcuts, draw, then run queued commands.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.project.poll(Watch {
-            assets: matches!(self.page, Page::Content | Page::World),
+            assets: matches!(self.page, Page::Content | Page::World | Page::Graphs),
             changes: self.page == Page::Changes,
         });
         crate::collab::poll(ui.ctx(), self);
+        crate::play::sync(self, Some(ui.ctx()));
+        // Ctrl Z acts on the open level while World shows it.
+        self.editing.focus =
+            crate::pages::world::edit_focus(self).unwrap_or_else(crate::editing::settings_document);
         self.shortcuts(ui.ctx());
         crate::shell::show(ui, self);
         let ctx = ui.ctx().clone();
@@ -458,6 +488,7 @@ impl Studio {
                 self.toast_failure(error.to_string());
             }
         }
+        crate::serve::poll(self, &ctx);
         let mut failures = Vec::new();
         self.launches.retain_mut(|launch| match launch.poll() {
             None => true,
@@ -497,6 +528,22 @@ impl Studio {
         if pressed(command(Key::Comma)) {
             self.run(Command::Go(Page::Settings));
         }
+        // Play, through the keymap: Alt P plays, Shift F5 stops, F10 steps. Shift F5 is read
+        // before F5, which would take it too.
+        if !ctx.egui_wants_keyboard_input() {
+            let chords = [
+                (Modifiers::ALT, Key::P, "Alt+P"),
+                (Modifiers::SHIFT, Key::F5, "Shift+F5"),
+                (Modifiers::NONE, Key::F10, "F10"),
+            ];
+            for (modifiers, key, chord) in chords {
+                if pressed(KeyboardShortcut::new(modifiers, key)) {
+                    if let Some(id) = self.editing.core.keymap.command_for(chord, None) {
+                        self.run(Command::Edit(id.to_string(), serde_json::json!({})));
+                    }
+                }
+            }
+        }
         if pressed(KeyboardShortcut::new(Modifiers::NONE, Key::F5)) {
             self.run(Command::Refresh);
         }
@@ -535,7 +582,11 @@ impl Studio {
                 self.run(Command::Go(page));
             }
         }
-        if !self.finder.open && pressed(KeyboardShortcut::new(Modifiers::NONE, Key::Escape)) {
+        // World keeps Escape for its own selection and tools.
+        if !self.finder.open
+            && self.page != Page::World
+            && pressed(KeyboardShortcut::new(Modifiers::NONE, Key::Escape))
+        {
             pages::close_detail(self);
         }
     }
@@ -589,6 +640,7 @@ impl Studio {
                 self.page = Page::Content;
                 self.content.selected = Some(path);
             }
+            Command::OpenGraph(path) => pages::graphs::open(self, &path),
             Command::OpenModule(name) => {
                 self.page = Page::Engine;
                 self.engine.selected = Some(name);

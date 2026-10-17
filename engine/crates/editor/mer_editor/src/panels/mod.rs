@@ -1,6 +1,7 @@
 //! Docked panels shared by pages: the inspector, the asset list, the output log, the cvar
 //! browser and the edit history. Each reads the studio and asks for changes as commands.
 
+pub mod actor;
 pub mod content;
 pub mod cvars;
 pub mod history;

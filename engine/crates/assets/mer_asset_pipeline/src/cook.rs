@@ -1,7 +1,9 @@
 //! Cooking: every source under a content folder is imported, processed for a [`CookTarget`]
-//! and stored in the derived-data cache. A release cook runs the asset database's ship
-//! validation first, refuses when anything blocks (an unapproved generated asset, a missing
-//! licence), and writes an `.mpak` package and a manifest.
+//! and stored in the derived-data cache. The asset database's rules run once the metrics are
+//! extracted, against the project's budget profiles. A release cook runs the ship rules,
+//! refuses when anything blocks (an unapproved generated or third-party asset, a missing
+//! licence, an error), and writes an `.mpak` package, a manifest and the licence report. A
+//! playtest cook writes the same files and reports ship-blockers without refusing them.
 //!
 //! Each source cooks as a pure step keyed by its bytes, the files it read, the importer and
 //! processor versions, and the target. Steps run in parallel on kernel jobs.
@@ -11,8 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mer_asset_db::{
-    metrics, relative, types, AssetDb, AssetId, ContentHash, CookTargetKey, CookedEntry, EdgeKind,
-    ImporterMeta, MetadataMap, Severity, SubAssetIdPolicy, Trigger, ValidationReport,
+    load_budget_profiles, metrics, relative, types, AssetDb, AssetId, ContentHash, CookTargetKey,
+    CookedEntry, EdgeKind, ImporterMeta, MetadataMap, Origin, Severity, SubAssetIdPolicy, Trigger,
+    ValidationReport, BUDGET_PROFILES_PATH,
 };
 use mer_io::package::{PackageAsset, PackageWriter};
 use mer_kernel::JobSystem;
@@ -33,14 +36,22 @@ use crate::{
     AssetFormat, FbxWorker, FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION,
 };
 
-/// Version of the cook step itself (record layout, scene and material formats).
-pub const COOK_VERSION: u32 = 1;
+/// Version of the cook step itself (record layout, scene and material formats, the metrics
+/// a record holds).
+pub const COOK_VERSION: u32 = 2;
 const IMAGE_IMPORTER_VERSION: u32 = 1;
 const AUDIO_IMPORTER_VERSION: u32 = 1;
 const DATA_IMPORTER_VERSION: u32 = 1;
 
 /// Where a release cook writes, relative to the project root.
 pub const COOKED_DIR: &str = ".eucalyptus/cooked";
+
+/// The licence report a release or playtest cook writes beside its manifest: one row per
+/// source with provenance (`asset`, `licence`, `attribution` and where it came from), the
+/// list packaging's notices read with `--content-licences`.
+pub const LICENCE_REPORT_JSON: &str = "licences.json";
+/// The same report for a person, with the ship-blocking findings.
+pub const LICENCE_REPORT_MD: &str = "licences.md";
 
 /// What a cook is for: platform, quality tier, role and the processing they imply.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,7 +140,41 @@ impl CookTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CookMode {
     Development,
+    /// A build for playtesters: the ship rules run and are reported, errors refuse the cook,
+    /// ship-blockers (unapproved content, a missing licence) do not. Writes a package.
+    Playtest,
     Release,
+}
+
+impl CookMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CookMode::Development => "development",
+            CookMode::Playtest => "playtest",
+            CookMode::Release => "release",
+        }
+    }
+
+    /// Release and playtest cooks write a package.
+    pub fn packages(self) -> bool {
+        self != CookMode::Development
+    }
+
+    fn trigger(self) -> Trigger {
+        match self {
+            CookMode::Development => Trigger::PreCook,
+            CookMode::Playtest | CookMode::Release => Trigger::PreShip,
+        }
+    }
+
+    /// True when a finding of `severity` refuses this cook.
+    fn refuses(self, severity: Severity) -> bool {
+        match self {
+            CookMode::Development => false,
+            CookMode::Playtest => severity == Severity::Error,
+            CookMode::Release => severity >= Severity::Error,
+        }
+    }
 }
 
 /// One cooked output.
@@ -171,6 +216,8 @@ pub struct CookReport {
     pub ddc: DdcStats,
     pub package: Option<PathBuf>,
     pub manifest: Option<PathBuf>,
+    /// The licence report (`licences.json`), for release and playtest cooks.
+    pub licences: Option<PathBuf>,
 }
 
 impl CookReport {
@@ -189,23 +236,42 @@ impl CookReport {
     pub fn lines(&self) -> Vec<String> {
         let mut out = vec![format!(
             "{} cook for {}: {} sources, {} artifacts, cache {} hits / {} misses",
-            match self.mode {
-                CookMode::Development => "development",
-                CookMode::Release => "release",
-            },
+            self.mode.as_str(),
             self.target,
             self.sources.len(),
             self.artifacts().count(),
             self.ddc.hits,
             self.ddc.misses
         )];
+        let paths: BTreeMap<AssetId, &str> = self
+            .sources
+            .iter()
+            .map(|s| (s.id, s.path.as_str()))
+            .collect();
+        // Notes are counted per rule and message; anything worse is listed per asset.
+        let mut notes: BTreeMap<(&str, &str), usize> = BTreeMap::new();
         for result in &self.validation.results {
+            if result.severity == Severity::Info {
+                *notes
+                    .entry((result.rule.as_str(), result.message.as_str()))
+                    .or_default() += 1;
+                continue;
+            }
+            let asset = paths
+                .get(&result.asset)
+                .map(|path| path.to_string())
+                .unwrap_or_else(|| result.asset.to_string());
             out.push(format!(
-                "{} {} {}: {}",
+                "{} {} {asset}: {}",
                 result.severity.as_str(),
                 result.rule,
-                result.asset,
                 result.message
+            ));
+        }
+        for ((rule, message), count) in notes {
+            out.push(format!(
+                "info {rule}: {count} {}: {message}",
+                if count == 1 { "asset" } else { "assets" }
             ));
         }
         for source in &self.sources {
@@ -219,6 +285,9 @@ impl CookReport {
         out.extend(self.errors().into_iter().map(|e| format!("error {e}")));
         if let Some(path) = &self.package {
             out.push(format!("package {}", path.display()));
+        }
+        if let Some(path) = &self.licences {
+            out.push(format!("licences {}", path.display()));
         }
         out
     }
@@ -334,7 +403,9 @@ impl Cooker {
     }
 
     /// Gives every importable file under the content folder a record and `.meta`, and
-    /// records the hash of its bytes. Returns the source ids, sorted by path.
+    /// records the hash of its bytes. Files no importer reads that have a `.meta` of their
+    /// own (fonts, scripts) get their hash recorded too, so provenance rules see them.
+    /// Returns the importable source ids, sorted by path.
     pub fn register_sources(&self, db: &mut AssetDb) -> Result<Vec<AssetId>, AssetError> {
         let mut ids = Vec::new();
         for file in scan_assets(&self.content_root).files {
@@ -342,6 +413,21 @@ impl Cooker {
                 continue;
             };
             ids.push(self.register_source(db, &path)?);
+        }
+        let plain: Vec<(AssetId, String)> = db
+            .records()
+            .filter(|record| record.parent.is_none() && record.importer.is_some())
+            .filter_map(|record| {
+                let path = record.source_path.as_ref()?;
+                importer_for(path)
+                    .is_none()
+                    .then(|| (record.id, path.clone()))
+            })
+            .collect();
+        for (id, path) in plain {
+            if let Ok(bytes) = std::fs::read(self.content_root.join(&path)) {
+                db.set_source_hash(id, ContentHash::of(&bytes));
+            }
         }
         Ok(ids.into_iter().flatten().collect())
     }
@@ -370,10 +456,21 @@ impl Cooker {
         Ok(Some(id))
     }
 
-    /// Registers and cooks every source for `target`. A release cook validates for ship
-    /// first and returns [`AssetError::Blocked`] when anything blocks; otherwise it writes
-    /// `<out>/<target>/content.mpak` and `manifest.ron` (`out` defaults to
-    /// `<project>/.eucalyptus/cooked`).
+    /// The project's budget profiles (`assetdb/budget_profiles.ron`), given to `db` when it
+    /// has none of its own yet.
+    pub fn load_budget_profiles(&self, db: &mut AssetDb) -> Result<(), AssetError> {
+        if db.budget_profiles().is_empty() {
+            let profiles = load_budget_profiles(&self.project_root.join(BUDGET_PROFILES_PATH))?;
+            db.set_budget_profiles(profiles);
+        }
+        Ok(())
+    }
+
+    /// Registers and cooks every source for `target`, then runs the asset database's rules
+    /// for the mode with the extracted metrics and the project's budget profiles. A release
+    /// cook returns [`AssetError::Blocked`] when anything blocks, and a playtest cook when an
+    /// error does; otherwise both write `<out>/<target>/content.mpak`, `manifest.ron` and
+    /// the licence report (`out` defaults to `<project>/.eucalyptus/cooked`).
     pub fn cook(
         &self,
         db: &mut AssetDb,
@@ -381,31 +478,27 @@ impl Cooker {
         mode: CookMode,
         out: Option<&Path>,
     ) -> Result<CookReport, AssetError> {
+        self.load_budget_profiles(db)?;
         let ids = self.register_sources(db)?;
-        let trigger = match mode {
-            CookMode::Development => Trigger::PreCook,
-            CookMode::Release => Trigger::PreShip,
-        };
-        let validation = db.validate_assets(trigger, None);
-        if mode == CookMode::Release && validation.blocks() {
-            return Err(AssetError::Blocked(
-                validation
-                    .results
-                    .iter()
-                    .filter(|r| r.severity >= Severity::Error)
-                    .map(|r| {
-                        let path = db
-                            .get(r.asset)
-                            .map(|rec| rec.display_path(None))
-                            .unwrap_or_else(|| r.asset.to_string());
-                        format!("{path}: {} ({})", r.message, r.rule)
-                    })
-                    .collect(),
-            ));
-        }
         let before = self.ddc.stats();
         let sources = self.cook_sources(db, &ids, target)?;
         let after = self.ddc.stats();
+        let validation = db.validate_assets(mode.trigger(), None);
+        let refused: Vec<String> = validation
+            .results
+            .iter()
+            .filter(|r| mode.refuses(r.severity))
+            .map(|r| {
+                let path = db
+                    .get(r.asset)
+                    .map(|rec| rec.display_path(None))
+                    .unwrap_or_else(|| r.asset.to_string());
+                format!("{path}: {} ({})", r.message, r.rule)
+            })
+            .collect();
+        if !refused.is_empty() {
+            return Err(AssetError::Blocked(refused));
+        }
         let mut report = CookReport {
             target: target.name.clone(),
             mode,
@@ -421,8 +514,9 @@ impl Cooker {
             },
             package: None,
             manifest: None,
+            licences: None,
         };
-        if mode == CookMode::Release {
+        if mode.packages() {
             let errors = report.errors();
             if !errors.is_empty() {
                 return Err(AssetError::Cook(errors.join("; ")));
@@ -434,6 +528,7 @@ impl Cooker {
             let (package, manifest) = write_release(&report, target, &dir)?;
             report.package = Some(package);
             report.manifest = Some(manifest);
+            report.licences = Some(write_licence_report(db, &report, &dir)?);
         }
         Ok(report)
     }
@@ -712,6 +807,28 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             }
             metrics.push((metrics::TRIANGLES.into(), scene.triangle_count() as f64));
             metrics.push((metrics::VERTICES.into(), scene.vertex_count() as f64));
+            if let Some(bones) = scene.skins.iter().map(|skin| skin.joints.len()).max() {
+                metrics.push((metrics::BONES.into(), bones as f64));
+            }
+            if let Some(longest) = scene
+                .animations
+                .iter()
+                .map(|clip| f64::from(clip.duration))
+                .reduce(f64::max)
+            {
+                metrics.push((metrics::CLIP_SECONDS.into(), longest));
+            }
+            if let Some(px) = scene
+                .textures
+                .iter()
+                .filter_map(|texture| match &texture.source {
+                    TextureSource::Embedded(image) => Some(image.width.max(image.height)),
+                    TextureSource::External(_) => None,
+                })
+                .max()
+            {
+                metrics.push((metrics::TEXTURE_PX.into(), f64::from(px)));
+            }
             outputs = process_scene(ctx, job.id, &scene, &mut out.warnings)?;
         }
         types::TEXTURE => {
@@ -726,6 +843,7 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
                 f64::from(texture.width.max(texture.height)),
             ));
             metrics.push((metrics::WIDTH.into(), f64::from(texture.width)));
+            metrics.push((metrics::HEIGHT.into(), f64::from(texture.height)));
             if ctx.target.textures {
                 let usage = texture_usage(&job.path, Some(&job.importer));
                 let cooked =
@@ -740,6 +858,11 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
         }
         types::AUDIO => {
             let wav = decode_wav(&job.bytes)?;
+            let frames = wav.samples.len() as f64 / f64::from(wav.channels.max(1));
+            metrics.push((
+                metrics::AUDIO_SECONDS.into(),
+                frames / f64::from(wav.sample_rate.max(1)),
+            ));
             if ctx.target.audio {
                 outputs.push(Output::main(
                     job.id,
@@ -762,6 +885,7 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
         }
         other => return Err(AssetError::Cook(format!("no cook step for {other}"))),
     }
+    metrics.push((metrics::SOURCE_BYTES.into(), job.bytes.len() as f64));
 
     let mut record = Record {
         references: read_files.clone(),
@@ -1163,6 +1287,146 @@ fn write_release(
     let manifest_path = dir.join("manifest.ron");
     mer_asset_db::write_atomic(&manifest_path, text.as_bytes())?;
     Ok((package, manifest_path))
+}
+
+/// One row of the licence report. `asset`, `licence` and `attribution` are the fields
+/// packaging's content notices read; the rest says where the bytes came from.
+#[derive(Serialize)]
+struct LicenceRow {
+    asset: String,
+    licence: String,
+    attribution: String,
+    origin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approved_by: Option<String>,
+    cooked: bool,
+}
+
+/// Writes `licences.json` and `licences.md` into `dir`: every source with provenance for its
+/// current bytes, its SPDX licence, attribution and origin, then the sources with none and
+/// the cook's ship-blocking findings. Returns the JSON path.
+fn write_licence_report(
+    db: &AssetDb,
+    report: &CookReport,
+    dir: &Path,
+) -> Result<PathBuf, AssetError> {
+    let cooked: BTreeSet<AssetId> = report.sources.iter().map(|s| s.id).collect();
+    let mut rows = Vec::new();
+    let mut unlicensed = Vec::new();
+    let mut sources: Vec<_> = db
+        .records()
+        .filter(|record| record.parent.is_none() && record.importer.is_some())
+        .filter_map(|record| Some((record.source_path.clone()?, record)))
+        .collect();
+    sources.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, record) in sources {
+        let entry = record
+            .source_hash
+            .and_then(|hash| record.provenance.for_hash(hash));
+        let Some(entry) = entry else {
+            unlicensed.push(path);
+            continue;
+        };
+        let (origin, source_url) = match &entry.origin {
+            Origin::Human { user, .. } => (format!("person {user}"), None),
+            Origin::Agent { role, run, task } => (
+                format!(
+                    "agent {role}, run {run}{}",
+                    task.as_deref()
+                        .map(|t| format!(", task {t}"))
+                        .unwrap_or_default()
+                ),
+                None,
+            ),
+            Origin::Generated { backend, task, .. } => (
+                format!(
+                    "generated by {backend}{}",
+                    task.as_deref()
+                        .map(|t| format!(" for task {t}"))
+                        .unwrap_or_default()
+                ),
+                None,
+            ),
+            Origin::ThirdParty { source_url, vendor } => (
+                format!(
+                    "third party{}",
+                    vendor
+                        .as_deref()
+                        .map(|v| format!(" ({v})"))
+                        .unwrap_or_default()
+                ),
+                Some(source_url.clone()),
+            ),
+            Origin::Procedural { graph, seed } => (format!("procedural {graph} seed {seed}"), None),
+        };
+        rows.push(LicenceRow {
+            asset: path,
+            licence: entry.licence.clone(),
+            attribution: entry.attribution.clone().unwrap_or_default(),
+            origin,
+            source_url,
+            approved_by: entry.approved_by.as_ref().map(|u| u.as_str().to_string()),
+            cooked: cooked.contains(&record.id),
+        });
+    }
+    let json = serde_json::to_string_pretty(&rows).map_err(|e| AssetError::Cook(e.to_string()))?;
+    let json_path = dir.join(LICENCE_REPORT_JSON);
+    mer_asset_db::write_atomic(&json_path, format!("{json}\n").as_bytes())?;
+
+    let cell = |text: &str| text.replace('|', "\\|").replace('\n', " ");
+    let mut md = format!(
+        "# Licence report\n\n{} cook for {}: {} sources with provenance, {} without.\n\n",
+        report.mode.as_str(),
+        report.target,
+        rows.len(),
+        unlicensed.len()
+    );
+    md.push_str(
+        "| Asset | Licence | Attribution | Origin | Approved by |\n|---|---|---|---|---|\n",
+    );
+    for row in &rows {
+        md.push_str(&format!(
+            "| {} | {} | {} | {}{} | {} |\n",
+            cell(&row.asset),
+            cell(&row.licence),
+            cell(&row.attribution),
+            cell(&row.origin),
+            row.source_url
+                .as_deref()
+                .map(|url| format!(", {}", cell(url)))
+                .unwrap_or_default(),
+            row.approved_by
+                .as_deref()
+                .map(cell)
+                .unwrap_or_else(|| "not yet".into()),
+        ));
+    }
+    if !unlicensed.is_empty() {
+        md.push_str("\n## No provenance for the current bytes\n\n");
+        for path in &unlicensed {
+            md.push_str(&format!("- {path}\n"));
+        }
+    }
+    let blockers: Vec<_> = report
+        .validation
+        .results
+        .iter()
+        .filter(|r| r.severity == Severity::ShipBlocker)
+        .collect();
+    if !blockers.is_empty() {
+        md.push_str(&format!("\n## Ship-blockers ({})\n\n", blockers.len()));
+        for r in blockers {
+            let path = db
+                .get(r.asset)
+                .map(|rec| rec.display_path(None))
+                .unwrap_or_else(|| r.asset.to_string());
+            md.push_str(&format!("- {path}: {} ({})\n", r.message, r.rule));
+        }
+    }
+    mer_asset_db::write_atomic(&dir.join(LICENCE_REPORT_MD), md.as_bytes())?;
+    Ok(json_path)
 }
 
 /// Pixels of a cooked texture's top level as RGBA8, for previews.

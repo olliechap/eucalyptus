@@ -54,7 +54,7 @@ impl Shelf {
             AssetFormat::Gltf | AssetFormat::Glb | AssetFormat::Fbx => Shelf::Meshes,
             AssetFormat::Png | AssetFormat::Exr => Shelf::Images,
             AssetFormat::Wav => Shelf::Audio,
-            AssetFormat::Ron => Shelf::Data,
+            AssetFormat::Ron | AssetFormat::Graph | AssetFormat::AnimGraph => Shelf::Data,
             AssetFormat::Quest | AssetFormat::Dialogue | AssetFormat::Sequence => Shelf::Story,
             AssetFormat::NetCapture | AssetFormat::InputRecording => Shelf::Captures,
             AssetFormat::Compressed | AssetFormat::Foliage | AssetFormat::WorldIndex => {
@@ -1101,6 +1101,17 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
             studio.run(Command::Copy(asset.path.clone(), "the path"));
         }
         lock_button(ui, studio, &asset.path);
+        if mer_editor_graph::is_graph_path(&asset.path)
+            && widgets::button(
+                ui,
+                Tone::Secondary,
+                Some(Icon::Branch),
+                "Open in graph editor",
+            )
+            .clicked()
+        {
+            studio.run(Command::OpenGraph(asset.path.clone()));
+        }
         if asset.kind == AssetKind::Mesh
             && widgets::button(ui, Tone::Secondary, Some(Icon::World), "View in World").clicked()
         {

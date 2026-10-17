@@ -2,3 +2,5 @@
 **/*.rs.bk
 Cargo.lock
 /target-*/
+# A game cooked from its own folder keeps its cache and cooked output there.
+/games/*/.eucalyptus/

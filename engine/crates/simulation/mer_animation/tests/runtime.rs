@@ -905,3 +905,12 @@ fn settings_file_declares_what_the_crate_reads() {
     c.apply_cvars(&cvars);
     assert_eq!(c.ik_budget_per_tick, 10);
 }
+
+#[test]
+fn every_node_kind_has_a_template_a_name_and_a_summary() {
+    let templates = mer_animation::GraphNode::templates();
+    let kinds: std::collections::BTreeSet<&str> = templates.iter().map(|t| t.kind()).collect();
+    assert_eq!(kinds.len(), templates.len(), "one template per kind");
+    assert_eq!(kinds.len(), 7);
+    assert!(templates.iter().all(|t| !t.summary().is_empty()));
+}

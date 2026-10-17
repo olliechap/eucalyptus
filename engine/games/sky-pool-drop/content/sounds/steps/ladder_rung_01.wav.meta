@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eeda20b376e1",
+    type: "mer.audio",
+    importer: (
+        name: "wav",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "sound",
+        "third-party",
+    ],
+    description: Some("ladder rung 01"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:eb579cde9f5e5217f3933594dbc35f7e93b1aea9ac1f63b3bd4a18bb62f1910c",
+            origin: ThirdParty(
+                source_url: "https://kenney.nl/assets/impact-sounds",
+                vendor: Some("kenney.nl"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("Kenney (www.kenney.nl)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

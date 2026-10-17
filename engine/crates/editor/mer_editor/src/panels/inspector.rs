@@ -31,11 +31,11 @@ pub struct State {
 }
 
 /// One edit the person made this frame.
-struct Edit {
-    path: String,
-    value: Json,
+pub(crate) struct Edit {
+    pub(crate) path: String,
+    pub(crate) value: Json,
     /// Part of a slider drag.
-    merge: bool,
+    pub(crate) merge: bool,
 }
 
 pub fn show(ui: &mut Ui, studio: &mut Studio) {
@@ -45,7 +45,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             ui,
             Icon::Cursor,
             "Nothing selected",
-            "Pick a mesh in the outliner, an asset in Content, or a setting in Cvars. Ctrl click in Cvars selects several settings to edit together.",
+            "Pick an actor in the viewport or the outliner, an asset in Content, or a setting in Cvars. Ctrl click selects several to edit together.",
         );
         return;
     }
@@ -67,6 +67,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
             }
             match selection.primary() {
                 Some(SelectionItem::Asset { path }) => asset(ui, studio, &path.clone()),
+                Some(SelectionItem::Entity { .. }) => super::actor::show(ui, studio),
                 Some(other) => {
                     super::heading(ui, "Inspector", other.kind());
                     widgets::paragraph(
@@ -428,7 +429,7 @@ fn asset(ui: &mut Ui, studio: &mut Studio, path: &str) {
 
 /// Draws the rows for `schema` over `values` and returns the edits made. `scope` keeps typed
 /// text apart between selections.
-fn draw_rows(
+pub(crate) fn draw_rows(
     ui: &mut Ui,
     studio: &mut Studio,
     schema: &FieldSchema,
@@ -710,9 +711,16 @@ fn field(ui: &mut Ui, studio: &mut Studio, row: &Row, key: &str) -> Option<Edit>
             let count = parts.len().max(1) as f32;
             let gap = ui.spacing().item_spacing.x;
             let width = ((ui.available_width() - gap * (count - 1.0)) / count).clamp(28.0, 64.0);
+            // Narrow columns: let each field shrink to its share instead of its usual minimum.
+            ui.spacing_mut().interact_size.x = ui.spacing().interact_size.x.min(width);
+            ui.spacing_mut().button_padding.x = ui.spacing().button_padding.x.min(3.0);
             for part in &mut parts {
                 changed |= ui
-                    .add_sized(vec2(width, 20.0), egui::DragValue::new(part).speed(0.01))
+                    .add_sized(
+                        vec2(width, 20.0),
+                        // Three places (a millimetre) keep three fields inside a narrow column.
+                        egui::DragValue::new(part).speed(0.01).max_decimals(3),
+                    )
                     .changed();
             }
             if changed {

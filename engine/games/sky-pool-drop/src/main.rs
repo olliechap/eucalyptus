@@ -1,13 +1,16 @@
 //! The Sky Pool Drop binary. With no flags it opens the game's window. `--headless --bot` plays
 //! every round with the traversal bot and prints each result. `--shots DIR` opens the window, lets
-//! the bot play and saves screenshots of each round's key moments.
+//! the bot play and saves screenshots of each round's key moments. The studio's Play runs it with
+//! `--pie` flags (`sky_pool_drop::pie`).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use mer_gameplay::MemorySaveStorage;
+use mer_kernel::pie::PieArgs;
 use sky_pool_drop::bot::{play_round, Bot};
 use sky_pool_drop::client::{self, ClientOptions};
+use sky_pool_drop::pie::SimulateOptions;
 use sky_pool_drop::round::Round;
 use sky_pool_drop::session::{Session, SessionDesc, Start};
 
@@ -133,36 +136,64 @@ fn headless_bot(args: &Args) -> Result<(), String> {
     }
 }
 
+/// Opens the game's window and plays until the player quits.
+fn window(args: &Args) -> Result<(), String> {
+    let defaults = ClientOptions::default();
+    let (width, height) = args.size.unwrap_or((defaults.width, defaults.height));
+    client::run(ClientOptions {
+        width,
+        height,
+        round: args.round,
+        shots: args.shots.clone(),
+        silent: args.silent,
+        seed: args.seed,
+        workers: if args.workers == 0 {
+            defaults.workers
+        } else {
+            args.workers
+        },
+        display: args.size.is_none() && args.shots.is_none(),
+    })
+}
+
 fn main() -> ExitCode {
-    let args = match parse(std::env::args().skip(1)) {
+    // The studio's Play passes `--pie` flags; take them out before the game's own.
+    let (play, rest) = match PieArgs::take(std::env::args().skip(1)) {
+        Ok(taken) => taken,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let args = match parse(rest.into_iter()) {
         Ok(args) => args,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(2);
         }
     };
-    let result = if args.headless {
+    let result = if let Some(play) = &play {
+        let simulate = SimulateOptions {
+            rounds: args
+                .round
+                .map_or_else(|| Round::ALL.to_vec(), |round| vec![round]),
+            start: if args.checkpoint {
+                Start::Checkpoint
+            } else {
+                Start::Hoist
+            },
+            seed: args.seed,
+            workers: args.workers,
+        };
+        sky_pool_drop::pie::run(play, simulate, || window(&args))
+    } else if args.headless {
         if args.bot {
             headless_bot(&args)
         } else {
             Err(format!("--headless needs --bot\n{USAGE}"))
         }
     } else {
-        let defaults = ClientOptions::default();
-        let (width, height) = args.size.unwrap_or((defaults.width, defaults.height));
-        client::run(ClientOptions {
-            width,
-            height,
-            round: args.round,
-            shots: args.shots.clone(),
-            silent: args.silent,
-            seed: args.seed,
-            workers: if args.workers == 0 {
-                defaults.workers
-            } else {
-                args.workers
-            },
-        })
+        window(&args)
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

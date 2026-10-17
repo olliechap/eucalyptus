@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** The task board: `TaskStore` keeps one JSON file per `Task` in `.eucalyptus/tasks/`, with the spec's `TaskKind`s, a state (`todo`, `in_progress`, `review`, `done`, `cancelled`), and a history of notes and state changes by author. Agents reach it through the engine MCP `tasks_*` tools and cannot mark a task done; a person does. The harness catalogue (`HARNESSES`) says how Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code connect, finds their programs on `PATH`, and builds a start command for a task (AGT-D11). `open_terminal` opens the system terminal at the project with a harness working on a task, after building the MCP server (AGT-D12). The studio files tasks, shows the board, starts harnesses with Run and Launch, and is where a person approves work in review or sends it back.
+**Done.** The task board: `TaskStore` keeps one JSON file per `Task` in `.eucalyptus/tasks/`, with the spec's `TaskKind`s, a state (`todo`, `in_progress`, `review`, `done`, `cancelled`), and a history of notes and state changes by author. Agents reach it through the engine MCP `tasks_*` tools and cannot mark a task done; a person does. Marking a task done approves its asset batch in the asset database under the person's name (`approve_task_assets`): generated entries that name the task, and generated or third-party sources in its write set or accepted file decisions. The move to done is refused, and the task left as it was, when there is a batch and the studio has no name for the person. The harness catalogue (`HARNESSES`) says how Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code connect, finds their programs on `PATH`, and builds a start command for a task (AGT-D11). `open_terminal` opens the system terminal at the project with a harness working on a task, after building the MCP server (AGT-D12). The studio files tasks, shows the board, starts harnesses with Run and Launch, and is where a person approves work in review or sends it back. Content agents ([Content agents](#content-agents), AGT-D13): `CONTENT_AGENTS` holds placement, dressing and lighting suggestions as task templates and briefs (`mer_agents/prompts/`). The studio's Agents page files one with the person's ask, the open level and the selection (kind `content`, risk `review_required`, labels `content-agent` and `content-agent:<id>`), and can start a harness on it; `eucalyptus-mcp` also offers each brief as an MCP prompt. The agent works through the running studio's `editor_*` tools and leaves its suggestion staged as one run, `task-<id>`, for the person to accept or reject.
 
-**Still to do.** Plans and the plan validator, git-worktree workspaces with write-set checks, approval gates computed from diffs, the merge queue, post-merge rollback, and provenance trailers. Links to a task from collaboration changelist review, verification golden proposals and asset review. This crate does not call a model or use the network; a harness it starts does, in the person's own terminal (README D13).
+**Still to do.** Plans and the plan validator, git-worktree workspaces with write-set checks, approval gates computed from diffs, the merge queue, post-merge rollback, and provenance trailers. Links to a task from collaboration changelist review and verification golden proposals. Content agents for terrain, foliage, splines and procgen, when the world editor has those tools. This crate does not call a model or use the network; a harness it starts does, in the person's own terminal (README D13).
 
 ## Purpose and scope
 
@@ -157,6 +157,27 @@ The engine does not see the harness's model calls.
 - **Debugging through the engine.** Agents use [engine-mcp](engine-mcp.md) sessions to reproduce failures: restore the finding's snapshot, replay input, query components, step ticks. The audit range of those calls goes into provenance so reviewers can see the evidence the agent relied on.
 - **Submission.** Submitting re-checks the diff against the write set and queues the verification pre-merge gates. Findings return the task to `in_progress` with the finding attached.
 - **Trial path for gameplay code.** Gameplay tasks from untrusted intake (mod requests, external issues) may ship first as a WASM module under `mer_script`'s sandbox (D7) with limited capabilities, then graduate to native Rust after one phase without findings.
+
+### Content agents
+
+A content agent is a brief, not a program: any harness's model follows it through the
+`editor_*` tools a person's open studio serves ([editor-shell](../editor/editor-shell.md#serving-agents-from-the-studio)).
+v1 has three, in `CONTENT_AGENTS`:
+
+| Agent | Suggests | Main tools |
+|---|---|---|
+| `placement` | Where props, furniture, cover and set pieces go | `world_editor.find`, `.measure`, `.place` with `mode: surface`, `.transform`, `.align` |
+| `dressing` | Small props that make a space look used | `world_editor.place` on surfaces, with `parent` and varied turn and scale |
+| `lighting` | Lights for a mood, and changes to the lights there | `world_editor.find` with components, `.place` with `point_light`, `spot_light` or `sun`, `world.edit` on `Light`, `.capture` with `hour` |
+
+The person types an ask on the Agents page; the task carries it, the open level (`area`) and the
+selected actors, then the brief. Each brief has the agent call `editor_status` first and stop
+with a note when no studio serves or no level is open, read before it changes anything, make
+every change with `editor_invoke` and the run `task-<id>`, check with `world_editor.validate`
+and `editor_stage_review`, and set the task to review with a note that names the staged group.
+The person accepts or rejects the whole suggestion in History, and approves the task as any
+other. Without a task, the MCP prompts `placement`, `dressing` and `lighting` give the same
+brief with the ask.
 
 ### Workspaces
 
@@ -655,3 +676,4 @@ people can approve a protected change in under two minutes with confidence.
 | AGT-D10 | Untrusted gameplay intake may ship first as WASM | Contain risk from external code | Native code from untrusted intake |
 | AGT-D11 | External harnesses (Claude Code, Codex CLI, Gemini CLI, Cursor, any MCP client) are the run loop; the engine keeps the task board and the audit log and calls no model | Developers already run these harnesses; any new model or harness works through [engine-mcp](engine-mcp.md) without engine changes; no provider keys in the engine | A built-in model gateway (AGT-D6, superseded) |
 | AGT-D12 | The studio starts a harness by opening the system terminal at the project with the harness running in it (Run, Launch), never as a hidden child process | The person sees and can stop everything the agent does, the harness uses their own sign-in, and the engine still holds no keys and calls no model | Running the harness headless inside the studio; only copying the command |
+| AGT-D13 | Content agents (placement, dressing, lighting) are task templates with a brief, run by the person's harness through the running studio's `editor_*` tools, and every result is a staged run the person accepts or rejects | Works with any harness and model without engine changes; the studio's tools already plan placement and keep undo, so the agent only decides; staging keeps the person in control (EDSHELL-D5) | A built-in placement solver driven by a model call (the engine calls no model); agents writing level files on disk (no staging, conflicts with the open studio) |

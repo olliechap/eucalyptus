@@ -8,7 +8,7 @@
         // Ground. The street runs north to south between lot A and the Sky Pool tower.
         (name: "street", surface: Slab, tags: ["street"], shape: Box(min: (-120.0, -1.0, -120.0), max: (120.0, 0.0, 120.0))),
         // Crane mast: a 2.2 m lattice from the street to the slewing platform. Climbable on every face.
-        (name: "mast", surface: Mast, tags: ["crane"], shape: Box(min: (-1.1, 0.0, -1.1), max: (1.1, 167.6, 1.1))),
+        (name: "mast", surface: Mast, tags: ["crane", "lattice"], shape: Box(min: (-1.1, 0.0, -1.1), max: (1.1, 167.6, 1.1))),
         // Rest platforms every 9.6 m on the north face (grating shelves outside the lattice).
         (name: "mast.rest.01", surface: Footing, tags: ["crane", "rest"], shape: Box(min: (-1.1, 9.45, -2.3), max: (1.1, 9.6, -1.1))),
         (name: "mast.rest.02", surface: Footing, tags: ["crane", "rest"], shape: Box(min: (-1.1, 19.05, -2.3), max: (1.1, 19.2, -1.1))),

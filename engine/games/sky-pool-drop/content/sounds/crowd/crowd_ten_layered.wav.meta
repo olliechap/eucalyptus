@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eed64ce3d2c1",
+    type: "mer.audio",
+    importer: (
+        name: "wav",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "sound",
+        "third-party",
+    ],
+    description: Some("crowd ten layered"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:5f10f74c0244af24ec9dfceae51a63b00c917effc961fddcc3d045c3b92ef455",
+            origin: ThirdParty(
+                source_url: "https://kenney.nl/assets/voiceover-pack | https://kenney.nl/assets/voiceover-pack-fighter",
+                vendor: Some("kenney.nl"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("Kenney (www.kenney.nl)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

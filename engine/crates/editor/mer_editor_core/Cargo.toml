@@ -1,6 +1,6 @@
 [package]
 name = "mer_editor_core"
-description = "The editor shell's toolkit-free core: commands, transactions with undo, selection, panels, layouts and the inspector model."
+description = "The editor shell's toolkit-free core: commands, transactions with undo, selection, panels, layouts, the inspector model and Play in the editor."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 mer_agent_surface = { workspace = true }
+mer_kernel = { workspace = true }
 mer_reflect = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

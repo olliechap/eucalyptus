@@ -209,6 +209,85 @@ fn yes() -> bool {
     true
 }
 
+impl GraphNode {
+    /// One node of each kind with neutral starting values, for editors' palettes. Children
+    /// are left unnamed.
+    pub fn templates() -> Vec<GraphNode> {
+        let weight = || Weight::Const(0.5);
+        vec![
+            GraphNode::Clip(ClipNode {
+                clip: String::new(),
+                rate: 1.0,
+                looping: true,
+                root_motion: false,
+                speed_sync: None,
+                notifies: Vec::new(),
+            }),
+            GraphNode::BlendSpace1D {
+                param: String::new(),
+                points: Vec::new(),
+                speed_sync: false,
+            },
+            GraphNode::BlendSpace2D {
+                x: String::new(),
+                y: String::new(),
+                points: Vec::new(),
+            },
+            GraphNode::Blend {
+                a: String::new(),
+                b: String::new(),
+                weight: weight(),
+            },
+            GraphNode::Additive {
+                base: String::new(),
+                additive: String::new(),
+                weight: weight(),
+            },
+            GraphNode::Layered {
+                base: String::new(),
+                layer: String::new(),
+                weight: weight(),
+                mask: Vec::new(),
+            },
+            GraphNode::Machine(String::new()),
+        ]
+    }
+
+    /// The kind's stable name, such as `blend_space_1d`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            GraphNode::Clip(_) => "clip",
+            GraphNode::BlendSpace1D { .. } => "blend_space_1d",
+            GraphNode::BlendSpace2D { .. } => "blend_space_2d",
+            GraphNode::Blend { .. } => "blend",
+            GraphNode::Additive { .. } => "additive",
+            GraphNode::Layered { .. } => "layered",
+            GraphNode::Machine(_) => "machine",
+        }
+    }
+
+    /// One sentence on what the kind does, for editors.
+    pub fn summary(&self) -> &'static str {
+        match self {
+            GraphNode::Clip(_) => "Plays one clip at a rate, looping or once.",
+            GraphNode::BlendSpace1D { .. } => {
+                "Blends clip nodes placed along one parameter, such as speed, keeping their cycles in step."
+            }
+            GraphNode::BlendSpace2D { .. } => {
+                "Blends clip nodes placed on a plane of two parameters."
+            }
+            GraphNode::Blend { .. } => "Blends from a toward b by a weight; 0 is all a.",
+            GraphNode::Additive { .. } => {
+                "Adds the additive pose's difference from the rest pose on top of the base."
+            }
+            GraphNode::Layered { .. } => {
+                "Puts the layer over the base on the masked joints and everything under them."
+            }
+            GraphNode::Machine(_) => "Plays a state machine's current state.",
+        }
+    }
+}
+
 impl AnimGraph {
     /// Reads a `.magraph` document and checks its version.
     pub fn from_ron(text: &str) -> Result<Self, AnimError> {

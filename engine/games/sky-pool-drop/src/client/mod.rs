@@ -1,13 +1,16 @@
 //! The windowed client: a winit window through `mer_platform`, the deferred renderer with
-//! materials, lighting and the UI pass, input through `mer_input`, sound through `mer_audio`,
-//! and the menus and HUD. `--shots DIR` lets the bot play every round and saves screenshots of
-//! each round's key moments.
+//! materials, lighting, the analytic sky and haze, post (auto exposure, TAA, bloom, AgX) and the
+//! UI pass, input through `mer_input`, sound through `mer_audio`, and the menus and HUD.
+//! `--shots DIR` lets the bot play every round and saves screenshots of each round's key
+//! moments.
 
 pub mod anim;
 pub mod controls;
 pub mod effects;
 pub mod figure;
 pub mod hud;
+pub mod rumble;
+pub mod settings;
 pub mod sound;
 pub mod world_view;
 
@@ -16,18 +19,23 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use mer_char_render::CharacterFeature;
+use mer_env_render::EnvironmentFeature;
 use mer_gameplay::{DirSaveStorage, MemorySaveStorage, SaveStorage};
+use mer_input::PlayerSlot;
 use mer_lighting::{GiMethod, LightingDebug, LightingFeature, LightingHandle};
 use mer_materials::{
     standard_material, MaterialDomain, MaterialFeature, MaterialRuntime, MaterialSettings,
 };
 use mer_math::{Quat, Vec3, WorldPos};
 use mer_platform::{
-    known_dir, now_ns, raw_from_device_event, raw_from_window_event, window_attributes, KnownDir,
-    WindowDesc,
+    known_dir, monitors, now_ns, raw_from_device_event, raw_from_window_event, window_attributes,
+    DisplaySettings, KnownDir, MonitorInfo, Side, WindowDesc, WindowMode,
 };
+use mer_post::PostFeature;
+use mer_reflect::settings::Tier;
 use mer_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId, ViewTarget};
 use mer_rhi::{DeviceDesc, Instance, InstanceDesc, Swapchain, SwapchainDesc};
+use mer_settings::{source_strings, Page};
 use mer_ui::{UiFeature, UiFrameHandle, UiFrameInput};
 use mer_vfx::VfxFeature;
 use winit::application::ApplicationHandler;
@@ -42,8 +50,10 @@ use crate::session::{GameEvent, Session, SessionDesc, Start};
 use controls::{Controls, INTERACT, JUMP, MOVE};
 use effects::Effects;
 use hud::{hud_frame, Hud, HudInput, MenuCommand, Screen};
+use rumble::Rumble;
+use settings::{adapter_facts, quality_tier, Settings};
 use sound::Sound;
-use world_view::WorldView;
+use world_view::{Look, WorldView};
 
 /// How the client starts.
 #[derive(Clone, Debug)]
@@ -58,6 +68,9 @@ pub struct ClientOptions {
     pub silent: bool,
     pub seed: u64,
     pub workers: usize,
+    /// Open the window as the player's display settings say. False keeps a window of `width`
+    /// by `height` (`--size` and the screenshot run).
+    pub display: bool,
 }
 
 impl Default for ClientOptions {
@@ -70,6 +83,7 @@ impl Default for ClientOptions {
             silent: false,
             seed: 7,
             workers: 2,
+            display: true,
         }
     }
 }
@@ -161,8 +175,11 @@ impl ApplicationHandler for App {
                     .swapchain
                     .resize([size.width.max(1), size.height.max(1)]);
             }
-            WindowEvent::Focused(false) => {
-                if game.screen == Screen::Playing {
+            WindowEvent::Focused(focused) => {
+                if let Some(sound) = &mut game.sound {
+                    sound.set_focused(focused);
+                }
+                if !focused && game.screen == Screen::Playing {
                     game.set_screen(Screen::Paused);
                 }
             }
@@ -223,13 +240,20 @@ struct Game {
     window: Arc<Window>,
     swapchain: Swapchain,
     renderer: Renderer,
-    lighting: LightingHandle,
+    look: Look,
     ui_frame: UiFrameHandle,
     effects: Effects,
     view: WorldView,
     hud: Hud,
     controls: Controls,
     sound: Option<Sound>,
+    rumble: Rumble,
+    /// The player's settings, the screen Settings goes back to, the quality tier the renderer
+    /// has, and the monitors the display rows offer.
+    settings: Settings,
+    settings_back: Screen,
+    quality: Option<Tier>,
+    monitors: Vec<MonitorInfo>,
     session: Session,
     screen: Screen,
     last: Instant,
@@ -267,14 +291,33 @@ impl Game {
     fn new(event_loop: &ActiveEventLoop, options: &ClientOptions) -> Result<Self, String> {
         let content = content_dir();
         let shots = options.shots.is_some();
+        // The player's settings live in the save folder; the screenshot run keeps the defaults.
+        let settings_dir = if shots {
+            None
+        } else {
+            known_dir("sky-pool-drop", KnownDir::Saves).ok()
+        };
+        let (mut settings, report) = Settings::open(settings_dir.as_deref());
+        let desc = WindowDesc {
+            title: "Sky Pool Drop".into(),
+            width: options.width,
+            height: options.height,
+        };
+        let display = settings.display();
+        let attributes = if options.display {
+            display.window_attributes(&desc)
+        } else {
+            window_attributes(&desc)
+        };
         let window = event_loop
-            .create_window(window_attributes(&WindowDesc {
-                title: "Sky Pool Drop".into(),
-                width: options.width,
-                height: options.height,
-            }))
+            .create_window(attributes)
             .map_err(|e| format!("could not open a window: {e}"))?;
         let window = Arc::new(window);
+        if options.display && display.mode == WindowMode::Exclusive {
+            if let Err(e) = display.apply(&window) {
+                eprintln!("sky-pool-drop: display: {e}");
+            }
+        }
         let size = window.inner_size();
         let instance = Instance::new(&InstanceDesc::default()).map_err(|e| e.to_string())?;
         let surface = instance
@@ -292,6 +335,10 @@ impl Game {
                 },
             )
             .map_err(|e| e.to_string())?;
+        crate::install::warm_pipelines(&device);
+        if report.first_launch {
+            settings.first_launch(adapter_facts(&device).as_ref());
+        }
         let swapchain = device
             .create_swapchain(
                 surface,
@@ -323,14 +370,25 @@ impl Game {
             .map_err(|e| e.to_string())?;
         let lighting_feature = LightingFeature::new();
         let lighting = lighting_feature.handle();
-        light_debug(&lighting);
+        // The analytic sky and height fog go on the lit image, so they come after lighting.
+        let environment_feature = EnvironmentFeature::new().with_lighting(lighting.clone());
+        let environment = environment_feature.handle();
         renderer
             .add_feature(Box::new(lighting_feature))
+            .map_err(|e| e.to_string())?;
+        renderer
+            .add_feature(Box::new(environment_feature))
             .map_err(|e| e.to_string())?;
         let vfx_feature = VfxFeature::new();
         let vfx = vfx_feature.vfx();
         renderer
             .add_feature(Box::new(vfx_feature))
+            .map_err(|e| e.to_string())?;
+        // Auto exposure, TAA, bloom and the AgX tonemap, from the lit image to the screen.
+        let post_feature = PostFeature::new();
+        let post = post_feature.handle();
+        renderer
+            .add_feature(Box::new(post_feature))
             .map_err(|e| e.to_string())?;
         let ui_feature = UiFeature::new();
         let ui_frame = ui_feature.handle();
@@ -361,6 +419,7 @@ impl Game {
             size.width as f32,
             size.height as f32,
             window.scale_factor() as f32,
+            &source_strings(settings.store.catalogue()),
         )
         .map_err(|e| format!("UI: {e}"))?;
         let controls = Controls::new(!shots);
@@ -378,13 +437,22 @@ impl Game {
             window,
             swapchain,
             renderer,
-            lighting,
+            look: Look {
+                lighting,
+                environment,
+                post,
+            },
             ui_frame,
             effects: Effects::new(vfx, &content.join("vfx"), water_y),
             view,
             hud,
             controls,
             sound,
+            rumble: Rumble::new(),
+            settings,
+            settings_back: Screen::Title,
+            quality: None,
+            monitors: Vec::new(),
             session,
             screen: Screen::Title,
             last: Instant::now(),
@@ -395,6 +463,8 @@ impl Game {
             offscreen: shots,
             grabbed: false,
         };
+        game.apply_settings();
+        light_debug(&game.look.lighting);
         if let Some(dir) = &options.shots {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             game.shots = Some(ShotRun {
@@ -418,6 +488,9 @@ impl Game {
 
     fn set_screen(&mut self, screen: Screen) {
         self.screen = screen;
+        if self.screen == Screen::Paused {
+            self.rumble.stop(&mut self.controls.runtime.haptics);
+        }
         let grab = self.screen == Screen::Playing && !self.offscreen;
         if grab != self.grabbed {
             self.grabbed = grab;
@@ -431,6 +504,54 @@ impl Game {
             }
             self.window.set_cursor_visible(!grab);
         }
+    }
+
+    /// Applies the player's settings: the preset's tier and the rows the renderer reads, the
+    /// mixer's volumes, and input's dead zones, look and rumble strength. The HUD reads its
+    /// scale and subtitles each frame.
+    fn apply_settings(&mut self) {
+        let tier = self.settings.quality();
+        if self.quality != Some(tier) {
+            self.renderer.set_quality(quality_tier(tier));
+            self.quality = Some(tier);
+        }
+        let settings = &self.settings;
+        self.renderer.apply_settings(&|k| settings.value(k));
+        if let Some(sound) = &mut self.sound {
+            sound.set_mix(settings.mix());
+        }
+        self.settings.apply_input(&mut self.controls.runtime);
+    }
+
+    fn apply_display(&mut self, display: &DisplaySettings) {
+        if let Err(e) = display.apply(&self.window) {
+            eprintln!("sky-pool-drop: display: {e}");
+        }
+    }
+
+    /// One row of the open Settings page changed.
+    fn edit_setting(&mut self, index: usize, input: settings::Input) {
+        let Screen::Settings(page) = self.screen else {
+            return;
+        };
+        let view = self.settings.view(Some(page), &self.monitors);
+        let Some(row) = view.rows.get(index) else {
+            return;
+        };
+        match self.settings.edit(row, input) {
+            Ok(Some(display)) => self.apply_display(&display),
+            Ok(None) => self.apply_settings(),
+            Err(e) => eprintln!("sky-pool-drop: settings: {e}"),
+        }
+    }
+
+    /// Leaves Settings for the screen it was opened from. A display mode not kept goes back.
+    fn leave_settings(&mut self) {
+        if let Some(display) = self.settings.revert_display() {
+            self.apply_display(&display);
+        }
+        let back = std::mem::replace(&mut self.settings_back, Screen::Title);
+        self.set_screen(back);
     }
 
     fn start(&mut self, round: Round, start: Start) {
@@ -459,7 +580,8 @@ impl Game {
     fn command(&mut self, c: MenuCommand) -> bool {
         if let Some(sound) = &mut self.sound {
             match c {
-                MenuCommand::Back => sound.ui_back(),
+                MenuCommand::Back | MenuCommand::RevertDisplay => sound.ui_back(),
+                MenuCommand::Setting(..) | MenuCommand::SettingsPage(_) => sound.ui_click(),
                 _ => sound.ui_confirm(),
             }
         }
@@ -491,10 +613,28 @@ impl Game {
                 self.end_round();
                 self.set_screen(Screen::Title);
             }
+            MenuCommand::Settings => {
+                self.settings_back = self.screen.clone();
+                self.monitors = monitors(&self.window);
+                self.set_screen(Screen::Settings(Page::Display));
+            }
+            MenuCommand::SettingsPage(page) => self.set_screen(Screen::Settings(page)),
+            MenuCommand::Setting(index, input) => self.edit_setting(index, input),
+            MenuCommand::KeepDisplay => {
+                if let Err(e) = self.settings.keep_display() {
+                    eprintln!("sky-pool-drop: settings: {e}");
+                }
+            }
+            MenuCommand::RevertDisplay => {
+                if let Some(display) = self.settings.revert_display() {
+                    self.apply_display(&display);
+                }
+            }
             MenuCommand::Back => match self.screen {
                 Screen::Paused => self.set_screen(Screen::Playing),
                 Screen::Rounds => self.set_screen(Screen::Title),
                 Screen::Result(_) => self.set_screen(Screen::Rounds),
+                Screen::Settings(_) => self.leave_settings(),
                 _ => {}
             },
         }
@@ -554,11 +694,20 @@ impl Game {
         dt: f32,
         capture: Option<&Path>,
     ) -> Result<bool, String> {
-        self.view
-            .set_round(&mut self.renderer, &self.lighting, &self.session);
+        let lit = self.screen.lit_round(self.session.round);
+        self.view.set_round(&self.look, lit, &self.session);
         self.view.sync(&mut self.renderer, &self.session);
         let size = self.window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
+        let view = match self.screen {
+            Screen::Settings(page) => Some(self.settings.view(Some(page), &self.monitors)),
+            _ => None,
+        };
+        let map = self.controls.map();
+        let sticks = [Side::Left, Side::Right].map(|side| {
+            self.settings
+                .stick(side, map.raw_stick(PlayerSlot(0), side))
+        });
         let input = HudInput {
             screen: &self.screen,
             events: &self.events,
@@ -569,7 +718,11 @@ impl Game {
             dt,
             width: w as f32,
             height: h as f32,
-            scale: self.window.scale_factor() as f32,
+            scale: self.window.scale_factor() as f32 * self.settings.ui_scale(),
+            settings: view.as_ref(),
+            confirm_s: self.settings.confirm_left_s(),
+            sticks,
+            subtitles: self.settings.subtitles(),
         };
         let commands = hud_frame(&mut self.hud, &self.session, &input, ui_input);
         self.effects.play(
@@ -585,6 +738,12 @@ impl Game {
             keep_going &= self.command(c);
         }
         let (pos, rot, fov) = self.camera();
+        let troy = self.session.round.is_some().then(|| self.session.feet());
+        let falling = self.session.phase == Phase::Falling;
+        self.view
+            .clear_lattice(&mut self.renderer, pos, troy, falling);
+        let c = &self.session.tuning.camera;
+        self.view.fade_troy(pos, troy, c.fade_near_m, c.fade_gone_m);
         let mut view = View::perspective(ViewId(0), pos, fov, w, h);
         view.rotation = rot;
         if self.offscreen {
@@ -631,6 +790,10 @@ impl Game {
         let dt = (now - self.last).as_secs_f32().min(0.1);
         self.last = now;
         self.time += dt;
+        // A display mode the player did not keep goes back when its countdown runs out.
+        if let Some(display) = self.settings.tick(dt) {
+            self.apply_display(&display);
+        }
         let menu_open = self.screen != Screen::Playing;
         self.controls.sample(menu_open);
         let ui_input = if menu_open {
@@ -659,10 +822,27 @@ impl Game {
             // Keep the pause edge fresh so Escape does not reopen the menu at once.
             let _ = self.controls.pause_pressed();
         }
-        if let Some(sound) = &mut self.sound {
-            sound.play(&self.events);
-            sound.idle((dt * 48_000.0) as usize);
+        if self.sound.is_some() {
+            let places = sound::Places::of(&self.session);
+            let (pos, rot, _) = self.camera();
+            if let Some(sound) = &mut self.sound {
+                sound.follow(&places, sound::listener(pos, rot));
+                sound.play(&self.events, &places);
+                sound.idle((dt * 48_000.0) as usize);
+            }
         }
+        // Rumble goes out with input's next sample.
+        let grip = self
+            .session
+            .round
+            .and(self.session.movement().map(|m| m.stamina));
+        self.rumble.play(
+            &self.events,
+            grip,
+            &self.session.tuning,
+            &mut self.controls.runtime.haptics,
+            now_ns(),
+        );
         self.draw(&ui_input, dt, None)
     }
 
@@ -682,6 +862,8 @@ impl Game {
         // on game time, so particles age between shots as they would in play.
         self.view.wait_for_materials();
         self.time = self.time.max(self.session.tick as f32 * self.session.dt);
+        // Each shot is a cut: exposure starts settled and TAA builds fresh history.
+        self.look.post.reset_history();
         for _ in 0..SHOT_WARM_FRAMES {
             self.time += self.session.dt;
             self.draw(&UiFrameInput::default(), self.session.dt, None)?;
@@ -689,7 +871,16 @@ impl Game {
         let path = run.dir.join(format!("{name}.png"));
         self.draw(&UiFrameInput::default(), self.session.dt, Some(&path))?;
         run.taken.push(name.to_string());
-        println!("shot {}", path.display());
+        // The settled exposure, for checking the look without opening the picture.
+        match self.look.post.exposure(self.renderer.device(), ViewId(1)) {
+            Ok(e) => println!(
+                "shot {} (EV100 {:.1}, metered {:.1})",
+                path.display(),
+                e.ev100,
+                e.metered_ev100
+            ),
+            Err(_) => println!("shot {}", path.display()),
+        }
         Ok(())
     }
 
@@ -700,6 +891,10 @@ impl Game {
                 self.shot(run, "00-title")?;
                 self.set_screen(Screen::Rounds);
                 self.shot(run, "01-rounds")?;
+                self.set_screen(Screen::Settings(Page::Audio));
+                self.shot(run, "02-settings-audio")?;
+                self.set_screen(Screen::Settings(Page::Controls));
+                self.shot(run, "03-settings-controls")?;
                 run.step = 1;
                 return Ok(true);
             }

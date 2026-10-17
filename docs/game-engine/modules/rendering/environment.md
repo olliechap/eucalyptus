@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -24,7 +24,16 @@
 
 **Done.** Analytic sky colour and height fog. Wind comes from time-weather's `WindField`: `wind_at` samples it, and `WindVolume` fills a camera-centred grid of wind and gust values on the CPU.
 
-`EnvironmentFeature` draws the analytic sky and height fog on the GPU in one fullscreen pass, `env.sky_fog`, on the lit HDR at the Lighting insertion point. Add it after lighting. Where nothing was drawn it writes the sky: the `sky_rgb` colour at the zenith, whiter toward the horizon, a glow around the sun, dimmer ground below the horizon, and the sun disc at lux over its solid angle, clamped to 60000 nits for half floats. Over geometry it blends fog by the existing density profile integrated along the view ray, which is `fog_amount` for a level ray. The fog colour is the horizon sky in the view's direction. `sky_radiance`, `fog_amount_ray` and `composite` in `sky` are the CPU references, and the GPU tests match them. The sun is lighting's `lighting.sun` uniform when lighting is in the graph, else `EnvironmentHandle::set_sun`. `EnvironmentFeature::with_lighting` also hands lighting the sky's two-hemisphere ambient through `set_sky`. On lavapipe the pass takes about 0.16 ms for a 64 by 64 view; this is not a budget.
+`EnvironmentFeature` draws the analytic sky and height fog on the GPU in one fullscreen pass, `env.sky_fog`, on the lit HDR at the Lighting insertion point. It declares that it modifies the lit HDR there, so the renderer builds it after lighting's resolve in whatever order the two were added. Where nothing was drawn it writes the sky: the `sky_rgb` colour at the zenith, whiter toward the horizon, a glow around the sun, dimmer ground below the horizon, and the sun disc at lux over its solid angle, clamped to 60000 nits for half floats. Over geometry it blends fog by the existing density profile integrated along the view ray, which is `fog_amount` for a level ray. The fog colour is the horizon sky in the view's direction. `sky_radiance`, `fog_amount_ray` and `composite` in `sky` are the CPU references, and the GPU tests match them. The sun is lighting's `lighting.sun` uniform when lighting is in the graph, else `EnvironmentHandle::set_sun`. The sky's brightness and tint follow `AnalyticSky::brightness`, not a fixed level. `SkyBrightness::Sun` (the default) is 0.08 nits per lux of the sun, so a 100 000 lux sun gives an 8 000 nit sky that dims as the sun sets. `Hemispheres` matches two radiances: the sky's cosine-weighted average over each hemisphere equals them, per channel, and the gradient, glow and sun disc stay. `Lighting` reads lighting's sky light every frame (a `SkyLight` component, else `LightingHandle::set_sky`, through `LightingHandle::sky_radiance`) and draws it as `Hemispheres`. In `Sun` and `Hemispheres`, `EnvironmentFeature::with_lighting` hands lighting the sky's two-hemisphere ambient through `set_sky`; in `Lighting` it leaves lighting's sky alone. `AnalyticSky::ambient`, when set, is the brightness of the sky lighting gets instead, with the same shape, so a game can draw a sky that reads bluer through the tonemapper than the sky that lights its shadows. On lavapipe the pass takes about 0.16 ms for a 64 by 64 view; this is not a budget.
+
+How a game turns the sky on and feeds it:
+
+1. Add `LightingFeature` to the renderer, then `EnvironmentFeature::new().with_lighting(lighting.handle())`, and keep `EnvironmentFeature::handle()`. The sky draws wherever nothing else was drawn; `EnvironmentHandle::show_sky(false)` turns it off.
+2. Give lighting a directional light for the sun. Its direction, colour, angular size and lux set the sky's gradient, glow, disc and, in `Sun`, its brightness. Without lighting, call `EnvironmentHandle::set_sun`.
+3. Pick the brightness. A game that sets its own `SkyLight`, per round or per time of day, sets `brightness: SkyBrightness::Lighting` with `EnvironmentHandle::set_sky`, and the drawn sky then matches the ambient surfaces receive. A game that wants the sky to light the scene keeps `Sun`, and lighting gets the matching ambient.
+4. Set height fog with `EnvironmentHandle::set_fog`; `FogSettings { enabled: false, .. }` turns it off. The fog colour follows the sky's brightness too.
+
+Geometry drawn far out to stand in for the sky hides it. The scale is worked out on the CPU from the last frame's sun, so it trails a moving sun by one frame.
 
 **Still to do.** The Hillaire sky LUTs, aerial perspective, moon and stars, sky SH and cubemap capture, volumetric clouds and fog, water with `WaterQuery` in `mer_env_water`, weather surface effects, uploading the wind volume as a GPU texture, and the `r.env.*` surface. None of the `r.env.*` settings is read yet.
 

@@ -1,5 +1,6 @@
 //! The editor shell's toolkit-free core: commands, transactions with undo and redo, the
-//! selection, panels and plugins, docking layouts and inspector generation.
+//! selection, panels and plugins, docking layouts, inspector generation, and Play in the
+//! editor ([`pie`]).
 //!
 //! The studio (`mer_editor`) draws all of this with `egui`; nothing here names a UI toolkit, so
 //! panels and commands written against this crate survive the move to `mer_ui_core` (EDSHELL-D3).
@@ -19,6 +20,9 @@ pub mod journal;
 pub mod keymap;
 pub mod layout;
 pub mod panel;
+pub mod pie;
+#[cfg(test)]
+mod pie_tests;
 mod selection;
 mod store;
 pub mod surface;
@@ -40,9 +44,10 @@ pub use panel::{
     DockArea, EditorPlugin, EditorRegistry, EmptyState, InspectorWidget, Panel, PanelCtx,
     PanelDesc, Panels, Requested, Theme, WorkspacePreset,
 };
+pub use pie::{Pie, PieDesc, PieMode, PieStartAt, PieState, PieStatus, PieTarget};
 pub use selection::{Selection, SelectionItem};
 pub use store::MemoryStore;
-pub use surface::{EditorSession, EditorSurface};
+pub use surface::{EditorSession, EditorSurface, EditorTools};
 pub use transaction::{
     Clock, HistoryFilter, StagedGroup, Transaction, TransactionManager, TransactionSummary,
     TxBuilder, TxEvent, TxOp, TxState, TxStore, TxTarget, UndoOutcome, DEFAULT_MERGE_WINDOW_MS,

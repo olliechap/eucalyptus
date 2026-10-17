@@ -13,7 +13,13 @@ Recommended changes to the shared engine for this game. Add a row only when a la
 | Studio guide (`docs/studio.md`) | Describe the new-game Systems step | The guide does not mention the step fd46ed4 added | Done, 00db7f4 |
 | UI text (`mer_ui`) | Text shadow, `font-family`, descendant selectors and a ring meter | `07-look.md` asks for white type with a soft shadow and no panels, and a stamina ring; the HUD uses faint panels and the meter bar until then | Done, 5cef0dd |
 | Static mesh tangents (`mer_renderer`, `mer_materials`) | Tangents in the static vertex format, so glTF normal maps can draw | The figures and props import with normal maps that the client has to leave off | Done, 7b52839 |
-| Sky backdrop (`mer_env_render`, `mer_lighting`) | A sky the deferred path draws behind the scene that matches the `SkyLight` | The client draws the sky as emissive walls far out | Needed |
+| Sky backdrop (`mer_env_render`, `mer_lighting`) | A sky the deferred path draws behind the scene that matches the `SkyLight` | The client drew the sky as an emissive dome far out | Done, 9038877 and d03193d |
+| Camera collision layers (`mer_gameplay`) | A layer mask for the camera's sweep, so it can pass through see-through geometry | The mast is an open lattice with a solid box collider. At the top of the tier one and tier two ladders the camera popped into Troy's back and stayed pinned to the mast | Done, e1f4ea7 |
+| Character fade (`mer_char_render`, `mer_renderer`) | A per-character fade, drawn as a dither that TAA blends | Troy fades out when a wall pushes the camera into him. Characters draw with the standard material, so a masked material could not fade him | Done, 208833e |
+| Sky ambient (`mer_env_render`) | `AnalyticSky::ambient`: the sky that lights the scene can differ from the drawn one | A sky that reads as the palette's #8EC5F0 through AgX is far bluer than a real one; lighting with it turned every shadow blue | Done, dfa9d9d |
+| Play in the studio (`mer_kernel::pie`, `mer_editor_core::pie`, the studio's World header) | Play that builds the game and runs it as its own program, talking over stdin and stdout, with pause and step for a game that takes them | Phase 2 asks for PIE in the editor shell and run-PIE for agents; the game had to be started from a terminal | Done, 1c85cd7 and 3415709 |
+| Adapter memory (`mer_rhi`) | Fill `AdapterInfo::dedicated_memory_bytes` from the backend | It is 0 on every adapter, so `mer_settings`' probe, which ranked a GPU by its memory, would have called every hardware GPU low-end. The probe now ranks a GPU with unknown memory by the RHI's timed pass, up to High, and the game's first launch takes that pick | Open: `wgpu` does not report the memory, so it waits for the RHI's native backends |
+| Cooked content at run time (`mer_io`, `mer_asset_pipeline`, `mer_audio`) | Load the cook's meshes, textures and sounds from its `.mpak` through io-streaming, so a package can ship the cooked content | The game decodes its glTF and WAV files itself, so its package carries `content/` uncooked. CI's playtest cook checks the content and writes the licence report, and its `.mpak` is left out | Open |
 
 ## Details
 
@@ -65,4 +71,20 @@ Done: a static vertex is 48 bytes with a tangent (`MeshData::tangents`, the bita
 
 ### Sky backdrop
 
-Without a drawn sky, the far background is the clear colour. The client places large emissive boxes far out, tinted from each round's sky light.
+Without a drawn sky, the far background was the clear colour, so the client drew an emissive dome tinted from each round's sky light. `mer_env_render`'s sky and fog pass (9038877) now draws the analytic sky where nothing was drawn and hands lighting the sky's ambient. The client uses it and has dropped the dome.
+
+Done: `mer_env_render::EnvironmentFeature` draws the sky behind the scene at the Lighting insertion point. With `AnalyticSky { brightness: SkyBrightness::Lighting, .. }` and `with_lighting`, the drawn sky follows lighting's sky light every frame: its average over each hemisphere equals the `SkyLight`'s two radiances, per channel, and the gradient, sun glow and disc come from the sun. The feature then leaves the game's `SkyLight` alone. The default, `SkyBrightness::Sun`, scales the sky from the sun's lux instead. The steps are in the environment spec's implementation status. Tests are in `mer_env_render/src/sky.rs` and `tests/gpu.rs`.
+
+### Camera collision layers
+
+`CameraParams::collision_layers` (default every layer) limits the layers the camera's sphere sweep hits. The game puts pieces tagged `lattice` on their own layer and leaves it out of the rig's mask, so the camera passes through the mast. The client hides lattice bars within 0.6 m of the camera, and those across its sight of Troy, so a post does not fill the frame or stand in front of him. Tests: `mer_gameplay/tests/framework.rs` (`camera_passes_through_layers_it_does_not_collide_with`) and the game's `tests/camera.rs`.
+
+### Adapter memory
+
+`mer_settings::AdapterFacts` takes dedicated VRAM, and the player-settings spec has the probe pick Recommended from a short timed pass plus that memory. `mer_rhi`'s `AdapterInfo` always reports 0 bytes, because `wgpu` does not say and the RHI forbids the unsafe calls into its backends that would. The client's `adapter_facts` (`src/client/settings.rs`) returned no facts for a hardware adapter, and the first launch kept the High preset.
+
+Worked around: the client now takes the facts from `mer_settings::adapter_facts` on the window's device, which runs the RHI's canned timed pass, and the probe ranks a hardware GPU with no memory by that pass, up to High for a discrete card. A GPU the pass could not measure still starts on High. When the RHI reports the memory, the probe uses it with no game change, and a 12 GB card with ray tracing can get Ultra.
+
+### Cooked content at run time
+
+The asset pipeline cooks the game's content into a `.mpak` (about 70 MB for the PC client), but the client and its sound load `content/` themselves: the scene RON, glTF meshes and their textures, WAV files, fonts and the theme. Packing the `.mpak` would ship the content twice. The playtest workflow runs `eucalyptus-cook cook --target pc-client --playtest` as a gate, so a budget or provenance error stops the build, and gives its `licences.json` to `mer-package --content-licences`. The archive carries `content/` without its `.meta` files. A loader for cooked meshes, textures and sounds through io-streaming would let the package carry the cook's output instead.

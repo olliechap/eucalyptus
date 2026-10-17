@@ -3,7 +3,9 @@
 //! A scene is a list of named, tagged primitives (box, capsule, beam), each with a surface kind,
 //! plus named markers. The loader spawns one static or kinematic `mer_physics` collider per
 //! piece. Each collider's `user_tag` carries the engine's climb and ladder bits, one bit for the
-//! surface kind and the piece's index, so a query hit names the piece it hit.
+//! surface kind and the piece's index, so a query hit names the piece it hit. A piece tagged
+//! `lattice` is open steel whose collider is its solid outline: it goes on [`LATTICE_LAYER`],
+//! which the camera passes through.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +13,7 @@ use mer_ecs::{Entity, World};
 use mer_gameplay::camera::quat_mul;
 use mer_gameplay::Checkpoint;
 use mer_math::{DVec3, Quat, Vec3, WorldPos};
-use mer_physics::{Collider, RigidBody, ShapeRef, WorldTransform};
+use mer_physics::{Collider, CollisionLayer, RigidBody, ShapeRef, WorldTransform};
 use serde::{Deserialize, Serialize};
 
 /// The newest scene format this build reads.
@@ -20,6 +22,9 @@ pub const SCENE_VERSION: u16 = 1;
 pub const CLIMBABLE_BIT: u32 = 1;
 /// Tag bit the engine's movement treats as a ladder (`MovementParams::ladder_tag`).
 pub const LADDER_BIT: u32 = 2;
+/// The collision layer of open lattices: solid to Troy and to queries, but the camera's sweep
+/// leaves it out, so the camera sees through the mast instead of pinning against it.
+pub const LATTICE_LAYER: CollisionLayer = CollisionLayer::new(1).unwrap();
 const SURFACE_SHIFT: u32 = 4;
 const INDEX_SHIFT: u32 = 16;
 
@@ -449,6 +454,11 @@ pub fn build_physics(world: &mut World, pieces: &[Piece]) -> LoadedScene {
             e,
             Collider {
                 user_tag: tag,
+                layer: if piece.has_tag("lattice") {
+                    LATTICE_LAYER
+                } else {
+                    collider.layer
+                },
                 ..collider
             },
         );

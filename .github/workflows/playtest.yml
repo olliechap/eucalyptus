@@ -3,6 +3,12 @@ name: playtest
 # Downloadable Sky Pool Drop builds for Windows, macOS and Linux. Each is a sideload archive from
 # mer-package, signed with a throwaway development key made on the runner, so it is a playtest
 # build and not a release: no store, no platform code signing, no notarisation.
+# Before packing, a playtest cook checks the content against the asset database (provenance,
+# licences and budgets; an error stops the build) and writes the licence report the notices
+# list the content from. The game still reads its glTF and WAV files itself, so the archive
+# carries content/ uncooked, without the database's .meta files, and the cooked .mpak is not
+# shipped. The PSO payload is written with no GPU and packed beside content/; the game warms it
+# on first launch.
 # It runs when the game or this workflow changes, and on demand from the Actions tab
 # ("Run workflow"), because macOS and Windows runner minutes cost more on a private repository.
 # A pull request packages Linux only, to catch packaging failures before merge; main and a manual
@@ -47,11 +53,20 @@ jobs:
           key: playtest
       - name: development key
         run: cargo run --release -p mer_package --bin mer-package -- keygen --out "$RUNNER_TEMP/dev.key"
+      - name: content cook
+        run: >
+          cargo run --release -p mer_asset_pipeline --bin eucalyptus-cook --
+          cook --project games/sky-pool-drop --target pc-client --playtest
+          --out "$RUNNER_TEMP/cooked"
+      - name: PSO payload
+        run: cargo run --release -p sky_pool_drop --example pso_payload -- "$RUNNER_TEMP/pso"
       - name: package
         run: >
           cargo run --release -p mer_package --bin mer-package --
           package --game sky_pool_drop --bin sky-pool-drop --product sky-pool-drop
           --content games/sky-pool-drop/content
+          --pso "$RUNNER_TEMP/pso"
+          --content-licences "$RUNNER_TEMP/cooked/pc-client/licences.json"
           --out "$RUNNER_TEMP/dist" --key "$RUNNER_TEMP/dev.key"
       # The archive keeps the executable bits that the artifact upload would drop from a folder.
       - uses: actions/upload-artifact@v4

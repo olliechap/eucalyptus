@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** `PostFeature` in `mer_post` runs on the GPU at the Post insertion point, from the lit HDR (`scene.hdr`) to the view's output. Its write to the output culls the renderer's simple tonemap, so add it after the deferred path and lighting. `PostHandle` sets the `PostStack`, resets history, captures each `Stage` and reads exposure, counters and GPU pass timings.
+**Done.** `PostFeature` in `mer_post` runs on the GPU at the Post insertion point, from the lit HDR (`scene.hdr`) to the view's output. Its write to the output culls the renderer's simple tonemap. It declares that write and its read of the lit HDR, so the renderer builds it after the deferred path in any add order. `PostHandle` sets the `PostStack`, resets history, captures each `Stage` and reads exposure, counters and GPU pass timings.
 
 - Jitter contract: `RenderFeature::jitter` lets one feature set each view's sub-pixel jitter, and the view uniforms shift the projection by it. Motion vectors stay free of jitter. Post uses Halton (2, 3) over 8 phases (`stack::jitter`).
 - TAA at native resolution: motion-vector reprojection from the closest depth in 3x3, Catmull-Rom history, variance clipping in YCoCg with `r.post.taa_gamma`, and history length in alpha. Disocclusion compares the closest depth with the stored history depth. The optional `post.reactive_mask` raises the current weight. A camera cut (`reset_history`), a teleport and a new size start a new history.

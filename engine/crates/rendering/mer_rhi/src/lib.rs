@@ -18,7 +18,8 @@
 //! - Validation: bad handles and wrong calls are skipped and recorded as coded
 //!   [`RhiValidationError`]s ([`Device::take_validation_errors`]); recording never panics.
 //!
-//! [`Gpu`] is the studio's window path (clear, sprites, `egui` overlay) on these types.
+//! `Gpu`, behind the `egui` feature, is the studio's window path (clear, sprites, `egui` overlay)
+//! on these types. Only the studio turns the feature on, so a game does not link `egui`.
 
 #![forbid(unsafe_code)]
 
@@ -26,6 +27,7 @@ mod binding;
 mod caps;
 mod command;
 mod device;
+#[cfg(feature = "egui")]
 mod gpu;
 mod handle;
 mod pipeline;
@@ -35,6 +37,7 @@ mod resources;
 pub mod settings;
 mod sprites;
 mod swapchain;
+mod timed_pass;
 mod types;
 mod validation;
 
@@ -58,6 +61,7 @@ pub use device::{
     BackendPreference, Buffer, Device, DeviceDesc, Instance, InstanceDesc, Readback,
     RhiMemoryReport, Sampler, Texture, TextureData,
 };
+#[cfg(feature = "egui")]
 pub use gpu::Gpu;
 pub use handle::RawHandle;
 pub use pipeline::{
@@ -75,6 +79,10 @@ pub use sprites::{
     render_offscreen as render_sprites_offscreen, SpriteDraw, SpriteRenderer, SpriteVertex,
 };
 pub use swapchain::{PresentMode, Surface, Swapchain, SwapchainDesc, SwapchainImage};
+pub use timed_pass::{
+    run_timed_pass, run_timed_pass_headless, PassClock, TimedPass, TimedPassDesc,
+    FRAME_PIXELS_1080P,
+};
 pub use types::{
     f16_to_f32, f32_to_f16, AddressMode, BufferDesc, BufferUsage, CompareFunction, FilterMode,
     Format, FormatClass, IndexFormat, LoadOp, MemoryLocation, SamplerDesc, ShaderStages,

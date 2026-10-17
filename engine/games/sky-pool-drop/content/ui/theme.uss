@@ -1,5 +1,5 @@
-/* Sky Pool Drop's HUD and menus over the engine's default theme. Thin white type, no panels
-   over the view; a faint backing keeps type readable against a bright sky. */
+/* Sky Pool Drop's HUD and menus over the engine's default theme. The HUD is thin white type
+   with a soft shadow and nothing behind it (`07-look.md`); the menus keep their panels. */
 :root {
     --fg: #ffffff;
     --muted: #d6dae0;
@@ -9,24 +9,55 @@
     --control-pressed: #2c3646;
     --focus: #ff7a1a;
     --accent: #3fd0d4;
+    --shade: #000000b0;
 }
+
+/* Everything is in Barlow Condensed: bold in the menus, regular in the HUD. */
+Text, Button, Toggle, Slider, Choice, Toast, Prompt, Subtitle, Compass {
+    font-family: "Barlow Condensed"; font-weight: 700;
+}
+
+/* Menus. */
 .fill { position: absolute; left: 0; top: 0; width: 100%; height: 100%; padding: 0; gap: 0;
         background: #00000000; corner-radius: 0; align-items: center; justify-content: center; }
-.top-left { position: absolute; left: 24; top: 18; padding: 6 10; gap: 2; background: #0000004d; corner-radius: 4; }
-.top-right { position: absolute; right: 24; top: 18; padding: 6 10; gap: 2; background: #0000004d; corner-radius: 4; align-items: flex-end; }
-.top-centre { position: absolute; left: 0; top: 18; width: 100%; padding: 0; background: #00000000; align-items: center; }
-.toast-row { position: absolute; left: 0; top: 96; width: 100%; padding: 0; background: #00000000; align-items: center; }
-.prompt-row { position: absolute; left: 0; bottom: 150; width: 100%; padding: 0; background: #00000000; align-items: center; }
-.meter-row { position: absolute; left: 0; bottom: 96; width: 100%; padding: 0; gap: 4; background: #00000000; align-items: center; }
-.subtitle-row { position: absolute; left: 0; bottom: 36; width: 100%; padding: 0; background: #00000000; align-items: center; }
 .big { font-size: 30; }
 .small { font-size: 15; color: var(--muted); }
 .title { font-size: 64; color: var(--hi-vis); }
 .score { font-size: 72; color: var(--fg); }
-.card { padding: 20 32; gap: 6; align-items: center; min-width: 360; background: #10141bc0; corner-radius: 8; }
 .menu { padding: 28 36; gap: 10; align-items: stretch; min-width: 440; max-width: 760; background: var(--panel); corner-radius: 10; }
 .menu-button { font-size: 22; min-height: 44; }
 .hint { font-size: 15; color: var(--muted); max-width: 680; }
-Meter { min-width: 220; height: 10; accent-color: var(--accent); alert-color: #ff5a4f; }
-Compass { min-width: 360; }
-Prompt { font-size: 20; accent-color: #1d2430; border-color: #ffffff; }
+
+/* Settings: page tabs in a row, compact rows in a list that scrolls and gives up height first
+   on a short window, and the stick visualiser. */
+.settings { gap: 6; min-width: 620; max-height: 96%; }
+.tabs { flex-direction: row; gap: 6; padding: 0; background: #00000000; corner-radius: 0; justify-content: center; }
+.tab { font-size: 18; min-height: 34; }
+.tab-current { color: var(--hi-vis); }
+.confirm { gap: 6; align-items: center; background: var(--control); }
+.setting { font-size: 20; min-height: 32; flex-shrink: 0; }
+.setting-list { gap: 6; max-height: 330; min-height: 0; }
+.setting-list Text { flex-shrink: 0; }
+.stick-row { flex-direction: row; gap: 12; padding: 4 0; background: #00000000; align-items: center; }
+.stick { width: 96; height: 96; border-color: #ffffff80; accent-color: var(--hi-vis); color: var(--fg); }
+
+/* The HUD: rows over the view with nothing behind them, and type that carries a shadow. */
+.hud Panel { padding: 0; gap: 2; background: #00000000; corner-radius: 0; }
+.hud Text, .hud Toast, .hud Prompt, .hud Subtitle, .hud Compass {
+    font-weight: 400; text-shadow: 0 1 4 var(--shade);
+}
+.hud .big { font-size: 32; }
+.hud .small { font-size: 16; color: var(--fg); }
+.hud .score { font-weight: 700; text-shadow: 0 2 10 var(--shade); }
+.top-left { position: absolute; left: 28; top: 20; }
+.top-right { position: absolute; right: 28; top: 20; align-items: flex-end; }
+.top-centre { position: absolute; left: 0; top: 18; width: 100%; align-items: center; }
+.toast-row { position: absolute; left: 0; top: 96; width: 100%; align-items: center; }
+.prompt-row { position: absolute; left: 0; bottom: 160; width: 100%; align-items: center; }
+.meter-row { position: absolute; left: 0; bottom: 64; width: 100%; gap: 4; align-items: center; }
+.subtitle-row { position: absolute; left: 0; bottom: 36; width: 100%; align-items: center; }
+.card { gap: 4; align-items: center; min-width: 360; }
+.hud Toast { padding: 0; background: #00000000; font-size: 24; }
+.hud Compass { min-width: 360; background: #00000000; border-color: #ffffffd9; color: var(--fg); }
+.hud Prompt { font-size: 22; accent-color: #00000059; border-color: #ffffff; }
+.hud RingMeter { width: 52; height: 52; stroke-width: 6; border-color: #ffffff4d; accent-color: var(--accent); alert-color: #ff5a4f; }

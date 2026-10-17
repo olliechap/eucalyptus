@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eeac78fa2baa",
+    type: "mer.scene",
+    importer: (
+        name: "gltf",
+        version: 3,
+        settings: {},
+    ),
+    tags: [
+        "model",
+        "third-party",
+    ],
+    description: Some("bar stool, seat 0.75 m"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:3a878b906bd43cd0e1e8b1824482d9330dcf2ad03da20a3d3eb217183a5e94e4",
+            origin: ThirdParty(
+                source_url: "https://kenney.nl/assets/furniture-kit",
+                vendor: Some("kenney.nl"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("Kenney (www.kenney.nl)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

@@ -1,13 +1,23 @@
-//! World: the scene view. Until levels exist it previews one mesh at its real size, in 3D or
-//! side-on 2D, and maps the cells the game's world has on disk, so the frame is ready for the
-//! outliner, tools and play that the world editor will bring.
+//! World: the level editor. A level opens in the GPU viewport with its outliner; the Preview tab
+//! shows one mesh at its real size, in 3D or side-on 2D, and the Map tab maps the cells the
+//! game's world has on disk.
 
 use std::collections::{BTreeMap, HashSet};
 
+mod level;
+mod outline;
+mod tools;
+mod view;
+
 use egui::{
-    pos2, vec2, Align, Align2, Frame, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
+    pos2, vec2, Align, Align2, Color32, Frame, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder,
+    Vec2,
 };
 use mer_asset_pipeline::AssetKind;
+use mer_editor_world::outliner::Outliner;
+use mer_editor_world::{LevelPath, WorldEdit};
+
+pub(crate) use level::{selected as selected_actors, Level, Tool};
 
 use crate::icons::{self, Icon};
 use crate::pages::content::{self, game_of, in_scope, is_guid, paint_tree_row, root_label};
@@ -21,7 +31,9 @@ use crate::widgets::{self, Tone};
 /// What the page shows beside the outliner.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
+    /// The open level.
     #[default]
+    Level,
     Preview,
     Map,
 }
@@ -43,6 +55,49 @@ pub struct State {
     cells: Option<Cells>,
     /// The world and level the map shows.
     map: Option<(String, String)>,
+    /// The level being edited.
+    pub level: Option<Level>,
+    /// The studio window's GPU device, for the level viewport. None in tests.
+    pub device: Option<mer_rhi::Device>,
+    pub nav: view::Nav,
+    pub outliner: Outliner,
+    /// The outliner's search line.
+    pub search: String,
+    /// The outliner row a shift-click extends from.
+    anchor: Option<usize>,
+    /// Actors copied with Ctrl C, as level text.
+    pub clipboard: Option<String>,
+    /// Levels on disk, by project scan.
+    levels: Option<(u64, Vec<LevelPath>)>,
+    /// Counts opened levels, so each has its own undo history.
+    serial: u64,
+    /// The New level form, while it is open.
+    new_level: Option<NewLevel>,
+    /// Where the level view was drawn last frame.
+    pub(crate) view_rect: Option<Rect>,
+    /// A gizmo drag in progress.
+    pub(crate) drag: Option<tools::ToolDrag>,
+    /// A paint stroke in progress.
+    pub(crate) stroke: Option<tools::PaintStroke>,
+    /// Where a marquee drag in the viewport started.
+    marquee: Option<egui::Pos2>,
+    /// The selected actor the outliner last scrolled to.
+    revealed: Option<u64>,
+    /// The outliner rows on screen last frame.
+    outliner_rows: std::ops::Range<usize>,
+}
+
+/// A mesh dragged from Content, dropped in the level view to place it.
+#[derive(Clone, Debug)]
+pub(crate) struct PlaceAsset(pub String);
+
+/// The New level form.
+#[derive(Clone, Debug, Default)]
+struct NewLevel {
+    world: String,
+    level: String,
+    /// In the active game's folder rather than `engine/content`.
+    in_game: bool,
 }
 
 impl State {
@@ -102,10 +157,9 @@ pub fn cell_of(path: &str) -> Option<(String, String, i32, i32, String)> {
     ))
 }
 
-const TOOLS_LATER: &str =
-    "Placing and moving things needs levels, which arrive with the world editor (P2).";
-const MEASURE_LATER: &str = "Measure. Measuring arrives with levels in World (P2).";
-const SPRITES_LATER: &str = "Pixel-true sprites in the 2D view need levels to place them in (world editor, P2). Content shows each sprite at 1:1 meanwhile.";
+const TOOLS_LATER: &str = "Open a level first: the tools move actors in the open level.";
+const MEASURE_LATER: &str = "Measure. A measuring tool in the viewport comes later; agents measure with world_editor_measure meanwhile.";
+const SPRITES_LATER: &str = "Pixel-true sprites in the 2D view arrive with 2D levels. Content shows each sprite at 1:1 meanwhile.";
 const ROW: f32 = 28.0;
 
 pub fn show(ui: &mut Ui, studio: &mut Studio) {
@@ -113,34 +167,89 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     if studio.world.path.is_none() {
         studio.world.path = first_mesh(studio);
     }
+    let editing = studio.world.tab == Tab::Level && studio.world.level.is_some();
+    if editing {
+        view::shortcuts(ui.ctx(), studio);
+    }
 
     shell::header(
         ui,
         "World",
-        "Until levels arrive (P2), preview any mesh at its real size and map the world's cells.",
+        "Build levels: place, move and light actors. Preview meshes at real size and map the cells.",
         |ui| {
-            play_menu(ui);
+            crate::play::controls(ui, studio);
             crate::dock::menu(ui, studio, "world");
-            shell::soon(ui, Tone::Secondary, Some(Icon::Plus), "Add", TOOLS_LATER);
+            if widgets::button(ui, Tone::Secondary, Some(Icon::Plus), "New level")
+                .on_hover_text("Start an empty level in a world folder")
+                .clicked()
+            {
+                studio.world.new_level = Some(NewLevel {
+                    world: "main".into(),
+                    level: "level".into(),
+                    in_game: studio.game().is_some(),
+                });
+            }
             ui.add_space(6.0);
-            ui.add_enabled_ui(false, |ui| {
-                ruler_button(ui, MEASURE_LATER);
-                for (icon, name) in [
-                    (Icon::Scale, "Scale (R)"),
-                    (Icon::Refresh, "Rotate (E)"),
-                    (Icon::Move, "Move (W)"),
-                    (Icon::Cursor, "Select (Q)"),
+            ui.add_enabled_ui(false, |ui| ruler_button(ui, MEASURE_LATER));
+            let current = studio.world.level.as_ref().map(|l| l.tool);
+            ui.add_enabled_ui(editing, |ui| {
+                for (tool, icon, name) in [
+                    (Tool::Place, Icon::Leaf, "Place (P): click or paint the Content mesh or a shape onto surfaces"),
+                    (Tool::Scale, Icon::Scale, "Scale (R)"),
+                    (Tool::Rotate, Icon::Refresh, "Rotate (E)"),
+                    (Tool::Move, Icon::Move, "Move (W)"),
+                    (Tool::Select, Icon::Cursor, "Select (Q)"),
                 ] {
-                    widgets::icon_button(ui, icon, &format!("{name}. {TOOLS_LATER}"));
+                    let tip = if editing {
+                        name.to_string()
+                    } else {
+                        format!("{name}. {TOOLS_LATER}")
+                    };
+                    if tool_button(ui, icon, &tip, editing && current == Some(tool)).clicked() {
+                        if let Some(level) = studio.world.level.as_mut() {
+                            level.tool = tool;
+                        }
+                    }
                 }
             });
         },
     );
 
     crate::dock::show(ui, studio, "world");
+    new_level_form(ui.ctx(), studio);
 }
 
-/// The viewport panel: the Preview and Map switch, then the mesh preview or the world map.
+/// A tool button that shows when its tool is on.
+fn tool_button(ui: &mut Ui, icon: Icon, tooltip: &str, on: bool) -> egui::Response {
+    let p = theme::palette(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    let hovered = response.hovered() && ui.is_enabled();
+    if on {
+        ui.painter()
+            .rect_filled(rect, radius::CONTROL, p.accent_soft);
+    } else if hovered {
+        ui.painter().rect_filled(rect, radius::CONTROL, p.hover);
+    }
+    let color = if on {
+        p.accent
+    } else if hovered {
+        p.text
+    } else {
+        p.text2
+    };
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(rect.center(), Vec2::splat(17.0)),
+        icon,
+        color,
+    );
+    response
+        .on_hover_text(tooltip)
+        .on_disabled_hover_text(tooltip)
+}
+
+/// The viewport panel: the Level, Preview and Map switch, then the level, the mesh preview or
+/// the world map.
 pub(crate) fn viewport(ui: &mut Ui, studio: &mut Studio) {
     let p = studio.palette;
     let area = ui.available_rect_before_wrap();
@@ -150,14 +259,19 @@ pub(crate) fn viewport(ui: &mut Ui, studio: &mut Studio) {
     toolbar(&mut child, studio);
     let mut child = ui.new_child(UiBuilder::new().max_rect(view));
     match studio.world.tab {
+        Tab::Level => view::show(&mut child, studio),
         Tab::Preview => preview(&mut child, studio, &p),
         Tab::Map => map(&mut child, studio),
     }
     ui.allocate_rect(area, Sense::hover());
 }
 
-/// The outliner panel: the level (once levels exist) and the meshes to preview.
+/// The outliner panel: the level's actors, or the meshes to preview.
 pub(crate) fn outliner(ui: &mut Ui, studio: &mut Studio) {
+    if studio.world.tab == Tab::Level {
+        outline::show(ui, studio);
+        return;
+    }
     egui::ScrollArea::vertical()
         .id_salt("world_outliner")
         .auto_shrink([false, false])
@@ -224,76 +338,6 @@ fn update_list(studio: &mut Studio) {
     studio.world.list = Some(MeshList { key, meshes, tree });
 }
 
-/// Play, with every way to play listed and what each waits on.
-fn play_menu(ui: &mut Ui) {
-    let response = widgets::button(ui, Tone::Primary, Some(Icon::Play), "Play")
-        .on_hover_text("Ways to play, and when each arrives");
-    egui::Popup::menu(&response)
-        .width(320.0)
-        .show(|ui| {
-            ui.set_min_width(320.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            widgets::section(ui, "PLAY IN THE STUDIO");
-            ui.add_space(2.0);
-            let runtime = "the game runtime hosted in the studio";
-            let network = "multi-client Play with network conditions, and a network debug view";
-            menu_row(ui, Icon::Play, "Standalone", "P2", runtime);
-            menu_row(ui, Icon::People, "Listen server + 2 clients", "P3", network);
-            menu_row(ui, Icon::Signal, "Dedicated server + 2 clients", "P3", network);
-            menu_row(ui, Icon::Signal, "Network conditions...", "P3", network);
-            ui.add_space(4.0);
-            widgets::divider(ui);
-            ui.add_space(4.0);
-            menu_row(ui, Icon::Refresh, "Open a replay...", "P6", "replays in World");
-            ui.add_space(6.0);
-            let p = theme::palette(ui.ctx());
-            // A left-aligned layout, so the menu's justified layout does not stretch the words.
-            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                widgets::paragraph(
-                    ui,
-                    "None of these run yet. Until Play arrives, the game runs from its own folder outside the studio.",
-                    p.text3,
-                );
-            });
-        });
-}
-
-/// A menu entry that cannot be used yet, with its phase.
-fn menu_row(ui: &mut Ui, icon: Icon, label: &str, phase: &str, needs: &str) {
-    let p = theme::palette(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-    icons::paint(
-        ui.painter(),
-        Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), Vec2::splat(15.0)),
-        icon,
-        p.text3,
-    );
-    ui.painter().text(
-        pos2(rect.left() + 28.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        theme::body(size::SMALL + 0.5),
-        p.text3,
-    );
-    phase_tag(ui, pos2(rect.right() - 4.0, rect.center().y), phase);
-    response.on_hover_text(format!("Arrives in {phase} with {needs}."));
-}
-
-/// A small "P3" tag ending at `right_center`.
-fn phase_tag(ui: &Ui, right_center: egui::Pos2, phase: &str) {
-    let p = theme::palette(ui.ctx());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(phase.to_string(), theme::strong(size::TINY), p.text2);
-    let rect = Rect::from_min_max(
-        right_center - vec2(galley.size().x + 14.0, 10.0),
-        right_center + vec2(0.0, 10.0),
-    );
-    ui.painter().rect_filled(rect, radius::PILL, p.raised);
-    ui.painter()
-        .galley(rect.center() - galley.size() / 2.0, galley, p.text2);
-}
-
 /// A disabled ruler button for the Measure tool.
 fn ruler_button(ui: &mut Ui, tooltip: &str) {
     let p = theme::palette(ui.ctx());
@@ -322,16 +366,25 @@ fn ruler_button(ui: &mut Ui, tooltip: &str) {
     response.on_disabled_hover_text(tooltip);
 }
 
-/// Preview or Map on the left; how the preview is drawn on the right.
+/// Level, Preview or Map on the left; the level's or the preview's controls beside it.
 fn toolbar(ui: &mut Ui, studio: &mut Studio) {
     ui.horizontal_centered(|ui| {
         let mut tab = studio.world.tab;
         if widgets::segmented(
             ui,
             &mut tab,
-            &[(Tab::Preview, "Preview"), (Tab::Map, "Map")],
+            &[
+                (Tab::Level, "Level"),
+                (Tab::Preview, "Preview"),
+                (Tab::Map, "Map"),
+            ],
         ) {
             studio.world.tab = tab;
+        }
+        if tab == Tab::Level {
+            ui.add_space(8.0);
+            view::toolbar(ui, studio);
+            return;
         }
         if tab != Tab::Preview {
             return;
@@ -625,9 +678,19 @@ pub(crate) fn select(studio: &mut Studio, path: String) {
         "selection.set".into(),
         serde_json::json!({"items": [{"kind": "asset", "path": path}]}),
     ));
-    studio.world.path = Some(path);
-    studio.world.view.reset();
-    studio.world.tab = Tab::Preview;
+    use mer_editor_world::placement::Source;
+    let source = Source::parse(&path).unwrap_or_else(|| Source::Mesh(path.clone()));
+    let prefab = matches!(source, Source::Prefab(_));
+    // With a level open the asset becomes what the Place tool places; otherwise a mesh previews.
+    match studio.world.level.as_mut() {
+        Some(level) => level.place.source = source,
+        None if prefab => return,
+        None => studio.world.tab = Tab::Preview,
+    }
+    if !prefab {
+        studio.world.view.reset();
+        studio.world.path = Some(path);
+    }
 }
 
 fn mesh_row(ui: &Ui, rect: Rect, depth: usize, label: &str, selected: bool, p: &theme::Palette) {
@@ -1006,9 +1069,470 @@ pub(crate) fn view_facts(ui: &mut Ui, studio: &mut Studio) {
     }
 }
 
+/// The levels on disk: `world/<world>/cells/<level>/` under the project, `engine/content` and
+/// each game's folder.
+pub(crate) fn levels(studio: &mut Studio) -> Vec<LevelPath> {
+    let generation = studio.project.generation;
+    if studio.world.levels.as_ref().map(|(g, _)| *g) != Some(generation) {
+        let found = mer_editor_world::find_levels(studio.root());
+        studio.world.levels = Some((generation, found));
+    }
+    studio
+        .world
+        .levels
+        .as_ref()
+        .map(|(_, levels)| levels.clone())
+        .unwrap_or_default()
+}
+
+/// Opens the level at `path` in the Level tab. A level with unsaved changes stays open.
+pub(crate) fn open_level(studio: &mut Studio, path: LevelPath) {
+    if studio
+        .world
+        .level
+        .as_ref()
+        .is_some_and(|l| l.doc.is_dirty())
+    {
+        studio.toast("Save or revert the open level first: it has changes that are not saved.");
+        return;
+    }
+    studio.world.serial += 1;
+    let root = studio.root().clone();
+    match Level::open(&root, path, studio.world.serial) {
+        Ok(level) => {
+            if let Some(problem) = level.doc.problems.first() {
+                studio.toast_failure(format!(
+                    "{} actor files did not load; they are left as they are on disk. {problem}",
+                    level.doc.problems.len()
+                ));
+            }
+            replace_level(studio, level);
+        }
+        Err(error) => studio.toast_failure(format!("The level did not open. {error}")),
+    }
+}
+
+fn replace_level(studio: &mut Studio, mut level: Level) {
+    let settings = level::settings(studio);
+    level.mode = settings.view_mode;
+    level.preview.night = settings.preview_night;
+    studio.world.level = Some(level);
+    studio.world.outliner = Outliner::new(settings.outliner_bucket_size);
+    studio.world.anchor = None;
+    studio.world.tab = Tab::Level;
+    studio.world.nav = view::Nav::default();
+    studio.run(crate::studio::Command::Edit(
+        "selection.clear".into(),
+        serde_json::json!({}),
+    ));
+}
+
+/// Writes the open level's changed actors.
+pub(crate) fn save_level(studio: &mut Studio) {
+    let Some(level) = studio.world.level.as_mut() else {
+        return;
+    };
+    let title = level.title();
+    match level.doc.save() {
+        Ok(report) => {
+            studio.world.levels = None;
+            studio.toast(format!(
+                "Saved {title}: {} files written, {} removed",
+                report.written.len(),
+                report.removed.len()
+            ));
+        }
+        Err(error) => studio.toast_failure(format!("{title} did not save. {error}")),
+    }
+}
+
+/// Opens the level again from disk, dropping unsaved changes.
+pub(crate) fn revert_level(studio: &mut Studio) {
+    let Some(path) = studio.world.level.as_ref().and_then(|l| l.doc.path.clone()) else {
+        return;
+    };
+    studio.world.level = None;
+    open_level(studio, path);
+}
+
+/// Points the level's sun the way the time-of-day preview does, as one undo step; a level
+/// without a sun gets one.
+pub(crate) fn save_sun(studio: &mut Studio, hour: f64) {
+    use mer_editor_world::viewport::{rotation_for_direction, sun_at, DEFAULT_SUN_LUX};
+    use mer_editor_world::{Actor, Light, LightKind, Transform, Xform, LIGHT};
+    let Some(level) = studio.world.level.as_ref() else {
+        return;
+    };
+    let (direction, _) = sun_at(hour, DEFAULT_SUN_LUX);
+    let rotation = rotation_for_direction(direction);
+    let sun = level.doc.actors().find(|a| {
+        a.component(LIGHT)
+            .and_then(Light::from_value)
+            .is_some_and(|l| l.kind == LightKind::Directional)
+    });
+    let edit = match sun {
+        Some(sun) => {
+            let world = level.doc.world_xform(sun.guid);
+            mer_editor_world::edit::set_world_transforms(
+                &level.doc,
+                &format!("Point {} for {}", sun.name, clock(hour)),
+                &[(sun.guid, Xform { rotation, ..world })],
+            )
+        }
+        None => {
+            let guid = mer_editor_world::fresh_guid();
+            let world = Xform {
+                rotation,
+                ..Xform::at(mer_editor_world::Vec3d::new(0.0, 10.0, 0.0))
+            };
+            let mut edit = WorldEdit::new(format!("Add a sun for {}", clock(hour)));
+            edit.spawn.push(
+                Actor::new(guid, "Sun")
+                    .with_transform(Transform::from_xform(&world, None))
+                    .with(LIGHT, Light::sun().to_value()),
+            );
+            edit.select = Some(vec![guid]);
+            edit
+        }
+    };
+    apply(studio, None, edit);
+}
+
+fn clock(hour: f64) -> String {
+    let minutes = (hour.rem_euclid(24.0) * 60.0).round() as u32;
+    format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
+}
+
+/// The document `Ctrl Z` acts on while World shows the open level.
+pub(crate) fn edit_focus(studio: &Studio) -> Option<mer_editor_core::DocumentId> {
+    (studio.page == crate::studio::Page::World && studio.world.tab == Tab::Level)
+        .then(|| studio.world.level.as_ref().map(|l| l.id.clone()))
+        .flatten()
+}
+
+/// Runs a level edit as one undo step in the open level, and says why when it cannot.
+pub(crate) fn apply(studio: &mut Studio, ctx: Option<&egui::Context>, edit: WorldEdit) -> bool {
+    let Some(level) = studio.world.level.as_ref() else {
+        studio.toast("Open a level first.");
+        return false;
+    };
+    if edit.is_empty() && edit.select.is_none() {
+        return false;
+    }
+    let focus = std::mem::replace(&mut studio.editing.focus, level.id.clone());
+    let result = studio.edit_command(ctx, &edit);
+    studio.editing.focus = focus;
+    match result {
+        Ok(_) => true,
+        Err(mer_editor_core::EditorError::Disabled { reason, .. }) => {
+            studio.toast(reason);
+            false
+        }
+        Err(error) => {
+            studio.toast_failure(format!("{} did not happen. {error}", edit.label));
+            false
+        }
+    }
+}
+
+/// The New level form: a world and level name, in the active game or the engine's content.
+fn new_level_form(ctx: &egui::Context, studio: &mut Studio) {
+    let Some(mut form) = studio.world.new_level.take() else {
+        return;
+    };
+    let p = studio.palette;
+    let game = studio.game().map(str::to_string);
+    let mut create = false;
+    let mut close = false;
+    let valid = |name: &str| {
+        !name.is_empty()
+            && name.len() <= 64
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    };
+    let base = match (&game, form.in_game) {
+        (Some(game), true) => studio.root().join("engine/games").join(game),
+        _ => studio.root().join("engine/content"),
+    };
+    let target = LevelPath::new(base, &form.world, &form.level);
+    let exists = target.dir().exists();
+    let modal = egui::Modal::new(egui::Id::new("world-new-level"))
+        .backdrop_color(Color32::from_black_alpha(if p.dark { 120 } else { 60 }))
+        .frame(
+            Frame::new()
+                .fill(p.surface)
+                .stroke(Stroke::new(1.0, p.border_strong))
+                .corner_radius(14)
+                .shadow(p.float_shadow())
+                .inner_margin(Margin::same(20)),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(380.0);
+            widgets::section(ui, "NEW LEVEL");
+            ui.add_space(6.0);
+            if let Some(game) = &game {
+                let mut in_game = form.in_game;
+                if widgets::segmented(
+                    ui,
+                    &mut in_game,
+                    &[(true, game.as_str()), (false, "Engine content")],
+                ) {
+                    form.in_game = in_game;
+                }
+                ui.add_space(8.0);
+            }
+            for (label, value) in [("World", &mut form.world), ("Level", &mut form.level)] {
+                ui.horizontal(|ui| {
+                    ui.add_sized([60.0, 24.0], egui::Label::new(label));
+                    ui.add(
+                        egui::TextEdit::singleline(value)
+                            .char_limit(64)
+                            .desired_width(280.0),
+                    );
+                });
+            }
+            ui.add_space(6.0);
+            let place = format!(
+                "Saves to {}/",
+                target
+                    .dir()
+                    .strip_prefix(studio.root())
+                    .unwrap_or(&target.dir())
+                    .display()
+            );
+            widgets::paragraph(ui, &place, p.text3);
+            let problem = if !valid(&form.world) || !valid(&form.level) {
+                Some("Use letters, digits, - and _ for the world and level names")
+            } else if exists {
+                Some("That level exists already: open it from the level list")
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                widgets::paragraph(ui, problem, p.danger);
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(problem.is_none(), |ui| {
+                    if widgets::button(ui, Tone::Primary, Some(Icon::Plus), "Create")
+                        .on_disabled_hover_text(problem.unwrap_or_default())
+                        .clicked()
+                    {
+                        create = true;
+                    }
+                });
+                if widgets::button(ui, Tone::Ghost, None, "Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+    if modal.should_close() {
+        close = true;
+    }
+    if create {
+        if studio
+            .world
+            .level
+            .as_ref()
+            .is_some_and(|l| l.doc.is_dirty())
+        {
+            studio.toast("Save or revert the open level first: it has changes that are not saved.");
+        } else {
+            studio.world.serial += 1;
+            let root = studio.root().clone();
+            let level = Level::create(&root, target, studio.world.serial);
+            replace_level(studio, level);
+            studio.toast("New level started. It is written to disk when you save it.");
+        }
+        return;
+    }
+    if !close {
+        studio.world.new_level = Some(form);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn frame(ctx: &egui::Context, studio: &mut Studio, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| studio.show(ui))
+            .textures_delta
+            .clear();
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// The sample level opens in the Level tab, draws without a GPU, and its edits are one undo
+    /// step each in the level's own history, by Ctrl Z. Nothing is saved.
+    #[test]
+    fn the_level_tab_opens_edits_and_undoes_the_sample_level() {
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let mut studio = Studio::new(&ctx, &root);
+        studio.page = crate::studio::Page::World;
+        let sample = levels(&mut studio)
+            .into_iter()
+            .find(|p| p.world == "sample" && p.level == "main")
+            .expect("the sample level is in engine/content");
+        open_level(&mut studio, sample);
+        frame(&ctx, &mut studio, Vec::new());
+        let level = studio.world.level.as_ref().expect("the level opened");
+        assert_eq!(level.doc.len(), 9);
+        assert_eq!(edit_focus(&studio), Some(level.id.clone()));
+        let before = level.doc.snapshot().hash;
+        let box_a = 0x5a4d_0000_0000_0002;
+        let dup = mer_editor_world::edit::duplicate(
+            &level.doc,
+            &[box_a],
+            mer_editor_world::Vec3d::new(1.0, 0.0, 0.0),
+        );
+        assert!(apply(&mut studio, None, dup));
+        frame(&ctx, &mut studio, Vec::new());
+        let level = studio.world.level.as_ref().expect("open");
+        assert_eq!(level.doc.len(), 10);
+        assert!(level.doc.is_dirty());
+        assert_eq!(
+            studio.world.outliner.total_rows(),
+            11,
+            "a Props folder and ten actors"
+        );
+        frame(
+            &ctx,
+            &mut studio,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        frame(&ctx, &mut studio, Vec::new());
+        let level = studio.world.level.as_ref().expect("open");
+        assert_eq!(
+            level.doc.snapshot().hash,
+            before,
+            "Ctrl Z took the duplicate back"
+        );
+        // A click picks through the query world when there is no GPU frame; selecting it shows
+        // the actor inspector, and a transform field edit is one undo step.
+        let level = studio.world.level.as_mut().expect("open");
+        let at = level.doc.world_xform(box_a).position;
+        level.camera = mer_editor_world::Camera::looking_at(
+            at + mer_editor_world::Vec3d::new(0.0, 1.0, 6.0),
+            at,
+        );
+        let size = [400.0, 300.0];
+        assert_eq!(level.pick([200.0, 150.0], size), Some(box_a));
+        assert!(level
+            .marquee([0.0, 0.0], [400.0, 300.0], size)
+            .contains(&box_a));
+        outline::select(&mut studio, &[box_a], "selection.set");
+        frame(&ctx, &mut studio, Vec::new());
+        frame(&ctx, &mut studio, Vec::new());
+        assert_eq!(level::selected(&studio), [box_a]);
+        studio
+            .edit(
+                None,
+                "inspector.set",
+                serde_json::json!({
+                    "targets": [{"kind": "entity", "entity": box_a, "component": "Transform"}],
+                    "path": "/position",
+                    "value": [1.0, 2.0, 3.0],
+                    "label": "Set Transform",
+                }),
+            )
+            .unwrap();
+        let level = studio.world.level.as_ref().expect("open");
+        assert_eq!(
+            level.doc.world_xform(box_a).position,
+            mer_editor_world::Vec3d::new(1.0, 2.0, 3.0)
+        );
+        frame(
+            &ctx,
+            &mut studio,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        let level = studio.world.level.as_ref().expect("open");
+        assert_eq!(level.doc.snapshot().hash, before);
+        // A gizmo drag along X moves Box A along X only, and Ctrl Z takes the whole drag back.
+        studio.world.level.as_mut().expect("open").tool = Tool::Move;
+        frame(&ctx, &mut studio, Vec::new());
+        let rect = studio.world.view_rect.expect("the view was drawn");
+        let level = studio.world.level.as_ref().expect("open");
+        let start = level.doc.world_xform(box_a).position;
+        let camera = level.camera;
+        let view = mer_editor_world::gizmo::View {
+            camera: &camera,
+            size: [f64::from(rect.width()), f64::from(rect.height())],
+        };
+        let gizmo = mer_editor_world::gizmo::Gizmo::new(
+            mer_editor_world::gizmo::GizmoMode::Translate,
+            &level.doc.world_xform(box_a),
+            false,
+        );
+        let len = gizmo.length(&view);
+        let [x, y, _] = camera
+            .project(
+                start + mer_editor_world::Vec3d::X * len * 0.75,
+                view.size[0],
+                view.size[1],
+            )
+            .expect("in view");
+        let grab = rect.min + vec2(x as f32, y as f32);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: grab,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut studio, vec![egui::Event::PointerMoved(grab)]);
+        frame(&ctx, &mut studio, vec![button(true)]);
+        for step in 1..=4 {
+            let to = grab + vec2(12.0 * step as f32, 0.0);
+            frame(&ctx, &mut studio, vec![egui::Event::PointerMoved(to)]);
+        }
+        let to = grab + vec2(48.0, 0.0);
+        frame(
+            &ctx,
+            &mut studio,
+            vec![egui::Event::PointerButton {
+                pos: to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        frame(&ctx, &mut studio, Vec::new());
+        let level = studio.world.level.as_ref().expect("open");
+        let moved = level.doc.world_xform(box_a).position;
+        assert!(moved.x != start.x, "the drag moved Box A: {moved:?}");
+        assert_eq!((moved.y, moved.z), (start.y, start.z), "along X only");
+        frame(
+            &ctx,
+            &mut studio,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        let level = studio.world.level.as_ref().expect("open");
+        assert_eq!(
+            level.doc.snapshot().hash,
+            before,
+            "one Ctrl Z undoes the whole drag"
+        );
+        // The settings document is the focus again away from World.
+        studio.page = crate::studio::Page::Settings;
+        frame(&ctx, &mut studio, Vec::new());
+        assert_eq!(studio.editing.focus, crate::editing::settings_document());
+    }
 
     #[test]
     fn cells_come_from_world_folders() {
@@ -1030,5 +1554,170 @@ mod tests {
         assert_eq!(cell_of("engine/games/sd/world/zone/regions/a.ron"), None);
         assert_eq!(cell_of("world/zone/cells/L0/50_35"), None, "a file inside");
         assert_eq!(cell_of("world/zone/cells/L0/edge/a.ron"), None);
+    }
+
+    /// The Place tool: a click places one box on the floor, a paint stroke places several, and
+    /// each is one undo step.
+    #[test]
+    fn placing_by_click_and_paint_is_one_undo_step_each() {
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let mut studio = Studio::new(&ctx, &root);
+        studio.page = crate::studio::Page::World;
+        let sample = levels(&mut studio)
+            .into_iter()
+            .find(|p| p.world == "sample" && p.level == "main")
+            .expect("the sample level");
+        open_level(&mut studio, sample);
+        let level = studio.world.level.as_mut().expect("open");
+        level.tool = Tool::Place;
+        // Look straight down at an empty corner of the floor.
+        level.camera = mer_editor_world::Camera::looking_at(
+            mer_editor_world::Vec3d::new(6.0, 12.0, 6.01),
+            mer_editor_world::Vec3d::new(6.0, 0.0, 6.0),
+        );
+        let before = level.doc.snapshot().hash;
+        let count = level.doc.len();
+        frame(&ctx, &mut studio, Vec::new());
+        let rect = studio.world.view_rect.expect("drawn");
+        let at = rect.center();
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut studio, vec![egui::Event::PointerMoved(at)]);
+        frame(&ctx, &mut studio, vec![press(at, true)]);
+        frame(&ctx, &mut studio, vec![press(at, false)]);
+        frame(&ctx, &mut studio, Vec::new());
+        let level = studio.world.level.as_ref().expect("open");
+        assert_eq!(level.doc.len(), count + 1, "a click placed one");
+        let placed = level
+            .doc
+            .actors()
+            .find(|a| a.name == "Box" && a.guid >> 32 != 0x5a4d_0000)
+            .expect("the new box");
+        let y = level.doc.world_xform(placed.guid).position.y;
+        assert!((y - 0.5).abs() < 0.05, "it rests on the floor: {y}");
+        frame(
+            &ctx,
+            &mut studio,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(
+            studio
+                .world
+                .level
+                .as_ref()
+                .expect("open")
+                .doc
+                .snapshot()
+                .hash,
+            before
+        );
+
+        let level = studio.world.level.as_mut().expect("open");
+        level.place.mode = level::PlaceMode::Paint;
+        level.place.paint.density = 2.0;
+        level.place.paint.radius = 1.0;
+        level.place.paint.spacing = 0.4;
+        frame(&ctx, &mut studio, vec![egui::Event::PointerMoved(at)]);
+        frame(&ctx, &mut studio, vec![press(at, true)]);
+        for step in 1..=6 {
+            frame(
+                &ctx,
+                &mut studio,
+                vec![egui::Event::PointerMoved(
+                    at + vec2(10.0 * step as f32, 0.0),
+                )],
+            );
+        }
+        frame(&ctx, &mut studio, vec![press(at + vec2(60.0, 0.0), false)]);
+        frame(&ctx, &mut studio, Vec::new());
+        let painted = studio.world.level.as_ref().expect("open").doc.len() - count;
+        assert!(painted >= 3, "a stroke painted {painted}");
+        frame(
+            &ctx,
+            &mut studio,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(
+            studio
+                .world
+                .level
+                .as_ref()
+                .expect("open")
+                .doc
+                .snapshot()
+                .hash,
+            before,
+            "one Ctrl Z takes the whole stroke back"
+        );
+
+        // A mesh dragged from Content (the drag starts outside the view) lands where it drops.
+        studio.world.level.as_mut().expect("open").tool = Tool::Select;
+        let outside = pos2(rect.right() + 40.0, rect.bottom() - 10.0);
+        frame(&ctx, &mut studio, vec![egui::Event::PointerMoved(outside)]);
+        frame(&ctx, &mut studio, vec![press(outside, true)]);
+        egui::DragAndDrop::set_payload(&ctx, PlaceAsset("engine/content/meshes/box.gltf".into()));
+        frame(&ctx, &mut studio, vec![egui::Event::PointerMoved(at)]);
+        frame(&ctx, &mut studio, vec![press(at, false)]);
+        frame(&ctx, &mut studio, Vec::new());
+        let level = studio.world.level.as_ref().expect("open");
+        assert_eq!(level.doc.len(), count + 1, "the drop placed one");
+        frame(
+            &ctx,
+            &mut studio,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(
+            studio
+                .world
+                .level
+                .as_ref()
+                .expect("open")
+                .doc
+                .snapshot()
+                .hash,
+            before
+        );
+    }
+
+    /// Ctrl-click in the outliner or the view adds and removes one actor at a time.
+    #[test]
+    fn ctrl_click_toggles_actors_in_the_selection() {
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let mut studio = Studio::new(&ctx, &root);
+        studio.page = crate::studio::Page::World;
+        let sample = levels(&mut studio)
+            .into_iter()
+            .find(|p| p.world == "sample" && p.level == "main")
+            .expect("the sample level");
+        open_level(&mut studio, sample);
+        frame(&ctx, &mut studio, Vec::new());
+        let guids: Vec<u64> = studio
+            .world
+            .level
+            .as_ref()
+            .expect("open")
+            .doc
+            .actors()
+            .take(2)
+            .map(|a| a.guid)
+            .collect();
+        let step = |studio: &mut Studio, guids: &[u64], command: &str| {
+            outline::select(studio, guids, command);
+            frame(&ctx, studio, Vec::new());
+            frame(&ctx, studio, Vec::new());
+            selected_actors(studio)
+        };
+        step(&mut studio, &guids[..1], "selection.set");
+        assert_eq!(step(&mut studio, &guids[1..], "selection.toggle"), guids);
+        assert_eq!(
+            step(&mut studio, &guids[..1], "selection.toggle"),
+            &guids[1..]
+        );
     }
 }

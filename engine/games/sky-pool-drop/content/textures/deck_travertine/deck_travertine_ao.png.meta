@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-ef06743858a9",
+    type: "mer.texture",
+    importer: (
+        name: "png",
+        version: 1,
+        settings: {},
+    ),
+    tags: [
+        "texture",
+        "third-party",
+    ],
+    description: Some("deck_travertine ao map, tileable"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:7ed3f64177b997232314d4ee371135b872bc54a1fd858840efa277ec5c67f3bb",
+            origin: ThirdParty(
+                source_url: "https://ambientcg.com/a/Travertine009",
+                vendor: Some("ambientcg.com"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("ambientCG (Lennart Demes)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

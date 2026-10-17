@@ -3,8 +3,9 @@
 //! Every change the studio makes to project data or to the person's settings is an
 //! `EditorCommand` run through the dispatcher, so it lands in one transaction with its inverse,
 //! shows in the edit history, and comes back with `Ctrl Z` (EDSHELL-D1). The [`StudioStore`]
-//! is where those commands read and write: setting values today. Studio settings live in the
-//! person's `studio.json`; game and project settings are saved through the `settings_set` tool.
+//! is where those commands read and write: setting values and open graph documents. Studio
+//! settings live in the person's `studio.json`; game and project settings are saved through
+//! the `settings_set` tool.
 
 use std::collections::BTreeMap;
 
@@ -23,6 +24,7 @@ use mer_reflect::Value;
 use serde_json::{json, Value as Json};
 
 use crate::project::Project;
+use crate::serve::SERVE_SETTING;
 use crate::studio::{Settings, Studio, ThemeChoice};
 
 /// The studio settings kept in `studio.json`. editor-shell declares them.
@@ -50,11 +52,19 @@ impl Default for Editing {
             core.dispatcher.register::<SetSetting>(),
             core.dispatcher.register::<ResetSetting>(),
             core.dispatcher.register::<ResetLayout>(),
+            core.dispatcher.register::<mer_editor_world::WorldEdit>(),
+            // The world editor's agent tools, for agents that drive the studio once it serves them.
+            mer_editor_world::agent::register(&mut core.dispatcher),
         ] {
             if let Err(error) = result {
                 tracing::error!(target: "mer.editor", %error, "A studio command did not register");
             }
         }
+        // Graph tools: the graph.* commands the Graphs page and agents run.
+        if let Err(error) = core.add_plugin(&mer_editor_graph::GraphPlugin) {
+            tracing::error!(target: "mer.editor", %error, "The graph commands did not register");
+        }
+        mer_editor_graph_domains::register();
         Self {
             core,
             focus: settings_document(),
@@ -72,10 +82,14 @@ pub fn studio_values(prefs: &Settings) -> Values {
         MERGE_WINDOW_SETTING,
         UNDO_BUDGET_SETTING,
         KEYMAP_SETTING,
+        SERVE_SETTING,
     ] {
         if let Some(value) = studio_value(prefs, key) {
             values.set(key, value);
         }
+    }
+    for (key, value) in &prefs.values {
+        values.set(key.as_str(), value.clone());
     }
     values
 }
@@ -94,6 +108,8 @@ pub fn studio_value(prefs: &Settings, key: &str) -> Option<SettingValue> {
         MERGE_WINDOW_SETTING => SettingValue::Int(prefs.merge_window_ms as i64),
         UNDO_BUDGET_SETTING => SettingValue::Int(prefs.undo_budget_mb as i64),
         KEYMAP_SETTING => SettingValue::Text(prefs.keymap.clone()),
+        SERVE_SETTING => SettingValue::Bool(prefs.serve_agents),
+        other if kept_by_key(other) => return prefs.values.get(other).cloned(),
         _ => return None,
     })
 }
@@ -123,17 +139,50 @@ pub fn set_studio_value(prefs: &mut Settings, key: &str, value: &SettingValue) -
             Some(name) => prefs.keymap = name.to_string(),
             None => return false,
         },
+        SERVE_SETTING => match value.as_bool() {
+            Some(on) => prefs.serve_agents = on,
+            None => return false,
+        },
+        // Other modules' Studio settings, such as the world editor's snapping and graph tools'
+        // canvas preferences, and Play's.
+        other if kept_by_key(other) => {
+            prefs.values.insert(other.to_string(), value.clone());
+        }
         _ => return false,
     }
     true
+}
+
+/// Studio settings `studio.json` keeps by key in `values`: other modules' and Play's
+/// (`editor.pie.*`). The shell's own have fields of their own.
+fn kept_by_key(key: &str) -> bool {
+    !key.starts_with("editor.") || key.starts_with("editor.pie.")
 }
 
 /// Where studio commands read and write.
 pub struct StudioStore<'a> {
     pub settings: &'a mut Settings,
     pub project: &'a mut Project,
+    /// Open graph documents (graph tools): graph assets' targets.
+    pub graphs: &'a mut mer_editor_graph::GraphDocs,
     /// The person's studio settings changed, so `studio.json` needs saving.
     pub prefs_changed: bool,
+    /// The level open in World: entity edits and prefab files go to it.
+    pub level: Option<&'a mut mer_editor_world::WorldDocument>,
+}
+
+impl StudioStore<'_> {
+    fn level(&self) -> Result<&mer_editor_world::WorldDocument, EditorError> {
+        self.level
+            .as_deref()
+            .ok_or_else(|| EditorError::Store("open a level in World first".into()))
+    }
+
+    fn level_mut(&mut self) -> Result<&mut mer_editor_world::WorldDocument, EditorError> {
+        self.level
+            .as_deref_mut()
+            .ok_or_else(|| EditorError::Store("open a level in World first".into()))
+    }
 }
 
 fn setting<'p>(project: &'p Project, key: &str) -> Result<&'p Setting, EditorError> {
@@ -145,10 +194,11 @@ fn setting<'p>(project: &'p Project, key: &str) -> Result<&'p Setting, EditorErr
 
 impl TxStore for StudioStore<'_> {
     fn read(&self, target: &TxTarget) -> Result<Value, EditorError> {
+        if mer_editor_graph::GraphDocs::handles(target) {
+            return self.graphs.read(target);
+        }
         let TxTarget::Setting { key, game } = target else {
-            return Err(EditorError::Store(format!(
-                "the studio cannot change {target} yet"
-            )));
+            return self.level()?.read(target);
         };
         let setting = setting(self.project, key)?;
         if setting.scope == Scope::Studio {
@@ -160,10 +210,11 @@ impl TxStore for StudioStore<'_> {
     }
 
     fn write(&mut self, target: &TxTarget, value: Value) -> Result<(), EditorError> {
+        if mer_editor_graph::GraphDocs::handles(target) {
+            return self.graphs.write(target, value);
+        }
         let TxTarget::Setting { key, game } = target else {
-            return Err(EditorError::Store(format!(
-                "the studio cannot change {target} yet"
-            )));
+            return self.level_mut()?.write(target, value);
         };
         let setting = setting(self.project, key)?.clone();
         if let Some(why) = setting_blocked(&setting) {
@@ -226,6 +277,26 @@ impl TxStore for StudioStore<'_> {
                     .map_err(EditorError::Store)
             }
         }
+    }
+
+    fn snapshot(&self, entities: &[u64]) -> Result<Value, EditorError> {
+        mer_editor_core::TxStore::snapshot(self.level()?, entities)
+    }
+
+    fn spawn(&mut self, entities: &[u64], snapshot: &Value) -> Result<(), EditorError> {
+        self.level_mut()?.spawn(entities, snapshot)
+    }
+
+    fn despawn(&mut self, entities: &[u64]) -> Result<(), EditorError> {
+        self.level_mut()?.despawn(entities)
+    }
+
+    fn create_asset(&mut self, id: &str, content: &Value) -> Result<(), EditorError> {
+        self.level_mut()?.create_asset(id, content)
+    }
+
+    fn delete_asset(&mut self, id: &str) -> Result<(), EditorError> {
+        self.level_mut()?.delete_asset(id)
     }
 }
 
@@ -444,21 +515,40 @@ impl Studio {
         let mut store = StudioStore {
             settings: &mut self.settings,
             project: &mut self.project,
+            graphs: &mut self.graphs.docs,
             prefs_changed: false,
+            level: self.world.level.as_mut().map(|level| &mut level.doc),
         };
         let result = run(&mut self.editing.core, &author, &mut store, focus);
         if store.prefs_changed {
             self.settings_changed(ctx);
         }
         if let Ok(invoked) = &result {
-            for request in &invoked.requests {
-                if request.kind == "layout.reset" {
-                    let page = request.args["page"].as_str().unwrap_or("world").to_string();
-                    crate::dock::reset(self, &page);
-                }
-            }
+            self.host_requests(&invoked.requests);
         }
         result
+    }
+
+    /// Does what a command asked the studio to do after it ran, for the person's commands and
+    /// agents' alike.
+    pub(crate) fn host_requests(&mut self, requests: &[mer_editor_core::HostRequest]) {
+        for request in requests {
+            if request.kind == "layout.reset" {
+                let page = request.args["page"].as_str().unwrap_or("world").to_string();
+                crate::dock::reset(self, &page);
+            }
+            // Play reads the level from disk: save the open level's changes first. The
+            // build has only just begun, so the game finds them.
+            if request.kind == mer_editor_core::pie::commands::AUTOSAVE
+                && self
+                    .world
+                    .level
+                    .as_ref()
+                    .is_some_and(|level| level.doc.is_dirty())
+            {
+                crate::pages::world::save_level(self);
+            }
+        }
     }
 
     /// Runs an edit and says how it went in a toast.

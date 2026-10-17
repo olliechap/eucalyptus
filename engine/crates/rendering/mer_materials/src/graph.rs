@@ -327,6 +327,57 @@ impl NodeOp {
         }
     }
 
+    /// One sentence on what the node does, for editor palettes and agents (graph-tools).
+    pub fn summary(&self) -> &'static str {
+        match self {
+            NodeOp::Constant { .. } => "One to four fixed numbers, built into the shader.",
+            NodeOp::Color { .. } => "A fixed linear RGBA colour, built into the shader.",
+            NodeOp::Parameter { .. } => {
+                "A declared parameter by name; instances change it without a recompile."
+            }
+            NodeOp::TexCoord => "The mesh's first UV set.",
+            NodeOp::WorldPosition => "The surface point's position in the world.",
+            NodeOp::VertexNormal => "The interpolated world normal, facing the viewer.",
+            NodeOp::ViewDirection => "Unit vector from the surface to the camera.",
+            NodeOp::Time => "Seconds since the renderer started.",
+            NodeOp::TextureSample => "Reads a texture at a UV, by default the mesh's first UVs.",
+            NodeOp::Add => "a + b, per component.",
+            NodeOp::Subtract => "a - b, per component.",
+            NodeOp::Multiply => "a * b, per component.",
+            NodeOp::Divide => "a / b, per component.",
+            NodeOp::Min => "The smaller of a and b, per component.",
+            NodeOp::Max => "The larger of a and b, per component.",
+            NodeOp::Power => "a raised to the power b.",
+            NodeOp::Lerp => "Blends from a to b by t: mix(a, b, t).",
+            NodeOp::Clamp => "Keeps x between min and max.",
+            NodeOp::Saturate => "Keeps x between 0 and 1.",
+            NodeOp::OneMinus => "1 - x.",
+            NodeOp::Abs => "The absolute value of x.",
+            NodeOp::Floor => "x rounded down.",
+            NodeOp::Fract => "The fractional part of x.",
+            NodeOp::Sin => "The sine of x, in radians.",
+            NodeOp::Cos => "The cosine of x, in radians.",
+            NodeOp::Sqrt => "The square root of x.",
+            NodeOp::Dot => "The dot product of a and b.",
+            NodeOp::Normalize => "x scaled to length 1.",
+            NodeOp::Length => "The length of vector x.",
+            NodeOp::Step => "0 where x is below edge, else 1.",
+            NodeOp::SmoothStep => "A smooth 0 to 1 ramp of x between low and high.",
+            NodeOp::Swizzle { .. } => "Picks and reorders components by a mask such as xy or bgr.",
+            NodeOp::Combine => "Builds a vector from x, y and optionally z and w.",
+            NodeOp::TilingOffset => "uv * tiling + offset.",
+            NodeOp::NormalMapUnpack { .. } => {
+                "Turns a normal-map texel into a tangent-space normal."
+            }
+            NodeOp::Fresnel => "Edge brightening: pow(1 - saturate(dot(normal, view)), exponent).",
+            NodeOp::StaticSwitch { .. } => {
+                "Picks on or off at compile time from a declared static switch."
+            }
+            NodeOp::Custom { .. } => "Calls a WGSL function from a named include.",
+            NodeOp::Output => "The surface the material draws: colour, normal, roughness and more.",
+        }
+    }
+
     /// Palette category.
     pub fn category(&self) -> &'static str {
         match self {
@@ -680,6 +731,7 @@ mod tests {
         kinds.sort_unstable();
         kinds.dedup();
         assert_eq!(kinds.len(), catalogue.len());
+        assert!(catalogue.iter().all(|d| !d.template.summary().is_empty()));
         let output = catalogue
             .iter()
             .find(|d| d.kind == "material.output")

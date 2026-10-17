@@ -1,0 +1,32 @@
+(
+    format: 1,
+    id: "01a147ee-fe92-7061-874a-eebaf68c72aa",
+    type: "mer.scene",
+    importer: (
+        name: "gltf",
+        version: 3,
+        settings: {},
+    ),
+    tags: [
+        "model",
+        "third-party",
+    ],
+    description: Some("string of coloured bulbs, one 2 m span"),
+    budget: None,
+    references: [],
+    provenance: [
+        (
+            produced: "b3:fd57467b2d4c54728fd926c10c7af561f34b8c19fcc75bdd038da6400a2fc813",
+            origin: ThirdParty(
+                source_url: "https://kenney.nl/assets/holiday-kit",
+                vendor: Some("kenney.nl"),
+            ),
+            licence: "CC0-1.0",
+            attribution: Some("Kenney (www.kenney.nl)"),
+            consent: None,
+            approved_by: None,
+            approved_at_unix_ms: None,
+            at_unix_ms: 1792108800000,
+        ),
+    ],
+)

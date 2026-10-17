@@ -25,7 +25,7 @@ pub use anim::{compress_clip, AnimSettings, CompressedClip, ANIM_PROCESSOR_VERSI
 pub use codec::{f16_to_f32, f32_to_f16};
 pub use cook::{
     decode_audio, encode_audio, importer_for, texture_preview, texture_usage, Artifact, CookMode,
-    CookReport, CookTarget, Cooker, SourceCook, COOKED_DIR,
+    CookReport, CookTarget, Cooker, SourceCook, COOKED_DIR, LICENCE_REPORT_JSON, LICENCE_REPORT_MD,
 };
 pub use ddc::{CacheKey, DdcStats, DerivedDataCache, DDC_DIR};
 pub use fbx_import::{
@@ -395,10 +395,14 @@ pub enum AssetFormat {
     Foliage,
     /// `.mwi`: the world index the outliner reads (world-editor).
     WorldIndex,
+    /// `.mgraph`: a material or visual-script graph in RON (graph-tools).
+    Graph,
+    /// `.magraph`: an animation graph, blend trees and state machines, in RON (graph-tools).
+    AnimGraph,
 }
 
 impl AssetFormat {
-    pub const ALL: [AssetFormat; 15] = [
+    pub const ALL: [AssetFormat; 17] = [
         AssetFormat::Png,
         AssetFormat::Wav,
         AssetFormat::Gltf,
@@ -414,6 +418,8 @@ impl AssetFormat {
         AssetFormat::Compressed,
         AssetFormat::Foliage,
         AssetFormat::WorldIndex,
+        AssetFormat::Graph,
+        AssetFormat::AnimGraph,
     ];
 
     /// The format for a file's extension, ignoring case.
@@ -442,6 +448,8 @@ impl AssetFormat {
             AssetFormat::Compressed => "zst",
             AssetFormat::Foliage => "mfi",
             AssetFormat::WorldIndex => "mwi",
+            AssetFormat::Graph => "mgraph",
+            AssetFormat::AnimGraph => "magraph",
         }
     }
 
@@ -473,7 +481,12 @@ impl AssetFormat {
     pub fn is_ron(self) -> bool {
         matches!(
             self,
-            AssetFormat::Ron | AssetFormat::Quest | AssetFormat::Dialogue | AssetFormat::Sequence
+            AssetFormat::Ron
+                | AssetFormat::Quest
+                | AssetFormat::Dialogue
+                | AssetFormat::Sequence
+                | AssetFormat::Graph
+                | AssetFormat::AnimGraph
         )
     }
 
@@ -495,6 +508,8 @@ impl AssetFormat {
             AssetFormat::Compressed => "Compressed tile",
             AssetFormat::Foliage => "Foliage instances",
             AssetFormat::WorldIndex => "World index",
+            AssetFormat::Graph => "Graph",
+            AssetFormat::AnimGraph => "Animation graph",
         }
     }
 }

@@ -18,8 +18,8 @@ use mer_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use mer_renderer::{
     BufferRead, BufferWrite, BuildContext, GraphBufferDesc, GraphTexture, GraphTextureDesc,
     InsertionPoint, PassBuilder, PassContext, PassKind, PrepareContext, QualityTier, RenderError,
-    RenderFeature, RenderGraph, TextureRead, View, ViewId, ViewKind, GBUFFER_DEPTH, GBUFFER_MOTION,
-    OUTPUT, SCENE_HDR,
+    RenderFeature, RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind,
+    GBUFFER_DEPTH, GBUFFER_MOTION, OUTPUT, SCENE_HDR,
 };
 use mer_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -465,6 +465,14 @@ fn texture(ctx: &PassContext<'_>, t: Option<GraphTexture>) -> Option<BindingReso
 impl RenderFeature for PostFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    /// Reads the lit HDR and writes the output in place of the deferred path's tonemap.
+    fn uses(&self) -> Vec<ResourceUse> {
+        vec![
+            ResourceUse::new(InsertionPoint::Post, SCENE_HDR, UseKind::Read),
+            ResourceUse::new(InsertionPoint::Post, OUTPUT, UseKind::Write),
+        ]
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {

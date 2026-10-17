@@ -417,6 +417,51 @@ pub(crate) fn shape(
     Ok(shape)
 }
 
+/// A node's pins once its params, the host API and the graph's variables are applied, for
+/// editors.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeSignature {
+    pub inputs: Vec<(String, PinType)>,
+    pub outputs: Vec<(String, PinType)>,
+    /// An event node: it starts a run instead of being reached by one.
+    pub event: bool,
+    /// No exec pins: it runs when an output is read.
+    pub pure: bool,
+}
+
+/// The pins the type checker gives `node`, or the checker's message when the node is not
+/// valid (an unknown kind, a missing param, a host item `api` does not have).
+pub fn node_signature(
+    node: &GraphNode,
+    api: &ScriptApi,
+    vars: &[GraphVariable],
+) -> Result<NodeSignature, String> {
+    let shape = shape(node, api, vars).map_err(|e| e.message)?;
+    let list = |pins: &[Pin]| pins.iter().map(|p| (p.name.clone(), p.ty)).collect();
+    Ok(NodeSignature {
+        inputs: list(&shape.inputs),
+        outputs: list(&shape.outputs),
+        event: shape.class == NodeClass::Event,
+        pure: shape.class == NodeClass::Pure,
+    })
+}
+
+/// The params a core node kind reads, with the value a new node starts with. Kinds not
+/// listed read none.
+pub fn default_params(kind: &str) -> Vec<(&'static str, Literal)> {
+    let text = |t: &str| Literal::Text(t.to_string());
+    match kind {
+        "event.trigger_enter" | "event.trigger_exit" => vec![("trigger", text(""))],
+        "event.custom" | "event.emit" => vec![("name", text("event"))],
+        "flow.sequence" => vec![("outputs", Literal::Int(2))],
+        "flow.gate" => vec![("start_open", Literal::Bool(false))],
+        "flow.do_once" => vec![("start_closed", Literal::Bool(false))],
+        "var.get" | "var.set" => vec![("name", text(""))],
+        "host.get" | "host.set" | "host.call" => vec![("item", text(""))],
+        _ => Vec::new(),
+    }
+}
+
 fn host_shape(node: &GraphNode, api: &ScriptApi) -> Result<Shape, ShapeError> {
     let name = text_param(node, "item")?;
     let item = api

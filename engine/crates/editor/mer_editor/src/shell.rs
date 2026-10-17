@@ -210,13 +210,14 @@ fn heading_height(collapsed: bool, row: f32) -> f32 {
     }
 }
 
-/// The tallest row, from 34 down to 28 points, at which every page fits in `room`.
+/// The tallest row, from 34 down to 27 points, at which every page fits in `room`. 27 keeps
+/// all thirteen pages in a 1024x700 window.
 fn place_row(collapsed: bool, room: f32) -> f32 {
-    (28..=34)
+    (27..=34)
         .rev()
         .map(|row| row as f32)
         .find(|row| places_height(collapsed, *row) <= room)
-        .unwrap_or(28.0)
+        .unwrap_or(27.0)
 }
 
 /// The sidebar's pages in their groups, with counts and phase badges.
@@ -579,6 +580,7 @@ pub fn page_icon(page: Page) -> Icon {
         Page::World => Icon::World,
         Page::Story => Icon::Book,
         Page::Content => Icon::Content,
+        Page::Graphs => Icon::Branch,
         Page::Reports => Icon::Chart,
         Page::Builds => Icon::Build,
         Page::Live => Icon::Signal,
@@ -881,6 +883,57 @@ fn index(studio: &Studio) -> Vec<Found> {
             Command::Edit("selection.clear".into(), serde_json::json!({})),
         )
         .keywords("deselect select none"),
+        Found::new(
+            Group::Actions,
+            Icon::Play,
+            "Play".into(),
+            "Alt P",
+            Command::Edit("pie.start".into(), serde_json::json!({})),
+        )
+        .keywords("play in editor pie run start launch test playtest game"),
+        Found::new(
+            Group::Actions,
+            Icon::Engine,
+            "Simulate".into(),
+            "Play",
+            Command::Edit(
+                "pie.start".into(),
+                serde_json::json!({"mode": "simulate_only"}),
+            ),
+        )
+        .keywords("play simulate headless bot no window pie run"),
+        Found::new(
+            Group::Actions,
+            Icon::Stop,
+            "Stop Play".into(),
+            "Shift F5",
+            Command::Edit("pie.stop".into(), serde_json::json!({})),
+        )
+        .keywords("stop end quit close game pie"),
+        Found::new(
+            Group::Actions,
+            Icon::Pause,
+            "Pause Play".into(),
+            "Play",
+            Command::Edit("pie.pause".into(), serde_json::json!({})),
+        )
+        .keywords("pause freeze hold game pie"),
+        Found::new(
+            Group::Actions,
+            Icon::Play,
+            "Resume Play".into(),
+            "Play",
+            Command::Edit("pie.resume".into(), serde_json::json!({})),
+        )
+        .keywords("resume continue unpause game pie"),
+        Found::new(
+            Group::Actions,
+            Icon::ChevronRight,
+            "Step one tick".into(),
+            "F10",
+            Command::Edit("pie.step".into(), serde_json::json!({"ticks": 1})),
+        )
+        .keywords("step tick frame advance game pie"),
     ]);
     if project.games.len() > 1 {
         let current = studio.game();
@@ -976,6 +1029,7 @@ fn page_keywords(page: Page) -> &'static str {
         Page::World => "level map scene viewport",
         Page::Story => "narrative missions dialogue chapters",
         Page::Content => "assets files art audio images meshes",
+        Page::Graphs => "nodes material shader animation blend state machine script visual",
         Page::Reports => "soak gates validators nightly",
         Page::Builds => "package ship platforms",
         Page::Live => "liveops environments regions",

@@ -23,7 +23,7 @@
 ## Implementation status
 
 **Done.** The Phase 2 path above, in `mer_lighting`. `LightingFeature` replaces the renderer's
-basic lighting resolve; `LightingHandle` sets lights, sky, probes, settings and debug views.
+basic lighting resolve; `LightingHandle` sets lights, sky, probes, settings and debug views, and `sky_radiance` reads back the two hemispheres the resolve uses, which the environment's drawn sky can follow.
 Light components (`PointLight`, `SpotLight`, `DirectionalLight`, `SkyLight`, `LightCommon`) use
 lumens, lux and nits, and are read from the ECS with `mer_physics::WorldTransform`. GPU
 clustered assignment matches the CPU oracle `assign_lights`. The resolve uses GGX and Lambert

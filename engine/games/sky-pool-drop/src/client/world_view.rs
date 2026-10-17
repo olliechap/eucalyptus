@@ -1,17 +1,21 @@
 //! The greybox on the GPU: every scene piece as a box, the mast and jib as lattices, the
-//! ladders as rails and rungs, Troy and the crowd as figures, and the lights of each round.
+//! ladders as rails and rungs, Troy and the crowd as figures, and the light of each round: its
+//! sun and lamps, the sky and haze `mer_env_render` draws, and the exposure `mer_post` meters.
 
 use std::path::Path;
 
+use mer_env_render::{AnalyticSky, EnvironmentHandle, FogSettings, HeightFog, SkyBrightness};
 use mer_gameplay::camera::quat_mul;
-use mer_lighting::{LightDesc, LightingHandle, SkyLight};
+use mer_lighting::{LightDesc, LightingHandle};
 use mer_materials::material::EMISSIVE_FACTOR;
 use mer_materials::{ParameterValue, PbrMaterialData, SharedRuntime};
 use mer_math::{DVec3, Quat, Vec3, WorldPos};
 use mer_physics::WorldTransform;
-use mer_reflect::settings::SettingValue;
+use mer_post::exposure::exposure_from_ev100;
+use mer_post::{ExposureMode, ExposureSettings, PostHandle};
 use mer_renderer::{
-    GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData, Renderer, FLAG_HIDDEN,
+    GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData, Renderer, FLAG_CAST_SHADOW,
+    FLAG_HIDDEN,
 };
 
 use mer_char_render::{CharacterDesc, CharacterId, CharacterMeshId, Characters};
@@ -20,6 +24,7 @@ use super::anim::{Animator, Rig};
 use super::figure::{load_figure, srgb, FigurePart, Pose, Tint};
 use crate::clips::{loops, state_for, ClipMap, CrowdClipMap};
 use crate::crowd::Mood;
+use crate::lattice::{self, segment_gap, Bar, ChordPiece};
 use crate::round::{Phase, Round};
 use crate::scene::{Piece, Shape, Surface};
 use crate::session::Session;
@@ -82,6 +87,8 @@ enum Mat {
     Card,
     Lamp,
     Neon,
+    /// Office windows: dark glass by day, lit at night.
+    Window,
     Ground,
 }
 
@@ -93,7 +100,7 @@ fn look(m: Mat) -> ([f32; 4], f32, f32, f32) {
         Mat::Concrete => (srgb(0x9a9a96), 0.9, 0.0, 0.0),
         Mat::ConcreteDark => (srgb(0x858580), 0.95, 0.0, 0.0),
         Mat::Asphalt => (srgb(0x3b3d40), 0.95, 0.0, 0.0),
-        Mat::Ground => (srgb(0x4a4d4f), 1.0, 0.0, 0.0),
+        Mat::Ground => (srgb(0x706d64), 1.0, 0.0, 0.0),
         Mat::Deck => (srgb(0xd9d0bf), 0.7, 0.0, 0.0),
         Mat::Tile => (srgb(0xf2f4f5), 0.3, 0.0, 0.0),
         Mat::Water => (srgb(0x3fd0d4), 0.05, 0.0, 0.25),
@@ -112,6 +119,7 @@ fn look(m: Mat) -> ([f32; 4], f32, f32, f32) {
         Mat::Card => (srgb(0xffffff), 0.6, 0.0, 0.05),
         Mat::Lamp => (srgb(0xfff2cc), 0.5, 0.0, 0.6),
         Mat::Neon => (srgb(0xff3fa4), 0.5, 0.0, 1.0),
+        Mat::Window => (srgb(0x2c3440), 0.15, 0.0, 0.0),
     }
 }
 
@@ -147,12 +155,105 @@ pub struct RoundLight {
     pub sun_dir: Vec3,
     pub sun_lux: f32,
     pub sun_color: [f32; 3],
-    pub sky_upper: [f32; 3],
-    pub sky_lower: [f32; 3],
+    /// The drawn sky's average luminance over the upper hemisphere, cosine-weighted, in nits.
     pub sky_nits: f32,
-    /// `r.post.exposure`: scales nits to display.
-    pub exposure: f32,
+    /// How blue the drawn sky is: the share of the way from white to [`PALETTE_SKY`].
+    pub sky_blue: f32,
+    /// The sky that lights the scene: its average luminance in nits, which sets how bright the
+    /// shade is. It has a real clear sky's colour, [`LIGHT_SKY_BLUE`] of the way to the palette's.
+    pub ambient_nits: f32,
+    /// The average below the horizon: the ground's bounce light and the far ground, in nits.
+    pub ground_nits: f32,
+    /// Height-fog extinction per metre at street level, thinning with height.
+    pub haze: f32,
+    /// The round's key exposure in EV100. Auto exposure meters within `ev_below` stops under it
+    /// and `ev_above` over it; glows and particles are set against it.
+    pub ev100: f32,
+    pub ev_below: f32,
+    pub ev_above: f32,
+    /// The grade's white balance in kelvin: 6500 is neutral, lower is cooler.
+    pub white_balance_k: f32,
     pub night: bool,
+}
+
+impl RoundLight {
+    /// The exposure multiplier at the key EV: `1 / exposure()` nits read as white.
+    pub fn exposure(&self) -> f32 {
+        exposure_from_ev100(self.ev100, 0.0)
+    }
+
+    /// The sky `mer_env_render` draws, blue above the horizon and the ground's grey below, and
+    /// the plainer, dimmer sky it hands lighting as ambient.
+    pub fn sky(&self) -> AnalyticSky {
+        let scaled = |tint: [f32; 3], nits: f32| tint.map(|c| c * nits.max(0.0));
+        let lower = scaled(at_luminance(GROUND_TINT), self.ground_nits);
+        AnalyticSky {
+            brightness: SkyBrightness::Hemispheres {
+                upper: scaled(sky_tint(self.sky_blue), self.sky_nits),
+                lower,
+            },
+            ambient: Some(SkyBrightness::Hemispheres {
+                upper: scaled(sky_tint(LIGHT_SKY_BLUE), self.ambient_nits),
+                lower,
+            }),
+            ..AnalyticSky::default()
+        }
+    }
+
+    /// Haze from the street up, lit like the shade rather than like the drawn sky.
+    pub fn fog(&self) -> FogSettings {
+        FogSettings {
+            enabled: self.haze > 0.0,
+            height_fog: HeightFog {
+                density: self.haze,
+                height: 0.0,
+            },
+            inscatter: (self.ambient_nits / self.sky_nits.max(1e-6)).clamp(0.0, 1.0),
+            ..FogSettings::default()
+        }
+    }
+
+    /// Auto exposure held near the key EV, so the night stays dark and noon stays bright.
+    pub fn exposure_settings(&self) -> ExposureSettings {
+        ExposureSettings {
+            mode: ExposureMode::Auto {
+                min_ev100: self.ev100 - self.ev_below,
+                max_ev100: self.ev100 + self.ev_above,
+                speed_up: 3.0,
+                speed_down: 1.0,
+            },
+            ..ExposureSettings::default()
+        }
+    }
+}
+
+/// Rec. 709 luminance of a linear colour.
+fn luminance(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+/// `c` scaled to luminance 1.
+fn at_luminance(c: [f32; 3]) -> [f32; 3] {
+    let l = luminance(c).max(1e-6);
+    c.map(|v| v / l)
+}
+
+/// The exposed scene colour, at luminance 1, that AgX and the round grade show as the
+/// palette's sky blue #8EC5F0 (`07-look.md`) at 1.86 stops over middle grey. It is bluer than
+/// any real sky because AgX pulls bright colours toward white.
+pub const PALETTE_SKY: [f32; 3] = [0.2086, 0.9969, 3.3613];
+
+/// How blue the sky that lights the scene is, of the way to [`PALETTE_SKY`]: about a real
+/// clear sky's linear colour, so shade is cool without turning blue.
+pub const LIGHT_SKY_BLUE: f32 = 0.2;
+
+/// The far ground and the street's bounce: a warm grey.
+const GROUND_TINT: [f32; 3] = [1.04, 1.0, 0.93];
+
+/// A sky colour at luminance 1, `blue` of the way from white to [`PALETTE_SKY`].
+pub fn sky_tint(blue: f32) -> [f32; 3] {
+    let blue = blue.clamp(0.0, 1.0);
+    at_luminance([0, 1, 2].map(|i| 1.0 + (PALETTE_SKY[i] - 1.0) * blue))
 }
 
 /// Mid-morning, midday with haze, late gold afternoon, and night.
@@ -168,30 +269,46 @@ pub fn round_light(round: Option<Round>) -> RoundLight {
             sun_dir: sun(68.0, 160.0),
             sun_lux: 100_000.0,
             sun_color: [1.0, 0.98, 0.95],
-            sky_upper: [0.62, 0.74, 0.88],
-            sky_lower: [0.55, 0.55, 0.52],
-            sky_nits: 12_000.0,
-            exposure: 1.0 / 45_000.0,
+            sky_nits: 28_000.0,
+            sky_blue: 0.9,
+            ambient_nits: 8000.0,
+            ground_nits: 4000.0,
+            haze: 0.008,
+            ev100: 15.5,
+            ev_below: 1.0,
+            ev_above: 0.5,
+            white_balance_k: 6500.0,
             night: false,
         },
         Some(Round::TierThree) => RoundLight {
             sun_dir: sun(14.0, 285.0),
             sun_lux: 40_000.0,
             sun_color: [1.0, 0.72, 0.45],
-            sky_upper: [0.55, 0.62, 0.8],
-            sky_lower: [0.6, 0.5, 0.42],
-            sky_nits: 4500.0,
-            exposure: 1.0 / 16_000.0,
+            sky_nits: 9000.0,
+            sky_blue: 0.6,
+            ambient_nits: 3500.0,
+            ground_nits: 1500.0,
+            haze: 0.006,
+            ev100: 14.25,
+            ev_below: 1.0,
+            ev_above: 0.5,
+            white_balance_k: 6500.0,
             night: false,
         },
         Some(Round::NightRun) => RoundLight {
             sun_dir: sun(40.0, 200.0),
             sun_lux: 0.3,
             sun_color: [0.7, 0.8, 1.0],
-            sky_upper: [0.05, 0.08, 0.2],
-            sky_lower: [0.06, 0.04, 0.08],
-            sky_nits: 2.0,
-            exposure: 1.0 / 40.0,
+            sky_nits: 1.2,
+            sky_blue: 0.6,
+            ambient_nits: 1.2,
+            ground_nits: 0.3,
+            haze: 0.005,
+            // Never brighter than the key, so the dark stays dark; the lights can stop it down.
+            ev100: 5.85,
+            ev_below: 0.0,
+            ev_above: 3.0,
+            white_balance_k: 5000.0,
             night: true,
         },
         // Tier one and the menus: mid-morning, soft and clear.
@@ -199,13 +316,44 @@ pub fn round_light(round: Option<Round>) -> RoundLight {
             sun_dir: sun(38.0, 110.0),
             sun_lux: 80_000.0,
             sun_color: [1.0, 0.96, 0.9],
-            sky_upper: [0.48, 0.66, 0.92],
-            sky_lower: [0.5, 0.5, 0.48],
-            sky_nits: 10_000.0,
-            exposure: 1.0 / 38_000.0,
+            sky_nits: 20_000.0,
+            sky_blue: 0.9,
+            ambient_nits: 6500.0,
+            ground_nits: 3200.0,
+            haze: 0.004,
+            ev100: 15.25,
+            ev_below: 1.0,
+            ev_above: 0.5,
+            white_balance_k: 6500.0,
             night: false,
         },
     }
+}
+
+/// Contrast and saturation of the grade in every round: the analytic sky and AgX read flat
+/// and grey without a little of each.
+const GRADE_CONTRAST: f32 = 1.1;
+const GRADE_SATURATION: f32 = 1.2;
+
+/// The handles that set a round's look: lights, the sky and fog, and post.
+pub struct Look {
+    pub lighting: LightingHandle,
+    pub environment: EnvironmentHandle,
+    pub post: PostHandle,
+}
+
+/// One drawn bar of a lattice, for clearing it from in front of the camera.
+struct LatticeBar {
+    id: InstanceId,
+    bar: Bar,
+    hidden: bool,
+}
+
+/// One drawn piece of the jib's chords, cleared only from in front of a falling Troy.
+struct DrawnChord {
+    id: InstanceId,
+    piece: ChordPiece,
+    hidden: bool,
 }
 
 struct Figure {
@@ -242,15 +390,16 @@ pub struct WorldView {
     crowd: Vec<(Figure, InstanceId)>,
     characters: Option<Characters>,
     rigs: Vec<Rig>,
+    lattice: Vec<LatticeBar>,
+    chords: Vec<DrawnChord>,
+    /// How faded Troy is now, 0 solid to 1 gone.
+    troy_fade: f32,
     troy_clips: ClipMap,
     crowd_clips: CrowdClipMap,
-    sky: Vec<InstanceId>,
-    sky_mat: MaterialId,
     pub light: RoundLight,
     shown_round: Option<Option<Round>>,
     runtime: SharedRuntime,
     names: usize,
-    sky_index: usize,
 }
 
 /// A view error: a renderer or material failure, as text.
@@ -289,15 +438,15 @@ impl WorldView {
             crowd: Vec::new(),
             characters,
             rigs: Vec::new(),
+            lattice: Vec::new(),
+            chords: Vec::new(),
+            troy_fade: 0.0,
             troy_clips: ClipMap::shipped()?,
             crowd_clips: CrowdClipMap::shipped()?,
-            sky: Vec::new(),
-            sky_mat: MaterialId::DEFAULT,
             light: round_light(None),
             shown_round: None,
             runtime,
             names: 0,
-            sky_index: 0,
         };
         let light = view.light;
         for m in [
@@ -321,6 +470,7 @@ impl WorldView {
             Mat::Card,
             Mat::Lamp,
             Mat::Neon,
+            Mat::Window,
         ]
         .into_iter()
         .chain((0..6).map(Mat::Crowd))
@@ -329,9 +479,9 @@ impl WorldView {
             view.materials.push((m, id));
         }
         view.build_scene(r, s).map_err(err)?;
+        view.neon_dirt(r, s).map_err(err)?;
         view.build_troy(r, content)?;
         view.build_crowd(r, s, content)?;
-        view.build_sky(r)?;
         Ok(view)
     }
 
@@ -347,6 +497,31 @@ impl WorldView {
         let instance = data.to_instance().map_err(err)?;
         let mut rt = self.runtime.lock().map_err(err)?;
         rt.add_instance(r.scene_mut(), instance).map_err(err)
+    }
+
+    /// Fades Troy out as the camera comes within `near` metres of his body, gone at `gone`,
+    /// should a wall ever push it that close.
+    pub fn fade_troy(&mut self, camera: WorldPos, feet: Option<WorldPos>, near: f32, gone: f32) {
+        let v = |p: WorldPos| Vec3::new(p.0.x as f32, p.0.y as f32, p.0.z as f32);
+        let fade = feet.map_or(0.0, |feet| {
+            let feet = v(feet);
+            let d = segment_gap(
+                v(camera),
+                v(camera),
+                feet + Vec3::UP * 0.3,
+                feet + Vec3::UP * 1.7,
+            );
+            ((near - d) / (near - gone).max(1e-3)).clamp(0.0, 1.0)
+        });
+        if fade == self.troy_fade {
+            return;
+        }
+        self.troy_fade = fade;
+        if let (Some(characters), Some(figure)) = (&self.characters, &self.troy.skinned) {
+            for id in &figure.chars {
+                let _ = characters.set_fade(*id, fade);
+            }
+        }
     }
 
     /// Waits for every material pipeline, for captures.
@@ -398,8 +573,14 @@ impl WorldView {
                     self.ladder(r, piece)?;
                     continue;
                 }
-                Surface::Mast if piece.name == "mast" => {
-                    self.mast(r, piece)?;
+                _ if piece.has_tag("lattice") => {
+                    self.spawn_lattice(r, lattice::box_lattice(piece))?;
+                    continue;
+                }
+                _ if piece.has_tag("jib") && matches!(piece.shape, Shape::Beam { .. }) => {
+                    if piece.name == "jib.top_chord" {
+                        self.spawn_lattice(r, lattice::jib_truss(piece))?;
+                    }
                     continue;
                 }
                 Surface::Water => {
@@ -438,93 +619,130 @@ impl WorldView {
             if piece.mover.is_some() {
                 self.movers.push((i, id, size));
             }
-            if piece.name == "jib.top_chord" {
-                self.jib_lattice(r, piece)?;
-            }
+        }
+        // The jib's chords, in pieces so the one in front of a falling Troy can be cleared.
+        for piece in lattice::chord_pieces(&s.scene) {
+            let placed = beam_placed(piece.from, piece.to, piece.width, piece.depth);
+            let id = self.spawn(r, placed, Mat::Crane)?;
+            self.chords.push(DrawnChord {
+                id,
+                piece,
+                hidden: false,
+            });
         }
         Ok(())
     }
 
-    /// The mast as four corner posts with rings and diagonals on each face.
-    fn mast(&mut self, r: &mut Renderer, piece: &Piece) -> Result<(), mer_renderer::RenderError> {
-        let Shape::Box { min, max } = piece.shape else {
+    /// Neon Dirt, a few blocks south at the `neon_dirt` marker: dark towers with lit windows
+    /// and the pink sign facing the crane. Scenery, drawn only.
+    fn neon_dirt(
+        &mut self,
+        r: &mut Renderer,
+        s: &Session,
+    ) -> Result<(), mer_renderer::RenderError> {
+        let Ok(marker) = s.scene.marker("neon_dirt") else {
             return Ok(());
         };
-        let (min, max) = (v3(min), v3(max));
-        let post = 0.16;
-        let inset = post * 0.5;
-        let corners = [
-            Vec3::new(min.x + inset, 0.0, min.z + inset),
-            Vec3::new(max.x - inset, 0.0, min.z + inset),
-            Vec3::new(max.x - inset, 0.0, max.z - inset),
-            Vec3::new(min.x + inset, 0.0, max.z - inset),
-        ];
-        let h = max.y - min.y;
-        for c in corners {
+        let m = v3(marker.pos);
+        for (k, t) in NEON_DIRT_TOWERS.iter().enumerate() {
+            let (x0, x1, z0, z1, h) = (m.x + t[0], m.x + t[1], m.z + t[2], m.z + t[3], t[4]);
+            let cx = (x0 + x1) * 0.5;
             self.spawn(
                 r,
                 Placed {
-                    centre: Vec3::new(c.x, min.y + h * 0.5, c.z),
+                    centre: Vec3::new(cx, h * 0.5, (z0 + z1) * 0.5),
                     rotation: Quat::IDENTITY,
-                    size: Vec3::new(post, h, post),
+                    size: Vec3::new(x1 - x0, h, z1 - z0),
                 },
-                Mat::Crane,
+                Mat::ConcreteDark,
             )?;
-        }
-        let step = 2.2;
-        let mut y = min.y;
-        let mut flip = false;
-        while y + step <= max.y + 0.01 {
-            for k in 0..4 {
-                let (a, b) = (corners[k], corners[(k + 1) % 4]);
-                let lift = |p: Vec3, dy: f32| Vec3::new(p.x, y + dy, p.z);
-                self.spawn(r, bar(lift(a, step), lift(b, step), 0.08), Mat::Crane)?;
-                let (from, to) = if flip { (a, b) } else { (b, a) };
-                self.spawn(r, bar(lift(from, 0.0), lift(to, step), 0.06), Mat::Crane)?;
+            // A band of windows a floor on the face toward the crane, a few floors dark.
+            let mut y = 4.0;
+            let mut floor = 0;
+            while y + 2.0 < h {
+                if (floor * 7 + k * 3) % 5 != 0 {
+                    self.spawn(
+                        r,
+                        Placed {
+                            centre: Vec3::new(cx, y, z0 - 0.05),
+                            rotation: Quat::IDENTITY,
+                            size: Vec3::new(x1 - x0 - 2.0, 1.4, 0.1),
+                        },
+                        Mat::Window,
+                    )?;
+                }
+                y += 3.2;
+                floor += 1;
             }
-            flip = !flip;
-            y += step;
+        }
+        // The sign, on the first tower's face at the marker's height.
+        let face = m.z + NEON_DIRT_TOWERS[0][2];
+        self.spawn(
+            r,
+            Placed {
+                centre: Vec3::new(m.x, m.y, face - 0.35),
+                rotation: Quat::IDENTITY,
+                size: Vec3::new(16.0, 4.0, 0.4),
+            },
+            Mat::Neon,
+        )?;
+        Ok(())
+    }
+
+    /// Draws `bars` as lattice the camera can clear from in front of it.
+    fn spawn_lattice(
+        &mut self,
+        r: &mut Renderer,
+        bars: Vec<Bar>,
+    ) -> Result<(), mer_renderer::RenderError> {
+        for bar in bars {
+            let placed = if bar.upright() {
+                Placed {
+                    centre: (bar.a + bar.b) * 0.5,
+                    rotation: Quat::IDENTITY,
+                    size: Vec3::new(bar.thick, (bar.b.y - bar.a.y).abs(), bar.thick),
+                }
+            } else {
+                self::bar(bar.a, bar.b, bar.thick)
+            };
+            let id = self.spawn(r, placed, Mat::Crane)?;
+            self.lattice.push(LatticeBar {
+                id,
+                bar,
+                hidden: false,
+            });
         }
         Ok(())
     }
 
-    /// Diagonals from the jib's top chord to its two bottom chords, and cross bars.
-    fn jib_lattice(
+    /// Hides the lattice bars within arm's reach of the camera and those across its sight of
+    /// Troy at `target` (his feet), and while he is `falling` the jib's chord pieces across
+    /// that sight; see [`lattice::cleared`] and [`lattice::chord_cleared`].
+    pub fn clear_lattice(
         &mut self,
         r: &mut Renderer,
-        piece: &Piece,
-    ) -> Result<(), mer_renderer::RenderError> {
-        let Some(top) = piece.beam_top() else {
-            return Ok(());
-        };
-        let (from, to) = (top.from.0, top.to.0);
-        let y_top = from.y as f32 - 0.4;
-        let y_bottom = 169.2 + 0.15;
-        let mut x = from.x as f32 + 1.0;
-        let end = (to.x as f32 - 2.0).min(60.0);
-        let mut flip = false;
-        while x + 2.0 <= end {
-            for z in [-1.0f32, 1.0] {
-                let (a, b) = if flip {
-                    (Vec3::new(x, y_top, 0.0), Vec3::new(x + 2.0, y_bottom, z))
-                } else {
-                    (Vec3::new(x, y_bottom, z), Vec3::new(x + 2.0, y_top, 0.0))
-                };
-                self.spawn(r, bar(a, b, 0.07), Mat::Crane)?;
+        camera: WorldPos,
+        target: Option<WorldPos>,
+        falling: bool,
+    ) {
+        let v = |p: WorldPos| Vec3::new(p.0.x as f32, p.0.y as f32, p.0.z as f32);
+        let eye = v(camera);
+        let sights = target.map(|feet| lattice::sight_ends(eye, v(feet)));
+        let mut show = |id: InstanceId, hidden: &mut bool, hide: bool| {
+            if hide != *hidden {
+                *hidden = hide;
+                let flags = if hide { FLAG_HIDDEN } else { FLAG_CAST_SHADOW };
+                let _ = r.scene_mut().set_flags(id, flags);
             }
-            self.spawn(
-                r,
-                bar(
-                    Vec3::new(x, y_bottom, -1.0),
-                    Vec3::new(x, y_bottom, 1.0),
-                    0.07,
-                ),
-                Mat::Crane,
-            )?;
-            flip = !flip;
-            x += 2.0;
+        };
+        for bar in &mut self.lattice {
+            let hide = lattice::cleared(&bar.bar, eye, sights.as_ref());
+            show(bar.id, &mut bar.hidden, hide);
         }
-        Ok(())
+        for chord in &mut self.chords {
+            let hide = lattice::chord_cleared(&chord.piece, eye, sights.as_ref(), falling);
+            show(chord.id, &mut chord.hidden, hide);
+        }
     }
 
     /// A ladder volume as two rails and rungs every 0.3 m on its face.
@@ -762,27 +980,8 @@ impl WorldView {
         Ok(())
     }
 
-    /// A far emissive dome, so the sky reads at every height and in every direction.
-    fn build_sky(&mut self, r: &mut Renderer) -> Result<(), ViewError> {
-        self.sky_mat = self.add_pbr(r, "sky".into(), sky_material(&self.light))?;
-        self.sky_index = self.names;
-        let device = r.device().clone();
-        let mesh = r
-            .scene_mut()
-            .meshes_mut()
-            .upload(&device, &sky_dome(1800.0, 32, 12))
-            .map_err(err)?;
-        let dome = r.scene_mut().meshes_mut().single(mesh).map_err(err)?;
-        let mut desc = InstanceDesc::new(dome, at(Vec3::new(16.0, 0.0, 0.0)));
-        desc.material = self.sky_mat;
-        desc.flags = 0;
-        self.sky.push(r.scene_mut().spawn(desc).map_err(err)?);
-        Ok(())
-    }
-
-    /// Sets the sun, sky, exposure and night lights for `round`, once per change.
-    pub fn set_round(&mut self, r: &mut Renderer, lighting: &LightingHandle, s: &Session) {
-        let round = s.round;
+    /// Sets the sun, sky, fog, exposure and night lights for `round`, once per change.
+    pub fn set_round(&mut self, look: &Look, round: Option<Round>, s: &Session) {
         if self.shown_round == Some(round) {
             return;
         }
@@ -801,24 +1000,24 @@ impl WorldView {
                 data.name = mat_name(m);
                 set(k + 1, data);
             }
-            let mut sky = sky_material(&light);
-            sky.name = "sky".into();
-            set(self.sky_index, sky);
         }
+        let lighting = &look.lighting;
         lighting.clear_lights();
         lighting.set_light(
             1,
             LightDesc::directional(light.sun_dir, light.sun_lux).with_color(light.sun_color),
         );
-        lighting.set_sky(SkyLight {
-            intensity_scale: light.sky_nits,
-            upper_hemisphere_color: light.sky_upper,
-            lower_hemisphere_color: light.sky_lower,
+        // The environment draws the sky and haze and hands lighting the sky's ambient.
+        look.environment.set_sky(light.sky());
+        look.environment.set_fog(light.fog());
+        look.post.update(|stack| {
+            stack.exposure = light.exposure_settings();
+            stack.grade.white_balance_k = light.white_balance_k;
+            stack.grade.contrast = GRADE_CONTRAST;
+            stack.grade.saturation = GRADE_SATURATION;
         });
-        let exposure = light.exposure as f64;
-        r.apply_settings(&|key| {
-            (key == "r.post.exposure").then_some(SettingValue::Float(exposure))
-        });
+        // A new round is a cut: exposure starts at its target and TAA drops its history.
+        look.post.reset_history();
         if light.night {
             let pool = s
                 .scene
@@ -890,11 +1089,13 @@ impl WorldView {
                 LightDesc::point(at(Vec3::new(2.6, 136.5, 3.0)), 3000.0, 12.0)
                     .with_color([1.0, 0.9, 0.7]),
             );
-            // Neon Dirt's glow a few blocks south.
+            // Neon Dirt's sign lights its tower and the street under it.
             if let Ok(neon) = s.scene.marker("neon_dirt") {
+                let face = v3(neon.pos) + Vec3::new(0.0, -2.0, NEON_DIRT_TOWERS[0][2] - 6.0);
                 lighting.set_light(
                     50,
-                    LightDesc::point(at(v3(neon.pos)), 4.0e6, 380.0).with_color([1.0, 0.25, 0.64]),
+                    LightDesc::point(at(face), NEON_DIRT_LUMENS, NEON_DIRT_RANGE_M)
+                        .with_color([1.0, 0.25, 0.64]),
                 );
             }
         }
@@ -1079,10 +1280,25 @@ fn mat_name(m: Mat) -> String {
         .replace(['(', ')'], "")
 }
 
+/// Neon Dirt's towers about its marker: x from, x to, z from, z to (the face toward the crane
+/// first) and height, metres.
+const NEON_DIRT_TOWERS: [[f32; 5]; 3] = [
+    [-10.0, 10.0, 4.0, 24.0, 44.0],
+    [14.0, 30.0, 10.0, 28.0, 34.0],
+    [-34.0, -16.0, 12.0, 30.0, 62.0],
+];
+/// The light the sign throws: enough to light its tower's face and the street below, no
+/// further.
+const NEON_DIRT_LUMENS: f32 = 60_000.0;
+const NEON_DIRT_RANGE_M: f32 = 60.0;
+
+/// A lit window's radiance at night, as a share of the round's white.
+const WINDOW_GLOW: f32 = 0.5;
+
 fn material(m: Mat, light: &RoundLight) -> PbrMaterialData {
     let (color, roughness, metallic, glow) = look(m);
     // Emission is a share of what reads as white at this round's exposure.
-    let white = 1.0 / light.exposure.max(1e-9);
+    let white = 1.0 / light.exposure().max(1e-9);
     let glow = if light.night && matches!(m, Mat::Lamp | Mat::Water | Mat::Neon) {
         glow * 1.6
     } else {
@@ -1093,6 +1309,10 @@ fn material(m: Mat, light: &RoundLight) -> PbrMaterialData {
         color[1] * glow * white,
         color[2] * glow * white,
     ];
+    // Office windows are lit at night, warm.
+    if light.night && m == Mat::Window {
+        emissive = [1.0f32, 0.82, 0.55].map(|c| c * WINDOW_GLOW * white);
+    }
     // At night the city below glows a dim sodium orange, so the ground is not a black void.
     if light.night && matches!(m, Mat::Ground | Mat::Asphalt) {
         let city = [1.0, 0.55, 0.22];
@@ -1108,50 +1328,16 @@ fn material(m: Mat, light: &RoundLight) -> PbrMaterialData {
     }
 }
 
-fn sky_material(light: &RoundLight) -> PbrMaterialData {
-    let white = 1.0 / light.exposure.max(1e-9);
-    let c = light.sky_upper;
-    let k = if light.night { 0.35 } else { 0.85 };
-    PbrMaterialData {
-        base_color: [0.0, 0.0, 0.0, 1.0],
-        emissive: [c[0] * k * white, c[1] * k * white, c[2] * k * white],
-        roughness: 1.0,
-        metallic: 0.0,
-        double_sided: true,
-        ..PbrMaterialData::default()
+/// A beam whose top centre line runs from `from` to `to`, as a box.
+fn beam_placed(from: Vec3, to: Vec3, width: f32, depth: f32) -> Placed {
+    let d = to - from;
+    let rotation = rotation_to(d);
+    let down = rotation.rotate(Vec3::UP) * (-0.5 * depth);
+    Placed {
+        centre: from + d * 0.5 + down,
+        rotation,
+        size: Vec3::new(d.length(), depth, width),
     }
-}
-
-/// A dome seen from inside: `segments` round, `rings` from a little below the horizon to the
-/// top, with its normals pointing in.
-fn sky_dome(radius: f32, segments: u32, rings: u32) -> MeshData {
-    let mut positions = Vec::new();
-    let mut normals = Vec::new();
-    let mut uvs = Vec::new();
-    let low = -0.25f32;
-    for ring in 0..=rings {
-        let e = low + (std::f32::consts::FRAC_PI_2 - low) * ring as f32 / rings as f32;
-        for seg in 0..=segments {
-            let a = std::f32::consts::TAU * seg as f32 / segments as f32;
-            let d = [e.cos() * a.cos(), e.sin(), e.cos() * a.sin()];
-            positions.push([d[0] * radius, d[1] * radius, d[2] * radius]);
-            normals.push([-d[0], -d[1], -d[2]]);
-            uvs.push([seg as f32 / segments as f32, ring as f32 / rings as f32]);
-        }
-    }
-    let row = segments + 1;
-    let mut indices = Vec::new();
-    for ring in 0..rings {
-        for seg in 0..segments {
-            let (a, b) = (ring * row + seg, (ring + 1) * row + seg);
-            // Wound to face the centre.
-            indices.extend_from_slice(&[a, a + 1, b, b, a + 1, b + 1]);
-        }
-    }
-    let mut mesh = MeshData::new(positions, indices);
-    mesh.normals = normals;
-    mesh.uvs = uvs;
-    mesh
 }
 
 /// A piece's box for drawing: centre, rotation and full size.
@@ -1180,15 +1366,151 @@ fn piece_box(piece: &Piece) -> (Vec3, Quat, Vec3) {
             width,
             depth,
         } => {
-            let (from, to) = (v3(*from), v3(*to));
-            let d = to - from;
-            let rot = rotation_to(d);
-            let down = rot.rotate(Vec3::UP) * (-0.5 * depth);
-            (
-                from + d * 0.5 + down,
-                rot,
-                Vec3::new(d.length(), *depth, *width),
+            let p = beam_placed(v3(*from), v3(*to), *width, *depth);
+            (p.centre, p.rotation, p.size)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Neon Dirt is a lit skyline 400 m south. Its light reaches its own towers and street and
+    /// stops well short of the crane: a wide one lit a patch of bare ground that read as a
+    /// magenta streak at the edge of night frames.
+    #[test]
+    fn neon_dirt_lights_its_own_block_and_its_windows_glow_at_night() {
+        let scene = crate::scene::SceneFile::from_ron(crate::scene::SKELETON_ROW).unwrap();
+        let m = v3(scene.marker("neon_dirt").unwrap().pos);
+        let light = m + Vec3::new(0.0, -2.0, NEON_DIRT_TOWERS[0][2] - 6.0);
+        let crane = Vec3::new(0.0, 0.0, 0.0);
+        assert!((light - crane).length() - NEON_DIRT_RANGE_M > 300.0);
+        // The sign's own tower face and the street under it are in reach.
+        assert!(light.y < NEON_DIRT_RANGE_M);
+        assert!(NEON_DIRT_TOWERS[0][2] - (light.z - m.z) < NEON_DIRT_RANGE_M);
+        // Towers stand behind the sign's face, away from the crane.
+        assert!(NEON_DIRT_TOWERS
+            .iter()
+            .all(|t| t[2] >= NEON_DIRT_TOWERS[0][2]));
+        let (day, night) = (round_light(None), round_light(Some(Round::NightRun)));
+        let lit = |m: Mat, l: &RoundLight| material(m, l).emissive.iter().sum::<f32>() > 0.0;
+        assert!(!lit(Mat::Window, &day) && lit(Mat::Window, &night));
+        assert!(lit(Mat::Neon, &day) && lit(Mat::Neon, &night));
+    }
+
+    #[test]
+    fn auto_exposure_stays_near_each_rounds_key() {
+        for round in [None].into_iter().chain(Round::ALL.map(Some)) {
+            let light = round_light(round);
+            let ExposureMode::Auto {
+                min_ev100,
+                max_ev100,
+                ..
+            } = light.exposure_settings().mode
+            else {
+                panic!("{round:?} is not on auto exposure");
+            };
+            assert!(min_ev100 <= light.ev100 && light.ev100 <= max_ev100);
+            assert!(
+                max_ev100 - min_ev100 <= 3.0 + 1e-4,
+                "{round:?} drifts too far"
+            );
+        }
+        let night = round_light(Some(Round::NightRun));
+        let ExposureMode::Auto { min_ev100, .. } = night.exposure_settings().mode else {
+            unreachable!()
+        };
+        // The night is never metered brighter than its key, so it stays dark.
+        assert_eq!(min_ev100, night.ev100);
+        assert!(night.white_balance_k < 6500.0);
+        // Glows are set against the key: white at noon is tens of thousands of nits.
+        let noon = round_light(Some(Round::TierTwo));
+        assert!(1.0 / noon.exposure() > 30_000.0);
+        assert!(1.0 / night.exposure() < 100.0);
+        assert!(noon.fog().height_fog.density > round_light(None).fog().height_fog.density);
+    }
+
+    /// What the client shows for `nits` of scene light at `ev100` through the round's grade,
+    /// as sRGB bytes.
+    fn shown(light: &RoundLight, ev100: f32, nits: [f32; 3]) -> [u8; 3] {
+        use mer_post::color::{grade_color, srgb_encode, ColorGrade};
+        let grade = ColorGrade {
+            white_balance_k: light.white_balance_k,
+            contrast: GRADE_CONTRAST,
+            saturation: GRADE_SATURATION,
+            ..ColorGrade::default()
+        };
+        let k = exposure_from_ev100(ev100, 0.0);
+        grade_color(&grade, nits.map(|v| v * k)).map(|v| (srgb_encode(v) * 255.0 + 0.5) as u8)
+    }
+
+    fn sun_of(light: &RoundLight) -> mer_env_render::Sun {
+        mer_env_render::Sun {
+            to_sun: light.sun_dir * -1.0,
+            color: light.sun_color,
+            illuminance_lux: light.sun_lux,
+            ..mer_env_render::Sun::default()
+        }
+    }
+
+    #[test]
+    fn the_midday_sky_reads_as_the_palettes_blue_and_lights_the_scene_plainer() {
+        use mer_env_render::{composite, sky_ambient};
+        let noon = round_light(Some(Round::TierTwo));
+        let sun = sun_of(&noon);
+        let away = Vec3::new(-sun.to_sun.x, 0.0, -sun.to_sun.z).normalize_or_zero();
+        // A view full of sky meters to the top of the round's range.
+        let ev = noon.ev100 + noon.ev_above;
+        for elevation in [8.0f32, 20.0, 40.0] {
+            let e = elevation.to_radians();
+            let dir = away * e.cos() + Vec3::UP * e.sin();
+            let sky = composite(&noon.sky(), &sun, &noon.fog(), 157.0, dir, None);
+            let got = shown(&noon, ev, sky);
+            for (c, want) in [0x8E, 0xC5, 0xF0].into_iter().enumerate() {
+                assert!(
+                    got[c].abs_diff(want) <= 24,
+                    "{elevation} degrees up shows {got:02X?}"
+                );
+            }
+        }
+        // The sky that lights the scene is dimmer and plainer than the drawn one, so shade is
+        // cool, not blue.
+        for round in Round::ALL {
+            let light = round_light(Some(round));
+            let sky = light.sky();
+            let drawn = sky_ambient(
+                &AnalyticSky {
+                    ambient: None,
+                    ..sky
+                },
+                &sun_of(&light),
             )
+            .0;
+            let lights = sky_ambient(&sky, &sun_of(&light)).0;
+            assert!(luminance(lights) <= luminance(drawn) * 1.001, "{round:?}");
+            assert!(lights[2] / lights[0] < drawn[2] / drawn[0], "{round:?}");
+            assert!(lights[2] / lights[0] < 2.0, "{round:?}'s shade turns blue");
+        }
+    }
+
+    #[test]
+    fn the_haze_is_light_over_the_drop_and_shows_in_the_distance() {
+        use mer_env_render::fog_amount_ray;
+        for round in Round::ALL {
+            let light = round_light(Some(round));
+            let fog = light.fog();
+            // From the top of the tier, 160 m up, down to the street at the jump camera's 55
+            // degrees: the street, the pool and the slab keep almost all of their light.
+            let down = (-55.0f32).to_radians().sin();
+            let street = fog_amount_ray(fog.height_fog, 160.0, down, 160.0 / -down);
+            assert!(street < 0.06, "{round:?} veils the street by {street}");
+            // The sky at the horizon still sits behind a light haze.
+            let far = fog_amount_ray(fog.height_fog, 160.0, 0.0, fog.sky_distance_m);
+            assert!(
+                far > 0.02 && far < 0.2,
+                "{round:?} has {far} haze at the horizon"
+            );
         }
     }
 }

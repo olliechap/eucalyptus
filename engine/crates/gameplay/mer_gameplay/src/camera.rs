@@ -2,11 +2,12 @@
 //!
 //! The camera lives in this crate until the camera module has its own crate. The rig follows
 //! a pawn: 3.2 m back, 0.55 m off the shoulder and no rotational lag by default. A sphere sweep
-//! pulls it in front of walls.
+//! pulls it in front of walls; geometry on layers left out of `collision_layers`, such as an open
+//! lattice, does not pull it in.
 
 use mer_ecs::{Component, Entity};
 use mer_math::{Quat, Vec3, WorldPos};
-use mer_physics::{serde_math, QueryFilter, SceneQuery, ShapeRef};
+use mer_physics::{serde_math, LayerMask, QueryFilter, SceneQuery, ShapeRef};
 use serde::{Deserialize, Serialize};
 
 use crate::GameplayError;
@@ -36,6 +37,9 @@ pub struct CameraParams {
     pub crouch_drop: f32,
     /// Radius of the sweep that keeps the camera out of walls.
     pub collision_radius: f32,
+    /// Collision layers that sweep hits. Leave out geometry the camera may pass through, such
+    /// as an open lattice whose collider is its solid outline.
+    pub collision_layers: LayerMask,
     pub min_pitch_deg: f32,
     pub max_pitch_deg: f32,
 }
@@ -51,6 +55,7 @@ impl Default for CameraParams {
             eye_height: 1.65,
             crouch_drop: 0.7,
             collision_radius: 0.2,
+            collision_layers: LayerMask::ALL,
             min_pitch_deg: -70.0,
             max_pitch_deg: 70.0,
         }
@@ -195,6 +200,10 @@ impl CameraRig {
             CameraMode::ThirdPerson => {
                 let pivot = feet.offset(Vec3::UP * (p.pivot_height - drop) + offset);
                 let ball = ShapeRef::sphere(p.collision_radius);
+                let filter = &QueryFilter {
+                    layers: LayerMask(filter.layers.0 & p.collision_layers.0),
+                    ..*filter
+                };
                 let reach = |from: WorldPos, dir: Vec3, dist: f32| {
                     query
                         .sweep(&ball, from, Quat::IDENTITY, dir, dist, filter)

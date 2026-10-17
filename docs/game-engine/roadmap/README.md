@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-16 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -26,6 +26,8 @@ This doc is the overview. Each phase has its own plan:
 | P5 | *Aus Vegas*: the single-player open city | [phase-5-aus-vegas.md](phase-5-aus-vegas.md) |
 | P6 | *Open City Sessions*: the same city, shared, for races and Count Night | [phase-6-open-sessions.md](phase-6-open-sessions.md) |
 | P7 | *Aus Vegas Online*: that city, persistent | [phase-7-aus-vegas-online.md](phase-7-aus-vegas-online.md) |
+
+Where they stand: *Two-Up*, the P1 game, is not written. *Sky Pool Drop*, the P2 game, is playable in `engine/games/sky-pool-drop/` but has not shipped. [Its plan](phase-2-sky-pool.md#engine-call-surface) says which of its module rows are met. P3 to P7 have no game yet.
 
 Names of slices are the wiki's names. The engine architecture, module list and budgets are in the
 [main project doc](../README.md). Aus Vegas itself is the wiki under `internal/av-source/AV/`.

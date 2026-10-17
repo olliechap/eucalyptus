@@ -44,6 +44,22 @@ Linux packages.
 
 Only a person can mark a task done.
 
+## Let an agent work in the studio
+
+An agent can also work in the studio you have open, while you watch. Open a level in World, then
+turn on **Let agents drive this studio** on the Agents page. Agents connected to the project get
+the studio's editor tools: they read the open level and place, move and light things. Each change
+is the agent's and is staged: you see it in the level, a toast tells you, and Edit history lists
+it as one group per agent run, which you accept or reject. Your own `Ctrl Z` never takes back an
+agent's change. The Agents page shows whether the studio is serving, the agents connected and
+their recent calls; **Stop serving** ends it at once. The studio opens no network port for this:
+the agent's MCP server and the studio pass calls through files in `.eucalyptus/studio/`
+([agents.md](agents.md#drive-a-running-studio)).
+
+**Content agents** on the same page file a task for a placement, dressing or lighting
+suggestion, with your words, the open level and your selection. **File and run** starts a harness
+on it. The agent leaves its suggestion staged and moves the task to review.
+
 ## Review
 
 Open a task in review from Home, the board or the Review page. Its detail shows:
@@ -96,11 +112,12 @@ honest people from approving what is not theirs, and the history shows who did w
 | Tasks `Ctrl 2` | Work the board: filter by kind, game, milestone, area or chapter; review, approve, send back, add notes, cancel, reopen. |
 | Review `Ctrl 3` | Review everything waiting, grouped and riskiest first, and approve low-risk work in batches. |
 | Changes `Ctrl 4` | Review what changed, stage, lock, commit, sync and push, and read the history. |
-| Agents `Ctrl 5` | Set up and launch a harness, see every agent working and every tool call, and try any tool yourself. |
+| Agents `Ctrl 5` | Set up and launch a harness, see every agent working and every tool call, let agents drive this studio, file content agents' tasks, and try any tool yourself. |
 | Engine `Ctrl 6` | See what each engine module has built, how mature it is, what is next, and file a task for it. |
-| World `Ctrl 7` | Look at a mesh at its real size from any angle, or side-on for a 2D game. Drag to orbit, scroll to zoom, double-click to reset. The page is docked: drag a panel's tab to move it, split beside another, or close it. **Panels** reopens a closed panel and resets the layout. |
+| World `Ctrl 7` | Build levels. Pick a level in the viewport's list or start one with **New level**; the GPU viewport draws it lit, unlit, in wireframe or with colliders. Right drag and WASD fly, Alt drag orbits, F frames the selection. The header picks Select, Move, Rotate, Scale and Place: drag a gizmo handle (type a number while dragging), click or paint shapes and meshes onto surfaces, or drag a mesh or prefab in from Content. The outliner searches with `name:`, `type:` and `tag:`, and hides, locks and isolates. The inspector edits the selected actors together, and makes, edits in place, applies and breaks prefabs. The lighting button previews a time of day or night. **Play** plays the game (see Play below). **Preview** shows any mesh at its real size. The page is docked: drag a panel's tab to move it, split beside another, or close it. **Panels** reopens a closed panel and resets the layout. |
 | Story `Ctrl 8` | Chapters, missions, dialogue and the cast. Arrives in phase 5. |
 | Content `Ctrl 9` | Browse every asset by kind and folder, with thumbnails and facts. |
+| Graphs | Edit material, animation and visual-script graphs, opened from Content. |
 | Reports | See problems, soak and matrix trends, replays, captures and crash reports. |
 | Builds | See each platform's package and its certification checklist. |
 | Live | See what players run, by environment and region. Arrives in phase 6. |
@@ -108,6 +125,61 @@ honest people from approving what is not theirs, and the history shows who did w
 
 `Ctrl K` searches tasks, assets, modules, settings, changed files and actions. On a Mac, `Ctrl` is
 `Cmd`.
+
+### Graphs
+
+Open a material or script graph (`.mgraph`) or an animation graph (`.magraph`) from Content, or
+pick one on Graphs. Each open graph is a tab. Right click, `Tab` or `Space` opens the palette at the pointer;
+drag from a pin to connect, and pins that fit light up while you drag. A link that cannot work is
+refused with the reason, and where the graph allows it a conversion node goes between. Problems
+show on their nodes and in the list on the left. The detail panel previews the graph (the
+material on a sphere, plane or cube; the animation on a test skeleton you can drive with its
+parameters) and edits the selected node. Double-click a state machine node to open it, and a wire
+to put a reroute point on it. **Changes** draws what changed since the file was saved. **Lay out**
+arranges the graph, or the selection when more than two nodes are selected. Every edit is one undo
+step; `Ctrl S` saves. Saving keeps the comments written in the file, each by the node, link or
+section it was written next to.
+
+| Keys | Does |
+|---|---|
+| `Tab`, `Space`, right click | Add a node |
+| `Delete`, `Backspace` | Delete the selection |
+| `Ctrl C`, `Ctrl V`, `Ctrl D` | Copy, paste, duplicate (pasted nodes get new ids) |
+| `Ctrl A`, `Esc` | Select all, select none |
+| `C` | Put the selection in a comment box |
+| `F`, `Home` | Frame the selection or the whole graph |
+
+**Ask an agent** in the detail panel files a task for your own agent with the graph attached; the
+studio calls no model. Explain asks for an explanation as a note on the task. Generate asks for a
+changed graph. When your agent writes it back, **Review** opens it as a proposal drawn as changes
+to your graph. Nothing changes until you press **Apply**, which is one undo step and keeps edits
+you made since, or **Discard**.
+
+### Play
+
+**Play** in World's header plays the game the studio shows, and **Stop** brings you back to the
+level as you left it. The arrow beside Play picks a way to play:
+
+- **Standalone** opens the game in its own window, as a player sees it. Close the window or press
+  Stop to come back.
+- **Simulate** runs the game with no window and no player. Pause, step one tick and resume it
+  from the header. Sky Pool Drop's traversal bot plays its rounds, and the header shows the tick;
+  hover it for the round, the phase and the scores.
+- **Start from** picks the player start or the editor camera. A game that cannot start from the
+  camera starts at its own start and says so.
+
+Play saves the open level first, builds the game with cargo and runs it as its own program, so
+the first Play takes a while; later ones build only what changed. The header says Building with
+the seconds so far, then the game's state. The game's lines and the build's are in the Output
+log. When the build fails or the game stops early, a message says why, and Play failed stays on
+the header until the next Play: hover it for the reason. A level in the game's folder plays in
+the game; another level stays in the editor and the game starts at its own. Sky Pool Drop has one
+scene, so it plays Skeleton Row whatever is open. Its window does not take pause or step from the
+studio yet; press `Esc` in the game to pause it there.
+
+The default way to play, where Play starts and how it builds (like the studio, debug or
+optimised) are in Settings, under Play in editor. The server modes, network conditions and
+replays are greyed out until phases 3 and 6.
 
 ### New game
 
@@ -138,12 +210,16 @@ all Open. Once the game has code or a note is marked Decided,
 | `Ctrl ,` | Settings |
 | `Enter`, `Shift Enter` | Add the task; new line in the composer |
 | `Tab`, `Space` | Move between controls; press the focused one |
-| `Esc` | Close the detail panel or the search |
+| `Esc` | Close the detail panel or the search; in World, clear the selection, then close an open prefab |
+| `Q` `W` `E` `R` `P` | World: Select, Move, Rotate, Scale and Place |
+| `Ctrl S`, `Ctrl D`, `Delete` | World: save the level, duplicate, delete |
+| Arrow keys, `Page Up`, `Page Down` | World: nudge the selection one grid step |
 | `F5` | Look for changes on disk now |
+| `Alt P`, `Shift F5`, `F10` | Play, Stop, and step one tick while Simulate runs |
 
 ## Undo and the edit history
 
-Settings changes, inspector edits and cvar switches are edits: `Ctrl Z` takes back your last one,
+Settings changes, inspector edits, cvar switches and level edits are edits: `Ctrl Z` takes back your last one,
 and `Ctrl Shift Z` or `Ctrl Y` does it again. Undo only takes back your own edits, never a
 collaborator's or an agent's. Edits made close together on one slider are one step. **Edit
 history** on the World page lists every edit with who made it and when; an agent's edits wait
@@ -198,6 +274,9 @@ ignores, apart from the roles files in `agents/`.
 | `.eucalyptus/studio-project.json` | The game you picked for this project |
 | `.eucalyptus/journal/` | Every edit of each studio session, newest 20 sessions kept. The studio does not read it back yet |
 | `.eucalyptus/launch/` | The scripts Run and Launch give the terminal. Safe to delete. |
+| `.eucalyptus/studio/` | While the studio lets agents drive it: who is at it, its editor tools, and agents' calls and results. Gone when it stops, apart from the empty folders |
+| `.eucalyptus/graph_usage.ron` | Your favourite and most used graph nodes, for the palette |
+| `.eucalyptus/graph-requests/` | One folder per Explain or Generate request: the graph as it was, the request, and the proposal your agent writes back |
 | `agents/people.ron`, `agents/protected-areas.ron` | Roles and protected areas, shared through git |
 
 The studio looks for changes every second, so a task an agent moves shows up on its own.
@@ -205,8 +284,7 @@ The studio looks for changes every second, so a task an agent moves shows up on 
 ## Not built yet
 
 Greyed-out controls are features the layout is ready for. Hover one to see what it waits on and
-the phase it arrives in: Play and its server modes, network conditions, levels and the transform
-tools, Measure, the world and city maps, audio playback, Import and Generate, Commit, the merge
+the phase it arrives in: Play's server modes and Play in the viewport, network conditions, Measure, the world and city maps, audio playback, Import and Generate, Commit, the merge
 queue, landing an approved task, stopping or pausing agents and their cost, packaging and
 certification, roll back and drain region, the Story and Live pages, switching projects, the
 high-contrast theme, and every setting the engine does not read yet. Run and Launch are greyed out
@@ -226,6 +304,14 @@ each arrives.
   Claude Code gave up waiting. Build it once (see [agents.md](agents.md)), then run `/mcp` in
   Claude Code to reconnect. Run builds it before it starts Claude Code, so this only happens when
   you start Claude Code yourself.
+- **An agent says no studio is serving.** Turn on **Let agents drive this studio** on Agents.
+  If it says another studio is serving, close the other studio on this project; this one starts
+  serving within a few seconds of the other stopping.
+- **Play says the build needs a download.** Play builds offline, because the studio uses the
+  network only when you press Sync, Push or a lock. Run `cargo fetch` in `engine/` once, then
+  press Play again.
+- **Play is greyed out.** Hover it. The project has no game under `engine/games/`, or a game is
+  already running: Stop it first.
 - **Run says the terminal did not open.** On macOS Run uses Terminal, and on Windows a new
   console window. On Linux it uses `$TERMINAL` if set, then the desktop's terminal. Set
   `TERMINAL` to your terminal's program, such as `TERMINAL=kitty`, before you open the studio.

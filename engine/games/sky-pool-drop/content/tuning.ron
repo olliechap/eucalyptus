@@ -99,6 +99,13 @@
         fall_lead_s: 0.3,
         sway_m_per_m_s: 0.004,
         beat_length_s: 4.0,
+        jump_distance_m: 5.0,
+        jump_height_m: 4.0,
+        jump_pitch_deg: 55.0,
+        jump_fov_deg: 78.0,
+        jump_side_m: 2.5,
+        fade_near_m: 1.0,
+        fade_gone_m: 0.5,
     ),
     crowd: (
         day_people: 3,

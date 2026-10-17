@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-16 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -318,7 +318,7 @@ engine/
 │   │              mer_engine_mcp_client, mer_verify + mer_verify_harness, mer_verify_bots)
 │   └── build-ops/(mer_build, mer_package, mer_telemetry + mer_telemetry_svc)
 ├── content/                    # engine sample content (meshes/box.gltf)
-├── games/                      # one folder per roadmap game; two-up/ (P1) is the first
+├── games/                      # one folder per roadmap game: two-up/ (P1, not written yet), sky-pool-drop/ (P2, playable)
 ├── services/                   # planned: backend deployables (matchmaker, fleet, telemetry ingest)
 └── shaders/                    # planned: shared shader library (Slang/WGSL)
 ```
