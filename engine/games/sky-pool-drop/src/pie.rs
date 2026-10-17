@@ -12,11 +12,14 @@
 //!
 //! The game has one scene, Skeleton Row, so it plays that whatever level is open in World, and
 //! it starts from the hoist (or a checkpoint), not from the editor camera.
-
-use std::time::{Duration, Instant};
+//!
+//! The engine's adapter (`mer_kernel::pie::PieGame`) does the rest of Play: the hello, the
+//! fixed-tick loop with the studio's pause, step and stop, and stop for the window. This file
+//! holds only what is the game's: [`game`] says what it is, and the bot's run steps a round and
+//! reports it.
 
 use mer_gameplay::MemorySaveStorage;
-use mer_kernel::pie::{Hello, PieArgs, PieCommand, PieLink, PieMode, PieStart, TickGate};
+use mer_kernel::pie::{Hello, PieArgs, PieGame, PieSimulation, PieStep};
 use serde_json::json;
 
 use crate::bot::Bot;
@@ -25,10 +28,10 @@ use crate::session::{GameEvent, Session, SessionDesc, Start};
 
 /// What people call the game.
 pub const NAME: &str = "Sky Pool Drop";
+/// The session's fixed ticks per second.
+const TICK_HZ: u32 = 60;
 /// Ticks of game time the bot gets per round before Simulate moves on, as `--headless --bot`.
 const ROUND_TICKS: u64 = 60 * 180;
-/// The most ticks one pass of the loop runs, so commands are read between them.
-const MAX_BATCH: u32 = 8;
 
 /// What a Simulate run plays.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,33 +43,24 @@ pub struct SimulateOptions {
     pub workers: usize,
 }
 
+/// What the game tells the studio's Play: its one scene, the hoist it starts from, what its
+/// window takes and who plays in Simulate. The engine's adapter (`mer_kernel::pie::PieGame`)
+/// makes the hello from it.
+pub fn game() -> PieGame {
+    PieGame::new(NAME, TICK_HZ)
+        .note(format!(
+            "{NAME} has one scene, Skeleton Row, and plays it whatever level is open."
+        ))
+        .own_start("the hoist")
+        .window_note(
+            "Its window does not take pause or step from the studio yet; press Esc in the game to pause.",
+        )
+        .simulate_note("The traversal bot plays; progress stays in memory.")
+}
+
 /// The hello for this run: what the game honours in its mode.
 pub fn hello(args: &PieArgs) -> Hello {
-    let window = args.mode == PieMode::Standalone;
-    let mut note = vec![format!(
-        "{NAME} has one scene, Skeleton Row, and plays it whatever level is open."
-    )];
-    if matches!(args.start, PieStart::Camera(_)) {
-        note.push("It starts from the hoist, not from the editor camera.".into());
-    }
-    if window {
-        note.push(
-            "Its window does not take pause or step from the studio yet; press Esc in the game to pause."
-                .into(),
-        );
-    } else {
-        note.push("The traversal bot plays; progress stays in memory.".into());
-    }
-    Hello {
-        game: NAME.into(),
-        window,
-        pause: !window,
-        step: !window,
-        start: "player_start".into(),
-        level: None,
-        tick_hz: (!window).then_some(60),
-        note: note.join(" "),
-    }
+    game().hello(args, true)
 }
 
 /// Runs a Play session: the window for Standalone, the bot for Simulate. `client` opens the
@@ -76,41 +70,7 @@ pub fn run(
     simulate: SimulateOptions,
     client: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let link = PieLink::connect(&hello(args));
-    match args.mode {
-        PieMode::Standalone => {
-            watch_for_stop(link);
-            client()
-        }
-        PieMode::Simulate => {
-            let result = self::simulate(&link, args.paused, &simulate);
-            match &result {
-                Ok(reason) => link.bye(0, reason),
-                Err(error) => link.bye(1, error),
-            }
-            result.map(|_| ())
-        }
-    }
-}
-
-/// Ends the windowed game when the studio says stop or goes away.
-fn watch_for_stop(link: PieLink) {
-    let spawned = std::thread::Builder::new()
-        .name("pie-watch".into())
-        .spawn(move || loop {
-            match link.wait(Duration::from_secs(1)) {
-                Some(PieCommand::Stop) => {
-                    link.bye(0, "stopped");
-                    std::process::exit(0);
-                }
-                Some(PieCommand::Status) => link.status(None, false, None),
-                // The hello said the window takes neither.
-                Some(PieCommand::Pause | PieCommand::Resume | PieCommand::Step(_)) | None => {}
-            }
-        });
-    if let Err(e) = spawned {
-        eprintln!("sky-pool-drop: Play's stop will not reach the game: {e}");
-    }
+    game().run_with_window(args, client, |_| BotRun::new(&simulate))
 }
 
 /// One line for the log, for the events a person follows.
@@ -158,129 +118,107 @@ fn detail(session: &Session, round: Round) -> String {
     .to_string()
 }
 
-/// The bot plays the rounds while the studio's gate lets ticks through. Returns why it ended.
-fn simulate(
-    link: &PieLink,
-    paused: bool,
-    options: &SimulateOptions,
-) -> Result<&'static str, String> {
-    let desc = SessionDesc::shipped(options.workers, options.seed).map_err(|e| e.to_string())?;
-    let mut session = Session::new(desc, MemorySaveStorage::new()).map_err(|e| e.to_string())?;
-    if options.rounds.len() == 1 {
-        let mut progress = session.progress();
-        progress.unlocked = [true; 4];
-        session.world.insert_resource(progress);
-    }
-    let mut rounds = options.rounds.iter().copied();
-    let Some(mut round) = rounds.next() else {
-        return Ok("no rounds to play");
-    };
-    session
-        .start_round(round, options.start)
-        .map_err(|e| e.to_string())?;
-    let mut bot = Bot::new(round, options.start);
-    let mut from = session.tick;
-    let mut gate = TickGate::new(paused);
-    let tick = Duration::from_secs_f32(session.dt);
-    let mut next = Instant::now();
-    let mut last_status = Instant::now();
-    link.status(
-        Some(session.tick),
-        gate.paused(),
-        Some(&detail(&session, round)),
-    );
-    loop {
-        let idle = gate.paused() && gate.pending_steps() == 0;
-        let mut commands = link.poll();
-        if commands.is_empty() && idle {
-            commands.extend(link.wait(Duration::from_millis(100)));
+/// Simulate's run: the bot plays the rounds in order, each until it lands or its ticks run
+/// out, and prints the moments a person follows.
+struct BotRun {
+    session: Session,
+    bot: Bot,
+    start: Start,
+    /// The rounds still to play after `round`.
+    rounds: std::vec::IntoIter<Round>,
+    round: Option<Round>,
+    /// The session tick the round started at.
+    from: u64,
+}
+
+impl BotRun {
+    fn new(options: &SimulateOptions) -> Result<Self, String> {
+        let desc =
+            SessionDesc::shipped(options.workers, options.seed).map_err(|e| e.to_string())?;
+        let mut session =
+            Session::new(desc, MemorySaveStorage::new()).map_err(|e| e.to_string())?;
+        if options.rounds.len() == 1 {
+            let mut progress = session.progress();
+            progress.unlocked = [true; 4];
+            session.world.insert_resource(progress);
         }
-        let mut report = false;
-        for command in commands {
-            match command {
-                PieCommand::Stop => return Ok("stopped"),
-                PieCommand::Status => report = true,
-                other => report |= gate.apply(other),
-            }
-        }
-        let now = Instant::now();
-        let due = if gate.paused() {
-            next = now;
-            0
-        } else {
-            let mut due = 0;
-            while next <= now && due < MAX_BATCH {
-                next += tick;
-                due += 1;
-            }
-            if next < now {
-                // Too slow to keep up (a debug build): drop the backlog rather than spiral.
-                next = now;
-            }
-            due
+        let mut rounds = options.rounds.clone().into_iter();
+        let round = rounds.next();
+        let start = options.start;
+        let bot = Bot::new(round.unwrap_or(Round::TierOne), start);
+        let mut run = Self {
+            from: session.tick,
+            session,
+            bot,
+            start,
+            rounds,
+            round,
         };
-        let stepping = gate.pending_steps() > 0;
-        let ran = gate.allow(due, MAX_BATCH);
-        for _ in 0..ran {
-            let input = bot.act(&session);
-            session.step(input);
-            for event in &session.events {
-                if let Some(line) = describe(round, event) {
-                    println!("{line}");
-                }
-            }
-            let over = session.phase == Phase::Over;
-            if over || session.tick - from >= ROUND_TICKS {
-                match session.results.last().filter(|_| over) {
-                    Some(r) => println!(
-                        "{}: {:.1} (slabs {}, {:.1} s)",
-                        round.title(),
-                        r.card.shown(),
-                        r.slabs,
-                        r.time_s
-                    ),
-                    None => println!("{}: did not land in {ROUND_TICKS} ticks", round.title()),
-                }
-                let Some(following) = rounds.next() else {
-                    link.status(
-                        Some(session.tick),
-                        gate.paused(),
-                        Some(&detail(&session, round)),
-                    );
-                    return Ok("every round played");
-                };
-                round = following;
-                session
-                    .start_round(round, options.start)
-                    .map_err(|e| e.to_string())?;
-                bot = Bot::new(round, options.start);
-                from = session.tick;
-                report = true;
+        if let Some(round) = round {
+            run.start_round(round)?;
+        }
+        Ok(run)
+    }
+
+    fn start_round(&mut self, round: Round) -> Result<(), String> {
+        self.session
+            .start_round(round, self.start)
+            .map_err(|e| e.to_string())?;
+        self.bot = Bot::new(round, self.start);
+        self.from = self.session.tick;
+        self.round = Some(round);
+        Ok(())
+    }
+}
+
+impl PieSimulation for BotRun {
+    fn tick(&self) -> u64 {
+        self.session.tick
+    }
+
+    fn step(&mut self) -> Result<PieStep, String> {
+        let Some(round) = self.round else {
+            return Ok(PieStep::Finished("no rounds to play".into()));
+        };
+        let input = self.bot.act(&self.session);
+        self.session.step(input);
+        for event in &self.session.events {
+            if let Some(line) = describe(round, event) {
+                println!("{line}");
             }
         }
-        // Report after a step finishes, on request, on a change, and four times a second.
-        let stepped = stepping && gate.pending_steps() == 0;
-        if report || stepped || (ran > 0 && last_status.elapsed() >= Duration::from_millis(250)) {
-            link.status(
-                Some(session.tick),
-                gate.paused(),
-                Some(&detail(&session, round)),
-            );
-            last_status = Instant::now();
+        let over = self.session.phase == Phase::Over;
+        if !over && self.session.tick - self.from < ROUND_TICKS {
+            return Ok(PieStep::Continue);
         }
-        if !gate.paused() {
-            let wait = next.saturating_duration_since(Instant::now());
-            if !wait.is_zero() {
-                std::thread::sleep(wait.min(tick));
+        match self.session.results.last().filter(|_| over) {
+            Some(r) => println!(
+                "{}: {:.1} (slabs {}, {:.1} s)",
+                round.title(),
+                r.card.shown(),
+                r.slabs,
+                r.time_s
+            ),
+            None => println!("{}: did not land in {ROUND_TICKS} ticks", round.title()),
+        }
+        match self.rounds.next() {
+            Some(following) => {
+                self.start_round(following)?;
+                Ok(PieStep::Report)
             }
+            None => Ok(PieStep::Finished("every round played".into())),
         }
+    }
+
+    fn detail(&self) -> Option<String> {
+        self.round.map(|round| detail(&self.session, round))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mer_kernel::pie::CameraStart;
+    use mer_kernel::pie::{CameraStart, PieMode, PieStart};
 
     #[test]
     fn the_hello_says_what_each_mode_takes_from_the_studio() {
