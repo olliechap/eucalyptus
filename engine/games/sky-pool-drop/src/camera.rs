@@ -19,7 +19,7 @@ pub enum Framing {
     /// On a beam: further back and higher, wider with the wind.
     Beam,
     /// At the round's jump spot: risen, pulled out and pitched down so the pool and the slab
-    /// are both in frame.
+    /// are both in frame, and to one side of the jib where the spot is on it.
     Jump,
     /// In the fall: above and behind, pitched down, leading the drift.
     Fall,
@@ -34,6 +34,8 @@ struct Shot {
     fov: f32,
     /// Pitch to hold, radians; `None` leaves the player's look.
     pitch: Option<f32>,
+    /// World-space shift of the pivot, metres: to one side of a lattice at a jump spot.
+    side: Vec3,
 }
 
 impl Shot {
@@ -51,6 +53,7 @@ impl Shot {
             pivot: l(a.pivot, b.pivot),
             fov: l(a.fov, b.fov),
             pitch,
+            side: a.side + (b.side - a.side) * t,
         }
     }
 }
@@ -64,6 +67,9 @@ pub struct GameCamera {
     sway_s: f32,
     /// How far the jump framing raises the pivot now, eased toward what the session asks.
     rise_m: f32,
+    /// How far the jump framing shifts the pivot sideways now, eased toward what the session
+    /// asks.
+    side: Vec3,
     beat: Arc<Sequence>,
     sequencer: Sequencer,
     pub beat_played: bool,
@@ -79,6 +85,7 @@ impl GameCamera {
             blend_t: 1.0,
             sway_s: 0.0,
             rise_m: 0.0,
+            side: Vec3::ZERO,
             beat: Arc::new(Sequence::from_ron(TIER_THREE_BEAT)?),
             sequencer: Sequencer::new(),
             beat_played: false,
@@ -93,6 +100,7 @@ impl GameCamera {
             pivot: d.pivot_height,
             fov: d.fov_deg,
             pitch: None,
+            side: Vec3::ZERO,
         }
     }
 
@@ -114,6 +122,7 @@ impl GameCamera {
                 pivot: follow.pivot + self.rise_m,
                 fov: c.jump_fov_deg,
                 pitch: Some(-c.jump_pitch_deg.to_radians()),
+                side: self.side,
                 ..follow
             },
             Framing::Fall => Shot {
@@ -122,12 +131,14 @@ impl GameCamera {
                 pivot: follow.pivot,
                 fov: c.beam_fov_max_deg,
                 pitch: Some(-c.fall_pitch_deg.to_radians()),
+                side: Vec3::ZERO,
             },
         }
     }
 
     /// Sets the rig for this tick. `rise` is how far the jump framing should lift the pivot
-    /// (see [`jump_rise`]). Returns the pitch to hold, if the framing holds one.
+    /// (see [`jump_rise`]) and `side` how far it should shift it sideways (see [`jump_side`]).
+    /// Returns the pitch to hold, if the framing holds one.
     #[allow(clippy::too_many_arguments)]
     pub fn apply(
         &mut self,
@@ -136,6 +147,7 @@ impl GameCamera {
         wind: Vec3,
         drift: Vec3,
         rise: f32,
+        side: Vec3,
         dt: f32,
         t: &Tuning,
     ) -> Option<f32> {
@@ -147,6 +159,13 @@ impl GameCamera {
         } else {
             self.rise_m += (rise - self.rise_m) * (1.0 - (-dt / RISE_EASE_S).exp());
         }
+        // Eased both ways: the side flips across the lattice when the look turns past it.
+        let side = if framing == Framing::Jump && side.length().is_finite() {
+            side
+        } else {
+            Vec3::ZERO
+        };
+        self.side = self.side + (side - self.side) * (1.0 - (-dt / SIDE_EASE_S).exp());
         if framing != self.framing {
             self.from = self.now;
             self.framing = framing;
@@ -170,7 +189,7 @@ impl GameCamera {
             }
             Framing::Fall => Vec3::new(drift.x, 0.0, drift.z) * t.camera.fall_lead_s,
             Framing::Follow | Framing::Jump => Vec3::ZERO,
-        };
+        } + self.now.side;
         self.now.pitch
     }
 
@@ -222,6 +241,28 @@ pub fn jump_rise(height: f32, reach: f32, boom_up: f32, headroom: f32) -> f32 {
 /// Space kept between the risen pivot and anything above it, metres.
 pub const JUMP_HEADROOM_M: f32 = 0.3;
 
+/// Seconds the jump framing's sideways shift takes to settle.
+const SIDE_EASE_S: f32 = 0.4;
+
+/// How far to shift the jump framing's pivot so the camera keeps `side` metres to one side of a
+/// lattice's centre line, the horizontal line through `line_from` along `line_dir`. `feet` is
+/// Troy's feet and `boom` the camera's horizontal offset from his pivot (shoulder and boom). The
+/// camera keeps to whichever side the boom already puts it, and is left alone when already
+/// clear.
+pub fn jump_side(feet: Vec3, boom: Vec3, line_from: Vec3, line_dir: Vec3, side: f32) -> Vec3 {
+    let along = Vec3::new(line_dir.x, 0.0, line_dir.z).normalize_or_zero();
+    let across = Vec3::new(-along.z, 0.0, along.x);
+    if across.length() < 0.5 {
+        return Vec3::ZERO;
+    }
+    let off = (feet - line_from).dot(across) + boom.dot(across);
+    if off.abs() >= side {
+        return Vec3::ZERO;
+    }
+    let want = if off < 0.0 { -side } else { side };
+    across * (want - off)
+}
+
 /// A sequencer camera as a camera view.
 pub fn cinematic_view(c: &CinematicCamera) -> CameraView {
     let d = (c.look_at - c.position).normalize_or_zero();
@@ -259,6 +300,7 @@ mod tests {
                 wind,
                 Vec3::ZERO,
                 0.0,
+                Vec3::ZERO,
                 1.0 / 60.0,
                 &t,
             );
@@ -271,6 +313,7 @@ mod tests {
                 wind,
                 Vec3::ZERO,
                 0.0,
+                Vec3::ZERO,
                 1.0 / 60.0,
                 &t,
             );
@@ -286,6 +329,7 @@ mod tests {
                 wind,
                 Vec3::new(2.0, -20.0, 0.0),
                 0.0,
+                Vec3::ZERO,
                 1.0 / 60.0,
                 &t,
             );
@@ -316,6 +360,7 @@ mod tests {
                 Vec3::ZERO,
                 Vec3::ZERO,
                 3.0,
+                Vec3::ZERO,
                 1.0 / 60.0,
                 &t,
             );
@@ -324,6 +369,56 @@ mod tests {
         assert!((rig.params.pivot_height - (follow + 3.0)).abs() < 0.01);
         assert!((rig.params.follow_distance - t.camera.jump_distance_m).abs() < 1e-4);
         assert!((pitch.unwrap() + t.camera.jump_pitch_deg.to_radians()).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_jump_framing_keeps_to_one_side_of_a_lattice() {
+        let v = Vec3::new;
+        let (from, along) = (v(3.0, 171.0, 0.0), v(59.0, 0.0, 0.0));
+        let feet = v(30.5, 171.0, 0.0);
+        // Looking along the jib with the shoulder to +z: out to that side.
+        let s = jump_side(feet, v(-2.9, 0.0, 0.55), from, along, 2.5);
+        assert!((s - v(0.0, 0.0, 1.95)).length() < 1e-5, "{s:?}");
+        // Looking back along it, the shoulder is to -z.
+        let s = jump_side(feet, v(2.9, 0.0, -0.55), from, along, 2.5);
+        assert!((s - v(0.0, 0.0, -1.95)).length() < 1e-5, "{s:?}");
+        // Looking across it, the boom already clears it.
+        assert_eq!(
+            jump_side(feet, v(0.55, 0.0, 2.9), from, along, 2.5),
+            Vec3::ZERO
+        );
+
+        // The rig eases to the shift and back out of it once the framing ends.
+        let t = Tuning::default();
+        let mut cam = GameCamera::new().unwrap();
+        let mut rig = CameraRig::default();
+        let side = v(0.0, 0.0, 1.95);
+        let mut apply = |cam: &mut GameCamera, framing| {
+            cam.apply(
+                &mut rig,
+                framing,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                0.0,
+                side,
+                1.0 / 60.0,
+                &t,
+            );
+            rig.pivot_offset
+        };
+        let first = apply(&mut cam, Framing::Jump);
+        assert!(first.z > 0.0 && first.z < 0.2, "{first:?}");
+        let mut last = first;
+        for _ in 0..180 {
+            last = apply(&mut cam, Framing::Jump);
+        }
+        assert!((last - side).length() < 0.01, "{last:?}");
+        let leaving = apply(&mut cam, Framing::Follow);
+        assert!(leaving.z > 1.8, "{leaving:?}");
+        for _ in 0..180 {
+            last = apply(&mut cam, Framing::Follow);
+        }
+        assert!(last.length() < 0.01, "{last:?}");
     }
 
     #[test]
