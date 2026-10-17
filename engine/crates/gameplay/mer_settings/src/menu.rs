@@ -1,5 +1,5 @@
-//! The menu model: pages of rows built from the settings catalogue. The game draws it with
-//! UI widgets; this crate has no edge to the UI runtime.
+//! The menu model: pages of rows built from the settings catalogue. [`crate::PlayerSettings`]
+//! narrows it to the rows a game honours and [`crate::SettingsScreen`] draws it.
 
 use mer_platform::Side;
 use mer_reflect::settings::{Catalogue, Cost, Kind, Setting, SettingValue};

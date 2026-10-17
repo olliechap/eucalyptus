@@ -1,0 +1,720 @@
+//! The player's settings as a game shows them: the engine's player rows and any the game
+//! registers, narrowed to the rows the game honours, and the view the Settings screen
+//! ([`crate::SettingsScreen`]) draws.
+//!
+//! A row is shown only when it would change something: the monitor row with more than one
+//! monitor, the resolution row in a window or exclusive fullscreen, the refresh row in exclusive
+//! fullscreen when the monitor offers more than one rate. Display rows stage a change the player
+//! keeps or that reverts after `settings.confirm_timeout_s`; every other row applies and saves
+//! as it changes.
+
+use std::path::Path;
+
+use mer_input::{InputRuntime, InputTuning, StickPreview};
+use mer_math::Vec2;
+use mer_platform::{
+    DisplaySettings, MonitorInfo, Side, WindowMode, MONITOR_KEY, REFRESH_KEY, RESOLUTION_KEY,
+    WINDOW_MODE_KEY,
+};
+use mer_reflect::settings::{Catalogue, Kind, ModuleSettings, SettingValue, Tier};
+use mer_reflect::{CVarRegistry, LocKey};
+use mer_rhi::Device;
+use mer_ui::{LocArg, SubtitleSettings, TextSource, UiSettings};
+
+use crate::document::LoadReport;
+use crate::menu::{build_menu, source_strings, MenuOptions, MenuRow, Page, RowWidget};
+use crate::probe::{AdapterFacts, AdapterKind};
+use crate::screen::{ScreenCommand, ScreenState, SCREEN_STRINGS};
+use crate::store::{QualityPreset, SettingsStore, QUALITY_PRESET_KEY};
+use crate::SettingsError;
+
+/// The engine's settings files that hold player rows, built in so a packaged game needs no
+/// docs. A test checks the list against every `.settings.ron` with a player row.
+pub const ENGINE_SETTINGS: [&str; 13] = [
+    include_str!("../../../../../docs/game-engine/modules/audio/audio-engine.settings.ron"),
+    include_str!("../../../../../docs/game-engine/modules/core/platform.settings.ron"),
+    include_str!("../../../../../docs/game-engine/modules/game-ai/behavior.settings.ron"),
+    include_str!("../../../../../docs/game-engine/modules/gameplay/input.settings.ron"),
+    include_str!("../../../../../docs/game-engine/modules/gameplay/player-settings.settings.ron"),
+    include_str!("../../../../../docs/game-engine/modules/gameplay/ui-runtime.settings.ron"),
+    include_str!("../../../../../docs/game-engine/modules/networking/online-services.settings.ron"),
+    include_str!("../../../../../docs/game-engine/modules/rendering/environment.settings.ron"),
+    include_str!("../../../../../docs/game-engine/modules/rendering/lighting-gi.settings.ron"),
+    include_str!("../../../../../docs/game-engine/modules/rendering/post-upscaling.settings.ron"),
+    include_str!("../../../../../docs/game-engine/modules/rendering/rhi.settings.ron"),
+    include_str!("../../../../../docs/game-engine/modules/rendering/vfx.settings.ron"),
+    include_str!("../../../../../docs/game-engine/modules/world/terrain-foliage.settings.ron"),
+];
+
+/// The engine's modules with player rows ([`ENGINE_SETTINGS`]).
+pub fn engine_modules() -> Vec<ModuleSettings> {
+    ENGINE_SETTINGS
+        .iter()
+        .filter_map(|text| ModuleSettings::from_ron(text).ok())
+        .collect()
+}
+
+/// What a game shows on its Settings screen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerSettingsDesc {
+    /// The rows the game honours, in the order its pages show them. A row the engine does not
+    /// read yet (not `live`) stays hidden even when it is listed. Empty shows every live player
+    /// row, in catalogue order.
+    pub rows: Vec<String>,
+    /// The game's own settings, in the `.settings.ron` format: rows it registers and applies
+    /// itself. They join the engine's catalogue; list their keys in `rows` to show them.
+    pub modules: Vec<ModuleSettings>,
+}
+
+impl PlayerSettingsDesc {
+    /// Shows `rows`, in that order, from the engine's catalogue.
+    pub fn rows(rows: &[&str]) -> Self {
+        Self {
+            rows: rows.iter().map(|r| r.to_string()).collect(),
+            modules: Vec::new(),
+        }
+    }
+
+    /// Adds a settings module of the game's own.
+    pub fn with_module(mut self, module: ModuleSettings) -> Self {
+        self.modules.push(module);
+        self
+    }
+}
+
+/// The probe's facts for `device`: the RHI's adapter info and the engine's canned timed pass
+/// ([`crate::adapter_facts`]). `None` when the probe could not tell this GPU apart: a hardware
+/// GPU the RHI reports no video memory for whose timed pass did not run, which the probe would
+/// read as a middling card.
+pub fn device_facts(device: &Device) -> Option<AdapterFacts> {
+    known_facts(crate::gpu::adapter_facts(device))
+}
+
+/// `facts` when the probe can rank the GPU from them (see [`device_facts`]).
+pub fn known_facts(facts: AdapterFacts) -> Option<AdapterFacts> {
+    let told = facts.kind == AdapterKind::Software || facts.vram_mb > 0 || facts.pass_us.is_some();
+    told.then_some(facts)
+}
+
+/// The renderer's quality tier for a preset.
+pub fn renderer_tier(tier: Tier) -> mer_renderer::QualityTier {
+    match tier {
+        Tier::Low => mer_renderer::QualityTier::Low,
+        Tier::Medium => mer_renderer::QualityTier::Medium,
+        Tier::High => mer_renderer::QualityTier::High,
+        Tier::Ultra => mer_renderer::QualityTier::Ultra,
+    }
+}
+
+/// A row's control on the Settings screen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowControl {
+    Toggle(bool),
+    Slider {
+        value: f32,
+        min: f32,
+        max: f32,
+        step: f32,
+    },
+    Choice {
+        options: Vec<TextSource>,
+        index: usize,
+    },
+}
+
+impl RowControl {
+    /// The control with its value left out: what has to match for a row to change in place.
+    fn kind(&self) -> RowControl {
+        match self {
+            RowControl::Toggle(_) => RowControl::Toggle(false),
+            RowControl::Slider { min, max, step, .. } => RowControl::Slider {
+                value: 0.0,
+                min: *min,
+                max: *max,
+                step: *step,
+            },
+            RowControl::Choice { options, .. } => RowControl::Choice {
+                options: options.clone(),
+                index: 0,
+            },
+        }
+    }
+}
+
+/// How a control's value becomes the setting's.
+#[derive(Clone, Debug, PartialEq)]
+enum Mapping {
+    /// The toggle or slider value is the setting (rounded for whole-number rows).
+    Plain { int: bool },
+    /// A 0 to 100 slider stored as dB: gain is (percent / 100)², 0 is silence.
+    Percent,
+    /// The choice's index picks one of these.
+    Values(Vec<SettingValue>),
+}
+
+/// What a row's control sent back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RowInput {
+    Bool(bool),
+    Float(f32),
+    Index(usize),
+}
+
+/// One row as the Settings screen draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewRow {
+    pub key: String,
+    pub name: LocKey,
+    pub control: RowControl,
+    /// A line under the row: Custom and Recommended on the preset row.
+    pub note: Option<TextSource>,
+    /// Dead-zone rows show this stick in the visualiser.
+    pub stick: Option<Side>,
+    mapping: Mapping,
+}
+
+impl ViewRow {
+    /// The setting value for what the control sent.
+    pub fn value_of(&self, input: RowInput) -> Option<SettingValue> {
+        match (&self.mapping, input) {
+            (Mapping::Plain { .. }, RowInput::Bool(on)) => Some(SettingValue::Bool(on)),
+            (Mapping::Plain { int: true }, RowInput::Float(v)) => {
+                Some(SettingValue::Int(v.round() as i64))
+            }
+            (Mapping::Plain { int: false }, RowInput::Float(v)) => {
+                Some(SettingValue::Float(round_to(f64::from(v), 1e-4)))
+            }
+            (Mapping::Percent, RowInput::Float(v)) => Some(SettingValue::Float(percent_to_db(v))),
+            (Mapping::Values(values), RowInput::Index(i)) => values.get(i).cloned(),
+            _ => None,
+        }
+    }
+}
+
+/// The Settings screen: the pages that have rows, the page open and its rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingsView {
+    pub pages: Vec<Page>,
+    pub page: Page,
+    pub rows: Vec<ViewRow>,
+    /// A display change is on screen and waits for Keep.
+    pub confirming: bool,
+}
+
+impl SettingsView {
+    /// Whether `other` draws the same tabs, rows, controls and notes, so that only values
+    /// differ and the screen can change them in place, keeping its scroll and focus.
+    pub fn same_layout(&self, other: &SettingsView) -> bool {
+        self.pages == other.pages
+            && self.page == other.page
+            && self.confirming == other.confirming
+            && self.rows.len() == other.rows.len()
+            && self.rows.iter().zip(&other.rows).all(|(a, b)| {
+                a.key == b.key
+                    && a.note == b.note
+                    && a.stick == b.stick
+                    && a.control.kind() == b.control.kind()
+            })
+    }
+}
+
+/// What the game does after [`PlayerSettings::run`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScreenEffect {
+    /// Nothing more to do.
+    None,
+    /// Show this page.
+    Page(Page),
+    /// A row changed and was saved: apply the settings again.
+    Changed,
+    /// Apply this display mode to the window now: a staged change, or the kept mode back.
+    Display(DisplaySettings),
+    /// Leave the Settings screen, applying this display mode first when there is one (a change
+    /// that was not kept goes back).
+    Leave(Option<DisplaySettings>),
+}
+
+fn round_to(v: f64, step: f64) -> f64 {
+    (v / step).round() * step
+}
+
+/// A volume slider's percent as the stored dB: 40 log10(percent / 100), and -100 dB at 0.
+pub fn percent_to_db(percent: f32) -> f64 {
+    let p = f64::from(percent.clamp(0.0, 100.0));
+    if p < 0.5 {
+        -100.0
+    } else {
+        round_to(40.0 * (p / 100.0).log10(), 0.01)
+    }
+}
+
+/// The percent a stored dB shows as, to the slider's step.
+pub fn db_to_percent(db: f64) -> f32 {
+    if db <= -99.5 {
+        return 0.0;
+    }
+    let p = 100.0 * 10f64.powf(db / 40.0);
+    ((p / 5.0).round() * 5.0).clamp(0.0, 100.0) as f32
+}
+
+fn is_display(key: &str) -> bool {
+    [WINDOW_MODE_KEY, MONITOR_KEY, RESOLUTION_KEY, REFRESH_KEY].contains(&key)
+}
+
+/// Slider steps the menu uses, where the catalogue's hundredths are too fine.
+fn slider_step(key: &str, min: f64, max: f64) -> f64 {
+    match key {
+        "ui.scale" => 0.1,
+        "input.pad.look_deg_per_s" => 10.0,
+        "input.haptics.vibration" | SubtitleSettings::SIZE | SubtitleSettings::BACKGROUND => 10.0,
+        k if k.starts_with("input.pad.") => 0.01,
+        _ => ((max - min) / 20.0).max(f64::EPSILON),
+    }
+}
+
+/// The monitor the display rows describe: the named one, else the first.
+fn monitor_of<'a>(monitors: &'a [MonitorInfo], name: &str) -> Option<&'a MonitorInfo> {
+    monitors
+        .iter()
+        .find(|m| !name.is_empty() && m.name == name)
+        .or_else(|| monitors.first())
+}
+
+/// The sizes a monitor offers, largest first.
+fn sizes(monitor: &MonitorInfo) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = monitor.modes.iter().map(|m| (m.width, m.height)).collect();
+    if out.is_empty() {
+        out.push((monitor.width, monitor.height));
+    }
+    out.sort_by_key(|a| std::cmp::Reverse((a.0 * a.1, a.0)));
+    out.dedup();
+    out
+}
+
+/// The refresh rates (Hz, whole) a monitor offers at a size, highest first.
+fn refreshes(monitor: &MonitorInfo, size: (u32, u32)) -> Vec<u32> {
+    let mut out: Vec<u32> = monitor
+        .modes
+        .iter()
+        .filter(|m| (m.width, m.height) == size)
+        .map(|m| (m.refresh_mhz + 500) / 1000)
+        .collect();
+    out.sort_by(|a, b| b.cmp(a));
+    out.dedup();
+    out
+}
+
+/// The player's settings for a game: the store, the rows the game honours and the cvars they
+/// are written to.
+pub struct PlayerSettings {
+    pub store: SettingsStore,
+    rows: Vec<String>,
+    cvars: CVarRegistry,
+}
+
+impl PlayerSettings {
+    /// Opens the two documents in `dir` (the player's save folder), or keeps them in memory with
+    /// `None` (a screenshot run or a test, which uses the defaults and saves nothing).
+    pub fn open(desc: PlayerSettingsDesc, dir: Option<&Path>) -> (Self, LoadReport) {
+        let mut modules = engine_modules();
+        modules.extend(desc.modules);
+        let catalogue = Catalogue::new(modules);
+        let (store, report) = match dir {
+            Some(dir) => SettingsStore::open(catalogue, dir),
+            None => (SettingsStore::new(catalogue), LoadReport::default()),
+        };
+        (
+            Self {
+                store,
+                rows: desc.rows,
+                cvars: CVarRegistry::new(),
+            },
+            report,
+        )
+    }
+
+    /// The rows the game honours; empty means every live player row.
+    pub fn rows(&self) -> &[String] {
+        &self.rows
+    }
+
+    fn honours(&self, key: &str) -> bool {
+        self.rows.is_empty() || self.rows.iter().any(|r| r == key)
+    }
+
+    /// The English text of the screen and of every row (names, help and options), to put under
+    /// the game's own strings: a game string with the same id wins.
+    pub fn strings(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = SCREEN_STRINGS
+            .iter()
+            .map(|(id, text)| (id.to_string(), text.to_string()))
+            .collect();
+        out.extend(source_strings(self.store.catalogue()));
+        out
+    }
+
+    /// First launch: the probe recommends a preset for this GPU and the game starts on it. With
+    /// no facts (the probe cannot tell this GPU apart) the preset stays at its default.
+    pub fn first_launch(
+        &mut self,
+        facts: Option<&AdapterFacts>,
+    ) -> Result<Option<Tier>, SettingsError> {
+        match facts {
+            Some(facts) => self.store.first_launch(facts).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The value of a row the game honours. Rows it does not show read as unset, so their
+    /// owners keep their own defaults. Pass `|k| settings.value(k)` to a module's
+    /// `from_settings` or `apply_settings`.
+    pub fn value(&self, key: &str) -> Option<SettingValue> {
+        self.honours(key).then(|| self.store.get(key)).flatten()
+    }
+
+    /// The preset in effect (its base when rows were edited).
+    pub fn quality(&self) -> Tier {
+        match self.store.preset() {
+            QualityPreset::Tier(tier) | QualityPreset::Custom { base: tier } => tier,
+        }
+    }
+
+    pub fn subtitles(&self) -> SubtitleSettings {
+        SubtitleSettings::from_settings(|k| self.value(k))
+    }
+
+    /// The menus' and HUD's scale on top of the display's (`ui.scale`).
+    pub fn ui_scale(&self) -> f32 {
+        UiSettings::from_settings(|k| self.value(k)).scale
+    }
+
+    pub fn input_tuning(&self) -> InputTuning {
+        self.store.input_tuning()
+    }
+
+    /// Writes the cvars and has input read its tuning and rumble strength from them.
+    pub fn apply_input(&mut self, input: &mut InputRuntime) -> Result<(), SettingsError> {
+        self.store.apply_input(&mut self.cvars, input).map(|_| ())
+    }
+
+    /// The dead-zone visualiser for one stick at its raw position.
+    pub fn stick(&self, side: Side, raw: Vec2) -> StickPreview {
+        self.store.dead_zone_preview(side, raw)
+    }
+
+    /// The display mode on screen: the staged one while it waits, else the kept one.
+    pub fn display(&self) -> DisplaySettings {
+        self.store
+            .display_change()
+            .map_or_else(|| self.store.confirmed_display(), |c| c.staged.clone())
+    }
+
+    /// Seconds before a staged display change reverts.
+    pub fn confirm_left_s(&self) -> Option<f32> {
+        self.store.display_change().map(|c| c.remaining_s.max(0.0))
+    }
+
+    /// Counts the display confirmation down; returns the mode to go back to when it runs out.
+    pub fn tick(&mut self, dt_s: f32) -> Option<DisplaySettings> {
+        self.store.tick_display(dt_s)
+    }
+
+    /// Keeps the staged display mode and saves it.
+    pub fn keep_display(&mut self) -> Result<(), SettingsError> {
+        self.store.confirm_display()
+    }
+
+    /// Drops the staged display mode; returns the kept one to apply again, if one was staged.
+    pub fn revert_display(&mut self) -> Option<DisplaySettings> {
+        self.store.cancel_display().ok()
+    }
+
+    /// Changes one row. A display row stages the change and returns the mode to apply now;
+    /// every other row is saved and applies at once.
+    pub fn edit(
+        &mut self,
+        row: &ViewRow,
+        input: RowInput,
+    ) -> Result<Option<DisplaySettings>, SettingsError> {
+        let value = row.value_of(input).ok_or_else(|| SettingsError::Invalid {
+            key: row.key.clone(),
+            message: "not a value for this row".into(),
+        })?;
+        if is_display(&row.key) {
+            let current = self.display().to_settings();
+            let staged = DisplaySettings::from_settings(|k| {
+                if k == row.key {
+                    Some(value.clone())
+                } else {
+                    current
+                        .iter()
+                        .find(|(key, _)| *key == k)
+                        .map(|(_, v)| v.clone())
+                }
+            });
+            return Ok(Some(self.store.stage_display(staged)));
+        }
+        self.store.set(&row.key, value)?;
+        Ok(None)
+    }
+
+    /// Carries out what the player did on the Settings screen, open on `page` for `monitors`.
+    pub fn run(
+        &mut self,
+        command: ScreenCommand,
+        page: Page,
+        monitors: &[MonitorInfo],
+    ) -> Result<ScreenEffect, SettingsError> {
+        Ok(match command {
+            ScreenCommand::Page(page) => ScreenEffect::Page(page),
+            ScreenCommand::Edit { row, input } => {
+                let view = self.view(Some(page), monitors);
+                let Some(row) = view.rows.get(row) else {
+                    return Ok(ScreenEffect::None);
+                };
+                match self.edit(row, input)? {
+                    Some(display) => ScreenEffect::Display(display),
+                    None => ScreenEffect::Changed,
+                }
+            }
+            ScreenCommand::KeepDisplay => {
+                self.keep_display()?;
+                ScreenEffect::None
+            }
+            ScreenCommand::RevertDisplay => self
+                .revert_display()
+                .map_or(ScreenEffect::None, ScreenEffect::Display),
+            ScreenCommand::Back => ScreenEffect::Leave(self.revert_display()),
+        })
+    }
+
+    /// Whether a row would change anything here now.
+    fn shown(&self, key: &str, monitors: &[MonitorInfo]) -> bool {
+        let display = self.display();
+        match key {
+            MONITOR_KEY => monitors.len() > 1,
+            RESOLUTION_KEY => display.mode != WindowMode::Borderless && !monitors.is_empty(),
+            REFRESH_KEY => {
+                display.mode == WindowMode::Exclusive
+                    && monitor_of(monitors, &display.monitor).is_some_and(|m| {
+                        let size = display.resolution.unwrap_or((m.width, m.height));
+                        refreshes(m, size).len() > 1
+                    })
+            }
+            _ => true,
+        }
+    }
+
+    /// The Settings screen on `page` (or the first page), for these monitors.
+    pub fn view(&self, page: Option<Page>, monitors: &[MonitorInfo]) -> SettingsView {
+        let menu = build_menu(
+            &self.store,
+            &MenuOptions {
+                show_unbuilt: false,
+                max_phase: u8::MAX,
+            },
+        );
+        let mut by_page: Vec<(Page, Vec<&MenuRow>)> = Vec::new();
+        for p in &menu {
+            let mut rows: Vec<&MenuRow> = p
+                .rows
+                .iter()
+                .filter(|r| self.honours(&r.key) && self.shown(&r.key, monitors))
+                .collect();
+            if !self.rows.is_empty() {
+                rows.sort_by_key(|r| self.rows.iter().position(|k| *k == r.key));
+            }
+            if !rows.is_empty() {
+                by_page.push((p.page, rows));
+            }
+        }
+        let pages: Vec<Page> = by_page.iter().map(|(p, _)| *p).collect();
+        let page = page
+            .filter(|p| pages.contains(p))
+            .or_else(|| pages.first().copied())
+            .unwrap_or(Page::Display);
+        let rows = by_page
+            .iter()
+            .find(|(p, _)| *p == page)
+            .map(|(_, rows)| {
+                rows.iter()
+                    .filter_map(|r| self.view_row(r, monitors))
+                    .collect()
+            })
+            .unwrap_or_default();
+        SettingsView {
+            pages,
+            page,
+            rows,
+            confirming: self.store.display_change().is_some(),
+        }
+    }
+
+    /// Everything the screen shows this frame: the view on `page`, the display countdown and
+    /// each stick (raw position, left then right) through the player's dead zone.
+    pub fn screen_state(
+        &self,
+        page: Option<Page>,
+        monitors: &[MonitorInfo],
+        raw_sticks: [Vec2; 2],
+    ) -> ScreenState {
+        ScreenState {
+            view: self.view(page, monitors),
+            confirm_s: self.confirm_left_s(),
+            sticks: [
+                self.stick(Side::Left, raw_sticks[0]),
+                self.stick(Side::Right, raw_sticks[1]),
+            ],
+        }
+    }
+
+    fn view_row(&self, row: &MenuRow, monitors: &[MonitorInfo]) -> Option<ViewRow> {
+        let key = row.key.as_str();
+        let int = self
+            .store
+            .catalogue()
+            .setting(key)
+            .is_some_and(|s| matches!(s.kind, Kind::Int { .. }));
+        let display = self.display();
+        let (control, mapping) = match (key, &row.widget) {
+            (MONITOR_KEY, _) => {
+                let names: Vec<String> = monitors.iter().map(|m| m.name.clone()).collect();
+                let index = names
+                    .iter()
+                    .position(|n| *n == display.monitor)
+                    .unwrap_or(0);
+                (
+                    RowControl::Choice {
+                        options: names.iter().map(|n| TextSource::Raw(n.clone())).collect(),
+                        index,
+                    },
+                    Mapping::Values(names.into_iter().map(SettingValue::Text).collect()),
+                )
+            }
+            (RESOLUTION_KEY, _) => {
+                let monitor = monitor_of(monitors, &display.monitor)?;
+                let sizes = sizes(monitor);
+                let current = display
+                    .resolution
+                    .unwrap_or((monitor.width, monitor.height));
+                let index = sizes.iter().position(|s| *s == current).unwrap_or(0);
+                (
+                    RowControl::Choice {
+                        options: sizes
+                            .iter()
+                            .map(|(w, h)| TextSource::Raw(format!("{w} x {h}")))
+                            .collect(),
+                        index,
+                    },
+                    Mapping::Values(
+                        sizes
+                            .iter()
+                            .map(|(w, h)| SettingValue::Text(format!("{w}x{h}")))
+                            .collect(),
+                    ),
+                )
+            }
+            (REFRESH_KEY, _) => {
+                let monitor = monitor_of(monitors, &display.monitor)?;
+                let size = display
+                    .resolution
+                    .unwrap_or((monitor.width, monitor.height));
+                let rates = refreshes(monitor, size);
+                let mut options = vec![TextSource::key("settings.refresh_highest")];
+                let mut values = vec![SettingValue::Float(0.0)];
+                for hz in &rates {
+                    options.push(TextSource::Raw(format!("{hz} Hz")));
+                    values.push(SettingValue::Float(f64::from(*hz)));
+                }
+                let index = values
+                    .iter()
+                    .position(|v| {
+                        v.as_f64()
+                            .is_some_and(|hz| (hz - display.refresh_hz).abs() < 0.6)
+                    })
+                    .unwrap_or(0);
+                (
+                    RowControl::Choice { options, index },
+                    Mapping::Values(values),
+                )
+            }
+            (k, RowWidget::Slider { min, max, .. }) if k.starts_with("snd.") => {
+                let db = row.value.as_f64().unwrap_or(*max);
+                (
+                    RowControl::Slider {
+                        value: db_to_percent(db.clamp(*min, *max)),
+                        min: 0.0,
+                        max: 100.0,
+                        step: 5.0,
+                    },
+                    Mapping::Percent,
+                )
+            }
+            (_, RowWidget::Slider { min, max, .. }) => (
+                RowControl::Slider {
+                    value: row.value.as_f64().unwrap_or(*min) as f32,
+                    min: *min as f32,
+                    max: *max as f32,
+                    step: slider_step(key, *min, *max) as f32,
+                },
+                Mapping::Plain { int },
+            ),
+            (_, RowWidget::Toggle) => (
+                RowControl::Toggle(row.value.as_bool().unwrap_or(false)),
+                Mapping::Plain { int: false },
+            ),
+            (_, RowWidget::Choice(options)) => {
+                let options: Vec<_> = options.iter().filter(|o| o.available).collect();
+                let index = options
+                    .iter()
+                    .position(|o| Some(o.value.as_str()) == row.value.as_str())
+                    .unwrap_or(0);
+                (
+                    RowControl::Choice {
+                        options: options.iter().map(|o| TextSource::from(o.name)).collect(),
+                        index,
+                    },
+                    Mapping::Values(
+                        options
+                            .iter()
+                            .map(|o| SettingValue::Text(o.value.clone()))
+                            .collect(),
+                    ),
+                )
+            }
+            (_, RowWidget::Text) => return None,
+        };
+        let note = (key == QUALITY_PRESET_KEY)
+            .then(|| self.preset_note(row))
+            .flatten();
+        Some(ViewRow {
+            key: key.to_string(),
+            name: row.name,
+            control,
+            note,
+            stick: row.stick,
+            mapping,
+        })
+    }
+
+    /// Custom when rows were edited after the preset; the probe's pick when there is one.
+    fn preset_note(&self, row: &MenuRow) -> Option<TextSource> {
+        let custom = matches!(self.store.preset(), QualityPreset::Custom { .. });
+        let recommended = row.recommended.as_deref().map(|tier| {
+            let name = self
+                .store
+                .catalogue()
+                .setting(QUALITY_PRESET_KEY)
+                .and_then(|s| s.kind.choice(tier))
+                .map_or_else(|| tier.to_string(), |c| c.name.clone());
+            TextSource::Loc(
+                LocKey::from_id("settings.recommended"),
+                vec![("preset".to_string(), LocArg::Str(name))],
+            )
+        });
+        match (custom, recommended) {
+            (true, _) => Some(TextSource::key("settings.custom")),
+            (false, r) => r,
+        }
+    }
+}

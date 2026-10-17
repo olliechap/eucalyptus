@@ -81,6 +81,9 @@ const PEERS: &[(&str, &str)] = &[
     ("mer_env_render", "mer_weather"),
     ("mer_env_render", "mer_renderer"),
     ("mer_env_render", "mer_lighting"),
+    // Player settings draws its Settings screen with the UI runtime's widgets (player-settings
+    // spec, Dependencies).
+    ("mer_settings", "mer_ui"),
     ("mer_engine_mcp", "mer_agents"),
     ("mer_engine_mcp", "mer_knowledge"),
     ("mer_editor", "mer_agents"),
