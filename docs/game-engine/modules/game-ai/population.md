@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -522,7 +522,7 @@ crowd/path time in [navigation](navigation.md).
 | Spawned pedestrians near player (all near tiers) | 1,000 | 2,000 | — | City soak, densest district |
 | Spawned vehicles near player | 400 | 800 | — | City soak, rush hour |
 | Virtual agents simulated | ≈ 30k | 100k+ | — | Soak |
-| Population CPU, active agents (critical path, 14 workers) | ≤ 2.0 ms | ≤ 2.0 ms | 2.5 ms | `mer.population.*` spans excluding `Virtual` |
+| Population CPU, active agents (worker time across 14 workers; critical-path share in README §2.3) | ≤ 2.0 ms | ≤ 2.0 ms | 2.5 ms | `mer.population.*` spans excluding `Virtual` |
 | Virtual simulation CPU | ≤ 0.5 ms | ≤ 0.5 ms | 0.8 ms | `mer.population.virtual` span |
 | Minimal-tier vehicle lane movement + IDM/MOBIL | ≤ 0.15 ms (150 veh) | ≤ 0.3 ms (350 veh) | 2× target | `bench_minimal_traffic` |
 | Signal controller update, 2k junctions in range | ≤ 0.05 ms | ≤ 0.05 ms | 0.1 ms | `bench_signals` |

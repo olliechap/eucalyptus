@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -603,7 +603,7 @@ on console baseline.
 | Effect aggregation, 1,000 entities × 8 active effects | ≤ 0.2 ms | 0.4 ms | `bench_effects` |
 | Ability activation (check + commit) | ≤ 2 µs | 5 µs | `bench_ability_activate` |
 | Inventory transaction validate + apply | ≤ 5 µs | 15 µs | `bench_inventory_txn` |
-| Single-player gameplay tick (2,000 active NPC pawns near player, 60 Hz) | ≤ 2.5 ms | 3.5 ms (of README's 5 ms sim) | `bench_city_tick` |
+| Single-player gameplay tick (2,000 active NPC pawns near player, 60 Hz) | ≤ 2.5 ms worker time | 3.5 ms; critical-path share 0.8 ms with scripting and input (README §2.3) | `bench_city_tick` |
 | Save snapshot (sync point) | ≤ 2 ms | 4 ms | `bench_save_snapshot` |
 | Save file size (flagship, 50 h playthrough) | ≤ 8 MB | 32 MB | save size telemetry |
 | Load: apply cell delta on cell activation | ≤ 0.3 ms per cell | 1 ms | streaming trace |

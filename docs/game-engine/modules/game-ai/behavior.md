@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -623,9 +623,9 @@ pub enum BehaviorError {
 
 ## Performance budgets
 
-Measured on the console-baseline machine (README §2.1). Behaviour's share of the ≤ 5 ms simulation
-critical path at P7 city load: ≤ 1.8 ms total (perceive 0.5, coordinate 0.1, decide 1.0, act and
-intent 0.2). Server bot fill (P6, 128 Hz sessions of ≤ 48): ≤ 0.6 ms per tick for 48 bots.
+Measured on the console-baseline machine (README §2.1). Behaviour's worker-time budget at P7 city load:
+≤ 1.8 ms total (perceive 0.5, coordinate 0.1, decide 1.0, act and
+intent 0.2). On the critical path, game AI together has 0.85 ms (README §2.3). Server bot fill (P6, 128 Hz sessions of ≤ 48): ≤ 0.6 ms per tick for 48 bots.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|

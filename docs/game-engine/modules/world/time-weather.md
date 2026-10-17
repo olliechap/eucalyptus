@@ -5,10 +5,10 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
-| Review date | — |
-| Reviewed by | — |
+| Review date | 2026-10-17 |
+| Reviewed by | Claude Code, for Ollie (snapshot layout) |
 | Status | Draft |
 
 | Field | Value |
@@ -573,7 +573,7 @@ This doc, the world-partition `set_layer_state` signature, and the environment r
 
 ### Human review required
 
-The snapshot bit layout, the competitive-lock rules, any new dependency, and any relaxation of the server CPU cap. The NOAA constants are a human check against the golden table once, then the table gates them.
+The snapshot bit layout (the versioned layout with a dirty-region id list and quantised fronts was reviewed and accepted on 2026-10-17; any later change needs review again), the competitive-lock rules, any new dependency, and any relaxation of the server CPU cap. The NOAA constants are a human check against the golden table once, then the table gates them.
 
 ## Agent surface
 

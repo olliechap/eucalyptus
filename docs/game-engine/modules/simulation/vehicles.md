@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -448,8 +448,8 @@ Reference machine: console baseline (README §2.1). Benches in `mer_vehicles/ben
 | Memory, 800 vehicles | ≤ 2 MB runtime state | 4 MB | `MemTag::Vehicles` |
 | Steady-state allocation | 0 | 0 | allocation-counting allocator |
 
-Engine context: vehicles' pre-physics work counts against the ≤ 5 ms simulation path and must
-stay ≤ 1 ms in the flagship city; the chassis bodies themselves are counted in physics' budget.
+Engine context: vehicles' pre-physics work counts against the ≤ 5 ms simulation path; its
+critical-path share is 0.3 ms in the flagship city (README §2.3), and the rest runs as parallel jobs; the chassis bodies themselves are counted in physics' budget.
 
 ## Open-source starting points
 

@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -701,7 +701,7 @@ Server measured on the dedicated-server reference VM; client on console baseline
 | P7: same, total CPU summed across workers | ≤ 10 ms | 16 ms | same |
 | Downstream per client, average over a session (P6, P7) | ≤ 48 KB/s | 64 KB/s | Bot session telemetry |
 | Downstream per client, peak (1 s window) | ≤ 96 KB/s | 128 KB/s | same |
-| Upstream per client (replication share: RPCs, acks overhead) | ≤ 4 KB/s | 8 KB/s | same (netcode inputs use the rest of 16 KB/s) |
+| Upstream per client (replication share: RPCs, acks overhead) | ≤ 4 KB/s | 5 KB/s | same (netcode inputs use the other 11 of 16 KB/s, README §2.4) |
 | Relevant-entity staleness, pawns within 100 m | ≤ 1 send interval | 2 intervals | Staleness histogram |
 | Relevant-entity staleness, any relevant entity | ≤ 500 ms p99 | 1 s | same |
 | Client apply CPU per snapshot (60 relevant players, 300 entities changed) | ≤ 0.25 ms | 0.5 ms | Client profile |

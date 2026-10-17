@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -595,9 +595,8 @@ fn move_character(
   serves sweeps, melee and `with_rewound_view` without mutating the live world, and
   `PhysicsWorld::step_subset` steps only listed bodies for re-simulation.
 - **runtime-kernel (answered)**: `TickClock::nudge_time_scale` clamps to
-  `kernel.max_time_scale_nudge`; the cvar range allows up to 0.05 without affecting the render
-  clock, and the default stays 0.02. At 0.02 a 100 ms RTT step (a 50 ms lead change) takes about
-  2.5 s, which misses the 2 s target; a person decides whether the default or the target moves.
+  `kernel.max_time_scale_nudge`; the default is 0.05 and does not affect the render clock. At 0.05
+  a 100 ms RTT step (a 50 ms lead change) converges inside the 2 s target. Answered.
 - **ecs**: run a schedule restricted to one system set (`PredictionSet`) and to a filtered
   entity subset, for re-simulation.
 
@@ -624,7 +623,7 @@ tick ≤ 3 ms); P6 150 participants at 60 Hz (≤ 12 ms) and 128 Hz for sessions
 | Reconciliations per minute, `good_wifi` profile, normal play | ≤ 6 | 20 | Bot soak |
 | Interpolation starvation (extrapolating) at `cross_continent` | ≤ 1% of frames | 3% | Bot soak |
 | Clock sync convergence after connect or 100 ms RTT step | ≤ 2 s | 4 s | Integration test |
-| Upstream per client (inputs + claims), 60 Hz / 128 Hz | ≤ 6 / 10 KB/s | 8 / 12 KB/s | Bot soak (roadmap upstream ≤ 8 KB/s P3, ≤ 16 KB/s P6) |
+| Upstream per client (inputs + claims), 60 Hz / 128 Hz | ≤ 6 / 10 KB/s | 8 / 11 KB/s (with replication's 5, the 16 KB/s cap in README §2.4) | Bot soak (roadmap upstream ≤ 8 KB/s P3, ≤ 16 KB/s P6) |
 | Rollback mode: 8-frame rollback of a P1-scale world | ≤ 2 ms | 4 ms | `bench_rollback_8` |
 
 ## Open-source starting points
@@ -769,7 +768,7 @@ this module: same netcode, more callers.
 
 ## Risks and open questions
 
-- **Clock convergence at the kernel's 0.02 nudge cap.** A 100 ms RTT step needs about 2.5 s, over the 2 s target. Mitigation: the kernel cvar allows 0.05; until a person decides, the 4 s hard limit still holds. Do not keep a private collider copy or clock in this crate.
+- **Clock convergence.** Decided: the kernel nudge defaults to 0.05, so a 100 ms RTT step converges inside 2 s. The 4 s hard limit stays as the test's failure line. Do not keep a private collider copy or clock in this crate.
 - **Re-sim cost once the owned vehicle is in `PredictionSet`.** Mitigation: `bench_resim_window` includes the vehicle. If it misses 1.5 ms, shrink the predicted component set before lowering the tick rate.
 - **Cover rule versus high-ping shooters.** A legal hit can become `Rejected(TargetInCover)`. Mitigation: the rule is on only in competitive modes, and `max_favor_ms` stays a human-tuned cvar. Open question: per-weapon grace. Not in v2.
 - **A system in `PredictionSet` reads wall-clock time or an unseeded `Rng`.** Re-sim then diverges every tick. Mitigation: the property test, and a lint that `PredictionSet` systems do not call `Instant::now`.
