@@ -104,6 +104,7 @@ fn recommended_answers_make_a_third_person_3d_game() {
     assert_eq!(transport.phase, Some(3));
     assert!(module_names(&plan.tooling).contains(&"editor-shell"));
     assert!(plan.crates.contains(&"mer_kernel".to_string()));
+    assert!(plan.crates.contains(&"mer_client".to_string()));
     assert!(plan.crates.contains(&"mer_char_render".to_string()));
     assert!(!plan
         .crates
@@ -397,6 +398,14 @@ fn create_writes_the_game_and_refuses_it_twice() {
     assert!(program.contains("const NAME: &str = \"Sky Pool Drop\";"));
     assert!(program.contains("const PROGRAM: &str = \"sky-pool-drop\";"));
     assert!(program.contains("PieGame::new(NAME, desc.tick_rate)"));
+    // With no flags it opens the window, and Play's Standalone opens the same one.
+    assert!(program.contains("None => window(&args),"), "{program}");
+    assert!(program.contains("game.run_with_window(play, || window(&args), |_| app(desc))"));
+    assert!(program.contains("EmptyScene::new(client)"));
+    assert!(
+        cargo.contains("mer_client = { workspace = true }\n"),
+        "{cargo}"
+    );
     assert!(created
         .files
         .contains(&"engine/games/sky-pool-drop/src/main.rs".to_string()));
@@ -498,6 +507,11 @@ fn the_readme_drops_template_lines_the_game_has_outgrown() {
         "{fresh}"
     );
     assert!(fresh.contains("cargo run -p lift_shaft -- --pie --pie-mode simulate"));
+    assert!(fresh.contains("\ncargo run -p lift_shaft\n"), "{fresh}");
+    assert!(
+        fresh.contains("Standalone opens the same window"),
+        "{fresh}"
+    );
     assert!(fresh.contains("Until then the game has no gameplay code."));
     assert!(fresh.contains("are all Open"));
     assert_eq!(refreshed_readme(&fresh, &progress), None);
@@ -577,7 +591,7 @@ fn the_readme_drops_template_lines_the_game_has_outgrown() {
     let program = fs::read_to_string(&main).unwrap();
     fs::write(
         &main,
-        program.replace("run(&play", "run_with_window(&play, window"),
+        program.replace("EmptyScene::new(client)", "Level::new(client)"),
     )
     .unwrap();
     assert!(game_progress(&root, &manifest).has_code);
