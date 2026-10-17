@@ -335,7 +335,7 @@ fn run_call(
         prefs_changed: false,
         level: studio.world.level.as_mut().map(|level| &mut level.doc),
     };
-    let result = tools.call(
+    let (result, requests) = tools.call_for_host(
         &mut studio.editing.core,
         &mut store,
         focus,
@@ -347,6 +347,8 @@ fn run_call(
     if store.prefs_changed {
         studio.settings_changed(ctx);
     }
+    // As for the person's commands: `pie.start` saves the open level first, and so on.
+    studio.host_requests(&requests);
     result
 }
 
@@ -972,6 +974,159 @@ mod tests {
             harness.call("editor_status", json!({}))
         });
         assert_eq!(status["studio"], "not_serving");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A stand-in for cargo and the game: records what Play launched and sent, and plays back
+    /// the events a test pushes.
+    #[derive(Default)]
+    struct Game {
+        launched: Vec<String>,
+        events: std::collections::VecDeque<mer_editor_core::pie::RunEvent>,
+        sent: Vec<String>,
+    }
+
+    type GameHandle = std::sync::Arc<std::sync::Mutex<Game>>;
+
+    struct Launcher(GameHandle);
+    struct Run(GameHandle);
+
+    impl mer_editor_core::pie::PieLauncher for Launcher {
+        fn launch(
+            &mut self,
+            _: &mer_editor_core::pie::PieTarget,
+            args: Vec<String>,
+        ) -> Result<Box<dyn mer_editor_core::pie::PieRun>, String> {
+            self.0.lock().unwrap().launched.push(args.join(" "));
+            Ok(Box::new(Run(std::sync::Arc::clone(&self.0))))
+        }
+    }
+
+    impl mer_editor_core::pie::PieRun for Run {
+        fn poll(&mut self) -> Vec<mer_editor_core::pie::RunEvent> {
+            self.0.lock().unwrap().events.drain(..).collect()
+        }
+        fn send(&mut self, command: mer_editor_core::pie::PieCommand) -> Result<(), String> {
+            self.0.lock().unwrap().sent.push(command.line());
+            Ok(())
+        }
+        fn kill(&mut self) {}
+    }
+
+    #[test]
+    fn an_agent_starts_and_stops_a_simulate_session_through_the_served_studio() {
+        use mer_editor_core::pie::protocol::{bye_line, Hello};
+        use mer_editor_core::pie::{PieState, RunEvent};
+
+        // A project with one game, whose folder holds the sample level.
+        let root = std::env::temp_dir().join(format!("mer_serve_play_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let game = root.join("engine/games/demo-game");
+        copy_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../content/world/sample"),
+            &game.join("world/sample"),
+        );
+        std::fs::write(
+            game.join("Cargo.toml"),
+            "[package]\nname = \"demo_game\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut studio = Studio::new(&ctx, &root);
+        let handle = GameHandle::default();
+        crate::play::use_launcher(&mut studio, Box::new(Launcher(handle.clone())));
+        studio.serve.allow = true;
+        studio.settings.serve_agents = true;
+        let level = mer_editor_world::find_levels(&root)
+            .into_iter()
+            .find(|level| level.world == "sample")
+            .unwrap();
+        crate::pages::world::open_level(&mut studio, level);
+        frame(&ctx, &mut studio);
+
+        // The agent changes the level, then starts Simulate: the studio saves the level
+        // first, as it does when the person presses Play.
+        let at = root.clone();
+        let started = with_frames(&ctx, &mut studio, move || {
+            let mut harness = Harness::connect(&at, Grants::all());
+            let tools = harness.tools();
+            for tool in [
+                "editor_cmd_pie_start",
+                "editor_cmd_pie_status",
+                "editor_cmd_pie_stop",
+            ] {
+                assert!(tools.contains(&tool.to_string()), "{tool} is served");
+            }
+            harness.call(
+                "editor_cmd_world_editor_place",
+                json!({"asset": "box", "transforms": [{"position": [3, 1, 3]}]}),
+            );
+            harness.call("editor_cmd_pie_start", json!({"mode": "simulate_only"}))
+        });
+        assert_eq!(started["result"]["state"], "building", "{started}");
+        assert!(
+            !studio.world.level.as_ref().unwrap().doc.is_dirty(),
+            "pie.start saved the agent's level first"
+        );
+        let launched = handle.lock().unwrap().launched.clone();
+        assert_eq!(launched.len(), 1);
+        assert!(launched[0].contains("--pie-mode simulate"), "{launched:?}");
+
+        // The game builds and says hello.
+        {
+            let mut game = handle.lock().unwrap();
+            game.events
+                .push_back(RunEvent::Built { exe: "demo".into() });
+            game.events.push_back(RunEvent::Started {
+                command: "demo --pie".into(),
+            });
+            game.events.push_back(RunEvent::Line {
+                line: Hello {
+                    game: "Demo Game".into(),
+                    window: false,
+                    pause: true,
+                    step: true,
+                    start: "player_start".into(),
+                    level: None,
+                    tick_hz: Some(60),
+                    note: String::new(),
+                }
+                .line(),
+                stderr: false,
+            });
+        }
+        frame(&ctx, &mut studio);
+        assert_eq!(
+            studio.editing.core.pie.status().unwrap().state,
+            PieState::Running
+        );
+
+        // The agent reads the session and stops it.
+        let at = root.clone();
+        let (status, stopping) = with_frames(&ctx, &mut studio, move || {
+            let mut harness = Harness::connect(&at, Grants::all());
+            let status = harness.call("editor_cmd_pie_status", json!({}));
+            (status, harness.call("editor_cmd_pie_stop", json!({})))
+        });
+        assert_eq!(status["result"]["state"], "running", "{status}");
+        assert!(stopping["result"].is_object(), "{stopping}");
+        assert_eq!(
+            handle.lock().unwrap().sent.last().map(String::as_str),
+            Some("stop")
+        );
+        {
+            let mut game = handle.lock().unwrap();
+            game.events.push_back(RunEvent::Line {
+                line: bye_line(0, "stopped"),
+                stderr: false,
+            });
+            game.events.push_back(RunEvent::Exited { code: Some(0) });
+        }
+        frame(&ctx, &mut studio);
+        assert_eq!(
+            studio.editing.core.pie.status().unwrap().state,
+            PieState::Stopped
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 

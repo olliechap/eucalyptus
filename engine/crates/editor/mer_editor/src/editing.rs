@@ -524,25 +524,31 @@ impl Studio {
             self.settings_changed(ctx);
         }
         if let Ok(invoked) = &result {
-            for request in &invoked.requests {
-                if request.kind == "layout.reset" {
-                    let page = request.args["page"].as_str().unwrap_or("world").to_string();
-                    crate::dock::reset(self, &page);
-                }
-                // Play reads the level from disk: save the open level's changes first. The
-                // build has only just begun, so the game finds them.
-                if request.kind == mer_editor_core::pie::commands::AUTOSAVE
-                    && self
-                        .world
-                        .level
-                        .as_ref()
-                        .is_some_and(|level| level.doc.is_dirty())
-                {
-                    crate::pages::world::save_level(self);
-                }
-            }
+            self.host_requests(&invoked.requests);
         }
         result
+    }
+
+    /// Does what a command asked the studio to do after it ran, for the person's commands and
+    /// agents' alike.
+    pub(crate) fn host_requests(&mut self, requests: &[mer_editor_core::HostRequest]) {
+        for request in requests {
+            if request.kind == "layout.reset" {
+                let page = request.args["page"].as_str().unwrap_or("world").to_string();
+                crate::dock::reset(self, &page);
+            }
+            // Play reads the level from disk: save the open level's changes first. The
+            // build has only just begun, so the game finds them.
+            if request.kind == mer_editor_core::pie::commands::AUTOSAVE
+                && self
+                    .world
+                    .level
+                    .as_ref()
+                    .is_some_and(|level| level.doc.is_dirty())
+            {
+                crate::pages::world::save_level(self);
+            }
+        }
     }
 
     /// Runs an edit and says how it went in a toast.

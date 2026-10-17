@@ -22,6 +22,7 @@ use mer_agent_surface::{
 };
 use serde_json::{json, Value as Json};
 
+use crate::command::HostRequest;
 use crate::core::EditorCore;
 use crate::error::EditorError;
 use crate::ids::{Author, DocumentId, TxGroupId};
@@ -147,6 +148,41 @@ impl EditorTools {
         args: Args<'_>,
         ctx: &CallContext,
     ) -> Result<ToolOutput, ToolError> {
+        self.call_for_host(core, store, focus, grants, tool, args, ctx)
+            .0
+    }
+
+    /// [`EditorTools::call`], with what the command asked its host to do afterwards, such as
+    /// `pie.start`'s `pie.autosave`. A host that serves these tools honours them as it does
+    /// for the person's own commands.
+    #[allow(clippy::too_many_arguments)]
+    pub fn call_for_host(
+        &self,
+        core: &mut EditorCore,
+        store: &mut dyn TxStore,
+        focus: DocumentId,
+        grants: &Grants,
+        tool: &str,
+        args: Args<'_>,
+        ctx: &CallContext,
+    ) -> (Result<ToolOutput, ToolError>, Vec<HostRequest>) {
+        let mut requests = Vec::new();
+        let result = self.run_tool(core, store, focus, grants, tool, args, ctx, &mut requests);
+        (result, requests)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_tool(
+        &self,
+        core: &mut EditorCore,
+        store: &mut dyn TxStore,
+        focus: DocumentId,
+        grants: &Grants,
+        tool: &str,
+        args: Args<'_>,
+        ctx: &CallContext,
+        requests: &mut Vec<HostRequest>,
+    ) -> Result<ToolOutput, ToolError> {
         let document = args.str("document").map(DocumentId::new).unwrap_or(focus);
         let mut run = |core: &mut EditorCore,
                        id: &str,
@@ -155,9 +191,10 @@ impl EditorTools {
                        stage: bool,
                        document: DocumentId|
          -> Result<Json, ToolError> {
-            let invoked = core
+            let mut invoked = core
                 .invoke_by_id(id, json, who, grants, store, document, stage)
                 .map_err(tool_error)?;
+            requests.append(&mut invoked.requests);
             let tx_ids: Vec<u64> = match invoked.undone {
                 Some(outcome) => vec![outcome.id().0],
                 None => invoked.tx.iter().map(|tx| tx.0).collect(),

@@ -231,8 +231,11 @@ no model. It and the agent's `eucalyptus-mcp` meet in files under `.eucalyptus/s
 Every studio call is in the audit log under the agent's name, like any other call.
 `editor_status` answers with or without a studio, and says what to do next when none is serving.
 A call waits up to `mcp.studio_call_timeout_ms` (30 s) for the studio; if the studio did not take
-it by then, it did not run. Only one studio serves a project at a time. Commands added later,
-such as play-in-editor's, are served as soon as the studio registers them.
+it by then, it did not run. Only one studio serves a project at a time. Play comes through as well:
+`editor_cmd_pie_start` with `{"mode": "simulate_only"}` runs the game with no window, after
+saving the open level as Play does for you, and `editor_cmd_pie_status`, `_pause`, `_resume`,
+`_step` and `_stop` follow and control it. Commands added later are served as soon as the
+studio registers them.
 
 ### Content agents
 
