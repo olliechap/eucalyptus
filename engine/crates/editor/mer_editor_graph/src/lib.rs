@@ -29,6 +29,7 @@ mod model;
 pub mod palette;
 mod registry;
 pub mod request;
+pub mod ron_comments;
 pub mod settings;
 mod store;
 mod types;

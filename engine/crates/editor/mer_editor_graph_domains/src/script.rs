@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use mer_editor_graph::doc::DocLink;
 use mer_editor_graph::editor_section::{folded_links, EditorSection};
 use mer_editor_graph::json::{empty, from_value, object, to_value};
+use mer_editor_graph::ron_comments::{self, FileComment};
 use mer_editor_graph::{
     Compat, DocNode, GraphDiagnostic, GraphDoc, GraphDomain, GraphDomainAdapter, GraphError,
     NodeDesc, NodeId, NodeKindId, NodePins, PinDesc, PinType, PreviewKind, Severity, REROUTE,
@@ -37,9 +38,9 @@ struct Sections {
     variables: Vec<GraphVariable>,
     #[serde(default)]
     groups: Vec<GraphGroup>,
-    /// The `//` comment lines at the top of the file, written back on save.
+    /// The file's comments and where each one sits, written back on save.
     #[serde(default)]
-    header: String,
+    comments: Vec<FileComment>,
 }
 
 impl Default for Sections {
@@ -48,7 +49,7 @@ impl Default for Sections {
             api_version: ApiVersion::new(1, 0),
             variables: Vec::new(),
             groups: Vec::new(),
-            header: String::new(),
+            comments: Vec::new(),
         }
     }
 }
@@ -83,12 +84,33 @@ fn literal_map(value: &Value) -> Result<BTreeMap<String, Literal>, GraphError> {
     }
 }
 
-/// The `//` lines a file starts with.
-fn header_of(text: &str) -> String {
-    text.lines()
-        .take_while(|line| line.trim_start().starts_with("//"))
-        .map(|line| format!("{line}\n"))
-        .collect()
+/// The key a comment on an item of one of the script's lists keeps: a node's id, a link's
+/// two pins, a variable's or group's name.
+fn item_key(graph: &ScriptGraph, list: &str, index: usize) -> Option<String> {
+    match list {
+        "nodes" => graph.nodes.get(index).map(|n| n.id.0.to_string()),
+        "links" => graph.links.get(index).map(|l| {
+            format!(
+                "{}.{}>{}.{}",
+                l.from.node.0, l.from.pin.0, l.to.node.0, l.to.pin.0
+            )
+        }),
+        "variables" => graph.variables.get(index).map(|v| v.name.clone()),
+        "groups" => graph.groups.get(index).map(|g| g.name.clone()),
+        _ => None,
+    }
+}
+
+/// The place in `graph`'s `list` of the item with `key`.
+fn item_index(graph: &ScriptGraph, list: &str, key: &str) -> Option<usize> {
+    let len = match list {
+        "nodes" => graph.nodes.len(),
+        "links" => graph.links.len(),
+        "variables" => graph.variables.len(),
+        "groups" => graph.groups.len(),
+        _ => 0,
+    };
+    (0..len).find(|k| item_key(graph, list, *k).as_deref() == Some(key))
 }
 
 fn title_of(kind: &str) -> String {
@@ -227,7 +249,11 @@ impl ScriptAdapter {
     }
 
     /// The document for a domain graph.
-    pub fn from_script(&self, graph: &ScriptGraph, header: &str) -> Result<GraphDoc, GraphError> {
+    pub fn from_script(
+        &self,
+        graph: &ScriptGraph,
+        comments: Vec<FileComment>,
+    ) -> Result<GraphDoc, GraphError> {
         let mut doc = GraphDoc::new(GraphDomain::Script);
         for node in &graph.nodes {
             let params = to_value(&node.params)?;
@@ -262,7 +288,7 @@ impl ScriptAdapter {
             api_version: graph.api_version,
             variables: graph.variables.clone(),
             groups: graph.groups.clone(),
-            header: header.to_string(),
+            comments,
         })?;
         Ok(doc)
     }
@@ -513,7 +539,8 @@ impl GraphDomainAdapter for ScriptAdapter {
 
     fn import(&self, text: &str) -> Result<GraphDoc, GraphError> {
         let graph = ScriptGraph::from_ron(text).map_err(|e| GraphError::Format(e.to_string()))?;
-        let mut doc = self.from_script(&graph, &header_of(text))?;
+        let comments = ron_comments::collect(text, |list, k| item_key(&graph, list, k));
+        let mut doc = self.from_script(&graph, comments)?;
         if let Some(section) = EditorSection::read(text) {
             section.restore(&mut doc);
         }
@@ -521,19 +548,19 @@ impl GraphDomainAdapter for ScriptAdapter {
     }
 
     fn export(&self, doc: &GraphDoc) -> Result<String, GraphError> {
-        let text = self
-            .to_script(doc)?
+        let script = self.to_script(doc)?;
+        let text = script
             .to_ron()
             .map_err(|e| GraphError::Format(e.to_string()))?;
-        let header = Self::sections(doc).header;
-        Ok(format!(
-            "{header}{}",
-            EditorSection::of(doc, false).append(&text)?
-        ))
+        let text = EditorSection::of(doc, false).append(&text)?;
+        let comments = Self::sections(doc).comments;
+        Ok(ron_comments::insert(&text, &comments, |list, key| {
+            item_index(&script, list, key)
+        }))
     }
 
     fn starter(&self) -> GraphDoc {
-        self.from_script(&starter_graph(), "")
+        self.from_script(&starter_graph(), Vec::new())
             .unwrap_or_else(|_| GraphDoc::new(GraphDomain::Script))
     }
 
@@ -578,7 +605,7 @@ pub fn starter_graph() -> ScriptGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mer_editor_graph::{Graph, PinRef};
+    use mer_editor_graph::{Graph, GraphModel, PinRef};
     use std::sync::Arc;
 
     fn text(t: &str) -> Literal {
@@ -788,5 +815,198 @@ mod tests {
                 "links run left to right"
             );
         }
+    }
+
+    /// The game's script files.
+    fn game_scripts() -> Vec<(String, String)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../games/sky-pool-drop/content/scripts");
+        let mut files: Vec<(String, String)> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "mgraph"))
+            .map(|p| {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                (name, std::fs::read_to_string(&p).unwrap())
+            })
+            .collect();
+        files.sort();
+        assert!(
+            !files.is_empty(),
+            "the game has scripts in {}",
+            dir.display()
+        );
+        files
+    }
+
+    /// Every comment a file holds: its `//` and `/* */` comments and its nodes' own comments.
+    fn comments_in(text: &str) -> Vec<String> {
+        let mut found: Vec<String> = ron_comments::collect(text, |_, _| None)
+            .into_iter()
+            .map(|c| c.text)
+            .collect();
+        let graph = ScriptGraph::from_ron(text).unwrap();
+        found.extend(graph.nodes.iter().filter_map(|n| n.comment.clone()));
+        found
+    }
+
+    /// Opens `text` as `name` in a project folder, edits it with `edit`, saves, and returns
+    /// what the file then holds.
+    fn open_edit_save(
+        name: &str,
+        text: &str,
+        edit: impl FnOnce(&Graph) -> Vec<mer_reflect::patch::Patch>,
+    ) -> String {
+        static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        crate::register();
+        let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("mer-graph-comments-{}-{run}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(name), text).unwrap();
+        let docs = mer_editor_graph::GraphDocs::new(Some(root.clone()));
+        let graph = docs.graph(name).unwrap();
+        let mut value = docs.value(name).unwrap();
+        for patch in edit(&graph) {
+            patch.apply(&mut value).unwrap();
+        }
+        docs.insert(name, &GraphDoc::from_value(&value).unwrap());
+        docs.save(name).unwrap();
+        let saved = std::fs::read_to_string(root.join(name)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        saved
+    }
+
+    /// The edit the tests make: move the first node, add a node, link nothing.
+    fn move_and_add(graph: &Graph) -> Vec<mer_reflect::patch::Patch> {
+        let first = graph.doc.nodes[0].id;
+        let (_, add) = graph
+            .add_node_in("flow.sequence", [900.0, 40.0], "")
+            .unwrap();
+        vec![graph.move_nodes(&[(first, [-320.0, 12.0])]), add]
+    }
+
+    /// Saving a game script from the graph page keeps every comment in it.
+    #[test]
+    fn a_game_script_keeps_every_comment_through_open_edit_and_save() {
+        for (name, text) in game_scripts() {
+            let before = comments_in(&text);
+            assert!(!before.is_empty(), "{name} has comments");
+            let saved = open_edit_save(&name, &text, move_and_add);
+            let after = comments_in(&saved);
+            for comment in &before {
+                assert!(
+                    after.contains(comment),
+                    "{name} keeps {comment:?}:\n{saved}"
+                );
+            }
+            assert!(
+                saved.starts_with(&before[0]),
+                "{name} still starts with its header"
+            );
+            let graph = ScriptGraph::from_ron(&saved).unwrap();
+            assert_eq!(
+                graph.nodes.len(),
+                ScriptGraph::from_ron(&text).unwrap().nodes.len() + 1,
+                "{name} holds the edit"
+            );
+            assert_eq!(graph.nodes[0].pos, [-320.0, 12.0]);
+            // Opening and saving again changes nothing.
+            let again = open_edit_save(&name, &saved, |_| Vec::new());
+            assert_eq!(again, saved, "{name} saves the same twice");
+        }
+    }
+
+    /// Comments anywhere in a script stay with the node, link or section they were written by,
+    /// and a deleted node's comment moves to the end of the nodes.
+    #[test]
+    fn comments_stay_by_what_they_describe_when_the_graph_changes() {
+        let (name, text) = game_scripts()
+            .into_iter()
+            .find(|(name, _)| name == "tier-gates.mgraph")
+            .unwrap();
+        // Comments in every kind of place: before and after nodes, inside one, on links,
+        // before a section, at the end of a list and of the file.
+        let mut hand = String::new();
+        for line in text.lines() {
+            let t = line.trim_start();
+            if let Some(rest) = t.strip_prefix("(id: ") {
+                let id = rest.split(',').next().unwrap();
+                hand.push_str(&format!("        // before node {id}\n"));
+                if id == "4" {
+                    let line = line.replacen("kind:", "/* inside node 4 */ kind:", 1);
+                    hand.push_str(&format!("{line}\n"));
+                    continue;
+                }
+                hand.push_str(&format!("{line} // after node {id}\n"));
+                continue;
+            }
+            if t.starts_with("(from: (node: 1,") {
+                hand.push_str(&format!("{line} // the event starts the check\n"));
+                continue;
+            }
+            if t.starts_with("links:") {
+                hand.push_str("    // The links, outputs to inputs.\n");
+            }
+            if t == "]," && hand.contains("links:") && !hand.contains("end of links") {
+                hand.push_str("        // end of links\n");
+            }
+            hand.push_str(&format!("{line}\n"));
+        }
+        hand.push_str("// The end of the tier gates.\n");
+        let before = comments_in(&hand);
+        assert_eq!(before.len(), 2 + 8 * 2 + 1 + 1 + 1 + 1 + 2, "{hand}");
+
+        let saved = open_edit_save(&name, &hand, |graph| {
+            let (_, add) = graph
+                .add_node_in("flow.sequence", [900.0, 40.0], "")
+                .unwrap();
+            // Each patch is made against the graph as opened, so the add goes first (it
+            // appends) and the delete last.
+            vec![
+                add,
+                graph.move_nodes(&[(NodeId(2), [-320.0, 12.0])]),
+                graph.remove_nodes(&[NodeId(6)]).unwrap(),
+            ]
+        });
+        let after = comments_in(&saved);
+        for comment in &before {
+            assert!(after.contains(comment), "keeps {comment:?}:\n{saved}");
+        }
+        let line_of = |needle: &str| saved.lines().position(|l| l.contains(needle)).unwrap();
+        for id in [1, 2, 3, 5, 7, 8] {
+            // The node starts on the line after its comment, and the trailing comment ends it.
+            let node = saved
+                .lines()
+                .position(|l| l.trim() == format!("id: {id},"))
+                .unwrap();
+            assert_eq!(
+                line_of(&format!("// before node {id}")),
+                node - 2,
+                "{saved}"
+            );
+            assert!(saved
+                .lines()
+                .nth(line_of(&format!("// after node {id}")))
+                .unwrap()
+                .trim_start()
+                .starts_with("),"));
+            assert!(line_of(&format!("// after node {id}")) > node);
+        }
+        // Node 4's inside comment sits just before it; node 6 is gone and its comments end
+        // the nodes list.
+        let four = saved.lines().position(|l| l.trim() == "id: 4,").unwrap();
+        assert_eq!(line_of("/* inside node 4 */"), four - 2);
+        let links = line_of("links:");
+        assert!(line_of("// before node 6") < links && line_of("// before node 6") > four);
+        assert_eq!(line_of("// The links, outputs to inputs."), links - 1);
+        assert!(line_of("// end of links") > line_of("// the event starts the check"));
+        assert!(
+            saved.ends_with(")\n// The end of the tier gates.\n"),
+            "{saved}"
+        );
+        // Opening and saving again changes nothing.
+        let again = open_edit_save(&name, &saved, |_| Vec::new());
+        assert_eq!(again, saved);
     }
 }
