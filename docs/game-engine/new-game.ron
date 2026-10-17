@@ -233,7 +233,7 @@
                 (
                     id: "crowds",
                     name: "People who walk around and react",
-                    says: "A navmesh baked from the level and a crowd that reacts to what the player does.",
+                    says: "A navmesh baked from the level for people to walk on, and response curves to score what the player does. The game writes how its crowd reacts.",
                     modules: ["navigation", "behavior"],
                 ),
                 (

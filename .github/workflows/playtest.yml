@@ -1,18 +1,20 @@
 name: playtest
 
-# Downloadable Sky Pool Drop builds for Windows, macOS and Linux. Each is a sideload archive from
-# mer-package, signed with a throwaway development key made on the runner, so it is a playtest
-# build and not a release: no store, no platform code signing, no notarisation.
+# Downloadable playtest builds of a game for Windows, macOS and Linux. A merge builds Sky Pool
+# Drop; "Run workflow" builds any game in engine/games/ by its folder name, which is also the
+# name of the game's program and its cargo package with underscores. Each is a sideload archive
+# from mer-package, signed with a throwaway development key made on the runner, so it is a
+# playtest build and not a release: no store, no platform code signing, no notarisation.
 # Before packing, a playtest cook checks the content against the asset database (provenance,
 # licences and budgets; an error stops the build) and writes the licence report the notices
-# list the content from. The game still reads its glTF and WAV files itself, so the archive
+# list the content from. Games still read their glTF and WAV files themselves, so the archive
 # carries content/ uncooked, without the database's .meta files, and the cooked .mpak is not
-# shipped. The PSO payload is written with no GPU and packed beside content/; the game warms it
-# on first launch.
-# A merge to main that changes the game or this workflow packages Linux, which checks the cook
-# and the packaging and leaves a Linux build. Windows and macOS builds are made on demand from
-# the Actions tab ("Run workflow", then pick a platform), because their runner minutes bill at
-# twice and ten times the Linux rate on a private repository.
+# shipped. A game with a PSO payload example has it written with no GPU and packed beside
+# content/, and warms it on first launch.
+# A merge to main that changes Sky Pool Drop or this workflow packages Linux, which checks the
+# cook and the packaging and leaves a Linux build. Windows and macOS builds are made on demand
+# from the Actions tab ("Run workflow", then pick a game and a platform), because their runner
+# minutes bill at twice and ten times the Linux rate on a private repository.
 on:
   push:
     branches: [main]
@@ -21,6 +23,10 @@ on:
       - .github/workflows/playtest.yml
   workflow_dispatch:
     inputs:
+      game:
+        description: Game folder under engine/games/
+        type: string
+        default: sky-pool-drop
       platform:
         description: Platform to package (Windows bills 2x the minutes, macOS 10x)
         type: choice
@@ -28,7 +34,7 @@ on:
         default: windows
 
 concurrency:
-  group: playtest-${{ github.ref }}-${{ inputs.platform || 'push' }}
+  group: playtest-${{ github.ref }}-${{ inputs.game || 'push' }}-${{ inputs.platform || 'push' }}
   cancel-in-progress: true
 
 jobs:
@@ -44,8 +50,15 @@ jobs:
       run:
         working-directory: engine
         shell: bash
+    env:
+      GAME: ${{ inputs.game || 'sky-pool-drop' }}
     steps:
       - uses: actions/checkout@v4
+      # The game's cargo package is its folder name with underscores.
+      - name: game
+        run: |
+          test -f "games/$GAME/Cargo.toml" || { echo "no game at engine/games/$GAME"; exit 1; }
+          echo "CRATE=${GAME//-/_}" >> "$GITHUB_ENV"
       # libudev and ALSA headers build the gamepad and audio device backends.
       - name: system packages
         if: runner.os == 'Linux'
@@ -60,21 +73,26 @@ jobs:
       - name: content cook
         run: >
           cargo run --release -p mer_asset_pipeline --bin eucalyptus-cook --
-          cook --project games/sky-pool-drop --target pc-client --playtest
+          cook --project "games/$GAME" --target pc-client --playtest
           --out "$RUNNER_TEMP/cooked"
+      # A game with an examples/pso_payload.rs gets its pipelines warmed on first launch.
       - name: PSO payload
-        run: cargo run --release -p sky_pool_drop --example pso_payload -- "$RUNNER_TEMP/pso"
+        run: |
+          if [ -f "games/$GAME/examples/pso_payload.rs" ]; then
+            cargo run --release -p "$CRATE" --example pso_payload -- "$RUNNER_TEMP/pso"
+            echo "PSO_ARGS=--pso $RUNNER_TEMP/pso" >> "$GITHUB_ENV"
+          fi
       - name: package
         run: >
           cargo run --release -p mer_package --bin mer-package --
-          package --game sky_pool_drop --bin sky-pool-drop --product sky-pool-drop
-          --content games/sky-pool-drop/content
-          --pso "$RUNNER_TEMP/pso"
+          package --game "$CRATE" --bin "$GAME" --product "$GAME"
+          --content "games/$GAME/content"
+          $PSO_ARGS
           --content-licences "$RUNNER_TEMP/cooked/pc-client/licences.json"
           --out "$RUNNER_TEMP/dist" --key "$RUNNER_TEMP/dev.key"
       # The archive keeps the executable bits that the artifact upload would drop from a folder.
       - uses: actions/upload-artifact@v4
         with:
-          name: sky-pool-drop-${{ matrix.platform }}
+          name: ${{ env.GAME }}-${{ matrix.platform }}
           path: ${{ runner.temp }}/dist/*.zip
           if-no-files-found: error
