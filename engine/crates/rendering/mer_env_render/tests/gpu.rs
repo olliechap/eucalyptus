@@ -121,18 +121,32 @@ fn at(x: f64, y: f64, z: f64) -> WorldPos {
 
 impl Rig {
     fn new(blackout: bool, lighting: Option<LightingFeature>) -> Option<Self> {
+        Self::build(blackout, lighting, false)
+    }
+
+    /// With `env_first`, the environment is added before lighting, the wrong way round.
+    fn build(blackout: bool, lighting: Option<LightingFeature>, env_first: bool) -> Option<Self> {
         let device = Device::headless().ok()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let mut env = EnvironmentFeature::new();
-        if let Some(lighting) = lighting {
+        let handle = env.handle();
+        if let Some(lighting) = &lighting {
             env = env.with_lighting(lighting.handle());
+        }
+        let mut env = Some(env);
+        if env_first {
+            r.add_feature(Box::new(env.take().unwrap()))
+                .expect("environment");
+        }
+        if let Some(lighting) = lighting {
             r.add_feature(Box::new(lighting)).expect("lighting");
         }
         if blackout {
             r.add_feature(Box::new(Blackout(None))).expect("blackout");
         }
-        let handle = env.handle();
-        r.add_feature(Box::new(env)).expect("environment");
+        if let Some(env) = env {
+            r.add_feature(Box::new(env)).expect("environment");
+        }
         let grab = Arc::default();
         r.add_feature(Box::new(Grab(Arc::clone(&grab))))
             .expect("grab");
@@ -421,4 +435,48 @@ fn the_sky_follows_lightings_sky_light_and_leaves_it_alone() {
         rel(after[1], before[1] * 2.0) < 0.01,
         "{before:?} then {after:?}"
     );
+}
+
+#[test]
+fn the_sky_draws_over_lighting_whichever_is_added_first() {
+    let image = |env_first: bool| {
+        let lighting = LightingFeature::new();
+        let handle = lighting.handle();
+        let mut rig = Rig::build(false, Some(lighting), env_first)?;
+        handle.set_light(
+            1,
+            LightDesc::directional(Vec3::new(-1.0, -0.3, 0.0).normalize_or_zero(), 50_000.0),
+        );
+        rig.env.set_fog(no_fog());
+        // A lit box in front of the sky.
+        rig.add_box(Vec3::new(0.0, 0.0, -4.0), Vec3::new(1.0, 1.0, 1.0));
+        let view = camera(at(0.0, 0.0, 0.0), at(0.0, 0.0, -1.0));
+        rig.render(&view);
+        let names: Vec<&str> = rig.r.features().into_iter().map(|(n, _)| n).collect();
+        let at = |name: &str| names.iter().position(|n| *n == name).unwrap();
+        assert!(
+            at(LightingFeature::NAME) < at(EnvironmentFeature::NAME),
+            "{names:?}"
+        );
+        Some(rig.render(&view))
+    };
+    let Some(right) = image(false) else {
+        return;
+    };
+    let wrong = image(true).expect("adapter");
+    // The sky is drawn in the corner and beside the box, and the box in the middle is not sky.
+    let corner = right[(2 * SIZE + 2) as usize];
+    let beside = right[(32 * SIZE + 2) as usize];
+    let middle = right[(32 * SIZE + 32) as usize];
+    assert!(corner[2] > 100.0 && corner[2] > corner[0], "{corner:?}");
+    assert!(
+        middle[0] > 0.0 && rel(middle[2], beside[2]) > 0.05,
+        "{middle:?} {beside:?}"
+    );
+    let worst = right
+        .iter()
+        .zip(&wrong)
+        .flat_map(|(a, b)| (0..3).map(move |c| rel(a[c], b[c])))
+        .fold(0.0f32, f32::max);
+    assert!(worst < 1e-3, "worst {worst}");
 }

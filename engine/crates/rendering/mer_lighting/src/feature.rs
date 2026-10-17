@@ -32,8 +32,9 @@ use mer_renderer::shaders::VIEW_WGSL;
 use mer_renderer::{
     BufferRead, BufferWrite, BuildContext, GpuScene, GraphTexture, GraphTextureDesc,
     InsertionPoint, Mat4, PassKind, PrepareContext, Projection, QualityTier, RenderError,
-    RenderFeature, RenderGraph, TextureRead, TextureWrite, View, ViewId, ViewKind, ViewUniforms,
-    GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
+    RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View, ViewId,
+    ViewKind, ViewUniforms, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_MOTION,
+    GBUFFER_NORMAL, SCENE_HDR,
 };
 use mer_rhi::{
     AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer,
@@ -737,6 +738,15 @@ fn rgb(c: [f32; 3]) -> [f32; 4] {
 impl RenderFeature for LightingFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    /// Its resolve writes the lit HDR in place of the deferred path's stand-in.
+    fn uses(&self) -> Vec<ResourceUse> {
+        vec![ResourceUse::new(
+            InsertionPoint::Lighting,
+            SCENE_HDR,
+            UseKind::Write,
+        )]
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {

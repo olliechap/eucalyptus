@@ -1,6 +1,7 @@
 //! The GPU environment pass: the analytic sky where nothing was drawn and height fog over
 //! everything, in one fullscreen pass on the lit HDR (`scene.hdr`) at
-//! [`InsertionPoint::Lighting`]. Add the feature after lighting so it runs after the resolve.
+//! [`InsertionPoint::Lighting`]. Its uses put it after lighting's resolve whatever order the
+//! features were added in.
 //!
 //! The sun comes from lighting's `lighting.sun` uniform when lighting is in the graph, so sky,
 //! fog and lit surfaces agree; otherwise from [`EnvironmentHandle::set_sun`]. The sky's
@@ -16,7 +17,8 @@ use mer_renderer::deferred::ready_pipeline;
 use mer_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use mer_renderer::{
     BufferRead, BuildContext, InsertionPoint, PassKind, PrepareContext, RenderError, RenderFeature,
-    RenderGraph, TextureRead, View, ViewId, ViewKind, GBUFFER_DEPTH, SCENE_HDR,
+    RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind, GBUFFER_DEPTH,
+    SCENE_HDR,
 };
 use mer_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
@@ -326,6 +328,15 @@ impl EnvironmentFeature {
 impl RenderFeature for EnvironmentFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    /// Draws the sky and blends fog over the lit HDR, after lighting has written it.
+    fn uses(&self) -> Vec<ResourceUse> {
+        vec![ResourceUse::new(
+            InsertionPoint::Lighting,
+            SCENE_HDR,
+            UseKind::Modify,
+        )]
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {

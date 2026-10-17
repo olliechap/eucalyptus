@@ -352,3 +352,73 @@ fn forward2d_draws_sprites_through_the_sprite_feature() {
     assert_eq!(pixel(&image, SIZE / 2, SIZE / 2), [255, 0, 0, 255]);
     assert_eq!(r.features(), vec![(SpriteFeature::NAME, true)]);
 }
+
+/// A feature that only declares uses.
+struct Toy(&'static str, Vec<mer_renderer::ResourceUse>);
+
+impl mer_renderer::RenderFeature for Toy {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+
+    fn uses(&self) -> Vec<mer_renderer::ResourceUse> {
+        self.1.clone()
+    }
+
+    fn build(
+        &mut self,
+        _view: &View,
+        _graph: &mut mer_renderer::RenderGraph,
+        _ctx: &mer_renderer::BuildContext<'_>,
+    ) {
+    }
+}
+
+#[test]
+fn features_build_in_the_order_their_uses_need() {
+    use mer_renderer::{InsertionPoint, RenderError, ResourceUse, UseKind, SCENE_HDR};
+    let Some(mut r) = renderer() else {
+        return;
+    };
+    let names = |r: &Renderer| -> Vec<&'static str> {
+        r.features().into_iter().map(|(name, _)| name).collect()
+    };
+    // Added in the wrong order: the sky over the lit image before the lighting that writes it.
+    let lighting = ResourceUse::new(InsertionPoint::Lighting, SCENE_HDR, UseKind::Write);
+    let over = ResourceUse::new(InsertionPoint::Lighting, SCENE_HDR, UseKind::Modify);
+    r.add_feature(Box::new(Toy("test.sky", vec![over])))
+        .unwrap();
+    r.add_feature(Box::new(Toy("test.lighting", vec![lighting])))
+        .unwrap();
+    assert_eq!(
+        names(&r),
+        [
+            "renderer.direct_draws",
+            "renderer.deferred",
+            "test.lighting",
+            "test.sky"
+        ]
+    );
+
+    // Uses that contradict the deferred path's are refused and change nothing: this one wants
+    // to clear the G-buffer before the deferred path does and to read its stand-in lighting.
+    let bad = Toy(
+        "test.bad",
+        vec![
+            ResourceUse::new(
+                InsertionPoint::VisibilityBuffer,
+                mer_renderer::GBUFFER_ALBEDO,
+                UseKind::Fallback,
+            ),
+            ResourceUse::new(InsertionPoint::Lighting, SCENE_HDR, UseKind::Read),
+        ],
+    );
+    let err = r.add_feature(Box::new(bad)).unwrap_err();
+    assert!(matches!(err, RenderError::FeatureOrder(_)), "{err}");
+    let text = err.to_string();
+    assert!(
+        text.contains("test.bad before renderer.deferred (gbuffer.albedo at visibility_buffer)"),
+        "{text}"
+    );
+    assert!(names(&r).len() == 4 && !names(&r).contains(&"test.bad"));
+}

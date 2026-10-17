@@ -25,8 +25,8 @@ use mer_renderer::deferred::ready_pipeline;
 use mer_renderer::shaders::VIEW_WGSL;
 use mer_renderer::{
     BuildContext, InsertionPoint, PassKind, PrepareContext, QualityTier, RenderError,
-    RenderFeature, RenderGraph, TextureRead, View, ViewId, ViewKind, GBUFFER_DEPTH, GBUFFER_NORMAL,
-    SCENE_HDR,
+    RenderFeature, RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind,
+    GBUFFER_DEPTH, GBUFFER_NORMAL, SCENE_HDR,
 };
 use mer_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
@@ -610,7 +610,8 @@ struct Gpu {
     dummy_normal: Texture,
 }
 
-/// Simulates and draws GPU particles. Add it after the deferred feature.
+/// Simulates and draws GPU particles. Its uses put it after the deferred feature, which creates
+/// the lit HDR it draws into, in any add order.
 pub struct VfxFeature {
     shared: Arc<Mutex<Shared>>,
     timings: PassTimings,
@@ -746,6 +747,15 @@ fn sort_stages(n: u32) -> Vec<(u32, u32)> {
 impl RenderFeature for VfxFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    /// Blends particles over the lit HDR.
+    fn uses(&self) -> Vec<ResourceUse> {
+        vec![ResourceUse::new(
+            InsertionPoint::Translucency,
+            SCENE_HDR,
+            UseKind::Modify,
+        )]
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {

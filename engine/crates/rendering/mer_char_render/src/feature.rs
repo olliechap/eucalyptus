@@ -23,14 +23,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mer_math::{Quat, Vec3, WorldPos};
-use mer_renderer::deferred::ready_pipeline;
+use mer_renderer::deferred::{gbuffer_uses, ready_pipeline};
 use mer_renderer::mesh::RangeAllocator;
 use mer_renderer::shaders::{GBUFFER_WGSL, SCENE_WGSL, VIEW_WGSL};
 use mer_renderer::{
     BufferRead, BufferWrite, BuildContext, GpuScene, InsertionPoint, InstanceDesc, InstanceId,
     Mat4, MaterialId, MeshData, PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph,
-    View, ViewKind, FLAG_CAST_SHADOW, FLAG_HIDDEN, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
-    GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, SHADOW_DEPTH,
+    ResourceUse, UseKind, View, ViewKind, FLAG_CAST_SHADOW, FLAG_HIDDEN, GBUFFER_ALBEDO,
+    GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, SHADOW_DEPTH,
 };
 use mer_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -634,6 +634,17 @@ fn grow(
 impl RenderFeature for CharacterFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    /// Draws characters into the G-buffer and shadow depth the deferred path cleared.
+    fn uses(&self) -> Vec<ResourceUse> {
+        let mut uses = gbuffer_uses(InsertionPoint::VisibilityBuffer, UseKind::Modify);
+        uses.push(ResourceUse::new(
+            InsertionPoint::VisibilityBuffer,
+            SHADOW_DEPTH,
+            UseKind::Modify,
+        ));
+        uses
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
