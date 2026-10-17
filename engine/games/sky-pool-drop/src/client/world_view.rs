@@ -97,7 +97,7 @@ fn look(m: Mat) -> ([f32; 4], f32, f32, f32) {
         Mat::Concrete => (srgb(0x9a9a96), 0.9, 0.0, 0.0),
         Mat::ConcreteDark => (srgb(0x858580), 0.95, 0.0, 0.0),
         Mat::Asphalt => (srgb(0x3b3d40), 0.95, 0.0, 0.0),
-        Mat::Ground => (srgb(0x4a4d4f), 1.0, 0.0, 0.0),
+        Mat::Ground => (srgb(0x706d64), 1.0, 0.0, 0.0),
         Mat::Deck => (srgb(0xd9d0bf), 0.7, 0.0, 0.0),
         Mat::Tile => (srgb(0xf2f4f5), 0.3, 0.0, 0.0),
         Mat::Water => (srgb(0x3fd0d4), 0.05, 0.0, 0.25),
@@ -151,8 +151,15 @@ pub struct RoundLight {
     pub sun_dir: Vec3,
     pub sun_lux: f32,
     pub sun_color: [f32; 3],
-    /// The analytic sky's daytime luminance in nits; it also lights the scene as ambient.
+    /// The drawn sky's average luminance over the upper hemisphere, cosine-weighted, in nits.
     pub sky_nits: f32,
+    /// How blue the drawn sky is: the share of the way from white to [`PALETTE_SKY`].
+    pub sky_blue: f32,
+    /// The sky that lights the scene: its average luminance in nits, which sets how bright the
+    /// shade is. It has a real clear sky's colour, [`LIGHT_SKY_BLUE`] of the way to the palette's.
+    pub ambient_nits: f32,
+    /// The average below the horizon: the ground's bounce light and the far ground, in nits.
+    pub ground_nits: f32,
     /// Height-fog extinction per metre at street level, thinning with height.
     pub haze: f32,
     /// The round's key exposure in EV100. Auto exposure meters within `ev_below` stops under it
@@ -171,19 +178,25 @@ impl RoundLight {
         exposure_from_ev100(self.ev100, 0.0)
     }
 
-    /// The sky `mer_env_render` draws, and hands lighting as ambient. The sky scales with the
-    /// sun, so `sky_nits` is reached at the round's `sun_lux` (every round's sun is high enough
-    /// that the sky is not dimmed for sunset).
+    /// The sky `mer_env_render` draws, blue above the horizon and the ground's grey below, and
+    /// the plainer, dimmer sky it hands lighting as ambient.
     pub fn sky(&self) -> AnalyticSky {
+        let scaled = |tint: [f32; 3], nits: f32| tint.map(|c| c * nits.max(0.0));
+        let lower = scaled(at_luminance(GROUND_TINT), self.ground_nits);
         AnalyticSky {
-            brightness: SkyBrightness::Sun {
-                nits_per_lux: self.sky_nits / self.sun_lux.max(1e-3),
+            brightness: SkyBrightness::Hemispheres {
+                upper: scaled(sky_tint(self.sky_blue), self.sky_nits),
+                lower,
             },
+            ambient: Some(SkyBrightness::Hemispheres {
+                upper: scaled(sky_tint(LIGHT_SKY_BLUE), self.ambient_nits),
+                lower,
+            }),
             ..AnalyticSky::default()
         }
     }
 
-    /// Haze from the street up.
+    /// Haze from the street up, lit like the shade rather than like the drawn sky.
     pub fn fog(&self) -> FogSettings {
         FogSettings {
             enabled: self.haze > 0.0,
@@ -191,6 +204,7 @@ impl RoundLight {
                 density: self.haze,
                 height: 0.0,
             },
+            inscatter: (self.ambient_nits / self.sky_nits.max(1e-6)).clamp(0.0, 1.0),
             ..FogSettings::default()
         }
     }
@@ -209,6 +223,35 @@ impl RoundLight {
     }
 }
 
+/// Rec. 709 luminance of a linear colour.
+fn luminance(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+/// `c` scaled to luminance 1.
+fn at_luminance(c: [f32; 3]) -> [f32; 3] {
+    let l = luminance(c).max(1e-6);
+    c.map(|v| v / l)
+}
+
+/// The exposed scene colour, at luminance 1, that AgX and the round grade show as the
+/// palette's sky blue #8EC5F0 (`07-look.md`) at 1.86 stops over middle grey. It is bluer than
+/// any real sky because AgX pulls bright colours toward white.
+pub const PALETTE_SKY: [f32; 3] = [0.2086, 0.9969, 3.3613];
+
+/// How blue the sky that lights the scene is, of the way to [`PALETTE_SKY`]: about a real
+/// clear sky's linear colour, so shade is cool without turning blue.
+pub const LIGHT_SKY_BLUE: f32 = 0.2;
+
+/// The far ground and the street's bounce: a warm grey.
+const GROUND_TINT: [f32; 3] = [1.04, 1.0, 0.93];
+
+/// A sky colour at luminance 1, `blue` of the way from white to [`PALETTE_SKY`].
+pub fn sky_tint(blue: f32) -> [f32; 3] {
+    let blue = blue.clamp(0.0, 1.0);
+    at_luminance([0, 1, 2].map(|i| 1.0 + (PALETTE_SKY[i] - 1.0) * blue))
+}
+
 /// Mid-morning, midday with haze, late gold afternoon, and night.
 pub fn round_light(round: Option<Round>) -> RoundLight {
     let sun = |elev_deg: f32, az_deg: f32| {
@@ -222,11 +265,14 @@ pub fn round_light(round: Option<Round>) -> RoundLight {
             sun_dir: sun(68.0, 160.0),
             sun_lux: 100_000.0,
             sun_color: [1.0, 0.98, 0.95],
-            sky_nits: 8500.0,
-            haze: 0.04,
-            ev100: 15.75,
+            sky_nits: 28_000.0,
+            sky_blue: 0.9,
+            ambient_nits: 8000.0,
+            ground_nits: 4000.0,
+            haze: 0.008,
+            ev100: 15.5,
             ev_below: 1.0,
-            ev_above: 1.0,
+            ev_above: 0.5,
             white_balance_k: 6500.0,
             night: false,
         },
@@ -234,11 +280,14 @@ pub fn round_light(round: Option<Round>) -> RoundLight {
             sun_dir: sun(14.0, 285.0),
             sun_lux: 40_000.0,
             sun_color: [1.0, 0.72, 0.45],
-            sky_nits: 3500.0,
-            haze: 0.02,
+            sky_nits: 9000.0,
+            sky_blue: 0.6,
+            ambient_nits: 3500.0,
+            ground_nits: 1500.0,
+            haze: 0.006,
             ev100: 14.25,
             ev_below: 1.0,
-            ev_above: 1.0,
+            ev_above: 0.5,
             white_balance_k: 6500.0,
             night: false,
         },
@@ -246,8 +295,11 @@ pub fn round_light(round: Option<Round>) -> RoundLight {
             sun_dir: sun(40.0, 200.0),
             sun_lux: 0.3,
             sun_color: [0.7, 0.8, 1.0],
-            sky_nits: 1.5,
-            haze: 0.01,
+            sky_nits: 1.2,
+            sky_blue: 0.6,
+            ambient_nits: 1.2,
+            ground_nits: 0.3,
+            haze: 0.005,
             // Never brighter than the key, so the dark stays dark; the lights can stop it down.
             ev100: 5.85,
             ev_below: 0.0,
@@ -260,11 +312,14 @@ pub fn round_light(round: Option<Round>) -> RoundLight {
             sun_dir: sun(38.0, 110.0),
             sun_lux: 80_000.0,
             sun_color: [1.0, 0.96, 0.9],
-            sky_nits: 7000.0,
-            haze: 0.01,
-            ev100: 15.5,
+            sky_nits: 20_000.0,
+            sky_blue: 0.9,
+            ambient_nits: 6500.0,
+            ground_nits: 3200.0,
+            haze: 0.004,
+            ev100: 15.25,
             ev_below: 1.0,
-            ev_above: 1.0,
+            ev_above: 0.5,
             white_balance_k: 6500.0,
             night: false,
         },
@@ -1397,11 +1452,6 @@ mod tests {
                 max_ev100 - min_ev100 <= 3.0 + 1e-4,
                 "{round:?} drifts too far"
             );
-            let SkyBrightness::Sun { nits_per_lux } = light.sky().brightness else {
-                panic!("{round:?}'s sky does not follow the sun");
-            };
-            let nits = nits_per_lux * light.sun_lux;
-            assert!(nits > 0.0 && (nits - light.sky_nits).abs() <= 1e-3 * light.sky_nits);
         }
         let night = round_light(Some(Round::NightRun));
         let ExposureMode::Auto { min_ev100, .. } = night.exposure_settings().mode else {
@@ -1415,5 +1465,88 @@ mod tests {
         assert!(1.0 / noon.exposure() > 30_000.0);
         assert!(1.0 / night.exposure() < 100.0);
         assert!(noon.fog().height_fog.density > round_light(None).fog().height_fog.density);
+    }
+
+    /// What the client shows for `nits` of scene light at `ev100` through the round's grade,
+    /// as sRGB bytes.
+    fn shown(light: &RoundLight, ev100: f32, nits: [f32; 3]) -> [u8; 3] {
+        use mer_post::color::{grade_color, srgb_encode, ColorGrade};
+        let grade = ColorGrade {
+            white_balance_k: light.white_balance_k,
+            contrast: GRADE_CONTRAST,
+            saturation: GRADE_SATURATION,
+            ..ColorGrade::default()
+        };
+        let k = exposure_from_ev100(ev100, 0.0);
+        grade_color(&grade, nits.map(|v| v * k)).map(|v| (srgb_encode(v) * 255.0 + 0.5) as u8)
+    }
+
+    fn sun_of(light: &RoundLight) -> mer_env_render::Sun {
+        mer_env_render::Sun {
+            to_sun: light.sun_dir * -1.0,
+            color: light.sun_color,
+            illuminance_lux: light.sun_lux,
+            ..mer_env_render::Sun::default()
+        }
+    }
+
+    #[test]
+    fn the_midday_sky_reads_as_the_palettes_blue_and_lights_the_scene_plainer() {
+        use mer_env_render::{composite, sky_ambient};
+        let noon = round_light(Some(Round::TierTwo));
+        let sun = sun_of(&noon);
+        let away = Vec3::new(-sun.to_sun.x, 0.0, -sun.to_sun.z).normalize_or_zero();
+        // A view full of sky meters to the top of the round's range.
+        let ev = noon.ev100 + noon.ev_above;
+        for elevation in [8.0f32, 20.0, 40.0] {
+            let e = elevation.to_radians();
+            let dir = away * e.cos() + Vec3::UP * e.sin();
+            let sky = composite(&noon.sky(), &sun, &noon.fog(), 157.0, dir, None);
+            let got = shown(&noon, ev, sky);
+            for (c, want) in [0x8E, 0xC5, 0xF0].into_iter().enumerate() {
+                assert!(
+                    got[c].abs_diff(want) <= 24,
+                    "{elevation} degrees up shows {got:02X?}"
+                );
+            }
+        }
+        // The sky that lights the scene is dimmer and plainer than the drawn one, so shade is
+        // cool, not blue.
+        for round in Round::ALL {
+            let light = round_light(Some(round));
+            let sky = light.sky();
+            let drawn = sky_ambient(
+                &AnalyticSky {
+                    ambient: None,
+                    ..sky
+                },
+                &sun_of(&light),
+            )
+            .0;
+            let lights = sky_ambient(&sky, &sun_of(&light)).0;
+            assert!(luminance(lights) <= luminance(drawn) * 1.001, "{round:?}");
+            assert!(lights[2] / lights[0] < drawn[2] / drawn[0], "{round:?}");
+            assert!(lights[2] / lights[0] < 2.0, "{round:?}'s shade turns blue");
+        }
+    }
+
+    #[test]
+    fn the_haze_is_light_over_the_drop_and_shows_in_the_distance() {
+        use mer_env_render::fog_amount_ray;
+        for round in Round::ALL {
+            let light = round_light(Some(round));
+            let fog = light.fog();
+            // From the top of the tier, 160 m up, down to the street at the jump camera's 55
+            // degrees: the street, the pool and the slab keep almost all of their light.
+            let down = (-55.0f32).to_radians().sin();
+            let street = fog_amount_ray(fog.height_fog, 160.0, down, 160.0 / -down);
+            assert!(street < 0.06, "{round:?} veils the street by {street}");
+            // The sky at the horizon still sits behind a light haze.
+            let far = fog_amount_ray(fog.height_fog, 160.0, 0.0, fog.sky_distance_m);
+            assert!(
+                far > 0.02 && far < 0.2,
+                "{round:?} has {far} haze at the horizon"
+            );
+        }
     }
 }
