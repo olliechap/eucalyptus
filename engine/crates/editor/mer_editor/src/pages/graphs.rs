@@ -309,6 +309,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     };
     let mut do_save = false;
     let mut validate = false;
+    let mut lay_out = false;
     shell::header(ui, stem(&asset), &subtitle, |ui| {
         let tone = if dirty {
             Tone::Primary
@@ -329,6 +330,12 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         {
             validate = true;
         }
+        if widgets::button(ui, Tone::Secondary, Some(Icon::Layers), "Lay out")
+            .on_hover_text("Arrange the selected nodes, or the whole graph when two or fewer are selected, so wires cross less")
+            .clicked()
+        {
+            lay_out = true;
+        }
         if widgets::chip(ui, "Changes", studio.graphs.show_changes)
             .on_hover_text("Draw what changed since the file was saved over the graph")
             .clicked()
@@ -344,6 +351,9 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     });
     if do_save {
         save(studio, &asset);
+    }
+    if lay_out {
+        arrange(ui.ctx(), studio, &asset);
     }
     if validate {
         if problems == 0 {
@@ -378,6 +388,29 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     let mut child = ui.new_child(UiBuilder::new().max_rect(canvas_rect));
     draw_canvas(&mut child, studio, &asset);
     ui.allocate_rect(body, Sense::hover());
+}
+
+/// Lays out the shown graph, or the selection when more than two nodes are selected, with the
+/// `graph.autolayout_sweeps` passes.
+pub(crate) fn arrange(ctx: &egui::Context, studio: &mut Studio, asset: &str) {
+    let sweeps = float_setting(studio, keys::AUTOLAYOUT_SWEEPS, 24.0).clamp(1.0, 100.0) as u32;
+    let (graph, nodes) = {
+        let view = studio.graphs.view(asset);
+        let selected: Vec<NodeId> = view.selection.iter().copied().collect();
+        let nodes = (selected.len() > 2).then_some(selected);
+        (view.graph.clone(), nodes)
+    };
+    let mut command = mer_editor_graph::commands::LayOut::new(asset, graph, sweeps);
+    let whole = nodes.is_none();
+    command.nodes = nodes;
+    match studio.edit_command(Some(ctx), &command) {
+        Ok(_) => {
+            if whole {
+                studio.graphs.view(asset).frame_all = true;
+            }
+        }
+        Err(error) => studio.toast_failure(format!("The graph was not laid out. {error}")),
+    }
 }
 
 fn update_overlay(studio: &mut Studio, asset: &str) {

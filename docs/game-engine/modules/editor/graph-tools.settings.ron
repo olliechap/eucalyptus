@@ -67,6 +67,7 @@
             default: 24,
             scope: Project,
             phase: 2,
+            live: true,
             spec: "Layout algorithm",
         ),
         (

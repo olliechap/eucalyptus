@@ -374,6 +374,21 @@ mod tests {
         );
         assert_eq!(nodes(&studio), 3, "Ctrl Y redoes it");
 
+        // Lay out moves the nodes as one step, with the project's pass count.
+        let positions = |studio: &Studio| -> Vec<[f32; 2]> {
+            let graph = studio.graphs.docs.graph(asset).unwrap();
+            graph.doc.nodes.iter().map(|n| n.pos).collect()
+        };
+        let before = positions(&studio);
+        crate::pages::graphs::arrange(&ctx, &mut studio, asset);
+        assert_ne!(positions(&studio), before);
+        test_frame(
+            &ctx,
+            &mut studio,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(positions(&studio), before, "one Ctrl Z undoes the layout");
+
         // Leaving the page gives Ctrl Z back to the studio's settings.
         studio.page = Page::Home;
         test_frame(&ctx, &mut studio, vec![]);

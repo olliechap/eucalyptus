@@ -756,7 +756,7 @@ impl AnimationAdapter {
                 })
                 .collect(),
         })?;
-        place(&mut doc);
+        // Nodes start at one point; the graph tools lay out a document with no saved positions.
         Ok(doc)
     }
 
@@ -792,57 +792,6 @@ fn transition_params(duration: f32, when: &str) -> Value {
         ("duration", Value::F32(duration)),
         ("when", Value::Str(when.into())),
     ])
-}
-
-/// Places nodes that have no saved position: the blend tree in columns from the output
-/// leftward, and each machine's states in a circle. Auto-layout does better.
-fn place(doc: &mut GraphDoc) {
-    let mut depth: BTreeMap<NodeId, usize> = BTreeMap::new();
-    let mut frontier: Vec<NodeId> = doc
-        .nodes
-        .iter()
-        .filter(|n| n.kind == OUTPUT)
-        .map(|n| n.id)
-        .collect();
-    for id in &frontier {
-        depth.insert(*id, 0);
-    }
-    while let Some(at) = frontier.pop() {
-        let d = depth[&at];
-        for link in doc.links.iter().filter(|l| l.to == at) {
-            if depth.get(&link.from).is_none_or(|known| *known < d + 1) && d < 64 {
-                depth.insert(link.from, d + 1);
-                frontier.push(link.from);
-            }
-        }
-    }
-    let deepest = depth.values().copied().max().unwrap_or(0);
-    let mut rows: BTreeMap<usize, f32> = BTreeMap::new();
-    let mut circle: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for node in &doc.nodes {
-        if node.graph != TOP && node.kind == STATE {
-            circle.entry(node.graph.clone()).or_default().1 += 1;
-        }
-    }
-    for node in &mut doc.nodes {
-        if node.graph == TOP {
-            let column = depth.get(&node.id).copied().unwrap_or(deepest + 1);
-            let row = rows.entry(column).or_insert(0.0);
-            node.pos = [-260.0 * column as f32, *row];
-            *row += 170.0;
-        } else {
-            match node.kind.as_str() {
-                ENTRY => node.pos = [-520.0, -40.0],
-                ANY_STATE => node.pos = [-520.0, 120.0],
-                _ => {
-                    let (at, count) = circle.entry(node.graph.clone()).or_default();
-                    let angle = std::f32::consts::TAU * *at as f32 / (*count).max(1) as f32;
-                    node.pos = [220.0 * angle.cos(), 160.0 * angle.sin()];
-                    *at += 1;
-                }
-            }
-        }
-    }
 }
 
 /// A stand-in clip for a clip name: a leg cycle on the test biped whose stride and pace come
@@ -1545,7 +1494,14 @@ mod tests {
             .join("../../../content/graphs/locomotion.magraph");
         let adapter = AnimationAdapter::new();
         if std::env::var_os("MER_WRITE_SAMPLES").is_some() {
-            std::fs::write(&path, adapter.export(&adapter.starter()).unwrap()).unwrap();
+            let mut doc = adapter.starter();
+            let laid = mer_editor_graph::layout::place_unplaced(
+                &mut doc,
+                Arc::new(AnimationAdapter::new()),
+                mer_editor_graph::layout::DEFAULT_SWEEPS,
+            );
+            assert_eq!(laid, 2, "the blend tree and its machine");
+            std::fs::write(&path, adapter.export(&doc).unwrap()).unwrap();
         }
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(AnimGraph::from_ron(&text).unwrap(), starter_graph());

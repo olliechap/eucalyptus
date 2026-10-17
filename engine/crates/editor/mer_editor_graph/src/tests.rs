@@ -440,6 +440,86 @@ fn files_round_trip_through_the_adapter() {
     assert!(!s.docs.is_dirty(ASSET));
 }
 
+#[test]
+fn layout_is_one_undo_step_keeps_unselected_nodes_and_lays_out_files_with_no_positions() {
+    let mut s = Session::new();
+    let a = s.add("math.constant", [0.0, 0.0]);
+    let b = s.add("math.constant", [10.0, 0.0]);
+    let add = s.add("math.add", [20.0, 0.0]);
+    let out = s.output();
+    s.link(a, "value", add, "a");
+    s.link(b, "value", add, "b");
+    s.link(add, "sum", out, "result");
+    let before = s.bytes();
+    let result = s.ok("graph.layout", json!({"sweeps": 8}));
+    assert!(result["moved"].as_u64().unwrap() >= 3);
+    let graph = s.graph();
+    let rect = |id: NodeId| geometry::node_shape(&graph, graph.doc.node(id).unwrap()).rect;
+    assert!(rect(a).right() < rect(add).x && rect(b).right() < rect(add).x);
+    assert!(rect(add).right() < rect(out).x, "links run left to right");
+    assert!(!rect(a).intersects(&rect(b)));
+    s.undo();
+    assert_eq!(s.bytes(), before, "one undo step");
+    s.redo();
+
+    let kept = s.graph().doc.node(out).unwrap().pos;
+    s.ok("graph.layout", json!({"nodes": [a.0, b.0, add.0]}));
+    assert_eq!(
+        s.graph().doc.node(out).unwrap().pos,
+        kept,
+        "unselected nodes stay"
+    );
+    assert!(s.run("graph.layout", json!({"graph": "missing"})).is_err());
+
+    let all = [a, b, add, out];
+    let ops: Vec<Json> = all
+        .iter()
+        .map(|id| json!({"op": "move", "node": id.0, "pos": [5.0, 5.0]}))
+        .collect();
+    s.ok("graph.edit", json!({"ops": ops}));
+    let text = s.docs.export(ASSET).unwrap();
+    let opened = GraphDocs::import(ASSET, &text).unwrap();
+    let positions: Vec<[f32; 2]> = opened.nodes.iter().map(|n| n.pos).collect();
+    assert!(
+        !layout::unplaced(&positions),
+        "a file with no layout opens laid out"
+    );
+}
+
+/// A 500-node layered graph lays out without overlaps; the spec's budget is 100 ms in release.
+#[test]
+fn a_large_graph_lays_out() {
+    let items: Vec<layout::Item> = (0..500)
+        .map(|i| layout::Item {
+            size: [150.0, 60.0 + (i % 4) as f32 * 20.0],
+        })
+        .collect();
+    let mut edges = Vec::new();
+    for i in 1..500usize {
+        edges.push(((i * 7919 + 13) % i, i));
+        if i % 3 == 0 {
+            edges.push(((i * 104_729 + 7) % i, i));
+        }
+    }
+    let started = std::time::Instant::now();
+    let p = layout::layered(&items, &edges, layout::DEFAULT_SWEEPS);
+    let took = started.elapsed();
+    for &(a, b) in &edges {
+        assert!(p[a][0] < p[b][0]);
+    }
+    for i in 0..p.len() {
+        for j in i + 1..p.len() {
+            let x = p[i][0] == p[j][0];
+            let (top, bottom) = if p[i][1] <= p[j][1] { (i, j) } else { (j, i) };
+            assert!(
+                !x || p[top][1] + items[top].size[1] <= p[bottom][1],
+                "{i} and {j} overlap"
+            );
+        }
+    }
+    eprintln!("500 nodes laid out in {took:?} (debug build)");
+}
+
 /// Random edit sequences on random graphs: undoing every step gives back the original bytes,
 /// and redoing every step gives back the edited bytes. Edits that are refused change nothing.
 #[test]

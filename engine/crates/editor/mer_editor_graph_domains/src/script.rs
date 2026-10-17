@@ -761,4 +761,32 @@ mod tests {
         let starter = ScriptAdapter::new().starter();
         assert_eq!(ScriptAdapter::new().validate(&starter), Vec::new());
     }
+
+    /// A game's script file has no positions; it opens laid out, links left to right.
+    #[test]
+    fn a_script_with_no_positions_opens_laid_out() {
+        crate::register();
+        let mut script = wind();
+        for node in &mut script.nodes {
+            node.pos = [0.0, 0.0];
+        }
+        let text = script.to_ron().unwrap();
+        let doc = ScriptAdapter::new().import(&text).unwrap();
+        let stacked: Vec<[f32; 2]> = doc.nodes.iter().map(|n| n.pos).collect();
+        assert!(mer_editor_graph::layout::unplaced(&stacked));
+        let doc = mer_editor_graph::GraphDocs::import("x.mgraph", &text).unwrap();
+        let graph = graph_of(doc.clone());
+        let rect = |id| mer_editor_graph::geometry::node_shape(&graph, doc.node(id).unwrap()).rect;
+        for (i, a) in doc.nodes.iter().enumerate() {
+            for b in &doc.nodes[i + 1..] {
+                assert!(!rect(a.id).intersects(&rect(b.id)), "nodes do not overlap");
+            }
+        }
+        for link in &doc.links {
+            assert!(
+                rect(link.from).right() < rect(link.to).x,
+                "links run left to right"
+            );
+        }
+    }
 }

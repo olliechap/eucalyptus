@@ -10,8 +10,12 @@ pub const PREVIEW_DEBOUNCE_MS: &str = "graph.preview_debounce_ms";
 /// The mesh the material preview draws: `sphere`, `plane` or `cube`.
 pub const PREVIEW_MATERIAL_SHAPE: &str = "graph.preview.material_shape";
 
+/// Crossing-reduction passes auto-layout makes.
+pub const AUTOLAYOUT_SWEEPS: &str = "graph.autolayout_sweeps";
+
 /// Every key this crate's users read today.
-pub const SETTING_KEYS: [&str; 4] = [
+pub const SETTING_KEYS: [&str; 5] = [
+    AUTOLAYOUT_SWEEPS,
     LOD_ZOOM_THRESHOLD,
     MAX_VISIBLE_WIRES,
     PREVIEW_DEBOUNCE_MS,

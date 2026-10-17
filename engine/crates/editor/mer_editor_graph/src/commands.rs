@@ -1163,6 +1163,87 @@ single_op_command!(
     None
 );
 
+/// `graph.layout`: lays out a graph, one subgraph of it, or a selection.
+pub struct LayOut {
+    pub asset: String,
+    /// The subgraph; the top graph when empty.
+    pub graph: String,
+    /// Only these nodes, keeping the rest where they are.
+    pub nodes: Option<Vec<NodeId>>,
+    /// Crossing-reduction passes (`graph.autolayout_sweeps`).
+    pub sweeps: u32,
+}
+
+impl LayOut {
+    pub fn new(asset: impl Into<String>, graph: impl Into<String>, sweeps: u32) -> Self {
+        Self {
+            asset: asset.into(),
+            graph: graph.into(),
+            nodes: None,
+            sweeps,
+        }
+    }
+}
+
+impl EditorCommand for LayOut {
+    fn id(&self) -> &'static str {
+        Self::ID
+    }
+    fn label(&self) -> String {
+        "Lay out".to_string()
+    }
+    fn required_permission(&self) -> Permission {
+        Permission::AssetWrite
+    }
+    fn execute(&self, ctx: &mut CommandCtx<'_>) -> Result<Undo, CommandError> {
+        let graph = load(ctx, &self.asset)?;
+        if self.graph != TOP && !graph.doc.subgraphs.iter().any(|s| s.id == self.graph) {
+            return Err(arg_err(&format!("there is no subgraph {}", self.graph)));
+        }
+        let patch = crate::layout::layout_patch(
+            &graph,
+            &self.graph,
+            self.nodes.as_deref(),
+            self.sweeps.clamp(1, 100),
+        );
+        apply(ctx, &self.asset, &patch)?;
+        ctx.set_result(json!({"moved": patch.ops.len()}));
+        Ok(Undo::Tracked)
+    }
+}
+
+impl CommandSpec for LayOut {
+    const ID: &'static str = "graph.layout";
+    fn info() -> CommandInfo {
+        CommandInfo::new(Self::ID, "Lay out a graph", "Moves nodes so links run left to right with few crossings (layered layout), or, in a state machine, so linked states sit near each other (stress layout). Lays out the top graph, a subgraph, or only some nodes, keeping the rest where they are. One undoable change.")
+            .args(schema(json!({
+                "graph": {"type": "string", "description": "A subgraph id; the top graph when left out."},
+                "nodes": {"type": "array", "items": id_schema(), "description": "Only these nodes."},
+                "sweeps": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Crossing-reduction passes; the graph.autolayout_sweeps setting when left out."}
+            }), &[]))
+            .permission(Permission::AssetWrite)
+    }
+    fn from_args(args: &Json) -> Result<Self, CommandError> {
+        Ok(Self {
+            asset: str_arg(args, "asset")?,
+            graph: args
+                .get("graph")
+                .and_then(Json::as_str)
+                .unwrap_or(TOP)
+                .to_string(),
+            nodes: match args.get("nodes") {
+                Some(_) => Some(ids_arg(args, "nodes")?),
+                None => None,
+            },
+            sweeps: args
+                .get("sweeps")
+                .and_then(Json::as_u64)
+                .map(|s| s as u32)
+                .unwrap_or(crate::layout::DEFAULT_SWEEPS),
+        })
+    }
+}
+
 /// Registers the `graph.*` commands.
 pub struct GraphPlugin;
 
@@ -1187,13 +1268,16 @@ impl EditorPlugin for GraphPlugin {
             .command::<MoveNodes>()
             .command::<CommentBox>()
             .command::<PasteNodes>()
+            .command::<LayOut>()
             .command::<DiffGraphs>();
     }
 }
 
 /// The new document a graph starts as, for a new file.
 pub fn starter(domain: GraphDomain) -> Result<GraphDoc, GraphError> {
-    adapter_for(domain)
-        .map(|a| a.starter())
-        .ok_or_else(|| GraphError::UnknownDomain(domain.as_str().into()))
+    let adapter =
+        adapter_for(domain).ok_or_else(|| GraphError::UnknownDomain(domain.as_str().into()))?;
+    let mut doc = adapter.starter();
+    crate::layout::place_unplaced(&mut doc, adapter, crate::layout::DEFAULT_SWEEPS);
+    Ok(doc)
 }

@@ -23,6 +23,7 @@ pub mod doc;
 pub mod editor_section;
 pub mod geometry;
 pub mod json;
+pub mod layout;
 pub mod math;
 mod model;
 pub mod palette;

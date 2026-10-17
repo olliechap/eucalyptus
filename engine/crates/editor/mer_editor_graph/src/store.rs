@@ -91,7 +91,10 @@ impl GraphDocs {
     pub fn import(asset: &str, text: &str) -> Result<GraphDoc, GraphError> {
         let adapter = adapter_for_file(asset, text)
             .ok_or_else(|| GraphError::UnknownDomain(asset.to_string()))?;
-        adapter.import(text)
+        let mut doc = adapter.import(text)?;
+        // A file with no saved positions, such as a hand-written script, opens laid out.
+        crate::layout::place_unplaced(&mut doc, adapter, crate::layout::DEFAULT_SWEEPS);
+        Ok(doc)
     }
 
     pub fn is_open(&self, asset: &str) -> bool {
