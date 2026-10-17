@@ -2,6 +2,9 @@
 //! optimise meshes, compress textures (BC7/BC5) and animation; keep derived data in an on-disk
 //! cache; cook for a target; and hot reload changed sources.
 //!
+//! A game loads its content at run time through [`Content`], from its `content/` folder or the
+//! cook's `content.mpak`, with the same calls ([`content`]).
+//!
 //! `SourceLoader::load_mesh` is what a plugin calls to turn `meshes/box.gltf` into a mesh.
 //! A later call in the same process sees the file if it changed on disk.
 //! OpenUSD is not a dependency. Its licence is not chosen.
@@ -10,6 +13,7 @@
 
 pub mod anim;
 mod codec;
+pub mod content;
 pub mod cook;
 pub mod ddc;
 mod fbx_import;
@@ -23,6 +27,7 @@ mod texture;
 
 pub use anim::{compress_clip, AnimSettings, CompressedClip, ANIM_PROCESSOR_VERSION};
 pub use codec::{f16_to_f32, f32_to_f16};
+pub use content::{Content, ContentSource};
 pub use cook::{
     decode_audio, decode_material, decode_skeleton, encode_audio, importer_for, is_notice_file,
     texture_preview, texture_usage, Artifact, CookMode, CookReport, CookTarget, CookedScene,

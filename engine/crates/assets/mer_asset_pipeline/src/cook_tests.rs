@@ -564,6 +564,141 @@ fn playtest_cooks_check_budgets_and_report_licences() {
     assert!(err.to_string().contains("data/broken.ron"), "{err}");
 }
 
+/// A scene's triangles as position triples, sorted, so two vertex orders compare.
+fn triangles(mesh: &crate::MeshIr) -> Vec<[[u32; 3]; 3]> {
+    let mut out: Vec<[[u32; 3]; 3]> = mesh
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|tri| tri.map(|i| mesh.positions[i as usize].map(f32::to_bits)))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The same calls load the same content from the project's folder and from the cook's package:
+/// scenes with every part, standalone textures, sounds, data and plain files. The package
+/// carries no source a scene read (a glTF's buffer), and the cook copies the notices.
+#[test]
+fn content_loads_the_same_from_its_folder_and_its_package() {
+    use crate::content::{Content, ContentSource};
+    use crate::ir::TextureSource;
+
+    let project = Project::new("content");
+    fill(&project);
+    project.write("fonts/Display.ttf", b"font bytes");
+    project.write("chars/LICENSE_rig.txt", b"CC0 1.0\n");
+    project.write("assets.json", b"{\"files\": []}\n");
+    let cooker = project.cooker();
+    let mut db = project.db();
+    db.ensure_source(
+        "fonts/Display.ttf",
+        types::FILE,
+        mer_asset_db::ImporterMeta {
+            name: "file".into(),
+            version: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let out = project.0.join("out");
+    let report = cooker
+        .cook(
+            &mut db,
+            &CookTarget::editor(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert_eq!(report.notices, ["assets.json", "chars/LICENSE_rig.txt"]);
+    let notices = out.join("editor").join(crate::NOTICES_DIR);
+    assert_eq!(
+        std::fs::read(notices.join("chars/LICENSE_rig.txt")).unwrap(),
+        b"CC0 1.0\n"
+    );
+
+    let folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    let package = Content::open(ContentSource::at(out.join("editor"))).unwrap();
+    assert!(package.is_cooked() && !folder.is_cooked());
+    assert_eq!(
+        package.source(),
+        Some(&ContentSource::Package(out.join("editor/content.mpak")))
+    );
+    for content in [&folder, &package] {
+        assert_eq!(content.read("data/tuning.ron").unwrap(), b"(speed: 3)");
+        assert_eq!(content.text("fonts/Display.ttf").unwrap(), "font bytes");
+        let err = content.read("chars/rig.glb").unwrap_err().to_string();
+        assert!(err.contains("Content::scene"), "{err}");
+        assert!(content.scene("data/tuning.ron").is_err());
+        assert!(content.read("missing.ron").is_err());
+        assert!(content.exists("sounds/blip.wav") && !content.exists("missing.ron"));
+    }
+    assert!(folder.exists("props/tri.bin") && !package.exists("props/tri.bin"));
+    assert_eq!(
+        folder.sound("sounds/blip.wav").unwrap(),
+        package.sound("sounds/blip.wav").unwrap()
+    );
+    for (path, srgb) in [("textures/wall.png", true), ("textures/wall_n.png", false)] {
+        let (a, b) = (
+            folder.texture(path).unwrap(),
+            package.texture(path).unwrap(),
+        );
+        assert_eq!(a, b, "{path}");
+        assert_eq!(a.srgb, srgb, "{path}");
+    }
+
+    let (a, b) = (
+        folder.scene("chars/rig.glb").unwrap(),
+        package.scene("chars/rig.glb").unwrap(),
+    );
+    assert_eq!(a.name, b.name);
+    assert_eq!(a.nodes, b.nodes);
+    assert_eq!(a.roots, b.roots);
+    assert_eq!(a.materials, b.materials);
+    assert_eq!(a.skins, b.skins);
+    assert_eq!(a.textures, b.textures);
+    let TextureSource::Embedded(image) = &b.textures[0].source else {
+        panic!("the rig's texture is embedded")
+    };
+    assert!(image.srgb, "base colour is sRGB");
+    assert_eq!(a.meshes.len(), b.meshes.len());
+    for (m, n) in a.meshes.iter().zip(&b.meshes) {
+        assert_eq!(triangles(m), triangles(n));
+        assert_eq!(m.submeshes, n.submeshes);
+        assert_eq!(m.vertex_count(), n.vertex_count());
+    }
+    // Clips come back as keys at the cook's sample rate, within its tolerance.
+    assert_eq!(a.animations.len(), b.animations.len());
+    for (clip, cooked) in a.animations.iter().zip(&b.animations) {
+        assert_eq!((&clip.name, clip.duration), (&cooked.name, cooked.duration));
+        for (c, k) in clip.channels.iter().zip(&cooked.channels) {
+            assert_eq!((c.node, c.path), (k.node, k.path));
+            for frame in 0..=30 {
+                let t = frame as f32 / 30.0;
+                for (x, y) in c.sample(t).iter().zip(k.sample(t)) {
+                    assert!((x - y).abs() < 2e-4, "{} at {t}: {x} {y}", clip.name);
+                }
+            }
+        }
+    }
+    // A glTF whose buffer is its own file loads from both.
+    let (a, b) = (
+        folder.scene("props/tri.gltf").unwrap(),
+        package.scene("props/tri.gltf").unwrap(),
+    );
+    assert_eq!(triangles(&a.meshes[0]), triangles(&b.meshes[0]));
+    assert!(package.io().stats().completed > 0);
+
+    // No source: every load says so.
+    let none = Content::empty();
+    assert!(none
+        .read("data/tuning.ron")
+        .unwrap_err()
+        .to_string()
+        .contains("no content source"));
+}
+
 #[test]
 fn cooked_scene_records_round_trip_and_refuse_version_one() {
     use crate::cook::{CookedScene, CookedSceneTexture};
