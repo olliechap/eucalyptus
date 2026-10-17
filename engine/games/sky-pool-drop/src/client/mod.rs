@@ -409,6 +409,12 @@ impl Game {
             let _ = e;
         }
         let view = WorldView::new(&mut renderer, runtime, Some(characters), &session, &content)?;
+        // Troy's graph runs in the session, so his pose follows the fixed tick.
+        if let Some(graph) = view.troy_graph() {
+            if let Err(e) = session.animate(graph) {
+                eprintln!("sky-pool-drop: Troy does not animate ({e})");
+            }
+        }
         let water_y = session
             .scene
             .marker("pool.centre")
