@@ -19,7 +19,7 @@ use crate::ir::{
 use crate::AssetError;
 
 /// The FBX importer's version. Bump it on any change to its output.
-pub const FBX_IMPORTER_VERSION: u32 = 1;
+pub const FBX_IMPORTER_VERSION: u32 = 2;
 
 /// Largest FBX the worker reads, in bytes.
 pub const MAX_FBX_BYTES: u64 = 2 << 30;
@@ -331,14 +331,7 @@ pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
                 material,
             });
         }
-        if !out.uv0.is_empty() {
-            out.tangents = crate::mesh::generate_tangents(
-                &out.positions,
-                &out.normals,
-                &out.uv0,
-                &out.indices,
-            );
-        }
+        crate::mesh::split_and_generate_tangents(&mut out);
         out.validate()?;
         let mesh_index = scene.meshes.len() as u32;
         if let Some(skin) = skin {

@@ -375,6 +375,74 @@ fn skinned_meshes_draw_with_the_skinned_material_pipeline() {
     );
 }
 
+/// A normal map tilted towards the map's +X and +Y draws with glTF's convention: +X points where
+/// U increases and +Y where V decreases. The cube's +Z face has U along +X and V along +Y, so the
+/// normal leans to +X and -Y, with the mesh's stored tangents, without them (screen-derivative
+/// frame), and on a skinned mesh (which stores none). A flipped bitangent sign flips the Y lean.
+#[test]
+fn normal_maps_follow_stored_tangents_and_the_derivative_frame_agrees() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    r.set_debug_view(DebugView::Normals);
+    // Unpacks to about (0.4, 0.6, 0.7).
+    let texel = [179u8, 204, 217, 255];
+    let id = {
+        let mut rt = runtime.lock().unwrap();
+        rt.add_material(standard_material(MaterialDomain::Surface))
+            .unwrap();
+        rt.upload_texture("bump", 2, 2, &texel.repeat(4), false)
+            .unwrap();
+        let data = PbrMaterialData {
+            name: "bumpy".into(),
+            base_color: [1.0; 4],
+            normal_texture: Some("bump".into()),
+            ..PbrMaterialData::default()
+        };
+        rt.add_instance(r.scene_mut(), data.to_instance().unwrap())
+            .unwrap()
+    };
+    let unpacked = texel.map(|c| f32::from(c) / 255.0 * 2.0 - 1.0);
+    let len = (unpacked[0].powi(2) + unpacked[1].powi(2) + unpacked[2].powi(2)).sqrt();
+    let [x, y, z] = [0, 1, 2].map(|i| unpacked[i] / len);
+    // The debug view writes `n * 0.5 + 0.5`; `sign` is the world Y lean.
+    let leaning = |sign: f32| [x, sign * y, z].map(|c| srgb(c * 0.5 + 0.5));
+
+    let stored = MeshData::cube(0.5);
+    assert!(stored.tangents.iter().all(|t| t[3] == -1.0));
+    let instance = spawn(&mut r, &stored, id, 0.0);
+    let drawn = settle(&mut r, &runtime);
+    assert!(close(drawn, leaning(-1.0), 4), "stored {drawn:?}");
+
+    let mut derived = MeshData::cube(0.5);
+    derived.tangents.clear();
+    r.scene_mut().despawn(instance);
+    let instance = spawn(&mut r, &derived, id, 0.0);
+    frame(&mut r);
+    let drawn = centre(&mut r);
+    assert!(close(drawn, leaning(-1.0), 4), "derived {drawn:?}");
+
+    let mut flipped = MeshData::cube(0.5);
+    for t in &mut flipped.tangents {
+        t[3] = 1.0;
+    }
+    r.scene_mut().despawn(instance);
+    let instance = spawn(&mut r, &flipped, id, 0.0);
+    frame(&mut r);
+    let drawn = centre(&mut r);
+    assert!(close(drawn, leaning(1.0), 4), "flipped sign {drawn:?}");
+
+    let mut skinned = MeshData::cube(0.5);
+    skinned.joints = vec![[0; 4]; skinned.positions.len()];
+    skinned.weights = vec![[1.0, 0.0, 0.0, 0.0]; skinned.positions.len()];
+    r.scene_mut().despawn(instance);
+    let instance = spawn(&mut r, &skinned, id, 0.0);
+    r.scene_mut().set_skin(instance, &[Mat4::IDENTITY]).unwrap();
+    let drawn = settle(&mut r, &runtime);
+    assert!(close(drawn, leaning(-1.0), 4), "skinned {drawn:?}");
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
 #[test]
 fn hot_reload_swaps_pipelines_and_errors_keep_the_last_good_one() {
     let Some((mut r, runtime)) = setup(settings()) else {

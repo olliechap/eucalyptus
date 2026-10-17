@@ -43,7 +43,7 @@ use crate::graph::{
     BufferRead, GraphBuffer, GraphTextureDesc, InsertionPoint, PassBuilder, PassContext, PassKind,
     RenderGraph, TextureRead,
 };
-use crate::mesh::{SKINNED_STRIDE, STATIC_STRIDE};
+use crate::mesh::{SKINNED_STRIDE, STATIC_STRIDE, STATIC_TANGENT_OFFSET};
 use crate::scene::{GpuScene, FLAG_HIDDEN};
 use crate::shaders::{
     DEBUG_WGSL, FULLSCREEN_WGSL, GBUFFER_WGSL, LIGHTING_WGSL, SCENE_WGSL, TONEMAP_WGSL, VIEW_WGSL,
@@ -234,6 +234,13 @@ fn vertex_layout(skinned: bool) -> VertexBufferLayout {
             offset: 24,
         },
     ];
+    if !skinned {
+        attributes.push(VertexAttribute {
+            location: 3,
+            format: VertexFormat::Float32x4,
+            offset: STATIC_TANGENT_OFFSET,
+        });
+    }
     if skinned {
         attributes.push(VertexAttribute {
             location: 3,

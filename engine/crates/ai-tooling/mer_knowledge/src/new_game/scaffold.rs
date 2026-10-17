@@ -53,6 +53,15 @@ pub struct Created {
     pub files: Vec<String>,
 }
 
+/// The README's first line says the plugin does nothing; it goes once the game has code.
+const DOES_NOTHING_YET: &str = " It loads and does nothing else yet.";
+/// The README's template section says when starter code arrives, from this text up to and
+/// including [`NO_GAMEPLAY_CODE`]; it goes once the game has code.
+const STARTER_ARRIVES: &str = " Its starter code arrives with ";
+const NO_GAMEPLAY_CODE: &str = " Until then the game has no gameplay code.";
+/// The README's design line; it changes once a person marks a design note Decided.
+const ALL_OPEN: &str = "The design notes in `docs/` are all Open. Do not invent past them, and do not mark a section Decided; a person does that.";
+
 /// The engine-improvements note every game starts with, as two-up's.
 const ENGINE_IMPROVEMENTS: &str = "# Engine improvements
 
@@ -201,7 +210,7 @@ impl NewGame {
 
     fn readme(&self, plan: &Plan, manifest: &GameManifest) -> String {
         let mut out = format!(
-            "# {}\n\n`{}` is a game plugin. It loads and does nothing else yet.\n\nMade with the new-game questions on {}.",
+            "# {}\n\n`{}` is a game plugin.{DOES_NOTHING_YET}\n\nMade with the new-game questions on {}.",
             plan.name, plan.crate_name, manifest.created
         );
         if plan.description.is_empty() {
@@ -221,7 +230,7 @@ impl NewGame {
             ));
         }
         out.push_str(&format!(
-            "\n## Template\n\n{}: {}. Its starter code arrives with {}. Until then the game has no gameplay code.\n",
+            "\n## Template\n\n{}: {}.{STARTER_ARRIVES}{}.{NO_GAMEPLAY_CODE}\n",
             plan.template.name,
             plan.template.starter.trim_end_matches('.'),
             plan.template.arrives
@@ -250,7 +259,7 @@ impl NewGame {
             ));
         }
         out.push_str(&format!(
-            "\nPlayers start at the {} quality preset.\n\n## Design\n\nThe design notes in `docs/` are all Open. Do not invent past them, and do not mark a section Decided; a person does that.\n\nFrom `engine/`:\n\n```bash\ncargo test -p {}\n```\n",
+            "\nPlayers start at the {} quality preset.\n\n## Design\n\n{ALL_OPEN}\n\nFrom `engine/`:\n\n```bash\ncargo test -p {}\n```\n",
             plan.preset, plan.crate_name
         ));
         out
@@ -301,6 +310,10 @@ pub fn cargo_toml(plan: &Plan) -> String {
 
 /// The game's plugin: it loads and does nothing yet, like two-up's.
 pub fn lib_rs(plan: &Plan) -> String {
+    plugin_source(&plan.name, &plan.plugin, &plan.slug)
+}
+
+fn plugin_source(name: &str, plugin: &str, slug: &str) -> String {
     format!(
         r#"//! {name} plugin. It loads and does nothing else yet.
 //!
@@ -334,10 +347,149 @@ mod tests {{
     }}
 }}
 "#,
-        name = plan.name,
-        plugin = plan.plugin,
-        slug = plan.slug,
     )
+}
+
+/// How far a game made by the new-game flow has grown past what the flow wrote.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GameProgress {
+    /// `src/` holds more than the plugin the flow wrote.
+    pub has_code: bool,
+    /// Design notes in `docs/` whose `Status:` line says Decided, by file name.
+    pub decided: Vec<String>,
+    /// Design notes whose `Status:` line says Open.
+    pub open: Vec<String>,
+}
+
+/// Reads how far the game in `engine/games/<manifest.slug>/` has grown: whether its `src/`
+/// is still the plugin the flow wrote, and which design notes are Decided.
+pub fn game_progress(root: &Path, manifest: &GameManifest) -> GameProgress {
+    let folder = root.join(GAMES_DIR).join(&manifest.slug);
+    let mut sources = Vec::new();
+    rust_files(&folder.join("src"), &mut sources);
+    let scaffold = plugin_source(
+        &manifest.name,
+        &super::plan::plugin_name(&manifest.slug),
+        &manifest.slug,
+    );
+    let lib = folder.join("src").join("lib.rs");
+    let has_code = sources.iter().any(|path| *path != lib)
+        || fs::read_to_string(&lib).is_ok_and(|text| text != scaffold);
+    let mut progress = GameProgress {
+        has_code,
+        ..GameProgress::default()
+    };
+    let mut notes: Vec<(String, String)> = fs::read_dir(folder.join("docs"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_string();
+            let text = fs::read_to_string(entry.path()).ok()?;
+            name.ends_with(".md").then_some((name, text))
+        })
+        .collect();
+    notes.sort();
+    for (name, text) in notes {
+        let status = text
+            .lines()
+            .take(12)
+            .find_map(|line| line.trim().strip_prefix("Status:"))
+            .map(str::trim);
+        match status {
+            Some("Decided") => progress.decided.push(name),
+            Some("Open") => progress.open.push(name),
+            _ => {}
+        }
+    }
+    progress
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// What the README's template lines the game has outgrown say, in words for a problem report.
+/// Empty when none are left.
+pub fn outgrown_readme_lines(readme: &str, progress: &GameProgress) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if progress.has_code && (readme.contains(DOES_NOTHING_YET) || readme.contains(STARTER_ARRIVES))
+    {
+        out.push("that the game has no gameplay code");
+    }
+    if !progress.decided.is_empty() && readme.contains(ALL_OPEN) {
+        out.push("that the design notes are all Open");
+    }
+    out
+}
+
+/// `readme` without the template lines the game has outgrown: once it has code, the lines
+/// that say the plugin does nothing and when starter code arrives go; once a design note is
+/// Decided, the "all Open" line names what is Decided and what is still Open. `None` when
+/// nothing changes.
+pub fn refreshed_readme(readme: &str, progress: &GameProgress) -> Option<String> {
+    let mut text = readme.to_string();
+    if progress.has_code {
+        text = text.replacen(DOES_NOTHING_YET, "", 1);
+        if let Some(start) = text.find(STARTER_ARRIVES) {
+            let line_end = text[start..].find('\n').map_or(text.len(), |at| start + at);
+            if let Some(at) = text[start..line_end].find(NO_GAMEPLAY_CODE) {
+                text.replace_range(start..start + at + NO_GAMEPLAY_CODE.len(), "");
+            }
+        }
+    }
+    if !progress.decided.is_empty() {
+        text = text.replacen(ALL_OPEN, &design_line(progress), 1);
+    }
+    (text != readme).then_some(text)
+}
+
+fn design_line(progress: &GameProgress) -> String {
+    let list = |names: &[String]| {
+        names
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if progress.open.is_empty() {
+        return "Every design note in `docs/` is Decided.".to_string();
+    }
+    format!(
+        "Decided in `docs/`: {}. Still Open: {}. Do not invent past the Open notes, and do not mark one Decided; a person does that.",
+        list(&progress.decided),
+        list(&progress.open)
+    )
+}
+
+/// Drops the template lines the game in `engine/games/<game>/` has outgrown from its
+/// `README.md` ([`refreshed_readme`]). Returns whether the file changed. A game without a
+/// `game.ron` (not made by the flow, as two-up) or without a README is left alone.
+pub fn refresh_readme(root: &Path, game: &str) -> Result<bool, NewGameError> {
+    let Some(Ok(manifest)) = load_manifest(root, game) else {
+        return Ok(false);
+    };
+    let path = root.join(GAMES_DIR).join(game).join("README.md");
+    let Ok(readme) = fs::read_to_string(&path) else {
+        return Ok(false);
+    };
+    let Some(text) = refreshed_readme(&readme, &game_progress(root, &manifest)) else {
+        return Ok(false);
+    };
+    let temp = path.with_extension("md.new");
+    fs::write(&temp, text).map_err(|err| NewGameError::io(&temp, err))?;
+    fs::rename(&temp, &path).map_err(|err| NewGameError::io(&path, err))?;
+    Ok(true)
 }
 
 /// Adds `games/<slug>` to the workspace members, after the other games. Does nothing when it

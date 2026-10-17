@@ -13,8 +13,8 @@ use crate::geom::{Dir, Rect, Size};
 use crate::loc::Strings;
 use crate::reactive::ReactiveCx;
 use crate::style::{
-    Align, Display, FlexDirection, Justify, Length, States, Style, StyleSheet, StyleTarget, Track,
-    DEFAULT_THEME,
+    Align, Display, FlexDirection, Justify, Length, Selector, States, Style, StyleSheet,
+    StyleTarget, Track, DEFAULT_THEME,
 };
 use crate::text::TextSystem;
 use crate::widgets::{
@@ -386,25 +386,41 @@ impl UiTree {
 
     /// Sets the node's `#id` for style sheets, [`UiTree::find`] and commands.
     pub fn set_id(&mut self, node: UiNodeId, id: &str) {
-        if let Some(n) = self.node_mut(node) {
-            n.id = Some(id.to_string());
-            n.style_dirty = true;
+        if let Some(i) = self.index(node) {
+            self.nodes[i as usize].id = Some(id.to_string());
+            self.selector_changed(i);
         }
     }
 
     pub fn add_class(&mut self, node: UiNodeId, class: &str) {
-        if let Some(n) = self.node_mut(node) {
+        if let Some(i) = self.index(node) {
+            let n = &mut self.nodes[i as usize];
             if !n.classes.iter().any(|c| c == class) {
                 n.classes.push(class.to_string());
-                n.style_dirty = true;
+                self.selector_changed(i);
             }
         }
     }
 
     pub fn remove_class(&mut self, node: UiNodeId, class: &str) {
-        if let Some(n) = self.node_mut(node) {
-            n.classes.retain(|c| c != class);
-            n.style_dirty = true;
+        if let Some(i) = self.index(node) {
+            self.nodes[i as usize].classes.retain(|c| c != class);
+            self.selector_changed(i);
+        }
+    }
+
+    /// What a selector can see of node `i` changed (id, classes or a state): restyle it, and
+    /// everything under it when a rule has combinators.
+    fn selector_changed(&mut self, i: u32) {
+        if !self.sheet.has_combinators() {
+            self.nodes[i as usize].style_dirty = true;
+            return;
+        }
+        let mut stack = vec![i];
+        while let Some(n) = stack.pop() {
+            let node = &mut self.nodes[n as usize];
+            node.style_dirty = true;
+            stack.extend(node.children.iter().copied());
         }
     }
 
@@ -419,9 +435,9 @@ impl UiTree {
 
     /// Disabled widgets are drawn with `:disabled` and skipped by navigation and pointer.
     pub fn set_disabled(&mut self, node: UiNodeId, disabled: bool) {
-        if let Some(n) = self.node_mut(node) {
-            n.disabled = disabled;
-            n.style_dirty = true;
+        if let Some(i) = self.index(node) {
+            self.nodes[i as usize].disabled = disabled;
+            self.selector_changed(i);
         }
     }
 
@@ -476,9 +492,20 @@ impl UiTree {
         n.widget.label().map(|t| t.resolve(&self.strings))
     }
 
-    /// Nodes matching a simple selector: `#id`, `.class`, or a type name, with an optional
-    /// `:focus` or `:disabled`.
+    /// Nodes matching a selector: `#id`, `.class`, or a type name, with an optional `:focus`
+    /// or `:disabled`; or a style-sheet selector with descendant or child combinators, such as
+    /// `.hud Text` or `List > Button:focus`. A selector that does not parse matches nothing.
     pub fn find(&self, selector: &str) -> Vec<UiNodeId> {
+        if selector.contains('>') || selector.trim().contains(char::is_whitespace) {
+            let Ok(sel) = Selector::parse(selector) else {
+                return Vec::new();
+            };
+            return (0..self.nodes.len() as u32)
+                .filter(|i| self.nodes[*i as usize].alive)
+                .filter(|i| sel.matches(&self.target(*i), &self.ancestor_targets(*i)))
+                .map(|i| self.id_of(i))
+                .collect();
+        }
         let (base, state) = match selector.split_once(':') {
             Some((b, s)) => (b, Some(s)),
             None => (selector, None),
@@ -708,7 +735,7 @@ impl UiTree {
             return;
         }
         for n in [self.focus, next].into_iter().flatten() {
-            self.nodes[n as usize].style_dirty = true;
+            self.selector_changed(n);
         }
         self.focus = next;
         if let Some(n) = next {
@@ -813,9 +840,9 @@ impl UiTree {
             EventResult::Changed(v) => UiAction::Changed(v),
         };
         node.paint_dirty = true;
-        node.style_dirty = true;
+        self.selector_changed(i);
         Some(UiCommand {
-            screen: node.screen,
+            screen: self.nodes[i as usize].screen,
             node: self.id_of(i),
             id: self.nodes[i as usize].id.clone(),
             action,
@@ -936,7 +963,7 @@ impl UiTree {
         let hover = input.pointer.and_then(|(x, y)| self.hit(x, y));
         if hover != self.hover {
             for n in [self.hover, hover].into_iter().flatten() {
-                self.nodes[n as usize].style_dirty = true;
+                self.selector_changed(n);
             }
             self.hover = hover;
         }
@@ -945,7 +972,7 @@ impl UiTree {
             if down && !self.pointer_was_down {
                 self.pressed = hover;
                 if let Some(h) = hover {
-                    self.nodes[h as usize].style_dirty = true;
+                    self.selector_changed(h);
                     self.set_focus(Some(h));
                 }
             }
@@ -958,7 +985,7 @@ impl UiTree {
             }
             if !down && self.pointer_was_down {
                 if let Some(p) = self.pressed.take() {
-                    self.nodes[p as usize].style_dirty = true;
+                    self.selector_changed(p);
                     if hover == Some(p) {
                         if let Some(cmd) = self.send(p, UiEvent::Activate) {
                             commands.push(cmd);
@@ -967,7 +994,7 @@ impl UiTree {
                 }
             }
         } else if let Some(p) = self.pressed.take() {
-            self.nodes[p as usize].style_dirty = true;
+            self.selector_changed(p);
         }
         self.pointer_was_down = down;
     }
@@ -981,27 +1008,56 @@ impl UiTree {
         self.layout_dirty = true;
     }
 
+    /// The interaction states of node `i`, as selectors see them.
+    fn states(&self, i: u32) -> States {
+        let n = &self.nodes[i as usize];
+        States {
+            focus: self.focus == Some(i),
+            hover: self.hover == Some(i),
+            pressed: self.pressed == Some(i),
+            disabled: n.disabled,
+            checked: n.widget.checked().unwrap_or(false),
+        }
+    }
+
+    /// What a selector sees of node `i`.
+    fn target(&self, i: u32) -> StyleTarget<'_> {
+        let n = &self.nodes[i as usize];
+        StyleTarget {
+            type_name: n.widget.type_name(),
+            id: n.id.as_deref(),
+            classes: &n.classes,
+            states: self.states(i),
+        }
+    }
+
+    /// What selectors see of node `i`'s ancestors, nearest first.
+    fn ancestor_targets(&self, i: u32) -> Vec<StyleTarget<'_>> {
+        let mut out = Vec::new();
+        let mut cur = self.nodes[i as usize].parent;
+        while let Some(p) = cur {
+            out.push(self.target(p));
+            cur = self.nodes[p as usize].parent;
+        }
+        out
+    }
+
     fn restyle(&mut self) {
         let scale = self.desc.scale;
+        let combinators = self.sheet.has_combinators();
         for i in 0..self.nodes.len() {
             if !self.nodes[i].alive || !self.nodes[i].style_dirty {
                 continue;
             }
-            let n = &self.nodes[i];
-            let states = States {
-                focus: self.focus == Some(i as u32),
-                hover: self.hover == Some(i as u32),
-                pressed: self.pressed == Some(i as u32),
-                disabled: n.disabled,
-                checked: n.widget.checked().unwrap_or(false),
+            let target = self.target(i as u32);
+            let ancestors = if combinators {
+                self.ancestor_targets(i as u32)
+            } else {
+                Vec::new()
             };
-            let target = StyleTarget {
-                type_name: n.widget.type_name(),
-                id: n.id.as_deref(),
-                classes: &n.classes,
-                states,
-            };
-            let style = self.sheet.resolve(&target, &n.inline);
+            let style = self
+                .sheet
+                .resolve_in(&target, &ancestors, &self.nodes[i].inline);
             let mut ts = to_taffy(&style, scale);
             if i == 0 {
                 ts.size = taffy::Size {
@@ -1013,6 +1069,14 @@ impl UiTree {
             let node = &mut self.nodes[i];
             node.style_dirty = false;
             if node.style != style {
+                // Text measures by font, so a font change lays the leaf out again.
+                let remeasure = node.style.font_size != style.font_size
+                    || node.style.font_family != style.font_family
+                    || node.style.font_weight != style.font_weight;
+                if remeasure && !node.widget.is_container() {
+                    let _ = self.layout.mark_dirty(node.taffy);
+                    self.layout_dirty = true;
+                }
                 node.style = style;
                 node.paint_dirty = true;
             }
