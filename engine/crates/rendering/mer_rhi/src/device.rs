@@ -670,6 +670,7 @@ impl Device {
         self.shared.validate.load(Ordering::Relaxed)
     }
 
+    #[cfg(feature = "egui")]
     pub(crate) fn shared_timeline(&self) -> &Arc<Timeline> {
         &self.shared.timeline
     }

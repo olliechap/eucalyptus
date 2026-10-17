@@ -1506,12 +1506,14 @@ impl CommandEncoder {
     }
 
     /// Runs `f` on the open render pass's `wgpu` pass, for crate-internal painters (egui).
+    #[cfg(feature = "egui")]
     pub(crate) fn with_raw_render_pass(&mut self, f: impl FnOnce(&mut wgpu::RenderPass<'static>)) {
         if let Pass::Render(pass) = &mut self.pass {
             f(pass);
         }
     }
 
+    #[cfg(feature = "egui")]
     pub(crate) fn raw_mut(&mut self) -> &mut wgpu::CommandEncoder {
         &mut self.raw
     }

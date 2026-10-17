@@ -199,6 +199,7 @@ impl Swapchain {
         self.format
     }
 
+    #[cfg(feature = "egui")]
     pub(crate) fn raw_format(&self) -> wgpu::TextureFormat {
         self.config.format
     }

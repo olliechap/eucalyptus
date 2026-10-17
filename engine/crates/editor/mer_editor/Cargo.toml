@@ -30,7 +30,7 @@ mer_math = { workspace = true }
 mer_platform = { workspace = true }
 mer_reflect = { workspace = true }
 mer_renderer = { workspace = true }
-mer_rhi = { workspace = true }
+mer_rhi = { workspace = true, features = ["egui"] }
 egui = { workspace = true }
 egui-winit = { workspace = true }
 egui_dock = { workspace = true }
