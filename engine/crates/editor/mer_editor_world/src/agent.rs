@@ -168,6 +168,7 @@ fn physics_without(doc: &WorldDocument, skip: &[u64]) -> Result<LevelPhysics, Co
 pub struct Find {
     query: String,
     limit: usize,
+    components: bool,
 }
 
 impl CommandSpec for Find {
@@ -179,7 +180,8 @@ impl CommandSpec for Find {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "Outliner search, such as `type:light tag:night lamp`. Empty finds every actor."},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 10000}
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 10000},
+                    "components": {"type": "boolean", "description": "Also return each actor's components by type, such as its Light, in the form world.edit sets them."}
                 },
                 "additionalProperties": false
             }))
@@ -199,6 +201,10 @@ impl CommandSpec for Find {
                 .and_then(Json::as_u64)
                 .unwrap_or(100)
                 .clamp(1, 10_000) as usize,
+            components: args
+                .get("components")
+                .and_then(Json::as_bool)
+                .unwrap_or(false),
         })
     }
 }
@@ -232,7 +238,7 @@ impl EditorCommand for Find {
             }
             let bounds =
                 world_bounds(&doc, actor.guid).map(|(min, max)| json!({"min": min, "max": max}));
-            found.push(json!({
+            let mut item = json!({
                 "guid": guid_text(actor.guid),
                 "name": actor.name,
                 "type": actor.type_name(),
@@ -242,7 +248,11 @@ impl EditorCommand for Find {
                 "prefab": actor.prefab.as_ref().map(|l| l.path.clone()),
                 "position": doc.world_xform(actor.guid).position.to_array(),
                 "bounds": bounds,
-            }));
+            });
+            if self.components {
+                item["components"] = edit::actor_to_json(actor)["components"].take();
+            }
+            found.push(item);
         }
         ctx.set_result(json!({"matches": matches, "actors": found}));
         Ok(Undo::ReadOnly)

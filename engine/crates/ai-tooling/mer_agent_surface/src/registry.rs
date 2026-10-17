@@ -98,28 +98,7 @@ impl Registry {
         }
         let tools = surface.tools();
         for (index, tool) in tools.iter().enumerate() {
-            let verb = tool
-                .name
-                .strip_prefix(namespace)
-                .and_then(|rest| rest.strip_prefix('_'));
-            let verb_ok = verb.is_some_and(|verb| {
-                verb.starts_with(|c: char| c.is_ascii_lowercase())
-                    && verb
-                        .chars()
-                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-            });
-            if !verb_ok {
-                return Err(RegistryError::BadToolName {
-                    tool: tool.name.into(),
-                    namespace: namespace.into(),
-                });
-            }
-            if tools[..index].iter().any(|other| other.name == tool.name) {
-                return Err(RegistryError::DuplicateTool(tool.name.into()));
-            }
-            if tool.input.get("type") != Some(&json!("object")) {
-                return Err(RegistryError::BadSchema(tool.name.into()));
-            }
+            check_tool(namespace, tool, &tools[..index])?;
         }
         self.entries.push(Entry {
             namespace,
@@ -128,6 +107,34 @@ impl Registry {
             surface: Some(Box::new(surface)),
         });
         Ok(())
+    }
+
+    /// Asks every surface whether its tools changed ([`AgentSurface::refresh`]) and reads the
+    /// new list of each one that did. A tool whose name or schema breaks the rules
+    /// [`Registry::register`] checks is left out, with a line on stderr. True when any list
+    /// changed, so a protocol adapter can tell its client to list the tools again.
+    pub fn refresh(&mut self) -> bool {
+        let mut changed = false;
+        for entry in &mut self.entries {
+            let Some(surface) = entry.surface.as_mut() else {
+                continue;
+            };
+            if !surface.refresh() {
+                continue;
+            }
+            let mut kept: Vec<ToolDesc> = Vec::new();
+            for tool in surface.tools() {
+                match check_tool(entry.namespace, &tool, &kept) {
+                    Ok(()) => kept.push(tool),
+                    Err(error) => eprintln!("eucalyptus: left out a tool: {error}"),
+                }
+            }
+            if kept != entry.tools {
+                entry.tools = kept;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Every tool, sorted by name, including tools the grants do not allow.
@@ -298,6 +305,38 @@ impl Registry {
             "input": tool.input,
         })
     }
+}
+
+/// A tool's name is `<namespace>_<verb>` in lower case, not listed in `before`, and its input
+/// schema is an object schema.
+fn check_tool(
+    namespace: &'static str,
+    tool: &ToolDesc,
+    before: &[ToolDesc],
+) -> Result<(), RegistryError> {
+    let verb = tool
+        .name
+        .strip_prefix(namespace)
+        .and_then(|rest| rest.strip_prefix('_'));
+    let verb_ok = verb.is_some_and(|verb| {
+        verb.starts_with(|c: char| c.is_ascii_lowercase())
+            && verb
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    });
+    if !verb_ok {
+        return Err(RegistryError::BadToolName {
+            tool: tool.name.into(),
+            namespace: namespace.into(),
+        });
+    }
+    if before.iter().any(|other| other.name == tool.name) {
+        return Err(RegistryError::DuplicateTool(tool.name.into()));
+    }
+    if tool.input.get("type") != Some(&json!("object")) {
+        return Err(RegistryError::BadSchema(tool.name.into()));
+    }
+    Ok(())
 }
 
 /// Name hits count three, title hits two, summary hits one.
@@ -506,6 +545,89 @@ mod tests {
             registry.call("surface_describe", &json!({ "namespace": "nope" }), &ctx),
             Err(ToolError::NotFound { .. })
         ));
+    }
+
+    /// A surface whose tools come and go, like a studio that opens and closes.
+    struct Live {
+        open: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        listed: bool,
+    }
+
+    impl AgentSurface for Live {
+        fn namespace(&self) -> &'static str {
+            "live"
+        }
+
+        fn summary(&self) -> &'static str {
+            "Comes and goes."
+        }
+
+        fn tools(&self) -> Vec<ToolDesc> {
+            let mut tools = vec![ToolDesc::new(
+                "live_status",
+                "Status",
+                "Always here.",
+                Permission::CatalogueRead,
+            )];
+            if self.listed {
+                tools.push(ToolDesc::new(
+                    "live_poke",
+                    "Poke",
+                    "Only while open.",
+                    Permission::CatalogueRead,
+                ));
+                // Broken names are left out, not fatal.
+                tools.push(ToolDesc::new("other_x", "", "", Permission::CatalogueRead));
+            }
+            tools
+        }
+
+        fn refresh(&mut self) -> bool {
+            let open = self.open.load(std::sync::atomic::Ordering::SeqCst);
+            let changed = open != self.listed;
+            self.listed = open;
+            changed
+        }
+
+        fn call(
+            &mut self,
+            tool: &str,
+            _: Args<'_>,
+            _: &CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            Ok(json!({ "tool": tool }).into())
+        }
+    }
+
+    #[test]
+    fn refresh_picks_up_tools_that_come_and_go() {
+        let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut registry = Registry::new(Grants::read_only());
+        registry
+            .register(Live {
+                open: open.clone(),
+                listed: false,
+            })
+            .unwrap();
+        let ctx = CallContext::new("test");
+        assert!(!registry.refresh(), "nothing changed yet");
+        assert!(matches!(
+            registry.call("live_poke", &json!({}), &ctx),
+            Err(ToolError::UnknownTool { .. })
+        ));
+        open.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(registry.refresh());
+        assert!(registry.tool("live_poke").is_some());
+        assert!(registry.tool("other_x").is_none(), "a bad name is left out");
+        assert_eq!(
+            registry.call("live_poke", &json!({}), &ctx).unwrap().value,
+            json!({ "tool": "live_poke" })
+        );
+        assert!(!registry.refresh());
+        open.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(registry.refresh());
+        assert!(registry.tool("live_poke").is_none());
+        assert!(registry.tool("live_status").is_some());
     }
 
     #[test]

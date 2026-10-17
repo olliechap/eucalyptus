@@ -5,17 +5,20 @@
 //! `editor_invoke` and `editor.cmd.<id>` is `editor_cmd_<id with dots as underscores>`. Every
 //! tool needs `editor.drive`. Changes are made as the calling agent, and staged for review
 //! while `editor.agent.require_review` is on. There is no tool to accept staged work: only a
-//! person does that.
+//! person does that. Changes made with one run (`run` on `editor_invoke`, or the run of the
+//! call's [`CallContext`]) form one staged group, so a person accepts or rejects them together.
 //!
-//! The surface wraps an [`EditorSession`] behind a mutex. The studio does not serve it to
-//! `mer_engine_mcp` yet, since the MCP server runs in its own process; the contract tests
-//! below run it through a [`mer_agent_surface::Registry`].
+//! [`EditorTools`] is the catalogue and the handlers over any [`EditorCore`] and [`TxStore`].
+//! [`EditorSurface`] wraps an [`EditorSession`] behind a mutex for a
+//! [`mer_agent_surface::Registry`], as the contract tests below run it. The studio holds its
+//! core and store itself, so it runs [`EditorTools`] directly on its frame for the calls
+//! `mer_engine_mcp`'s studio link brings from agents.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use mer_agent_surface::{
-    AgentSurface, Args, CallContext, Grants, Permission, ToolDesc, ToolError, ToolOutput,
+    intern, AgentSurface, Args, CallContext, Grants, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use serde_json::{json, Value as Json};
 
@@ -64,40 +67,28 @@ pub fn command_tool(id: &str) -> String {
     format!("editor_cmd_{verb}")
 }
 
-/// Tool names must be `&'static str`. Each distinct name is leaked once per process.
-fn static_name(name: String) -> &'static str {
-    static NAMES: OnceLock<Mutex<BTreeMap<String, &'static str>>> = OnceLock::new();
-    let names = NAMES.get_or_init(|| Mutex::new(BTreeMap::new()));
-    let mut names = names.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(found) = names.get(&name) {
-        return found;
-    }
-    let leaked: &'static str = Box::leak(name.clone().into_boxed_str());
-    names.insert(name, leaked);
-    leaked
+fn object(properties: Json, required: &[&str]) -> Json {
+    json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
 }
 
-/// The `editor` namespace over a shared session.
-pub struct EditorSurface<S> {
-    session: Arc<Mutex<EditorSession<S>>>,
-    /// What commands may do, checked again by the dispatcher.
-    grants: Grants,
+/// The `editor` tools of one editor: the fixed ones and one per registered command, and the
+/// handlers that run them on a core and a store.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditorTools {
     /// Command tools by name, to their command ids.
     commands: BTreeMap<&'static str, &'static str>,
     tools: Vec<ToolDesc>,
 }
 
-fn object(properties: Json, required: &[&str]) -> Json {
-    json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
-}
-
-impl<S: TxStore + Send + 'static> EditorSurface<S> {
-    pub fn new(session: Arc<Mutex<EditorSession<S>>>, grants: Grants) -> Self {
+impl EditorTools {
+    /// The catalogue for `core` as its dispatcher holds it now. Build it again after commands
+    /// are registered, such as a plugin's.
+    pub fn new(core: &EditorCore) -> Self {
         let drive = Permission::EditorDrive;
         let mut tools = vec![
             ToolDesc::new("editor_list_commands", "List editor commands", "Every command the editor runs, with its arguments schema, permission, undo behaviour and shortcuts. Filter by words in the label or id.", drive)
                 .input(object(json!({"filter": {"type": "string"}}), &[])),
-            ToolDesc::new("editor_invoke", "Run an editor command", "Runs a command by id with JSON arguments, as you. Its changes form one transaction, staged for review while the project requires it. `run` groups your changes so a person can undo the whole run.", drive)
+            ToolDesc::new("editor_invoke", "Run an editor command", "Runs a command by id with JSON arguments, as you. Its changes form one transaction, staged for review while the project requires it. `run` groups your changes so a person can accept, reject or undo the whole run at once: name it after your task, such as task-12.", drive)
                 .input(object(json!({"id": {"type": "string"}, "args": {"type": "object"}, "stage": {"type": "boolean"}, "run": {"type": "string"}, "document": {"type": "string"}}), &["id"])),
             ToolDesc::new("editor_history", "Read the edit history", "Transactions newest first, with author, time and what changed. Filter by document, author name and time.", drive)
                 .input(object(json!({"document": {"type": "string"}, "author": {"type": "string"}, "since_ms": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1}}), &[])),
@@ -114,100 +105,58 @@ impl<S: TxStore + Send + 'static> EditorSurface<S> {
             ToolDesc::new("editor_invariants", "Read the editor's invariants", "The rules every change to the editor keeps.", drive),
         ];
         let mut commands = BTreeMap::new();
-        if let Ok(session) = session.lock() {
-            for info in session.core.dispatcher.list() {
-                let name = static_name(command_tool(info.id));
-                if commands.insert(name, info.id).is_some() {
-                    continue;
-                }
-                let summary = static_name(format!(
-                    "{} Runs the `{}` command; see editor_invoke.",
-                    info.help, info.id
-                ));
-                let title = static_name(info.label.clone());
-                tools.push(
-                    ToolDesc::new(name, title, summary, drive).input(info.args_schema.clone()),
-                );
+        for info in core.dispatcher.list() {
+            let name = intern(&command_tool(info.id));
+            if commands.insert(name, info.id).is_some() {
+                continue;
             }
+            let summary = intern(&format!(
+                "{} Runs the `{}` command; see editor_invoke.",
+                info.help, info.id
+            ));
+            let title = intern(&info.label);
+            tools.push(ToolDesc::new(name, title, summary, drive).input(info.args_schema.clone()));
         }
-        Self {
-            session,
-            grants,
-            commands,
-            tools,
-        }
-    }
-}
-
-fn tool_error(error: EditorError) -> ToolError {
-    match error {
-        EditorError::UnknownCommand(id) => ToolError::not_found(
-            format!("command `{id}`"),
-            "Call editor_list_commands to see the commands.",
-        ),
-        EditorError::Args { reason, .. } => ToolError::invalid("", reason),
-        EditorError::Permission { id, permission } => ToolError::PermissionDenied {
-            tool: id,
-            permission,
-        },
-        other => ToolError::failed(other.to_string()),
-    }
-}
-
-fn author(ctx: &CallContext, run: Option<&str>) -> Author {
-    if ctx.client == "studio" {
-        Author::local("")
-    } else {
-        Author::agent(&ctx.client, run.map(str::to_string))
-    }
-}
-
-impl<S: TxStore + Send + 'static> AgentSurface for EditorSurface<S> {
-    fn namespace(&self) -> &'static str {
-        "editor"
+        Self { commands, tools }
     }
 
-    fn summary(&self) -> &'static str {
-        "Drive the editor: run its commands, read and undo history, select, and review staged changes."
+    pub fn tools(&self) -> &[ToolDesc] {
+        &self.tools
     }
 
-    fn tools(&self) -> Vec<ToolDesc> {
-        self.tools.clone()
+    pub fn tool(&self, name: &str) -> Option<&ToolDesc> {
+        self.tools.iter().find(|tool| tool.name == name)
     }
 
-    fn call(
-        &mut self,
+    /// The command a `editor_cmd_*` tool runs.
+    pub fn command_of(&self, tool: &str) -> Option<&'static str> {
+        self.commands.get(tool).copied()
+    }
+
+    /// Runs `tool` on `core` and `store`. `focus` is the document a call that names none
+    /// works in; `grants` are what commands may do, checked again by the dispatcher. The
+    /// arguments must already have passed the tool's input schema.
+    #[allow(clippy::too_many_arguments)]
+    pub fn call(
+        &self,
+        core: &mut EditorCore,
+        store: &mut dyn TxStore,
+        focus: DocumentId,
+        grants: &Grants,
         tool: &str,
         args: Args<'_>,
         ctx: &CallContext,
     ) -> Result<ToolOutput, ToolError> {
-        let mut guard = self
-            .session
-            .lock()
-            .map_err(|_| ToolError::failed("the editor session is unavailable"))?;
-        let session = &mut *guard;
-        let document = args
-            .str("document")
-            .map(DocumentId::new)
-            .unwrap_or_else(|| session.focus.clone());
-        let run = |session: &mut EditorSession<S>,
-                   id: &str,
-                   json: &Json,
-                   who: &Author,
-                   stage: bool,
-                   document: DocumentId|
+        let document = args.str("document").map(DocumentId::new).unwrap_or(focus);
+        let mut run = |core: &mut EditorCore,
+                       id: &str,
+                       json: &Json,
+                       who: &Author,
+                       stage: bool,
+                       document: DocumentId|
          -> Result<Json, ToolError> {
-            let invoked = session
-                .core
-                .invoke_by_id(
-                    id,
-                    json,
-                    who,
-                    &self.grants,
-                    &mut session.store,
-                    document,
-                    stage,
-                )
+            let invoked = core
+                .invoke_by_id(id, json, who, grants, store, document, stage)
                 .map_err(tool_error)?;
             let tx_ids: Vec<u64> = match invoked.undone {
                 Some(outcome) => vec![outcome.id().0],
@@ -223,11 +172,10 @@ impl<S: TxStore + Send + 'static> AgentSurface for EditorSurface<S> {
         };
         let value = match tool {
             "editor_list_commands" => {
-                let all = session.core.export_commands();
+                let all = core.export_commands();
                 match args.str("filter").filter(|f| !f.trim().is_empty()) {
                     Some(filter) => {
-                        let hits: Vec<&str> = session
-                            .core
+                        let hits: Vec<&str> = core
                             .dispatcher
                             .search(filter, usize::MAX)
                             .into_iter()
@@ -250,7 +198,7 @@ impl<S: TxStore + Send + 'static> AgentSurface for EditorSurface<S> {
                 let who = author(ctx, args.str("run"));
                 let json = args.get("args").cloned().unwrap_or_else(|| json!({}));
                 let stage = args.bool("stage").unwrap_or(false);
-                run(session, id, &json, &who, stage, document)?
+                run(core, id, &json, &who, stage, document)?
             }
             "editor_history" => {
                 let filter = HistoryFilter {
@@ -261,8 +209,7 @@ impl<S: TxStore + Send + 'static> AgentSurface for EditorSurface<S> {
                 };
                 let name = args.str("author");
                 let limit = args.u64("limit").unwrap_or(100) as usize;
-                let list: Vec<_> = session
-                    .core
+                let list: Vec<_> = core
                     .transactions
                     .history(&filter)
                     .into_iter()
@@ -275,29 +222,29 @@ impl<S: TxStore + Send + 'static> AgentSurface for EditorSurface<S> {
                 let who = author(ctx, None);
                 match args.u64("group") {
                     Some(group) => run(
-                        session,
+                        core,
                         "edit.undo_group",
                         &json!({"group": group}),
                         &who,
                         false,
                         document,
                     )?,
-                    None => run(session, "edit.undo", &json!({}), &who, false, document)?,
+                    None => run(core, "edit.undo", &json!({}), &who, false, document)?,
                 }
             }
             "editor_redo" => {
                 let who = author(ctx, None);
-                run(session, "edit.redo", &json!({}), &who, false, document)?
+                run(core, "edit.redo", &json!({}), &who, false, document)?
             }
             "editor_selection_get" => {
-                let selection = session.core.selection();
+                let selection = core.selection();
                 json!({"items": selection.items(), "primary": selection.primary(), "generation": selection.generation()})
             }
             "editor_selection_set" => {
                 let who = author(ctx, None);
                 let items = args.get("items").cloned().unwrap_or_else(|| json!([]));
                 run(
-                    session,
+                    core,
                     "selection.set",
                     &json!({"items": items}),
                     &who,
@@ -306,9 +253,7 @@ impl<S: TxStore + Send + 'static> AgentSurface for EditorSurface<S> {
                 )?
             }
             "editor_stage_list" => Json::Array(
-                session
-                    .core
-                    .transactions
+                core.transactions
                     .staged_groups()
                     .into_iter()
                     .map(|group| {
@@ -328,7 +273,7 @@ impl<S: TxStore + Send + 'static> AgentSurface for EditorSurface<S> {
             ),
             "editor_stage_review" => {
                 let group = TxGroupId(args.required_u64("group_id")?);
-                let staged = session.core.transactions.staged_ops(group);
+                let staged = core.transactions.staged_ops(group);
                 if staged.is_empty() {
                     return Err(ToolError::not_found(
                         format!("staged {group}"),
@@ -351,7 +296,7 @@ impl<S: TxStore + Send + 'static> AgentSurface for EditorSurface<S> {
             name => match self.commands.get(name) {
                 Some(id) => {
                     let who = author(ctx, None);
-                    run(session, id, args.0, &who, false, document)?
+                    run(core, id, args.0, &who, false, document)?
                 }
                 None => {
                     return Err(ToolError::UnknownTool {
@@ -362,6 +307,90 @@ impl<S: TxStore + Send + 'static> AgentSurface for EditorSurface<S> {
             },
         };
         Ok(ToolOutput::new(value))
+    }
+}
+
+/// The `editor` namespace over a shared session.
+pub struct EditorSurface<S> {
+    session: Arc<Mutex<EditorSession<S>>>,
+    /// What commands may do, checked again by the dispatcher.
+    grants: Grants,
+    tools: EditorTools,
+}
+
+impl<S: TxStore + Send + 'static> EditorSurface<S> {
+    pub fn new(session: Arc<Mutex<EditorSession<S>>>, grants: Grants) -> Self {
+        let tools = match session.lock() {
+            Ok(session) => EditorTools::new(&session.core),
+            Err(poisoned) => EditorTools::new(&poisoned.into_inner().core),
+        };
+        Self {
+            session,
+            grants,
+            tools,
+        }
+    }
+}
+
+fn tool_error(error: EditorError) -> ToolError {
+    match error {
+        EditorError::UnknownCommand(id) => ToolError::not_found(
+            format!("command `{id}`"),
+            "Call editor_list_commands to see the commands.",
+        ),
+        EditorError::Args { reason, .. } => ToolError::invalid("", reason),
+        EditorError::Permission { id, permission } => ToolError::PermissionDenied {
+            tool: id,
+            permission,
+        },
+        other => ToolError::failed(other.to_string()),
+    }
+}
+
+/// Who a call changes things as. `run` from the call's arguments wins over the context's.
+fn author(ctx: &CallContext, run: Option<&str>) -> Author {
+    if ctx.client == "studio" {
+        Author::local("")
+    } else {
+        let run = run.map(str::to_string).or_else(|| ctx.run.clone());
+        Author::agent(&ctx.client, run)
+    }
+}
+
+impl<S: TxStore + Send + 'static> AgentSurface for EditorSurface<S> {
+    fn namespace(&self) -> &'static str {
+        "editor"
+    }
+
+    fn summary(&self) -> &'static str {
+        "Drive the editor: run its commands, read and undo history, select, and review staged changes."
+    }
+
+    fn tools(&self) -> Vec<ToolDesc> {
+        self.tools.tools().to_vec()
+    }
+
+    fn call(
+        &mut self,
+        tool: &str,
+        args: Args<'_>,
+        ctx: &CallContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let mut guard = self
+            .session
+            .lock()
+            .map_err(|_| ToolError::failed("the editor session is unavailable"))?;
+        let session = &mut *guard;
+        let focus = session.focus.clone();
+        self.tools.call(
+            &mut session.core,
+            &mut session.store,
+            focus,
+            &self.grants,
+            tool,
+            args,
+            ctx,
+        )
     }
 }
 
