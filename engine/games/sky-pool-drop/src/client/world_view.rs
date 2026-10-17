@@ -24,7 +24,7 @@ use super::anim::{Animator, Rig};
 use super::figure::{load_figure, srgb, FigurePart, Pose, Tint};
 use crate::clips::{loops, state_for, ClipMap, CrowdClipMap};
 use crate::crowd::Mood;
-use crate::lattice::{self, segment_gap, Bar};
+use crate::lattice::{self, segment_gap, Bar, ChordPiece};
 use crate::round::{Phase, Round};
 use crate::scene::{Piece, Shape, Surface};
 use crate::session::Session;
@@ -346,6 +346,13 @@ struct LatticeBar {
     hidden: bool,
 }
 
+/// One drawn piece of the jib's chords, cleared only from in front of a falling Troy.
+struct DrawnChord {
+    id: InstanceId,
+    piece: ChordPiece,
+    hidden: bool,
+}
+
 struct Figure {
     parts: Vec<InstanceId>,
     /// A box standing in for a model that did not load.
@@ -381,6 +388,7 @@ pub struct WorldView {
     characters: Option<Characters>,
     rigs: Vec<Rig>,
     lattice: Vec<LatticeBar>,
+    chords: Vec<DrawnChord>,
     /// How faded Troy is now, 0 solid to 1 gone.
     troy_fade: f32,
     troy_clips: ClipMap,
@@ -428,6 +436,7 @@ impl WorldView {
             characters,
             rigs: Vec::new(),
             lattice: Vec::new(),
+            chords: Vec::new(),
             troy_fade: 0.0,
             troy_clips: ClipMap::shipped()?,
             crowd_clips: CrowdClipMap::shipped()?,
@@ -563,6 +572,12 @@ impl WorldView {
                     self.spawn_lattice(r, lattice::box_lattice(piece))?;
                     continue;
                 }
+                _ if piece.has_tag("jib") && matches!(piece.shape, Shape::Beam { .. }) => {
+                    if piece.name == "jib.top_chord" {
+                        self.spawn_lattice(r, lattice::jib_truss(piece))?;
+                    }
+                    continue;
+                }
                 Surface::Water => {
                     if let Shape::Box { min, max } = piece.shape {
                         // The surface only, a hand's depth below the deck.
@@ -599,9 +614,16 @@ impl WorldView {
             if piece.mover.is_some() {
                 self.movers.push((i, id, size));
             }
-            if piece.name == "jib.top_chord" {
-                self.spawn_lattice(r, lattice::jib_truss(piece))?;
-            }
+        }
+        // The jib's chords, in pieces so the one in front of a falling Troy can be cleared.
+        for piece in lattice::chord_pieces(&s.scene) {
+            let placed = beam_placed(piece.from, piece.to, piece.width, piece.depth);
+            let id = self.spawn(r, placed, Mat::Crane)?;
+            self.chords.push(DrawnChord {
+                id,
+                piece,
+                hidden: false,
+            });
         }
         Ok(())
     }
@@ -633,18 +655,32 @@ impl WorldView {
     }
 
     /// Hides the lattice bars within arm's reach of the camera and those across its sight of
-    /// Troy at `target` (his feet); see [`lattice::cleared`].
-    pub fn clear_lattice(&mut self, r: &mut Renderer, camera: WorldPos, target: Option<WorldPos>) {
+    /// Troy at `target` (his feet), and while he is `falling` the jib's chord pieces across
+    /// that sight; see [`lattice::cleared`] and [`lattice::chord_cleared`].
+    pub fn clear_lattice(
+        &mut self,
+        r: &mut Renderer,
+        camera: WorldPos,
+        target: Option<WorldPos>,
+        falling: bool,
+    ) {
         let v = |p: WorldPos| Vec3::new(p.0.x as f32, p.0.y as f32, p.0.z as f32);
         let eye = v(camera);
         let sights = target.map(|feet| lattice::sight_ends(eye, v(feet)));
-        for bar in &mut self.lattice {
-            let near = lattice::cleared(&bar.bar, eye, sights.as_ref());
-            if near != bar.hidden {
-                bar.hidden = near;
-                let flags = if near { FLAG_HIDDEN } else { FLAG_CAST_SHADOW };
-                let _ = r.scene_mut().set_flags(bar.id, flags);
+        let mut show = |id: InstanceId, hidden: &mut bool, hide: bool| {
+            if hide != *hidden {
+                *hidden = hide;
+                let flags = if hide { FLAG_HIDDEN } else { FLAG_CAST_SHADOW };
+                let _ = r.scene_mut().set_flags(id, flags);
             }
+        };
+        for bar in &mut self.lattice {
+            let hide = lattice::cleared(&bar.bar, eye, sights.as_ref());
+            show(bar.id, &mut bar.hidden, hide);
+        }
+        for chord in &mut self.chords {
+            let hide = lattice::chord_cleared(&chord.piece, eye, sights.as_ref(), falling);
+            show(chord.id, &mut chord.hidden, hide);
         }
     }
 
@@ -1210,6 +1246,18 @@ fn material(m: Mat, light: &RoundLight) -> PbrMaterialData {
     }
 }
 
+/// A beam whose top centre line runs from `from` to `to`, as a box.
+fn beam_placed(from: Vec3, to: Vec3, width: f32, depth: f32) -> Placed {
+    let d = to - from;
+    let rotation = rotation_to(d);
+    let down = rotation.rotate(Vec3::UP) * (-0.5 * depth);
+    Placed {
+        centre: from + d * 0.5 + down,
+        rotation,
+        size: Vec3::new(d.length(), depth, width),
+    }
+}
+
 /// A piece's box for drawing: centre, rotation and full size.
 fn piece_box(piece: &Piece) -> (Vec3, Quat, Vec3) {
     match &piece.shape {
@@ -1236,15 +1284,8 @@ fn piece_box(piece: &Piece) -> (Vec3, Quat, Vec3) {
             width,
             depth,
         } => {
-            let (from, to) = (v3(*from), v3(*to));
-            let d = to - from;
-            let rot = rotation_to(d);
-            let down = rot.rotate(Vec3::UP) * (-0.5 * depth);
-            (
-                from + d * 0.5 + down,
-                rot,
-                Vec3::new(d.length(), *depth, *width),
-            )
+            let p = beam_placed(v3(*from), v3(*to), *width, *depth);
+            (p.centre, p.rotation, p.size)
         }
     }
 }

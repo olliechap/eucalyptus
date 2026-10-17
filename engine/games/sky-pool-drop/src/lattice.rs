@@ -36,6 +36,95 @@ pub const SIGHT_STOP_M: f32 = 0.5;
 /// Heights on Troy the camera keeps a clear sight of: head and hips.
 pub const SIGHT_HEIGHTS_M: [f32; 2] = [1.6, 0.8];
 
+/// Length of the pieces the jib's chords are drawn in, metres.
+pub const CHORD_PIECE_M: f32 = 2.0;
+/// How near the camera's sight of a falling Troy, past its own reach, a chord piece may come.
+pub const CHORD_CLEAR_M: f32 = 0.15;
+
+/// A length of one of the jib's chords, which are beams Troy walks: a piece is cleared only
+/// while he falls past it, never while anyone could stand on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChordPiece {
+    /// The ends of its top centre line.
+    pub from: Vec3,
+    pub to: Vec3,
+    pub width: f32,
+    pub depth: f32,
+}
+
+impl ChordPiece {
+    /// Its centre line as a bar that reaches its corners.
+    pub fn bar(&self) -> Bar {
+        let down = Vec3::new(0.0, -0.5 * self.depth, 0.0);
+        Bar {
+            a: self.from + down,
+            b: self.to + down,
+            thick: (self.width * self.width + self.depth * self.depth).sqrt()
+                * std::f32::consts::FRAC_1_SQRT_2,
+        }
+    }
+}
+
+/// The jib's chords (its `jib` beams) in pieces of about [`CHORD_PIECE_M`].
+pub fn chord_pieces(scene: &SceneFile) -> Vec<ChordPiece> {
+    let mut pieces = Vec::new();
+    for piece in scene.pieces.iter().filter(|p| p.has_tag("jib")) {
+        let Shape::Beam {
+            from,
+            to,
+            width,
+            depth,
+        } = piece.shape
+        else {
+            continue;
+        };
+        let (from, to) = (v3(from), v3(to));
+        let n = ((to - from).length() / CHORD_PIECE_M).ceil().max(1.0) as usize;
+        for k in 0..n {
+            let at = |i: usize| from + (to - from) * (i as f32 / n as f32);
+            pieces.push(ChordPiece {
+                from: at(k),
+                to: at(k + 1),
+                width,
+                depth,
+            });
+        }
+    }
+    pieces
+}
+
+/// The lowest point of the jib's steel, from its `jib` pieces.
+pub fn jib_bottom(scene: &SceneFile) -> Option<f32> {
+    scene
+        .pieces
+        .iter()
+        .filter(|p| p.has_tag("jib"))
+        .map(|p| match p.shape {
+            Shape::Beam {
+                from, to, depth, ..
+            } => from[1].min(to[1]) as f32 - depth,
+            Shape::Box { min, .. } => min[1] as f32,
+            Shape::Capsule { a, b, radius } => a[1].min(b[1]) as f32 - radius,
+        })
+        .reduce(f32::min)
+}
+
+/// Whether a chord `piece` is hidden for a camera at `eye`: only while Troy is `falling`, and
+/// only across its sight lines to him (from [`sight_ends`]).
+pub fn chord_cleared(
+    piece: &ChordPiece,
+    eye: Vec3,
+    sights: Option<&[Vec3; 2]>,
+    falling: bool,
+) -> bool {
+    let bar = piece.bar();
+    falling
+        && sights.is_some_and(|ends| {
+            ends.iter()
+                .any(|end| segment_gap(eye, *end, bar.a, bar.b) < bar.reach() + CHORD_CLEAR_M)
+        })
+}
+
 /// Every lattice bar in the scene: each `lattice` piece (the mast) and the truss under the
 /// jib's top chord.
 pub fn scene_bars(scene: &SceneFile) -> Vec<Bar> {
@@ -254,5 +343,20 @@ mod tests {
         assert!(jib > 60, "{jib} jib bars");
         // The truss stays under the top chord Troy walks on.
         assert!(bars.iter().all(|b| b.a.y.max(b.b.y) <= 171.0));
+        // The top chord and the two bottom chords, in pieces of about 2 m.
+        let chords = chord_pieces(&scene);
+        let top: Vec<_> = chords.iter().filter(|c| c.from.y == 171.0).collect();
+        assert_eq!(top.len(), 30);
+        assert!(top
+            .iter()
+            .all(|c| (c.to - c.from).length() <= CHORD_PIECE_M));
+        assert_eq!(chords.len() - top.len(), 2 * 29);
+        assert!((jib_bottom(&scene).unwrap() - 168.9).abs() < 1e-4);
+        // A chord piece across the sight of Troy clears only while he falls.
+        let piece = top[13];
+        let eye = Vec3::new(piece.from.x + 1.0, 176.0, 0.0);
+        let sights = sight_ends(eye, Vec3::new(piece.from.x + 1.0, 165.0, 0.0));
+        assert!(chord_cleared(piece, eye, Some(&sights), true));
+        assert!(!chord_cleared(piece, eye, Some(&sights), false));
     }
 }
