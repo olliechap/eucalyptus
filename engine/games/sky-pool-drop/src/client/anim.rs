@@ -7,12 +7,11 @@
 //! builds in code ([`spread_pose`]). The crowd plays one clip each through [`Palette::play`].
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 use mer_animation::{AnimClip, AnimGraph, BoundGraph, Placement, Pose, Skeleton, SkinningPalette};
 use mer_asset_pipeline::ir::{AnimChannelIr, AnimPath, Interpolation};
-use mer_asset_pipeline::{import_gltf_scene, AssetError, SceneIr};
+use mer_asset_pipeline::SceneIr;
 use mer_gameplay::camera::quat_mul;
 use mer_math::{DVec3, Quat, Transform, Vec3, WorldPos};
 
@@ -24,37 +23,28 @@ pub struct Rig {
     clips: HashMap<String, Arc<AnimClip>>,
 }
 
-/// Reads a glTF model with its embedded clips.
-fn import(path: &Path) -> Result<SceneIr, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    import_gltf_scene(&path.to_string_lossy(), &bytes, &mut |rel: &str| {
-        Err(AssetError::Gltf(format!("no external file {rel}")))
-    })
-    .map_err(|e| e.to_string())
-}
-
 impl Rig {
-    /// Reads the skeleton of the model's first skin and the clips named in `wanted`. A name in
-    /// `troy_anim::BUILT_CLIPS` is built in code from the model's clips.
-    pub fn load<'a>(
-        path: &Path,
+    /// The skeleton of the model's first skin and the clips named in `wanted`, from the model's
+    /// scene as the game's content loads it. A name in `troy_anim::BUILT_CLIPS` is built in
+    /// code from the model's clips.
+    pub fn from_scene<'a>(
+        scene: &SceneIr,
         wanted: impl IntoIterator<Item = &'a str>,
     ) -> Result<Self, String> {
-        let scene = import(path)?;
-        let skeleton = Skeleton::from_scene(&scene, 0).map_err(|e| e.to_string())?;
+        let skeleton = Skeleton::from_scene(scene, 0).map_err(|e| e.to_string())?;
         let mut clips = HashMap::new();
         for name in wanted {
             if clips.contains_key(name) {
                 continue;
             }
             let clip = if name == SPREAD_POSE {
-                spread_pose(&scene, &skeleton)?
+                spread_pose(scene, &skeleton)?
             } else {
                 let ir = scene
                     .animations
                     .iter()
                     .find(|a| a.name == name)
-                    .ok_or_else(|| format!("{} has no clip {name}", path.display()))?;
+                    .ok_or_else(|| format!("{} has no clip {name}", scene.name))?;
                 AnimClip::from_ir(ir, &skeleton).map_err(|e| e.to_string())?
             };
             clips.insert(name.to_string(), Arc::new(clip));
@@ -79,10 +69,10 @@ impl Rig {
     }
 }
 
-/// Troy's graph bound to his model at `path`, with every clip it plays.
-pub fn troy_graph(path: &Path, graph: &AnimGraph) -> Result<(Rig, Arc<BoundGraph>), String> {
+/// Troy's graph bound to his model's scene, with every clip it plays.
+pub fn troy_graph(scene: &SceneIr, graph: &AnimGraph) -> Result<(Rig, Arc<BoundGraph>), String> {
     let clips = graph_clips(graph);
-    let rig = Rig::load(path, clips.iter().map(String::as_str))?;
+    let rig = Rig::from_scene(scene, clips.iter().map(String::as_str))?;
     let bound = rig.bind(graph)?;
     Ok((rig, bound))
 }
