@@ -20,6 +20,14 @@
 //!   `stop`. The end of stdin means the studio has gone, and reads as `stop`.
 //!
 //! [`TickGate`] turns pause, resume and step into how many fixed ticks a loop may run.
+//!
+//! [`PieGame`] is the game's side of all of this in one call: the hello, Simulate's fixed-tick
+//! loop with pause, step and stop, and the studio's stop for a window. A game supplies its name,
+//! its tick rate and a [`PieSimulation`] that steps one tick and reports its state.
+
+mod game;
+
+pub use game::{watch_for_stop, PieGame, PieSimulation, PieStep, MAX_TICKS_PER_PASS};
 
 use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError};
