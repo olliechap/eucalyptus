@@ -18,6 +18,7 @@ Recommended changes to the shared engine for this game. Add a row only when a la
 | Character fade (`mer_char_render`, `mer_renderer`) | A per-character fade, drawn as a dither that TAA blends | Troy fades out when a wall pushes the camera into him. Characters draw with the standard material, so a masked material could not fade him | Done, 208833e |
 | Sky ambient (`mer_env_render`) | `AnalyticSky::ambient`: the sky that lights the scene can differ from the drawn one | A sky that reads as the palette's #8EC5F0 through AgX is far bluer than a real one; lighting with it turned every shadow blue | Done, dfa9d9d |
 | Play in the studio (`mer_kernel::pie`, `mer_editor_core::pie`, the studio's World header) | Play that builds the game and runs it as its own program, talking over stdin and stdout, with pause and step for a game that takes them | Phase 2 asks for PIE in the editor shell and run-PIE for agents; the game had to be started from a terminal | Done, 1c85cd7 and 3415709 |
+| Adapter memory (`mer_rhi`) | Fill `AdapterInfo::dedicated_memory_bytes` from the backend | It is 0 on every adapter, so `mer_settings`' probe, which ranks a GPU by its memory, would call every hardware GPU low-end. The game's Settings applies the probe only when the memory is known or the adapter is software, and otherwise starts at High | Open |
 
 ## Details
 
@@ -76,3 +77,7 @@ Done: `mer_env_render::EnvironmentFeature` draws the sky behind the scene at the
 ### Camera collision layers
 
 `CameraParams::collision_layers` (default every layer) limits the layers the camera's sphere sweep hits. The game puts pieces tagged `lattice` on their own layer and leaves it out of the rig's mask, so the camera passes through the mast. The client hides lattice bars within 0.6 m of the camera, and those across its sight of Troy, so a post does not fill the frame or stand in front of him. Tests: `mer_gameplay/tests/framework.rs` (`camera_passes_through_layers_it_does_not_collide_with`) and the game's `tests/camera.rs`.
+
+### Adapter memory
+
+`mer_settings::AdapterFacts` takes dedicated VRAM, and the player-settings spec has the probe pick Recommended from a short timed pass plus that memory. `mer_rhi`'s `AdapterInfo` always reports 0 bytes, so the client's `adapter_facts` (`src/client/settings.rs`) returns no facts for a hardware adapter, and the first launch keeps the High preset. When the RHI reports the memory, `adapter_facts` passes it through and the probe's Recommended applies with no game change.

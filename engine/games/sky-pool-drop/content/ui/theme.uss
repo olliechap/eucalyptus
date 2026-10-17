@@ -28,6 +28,19 @@ Text, Button, Toggle, Slider, Choice, Toast, Prompt, Subtitle, Compass {
 .menu-button { font-size: 22; min-height: 44; }
 .hint { font-size: 15; color: var(--muted); max-width: 680; }
 
+/* Settings: page tabs in a row, compact rows in a list that scrolls and gives up height first
+   on a short window, and the stick visualiser. */
+.settings { gap: 6; min-width: 620; max-height: 96%; }
+.tabs { flex-direction: row; gap: 6; padding: 0; background: #00000000; corner-radius: 0; justify-content: center; }
+.tab { font-size: 18; min-height: 34; }
+.tab-current { color: var(--hi-vis); }
+.confirm { gap: 6; align-items: center; background: var(--control); }
+.setting { font-size: 20; min-height: 32; flex-shrink: 0; }
+.setting-list { gap: 6; max-height: 330; min-height: 0; }
+.setting-list Text { flex-shrink: 0; }
+.stick-row { flex-direction: row; gap: 12; padding: 4 0; background: #00000000; align-items: center; }
+.stick { width: 96; height: 96; border-color: #ffffff80; accent-color: var(--hi-vis); color: var(--fg); }
+
 /* The HUD: rows over the view with nothing behind them, and type that carries a shadow. */
 .hud Panel { padding: 0; gap: 2; background: #00000000; corner-radius: 0; }
 .hud Text, .hud Toast, .hud Prompt, .hud Subtitle, .hud Compass {
