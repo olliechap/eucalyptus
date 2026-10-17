@@ -21,7 +21,8 @@ pub enum Framing {
     /// At the round's jump spot: risen, pulled out and pitched down so the pool and the slab
     /// are both in frame, and to one side of the jib where the spot is on it.
     Jump,
-    /// In the fall: above and behind, pitched down, leading the drift.
+    /// In the fall: above and behind, pitched down, leading the drift, and kept to one side of
+    /// the jib until it is clear above.
     Fall,
 }
 
@@ -34,7 +35,8 @@ struct Shot {
     fov: f32,
     /// Pitch to hold, radians; `None` leaves the player's look.
     pitch: Option<f32>,
-    /// World-space shift of the pivot, metres: to one side of a lattice at a jump spot.
+    /// World-space shift of the pivot, metres: to one side of a lattice at a jump spot and in
+    /// the fall past it.
     side: Vec3,
 }
 
@@ -67,8 +69,8 @@ pub struct GameCamera {
     sway_s: f32,
     /// How far the jump framing raises the pivot now, eased toward what the session asks.
     rise_m: f32,
-    /// How far the jump framing shifts the pivot sideways now, eased toward what the session
-    /// asks.
+    /// How far the jump and fall framings shift the pivot sideways now, eased toward what the
+    /// session asks.
     side: Vec3,
     beat: Arc<Sequence>,
     sequencer: Sequencer,
@@ -131,14 +133,14 @@ impl GameCamera {
                 pivot: follow.pivot,
                 fov: c.beam_fov_max_deg,
                 pitch: Some(-c.fall_pitch_deg.to_radians()),
-                side: Vec3::ZERO,
+                side: self.side,
             },
         }
     }
 
     /// Sets the rig for this tick. `rise` is how far the jump framing should lift the pivot
-    /// (see [`jump_rise`]) and `side` how far it should shift it sideways (see [`jump_side`]).
-    /// Returns the pitch to hold, if the framing holds one.
+    /// (see [`jump_rise`]) and `side` how far the jump or fall framing should shift it sideways
+    /// (see [`lattice_side`]). Returns the pitch to hold, if the framing holds one.
     #[allow(clippy::too_many_arguments)]
     pub fn apply(
         &mut self,
@@ -159,8 +161,10 @@ impl GameCamera {
         } else {
             self.rise_m += (rise - self.rise_m) * (1.0 - (-dt / RISE_EASE_S).exp());
         }
-        // Eased both ways: the side flips across the lattice when the look turns past it.
-        let side = if framing == Framing::Jump && side.length().is_finite() {
+        // Eased both ways: the side can change when the look turns past the lattice, and eases
+        // out once the fall is clear of it.
+        let sided = matches!(framing, Framing::Jump | Framing::Fall);
+        let side = if sided && side.length().is_finite() {
             side
         } else {
             Vec3::ZERO
@@ -241,25 +245,49 @@ pub fn jump_rise(height: f32, reach: f32, boom_up: f32, headroom: f32) -> f32 {
 /// Space kept between the risen pivot and anything above it, metres.
 pub const JUMP_HEADROOM_M: f32 = 0.3;
 
-/// Seconds the jump framing's sideways shift takes to settle.
+/// How far below a lattice's steel the fall camera, unshifted, must sit before it leaves the
+/// lattice's side, metres.
+pub const FALL_CLEAR_M: f32 = 1.0;
+
+/// Seconds the jump and fall framings' sideways shift takes to settle.
 const SIDE_EASE_S: f32 = 0.4;
 
-/// How far to shift the jump framing's pivot so the camera keeps `side` metres to one side of a
-/// lattice's centre line, the horizontal line through `line_from` along `line_dir`. `feet` is
-/// Troy's feet and `boom` the camera's horizontal offset from his pivot (shoulder and boom). The
-/// camera keeps to whichever side the boom already puts it, and is left alone when already
-/// clear.
-pub fn jump_side(feet: Vec3, boom: Vec3, line_from: Vec3, line_dir: Vec3, side: f32) -> Vec3 {
-    let along = Vec3::new(line_dir.x, 0.0, line_dir.z).normalize_or_zero();
-    let across = Vec3::new(-along.z, 0.0, along.x);
-    if across.length() < 0.5 {
-        return Vec3::ZERO;
+/// A lattice the camera keeps beside, such as the jib: the horizontal line through `from` along
+/// `dir`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LatticeLine {
+    pub from: Vec3,
+    pub dir: Vec3,
+}
+
+impl LatticeLine {
+    /// The horizontal unit vector across the line, if it has a horizontal run.
+    pub fn across(&self) -> Option<Vec3> {
+        let along = Vec3::new(self.dir.x, 0.0, self.dir.z).normalize_or_zero();
+        (along.length() > 0.5).then(|| Vec3::new(-along.z, 0.0, along.x))
     }
-    let off = (feet - line_from).dot(across) + boom.dot(across);
+
+    /// How far `p` lies across the line, signed along [`LatticeLine::across`].
+    pub fn offset(&self, p: Vec3) -> f32 {
+        self.across().map_or(0.0, |a| (p - self.from).dot(a))
+    }
+}
+
+/// How far to shift the framing's pivot so the camera keeps `side` metres to one side of
+/// `line`. `feet` is Troy's feet and `boom` the camera's horizontal offset from them (shoulder,
+/// boom and any lead). Within `side` of the line the camera goes to the side `prefer` names by
+/// its sign, or with no preference to whichever side the boom already puts it; outside, it is
+/// left alone.
+pub fn lattice_side(feet: Vec3, boom: Vec3, line: LatticeLine, side: f32, prefer: f32) -> Vec3 {
+    let Some(across) = line.across() else {
+        return Vec3::ZERO;
+    };
+    let off = line.offset(feet) + boom.dot(across);
     if off.abs() >= side {
         return Vec3::ZERO;
     }
-    let want = if off < 0.0 { -side } else { side };
+    let toward = if prefer != 0.0 { prefer } else { off };
+    let want = if toward < 0.0 { -side } else { side };
     across * (want - off)
 }
 
@@ -374,17 +402,24 @@ mod tests {
     #[test]
     fn the_jump_framing_keeps_to_one_side_of_a_lattice() {
         let v = Vec3::new;
-        let (from, along) = (v(3.0, 171.0, 0.0), v(59.0, 0.0, 0.0));
+        let jib = LatticeLine {
+            from: v(3.0, 171.0, 0.0),
+            dir: v(59.0, 0.0, 0.0),
+        };
+        assert_eq!(jib.across(), Some(v(0.0, 0.0, 1.0)));
         let feet = v(30.5, 171.0, 0.0);
         // Looking along the jib with the shoulder to +z: out to that side.
-        let s = jump_side(feet, v(-2.9, 0.0, 0.55), from, along, 2.5);
+        let s = lattice_side(feet, v(-2.9, 0.0, 0.55), jib, 2.5, 0.0);
         assert!((s - v(0.0, 0.0, 1.95)).length() < 1e-5, "{s:?}");
         // Looking back along it, the shoulder is to -z.
-        let s = jump_side(feet, v(2.9, 0.0, -0.55), from, along, 2.5);
+        let s = lattice_side(feet, v(2.9, 0.0, -0.55), jib, 2.5, 0.0);
         assert!((s - v(0.0, 0.0, -1.95)).length() < 1e-5, "{s:?}");
+        // A preferred side wins over the shoulder's.
+        let s = lattice_side(feet, v(-2.9, 0.0, 0.55), jib, 2.5, -1.0);
+        assert!((s - v(0.0, 0.0, -3.05)).length() < 1e-5, "{s:?}");
         // Looking across it, the boom already clears it.
         assert_eq!(
-            jump_side(feet, v(0.55, 0.0, 2.9), from, along, 2.5),
+            lattice_side(feet, v(0.55, 0.0, 2.9), jib, 2.5, -1.0),
             Vec3::ZERO
         );
 
@@ -411,6 +446,11 @@ mod tests {
         let mut last = first;
         for _ in 0..180 {
             last = apply(&mut cam, Framing::Jump);
+        }
+        assert!((last - side).length() < 0.01, "{last:?}");
+        // The fall keeps it while the session asks.
+        for _ in 0..60 {
+            last = apply(&mut cam, Framing::Fall);
         }
         assert!((last - side).length() < 0.01, "{last:?}");
         let leaving = apply(&mut cam, Framing::Follow);

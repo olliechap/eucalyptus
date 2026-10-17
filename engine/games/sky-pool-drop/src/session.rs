@@ -19,8 +19,9 @@ use mer_physics::{
 };
 use mer_weather::WindField;
 
-use crate::camera::{self, Framing, GameCamera, JUMP_HEADROOM_M};
+use crate::camera::{self, Framing, GameCamera, LatticeLine, JUMP_HEADROOM_M};
 use crate::crowd::{bake_deck, Crowd};
+use crate::lattice;
 use crate::progress::{Progress, ProgressSave, PROFILE_SLOT};
 use crate::round::{Phase, Round};
 use crate::scene::{
@@ -378,33 +379,101 @@ impl Session {
         (dx * dx + dz * dz).sqrt() <= spec.jump_zone_m && dy.abs() <= 2.0
     }
 
-    /// How far the jump framing shifts the camera's pivot sideways this tick, looking along
-    /// `yaw`: at a jump spot inside a lattice (the jib, right above the pool) the camera keeps
-    /// to one side of the lattice's line, so it sees the pool and the slab past the truss.
-    fn jump_side(&self, yaw: f32) -> Vec3 {
-        let Some(top) = self
+    /// The round's jump lattice (the jib) as a line the camera keeps beside, if the jump spot
+    /// is in one.
+    fn jump_lattice(&self) -> Option<LatticeLine> {
+        let top = self
             .round
             .and_then(|r| r.spec().jump_lattice)
             .and_then(|name| self.scene.piece(name).ok())
-            .and_then(|p| p.beam_top())
-        else {
+            .and_then(|p| p.beam_top())?;
+        let (from, to) = (v3(top.from), v3(top.to));
+        Some(LatticeLine {
+            from,
+            dir: to - from,
+        })
+    }
+
+    /// The side of `line` the camera prefers, as a sign across it: upwind, where a jump that
+    /// the wind carries back over the pool goes. None in a wind along the line.
+    fn upwind_side(&self, line: &LatticeLine) -> f32 {
+        let (Some(round), Some(across)) = (self.round, line.across()) else {
+            return 0.0;
+        };
+        let toward = self.tuning.rounds_wind()[round.index()]
+            .toward_deg
+            .to_radians();
+        let up = -(toward.cos() * across.x + toward.sin() * across.z);
+        if up.abs() < 0.3 {
+            0.0
+        } else {
+            up.signum()
+        }
+    }
+
+    /// How far the jump or fall framing shifts the camera's pivot sideways this tick, looking
+    /// along `yaw`. Where the jump spot is inside a lattice (the jib, right above the pool), the
+    /// camera keeps to one side of the lattice's line so it sees Troy, the pool and the slab
+    /// past the truss: at the jump spot on the upwind side, and in the fall on the side it is
+    /// already on, until the camera would sit clear below the lattice.
+    fn lattice_side(&self, framing: Framing, yaw: f32) -> Vec3 {
+        let Some(line) = self.jump_lattice() else {
             return Vec3::ZERO;
         };
         let c = &self.tuning.camera;
+        let feet = v3(self.feet());
+        // Only along the lattice's run.
+        let run = Vec3::new(line.dir.x, 0.0, line.dir.z);
+        let along = (feet - line.from).dot(run.normalize_or_zero());
+        if along < -1.0 || along > run.length() + 1.0 {
+            return Vec3::ZERO;
+        }
+        let (pitch_deg, distance, shoulder, lead) = match framing {
+            Framing::Jump => (
+                c.jump_pitch_deg,
+                c.jump_distance_m,
+                c.shoulder_m,
+                Vec3::ZERO,
+            ),
+            Framing::Fall => {
+                let up = CameraParams::default().pivot_height
+                    + c.fall_distance_m * c.fall_pitch_deg.to_radians().sin();
+                let clear = lattice::jib_bottom(&self.scene)
+                    .is_none_or(|bottom| feet.y + up + camera::FALL_CLEAR_M < bottom);
+                if clear {
+                    return Vec3::ZERO;
+                }
+                let drift = self.fall.map_or(Vec3::ZERO, |f| f.velocity);
+                let lead = Vec3::new(drift.x, 0.0, drift.z) * c.fall_lead_s;
+                (c.fall_pitch_deg, c.fall_distance_m, 0.0, lead)
+            }
+            Framing::Follow | Framing::Beam => return Vec3::ZERO,
+        };
         let rotation = quat_mul(
             Quat::from_axis_angle(UP, yaw),
-            Quat::from_axis_angle(Vec3::X, -c.jump_pitch_deg.to_radians()),
+            Quat::from_axis_angle(Vec3::X, -pitch_deg.to_radians()),
         );
         let (back, right) = (rotation.rotate(Vec3::Z), rotation.rotate(Vec3::X));
-        let boom = right * c.shoulder_m + back * c.jump_distance_m;
-        let f = |p: WorldPos| Vec3::new(p.0.x as f32, p.0.y as f32, p.0.z as f32);
-        let from = f(top.from);
-        camera::jump_side(
-            f(self.feet()),
+        let boom = right * shoulder + back * distance + lead;
+        let upwind = self.upwind_side(&line);
+        // In the fall the camera stays on the side it is on, so it never crosses the lattice.
+        let prefer = match (framing, self.camera_view()) {
+            (Framing::Fall, Some(view)) => {
+                let now = line.offset(v3(view.position));
+                if now.abs() >= 0.5 * c.jump_side_m {
+                    now.signum()
+                } else {
+                    upwind
+                }
+            }
+            _ => upwind,
+        };
+        camera::lattice_side(
+            feet,
             Vec3::new(boom.x, 0.0, boom.z),
-            from,
-            f(top.to) - from,
+            line,
             c.jump_side_m,
+            prefer,
         )
     }
 
@@ -893,11 +962,11 @@ impl Session {
             Phase::Walking | Phase::Climbing if self.beam.is_some() => Framing::Beam,
             _ => Framing::Follow,
         };
-        let (rise, side) = if framing == Framing::Jump {
-            let side = self.jump_side(input.look_yaw);
-            (self.jump_rise(input.look_yaw, side), side)
+        let side = self.lattice_side(framing, input.look_yaw);
+        let rise = if framing == Framing::Jump {
+            self.jump_rise(input.look_yaw, side)
         } else {
-            (0.0, Vec3::ZERO)
+            0.0
         };
         let drift = self.fall.map_or(Vec3::ZERO, |f| f.velocity);
         if let Some(mut rig) = self.world.get::<CameraRig>(self.controller).cloned() {
@@ -1228,4 +1297,9 @@ impl Session {
             }
         }
     }
+}
+
+/// A world position as a render-space vector.
+fn v3(p: WorldPos) -> Vec3 {
+    Vec3::new(p.0.x as f32, p.0.y as f32, p.0.z as f32)
 }

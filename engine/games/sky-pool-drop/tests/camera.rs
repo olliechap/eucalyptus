@@ -142,41 +142,18 @@ fn the_jump_spot_frames_troy_and_the_pool_in_every_round() {
     }
 }
 
-/// The jib's chords as bars: Troy walks the top one, so the client never hides them.
-fn jib_chords(s: &Session) -> Vec<Bar> {
-    use sky_pool_drop::scene::Shape;
-    s.scene
-        .pieces
-        .iter()
-        .filter(|p| p.has_tag("jib"))
-        .filter_map(|p| match p.shape {
-            Shape::Beam {
-                from,
-                to,
-                width,
-                depth,
-            } => {
-                let down = Vec3::new(0.0, -0.5 * depth, 0.0);
-                Some(Bar {
-                    a: f32s(DVec3::new(from[0], from[1], from[2])) + down,
-                    b: f32s(DVec3::new(to[0], to[1], to[2])) + down,
-                    thick: width.max(depth),
-                })
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 fn f32s(p: DVec3) -> Vec3 {
     Vec3::new(p.x as f32, p.y as f32, p.z as f32)
 }
 
-/// At every round's jump spot no lattice bar the client leaves drawn, nor the jib's chords,
-/// stands across the camera's sight of Troy's chest or of the pool's centre. Tier three and the
-/// night run jump from inside the jib's truss, right above the pool.
+/// At every round's jump spot and through every fall, no lattice bar or piece of the jib's
+/// chords the client leaves drawn stands across the camera's sight of Troy's chest (up to the
+/// steel he passes within arm's reach of), and no steel at all, drawn or cleared, across its
+/// sight of the pool's centre. Until Troy is below
+/// the jib, he and the pool are both in frame. Tier three and the night run jump from the
+/// jib's top chord, right above the pool, and fall past its truss.
 #[test]
-fn no_lattice_covers_the_jump_spots_sight_of_troy_or_the_pool() {
+fn no_lattice_covers_the_sight_of_troy_or_the_pool_at_the_jump_or_in_the_fall() {
     let mut s = Session::new(
         SessionDesc::shipped(0, 7).unwrap(),
         MemorySaveStorage::default(),
@@ -185,44 +162,82 @@ fn no_lattice_covers_the_jump_spots_sight_of_troy_or_the_pool() {
     let pool = s.scene.marker("pool.centre").unwrap().pos;
     let pool = Vec3::new(pool[0] as f32, pool[1] as f32, pool[2] as f32);
     let bars = lattice::scene_bars(&s.scene);
-    let chords = jib_chords(&s);
-    assert!(chords.len() >= 3, "the jib's chords are missing");
+    let chords = lattice::chord_pieces(&s.scene);
+    let jib_bottom = lattice::jib_bottom(&s.scene).unwrap();
+    let steel: Vec<Bar> = bars
+        .iter()
+        .copied()
+        .chain(chords.iter().map(|c| c.bar()))
+        .collect();
     for round in Round::ALL {
         s.start_round(round, Start::Hoist).unwrap();
         let mut bot = Bot::new(round, Start::Hoist);
-        let (mut settled, mut checked) = (0, 0);
-        let mut jumped = false;
+        let (mut settled, mut at_spot, mut falling, mut by_jib) = (0, 0, 0, 0);
         for _ in 0..60 * 120 {
             let input = bot.act(&s);
             s.step(input);
-            jumped |= s.phase == Phase::Falling;
-            if !jumped && s.camera.framing == Framing::Jump {
+            let fall = s.phase == Phase::Falling;
+            if s.camera.framing == Framing::Jump && !fall {
                 settled += 1;
-                if settled > 40 {
-                    let eye = f32s(s.camera_view().unwrap().position.0);
-                    let feet = f32s(s.feet().0);
-                    let chest = feet + Vec3::new(0.0, 1.0, 0.0);
-                    let sights = lattice::sight_ends(eye, feet);
-                    let drawn = bars
-                        .iter()
-                        .filter(|b| !lattice::cleared(b, eye, Some(&sights)))
-                        .chain(&chords);
-                    for bar in drawn {
-                        for (what, at) in [("Troy's chest", chest), ("the pool", pool)] {
-                            let gap = lattice::segment_gap(eye, at, bar.a, bar.b);
-                            assert!(
-                                gap > bar.reach(),
-                                "{round:?}: the bar from {:?} to {:?} covers the camera's \
-                                 sight of {what} (camera at {eye:?})",
-                                bar.a,
-                                bar.b
-                            );
-                        }
-                    }
-                    checked += 1;
-                }
             } else {
                 settled = 0;
+            }
+            // After the 0.6 s blend into the jump framing; every tick of a fall.
+            if settled > 40 || fall {
+                let view = s.camera_view().unwrap();
+                let eye = f32s(view.position.0);
+                let feet = f32s(s.feet().0);
+                let chest = feet + Vec3::new(0.0, 1.0, 0.0);
+                let to_chest = chest - eye;
+                let short = to_chest.length().max(1e-3);
+                let sight = eye + to_chest * ((short - lattice::SIGHT_STOP_M).max(0.0) / short);
+                let sights = lattice::sight_ends(eye, feet);
+                let drawn = bars
+                    .iter()
+                    .filter(|b| !lattice::cleared(b, eye, Some(&sights)))
+                    .copied()
+                    .chain(
+                        chords
+                            .iter()
+                            .filter(|c| !lattice::chord_cleared(c, eye, Some(&sights), fall))
+                            .map(|c| c.bar()),
+                    );
+                for bar in drawn {
+                    let gap = lattice::segment_gap(eye, sight, bar.a, bar.b);
+                    assert!(
+                        gap > bar.reach(),
+                        "{round:?}: the bar from {:?} to {:?} covers the camera's sight of \
+                         Troy's chest {chest:?} (camera at {eye:?}, falling {fall})",
+                        bar.a,
+                        bar.b
+                    );
+                }
+                for bar in &steel {
+                    let gap = lattice::segment_gap(eye, pool, bar.a, bar.b);
+                    assert!(
+                        gap > bar.reach(),
+                        "{round:?}: the bar from {:?} to {:?} covers the camera's sight of the \
+                         pool (camera at {eye:?}, Troy at {feet:?}, falling {fall})",
+                        bar.a,
+                        bar.b
+                    );
+                }
+                if fall {
+                    falling += 1;
+                    if feet.y > jib_bottom {
+                        assert!(
+                            in_view(&view, view_point(chest), 0.05),
+                            "{round:?}: Troy is out of frame in the fall at {feet:?}"
+                        );
+                        assert!(
+                            in_view(&view, view_point(pool), 0.05),
+                            "{round:?}: the pool is out of frame in the fall at {feet:?}"
+                        );
+                        by_jib += 1;
+                    }
+                } else {
+                    at_spot += 1;
+                }
             }
             if s.phase == Phase::Over {
                 break;
@@ -230,8 +245,19 @@ fn no_lattice_covers_the_jump_spots_sight_of_troy_or_the_pool() {
         }
         assert_eq!(s.phase, Phase::Over, "{round:?} did not finish");
         assert!(
-            checked > 10,
-            "{round:?}: the jump framing settled for {checked} ticks"
+            at_spot > 10,
+            "{round:?}: the jump framing settled for {at_spot} ticks"
+        );
+        assert!(falling > 60, "{round:?}: {falling} ticks of fall");
+        if round.spec().jump_lattice.is_some() {
+            assert!(by_jib > 10, "{round:?}: {by_jib} ticks of fall by the jib");
+        }
+        println!(
+            "{round:?}: {at_spot} ticks at the jump spot, {falling} falling, {by_jib} by the jib"
         );
     }
+}
+
+fn view_point(p: Vec3) -> DVec3 {
+    DVec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z))
 }

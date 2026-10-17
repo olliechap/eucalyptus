@@ -24,7 +24,7 @@ use super::anim::{Animator, Rig};
 use super::figure::{load_figure, srgb, FigurePart, Pose, Tint};
 use crate::clips::{loops, state_for, ClipMap, CrowdClipMap};
 use crate::crowd::Mood;
-use crate::lattice::{self, segment_gap, Bar};
+use crate::lattice::{self, segment_gap, Bar, ChordPiece};
 use crate::round::{Phase, Round};
 use crate::scene::{Piece, Shape, Surface};
 use crate::session::Session;
@@ -87,6 +87,8 @@ enum Mat {
     Card,
     Lamp,
     Neon,
+    /// Office windows: dark glass by day, lit at night.
+    Window,
     Ground,
 }
 
@@ -117,6 +119,7 @@ fn look(m: Mat) -> ([f32; 4], f32, f32, f32) {
         Mat::Card => (srgb(0xffffff), 0.6, 0.0, 0.05),
         Mat::Lamp => (srgb(0xfff2cc), 0.5, 0.0, 0.6),
         Mat::Neon => (srgb(0xff3fa4), 0.5, 0.0, 1.0),
+        Mat::Window => (srgb(0x2c3440), 0.15, 0.0, 0.0),
     }
 }
 
@@ -346,6 +349,13 @@ struct LatticeBar {
     hidden: bool,
 }
 
+/// One drawn piece of the jib's chords, cleared only from in front of a falling Troy.
+struct DrawnChord {
+    id: InstanceId,
+    piece: ChordPiece,
+    hidden: bool,
+}
+
 struct Figure {
     parts: Vec<InstanceId>,
     /// A box standing in for a model that did not load.
@@ -381,6 +391,7 @@ pub struct WorldView {
     characters: Option<Characters>,
     rigs: Vec<Rig>,
     lattice: Vec<LatticeBar>,
+    chords: Vec<DrawnChord>,
     /// How faded Troy is now, 0 solid to 1 gone.
     troy_fade: f32,
     troy_clips: ClipMap,
@@ -428,6 +439,7 @@ impl WorldView {
             characters,
             rigs: Vec::new(),
             lattice: Vec::new(),
+            chords: Vec::new(),
             troy_fade: 0.0,
             troy_clips: ClipMap::shipped()?,
             crowd_clips: CrowdClipMap::shipped()?,
@@ -458,6 +470,7 @@ impl WorldView {
             Mat::Card,
             Mat::Lamp,
             Mat::Neon,
+            Mat::Window,
         ]
         .into_iter()
         .chain((0..6).map(Mat::Crowd))
@@ -466,6 +479,7 @@ impl WorldView {
             view.materials.push((m, id));
         }
         view.build_scene(r, s).map_err(err)?;
+        view.neon_dirt(r, s).map_err(err)?;
         view.build_troy(r, content)?;
         view.build_crowd(r, s, content)?;
         Ok(view)
@@ -563,6 +577,12 @@ impl WorldView {
                     self.spawn_lattice(r, lattice::box_lattice(piece))?;
                     continue;
                 }
+                _ if piece.has_tag("jib") && matches!(piece.shape, Shape::Beam { .. }) => {
+                    if piece.name == "jib.top_chord" {
+                        self.spawn_lattice(r, lattice::jib_truss(piece))?;
+                    }
+                    continue;
+                }
                 Surface::Water => {
                     if let Shape::Box { min, max } = piece.shape {
                         // The surface only, a hand's depth below the deck.
@@ -599,10 +619,73 @@ impl WorldView {
             if piece.mover.is_some() {
                 self.movers.push((i, id, size));
             }
-            if piece.name == "jib.top_chord" {
-                self.spawn_lattice(r, lattice::jib_truss(piece))?;
+        }
+        // The jib's chords, in pieces so the one in front of a falling Troy can be cleared.
+        for piece in lattice::chord_pieces(&s.scene) {
+            let placed = beam_placed(piece.from, piece.to, piece.width, piece.depth);
+            let id = self.spawn(r, placed, Mat::Crane)?;
+            self.chords.push(DrawnChord {
+                id,
+                piece,
+                hidden: false,
+            });
+        }
+        Ok(())
+    }
+
+    /// Neon Dirt, a few blocks south at the `neon_dirt` marker: dark towers with lit windows
+    /// and the pink sign facing the crane. Scenery, drawn only.
+    fn neon_dirt(
+        &mut self,
+        r: &mut Renderer,
+        s: &Session,
+    ) -> Result<(), mer_renderer::RenderError> {
+        let Ok(marker) = s.scene.marker("neon_dirt") else {
+            return Ok(());
+        };
+        let m = v3(marker.pos);
+        for (k, t) in NEON_DIRT_TOWERS.iter().enumerate() {
+            let (x0, x1, z0, z1, h) = (m.x + t[0], m.x + t[1], m.z + t[2], m.z + t[3], t[4]);
+            let cx = (x0 + x1) * 0.5;
+            self.spawn(
+                r,
+                Placed {
+                    centre: Vec3::new(cx, h * 0.5, (z0 + z1) * 0.5),
+                    rotation: Quat::IDENTITY,
+                    size: Vec3::new(x1 - x0, h, z1 - z0),
+                },
+                Mat::ConcreteDark,
+            )?;
+            // A band of windows a floor on the face toward the crane, a few floors dark.
+            let mut y = 4.0;
+            let mut floor = 0;
+            while y + 2.0 < h {
+                if (floor * 7 + k * 3) % 5 != 0 {
+                    self.spawn(
+                        r,
+                        Placed {
+                            centre: Vec3::new(cx, y, z0 - 0.05),
+                            rotation: Quat::IDENTITY,
+                            size: Vec3::new(x1 - x0 - 2.0, 1.4, 0.1),
+                        },
+                        Mat::Window,
+                    )?;
+                }
+                y += 3.2;
+                floor += 1;
             }
         }
+        // The sign, on the first tower's face at the marker's height.
+        let face = m.z + NEON_DIRT_TOWERS[0][2];
+        self.spawn(
+            r,
+            Placed {
+                centre: Vec3::new(m.x, m.y, face - 0.35),
+                rotation: Quat::IDENTITY,
+                size: Vec3::new(16.0, 4.0, 0.4),
+            },
+            Mat::Neon,
+        )?;
         Ok(())
     }
 
@@ -633,18 +716,32 @@ impl WorldView {
     }
 
     /// Hides the lattice bars within arm's reach of the camera and those across its sight of
-    /// Troy at `target` (his feet); see [`lattice::cleared`].
-    pub fn clear_lattice(&mut self, r: &mut Renderer, camera: WorldPos, target: Option<WorldPos>) {
+    /// Troy at `target` (his feet), and while he is `falling` the jib's chord pieces across
+    /// that sight; see [`lattice::cleared`] and [`lattice::chord_cleared`].
+    pub fn clear_lattice(
+        &mut self,
+        r: &mut Renderer,
+        camera: WorldPos,
+        target: Option<WorldPos>,
+        falling: bool,
+    ) {
         let v = |p: WorldPos| Vec3::new(p.0.x as f32, p.0.y as f32, p.0.z as f32);
         let eye = v(camera);
         let sights = target.map(|feet| lattice::sight_ends(eye, v(feet)));
-        for bar in &mut self.lattice {
-            let near = lattice::cleared(&bar.bar, eye, sights.as_ref());
-            if near != bar.hidden {
-                bar.hidden = near;
-                let flags = if near { FLAG_HIDDEN } else { FLAG_CAST_SHADOW };
-                let _ = r.scene_mut().set_flags(bar.id, flags);
+        let mut show = |id: InstanceId, hidden: &mut bool, hide: bool| {
+            if hide != *hidden {
+                *hidden = hide;
+                let flags = if hide { FLAG_HIDDEN } else { FLAG_CAST_SHADOW };
+                let _ = r.scene_mut().set_flags(id, flags);
             }
+        };
+        for bar in &mut self.lattice {
+            let hide = lattice::cleared(&bar.bar, eye, sights.as_ref());
+            show(bar.id, &mut bar.hidden, hide);
+        }
+        for chord in &mut self.chords {
+            let hide = lattice::chord_cleared(&chord.piece, eye, sights.as_ref(), falling);
+            show(chord.id, &mut chord.hidden, hide);
         }
     }
 
@@ -992,11 +1089,13 @@ impl WorldView {
                 LightDesc::point(at(Vec3::new(2.6, 136.5, 3.0)), 3000.0, 12.0)
                     .with_color([1.0, 0.9, 0.7]),
             );
-            // Neon Dirt's glow a few blocks south.
+            // Neon Dirt's sign lights its tower and the street under it.
             if let Ok(neon) = s.scene.marker("neon_dirt") {
+                let face = v3(neon.pos) + Vec3::new(0.0, -2.0, NEON_DIRT_TOWERS[0][2] - 6.0);
                 lighting.set_light(
                     50,
-                    LightDesc::point(at(v3(neon.pos)), 4.0e6, 380.0).with_color([1.0, 0.25, 0.64]),
+                    LightDesc::point(at(face), NEON_DIRT_LUMENS, NEON_DIRT_RANGE_M)
+                        .with_color([1.0, 0.25, 0.64]),
                 );
             }
         }
@@ -1181,6 +1280,21 @@ fn mat_name(m: Mat) -> String {
         .replace(['(', ')'], "")
 }
 
+/// Neon Dirt's towers about its marker: x from, x to, z from, z to (the face toward the crane
+/// first) and height, metres.
+const NEON_DIRT_TOWERS: [[f32; 5]; 3] = [
+    [-10.0, 10.0, 4.0, 24.0, 44.0],
+    [14.0, 30.0, 10.0, 28.0, 34.0],
+    [-34.0, -16.0, 12.0, 30.0, 62.0],
+];
+/// The light the sign throws: enough to light its tower's face and the street below, no
+/// further.
+const NEON_DIRT_LUMENS: f32 = 60_000.0;
+const NEON_DIRT_RANGE_M: f32 = 60.0;
+
+/// A lit window's radiance at night, as a share of the round's white.
+const WINDOW_GLOW: f32 = 0.5;
+
 fn material(m: Mat, light: &RoundLight) -> PbrMaterialData {
     let (color, roughness, metallic, glow) = look(m);
     // Emission is a share of what reads as white at this round's exposure.
@@ -1195,6 +1309,10 @@ fn material(m: Mat, light: &RoundLight) -> PbrMaterialData {
         color[1] * glow * white,
         color[2] * glow * white,
     ];
+    // Office windows are lit at night, warm.
+    if light.night && m == Mat::Window {
+        emissive = [1.0f32, 0.82, 0.55].map(|c| c * WINDOW_GLOW * white);
+    }
     // At night the city below glows a dim sodium orange, so the ground is not a black void.
     if light.night && matches!(m, Mat::Ground | Mat::Asphalt) {
         let city = [1.0, 0.55, 0.22];
@@ -1207,6 +1325,18 @@ fn material(m: Mat, light: &RoundLight) -> PbrMaterialData {
         roughness,
         metallic,
         ..PbrMaterialData::default()
+    }
+}
+
+/// A beam whose top centre line runs from `from` to `to`, as a box.
+fn beam_placed(from: Vec3, to: Vec3, width: f32, depth: f32) -> Placed {
+    let d = to - from;
+    let rotation = rotation_to(d);
+    let down = rotation.rotate(Vec3::UP) * (-0.5 * depth);
+    Placed {
+        centre: from + d * 0.5 + down,
+        rotation,
+        size: Vec3::new(d.length(), depth, width),
     }
 }
 
@@ -1236,15 +1366,8 @@ fn piece_box(piece: &Piece) -> (Vec3, Quat, Vec3) {
             width,
             depth,
         } => {
-            let (from, to) = (v3(*from), v3(*to));
-            let d = to - from;
-            let rot = rotation_to(d);
-            let down = rot.rotate(Vec3::UP) * (-0.5 * depth);
-            (
-                from + d * 0.5 + down,
-                rot,
-                Vec3::new(d.length(), *depth, *width),
-            )
+            let p = beam_placed(v3(*from), v3(*to), *width, *depth);
+            (p.centre, p.rotation, p.size)
         }
     }
 }
@@ -1252,6 +1375,29 @@ fn piece_box(piece: &Piece) -> (Vec3, Quat, Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Neon Dirt is a lit skyline 400 m south. Its light reaches its own towers and street and
+    /// stops well short of the crane: a wide one lit a patch of bare ground that read as a
+    /// magenta streak at the edge of night frames.
+    #[test]
+    fn neon_dirt_lights_its_own_block_and_its_windows_glow_at_night() {
+        let scene = crate::scene::SceneFile::from_ron(crate::scene::SKELETON_ROW).unwrap();
+        let m = v3(scene.marker("neon_dirt").unwrap().pos);
+        let light = m + Vec3::new(0.0, -2.0, NEON_DIRT_TOWERS[0][2] - 6.0);
+        let crane = Vec3::new(0.0, 0.0, 0.0);
+        assert!((light - crane).length() - NEON_DIRT_RANGE_M > 300.0);
+        // The sign's own tower face and the street under it are in reach.
+        assert!(light.y < NEON_DIRT_RANGE_M);
+        assert!(NEON_DIRT_TOWERS[0][2] - (light.z - m.z) < NEON_DIRT_RANGE_M);
+        // Towers stand behind the sign's face, away from the crane.
+        assert!(NEON_DIRT_TOWERS
+            .iter()
+            .all(|t| t[2] >= NEON_DIRT_TOWERS[0][2]));
+        let (day, night) = (round_light(None), round_light(Some(Round::NightRun)));
+        let lit = |m: Mat, l: &RoundLight| material(m, l).emissive.iter().sum::<f32>() > 0.0;
+        assert!(!lit(Mat::Window, &day) && lit(Mat::Window, &night));
+        assert!(lit(Mat::Neon, &day) && lit(Mat::Neon, &night));
+    }
 
     #[test]
     fn auto_exposure_stays_near_each_rounds_key() {
