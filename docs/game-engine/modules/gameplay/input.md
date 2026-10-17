@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Actions with button, 1D and 2D values, triggers (down, pressed, released, hold, tap, double tap, pulse) and modifiers. Contexts with priorities and consumption (`ConsumePolicy`), from code or RON (`ContextDef`): a menu context over climbing takes the stick and the buttons. Radial and axial dead zones and response curves as data, read from the `input.pad.*` settings (`InputTuning`), with `preview` for the dead-zone view. Rebinding of keys, mouse buttons, gamepad buttons, sticks, axes and triggers with conflicts and cancel, two keyboard slots, presets, and `BindingProfile` documents. Haptics (`HapticsPlayer`) with priorities and the `input.haptics.vibration` scale, sent to platform rumble. `DeviceManager` assigns devices to players and reports the last device kind. Recording and replay of raw events are bit-identical (`InputRecording`, `ActionMap::digest`). `InputPlugin` samples devices in the kernel's input phase each frame.
+**Done.** Actions with button, 1D and 2D values, triggers (down, pressed, released, hold, tap, double tap, pulse) and modifiers. Contexts with priorities and consumption (`ConsumePolicy`), from code or RON (`ContextDef`): a menu context over climbing takes the stick and the buttons. Radial and axial dead zones and response curves as data, read from the `input.pad.*` settings (`InputTuning`), with `preview` for the dead-zone view. Rebinding of keys, mouse buttons, gamepad buttons, sticks, axes and triggers with conflicts and cancel, two keyboard slots, presets, and `BindingProfile` documents. Haptics (`HapticsPlayer`): a `HapticEffect` is two motor strengths, a duration and an attack and release envelope, and reads from RON as data. Effects play by priority: those at the top priority mix (the stronger per motor) and a higher one plays alone. The player's `input.haptics.vibration` scale applies to all of them, and turning it to 0 stops the pads at once. `HapticCue` is an effect with its intensity and priority, so a game lists what its events play as data, and `LowWarning` fires once when a value such as grip or health falls under a line, then re-arms above a higher one. The result goes to platform rumble. `DeviceManager` assigns devices to players and reports the last device kind. Recording and replay of raw events are bit-identical (`InputRecording`, `ActionMap::digest`). `InputPlugin` samples devices in the kernel's input phase each frame.
 
-**Still to do.** Bit-packed network frames, aim assist, gyro and flick stick, mouse cm/360 and DPI, adaptive triggers, accessibility options, input glyphs, late latch, and latency markers.
+**Still to do.** Bit-packed network frames, aim assist, gyro and flick stick, mouse cm/360 and DPI, `HapticEffect` as an asset with an envelope per motor and platform fallbacks, adaptive triggers, accessibility options, input glyphs, late latch, and latency markers.
 
 ## Purpose and scope
 

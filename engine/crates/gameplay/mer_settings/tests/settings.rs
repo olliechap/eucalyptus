@@ -341,17 +341,9 @@ fn haptics_intensity_and_dead_zones_reach_input() {
     let mut cvars = CVarRegistry::new();
     store.apply_input(&mut cvars, &mut input).unwrap();
     assert_eq!(input.map.tuning(P0).left_inner, 0.3);
-    input.haptics.play(
-        P0,
-        HapticEffect {
-            low: 1.0,
-            high: 0.6,
-            duration_ms: 200,
-        },
-        1.0,
-        0,
-        now,
-    );
+    input
+        .haptics
+        .play(P0, HapticEffect::new(1.0, 0.6, 200), 1.0, 0, now);
     input.sample(&mut raw, now + 1);
     let sent = raw.sent_haptics().to_vec();
     assert_eq!(sent.len(), 1);

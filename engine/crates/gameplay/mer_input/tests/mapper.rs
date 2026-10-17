@@ -546,17 +546,8 @@ fn plugin_samples_each_frame_and_drives_rumble() {
             },
         );
         let now = rt.now_ns();
-        rt.haptics.play(
-            P0,
-            HapticEffect {
-                low: 0.8,
-                high: 0.4,
-                duration_ms: 500,
-            },
-            1.0,
-            0,
-            now,
-        );
+        rt.haptics
+            .play(P0, HapticEffect::new(0.8, 0.4, 500), 1.0, 0, now);
     }
     app.step_frames(1, 1.0 / 60.0);
     let sent = raw.lock().unwrap().sent_haptics().to_vec();
