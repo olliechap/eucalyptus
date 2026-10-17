@@ -1,0 +1,22 @@
+Actor(
+    guid: "5a4d000000000008",
+    name: "Lamp",
+    parent: None,
+    folder: "",
+    prefab: None,
+    components: (
+        Light: Light(
+            kind: Point,
+            color: [1.0, 0.8, 0.55],
+            intensity: 600.0,
+            range: 8.0,
+            cone: 45.0,
+            shadows: false,
+        ),
+        Transform: Transform(
+            position: [-1.0, 3.0, 1.5],
+            rotation: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+        ),
+    ),
+)

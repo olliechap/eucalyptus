@@ -83,12 +83,24 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                     theme::body(size::TINY),
                     p.text3,
                 );
+                // A mesh or a prefab drags into the World view, which places it where it drops.
+                let placeable = *kind == AssetKind::Mesh || path.ends_with(".prefab.ron");
+                let response = if placeable {
+                    let response = response.interact(egui::Sense::click_and_drag());
+                    if response.drag_started() {
+                        response
+                            .dnd_set_drag_payload(crate::pages::world::PlaceAsset(path.clone()));
+                    }
+                    response.on_hover_text("Drag into the World view to place it")
+                } else {
+                    response
+                };
                 if response.clicked() {
                     studio.run(Command::Edit(
                         "selection.set".into(),
                         json!({"items": [item]}),
                     ));
-                    if *kind == AssetKind::Mesh {
+                    if placeable {
                         crate::pages::world::select(studio, path.clone());
                     }
                 }
