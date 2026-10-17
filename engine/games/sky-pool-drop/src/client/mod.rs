@@ -1,8 +1,9 @@
-//! The windowed client: a winit window through `mer_platform`, the deferred renderer with
-//! materials, lighting, the analytic sky and haze, post (auto exposure, TAA, bloom, AgX) and the
-//! UI pass, input through `mer_input`, sound through `mer_audio`, and the menus and HUD.
-//! `--shots DIR` lets the bot play every round and saves screenshots of each round's key
-//! moments.
+//! The windowed client. The engine's game client (`mer_client`) opens the window and runs it:
+//! the GPU, the deferred renderer with materials, lighting, the analytic sky and haze, post (auto
+//! exposure, TAA, bloom, AgX) and the UI pass, the player's settings, input through `mer_input`
+//! and sound through `mer_audio`. This module is the game's side of it: the session, the
+//! greybox, the menus and HUD, the camera, the game's sounds and its rumble. `--shots DIR` lets
+//! the bot play every round and saves screenshots of each round's key moments.
 
 pub mod anim;
 pub mod controls;
@@ -15,37 +16,16 @@ pub mod sound;
 pub mod world_view;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Instant;
 
-use mer_char_render::CharacterFeature;
-use mer_env_render::EnvironmentFeature;
+use mer_client::{Camera, Client, ClientDesc, Features, SettingsStep, SHOT_WARM_FRAMES};
 use mer_gameplay::{DirSaveStorage, MemorySaveStorage, SaveStorage};
-use mer_input::PlayerSlot;
-use mer_lighting::{GiMethod, LightingDebug, LightingFeature, LightingHandle};
-use mer_materials::{
-    standard_material, MaterialDomain, MaterialFeature, MaterialRuntime, MaterialSettings,
-};
-use mer_math::{Quat, Vec3, WorldPos};
-use mer_platform::{
-    known_dir, monitors, now_ns, raw_from_device_event, raw_from_window_event, window_attributes,
-    DisplaySettings, KnownDir, MonitorInfo, Side, WindowDesc, WindowMode,
-};
-use mer_post::PostFeature;
-use mer_reflect::settings::Tier;
-use mer_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId, ViewTarget};
-use mer_rhi::{DeviceDesc, Instance, InstanceDesc, Swapchain, SwapchainDesc};
-use mer_settings::{
-    device_facts, renderer_tier, Page, PlayerSettings, ScreenCommand, ScreenEffect,
-};
-use mer_ui::{UiFeature, UiFrameHandle, UiFrameInput};
-use mer_vfx::VfxFeature;
-use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use mer_math::{DVec3, WorldPos};
+use mer_platform::{known_dir, now_ns, KnownDir};
+use mer_settings::{Page, ScreenCommand};
+use mer_ui::UiFrameInput;
 
 use crate::bot::{Bot, BOT_YAW};
+use crate::pie::NAME;
 use crate::progress::Progress;
 use crate::round::{Phase, Round};
 use crate::session::{GameEvent, Session, SessionDesc, Start};
@@ -54,7 +34,10 @@ use effects::Effects;
 use hud::{hud_frame, Hud, HudInput, MenuCommand, Screen};
 use rumble::Rumble;
 use sound::Sound;
-use world_view::{Look, WorldView};
+use world_view::WorldView;
+
+/// The program's name: the save folder, the package's warm-up and what messages start with.
+pub const PROGRAM: &str = "sky-pool-drop";
 
 /// How the client starts.
 #[derive(Clone, Debug)]
@@ -93,129 +76,41 @@ impl Default for ClientOptions {
 /// Windows and Linux (`<exe dir>/content`), or in a macOS bundle's `Contents/Resources/content`;
 /// else the crate's own `content/` when run with cargo.
 pub fn content_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("SPD_CONTENT") {
-        return PathBuf::from(dir);
-    }
-    let packaged = std::env::current_exe().ok().and_then(|exe| {
-        let dir = exe.parent()?.to_path_buf();
-        [dir.join("content"), dir.join("../Resources/content")]
-            .into_iter()
-            .find(|d| d.join("scenes").is_dir())
-    });
-    packaged.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("content"))
+    let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("content");
+    mer_client::content_dir("SPD_CONTENT", "scenes", dev)
 }
 
 /// `SPD_LIGHT_DEBUG` shows one lighting term for checking screenshots: `ao`, `indirect`,
 /// `shadow`, or `baked` for sky-only ambient instead of screen-space GI.
-fn light_debug(lighting: &LightingHandle) {
+fn light_debug(features: &Features) {
     let Ok(mode) = std::env::var("SPD_LIGHT_DEBUG") else {
         return;
     };
-    match mode.as_str() {
-        "ao" => lighting.set_debug(LightingDebug::Ao),
-        "indirect" => lighting.set_debug(LightingDebug::DiffuseIndirect),
-        "shadow" => lighting.set_debug(LightingDebug::SunShadow),
-        "baked" => {
-            let mut settings = lighting.settings();
-            settings.gi_method = GiMethod::Baked;
-            lighting.set_settings(settings);
-        }
-        other => eprintln!("sky-pool-drop: unknown SPD_LIGHT_DEBUG {other}"),
+    if let Err(e) = features.light_debug(&mode) {
+        eprintln!("{PROGRAM}: SPD_LIGHT_DEBUG: {e}");
     }
+}
+
+/// The client the game opens: its window, the Settings rows it honours and its actions. The
+/// screenshot run draws offscreen with the default settings, no gamepads and no sound device.
+pub fn client_desc(options: &ClientOptions) -> ClientDesc {
+    let mut desc = ClientDesc::new(NAME, PROGRAM);
+    desc.width = options.width;
+    desc.height = options.height;
+    desc.display = options.display;
+    desc.offscreen = options.shots.is_some();
+    desc.silent = options.silent;
+    desc.settings = settings::desc();
+    desc.input = controls::input_desc();
+    desc
 }
 
 /// Opens the window and runs the game until the player quits.
 pub fn run(options: ClientOptions) -> Result<(), String> {
-    let event_loop = EventLoop::new().map_err(|e| format!("event loop: {e}"))?;
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App {
-        options,
-        game: None,
-        error: None,
-    };
-    event_loop
-        .run_app(&mut app)
-        .map_err(|e| format!("event loop: {e}"))?;
-    match app.error {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+    mer_client::run(client_desc(&options), |client| {
+        SkyPoolDrop::new(client, options)
+    })
 }
-
-struct App {
-    options: ClientOptions,
-    game: Option<Game>,
-    error: Option<String>,
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.game.is_some() {
-            return;
-        }
-        match Game::new(event_loop, &self.options) {
-            Ok(game) => self.game = Some(game),
-            Err(e) => {
-                self.error = Some(e);
-                event_loop.exit();
-            }
-        }
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let Some(game) = self.game.as_mut() else {
-            return;
-        };
-        if let Some(raw) = raw_from_window_event(&event, now_ns()) {
-            game.controls.push(raw);
-        }
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => {
-                let _ = game
-                    .swapchain
-                    .resize([size.width.max(1), size.height.max(1)]);
-            }
-            WindowEvent::Focused(focused) => {
-                if let Some(sound) = &mut game.sound {
-                    sound.set_focused(focused);
-                }
-                if !focused && game.screen == Screen::Playing {
-                    game.set_screen(Screen::Paused);
-                }
-            }
-            WindowEvent::RedrawRequested => match game.frame() {
-                Ok(true) => {}
-                Ok(false) => event_loop.exit(),
-                Err(e) => {
-                    self.error = Some(e);
-                    event_loop.exit();
-                }
-            },
-            _ => {}
-        }
-    }
-
-    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
-        let Some(game) = self.game.as_mut() else {
-            return;
-        };
-        if game.screen == Screen::Playing {
-            if let Some(raw) = raw_from_device_event(&event, now_ns()) {
-                game.controls.push(raw);
-            }
-        }
-    }
-
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(game) = &self.game {
-            game.window.request_redraw();
-        }
-    }
-}
-
-/// Frames drawn before each screenshot.
-const SHOT_WARM_FRAMES: usize = 10;
 
 /// One screenshot to take when its tick comes.
 struct Shot {
@@ -237,41 +132,30 @@ struct ShotRun {
     missed: bool,
 }
 
-struct Game {
-    window: Arc<Window>,
-    swapchain: Swapchain,
-    renderer: Renderer,
-    look: Look,
-    ui_frame: UiFrameHandle,
+/// The game in the client's window.
+struct SkyPoolDrop {
+    options: ClientOptions,
     effects: Effects,
     view: WorldView,
     hud: Hud,
     controls: Controls,
+    /// `None` when the client has no audio engine or the bank did not load.
     sound: Option<Sound>,
     rumble: Rumble,
-    /// The player's settings, the screen Settings goes back to, the quality tier the renderer
-    /// has, and the monitors the display rows offer.
-    settings: PlayerSettings,
+    /// The screen Settings goes back to.
     settings_back: Screen,
-    quality: Option<Tier>,
-    monitors: Vec<MonitorInfo>,
     session: Session,
     screen: Screen,
-    last: Instant,
     accumulator: f32,
     events: Vec<GameEvent>,
-    time: f32,
     shots: Option<ShotRun>,
-    /// Draw offscreen (the screenshot run) instead of to the window.
-    offscreen: bool,
-    grabbed: bool,
 }
 
 fn save_storage(shots: bool) -> Box<dyn SaveStorage> {
     if shots {
         return Box::new(MemorySaveStorage::new());
     }
-    match known_dir("sky-pool-drop", KnownDir::Saves) {
+    match known_dir(PROGRAM, KnownDir::Saves) {
         Ok(dir) => Box::new(DirSaveStorage::new(dir)),
         Err(_) => Box::new(MemorySaveStorage::new()),
     }
@@ -288,118 +172,102 @@ impl SaveStorage for BoxedStorage {
     }
 }
 
-impl Game {
-    fn new(event_loop: &ActiveEventLoop, options: &ClientOptions) -> Result<Self, String> {
+impl mer_client::Game for SkyPoolDrop {
+    /// Lighting's debug view, then the screenshot run or the round the command line asks for,
+    /// once the client has applied the player's settings.
+    fn start(&mut self, client: &mut Client) -> Result<(), String> {
+        light_debug(&client.features);
+        if let Some(dir) = self.options.shots.clone() {
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            self.shots = Some(ShotRun {
+                dir,
+                bot: None,
+                queue: Vec::new(),
+                rounds: self
+                    .options
+                    .round
+                    .map_or_else(|| Round::ALL.to_vec(), |r| vec![r]),
+                taken: Vec::new(),
+                step: 0,
+                round_ticks: 0,
+                missing: false,
+                missed: false,
+            });
+        } else if let Some(round) = self.options.round {
+            self.begin_round(client, round, Start::Hoist);
+        }
+        Ok(())
+    }
+
+    /// One frame of play, or of the screenshot run. Returns false when the player quit.
+    fn frame(&mut self, client: &mut Client) -> Result<bool, String> {
+        if self.shots.is_some() {
+            return self.shot_frame(client);
+        }
+        let dt = client.begin_frame();
+        let menu_open = self.screen != Screen::Playing;
+        client.input.sample(menu_open);
+        let ui_input = if menu_open {
+            client.input.ui_frame(dt)
+        } else {
+            UiFrameInput::default()
+        };
+        if self.screen == Screen::Playing {
+            if self.controls.pause_pressed(&client.input) {
+                self.set_screen(client, Screen::Paused);
+            } else {
+                let input = self.controls.play_input(&client.input, dt);
+                self.accumulator += dt;
+                let step = self.session.dt;
+                let mut steps = 0;
+                while self.accumulator >= step && steps < 6 {
+                    self.accumulator -= step;
+                    steps += 1;
+                    self.tick(client, input);
+                    if self.screen != Screen::Playing {
+                        break;
+                    }
+                }
+            }
+        } else {
+            // Keep the pause edge fresh so Escape does not reopen the menu at once.
+            let _ = self.controls.pause_pressed(&client.input);
+        }
+        if let (Some(sound), Some(audio)) = (&mut self.sound, &mut client.audio) {
+            let places = sound::Places::of(&self.session);
+            let camera = Self::camera(&self.session, client.time);
+            let ears = sound::listener(camera.position, camera.rotation);
+            sound.follow(&mut audio.engine, &places, ears);
+            sound.play(&mut audio.engine, &self.events, &places);
+        }
+        // Rumble goes out with input's next sample.
+        let grip = self
+            .session
+            .round
+            .and(self.session.movement().map(|m| m.stamina));
+        self.rumble.play(
+            &self.events,
+            grip,
+            &self.session.tuning,
+            &mut client.input.runtime.haptics,
+            now_ns(),
+        );
+        self.draw(client, &ui_input, dt, None)
+    }
+
+    /// Losing focus mid-round pauses.
+    fn focus(&mut self, client: &mut Client, focused: bool) {
+        if !focused && self.screen == Screen::Playing {
+            self.set_screen(client, Screen::Paused);
+        }
+    }
+}
+
+impl SkyPoolDrop {
+    /// The session and everything the game draws, in the client's renderer.
+    fn new(client: &mut Client, options: ClientOptions) -> Result<Self, String> {
         let content = content_dir();
         let shots = options.shots.is_some();
-        // The player's settings live in the save folder; the screenshot run keeps the defaults.
-        let settings_dir = if shots {
-            None
-        } else {
-            known_dir("sky-pool-drop", KnownDir::Saves).ok()
-        };
-        let (mut settings, report) = settings::open(settings_dir.as_deref());
-        let desc = WindowDesc {
-            title: "Sky Pool Drop".into(),
-            width: options.width,
-            height: options.height,
-        };
-        let display = settings.display();
-        let attributes = if options.display {
-            display.window_attributes(&desc)
-        } else {
-            window_attributes(&desc)
-        };
-        let window = event_loop
-            .create_window(attributes)
-            .map_err(|e| format!("could not open a window: {e}"))?;
-        let window = Arc::new(window);
-        if options.display && display.mode == WindowMode::Exclusive {
-            if let Err(e) = display.apply(&window) {
-                eprintln!("sky-pool-drop: display: {e}");
-            }
-        }
-        let size = window.inner_size();
-        let instance = Instance::new(&InstanceDesc::default()).map_err(|e| e.to_string())?;
-        let surface = instance
-            .create_surface(Arc::clone(&window))
-            .map_err(|e| e.to_string())?;
-        let adapter = instance
-            .adapter_for_surface(&surface)
-            .ok_or("no GPU adapter can draw to the window")?;
-        let device = instance
-            .create_device(
-                adapter,
-                &DeviceDesc {
-                    label: "sky-pool-drop".into(),
-                    max_frames_in_flight: 2,
-                },
-            )
-            .map_err(|e| e.to_string())?;
-        // The first launch of a package warms its PSO payload (`mer_package::prewarm`).
-        mer_package::prewarm::warm_pipelines("sky-pool-drop", &device);
-        if report.first_launch {
-            if let Err(e) = settings.first_launch(device_facts(&device).as_ref()) {
-                eprintln!("sky-pool-drop: settings: {e}");
-            }
-        }
-        let swapchain = device
-            .create_swapchain(
-                surface,
-                &SwapchainDesc::new([size.width.max(1), size.height.max(1)]),
-            )
-            .map_err(|e| e.to_string())?;
-        let mut renderer = Renderer::new(
-            &device,
-            RendererDesc {
-                output_format: swapchain.format(),
-                ..RendererDesc::default()
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        // Skinned characters draw into the G-buffer after the deferred feature clears it.
-        let character_feature = CharacterFeature::new();
-        let characters = character_feature.characters();
-        renderer
-            .add_feature(Box::new(character_feature))
-            .map_err(|e| e.to_string())?;
-        let mut materials = MaterialRuntime::new(&device, MaterialSettings::default())
-            .map_err(|e| e.to_string())?;
-        materials
-            .add_material(standard_material(MaterialDomain::Surface))
-            .map_err(|e| e.to_string())?;
-        let runtime = materials.shared();
-        renderer
-            .add_feature(Box::new(MaterialFeature::new(runtime.clone())))
-            .map_err(|e| e.to_string())?;
-        let lighting_feature = LightingFeature::new();
-        let lighting = lighting_feature.handle();
-        // The analytic sky and height fog go on the lit image, so they come after lighting.
-        let environment_feature = EnvironmentFeature::new().with_lighting(lighting.clone());
-        let environment = environment_feature.handle();
-        renderer
-            .add_feature(Box::new(lighting_feature))
-            .map_err(|e| e.to_string())?;
-        renderer
-            .add_feature(Box::new(environment_feature))
-            .map_err(|e| e.to_string())?;
-        let vfx_feature = VfxFeature::new();
-        let vfx = vfx_feature.vfx();
-        renderer
-            .add_feature(Box::new(vfx_feature))
-            .map_err(|e| e.to_string())?;
-        // Auto exposure, TAA, bloom and the AgX tonemap, from the lit image to the screen.
-        let post_feature = PostFeature::new();
-        let post = post_feature.handle();
-        renderer
-            .add_feature(Box::new(post_feature))
-            .map_err(|e| e.to_string())?;
-        let ui_feature = UiFeature::new();
-        let ui_frame = ui_feature.handle();
-        renderer
-            .add_feature(Box::new(ui_feature))
-            .map_err(|e| e.to_string())?;
-
         let desc =
             SessionDesc::shipped(options.workers, options.seed).map_err(|e| e.to_string())?;
         let mut session =
@@ -413,198 +281,124 @@ impl Game {
             // A first run has no profile yet.
             let _ = e;
         }
-        let view = WorldView::new(&mut renderer, runtime, Some(characters), &session, &content)?;
+        let materials = client.features.materials.clone();
+        let characters = client.features.characters.clone();
+        let view = WorldView::new(
+            &mut client.renderer,
+            materials,
+            Some(characters),
+            &session,
+            &content,
+        )?;
         // Troy's graph runs in the session, so his pose follows the fixed tick.
         if let Some(graph) = view.troy_graph() {
             if let Err(e) = session.animate(graph) {
-                eprintln!("sky-pool-drop: Troy does not animate ({e})");
+                eprintln!("{PROGRAM}: Troy does not animate ({e})");
             }
         }
         let water_y = session
             .scene
             .marker("pool.centre")
             .map_or(127.7, |m| m.pos[1]);
+        let (width, height) = client.size();
         let hud = Hud::new(
             &content,
-            size.width as f32,
-            size.height as f32,
-            window.scale_factor() as f32,
-            &settings.strings(),
+            width as f32,
+            height as f32,
+            client.scale_factor(),
+            &client.settings.strings(),
         )
         .map_err(|e| format!("UI: {e}"))?;
-        let controls = Controls::new(!shots);
-        if let Some(e) = controls.pad_error() {
-            eprintln!("sky-pool-drop: gamepads are off ({e})");
-        }
-        let sound = match Sound::new(&content.join("sounds"), options.silent || shots) {
-            Ok(sound) => Some(sound),
-            Err(e) => {
-                eprintln!("sky-pool-drop: sound did not start: {e}");
-                None
-            }
-        };
-        let mut game = Self {
-            window,
-            swapchain,
-            renderer,
-            look: Look {
-                lighting,
-                environment,
-                post,
-            },
-            ui_frame,
-            effects: Effects::new(vfx, &content.join("vfx"), water_y),
+        let sound = client.audio.as_mut().and_then(|audio| {
+            Sound::new(audio, &content.join("sounds"))
+                .map_err(|e| eprintln!("{PROGRAM}: sound did not start: {e}"))
+                .ok()
+        });
+        let effects = Effects::new(client.features.vfx.clone(), &content.join("vfx"), water_y);
+        Ok(Self {
+            options,
+            effects,
             view,
             hud,
-            controls,
+            controls: Controls::default(),
             sound,
             rumble: Rumble::new(),
-            settings,
             settings_back: Screen::Title,
-            quality: None,
-            monitors: Vec::new(),
             session,
             screen: Screen::Title,
-            last: Instant::now(),
             accumulator: 0.0,
             events: Vec::new(),
-            time: 0.0,
             shots: None,
-            offscreen: shots,
-            grabbed: false,
-        };
-        game.apply_settings();
-        light_debug(&game.look.lighting);
-        if let Some(dir) = &options.shots {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            game.shots = Some(ShotRun {
-                dir: dir.clone(),
-                bot: None,
-                queue: Vec::new(),
-                rounds: options
-                    .round
-                    .map_or_else(|| Round::ALL.to_vec(), |r| vec![r]),
-                taken: Vec::new(),
-                step: 0,
-                round_ticks: 0,
-                missing: false,
-                missed: false,
-            });
-        } else if let Some(round) = options.round {
-            game.start(round, Start::Hoist);
-        }
-        Ok(game)
+        })
     }
 
-    fn set_screen(&mut self, screen: Screen) {
+    /// Shows `screen`. Play captures the cursor for mouse look; pausing stops the rumble.
+    fn set_screen(&mut self, client: &mut Client, screen: Screen) {
         self.screen = screen;
         if self.screen == Screen::Paused {
-            self.rumble.stop(&mut self.controls.runtime.haptics);
+            self.rumble.stop(&mut client.input.runtime.haptics);
         }
-        let grab = self.screen == Screen::Playing && !self.offscreen;
-        if grab != self.grabbed {
-            self.grabbed = grab;
-            if grab {
-                let _ = self
-                    .window
-                    .set_cursor_grab(CursorGrabMode::Locked)
-                    .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined));
-            } else {
-                let _ = self.window.set_cursor_grab(CursorGrabMode::None);
-            }
-            self.window.set_cursor_visible(!grab);
-        }
+        client.capture_cursor(self.screen == Screen::Playing);
     }
 
-    /// Applies the player's settings: the preset's tier and the rows the renderer reads, the
-    /// mixer's volumes, and input's dead zones, look and rumble strength. The HUD reads its
-    /// scale and subtitles each frame.
-    fn apply_settings(&mut self) {
-        let tier = self.settings.quality();
-        if self.quality != Some(tier) {
-            self.renderer.set_quality(renderer_tier(tier));
-            self.quality = Some(tier);
-        }
-        let settings = &self.settings;
-        self.renderer.apply_settings(&|k| settings.value(k));
-        if let Some(sound) = &mut self.sound {
-            sound.set_mix(mer_audio::MixSettings::from_settings(|k| settings.value(k)));
-        }
-        if let Err(e) = self.settings.apply_input(&mut self.controls.runtime) {
-            eprintln!("sky-pool-drop: settings: {e}");
-        }
-    }
-
-    fn apply_display(&mut self, display: &DisplaySettings) {
-        if let Err(e) = display.apply(&self.window) {
-            eprintln!("sky-pool-drop: display: {e}");
-        }
-    }
-
-    /// What the player did on the open Settings page: the engine carries it out and says what
-    /// changed. Leaving goes back to the screen Settings was opened from, and a display mode
-    /// not kept goes back too.
-    fn settings_command(&mut self, command: ScreenCommand) {
+    /// What the player did on the open Settings page: the client carries it out and applies
+    /// what changed. Leaving goes back to the screen Settings was opened from.
+    fn settings_command(&mut self, client: &mut Client, command: ScreenCommand) {
         let Screen::Settings(page) = self.screen else {
             return;
         };
-        match self.settings.run(command, page, &self.monitors) {
-            Ok(ScreenEffect::None) => {}
-            Ok(ScreenEffect::Page(page)) => self.set_screen(Screen::Settings(page)),
-            Ok(ScreenEffect::Changed) => self.apply_settings(),
-            Ok(ScreenEffect::Display(display)) => self.apply_display(&display),
-            Ok(ScreenEffect::Leave(display)) => {
-                if let Some(display) = display {
-                    self.apply_display(&display);
-                }
+        match client.run_settings(command, page) {
+            SettingsStep::Stay => {}
+            SettingsStep::Page(page) => self.set_screen(client, Screen::Settings(page)),
+            SettingsStep::Leave => {
                 let back = std::mem::replace(&mut self.settings_back, Screen::Title);
-                self.set_screen(back);
+                self.set_screen(client, back);
             }
-            Err(e) => eprintln!("sky-pool-drop: settings: {e}"),
         }
     }
 
-    fn start(&mut self, round: Round, start: Start) {
+    fn begin_round(&mut self, client: &mut Client, round: Round, start: Start) {
         match self.session.start_round(round, start) {
             Ok(()) => {
                 self.events.append(&mut self.session.events);
-                if let Some(sound) = &mut self.sound {
-                    sound.set_round(Some(round));
+                if let (Some(sound), Some(audio)) = (&mut self.sound, &mut client.audio) {
+                    sound.set_round(&mut audio.engine, Some(round));
                 }
                 self.controls.look_yaw = BOT_YAW;
                 self.controls.look_pitch = -0.2;
                 self.accumulator = 0.0;
-                self.set_screen(Screen::Playing);
+                self.set_screen(client, Screen::Playing);
             }
-            Err(e) => eprintln!("sky-pool-drop: {e}"),
+            Err(e) => eprintln!("{PROGRAM}: {e}"),
         }
     }
 
-    fn end_round(&mut self) {
+    fn end_round(&mut self, client: &mut Client) {
         self.session.quit_round();
-        if let Some(sound) = &mut self.sound {
-            sound.set_round(None);
+        if let (Some(sound), Some(audio)) = (&mut self.sound, &mut client.audio) {
+            sound.set_round(&mut audio.engine, None);
         }
     }
 
-    fn command(&mut self, c: MenuCommand) -> bool {
-        if let Some(sound) = &mut self.sound {
+    fn command(&mut self, client: &mut Client, c: MenuCommand) -> bool {
+        if let (Some(sound), Some(audio)) = (&self.sound, &mut client.audio) {
+            let engine = &mut audio.engine;
             match c {
                 MenuCommand::Back
                 | MenuCommand::Settings(ScreenCommand::Back | ScreenCommand::RevertDisplay) => {
-                    sound.ui_back()
+                    sound.ui_back(engine)
                 }
                 MenuCommand::Settings(ScreenCommand::Edit { .. } | ScreenCommand::Page(_)) => {
-                    sound.ui_click()
+                    sound.ui_click(engine)
                 }
-                _ => sound.ui_confirm(),
+                _ => sound.ui_confirm(engine),
             }
         }
         match c {
-            MenuCommand::Play => self.set_screen(Screen::Rounds),
+            MenuCommand::Play => self.set_screen(client, Screen::Rounds),
             MenuCommand::Quit => return false,
-            MenuCommand::Start(round, start) => self.start(round, start),
-            MenuCommand::Resume => self.set_screen(Screen::Playing),
+            MenuCommand::Start(round, start) => self.begin_round(client, round, start),
+            MenuCommand::Resume => self.set_screen(client, Screen::Playing),
             MenuCommand::Checkpoint => {
                 if let Some(round) = self.session.round {
                     let start = if self.session.checkpoint_reached {
@@ -612,33 +406,33 @@ impl Game {
                     } else {
                         Start::Hoist
                     };
-                    self.start(round, start);
+                    self.begin_round(client, round, start);
                 }
             }
             MenuCommand::Restart => {
                 if let Some(round) = self.session.round {
-                    self.start(round, Start::Hoist);
+                    self.begin_round(client, round, Start::Hoist);
                 }
             }
             MenuCommand::RoundSelect => {
-                self.end_round();
-                self.set_screen(Screen::Rounds);
+                self.end_round(client);
+                self.set_screen(client, Screen::Rounds);
             }
             MenuCommand::TitleScreen => {
-                self.end_round();
-                self.set_screen(Screen::Title);
+                self.end_round(client);
+                self.set_screen(client, Screen::Title);
             }
             MenuCommand::OpenSettings => {
                 self.settings_back = self.screen.clone();
-                self.monitors = monitors(&self.window);
-                self.set_screen(Screen::Settings(Page::Display));
+                client.refresh_monitors();
+                self.set_screen(client, Screen::Settings(Page::Display));
             }
-            MenuCommand::Settings(command) => self.settings_command(command),
+            MenuCommand::Settings(command) => self.settings_command(client, command),
             MenuCommand::Back => match self.screen {
-                Screen::Paused => self.set_screen(Screen::Playing),
-                Screen::Rounds => self.set_screen(Screen::Title),
-                Screen::Result(_) => self.set_screen(Screen::Rounds),
-                Screen::Settings(_) => self.settings_command(ScreenCommand::Back),
+                Screen::Paused => self.set_screen(client, Screen::Playing),
+                Screen::Rounds => self.set_screen(client, Screen::Title),
+                Screen::Result(_) => self.set_screen(client, Screen::Rounds),
+                Screen::Settings(_) => self.settings_command(client, ScreenCommand::Back),
                 _ => {}
             },
         }
@@ -646,44 +440,34 @@ impl Game {
     }
 
     /// Steps the session once with `input` and keeps its events for the frame.
-    fn tick(&mut self, input: crate::troy::SpdInput) {
+    fn tick(&mut self, client: &mut Client, input: crate::troy::SpdInput) {
         self.session.step(input);
         self.events.extend(self.session.events.iter().cloned());
         if self.session.phase == Phase::Over && self.session.round.is_some() {
             if let Some(result) = self.session.results.last().cloned() {
                 let _ = self.session.save_progress_now();
-                self.end_round();
-                self.set_screen(Screen::Result(Box::new(result)));
+                self.end_round(client);
+                self.set_screen(client, Screen::Result(Box::new(result)));
             }
         }
     }
 
-    /// The camera this frame.
-    fn camera(&self) -> (WorldPos, Quat, f32) {
-        let s = &self.session;
-        let in_round = s.round.is_some();
-        if in_round {
-            if let Some(cam) = s.camera_view() {
-                return (cam.position, cam.rotation, cam.fov_deg.to_radians());
+    /// The camera at `time`: the session's in a round, else a slow orbit round the crane and
+    /// the pool behind the menus.
+    fn camera(session: &Session, time: f32) -> Camera {
+        if session.round.is_some() {
+            if let Some(cam) = session.camera_view() {
+                return Camera::new(cam.position, cam.rotation, cam.fov_deg.to_radians());
             }
         }
-        // Menus: a slow orbit round the crane and the pool.
-        let t = self.time * 0.05;
-        let target = Vec3::new(16.0, 135.0, 0.0);
-        let eye = Vec3::new(16.0 + 70.0 * t.cos(), 150.0, 70.0 * t.sin());
-        let pos = WorldPos(mer_math::DVec3::new(
-            eye.x as f64,
-            eye.y as f64,
-            eye.z as f64,
-        ));
-        let view = View::perspective(ViewId(0), pos, 1.0, 1, 1).looking_at(WorldPos(
-            mer_math::DVec3::new(target.x as f64, target.y as f64, target.z as f64),
-        ));
-        (pos, view.rotation, 60f32.to_radians())
+        let t = time * 0.05;
+        let eye = [16.0 + 70.0 * t.cos(), 150.0, 70.0 * t.sin()];
+        let at = |p: [f32; 3]| WorldPos(DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64));
+        Camera::looking_at(at(eye), at([16.0, 135.0, 0.0]), 60f32.to_radians())
     }
 
-    fn heading_deg(&self) -> f32 {
-        let yaw = if self.offscreen {
+    fn heading_deg(&self, client: &Client) -> f32 {
+        let yaw = if client.offscreen() {
             BOT_YAW
         } else {
             self.controls.look_yaw
@@ -691,39 +475,35 @@ impl Game {
         (-yaw).to_degrees().rem_euclid(360.0)
     }
 
-    /// Updates the HUD and draws one frame, into the window or into `capture`.
+    /// Updates the HUD and draws one frame, into the window or, offscreen, into `capture`.
     fn draw(
         &mut self,
+        client: &mut Client,
         ui_input: &UiFrameInput,
         dt: f32,
         capture: Option<&Path>,
     ) -> Result<bool, String> {
         let lit = self.screen.lit_round(self.session.round);
-        self.view.set_round(&self.look, lit, &self.session);
-        self.view.sync(&mut self.renderer, &self.session);
-        let size = self.window.inner_size();
-        let (w, h) = (size.width.max(1), size.height.max(1));
-        let map = self.controls.map();
+        self.view.set_round(&client.features, lit, &self.session);
+        self.view.sync(&mut client.renderer, &self.session);
+        let (w, h) = client.size();
         let state = match self.screen {
-            Screen::Settings(page) => {
-                let raw = [Side::Left, Side::Right].map(|side| map.raw_stick(PlayerSlot(0), side));
-                Some(self.settings.screen_state(Some(page), &self.monitors, raw))
-            }
+            Screen::Settings(page) => Some(client.settings_screen(page)),
             _ => None,
         };
         let input = HudInput {
             screen: &self.screen,
             events: &self.events,
-            heading_deg: self.heading_deg(),
-            interact: self.controls.label(INTERACT),
-            jump: self.controls.label(JUMP),
-            moving: self.controls.label(MOVE),
+            heading_deg: self.heading_deg(client),
+            interact: client.input.label(INTERACT),
+            jump: client.input.label(JUMP),
+            moving: client.input.label(MOVE),
             dt,
             width: w as f32,
             height: h as f32,
-            scale: self.window.scale_factor() as f32 * self.settings.ui_scale(),
+            scale: client.scale_factor() * client.settings.ui_scale(),
             settings: state.as_ref(),
-            subtitles: self.settings.subtitles(),
+            subtitles: client.settings.subtitles(),
         };
         let commands = hud_frame(&mut self.hud, &self.session, &input, ui_input);
         self.effects.play(
@@ -733,169 +513,58 @@ impl Game {
             self.session.tick,
         );
         self.events.clear();
-        self.ui_frame.submit(&self.hud.ui);
+        client.features.ui.submit(&self.hud.ui);
         let mut keep_going = true;
         for c in commands {
-            keep_going &= self.command(c);
+            keep_going &= self.command(client, c);
         }
-        let (pos, rot, fov) = self.camera();
+        let camera = Self::camera(&self.session, client.time);
         let troy = self.session.round.is_some().then(|| self.session.feet());
         let falling = self.session.phase == Phase::Falling;
         self.view
-            .clear_lattice(&mut self.renderer, pos, troy, falling);
+            .clear_lattice(&mut client.renderer, camera.position, troy, falling);
         let c = &self.session.tuning.camera;
-        self.view.fade_troy(pos, troy, c.fade_near_m, c.fade_gone_m);
-        let mut view = View::perspective(ViewId(0), pos, fov, w, h);
-        view.rotation = rot;
-        if self.offscreen {
-            // The screenshot run draws offscreen, so the temporal passes keep one view's history.
-            view.id = ViewId(1);
-            self.renderer
-                .render(&FrameInput {
-                    views: std::slice::from_ref(&view),
-                    time: self.time,
-                })
-                .map_err(|e| e.to_string())?;
-            if let Some(path) = capture {
-                let image = self.renderer.capture(view.id).map_err(|e| e.to_string())?;
-                let rgba = image.to_rgba8().ok_or("capture is not 8-bit RGBA")?;
-                let png = mer_asset_pipeline::encode_png(image.width, image.height, &rgba)
-                    .map_err(|e| e.to_string())?;
-                std::fs::write(path, png).map_err(|e| e.to_string())?;
-            }
-            return Ok(keep_going);
-        }
-        match self.swapchain.acquire() {
-            Ok(Some(image)) => {
-                let view = view.with_target(ViewTarget::Texture(image.texture()));
-                if let Err(e) = self.renderer.render(&FrameInput {
-                    views: std::slice::from_ref(&view),
-                    time: self.time,
-                }) {
-                    eprintln!("sky-pool-drop: frame: {e}");
-                }
-                self.swapchain.present(image);
-            }
-            Ok(None) => {}
-            Err(e) => eprintln!("sky-pool-drop: swapchain: {e}"),
-        }
+        self.view
+            .fade_troy(camera.position, troy, c.fade_near_m, c.fade_gone_m);
+        client.render(&camera, capture)?;
         Ok(keep_going)
     }
 
-    /// One frame of play. Returns false when the player quit.
-    fn frame(&mut self) -> Result<bool, String> {
-        if self.shots.is_some() {
-            return self.shot_frame();
-        }
-        let now = Instant::now();
-        let dt = (now - self.last).as_secs_f32().min(0.1);
-        self.last = now;
-        self.time += dt;
-        // A display mode the player did not keep goes back when its countdown runs out.
-        if let Some(display) = self.settings.tick(dt) {
-            self.apply_display(&display);
-        }
-        let menu_open = self.screen != Screen::Playing;
-        self.controls.sample(menu_open);
-        let ui_input = if menu_open {
-            self.controls.ui_frame(dt)
-        } else {
-            UiFrameInput::default()
-        };
-        if self.screen == Screen::Playing {
-            if self.controls.pause_pressed() {
-                self.set_screen(Screen::Paused);
-            } else {
-                let input = self.controls.play_input(dt);
-                self.accumulator += dt;
-                let step = self.session.dt;
-                let mut steps = 0;
-                while self.accumulator >= step && steps < 6 {
-                    self.accumulator -= step;
-                    steps += 1;
-                    self.tick(input);
-                    if self.screen != Screen::Playing {
-                        break;
-                    }
-                }
-            }
-        } else {
-            // Keep the pause edge fresh so Escape does not reopen the menu at once.
-            let _ = self.controls.pause_pressed();
-        }
-        if self.sound.is_some() {
-            let places = sound::Places::of(&self.session);
-            let (pos, rot, _) = self.camera();
-            if let Some(sound) = &mut self.sound {
-                sound.follow(&places, sound::listener(pos, rot));
-                sound.play(&self.events, &places);
-                sound.idle((dt * 48_000.0) as usize);
-            }
-        }
-        // Rumble goes out with input's next sample.
-        let grip = self
-            .session
-            .round
-            .and(self.session.movement().map(|m| m.stamina));
-        self.rumble.play(
-            &self.events,
-            grip,
-            &self.session.tuning,
-            &mut self.controls.runtime.haptics,
-            now_ns(),
-        );
-        self.draw(&ui_input, dt, None)
-    }
-
     /// The screenshot run: the bot plays; frames are drawn only around the shots.
-    fn shot_frame(&mut self) -> Result<bool, String> {
-        let dt = self.session.dt;
+    fn shot_frame(&mut self, client: &mut Client) -> Result<bool, String> {
         let Some(mut run) = self.shots.take() else {
             return Ok(false);
         };
-        let result = self.shot_step(&mut run, dt);
+        let result = self.shot_step(client, &mut run);
         self.shots = Some(run);
         result
     }
 
-    fn shot(&mut self, run: &mut ShotRun, name: &str) -> Result<(), String> {
-        // Frames first, so the temporal passes (AO, GI, TAA) and materials settle. Effects run
-        // on game time, so particles age between shots as they would in play.
-        self.view.wait_for_materials();
-        self.time = self.time.max(self.session.tick as f32 * self.session.dt);
-        // Each shot is a cut: exposure starts settled and TAA builds fresh history.
-        self.look.post.reset_history();
-        for _ in 0..SHOT_WARM_FRAMES {
-            self.time += self.session.dt;
-            self.draw(&UiFrameInput::default(), self.session.dt, None)?;
-        }
+    fn shot(&mut self, client: &mut Client, run: &mut ShotRun, name: &str) -> Result<(), String> {
+        // Effects run on game time, so particles age between shots as they would in play.
+        let dt = self.session.dt;
+        client.time = client.time.max(self.session.tick as f32 * dt);
+        // Each shot is a cut that the client settles: materials, exposure and TAA history.
         let path = run.dir.join(format!("{name}.png"));
-        self.draw(&UiFrameInput::default(), self.session.dt, Some(&path))?;
+        client.shot(&path, SHOT_WARM_FRAMES, dt, |client, capture| {
+            self.draw(client, &UiFrameInput::default(), dt, capture)
+                .map(|_| ())
+        })?;
         run.taken.push(name.to_string());
-        // The settled exposure, for checking the look without opening the picture.
-        match self.look.post.exposure(self.renderer.device(), ViewId(1)) {
-            Ok(e) => println!(
-                "shot {} (EV100 {:.1}, metered {:.1})",
-                path.display(),
-                e.ev100,
-                e.metered_ev100
-            ),
-            Err(_) => println!("shot {}", path.display()),
-        }
         Ok(())
     }
 
-    fn shot_step(&mut self, run: &mut ShotRun, dt: f32) -> Result<bool, String> {
+    fn shot_step(&mut self, client: &mut Client, run: &mut ShotRun) -> Result<bool, String> {
         match run.step {
             0 => {
-                self.set_screen(Screen::Title);
-                self.shot(run, "00-title")?;
-                self.set_screen(Screen::Rounds);
-                self.shot(run, "01-rounds")?;
-                self.set_screen(Screen::Settings(Page::Audio));
-                self.shot(run, "02-settings-audio")?;
-                self.set_screen(Screen::Settings(Page::Controls));
-                self.shot(run, "03-settings-controls")?;
+                self.set_screen(client, Screen::Title);
+                self.shot(client, run, "00-title")?;
+                self.set_screen(client, Screen::Rounds);
+                self.shot(client, run, "01-rounds")?;
+                self.set_screen(client, Screen::Settings(Page::Audio));
+                self.shot(client, run, "02-settings-audio")?;
+                self.set_screen(client, Screen::Settings(Page::Controls));
+                self.shot(client, run, "03-settings-controls")?;
                 run.step = 1;
                 return Ok(true);
             }
@@ -907,14 +576,14 @@ impl Game {
                 run.missing = round == Round::TierOne && !run.missed;
                 if run.missing {
                     // Off the end of the tie-in onto the deck, short of the pool.
-                    self.start(round, Start::Checkpoint);
+                    self.begin_round(client, round, Start::Checkpoint);
                     run.bot = Some(
                         Bot::new(round, Start::Checkpoint)
                             .aiming_at(crate::scene::pos([23.0, 127.7, 0.0])),
                     );
                     run.queue.clear();
                 } else {
-                    self.start(round, Start::Hoist);
+                    self.begin_round(client, round, Start::Hoist);
                     run.bot = Some(Bot::new(round, Start::Hoist));
                     run.queue = vec![Shot {
                         tick: self.session.tick + 20,
@@ -937,7 +606,7 @@ impl Game {
             let Some(bot) = run.bot.as_mut() else { break };
             let input = bot.act(&self.session);
             let before = self.events.len();
-            self.tick(input);
+            self.tick(client, input);
             run.round_ticks += 1;
             let tick = self.session.tick;
             let mut add = |after: u64, what: &str| {
@@ -967,12 +636,12 @@ impl Game {
                 }
             }
             if r == 1 && run.round_ticks == 1300 && !run.missing {
-                self.set_screen(Screen::Paused);
-                self.shot(run, "r1-pause")?;
-                self.set_screen(Screen::Playing);
+                self.set_screen(client, Screen::Paused);
+                self.shot(client, run, "r1-pause")?;
+                self.set_screen(client, Screen::Playing);
             }
             if let Screen::Result(_) = self.screen {
-                self.shot(run, &format!("r{r}-l-result"))?;
+                self.shot(client, run, &format!("r{r}-l-result"))?;
                 run.rounds.remove(0);
                 run.step = 1;
                 return Ok(true);
@@ -993,16 +662,15 @@ impl Game {
         run.queue.retain(|s| s.tick > self.session.tick);
         for name in due {
             if !run.taken.contains(&name) {
-                self.shot(run, &name)?;
+                self.shot(client, run, &name)?;
             }
         }
         if run.missing && run.taken.iter().any(|n| n.ends_with("m-slab-dust")) {
             run.missing = false;
             run.missed = true;
-            self.end_round();
+            self.end_round(client);
             run.step = 1;
         }
-        let _ = dt;
         Ok(true)
     }
 }

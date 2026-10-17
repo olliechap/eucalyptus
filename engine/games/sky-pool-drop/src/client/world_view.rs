@@ -5,15 +5,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use mer_env_render::{AnalyticSky, EnvironmentHandle, FogSettings, HeightFog, SkyBrightness};
+use mer_env_render::{AnalyticSky, FogSettings, HeightFog, SkyBrightness};
 use mer_gameplay::camera::quat_mul;
-use mer_lighting::{LightDesc, LightingHandle};
+use mer_lighting::LightDesc;
 use mer_materials::material::EMISSIVE_FACTOR;
 use mer_materials::{ParameterValue, PbrMaterialData, SharedRuntime};
 use mer_math::{DVec3, Quat, Vec3, WorldPos};
 use mer_physics::WorldTransform;
 use mer_post::exposure::exposure_from_ev100;
-use mer_post::{ExposureMode, ExposureSettings, PostHandle};
+use mer_post::{ExposureMode, ExposureSettings};
 use mer_renderer::{
     GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData, Renderer, FLAG_CAST_SHADOW,
     FLAG_HIDDEN,
@@ -21,6 +21,7 @@ use mer_renderer::{
 
 use mer_animation::BoundGraph;
 use mer_char_render::{CharacterDesc, CharacterId, CharacterMeshId, Characters};
+use mer_client::Features;
 
 use super::anim::{Palette, Rig};
 use super::figure::{load_figure, srgb, FigurePart, Pose, Tint};
@@ -338,13 +339,6 @@ pub fn round_light(round: Option<Round>) -> RoundLight {
 const GRADE_CONTRAST: f32 = 1.1;
 const GRADE_SATURATION: f32 = 1.2;
 
-/// The handles that set a round's look: lights, the sky and fog, and post.
-pub struct Look {
-    pub lighting: LightingHandle,
-    pub environment: EnvironmentHandle,
-    pub post: PostHandle,
-}
-
 /// One drawn bar of a lattice, for clearing it from in front of the camera.
 struct LatticeBar {
     id: InstanceId,
@@ -525,13 +519,6 @@ impl WorldView {
             for id in &figure.chars {
                 let _ = characters.set_fade(*id, fade);
             }
-        }
-    }
-
-    /// Waits for every material pipeline, for captures.
-    pub fn wait_for_materials(&self) {
-        if let Ok(mut rt) = self.runtime.lock() {
-            rt.wait_idle(std::time::Duration::from_secs(300));
         }
     }
 
@@ -987,8 +974,9 @@ impl WorldView {
         Ok(())
     }
 
-    /// Sets the sun, sky, fog, exposure and night lights for `round`, once per change.
-    pub fn set_round(&mut self, look: &Look, round: Option<Round>, s: &Session) {
+    /// Sets the sun, sky, fog, exposure and night lights for `round`, once per change, through
+    /// the client's lighting, environment and post features.
+    pub fn set_round(&mut self, look: &Features, round: Option<Round>, s: &Session) {
         if self.shown_round == Some(round) {
             return;
         }

@@ -1,0 +1,172 @@
+//! The window's event loop: a game's frames, input and focus, until the player quits.
+
+use mer_platform::{now_ns, raw_from_device_event, raw_from_window_event};
+use winit::application::ApplicationHandler;
+use winit::event::{DeviceEvent, DeviceId, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::window::WindowId;
+
+use crate::client::{Client, ClientDesc};
+
+/// A game in a client window. The client owns the window, the GPU, the renderer and its
+/// features, the player's settings, input and sound; the game owns its world, its scene, its
+/// camera and what it draws on top, and draws each frame with [`Client::render`].
+pub trait Game {
+    /// Called once the client has applied the player's settings, before the first frame:
+    /// start where the command line asks, such as straight into a level.
+    fn start(&mut self, client: &mut Client) -> Result<(), String> {
+        let _ = client;
+        Ok(())
+    }
+
+    /// One frame. A frame of play starts with [`Client::begin_frame`] and samples input with
+    /// [`crate::Input::sample`]; it steps the world, submits the UI, and draws with
+    /// [`Client::render`]. Return `Ok(false)` when the player quits. An error closes the
+    /// window and [`run`] returns it.
+    fn frame(&mut self, client: &mut Client) -> Result<bool, String>;
+
+    /// The window gained or lost focus, such as to pause. The client has already told the
+    /// audio engine, which mutes on focus loss as the player's settings say.
+    fn focus(&mut self, client: &mut Client, focused: bool) {
+        let _ = (client, focused);
+    }
+}
+
+/// Opens a client window as `desc` says, makes the game in it with `make`, and runs it until
+/// the player quits or closes the window. `make` builds the game's world and scene in the
+/// client; the client then applies the player's settings and calls [`Game::start`].
+///
+/// ```no_run
+/// use mer_client::{Camera, Client, ClientDesc, Game};
+/// use mer_math::{DVec3, WorldPos};
+///
+/// struct Orbit;
+///
+/// impl Game for Orbit {
+///     fn frame(&mut self, client: &mut Client) -> Result<bool, String> {
+///         client.begin_frame();
+///         client.input.sample(false);
+///         let t = client.time as f64 * 0.1;
+///         let eye = WorldPos(DVec3::new(10.0 * t.cos(), 4.0, 10.0 * t.sin()));
+///         client.render(&Camera::looking_at(eye, WorldPos::ORIGIN, 1.0), None)?;
+///         Ok(true)
+///     }
+/// }
+///
+/// mer_client::run(ClientDesc::new("Orbit", "orbit"), |_client| Ok(Orbit)).unwrap();
+/// ```
+pub fn run<G, F>(desc: ClientDesc, make: F) -> Result<(), String>
+where
+    G: Game,
+    F: FnOnce(&mut Client) -> Result<G, String>,
+{
+    let event_loop = EventLoop::new().map_err(|e| format!("event loop: {e}"))?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut runner = Runner {
+        start: Some((desc, make)),
+        running: None,
+        error: None,
+    };
+    event_loop
+        .run_app(&mut runner)
+        .map_err(|e| format!("event loop: {e}"))?;
+    match runner.error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// Makes the game in a new client: `make`, the player's settings, then [`Game::start`].
+pub fn start_game<G, F>(mut client: Client, make: F) -> Result<(Client, G), String>
+where
+    G: Game,
+    F: FnOnce(&mut Client) -> Result<G, String>,
+{
+    let mut game = make(&mut client)?;
+    client.apply_settings();
+    game.start(&mut client)?;
+    client.restart_clock();
+    Ok((client, game))
+}
+
+/// Runs one frame of `game`, as the window does: the game's frame, then the frame's sound
+/// when there is no device. Returns whether the game goes on.
+pub fn frame<G: Game>(client: &mut Client, game: &mut G) -> Result<bool, String> {
+    let going = game.frame(client);
+    client.end_frame();
+    going
+}
+
+struct Runner<G, F> {
+    start: Option<(ClientDesc, F)>,
+    running: Option<(Client, G)>,
+    error: Option<String>,
+}
+
+impl<G, F> ApplicationHandler for Runner<G, F>
+where
+    G: Game,
+    F: FnOnce(&mut Client) -> Result<G, String>,
+{
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some((desc, make)) = self.start.take() else {
+            return;
+        };
+        match Client::open(event_loop, desc).and_then(|client| start_game(client, make)) {
+            Ok(running) => self.running = Some(running),
+            Err(e) => {
+                self.error = Some(e);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some((client, game)) = self.running.as_mut() else {
+            return;
+        };
+        if let Some(raw) = raw_from_window_event(&event, now_ns()) {
+            client.input.push(raw);
+        }
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => client.resize(size.width, size.height),
+            WindowEvent::Focused(focused) => {
+                if let Some(audio) = &mut client.audio {
+                    audio.engine.set_focused(focused);
+                }
+                game.focus(client, focused);
+            }
+            WindowEvent::RedrawRequested => match frame(client, game) {
+                Ok(true) => {}
+                Ok(false) => event_loop.exit(),
+                Err(e) => {
+                    self.error = Some(e);
+                    event_loop.exit();
+                }
+            },
+            _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        let Some((client, _)) = self.running.as_mut() else {
+            return;
+        };
+        // Raw mouse motion is for mouse look, so it counts only while the cursor is captured.
+        if client.cursor_captured() {
+            if let Some(raw) = raw_from_device_event(&event, now_ns()) {
+                client.input.push(raw);
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some((client, _)) = &self.running {
+            client.request_redraw();
+        }
+    }
+}

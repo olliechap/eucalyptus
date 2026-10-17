@@ -487,8 +487,12 @@ impl NewGame {
             .filter(|module| module.layer < 6)
             .filter_map(|module| module.crate_name.clone())
             .collect();
-        if self.crates.iter().any(|name| name == "mer_kernel") {
-            crates.push("mer_kernel".into());
+        // Every game's program runs Play through the kernel and opens its window through the
+        // game client.
+        for name in ["mer_kernel", "mer_client"] {
+            if self.crates.iter().any(|known| known == name) {
+                crates.push(name.into());
+            }
         }
         crates.sort();
         crates.dedup();
@@ -612,7 +616,7 @@ impl NewGame {
             PlannedFile {
                 path: format!("{folder}/src/main.rs"),
                 what: format!(
-                    "The program the studio's Play runs, {slug}. It simulates the plugin with no window yet"
+                    "The program, {slug}: the game's window with an empty lit scene, and the studio's Play"
                 ),
             },
             PlannedFile {

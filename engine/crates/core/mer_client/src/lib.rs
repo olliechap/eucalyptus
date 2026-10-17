@@ -1,0 +1,49 @@
+//! `mer_client`: the game client. It opens a game's window and runs it, so a game supplies only
+//! its world or session, its scene, its camera and what it draws on top.
+//!
+//! [`run`] owns the window's event loop. [`Client::open`] makes, in order:
+//!
+//! - the player's settings (`mer_settings`), from the save folder named after the program;
+//! - the window, as the player's display settings say (`mer_platform`), or at a fixed size;
+//! - the GPU device for the window and its swapchain (`mer_rhi`);
+//! - the package's first-launch PSO warm-up (`mer_package::prewarm`) and the first launch's
+//!   quality pick from the GPU probe;
+//! - the renderer (`mer_renderer`) with the standard features ([`Features`]): skinned
+//!   characters, materials with the standard surface material, lighting and shadows, the
+//!   analytic sky and height fog, particles, post (auto exposure, TAA, bloom, AgX) and the UI;
+//! - input (`mer_input`) with the game's actions and the menus' bridge, and sound
+//!   (`mer_audio`) on the output device, or headless.
+//!
+//! The game is then made in the client, the client applies the player's settings (each feature
+//! reads its rows from the module settings files through the player's settings), and the game
+//! starts. Each frame the client hands the game itself ([`Game::frame`]); the game steps its
+//! world and draws with [`Client::render`]. The client pushes the window's input, resizes the
+//! swapchain, tells sound about focus, and closes on request.
+//!
+//! A screenshot run ([`ClientDesc::offscreen`]) draws offscreen with the defaults, and
+//! [`Client::shot`] saves a settled frame. Play's Standalone mode opens the same window:
+//! pass `|| mer_client::run(desc, make)` to `mer_kernel::pie::PieGame::run_with_window`.
+//!
+//! [`EmptyScene`] is the scene a new game's window shows until it draws its own.
+
+#![forbid(unsafe_code)]
+
+mod args;
+mod audio;
+mod client;
+mod content;
+mod features;
+mod input;
+mod run;
+mod starter;
+
+pub use args::{parse_size, ClientArgs, CLIENT_USAGE};
+pub use audio::{bank_media, Audio};
+pub use client::{
+    Camera, Client, ClientDesc, SettingsStep, MAX_FRAME_S, OFFSCREEN_VIEW, WINDOW_VIEW,
+};
+pub use content::{content_dir, packaged_content};
+pub use features::{Features, FEATURES};
+pub use input::{Input, InputDesc, PLAYER};
+pub use run::{frame, run, start_game, Game};
+pub use starter::{EmptyScene, QUIT, SHOT_WARM_FRAMES};
