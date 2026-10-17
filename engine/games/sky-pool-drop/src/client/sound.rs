@@ -312,6 +312,16 @@ impl Sound {
         }
     }
 
+    /// The player's volumes, mono, night mode and mute on focus loss.
+    pub fn set_mix(&mut self, mix: mer_audio::MixSettings) {
+        self.engine.set_mix_settings(mix);
+    }
+
+    /// Whether the window has focus, for mute on focus loss.
+    pub fn set_focused(&mut self, focused: bool) {
+        self.engine.set_focused(focused);
+    }
+
     pub fn ui_click(&mut self) {
         self.post("spd.ui.click");
     }

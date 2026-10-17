@@ -2,8 +2,8 @@
 //! context, the look angles, and the step from action states to [`SpdInput`].
 
 use mer_input::{
-    ActionMap, Binding, Control, DeviceFamily, InputAction, InputContext, InputRuntime, Modifier,
-    PlayerSlot, Trigger,
+    ActionMap, Binding, Control, DeviceFamily, InputAction, InputContext, InputRuntime,
+    InputTuning, Modifier, PlayerSlot, Trigger,
 };
 use mer_math::Vec2;
 use mer_platform::{
@@ -27,8 +27,6 @@ pub const PAUSE: InputAction = InputAction::button("spd.pause").required();
 
 /// Radians per mouse count.
 const MOUSE_RAD: f32 = 0.0025;
-/// Radians per second at full right stick.
-const PAD_LOOK_RAD_S: f32 = 3.2;
 const PITCH_MIN: f32 = -1.3;
 const PITCH_MAX: f32 = 0.9;
 
@@ -168,9 +166,9 @@ impl Controls {
         let map = &self.runtime.map;
         let mouse = map.axis2d(P0, MOUSE_LOOK.id);
         let pad = map.axis2d(P0, LOOK.id);
-        self.look_yaw -= mouse.x * MOUSE_RAD + pad.x * PAD_LOOK_RAD_S * dt;
-        self.look_pitch = (self.look_pitch - mouse.y * MOUSE_RAD + pad.y * PAD_LOOK_RAD_S * dt)
-            .clamp(PITCH_MIN, PITCH_MAX);
+        let (yaw, pitch) = look_turn(map.tuning(P0), mouse, pad, dt);
+        self.look_yaw += yaw;
+        self.look_pitch = (self.look_pitch + pitch).clamp(PITCH_MIN, PITCH_MAX);
         self.look_yaw = wrap_angle(self.look_yaw);
         let stick = map.axis2d(P0, MOVE.id);
         let len = stick.length();
@@ -200,7 +198,44 @@ impl Controls {
     }
 }
 
+/// How far the camera turns this frame, in radians of yaw and pitch, from the mouse and the
+/// right stick: the player's look speed at full stick, and their invert rows on both.
+pub fn look_turn(tuning: &InputTuning, mouse: Vec2, pad: Vec2, dt: f32) -> (f32, f32) {
+    let pad_rad_s = tuning.look_deg_per_s.to_radians();
+    let x = if tuning.invert_x { -1.0 } else { 1.0 };
+    let y = if tuning.invert_y { -1.0 } else { 1.0 };
+    (
+        -x * (mouse.x * MOUSE_RAD + pad.x * pad_rad_s * dt),
+        -y * (mouse.y * MOUSE_RAD - pad.y * pad_rad_s * dt),
+    )
+}
+
 fn wrap_angle(a: f32) -> f32 {
     let tau = std::f32::consts::TAU;
     (a + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn look_speed_and_invert_come_from_the_settings() {
+        let mut tuning = InputTuning::default();
+        let right = Vec2::new(1.0, 0.0);
+        let (yaw, pitch) = look_turn(&tuning, Vec2::ZERO, right, 1.0);
+        assert!((yaw + 180f32.to_radians()).abs() < 1e-5 && pitch == 0.0);
+        tuning.look_deg_per_s = 90.0;
+        let (yaw, _) = look_turn(&tuning, Vec2::ZERO, right, 1.0);
+        assert!((yaw + 90f32.to_radians()).abs() < 1e-5);
+        // Up on the stick looks up; inverted, down. The mouse follows the same rows.
+        let up = Vec2::new(0.0, 1.0);
+        assert!(look_turn(&tuning, Vec2::ZERO, up, 0.1).1 > 0.0);
+        tuning.invert_y = true;
+        assert!(look_turn(&tuning, Vec2::ZERO, up, 0.1).1 < 0.0);
+        let mouse = Vec2::new(10.0, 0.0);
+        let plain = look_turn(&InputTuning::default(), mouse, Vec2::ZERO, 0.1).0;
+        tuning.invert_x = true;
+        assert_eq!(look_turn(&tuning, mouse, Vec2::ZERO, 0.1).0, -plain);
+    }
 }
