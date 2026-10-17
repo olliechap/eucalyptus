@@ -34,9 +34,11 @@ struct MatVsOut {
     @location(3) prev_clip: vec4<f32>,
     @location(4) world: vec3<f32>,
     @location(5) @interpolate(flat) ids: vec2<u32>,
+    // World tangent and bitangent sign; zero when the mesh has none.
+    @location(6) tangent: vec4<f32>,
 };
 
-fn mat_finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> MatVsOut {
+fn mat_finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, tangent: vec4<f32>) -> MatVsOut {
     let slot = entry & SLOT_MASK;
     var out: MatVsOut;
     out.clip = u_view.view_proj * vec4<f32>(world, 1.0);
@@ -44,6 +46,7 @@ fn mat_finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<
     out.prev_clip = u_view.prev_view_proj * vec4<f32>(prev_world, 1.0);
     out.normal = normal;
     out.uv = uv;
+    out.tangent = tangent;
     out.world = world;
     out.ids = vec2<u32>(slot, entry >> 28u);
     // Instances of other materials: outside every view, dropped before raster.
@@ -59,10 +62,11 @@ fn vs_material_static(
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) tangent: vec4<f32>,
 ) -> MatVsOut {
     let entry = visible[instance];
     let slot = entry & SLOT_MASK;
-    return mat_finish(entry, instance_point(slot, position), prev_instance_point(slot, position), instance_normal(slot, normal), uv);
+    return mat_finish(entry, instance_point(slot, position), prev_instance_point(slot, position), instance_normal(slot, normal), uv, instance_tangent(slot, tangent));
 }
 
 @vertex
@@ -85,7 +89,7 @@ fn vs_material_skinned(
         prev_local = skin_point(base, joints, weights, position, true);
         local_normal = skin_normal(base, joints, weights, normal);
     }
-    return mat_finish(entry, instance_point(slot, local), prev_instance_point(slot, prev_local), instance_normal(slot, local_normal), uv);
+    return mat_finish(entry, instance_point(slot, local), prev_instance_point(slot, prev_local), instance_normal(slot, local_normal), uv, vec4<f32>(0.0));
 }
 
 struct SurfaceContext {
@@ -140,23 +144,43 @@ fn mat_unpack_normal_rg(texel: vec2<f32>, strength: f32) -> vec3<f32> {
     return normalize(vec3<f32>(xy * strength, z));
 }
 
-// Tangent-space normal to world space with a frame from screen derivatives, so meshes need no
-// stored tangents (Schuler's cotangent frame).
-fn mat_perturb_normal(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, tangent_normal: vec3<f32>) -> vec3<f32> {
+// Tangent-space normal to world space. With a stored tangent (xyz, bitangent sign in w) the
+// frame is the mesh's: the bitangent is `cross(n, t) * w`, glTF's convention, so +Y in the map
+// points where V decreases. Without one the frame comes from screen derivatives (Schuler's
+// cotangent frame), with the same convention. Back faces of two-sided surfaces flip the frame.
+fn mat_perturb_normal(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, tangent: vec4<f32>, front: bool, tangent_normal: vec3<f32>) -> vec3<f32> {
+    let along = tangent.xyz - n * dot(n, tangent.xyz);
+    if (dot(along, along) > 1e-12 && tangent.w != 0.0) {
+        var t = normalize(along);
+        let b = cross(n, t) * select(-1.0, 1.0, tangent.w >= 0.0);
+        if (!front) {
+            t = -t;
+        }
+        return normalize(t * tangent_normal.x + b * tangent_normal.y + n * tangent_normal.z);
+    }
     let dp1 = dpdx(p);
     let dp2 = dpdy(p);
     let duv1 = dpdx(uv);
     let duv2 = dpdy(uv);
     let dp2perp = cross(dp2, n);
     let dp1perp = cross(n, dp1);
-    let t = dp2perp * duv1.x + dp1perp * duv2.x;
-    let b = dp2perp * duv1.y + dp1perp * duv2.y;
+    // The gradients of U and V scaled by `dot(n, cross(dp1, dp2))`, which is negative for a
+    // surface facing the camera because framebuffer Y runs down.
+    var t = dp2perp * duv1.x + dp1perp * duv2.x;
+    var b = dp2perp * duv1.y + dp1perp * duv2.y;
     let len2 = max(dot(t, t), dot(b, b));
     if (len2 < 1e-20) {
         return n;
     }
-    let scale = inverseSqrt(len2);
-    return normalize(t * scale * tangent_normal.x + b * scale * tangent_normal.y + n * tangent_normal.z);
+    var scale = inverseSqrt(len2);
+    if (dot(n, cross(dp1, dp2)) < 0.0) {
+        scale = -scale;
+    }
+    if (!front) {
+        scale = -scale;
+    }
+    // `b` points where V increases; the map's +Y is the other way.
+    return normalize(t * scale * tangent_normal.x - b * scale * tangent_normal.y + n * tangent_normal.z);
 }
 
 fn mat_bin_color(bin: u32) -> vec3<f32> {
@@ -289,7 +313,8 @@ pub fn material_layout_desc(layout: &ParameterLayout) -> BindGroupLayoutDesc {
     BindGroupLayoutDesc::new("materials.instance", entries)
 }
 
-/// The renderer's vertex layouts: position, normal, UV; skinned adds joints and weights.
+/// The renderer's vertex layouts: position, normal, UV; static adds the tangent, skinned adds
+/// joints and weights.
 pub fn vertex_layout(path: VertexPath) -> VertexBufferLayout {
     let attr = |location, format, offset| VertexAttribute {
         location,
@@ -301,9 +326,16 @@ pub fn vertex_layout(path: VertexPath) -> VertexBufferLayout {
         attr(1, VertexFormat::Float32x3, 12),
         attr(2, VertexFormat::Float32x2, 24),
     ];
-    if path == VertexPath::Skinned {
-        attributes.push(attr(3, VertexFormat::Uint16x4, 32));
-        attributes.push(attr(4, VertexFormat::Float32x4, 40));
+    match path {
+        VertexPath::Static => attributes.push(attr(
+            3,
+            VertexFormat::Float32x4,
+            mer_renderer::mesh::STATIC_TANGENT_OFFSET,
+        )),
+        VertexPath::Skinned => {
+            attributes.push(attr(3, VertexFormat::Uint16x4, 32));
+            attributes.push(attr(4, VertexFormat::Float32x4, 40));
+        }
     }
     VertexBufferLayout {
         stride: match path {

@@ -31,6 +31,7 @@
 - Each placed instance has a 256-byte block in one parameter buffer (`mat.param_buffer_mb`) and a group 3 bind group with its textures and samplers.
 - A standard metallic-roughness material has opaque, masked and translucent variants. `PbrMaterialData` (glTF factors, textures, alpha mode and double-sided) converts to an instance of it.
 - `MaterialFeature` draws opaque and masked instances into the renderer's G-buffer at `MaterialResolve`, for static and skinned meshes. The G-buffer layout is unchanged.
+- Normal maps use the mesh's stored tangent, in glTF's convention: the map's +Y points where V decreases. A mesh without tangents, and every skinned mesh, gets a frame from screen derivatives with the same convention. Back faces of two-sided materials flip the frame.
 - Permutations are static switches, the static and skinned vertex paths, masked discard and two-sided cull state. The cook enforces `mat.max_permutations` and `mat.surface_permutation_budget`. Deferred materials stay under `mat.cost_samples_max` and `mat.cost_alu_max`.
 - The PSO cache is keyed by the hash of a pipeline's manifest entry and sits on the RHI pipeline cache.
 - The cook writes a versioned PSO manifest (`pso_manifest.ron`, format 1) and `.mpso` shader blobs. `PsoPrewarmer` warms a device from them through `mer_package`'s install-time warm-up.

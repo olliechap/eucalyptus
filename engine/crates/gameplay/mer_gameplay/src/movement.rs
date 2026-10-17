@@ -7,8 +7,8 @@
 use mer_ecs::Component;
 use mer_math::{Quat, Transform, Vec3, WorldPos};
 use mer_physics::{
-    move_and_slide, serde_math, CharacterShape, Collider, MoveResult, OverlapHit, QueryFilter, Ray,
-    SceneQuery, ShapeRef,
+    move_and_slide, serde_math, BodyHandle, CharacterShape, Collider, MoveResult, OverlapHit,
+    QueryFilter, Ray, SceneQuery, ShapeRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,8 +31,9 @@ pub enum MovementMode {
     Climbing,
     Ladder,
     /// Another system moves the pawn this tick, such as a game's own fall model or a lift the
-    /// pawn rides. Movement leaves the feet where they are and changes nothing else; the owner
-    /// writes the pawn's transform and sets the next mode when it hands the pawn back.
+    /// pawn rides. Movement leaves the feet where they are and changes nothing else, but forgets
+    /// the ground body so a hand-back does not carry the pawn twice; the owner writes the pawn's
+    /// transform and sets the next mode when it hands the pawn back.
     External,
 }
 
@@ -107,6 +108,11 @@ pub struct CharacterMovement {
     pub grounded: bool,
     #[serde(with = "serde_math::vec3")]
     pub ground_normal: Vec3,
+    /// The body under the feet after the last grounded move. When it is a kinematic body that
+    /// moved, the next tick carries the pawn with it. A handle belongs to one physics world, so
+    /// saves leave it out.
+    #[serde(default)]
+    pub ground_body: Option<BodyHandle>,
     /// Seconds in the current mode.
     pub mode_time: f32,
     pub stamina: f32,
@@ -132,6 +138,7 @@ impl CharacterMovement {
             velocity: Vec3::ZERO,
             grounded: false,
             ground_normal: UP,
+            ground_body: None,
             mode_time: 0.0,
             stamina: params.stamina_max,
             hanging: false,
@@ -212,6 +219,11 @@ pub fn step_movement(
         m.jump_buffer_left = s.params.jump_buffer.max(s.dt * 0.5);
     }
     let before = m.mode;
+    let feet = if m.mode.is_grounded() {
+        ride(s, m, feet)
+    } else {
+        feet
+    };
     let pos = match m.mode {
         MovementMode::Walking | MovementMode::Sprinting | MovementMode::Crouching => {
             ground_tick(s, m, feet, &intent, edges, rm)
@@ -221,7 +233,10 @@ pub fn step_movement(
         MovementMode::Mantling => mantle_tick(s, m, feet),
         MovementMode::Climbing => climb_tick(s, m, feet, &intent, edges, rm),
         MovementMode::Ladder => ladder_tick(s, m, feet, &intent, edges, rm),
-        MovementMode::External => feet,
+        MovementMode::External => {
+            m.ground_body = None;
+            feet
+        }
     };
     if m.mode == before {
         m.mode_time += s.dt;
@@ -229,7 +244,52 @@ pub fn step_movement(
         m.mode_time = 0.0;
     }
     m.jump_buffer_left = (m.jump_buffer_left - s.dt).max(0.0);
+    if !m.grounded {
+        m.ground_body = None;
+    }
     pos
+}
+
+/// Moves a grounded pawn with the kinematic body it stood on, by how that body moved in the
+/// last physics step, and turns its facing with the body. The move is swept against everything
+/// but that body, so a wall stops the pawn and the body slides on under it.
+fn ride(s: &PawnStep, m: &mut CharacterMovement, feet: WorldPos) -> WorldPos {
+    let Some((body, moved)) = m
+        .ground_body
+        .and_then(|body| Some((body, s.query.body_move(body)?)))
+    else {
+        return feet;
+    };
+    m.facing_yaw = wrap_angle(m.facing_yaw + moved.yaw());
+    let r = move_and_slide(
+        s.query,
+        &s.params.shape(m.crouched),
+        feet,
+        moved.carry(feet).relative_to(feet),
+        &s.params.free_settings(),
+        &s.filter.exclude_body(body),
+    );
+    r.position
+}
+
+/// How fast the point `at` on `body` moved in the last physics step: zero for a body that kept
+/// still or is not kinematic.
+fn body_velocity(s: &PawnStep, body: Option<BodyHandle>, at: WorldPos) -> Vec3 {
+    match body.and_then(|body| s.query.body_move(body)) {
+        Some(moved) if s.dt > 0.0 => moved.carry(at).relative_to(at) * (1.0 / s.dt),
+        _ => Vec3::ZERO,
+    }
+}
+
+/// `a` in (-pi, pi].
+fn wrap_angle(a: f32) -> f32 {
+    let wrapped =
+        (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    if wrapped <= -std::f32::consts::PI {
+        wrapped + std::f32::consts::TAU
+    } else {
+        wrapped
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -411,15 +471,18 @@ fn after_ground_move(
         Some(g) => {
             m.grounded = true;
             m.ground_normal = g.normal;
+            m.ground_body = Some(g.body);
             m.coyote_left = p.coyote_time;
             m.hanging = false;
             m.stamina = (m.stamina + p.stamina_ground_regen * s.dt).min(p.stamina_max);
         }
         None => {
+            // Walking off a moving body keeps its velocity.
+            m.velocity.y = 0.0;
+            m.velocity = m.velocity + body_velocity(s, m.ground_body, r.position);
             m.grounded = false;
             m.mode = MovementMode::Falling;
             m.coyote_left = p.coyote_time;
-            m.velocity.y = 0.0;
         }
     }
     r.position
@@ -438,9 +501,13 @@ fn jump(
     if m.crouched && headroom(s, feet) {
         m.crouched = false;
     }
-    m.velocity = flat(m.velocity) + UP * (2.0 * p.gravity * p.jump_height).sqrt();
+    // A jump from a moving body keeps its velocity; from the air (coyote time) there is none.
+    m.velocity = flat(m.velocity)
+        + UP * (2.0 * p.gravity * p.jump_height).sqrt()
+        + body_velocity(s, m.ground_body, feet);
     m.mode = MovementMode::Falling;
     m.grounded = false;
+    m.ground_body = None;
     air_move(s, m, feet, intent, rm)
 }
 
@@ -497,11 +564,13 @@ fn air_move(
     }
     if m.velocity.y <= 0.0 {
         if let Some(g) = r.grounded {
-            m.velocity.y = 0.0;
+            let pos = landed(&r, p.skin);
+            // Velocity on the ground is relative to what the pawn stands on.
+            m.velocity = flat(m.velocity - body_velocity(s, Some(g.body), pos));
             m.grounded = true;
             m.ground_normal = g.normal;
+            m.ground_body = Some(g.body);
             m.coyote_left = p.coyote_time;
-            let pos = landed(&r, p.skin);
             m.crouched = intent.crouch || (m.crouched && !headroom(s, pos));
             m.mode = ground_mode(m, intent);
             return pos;
@@ -730,6 +799,7 @@ fn climb_tick(
     );
     m.velocity = r.displacement * (1.0 / dt);
     if up_in < 0.0 && r.grounded.is_some() {
+        m.ground_body = r.grounded.map(|g| g.body);
         m.mode = MovementMode::Walking;
         m.wall = None;
         m.hanging = false;
@@ -816,6 +886,7 @@ fn ladder_tick(
     m.facing_yaw = yaw_of(into);
     m.ladder = Some(grip);
     if up_in < 0.0 && r.grounded.is_some() {
+        m.ground_body = r.grounded.map(|g| g.body);
         m.mode = MovementMode::Walking;
         m.ladder = None;
         m.hanging = false;

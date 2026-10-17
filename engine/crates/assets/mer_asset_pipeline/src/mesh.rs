@@ -34,7 +34,16 @@ pub fn generate_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]
         .collect()
 }
 
-/// Tangents from UV derivatives, orthogonalised against the normal. `w` is the bitangent sign.
+/// Per-vertex tangents in the manner of MikkTSpace, the tangent space glTF normal maps are
+/// baked in: each triangle's tangent and bitangent come from its UV derivatives and are
+/// normalised, projected into each corner's normal plane and summed weighted by the corner's
+/// angle, then orthonormalised against the vertex normal. `w` is the bitangent sign in glTF's
+/// convention: the bitangent is `cross(normal, tangent) * w` and points where V decreases, which
+/// is "up" in a texture whose V runs down, as glTF's does.
+///
+/// A vertex shared by triangles whose UVs are mirrored relative to each other gets one averaged
+/// sign; run [`split_mirrored_vertices`] first to give each side its own vertex, as MikkTSpace
+/// does. Vertices no triangle with usable UVs touches get a tangent perpendicular to the normal.
 pub fn generate_tangents(
     positions: &[[f32; 3]],
     normals: &[[f32; 3]],
@@ -42,30 +51,36 @@ pub fn generate_tangents(
     indices: &[u32],
 ) -> Vec<[f32; 4]> {
     let n = positions.len();
-    let mut tan = vec![[0.0f32; 3]; n];
-    let mut bit = vec![[0.0f32; 3]; n];
     if normals.len() != n || uvs.len() != n {
         return vec![[1.0, 0.0, 0.0, 1.0]; n];
     }
+    let mut tan = vec![[0.0f32; 3]; n];
+    let mut bit = vec![[0.0f32; 3]; n];
     for tri in indices.as_chunks::<3>().0 {
-        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| i as usize);
-        if a >= n || b >= n || c >= n {
+        let corners = [tri[0], tri[1], tri[2]].map(|i| i as usize);
+        if corners.iter().any(|v| *v >= n) {
             continue;
         }
-        let e1 = sub(positions[b], positions[a]);
-        let e2 = sub(positions[c], positions[a]);
-        let (du1, dv1) = (uvs[b][0] - uvs[a][0], uvs[b][1] - uvs[a][1]);
-        let (du2, dv2) = (uvs[c][0] - uvs[a][0], uvs[c][1] - uvs[a][1]);
-        let det = du1 * dv2 - du2 * dv1;
-        if det.abs() < 1e-12 || !det.is_finite() {
+        let Some((sdir, tdir)) = face_frame(positions, uvs, corners) else {
             continue;
-        }
-        let r = 1.0 / det;
-        let sdir = scale(sub(scale(e1, dv2), scale(e2, dv1)), r);
-        let tdir = scale(sub(scale(e2, du1), scale(e1, du2)), r);
-        for v in [a, b, c] {
-            tan[v] = add(tan[v], sdir);
-            bit[v] = add(bit[v], tdir);
+        };
+        for k in 0..3 {
+            let (v, prev, next) = (corners[k], corners[(k + 2) % 3], corners[(k + 1) % 3]);
+            let to_next = normalize(sub(positions[next], positions[v]));
+            let to_prev = normalize(sub(positions[prev], positions[v]));
+            let (Some(a), Some(b)) = (to_next, to_prev) else {
+                continue;
+            };
+            let angle = dot(a, b).clamp(-1.0, 1.0).acos();
+            let normal = normals[v];
+            let t = normalize(sub(sdir, scale(normal, dot(normal, sdir))));
+            let b = normalize(sub(tdir, scale(normal, dot(normal, tdir))));
+            if let Some(t) = t {
+                tan[v] = add(tan[v], scale(t, angle));
+            }
+            if let Some(b) = b {
+                bit[v] = add(bit[v], scale(b, angle));
+            }
         }
     }
     (0..n)
@@ -73,7 +88,8 @@ pub fn generate_tangents(
             let normal = normals[v];
             let t = sub(tan[v], scale(normal, dot(normal, tan[v])));
             let t = normalize(t).unwrap_or_else(|| any_perpendicular(normal));
-            let w = if dot(cross(normal, t), bit[v]) < 0.0 {
+            // `bit` points where V increases; the bitangent is the other way.
+            let w = if dot(cross(normal, t), bit[v]) > 0.0 {
                 -1.0
             } else {
                 1.0
@@ -81,6 +97,118 @@ pub fn generate_tangents(
             [t[0], t[1], t[2], w]
         })
         .collect()
+}
+
+/// A triangle's unit tangent and bitangent from its UV derivatives, or `None` when its UVs or
+/// positions are degenerate.
+fn face_frame(
+    positions: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    [a, b, c]: [usize; 3],
+) -> Option<([f32; 3], [f32; 3])> {
+    let e1 = sub(positions[b], positions[a]);
+    let e2 = sub(positions[c], positions[a]);
+    let (du1, dv1) = (uvs[b][0] - uvs[a][0], uvs[b][1] - uvs[a][1]);
+    let (du2, dv2) = (uvs[c][0] - uvs[a][0], uvs[c][1] - uvs[a][1]);
+    let det = du1 * dv2 - du2 * dv1;
+    if det.abs() < 1e-12 || !det.is_finite() {
+        return None;
+    }
+    let r = 1.0 / det;
+    let sdir = normalize(scale(sub(scale(e1, dv2), scale(e2, dv1)), r))?;
+    let tdir = normalize(scale(sub(scale(e2, du1), scale(e1, du2)), r))?;
+    Some((sdir, tdir))
+}
+
+/// The sign of a triangle's UV area: +1 or -1 by which way its UVs wind, 0 when degenerate.
+fn uv_winding(uvs: &[[f32; 2]], [a, b, c]: [usize; 3]) -> i8 {
+    let (du1, dv1) = (uvs[b][0] - uvs[a][0], uvs[b][1] - uvs[a][1]);
+    let (du2, dv2) = (uvs[c][0] - uvs[a][0], uvs[c][1] - uvs[a][1]);
+    let det = du1 * dv2 - du2 * dv1;
+    if det.abs() < 1e-12 || !det.is_finite() {
+        0
+    } else if det > 0.0 {
+        1
+    } else {
+        -1
+    }
+}
+
+/// Gives the triangles on each side of a UV mirror their own vertices, as MikkTSpace does, so
+/// each copy can carry one bitangent sign. A vertex used by triangles whose UVs wind both ways
+/// is copied for the triangles that wind backwards, and their indices move to the copy.
+/// Returns the source vertex of every copy, in order; the caller appends each stream's value
+/// for those vertices. Empty when nothing is mirrored.
+pub fn split_mirrored_vertices(uvs: &[[f32; 2]], indices: &mut [u32]) -> Vec<u32> {
+    let n = uvs.len();
+    let mut seen = vec![[false; 2]; n];
+    let windings: Vec<i8> = indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|tri| {
+            let corners = [tri[0], tri[1], tri[2]].map(|i| i as usize);
+            if corners.iter().any(|v| *v >= n) {
+                return 0;
+            }
+            let w = uv_winding(uvs, corners);
+            for v in corners {
+                match w {
+                    1 => seen[v][0] = true,
+                    -1 => seen[v][1] = true,
+                    _ => {}
+                }
+            }
+            w
+        })
+        .collect();
+    let mut copies = Vec::new();
+    let mut copy_of: HashMap<u32, u32> = HashMap::new();
+    for (tri, winding) in indices.as_chunks_mut::<3>().0.iter_mut().zip(windings) {
+        if winding >= 0 {
+            continue;
+        }
+        for index in tri {
+            let v = *index as usize;
+            if v >= n || !(seen[v][0] && seen[v][1]) {
+                continue;
+            }
+            let next = (n + copies.len()) as u32;
+            *index = *copy_of.entry(*index).or_insert_with(|| {
+                copies.push(v as u32);
+                next
+            });
+        }
+    }
+    copies
+}
+
+/// Appends the value of each vertex in `copies` to a vertex stream, for
+/// [`split_mirrored_vertices`]. An empty stream stays empty.
+pub(crate) fn push_copies<T: Copy>(stream: &mut Vec<T>, copies: &[u32]) {
+    if stream.is_empty() {
+        return;
+    }
+    for c in copies {
+        let value = stream[*c as usize];
+        stream.push(value);
+    }
+}
+
+/// Splits mirrored UV seams and generates tangents for a mesh with `uv0`, in place.
+pub(crate) fn split_and_generate_tangents(mesh: &mut MeshIr) {
+    if mesh.uv0.is_empty() {
+        return;
+    }
+    let copies = split_mirrored_vertices(&mesh.uv0, &mut mesh.indices);
+    push_copies(&mut mesh.positions, &copies);
+    push_copies(&mut mesh.normals, &copies);
+    push_copies(&mut mesh.uv0, &copies);
+    push_copies(&mut mesh.uv1, &copies);
+    push_copies(&mut mesh.colors, &copies);
+    push_copies(&mut mesh.joints, &copies);
+    push_copies(&mut mesh.weights, &copies);
+    mesh.tangents = generate_tangents(&mesh.positions, &mesh.normals, &mesh.uv0, &mesh.indices);
 }
 
 fn any_perpendicular(n: [f32; 3]) -> [f32; 3] {
@@ -463,6 +591,96 @@ mod tests {
         for t in &mesh.tangents {
             assert!((t[0] - 1.0).abs() < 1e-5, "{t:?}");
             assert!(t[3] == 1.0 || t[3] == -1.0);
+        }
+    }
+
+    #[test]
+    fn tangents_follow_uvs_and_mirrored_vertices_split() {
+        // A strip of two quads in the XZ plane facing +Y, sharing the middle edge. The right
+        // quad's U runs backwards (a mirrored UV island sharing its seam with the left one).
+        let positions = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [2.0, 0.0, 1.0],
+        ];
+        let normals = vec![[0.0, 1.0, 0.0]; 6];
+        let uvs = vec![
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 1.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ];
+        let mut indices = vec![0, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5];
+        let copies = split_mirrored_vertices(&uvs, &mut indices);
+        assert_eq!(copies, vec![1, 4], "the seam's two vertices are copied");
+        // The left quad's UVs wind backwards relative to its triangles, so it is the one moved.
+        assert_eq!(
+            &indices[..6],
+            &[0, 3, 6, 6, 3, 7],
+            "the left quad moves to the copies"
+        );
+        assert_eq!(
+            &indices[6..],
+            &[1, 4, 2, 2, 4, 5],
+            "the right quad keeps its vertices"
+        );
+        let mut positions = positions;
+        let mut normals = normals;
+        let mut uvs = uvs;
+        for c in &copies {
+            positions.push(positions[*c as usize]);
+            normals.push(normals[*c as usize]);
+            uvs.push(uvs[*c as usize]);
+        }
+        let t = generate_tangents(&positions, &normals, &uvs, &indices);
+        // V runs along +Z, so the bitangent points along -Z: on the left, cross(+Y, +X) = -Z
+        // gives w = +1; on the mirrored right, cross(+Y, -X) = +Z gives w = -1.
+        for v in [0, 3, 6, 7] {
+            assert!(
+                (t[v][0] - 1.0).abs() < 1e-5 && t[v][3] == 1.0,
+                "left {v}: {:?}",
+                t[v]
+            );
+        }
+        for v in [1, 2, 4, 5] {
+            assert!(
+                (t[v][0] + 1.0).abs() < 1e-5 && t[v][3] == -1.0,
+                "right {v}: {:?}",
+                t[v]
+            );
+        }
+
+        // Without the split the seam averages to nothing useful but still gives a unit tangent.
+        let mut unsplit = vec![0, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5];
+        let t = generate_tangents(&positions[..6], &normals[..6], &uvs[..6], &unsplit);
+        for v in &t {
+            let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            assert!((len - 1.0).abs() < 1e-5 && v[1].abs() < 1e-5, "{v:?}");
+        }
+        assert!(split_mirrored_vertices(&uvs[..2], &mut unsplit[..0]).is_empty());
+    }
+
+    #[test]
+    fn tangents_are_weighted_by_corner_angle() {
+        // A fan of thin and wide triangles around one vertex: the result does not lean towards
+        // whichever triangle is biggest, and it stays in the surface's plane.
+        let positions = vec![
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 0.0, 0.1],
+            [0.0, 0.0, 1.0],
+        ];
+        let normals = vec![[0.0, 1.0, 0.0]; 4];
+        let uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 0.1], [0.0, 1.0]];
+        let indices = vec![0, 2, 1, 0, 3, 2];
+        let t = generate_tangents(&positions, &normals, &uvs, &indices);
+        for v in &t {
+            assert!((v[0] - 1.0).abs() < 1e-4 && v[3] == 1.0, "{v:?}");
         }
     }
 

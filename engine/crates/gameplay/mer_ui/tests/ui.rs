@@ -536,3 +536,50 @@ fn menu_context_takes_the_stick_from_climbing() {
         "climbing gets it back"
     );
 }
+
+#[test]
+fn descendant_selectors_restyle_when_an_ancestor_changes() {
+    let mut ui = tree(300.0, 200.0);
+    let mut cx = ReactiveCx::new();
+    ui.add_style_sheet(
+        ".hud Text { color: #ffffff; }\n\
+         .hud > Panel > Text { color: #00ff00; }\n\
+         Panel:focus Text { color: #ff0000; }",
+    )
+    .unwrap();
+    let (_, screen) = ui.push_screen(ScreenLayer::Hud);
+    let outer = ui.insert(screen, Panel).unwrap();
+    let inner = ui.insert(outer, Panel).unwrap();
+    let near = ui
+        .insert(outer, Text::new(TextSource::Raw("a".into())))
+        .unwrap();
+    let deep = ui
+        .insert(inner, Text::new(TextSource::Raw("b".into())))
+        .unwrap();
+    frame(&mut ui, &mut cx);
+    let fg = |ui: &UiTree, n: UiNodeId| ui.style(n).unwrap().color;
+    let default_fg = Color::parse_hex("#e8eaf0").unwrap();
+    assert_eq!((fg(&ui, near), fg(&ui, deep)), (default_fg, default_fg));
+
+    ui.add_class(outer, "hud");
+    frame(&mut ui, &mut cx);
+    assert_eq!(
+        fg(&ui, near),
+        Color::WHITE,
+        "a class on an ancestor restyles the subtree"
+    );
+    assert_eq!(
+        fg(&ui, deep),
+        Color::rgba8(0, 255, 0, 255),
+        "the child chain wins"
+    );
+    assert_eq!(ui.find(".hud Text").len(), 2);
+    assert_eq!(ui.find(".hud > Text"), vec![near]);
+    assert_eq!(ui.find(".hud > Panel > Text"), vec![deep]);
+    assert!(ui.find(".hud >").is_empty(), "a bad selector finds nothing");
+
+    ui.remove_class(outer, "hud");
+    frame(&mut ui, &mut cx);
+    assert_eq!((fg(&ui, near), fg(&ui, deep)), (default_fg, default_fg));
+    assert!(ui.find(".hud Text").is_empty());
+}

@@ -4,7 +4,9 @@
 //! one pixel of anti-aliasing, glyphs are drawn from the atlas coverage, images are sampled
 //! nearest. A GPU render feature should match it to within a few levels per channel.
 
-use crate::draw::{DrawCmd, DrawList, ImageStore};
+use crate::draw::{
+    arc_distance, arc_frame, shadow_area, shadow_coverage, DrawCmd, DrawList, ImageStore,
+};
 use crate::geom::{Color, Rect};
 use crate::text::GlyphAtlas;
 
@@ -98,6 +100,45 @@ impl Canvas {
                         let v = uv.y + (y - rect.y) / rect.h * uv.h;
                         let c = page.coverage(u.max(0.0) as u32, v.max(0.0) as u32);
                         (*color, f32::from(c) / 255.0)
+                    });
+                }
+                DrawCmd::GlyphShadow {
+                    rect,
+                    page,
+                    uv,
+                    color,
+                    blur,
+                } => {
+                    let Some(page) = atlas.pages().get(usize::from(*page)) else {
+                        continue;
+                    };
+                    if rect.w <= 0.0 || rect.h <= 0.0 {
+                        continue;
+                    }
+                    self.fill(shadow_area(*rect, *blur), clip, |x, y| {
+                        let c =
+                            shadow_coverage(*rect, *uv, *blur, x, y, |u, v| page.coverage(u, v));
+                        (*color, c)
+                    });
+                }
+                DrawCmd::Arc {
+                    center,
+                    radius,
+                    width,
+                    start,
+                    sweep,
+                    color,
+                } => {
+                    if *sweep <= 0.0 || *width <= 0.0 {
+                        continue;
+                    }
+                    let (frame, full) = arc_frame(*start, *sweep);
+                    let r = radius + width * 0.5 + 1.0;
+                    let area = Rect::new(center.0 - r, center.1 - r, r * 2.0, r * 2.0);
+                    self.fill(area, clip, |x, y| {
+                        let d =
+                            arc_distance(x - center.0, y - center.1, *radius, *width, frame, full);
+                        (*color, (0.5 - d).clamp(0.0, 1.0))
                     });
                 }
                 DrawCmd::Image {

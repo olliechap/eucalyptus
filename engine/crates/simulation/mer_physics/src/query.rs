@@ -5,6 +5,7 @@
 //! first step and never see a half-finished step. Static colliders live in their own tree, which
 //! is rebuilt only when statics change.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use mer_ecs::Entity;
@@ -232,6 +233,67 @@ impl QueryTree {
     }
 }
 
+/// How a kinematic body moved during one step: from one pose to the next. Whatever rides the
+/// body (a pawn on a lift or a trolley) moves with it by [`BodyMove::carry`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyMove {
+    /// The body's origin before and after the step.
+    pub from: WorldPos,
+    pub to: WorldPos,
+    /// The rotation it turned by during the step: the new rotation times the old one's inverse.
+    pub turn: Quat,
+}
+
+impl BodyMove {
+    pub(crate) fn new(
+        from: WorldPos,
+        from_rotation: Quat,
+        to: WorldPos,
+        to_rotation: Quat,
+    ) -> Self {
+        let a = from_rotation.inverse();
+        let b = to_rotation;
+        // b * a, normalised.
+        let turn = Quat {
+            x: b.w * a.x + b.x * a.w + b.y * a.z - b.z * a.y,
+            y: b.w * a.y - b.x * a.z + b.y * a.w + b.z * a.x,
+            z: b.w * a.z + b.x * a.y - b.y * a.x + b.z * a.w,
+            w: b.w * a.w - b.x * a.x - b.y * a.y - b.z * a.z,
+        };
+        let len = (turn.x * turn.x + turn.y * turn.y + turn.z * turn.z + turn.w * turn.w).sqrt();
+        let turn = if len > 1e-6 && len.is_finite() {
+            Quat {
+                x: turn.x / len,
+                y: turn.y / len,
+                z: turn.z / len,
+                w: turn.w / len,
+            }
+        } else {
+            Quat::IDENTITY
+        };
+        Self { from, to, turn }
+    }
+
+    /// Where a point fixed to the body before the step is after it.
+    pub fn carry(&self, point: WorldPos) -> WorldPos {
+        self.to
+            .offset(self.turn.rotate(point.relative_to(self.from)))
+    }
+
+    /// How far the body turned about +Y, in radians, in (-pi, pi]: the twist part of
+    /// [`Self::turn`], which a standing rider's facing follows.
+    pub fn yaw(&self) -> f32 {
+        let angle = 2.0 * self.turn.y.atan2(self.turn.w);
+        if angle > std::f32::consts::PI {
+            angle - std::f32::consts::TAU
+        } else if angle <= -std::f32::consts::PI {
+            angle + std::f32::consts::TAU
+        } else {
+            angle
+        }
+    }
+}
+
 /// An immutable view of every collider at one tick. Cheap to clone; safe to share across jobs.
 #[derive(Clone)]
 pub struct SceneQuery {
@@ -239,6 +301,8 @@ pub struct SceneQuery {
     pub(crate) tick: u64,
     pub(crate) statics: Arc<QueryTree>,
     pub(crate) dynamics: Arc<QueryTree>,
+    /// Kinematic bodies that moved in the step this snapshot follows.
+    pub(crate) moves: Arc<BTreeMap<BodyHandle, BodyMove>>,
     pub(crate) batch_bucket: usize,
 }
 
@@ -270,6 +334,12 @@ impl SceneQuery {
     /// The tick this snapshot was published at.
     pub fn tick(&self) -> u64 {
         self.tick
+    }
+
+    /// How `body` moved in the step this snapshot follows, when it is a kinematic body that
+    /// moved. Static bodies, dynamic bodies and kinematic bodies that kept still give `None`.
+    pub fn body_move(&self, body: BodyHandle) -> Option<BodyMove> {
+        self.moves.get(&body).copied()
     }
 
     pub fn collider_count(&self) -> usize {

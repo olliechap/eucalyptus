@@ -1,9 +1,13 @@
 //! Mesh storage: one vertex buffer per vertex layout and one index buffer, carved up by a
 //! first-fit suballocator, plus the geometry table that groups meshes into discrete LODs.
 //!
-//! Static vertices are 32 bytes (position, normal, uv). Skinned vertices are 56 bytes (the same
-//! plus four `u16` joint indices and four `f32` weights). Indices are `u32`. Buffers grow by
-//! doubling with a GPU copy, so mesh handles stay valid.
+//! Static vertices are 48 bytes (position, normal, uv, tangent). Skinned vertices are 56 bytes
+//! (position, normal, uv, four `u16` joint indices and four `f32` weights; no tangent). Indices
+//! are `u32`. Buffers grow by doubling with a GPU copy, so mesh handles stay valid.
+//!
+//! A tangent is `xyz` plus the bitangent sign in `w`, glTF's convention: the bitangent is
+//! `cross(normal, tangent) * w` and points where V decreases. A mesh without tangents stores
+//! zero, and material shaders then build a tangent frame from screen derivatives.
 
 use mer_math::Vec3;
 use mer_rhi::{Buffer, BufferDesc, BufferUsage, Device};
@@ -12,8 +16,10 @@ use crate::RenderError;
 
 /// Most discrete LODs one geometry can have.
 pub const MAX_LODS: usize = 4;
-/// Bytes per static vertex.
-pub const STATIC_STRIDE: u64 = 32;
+/// Bytes per static vertex: position, normal and uv (`f32`), then the tangent (`f32x4`).
+pub const STATIC_STRIDE: u64 = 48;
+/// Byte offset of the tangent in a static vertex.
+pub const STATIC_TANGENT_OFFSET: u64 = 32;
 /// Bytes per skinned vertex.
 pub const SKINNED_STRIDE: u64 = 56;
 /// Bytes per geometry table entry: `[lod_count, skinned, 0, 0]`, four
@@ -32,6 +38,10 @@ pub struct MeshData {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
+    /// Per-vertex tangents (`xyz`, bitangent sign in `w`) for normal maps, such as the asset
+    /// pipeline's imported or generated ones. Empty stores zero: shaders fall back to a frame
+    /// from screen derivatives. Static meshes only; skinned vertices have no tangent yet.
+    pub tangents: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
     /// Up to four joint indices per vertex, into the instance's joint palette.
     pub joints: Vec<[u16; 4]>,
@@ -65,6 +75,9 @@ impl MeshData {
                 mesh.positions.push(p);
                 mesh.normals.push(n);
                 mesh.uvs.push([(su + 1.0) * 0.5, (sv + 1.0) * 0.5]);
+                // U runs along `u`. V runs along `v`, which is `cross(n, u)`, so the bitangent
+                // (where V decreases) is `cross(n, u) * -1`.
+                mesh.tangents.push([u[0], u[1], u[2], -1.0]);
             }
             // Counter-clockwise seen from outside: u × v = n for every face above.
             mesh.indices
@@ -92,6 +105,12 @@ impl MeshData {
         }
         if !self.uvs.is_empty() && self.uvs.len() != n {
             return bad("uv count differs from position count");
+        }
+        if !self.tangents.is_empty() && self.tangents.len() != n {
+            return bad("tangent count differs from position count");
+        }
+        if self.tangents.iter().flatten().any(|v| !v.is_finite()) {
+            return bad("a tangent is not finite");
         }
         if self.is_skinned() && (self.joints.len() != n || self.weights.len() != n) {
             return bad("joint or weight count differs from position count");
@@ -169,6 +188,12 @@ impl MeshData {
             let uv = self.uvs.get(i).copied().unwrap_or([0.0; 2]);
             for f in p.iter().chain(&normals[i]).chain(&uv) {
                 out.extend(f.to_le_bytes());
+            }
+            if !self.is_skinned() {
+                let tangent = self.tangents.get(i).copied().unwrap_or([0.0; 4]);
+                for f in tangent {
+                    out.extend(f.to_le_bytes());
+                }
             }
             if self.is_skinned() {
                 for j in self.joints[i] {
@@ -705,6 +730,52 @@ mod tests {
         bad.indices.push(99);
         assert!(bad.validate().is_err());
         assert_eq!(cube.vertex_bytes().len(), 24 * STATIC_STRIDE as usize);
+    }
+
+    fn v3(a: [f32; 3]) -> Vec3 {
+        Vec3::new(a[0], a[1], a[2])
+    }
+
+    #[test]
+    fn static_vertices_carry_tangents_and_old_meshes_store_zero() {
+        let cube = MeshData::cube(0.5);
+        // Each face's tangent runs along +U and the bitangent where V decreases.
+        for (i, t) in cube.tangents.iter().enumerate() {
+            let n = v3(cube.normals[i]);
+            let t3 = Vec3::new(t[0], t[1], t[2]);
+            assert!(n.dot(t3).abs() < 1e-6 && (t3.length() - 1.0).abs() < 1e-6);
+            let face = i / 4 * 4;
+            let (p0, p1) = (cube.positions[face], cube.positions[face + 1]);
+            let along_u = v3(p1) - v3(p0);
+            assert!(along_u.normalize_or_zero().dot(t3) > 0.999, "face {face}");
+            let (q0, q3) = (cube.positions[face], cube.positions[face + 3]);
+            let up_v = v3(q3) - v3(q0);
+            let bitangent = n.cross(t3) * t[3];
+            assert!(
+                bitangent.dot(up_v) < 0.0,
+                "the bitangent points where V decreases"
+            );
+        }
+        let bytes = cube.vertex_bytes();
+        let at = |v: usize, k: usize| {
+            let o = v * STATIC_STRIDE as usize + STATIC_TANGENT_OFFSET as usize + k * 4;
+            f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap())
+        };
+        assert_eq!([0, 1, 2, 3].map(|k| at(5, k)), cube.tangents[5]);
+
+        // A mesh made without tangents still uploads; its tangents are zero.
+        let mut plain = MeshData::cube(0.5);
+        plain.tangents.clear();
+        plain.validate().unwrap();
+        let bytes = plain.vertex_bytes();
+        assert_eq!(bytes.len(), 24 * STATIC_STRIDE as usize);
+        let o = STATIC_TANGENT_OFFSET as usize;
+        assert!(bytes[o..o + 16].iter().all(|b| *b == 0));
+        let mut short = MeshData::cube(0.5);
+        short.tangents.pop();
+        assert!(short.validate().is_err());
+        short.tangents.push([f32::NAN; 4]);
+        assert!(short.validate().is_err());
     }
 
     #[test]

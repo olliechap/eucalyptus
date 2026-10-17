@@ -40,6 +40,16 @@ pub enum DrawCmd {
         uv: Rect,
         color: Color,
     },
+    /// A glyph's soft shadow: the coverage of the glyph at `uv` (as in [`DrawCmd::Glyph`]),
+    /// placed at `rect`, blurred by `blur` pixels with a tent filter and drawn in `color`. It
+    /// covers `rect` grown by the blur on every side ([`shadow_area`]).
+    GlyphShadow {
+        rect: Rect,
+        page: u16,
+        uv: Rect,
+        color: Color,
+        blur: f32,
+    },
     /// A circle outline or disc, used by the dead-zone view.
     Circle {
         center: (f32, f32),
@@ -47,6 +57,17 @@ pub enum DrawCmd {
         color: Color,
         /// Zero fills the disc; otherwise the ring's width.
         stroke: f32,
+    },
+    /// A band along a circle with round ends: `radius` to the middle of the band, `width`
+    /// across it, from `start` clockwise through `sweep` radians, where 0 is 12 o'clock. A
+    /// sweep of a full turn or more is a whole ring. Used by [`crate::RingMeter`].
+    Arc {
+        center: (f32, f32),
+        radius: f32,
+        width: f32,
+        start: f32,
+        sweep: f32,
+        color: Color,
     },
     /// Intersects the clip rectangle with `rect` until the matching [`DrawCmd::PopClip`].
     PushClip(Rect),
@@ -109,21 +130,101 @@ impl DrawList {
         }
     }
 
-    /// Counts commands of each kind: (boxes, glyphs, images, clips).
+    /// Counts commands of each kind: (shapes, glyphs and their shadows, images, clips).
     pub fn stats(&self) -> (usize, usize, usize, usize) {
         let mut out = (0, 0, 0, 0);
         for cmd in &self.cmds {
             match cmd {
-                DrawCmd::Rect { .. } | DrawCmd::RoundedRect { .. } | DrawCmd::Circle { .. } => {
-                    out.0 += 1
-                }
-                DrawCmd::Glyph { .. } => out.1 += 1,
+                DrawCmd::Rect { .. }
+                | DrawCmd::RoundedRect { .. }
+                | DrawCmd::Circle { .. }
+                | DrawCmd::Arc { .. } => out.0 += 1,
+                DrawCmd::Glyph { .. } | DrawCmd::GlyphShadow { .. } => out.1 += 1,
                 DrawCmd::Image { .. } => out.2 += 1,
                 DrawCmd::PushClip(_) => out.3 += 1,
                 DrawCmd::PopClip => {}
             }
         }
         out
+    }
+}
+
+/// Taps on each side of the centre of a glyph shadow's tent filter, at most.
+pub const SHADOW_TAPS: u32 = 4;
+
+/// The area a [`DrawCmd::GlyphShadow`] covers: its rect grown by the blur, rounded up.
+pub fn shadow_area(rect: Rect, blur: f32) -> Rect {
+    let r = blur.max(0.0).ceil();
+    Rect::new(rect.x - r, rect.y - r, rect.w + 2.0 * r, rect.h + 2.0 * r)
+}
+
+/// A glyph shadow's coverage at pixel centre `(px, py)`: the glyph's atlas coverage around the
+/// matching texel, weighted by a tent `blur` pixels wide on each side. `k` taps either side
+/// (at most [`SHADOW_TAPS`]) are spaced `blur / k` apart; taps outside the glyph's `uv` box
+/// read 0. `coverage(x, y)` reads one atlas texel. The GPU shader does the same sums.
+pub fn shadow_coverage(
+    rect: Rect,
+    uv: Rect,
+    blur: f32,
+    px: f32,
+    py: f32,
+    coverage: impl Fn(u32, u32) -> u8,
+) -> f32 {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return 0.0;
+    }
+    let u = uv.x + (px - rect.x) / rect.w * uv.w;
+    let v = uv.y + (py - rect.y) / rect.h * uv.h;
+    let tap = |x: f32, y: f32| -> f32 {
+        let (tx, ty) = (x.floor(), y.floor());
+        if tx < uv.x || ty < uv.y || tx >= uv.x + uv.w || ty >= uv.y + uv.h {
+            0.0
+        } else {
+            f32::from(coverage(tx as u32, ty as u32)) / 255.0
+        }
+    };
+    if blur <= 0.0 {
+        return tap(u, v);
+    }
+    let k = (blur.ceil() as i32).clamp(1, SHADOW_TAPS as i32);
+    let step = blur / k as f32;
+    let mut sum = 0.0;
+    for j in -k..=k {
+        let wy = (k + 1 - j.abs()) as f32;
+        for i in -k..=k {
+            let wx = (k + 1 - i.abs()) as f32;
+            sum += wx * wy * tap(u + i as f32 * step, v + j as f32 * step);
+        }
+    }
+    let norm = ((k + 1) * (k + 1)) as f32;
+    sum / (norm * norm)
+}
+
+/// The parts of an arc the shaders need: the sine and cosine of its middle angle and of half
+/// its sweep, and whether it is a whole ring. Both renderers compute them once per arc.
+pub fn arc_frame(start: f32, sweep: f32) -> ([f32; 4], bool) {
+    let full = sweep >= std::f32::consts::TAU - 1.0e-4;
+    let half = (sweep * 0.5).clamp(0.0, std::f32::consts::PI);
+    let mid = start + half;
+    ([mid.sin(), mid.cos(), half.sin(), half.cos()], full)
+}
+
+/// Signed distance from `(dx, dy)` (relative to the centre, y down) to an arc band with round
+/// ends: negative inside. `frame` comes from [`arc_frame`].
+pub fn arc_distance(dx: f32, dy: f32, radius: f32, width: f32, frame: [f32; 4], full: bool) -> f32 {
+    let half_width = width * 0.5;
+    if full {
+        return ((dx * dx + dy * dy).sqrt() - radius).abs() - half_width;
+    }
+    let [ms, mc, hs, hc] = frame;
+    // Turn the point so the arc's middle points along +y and the arc is symmetric about it.
+    let qy = dx * ms - dy * mc;
+    let qx = (dx * mc + dy * ms).abs();
+    if hc * qx > hs * qy {
+        let (ex, ey) = (qx - hs * radius, qy - hc * radius);
+        (ex * ex + ey * ey).sqrt() - half_width
+    } else {
+        ((qx * qx + qy * qy).sqrt() - radius).abs() - half_width
     }
 }
 

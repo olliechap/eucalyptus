@@ -1,7 +1,7 @@
 // UI quads: one instance per draw command, drawn in list order with alpha blending.
 // Every colour is straight-alpha sRGB, as in the draw list. Shapes and their coverage follow
-// `raster.rs`: a pixel's centre is shaded, signed-distance boxes and discs get one pixel of
-// anti-aliasing, glyphs and images are read nearest.
+// `raster.rs`: a pixel's centre is shaded, signed-distance boxes, discs and arcs get one pixel
+// of anti-aliasing, glyphs and images are read nearest, glyph shadows sum a tent of taps.
 
 struct Globals {
     // Target size in pixels.
@@ -16,16 +16,19 @@ struct Globals {
 @group(1) @binding(1) var image: texture_2d<f32>;
 
 struct Instance {
-    // Shape rect (x, y, w, h); a circle's centre, radius and stroke.
+    // Shape rect (x, y, w, h); a circle's centre, radius and stroke; an arc's centre, radius
+    // and band width.
     @location(0) a: vec4<f32>,
-    // A rounded box's inner rect, a glyph's atlas texels or an image's UV rect.
+    // A rounded box's inner rect, a glyph's atlas texels or an image's UV rect; an arc's
+    // sine and cosine of its middle angle and of half its sweep.
     @location(1) b: vec4<f32>,
     // The drawn area inside the clip: x0, y0, x1, y1.
     @location(2) region: vec4<f32>,
     @location(3) color: vec4<f32>,
     // A rounded box's border colour.
     @location(4) color2: vec4<f32>,
-    // Kind, then per kind: radius, inner radius, border width.
+    // Kind, then per kind: radius, inner radius, border width; a glyph shadow's blur; 1 for an
+    // arc that is a whole ring.
     @location(5) params: vec4<f32>,
 }
 
@@ -87,6 +90,56 @@ fn inside(r: vec4<f32>, p: vec2<f32>) -> bool {
     return p.x >= r.x && p.y >= r.y && p.x < r.x + r.z && p.y < r.y + r.w;
 }
 
+// One atlas tap of a glyph shadow: 0 outside the glyph's texel box `uv`.
+fn shadow_tap(uv: vec4<f32>, t: vec2<f32>) -> f32 {
+    let f = floor(t);
+    if f.x < uv.x || f.y < uv.y || f.x >= uv.x + uv.z || f.y >= uv.y + uv.w {
+        return 0.0;
+    }
+    let dims = textureDimensions(page);
+    let c = vec2<u32>(u32(f.x), u32(f.y));
+    if c.x >= dims.x || c.y >= dims.y {
+        return 0.0;
+    }
+    return textureLoad(page, c, 0).r;
+}
+
+// `draw::shadow_coverage`: a tent of taps `blur / k` apart, at most 4 on each side.
+fn shadow_coverage(rect: vec4<f32>, uv: vec4<f32>, blur: f32, p: vec2<f32>) -> f32 {
+    let u = uv.x + (p.x - rect.x) / rect.z * uv.z;
+    let v = uv.y + (p.y - rect.y) / rect.w * uv.w;
+    if blur <= 0.0 {
+        return shadow_tap(uv, vec2<f32>(u, v));
+    }
+    let k = clamp(i32(ceil(blur)), 1, 4);
+    let step = blur / f32(k);
+    var sum = 0.0;
+    for (var j = -k; j <= k; j++) {
+        let wy = f32(k + 1 - abs(j));
+        for (var i = -k; i <= k; i++) {
+            let wx = f32(k + 1 - abs(i));
+            sum += wx * wy * shadow_tap(uv, vec2<f32>(u + f32(i) * step, v + f32(j) * step));
+        }
+    }
+    let norm = f32((k + 1) * (k + 1));
+    return sum / (norm * norm);
+}
+
+// `draw::arc_distance`: the signed distance to an arc band with round ends.
+fn arc_distance(d: vec2<f32>, radius: f32, width: f32, frame: vec4<f32>, full: bool) -> f32 {
+    let half_width = width * 0.5;
+    if full {
+        return abs(sqrt(d.x * d.x + d.y * d.y) - radius) - half_width;
+    }
+    let qy = d.x * frame.x - d.y * frame.y;
+    let qx = abs(d.x * frame.y + d.y * frame.x);
+    if frame.w * qx > frame.z * qy {
+        let e = vec2<f32>(qx - frame.z * radius, qy - frame.w * radius);
+        return sqrt(e.x * e.x + e.y * e.y) - half_width;
+    }
+    return abs(sqrt(qx * qx + qy * qy) - radius) - half_width;
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let p = in.pos.xy;
@@ -145,6 +198,14 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             let y = clamp(i32(floor(v * f32(dims.y))), 0, dims.y - 1);
             let t = textureLoad(image, vec2<i32>(x, y), 0);
             out = vec4<f32>(t.rgb * in.color.rgb, t.a * in.color.a);
+        }
+        case 5u: {
+            let c = shadow_coverage(in.a, in.b, in.params.y, p);
+            out = vec4<f32>(in.color.rgb, in.color.a * c);
+        }
+        case 6u: {
+            let d = arc_distance(p - in.a.xy, in.a.z, in.a.w, in.b, in.params.y > 0.5);
+            out = vec4<f32>(in.color.rgb, in.color.a * clamp(0.5 - d, 0.0, 1.0));
         }
         default: {}
     }
