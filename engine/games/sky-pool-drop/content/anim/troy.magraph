@@ -1,22 +1,18 @@
 // Troy's animation graph: one state machine over his movement modes, with crossfades. The
 // gameplay framework writes the movement parameters each tick (`gameplay.anim_params`); the
-// round writes `pace`, `stage`, `tuck`, `spread` and `on_beam`. Clips are the stand-in model's
+// round writes `stage`, `tuck`, `spread` and `on_beam`. Clips are the stand-in model's
 // (`content/meshes/troy/troy_standin.glb`); `Spread_Pose` is built in code from the model's
 // clips until it has one. When Troy's own model arrives, the clip names here change.
 (
     version: 1,
     name: "troy",
     parameters: [
-        // Horizontal speed, metres per second.
+        // Horizontal speed, metres per second, eased over a tenth of a second: the blend
+        // spaces read it, so a stop, a start or a grab never snaps the stride.
         (
             name: "speed",
             kind: Float(0.0),
-        ),
-        // His speed eased over a tenth of a second, which the blend spaces read so a stop, a
-        // start or a grab never snaps the stride. The round writes it from `speed`.
-        (
-            name: "pace",
-            kind: Float(0.0),
+            ease_s: 0.1,
         ),
         (
             name: "vertical_speed",
@@ -126,7 +122,7 @@
         (
             name: "locomotion",
             node: BlendSpace1D(
-                param: "pace",
+                param: "speed",
                 points: [
                     (0.0, "idle"),
                     (1.5, "walk"),
@@ -140,7 +136,7 @@
         (
             name: "beam_walk",
             node: BlendSpace1D(
-                param: "pace",
+                param: "speed",
                 points: [
                     (0.0, "idle"),
                     (1.5, "walk"),
@@ -173,7 +169,7 @@
         (
             name: "crouch",
             node: BlendSpace1D(
-                param: "pace",
+                param: "speed",
                 points: [
                     (0.0, "crouch_idle"),
                     (1.6, "crouch_walk"),

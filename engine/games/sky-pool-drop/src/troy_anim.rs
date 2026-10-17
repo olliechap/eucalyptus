@@ -4,18 +4,15 @@
 //! The session carries the graph instance, pose and foot IK on Troy's entity, and the engine's
 //! animation plugin evaluates them each fixed tick after physics: `gameplay.anim_params` writes
 //! his movement (speed, mode, grounded, hanging and the rest), [`RoundParams`] adds the round's
-//! stage, tuck, spread and the beam, and the eased `pace` the blend spaces read
-//! ([`ease_pace`]), and foot IK plants his feet on what is under them. After the tick the
-//! session keeps his feet on a beam and out of the ground ([`Feet`]). The client only draws
-//! the pose.
+//! stage, tuck, spread and the beam, and foot IK plants his feet on what is under them. The
+//! graph eases his speed for its blend spaces, and foot IK keeps his soles out of the ground
+//! and his feet on the beam he walks ([`beam_support`]). The client only draws the pose.
 
 use mer_animation::{
-    AnimError, AnimGraph, AnimGraphInstance, BoneFlag, FootIk, FootIkSettings, IkCtx, IkGoal,
-    IkSolver, Placement, Pose, Skeleton, TwoBoneIk,
+    AnimError, AnimGraph, AnimGraphInstance, FootIk, FootIkSettings, FootSupport, Skeleton,
+    SoleClamp,
 };
-use mer_ecs::Component;
-use mer_gameplay::camera::quat_mul;
-use mer_math::{Quat, Transform, Vec3};
+use mer_math::Vec3;
 
 use crate::round::Phase;
 use crate::scene::BeamTop;
@@ -36,21 +33,7 @@ pub const SPREAD_POSE: &str = "Spread_Pose";
 pub const BUILT_CLIPS: [&str; 1] = [SPREAD_POSE];
 
 /// Parameters the round writes; the gameplay framework writes the rest.
-pub const ROUND_PARAMS: [&str; 5] = ["pace", "stage", "tuck", "spread", "on_beam"];
-
-/// Seconds `pace` takes to close most of the gap to his speed (a time constant).
-pub const PACE_EASE_S: f32 = 0.1;
-
-/// The graph's `pace` after a tick of `dt`: his speed, eased. Movement starts and stops him
-/// in a few ticks, and a grab or a landing zeroes his speed at once; the blend spaces follow
-/// the eased pace so the stride never snaps, and a state fading out keeps its stride.
-pub fn ease_pace(pace: f32, speed: f32, dt: f32) -> f32 {
-    if !speed.is_finite() {
-        return pace;
-    }
-    let k = 1.0 - (-dt.max(0.0) / PACE_EASE_S).exp();
-    pace + (speed - pace) * k
-}
+pub const ROUND_PARAMS: [&str; 4] = ["stage", "tuck", "spread", "on_beam"];
 
 /// The graph as shipped.
 pub fn troy_graph() -> Result<AnimGraph, AnimError> {
@@ -109,14 +92,18 @@ impl RoundParams {
 }
 
 /// Foot IK for the model's legs: probes start half a metre over each ankle and reach 0.3 m
-/// under the capsule's floor; a foot rises at most 0.35 m onto a step and drops 0.25 m.
+/// under the capsule's floor; a foot rises at most 0.35 m onto a step and drops 0.25 m. A
+/// planted ball of the foot sits on the ground, as in `Idle_Loop`, and the ankle at least
+/// 7 cm over it, so a blend of clips never tips a toe or a heel into the deck. His feet take
+/// [`BEAM_EASE_S`] to come in over a beam and to go back to the clip's stance.
 pub fn foot_rig(skeleton: &Skeleton) -> Result<FootIk, AnimError> {
     let mut ik = FootIk::from_names(
         skeleton,
         "pelvis",
         ["thigh_l", "calf_l", "foot_l"],
         ["thigh_r", "calf_r", "foot_r"],
-    )?;
+    )?
+    .with_balls(skeleton, ["ball_l", "ball_r"])?;
     ik.settings = FootIkSettings {
         probe_up: 0.5,
         probe_down: 0.3,
@@ -126,7 +113,13 @@ pub fn foot_rig(skeleton: &Skeleton) -> Result<FootIk, AnimError> {
         max_tilt: 0.35,
         // The glTF rig faces +Z.
         knee_forward: Vec3::Z,
-        ..FootIkSettings::default()
+        sole: Some(SoleClamp {
+            ball: 0.0,
+            ankle: 0.07,
+            max_lift: 0.12,
+            lift_speed: 3.0,
+        }),
+        support_ease_s: BEAM_EASE_S,
     };
     Ok(ik)
 }
@@ -135,161 +128,16 @@ pub fn foot_rig(skeleton: &Skeleton) -> Result<FootIk, AnimError> {
 pub const BEAM_MARGIN_M: f32 = 0.07;
 /// Seconds his feet take to come in over a beam, or to go back to the clip's stance.
 pub const BEAM_EASE_S: f32 = 0.2;
-/// Height of the ball of the foot over the ground when it is planted, as in `Idle_Loop`.
-pub const BALL_FLOOR_M: f32 = 0.0;
-/// Lowest the ankle goes over the ground; the heel is under it.
-pub const ANKLE_FLOOR_M: f32 = 0.07;
-/// Most a foot is lifted out of the ground, metres.
-pub const MAX_LIFT_M: f32 = 0.12;
-/// How fast a lift follows, metres per second.
-pub const LIFT_SPEED_M_S: f32 = 3.0;
 
-/// Troy's feet after the engine's foot IK, which keeps each foot at the clip's height over the
-/// ground under it. On a beam the stand-in's stance is wider than the 0.6 m top, and he turns
-/// into the wind, so a foot would stand past the edge; this pulls each foot in across the beam
-/// until it is [`BEAM_MARGIN_M`] inside the edge, onto the top. Blending clips can also tip a
-/// toe or a heel into the ground; this lifts it out. Both are two-bone IK on the legs, keeping
-/// each foot's turn.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Feet {
-    /// The ball-of-the-foot joints, left and right.
-    pub balls: [u16; 2],
-    /// How far in over the beam the feet are, 0 to 1.
-    pub beam_weight: f32,
-    /// The beam they come in over, kept while they ease back out.
-    pub beam: Option<BeamTop>,
-    /// Each foot's lift out of the ground, carried between ticks.
-    pub lift: [f32; 2],
-}
-
-impl Component for Feet {}
-
-impl Feet {
-    pub fn new(skeleton: &Skeleton) -> Result<Self, AnimError> {
-        let find = |n: &str| {
-            skeleton
-                .find(n)
-                .ok_or_else(|| AnimError::Ik(format!("no joint named {n}")))
-        };
-        Ok(Self {
-            balls: [find("ball_l")?, find("ball_r")?],
-            beam_weight: 0.0,
-            beam: None,
-            lift: [0.0; 2],
-        })
-    }
-
-    /// Adjusts `pose`, which the engine's foot IK `ik` has just solved, for one tick of `dt`.
-    /// `beam` is the beam he walks on, if any; `placement` is the model's place in the world.
-    pub fn apply(
-        &mut self,
-        pose: &mut Pose,
-        skeleton: &Skeleton,
-        ik: &FootIk,
-        placement: Placement,
-        beam: Option<BeamTop>,
-        dt: f32,
-    ) -> Result<(), AnimError> {
-        let ease = dt / BEAM_EASE_S;
-        match beam {
-            Some(b) => {
-                self.beam = Some(b);
-                self.beam_weight = (self.beam_weight + ease).min(1.0);
-            }
-            None => {
-                self.beam_weight = (self.beam_weight - ease).max(0.0);
-                if self.beam_weight == 0.0 {
-                    self.beam = None;
-                }
-            }
-        }
-        // Foot IK is on where his feet are on something.
-        let planted = ik.weight.clamp(0.0, 1.0);
-        let beam = self.beam.map(|b| {
-            let centre = placement.to_model(b.from);
-            let across = placement
-                .rotation
-                .inverse()
-                .rotate(b.across())
-                .normalize_or_zero();
-            (centre, across, (b.half_width - BEAM_MARGIN_M).max(0.0))
-        });
-        let mut model = vec![Transform::default(); skeleton.len()];
-        for (i, leg) in ik.legs.iter().enumerate() {
-            pose.model_transforms(skeleton, &mut model);
-            let ankle = model[leg.ankle as usize];
-            let ball = model[self.balls[i] as usize].translation;
-            let mut d = Vec3::ZERO;
-            // The engine's offset is the height of the ground it found under the foot.
-            let mut ground = ik.offsets[i];
-            if let Some((centre, across, limit)) = beam {
-                let off = |p: Vec3| (p - centre).dot(across);
-                let (lo, hi) = (
-                    off(ankle.translation).min(off(ball)),
-                    off(ankle.translation).max(off(ball)),
-                );
-                let shift = if hi > limit {
-                    limit - hi
-                } else if lo < -limit {
-                    -limit - lo
-                } else {
-                    0.0
-                };
-                d = d + across * (shift * self.beam_weight);
-                // Onto the top, whatever the probe found beside it.
-                let onto = (centre.y - ground) * self.beam_weight * planted;
-                d.y += onto;
-                ground += onto;
-            }
-            let want = if planted > 0.0 {
-                (ground + BALL_FLOOR_M - (ball.y + d.y))
-                    .max(ground + ANKLE_FLOOR_M - (ankle.translation.y + d.y))
-                    .clamp(0.0, MAX_LIFT_M)
-            } else {
-                0.0
-            };
-            let step = LIFT_SPEED_M_S * dt;
-            self.lift[i] += (want - self.lift[i]).clamp(-step, step);
-            d.y += self.lift[i];
-            if d.length() < 1e-5 {
-                continue;
-            }
-            TwoBoneIk.solve(
-                pose,
-                &IkGoal {
-                    chain: [leg.hip, leg.knee, leg.ankle],
-                    target: ankle.translation + d,
-                    pole: ik.settings.knee_forward,
-                    weight: 1.0,
-                },
-                &IkCtx {
-                    skeleton,
-                    ground: &[],
-                },
-            )?;
-            // The foot keeps its turn in model space.
-            pose.model_transforms(skeleton, &mut model);
-            let knee = model[leg.knee as usize].rotation;
-            let a = leg.ankle as usize;
-            pose.rotation[a] = unit(quat_mul(knee.inverse(), ankle.rotation));
-            pose.flags[a] = BoneFlag::Ik;
-        }
-        Ok(())
-    }
-}
-
-fn unit(q: Quat) -> Quat {
-    let n = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt();
-    if n > 1e-8 && n.is_finite() {
-        Quat {
-            x: q.x / n,
-            y: q.y / n,
-            z: q.z / n,
-            w: q.w / n,
-        }
-    } else {
-        Quat::IDENTITY
-    }
+/// The beam he walks as his feet's support. The stand-in's stance is wider than the 0.6 m top,
+/// and he turns into the wind, so a foot would stand past the edge; foot IK brings each foot
+/// in across the beam until it is [`BEAM_MARGIN_M`] inside the edge.
+pub fn beam_support(beam: &BeamTop) -> FootSupport {
+    FootSupport::new(
+        beam.from,
+        beam.to.relative_to(beam.from),
+        (beam.half_width - BEAM_MARGIN_M).max(0.0),
+    )
 }
 
 #[cfg(test)]
