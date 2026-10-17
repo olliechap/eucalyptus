@@ -113,14 +113,21 @@ honest people from approving what is not theirs, and the history shows who did w
 
 Pick New game in the game switcher under the project name, on Home, or in `Ctrl K`. It asks one
 short question per step: the name, 2D or 3D, the camera, who plays, how big the world is, the
-machines and platforms it should run on, and an optional sentence about it. Each answer says what
-it does; answers from a later phase are greyed out with the phase. The last step lists the
-modules the game uses and leaves out, every setting value that differs from the engine's (hover a
-name for its key), the quality preset, the files and the starter tasks. Nothing is written until
-Create. Create makes `engine/games/<name>/` as a plugin crate in the workspace with `game.ron`,
-`config/`, `content/` and design notes that are all Open, files the starter tasks, and shows the
-new game. Values the engine does not read yet wait in `game.ron`. The questions are data in
-`docs/game-engine/new-game.ron`, and agents get the same flow from the `games_*` tools.
+systems it needs, the machines and platforms it should run on, and an optional sentence about it.
+Each answer says what it does; answers from a later phase are greyed out with the phase. The
+Systems step is optional: tick wind and weather, people who walk around and react, or camera moves
+and cutscenes, and each adds its engine modules (`time-weather`; `navigation` and `behavior`;
+`narrative-cinematics`) to the game. Leave them all unticked if it needs none; a module can be
+added later. The last step lists the modules the game uses and leaves out, every setting value that
+differs from the engine's (hover a name for its key), the quality preset, the files and the starter
+tasks. Nothing is written until Create. Create makes `engine/games/<name>/` as a plugin crate in
+the workspace with `game.ron`, `config/`, `content/` and design notes that are all Open, files the
+starter tasks, and shows the new game. Values the engine does not read yet wait in `game.ron`. The
+questions are data in `docs/game-engine/new-game.ron`, and agents get the same flow from the
+`games_*` tools. The new game's README says it has no gameplay code and that its design notes are
+all Open. Once the game has code or a note is marked Decided,
+`cargo run -p xtask -- check-settings` reports those lines, and
+`mer_knowledge::new_game::refresh_readme` drops them.
 
 | Keys | Does |
 |---|---|

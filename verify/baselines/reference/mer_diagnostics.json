@@ -1,0 +1,123 @@
+{
+  "crate": "mer_diagnostics",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "mer_diagnostics::bench_scope_disabled",
+      "metric": "Disabled `profile_scope!`",
+      "unit": "s",
+      "dimension": "time",
+      "target": 2e-9,
+      "hard_limit": 5e-9,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/diagnostics.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_diagnostics::bench_scope_enabled_idle",
+      "metric": "Enabled scope, capture off (tracing level off)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.5000000000000002e-8,
+      "hard_limit": 4e-8,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/diagnostics.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_diagnostics::bench_counter_inc",
+      "metric": "Counter increment",
+      "unit": "s",
+      "dimension": "time",
+      "target": 8e-9,
+      "hard_limit": 2e-8,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/diagnostics.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_diagnostics::bench_histogram",
+      "metric": "Histogram record",
+      "unit": "s",
+      "dimension": "time",
+      "target": 4e-8,
+      "hard_limit": 8e-8,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/diagnostics.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_diagnostics::bench_aggregate",
+      "metric": "Aggregate job, 14 workers, 1,024 keys, 32 histograms",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00008,
+      "hard_limit": 0.00015,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/diagnostics.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_diagnostics::bench_draw_line",
+      "metric": "Debug-draw record, one line",
+      "unit": "s",
+      "dimension": "time",
+      "target": 2e-8,
+      "hard_limit": 5.0000000000000004e-8,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/diagnostics.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_diagnostics::bench_draw_merge",
+      "metric": "Debug-draw merge, 64k commands",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0001,
+      "hard_limit": 0.0002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/diagnostics.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_diagnostics::bench_aggregate#2",
+      "metric": "Crash-tail refresh",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00002,
+      "hard_limit": 0.00005,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/diagnostics.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_diagnostics::bench_hook_copy",
+      "metric": "`CrashHook` copy of the 32 KB tail",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00005,
+      "hard_limit": 0.0001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/diagnostics.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

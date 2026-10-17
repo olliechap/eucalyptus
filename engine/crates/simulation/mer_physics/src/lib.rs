@@ -32,7 +32,7 @@ pub use ecs::{
     STEP, SYNC_IN, SYNC_OUT, TRANSFORM_ACCESS,
 };
 pub use query::{
-    ColliderInfo, OverlapHit, PointHit, QueryFilter, Ray, RayHit, SceneQuery, SweepHit,
+    BodyMove, ColliderInfo, OverlapHit, PointHit, QueryFilter, Ray, RayHit, SceneQuery, SweepHit,
 };
 pub use types::{
     BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc, ColliderHandle, CollisionLayer,

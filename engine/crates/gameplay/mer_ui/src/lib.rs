@@ -4,10 +4,10 @@
 //! shaped text with a glyph atlas (swash), signals that update only the widgets bound to
 //! them, spatial controller navigation with explicit overrides, pointer input, a screen
 //! stack (HUD, menus, modals), string tables keyed by [`LocKey`] and HUD widgets ([`Prompt`],
-//! [`Meter`], [`Toast`], [`Subtitle`], [`Compass`]).
+//! [`Meter`], [`RingMeter`], [`Toast`], [`Subtitle`], [`Compass`]).
 //!
-//! A frame produces a [`DrawList`] of boxes, rounded boxes, circles, images, glyph quads with
-//! atlas UVs and clip rectangles. [`UiFeature`] draws it on the GPU at the renderer's `Ui`
+//! A frame produces a [`DrawList`] of boxes, rounded boxes, circles, arcs, images, glyph quads
+//! with atlas UVs, soft glyph shadows and clip rectangles. [`UiFeature`] draws it on the GPU at the renderer's `Ui`
 //! insertion point, after post-processing; [`UiRenderer`] draws it into any texture without
 //! the 3D renderer; [`Canvas`] rasterises it on the CPU for tests and tools.
 //!
@@ -92,8 +92,8 @@ pub use feature::UiFeature;
 pub use geom::{Color, Dir, Edges, Rect, Size};
 pub use gpu::{UiDraw, UiFrameHandle, UiRenderError, UiRenderStats, UiRenderer, INSTANCE_BYTES};
 pub use hud::{
-    control_label, Compass, CompassMark, Fade, Meter, Prompt, Subtitle, SubtitleSettings, Toast,
-    ToastFeed,
+    control_label, Compass, CompassMark, Fade, Meter, Prompt, RingMeter, Subtitle,
+    SubtitleSettings, Toast, ToastFeed,
 };
 pub use loc::{LocArg, PseudoLoc, StringTable, Strings, LOCALE_KEY};
 pub use mer_reflect::LocKey;
@@ -101,7 +101,7 @@ pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use style::{
     Align, Display, FlexDirection, Justify, Length, States, Style, StyleDiagnostic, StyleSheet,
-    StyleTarget, TextAlign, Track, DEFAULT_THEME,
+    StyleTarget, TextAlign, TextShadow, Track, DEFAULT_THEME,
 };
 pub use text::{
     AtlasGlyph, AtlasPage, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine, TextSystem,

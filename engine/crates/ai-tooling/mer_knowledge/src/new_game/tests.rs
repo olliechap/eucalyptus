@@ -448,3 +448,102 @@ fn settling_keeps_answers_that_still_fit() {
         ["windows", "linux", "macos"]
     );
 }
+
+#[test]
+fn the_readme_drops_template_lines_the_game_has_outgrown() {
+    let root = temp_project("readme");
+    let game = NewGame::load(&root).unwrap();
+    game.create(&Answers::new("Lift Shaft"), "test").unwrap();
+    let folder = root.join("engine/games/lift-shaft");
+    let manifest = load_manifest(&root, "lift-shaft").unwrap().unwrap();
+    let catalogue = crate::settings::load_catalogue(&root).unwrap().catalogue;
+
+    // Fresh from the flow: the plugin does nothing and every note is Open, as the README says.
+    let progress = game_progress(&root, &manifest);
+    assert!(!progress.has_code, "{progress:?}");
+    assert!(progress.decided.is_empty());
+    assert!(progress.open.contains(&"00-promise.md".to_string()));
+    let fresh = fs::read_to_string(folder.join("README.md")).unwrap();
+    assert!(fresh.contains("It loads and does nothing else yet."));
+    assert!(fresh.contains("Until then the game has no gameplay code."));
+    assert!(fresh.contains("are all Open"));
+    assert_eq!(refreshed_readme(&fresh, &progress), None);
+    assert!(!refresh_readme(&root, "lift-shaft").unwrap());
+    assert!(check(&root, &catalogue, &game.modules).is_empty());
+
+    // The game gets code and a person decides two notes.
+    fs::write(folder.join("src/rules.rs"), "pub fn drop() {}\n").unwrap();
+    for note in ["00-promise.md", "01-scope.md"] {
+        let path = folder.join("docs").join(note);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replace("Status: Open", "Status: Decided")).unwrap();
+    }
+    let progress = game_progress(&root, &manifest);
+    assert!(progress.has_code);
+    assert_eq!(progress.decided, ["00-promise.md", "01-scope.md"]);
+    assert_eq!(
+        outgrown_readme_lines(&fresh, &progress),
+        [
+            "that the game has no gameplay code",
+            "that the design notes are all Open"
+        ]
+    );
+    let problems: Vec<String> = check(&root, &catalogue, &game.modules)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("README.md still says"),
+        "{}",
+        problems[0]
+    );
+
+    assert!(refresh_readme(&root, "lift-shaft").unwrap());
+    let readme = fs::read_to_string(folder.join("README.md")).unwrap();
+    assert!(
+        readme.contains("`lift_shaft` is a game plugin.\n"),
+        "{readme}"
+    );
+    assert!(
+        readme.contains(
+            "\n## Template\n\nThird-person 3D: A third-person pawn and a follow camera.\n"
+        ),
+        "{readme}"
+    );
+    assert!(!readme.contains("starter code arrives") && !readme.contains("no gameplay code"));
+    assert!(
+        readme.contains(
+            "Decided in `docs/`: `00-promise.md`, `01-scope.md`. Still Open: `02-pillars.md`"
+        ),
+        "{readme}"
+    );
+    assert!(!readme.contains("all Open"));
+    // The rest of the README is as the flow wrote it.
+    assert!(readme.contains("## Answers\n") && readme.contains("cargo test -p lift_shaft"));
+    assert!(
+        !refresh_readme(&root, "lift-shaft").unwrap(),
+        "a second refresh changes nothing"
+    );
+    assert!(check(&root, &catalogue, &game.modules).is_empty());
+
+    // A hand-edited plugin counts as code too, and a game the flow did not make is left alone.
+    let mut alone = progress.clone();
+    alone.decided.clear();
+    fs::remove_file(folder.join("src/rules.rs")).unwrap();
+    assert!(!game_progress(&root, &manifest).has_code);
+    let lib = folder.join("src/lib.rs");
+    let text = fs::read_to_string(&lib).unwrap();
+    fs::write(&lib, text.replace("adds no game state", "adds the rules")).unwrap();
+    assert!(game_progress(&root, &manifest).has_code);
+    assert!(!refresh_readme(&root, "two-up").unwrap());
+    // With every note Decided the line says so.
+    alone.decided = vec!["00-promise.md".into()];
+    alone.open.clear();
+    let all = refreshed_readme(&fresh, &alone).unwrap();
+    assert!(
+        all.contains("\n## Design\n\nEvery design note in `docs/` is Decided.\n"),
+        "{all}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}

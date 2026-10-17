@@ -1,0 +1,110 @@
+{
+  "crate": "mer_memory",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "mer_memory::bench_global_small",
+      "metric": "Global alloc + free, 64 B, single thread (with tagging)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.2000000000000002e-8,
+      "hard_limit": 2e-8,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/memory.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_memory::bench_tag_overhead",
+      "metric": "Tagging overhead vs untagged backend",
+      "unit": "%",
+      "dimension": "percent",
+      "target": 5.0,
+      "hard_limit": 10.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/memory.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_memory::bench_global_mt",
+      "metric": "Global alloc + free, 64 B, 14 threads contended (cross-thread free 20%)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 2.5000000000000002e-8,
+      "hard_limit": 5.0000000000000004e-8,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/memory.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_memory::bench_frame_alloc",
+      "metric": "`FrameAllocator::alloc` 64 B",
+      "unit": "s",
+      "dimension": "time",
+      "target": 2e-9,
+      "hard_limit": 4e-9,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/memory.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_memory::bench_frame_reset",
+      "metric": "`FrameAllocator` reset per frame",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1e-6,
+      "hard_limit": 4.9999999999999996e-6,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/memory.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_memory::bench_pool",
+      "metric": "`Pool<T>` acquire + release, thread-local cache hit",
+      "unit": "s",
+      "dimension": "time",
+      "target": 5e-9,
+      "hard_limit": 1e-8,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/memory.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_memory::bench_pool_refill",
+      "metric": "`Pool<T>` acquire, cache miss (depot refill)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.5000000000000002e-7,
+      "hard_limit": 4.0000000000000003e-7,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/memory.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_memory::bench_report",
+      "metric": "`BudgetReport` snapshot (256 tags)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 4.9999999999999996e-6,
+      "hard_limit": 0.000019999999999999998,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/memory.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "crate": "mer_input",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "mer_input::bench_map_player",
+      "metric": "Drain + map + assemble, 1 local player, 40 bindings, 1 kHz mouse",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000019999999999999998,
+      "hard_limit": 0.000049999999999999996,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/input.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_input::bench_map_4p",
+      "metric": "Same, 4 local players (split-screen)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000059999999999999995,
+      "hard_limit": 0.00015,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/input.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_input::bench_late_latch",
+      "metric": "Late-latch step (sum deltas, apply to camera)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 4.9999999999999996e-6,
+      "hard_limit": 0.000014999999999999999,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/input.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_input::bench_inputframe_encode",
+      "metric": "`InputFrame` encoded size, typical / worst",
+      "unit": "B",
+      "dimension": "bytes",
+      "target": null,
+      "hard_limit": 32.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/input.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_input::bench_inputframe_codec",
+      "metric": "Encode / decode one frame",
+      "unit": "s",
+      "dimension": "time",
+      "target": null,
+      "hard_limit": 4.0000000000000003e-7,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/input.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_input::bench_aim_assist",
+      "metric": "Aim assist pipeline, 16 candidates",
+      "unit": "s",
+      "dimension": "time",
+      "target": 8e-6,
+      "hard_limit": 0.000019999999999999998,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/input.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

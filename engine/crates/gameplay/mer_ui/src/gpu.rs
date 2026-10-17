@@ -4,8 +4,9 @@
 //! glyph atlas pages and images that changed since the last frame. [`UiRenderer`] draws it with
 //! the RHI as instanced quads, one instance per draw command, in one instance buffer that is
 //! rewritten only when the draw list changes. Shapes are signed-distance boxes and discs with
-//! the same one pixel of anti-aliasing as [`crate::Canvas`], glyphs read the coverage atlas,
-//! images read their own textures, and clip rectangles are tested per pixel in the shader.
+//! the same one pixel of anti-aliasing as [`crate::Canvas`], arcs are signed-distance bands with
+//! round ends, glyphs read the coverage atlas, glyph shadows sum a tent of atlas taps, images
+//! read their own textures, and clip rectangles are tested per pixel in the shader.
 //! Atlas pages and images are uploaded only when they change.
 //!
 //! Colours in the draw list are straight-alpha sRGB. On an sRGB or float target the shader
@@ -28,7 +29,7 @@ use mer_rhi::{
     VertexFormat, VertexStepMode,
 };
 
-use crate::draw::{DrawCmd, DrawList, ImageId, ImageStore, UiImage};
+use crate::draw::{arc_frame, shadow_area, DrawCmd, DrawList, ImageId, ImageStore, UiImage};
 use crate::geom::{Color, Rect};
 use crate::text::GlyphAtlas;
 use crate::tree::UiTree;
@@ -43,6 +44,8 @@ const KIND_ROUNDED: f32 = 1.0;
 const KIND_CIRCLE: f32 = 2.0;
 const KIND_GLYPH: f32 = 3.0;
 const KIND_IMAGE: f32 = 4.0;
+const KIND_GLYPH_SHADOW: f32 = 5.0;
+const KIND_ARC: f32 = 6.0;
 
 static NEXT_RENDERER: AtomicUsize = AtomicUsize::new(1);
 
@@ -923,6 +926,52 @@ impl UiRenderer {
                     color2: Color::TRANSPARENT,
                     params: [KIND_GLYPH, 0.0, 0.0, 0.0],
                     page: Some(*page),
+                    image: None,
+                }
+            }
+            DrawCmd::GlyphShadow {
+                rect,
+                page,
+                uv,
+                color,
+                blur,
+            } => {
+                self.pages.get(usize::from(*page)).copied().flatten()?;
+                if rect.w <= 0.0 || rect.h <= 0.0 {
+                    return None;
+                }
+                Quad {
+                    area: shadow_area(*rect, *blur),
+                    a: rect4(rect),
+                    b: rect4(uv),
+                    color: *color,
+                    color2: Color::TRANSPARENT,
+                    params: [KIND_GLYPH_SHADOW, blur.max(0.0), 0.0, 0.0],
+                    page: Some(*page),
+                    image: None,
+                }
+            }
+            DrawCmd::Arc {
+                center,
+                radius,
+                width,
+                start,
+                sweep,
+                color,
+            } => {
+                if *sweep <= 0.0 || *width <= 0.0 {
+                    return None;
+                }
+                let (frame, full) = arc_frame(*start, *sweep);
+                let r = radius + width * 0.5 + 1.0;
+                Quad {
+                    area: Rect::new(center.0 - r, center.1 - r, r * 2.0, r * 2.0),
+                    a: [center.0, center.1, *radius, *width],
+                    b: frame,
+                    color: *color,
+                    color2: Color::TRANSPARENT,
+                    params: [KIND_ARC, f32::from(u8::from(full)), 0.0, 0.0],
+                    page: None,
                     image: None,
                 }
             }

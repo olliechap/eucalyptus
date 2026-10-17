@@ -1,0 +1,58 @@
+{
+  "crate": "mer_package",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "mer_package::bench_chunk_10gb",
+      "metric": "FastCDC + hash, 10 GB install image, warm disk",
+      "unit": "s",
+      "dimension": "time",
+      "target": 40.0,
+      "hard_limit": 90.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/build-ops/packaging-deployment.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_package::bench_plan",
+      "metric": "Patch plan, two manifests, 1M chunk refs",
+      "unit": "s",
+      "dimension": "time",
+      "target": 2.0,
+      "hard_limit": 5.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/build-ops/packaging-deployment.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_package::bench_apply",
+      "metric": "Apply 2 GB of new chunks and swap mount",
+      "unit": "s",
+      "dimension": "time",
+      "target": 20.0,
+      "hard_limit": 45.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/build-ops/packaging-deployment.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_package::bench_mod_pack",
+      "metric": "Mod pack + sign, 50 MB mod",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.0,
+      "hard_limit": 3.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/build-ops/packaging-deployment.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

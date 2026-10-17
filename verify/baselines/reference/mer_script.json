@@ -1,0 +1,97 @@
+{
+  "crate": "mer_script",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "mer_script::bench_swap_100k",
+      "metric": "Swap protocol alone (snapshot + unload + load + restore), 100k entities with game types",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.15,
+      "hard_limit": 0.3,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/scripting.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_script::bench_host_call",
+      "metric": "WASM host call overhead (simple import)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 3.0000000000000004e-8,
+      "hard_limit": 8e-8,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/scripting.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_script::bench_wasm_query_10k",
+      "metric": "WASM batched query view, 10k rows × 3 components (copy in + changed rows out)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000059999999999999995,
+      "hard_limit": 0.00015,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/scripting.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_script::bench_wasm_vs_native",
+      "metric": "WASM compute vs native Rust (same algorithm, JIT/AOT)",
+      "unit": "",
+      "dimension": "count",
+      "target": 1.6,
+      "hard_limit": 2.5,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/scripting.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_script::bench_instantiate",
+      "metric": "WASM module instantiate (cached compiled module)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.001,
+      "hard_limit": 0.005,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/scripting.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_script::bench_graph_interp",
+      "metric": "Graph interpreter vs compiled Rust",
+      "unit": "",
+      "dimension": "count",
+      "target": 20.0,
+      "hard_limit": 40.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/scripting.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_script::bench_graph_compile",
+      "metric": "Graph compile (500-node graph) to IR",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.02,
+      "hard_limit": 0.05,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/scripting.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

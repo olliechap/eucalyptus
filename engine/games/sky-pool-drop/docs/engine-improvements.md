@@ -8,11 +8,11 @@ Recommended changes to the shared engine for this game. Add a row only when a la
 | New-game flow (`mer_knowledge`, `mer_editor` new-game page) | Optional systems in the new-game questions: wind, crowds and cutscenes | The flow could not make a game that needed the weather, behaviour or narrative modules | Done, fd46ed4 |
 | Wind (`mer_weather`) | A gust boost a game sets on the wind field, felt everywhere at once | The game runs its own gust schedule, so the warning and the push line up for every reader of the field | Done, a386114 |
 | Animation parameters (`mer_gameplay`) | An `external` animation parameter for the `External` movement mode | The anim parameters must cover every movement mode, or the merged animation code does not build | Done, cf07d6a |
-| Moving platforms (`mer_physics`, `mer_gameplay`) | Carry a grounded pawn with the kinematic body it stands on | The hoist cage and the trolley move; the game rides the cage in `External` mode and places Troy itself | Needed |
-| New-game template text (`mer_knowledge`) | Drop the template's "starter code arrives with gameplay framework v1" and "design notes are all Open" lines once a game has code and a decided design | The generated README went stale as soon as the game was written | Needed |
-| Studio guide (`docs/studio.md`) | Describe the new-game Systems step | The guide does not mention the step fd46ed4 added | Needed |
-| UI text (`mer_ui`) | Text shadow, `font-family`, descendant selectors and a ring meter | `07-look.md` asks for white type with a soft shadow and no panels, and a stamina ring; the HUD uses faint panels and the meter bar until then | Needed |
-| Static mesh tangents (`mer_renderer`, `mer_materials`) | Tangents in the static vertex format, so glTF normal maps can draw | The figures and props import with normal maps that the client has to leave off | Needed |
+| Moving platforms (`mer_physics`, `mer_gameplay`) | Carry a grounded pawn with the kinematic body it stands on | The hoist cage and the trolley move; the game rides the cage in `External` mode and places Troy itself | Done, 0f10556 |
+| New-game template text (`mer_knowledge`) | Drop the template's "starter code arrives with gameplay framework v1" and "design notes are all Open" lines once a game has code and a decided design | The generated README went stale as soon as the game was written | Done, 00db7f4 |
+| Studio guide (`docs/studio.md`) | Describe the new-game Systems step | The guide does not mention the step fd46ed4 added | Done, 00db7f4 |
+| UI text (`mer_ui`) | Text shadow, `font-family`, descendant selectors and a ring meter | `07-look.md` asks for white type with a soft shadow and no panels, and a stamina ring; the HUD uses faint panels and the meter bar until then | Done, 5cef0dd |
+| Static mesh tangents (`mer_renderer`, `mer_materials`) | Tangents in the static vertex format, so glTF normal maps can draw | The figures and props import with normal maps that the client has to leave off | Done, 7b52839 |
 | Sky backdrop (`mer_env_render`, `mer_lighting`) | A sky the deferred path draws behind the scene that matches the `SkyLight` | The client drew the sky as an emissive dome far out | Done, 9038877 |
 | Camera collision layers (`mer_gameplay`) | A layer mask for the camera's sweep, so it can pass through see-through geometry | The mast is an open lattice with a solid box collider. At the top of the tier one and tier two ladders the camera popped into Troy's back and stayed pinned to the mast | Done, e1f4ea7 |
 
@@ -38,21 +38,31 @@ The phase-2 merge brought animation parameters that name each movement mode. `ex
 
 Character movement does not move a pawn with the body under it. The game works around it for the hoist; a general carry would let any game ride lifts and trolleys.
 
+Done: physics records how each kinematic body moved in the last step (`SceneQuery::body_move`). A grounded pawn remembers the body under it (`CharacterMovement::ground_body`) and the next tick moves and turns with it, swept so a wall holds the pawn while the body slides on. Walking velocity is relative to the body; a jump or a walk off the edge keeps the body's velocity, and landing on a moving body takes it away. The pawn follows a tick behind the body, because movement runs before the physics step. Saves leave the handle out and `External` mode forgets it. The game still rides the hoist in `External` mode; a cage or trolley with a kinematic `RigidBody` would now carry Troy in walking mode. Tests are in `mer_physics/tests/physics.rs` and `mer_gameplay/tests/movement.rs`.
+
 ### New-game template text
 
 The template README says the game has no gameplay code and that the design is Open. A game that grows past that has to rewrite it by hand.
+
+Done: `mer_knowledge::new_game::refresh_readme` drops the README's "does nothing yet" and "starter code arrives" lines once `src/` holds more than the plugin the flow wrote, and replaces the "all Open" line with the Decided and Open notes once one is Decided. `xtask check-settings` reports a README that still has those lines. No studio page or `games_*` tool calls the refresh yet. The test is in `mer_knowledge/src/new_game/tests.rs`.
 
 ### Studio guide
 
 `docs/studio.md` lists the new-game steps without Systems.
 
+Done: the guide's New game section describes the optional Systems step and the modules each choice adds.
+
 ### UI text
 
 The theme has no text shadow or font family, and selectors match one element only, so each button carries its own class. There is no ring widget for stamina.
 
+Done: `text-shadow: <x> <y> [blur] <colour>` draws a soft shadow under every glyph of a run (`DrawCmd::GlyphShadow`, a tent blur on the CPU canvas and the GPU). `font-family` (names in order, generic names skipped) and `font-weight` pick a loaded font by full name, the name it was added under or its family, nearest weight first, so `font-family: "Barlow Condensed"; font-weight: bold` picks the bold file. Selectors take descendant (`.hud Text`) and child (`.hud > Text`) combinators, and `UiTree::find` accepts them. `RingMeter` is the stamina ring: `value` and `threshold` like `Meter`, filled clockwise from 12 o'clock in `accent-color` (`alert-color` when low) over a `border-color` track, `stroke-width` wide. Tests are in `mer_ui/tests/hud.rs`, `tests/ui.rs` and the GPU match in `tests/gpu.rs`.
+
 ### Static mesh tangents
 
 The static vertex format has no tangent, so normal maps cannot be sampled. The client maps every other glTF material field.
+
+Done: a static vertex is 48 bytes with a tangent (`MeshData::tangents`, the bitangent sign in `w`, glTF's convention). Copy `MeshIr::tangents` into `MeshData::tangents` and set `normal_texture` on `PbrMaterialData`. A mesh without tangents stores zeros and the material shader builds the frame from screen derivatives with the same convention, which skinned meshes also use. The glTF and FBX importers generate MikkTSpace-style tangents when a file has none and split vertices at mirrored UV seams. Tests are in `mer_asset_pipeline/src/mesh.rs`, `mer_renderer/src/mesh.rs` and `mer_materials/tests/gpu.rs`.
 
 ### Sky backdrop
 

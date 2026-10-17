@@ -3,6 +3,10 @@
 //!
 //! Glyphs are hinted alpha bitmaps rasterised at the drawn pixel size. Distance-field glyphs
 //! (`ui.msdf.min_px`), BiDi and complex-script line breaking are not built yet.
+//!
+//! Each font knows its family, full name and weight from its own name and OS/2 tables, so a
+//! style's `font-family` and `font-weight` pick a font with [`TextSystem::find_font`]. The
+//! picked font is tried first for every character; the rest of the chain is the fallback.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -12,7 +16,7 @@ use swash::scale::{Render, ScaleContext, Source};
 use swash::shape::ShapeContext;
 use swash::text::cluster::Whitespace;
 use swash::zeno::Format;
-use swash::{CacheKey, FontRef};
+use swash::{CacheKey, FontRef, StringId};
 
 use crate::style::TextAlign;
 use crate::UiError;
@@ -23,9 +27,35 @@ pub struct FontId(pub u16);
 
 struct Font {
     name: String,
+    /// The typographic family, or the legacy family, from the name table.
+    family: String,
+    /// The full name, such as `Barlow Condensed Bold`.
+    full: String,
+    weight: u16,
     data: Vec<u8>,
     offset: u32,
     key: CacheKey,
+}
+
+/// Family names that stand for "any font": they match the head of the chain.
+const GENERIC_FAMILIES: [&str; 7] = [
+    "sans-serif",
+    "serif",
+    "monospace",
+    "system-ui",
+    "cursive",
+    "fantasy",
+    "ui-sans-serif",
+];
+
+fn name_string(font: &FontRef, ids: &[StringId]) -> String {
+    let strings = font.localized_strings();
+    ids.iter()
+        .find_map(|id| {
+            let s: String = strings.find_by_id(*id, None)?.chars().collect();
+            (!s.trim().is_empty()).then(|| s.trim().to_string())
+        })
+        .unwrap_or_default()
 }
 
 impl Font {
@@ -197,7 +227,7 @@ impl GlyphAtlas {
     }
 }
 
-type LayoutKey = (String, u32, Option<u32>, u8);
+type LayoutKey = (String, u32, Option<u32>, u8, Option<FontId>);
 
 /// Fonts, shaping, the layout cache and the glyph atlas.
 pub struct TextSystem {
@@ -246,11 +276,17 @@ impl TextSystem {
         let font = FontRef::from_index(&data, 0)
             .ok_or_else(|| UiError::Font(format!("{name}: not a font file")))?;
         let (offset, key) = (font.offset, font.key);
+        let family = name_string(&font, &[StringId::TypographicFamily, StringId::Family]);
+        let full = name_string(&font, &[StringId::Full]);
+        let weight = font.attributes().weight().0.clamp(1, 1000);
         if self.fonts.len() >= usize::from(u16::MAX) {
             return Err(UiError::Font("too many fonts".into()));
         }
         self.fonts.push(Font {
             name,
+            family,
+            full,
+            weight,
             data,
             offset,
             key,
@@ -268,6 +304,68 @@ impl TextSystem {
 
     pub fn font_names(&self) -> Vec<&str> {
         self.fonts.iter().map(|f| f.name.as_str()).collect()
+    }
+
+    /// A font's family name from its name table, such as `Ubuntu`.
+    pub fn font_family(&self, font: FontId) -> Option<&str> {
+        self.fonts
+            .get(usize::from(font.0))
+            .map(|f| f.family.as_str())
+    }
+
+    /// A font's weight from its OS/2 table: 400 is regular, 700 bold.
+    pub fn font_weight(&self, font: FontId) -> Option<u16> {
+        self.fonts.get(usize::from(font.0)).map(|f| f.weight)
+    }
+
+    /// The font for a style's `font-family` list and `font-weight`, or `None` for the head of
+    /// the chain. Each name is tried in order against a font's full name and the name it was
+    /// added under (or that file's stem), then its family; generic names such as `sans-serif`
+    /// are skipped. Among a family's fonts the weight nearest `weight` (400 when unset) wins.
+    /// A weight with no family looks among the head font's family.
+    pub fn find_font(&self, families: &[String], weight: Option<u16>) -> Option<FontId> {
+        let nearest = |candidates: Vec<usize>, want: u16| {
+            candidates
+                .into_iter()
+                .min_by_key(|i| (self.fonts[*i].weight.abs_diff(want), *i))
+                .map(|i| FontId(i as u16))
+        };
+        let want = weight.unwrap_or(400);
+        for family in families {
+            if GENERIC_FAMILIES
+                .iter()
+                .any(|g| g.eq_ignore_ascii_case(family))
+            {
+                continue;
+            }
+            let named: Vec<usize> = (0..self.fonts.len())
+                .filter(|i| {
+                    let f = &self.fonts[*i];
+                    let stem = Path::new(&f.name)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default();
+                    f.full.eq_ignore_ascii_case(family)
+                        || f.name.eq_ignore_ascii_case(family)
+                        || stem.eq_ignore_ascii_case(family)
+                })
+                .collect();
+            if !named.is_empty() {
+                return nearest(named, want);
+            }
+            let in_family: Vec<usize> = (0..self.fonts.len())
+                .filter(|i| self.fonts[*i].family.eq_ignore_ascii_case(family))
+                .collect();
+            if !in_family.is_empty() {
+                return nearest(in_family, want);
+            }
+        }
+        let head = self.fonts.first()?;
+        let weight = weight?;
+        let in_family: Vec<usize> = (0..self.fonts.len())
+            .filter(|i| self.fonts[*i].family == head.family)
+            .collect();
+        nearest(in_family, weight)
     }
 
     pub fn has_fonts(&self) -> bool {
@@ -290,7 +388,15 @@ impl TextSystem {
 
     /// Ascent, descent and line gap at a size. Without fonts: 0.8, 0.2 and 0.2 of the size.
     pub fn metrics(&self, size_px: f32) -> (f32, f32, f32) {
-        match self.fonts.first() {
+        self.metrics_in(None, size_px)
+    }
+
+    /// Like [`Self::metrics`], for `font` (the head of the chain when `None`).
+    pub fn metrics_in(&self, font: Option<FontId>, size_px: f32) -> (f32, f32, f32) {
+        let font = font
+            .and_then(|f| self.fonts.get(usize::from(f.0)))
+            .or_else(|| self.fonts.first());
+        match font {
             Some(font) => {
                 let m = font.as_ref().metrics(&[]).scale(size_px);
                 (m.ascent.abs(), m.descent.abs(), m.leading.abs())
@@ -300,7 +406,12 @@ impl TextSystem {
     }
 
     pub fn line_height(&self, size_px: f32) -> f32 {
-        let (a, d, l) = self.metrics(size_px);
+        self.line_height_in(None, size_px)
+    }
+
+    /// Like [`Self::line_height`], for `font`.
+    pub fn line_height_in(&self, font: Option<FontId>, size_px: f32) -> f32 {
+        let (a, d, l) = self.metrics_in(font, size_px);
         (a + d + l).ceil()
     }
 
@@ -313,6 +424,20 @@ impl TextSystem {
         max_width: Option<f32>,
         align: TextAlign,
     ) -> Rc<TextLayout> {
+        self.layout_in(None, text, size_px, max_width, align)
+    }
+
+    /// Like [`Self::layout`], with `font` tried first for every character and its metrics for
+    /// the lines. `None` is the head of the chain.
+    pub fn layout_in(
+        &mut self,
+        font: Option<FontId>,
+        text: &str,
+        size_px: f32,
+        max_width: Option<f32>,
+        align: TextAlign,
+    ) -> Rc<TextLayout> {
+        let font = font.filter(|f| usize::from(f.0) < self.fonts.len());
         let size_px = if size_px.is_finite() {
             size_px.max(1.0)
         } else {
@@ -324,13 +449,14 @@ impl TextSystem {
             size_px.to_bits(),
             max_width.map(f32::to_bits),
             align as u8,
+            font,
         );
         if let Some(hit) = self.layouts.get(&key) {
             return Rc::clone(hit);
         }
         self.shaped += 1;
-        let items = self.shape_items(text, size_px);
-        let layout = Rc::new(self.wrap(items, size_px, max_width, align));
+        let items = self.shape_items(text, size_px, font);
+        let layout = Rc::new(self.wrap(items, size_px, max_width, align, font));
         if self.layouts.len() >= LAYOUT_CACHE {
             self.layouts.clear();
         }
@@ -338,17 +464,20 @@ impl TextSystem {
         layout
     }
 
-    fn font_for(&self, ch: char) -> usize {
+    /// The font that draws `ch`: `primary` when it has the glyph, else the first in the chain
+    /// that does. `None` when no font has it.
+    fn font_for(&self, ch: char, primary: usize) -> Option<usize> {
         if ch.is_control() || ch.is_whitespace() {
-            return 0;
+            return Some(primary);
         }
-        self.fonts
-            .iter()
-            .position(|f| f.as_ref().charmap().map(ch) != 0)
-            .unwrap_or(0)
+        let has = |i: usize| self.fonts[i].as_ref().charmap().map(ch) != 0;
+        if has(primary) {
+            return Some(primary);
+        }
+        (0..self.fonts.len()).find(|i| has(*i))
     }
 
-    fn shape_items(&mut self, text: &str, size_px: f32) -> Vec<Item> {
+    fn shape_items(&mut self, text: &str, size_px: f32, font: Option<FontId>) -> Vec<Item> {
         let mut items = Vec::new();
         if self.fonts.is_empty() {
             for ch in text.chars() {
@@ -362,16 +491,13 @@ impl TextSystem {
             return items;
         }
         // Split into runs that one font covers.
+        let primary = font.map_or(0, |f| usize::from(f.0));
         let mut runs: Vec<(usize, String)> = Vec::new();
         for ch in text.chars() {
-            let font = self.font_for(ch);
-            if !ch.is_whitespace()
-                && !ch.is_control()
-                && font == 0
-                && self.fonts[0].as_ref().charmap().map(ch) == 0
-            {
+            let font = self.font_for(ch, primary).unwrap_or_else(|| {
                 self.missing.insert(ch);
-            }
+                primary
+            });
             match runs.last_mut() {
                 Some((f, run)) if *f == font || ch.is_whitespace() => run.push(ch),
                 _ => runs.push((font, ch.to_string())),
@@ -407,6 +533,7 @@ impl TextSystem {
         size_px: f32,
         max_width: Option<f32>,
         align: TextAlign,
+        font: Option<FontId>,
     ) -> TextLayout {
         let mut lines: Vec<Vec<Item>> = Vec::new();
         let mut current: Vec<Item> = Vec::new();
@@ -441,7 +568,7 @@ impl TextSystem {
         }
         lines.push(current);
 
-        let (ascent, descent, gap) = self.metrics(size_px);
+        let (ascent, descent, gap) = self.metrics_in(font, size_px);
         let line_height = (ascent + descent + gap).ceil();
         let mut out = Vec::with_capacity(lines.len());
         let mut widest = 0.0f32;
@@ -582,5 +709,52 @@ pub(crate) mod tests {
         text.layout("\u{10FFFF}", 20.0, None, TextAlign::Start);
         assert!(!text.take_missing().is_empty());
         assert!(text.add_font("junk", vec![1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn fonts_are_found_by_family_full_name_and_weight() {
+        let mut text = text_system();
+        let data = std::fs::read(font_path()).unwrap();
+        let second = text.add_font("display", data).unwrap();
+        let head = FontId(0);
+        assert_eq!(text.font_family(head), Some("Ubuntu"));
+        assert_eq!(text.font_weight(head), Some(300));
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        assert_eq!(
+            text.find_font(&[], None),
+            None,
+            "no family: the chain's head"
+        );
+        assert_eq!(text.find_font(&names(&["display"]), None), Some(second));
+        assert_eq!(
+            text.find_font(&names(&["Ubuntu-Light"]), None),
+            Some(head),
+            "the file stem it was loaded from"
+        );
+        assert_eq!(text.find_font(&names(&["ubuntu light"]), None), Some(head));
+        assert_eq!(
+            text.find_font(&names(&["Nope", "sans-serif", "Ubuntu"]), Some(700)),
+            Some(head),
+            "unknown and generic names are skipped; equal weights keep chain order"
+        );
+        assert_eq!(text.find_font(&names(&["Nope"]), None), None);
+        assert_eq!(text.find_font(&[], Some(300)), Some(head));
+
+        // The picked font shapes the text and gives the line its metrics.
+        let picked = text.layout_in(Some(second), "Hi", 20.0, None, TextAlign::Start);
+        assert!(picked.lines[0].glyphs.iter().all(|g| g.font == second));
+        let plain = text.layout("Hi", 20.0, None, TextAlign::Start);
+        assert!(plain.lines[0].glyphs.iter().all(|g| g.font == head));
+        assert_eq!(picked.width, plain.width);
+        assert_eq!(
+            text.line_height_in(Some(second), 20.0),
+            text.line_height(20.0)
+        );
+        let unknown = text.layout_in(Some(FontId(9)), "Hi", 20.0, None, TextAlign::Start);
+        assert!(
+            Rc::ptr_eq(&unknown, &plain),
+            "an unknown font is the chain's head"
+        );
     }
 }

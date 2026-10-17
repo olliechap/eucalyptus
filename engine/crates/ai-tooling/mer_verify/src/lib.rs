@@ -1,8 +1,64 @@
-//! Golden bytes, a perf gate, replay comparison, and a traversal cursor.
-//! Image diffing of a rendered tier is the caller's pixels. This crate does not play a game.
+//! Verification: the gates a change must pass, and the machinery behind them.
+//!
+//! - [`gate`]: [`Gate`] definitions, read from `verify/gates/*.ron` (a protected path).
+//! - [`suite`]: [`TestSuite::impacted`] picks the gates a change must pass, and says why.
+//! - [`runner`]: [`GateRunner`] runs them as processes and writes a [`GateReport`].
+//! - [`finding`]: every failure becomes a [`Finding`], deduplicated by signature, with a
+//!   repro command that [`repro::repro`] reruns (`cargo run -p xtask -- repro F-2026-0001`).
+//! - [`image`]: PNG images and [`flip`], a FLIP-like perceptual difference with a heatmap.
+//! - [`golden`]: [`GoldenStore`]: approved goldens under `goldens/` (a protected path) and
+//!   the proposals that change them, approved only by a person through the task board.
+//! - [`determinism`]: runs a simulation with one worker and with several and names the first
+//!   divergent tick, component, entities and writing systems.
+//! - [`perf`]: perf baselines under `verify/baselines/` and [`perf::compare_perf`] (hard limit,
+//!   then a Mann-Whitney U test); [`budgets`] keeps the baselines in line with every landed
+//!   module's "Performance budgets" table (`cargo run -p xtask -- budgets-sync`).
+//! - [`scenario`]: headless scenarios run through a [`scenario::HeadlessSession`], such as an
+//!   engine-mcp session on a tool registry ([`scenario::McpSession`]).
+//! - [`shots`]: a gate's screenshots (`{shots}`) compared with per-test image goldens on this
+//!   machine's platform and GPU class.
+//! - [`VerifyError`]: every failure, as a value.
+//!
+//! The `mer-verify` binary is the command line over all of it (`mer-verify help`).
+//!
+//! The test attribute and fixtures every crate uses are in `mer_verify_harness`. The older
+//! helpers below ([`golden_bytes`], [`PerfGate`], [`sequences_match`], [`Traversal`]) stay for
+//! callers that compare bytes or walk waypoints.
 
 #![forbid(unsafe_code)]
 
+pub mod budgets;
+pub mod determinism;
+mod error;
+pub mod finding;
+pub mod gate;
+pub mod golden;
+pub mod graph;
+pub mod image;
+pub mod perf;
+pub mod report;
+pub mod repro;
+pub mod runner;
+pub mod scenario;
+pub mod settings;
+pub mod shots;
+pub mod suite;
+
+pub use error::VerifyError;
+pub use finding::{Finding, FindingDraft, FindingKind, FindingStore, Severity};
+pub use gate::{Gate, GateId, GateKind, GateRegistry, GateRun, PathSet, Trigger};
+pub use golden::{
+    Artefact, Comparator, Comparison, FsGoldenStore, GoldenEntry, GoldenKey, GoldenStore,
+    Principal, Proposal, TaskBoard,
+};
+pub use graph::CrateGraph;
+pub use image::{flip, FlipResult, Image, Rect};
+pub use report::{BuildRef, GateOutcome, GateReport, GateResult, Verdict};
+pub use runner::GateRunner;
+pub use settings::VerifySettings;
+pub use suite::{ChangedPath, ImpactHints, SelectionReason, TestSuite};
+
+/// Ok when two byte strings are equal.
 pub fn golden_bytes(actual: &[u8], expected: &[u8]) -> Result<(), String> {
     if actual == expected {
         Ok(())
@@ -15,6 +71,7 @@ pub fn golden_bytes(actual: &[u8], expected: &[u8]) -> Result<(), String> {
     }
 }
 
+/// A single-sample time limit.
 #[derive(Clone, Copy, Debug)]
 pub struct PerfGate {
     pub name: &'static str,
@@ -27,10 +84,12 @@ impl PerfGate {
     }
 }
 
+/// True when two recorded sequences are equal.
 pub fn sequences_match<T: PartialEq>(left: &[T], right: &[T]) -> bool {
     left == right
 }
 
+/// A cursor over waypoints, in order.
 #[derive(Clone, Debug)]
 pub struct Traversal {
     points: Vec<[f32; 3]>,

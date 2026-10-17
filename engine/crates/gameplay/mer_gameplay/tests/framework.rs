@@ -35,7 +35,14 @@ fn save_and_load_round_trip() {
     assert!(h.position().distance(saved_at) > 1.0);
     Saves::load_now(&mut h.world, "slot1").unwrap();
     assert_eq!(h.position(), saved_at);
-    assert_eq!(h.movement().unwrap(), &saved_move);
+    // Everything but the ground body, whose handle belongs to the physics world it came from;
+    // the next grounded move finds it again.
+    assert!(saved_move.ground_body.is_some());
+    let expected = CharacterMovement {
+        ground_body: None,
+        ..saved_move
+    };
+    assert_eq!(h.movement().unwrap(), &expected);
     assert_eq!(h.world.get::<RespawnPoint>(h.pawn).unwrap(), &saved_point);
     // It carries on from there.
     h.run(&Script::new().hold(5, fwd()));

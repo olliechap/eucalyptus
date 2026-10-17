@@ -483,3 +483,209 @@ fn unpossessed_pawn_stops() {
         Err(GameplayError::NotAPawn(stranger))
     );
 }
+
+/// A floor at y = 0 and a kinematic platform the test moves by hand, centred at `centre` with
+/// half extents `half`, and a wall block if `wall` is set. The pawn starts on the platform's
+/// top at `pawn` (x and z) and settles there.
+fn platform_course(
+    centre: WorldPos,
+    half: Vec3,
+    pawn: (f64, f64),
+    wall: Option<(WorldPos, WorldPos)>,
+) -> (TraversalHarness, mer_ecs::Entity) {
+    let mut greybox =
+        harness::GreyboxBuilder::new().block(wp(-40.0, -1.0, -40.0), wp(40.0, 0.0, 40.0), 0);
+    if let Some((min, max)) = wall {
+        greybox = greybox.block(min, max, 0);
+    }
+    let top = centre.0.y + f64::from(half.y);
+    let mut h = TraversalHarness::new(
+        0,
+        MovementParams::default(),
+        &greybox,
+        RespawnRules::default(),
+        wp(pawn.0, top + 0.03, pawn.1),
+        FACE_PLUS_X,
+    )
+    .unwrap();
+    let platform = h.world.spawn();
+    for result in [
+        h.world
+            .insert(platform, mer_physics::WorldTransform::at(centre)),
+        h.world.insert(
+            platform,
+            mer_physics::Collider::new(mer_physics::ShapeRef::cuboid(half)),
+        ),
+        h.world
+            .insert(platform, mer_physics::RigidBody::kinematic()),
+    ] {
+        result.unwrap();
+    }
+    until(&mut h, idle(), 60, |h| h.movement().unwrap().grounded);
+    for _ in 0..3 {
+        h.step(idle());
+    }
+    (h, platform)
+}
+
+fn body_of(h: &TraversalHarness, entity: mer_ecs::Entity) -> Option<mer_physics::BodyHandle> {
+    h.world
+        .resource::<mer_physics::PhysicsWorld>()
+        .unwrap()
+        .body_of(entity)
+}
+
+/// Where the platform moves in the next physics step.
+fn place(h: &mut TraversalHarness, platform: mer_ecs::Entity, at: WorldPos, yaw: f32) {
+    h.world
+        .insert(
+            platform,
+            mer_physics::WorldTransform {
+                position: at,
+                rotation: mer_math::Quat::from_axis_angle(Vec3::UP, yaw),
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_grounded_pawn_rides_the_kinematic_body_under_it() {
+    let centre = wp(0.0, 1.0, 0.0);
+    let (mut h, platform) = platform_course(centre, Vec3::new(2.0, 0.25, 2.0), (1.0, 0.0), None);
+    assert_eq!(h.movement().unwrap().ground_body, body_of(&h, platform));
+    let start = h.position();
+
+    // Along +X at 3 m/s for a second, then up 1 m and down again. The pawn rides a tick
+    // behind the platform and is level with it once it stops.
+    let mut at = centre;
+    let mut legs = Vec::new();
+    legs.extend([Vec3::new(0.05, 0.0, 0.0); 60]);
+    legs.extend([Vec3::new(0.0, 0.05, 0.0); 20]);
+    legs.extend([Vec3::new(0.0, -0.08, 0.0); 12]);
+    legs.extend([Vec3::new(0.0, -0.01, 0.0); 4]);
+    for leg in legs {
+        at = at.offset(leg);
+        place(&mut h, platform, at, 0.0);
+        let s = h.step(idle());
+        assert!(s.grounded && s.mode == MovementMode::Walking, "{s:?}");
+    }
+    h.step(idle());
+    let carried = h.position().relative_to(start);
+    let moved = at.relative_to(centre);
+    assert!(
+        (carried - moved).length() < 2e-3,
+        "{carried:?} vs {moved:?}"
+    );
+    assert!(moved.y.abs() < 1e-5 && (moved.x - 3.0).abs() < 1e-5);
+
+    // A quarter turn about +Y over half a second swings the pawn, 1 m out along +X, round to
+    // -Z and turns its facing with it.
+    let before = h.position().relative_to(at);
+    let facing = h.movement().unwrap().facing_yaw;
+    for tick in 1..=30 {
+        let yaw = std::f32::consts::FRAC_PI_2 * tick as f32 / 30.0;
+        place(&mut h, platform, at, yaw);
+        let s = h.step(idle());
+        assert!(s.grounded, "{s:?}");
+    }
+    h.step(idle());
+    let after = h.position().relative_to(at);
+    assert!(
+        (before.x - 1.0).abs() < 2e-3 && before.z.abs() < 2e-3,
+        "{before:?}"
+    );
+    assert!(
+        after.x.abs() < 2e-3 && (after.z + 1.0).abs() < 2e-3,
+        "{after:?}"
+    );
+    assert!((after.y - before.y).abs() < 2e-3);
+    let turned = h.movement().unwrap().facing_yaw - facing;
+    assert!(
+        (turned - std::f32::consts::FRAC_PI_2).abs() < 1e-4,
+        "{turned}"
+    );
+
+    // Off the platform nothing carries it: a still pawn on the floor stays put.
+    let (mut h, platform) = platform_course(centre, Vec3::new(2.0, 0.25, 2.0), (6.0, 0.0), None);
+    let floor = h.position();
+    assert!(
+        floor.0.y.abs() < 0.03,
+        "the pawn starts on the floor beside it"
+    );
+    assert_ne!(h.movement().unwrap().ground_body, body_of(&h, platform));
+    for tick in 1..=30 {
+        place(
+            &mut h,
+            platform,
+            centre.offset(Vec3::new(0.0, 0.0, 0.05 * tick as f32)),
+            0.0,
+        );
+        h.step(idle());
+    }
+    assert!(h.position().relative_to(floor).length() < 1e-4);
+}
+
+#[test]
+fn a_wall_stops_a_riding_pawn_and_the_platform_slides_on_under_it() {
+    let centre = wp(0.0, 1.0, 0.0);
+    // A wall across the platform's path from x = 3. The platform is kinematic and passes it.
+    let wall = (wp(3.0, 0.0, -5.0), wp(3.5, 4.0, 5.0));
+    let (mut h, platform) =
+        platform_course(centre, Vec3::new(4.0, 0.25, 2.0), (0.0, 0.0), Some(wall));
+    let radius = f64::from(MovementParams::default().radius);
+    for tick in 1..=60 {
+        place(
+            &mut h,
+            platform,
+            centre.offset(Vec3::new(0.05 * tick as f32, 0.0, 0.0)),
+            0.0,
+        );
+        let s = h.step(idle());
+        assert!(s.grounded, "{s:?}");
+        assert!(s.position.0.x <= 3.0 - radius, "{s:?}");
+    }
+    // Held against the wall, a skin away, while the platform moved 3 m.
+    assert!(x(&h) > 3.0 - radius - 0.05, "{:?}", h.position());
+}
+
+#[test]
+fn a_jump_from_a_moving_platform_keeps_its_velocity_and_lands_back_on_it() {
+    let centre = wp(-10.0, 1.0, 0.0);
+    let (mut h, platform) = platform_course(centre, Vec3::new(20.0, 0.25, 2.0), (-20.0, 0.0), None);
+    let body = body_of(&h, platform);
+    assert_eq!(h.movement().unwrap().ground_body, body);
+    // The platform runs along +X at 3 m/s throughout.
+    let mut at = centre;
+    let mut step = |h: &mut TraversalHarness, intent: MoveIntent| {
+        at = at.offset(Vec3::new(0.05, 0.0, 0.0));
+        place(h, platform, at, 0.0);
+        h.step(intent)
+    };
+    for _ in 0..30 {
+        step(&mut h, fwd());
+    }
+    let walking = h.movement().unwrap().velocity;
+    assert!(
+        (walking.x - 4.0).abs() < 1e-3,
+        "relative to the platform: {walking:?}"
+    );
+    let jumped = step(&mut h, fwd().with_jump());
+    assert_eq!(jumped.mode, MovementMode::Falling);
+    assert!((jumped.velocity.x - 7.0).abs() < 1e-3, "{jumped:?}");
+    let mut landed = None;
+    for _ in 0..120 {
+        let s = step(&mut h, fwd());
+        if s.grounded {
+            landed = Some(s);
+            break;
+        }
+        assert!((s.velocity.x - 7.0).abs() < 1e-3, "{s:?}");
+    }
+    let landed = landed.expect("the pawn lands");
+    assert!((landed.velocity.x - 4.0).abs() < 1e-3, "{landed:?}");
+    assert!(
+        landed.position.0.y > 1.2,
+        "on the platform, not the floor: {landed:?}"
+    );
+    assert_eq!(h.movement().unwrap().ground_body, body);
+}

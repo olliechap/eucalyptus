@@ -1,0 +1,84 @@
+{
+  "crate": "mer_asset_pipeline",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "mer_asset_pipeline::bench_ddc_local",
+      "metric": "DDC local lookup (manifest)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0002,
+      "hard_limit": 0.001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/assets/asset-pipeline.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_asset_pipeline::bench_ddc_remote_batch",
+      "metric": "DDC remote lookup, batched 1k keys, same region",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.02,
+      "hard_limit": 0.06,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/assets/asset-pipeline.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_asset_pipeline::bench_cache_key",
+      "metric": "Cache key computation per step",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000019999999999999998,
+      "hard_limit": 0.00009999999999999999,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/assets/asset-pipeline.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_asset_pipeline::bench_graph_1m",
+      "metric": "Graph build for 1M assets (closure + keys, warm DB)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 30.0,
+      "hard_limit": 90.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/assets/asset-pipeline.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_asset_pipeline::bench_import_gltf",
+      "metric": "glTF import, 100k triangles, 10 materials",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.3,
+      "hard_limit": 1.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/assets/asset-pipeline.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_asset_pipeline::bench_bc7_4k",
+      "metric": "BC7 compression, 4K texture with mips (CPU, 16 cores)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.5,
+      "hard_limit": 4.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/assets/asset-pipeline.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}
