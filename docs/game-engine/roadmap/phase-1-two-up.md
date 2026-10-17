@@ -82,7 +82,7 @@
 
 A game plugin can call the rows above from `engine/`. The studio module map shows that status. These rows are not in the tree, because they need the game:
 
-- **Packaging.** Three-OS signed archives are not built. `mer_package` is not started.
+- **Packaging.** `mer_package` builds signed desktop archives for all three OSes (see [packaging and deployment](../modules/build-ops/packaging-deployment.md)). Two-Up has no game to package yet.
 - **Telemetry crash-rate.** `mer_telemetry` writes a local report with symbol names. It does not compute a crash rate and it does not upload.
 - **Player-ship.** There is no release channel.
 
