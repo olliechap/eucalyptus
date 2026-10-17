@@ -98,7 +98,7 @@ honest people from approving what is not theirs, and the history shows who did w
 | Changes `Ctrl 4` | Review what changed, stage, lock, commit, sync and push, and read the history. |
 | Agents `Ctrl 5` | Set up and launch a harness, see every agent working and every tool call, and try any tool yourself. |
 | Engine `Ctrl 6` | See what each engine module has built, how mature it is, what is next, and file a task for it. |
-| World `Ctrl 7` | Look at a mesh at its real size from any angle, or side-on for a 2D game. Drag to orbit, scroll to zoom, double-click to reset. The page is docked: drag a panel's tab to move it, split beside another, or close it. **Panels** reopens a closed panel and resets the layout. |
+| World `Ctrl 7` | Build levels. Pick a level in the viewport's list or start one with **New level**; the GPU viewport draws it lit, unlit, in wireframe or with colliders. Right drag and WASD fly, Alt drag orbits, F frames the selection. The header picks Select, Move, Rotate, Scale and Place: drag a gizmo handle (type a number while dragging), click or paint shapes and meshes onto surfaces, or drag a mesh or prefab in from Content. The outliner searches with `name:`, `type:` and `tag:`, and hides, locks and isolates. The inspector edits the selected actors together, and makes, edits in place, applies and breaks prefabs. The lighting button previews a time of day or night. **Preview** shows any mesh at its real size. The page is docked: drag a panel's tab to move it, split beside another, or close it. **Panels** reopens a closed panel and resets the layout. |
 | Story `Ctrl 8` | Chapters, missions, dialogue and the cast. Arrives in phase 5. |
 | Content `Ctrl 9` | Browse every asset by kind and folder, with thumbnails and facts. |
 | Reports | See problems, soak and matrix trends, replays, captures and crash reports. |
@@ -131,12 +131,15 @@ new game. Values the engine does not read yet wait in `game.ron`. The questions 
 | `Ctrl ,` | Settings |
 | `Enter`, `Shift Enter` | Add the task; new line in the composer |
 | `Tab`, `Space` | Move between controls; press the focused one |
-| `Esc` | Close the detail panel or the search |
+| `Esc` | Close the detail panel or the search; in World, clear the selection, then close an open prefab |
+| `Q` `W` `E` `R` `P` | World: Select, Move, Rotate, Scale and Place |
+| `Ctrl S`, `Ctrl D`, `Delete` | World: save the level, duplicate, delete |
+| Arrow keys, `Page Up`, `Page Down` | World: nudge the selection one grid step |
 | `F5` | Look for changes on disk now |
 
 ## Undo and the edit history
 
-Settings changes, inspector edits and cvar switches are edits: `Ctrl Z` takes back your last one,
+Settings changes, inspector edits, cvar switches and level edits are edits: `Ctrl Z` takes back your last one,
 and `Ctrl Shift Z` or `Ctrl Y` does it again. Undo only takes back your own edits, never a
 collaborator's or an agent's. Edits made close together on one slider are one step. **Edit
 history** on the World page lists every edit with who made it and when; an agent's edits wait
@@ -198,8 +201,7 @@ The studio looks for changes every second, so a task an agent moves shows up on 
 ## Not built yet
 
 Greyed-out controls are features the layout is ready for. Hover one to see what it waits on and
-the phase it arrives in: Play and its server modes, network conditions, levels and the transform
-tools, Measure, the world and city maps, audio playback, Import and Generate, Commit, the merge
+the phase it arrives in: Play and its server modes, network conditions, Measure, the world and city maps, audio playback, Import and Generate, Commit, the merge
 queue, landing an approved task, stopping or pausing agents and their cost, packaging and
 certification, roll back and drain region, the Story and Live pages, switching projects, the
 high-contrast theme, and every setting the engine does not read yet. Run and Launch are greyed out
