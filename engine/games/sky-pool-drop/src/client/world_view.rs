@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use mer_env_render::{AnalyticSky, EnvironmentHandle, FogSettings, HeightFog};
+use mer_env_render::{AnalyticSky, EnvironmentHandle, FogSettings, HeightFog, SkyBrightness};
 use mer_gameplay::camera::quat_mul;
 use mer_lighting::{LightDesc, LightingHandle};
 use mer_materials::material::EMISSIVE_FACTOR;
@@ -171,10 +171,14 @@ impl RoundLight {
         exposure_from_ev100(self.ev100, 0.0)
     }
 
-    /// The sky `mer_env_render` draws, and hands lighting as ambient.
+    /// The sky `mer_env_render` draws, and hands lighting as ambient. The sky scales with the
+    /// sun, so `sky_nits` is reached at the round's `sun_lux` (every round's sun is high enough
+    /// that the sky is not dimmed for sunset).
     pub fn sky(&self) -> AnalyticSky {
         AnalyticSky {
-            luminance_nits: self.sky_nits,
+            brightness: SkyBrightness::Sun {
+                nits_per_lux: self.sky_nits / self.sun_lux.max(1e-3),
+            },
             ..AnalyticSky::default()
         }
     }
@@ -1365,7 +1369,11 @@ mod tests {
                 max_ev100 - min_ev100 <= 3.0 + 1e-4,
                 "{round:?} drifts too far"
             );
-            assert!(light.sky().luminance_nits > 0.0);
+            let SkyBrightness::Sun { nits_per_lux } = light.sky().brightness else {
+                panic!("{round:?}'s sky does not follow the sun");
+            };
+            let nits = nits_per_lux * light.sun_lux;
+            assert!(nits > 0.0 && (nits - light.sky_nits).abs() <= 1e-3 * light.sky_nits);
         }
         let night = round_light(Some(Round::NightRun));
         let ExposureMode::Auto { min_ev100, .. } = night.exposure_settings().mode else {
