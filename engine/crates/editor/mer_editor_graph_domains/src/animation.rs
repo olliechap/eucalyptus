@@ -444,10 +444,17 @@ fn comment_keys(graph: &AnimGraph) -> comments::Keys {
 }
 
 /// A parameter as the details panel edits it: its kind and starting value are one `default`.
+/// An eased float keeps its easing time, which the file sets.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct ParamEntry {
     name: String,
     default: ParamKind,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    ease_s: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 // ---------- The adapter ----------
@@ -591,10 +598,7 @@ impl AnimationAdapter {
             parameters: sections
                 .parameters
                 .iter()
-                .map(|p| ParamDecl {
-                    name: p.name.clone(),
-                    kind: p.default,
-                })
+                .map(|p| ParamDecl::new(p.name.clone(), p.default).eased(p.ease_s))
                 .collect(),
             nodes: Vec::new(),
             machines: Vec::new(),
@@ -778,6 +782,7 @@ impl AnimationAdapter {
                 .map(|p| ParamEntry {
                     name: p.name.clone(),
                     default: p.kind,
+                    ease_s: p.ease_s,
                 })
                 .collect(),
             comments: Vec::new(),
@@ -1203,10 +1208,7 @@ pub fn starter_graph() -> AnimGraph {
     AnimGraph {
         version: GRAPH_VERSION,
         name: "locomotion".into(),
-        parameters: vec![ParamDecl {
-            name: "speed".into(),
-            kind: ParamKind::Float(0.0),
-        }],
+        parameters: vec![ParamDecl::new("speed", ParamKind::Float(0.0))],
         nodes: vec![
             clip("idle", "idle"),
             clip("walk", "walk"),

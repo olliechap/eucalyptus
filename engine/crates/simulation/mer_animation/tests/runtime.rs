@@ -424,6 +424,111 @@ fn graphs_round_trip_and_bad_graphs_are_refused() {
     assert!(inst.set_bool("go", true).is_ok());
 }
 
+const EASED: &str = r#"(
+    version: 1,
+    name: "eased",
+    parameters: [
+        (name: "speed", kind: Float(0.0), ease_s: 0.1),
+        (name: "grab", kind: Bool(false)),
+    ],
+    nodes: [
+        (name: "idle", node: Clip((clip: "idle"))),
+        (name: "run", node: Clip((clip: "run"))),
+        (name: "moves", node: BlendSpace1D(param: "speed", points: [(0.0, "idle"), (2.0, "run")])),
+        (name: "hold", node: Clip((clip: "idle"))),
+        (name: "m", node: Machine("m")),
+    ],
+    machines: [(
+        name: "m",
+        default: "moves",
+        states: [(name: "moves", node: "moves"), (name: "hold", node: "hold")],
+        transitions: [
+            (from: "moves", to: "hold", duration: 0.25, when: [IsTrue("grab")]),
+            (from: "hold", to: "moves", duration: 0.25, when: [IsFalse("grab"), Less("speed", 0.5)]),
+        ],
+    )],
+    root: "m",
+)"#;
+
+#[test]
+fn an_eased_parameter_slows_a_stride_that_fades_out_instead_of_snapping_it() {
+    let skel = skeleton(&biped());
+    let clips = library(
+        &skel,
+        vec![
+            biped_pose("idle", 1.0, 0.0, 0.0),
+            biped_pose("run", 1.0, 0.6, 0.0),
+        ],
+    );
+    // The same graph with the parameter read as set.
+    let plain = EASED.replace(", ease_s: 0.1", "");
+    let grab_drop = |text: &str| {
+        let mut inst = AnimGraphInstance::new(bind(text, &skel, &clips));
+        let mut pose = Pose::default();
+        let mut notes = Vec::new();
+        inst.set_float("speed", 2.0).unwrap();
+        for _ in 0..90 {
+            inst.evaluate(DT, &mut pose, &mut notes).unwrap();
+        }
+        let running = x_angle(pose.rotation[2]);
+        // A grab zeroes the speed and leaves the run in one tick.
+        inst.set_float("speed", 0.0).unwrap();
+        inst.set_bool("grab", true).unwrap();
+        inst.evaluate(DT, &mut pose, &mut notes).unwrap();
+        assert_eq!(inst.state_name("m"), Some("hold"));
+        (running, running - x_angle(pose.rotation[2]), inst)
+    };
+    let (running, eased_drop, inst) = grab_drop(EASED);
+    assert!((running - 0.6).abs() < 1e-3, "{running}");
+    // The fading run slows over the ease; read as set it is an idle at once.
+    let k = 1.0 - (-DT / 0.1f32).exp();
+    let left = 2.0 * (1.0 - k);
+    assert!((inst.read_float("speed").unwrap() - left).abs() < 1e-5);
+    assert_eq!(inst.param("speed"), Some(ParamValue::Float(0.0)));
+    let want = 0.6 - 0.6 * (left / 2.0) * (1.0 - DT / 0.25);
+    assert!((eased_drop - want).abs() < 3e-3, "{eased_drop} vs {want}");
+    let (_, plain_drop, plain_inst) = grab_drop(&plain);
+    assert!(plain_drop > 0.55, "{plain_drop}");
+    assert_eq!(plain_inst.read_float("speed"), Some(0.0));
+
+    // Conditions read the eased value too: the way back waits for it to fall under 0.5.
+    let mut inst = inst;
+    let mut pose = Pose::default();
+    inst.set_bool("grab", false).unwrap();
+    let mut ticks = 0;
+    while inst.state_name("m") == Some("hold") {
+        inst.evaluate(DT, &mut pose, &mut Vec::new()).unwrap();
+        ticks += 1;
+        assert!(ticks < 60);
+    }
+    // 2 e^(-t / 0.1) < 0.5 from t = 0.139 s: the ninth tick, one already spent.
+    assert_eq!(ticks, 8);
+
+    // With dt 0 nothing moves, and a parameter that is not a float cannot ease.
+    let mut fresh = AnimGraphInstance::new(bind(EASED, &skel, &clips));
+    fresh.set_float("speed", 2.0).unwrap();
+    fresh.evaluate(0.0, &mut pose, &mut Vec::new()).unwrap();
+    assert_eq!(fresh.read_float("speed"), Some(0.0));
+    assert_eq!(fresh.read_float("grab"), None);
+    let lookup = |name: &str| clips.get(name).cloned();
+    let refused = |text: String| {
+        AnimGraph::from_ron(&text)
+            .unwrap()
+            .bind(Arc::clone(&skel), lookup)
+            .is_err()
+    };
+    assert!(refused(
+        EASED.replace("Bool(false))", "Bool(false), ease_s: 0.2)")
+    ));
+    assert!(refused(EASED.replace("ease_s: 0.1", "ease_s: -0.1")));
+    // Only an eased parameter writes its time.
+    let graph = AnimGraph::from_ron(EASED).unwrap();
+    assert_eq!(graph.parameters[0].ease_s, 0.1);
+    let text = graph.to_ron().unwrap();
+    assert_eq!(text.matches("ease_s").count(), 1);
+    assert_eq!(AnimGraph::from_ron(&text).unwrap(), graph);
+}
+
 // ---------------------------------------------------------------- notifies
 
 const STEPS: &str = r#"(

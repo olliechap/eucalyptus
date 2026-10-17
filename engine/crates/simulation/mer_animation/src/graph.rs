@@ -39,6 +39,34 @@ pub struct AnimGraph {
 pub struct ParamDecl {
     pub name: String,
     pub kind: ParamKind,
+    /// Eases a float parameter: the graph reads a value that follows the one set, closing
+    /// most of the gap (1 - 1/e) in this many seconds, so a speed that drops to 0 in one tick
+    /// slows a blend space's stride instead of snapping it. Everything in the graph reads the
+    /// eased value: blend spaces, weights, speed sync and conditions. 0, the default, reads
+    /// the value as set.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ease_s: f32,
+}
+
+impl ParamDecl {
+    /// A parameter read as set.
+    pub fn new(name: impl Into<String>, kind: ParamKind) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+            ease_s: 0.0,
+        }
+    }
+
+    /// The parameter eased over `ease_s` seconds (see [`ParamDecl::ease_s`]).
+    pub fn eased(mut self, ease_s: f32) -> Self {
+        self.ease_s = ease_s;
+        self
+    }
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -418,6 +446,8 @@ pub struct BoundGraph {
     pub hash: u64,
     pub(crate) clips: Vec<Arc<AnimClip>>,
     pub(crate) params: Vec<(String, ParamKind)>,
+    /// Each parameter's [`ParamDecl::ease_s`]; 0 for one read as set.
+    pub(crate) ease: Vec<f32>,
     pub(crate) node_names: Vec<String>,
     pub(crate) nodes: Vec<BNode>,
     pub(crate) machines: Vec<BMachine>,
@@ -474,6 +504,7 @@ struct Binder<'a> {
     skeleton: Arc<Skeleton>,
     clips_lookup: &'a dyn Fn(&str) -> Option<Arc<AnimClip>>,
     params: Vec<(String, ParamKind)>,
+    ease: Vec<f32>,
     node_index: BTreeMap<&'a str, u16>,
     machine_index: BTreeMap<&'a str, u16>,
     clips: Vec<Arc<AnimClip>>,
@@ -497,6 +528,7 @@ impl<'a> Binder<'a> {
             });
         }
         let mut params = Vec::new();
+        let mut ease = Vec::new();
         for p in &graph.parameters {
             if params
                 .iter()
@@ -509,7 +541,17 @@ impl<'a> Binder<'a> {
                     return err(format!("parameter {} starts at {v}", p.name));
                 }
             }
+            if !(p.ease_s.is_finite() && p.ease_s >= 0.0) {
+                return err(format!("parameter {} eases over {} s", p.name, p.ease_s));
+            }
+            if p.ease_s > 0.0 && !matches!(p.kind, ParamKind::Float(_)) {
+                return err(format!(
+                    "parameter {} eases, but only a float parameter can",
+                    p.name
+                ));
+            }
             params.push((p.name.clone(), p.kind));
+            ease.push(p.ease_s);
         }
         if params.len() > u16::MAX as usize {
             return err("too many parameters".into());
@@ -534,6 +576,7 @@ impl<'a> Binder<'a> {
             skeleton,
             clips_lookup,
             params,
+            ease,
             node_index,
             machine_index,
             clips: Vec::new(),
@@ -853,6 +896,7 @@ impl<'a> Binder<'a> {
             skeleton: self.skeleton,
             clips: self.clips,
             params: self.params,
+            ease: self.ease,
             node_names: self.graph.nodes.iter().map(|n| n.name.clone()).collect(),
             nodes,
             machines,

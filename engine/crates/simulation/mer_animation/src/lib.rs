@@ -15,6 +15,8 @@
 //!   [`RootMotionDelta`], which gameplay applies inside its movement step.
 //! - [`TwoBoneIk`] and [`FootIk`] plant feet on ground hits gathered from physics before the
 //!   solve, lowering the pelvis when one foot is lower.
+//! - A float parameter can ease ([`ParamDecl::ease_s`]): the graph reads a value that follows
+//!   the one set, so a speed zeroed in one tick slows the stride instead of snapping it.
 //! - [`Pose::write_palette`] fills the [`SkinningPalette`]: `[Mat3x4]`, world times inverse
 //!   bind, camera-relative, current and previous. It is the only skinning output.
 //! - [`AnimationPlugin`] runs `anim.evaluate` after physics on the fixed tick and
