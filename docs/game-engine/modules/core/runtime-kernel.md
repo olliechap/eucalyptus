@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -23,6 +23,8 @@
 ## Implementation status
 
 **Done.** A priority job pool: four FIFO lanes, most urgent first. `JobHandle::wait` runs queued jobs while it waits, so nested waits cannot starve the pool, and a job that panics reaches its waiter while the worker survives. A fixed `TickClock` (default 120 Hz) that produces at most eight ticks per frame and counts the ticks it drops. `App` plugins with missing-dependency and duplicate checks. A `FrameLoop` that runs phase callbacks in phase order each frame, with `Tick` callbacks once per fixed tick. `FramePacer` (caller-supplied time) and ordered `for_each_chunk`.
+
+**Done (Play protocol).** `mer_kernel::pie` is the protocol between the studio's Play and a game ([editor-shell](../editor/editor-shell.md) EDSHELL-D12). `PieArgs` takes the `--pie` flags out of a game's command line. `Hello`, `status_line` and `bye_line` write the lines a game prints on stdout. `PieLink` reads the studio's commands from stdin on a thread, and the end of stdin means stop. `TickGate` lets a fixed-tick loop pause, resume and run single steps. It writes its JSON by hand, so the kernel gains no dependency.
 
 **Still to do.** Work-stealing deques, a borrow-safe `scope`, `spawn_after`, async jobs, pipelined frames, the network and render phases, `TickTime`, `nudge_time_scale`, the `ProfilerHooks` trait (no kernel hook exists yet; `mer_diagnostics::ProfilerHooks` is a separate struct that wraps closures in Tracy spans and does not depend on this crate), `#[plugin]`, `job!`, and the rest of this spec.
 

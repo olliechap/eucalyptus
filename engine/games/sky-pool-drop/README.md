@@ -54,6 +54,7 @@ The build puts the game at `engine/target/release/sky-pool-drop` (`sky-pool-drop
 | `--silent` | No sound |
 | `--headless --bot` | No window: the traversal bot plays every round and prints each score. `--round N`, `--checkpoint`, `--seed N` and `--workers N` narrow it |
 | `--shots DIR` | Open the window, let the bot play (every round, or `--round N`) and save screenshots of each round's key moments to `DIR` |
+| `--pie` | Run for the studio's Play, which passes it with `--pie-mode standalone` (the window, as with no flags) or `--pie-mode simulate` (no window: the bot plays every round, or `--round N`, and the studio pauses, steps and stops it). The game reports its state on stdout and reads the studio's commands on stdin. Simulate keeps progress in memory |
 
 Pass flags after `--`, for example `cargo run --release -p sky_pool_drop -- --round 3`.
 

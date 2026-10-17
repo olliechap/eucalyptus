@@ -1,14 +1,18 @@
 //! The HUD and the menus, drawn with `mer_ui`. Everything goes through [`hud_frame`]: it reads
 //! the session and the menu state, updates the widgets, and returns what the player chose.
+//!
+//! The HUD screen's root carries the `hud` class, so `content/ui/theme.uss` styles everything
+//! under it as `07-look.md` asks: white type with a soft shadow, no panels, and the grip as a
+//! ring. The menus keep their panels.
 
 use std::path::Path;
 
 use mer_math::Vec3;
 use mer_reflect::LocKey;
 use mer_ui::{
-    Button, Compass, LocArg, Meter, Panel, Prompt, PropValue, ReactiveCx, ScreenId, ScreenLayer,
-    StringTable, Subtitle, Text, TextSource, Toast, UiAction, UiError, UiFrameInput, UiNodeId,
-    UiRootDesc, UiTree,
+    Button, Compass, LocArg, Panel, Prompt, PropValue, ReactiveCx, RingMeter, ScreenId,
+    ScreenLayer, StringTable, Subtitle, Text, TextSource, Toast, UiAction, UiError, UiFrameInput,
+    UiNodeId, UiRootDesc, UiTree,
 };
 
 use crate::progress::Progress;
@@ -116,8 +120,11 @@ impl Hud {
             height,
             scale,
         });
-        ui.text_system()
-            .load_font(&content.join("fonts/BarlowCondensed-Bold.ttf"))?;
+        // The theme picks between the two by weight; bold heads the chain.
+        for face in ["Bold", "Regular"] {
+            ui.text_system()
+                .load_font(&content.join(format!("fonts/BarlowCondensed-{face}.ttf")))?;
+        }
         let strings = std::fs::read_to_string(content.join("ui/strings.en.ron"))
             .map_err(|e| UiError::Strings(e.to_string()))?;
         ui.strings_mut().add(StringTable::from_ron("en", &strings)?);
@@ -126,6 +133,7 @@ impl Hud {
         ui.add_style_sheet(&theme)?;
         let cx = ReactiveCx::new();
         let (_, root) = ui.push_screen(ScreenLayer::Hud);
+        ui.add_class(root, HUD_CLASS);
         let panel = |ui: &mut UiTree, class: &str| -> Result<UiNodeId, UiError> {
             let node = ui.insert(root, Panel)?;
             ui.add_class(node, class);
@@ -157,9 +165,9 @@ impl Hud {
             ),
         )?;
         let meter_row = panel(&mut ui, "meter-row")?;
+        let meter = ui.insert(meter_row, RingMeter::new(1.0, 0.25))?;
         let grip = ui.insert(meter_row, Text::new(key("hud.stamina")))?;
         ui.add_class(grip, "small");
-        let meter = ui.insert(meter_row, Meter::new(1.0, 0.25))?;
         let subtitle_row = panel(&mut ui, "subtitle-row")?;
         let subtitle = ui.insert(
             subtitle_row,
@@ -352,6 +360,9 @@ impl Hud {
         Ok(())
     }
 }
+
+/// The class on the HUD screen's root that the theme styles the HUD under.
+const HUD_CLASS: &str = "hud";
 
 /// Seconds after a splash before the score card shows.
 const CARD_DELAY_S: f32 = 0.8;
@@ -581,4 +592,54 @@ pub fn hud_frame(
         commands.extend(command);
     }
     commands
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hud() -> Hud {
+        let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("content");
+        let mut hud = Hud::new(&content, 1280.0, 720.0, 1.0).unwrap();
+        hud.ui.update(&mut hud.cx, &UiFrameInput::default());
+        hud
+    }
+
+    #[test]
+    fn the_hud_is_shadowed_type_with_no_panels_and_a_grip_ring() {
+        let mut hud = hud();
+        let text = hud.ui.text();
+        let family = ["Barlow Condensed".to_string()];
+        let (regular, bold) = (
+            text.find_font(&family, Some(400)),
+            text.find_font(&family, Some(700)),
+        );
+        assert!(regular.is_some() && bold.is_some() && regular != bold);
+        for node in [hud.top_left, hud.top_right, hud.compass_row, hud.meter_row] {
+            let style = hud.ui.style(node).unwrap();
+            assert_eq!(style.background.a, 0.0, "a panel behind the HUD");
+        }
+        for node in [hud.round_text, hud.height_text, hud.wind_text, hud.toast] {
+            let style = hud.ui.style(node).unwrap();
+            assert!(style.text_shadow.is_some(), "HUD type without a shadow");
+            assert_eq!(style.font_weight, Some(400));
+            assert_eq!(style.font_family, family);
+        }
+        for node in [hud.toast, hud.compass] {
+            assert_eq!(hud.ui.style(node).unwrap().background.a, 0.0);
+        }
+        assert_eq!(
+            hud.ui.widget(hud.meter).map(|w| w.type_name()),
+            Some("RingMeter")
+        );
+        // The menus keep their panels and bold type.
+        hud.open_menu(&Screen::Title, &Progress::default(), None)
+            .unwrap();
+        hud.ui.update(&mut hud.cx, &UiFrameInput::default());
+        let menu = hud.ui.find(".menu")[0];
+        assert!(hud.ui.style(menu).unwrap().background.a > 0.5);
+        let play = hud.ui.find("#play")[0];
+        assert_eq!(hud.ui.style(play).unwrap().font_weight, Some(700));
+        assert!(hud.ui.style(play).unwrap().text_shadow.is_none());
+    }
 }

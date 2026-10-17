@@ -164,19 +164,23 @@
             spec: "Data formats and schemas",
         ),
         (
+            // Play v1 runs the game as its own program (EDSHELL-D12): standalone in the game's
+            // window, or simulate with no window. Both server modes need transport and
+            // replication, which phase 3 M1 brings, so listen server moved from 2 to 3.
             key: "editor.pie.default_mode",
             name: "Play mode",
             help: "What Play starts by default: one standalone client, a listen server with clients, a dedicated server with clients, or simulation with no player.",
             section: "Play in editor",
             kind: Choice([
                 (value: "standalone", name: "Standalone"),
-                (value: "listen_server", name: "Listen server and clients", phase: 2),
+                (value: "listen_server", name: "Listen server and clients", phase: 3),
                 (value: "dedicated_server", name: "Dedicated server and clients", phase: 3),
-                (value: "simulate_only", name: "Simulate only", phase: 2),
+                (value: "simulate_only", name: "Simulate only", phase: 2, live: true),
             ]),
             default: "standalone",
             scope: Studio,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -209,7 +213,9 @@
             spec: "PIE orchestration",
         ),
         (
-            // The spec gives no default. The active viewport is the chosen default.
+            // The spec gives no default. The active viewport is the chosen default. Play v1
+            // always opens the game's own window (EDSHELL-D12), so this waits on a game drawn
+            // into the studio's viewport.
             key: "editor.pie.windowed",
             name: "Play in new windows",
             help: "Opens each Play client in its own window. Off, Play uses the active viewport.",
@@ -224,7 +230,7 @@
             // The spec gives no default. Player start is the chosen default.
             key: "editor.pie.start_at",
             name: "Play from",
-            help: "Where the player starts when Play begins.",
+            help: "Where the player starts when Play begins. A game that cannot start from the editor camera starts at its own start and says so.",
             section: "Play in editor",
             kind: Choice([
                 (value: "player_start", name: "Player start"),
@@ -233,7 +239,27 @@
             default: "player_start",
             scope: Studio,
             phase: 2,
+            live: true,
             spec: "Public API sketch",
+        ),
+        (
+            // Not in the spec's list: Play v1 builds the game with cargo (EDSHELL-D12). The
+            // studio's own profile is the default, so the game reuses the engine crates the
+            // studio was built with and the first Play builds only the game.
+            key: "editor.pie.build_profile",
+            name: "Play build",
+            help: "How Play builds the game: like the studio itself, always as a debug build, or always optimised. An optimised build takes longer the first time and runs faster.",
+            section: "Play in editor",
+            kind: Choice([
+                (value: "studio", name: "Like the studio"),
+                (value: "dev", name: "Debug"),
+                (value: "release", name: "Optimised"),
+            ]),
+            default: "studio",
+            scope: Studio,
+            phase: 2,
+            live: true,
+            spec: "PIE orchestration",
         ),
         (
             key: "editor.agent.require_review",

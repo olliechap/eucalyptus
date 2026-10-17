@@ -95,6 +95,12 @@ impl Default for SkyBrightness {
 pub struct AnalyticSky {
     /// How bright the sky is, and its tint.
     pub brightness: SkyBrightness,
+    /// How bright the sky that lights the scene is, when it should differ from the drawn one:
+    /// lighting's ambient (and [`sky_ambient`]) uses this brightness instead, with the same
+    /// shape. `None`, the default, lights the scene with the drawn sky. An art control: a sky
+    /// that must read as a saturated blue through the tonemapper would tint every shadow if it
+    /// lit them too. In [`SkyBrightness::Lighting`] lighting owns the ambient and this is unused.
+    pub ambient: Option<SkyBrightness>,
     /// Share of the daytime brightness left at night, in [`SkyBrightness::Sun`].
     pub night_floor: f32,
     /// Strength of the glow around the sun.
@@ -108,6 +114,7 @@ impl Default for AnalyticSky {
     fn default() -> Self {
         Self {
             brightness: SkyBrightness::default(),
+            ambient: None,
             night_floor: 0.002,
             glow: 2.0,
             ground_albedo: 0.25,
@@ -225,13 +232,16 @@ pub fn sky_radiance_scaled(sky: &AnalyticSky, sun: &Sun, scale: &SkyScale, dir: 
 }
 
 /// Cosine-weighted average sky radiance over the upper and lower hemispheres, without the sun
-/// disc: what lighting's two-colour `SkyLight` wants.
+/// disc: what lighting's two-colour `SkyLight` wants. It is the sky at
+/// [`AnalyticSky::ambient`]'s brightness when that is set.
 pub fn sky_ambient(sky: &AnalyticSky, sun: &Sun) -> ([f32; 3], [f32; 3]) {
     let no_disc = AnalyticSky {
+        brightness: sky.ambient.unwrap_or(sky.brightness),
+        ambient: None,
         sun_disc: false,
         ..*sky
     };
-    let scale = sky_scale(sky, sun);
+    let scale = sky_scale(&no_disc, sun);
     hemisphere_averages(|d| sky_radiance_scaled(&no_disc, sun, &scale, d))
 }
 
@@ -438,6 +448,28 @@ mod tests {
         assert!(sky_radiance(&broken, &sun, dir)
             .iter()
             .all(|v| v.is_finite() && *v >= 0.0));
+
+        // A separate ambient lights the scene; the drawn sky stays as it was.
+        let lights = SkyBrightness::Hemispheres {
+            upper: [500.0, 520.0, 600.0],
+            lower: [100.0, 100.0, 90.0],
+        };
+        let split = AnalyticSky {
+            ambient: Some(lights),
+            ..tinted
+        };
+        let (up, down) = sky_ambient(&split, &sun);
+        for i in 0..3 {
+            assert!(
+                (up[i] - [500.0, 520.0, 600.0][i]).abs() < 1e-3 * up[i],
+                "{up:?}"
+            );
+            assert!(
+                (down[i] - [100.0, 100.0, 90.0][i]).abs() < 1e-3 * down[i],
+                "{down:?}"
+            );
+        }
+        assert_eq!(sky_radiance(&split, &sun, dir), once);
 
         // The CPU references read lighting's mode as the default sun.
         let lit = AnalyticSky {

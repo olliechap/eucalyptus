@@ -114,7 +114,7 @@ honest people from approving what is not theirs, and the history shows who did w
 | Changes `Ctrl 4` | Review what changed, stage, lock, commit, sync and push, and read the history. |
 | Agents `Ctrl 5` | Set up and launch a harness, see every agent working and every tool call, let agents drive this studio, file content agents' tasks, and try any tool yourself. |
 | Engine `Ctrl 6` | See what each engine module has built, how mature it is, what is next, and file a task for it. |
-| World `Ctrl 7` | Build levels. Pick a level in the viewport's list or start one with **New level**; the GPU viewport draws it lit, unlit, in wireframe or with colliders. Right drag and WASD fly, Alt drag orbits, F frames the selection. The header picks Select, Move, Rotate, Scale and Place: drag a gizmo handle (type a number while dragging), click or paint shapes and meshes onto surfaces, or drag a mesh or prefab in from Content. The outliner searches with `name:`, `type:` and `tag:`, and hides, locks and isolates. The inspector edits the selected actors together, and makes, edits in place, applies and breaks prefabs. The lighting button previews a time of day or night. **Preview** shows any mesh at its real size. The page is docked: drag a panel's tab to move it, split beside another, or close it. **Panels** reopens a closed panel and resets the layout. |
+| World `Ctrl 7` | Build levels. Pick a level in the viewport's list or start one with **New level**; the GPU viewport draws it lit, unlit, in wireframe or with colliders. Right drag and WASD fly, Alt drag orbits, F frames the selection. The header picks Select, Move, Rotate, Scale and Place: drag a gizmo handle (type a number while dragging), click or paint shapes and meshes onto surfaces, or drag a mesh or prefab in from Content. The outliner searches with `name:`, `type:` and `tag:`, and hides, locks and isolates. The inspector edits the selected actors together, and makes, edits in place, applies and breaks prefabs. The lighting button previews a time of day or night. **Play** plays the game (see Play below). **Preview** shows any mesh at its real size. The page is docked: drag a panel's tab to move it, split beside another, or close it. **Panels** reopens a closed panel and resets the layout. |
 | Story `Ctrl 8` | Chapters, missions, dialogue and the cast. Arrives in phase 5. |
 | Content `Ctrl 9` | Browse every asset by kind and folder, with thumbnails and facts. |
 | Graphs | Edit material, animation and visual-script graphs, opened from Content. |
@@ -155,6 +155,32 @@ changed graph. When your agent writes it back, **Review** opens it as a proposal
 to your graph. Nothing changes until you press **Apply**, which is one undo step and keeps edits
 you made since, or **Discard**.
 
+### Play
+
+**Play** in World's header plays the game the studio shows, and **Stop** brings you back to the
+level as you left it. The arrow beside Play picks a way to play:
+
+- **Standalone** opens the game in its own window, as a player sees it. Close the window or press
+  Stop to come back.
+- **Simulate** runs the game with no window and no player. Pause, step one tick and resume it
+  from the header. Sky Pool Drop's traversal bot plays its rounds, and the header shows the tick;
+  hover it for the round, the phase and the scores.
+- **Start from** picks the player start or the editor camera. A game that cannot start from the
+  camera starts at its own start and says so.
+
+Play saves the open level first, builds the game with cargo and runs it as its own program, so
+the first Play takes a while; later ones build only what changed. The header says Building with
+the seconds so far, then the game's state. The game's lines and the build's are in the Output
+log. When the build fails or the game stops early, a message says why, and Play failed stays on
+the header until the next Play: hover it for the reason. A level in the game's folder plays in
+the game; another level stays in the editor and the game starts at its own. Sky Pool Drop has one
+scene, so it plays Skeleton Row whatever is open. Its window does not take pause or step from the
+studio yet; press `Esc` in the game to pause it there.
+
+The default way to play, where Play starts and how it builds (like the studio, debug or
+optimised) are in Settings, under Play in editor. The server modes, network conditions and
+replays are greyed out until phases 3 and 6.
+
 ### New game
 
 Pick New game in the game switcher under the project name, on Home, or in `Ctrl K`. It asks one
@@ -189,6 +215,7 @@ all Open. Once the game has code or a note is marked Decided,
 | `Ctrl S`, `Ctrl D`, `Delete` | World: save the level, duplicate, delete |
 | Arrow keys, `Page Up`, `Page Down` | World: nudge the selection one grid step |
 | `F5` | Look for changes on disk now |
+| `Alt P`, `Shift F5`, `F10` | Play, Stop, and step one tick while Simulate runs |
 
 ## Undo and the edit history
 
@@ -257,7 +284,7 @@ The studio looks for changes every second, so a task an agent moves shows up on 
 ## Not built yet
 
 Greyed-out controls are features the layout is ready for. Hover one to see what it waits on and
-the phase it arrives in: Play and its server modes, network conditions, Measure, the world and city maps, audio playback, Import and Generate, Commit, the merge
+the phase it arrives in: Play's server modes and Play in the viewport, network conditions, Measure, the world and city maps, audio playback, Import and Generate, Commit, the merge
 queue, landing an approved task, stopping or pausing agents and their cost, packaging and
 certification, roll back and drain region, the Story and Live pages, switching projects, the
 high-contrast theme, and every setting the engine does not read yet. Run and Launch are greyed out
@@ -280,6 +307,11 @@ each arrives.
 - **An agent says no studio is serving.** Turn on **Let agents drive this studio** on Agents.
   If it says another studio is serving, close the other studio on this project; this one starts
   serving within a few seconds of the other stopping.
+- **Play says the build needs a download.** Play builds offline, because the studio uses the
+  network only when you press Sync, Push or a lock. Run `cargo fetch` in `engine/` once, then
+  press Play again.
+- **Play is greyed out.** Hover it. The project has no game under `engine/games/`, or a game is
+  already running: Stop it first.
 - **Run says the terminal did not open.** On macOS Run uses Terminal, and on Windows a new
   console window. On Linux it uses `$TERMINAL` if set, then the desktop's terminal. Set
   `TERMINAL` to your terminal's program, such as `TERMINAL=kitty`, before you open the studio.

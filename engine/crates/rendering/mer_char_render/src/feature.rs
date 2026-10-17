@@ -13,8 +13,11 @@
 //! 2. `char.gbuffer` (raster, every main, capture and editor view, at
 //!    [`InsertionPoint::VisibilityBuffer`]): draws the deformed vertices into the G-buffer the
 //!    deferred feature cleared, with the renderer's `fs_gbuffer`, so the instance's material,
-//!    motion vectors and debug ids work as for any other mesh.
-//! 3. `char.shadow_depth` (raster, shadow views): depth of characters that cast shadows.
+//!    motion vectors and debug ids work as for any other mesh. A character faded with
+//!    [`Characters::set_fade`] loses that share of its pixels to a screen-door dither that moves
+//!    every frame, which temporal anti-aliasing blends into a fade.
+//! 3. `char.shadow_depth` (raster, shadow views): depth of characters that cast shadows. A fade
+//!    does not reach the shadow.
 //!
 //! Each view draws only the characters whose posed bounding sphere touches its frustum (see
 //! [`Characters::drawn`]). The sphere follows the pose: every joint moves the mesh's bind
@@ -147,9 +150,20 @@ fn skin(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-/// Draws deformed vertices with the renderer's G-buffer fragment shader. `visible[instance]` is
-/// the character's scene slot, as for the renderer's own draws.
+/// Draws deformed vertices with the renderer's G-buffer output. Each draw has two words in the
+/// visible list: `visible[2 * instance]` is the character's scene slot, as for the renderer's own
+/// draws, and the next is its fade as `f32` bits.
 const DRAW_WGSL: &str = r#"
+struct CharOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) cur_clip: vec4<f32>,
+    @location(3) prev_clip: vec4<f32>,
+    @location(4) @interpolate(flat) ids: vec2<u32>,
+    @location(5) @interpolate(flat) fade: f32,
+};
+
 @vertex
 fn vs_deformed(
     @builtin(instance_index) instance: u32,
@@ -157,10 +171,25 @@ fn vs_deformed(
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) previous: vec3<f32>,
-) -> VsOut {
-    let entry = visible[instance];
+) -> CharOut {
+    let entry = visible[2u * instance];
     let slot = entry & SLOT_MASK;
-    return finish(entry, instance_point(slot, position), prev_instance_point(slot, previous), instance_normal(slot, normal), uv);
+    let v = finish(entry, instance_point(slot, position), prev_instance_point(slot, previous), instance_normal(slot, normal), uv);
+    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, bitcast<f32>(visible[2u * instance + 1u]));
+}
+
+// Interleaved gradient noise in [0, 1) at a pixel, moved every frame.
+fn fade_noise(pixel: vec2<f32>) -> f32 {
+    let p = floor(pixel) + 5.588238 * (u_view.params.w % 64.0);
+    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+@fragment
+fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
+    if (in.fade > 0.0 && fade_noise(in.clip.xy) < in.fade) {
+        discard;
+    }
+    return gbuffer_out(VsOut(in.clip, in.normal, in.uv, in.cur_clip, in.prev_clip, in.ids), front);
 }
 "#;
 
@@ -239,6 +268,8 @@ struct CharacterEntry {
     cast_shadow: bool,
     /// Model-space bounding sphere of the current pose.
     sphere: (Vec3, f32),
+    /// 0 solid to 1 gone.
+    fade: f32,
 }
 
 struct State {
@@ -431,6 +462,7 @@ impl Characters {
                 joints: mesh.joints,
                 cast_shadow: desc.cast_shadow,
                 sphere: mesh.sphere,
+                fade: 0.0,
             },
         );
         Ok(CharacterId(id))
@@ -495,6 +527,28 @@ impl Characters {
             .ok_or(CharacterError::UnknownCharacter(id))?;
         scene.set_transform(instance, position, rotation, scale)?;
         Ok(())
+    }
+
+    /// Fades a character out: `fade` runs from 0, solid, to 1, gone, and is clamped to that.
+    /// The G-buffer draw drops that share of the character's pixels with a dither that moves
+    /// every frame, so temporal anti-aliasing blends it into a fade. Its shadow stays whole.
+    pub fn set_fade(&self, id: CharacterId, fade: f32) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let entry = state
+            .characters
+            .get_mut(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        entry.fade = if fade.is_nan() {
+            0.0
+        } else {
+            fade.clamp(0.0, 1.0)
+        };
+        Ok(())
+    }
+
+    /// The character's fade, from [`Self::set_fade`].
+    pub fn fade(&self, id: CharacterId) -> Option<f32> {
+        self.lock().characters.get(&id.0).map(|e| e.fade)
     }
 
     /// The character's GPU scene instance, for materials and bounds.
@@ -806,7 +860,7 @@ impl RenderFeature for CharacterFeature {
             desc.layouts = vec![ctx.view_layout, scene_layout, visible_layout];
             desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
             if fragment {
-                desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_gbuffer"));
+                desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_character"));
                 desc.color_targets = vec![
                     ColorTarget::new(Format::Rgba8UnormSrgb),
                     ColorTarget::new(Format::Rgba16Float),
@@ -908,6 +962,7 @@ impl RenderFeature for CharacterFeature {
                 jobs.extend(word.to_le_bytes());
             }
             visible.extend(slot.to_le_bytes());
+            visible.extend(entry.fade.to_bits().to_le_bytes());
             self.draws.push(Draw {
                 first_index: mesh.first_index,
                 index_count: mesh.index_count,
@@ -930,7 +985,7 @@ impl RenderFeature for CharacterFeature {
         let usage = BufferUsage::STORAGE | BufferUsage::COPY_DST;
         let job_buffer = grow(device, &mut gpu.jobs, "char.jobs", count, JOB_STRIDE, usage)?;
         device.write_buffer(job_buffer, 0, &jobs)?;
-        let visible_buffer = grow(device, &mut gpu.visible, "char.visible", count, 4, usage)?;
+        let visible_buffer = grow(device, &mut gpu.visible, "char.visible", count, 8, usage)?;
         device.write_buffer(visible_buffer, 0, &visible)?;
         let params: Vec<u8> = [count, start, 0, 0]
             .iter()

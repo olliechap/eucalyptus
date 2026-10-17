@@ -109,7 +109,7 @@ pub fn studio_value(prefs: &Settings, key: &str) -> Option<SettingValue> {
         UNDO_BUDGET_SETTING => SettingValue::Int(prefs.undo_budget_mb as i64),
         KEYMAP_SETTING => SettingValue::Text(prefs.keymap.clone()),
         SERVE_SETTING => SettingValue::Bool(prefs.serve_agents),
-        other if !other.starts_with("editor.") => return prefs.values.get(other).cloned(),
+        other if kept_by_key(other) => return prefs.values.get(other).cloned(),
         _ => return None,
     })
 }
@@ -144,13 +144,19 @@ pub fn set_studio_value(prefs: &mut Settings, key: &str, value: &SettingValue) -
             None => return false,
         },
         // Other modules' Studio settings, such as the world editor's snapping and graph tools'
-        // canvas preferences.
-        other if !other.starts_with("editor.") => {
+        // canvas preferences, and Play's.
+        other if kept_by_key(other) => {
             prefs.values.insert(other.to_string(), value.clone());
         }
         _ => return false,
     }
     true
+}
+
+/// Studio settings `studio.json` keeps by key in `values`: other modules' and Play's
+/// (`editor.pie.*`). The shell's own have fields of their own.
+fn kept_by_key(key: &str) -> bool {
+    !key.starts_with("editor.") || key.starts_with("editor.pie.")
 }
 
 /// Where studio commands read and write.
@@ -522,6 +528,17 @@ impl Studio {
                 if request.kind == "layout.reset" {
                     let page = request.args["page"].as_str().unwrap_or("world").to_string();
                     crate::dock::reset(self, &page);
+                }
+                // Play reads the level from disk: save the open level's changes first. The
+                // build has only just begun, so the game finds them.
+                if request.kind == mer_editor_core::pie::commands::AUTOSAVE
+                    && self
+                        .world
+                        .level
+                        .as_ref()
+                        .is_some_and(|level| level.doc.is_dirty())
+                {
+                    crate::pages::world::save_level(self);
                 }
             }
         }

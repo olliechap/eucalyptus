@@ -605,6 +605,8 @@ impl Game {
         let (pos, rot, fov) = self.camera();
         let troy = self.session.round.is_some().then(|| self.session.feet());
         self.view.clear_lattice(&mut self.renderer, pos, troy);
+        let c = &self.session.tuning.camera;
+        self.view.fade_troy(pos, troy, c.fade_near_m, c.fade_gone_m);
         let mut view = View::perspective(ViewId(0), pos, fov, w, h);
         view.rotation = rot;
         if self.offscreen {

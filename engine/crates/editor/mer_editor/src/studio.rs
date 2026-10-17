@@ -342,6 +342,8 @@ pub struct Studio {
     pub panels: crate::panels::State,
     /// This studio's editor tools, served to agents while the person lets them drive it.
     pub serve: crate::serve::State,
+    /// Play: the launcher the studio set and whether a game ran last frame.
+    pub play: crate::play::State,
     commands: Vec<Command>,
     /// Terminals Run and Launch opened, until their program exits.
     launches: Vec<Launch>,
@@ -383,6 +385,7 @@ impl Studio {
             docks: Default::default(),
             panels: Default::default(),
             serve: Default::default(),
+            play: Default::default(),
             commands: Vec::new(),
             launches: Vec::new(),
         };
@@ -470,6 +473,7 @@ impl Studio {
             changes: self.page == Page::Changes,
         });
         crate::collab::poll(ui.ctx(), self);
+        crate::play::sync(self, Some(ui.ctx()));
         // Ctrl Z acts on the open level while World shows it.
         self.editing.focus =
             crate::pages::world::edit_focus(self).unwrap_or_else(crate::editing::settings_document);
@@ -523,6 +527,22 @@ impl Studio {
         }
         if pressed(command(Key::Comma)) {
             self.run(Command::Go(Page::Settings));
+        }
+        // Play, through the keymap: Alt P plays, Shift F5 stops, F10 steps. Shift F5 is read
+        // before F5, which would take it too.
+        if !ctx.egui_wants_keyboard_input() {
+            let chords = [
+                (Modifiers::ALT, Key::P, "Alt+P"),
+                (Modifiers::SHIFT, Key::F5, "Shift+F5"),
+                (Modifiers::NONE, Key::F10, "F10"),
+            ];
+            for (modifiers, key, chord) in chords {
+                if pressed(KeyboardShortcut::new(modifiers, key)) {
+                    if let Some(id) = self.editing.core.keymap.command_for(chord, None) {
+                        self.run(Command::Edit(id.to_string(), serde_json::json!({})));
+                    }
+                }
+            }
         }
         if pressed(KeyboardShortcut::new(Modifiers::NONE, Key::F5)) {
             self.run(Command::Refresh);
