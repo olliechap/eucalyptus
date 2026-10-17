@@ -227,10 +227,18 @@ struct Codec {
 type SystemFn = Box<dyn FnMut(&mut World) + Send>;
 type RunIf = Box<dyn Fn(&World) -> bool + Send>;
 
+/// Where an added system is ordered: before or after a named system.
+#[derive(Clone, Copy)]
+enum Anchor {
+    Before(&'static str),
+    After(&'static str),
+}
+
 struct SystemEntry {
     desc: SystemDesc,
     label: ScheduleLabel,
     before: Option<&'static str>,
+    after: Option<&'static str>,
     run_if: Option<RunIf>,
     func: SystemFn,
     nanos: u128,
@@ -640,6 +648,7 @@ impl World {
         self.push_system(desc, ScheduleLabel::Tick, None, None, system.into_system());
     }
 
+    /// Adds a `Tick` system that runs before the one named `before`.
     pub fn add_system_before(
         &mut self,
         before: &'static str,
@@ -649,7 +658,24 @@ impl World {
         self.push_system(
             desc,
             ScheduleLabel::Tick,
-            Some(before),
+            Some(Anchor::Before(before)),
+            None,
+            system.into_system(),
+        );
+    }
+
+    /// Adds a `Tick` system that runs after the one named `after`, even when that system was
+    /// added later or has systems ordered before it.
+    pub fn add_system_after(
+        &mut self,
+        after: &'static str,
+        desc: SystemDesc,
+        system: impl FnMut(&mut World) + Send + 'static,
+    ) {
+        self.push_system(
+            desc,
+            ScheduleLabel::Tick,
+            Some(Anchor::After(after)),
             None,
             system.into_system(),
         );
@@ -919,14 +945,20 @@ impl World {
         &mut self,
         desc: SystemDesc,
         label: ScheduleLabel,
-        before: Option<&'static str>,
+        anchor: Option<Anchor>,
         run_if: Option<RunIf>,
         func: SystemFn,
     ) {
+        let (before, after) = match anchor {
+            Some(Anchor::Before(name)) => (Some(name), None),
+            Some(Anchor::After(name)) => (None, Some(name)),
+            None => (None, None),
+        };
         self.systems.push(SystemEntry {
             desc,
             label,
             before,
+            after,
             run_if,
             func,
             nanos: 0,
@@ -981,18 +1013,25 @@ impl World {
         let mut indegree: HashMap<usize, usize> = nodes.iter().map(|index| (*index, 0)).collect();
         let mut outgoing: HashMap<usize, Vec<usize>> =
             nodes.iter().map(|index| (*index, Vec::new())).collect();
-        for &index in &nodes {
-            let Some(name) = self.systems[index].before else {
-                continue;
-            };
-            let Some(&later) = nodes
+        let named = |name: &str| {
+            nodes
                 .iter()
-                .find(|candidate| self.systems[**candidate].desc.name == name)
-            else {
+                .copied()
+                .find(|candidate| self.systems[*candidate].desc.name == name)
+        };
+        for &index in &nodes {
+            let system = &self.systems[index];
+            // An edge from the system that must run first to the one that follows it.
+            let edge = match (system.before, system.after) {
+                (Some(name), _) => named(name).map(|later| (index, later)),
+                (_, Some(name)) => named(name).map(|earlier| (earlier, index)),
+                _ => None,
+            };
+            let Some((first, then)) = edge else {
                 continue;
             };
-            outgoing.entry(index).or_default().push(later);
-            *indegree.entry(later).or_default() += 1;
+            outgoing.entry(first).or_default().push(then);
+            *indegree.entry(then).or_default() += 1;
         }
         let mut ready: Vec<usize> = nodes
             .iter()
