@@ -24,6 +24,7 @@ mer_lighting = { workspace = true }
 mer_materials = { workspace = true }
 mer_math = { workspace = true }
 mer_narrative = { workspace = true }
+mer_package = { workspace = true }
 mer_nav = { workspace = true }
 mer_memory = { workspace = true }
 mer_physics = { workspace = true }
@@ -46,6 +47,8 @@ winit = { workspace = true }
 [dev-dependencies]
 # The studio's Play drives the game binary in tests/pie.rs, as the studio does.
 mer_editor_core = { workspace = true }
+# tests/install.rs packs a stand-in install with the PSO payload, as CI does.
+mer_package = { workspace = true, features = ["tools"] }
 
 [[bin]]
 name = "sky-pool-drop"

@@ -67,11 +67,40 @@ pub fn timed_tier(pass_us: u32) -> Tier {
 /// memory and bindless (Apple silicon among them). Discrete parts go by memory: under 4 GB
 /// Low, under 8 GB Medium, under 12 GB High, and Ultra at 12 GB with ray tracing. The timed
 /// pass, when it ran, can only lower that ([`timed_tier`]): a big card that is slow (a laptop
-/// part, a hot one) gets less, and memory still caps a fast one. A handheld is capped at
-/// Medium.
+/// part, a hot one) gets less, and memory still caps a fast one.
+///
+/// A hardware adapter with `vram_mb` 0 has unknown memory (the RHI on `wgpu` reports none).
+/// Then the timed pass decides, up to High for a discrete part and Medium for any other, since
+/// Ultra needs 12 GB known. With no pass either, a discrete part gets Medium and any other Low.
+/// A handheld is capped at Medium.
 pub fn recommend(facts: &AdapterFacts) -> Tier {
+    let discrete = facts.kind == AdapterKind::Discrete;
+    let tier = match (memory_tier(facts), facts.pass_us) {
+        (Some(by_memory), Some(us)) => by_memory.min(timed_tier(us)),
+        (Some(by_memory), None) => by_memory,
+        (None, Some(us)) if discrete => timed_tier(us).min(Tier::High),
+        (None, Some(us)) => timed_tier(us).min(Tier::Medium),
+        (None, None) if discrete => Tier::Medium,
+        (None, None) => Tier::Low,
+    };
+    if facts.handheld && tier > Tier::Medium {
+        Tier::Medium
+    } else {
+        tier
+    }
+}
+
+/// The preset memory, kind and caps allow, or `None` for a hardware adapter whose memory is
+/// unknown.
+fn memory_tier(facts: &AdapterFacts) -> Option<Tier> {
+    if facts.kind == AdapterKind::Software {
+        return Some(Tier::Low);
+    }
+    if facts.vram_mb == 0 {
+        return None;
+    }
     let gb = facts.vram_mb as f64 / 1024.0;
-    let tier = match facts.kind {
+    Some(match facts.kind {
         AdapterKind::Software => Tier::Low,
         AdapterKind::Integrated | AdapterKind::Unknown => {
             if gb >= 4.0 && (facts.caps.bindless || facts.vendor == VENDOR_APPLE) {
@@ -91,16 +120,7 @@ pub fn recommend(facts: &AdapterFacts) -> Tier {
                 Tier::Ultra
             }
         }
-    };
-    let tier = match facts.pass_us {
-        Some(us) => tier.min(timed_tier(us)),
-        None => tier,
-    };
-    if facts.handheld && tier > Tier::Medium {
-        Tier::Medium
-    } else {
-        tier
-    }
+    })
 }
 
 #[cfg(test)]
@@ -195,5 +215,36 @@ mod tests {
             recommend(&timed(AdapterKind::Integrated, 8192, 4_000)),
             Tier::Medium
         );
+    }
+
+    #[test]
+    fn with_memory_unknown_the_timed_pass_decides() {
+        let timed = |kind, us| AdapterFacts {
+            pass_us: Some(us),
+            ..facts(kind, 0, true)
+        };
+        // A fast discrete card gets High, not Ultra, without its memory known.
+        assert_eq!(recommend(&timed(AdapterKind::Discrete, 900)), Tier::High);
+        assert_eq!(
+            recommend(&timed(AdapterKind::Discrete, 12_000)),
+            Tier::Medium
+        );
+        assert_eq!(recommend(&timed(AdapterKind::Discrete, 40_000)), Tier::Low);
+        assert_eq!(
+            recommend(&timed(AdapterKind::Integrated, 900)),
+            Tier::Medium
+        );
+        assert_eq!(recommend(&timed(AdapterKind::Unknown, 30_000)), Tier::Low);
+        // No memory and no pass: the middle for a discrete card.
+        assert_eq!(
+            recommend(&facts(AdapterKind::Discrete, 0, true)),
+            Tier::Medium
+        );
+        assert_eq!(
+            recommend(&facts(AdapterKind::Integrated, 0, true)),
+            Tier::Low
+        );
+        // A software adapter is Low whatever it reports.
+        assert_eq!(recommend(&timed(AdapterKind::Software, 900)), Tier::Low);
     }
 }
