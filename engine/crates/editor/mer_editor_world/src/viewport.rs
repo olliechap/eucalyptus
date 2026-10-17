@@ -825,6 +825,12 @@ impl LevelViewport {
         self.renderer.apply_settings(&|key: &str| {
             (key == "r.post.exposure").then_some(SettingValue::Float(exposure))
         });
+        // A big jump in exposure (night, or the sun going down) leaves the last frames' history
+        // wrong by that factor: drop it, as at a camera cut, rather than blend it in.
+        let before = self.lit.exposure;
+        if before > 0.0 && (exposure / before).max(before / exposure) > 1.5 {
+            self.renderer.reset_history();
+        }
         self.lit = lit;
     }
 

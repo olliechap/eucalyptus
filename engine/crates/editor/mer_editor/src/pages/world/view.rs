@@ -527,7 +527,8 @@ fn status(
         match lit.sun {
             Some((_, lux)) if lit.default_sun => parts.push(format!("editor sun {lux:.0} lux")),
             Some((_, lux)) => parts.push(format!("sun {lux:.0} lux")),
-            None => parts.push("night".into()),
+            None if level.preview.night => parts.push("night".into()),
+            None => parts.push("sun below the horizon".into()),
         }
         if lit.lamps > 0 {
             let s = if lit.lamps == 1 { "" } else { "s" };

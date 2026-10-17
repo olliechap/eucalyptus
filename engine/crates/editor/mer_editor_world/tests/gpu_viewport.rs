@@ -130,8 +130,28 @@ fn the_sample_level_draws_lit_and_picks_by_id() {
     let lit = viewport.lit_by();
     assert!(lit.sun.is_none());
     assert!(lit.exposure > 0.0);
-    let frame = viewport.render(&camera, 160, 120, ViewMode::Lit).unwrap();
-    assert!(mean(&frame.rgba) > 2.0, "the lamp lights the night");
+    // Seen from above, the first night frame is darker than the day at once: switching the
+    // preview drops the day's history rather than blending it in.
+    let above = Camera::looking_at(Vec3d::new(0.0, 16.0, 12.0), Vec3d::new(0.0, 0.0, 0.0));
+    let frame = viewport.render(&above, 160, 120, ViewMode::Lit).unwrap();
+    let dark = mean(&frame.rgba);
+    viewport.sync(&doc, &ViewportOptions::default());
+    let mut frame = viewport.render(&above, 160, 120, ViewMode::Lit).unwrap();
+    for _ in 0..3 {
+        frame = viewport.render(&above, 160, 120, ViewMode::Lit).unwrap();
+    }
+    let day = mean(&frame.rgba);
+    viewport.sync(&doc, &night);
+    let first = mean(
+        &viewport
+            .render(&above, 160, 120, ViewMode::Lit)
+            .unwrap()
+            .rgba,
+    );
+    assert!(
+        dark > 2.0 && first < day * 0.6,
+        "the lamp lights the night, darker than the day: {dark} then {first}, day {day}"
+    );
 
     // Hiding an actor removes it from the image and the IDs.
     let hidden = ViewportOptions {
