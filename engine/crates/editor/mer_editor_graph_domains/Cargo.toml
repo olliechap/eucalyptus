@@ -14,6 +14,7 @@ mer_math = { workspace = true }
 mer_reflect = { workspace = true }
 mer_renderer = { workspace = true }
 mer_rhi = { workspace = true }
+mer_script = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

@@ -261,17 +261,30 @@ pub fn show(
             );
             None
         }
-        _ => {
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                "This kind of graph has no preview yet.",
-                theme::body(size::SMALL),
-                p.text3,
-            );
+        kind => {
+            let text = if kind == PreviewKind::ScriptDebug {
+                "Scripts run in the game. Stepping through a running script comes later."
+            } else {
+                "This kind of graph has no preview yet."
+            };
+            message(ui, rect, text, p.text3);
             None
         }
     }
+}
+
+/// Text in the middle of the picture, wrapped to its width.
+fn message(ui: &Ui, rect: Rect, text: &str, colour: egui::Color32) {
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_string(),
+        theme::body(size::SMALL),
+        colour,
+        rect.width() - 32.0,
+    );
+    job.halign = egui::Align::Center;
+    let galley = ui.painter().layout_job(job);
+    let top = pos2(rect.center().x, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(top, galley, colour);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -287,15 +300,7 @@ fn material(
     debounce: Duration,
 ) -> Option<&'static str> {
     let p = theme::palette(ui.ctx());
-    let message = |ui: &Ui, text: &str| {
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            text,
-            theme::body(size::SMALL),
-            p.text3,
-        );
-    };
+    let message = |ui: &Ui, text: &str| message(ui, rect, text, p.text3);
     let shape = PreviewShape::parse(shape_setting);
     panel.receive(ui.ctx());
     let mut problem = None;
