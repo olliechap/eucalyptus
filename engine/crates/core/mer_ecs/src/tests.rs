@@ -276,6 +276,36 @@ fn schedules_conditions_ordering_and_kernel_jobs() {
 }
 
 #[test]
+fn a_system_runs_after_the_one_it_names_wherever_that_one_lands() {
+    let mut world = World::new(WorldDesc::default());
+    world.insert_resource(Order(Vec::new()));
+    let desc = |name| SystemDesc {
+        name,
+        reads: &[],
+        writes: &[],
+    };
+    let push = |name| move |world: &mut World| world.resource_mut::<Order>().unwrap().0.push(name);
+    // `post` is added first, and `last` has a system ordered before it that is added after
+    // both, so insertion order alone would run `post` first.
+    world.add_system_after("last", desc("post"), push("post"));
+    world.add_system_with(desc("first"), push("first"));
+    world.add_system_with(desc("last"), push("last"));
+    world.add_system_before("last", desc("feeds_last"), push("feeds_last"));
+    world.add_system_with(desc("other"), push("other"));
+    world.run_schedule();
+    let order = world.resource::<Order>().unwrap().0.clone();
+    let at = |name| order.iter().position(|n| *n == name).unwrap();
+    assert_eq!(order.len(), 5);
+    assert!(at("feeds_last") < at("last"), "{order:?}");
+    assert!(at("last") < at("post"), "{order:?}");
+    // A name nothing has leaves the system in insertion order.
+    world.add_system_after("missing", desc("loose"), push("loose"));
+    world.resource_mut::<Order>().unwrap().0.clear();
+    world.run_schedule();
+    assert_eq!(world.resource::<Order>().unwrap().0.last(), Some(&"loose"));
+}
+
+#[test]
 fn parallel_plan_keeps_conflicts_in_different_waves() {
     let mut world = World::new(WorldDesc::default());
     world.set_executor(ExecutorMode::Parallel);

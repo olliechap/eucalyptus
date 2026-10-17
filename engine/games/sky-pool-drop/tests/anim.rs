@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
-use mer_animation::{placement_of, AnimGraph, ParamValue, Pose, Skeleton, EVALUATE};
+use mer_animation::{placement_of, AnimGraph, Pose, Skeleton, EVALUATE};
 use mer_asset_pipeline::SceneIr;
 use mer_gameplay::{MemorySaveStorage, MovementMode};
 use mer_math::{Quat, Transform, Vec2, Vec3, WorldPos};
@@ -237,10 +237,7 @@ impl Recorder {
             want: expected(s),
             got: anim.state_name(MACHINE).unwrap_or("").to_string(),
             fade: anim.crossfade_weight(0),
-            pace: match anim.param("pace") {
-                Some(ParamValue::Float(v)) => v,
-                _ => f32::NAN,
-            },
+            pace: anim.read_float("speed").unwrap_or(f32::NAN),
             model: model.iter().map(|m| m.translation).collect(),
             at_rest,
             over_ground,

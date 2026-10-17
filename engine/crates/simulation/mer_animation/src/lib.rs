@@ -14,7 +14,11 @@
 //!   marked `root_motion` hold their root joint in place and hand the motion to gameplay as a
 //!   [`RootMotionDelta`], which gameplay applies inside its movement step.
 //! - [`TwoBoneIk`] and [`FootIk`] plant feet on ground hits gathered from physics before the
-//!   solve, lowering the pelvis when one foot is lower.
+//!   solve, lowering the pelvis when one foot is lower. A [`SoleClamp`] keeps the ball of each
+//!   foot and its ankle out of the ground, and a [`FootSupport`] keeps the feet on a narrow
+//!   support such as a beam.
+//! - A float parameter can ease ([`ParamDecl::ease_s`]): the graph reads a value that follows
+//!   the one set, so a speed zeroed in one tick slows the stride instead of snapping it.
 //! - [`Pose::write_palette`] fills the [`SkinningPalette`]: `[Mat3x4]`, world times inverse
 //!   bind, camera-relative, current and previous. It is the only skinning output.
 //! - [`AnimationPlugin`] runs `anim.evaluate` after physics on the fixed tick and
@@ -51,8 +55,8 @@ pub use graph::{
     GRAPH_VERSION, MAX_BLEND_POINTS, MAX_SYNC_RATE,
 };
 pub use ik::{
-    FootIk, FootIkReport, FootIkSettings, FootProbe, GroundHit, IkCtx, IkGoal, IkSolver, LegChain,
-    TwoBoneIk,
+    FootIk, FootIkReport, FootIkSettings, FootProbe, FootSupport, GroundHit, IkCtx, IkGoal,
+    IkSolver, LegChain, SoleClamp, TwoBoneIk,
 };
 pub use instance::{AnimGraphInstance, ParamBlock, ParamValue};
 pub use math::Mat3x4;

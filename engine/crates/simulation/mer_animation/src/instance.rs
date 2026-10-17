@@ -84,7 +84,10 @@ impl MachineRt {
 #[derive(Clone, Debug)]
 pub struct AnimGraphInstance {
     graph: Arc<BoundGraph>,
+    /// The parameters as set. An eased float's value here is where its eased value is going.
     pub params: ParamBlock,
+    /// What the graph reads for each eased float parameter, carried between ticks.
+    eased: Vec<f32>,
     /// Extract root motion from root-motion clips (`anim.root_motion`). Off leaves the root
     /// joint animated and the delta zero.
     pub root_motion_enabled: bool,
@@ -114,6 +117,7 @@ impl AnimGraphInstance {
                 })
                 .collect(),
         };
+        let eased = params.values.iter().map(ParamValue::as_f32).collect();
         let rest = Pose::rest(&graph.skeleton);
         let machines = graph
             .machines
@@ -129,6 +133,7 @@ impl AnimGraphInstance {
             .collect();
         Self {
             params,
+            eased,
             root_motion_enabled: true,
             nodes: vec![NodeRt::default(); graph.nodes.len()],
             machines,
@@ -189,10 +194,21 @@ impl AnimGraphInstance {
         self.set(name, ParamValue::Event(true))
     }
 
+    /// A parameter's value as set.
     pub fn param(&self, name: &str) -> Option<ParamValue> {
         self.graph
             .param_index(name)
             .map(|i| self.params.values[i as usize])
+    }
+
+    /// What the graph reads for a float or int parameter: an eased float's eased value
+    /// ([`crate::ParamDecl::ease_s`]), otherwise the value as set.
+    pub fn read_float(&self, name: &str) -> Option<f32> {
+        let i = self.graph.param_index(name)?;
+        match self.params.values[i as usize] {
+            ParamValue::Float(_) | ParamValue::Int(_) => Some(self.read(i)),
+            _ => None,
+        }
     }
 
     // ----- State -----
@@ -248,6 +264,7 @@ impl AnimGraphInstance {
         let dt = if dt_s.is_finite() { dt_s.max(0.0) } else { 0.0 };
         self.tick = self.tick.wrapping_add(1);
         self.root_motion = RootMotionDelta::default();
+        self.ease_params(&graph, dt);
         self.advance(&graph, graph.root, dt, 1.0, true, notifies);
         out.set_rest(&graph.skeleton);
         let mut scratch = std::mem::take(&mut self.scratch);
@@ -263,15 +280,50 @@ impl AnimGraphInstance {
         result
     }
 
+    /// Moves each eased float toward its value as set, by `1 - e^(-dt / ease_s)` of the gap.
+    fn ease_params(&mut self, graph: &BoundGraph, dt: f32) {
+        for (i, ease) in graph.ease.iter().enumerate() {
+            if *ease <= 0.0 {
+                continue;
+            }
+            let target = self.params.values[i].as_f32();
+            let eased = &mut self.eased[i];
+            if !target.is_finite() {
+                continue;
+            }
+            if !eased.is_finite() {
+                *eased = target;
+            }
+            *eased += (target - *eased) * (1.0 - (-dt / ease).exp());
+        }
+    }
+
+    /// What the graph reads for parameter `p`: an eased float's eased value, else its value.
+    fn read(&self, p: u16) -> f32 {
+        let i = p as usize;
+        if self.graph.ease.get(i).is_some_and(|e| *e > 0.0) {
+            self.eased[i]
+        } else {
+            self.params.values[i].as_f32()
+        }
+    }
+
     fn weight(&self, w: BWeight) -> f32 {
         match w {
             BWeight::Const(v) => v,
-            BWeight::Param(p) => self.params.values[p as usize].as_f32().clamp(0.0, 1.0),
+            BWeight::Param(p) => {
+                let v = self.read(p);
+                if v.is_finite() {
+                    v.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            }
         }
     }
 
     fn float(&self, p: u16) -> f32 {
-        let v = self.params.values[p as usize].as_f32();
+        let v = self.read(p);
         if v.is_finite() {
             v
         } else {
@@ -581,8 +633,8 @@ impl AnimGraphInstance {
         match *cond {
             BCond::IsTrue(p) => value(p) == ParamValue::Bool(true),
             BCond::IsFalse(p) => value(p) == ParamValue::Bool(false),
-            BCond::Greater(p, v) => value(p).as_f32() > v,
-            BCond::Less(p, v) => value(p).as_f32() < v,
+            BCond::Greater(p, v) => self.read(p) > v,
+            BCond::Less(p, v) => self.read(p) < v,
             BCond::Equals(p, v) => value(p) == ParamValue::Int(v),
             BCond::NotEquals(p, v) => value(p) != ParamValue::Int(v),
             BCond::Event(p) => value(p) == ParamValue::Event(true),
