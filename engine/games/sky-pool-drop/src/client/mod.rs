@@ -603,7 +603,8 @@ impl Game {
             keep_going &= self.command(c);
         }
         let (pos, rot, fov) = self.camera();
-        self.view.clear_near_camera(&mut self.renderer, pos);
+        let troy = self.session.round.is_some().then(|| self.session.feet());
+        self.view.clear_lattice(&mut self.renderer, pos, troy);
         let mut view = View::perspective(ViewId(0), pos, fov, w, h);
         view.rotation = rot;
         if self.offscreen {

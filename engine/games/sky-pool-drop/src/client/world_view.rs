@@ -281,6 +281,12 @@ pub struct Look {
 
 /// How close a lattice bar's centre line may come to the camera before it is hidden, metres.
 const LATTICE_CLEAR_M: f32 = 0.6;
+/// How close a lattice bar's centre line may come to the camera's sight of Troy, metres.
+const SIGHT_CLEAR_M: f32 = 0.3;
+/// The sight lines stop this far short of Troy, so the bars he stands beside stay.
+const SIGHT_STOP_M: f32 = 0.5;
+/// Heights on Troy the camera keeps a clear sight of: head and hips.
+const SIGHT_HEIGHTS_M: [f32; 2] = [1.6, 0.8];
 
 /// One drawn bar of a lattice, for clearing it from in front of the camera.
 struct LatticeBar {
@@ -290,16 +296,39 @@ struct LatticeBar {
     hidden: bool,
 }
 
-/// Distance from `p` to the segment `a`..`b`.
-fn segment_distance(p: Vec3, a: Vec3, b: Vec3) -> f32 {
-    let ab = b - a;
-    let len2 = ab.dot(ab);
-    let t = if len2 > 0.0 {
-        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+/// The closest distance between the segments `p1`..`q1` and `p2`..`q2` (Ericson, *Real-Time
+/// Collision Detection*, 5.1.9).
+fn segment_gap(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> f32 {
+    let (d1, d2, r) = (q1 - p1, q2 - p2, p1 - p2);
+    let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
+    let eps = 1e-8;
+    let (s, t) = if a <= eps && e <= eps {
+        (0.0, 0.0)
+    } else if a <= eps {
+        (0.0, (f / e).clamp(0.0, 1.0))
     } else {
-        0.0
+        let c = d1.dot(r);
+        if e <= eps {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = d1.dot(d2);
+            let denom = a * e - b * b;
+            let s = if denom > eps {
+                ((b * f - c * e) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let t = (b * s + f) / e;
+            if t < 0.0 {
+                ((-c / a).clamp(0.0, 1.0), 0.0)
+            } else if t > 1.0 {
+                (((b - c) / a).clamp(0.0, 1.0), 1.0)
+            } else {
+                (s, t)
+            }
+        }
     };
-    (p - (a + ab * t)).length()
+    ((p1 + d1 * s) - (p2 + d2 * t)).length()
 }
 
 struct Figure {
@@ -603,12 +632,26 @@ impl WorldView {
         Ok(())
     }
 
-    /// Hides the lattice bars within arm's reach of the camera. The camera passes through the
-    /// mast's lattice, and a post or brace that close would fill the frame.
-    pub fn clear_near_camera(&mut self, r: &mut Renderer, camera: WorldPos) {
-        let eye = Vec3::new(camera.0.x as f32, camera.0.y as f32, camera.0.z as f32);
+    /// Hides the lattice bars within arm's reach of the camera and those across its sight of
+    /// Troy at `target` (his feet). The camera passes through the mast's lattice, and a post at
+    /// arm's length would fill the frame or stand in front of him.
+    pub fn clear_lattice(&mut self, r: &mut Renderer, camera: WorldPos, target: Option<WorldPos>) {
+        let v = |p: WorldPos| Vec3::new(p.0.x as f32, p.0.y as f32, p.0.z as f32);
+        let eye = v(camera);
+        let sights = target.map(|feet| {
+            SIGHT_HEIGHTS_M.map(|h| {
+                let d = v(feet) + Vec3::UP * h - eye;
+                let len = d.length();
+                let keep = ((len - SIGHT_STOP_M) / len.max(1e-6)).max(0.0);
+                eye + d * keep
+            })
+        });
         for bar in &mut self.lattice {
-            let near = segment_distance(eye, bar.a, bar.b) < LATTICE_CLEAR_M;
+            let near = segment_gap(eye, eye, bar.a, bar.b) < LATTICE_CLEAR_M
+                || sights.is_some_and(|ends| {
+                    ends.iter()
+                        .any(|end| segment_gap(eye, *end, bar.a, bar.b) < SIGHT_CLEAR_M)
+                });
             if near != bar.hidden {
                 bar.hidden = near;
                 let flags = if near { FLAG_HIDDEN } else { FLAG_CAST_SHADOW };
@@ -1261,6 +1304,49 @@ fn piece_box(piece: &Piece) -> (Vec3, Quat, Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segment_gaps() {
+        let v = Vec3::new;
+        let o = Vec3::ZERO;
+        // A point and a segment.
+        assert!(
+            (segment_gap(
+                v(0.0, 1.0, 0.0),
+                v(0.0, 1.0, 0.0),
+                v(-1.0, 0.0, 0.0),
+                v(1.0, 0.0, 0.0)
+            ) - 1.0)
+                .abs()
+                < 1e-6
+        );
+        // Past the segment's end.
+        assert!(
+            (segment_gap(v(3.0, 0.0, 0.0), v(3.0, 0.0, 0.0), o, v(1.0, 0.0, 0.0)) - 2.0).abs()
+                < 1e-6
+        );
+        // Crossing segments 0.5 apart.
+        assert!(
+            (segment_gap(
+                v(-1.0, 0.0, 0.0),
+                v(1.0, 0.0, 0.0),
+                v(0.0, -1.0, 0.5),
+                v(0.0, 1.0, 0.5)
+            ) - 0.5)
+                .abs()
+                < 1e-6
+        );
+        // Parallel segments.
+        assert!(
+            (segment_gap(o, v(1.0, 0.0, 0.0), v(0.5, 0.3, 0.0), v(2.0, 0.3, 0.0)) - 0.3).abs()
+                < 1e-6
+        );
+        // Skew, closest at an end.
+        assert!(
+            (segment_gap(o, v(1.0, 0.0, 0.0), v(2.0, -1.0, 0.0), v(2.0, 1.0, 0.0)) - 1.0).abs()
+                < 1e-6
+        );
+    }
 
     #[test]
     fn auto_exposure_stays_near_each_rounds_key() {
