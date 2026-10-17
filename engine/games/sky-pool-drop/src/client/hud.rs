@@ -29,6 +29,18 @@ pub enum Screen {
     Result(Box<RoundResult>),
 }
 
+impl Screen {
+    /// The round whose light the backdrop shows: the round in play, or on the result screen the
+    /// round just played (the client quits a round before it shows the result). The title and
+    /// round select keep the menus' mid-morning.
+    pub fn lit_round(&self, playing: Option<Round>) -> Option<Round> {
+        match self {
+            Screen::Result(result) => Some(result.round),
+            _ => playing,
+        }
+    }
+}
+
 /// What the player chose in a menu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MenuCommand {
@@ -603,6 +615,48 @@ mod tests {
         let mut hud = Hud::new(&content, 1280.0, 720.0, 1.0).unwrap();
         hud.ui.update(&mut hud.cx, &UiFrameInput::default());
         hud
+    }
+
+    /// The night run's result screen is lit as the night, not the menus' afternoon.
+    #[test]
+    fn the_result_screen_is_lit_as_the_round_just_played() {
+        use crate::bot::Bot;
+        use crate::client::world_view::round_light;
+        use crate::session::{SessionDesc, Start};
+        use mer_gameplay::MemorySaveStorage;
+
+        let mut s = Session::new(
+            SessionDesc::shipped(0, 7).unwrap(),
+            MemorySaveStorage::default(),
+        )
+        .unwrap();
+        s.world.insert_resource(Progress {
+            unlocked: [true; 4],
+            ..Progress::default()
+        });
+        s.start_round(Round::NightRun, Start::Checkpoint).unwrap();
+        let mut bot = Bot::new(Round::NightRun, Start::Checkpoint);
+        for _ in 0..60 * 120 {
+            let input = bot.act(&s);
+            s.step(input);
+            if s.phase == Phase::Over {
+                break;
+            }
+        }
+        assert_eq!(s.phase, Phase::Over, "the night run did not finish");
+        // As the client does: quit the round, then show its result.
+        let result = s.results.last().cloned().unwrap();
+        s.quit_round();
+        let screen = Screen::Result(Box::new(result));
+        let lit = screen.lit_round(s.round);
+        assert_eq!(lit, Some(Round::NightRun));
+        assert!(round_light(lit).night);
+        // The menus and play keep their own light.
+        assert!(!round_light(Screen::Rounds.lit_round(s.round)).night);
+        assert_eq!(
+            Screen::Playing.lit_round(Some(Round::TierTwo)),
+            Some(Round::TierTwo)
+        );
     }
 
     #[test]

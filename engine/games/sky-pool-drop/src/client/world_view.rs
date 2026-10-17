@@ -884,8 +884,7 @@ impl WorldView {
     }
 
     /// Sets the sun, sky, fog, exposure and night lights for `round`, once per change.
-    pub fn set_round(&mut self, look: &Look, s: &Session) {
-        let round = s.round;
+    pub fn set_round(&mut self, look: &Look, round: Option<Round>, s: &Session) {
         if self.shown_round == Some(round) {
             return;
         }
