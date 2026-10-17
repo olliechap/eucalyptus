@@ -310,6 +310,50 @@ fn screens_stack_back_restores_focus_and_hud_stays() {
     );
 }
 
+/// Removing the last child of a box after a layout: the only screen, or an absolutely placed
+/// box inside a panel. Taffy kept the removed boxes on the emptied box and panicked.
+#[test]
+fn the_last_screen_or_placed_box_can_go_after_a_layout() {
+    let mut ui = tree(400.0, 300.0);
+    let mut cx = ReactiveCx::new();
+    let (menu, root) = ui.push_screen(ScreenLayer::Menu);
+    let resume = ui
+        .insert(root, Button::new(LocKey::from_id("menu.resume")))
+        .unwrap();
+    ui.focus(resume);
+    frame(&mut ui, &mut cx);
+    let out = ui.update(
+        &mut cx,
+        &UiFrameInput {
+            back: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(out.commands[0].screen, Some(menu));
+    assert_eq!(out.commands[0].action, UiAction::Closed);
+    frame(&mut ui, &mut cx);
+    assert_eq!(ui.draw_list().stats().0, 0);
+
+    // The tree lays out again as before.
+    ui.add_style_sheet(".placed { position: absolute; left: 10; top: 20; width: 30; height: 40; }")
+        .unwrap();
+    let (_, root) = ui.push_screen(ScreenLayer::Menu);
+    let panel = ui.insert(root, Panel).unwrap();
+    let placed = ui.insert(panel, Panel).unwrap();
+    ui.add_class(placed, "placed");
+    frame(&mut ui, &mut cx);
+    assert!(ui
+        .layout_rect(placed)
+        .is_some_and(|r| (r.x, r.y, r.h) == (10.0, 20.0, 40.0)));
+    ui.remove(placed);
+    frame(&mut ui, &mut cx);
+    let again = ui
+        .insert(panel, Button::new(LocKey::from_id("menu.quit")))
+        .unwrap();
+    frame(&mut ui, &mut cx);
+    assert!(ui.layout_rect(again).is_some_and(|r| r.w > 0.0));
+}
+
 #[test]
 fn slider_and_choice_take_left_and_right_pointer_drags() {
     let mut ui = tree(400.0, 200.0);
