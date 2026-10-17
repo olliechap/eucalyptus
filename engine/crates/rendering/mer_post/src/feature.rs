@@ -1,0 +1,1172 @@
+//! The GPU post feature: auto exposure, TAA, bloom, and the baked grade-and-tonemap LUT, per view,
+//! from the lit HDR (`scene.hdr`) to the view's output.
+//!
+//! Pass order per view, all at [`InsertionPoint::Post`]: `post.histogram` and `post.exposure`
+//! (compute) meter the lit HDR and adapt the view's exposure; `post.taa` resolves the jittered
+//! image against its history; `post.bloom.down*`, `post.bloom.up*` and `post.bloom.composite`
+//! blur and blend; `post.tonemap` applies exposure and the LUT and writes [`OUTPUT`]. The
+//! renderer's simple tonemap is culled because this feature's write supersedes it, so add the
+//! feature after the deferred path and lighting.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use mer_math::WorldPos;
+use mer_reflect::settings::SettingValue;
+use mer_renderer::deferred::ready_pipeline;
+use mer_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
+use mer_renderer::{
+    BufferRead, BufferWrite, BuildContext, GraphBufferDesc, GraphTexture, GraphTextureDesc,
+    InsertionPoint, PassBuilder, PassContext, PassKind, PrepareContext, QualityTier, RenderError,
+    RenderFeature, RenderGraph, TextureRead, View, ViewId, ViewKind, GBUFFER_DEPTH, GBUFFER_MOTION,
+    OUTPUT, SCENE_HDR,
+};
+use mer_rhi::{
+    AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget,
+    ComputePassDesc, ComputePipelineDesc, Device, Format, FormatClass, GraphicsPipelineDesc,
+    LoadOp, PipelineDesc, PipelineHandle, SampleKind, Sampler, SamplerDesc, SamplerKind,
+    ShaderStages, StoreOp, Texture, TextureData, TextureDesc, TextureDimension, TextureRegion,
+    TextureUsage, ViewDimension,
+};
+
+use crate::color::{bake_lut, ColorGrade};
+use crate::exposure::{ExposureMode, HISTOGRAM_BINS, HISTOGRAM_MAX_EV, HISTOGRAM_MIN_EV};
+use crate::shaders::{
+    BLOOM_WGSL, COMMON_WGSL, COMPOSITE_WGSL, EXPOSURE_WGSL, HISTOGRAM_WGSL, TAA_WGSL, TONEMAP_WGSL,
+};
+use crate::stack::{jitter, PostDebug, PostStack, SETTINGS};
+use crate::timing::GpuTimer;
+use crate::PostError;
+
+/// Per-view exposure state (storage buffer, 32 bytes: EV100, exposure multiplier, time, valid,
+/// target EV100, metered EV100). Other features may read the exposure multiplier at offset 4.
+pub const EXPOSURE: &str = "post.exposure";
+/// The luminance histogram (256 `u32` bins of EV100 from -10 to +20).
+pub const HISTOGRAM: &str = "post.histogram";
+/// Per-view TAA history (Rgba16Float: colour, history length in alpha). Read
+/// `"post.taa.current"` for this frame's anti-aliased HDR.
+pub const TAA_HISTORY: &str = "post.taa";
+/// Per-view history of the depth TAA saw, for disocclusion.
+pub const TAA_DEPTH: &str = "post.taa_depth";
+/// HDR after bloom, before exposure and grading (Rgba16Float).
+pub const POST_COLOR: &str = "post.color";
+/// Optional mask a translucent feature may write (red 0..1): raises the current frame's TAA
+/// weight where history would ghost (particles, animated textures).
+pub const REACTIVE_MASK: &str = "post.reactive_mask";
+
+const PARAMS_BYTES: u64 = 112;
+
+/// An intermediate image post can copy out for agents and tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Stage {
+    /// The lit HDR post starts from.
+    PreUpscale,
+    /// After TAA.
+    PostUpscale,
+    /// After bloom, before exposure and grading.
+    PreGrade,
+    /// The view's output.
+    Final,
+}
+
+/// The exposure state of a view, read back from the GPU.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExposureReadout {
+    pub ev100: f32,
+    /// What HDR colour is multiplied by before grading.
+    pub exposure: f32,
+    pub target_ev100: f32,
+    pub metered_ev100: f32,
+}
+
+/// Counters for tests and overlays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PostStats {
+    /// Views whose TAA history was reset (camera cut, teleport).
+    pub history_resets: u64,
+    /// Times the grading LUT was baked.
+    pub lut_bakes: u64,
+    /// Bloom levels of the last view built.
+    pub bloom_levels: u32,
+}
+
+#[derive(Default)]
+struct Shared {
+    stack: PostStack,
+    reset_all: bool,
+    captures: Vec<Stage>,
+    captured: HashMap<(ViewId, Stage), Texture>,
+    exposure: HashMap<ViewId, Buffer>,
+    stats: PostStats,
+    timer: GpuTimer,
+}
+
+/// Shared access to a [`PostFeature`] after it was added to a renderer.
+#[derive(Clone, Default)]
+pub struct PostHandle(Arc<Mutex<Shared>>);
+
+impl PostHandle {
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        match self.0.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    pub fn stack(&self) -> PostStack {
+        self.lock().stack.clone()
+    }
+
+    /// Replaces the stack from the next frame.
+    pub fn set_stack(&self, stack: PostStack) {
+        self.lock().stack = stack;
+    }
+
+    /// Changes the stack in place.
+    pub fn update(&self, change: impl FnOnce(&mut PostStack)) {
+        change(&mut self.lock().stack);
+    }
+
+    /// A camera cut: next frame every view drops its TAA history and snaps exposure.
+    pub fn reset_history(&self) {
+        self.lock().reset_all = true;
+    }
+
+    /// Copies these stages of every view each frame, for [`Self::read_capture`].
+    pub fn request_capture(&self, stages: &[Stage]) {
+        let mut s = self.lock();
+        for stage in stages {
+            if !s.captures.contains(stage) {
+                s.captures.push(*stage);
+            }
+        }
+    }
+
+    /// The last frame's copy of `stage` for `view`. Waits for the GPU.
+    pub fn read_capture(
+        &self,
+        device: &Device,
+        view: ViewId,
+        stage: Stage,
+    ) -> Result<TextureData, PostError> {
+        let texture = self
+            .lock()
+            .captured
+            .get(&(view, stage))
+            .copied()
+            .ok_or_else(|| PostError::Capture(format!("{stage:?} was not captured")))?;
+        device
+            .read_texture(texture, 0, 0)
+            .map_err(|e| PostError::Capture(e.to_string()))
+    }
+
+    /// The view's exposure after the last frame. Waits for the GPU.
+    pub fn exposure(&self, device: &Device, view: ViewId) -> Result<ExposureReadout, PostError> {
+        let buffer = self
+            .lock()
+            .exposure
+            .get(&view)
+            .copied()
+            .ok_or_else(|| PostError::Capture("no exposure for that view".into()))?;
+        let bytes = device
+            .read_buffer(buffer, 0, 32)
+            .map_err(|e| PostError::Capture(e.to_string()))?;
+        let f = |i: usize| {
+            bytes
+                .get(i * 4..i * 4 + 4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .unwrap_or(0.0)
+        };
+        Ok(ExposureReadout {
+            ev100: f(0),
+            exposure: f(1),
+            target_ev100: f(4),
+            metered_ev100: f(5),
+        })
+    }
+
+    pub fn stats(&self) -> PostStats {
+        self.lock().stats
+    }
+
+    /// GPU milliseconds per post pass of the last frame. Empty without encoder timestamps.
+    pub fn pass_timings(&self, device: &Device) -> Vec<(String, f64)> {
+        let timer = self.lock().timer.clone();
+        timer.read(device)
+    }
+}
+
+struct Gpu {
+    histogram: PipelineHandle,
+    histogram_layout: BindGroupLayout,
+    exposure: PipelineHandle,
+    exposure_layout: BindGroupLayout,
+    taa: PipelineHandle,
+    taa_layout: BindGroupLayout,
+    down_first: PipelineHandle,
+    down: PipelineHandle,
+    up: PipelineHandle,
+    bloom_layout: BindGroupLayout,
+    composite: PipelineHandle,
+    composite_layout: BindGroupLayout,
+    tonemap: PipelineHandle,
+    tonemap_layout: BindGroupLayout,
+    params: Buffer,
+    sampler: Sampler,
+    dummy: Texture,
+    lut: Option<(Texture, u32)>,
+    encode_srgb: bool,
+}
+
+struct ViewState {
+    exposure: Buffer,
+    flags: Buffer,
+    position: WorldPos,
+}
+
+/// The post feature. Keep its [`PostHandle`] to change the stack and read results.
+pub struct PostFeature {
+    gpu: Option<Gpu>,
+    shared: PostHandle,
+    views: HashMap<ViewId, ViewState>,
+    frame_stack: PostStack,
+    baked: Option<(ColorGrade, u32)>,
+    reset_frame: bool,
+}
+
+impl Default for PostFeature {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn layout(
+    device: &Device,
+    label: &str,
+    stages: ShaderStages,
+    types: &[BindingType],
+) -> Result<BindGroupLayout, RenderError> {
+    let entries = types
+        .iter()
+        .enumerate()
+        .map(|(i, ty)| BindGroupLayoutEntry::new(i as u32, stages, *ty))
+        .collect();
+    Ok(device.create_bind_group_layout(&BindGroupLayoutDesc::new(label, entries))?)
+}
+
+const FILTERED: BindingType = BindingType::TEXTURE_2D;
+const UNFILTERED: BindingType = BindingType::TEXTURE_2D_UNFILTERED;
+const LINEAR: BindingType = BindingType::Sampler(SamplerKind::Filtering);
+const TEXTURE_3D: BindingType = BindingType::SampledTexture {
+    sample: SampleKind::Float { filterable: true },
+    dimension: ViewDimension::D3,
+    multisampled: false,
+};
+
+impl PostFeature {
+    pub const NAME: &'static str = "post.stack";
+
+    pub fn new() -> Self {
+        Self {
+            gpu: None,
+            shared: PostHandle::default(),
+            views: HashMap::new(),
+            frame_stack: PostStack::default(),
+            baked: None,
+            reset_frame: false,
+        }
+    }
+
+    /// The handle to keep for changing the stack and reading results.
+    pub fn handle(&self) -> PostHandle {
+        self.shared.clone()
+    }
+
+    fn params_bytes(&self) -> Vec<u8> {
+        let s = &self.frame_stack;
+        let e = &s.exposure;
+        let (min_ev, max_ev, up, down) = match e.mode {
+            ExposureMode::Auto {
+                min_ev100,
+                max_ev100,
+                speed_up,
+                speed_down,
+            } => (min_ev100, max_ev100, speed_up, speed_down),
+            _ => (HISTOGRAM_MIN_EV, HISTOGRAM_MAX_EV, 0.0, 0.0),
+        };
+        let fixed = e.fixed_ev100();
+        let lut = self.baked.as_ref().map_or(33, |(_, n)| *n) as f32;
+        let encode = self.gpu.as_ref().is_some_and(|g| g.encode_srgb);
+        let debug = match s.debug {
+            PostDebug::Off => 0.0,
+            PostDebug::History => 1.0,
+        };
+        let values: [f32; 28] = [
+            HISTOGRAM_MIN_EV,
+            1.0 / (HISTOGRAM_MAX_EV - HISTOGRAM_MIN_EV),
+            e.metering.code() as f32,
+            0.0,
+            e.low_percent,
+            e.high_percent,
+            e.compensation_ev,
+            if fixed.is_some() { 1.0 } else { 0.0 },
+            min_ev,
+            max_ev,
+            up,
+            down,
+            fixed.unwrap_or(0.0),
+            0.0,
+            0.0,
+            0.0,
+            s.taa.gamma,
+            s.taa.max_history.max(1.0),
+            s.taa.depth_tolerance,
+            0.0,
+            s.bloom.threshold.max(0.0),
+            s.bloom.knee,
+            s.bloom.intensity.clamp(0.0, 1.0),
+            0.0,
+            (lut - 1.0) / lut,
+            0.5 / lut,
+            if encode { 1.0 } else { 0.0 },
+            debug,
+        ];
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    fn view_state(&mut self, device: &Device, view: &View) -> Option<(Buffer, Buffer, bool)> {
+        if let Some(state) = self.views.get_mut(&view.id) {
+            let teleported = state.position.distance(view.position)
+                > f64::from(self.frame_stack.taa.teleport_distance_m);
+            state.position = view.position;
+            return Some((state.exposure, state.flags, teleported));
+        }
+        let usage = BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST;
+        let exposure = device
+            .create_buffer(&BufferDesc::new(
+                format!("post.exposure{}", view.id.0),
+                32,
+                usage,
+            ))
+            .ok()?;
+        let flags = device
+            .create_buffer(&BufferDesc::new(
+                format!("post.flags{}", view.id.0),
+                16,
+                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+            ))
+            .ok()?;
+        self.shared.lock().exposure.insert(view.id, exposure);
+        self.views.insert(
+            view.id,
+            ViewState {
+                exposure,
+                flags,
+                position: view.position,
+            },
+        );
+        Some((exposure, flags, false))
+    }
+}
+
+fn fullscreen(
+    ctx: &PrepareContext<'_>,
+    label: &str,
+    body: &str,
+    entry: &str,
+    layout: BindGroupLayout,
+    target: ColorTarget,
+    extra: Option<ColorTarget>,
+) -> Result<PipelineHandle, RenderError> {
+    let source = format!("{VIEW_WGSL}{COMMON_WGSL}{FULLSCREEN_WGSL}{body}");
+    let mut desc = GraphicsPipelineDesc::new(label, ctx.shaders.stage(&source, "vs_fullscreen"));
+    desc.fragment = Some(ctx.shaders.stage(&source, entry));
+    desc.color_targets = std::iter::once(target).chain(extra).collect();
+    desc.layouts = vec![ctx.view_layout, layout];
+    ready_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))
+}
+
+fn compute(
+    ctx: &PrepareContext<'_>,
+    label: &str,
+    body: &str,
+    entry: &str,
+    layout: BindGroupLayout,
+) -> Result<PipelineHandle, RenderError> {
+    let source = format!("{VIEW_WGSL}{COMMON_WGSL}{body}");
+    ready_pipeline(
+        ctx.device,
+        ctx.shaders,
+        PipelineDesc::Compute(ComputePipelineDesc {
+            label: label.to_string(),
+            shader: ctx.shaders.stage(&source, entry),
+            layouts: vec![ctx.view_layout, layout],
+            push_constant_bytes: 0,
+        }),
+    )
+}
+
+/// Everything an executor needs to draw or dispatch, captured at build time.
+#[derive(Clone, Copy)]
+struct PassEnv {
+    view_layout: BindGroupLayout,
+    params: Buffer,
+    flags: Buffer,
+    exposure: Buffer,
+    sampler: Sampler,
+}
+
+fn bind_view(ctx: &mut PassContext<'_>, env: &PassEnv) -> bool {
+    let Some(view) = ctx.view_uniforms() else {
+        return false;
+    };
+    ctx.encoder.bind_transient(
+        0,
+        &BindGroupDesc::sequential(
+            "post.view",
+            env.view_layout,
+            vec![BindingResource::buffer(view)],
+        ),
+    );
+    true
+}
+
+/// Draws a fullscreen triangle with group 1 made of `resources`.
+fn draw_fullscreen(
+    ctx: &mut PassContext<'_>,
+    env: &PassEnv,
+    pipeline: PipelineHandle,
+    layout: BindGroupLayout,
+    resources: Vec<BindingResource>,
+) {
+    if ctx.view_uniforms().is_none() || !ctx.begin_render_pass() {
+        return;
+    }
+    ctx.encoder.set_pipeline(pipeline);
+    bind_view(ctx, env);
+    ctx.encoder.bind_transient(
+        1,
+        &BindGroupDesc::sequential("post.pass", layout, resources),
+    );
+    ctx.encoder.draw(3, 1, 0, 0);
+    ctx.end_render_pass();
+}
+
+fn read(pass: &mut PassBuilder<'_>, name: &str) -> Option<GraphTexture> {
+    pass.texture(name)
+        .map(|t| pass.read_texture(t, TextureRead::Sampled))
+}
+
+fn texture(ctx: &PassContext<'_>, t: Option<GraphTexture>) -> Option<BindingResource> {
+    t.and_then(|t| ctx.texture(t)).map(BindingResource::Texture)
+}
+
+impl RenderFeature for PostFeature {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let device = ctx.device;
+        let frag = ShaderStages::FRAGMENT;
+        let comp = ShaderStages::COMPUTE;
+        let uniform = BindingType::UniformBuffer;
+        let read_only = BindingType::STORAGE_READ;
+        let histogram_layout = layout(
+            device,
+            "post.histogram",
+            comp,
+            &[UNFILTERED, BindingType::STORAGE_RW, uniform],
+        )?;
+        let exposure_layout = layout(
+            device,
+            "post.exposure",
+            comp,
+            &[read_only, BindingType::STORAGE_RW, uniform, uniform],
+        )?;
+        let taa_layout = layout(
+            device,
+            "post.taa",
+            frag,
+            &[
+                UNFILTERED,
+                BindingType::DEPTH_2D,
+                UNFILTERED,
+                FILTERED,
+                UNFILTERED,
+                UNFILTERED,
+                LINEAR,
+                read_only,
+                uniform,
+                uniform,
+            ],
+        )?;
+        let bloom_layout = layout(
+            device,
+            "post.bloom",
+            frag,
+            &[FILTERED, LINEAR, read_only, uniform],
+        )?;
+        let composite_layout = layout(
+            device,
+            "post.composite",
+            frag,
+            &[UNFILTERED, FILTERED, LINEAR, uniform, uniform],
+        )?;
+        let tonemap_layout = layout(
+            device,
+            "post.tonemap",
+            frag,
+            &[UNFILTERED, TEXTURE_3D, LINEAR, read_only, uniform],
+        )?;
+        let hdr = ColorTarget::new(Format::Rgba16Float);
+        let format = ctx.output_format;
+        let encode_srgb = !format.is_srgb()
+            && (format.class() == FormatClass::Unorm8 || format == Format::Rgb10a2Unorm);
+        let dummy = device.create_texture(&TextureDesc::d2(
+            "post.dummy",
+            1,
+            1,
+            Format::Rgba16Float,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))?;
+        device.write_texture(dummy, &TextureRegion::full(1, 1), &[0u8; 8], None)?;
+        let gpu = Gpu {
+            histogram: compute(
+                ctx,
+                "post.histogram",
+                HISTOGRAM_WGSL,
+                "cs_histogram",
+                histogram_layout,
+            )?,
+            histogram_layout,
+            exposure: compute(
+                ctx,
+                "post.exposure",
+                EXPOSURE_WGSL,
+                "cs_exposure",
+                exposure_layout,
+            )?,
+            exposure_layout,
+            taa: fullscreen(
+                ctx,
+                "post.taa",
+                TAA_WGSL,
+                "fs_taa",
+                taa_layout,
+                hdr,
+                Some(ColorTarget::new(Format::R32Float)),
+            )?,
+            taa_layout,
+            down_first: fullscreen(
+                ctx,
+                "post.bloom.prefilter",
+                BLOOM_WGSL,
+                "fs_down_first",
+                bloom_layout,
+                hdr,
+                None,
+            )?,
+            down: fullscreen(
+                ctx,
+                "post.bloom.down",
+                BLOOM_WGSL,
+                "fs_down",
+                bloom_layout,
+                hdr,
+                None,
+            )?,
+            up: fullscreen(
+                ctx,
+                "post.bloom.up",
+                BLOOM_WGSL,
+                "fs_up",
+                bloom_layout,
+                ColorTarget::blended(Format::Rgba16Float, BlendMode::Additive),
+                None,
+            )?,
+            bloom_layout,
+            composite: fullscreen(
+                ctx,
+                "post.bloom.composite",
+                COMPOSITE_WGSL,
+                "fs_composite",
+                composite_layout,
+                hdr,
+                None,
+            )?,
+            composite_layout,
+            tonemap: fullscreen(
+                ctx,
+                "post.tonemap",
+                TONEMAP_WGSL,
+                "fs_tonemap",
+                tonemap_layout,
+                ColorTarget::new(format),
+                None,
+            )?,
+            tonemap_layout,
+            params: device.create_buffer(&BufferDesc::new(
+                "post.params",
+                PARAMS_BYTES,
+                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+            ))?,
+            sampler: device.create_sampler(&SamplerDesc::linear("post.linear"))?,
+            dummy,
+            lut: None,
+            encode_srgb,
+        };
+        self.gpu = Some(gpu);
+        self.shared.lock().timer = GpuTimer::new(device);
+        Ok(())
+    }
+
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let (stack, reset, timer) = {
+            let mut s = self.shared.lock();
+            let reset = std::mem::take(&mut s.reset_all);
+            (s.stack.clone(), reset, s.timer.clone())
+        };
+        timer.begin_frame();
+        self.frame_stack = stack;
+        self.reset_frame = reset;
+        let Some(gpu) = &mut self.gpu else {
+            return Ok(());
+        };
+        let wanted = (self.frame_stack.grade.clone(), self.frame_stack.lut_size);
+        if self.baked.as_ref() != Some(&wanted) || gpu.lut.is_none() {
+            let lut = bake_lut(&wanted.0, wanted.1);
+            let n = lut.size;
+            if gpu.lut.is_none_or(|(_, size)| size != n) {
+                if let Some((old, _)) = gpu.lut.take() {
+                    ctx.device.destroy_texture(old);
+                }
+                let mut desc = TextureDesc::d2(
+                    "post.grade_lut",
+                    n,
+                    n,
+                    Format::Rgba16Float,
+                    TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+                );
+                desc.dimension = TextureDimension::D3;
+                desc.extent = [n, n, n];
+                gpu.lut = Some((ctx.device.create_texture(&desc)?, n));
+            }
+            if let Some((texture, _)) = gpu.lut {
+                let region = TextureRegion {
+                    extent: [n, n, n],
+                    ..TextureRegion::full(n, n)
+                };
+                ctx.device
+                    .write_texture(texture, &region, &lut.to_rgba16f(), None)?;
+            }
+            self.baked = Some((wanted.0, n));
+            self.shared.lock().stats.lut_bakes += 1;
+        }
+        let bytes = self.params_bytes();
+        if let Some(gpu) = &self.gpu {
+            ctx.device.write_buffer(gpu.params, 0, &bytes)?;
+        }
+        Ok(())
+    }
+
+    fn jitter(&mut self, view: &View, frame: u64) -> Option<[f32; 2]> {
+        let taa = self.shared.lock().stack.taa;
+        (taa.enabled && matches!(view.kind, ViewKind::Main | ViewKind::Editor))
+            .then(|| jitter(frame, taa.phases))
+    }
+
+    fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        if view.kind == ViewKind::Shadow
+            || graph.texture(SCENE_HDR).is_none()
+            || graph.texture(OUTPUT).is_none()
+            || self.gpu.is_none()
+        {
+            return;
+        }
+        let Some((exposure_buffer, flags, teleported)) = self.view_state(ctx.device, view) else {
+            return;
+        };
+        let Some(gpu) = &self.gpu else { return };
+        let Some((lut, _)) = gpu.lut else { return };
+        let stack = &self.frame_stack;
+        let (w, h) = (view.width, view.height);
+        let env = PassEnv {
+            view_layout: ctx.view_layout,
+            params: gpu.params,
+            flags,
+            exposure: exposure_buffer,
+            sampler: gpu.sampler,
+        };
+        let shared = self.shared.clone();
+        let timer = shared.lock().timer.clone();
+        let temporal = stack.taa.enabled
+            && matches!(view.kind, ViewKind::Main | ViewKind::Editor)
+            && graph.texture(GBUFFER_DEPTH).is_some()
+            && graph.texture(GBUFFER_MOTION).is_some();
+        let reset = self.reset_frame || teleported;
+        if reset && temporal {
+            shared.lock().stats.history_resets += 1;
+        }
+        let bloom_levels = if stack.bloom.enabled && stack.bloom.intensity > 0.0 {
+            let fit = (w.min(h) / 8).max(1).ilog2();
+            stack.bloom.max_levels.min(fit)
+        } else {
+            0
+        };
+        shared.lock().stats.bloom_levels = bloom_levels;
+
+        // Exposure: histogram, then metering and adaptation.
+        graph.create_buffer(
+            HISTOGRAM,
+            GraphBufferDesc {
+                size: u64::from(HISTOGRAM_BINS) * 4,
+            },
+        );
+        graph.import_buffer(EXPOSURE, exposure_buffer, AccessScope::SHADER_READ);
+        let (histogram_pipe, histogram_layout) = (gpu.histogram, gpu.histogram_layout);
+        let t = timer.clone();
+        graph.add_pass(
+            "post.histogram",
+            InsertionPoint::Post,
+            PassKind::Compute { async_ok: false },
+            move |pass| {
+                let hdr = read(pass, SCENE_HDR);
+                let hist = pass
+                    .buffer(HISTOGRAM)
+                    .map(|b| pass.write_buffer(b, BufferWrite::Storage));
+                Box::new(move |ctx| {
+                    let (Some(hdr), Some(hist)) =
+                        (texture(ctx, hdr), hist.and_then(|b| ctx.buffer(b)))
+                    else {
+                        return;
+                    };
+                    let slot = {
+                        let name = ctx.pass_name().to_string();
+                        t.begin(ctx.encoder, &name)
+                    };
+                    ctx.encoder.clear_buffer(hist, 0, None);
+                    ctx.encoder
+                        .begin_compute_pass(&ComputePassDesc::new("post.histogram"));
+                    ctx.encoder.set_pipeline(histogram_pipe);
+                    bind_view(ctx, &env);
+                    ctx.encoder.bind_transient(
+                        1,
+                        &BindGroupDesc::sequential(
+                            "post.histogram",
+                            histogram_layout,
+                            vec![
+                                hdr,
+                                BindingResource::buffer(hist),
+                                BindingResource::buffer(env.params),
+                            ],
+                        ),
+                    );
+                    ctx.encoder.dispatch(w.div_ceil(16), h.div_ceil(16), 1);
+                    ctx.encoder.end_compute_pass();
+                    t.end(ctx.encoder, slot);
+                })
+            },
+        );
+        let (exposure_pipe, exposure_layout) = (gpu.exposure, gpu.exposure_layout);
+        let t = timer.clone();
+        graph.add_pass(
+            "post.exposure",
+            InsertionPoint::Post,
+            PassKind::Compute { async_ok: false },
+            move |pass| {
+                let hist = pass
+                    .buffer(HISTOGRAM)
+                    .map(|b| pass.read_buffer(b, BufferRead::Storage));
+                let state = pass
+                    .buffer(EXPOSURE)
+                    .map(|b| pass.write_buffer(b, BufferWrite::Storage));
+                Box::new(move |ctx| {
+                    let (Some(hist), Some(state)) = (
+                        hist.and_then(|b| ctx.buffer(b)),
+                        state.and_then(|b| ctx.buffer(b)),
+                    ) else {
+                        return;
+                    };
+                    let words: Vec<u8> = [0u32, u32::from(reset), 0, bloom_levels]
+                        .iter()
+                        .flat_map(|v| v.to_le_bytes())
+                        .collect();
+                    ctx.encoder.update_buffer(env.flags, 0, &words);
+                    let slot = {
+                        let name = ctx.pass_name().to_string();
+                        t.begin(ctx.encoder, &name)
+                    };
+                    ctx.encoder
+                        .begin_compute_pass(&ComputePassDesc::new("post.exposure"));
+                    ctx.encoder.set_pipeline(exposure_pipe);
+                    bind_view(ctx, &env);
+                    ctx.encoder.bind_transient(
+                        1,
+                        &BindGroupDesc::sequential(
+                            "post.exposure",
+                            exposure_layout,
+                            vec![
+                                BindingResource::buffer(hist),
+                                BindingResource::buffer(state),
+                                BindingResource::buffer(env.params),
+                                BindingResource::buffer(env.flags),
+                            ],
+                        ),
+                    );
+                    ctx.encoder.dispatch(1, 1, 1);
+                    ctx.encoder.end_compute_pass();
+                    t.end(ctx.encoder, slot);
+                })
+            },
+        );
+
+        // TAA into the history pair; its current half is the anti-aliased HDR.
+        let taa_current = format!("{TAA_HISTORY}.current");
+        let mut color_source = SCENE_HDR.to_string();
+        if temporal {
+            let desc = GraphTextureDesc::new(w, h, Format::Rgba16Float);
+            let history = graph.history_texture(view.id, TAA_HISTORY, desc);
+            let depth_history = graph.history_texture(
+                view.id,
+                TAA_DEPTH,
+                GraphTextureDesc::new(w, h, Format::R32Float),
+            );
+            let (taa_pipe, taa_layout, dummy) = (gpu.taa, gpu.taa_layout, gpu.dummy);
+            let t = timer.clone();
+            graph.add_pass(
+                "post.taa",
+                InsertionPoint::Post,
+                PassKind::Raster,
+                move |pass| {
+                    let inputs = [
+                        read(pass, SCENE_HDR),
+                        read(pass, GBUFFER_DEPTH),
+                        read(pass, GBUFFER_MOTION),
+                    ];
+                    let reactive = read(pass, REACTIVE_MASK);
+                    let previous = pass.read_texture(history.previous, TextureRead::Sampled);
+                    let previous_depth =
+                        pass.read_texture(depth_history.previous, TextureRead::Sampled);
+                    if let Some(b) = pass.buffer(EXPOSURE) {
+                        pass.read_buffer(b, BufferRead::Storage);
+                    }
+                    pass.color_target(0, history.current, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                    pass.color_target(
+                        1,
+                        depth_history.current,
+                        LoadOp::Clear([0.0; 4]),
+                        StoreOp::Store,
+                    );
+                    Box::new(move |ctx| {
+                        let mut resources: Vec<BindingResource> = Vec::with_capacity(10);
+                        for input in inputs {
+                            let Some(r) = texture(ctx, input) else { return };
+                            resources.push(r);
+                        }
+                        let (Some(prev), Some(prev_depth)) = (
+                            texture(ctx, Some(previous)),
+                            texture(ctx, Some(previous_depth)),
+                        ) else {
+                            return;
+                        };
+                        let valid = !reset
+                            && ctx.resources.history_valid(previous)
+                            && ctx.resources.history_valid(previous_depth);
+                        let reactive = texture(ctx, reactive);
+                        let words: Vec<u8> = [
+                            u32::from(valid),
+                            u32::from(reset),
+                            u32::from(reactive.is_some()),
+                        ]
+                        .iter()
+                        .flat_map(|v| v.to_le_bytes())
+                        .collect();
+                        ctx.encoder.update_buffer(env.flags, 0, &words);
+                        resources.extend([
+                            prev,
+                            prev_depth,
+                            reactive.unwrap_or(BindingResource::Texture(dummy)),
+                            BindingResource::Sampler(env.sampler),
+                            BindingResource::buffer(env.exposure),
+                            BindingResource::buffer(env.params),
+                            BindingResource::buffer(env.flags),
+                        ]);
+                        let slot = {
+                            let name = ctx.pass_name().to_string();
+                            t.begin(ctx.encoder, &name)
+                        };
+                        draw_fullscreen(ctx, &env, taa_pipe, taa_layout, resources);
+                        t.end(ctx.encoder, slot);
+                    })
+                },
+            );
+            color_source = taa_current.clone();
+        }
+
+        // Bloom: downsample chain, upsample back up, composite at full resolution.
+        let mut graded_source = color_source.clone();
+        if bloom_levels > 0 {
+            let names: Vec<String> = (0..bloom_levels)
+                .map(|i| format!("post.bloom.{i}"))
+                .collect();
+            for (i, name) in names.iter().enumerate() {
+                let (lw, lh) = ((w >> (i + 1)).max(1), (h >> (i + 1)).max(1));
+                graph.create_texture(name, GraphTextureDesc::new(lw, lh, Format::Rgba16Float));
+            }
+            let (layout, pipes) = (gpu.bloom_layout, (gpu.down_first, gpu.down, gpu.up));
+            let mut steps: Vec<(String, String, String, PipelineHandle, bool)> = Vec::new();
+            for i in 0..bloom_levels as usize {
+                let src = if i == 0 {
+                    color_source.clone()
+                } else {
+                    names[i - 1].clone()
+                };
+                let pipe = if i == 0 { pipes.0 } else { pipes.1 };
+                steps.push((
+                    format!("post.bloom.down{i}"),
+                    src,
+                    names[i].clone(),
+                    pipe,
+                    false,
+                ));
+            }
+            for i in (0..bloom_levels as usize - 1).rev() {
+                steps.push((
+                    format!("post.bloom.up{i}"),
+                    names[i + 1].clone(),
+                    names[i].clone(),
+                    pipes.2,
+                    true,
+                ));
+            }
+            for (pass_name, src, dst, pipe, additive) in steps {
+                let t = timer.clone();
+                graph.add_pass(
+                    &pass_name,
+                    InsertionPoint::Post,
+                    PassKind::Raster,
+                    move |pass| {
+                        let src = read(pass, &src);
+                        if let Some(b) = pass.buffer(EXPOSURE) {
+                            pass.read_buffer(b, BufferRead::Storage);
+                        }
+                        let load = if additive {
+                            LoadOp::Load
+                        } else {
+                            LoadOp::Clear([0.0; 4])
+                        };
+                        if let Some(dst) = pass.texture(&dst) {
+                            pass.color_target(0, dst, load, StoreOp::Store);
+                        }
+                        Box::new(move |ctx| {
+                            let Some(src) = texture(ctx, src) else { return };
+                            let slot = {
+                                let name = ctx.pass_name().to_string();
+                                t.begin(ctx.encoder, &name)
+                            };
+                            draw_fullscreen(
+                                ctx,
+                                &env,
+                                pipe,
+                                layout,
+                                vec![
+                                    src,
+                                    BindingResource::Sampler(env.sampler),
+                                    BindingResource::buffer(env.exposure),
+                                    BindingResource::buffer(env.params),
+                                ],
+                            );
+                            t.end(ctx.encoder, slot);
+                        })
+                    },
+                );
+            }
+            graph.create_texture(POST_COLOR, GraphTextureDesc::new(w, h, Format::Rgba16Float));
+            let (composite, composite_layout) = (gpu.composite, gpu.composite_layout);
+            let scene_name = color_source.clone();
+            let first = names[0].clone();
+            let t = timer.clone();
+            graph.add_pass(
+                "post.bloom.composite",
+                InsertionPoint::Post,
+                PassKind::Raster,
+                move |pass| {
+                    let scene = read(pass, &scene_name);
+                    let bloom = read(pass, &first);
+                    if let Some(out) = pass.texture(POST_COLOR) {
+                        pass.color_target(0, out, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                    }
+                    Box::new(move |ctx| {
+                        let (Some(scene), Some(bloom)) = (texture(ctx, scene), texture(ctx, bloom))
+                        else {
+                            return;
+                        };
+                        let slot = {
+                            let name = ctx.pass_name().to_string();
+                            t.begin(ctx.encoder, &name)
+                        };
+                        draw_fullscreen(
+                            ctx,
+                            &env,
+                            composite,
+                            composite_layout,
+                            vec![
+                                scene,
+                                bloom,
+                                BindingResource::Sampler(env.sampler),
+                                BindingResource::buffer(env.params),
+                                BindingResource::buffer(env.flags),
+                            ],
+                        );
+                        t.end(ctx.encoder, slot);
+                    })
+                },
+            );
+            graded_source = POST_COLOR.to_string();
+        }
+
+        // Exposure, grade and tonemap into the view's output.
+        let (tonemap, tonemap_layout) = (gpu.tonemap, gpu.tonemap_layout);
+        let t = timer.clone();
+        let source = graded_source.clone();
+        graph.add_pass(
+            "post.tonemap",
+            InsertionPoint::Post,
+            PassKind::Raster,
+            move |pass| {
+                let color = read(pass, &source);
+                if let Some(b) = pass.buffer(EXPOSURE) {
+                    pass.read_buffer(b, BufferRead::Storage);
+                }
+                if let Some(out) = pass.texture(OUTPUT) {
+                    pass.color_target(0, out, LoadOp::Clear([0.0, 0.0, 0.0, 1.0]), StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    let Some(color) = texture(ctx, color) else {
+                        return;
+                    };
+                    let slot = {
+                        let name = ctx.pass_name().to_string();
+                        t.begin(ctx.encoder, &name)
+                    };
+                    draw_fullscreen(
+                        ctx,
+                        &env,
+                        tonemap,
+                        tonemap_layout,
+                        vec![
+                            color,
+                            BindingResource::Texture(lut),
+                            BindingResource::Sampler(env.sampler),
+                            BindingResource::buffer(env.exposure),
+                            BindingResource::buffer(env.params),
+                        ],
+                    );
+                    t.end(ctx.encoder, slot);
+                    t.resolve(ctx.encoder);
+                })
+            },
+        );
+
+        // Copies of requested stages.
+        let stages = shared.lock().captures.clone();
+        if stages.is_empty() {
+            return;
+        }
+        let names: Vec<(Stage, String)> = stages
+            .into_iter()
+            .map(|stage| {
+                let name = match stage {
+                    Stage::PreUpscale => SCENE_HDR.to_string(),
+                    Stage::PostUpscale => color_source.clone(),
+                    Stage::PreGrade => graded_source.clone(),
+                    Stage::Final => OUTPUT.to_string(),
+                };
+                (stage, name)
+            })
+            .collect();
+        let view_id = view.id;
+        graph.add_pass(
+            "post.capture",
+            InsertionPoint::Post,
+            PassKind::Copy,
+            move |pass| {
+                let sources: Vec<(Stage, Option<GraphTexture>)> = names
+                    .iter()
+                    .map(|(stage, name)| {
+                        (
+                            *stage,
+                            pass.texture(name)
+                                .map(|t| pass.read_texture(t, TextureRead::Copy)),
+                        )
+                    })
+                    .collect();
+                pass.side_effect();
+                Box::new(move |ctx| {
+                    for (stage, source) in sources {
+                        let Some(src) = source.and_then(|t| ctx.texture(t)) else {
+                            continue;
+                        };
+                        let Some(desc) = ctx.device.texture_desc(src) else {
+                            continue;
+                        };
+                        let mut s = shared.lock();
+                        let existing = s.captured.get(&(view_id, stage)).copied();
+                        let target = match existing {
+                            Some(t)
+                                if ctx.device.texture_desc(t).is_some_and(|d| {
+                                    d.extent == desc.extent && d.format == desc.format
+                                }) =>
+                            {
+                                t
+                            }
+                            _ => {
+                                if let Some(old) = existing {
+                                    ctx.device.destroy_texture(old);
+                                }
+                                let copy = TextureDesc::d2(
+                                    format!("post.capture.{stage:?}"),
+                                    desc.extent[0],
+                                    desc.extent[1],
+                                    desc.format,
+                                    TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
+                                );
+                                let Ok(t) = ctx.device.create_texture(&copy) else {
+                                    continue;
+                                };
+                                s.captured.insert((view_id, stage), t);
+                                t
+                            }
+                        };
+                        drop(s);
+                        let region = TextureRegion::full(desc.extent[0], desc.extent[1]);
+                        ctx.encoder.copy_texture(src, &region, target, &region);
+                    }
+                })
+            },
+        );
+    }
+
+    fn settings(&self) -> &'static [&'static str] {
+        SETTINGS
+    }
+
+    fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        self.shared.lock().stack.apply_setting(key, value)
+    }
+
+    fn set_quality(&mut self, tier: QualityTier) {
+        self.shared.lock().stack.set_quality(tier);
+    }
+
+    fn counters(&self) -> Vec<(&'static str, u64)> {
+        let stats = self.shared.lock().stats;
+        vec![
+            ("post.history_resets", stats.history_resets),
+            ("post.lut_bakes", stats.lut_bakes),
+            ("post.bloom_levels", u64::from(stats.bloom_levels)),
+        ]
+    }
+}

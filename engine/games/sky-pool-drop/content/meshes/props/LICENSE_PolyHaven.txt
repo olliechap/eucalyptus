@@ -1,0 +1,5 @@
+Poly Haven assets are licensed CC0 1.0 Universal. Stated on https://polyhaven.com/license (fetched 2026-10-16):
+'All assets (HDRIs, textures and 3D models) on this site are the original work of Poly Haven staff, or artists who
+willingly and directly donate/sell their work to Poly Haven. Our assets are all licensed as CC0'.
+Licence text: https://creativecommons.org/publicdomain/zero/1.0/
+Asset: Plastic Monobloc Chair 01 by Kuutti Siitonen, https://polyhaven.com/a/plastic_monobloc_chair_01

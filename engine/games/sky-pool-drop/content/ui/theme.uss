@@ -1,0 +1,32 @@
+/* Sky Pool Drop's HUD and menus over the engine's default theme. Thin white type, no panels
+   over the view; a faint backing keeps type readable against a bright sky. */
+:root {
+    --fg: #ffffff;
+    --muted: #d6dae0;
+    --hi-vis: #ff7a1a;
+    --panel: #10141bd0;
+    --control: #1d2430e6;
+    --control-pressed: #2c3646;
+    --focus: #ff7a1a;
+    --accent: #3fd0d4;
+}
+.fill { position: absolute; left: 0; top: 0; width: 100%; height: 100%; padding: 0; gap: 0;
+        background: #00000000; corner-radius: 0; align-items: center; justify-content: center; }
+.top-left { position: absolute; left: 24; top: 18; padding: 6 10; gap: 2; background: #0000004d; corner-radius: 4; }
+.top-right { position: absolute; right: 24; top: 18; padding: 6 10; gap: 2; background: #0000004d; corner-radius: 4; align-items: flex-end; }
+.top-centre { position: absolute; left: 0; top: 18; width: 100%; padding: 0; background: #00000000; align-items: center; }
+.toast-row { position: absolute; left: 0; top: 96; width: 100%; padding: 0; background: #00000000; align-items: center; }
+.prompt-row { position: absolute; left: 0; bottom: 150; width: 100%; padding: 0; background: #00000000; align-items: center; }
+.meter-row { position: absolute; left: 0; bottom: 96; width: 100%; padding: 0; gap: 4; background: #00000000; align-items: center; }
+.subtitle-row { position: absolute; left: 0; bottom: 36; width: 100%; padding: 0; background: #00000000; align-items: center; }
+.big { font-size: 30; }
+.small { font-size: 15; color: var(--muted); }
+.title { font-size: 64; color: var(--hi-vis); }
+.score { font-size: 72; color: var(--fg); }
+.card { padding: 20 32; gap: 6; align-items: center; min-width: 360; background: #10141bc0; corner-radius: 8; }
+.menu { padding: 28 36; gap: 10; align-items: stretch; min-width: 440; max-width: 760; background: var(--panel); corner-radius: 10; }
+.menu-button { font-size: 22; min-height: 44; }
+.hint { font-size: 15; color: var(--muted); max-width: 680; }
+Meter { min-width: 220; height: 10; accent-color: var(--accent); alert-color: #ff5a4f; }
+Compass { min-width: 360; }
+Prompt { font-size: 20; accent-color: #1d2430; border-color: #ffffff; }

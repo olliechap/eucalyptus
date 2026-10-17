@@ -363,6 +363,58 @@ fn ladder_up_and_off_the_top() {
 }
 
 #[test]
+fn ladder_stamina_hangs_without_falling_then_climbs_on() {
+    let params = MovementParams {
+        ladder_drain_moving: 10.0,
+        hang_regen: 4.0,
+        stamina_resume: 2.0,
+        ..MovementParams::default()
+    };
+    let (mut h, course) = on_with(params, |c| c.ladder);
+    until(&mut h, fwd(), 300, |h| mode(h) == MovementMode::Ladder);
+    // A full bar of 10 lasts one second of climbing at 2 m/s.
+    until(&mut h, fwd(), 90, |h| h.movement().unwrap().hanging);
+    let hang_y = y(&h);
+    assert!((1.8..2.2).contains(&hang_y), "hung at {hang_y}");
+    // Holding up while hanging goes nowhere and never lets go.
+    let trace = h.run(&harness::Script::new().hold(25, fwd()));
+    assert!(trace
+        .samples
+        .iter()
+        .all(|s| s.mode == MovementMode::Ladder && (s.position.0.y - hang_y).abs() < 1e-6));
+    // Half a second at 4 per second gives back the 2 needed to climb on.
+    until(&mut h, fwd(), 60, |h| !h.movement().unwrap().hanging);
+    until(&mut h, fwd(), 120, |h| mode(h) == MovementMode::Mantling);
+    until(&mut h, fwd(), 120, |h| h.movement().unwrap().grounded);
+    assert!((y(&h) - course.platform_top).abs() < 0.03);
+}
+
+#[test]
+fn external_mode_leaves_the_pawn_to_its_owner() {
+    let (mut h, _) = on(|c| c.vault);
+    let lifted = h.position().offset(Vec3::new(0.0, 5.0, 0.0));
+    h.world
+        .insert(
+            h.pawn,
+            mer_physics::WorldTransform {
+                position: lifted,
+                rotation: mer_math::Quat::IDENTITY,
+            },
+        )
+        .unwrap();
+    h.world.get_mut::<CharacterMovement>(h.pawn).unwrap().mode = MovementMode::External;
+    let trace = h.run(&harness::Script::new().hold(30, fwd().with_jump()));
+    for s in &trace.samples {
+        assert_eq!(s.mode, MovementMode::External);
+        assert!(s.position.relative_to(lifted).length() < 1e-5, "{s:?}");
+    }
+    // Handing the pawn back as falling drops it to the floor.
+    h.world.get_mut::<CharacterMovement>(h.pawn).unwrap().mode = MovementMode::Falling;
+    until(&mut h, idle(), 120, |h| h.movement().unwrap().grounded);
+    assert!(y(&h).abs() < 0.03);
+}
+
+#[test]
 fn ladder_down_to_the_bottom() {
     let (mut h, _) = on(|c| c.ladder);
     until(&mut h, fwd(), 300, |h| mode(h) == MovementMode::Ladder);

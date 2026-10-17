@@ -1,8 +1,53 @@
-//! CPU 2D particles. A GPU dispatch is still to do. This crate does not author glints.
+//! Visual effects: GPU particles and the effect asset format.
+//!
+//! An effect is a versioned RON asset ([`VfxSystem`]) of emitters, each a list of modules. Load
+//! it into the [`Vfx`] handle of a [`VfxFeature`], then spawn it with [`SpawnVfx`] and a
+//! [`VfxSeed`]. The CPU [`VfxWorld`] keeps the page heap, budgets and the fixed 60 Hz spawn
+//! schedule. The feature simulates particles in compute (spawn, update, free list, depth
+//! collision) and draws them as sorted soft sprites in the translucent slot.
+//!
+//! The CPU 2D [`Particles`] stay for simple tools. This crate does not author glints.
 
 #![forbid(unsafe_code)]
 
+mod asset;
+mod feature;
+mod settings;
+mod timing;
+mod world;
+
+pub use asset::{
+    CompiledEmitter, CompiledSystem, EmitterDesc, EmitterModule, SpriteBlend, VfxAssetError,
+    VfxCategory, VfxDeterminism, VfxSystem, ASSET_VERSION, EMITTER_PARAMS_BYTES, EXAMPLE_EFFECT,
+    MAX_EMITTER_PARTICLES, MAX_KEYS, STEP_HZ,
+};
+pub use feature::{ParticleSample, Vfx, VfxFeature, MAX_STEPS_PER_FRAME};
+pub use settings::{VfxSettings, VfxTier, SETTING_KEYS};
+pub use timing::PassTimings;
+pub use world::{
+    SpawnVfx, StepJob, StopMode, VfxBudgets, VfxImportance, VfxInstanceId, VfxInstanceInfo,
+    VfxSeed, VfxState, VfxStats, VfxSystemId, VfxWorld, BYTES_PER_PARTICLE, MAX_RECORDS,
+    PAGE_PARTICLES, PARTICLE_BYTES,
+};
+
 use mer_math::Vec2;
+
+/// Errors from the effect runtime.
+#[derive(Debug, thiserror::Error)]
+pub enum VfxError {
+    #[error(transparent)]
+    Asset(#[from] VfxAssetError),
+    #[error("no effect {0:?} is loaded")]
+    UnknownSystem(VfxSystemId),
+    #[error("effect instance {0:?} is not running")]
+    UnknownInstance(VfxInstanceId),
+    #[error("the GPU side is not ready: render a frame first")]
+    NotReady,
+    #[error(transparent)]
+    Render(#[from] mer_renderer::RenderError),
+    #[error(transparent)]
+    Rhi(#[from] mer_rhi::RhiError),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Particle {

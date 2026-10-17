@@ -4,6 +4,8 @@ Eucalyptus lives in `engine/`. Crate names stay `mer_*`. The first game lives in
 
 The shared engine install stays as released. Do not fork `mer_*` crates. Game code stays in `games/two-up/`. An engine change for this game would be a patch set in `.meridian/patches/`, named from `docs/game/10-technical.md`. Patches are not in use yet. Do not apply any.
 
+The phase 2 game, Sky Pool Drop, lives in `engine/games/sky-pool-drop/`. Its design is in that folder's `docs/`, decided by Claude because Ollie handed it the game's decisions; later decisions go in its `docs/decisions.md`. Its content is CC0 or similar, with sources and licences recorded beside the files. Engine changes it needs are recorded in its `docs/engine-improvements.md`.
+
 ## Game docs
 
 Read `docs/game/` in filename order before adding a feature.
@@ -36,6 +38,7 @@ cargo test
 cargo run -p xtask -- check-deps
 cargo run -p xtask -- check-settings
 cargo test -p two_up
+cargo test -p sky_pool_drop
 cargo run -p mer_editor
 ```
 

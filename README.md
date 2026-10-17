@@ -2,7 +2,7 @@
 
 Eucalyptus is the engine in this repo. Crate names stay `mer_*`. The design notes in `docs/game-engine/` still say Meridian.
 
-The first game is `engine/games/two-up`. The plugin loads and does nothing else. The game is not written yet: no rules, coins, art, kip, pot, or ring screens. Read `docs/game-engine/roadmap/phase-1-two-up.md` for the design. Phase 2 engine modules are in `docs/game-engine/roadmap/phase-2-sky-pool.md`. Sky Pool Drop is not written. `docs/game/` is open.
+The first game is `engine/games/two-up`. The plugin loads and does nothing else. The game is not written yet: no rules, coins, art, kip, pot, or ring screens. Read `docs/game-engine/roadmap/phase-1-two-up.md` for the design. Phase 2 engine modules are in `docs/game-engine/roadmap/phase-2-sky-pool.md`. The phase 2 game, Sky Pool Drop, is `engine/games/sky-pool-drop`: climb a crane, walk the jib in the wind and jump for a rooftop pool. Its README says how to build, run and play it. `docs/game/` is open.
 
 ## Install
 
@@ -27,7 +27,7 @@ cargo run -p xtask -- check-deps
 cargo run -p mer_editor
 ```
 
-`cargo test -p two_up` checks that the empty game plugin loads. Build artifacts go to `engine/target/`.
+`cargo test -p two_up` checks that the empty game plugin loads. `cargo run --release -p sky_pool_drop` plays Sky Pool Drop, and `cargo test -p sky_pool_drop` has its traversal bot land every round. Build artifacts go to `engine/target/`.
 
 `cargo run -p mer_editor` opens the studio: describe work on Home, press Run to open a terminal with Claude Code working on it, and review the result on Tasks and Changes. World previews meshes, Content browses assets, Agents shows every tool call, and Engine maps the modules. The studio does not call a model; the agent in the terminal does. It uses the network only for Git Sync, Push and LFS locks, when you press them. [`docs/studio.md`](docs/studio.md) is the guide.
 

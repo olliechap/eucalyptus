@@ -109,6 +109,13 @@ pub trait RenderFeature: Send {
         Ok(())
     }
 
+    /// Sub-pixel jitter in pixels for `view` this frame, asked before the view uniforms are
+    /// written. The first enabled feature that answers sets [`View::jitter`] for the frame.
+    /// Post's temporal anti-aliasing owns the sequence.
+    fn jitter(&mut self, _view: &View, _frame: u64) -> Option<[f32; 2]> {
+        None
+    }
+
     /// Adds this feature's passes for `view`.
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>);
 

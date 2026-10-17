@@ -1,17 +1,29 @@
 //! Analytic sky colour, height fog, and wind read from time-weather's [`WindField`].
-//! Clouds, water, and hero shots are not authored here. Nothing runs on the GPU yet.
+//! [`EnvironmentFeature`] draws the analytic sky and ray-integrated height fog on the GPU; the
+//! functions in [`sky`] are its CPU references. Clouds, water, and hero shots are not authored
+//! here.
 
 #![forbid(unsafe_code)]
+
+mod feature;
+pub mod sky;
+
+pub use feature::{EnvironmentFeature, EnvironmentHandle, SKY_FOG_PASS};
+pub use sky::{
+    composite, fog_amount_ray, fog_inscatter, fog_optical_depth, sky_ambient, sky_radiance,
+    AnalyticSky, FogSettings, Sun, SUN_DISC_MAX_NITS,
+};
 
 use mer_math::{DVec3, Vec3, WorldPos};
 use mer_weather::{WindField, WindQuery, WindSample};
 
+/// The sky colour at the zenith for a sun at `sun_elevation` (the sine of its elevation).
 pub fn sky_rgb(sun_elevation: f32) -> [f32; 3] {
     let t = sun_elevation.clamp(-1.0, 1.0) * 0.5 + 0.5;
     [0.15 + 0.55 * t, 0.2 + 0.5 * t, 0.35 + 0.5 * t]
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeightFog {
     pub density: f32,
     pub height: f32,

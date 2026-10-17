@@ -183,6 +183,7 @@ pub struct WindField {
     direction: Vec3,
     gust_key: u64,
     turbulence_key: u64,
+    gust_boost: f32,
 }
 
 impl mer_ecs::Resource for WindField {}
@@ -228,12 +229,29 @@ impl WindField {
             direction,
             gust_key,
             turbulence_key,
+            gust_boost: 0.0,
         }
     }
 
     /// The profile this field was built from.
     pub fn profile(&self) -> &WindProfile {
         &self.profile
+    }
+
+    /// Adds a gust on top of the field's own, as a share of the mean speed, everywhere at once.
+    /// A game or script drives it from a gust schedule; every reader of the field then feels the
+    /// same gust. 0 (the default) turns it off; negative and non-finite values read as 0.
+    pub fn set_gust_boost(&mut self, boost: f32) {
+        self.gust_boost = if boost.is_finite() {
+            boost.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// The gust set by [`WindField::set_gust_boost`].
+    pub fn gust_boost(&self) -> f32 {
+        self.gust_boost
     }
 
     /// Unit vector the prevailing wind blows toward.
@@ -287,7 +305,7 @@ impl WindField {
         let gz = (z - f64::from(self.direction.z) * travel) / f64::from(p.gust_scale_m);
         let gt = t / f64::from(p.gust_period_s);
         let (gust_noise, _) = value_noise(self.gust_key, gx, gz, gt);
-        let gust = p.gust_strength * gust_noise;
+        let gust = p.gust_strength * gust_noise + self.gust_boost;
         // Turbulence: a finer pattern that pushes across and up the wind.
         let tx = gx * f64::from(p.gust_scale_m) / f64::from(p.turbulence_scale_m);
         let tz = gz * f64::from(p.gust_scale_m) / f64::from(p.turbulence_scale_m);
@@ -439,6 +457,31 @@ mod tests {
             assert!(s.velocity_m_s.dot(field.direction()) > 0.0);
         }
         assert!(max - min > 0.2, "gusts should come and go: {min}..{max}");
+    }
+
+    #[test]
+    fn gust_boost_adds_a_gust_everywhere() {
+        let mut field = WindField::new(WindProfile {
+            turbulence_strength: 0.0,
+            ..WindProfile::default()
+        })
+        .unwrap();
+        let calm = field.sample(at(3.0, 4.0), 50.0, 2.0);
+        field.set_gust_boost(0.5);
+        assert_eq!(field.gust_boost(), 0.5);
+        let gusting = field.sample(at(3.0, 4.0), 50.0, 2.0);
+        assert!((gusting.gust - calm.gust - 0.5).abs() < 1e-6);
+        let mean = field.mean_speed_at(50.0);
+        let gained = gusting.velocity_m_s.length() - calm.velocity_m_s.length();
+        assert!(
+            (gained - mean * 0.5).abs() < 1e-3,
+            "{gained} vs {}",
+            mean * 0.5
+        );
+        field.set_gust_boost(f32::NAN);
+        assert_eq!(field.gust_boost(), 0.0);
+        field.set_gust_boost(-2.0);
+        assert_eq!(field.sample(at(3.0, 4.0), 50.0, 2.0), calm);
     }
 
     #[test]
