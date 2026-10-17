@@ -482,16 +482,28 @@ impl SettingsStore {
     /// The recommended preset for this GPU, from the cache when the GPU is the same.
     /// A new GPU is probed and cached (and saved).
     pub fn probe(&mut self, facts: &AdapterFacts) -> Result<Tier, SettingsError> {
+        self.probe_with(&facts.name, || facts.clone())
+    }
+
+    /// The recommended preset for the GPU called `gpu_name`: the cache answers when it is the
+    /// GPU probed before, and only a new GPU calls `measure` (which runs the timed pass) and
+    /// is cached and saved.
+    pub fn probe_with(
+        &mut self,
+        gpu_name: &str,
+        measure: impl FnOnce() -> AdapterFacts,
+    ) -> Result<Tier, SettingsError> {
         if let Some(cache) = &self.machine.probe {
-            if cache.gpu_name == facts.name {
+            if cache.gpu_name == gpu_name {
                 if let Some(tier) = Tier::parse(&cache.recommended) {
                     return Ok(tier);
                 }
             }
         }
-        let tier = recommend(facts);
+        let facts = measure();
+        let tier = recommend(&facts);
         self.machine.probe = Some(ProbeCache {
-            gpu_name: facts.name.clone(),
+            gpu_name: gpu_name.to_string(),
             recommended: tier.as_str().to_string(),
         });
         self.save()?;

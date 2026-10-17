@@ -605,3 +605,33 @@ fn timestamps_measure_passes_when_supported() {
     let times = device.read_timestamps(pool, 0, 2).unwrap();
     assert!(times[1] >= times[0], "{times:?}");
 }
+
+#[test]
+fn the_canned_timed_pass_measures_the_adapter() {
+    let desc = TimedPassDesc {
+        width: 160,
+        height: 90,
+        warmup_passes: 1,
+        passes: 3,
+        budget: Duration::from_millis(200),
+    };
+    let Some(device) = device() else {
+        assert!(matches!(run_timed_pass_headless(&desc), Ok(None)));
+        return;
+    };
+    let pass = run_timed_pass(&device, &desc).unwrap();
+    assert_eq!(pass.adapter, device.info().name);
+    assert!((1..=3).contains(&pass.passes), "{pass:?}");
+    assert!(
+        pass.median_ms > 0.0 && pass.fastest_ms <= pass.median_ms,
+        "{pass:?}"
+    );
+    // 160×90 is 1/144 of a 1080p frame.
+    assert!((pass.frame_ms() / pass.median_ms - 144.0).abs() < 1e-6);
+    assert_eq!(pass.frame_us(), (pass.frame_ms() * 1000.0).round() as u32);
+    if device.caps().timestamps {
+        assert_eq!(pass.clock, PassClock::GpuTimestamps);
+    }
+    let errors = device.take_validation_errors();
+    assert!(errors.is_empty(), "{errors:?}");
+}

@@ -13,8 +13,9 @@
 //!   one by one and the preset reads Custom.
 //! - Display changes stage, count down `settings.confirm_timeout_s`, and revert unless
 //!   confirmed. Safe video boots windowed 1280x720 at Low with vsync on.
-//! - The GPU probe turns plain adapter facts into a recommended preset and caches it with
-//!   the GPU's name.
+//! - The GPU probe turns adapter facts (memory, kind, caps and the time of the RHI's canned
+//!   timed pass) into a recommended preset and caches it with the GPU's name, so the pass runs
+//!   once per GPU. With no adapter it is skipped.
 //! - The menu model lists the rows the engine reads, page by page, with `LocKey` names. The
 //!   game draws it with UI widgets; this crate has no edge to the UI runtime.
 //! - The phase 1 volume and binding files are imported once.
@@ -22,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 mod document;
+mod gpu;
 mod menu;
 mod probe;
 mod store;
@@ -30,12 +32,14 @@ pub use document::{
     LoadReport, MachineSettings, ProbeCache, ProfileSettings, MACHINE_FILE, PROFILE_FILE,
     SCHEMA_VERSION,
 };
+pub use gpu::{adapter_facts, adapter_facts_with, facts_from_info};
 pub use menu::{
     build_menu, row_keys, search, source_strings, MenuOptions, MenuPage, MenuRow, Page, RowOption,
     RowState, RowWidget,
 };
 pub use mer_reflect::settings::{Tier, PRESET_KEY};
-pub use probe::{recommend, AdapterCaps, AdapterFacts, AdapterKind, VENDOR_APPLE};
+pub use mer_rhi::{TimedPass, TimedPassDesc};
+pub use probe::{recommend, timed_tier, AdapterCaps, AdapterFacts, AdapterKind, VENDOR_APPLE};
 pub use store::{
     safe_video_values, write_cvar, DisplayChange, ImportReport, P1Files, QualityPreset,
     SettingsStore, BRIGHTNESS_KEY, CONFIRM_TIMEOUT_KEY, P1_VOLUME_KEYS, PRESENT_MODE_KEY,

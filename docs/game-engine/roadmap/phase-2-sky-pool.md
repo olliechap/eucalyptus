@@ -99,7 +99,7 @@ Met (27): asset database (no person has approved the game's third-party files ye
 Not met (4):
 
 - **Audio engine**: every *Sky Pool Drop* sound is posted in 2D with no position, and the wind bed changes with the round, not with height. The landing call plays.
-- **Player settings**: the GPU probe has no timed pass, and no game shows the settings menu.
+- **Player settings**: no game shows the settings menu. The GPU probe now runs the RHI's canned timed pass once per GPU.
 - **Verification**: no golden is approved, so the screenshot gates fail with "no golden". The bot lands every round.
 - **Packaging and deployment**: the packager writes store builds, but none has been uploaded, and no game's package runs the install-time PSO warm-up.
 

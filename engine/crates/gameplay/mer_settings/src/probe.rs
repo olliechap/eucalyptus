@@ -1,14 +1,8 @@
 //! The GPU probe: plain adapter facts in, a recommended preset out.
 //!
-//! The facts are plain data so this crate needs no edge to the RHI. The game fills them from
-//! the RHI's adapter info at boot; that is a one-line conversion where the RHI is created:
-//!
-//! ```text
-//! let facts = AdapterFacts { name: info.name, vendor: info.vendor, kind: .., vram_mb: .., caps: .. };
-//! ```
-//!
-//! The RHI adapter info is being built by the render engineer in the same phase. The timed
-//! GPU pass from the spec needs a device and is not part of this probe yet.
+//! The facts are plain data, so [`recommend`] is a pure function a test can drive.
+//! [`crate::adapter_facts`] fills them from an RHI device: its adapter info, and the time of
+//! the RHI's canned timed pass scaled to a 1080p frame ([`AdapterFacts::pass_us`]).
 
 use mer_reflect::settings::Tier;
 
@@ -43,17 +37,38 @@ pub struct AdapterFacts {
     pub caps: AdapterCaps,
     /// A handheld PC. It only lowers Recommended.
     pub handheld: bool,
+    /// The canned timed pass at 1920×1080, in microseconds, when it ran. Software adapters
+    /// and machines with no device skip it.
+    pub pass_us: Option<u32>,
 }
 
 /// PCI vendor ids.
 pub const VENDOR_APPLE: u32 = 0x106b;
 
+/// The most the timed pass allows: the canned pass's 1080p frame within 2 ms allows Ultra,
+/// within 5 ms High, within 15 ms Medium, and anything slower Low.
+///
+/// The pass is about 4 GFLOP of arithmetic per frame, so the bands are first estimates from
+/// GPU throughput (a 2026 mid-range card near 1 to 2 ms, an older integrated part over 15 ms,
+/// the CPU rasteriser lavapipe on four cores about 220 ms). They are calibrated on the
+/// reference GPU with the first-launch hitch gate.
+pub fn timed_tier(pass_us: u32) -> Tier {
+    match pass_us {
+        0..=2_000 => Tier::Ultra,
+        2_001..=5_000 => Tier::High,
+        5_001..=15_000 => Tier::Medium,
+        _ => Tier::Low,
+    }
+}
+
 /// The preset to recommend for an adapter.
 ///
 /// Software adapters get Low. Integrated parts get Low, or Medium with 4 GB or more of shared
 /// memory and bindless (Apple silicon among them). Discrete parts go by memory: under 4 GB
-/// Low, under 8 GB Medium, under 12 GB High, and Ultra at 12 GB with ray tracing. A handheld
-/// is capped at Medium.
+/// Low, under 8 GB Medium, under 12 GB High, and Ultra at 12 GB with ray tracing. The timed
+/// pass, when it ran, can only lower that ([`timed_tier`]): a big card that is slow (a laptop
+/// part, a hot one) gets less, and memory still caps a fast one. A handheld is capped at
+/// Medium.
 pub fn recommend(facts: &AdapterFacts) -> Tier {
     let gb = facts.vram_mb as f64 / 1024.0;
     let tier = match facts.kind {
@@ -76,6 +91,10 @@ pub fn recommend(facts: &AdapterFacts) -> Tier {
                 Tier::Ultra
             }
         }
+    };
+    let tier = match facts.pass_us {
+        Some(us) => tier.min(timed_tier(us)),
+        None => tier,
     };
     if facts.handheld && tier > Tier::Medium {
         Tier::Medium
@@ -100,6 +119,7 @@ mod tests {
                 bindless: true,
             },
             handheld: false,
+            pass_us: None,
         }
     }
 
@@ -136,5 +156,44 @@ mod tests {
         let mut deck = facts(AdapterKind::Discrete, 16384, true);
         deck.handheld = true;
         assert_eq!(recommend(&deck), Tier::Medium);
+    }
+
+    #[test]
+    fn the_timed_pass_only_lowers_the_recommendation() {
+        let timed = |kind, vram_mb, us| AdapterFacts {
+            pass_us: Some(us),
+            ..facts(kind, vram_mb, true)
+        };
+        assert_eq!(timed_tier(900), Tier::Ultra);
+        assert_eq!(timed_tier(4_000), Tier::High);
+        assert_eq!(timed_tier(12_000), Tier::Medium);
+        assert_eq!(timed_tier(224_000), Tier::Low);
+        // A fast big card keeps Ultra; a slow one is lowered by its time.
+        assert_eq!(
+            recommend(&timed(AdapterKind::Discrete, 16384, 1_200)),
+            Tier::Ultra
+        );
+        assert_eq!(
+            recommend(&timed(AdapterKind::Discrete, 16384, 4_500)),
+            Tier::High
+        );
+        assert_eq!(
+            recommend(&timed(AdapterKind::Discrete, 16384, 30_000)),
+            Tier::Low
+        );
+        // Memory still caps a fast card.
+        assert_eq!(
+            recommend(&timed(AdapterKind::Discrete, 6144, 500)),
+            Tier::Medium
+        );
+        // A slow integrated part drops to Low.
+        assert_eq!(
+            recommend(&timed(AdapterKind::Integrated, 8192, 25_000)),
+            Tier::Low
+        );
+        assert_eq!(
+            recommend(&timed(AdapterKind::Integrated, 8192, 4_000)),
+            Tier::Medium
+        );
     }
 }

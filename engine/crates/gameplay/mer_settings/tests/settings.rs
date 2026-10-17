@@ -57,6 +57,7 @@ fn gpu(name: &str, vram_mb: u64) -> AdapterFacts {
         vram_mb,
         caps: AdapterCaps::default(),
         handheld: false,
+        pass_us: None,
     }
 }
 
@@ -500,4 +501,46 @@ fn menu_lists_live_player_rows_and_draws_with_ui_widgets() {
         Some("Dead zone shape")
     );
     assert!(ui.draw_list().len() > controls.rows.len());
+}
+
+#[test]
+fn the_gpu_probe_times_a_pass_once_per_gpu_or_skips_with_no_adapter() {
+    let mut store = SettingsStore::new(catalogue());
+    let quick = mer_settings::TimedPassDesc {
+        width: 160,
+        height: 90,
+        warmup_passes: 1,
+        passes: 2,
+        budget: std::time::Duration::from_millis(100),
+    };
+    let device = match mer_rhi::Device::headless() {
+        Ok(device) => device,
+        Err(_) => {
+            // No adapter: the probe is skipped and nothing is cached.
+            assert_eq!(store.probe_headless().unwrap(), None);
+            assert_eq!(store.recommended(), None);
+            return;
+        }
+    };
+    let facts = mer_settings::adapter_facts_with(&device, &quick);
+    assert_eq!(facts.name, device.info().name);
+    if facts.kind == AdapterKind::Software {
+        // A CPU rasteriser such as lavapipe skips the pass and gets Low.
+        assert_eq!(facts.pass_us, None);
+        assert_eq!(mer_settings::recommend(&facts), Tier::Low);
+    } else {
+        assert!(facts.pass_us.is_some_and(|us| us > 0), "{facts:?}");
+    }
+    let tier = store.probe_device_with(&device, &quick).unwrap();
+    assert_eq!(store.recommended(), Some(tier));
+    // The same GPU again: the cache answers and the pass does not run.
+    let mut ran = false;
+    let again = store
+        .probe_with(&device.info().name, || {
+            ran = true;
+            AdapterFacts::default()
+        })
+        .unwrap();
+    assert_eq!(again, tier);
+    assert!(!ran);
 }
