@@ -6,9 +6,10 @@ use mer_input::{Control, DeviceFamily};
 use mer_platform::{KeyCode, PadButton};
 use mer_reflect::settings::SettingValue;
 use mer_ui::{
-    control_label, Canvas, Color, Compass, DrawCmd, Fade, Meter, Prompt, PropValue, ReactiveCx,
-    Rect, ScreenLayer, Subtitle, SubtitleSettings, TextSource, Toast, ToastFeed, UiFrameInput,
-    UiNodeId, UiRootDesc, UiSettings, UiTree, Widget,
+    control_label, Canvas, Color, Compass, DrawCmd, Fade, FontId, MeasureCx, Meter, Panel, Prompt,
+    PropValue, ReactiveCx, Rect, RingMeter, ScreenLayer, Strings, Style, Subtitle,
+    SubtitleSettings, Text, TextSource, TextSystem, Toast, ToastFeed, UiFrameInput, UiNodeId,
+    UiRootDesc, UiSettings, UiTree, Widget,
 };
 
 fn font() -> Vec<u8> {
@@ -347,4 +348,215 @@ fn layout_debug_view_outlines_every_box() {
     assert_eq!(ui.draw_list().len(), plain + 3);
     let r: Rect = ui.layout_rect(screen).unwrap();
     assert_eq!((r.w, r.h), (200.0, 100.0));
+}
+
+#[test]
+fn ring_meter_fills_clockwise_from_the_top_and_turns_alert_below_its_threshold() {
+    let (mut ui, screen) = hud(120.0, 120.0);
+    ui.add_style_sheet(
+        "RingMeter { width: 100; height: 100; stroke-width: 10; border-color: #404040; \
+         accent-color: #00ff00; alert-color: #ff0000; }",
+    )
+    .unwrap();
+    let mut cx = ReactiveCx::new();
+    let stamina = cx.signal(0.25_f32);
+    let ring = ui.insert(screen, RingMeter::new(1.0, 0.2)).unwrap();
+    ui.bind(&cx, ring, "value", move |cx| {
+        PropValue::Float(stamina.get(cx))
+    })
+    .unwrap();
+    frame(&mut ui, &mut cx);
+    let r = ui.layout_rect(ring).unwrap();
+    assert_eq!((r.w, r.h), (100.0, 100.0));
+    let (cx0, cy0) = r.center();
+    // A point on the middle of the band at a clock angle in degrees (0 is 12 o'clock).
+    let at = |deg: f32| {
+        let t = deg.to_radians();
+        ((cx0 + 45.0 * t.sin()) as u32, (cy0 - 45.0 * t.cos()) as u32)
+    };
+    let c = canvas(&ui, 120, 120);
+    let px = |c: &Canvas, deg: f32| {
+        let (x, y) = at(deg);
+        c.pixel(x, y)
+    };
+    let (green, red, track) = ([0, 255, 0, 255], [255, 0, 0, 255], [64, 64, 64, 255]);
+    assert_eq!(px(&c, 10.0), green, "a quarter: from the top");
+    assert_eq!(px(&c, 80.0), green, "to three o'clock");
+    assert_eq!(px(&c, 135.0), track, "the rest is the track");
+    assert_eq!(px(&c, 270.0), track);
+    assert_eq!(px(&c, 350.0), track, "anticlockwise of the top is empty");
+    assert_eq!(
+        c.pixel(cx0 as u32, cy0 as u32),
+        [0, 0, 0, 255],
+        "the middle is clear"
+    );
+    assert_eq!(
+        c.pixel(r.x as u32 + 1, r.y as u32 + 1),
+        [0, 0, 0, 255],
+        "outside the band"
+    );
+    let a11y = ui.accessibility();
+    assert!(a11y.iter().any(|n| n.value.as_deref() == Some("0.25")));
+
+    stamina.set(&mut cx, 0.1);
+    frame(&mut ui, &mut cx);
+    assert!(ui.widget_as::<RingMeter>(ring).unwrap().is_low());
+    let c = canvas(&ui, 120, 120);
+    assert_eq!(px(&c, 15.0), red, "low: alert");
+    assert_eq!(px(&c, 80.0), track);
+
+    stamina.set(&mut cx, 1.0);
+    frame(&mut ui, &mut cx);
+    let c = canvas(&ui, 120, 120);
+    for deg in [0.0, 90.0, 180.0, 270.0, 359.0] {
+        assert_eq!(px(&c, deg), green, "full at {deg}");
+    }
+    stamina.set(&mut cx, 0.0);
+    frame(&mut ui, &mut cx);
+    let arcs = ui
+        .draw_list()
+        .cmds
+        .iter()
+        .filter(|c| matches!(c, DrawCmd::Arc { .. }))
+        .count();
+    assert_eq!(arcs, 1, "empty: the track only");
+}
+
+#[test]
+fn text_shadow_is_soft_and_under_every_glyph() {
+    let (mut ui, screen) = hud(200.0, 60.0);
+    ui.add_style_sheet(
+        ".hud Text { color: #ffffff; font-size: 28; text-shadow: 2 3 3 #000000; }\n\
+         .hard Text { text-shadow: 2 2 #000000; }",
+    )
+    .unwrap();
+    let mut cx = ReactiveCx::new();
+    let panel = ui.insert(screen, Panel).unwrap();
+    ui.set_style(panel, "background", "transparent");
+    ui.add_class(panel, "hud");
+    ui.insert(panel, Text::new(raw("HUD 40"))).unwrap();
+    frame(&mut ui, &mut cx);
+    let cmds = &ui.draw_list().cmds;
+    let first_glyph = cmds
+        .iter()
+        .position(|c| matches!(c, DrawCmd::Glyph { .. }))
+        .unwrap();
+    let shadows = cmds
+        .iter()
+        .filter(|c| matches!(c, DrawCmd::GlyphShadow { .. }))
+        .count();
+    let glyphs = cmds.len() - first_glyph;
+    assert!(
+        shadows >= 4 && shadows == glyphs,
+        "{shadows} shadows, {glyphs} glyphs"
+    );
+    assert!(
+        cmds[..first_glyph]
+            .iter()
+            .filter(|c| matches!(c, DrawCmd::GlyphShadow { .. }))
+            .count()
+            == shadows,
+        "every shadow before the first glyph"
+    );
+
+    // On a grey ground the shadow darkens, softly, beyond the glyphs' own coverage.
+    let grey = Color::rgba8(128, 128, 128, 255);
+    let draw = |ui: &UiTree| {
+        let mut c = Canvas::new(200, 60, grey);
+        c.draw(ui.draw_list(), ui.text().atlas(), ui.images());
+        c
+    };
+    let c = draw(&ui);
+    let (mut dark, mut soft, mut white) = (0, 0, 0);
+    for p in &c.pixels {
+        match p[0] {
+            0..=20 => dark += 1,
+            21..=110 => soft += 1,
+            250..=255 => white += 1,
+            _ => {}
+        }
+    }
+    assert!(white > 20, "the text stays white over its shadow: {white}");
+    assert!(
+        soft > 100 && soft > dark,
+        "a soft edge: {soft} soft, {dark} dark"
+    );
+
+    // A hard shadow: no blur, glyph-shaped, through a second descendant rule.
+    ui.add_class(panel, "hard");
+    frame(&mut ui, &mut cx);
+    let cmds = &ui.draw_list().cmds;
+    assert!(!cmds
+        .iter()
+        .any(|c| matches!(c, DrawCmd::GlyphShadow { .. })));
+    let glyphs = cmds
+        .iter()
+        .filter(|c| matches!(c, DrawCmd::Glyph { .. }))
+        .count();
+    assert_eq!(
+        glyphs,
+        2 * shadows,
+        "a hard shadow is a dark copy of each glyph"
+    );
+
+    // Outside `.hud` the text has no shadow.
+    ui.remove_class(panel, "hud");
+    ui.remove_class(panel, "hard");
+    frame(&mut ui, &mut cx);
+    let glyphs = ui
+        .draw_list()
+        .cmds
+        .iter()
+        .filter(|c| matches!(c, DrawCmd::Glyph { .. }))
+        .count();
+    assert_eq!(glyphs, shadows);
+}
+
+#[test]
+fn a_style_picks_its_font_by_family_and_weight() {
+    let mut text = TextSystem::new();
+    text.add_font("body", font()).unwrap();
+    let display = text.add_font("display", font()).unwrap();
+    let strings = Strings::new();
+    let style = Style {
+        font_family: vec!["display".into(), "sans-serif".into()],
+        ..Style::default()
+    };
+    let cx = MeasureCx {
+        text: &mut text,
+        strings: &strings,
+        style: &style,
+        scale: 1.0,
+    };
+    assert_eq!(cx.font(), Some(display));
+    let style = Style {
+        font_family: vec!["Ubuntu".into()],
+        font_weight: Some(700),
+        ..Style::default()
+    };
+    let cx = MeasureCx {
+        text: &mut text,
+        strings: &strings,
+        style: &style,
+        scale: 1.0,
+    };
+    assert_eq!(cx.font(), Some(FontId(0)), "same weight: chain order");
+
+    // Through a sheet: the text lays out in the picked font.
+    let (mut ui, screen) = hud(200.0, 60.0);
+    ui.text_system().add_font("display", font()).unwrap();
+    ui.add_style_sheet(".title { font-family: display; font-size: 24; }")
+        .unwrap();
+    let title = ui.insert(screen, Text::new(raw("Sky"))).unwrap();
+    let mut cx = ReactiveCx::new();
+    frame(&mut ui, &mut cx);
+    let before = ui.layout_rect(title).unwrap();
+    ui.add_class(title, "title");
+    frame(&mut ui, &mut cx);
+    let style = ui.style(title).unwrap();
+    assert_eq!(style.font_family, vec!["display"]);
+    assert!(
+        ui.layout_rect(title).unwrap().h > before.h,
+        "the bigger font lays out again"
+    );
 }

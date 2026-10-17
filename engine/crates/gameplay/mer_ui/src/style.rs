@@ -1,5 +1,6 @@
-//! Styles and style sheets: a CSS subset with type, `.class`, `#id` and state selectors,
-//! `--variables`, and properties for layout and paint.
+//! Styles and style sheets: a CSS subset with type, `.class`, `#id` and state selectors joined
+//! by descendant (`Panel Text`) and child (`Panel > Text`) combinators, `--variables`, and
+//! properties for layout, paint and text (`font-family`, `font-weight`, `text-shadow`).
 
 use std::collections::BTreeMap;
 
@@ -64,6 +65,17 @@ pub enum TextAlign {
     End,
 }
 
+/// A shadow under text (`text-shadow: 0 1 3 #00000099`): an offset, a blur radius and a
+/// colour. Lengths are reference pixels, scaled with the UI.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextShadow {
+    pub dx: f32,
+    pub dy: f32,
+    /// Blur radius; 0 is a hard shadow.
+    pub blur: f32,
+    pub color: Color,
+}
+
 /// Every style property a node can have.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
@@ -105,6 +117,14 @@ pub struct Style {
     /// Fill colour a meter switches to below its threshold (`alert-color`).
     pub alert: Color,
     pub font_size: f32,
+    /// Font families to try in order (`font-family`). Empty uses the head of the font chain.
+    pub font_family: Vec<String>,
+    /// `font-weight`, 1 to 1000; picks the nearest weight among a family's fonts.
+    pub font_weight: Option<u16>,
+    pub text_shadow: Option<TextShadow>,
+    /// Line width for drawn strokes, such as a ring meter's band (`stroke-width`). 0 lets the
+    /// widget choose.
+    pub stroke_width: f32,
     pub text_align: TextAlign,
     pub opacity: f32,
 }
@@ -146,6 +166,10 @@ impl Default for Style {
             accent: Color::WHITE,
             alert: Color::WHITE,
             font_size: 16.0,
+            font_family: Vec::new(),
+            font_weight: None,
+            text_shadow: None,
+            stroke_width: 0.0,
             text_align: TextAlign::Start,
             opacity: 1.0,
         }
@@ -170,24 +194,18 @@ pub struct StyleTarget<'a> {
     pub states: States,
 }
 
+/// One compound selector: a type, an id, classes and states that one element must all match.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
-struct Selector {
+struct Compound {
     type_name: Option<String>,
     id: Option<String>,
     classes: Vec<String>,
     states: Vec<String>,
 }
 
-impl Selector {
+impl Compound {
     fn parse(text: &str) -> Result<Self, String> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err("empty selector".into());
-        }
-        if text.contains(char::is_whitespace) || text.contains('>') {
-            return Err(format!("combinators are not supported: {text}"));
-        }
-        let mut sel = Selector::default();
+        let mut sel = Compound::default();
         let mut rest = text;
         let take_name = |s: &str| -> usize { s.find(['.', '#', ':']).unwrap_or(s.len()) };
         let n = take_name(rest);
@@ -252,6 +270,107 @@ impl Selector {
             "checked" => t.states.checked,
             _ => false,
         })
+    }
+}
+
+/// How a compound relates to the one on its right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Combinator {
+    /// `A B`: any ancestor.
+    Descendant,
+    /// `A > B`: the parent.
+    Child,
+}
+
+/// A complex selector: the subject (the rightmost compound) and the compounds to its left,
+/// nearest first, each with its combinator.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) struct Selector {
+    subject: Compound,
+    ancestors: Vec<(Combinator, Compound)>,
+}
+
+impl Selector {
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("empty selector".into());
+        }
+        let spaced = text.replace('>', " > ");
+        let mut compounds: Vec<Compound> = Vec::new();
+        let mut combinators: Vec<Combinator> = Vec::new();
+        let mut pending: Option<Combinator> = None;
+        for piece in spaced.split_whitespace() {
+            if piece == ">" {
+                if compounds.is_empty() || pending.is_some() {
+                    return Err(format!("`>` needs a selector on each side: {text}"));
+                }
+                pending = Some(Combinator::Child);
+                continue;
+            }
+            let compound = Compound::parse(piece)?;
+            if !compounds.is_empty() {
+                combinators.push(pending.take().unwrap_or(Combinator::Descendant));
+            }
+            compounds.push(compound);
+        }
+        if pending.is_some() || compounds.is_empty() {
+            return Err(format!("`>` needs a selector on each side: {text}"));
+        }
+        if compounds.len() > 1
+            && compounds
+                .iter()
+                .any(|c| c.type_name.as_deref() == Some(":root"))
+        {
+            return Err(format!(":root stands alone: {text}"));
+        }
+        let subject = compounds.pop().unwrap_or_default();
+        let ancestors = combinators
+            .into_iter()
+            .rev()
+            .zip(compounds.into_iter().rev())
+            .collect();
+        Ok(Selector { subject, ancestors })
+    }
+
+    fn is_root(&self) -> bool {
+        self.subject.type_name.as_deref() == Some(":root")
+    }
+
+    fn has_combinators(&self) -> bool {
+        !self.ancestors.is_empty()
+    }
+
+    fn specificity(&self) -> (u8, u8, u8) {
+        let mut s = self.subject.specificity();
+        for (_, c) in &self.ancestors {
+            let (a, b, t) = c.specificity();
+            s = (
+                s.0.saturating_add(a),
+                s.1.saturating_add(b),
+                s.2.saturating_add(t),
+            );
+        }
+        s
+    }
+
+    /// True when `target` matches, with its ancestors given nearest first.
+    pub(crate) fn matches(&self, target: &StyleTarget, ancestors: &[StyleTarget]) -> bool {
+        self.subject.matches(target) && Self::match_from(&self.ancestors, ancestors)
+    }
+
+    fn match_from(selectors: &[(Combinator, Compound)], ancestors: &[StyleTarget]) -> bool {
+        let Some(((combinator, compound), rest)) = selectors.split_first() else {
+            return true;
+        };
+        match combinator {
+            Combinator::Child => ancestors
+                .split_first()
+                .is_some_and(|(parent, up)| compound.matches(parent) && Self::match_from(rest, up)),
+            Combinator::Descendant => (0..ancestors.len()).any(|k| {
+                compound.matches(&ancestors[k]) && Self::match_from(rest, &ancestors[k + 1..])
+            }),
+        }
     }
 }
 
@@ -326,7 +445,7 @@ impl StyleSheet {
             }
             for selector in head.split(',') {
                 match Selector::parse(selector) {
-                    Ok(sel) if sel.type_name.as_deref() == Some(":root") => {
+                    Ok(sel) if sel.is_root() => {
                         for (name, value) in &decls {
                             if let Some(var) = name.strip_prefix("--") {
                                 sheet.vars.insert(var.to_string(), value.clone());
@@ -385,12 +504,24 @@ impl StyleSheet {
     }
 
     /// The style for a target: matching rules by specificity, then source order, applied over
-    /// the defaults, then `inline`.
+    /// the defaults, then `inline`. Rules with combinators match no target here; use
+    /// [`StyleSheet::resolve_in`] with the target's ancestors.
     pub fn resolve(&self, target: &StyleTarget, inline: &[(String, String)]) -> Style {
+        self.resolve_in(target, &[], inline)
+    }
+
+    /// Like [`StyleSheet::resolve`], for a target whose ancestors are given nearest first, so
+    /// descendant and child selectors can match.
+    pub fn resolve_in(
+        &self,
+        target: &StyleTarget,
+        ancestors: &[StyleTarget],
+        inline: &[(String, String)],
+    ) -> Style {
         let mut matched: Vec<&Rule> = self
             .rules
             .iter()
-            .filter(|r| r.selector.matches(target))
+            .filter(|r| r.selector.matches(target, ancestors))
             .collect();
         matched.sort_by_key(|r| (r.selector.specificity(), r.order));
         let mut style = Style::default();
@@ -407,6 +538,12 @@ impl StyleSheet {
 
     pub fn var(&self, name: &str) -> Option<&str> {
         self.vars.get(name).map(String::as_str)
+    }
+
+    /// True when a rule uses a descendant or child combinator, so a change to an element's
+    /// classes, id or states can restyle the elements under it.
+    pub fn has_combinators(&self) -> bool {
+        self.rules.iter().any(|r| r.selector.has_combinators())
     }
 }
 
@@ -508,6 +645,61 @@ fn tracks(v: &str) -> Result<Vec<Track>, String> {
         .collect()
 }
 
+/// `text-shadow`: `none`, or two or three lengths (x, y, blur) and a colour in either order.
+fn text_shadow(v: &str, vars: &BTreeMap<String, String>) -> Result<Option<TextShadow>, String> {
+    if v.trim() == "none" {
+        return Ok(None);
+    }
+    let mut lengths = Vec::new();
+    let mut shadow_color = None;
+    for token in v.split_whitespace() {
+        let token = resolve_var(token, vars)?;
+        if let Ok(n) = number(token) {
+            lengths.push(n);
+        } else if shadow_color.is_none() {
+            shadow_color = Some(color(token)?);
+        } else {
+            return Err(format!("text-shadow: two colours in {v}"));
+        }
+    }
+    let (dx, dy, blur) = match lengths.as_slice() {
+        [x, y] => (*x, *y, 0.0),
+        [x, y, b] => (*x, *y, b.max(0.0)),
+        _ => return Err(format!("text-shadow: expected x y [blur] colour: {v}")),
+    };
+    Ok(Some(TextShadow {
+        dx,
+        dy,
+        blur,
+        color: shadow_color.unwrap_or(Color::BLACK),
+    }))
+}
+
+/// `font-family`: names separated by commas, quoted or not.
+fn font_family(v: &str) -> Result<Vec<String>, String> {
+    let names: Vec<String> = v
+        .split(',')
+        .map(|n| n.trim().trim_matches(['"', '\'']).trim().to_string())
+        .collect();
+    if names.iter().any(String::is_empty) {
+        return Err(format!("font-family: empty name in {v}"));
+    }
+    Ok(names)
+}
+
+/// `font-weight`: `normal`, `bold` or a number from 1 to 1000.
+fn font_weight(v: &str) -> Result<u16, String> {
+    match v.trim() {
+        "normal" => Ok(400),
+        "bold" => Ok(700),
+        other => other
+            .parse::<u16>()
+            .ok()
+            .filter(|w| (1..=1000).contains(w))
+            .ok_or_else(|| format!("font-weight: {other}")),
+    }
+}
+
 fn placement(v: &str) -> Result<(i16, u16), String> {
     // `2` or `2 / span 3`.
     let (start, span) = match v.split_once('/') {
@@ -607,6 +799,10 @@ fn apply(
         "accent-color" => style.accent = color(v)?,
         "alert-color" => style.alert = color(v)?,
         "font-size" => style.font_size = number(v)?.max(1.0),
+        "font-family" => style.font_family = font_family(v)?,
+        "font-weight" => style.font_weight = Some(font_weight(v)?),
+        "text-shadow" => style.text_shadow = text_shadow(v, vars)?,
+        "stroke-width" => style.stroke_width = number(v)?.max(0.0),
         "text-align" => {
             style.text_align = match v {
                 "start" | "left" => TextAlign::Start,
@@ -651,6 +847,7 @@ StickView { width: 120; height: 120; background: var(--control); border-color: v
 Image { width: 32; height: 32; }
 Prompt { color: var(--fg); font-size: 18; gap: 8; accent-color: var(--control); border-color: var(--fg); border-width: 0; }
 Meter { height: 10; min-width: 120; background: var(--control); corner-radius: 5; accent-color: var(--accent); alert-color: var(--alert); }
+RingMeter { width: 56; height: 56; stroke-width: 6; border-color: #ffffff40; accent-color: var(--accent); alert-color: var(--alert); }
 Toast { padding: 8 16; background: var(--panel); corner-radius: 6; color: var(--fg); font-size: 18; }
 Subtitle { padding: 6 12; gap: 2; background: #000000; color: var(--fg); font-size: 20; accent-color: var(--focus); text-align: center; }
 Compass { height: 28; min-width: 240; background: var(--panel); corner-radius: 4; color: var(--fg); accent-color: var(--focus); border-color: var(--muted); font-size: 14; }
@@ -712,6 +909,99 @@ mod tests {
                 .unwrap_err();
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(StyleSheet::parse("Button { gap: 1 ").is_err());
-        assert!(StyleSheet::parse("Panel Button { gap: 1 }").is_err());
+        assert!(StyleSheet::parse("Panel > { gap: 1 }").is_err());
+        assert!(StyleSheet::parse("> Text { gap: 1 }").is_err());
+        assert!(StyleSheet::parse("Panel :root { gap: 1 }").is_err());
+        assert!(StyleSheet::parse("Text { text-shadow: 1 }").is_err());
+        assert!(StyleSheet::parse("Text { text-shadow: 1 2 red blue }").is_err());
+        assert!(StyleSheet::parse("Text { font-weight: heavy }").is_err());
+        assert!(StyleSheet::parse("Text { font-family: a,,b }").is_err());
+    }
+
+    fn plain<'a>(type_name: &'a str, classes: &'a [String]) -> StyleTarget<'a> {
+        StyleTarget {
+            type_name,
+            id: None,
+            classes,
+            states: States::default(),
+        }
+    }
+
+    #[test]
+    fn descendant_and_child_selectors_match_through_ancestors() {
+        let sheet = StyleSheet::parse(
+            r#"
+            .hud Text { color: #ffffff; font-size: 20; }
+            .hud > Text { font-size: 30; }
+            Panel.card Text { gap: 3; }
+            .hud Panel > Text { opacity: 0.5; }
+            Text { color: #000000; padding: 1; }
+            "#,
+        )
+        .unwrap();
+        assert!(sheet.has_combinators());
+        let hud = vec!["hud".to_string()];
+        let card = vec!["card".to_string()];
+        let none: Vec<String> = Vec::new();
+        let text = plain("Text", &none);
+
+        // Text directly under .hud: both .hud rules, and the child rule wins on order.
+        let s = sheet.resolve_in(&text, &[plain("Panel", &hud)], &[]);
+        assert_eq!(
+            s.color,
+            Color::WHITE,
+            "more specific than the bare Text rule"
+        );
+        assert_eq!(s.font_size, 30.0);
+        assert_eq!(s.padding.left, 1.0);
+        assert_eq!(s.opacity, 1.0);
+
+        // Text under a card under .hud: descendant rules match, the child rule does not.
+        let s = sheet.resolve_in(&text, &[plain("Panel", &card), plain("Screen", &hud)], &[]);
+        assert_eq!(s.color, Color::WHITE);
+        assert_eq!(s.font_size, 20.0);
+        assert_eq!(s.gap, 3.0);
+        assert_eq!(
+            s.opacity, 0.5,
+            "`.hud Panel > Text` with a gap between .hud and Panel"
+        );
+
+        // Outside the HUD only the bare rule applies, and `resolve` sees no ancestors.
+        let s = sheet.resolve_in(&text, &[plain("Panel", &card)], &[]);
+        assert_eq!((s.color, s.font_size, s.gap), (Color::BLACK, 16.0, 3.0));
+        let s = sheet.resolve(&text, &[]);
+        assert_eq!((s.color, s.gap), (Color::BLACK, 0.0));
+    }
+
+    #[test]
+    fn text_properties_parse() {
+        let sheet = StyleSheet::parse(
+            r#"
+            :root { --shade: #00000099; }
+            Text { text-shadow: 0 1 3 var(--shade); font-family: "Barlow Condensed", sans-serif;
+                   font-weight: bold; stroke-width: 4; }
+            .hard { text-shadow: white 2 2; font-weight: 300; }
+            .plain { text-shadow: none; }
+            "#,
+        )
+        .unwrap();
+        let none: Vec<String> = Vec::new();
+        let s = sheet.resolve(&plain("Text", &none), &[]);
+        let shadow = s.text_shadow.unwrap();
+        assert_eq!((shadow.dx, shadow.dy, shadow.blur), (0.0, 1.0, 3.0));
+        assert_eq!(shadow.color, Color::parse_hex("#00000099").unwrap());
+        assert_eq!(s.font_family, vec!["Barlow Condensed", "sans-serif"]);
+        assert_eq!(s.font_weight, Some(700));
+        assert_eq!(s.stroke_width, 4.0);
+        let hard = vec!["hard".to_string()];
+        let s = sheet.resolve(&plain("Text", &hard), &[]);
+        let shadow = s.text_shadow.unwrap();
+        assert_eq!(
+            (shadow.dx, shadow.blur, shadow.color),
+            (2.0, 0.0, Color::WHITE)
+        );
+        assert_eq!(s.font_weight, Some(300));
+        let flat = vec!["plain".to_string()];
+        assert_eq!(sheet.resolve(&plain("Text", &flat), &[]).text_shadow, None);
     }
 }

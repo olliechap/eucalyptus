@@ -1122,3 +1122,65 @@ fn settings_file_and_cvars_configure_the_world() {
         assert!(catalogue.setting(key).is_some(), "{key} is not declared");
     }
 }
+
+#[test]
+fn queries_report_how_kinematic_bodies_moved_in_the_last_step() {
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    let jobs = JobSystem::new(0);
+    let (ground, _) = floor(&mut world, None);
+    let (lift, _) = add_box(
+        &mut world,
+        BodyKind::Kinematic,
+        wp(2.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.1, 1.0),
+        None,
+    );
+    let (crate_, _) = add_box(
+        &mut world,
+        BodyKind::Dynamic,
+        wp(-3.0, 0.5, 0.0),
+        Vec3::new(0.5, 0.5, 0.5),
+        None,
+    );
+    world.step(&jobs, 1.0 / 60.0);
+    let query = world.query();
+    assert_eq!(query.body_move(lift), None, "it has not moved yet");
+    assert_eq!(query.body_move(ground), None);
+    assert_eq!(
+        query.body_move(crate_),
+        None,
+        "dynamic bodies are not reported"
+    );
+
+    // Up 0.1 m, along +X 0.05 m and a quarter turn about +Y in one step.
+    let quarter = Quat::from_axis_angle(Vec3::UP, std::f32::consts::FRAC_PI_2);
+    world
+        .set_kinematic_target(lift, wp(2.05, 1.1, 0.0), quarter)
+        .unwrap();
+    world.step(&jobs, 1.0 / 60.0);
+    let moved = world.query().body_move(lift).expect("the lift moved");
+    assert!(moved.from.distance(wp(2.0, 1.0, 0.0)) < 1e-6, "{moved:?}");
+    assert!(moved.to.distance(wp(2.05, 1.1, 0.0)) < 1e-6, "{moved:?}");
+    assert!((moved.yaw() - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    // A point 1 m along +X from the lift's centre turns to -Z and rides up with it.
+    let carried = moved.carry(wp(3.0, 1.1, 0.0));
+    assert!(carried.distance(wp(2.05, 1.2, -1.0)) < 1e-5, "{carried:?}");
+
+    // A snapshot keeps the move; a step without a new target clears it.
+    let snapshot = world.snapshot();
+    world.step(&jobs, 1.0 / 60.0);
+    assert_eq!(world.query().body_move(lift), None, "it kept still");
+    world.restore(&snapshot).unwrap();
+    assert_eq!(world.query().body_move(lift), Some(moved));
+
+    // Turning the other way reports a negative yaw.
+    world
+        .set_kinematic_target(lift, wp(2.05, 1.1, 0.0), Quat::IDENTITY)
+        .unwrap();
+    world.step(&jobs, 1.0 / 60.0);
+    let back = world.query().body_move(lift).unwrap();
+    assert!(
+        (back.yaw() + std::f32::consts::FRAC_PI_2).abs() < 1e-5,
+        "{back:?}"
+    );
+}

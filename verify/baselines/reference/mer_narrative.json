@@ -1,0 +1,58 @@
+{
+  "crate": "mer_narrative",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "mer_narrative::bench_quest_idle",
+      "metric": "Quest evaluation, idle tick (no dirty nodes)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00001,
+      "hard_limit": 0.00005,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/narrative-cinematics.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_narrative::bench_quest_burst",
+      "metric": "Quest evaluation, burst (20 dirty nodes, one checkpoint)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00015,
+      "hard_limit": 0.0004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/narrative-cinematics.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_narrative::bench_barks",
+      "metric": "Bark selection",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00005,
+      "hard_limit": 0.00015,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/narrative-cinematics.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_narrative::bench_sequence",
+      "metric": "Sequencer sample, 8 tracks",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0002,
+      "hard_limit": 0.0005,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/narrative-cinematics.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

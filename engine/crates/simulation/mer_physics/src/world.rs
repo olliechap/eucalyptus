@@ -15,7 +15,7 @@ use rapier3d::math::{Pose, Vector};
 use rapier3d::prelude as rp;
 
 use crate::convert::{m3, mquat, pose, shared_shape, v3};
-use crate::query::{QueryEntry, QueryTree, SceneQuery};
+use crate::query::{BodyMove, QueryEntry, QueryTree, SceneQuery};
 use crate::types::{
     finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc,
     ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode, JointDesc, JointHandle,
@@ -281,6 +281,8 @@ struct State {
     impact_pairs: BTreeSet<(ColliderHandle, ColliderHandle)>,
     world_anchor: Option<BodyHandle>,
     ecs: crate::ecs::EcsLinks,
+    /// How each kinematic body that moved in the last step moved, for carrying what rides it.
+    moves: BTreeMap<BodyHandle, BodyMove>,
 }
 
 /// A full copy of a world's mutable state, for rollback, replays and tests.
@@ -506,6 +508,7 @@ impl PhysicsWorld {
                 impact_pairs: BTreeSet::new(),
                 world_anchor: None,
                 ecs: crate::ecs::EcsLinks::default(),
+                moves: BTreeMap::new(),
             },
             desc,
             pipeline: rp::PhysicsPipeline::new(),
@@ -1135,6 +1138,16 @@ impl PhysicsWorld {
         };
         self.state.params.dt = dt;
         self.update_swept_ccd();
+        let kinematic: Vec<(BodyHandle, Vector, Quat)> = self
+            .state
+            .body_meta
+            .iter()
+            .filter(|(_, meta)| meta.kind == BodyKind::Kinematic)
+            .filter_map(|(h, _)| {
+                let rb = self.state.bodies.get(raw_body(*h))?;
+                Some((*h, rb.translation(), mquat(*rb.rotation())))
+            })
+            .collect();
         let collector = Collector::default();
         let hooks = Hooks {
             matrix: &self.desc.matrix,
@@ -1156,6 +1169,25 @@ impl PhysicsWorld {
             &collector,
         );
         st.tick += 1;
+        st.moves.clear();
+        for (h, from, from_rotation) in kinematic {
+            let Some(rb) = st.bodies.get(raw_body(h)) else {
+                continue;
+            };
+            let (to, to_rotation) = (rb.translation(), mquat(*rb.rotation()));
+            if to == from && to_rotation == from_rotation {
+                continue;
+            }
+            st.moves.insert(
+                h,
+                BodyMove::new(
+                    self.desc.origin.offset(m3(from)),
+                    from_rotation,
+                    self.desc.origin.offset(m3(to)),
+                    to_rotation,
+                ),
+            );
+        }
         self.events.clear();
         self.collect_events(collector);
         self.break_joints(dt);
@@ -1348,6 +1380,7 @@ impl PhysicsWorld {
             tick: self.state.tick,
             statics,
             dynamics,
+            moves: Arc::new(self.state.moves.clone()),
             batch_bucket: self.desc.batch_ray_bucket as usize,
         });
         published.query = Some(Arc::clone(&q));

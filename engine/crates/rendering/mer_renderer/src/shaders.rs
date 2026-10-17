@@ -76,6 +76,19 @@ fn instance_normal(slot: u32, n: vec3<f32>) -> vec3<f32> {
     return affine_normal(transforms[slot * 3u], transforms[slot * 3u + 1u], transforms[slot * 3u + 2u], n);
 }
 
+// A tangent (xyz, bitangent sign in w) to world space: xyz by the 3x3 part, and w flipped by a
+// mirroring transform so `cross(normal, tangent) * w` stays the bitangent. Zero stays zero.
+fn instance_tangent(slot: u32, t: vec4<f32>) -> vec4<f32> {
+    let r0 = transforms[slot * 3u];
+    let r1 = transforms[slot * 3u + 1u];
+    let r2 = transforms[slot * 3u + 2u];
+    let c0 = vec3<f32>(r0.x, r1.x, r2.x);
+    let c1 = vec3<f32>(r0.y, r1.y, r2.y);
+    let c2 = vec3<f32>(r0.z, r1.z, r2.z);
+    let xyz = vec3<f32>(dot(r0.xyz, t.xyz), dot(r1.xyz, t.xyz), dot(r2.xyz, t.xyz));
+    return vec4<f32>(xyz, t.w * select(1.0, -1.0, dot(c0, cross(c1, c2)) < 0.0));
+}
+
 fn skin_point(base: u32, joints: vec4<u32>, weights: vec4<f32>, p: vec3<f32>, previous: bool) -> vec3<f32> {
     var out = vec3<f32>(0.0);
     for (var i = 0u; i < 4u; i = i + 1u) {

@@ -1,0 +1,97 @@
+{
+  "crate": "mer_agent_surface",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "mer_agent_surface::bench_call_overhead",
+      "metric": "In-process typed call overhead (validate + route + audit, trivial async tool)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000019999999999999998,
+      "hard_limit": 0.000049999999999999996,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/ai-tooling/engine-mcp.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_agent_surface::bench_validate",
+      "metric": "Schema validation of 4 KB input",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000014999999999999999,
+      "hard_limit": 0.000039999999999999996,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/ai-tooling/engine-mcp.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_agent_surface::bench_audit_append",
+      "metric": "Audit append (buffered, fsync per 100 ms)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 4.9999999999999996e-6,
+      "hard_limit": 0.000019999999999999998,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/ai-tooling/engine-mcp.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_agent_surface::bench_step_overhead",
+      "metric": "`session.step(60)` overhead beyond simulation cost",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0005,
+      "hard_limit": 0.002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/ai-tooling/engine-mcp.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_agent_surface::bench_capture_1080p",
+      "metric": "1080p colour frame capture to resource store",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.04,
+      "hard_limit": 0.1,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/ai-tooling/engine-mcp.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_agent_surface::bench_list_profile",
+      "metric": "`tools/list` for a profile of 100 tools",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.002,
+      "hard_limit": 0.01,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/ai-tooling/engine-mcp.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_agent_surface::bench_registry_build",
+      "metric": "Registry startup with 1,500 tools",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.03,
+      "hard_limit": 0.1,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/ai-tooling/engine-mcp.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}
