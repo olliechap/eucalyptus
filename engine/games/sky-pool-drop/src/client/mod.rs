@@ -684,9 +684,14 @@ impl Game {
             // Keep the pause edge fresh so Escape does not reopen the menu at once.
             let _ = self.controls.pause_pressed();
         }
-        if let Some(sound) = &mut self.sound {
-            sound.play(&self.events);
-            sound.idle((dt * 48_000.0) as usize);
+        if self.sound.is_some() {
+            let places = sound::Places::of(&self.session);
+            let (pos, rot, _) = self.camera();
+            if let Some(sound) = &mut self.sound {
+                sound.follow(&places, sound::listener(pos, rot));
+                sound.play(&self.events, &places);
+                sound.idle((dt * 48_000.0) as usize);
+            }
         }
         self.draw(&ui_input, dt, None)
     }
