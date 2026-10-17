@@ -1,11 +1,33 @@
 [package]
 name = "mer_verify"
+description = "Verification: gates, suites, goldens, findings, determinism, perf and scenario runs."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "mer-verify"
+path = "src/bin/mer-verify.rs"
+
 [dependencies]
+mer_agent_surface = { workspace = true }
+mer_asset_pipeline = { workspace = true }
+mer_ecs = { workspace = true }
+mer_knowledge = { workspace = true }
+mer_reflect = { workspace = true }
+mer_rhi = { workspace = true }
+blake3 = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+mer_engine_mcp = { workspace = true }
+mer_math = { workspace = true }
+mer_renderer = { workspace = true }
+mer_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

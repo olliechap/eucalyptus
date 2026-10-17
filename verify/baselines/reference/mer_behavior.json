@@ -1,0 +1,58 @@
+{
+  "crate": "mer_behavior",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "mer_behavior::bench_bt_resume",
+      "metric": "BT tick, 120-node tree, resume path",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.5e-6,
+      "hard_limit": 4e-6,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/behavior.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_behavior::bench_utility_12x4",
+      "metric": "Utility set, 12 options × 4 considerations",
+      "unit": "s",
+      "dimension": "time",
+      "target": 2e-6,
+      "hard_limit": 4.9999999999999996e-6,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/behavior.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_behavior::bench_goap_plan",
+      "metric": "GOAP plan, 20 actions, depth ≤ 6",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000029999999999999997,
+      "hard_limit": 0.00007999999999999999,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/behavior.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_behavior::bench_eqs_flank",
+      "metric": "EQS query (32 points, 4 tests)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000059999999999999995,
+      "hard_limit": 0.00015,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/behavior.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}
