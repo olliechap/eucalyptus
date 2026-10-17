@@ -8,6 +8,7 @@
 mod canvas;
 mod overlay;
 mod preview;
+pub(crate) mod requests;
 mod values;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,6 +32,7 @@ use crate::theme::{self, size, Palette};
 use crate::widgets::{self, Tone};
 
 pub use canvas::ViewState;
+use mer_editor_graph::request as requests_types;
 use overlay::{draw_ghosts, tint_colour, Overlay, Tint};
 
 /// The Graphs page's state.
@@ -47,12 +49,14 @@ pub struct State {
     usage: Option<UsageStats>,
     /// Draw what changed since the file was saved over the graph.
     pub show_changes: bool,
-    overlay: Option<(String, u64, Overlay)>,
+    pub(crate) overlay: Option<(String, u64, Overlay)>,
     /// Each node's description under it, for reviewers (`graph.documentation_mode`).
     pub documentation: bool,
     pub detail_hidden: bool,
     /// The material preview at the top of the detail panel.
     pub(crate) preview: preview::Panel,
+    /// Explain and generate requests, and proposals waiting for review.
+    pub(crate) requests: requests::Requests,
 }
 
 impl Default for State {
@@ -69,6 +73,7 @@ impl Default for State {
             documentation: false,
             detail_hidden: false,
             preview: preview::Panel::default(),
+            requests: requests::Requests::default(),
         }
     }
 }
@@ -268,6 +273,9 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         return empty(ui, studio);
     };
     studio.editing.focus = graph_document(&asset);
+    let root = studio.project.root.clone();
+    studio.graphs.requests.refresh(&root, false);
+    let proposal = studio.graphs.requests.of_proposal(&asset).cloned();
     if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
         save(studio, &asset);
     }
@@ -291,18 +299,29 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                     .count(),
             )
         });
-    update_overlay(studio, &asset);
+    update_overlay(studio, &asset, proposal.as_ref());
     let subtitle = {
-        let mut parts = vec![format!("{domain} graph"), asset.clone()];
+        let mut parts = match &proposal {
+            Some(request) => vec![
+                format!("Proposed by task #{}", request.record.task),
+                format!("for {}", request.record.asset),
+            ],
+            None => vec![format!("{domain} graph"), asset.clone()],
+        };
         if dirty {
             parts.push("not saved".into());
         }
         if let Some((_, _, overlay)) = &studio.graphs.overlay {
             let (added, removed, changed) = overlay.counts();
-            parts.push(if overlay.is_empty() {
-                "no changes since saved".to_string()
+            let since = if proposal.is_some() {
+                "against the graph now"
             } else {
-                format!("{added} added, {removed} removed, {changed} changed since saved")
+                "since saved"
+            };
+            parts.push(if overlay.is_empty() {
+                format!("no changes {since}")
+            } else {
+                format!("{added} added, {removed} removed, {changed} changed {since}")
             });
         }
         parts.join(" · ")
@@ -310,7 +329,26 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     let mut do_save = false;
     let mut validate = false;
     let mut lay_out = false;
-    shell::header(ui, stem(&asset), &subtitle, |ui| {
+    let mut decide = None;
+    let title = match &proposal {
+        Some(request) => format!("Proposal for {}", file_name(&request.record.asset)),
+        None => stem(&asset).to_string(),
+    };
+    shell::header(ui, &title, &subtitle, |ui| {
+        if proposal.is_some() {
+            if widgets::button(ui, Tone::Primary, Some(Icon::Check), "Apply")
+                .on_hover_text("Apply these changes to the graph as one undo step. Edits made to it since the request stay.")
+                .clicked()
+            {
+                decide = Some(true);
+            }
+            if widgets::button(ui, Tone::Secondary, None, "Discard")
+                .on_hover_text("Put the proposal aside without changing the graph")
+                .clicked()
+            {
+                decide = Some(false);
+            }
+        }
         let tone = if dirty {
             Tone::Primary
         } else {
@@ -336,9 +374,10 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         {
             lay_out = true;
         }
-        if widgets::chip(ui, "Changes", studio.graphs.show_changes)
-            .on_hover_text("Draw what changed since the file was saved over the graph")
-            .clicked()
+        if proposal.is_none()
+            && widgets::chip(ui, "Changes", studio.graphs.show_changes)
+                .on_hover_text("Draw what changed since the file was saved over the graph")
+                .clicked()
         {
             studio.graphs.show_changes = !studio.graphs.show_changes;
         }
@@ -354,6 +393,11 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     }
     if lay_out {
         arrange(ui.ctx(), studio, &asset);
+    }
+    match decide {
+        Some(true) => return requests::apply(ui.ctx(), studio, &asset),
+        Some(false) => return requests::discard(studio, &asset),
+        None => {}
     }
     if validate {
         if problems == 0 {
@@ -413,12 +457,19 @@ pub(crate) fn arrange(ctx: &egui::Context, studio: &mut Studio, asset: &str) {
     }
 }
 
-fn update_overlay(studio: &mut Studio, asset: &str) {
-    if !studio.graphs.show_changes {
+/// The changes drawn over the graph: since its file was saved, or, for a proposal, against
+/// the graph it proposes changes to.
+fn update_overlay(studio: &mut Studio, asset: &str, proposal: Option<&requests_types::Request>) {
+    if proposal.is_none() && !studio.graphs.show_changes {
         studio.graphs.overlay = None;
         return;
     }
-    let generation = studio.graphs.docs.generation(asset);
+    let target = proposal.map(|r| r.record.asset.clone());
+    let mut generation = studio.graphs.docs.generation(asset);
+    if let Some(target) = &target {
+        let _ = studio.graphs.docs.load(target);
+        generation = generation.wrapping_add(studio.graphs.docs.generation(target) << 32);
+    }
     if studio
         .graphs
         .overlay
@@ -427,17 +478,20 @@ fn update_overlay(studio: &mut Studio, asset: &str) {
     {
         return;
     }
-    let saved = studio
-        .graphs
-        .docs
-        .saved(asset)
-        .and_then(|value| mer_editor_graph::Graph::from_value(asset, &value).ok());
+    let before = match &target {
+        Some(target) => studio.graphs.docs.graph(target).ok(),
+        None => studio
+            .graphs
+            .docs
+            .saved(asset)
+            .and_then(|value| mer_editor_graph::Graph::from_value(asset, &value).ok()),
+    };
     let now = studio.graphs.docs.graph(asset).ok();
-    studio.graphs.overlay = match (saved, now) {
-        (Some(saved), Some(now)) => Some((
+    studio.graphs.overlay = match (before, now) {
+        (Some(before), Some(now)) => Some((
             asset.to_string(),
             generation,
-            Overlay::between(&saved, &now),
+            Overlay::between(&before, &now),
         )),
         _ => None,
     };
@@ -452,11 +506,11 @@ fn tabs(ui: &mut Ui, studio: &mut Studio) {
         for tab in &studio.graphs.tabs {
             let active = studio.graphs.active.as_deref() == Some(tab);
             let dirty = studio.graphs.docs.is_dirty(tab);
-            let label = if dirty {
-                format!("{} •", file_name(tab))
-            } else {
-                file_name(tab).to_string()
+            let name = match studio.graphs.requests.of_proposal(tab) {
+                Some(request) => format!("Proposal #{}", request.record.task),
+                None => file_name(tab).to_string(),
             };
+            let label = if dirty { format!("{name} •") } else { name };
             if widgets::chip(ui, &label, active)
                 .on_hover_text(tab.as_str())
                 .clicked()
@@ -903,112 +957,142 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
         studio.graphs.detail_hidden = true;
         return;
     }
+    let proposal = studio.graphs.requests.of_proposal(&asset).cloned();
     preview(ui, studio, &asset, generation, &graph);
     ui.add_space(12.0);
     let mut edits = Vec::new();
+    let mut requests = std::mem::take(&mut studio.graphs.requests);
+    let mut asked = None;
     egui::ScrollArea::vertical()
         .id_salt("graph-detail")
         .auto_shrink([false, false])
-        .show(ui, |ui| match (selection.as_slice(), &selected_link) {
-            ([id], _) => {
-                if let Some(node) = graph.doc.node(*id) {
-                    let changes = changes.get(id).map(Vec::as_slice);
-                    node_details(
-                        ui,
-                        &graph,
-                        node,
-                        &diagnostics,
-                        changes,
-                        &asset,
-                        &mut edits,
-                        &p,
-                    );
-                } else if let Some(comment) = graph.doc.comments.iter().find(|c| c.id == *id) {
-                    widgets::section(ui, "Comment");
-                    let mut text = comment.text.clone();
-                    if widgets::text_box(ui, &mut text, "What this group does", 3).changed() {
-                        edits.push(
-                            GraphEdit::new(
-                                &asset,
-                                vec![EditOp::Comment {
-                                    id: Some(comment.id),
-                                    text: Some(text),
-                                    rect: None,
-                                    graph: comment.graph.clone(),
-                                }],
-                            )
-                            .labelled("Edit comment")
-                            .merging(&["comment", &comment.id.to_string()]),
-                        );
-                    }
-                }
-            }
-            ([], Some(link)) => {
-                widgets::section(ui, "Link");
-                let end = |pin: &mer_editor_graph::PinRef| {
-                    let title = graph
-                        .doc
-                        .node(pin.node)
-                        .map_or("?".into(), |n| graph.title(n));
-                    format!("{title}.{}", pin.pin)
-                };
-                widgets::fact(ui, "From", &end(&link.from));
-                widgets::fact(ui, "To", &end(&link.to));
-                if let Some(doc_link) = graph.doc.links.iter().find(|l| l.matches(link)) {
-                    if !matches!(doc_link.params, Value::Unit) {
-                        ui.add_space(6.0);
-                        let mut params = doc_link.params.clone();
-                        if values::edit(
+        .show(ui, |ui| {
+            match (selection.as_slice(), &selected_link) {
+                ([id], _) => {
+                    if let Some(node) = graph.doc.node(*id) {
+                        let changes = changes.get(id).map(Vec::as_slice);
+                        node_details(
                             ui,
-                            egui::Id::new(("graph-link", link.to_string())),
-                            "params",
-                            &mut params,
-                            &[],
-                        ) {
+                            &graph,
+                            node,
+                            &diagnostics,
+                            changes,
+                            &asset,
+                            &mut edits,
+                            &p,
+                        );
+                    } else if let Some(comment) = graph.doc.comments.iter().find(|c| c.id == *id) {
+                        widgets::section(ui, "Comment");
+                        let mut text = comment.text.clone();
+                        if widgets::text_box(ui, &mut text, "What this group does", 3).changed() {
                             edits.push(
                                 GraphEdit::new(
                                     &asset,
-                                    vec![EditOp::SetLink {
-                                        from: NodeRef::Id(link.from.node),
-                                        from_pin: link.from.pin.clone(),
-                                        to: NodeRef::Id(link.to.node),
-                                        to_pin: link.to.pin.clone(),
-                                        params: value_to_json(&params),
+                                    vec![EditOp::Comment {
+                                        id: Some(comment.id),
+                                        text: Some(text),
+                                        rect: None,
+                                        graph: comment.graph.clone(),
                                     }],
                                 )
-                                .labelled("Set transition")
-                                .merging(&["link", &link.to_string()]),
+                                .labelled("Edit comment")
+                                .merging(&["comment", &comment.id.to_string()]),
                             );
                         }
                     }
                 }
-            }
-            ([], None) => graph_facts(ui, &graph, &asset, &diagnostics, &mut edits, &p),
-            (many, _) => {
-                widgets::section(ui, "Selection");
-                widgets::text(
-                    ui,
-                    &format!("{} items selected.", many.len()),
-                    size::BODY,
-                    p.text2,
-                );
-                ui.add_space(8.0);
-                if widgets::button(ui, Tone::Secondary, None, "Delete").clicked() {
-                    edits.push(
-                        GraphEdit::new(
-                            &asset,
-                            vec![EditOp::Remove {
-                                nodes: many.iter().map(|id| NodeRef::Id(*id)).collect(),
-                            }],
-                        )
-                        .labelled("Delete"),
+                ([], Some(link)) => {
+                    widgets::section(ui, "Link");
+                    let end = |pin: &mer_editor_graph::PinRef| {
+                        let title = graph
+                            .doc
+                            .node(pin.node)
+                            .map_or("?".into(), |n| graph.title(n));
+                        format!("{title}.{}", pin.pin)
+                    };
+                    widgets::fact(ui, "From", &end(&link.from));
+                    widgets::fact(ui, "To", &end(&link.to));
+                    if let Some(doc_link) = graph.doc.links.iter().find(|l| l.matches(link)) {
+                        if !matches!(doc_link.params, Value::Unit) {
+                            ui.add_space(6.0);
+                            let mut params = doc_link.params.clone();
+                            if values::edit(
+                                ui,
+                                egui::Id::new(("graph-link", link.to_string())),
+                                "params",
+                                &mut params,
+                                &[],
+                            ) {
+                                edits.push(
+                                    GraphEdit::new(
+                                        &asset,
+                                        vec![EditOp::SetLink {
+                                            from: NodeRef::Id(link.from.node),
+                                            from_pin: link.from.pin.clone(),
+                                            to: NodeRef::Id(link.to.node),
+                                            to_pin: link.to.pin.clone(),
+                                            params: value_to_json(&params),
+                                        }],
+                                    )
+                                    .labelled("Set transition")
+                                    .merging(&["link", &link.to_string()]),
+                                );
+                            }
+                        }
+                    }
+                }
+                ([], None) => graph_facts(ui, &graph, &asset, &diagnostics, &mut edits, &p),
+                (many, _) => {
+                    widgets::section(ui, "Selection");
+                    widgets::text(
+                        ui,
+                        &format!("{} items selected.", many.len()),
+                        size::BODY,
+                        p.text2,
                     );
+                    ui.add_space(8.0);
+                    if widgets::button(ui, Tone::Secondary, None, "Delete").clicked() {
+                        edits.push(
+                            GraphEdit::new(
+                                &asset,
+                                vec![EditOp::Remove {
+                                    nodes: many.iter().map(|id| NodeRef::Id(*id)).collect(),
+                                }],
+                            )
+                            .labelled("Delete"),
+                        );
+                    }
                 }
             }
+            ui.add_space(18.0);
+            match &proposal {
+                Some(request) => proposal_facts(ui, request, &p),
+                None => asked = requests::section(ui, &mut requests, &asset, &selection, &p),
+            }
         });
+    studio.graphs.requests = requests;
     for edit in edits {
         queue(studio, edit);
     }
+    if let Some(action) = asked {
+        requests::act(studio, &asset, &selection, action);
+    }
+}
+
+/// What a proposal is and what its buttons do.
+fn proposal_facts(ui: &mut Ui, request: &requests_types::Request, p: &Palette) {
+    widgets::section(ui, "Proposal");
+    widgets::fact(ui, "For", &request.record.asset);
+    widgets::fact(ui, "Task", &format!("#{}", request.record.task));
+    if !request.record.ask.is_empty() {
+        widgets::fact(ui, "Asked", &request.record.ask);
+    }
+    ui.add_space(6.0);
+    widgets::paragraph(
+        ui,
+        "Your agent's graph, drawn as changes to the graph as it is now: added nodes are green, changed ones amber, removed ones dashed red. Nothing changes until you press Apply, which is one undo step. You can edit the proposal first.",
+        p.text3,
+    );
 }
 
 /// The preview area. Domains with a preview fill it in their own module.

@@ -640,7 +640,7 @@ fn graph_diff_reports_changes_since_saved() {
     assert!(result["summary"]
         .as_str()
         .unwrap()
-        .contains("1 nodes added"));
+        .contains("1 node added"));
     let other = "content/graphs/other.mtestgraph";
     s.docs.insert(other, &math::MathAdapter::new().starter());
     let between = s.ok("graph.diff", json!({"asset_a": other, "asset_b": ASSET}));

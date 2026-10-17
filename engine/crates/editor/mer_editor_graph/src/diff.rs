@@ -296,11 +296,19 @@ impl GraphDiff {
         self.changed.iter().map(|c| c.id)
     }
 
-    /// One line, such as `2 nodes added, 1 removed, 3 changed, 1 moved, 2 links added`.
+    /// One line, such as `2 nodes added, 3 nodes changed, 1 node moved, 2 links added`.
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         let mut part = |count: usize, what: &str| {
             if count > 0 {
+                // "nodes added" reads "1 node added" for one.
+                let what = if count == 1 {
+                    what.replacen("nodes", "node", 1)
+                        .replacen("links", "link", 1)
+                        .replacen("changes", "change", 1)
+                } else {
+                    what.to_string()
+                };
                 parts.push(format!("{count} {what}"));
             }
         };
@@ -543,7 +551,7 @@ mod tests {
         let d = diff(&a, &b);
         assert_eq!(d.moved.len(), 1);
         assert!(d.changed.is_empty(), "position only");
-        assert_eq!(d.summary(), "1 nodes moved");
+        assert_eq!(d.summary(), "1 node moved");
         let empty = GraphDoc::new(GraphDomain::TestMath);
         assert!(
             apply(&empty, &d).is_err(),

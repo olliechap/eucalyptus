@@ -28,6 +28,7 @@ pub mod math;
 mod model;
 pub mod palette;
 mod registry;
+pub mod request;
 pub mod settings;
 mod store;
 mod types;

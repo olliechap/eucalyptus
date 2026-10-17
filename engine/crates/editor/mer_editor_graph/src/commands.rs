@@ -1163,6 +1163,123 @@ single_op_command!(
     None
 );
 
+/// `graph.explain`: the graph or some nodes as compact text with what each node kind does, for
+/// an agent to explain. The studio does not explain anything itself.
+pub struct Explain {
+    pub asset: String,
+    pub nodes: Option<Vec<NodeId>>,
+}
+
+impl EditorCommand for Explain {
+    fn id(&self) -> &'static str {
+        Self::ID
+    }
+    fn label(&self) -> String {
+        format!("Explain {}", self.asset)
+    }
+    fn required_permission(&self) -> Permission {
+        Permission::AssetRead
+    }
+    fn execute(&self, ctx: &mut CommandCtx<'_>) -> Result<Undo, CommandError> {
+        let graph = load(ctx, &self.asset)?;
+        ctx.set_result(json!({
+            "text": crate::request::explain_text(&graph, self.nodes.as_deref()),
+        }));
+        Ok(Undo::ReadOnly)
+    }
+}
+
+impl CommandSpec for Explain {
+    const ID: &'static str = "graph.explain";
+    fn info() -> CommandInfo {
+        CommandInfo::new(Self::ID, "Explain a graph", "The graph, or only some nodes, as compact text followed by what each node kind in it does: what you need to explain it. The editor does not explain it for you.")
+            .args(schema(json!({"nodes": {"type": "array", "items": id_schema()}}), &[]))
+            .undo(Undo::ReadOnly)
+            .permission(Permission::AssetRead)
+    }
+    fn from_args(args: &Json) -> Result<Self, CommandError> {
+        Ok(Self {
+            asset: str_arg(args, "asset")?,
+            nodes: match args.get("nodes") {
+                Some(_) => Some(ids_arg(args, "nodes")?),
+                None => None,
+            },
+        })
+    }
+}
+
+/// `graph.apply_changes`: applies the changes that turn one graph into another onto a third,
+/// such as a proposal made from a graph that has been edited since.
+pub struct ApplyChanges {
+    pub asset: String,
+    /// The graph the changes were made from.
+    pub base: String,
+    /// The graph with the changes.
+    pub changed: String,
+}
+
+impl EditorCommand for ApplyChanges {
+    fn id(&self) -> &'static str {
+        Self::ID
+    }
+    fn label(&self) -> String {
+        "Apply proposal".to_string()
+    }
+    fn required_permission(&self) -> Permission {
+        Permission::AssetWrite
+    }
+    fn execute(&self, ctx: &mut CommandCtx<'_>) -> Result<Undo, CommandError> {
+        let ours = load(ctx, &self.asset)?;
+        let read = |ctx: &CommandCtx<'_>, path: &str| -> Result<GraphDoc, CommandError> {
+            GraphDoc::from_value(&ctx.read(&graph_target(path))?).map_err(fail)
+        };
+        let base = read(ctx, &self.base)?;
+        let changed = read(ctx, &self.changed)?;
+        if base.domain != ours.doc.domain || changed.domain != ours.doc.domain {
+            return Err(arg_err(&format!(
+                "{} is a {} graph; the changes are to a {} graph",
+                self.asset,
+                ours.doc.domain.title(),
+                changed.domain.title()
+            )));
+        }
+        let changes = crate::diff::diff(&base, &changed);
+        let merged = crate::diff::apply(&ours.doc, &changes).map_err(|e| {
+            arg_err(&format!(
+                "the changes no longer fit {}, which was edited since: {e}",
+                self.asset
+            ))
+        })?;
+        let patch = mer_reflect::Patch::diff(&ours.doc.to_value(), &merged.to_value());
+        apply(ctx, &self.asset, &patch)?;
+        let graph = load(ctx, &self.asset)?;
+        ctx.set_result(json!({
+            "summary": changes.summary(),
+            "diagnostics": diagnostics_json(&graph.validate()),
+        }));
+        Ok(Undo::Tracked)
+    }
+}
+
+impl CommandSpec for ApplyChanges {
+    const ID: &'static str = "graph.apply_changes";
+    fn info() -> CommandInfo {
+        CommandInfo::new(Self::ID, "Apply graph changes", "Applies the changes that turn the graph `base` into `changed` onto `asset`, as one undoable change, keeping edits made to `asset` since. Refuses when the changes no longer fit. Used to apply a proposal a person has reviewed.")
+            .args(schema(json!({
+                "base": {"type": "string", "description": "The project path of the graph the changes were made from."},
+                "changed": {"type": "string", "description": "The project path of the graph with the changes."}
+            }), &["base", "changed"]))
+            .permission(Permission::AssetWrite)
+    }
+    fn from_args(args: &Json) -> Result<Self, CommandError> {
+        Ok(Self {
+            asset: str_arg(args, "asset")?,
+            base: str_arg(args, "base")?,
+            changed: str_arg(args, "changed")?,
+        })
+    }
+}
+
 /// `graph.layout`: lays out a graph, one subgraph of it, or a selection.
 pub struct LayOut {
     pub asset: String,
@@ -1269,6 +1386,8 @@ impl EditorPlugin for GraphPlugin {
             .command::<CommentBox>()
             .command::<PasteNodes>()
             .command::<LayOut>()
+            .command::<Explain>()
+            .command::<ApplyChanges>()
             .command::<DiffGraphs>();
     }
 }

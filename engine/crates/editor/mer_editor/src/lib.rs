@@ -441,6 +441,133 @@ mod tests {
         assert_ne!(second.rgba, first.rgba);
     }
 
+    /// Generate files a task with the graph attached and calls no model. The graph an agent
+    /// writes back opens as a proposal drawn as changes, changes nothing until Apply, and
+    /// Apply is one undo step that keeps the person's edits made since.
+    #[test]
+    fn a_generate_request_files_a_task_and_its_proposal_waits_for_apply() {
+        use crate::pages::graphs::requests::{self, Action};
+        use mer_editor_graph::request::{RequestKind, RequestState};
+        use mer_editor_graph::{GraphDocs, GraphDomainAdapter, TOP};
+
+        let dir =
+            std::env::temp_dir().join(format!("mer-editor-graph-requests-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("content/graphs")).unwrap();
+        let asset = "content/graphs/sum.mtestgraph";
+        let math = mer_editor_graph::math::MathAdapter::new();
+        std::fs::write(dir.join(asset), math.export(&math.starter()).unwrap()).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut studio = Studio::new(&ctx, &dir);
+        crate::pages::graphs::open(&mut studio, asset);
+        test_frame(&ctx, &mut studio, vec![]);
+        studio.graphs.requests.ask = "Feed the output a constant".into();
+        requests::act(&mut studio, asset, &[], Action::File(RequestKind::Generate));
+        let task = studio
+            .project
+            .tasks
+            .iter()
+            .find(|t| t.title.starts_with("Change the graph sum.mtestgraph"))
+            .expect("a task on the board")
+            .clone();
+        assert!(task.intent.contains("proposal.mtestgraph"));
+        assert!(task
+            .meta
+            .attachments
+            .iter()
+            .any(|a| a.ends_with("graph.txt")));
+        let found = mer_editor_graph::request::list(&dir, Some(asset));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].record.task, task.id);
+        assert!(studio.graphs.requests.ask.is_empty());
+
+        // The person edits the graph meanwhile.
+        let mine = studio
+            .edit(
+                None,
+                "graph.add_node",
+                serde_json::json!({"asset": asset, "kind": "math.add", "pos": [0.0, 300.0]}),
+            )
+            .unwrap();
+        let mine = mer_editor_graph::NodeId(mine.result["new_node_ids"][0].as_u64().unwrap());
+
+        // The agent writes its proposal: the base with one more constant.
+        let request = &found[0];
+        let base_text = std::fs::read_to_string(dir.join(request.base())).unwrap();
+        let base = GraphDocs::import(asset, &base_text).unwrap();
+        let base_graph = mer_editor_graph::Graph::new(
+            asset,
+            base.clone(),
+            std::sync::Arc::new(mer_editor_graph::math::MathAdapter::new()),
+        );
+        let (added, patch) = base_graph
+            .add_node_in("math.constant", [-240.0, 0.0], TOP)
+            .unwrap();
+        let mut value = base.to_value();
+        patch.apply(&mut value).unwrap();
+        let proposal = mer_editor_graph::GraphDoc::from_value(&value).unwrap();
+        std::fs::write(
+            dir.join(request.proposal_path()),
+            math.export(&proposal).unwrap(),
+        )
+        .unwrap();
+
+        studio.graphs.requests.refresh(&dir, true);
+        let mine_now = studio.graphs.requests.about(asset);
+        assert!(mine_now[0].awaits_review(), "the page offers Review");
+        requests::act(
+            &mut studio,
+            asset,
+            &[],
+            Action::Review(request.proposal_path()),
+        );
+        assert_eq!(
+            studio.graphs.active.as_deref(),
+            Some(request.proposal_path().as_str())
+        );
+        for _ in 0..3 {
+            test_frame(&ctx, &mut studio, vec![]);
+        }
+        let (plus, _, _) = studio.graphs.overlay.as_ref().unwrap().2.counts();
+        assert_eq!(plus, 1, "the proposal shows one added node");
+        let graph_now = |studio: &Studio| studio.graphs.docs.graph(asset).unwrap();
+        assert!(
+            graph_now(&studio).doc.node(added).is_none(),
+            "nothing changes before Apply"
+        );
+
+        requests::apply(&ctx, &mut studio, &request.proposal_path());
+        assert_eq!(studio.graphs.active.as_deref(), Some(asset));
+        assert!(!studio.graphs.tabs.contains(&request.proposal_path()));
+        let now = graph_now(&studio);
+        assert!(now.doc.node(added).is_some() && now.doc.node(mine).is_some());
+        let closed = mer_editor_graph::request::list(&dir, Some(asset));
+        assert_eq!(closed[0].record.state, RequestState::Applied);
+        assert!(studio
+            .project
+            .task(task.id)
+            .unwrap()
+            .notes
+            .iter()
+            .any(|n| n.text.starts_with("Applied the proposal")));
+        test_frame(&ctx, &mut studio, vec![]);
+        let undo = egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        test_frame(&ctx, &mut studio, vec![undo]);
+        let now = graph_now(&studio);
+        assert!(
+            now.doc.node(added).is_none() && now.doc.node(mine).is_some(),
+            "Ctrl Z takes the proposal back"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// An animation graph opens from its file, plays on the test biped in the preview, opens
     /// its state machine, and makes a new machine from a new Machine node as one undo step.
     #[test]
