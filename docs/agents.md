@@ -170,6 +170,12 @@ A person decides each file of the change in the studio (accept or reject, with a
 approves the task. Those decisions, and the runs the studio starts with **Run**, are recorded on
 the task as `decisions` and `runs`; agents read them with `tasks_get`.
 
+A screenshot gate fails with "no golden" until a person approves its goldens. Propose a run's
+shots on your task with `cargo run -p mer_verify --bin mer-verify -- golden propose-shots --gate
+<gate> --dir <shots folder> --task T-<id> --by <your harness id>`, and say so in your hand-in. A
+person looks at them on the studio's Goldens page and approves them after marking the task done.
+Agents cannot approve a golden.
+
 ### Listing tasks
 
 `tasks_list` returns open tasks (`todo`, `in_progress`, `review`), newest first, 200 at a time.

@@ -165,6 +165,8 @@ The engine's verification gates in `verify/gates/sky-pool-drop.ron` also check t
 cargo run -p mer_verify --bin mer-verify -- run --trigger nightly --only gate.golden.sky_pool_drop.tier1
 ```
 
+A shot with no golden, or one that changed, fails until a person approves it: `mer-verify golden propose-shots` proposes a run's shots on a task, and the studio's Goldens page approves them once that task is done.
+
 ## Made with the new-game questions
 
 Made on 2026-10-16. The answers:

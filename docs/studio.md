@@ -91,6 +91,26 @@ save over one someone else has locked. Locks are Git LFS locks when the remote o
 record on this machine otherwise; the chip at the right of the toolbar says which. Sync, Push and
 LFS locks are the only things that use the network, and only when you press them.
 
+## Approve goldens
+
+A screenshot gate compares each shot with its golden, the approved image for that test on one
+platform, GPU class and build config. Agents propose new goldens on a task; only a person
+approves them, and only after marking that task done.
+
+1. Open **Goldens** in the sidebar, under Ship. Its badge counts the proposals waiting.
+2. Each proposal shows the proposed image, the approved golden it would replace (if there is
+   one) and the difference between them as a heatmap, with its test, variant, platform, GPU
+   class, config and task. Click a picture to see it large.
+3. **Reject** any that look wrong, with a note saying what. The golden stays as it was.
+4. Press **Approve task** on the task above them. It marks the task done under your name, as
+   Approve on Tasks does.
+5. Press **Approve all**, or **Approve** on each. Every approved image becomes the golden, with
+   your name, the time, its task and the goldens it replaced written beside it in `goldens/`.
+
+Approving needs your name in Settings, and the role that owns `goldens` in
+`agents/protected-areas.ron` (`qa-lead`) once someone holds it.
+Approved goldens are files in the project: commit them with the change they belong to.
+
 ## Roles
 
 Two files in the project, shared through git, say who may approve what:
@@ -119,6 +139,7 @@ honest people from approving what is not theirs, and the history shows who did w
 | Content `Ctrl 9` | Browse every asset by kind and folder, with thumbnails and facts. |
 | Graphs | Edit material, animation and visual-script graphs, opened from Content. |
 | Reports | See problems, soak and matrix trends, replays, captures and crash reports. |
+| Goldens | Look at proposed goldens beside the approved ones and approve or reject them (see Approve goldens). |
 | Builds | See each platform's package and its certification checklist. |
 | Live | See what players run, by environment and region. Arrives in phase 6. |
 | Settings `Ctrl ,` | Your name and preferences, every module's settings, and the game's player menu. |
@@ -282,6 +303,8 @@ ignores, apart from the roles files in `agents/`.
 | `.eucalyptus/graph_usage.ron` | Your favourite and most used graph nodes, for the palette |
 | `.eucalyptus/graph-requests/` | One folder per Explain or Generate request: the graph as it was, the request, and the proposal your agent writes back |
 | `agents/people.ron`, `agents/protected-areas.ron` | Roles and protected areas, shared through git |
+| `goldens/` | Approved goldens: each image by its hash in `objects/`, and in `index/` a record per test, variant, platform, GPU class and config of who approved it, when, on which task, and what it replaced. Shared through git |
+| `verify/golden-proposals/` | Proposed goldens, one folder each with the image and where it stands, and, when it would replace a golden, that golden and the heatmap. Shared through git |
 
 The studio looks for changes every second, so a task an agent moves shows up on its own.
 
