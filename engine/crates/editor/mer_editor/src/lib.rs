@@ -20,6 +20,7 @@ mod pages;
 mod panels;
 mod people;
 mod project;
+mod serve;
 mod shell;
 mod studio;
 mod theme;

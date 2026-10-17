@@ -44,6 +44,22 @@ Linux packages.
 
 Only a person can mark a task done.
 
+## Let an agent work in the studio
+
+An agent can also work in the studio you have open, while you watch. Open a level in World, then
+turn on **Let agents drive this studio** on the Agents page. Agents connected to the project get
+the studio's editor tools: they read the open level and place, move and light things. Each change
+is the agent's and is staged: you see it in the level, a toast tells you, and Edit history lists
+it as one group per agent run, which you accept or reject. Your own `Ctrl Z` never takes back an
+agent's change. The Agents page shows whether the studio is serving, the agents connected and
+their recent calls; **Stop serving** ends it at once. The studio opens no network port for this:
+the agent's MCP server and the studio pass calls through files in `.eucalyptus/studio/`
+([agents.md](agents.md#drive-a-running-studio)).
+
+**Content agents** on the same page file a task for a placement, dressing or lighting
+suggestion, with your words, the open level and your selection. **File and run** starts a harness
+on it. The agent leaves its suggestion staged and moves the task to review.
+
 ## Review
 
 Open a task in review from Home, the board or the Review page. Its detail shows:
@@ -96,7 +112,7 @@ honest people from approving what is not theirs, and the history shows who did w
 | Tasks `Ctrl 2` | Work the board: filter by kind, game, milestone, area or chapter; review, approve, send back, add notes, cancel, reopen. |
 | Review `Ctrl 3` | Review everything waiting, grouped and riskiest first, and approve low-risk work in batches. |
 | Changes `Ctrl 4` | Review what changed, stage, lock, commit, sync and push, and read the history. |
-| Agents `Ctrl 5` | Set up and launch a harness, see every agent working and every tool call, and try any tool yourself. |
+| Agents `Ctrl 5` | Set up and launch a harness, see every agent working and every tool call, let agents drive this studio, file content agents' tasks, and try any tool yourself. |
 | Engine `Ctrl 6` | See what each engine module has built, how mature it is, what is next, and file a task for it. |
 | World `Ctrl 7` | Build levels. Pick a level in the viewport's list or start one with **New level**; the GPU viewport draws it lit, unlit, in wireframe or with colliders. Right drag and WASD fly, Alt drag orbits, F frames the selection. The header picks Select, Move, Rotate, Scale and Place: drag a gizmo handle (type a number while dragging), click or paint shapes and meshes onto surfaces, or drag a mesh or prefab in from Content. The outliner searches with `name:`, `type:` and `tag:`, and hides, locks and isolates. The inspector edits the selected actors together, and makes, edits in place, applies and breaks prefabs. The lighting button previews a time of day or night. **Preview** shows any mesh at its real size. The page is docked: drag a panel's tab to move it, split beside another, or close it. **Panels** reopens a closed panel and resets the layout. |
 | Story `Ctrl 8` | Chapters, missions, dialogue and the cast. Arrives in phase 5. |
@@ -231,6 +247,7 @@ ignores, apart from the roles files in `agents/`.
 | `.eucalyptus/studio-project.json` | The game you picked for this project |
 | `.eucalyptus/journal/` | Every edit of each studio session, newest 20 sessions kept. The studio does not read it back yet |
 | `.eucalyptus/launch/` | The scripts Run and Launch give the terminal. Safe to delete. |
+| `.eucalyptus/studio/` | While the studio lets agents drive it: who is at it, its editor tools, and agents' calls and results. Gone when it stops, apart from the empty folders |
 | `.eucalyptus/graph_usage.ron` | Your favourite and most used graph nodes, for the palette |
 | `.eucalyptus/graph-requests/` | One folder per Explain or Generate request: the graph as it was, the request, and the proposal your agent writes back |
 | `agents/people.ron`, `agents/protected-areas.ron` | Roles and protected areas, shared through git |
@@ -260,6 +277,9 @@ each arrives.
   Claude Code gave up waiting. Build it once (see [agents.md](agents.md)), then run `/mcp` in
   Claude Code to reconnect. Run builds it before it starts Claude Code, so this only happens when
   you start Claude Code yourself.
+- **An agent says no studio is serving.** Turn on **Let agents drive this studio** on Agents.
+  If it says another studio is serving, close the other studio on this project; this one starts
+  serving within a few seconds of the other stopping.
 - **Run says the terminal did not open.** On macOS Run uses Terminal, and on Windows a new
   console window. On Linux it uses `$TERMINAL` if set, then the desktop's terminal. Set
   `TERMINAL` to your terminal's program, such as `TERMINAL=kitty`, before you open the studio.

@@ -24,6 +24,7 @@ use mer_reflect::Value;
 use serde_json::{json, Value as Json};
 
 use crate::project::Project;
+use crate::serve::SERVE_SETTING;
 use crate::studio::{Settings, Studio, ThemeChoice};
 
 /// The studio settings kept in `studio.json`. editor-shell declares them.
@@ -81,6 +82,7 @@ pub fn studio_values(prefs: &Settings) -> Values {
         MERGE_WINDOW_SETTING,
         UNDO_BUDGET_SETTING,
         KEYMAP_SETTING,
+        SERVE_SETTING,
     ] {
         if let Some(value) = studio_value(prefs, key) {
             values.set(key, value);
@@ -106,6 +108,7 @@ pub fn studio_value(prefs: &Settings, key: &str) -> Option<SettingValue> {
         MERGE_WINDOW_SETTING => SettingValue::Int(prefs.merge_window_ms as i64),
         UNDO_BUDGET_SETTING => SettingValue::Int(prefs.undo_budget_mb as i64),
         KEYMAP_SETTING => SettingValue::Text(prefs.keymap.clone()),
+        SERVE_SETTING => SettingValue::Bool(prefs.serve_agents),
         other if !other.starts_with("editor.") => return prefs.values.get(other).cloned(),
         _ => return None,
     })
@@ -134,6 +137,10 @@ pub fn set_studio_value(prefs: &mut Settings, key: &str, value: &SettingValue) -
         },
         KEYMAP_SETTING => match value.as_str() {
             Some(name) => prefs.keymap = name.to_string(),
+            None => return false,
+        },
+        SERVE_SETTING => match value.as_bool() {
+            Some(on) => prefs.serve_agents = on,
             None => return false,
         },
         // Other modules' Studio settings, such as the world editor's snapping and graph tools'
