@@ -159,6 +159,8 @@ fn suite(args: &Args, root: &Path) -> Result<(TestSuite, GateRegistry), VerifyEr
 
 fn run(args: Args) -> Result<ExitCode, VerifyError> {
     let root = args.root.clone().unwrap_or_else(find_root);
+    // Absolute, so crate paths, findings and report paths line up whatever `--root` was given.
+    let root = mer_verify::graph::absolute(&root);
     match args.command.as_str() {
         "suite" => {
             let (suite, _) = suite(&args, &root)?;

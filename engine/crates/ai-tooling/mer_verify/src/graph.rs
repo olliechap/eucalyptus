@@ -1,7 +1,7 @@
 //! The workspace's crates and who depends on whom, from `cargo metadata`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
@@ -84,7 +84,8 @@ impl CrateGraph {
             ));
         }
         let json = String::from_utf8_lossy(&output.stdout);
-        Self::from_metadata(&json, project_root)
+        // Metadata paths are absolute; a relative root (`--root ..`) would match none of them.
+        Self::from_metadata(&json, &absolute(project_root))
     }
 
     /// Reads `cargo metadata --format-version 1` output. Only workspace members are kept, and
@@ -177,9 +178,36 @@ fn normalise(path: &str) -> String {
     path.replace('\\', "/").trim_end_matches('/').to_string()
 }
 
+/// `path` made absolute against the current folder, with `.` and `..` resolved by name (no
+/// symlinks followed, and no `\\?\` prefix on Windows), so it compares with the paths
+/// `cargo metadata` prints.
+pub fn absolute(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut out = PathBuf::new();
+    for part in full.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relative_root_resolves_by_name() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(absolute(Path::new("..")), here.parent().unwrap());
+        assert_eq!(absolute(Path::new("./a/../b")), here.join("b"));
+        assert_eq!(absolute(&here), here);
+    }
 
     #[test]
     fn metadata_gives_folders_and_workspace_edges() {
