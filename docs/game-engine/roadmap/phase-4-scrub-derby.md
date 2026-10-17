@@ -131,7 +131,7 @@ Everything from P3 carries forward. New or hardened in P4:
 | Metric | Target |
 |---|---|
 | Frame rate | 60 fps on PC min (1080p internal with upscaling), 120 fps on PC high |
-| Streaming | No visible pop-in and no frame above 2× budget at the 300 km/h engine gate across the frame |
+| Streaming | No visible pop-in (0 `world.pop_in` events in `drive_300`) and no frame above 2× budget at the 300 km/h engine gate across the frame |
 | Cell arrival | 100% of cells resident before their deadline on scripted routes |
 | IO throughput | Sustained 1.5 GB/s compressed on NVMe without frame impact |
 | Memory | ≤ 10 GB RAM, ≤ 6 GB VRAM on PC min |

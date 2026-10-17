@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -497,7 +497,7 @@ Console baseline unless stated.
 | WASM batched query view, 10k rows × 3 components (copy in + changed rows out) | ≤ 60 µs | 150 µs | `bench_wasm_query_10k` |
 | WASM compute vs native Rust (same algorithm, JIT/AOT) | ≤ 1.6× slower | 2.5× | `bench_wasm_vs_native` suite |
 | WASM module instantiate (cached compiled module) | ≤ 1 ms | 5 ms | `bench_instantiate` |
-| Total script time per tick, single-player (all modules) | ≤ 0.5 ms | 1 ms of the 5 ms sim budget | per-module metrics |
+| Total script time per tick, single-player (all modules) | ≤ 0.5 ms | 0.8 ms (gameplay's critical-path share, README §2.3) | per-module metrics |
 | Total mod time per tick, server, all mods | ≤ 0.3 ms | 0.6 ms of the 6 ms server budget | server telemetry |
 | Graph interpreter vs compiled Rust | ≤ 20× slower | 40× | `bench_graph_interp` |
 | Graph compile (500-node graph) to IR | ≤ 20 ms | 50 ms | `bench_graph_compile` |

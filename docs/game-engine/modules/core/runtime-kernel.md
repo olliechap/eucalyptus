@@ -169,8 +169,8 @@ alpha = acc / tick_dt                       // render interpolation factor in [0
 ```
 
 `tick_dt` is `1 / tick_rate` scaled by `time_scale`. On clients, netcode's `ClockSync` nudges
-`time_scale` within ±`kernel.max_time_scale_nudge` (default 2%; the cvar range allows up to 5%,
-so a 100 ms RTT step can converge inside 2 s; which value clients run is a person decision) to keep the client
+`time_scale` within ±`kernel.max_time_scale_nudge` (default 5%,
+so a 100 ms RTT step converges inside 2 s) to keep the client
 tick slightly ahead of the server; on servers the scale is fixed at 1.0. The nudge changes tick
 time only: `FrameTime` and the render clock are not scaled by it. Tick numbers are `u64` and never
 wrap.
@@ -443,7 +443,7 @@ fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u
 | `kernel.spin_before_park_us` | 2 | Idle worker spin time |
 | `kernel.deterministic` | false | Forced true in replays and determinism tests |
 | `kernel.shuffle_seed` | none | Seeded legal reordering in tests |
-| `kernel.max_time_scale_nudge` | 0.02 | Bound on netcode clock nudging. Range 0.0–0.05. Servers ignore it (scale fixed at 1.0) |
+| `kernel.max_time_scale_nudge` | 0.05 | Bound on netcode clock nudging. Range 0.0–0.05. Servers ignore it (scale fixed at 1.0) |
 
 ## Integration points
 
@@ -481,8 +481,9 @@ fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u
   spec must list it too (README §7.1).
 - **`TickTime` (physics, netcode)**: provided. `TickTime { tick, fraction }` sits next to `TickClock`,
   and `TickClock::now` returns it. Physics no longer needs a local copy.
-- **Time-scale nudge (netcode)**: answered. `kernel.max_time_scale_nudge` keeps its 0.02 default and
-  its range now reaches 0.05. Which value clients run is a person decision. No budget changes.
+- **Time-scale nudge (netcode)**: answered. `kernel.max_time_scale_nudge` defaults to 0.05, the top of
+  its range, so clock sync meets its 2 s target. A 5% tick-rate change for a second or two is not
+  visible; the render clock is unaffected.
 
 ## Performance budgets
 

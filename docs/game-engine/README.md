@@ -102,6 +102,24 @@ per-module budgets; the verification gates (`mer_verify`) enforce them.
 | Hitch threshold | No frame > 2× budget during 1-hour soak, excluding boot | Same |
 | Memory (console) | ≤ 24 GB game, ≥ 2 GB headroom | Same |
 
+The game simulation budget is wall time on the critical path. Module specs also give worker-time
+budgets, which add up across the job pool's workers and may total more than 5 ms. Each module's
+share of the critical path is fixed here, including its ECS and kernel overhead. There is no
+reserve: a module that needs more moves work into parallel jobs or takes time from another row,
+and this table changes first.
+
+| Critical-path share (60 fps, P7 city load) | Wall time |
+|---|---|
+| Physics | 1.5 ms |
+| Game AI: navigation, behaviour and population together | 0.85 ms |
+| Animation | 0.8 ms |
+| Gameplay framework, scripting, input, time and weather | 0.8 ms |
+| World partition (planner and sync-point activation) | 0.75 ms |
+| Vehicles (pre-physics) | 0.3 ms |
+| **Total** | **5.0 ms** |
+
+At 120 fps each share scales by 0.6, to the 3 ms total.
+
 ### 2.4 Network budgets (150-participant sessions)
 
 Final (P7, v3) targets unless a row says otherwise. Tick rate and server CPU are phased:
@@ -117,7 +135,8 @@ Final (P7, v3) targets unless a row says otherwise. Tick rate and server CPU are
 | Server tick | See phase table above; 150 players at 128 Hz is a P7 (v3) requirement only |
 | Server CPU per tick | See phase table above (≤ 6 ms at 128 Hz leaves headroom on a 7.8 ms tick) |
 | Downstream per client | ≤ 64 KB/s average, ≤ 128 KB/s peak |
-| Upstream per client | ≤ 16 KB/s |
+| Upstream per client | ≤ 16 KB/s of game traffic: inputs and hit claims ≤ 11, replication ≤ 5 (hard limits) |
+| Voice per client | Outside the game budgets, on its own SFU connection: ≤ 4 KB/s up, ≤ 24 KB/s down (Opus 24 kbps, at most 8 speakers) |
 | Lag compensation window | ≤ 250 ms rewind |
 | Hit registration | Server verdict agrees with the client claim for ≥ 99% of shots at ≤ 150 ms RTT |
 | Misprediction correction | Imperceptible for ≥ 99% of corrections (< 5 cm visual snap) |

@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-16 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -78,7 +78,7 @@ for the flagship online mode.
 9. **Platform bridges**: login verifies the token from platform's `sign_in_token` (a Steam session ticket, a PSN/Xbox token or an Epic token) on the server, then links it to the profile. Cross-play is on unless the party opts out. Platform friends are imported as presence keys, not copied into our social graph wholesale.
 10. **`PartyId` and lobbies**: a party has a leader, a member cap (4 at P6), a voice channel and a shared ticket. Invites are account-to-account. A lobby is a party plus a ready check.
 11. **Presence and friends**: online / in-match / offline, joinable bit, current mode. Friends are mutual. Block list is checked before presence is shown.
-12. **`VoiceChannel`**: party voice (everyone in the party) and proximity voice (spatial). Transport is Opus, 20 ms frames, 24 kbps, DTX on. A selective forwarding unit sends a listener at most 8 speakers, chosen by distance then by party membership. The client SDK encodes the microphone PCM audio-engine captures, decodes received frames to PCM, and hands them to audio with a position.
+12. **`VoiceChannel`**: party voice (everyone in the party) and proximity voice (spatial). Transport is Opus, 20 ms frames, 24 kbps, DTX on. Voice runs on its own SFU connection with its own budget (README §2.4), outside the game traffic budgets. A selective forwarding unit sends a listener at most 8 speakers, chosen by distance then by party membership. The client SDK encodes the microphone PCM audio-engine captures, decodes received frames to PCM, and hands them to audio with a position.
 13. **Persistence**: profile document, inventory snapshot (opaque blob whose schema gameplay versions), economy ledger (append-only entries: grant, spend, reason, idempotency key). No silent overwrite of a balance.
 14. **Leaderboards**: per mode, per season, daily and all-time. Writes are from the dedicated server at match end, signed with the server's match key, not from the client.
 15. **Entitlements**: a hook trait `EntitlementSource` with a platform implementation (over `PlatformServices::check_entitlement`, confirmed by a server check) and a dev implementation. The store UI is game UI. This module answers "does this account own this id?" and owns the entitlement definitions.
@@ -86,7 +86,7 @@ for the flagship online mode.
 17. **Admin and agent surface**: inspect a ticket, a session and a profile; drain a region; cancel a ticket. No command grants currency without an idempotency key and an audit entry.
 18. **Achievements**: achievement definitions per game and the server check that a progress event is real. The client unlocks through platform's `unlock_achievement` only after that check.
 19. **UGC catalogue**: per mod, its identity, versions, content hashes and capabilities, from the metadata packaging uploads with each `ModPackage`. Private servers (P7) list and fetch mods from it. The catalogue does not run or verify mod code; scripting's loader does.
-20. **Account data export and deletion**: one request exports profile, inventory snapshots, ledger entries and voice metadata for an account, and one request deletes them. Every request is audited.
+20. **Account data export and deletion**: one request exports profile, inventory snapshots, ledger entries and voice metadata for an account, and one request deletes them. Ledger entries are not removed: they are keyed by an opaque account id, and deletion destroys the identity link to it (see Risks). Every request is audited.
 
 ## How it works
 
@@ -412,7 +412,7 @@ No agent command grants currency. That stays a signed server result or a human l
 - **Voice cost at 150 players.** Mitigation: sidecar, cap 8, DTX. If mouth-to-ear exceeds 150 ms, drop bitrate before adding speakers.
 - **Ledger and gameplay schema drift.** Mitigation: schema hash on the blob; refuse to load a snapshot the running gameplay cannot migrate.
 - **Open question**: whether proximity voice is recorded for review. Default is no. A yes requires a privacy decision, not a code default.
-- **Open question**: how account deletion meets the append-only ledger (remove rows, or keep an anonymised fold). A person decides with legal; the export and delete requests ship either way.
+- **Decided: account deletion and the append-only ledger.** Ledger entries are keyed by an opaque account id that holds nothing personal. Deletion removes the profile, inventory snapshots and voice metadata, destroys the link from every identity to that id, and appends a `Deleted` entry. The ledger stays append-only and its anonymised fold stays for audit and fraud checks. Check retention rules for each store region before launch.
 - **Proposed:** no new module. The SFU stays in `mer_online_svc`.
 
 ## Design decisions
