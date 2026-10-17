@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use mer_editor_graph::doc::DocLink;
 use mer_editor_graph::editor_section::{folded_links, EditorSection};
 use mer_editor_graph::json::{empty, from_value, object, to_value};
-use mer_editor_graph::ron_comments::{self, FileComment};
+use mer_editor_graph::ron_comments::FileComment;
 use mer_editor_graph::{
     Compat, DocNode, GraphDiagnostic, GraphDoc, GraphDomain, GraphDomainAdapter, GraphError,
     NodeDesc, NodeId, NodeKindId, NodePins, PinDesc, PinType, PreviewKind, Severity, REROUTE,
@@ -29,6 +29,8 @@ use mer_script::{
     ScriptApi, ScriptGraph, GRAPH_VERSION,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::comments;
 
 /// The script's own sections, kept as the document's `extra`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -84,33 +86,31 @@ fn literal_map(value: &Value) -> Result<BTreeMap<String, Literal>, GraphError> {
     }
 }
 
-/// The key a comment on an item of one of the script's lists keeps: a node's id, a link's
-/// two pins, a variable's or group's name.
-fn item_key(graph: &ScriptGraph, list: &str, index: usize) -> Option<String> {
-    match list {
-        "nodes" => graph.nodes.get(index).map(|n| n.id.0.to_string()),
-        "links" => graph.links.get(index).map(|l| {
-            format!(
-                "{}.{}>{}.{}",
-                l.from.node.0, l.from.pin.0, l.to.node.0, l.to.pin.0
-            )
-        }),
-        "variables" => graph.variables.get(index).map(|v| v.name.clone()),
-        "groups" => graph.groups.get(index).map(|g| g.name.clone()),
-        _ => None,
-    }
-}
-
-/// The place in `graph`'s `list` of the item with `key`.
-fn item_index(graph: &ScriptGraph, list: &str, key: &str) -> Option<usize> {
-    let len = match list {
-        "nodes" => graph.nodes.len(),
-        "links" => graph.links.len(),
-        "variables" => graph.variables.len(),
-        "groups" => graph.groups.len(),
-        _ => 0,
-    };
-    (0..len).find(|k| item_key(graph, list, *k).as_deref() == Some(key))
+/// The keys comments on the script's list items keep: a node's id, a link's two pins, a
+/// variable's or group's name.
+fn keys(graph: &ScriptGraph) -> comments::Keys {
+    comments::Keys::from([
+        (
+            "nodes",
+            graph.nodes.iter().map(|n| n.id.0.to_string()).collect(),
+        ),
+        (
+            "links",
+            graph
+                .links
+                .iter()
+                .map(|l| comments::link_key(l.from.node.0, &l.from.pin.0, l.to.node.0, &l.to.pin.0))
+                .collect(),
+        ),
+        (
+            "variables",
+            graph.variables.iter().map(|v| v.name.clone()).collect(),
+        ),
+        (
+            "groups",
+            graph.groups.iter().map(|g| g.name.clone()).collect(),
+        ),
+    ])
 }
 
 fn title_of(kind: &str) -> String {
@@ -539,8 +539,7 @@ impl GraphDomainAdapter for ScriptAdapter {
 
     fn import(&self, text: &str) -> Result<GraphDoc, GraphError> {
         let graph = ScriptGraph::from_ron(text).map_err(|e| GraphError::Format(e.to_string()))?;
-        let comments = ron_comments::collect(text, |list, k| item_key(&graph, list, k));
-        let mut doc = self.from_script(&graph, comments)?;
+        let mut doc = self.from_script(&graph, comments::collect(text, &keys(&graph)))?;
         if let Some(section) = EditorSection::read(text) {
             section.restore(&mut doc);
         }
@@ -554,9 +553,7 @@ impl GraphDomainAdapter for ScriptAdapter {
             .map_err(|e| GraphError::Format(e.to_string()))?;
         let text = EditorSection::of(doc, false).append(&text)?;
         let comments = Self::sections(doc).comments;
-        Ok(ron_comments::insert(&text, &comments, |list, key| {
-            item_index(&script, list, key)
-        }))
+        Ok(comments::insert(&text, &comments, &keys(&script)))
     }
 
     fn starter(&self) -> GraphDoc {
@@ -605,6 +602,7 @@ pub fn starter_graph() -> ScriptGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::comments::testing::{file_comments, open_edit_save};
     use mer_editor_graph::{Graph, GraphModel, PinRef};
     use std::sync::Arc;
 
@@ -841,40 +839,10 @@ mod tests {
 
     /// Every comment a file holds: its `//` and `/* */` comments and its nodes' own comments.
     fn comments_in(text: &str) -> Vec<String> {
-        let mut found: Vec<String> = ron_comments::collect(text, |_, _| None)
-            .into_iter()
-            .map(|c| c.text)
-            .collect();
+        let mut found = file_comments(text);
         let graph = ScriptGraph::from_ron(text).unwrap();
         found.extend(graph.nodes.iter().filter_map(|n| n.comment.clone()));
         found
-    }
-
-    /// Opens `text` as `name` in a project folder, edits it with `edit`, saves, and returns
-    /// what the file then holds.
-    fn open_edit_save(
-        name: &str,
-        text: &str,
-        edit: impl FnOnce(&Graph) -> Vec<mer_reflect::patch::Patch>,
-    ) -> String {
-        static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        crate::register();
-        let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let root =
-            std::env::temp_dir().join(format!("mer-graph-comments-{}-{run}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join(name), text).unwrap();
-        let docs = mer_editor_graph::GraphDocs::new(Some(root.clone()));
-        let graph = docs.graph(name).unwrap();
-        let mut value = docs.value(name).unwrap();
-        for patch in edit(&graph) {
-            patch.apply(&mut value).unwrap();
-        }
-        docs.insert(name, &GraphDoc::from_value(&value).unwrap());
-        docs.save(name).unwrap();
-        let saved = std::fs::read_to_string(root.join(name)).unwrap();
-        std::fs::remove_dir_all(&root).unwrap();
-        saved
     }
 
     /// The edit the tests make: move the first node, add a node, link nothing.

@@ -121,8 +121,8 @@ material on a sphere, plane or cube; the animation on a test skeleton you can dr
 parameters) and edits the selected node. Double-click a state machine node to open it, and a wire
 to put a reroute point on it. **Changes** draws what changed since the file was saved. **Lay out**
 arranges the graph, or the selection when more than two nodes are selected. Every edit is one undo
-step; `Ctrl S` saves. Saving a script keeps the comments written in its file, each by the node,
-link or section it was written next to.
+step; `Ctrl S` saves. Saving keeps the comments written in the file, each by the node, link or
+section it was written next to.
 
 | Keys | Does |
 |---|---|

@@ -10,6 +10,7 @@
 use mer_editor_graph::doc::DocLink;
 use mer_editor_graph::editor_section::{folded_links, EditorSection};
 use mer_editor_graph::json::{from_value, json_to_value, to_value, value_to_json};
+use mer_editor_graph::ron_comments::FileComment;
 use mer_editor_graph::{
     Compat, DocNode, GraphDiagnostic, GraphDoc, GraphDomain, GraphDomainAdapter, GraphError,
     NodeDesc, NodeFlags, NodeId, NodePins, PinDesc, PinType, PreviewKind, Severity, REROUTE,
@@ -23,6 +24,8 @@ use mer_reflect::Value;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 
+use crate::comments;
+
 /// The material's own sections, kept as the document's `extra`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Sections {
@@ -30,6 +33,40 @@ struct Sections {
     shading_model: ShadingModelId,
     parameters: Vec<ParameterDecl>,
     static_switches: Vec<StaticSwitchDecl>,
+    /// The file's comments and where each one sits, written back on save.
+    #[serde(default)]
+    comments: Vec<FileComment>,
+}
+
+/// The keys comments on the material's list items keep: a node's id, an edge's two pins, a
+/// parameter's or switch's name.
+fn keys(graph: &MaterialGraph) -> comments::Keys {
+    comments::Keys::from([
+        (
+            "nodes",
+            graph.nodes.iter().map(|n| n.id.0.to_string()).collect(),
+        ),
+        (
+            "edges",
+            graph
+                .edges
+                .iter()
+                .map(|e| comments::link_key(e.from.node.0, &e.from.pin, e.to.node.0, &e.to.pin))
+                .collect(),
+        ),
+        (
+            "parameters",
+            graph.parameters.iter().map(|p| p.name.clone()).collect(),
+        ),
+        (
+            "static_switches",
+            graph
+                .static_switches
+                .iter()
+                .map(|w| w.name.clone())
+                .collect(),
+        ),
+    ])
 }
 
 /// Material graphs.
@@ -313,6 +350,7 @@ impl MaterialAdapter {
             shading_model: graph.shading_model,
             parameters: graph.parameters.clone(),
             static_switches: graph.static_switches.clone(),
+            comments: Vec::new(),
         })?;
         Ok(doc)
     }
@@ -450,6 +488,9 @@ impl GraphDomainAdapter for MaterialAdapter {
     fn import(&self, text: &str) -> Result<GraphDoc, GraphError> {
         let graph = MaterialGraph::from_ron(text).map_err(|e| GraphError::Format(e.to_string()))?;
         let mut doc = self.from_material(&graph)?;
+        let mut sections = Self::sections(&doc);
+        sections.comments = comments::collect(text, &keys(&graph));
+        doc.extra = to_value(&sections)?;
         if let Some(section) = EditorSection::read(text) {
             section.restore(&mut doc);
         }
@@ -457,11 +498,13 @@ impl GraphDomainAdapter for MaterialAdapter {
     }
 
     fn export(&self, doc: &GraphDoc) -> Result<String, GraphError> {
-        let text = self
-            .to_material(doc)?
+        let material = self.to_material(doc)?;
+        let text = material
             .to_ron()
             .map_err(|e| GraphError::Format(e.to_string()))?;
-        EditorSection::of(doc, false).append(&text)
+        let text = EditorSection::of(doc, false).append(&text)?;
+        let comments = Self::sections(doc).comments;
+        Ok(comments::insert(&text, &comments, &keys(&material)))
     }
 
     fn starter(&self) -> GraphDoc {
@@ -798,5 +841,116 @@ mod tests {
         let doc = adapter.import(&text).unwrap();
         let problems = adapter.validate(&doc);
         assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    /// Saving a material graph keeps every comment in its file, each by the node, edge,
+    /// parameter or field it was written next to. A deleted node's comment, and its edges',
+    /// move to the end of their lists.
+    #[test]
+    fn a_material_file_keeps_every_comment_through_open_edit_and_save() {
+        use crate::comments::testing::{file_comments, line_of, open_edit_save, with_comments};
+        use mer_editor_graph::GraphModel;
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../content/graphs/banded_paint.mgraph"),
+        )
+        .unwrap();
+        let edge = std::cell::Cell::new(0);
+        let (body, mut added) = with_comments(
+            &text,
+            |line| {
+                let t = line.trim();
+                if let Some(id) = t.strip_prefix("id: (").and_then(|r| r.strip_suffix("),")) {
+                    return Some(format!("// node {id}"));
+                }
+                if let Some(name) = t
+                    .strip_prefix("name: \"")
+                    .and_then(|r| r.strip_suffix("\","))
+                {
+                    return line
+                        .starts_with("            n")
+                        .then(|| format!("// parameter {name}"));
+                }
+                (t == "edges: [").then(|| "/* The edges, outputs to inputs. */".to_string())
+            },
+            |line| {
+                let t = line.trim();
+                if line == "            from: (" {
+                    edge.set(edge.get() + 1);
+                    return Some(format!("// edge {}", edge.get()));
+                }
+                (t == "domain: Surface,").then(|| "// lit".to_string())
+            },
+        );
+        let hand = format!("// Banded paint.\n{body}// The end.\n");
+        added.extend(["// Banded paint.".to_string(), "// The end.".to_string()]);
+        let mut before = file_comments(&hand);
+        before.sort();
+        added.sort();
+        assert_eq!(before, added, "{hand}");
+        assert!(before.len() > 20);
+        let gone: Vec<usize> = MaterialGraph::from_ron(&text)
+            .unwrap()
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.from.node.0 == 2 || e.to.node.0 == 2)
+            .map(|(k, _)| k + 1)
+            .collect();
+        assert!(!gone.is_empty());
+
+        let saved = open_edit_save("banded_paint.mgraph", &hand, |graph| {
+            let (_, add) = graph
+                .add_node_in("material.time", [-900.0, 300.0], "")
+                .unwrap();
+            vec![
+                add,
+                graph.move_nodes(&[(NodeId(1), [-960.0, 20.0])]),
+                graph.remove_nodes(&[NodeId(2)]).unwrap(),
+            ]
+        });
+        let after = file_comments(&saved);
+        for c in &before {
+            assert!(after.contains(c), "keeps {c}:\n{saved}");
+        }
+        let graph = MaterialGraph::from_ron(&saved).unwrap();
+        assert!(graph.nodes.iter().all(|n| n.id.0 != 2), "the edit is saved");
+        assert!(graph.nodes.iter().any(|n| n.op == NodeOp::Time));
+        // Each comment is still by what it was written next to.
+        for n in graph.nodes.iter().filter(|n| n.op != NodeOp::Time) {
+            let id = n.id.0;
+            assert_eq!(
+                line_of(&saved, &format!("// node {id}")) + 2,
+                line_of(&saved, &format!("id: ({id}),")),
+                "{saved}"
+            );
+        }
+        let edges = line_of(&saved, "edges: [");
+        assert_eq!(line_of(&saved, "The edges, outputs to inputs."), edges - 1);
+        assert!(
+            line_of(&saved, "// node 2") < edges,
+            "a deleted node's comment ends the nodes"
+        );
+        for k in &gone {
+            assert!(line_of(&saved, &format!("// edge {k}")) > edges);
+            assert!(line_of(&saved, &format!("// edge {k}")) < line_of(&saved, "parameters: ["));
+        }
+        for p in &graph.parameters {
+            assert_eq!(
+                line_of(&saved, &format!("// parameter {}", p.name)) + 2,
+                saved
+                    .lines()
+                    .position(|l| l == format!("            name: \"{}\",", p.name))
+                    .unwrap(),
+            );
+        }
+        assert!(saved.contains("    domain: Surface, // lit\n"));
+        assert!(saved.starts_with("// Banded paint.\n("));
+        assert!(saved.ends_with(")\n// The end.\n"), "{saved}");
+        // Opening and saving again changes nothing.
+        assert_eq!(
+            open_edit_save("banded_paint.mgraph", &saved, |_| Vec::new()),
+            saved
+        );
     }
 }

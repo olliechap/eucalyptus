@@ -24,6 +24,7 @@ use mer_animation::{
 use mer_editor_graph::doc::{named_id, DocLink};
 use mer_editor_graph::editor_section::{folded_links, EditorSection};
 use mer_editor_graph::json::{from_value, object, to_value};
+use mer_editor_graph::ron_comments::FileComment;
 use mer_editor_graph::{
     Compat, DocNode, GraphDiagnostic, GraphDoc, GraphDomain, GraphDomainAdapter, GraphError,
     NodeDesc, NodeFlags, NodeId, NodeKindId, NodePins, PinDesc, PinType, PreviewKind, Subgraph,
@@ -31,6 +32,8 @@ use mer_editor_graph::{
 };
 use mer_reflect::Value;
 use serde::{Deserialize, Serialize};
+
+use crate::comments;
 
 pub const OUTPUT: &str = "anim.output";
 pub const STATE: &str = "anim.state";
@@ -416,6 +419,28 @@ fn graph_node(node: &DocNode, child: &dyn Fn(&str) -> String) -> Result<GraphNod
 struct Sections {
     name: String,
     parameters: Vec<ParamEntry>,
+    /// The file's comments and where each one sits, written back on save.
+    #[serde(default)]
+    comments: Vec<FileComment>,
+}
+
+/// The keys comments on the graph's list items keep: a parameter's, node's or state
+/// machine's name. A comment inside a state machine goes before that machine.
+fn comment_keys(graph: &AnimGraph) -> comments::Keys {
+    comments::Keys::from([
+        (
+            "parameters",
+            graph.parameters.iter().map(|p| p.name.clone()).collect(),
+        ),
+        (
+            "nodes",
+            graph.nodes.iter().map(|n| n.name.clone()).collect(),
+        ),
+        (
+            "machines",
+            graph.machines.iter().map(|m| m.name.clone()).collect(),
+        ),
+    ])
 }
 
 /// A parameter as the details panel edits it: its kind and starting value are one `default`.
@@ -755,6 +780,7 @@ impl AnimationAdapter {
                     default: p.kind,
                 })
                 .collect(),
+            comments: Vec::new(),
         })?;
         // Nodes start at one point; the graph tools lay out a document with no saved positions.
         Ok(doc)
@@ -1094,6 +1120,9 @@ impl GraphDomainAdapter for AnimationAdapter {
         let section = EditorSection::read(text).unwrap_or_default();
         let ids: BTreeMap<String, u64> = section.ids.iter().cloned().collect();
         let mut doc = self.from_anim(&graph, &ids)?;
+        let mut sections = Self::sections(&doc);
+        sections.comments = comments::collect(text, &comment_keys(&graph));
+        doc.extra = to_value(&sections)?;
         let positions = section.position_map();
         for node in &mut doc.nodes {
             if let Some(pos) = positions.get(&node.id) {
@@ -1105,13 +1134,15 @@ impl GraphDomainAdapter for AnimationAdapter {
     }
 
     fn export(&self, doc: &GraphDoc) -> Result<String, GraphError> {
-        let text = self
-            .to_anim(doc)?
+        let anim = self.to_anim(doc)?;
+        let text = anim
             .to_ron()
             .map_err(|e| GraphError::Format(e.to_string()))?;
         let mut section = EditorSection::of(doc, true);
         section.ids = Self::keys(doc);
-        section.append(&text)
+        let text = section.append(&text)?;
+        let comments = Self::sections(doc).comments;
+        Ok(comments::insert(&text, &comments, &comment_keys(&anim)))
     }
 
     fn starter(&self) -> GraphDoc {
@@ -1507,5 +1538,115 @@ mod tests {
         assert_eq!(AnimGraph::from_ron(&text).unwrap(), starter_graph());
         let doc = adapter.import(&text).unwrap();
         assert_eq!(adapter.validate(&doc), Vec::new());
+    }
+
+    /// Saving an animation graph keeps every comment in its file, each by the parameter,
+    /// node, state machine or field it was written next to. A comment inside a state machine
+    /// goes before the machine, and a deleted node's comment moves to the end of the nodes.
+    #[test]
+    fn an_animation_file_keeps_every_comment_through_open_edit_and_save() {
+        use crate::comments::testing::{file_comments, line_of, open_edit_save, with_comments};
+        use mer_editor_graph::GraphModel;
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../content/graphs/locomotion.magraph"),
+        )
+        .unwrap();
+        let name_in = |line: &str, indent: usize| {
+            let rest = line.strip_prefix(&" ".repeat(indent))?;
+            rest.strip_prefix("name: \"")?
+                .strip_suffix("\",")
+                .map(str::to_string)
+        };
+        let (body, mut added) = with_comments(
+            &text,
+            |line| {
+                if let Some(name) = name_in(line, 12) {
+                    return Some(format!("// item {name}"));
+                }
+                if let Some(name) = name_in(line, 20) {
+                    return Some(format!("// state {name}"));
+                }
+                match line {
+                    "    machines: [" => Some("/* The state machines. */".into()),
+                    "    root: \"main\"," => Some("// The node played each tick.".into()),
+                    _ => None,
+                }
+            },
+            |line| match line {
+                "    name: \"locomotion\"," => Some("// the graph's name".into()),
+                "        reroutes: []," => Some("// none yet".into()),
+                _ => None,
+            },
+        );
+        let hand = format!("// Locomotion.\n{body}// The end.\n");
+        added.extend(["// Locomotion.".to_string(), "// The end.".to_string()]);
+        let mut before = file_comments(&hand);
+        before.sort();
+        added.sort();
+        assert_eq!(before, added, "{hand}");
+        assert!(before.len() > 10);
+
+        let saved = open_edit_save("locomotion.magraph", &hand, |graph| {
+            let id = |name: &str| named(&graph.doc, name).id;
+            let (_, add) = graph.add_node_in("anim.clip", [0.0, 700.0], "").unwrap();
+            vec![
+                add,
+                graph.move_nodes(&[(id("walk"), [-40.0, 170.0])]),
+                graph.remove_nodes(&[id("run")]).unwrap(),
+            ]
+        });
+        let after = file_comments(&saved);
+        for c in &before {
+            assert!(after.contains(c), "keeps {c}:\n{saved}");
+        }
+        let graph = AnimGraph::from_ron(&saved).unwrap();
+        assert!(
+            graph.nodes.iter().all(|n| n.name != "run"),
+            "the edit is saved"
+        );
+        assert_eq!(graph.nodes.len(), 5);
+        let at = |indent: usize, name: &str| {
+            saved
+                .lines()
+                .position(|l| name_in(l, indent).as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("{name} is in:\n{saved}"))
+        };
+        for name in ["speed", "idle", "walk", "move", "main"] {
+            assert_eq!(
+                line_of(&saved, &format!("// item {name}")) + 2,
+                at(12, name),
+                "{saved}"
+            );
+        }
+        let machines = line_of(&saved, "    machines: [");
+        assert_eq!(line_of(&saved, "/* The state machines. */"), machines - 1);
+        // The machine's own comment, then those written inside it, then the machine.
+        let machine = line_of(&saved, "// item locomotion");
+        assert_eq!(machine, machines + 1);
+        assert_eq!(line_of(&saved, "// state idle"), machine + 1);
+        assert_eq!(line_of(&saved, "// state moving") + 2, at(12, "locomotion"));
+        let run = line_of(&saved, "// item run");
+        assert!(
+            at(12, "main") < run && run < machines,
+            "a deleted node's comment ends the nodes"
+        );
+        assert_eq!(
+            line_of(&saved, "// The node played each tick.") + 1,
+            line_of(&saved, "    root: \"main\",")
+        );
+        assert!(line_of(&saved, "// none yet") < line_of(&saved, "    editor: ("));
+        assert!(saved.contains("    name: \"locomotion\", // the graph's name\n"));
+        assert!(saved.starts_with("// Locomotion.\n("));
+        assert!(saved.ends_with(")\n// The end.\n"), "{saved}");
+        // Opening and saving again keeps the comments where they are. (Opening puts a new
+        // node's position in the editor section in blend-tree order, so the second save is the
+        // one that stays the same.)
+        let again = open_edit_save("locomotion.magraph", &saved, |_| Vec::new());
+        assert_eq!(file_comments(&again), file_comments(&saved));
+        assert_eq!(
+            open_edit_save("locomotion.magraph", &again, |_| Vec::new()),
+            again
+        );
     }
 }

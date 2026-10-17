@@ -15,6 +15,7 @@
 
 pub mod anim_preview;
 pub mod animation;
+mod comments;
 pub mod material;
 pub mod preview;
 pub mod script;
