@@ -15,6 +15,8 @@
 //!   module's "Performance budgets" table (`cargo run -p xtask -- budgets-sync`).
 //! - [`scenario`]: headless scenarios run through a [`scenario::HeadlessSession`], such as an
 //!   engine-mcp session on a tool registry ([`scenario::McpSession`]).
+//! - [`shots`]: a gate's screenshots (`{shots}`) compared with per-test image goldens on this
+//!   machine's platform and GPU class.
 //! - [`VerifyError`]: every failure, as a value.
 //!
 //! The `mer-verify` binary is the command line over all of it (`mer-verify help`).
@@ -39,6 +41,7 @@ pub mod repro;
 pub mod runner;
 pub mod scenario;
 pub mod settings;
+pub mod shots;
 pub mod suite;
 
 pub use error::VerifyError;

@@ -16,6 +16,7 @@ mer_asset_pipeline = { workspace = true }
 mer_ecs = { workspace = true }
 mer_knowledge = { workspace = true }
 mer_reflect = { workspace = true }
+mer_rhi = { workspace = true }
 blake3 = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
@@ -26,7 +27,6 @@ thiserror = { workspace = true }
 mer_engine_mcp = { workspace = true }
 mer_math = { workspace = true }
 mer_renderer = { workspace = true }
-mer_rhi = { workspace = true }
 mer_verify_harness = { workspace = true }
 
 [lints.rust]

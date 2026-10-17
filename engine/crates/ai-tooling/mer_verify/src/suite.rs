@@ -319,6 +319,7 @@ mod tests {
             timeout_s: 60,
             flake_policy: FlakePolicy::default(),
             hidden_variants: false,
+            shots: None,
             run: GateRun::External,
             source: Some(source.into()),
         }

@@ -29,6 +29,14 @@ commands:
           compare PNG with KEY's approved golden (exit 1 when it fails); writes the heatmap
           beside PNG
           KEY is --test T --variant V --platform P [--gpu CLASS] --config C
+  golden check-shots --gate G --dir DIR
+          compare the screenshots in DIR with gate G's goldens on this machine's platform and
+          GPU class (exit 1 when one differs, has no golden or was not taken)
+  golden propose-shots --gate G --dir DIR --task T [--by NAME]
+          propose every screenshot in DIR that has no golden or differs from it, on task T
+  flip A B   compare two PNGs, or two folders of PNGs by name, with the image compare goldens
+          use; exit 1 when one is past verify.golden's limits. For checking that a runner
+          class renders the same twice before goldens are pinned to it
   budgets-sync [--check | --write] [--runner-class C]
           compare verify/baselines/C (default reference) with every landed module's
           Performance budgets table; --write brings the files in line, keeping samples
@@ -42,7 +50,8 @@ options:
                as they are there
   --changed-file PATH   a changed path, relative to the project root (repeatable); without
                any, the change is read from git
-  --all        every gate at the trigger, over the whole workspace";
+  --all        every gate at the trigger, over the whole workspace
+  --only GATE  just this gate (repeatable), whatever the change: for rerunning a few by hand";
 
 #[derive(Default)]
 struct Args {
@@ -53,6 +62,7 @@ struct Args {
     changed: Vec<String>,
     hints: Vec<String>,
     all: bool,
+    only: Vec<String>,
     rest: Vec<String>,
 }
 
@@ -74,6 +84,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--changed-file" => args.changed.push(value("--changed-file")?),
             "--hint" => args.hints.push(value("--hint")?),
             "--all" => args.all = true,
+            "--only" => args.only.push(value("--only")?),
             _ => args.rest.push(arg),
         }
     }
@@ -96,6 +107,28 @@ fn suite(args: &Args, root: &Path) -> Result<(TestSuite, GateRegistry), VerifyEr
         Some(base) => GateRegistry::load_with_base(root, base)?,
         None => GateRegistry::load(root)?,
     };
+    if !args.only.is_empty() {
+        // Named gates, whatever the change: for a person rerunning a few gates. Their report
+        // lists only those gates, so it never stands for the change's whole suite.
+        let mut suite = TestSuite::all(trigger, &registry);
+        for id in &args.only {
+            let id = mer_verify::GateId::new(id.as_str());
+            registry.get(&id)?;
+            if !suite.gates.contains(&id) {
+                return Err(VerifyError::tool(
+                    "mer-verify",
+                    format!("gate {id} does not run at {}", trigger.as_str()),
+                ));
+            }
+        }
+        suite
+            .gates
+            .retain(|id| args.only.iter().any(|only| only == id.as_str()));
+        suite
+            .reason
+            .retain(|(id, _)| args.only.iter().any(|only| only == id.as_str()));
+        return Ok((suite, registry));
+    }
     if args.all {
         return Ok((TestSuite::all(trigger, &registry), registry));
     }
@@ -210,6 +243,7 @@ fn run(args: Args) -> Result<ExitCode, VerifyError> {
             }
         }
         "golden" => golden(&args, &root),
+        "flip" => flip_command(&args, &root),
         "budgets-sync" => {
             let write = args.rest.iter().any(|arg| arg == "--write");
             let class = option(&args.rest, "--runner-class")
@@ -354,11 +388,139 @@ fn golden(args: &Args, root: &Path) -> Result<ExitCode, VerifyError> {
                 ExitCode::FAILURE
             })
         }
+        Some(command @ ("check-shots" | "propose-shots")) => {
+            let gate_id = option(rest, "--gate")
+                .ok_or_else(|| VerifyError::Golden("--gate is required".into()))?;
+            let dir = PathBuf::from(
+                option(rest, "--dir")
+                    .ok_or_else(|| VerifyError::Golden("--dir is required".into()))?,
+            );
+            let registry = GateRegistry::load(root)?;
+            let gate = registry.get(&mer_verify::GateId::new(gate_id))?;
+            let shots = gate.shots.as_ref().ok_or_else(|| {
+                VerifyError::Golden(format!("gate {gate_id} compares no screenshots"))
+            })?;
+            let gpu = mer_verify::shots::machine_gpu_class().ok_or_else(|| {
+                VerifyError::Golden(format!(
+                    "no GPU adapter names this machine's GPU class; set {}",
+                    mer_verify::golden::GPU_CLASS_ENV
+                ))
+            })?;
+            let comparator = mer_verify::shots::shot_comparator(&settings, gate);
+            let evidence = dir.join("compare");
+            let report = mer_verify::shots::compare_shots(
+                &store,
+                shots,
+                &dir,
+                &gpu,
+                &comparator,
+                Some(&evidence),
+            )?;
+            for result in &report.results {
+                println!(
+                    "{} {}: {}",
+                    if result.comparison.passed {
+                        "match"
+                    } else if result.comparison.golden.is_none() {
+                        "new  "
+                    } else {
+                        "DIFF "
+                    },
+                    result.name,
+                    result.comparison.detail
+                );
+            }
+            println!("{}", report.summary());
+            if command == "check-shots" {
+                return Ok(if report.passed() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                });
+            }
+            let task = option(rest, "--task")
+                .ok_or_else(|| VerifyError::Golden("--task is required".into()))?;
+            let by = Principal::Agent(option(rest, "--by").unwrap_or("mer-verify").to_string());
+            let proposed = mer_verify::shots::propose_shots(&store, &report, shots, &by, task)?;
+            for (name, id) in &proposed {
+                println!("{id}: proposed {name} on task {task}");
+            }
+            println!(
+                "{} proposals in {}; a person approves them once task {task} is done",
+                proposed.len(),
+                store.proposals_dir().display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
         _ => {
-            eprintln!("golden needs proposals, propose or compare\n{USAGE}");
+            eprintln!(
+                "golden needs proposals, propose, compare, check-shots or propose-shots\n{USAGE}"
+            );
             Ok(ExitCode::from(2))
         }
     }
+}
+
+/// `flip A B`: two PNGs, or the PNGs two folders share by name.
+fn flip_command(args: &Args, root: &Path) -> Result<ExitCode, VerifyError> {
+    let [a, b] = args.rest.as_slice() else {
+        eprintln!("flip needs two PNGs or two folders\n{USAGE}");
+        return Ok(ExitCode::from(2));
+    };
+    let (a, b) = (PathBuf::from(a), PathBuf::from(b));
+    let pairs: Vec<(String, PathBuf, PathBuf)> = if a.is_dir() {
+        let mut names: Vec<String> = std::fs::read_dir(&a)
+            .map_err(|err| VerifyError::io(&a, err))?
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".png") && b.join(name).is_file())
+            .collect();
+        names.sort();
+        names
+            .into_iter()
+            .map(|name| (name.clone(), a.join(&name), b.join(&name)))
+            .collect()
+    } else {
+        vec![(a.display().to_string(), a.clone(), b.clone())]
+    };
+    if pairs.is_empty() {
+        eprintln!("no PNGs in both folders");
+        return Ok(ExitCode::FAILURE);
+    }
+    let settings = VerifySettings::load(root);
+    let mut failed = 0;
+    for (name, a, b) in &pairs {
+        let result = mer_verify::flip(
+            &Image::load_png(a)?,
+            &Image::load_png(b)?,
+            mer_verify::image::DEFAULT_PPD,
+            &[],
+        )?;
+        let passed = f64::from(result.mean) <= settings.image_mean_max
+            && f64::from(result.p99) <= settings.image_p99_max;
+        if !passed {
+            failed += 1;
+        }
+        println!(
+            "{} {name}: mean {:.4}, p99 {:.4}, max {:.4}",
+            if passed { "within" } else { "PAST  " },
+            result.mean,
+            result.p99,
+            result.max
+        );
+    }
+    println!(
+        "{} of {} within mean {} and p99 {}",
+        pairs.len() - failed,
+        pairs.len(),
+        settings.image_mean_max,
+        settings.image_p99_max
+    );
+    Ok(if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn main() -> ExitCode {

@@ -158,6 +158,12 @@ The tests check that:
 - a miss respawns at the checkpoint within three seconds;
 - replays match across worker counts.
 
+The engine's verification gates in `verify/gates/sky-pool-drop.ron` also check the game. Before a change merges, the bot plays each round on its own (`--headless --bot --round N`), and a round that does not land files a finding. Each night, every round runs with `--shots` at 640x360, and each screenshot is compared with its approved golden for that machine's GPU. Run them by hand from `engine/`:
+
+```bash
+cargo run -p mer_verify --bin mer-verify -- run --trigger nightly --only gate.golden.sky_pool_drop.tier1
+```
+
 ## Made with the new-game questions
 
 Made on 2026-10-16. The answers:

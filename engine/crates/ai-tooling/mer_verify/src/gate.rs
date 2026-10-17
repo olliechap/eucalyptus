@@ -31,6 +31,8 @@ use crate::VerifyError;
 
 /// Where gate files live, relative to the project root.
 pub const GATES_DIR: &str = "verify/gates";
+/// The argument placeholder for a gate's screenshot folder.
+pub const SHOTS_ARG: &str = "{shots}";
 
 /// A gate's id: `gate.unit`, `gate.golden.sky_pool_drop`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -156,6 +158,9 @@ pub struct FlakePolicy {
 }
 
 /// What the runner executes for a gate. Commands run from the engine folder.
+///
+/// In any argument, `{shots}` becomes the folder the run keeps the gate's screenshots in
+/// (`<run>/<gate>.shots`), for gates with [`Gate::shots`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GateRun {
     /// `cargo` with these arguments. `{crates}` becomes one `-p <crate>` per impacted crate in
@@ -165,6 +170,38 @@ pub enum GateRun {
     Exec { program: String, args: Vec<String> },
     /// Results come from somewhere else, such as a CI step; the runner reports it skipped.
     External,
+}
+
+/// Image goldens a gate's screenshots are compared with, once its command passes.
+///
+/// Every PNG the command writes into `{shots}` (or those named by `only`) is one golden: the
+/// key is `(test, file stem, platform, GPU class, config)`, with the platform and GPU class of
+/// the machine that ran it. A screenshot with no approved golden fails, so a new or changed
+/// shot reaches a person as a proposal (`mer-verify golden propose-shots`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShotGoldens {
+    /// The golden test: `sky_pool_drop.tier1`.
+    pub test: String,
+    /// The build-configuration part of the key: `debug-640x360`.
+    pub config: String,
+    /// Compare only screenshots whose names start with one of these; empty compares every one.
+    #[serde(default)]
+    pub only: Vec<String>,
+    /// Screenshots that must be there; a missing one fails the gate.
+    #[serde(default)]
+    pub expect: Vec<String>,
+}
+
+impl ShotGoldens {
+    /// Whether the screenshot `name` (a file stem) is compared.
+    pub fn compares(&self, name: &str) -> bool {
+        self.only.is_empty()
+            || self
+                .only
+                .iter()
+                .any(|prefix| name.starts_with(prefix.as_str()))
+    }
 }
 
 /// One gate, as data.
@@ -188,6 +225,10 @@ pub struct Gate {
     #[serde(default)]
     pub hidden_variants: bool,
     pub run: GateRun,
+    /// Image goldens its screenshots are compared with. Thresholds `image_mean_max` and
+    /// `image_p99_max` override the project's for this gate.
+    #[serde(default)]
+    pub shots: Option<ShotGoldens>,
     /// The file it was read from, relative to the project root.
     #[serde(skip)]
     pub source: Option<String>,
@@ -319,6 +360,36 @@ pub fn parse_gates(source: &str, text: &str) -> Result<Vec<Gate>, VerifyError> {
                 source,
                 format!("gate {} runs at no trigger", gate.id),
             ));
+        }
+        let args: &[String] = match &gate.run {
+            GateRun::Cargo(args) | GateRun::Exec { args, .. } => args,
+            GateRun::External => &[],
+        };
+        let names_shots = args.iter().any(|arg| arg.contains(SHOTS_ARG));
+        match &gate.shots {
+            Some(shots) => {
+                if !names_shots {
+                    return Err(VerifyError::parse(
+                        source,
+                        format!(
+                            "gate {} has shots but its command never names {SHOTS_ARG}",
+                            gate.id
+                        ),
+                    ));
+                }
+                crate::golden::GoldenKey::new(&shots.test, "v", "p", None, &shots.config)
+                    .validate()
+                    .map_err(|err| {
+                        VerifyError::parse(source, format!("gate {}: {err}", gate.id))
+                    })?;
+            }
+            None if names_shots => {
+                return Err(VerifyError::parse(
+                    source,
+                    format!("gate {} names {SHOTS_ARG} but has no shots", gate.id),
+                ));
+            }
+            None => {}
         }
         gate.source = Some(source.to_string());
     }

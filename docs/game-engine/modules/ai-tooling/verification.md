@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-17 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -23,9 +23,9 @@
 
 ## Implementation status
 
-**Done.** Golden byte compare, a perf gate, sequence compare, and a traversal cursor.
+**Done.** `mer_verify_harness` with `#[mer_test]` (tags, invariant, determinism, timeout), a seeded fixture world, `assert_within` and benchmark sample recording. Gates as data in `verify/gates/*.ron`, suite selection from changed crates and their reverse dependents (judged by the gate files at the base revision), a runner with timeouts and retries, and a hashed `GateReport` with its JSON Schema, all behind the `mer-verify` binary. Findings with signature dedupe and repro bundles, rerun with `xtask repro`. `GoldenStore` on disk with proposals, a FLIP-like image compare with heatmaps, and approval that refuses agents and waits for a person to mark the task done. The determinism checker (one worker against many, naming the first divergent tick, components, entities and writing systems). Perf baselines in `verify/baselines/`, hard limits and a Mann-Whitney verdict, and `xtask budgets-sync` over every landed module's budget table. Headless scenarios on engine-mcp sessions with a stored call log. Gates whose command saves screenshots into `{shots}` compare each one with a per-test image golden for the machine's platform and GPU class. *Sky Pool Drop* is wired: a bot gate per round (`--headless --bot --round N`) from pre-merge, and a screenshot gate per round (`--shots`, 640x360) nightly. Earlier pieces kept: golden byte compare, sequence compare and a traversal cursor.
 
-**Still to do.** The gate model, suite selection and runner, `#[mer_test]`, `GoldenStore` with human approval and image compare, perf baselines, the determinism checker, headless scenarios, findings with repro, bots and the agent surface. `mer_verify_harness` and `mer_verify_bots` do not exist yet.
+**Still to do.** No golden is approved yet: the studio needs the approval page (side by side, heatmap) and a task board over the studio's tasks, then a person approves the *Sky Pool Drop* proposals for the runner's GPU class; until then its screenshot gates fail with "no golden". `mer_verify_bots` (scripted and explorer bots, the detectors and the bot observation API), the net soak driver, fuzz and mutation workers, hidden variants, flake quarantine, the CI step, finding retention, and goldens for *Two-Up* once that game exists.
 
 ## Purpose and scope
 
@@ -161,6 +161,33 @@ the content hash plus an approval record. Comparison rules:
 | World state (tolerant) | Reflected diff with per-field epsilon from `FieldAttr` units | positions ≤ 1 mm, rotations ≤ 0.1°, other floats rel. 1e-5 |
 | Text/JSON (schedules, schemas) | Structural diff | Exact |
 
+A gate can compare screenshots. Its command writes PNGs into `{shots}` (the runner's
+`<run>/<gate>.shots/`), and its `shots` block names the golden test and build configuration:
+
+```ron
+(
+    id: "gate.golden.sky_pool_drop.tier1",
+    kind: Golden,
+    scope: (crates: ["sky_pool_drop"]),
+    triggers: [Nightly, Release],
+    owner: "qa-lead",
+    timeout_s: 2400,
+    run: Cargo(["run", "-q", "-p", "sky_pool_drop", "--", "--shots", "{shots}", "--round", "1",
+                "--size", "640x360", "--silent"]),
+    shots: Some((test: "sky_pool_drop.tier1", config: "debug-640x360",
+                 only: ["00-", "01-", "r1-"], expect: ["r1-a-cage", "r1-l-result"])),
+)
+```
+
+Once the command passes, each screenshot is compared with the golden keyed by the test, its file
+name, the machine's platform and GPU class (`MER_VERIFY_GPU_CLASS`, else the adapter a game would
+pick; lavapipe without a GPU), and the configuration. A shot that differs files a
+`GoldenMismatch` with the golden and heatmap as evidence; shots with no golden file one finding
+that names them; an expected shot that was not taken is a missed objective. On Linux with no
+display the runner starts one with `xvfb-run`. `mer-verify golden propose-shots` proposes a run's
+new or changed shots on a task, and `mer-verify flip` checks that a runner class renders the same
+twice before goldens are pinned to it.
+
 Golden updates are **never** part of the same change as the code that alters output unless the
 change is human-approved: an agent proposes new goldens on a task, the reviewer sees side-by-side
 images and heatmaps in the studio's task review, and a person (or, for gameplay content goldens,
@@ -285,6 +312,7 @@ pub struct Gate {
     pub timeout: Duration,
     pub flake_policy: FlakePolicy,     // retries, quarantine rule
     pub hidden_variants: bool,
+    pub shots: Option<ShotGoldens>,    // screenshots the command writes, compared with goldens
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Reflect)]

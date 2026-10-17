@@ -23,6 +23,9 @@ use crate::{VerifyError, VerifySettings};
 pub const GOLDENS_DIR: &str = "goldens";
 /// Golden proposals waiting for a person, relative to the project root.
 pub const PROPOSALS_DIR: &str = "verify/golden-proposals";
+/// The environment variable that names this machine's GPU class for image goldens, when the
+/// adapter's own name should not be used (a runner class pinned by name).
+pub const GPU_CLASS_ENV: &str = "MER_VERIFY_GPU_CLASS";
 
 /// Which golden: a test's artefact on one platform, GPU class and build configuration.
 ///

@@ -7,7 +7,9 @@
 //!
 //! A perf gate's benchmarks append samples to `<run>/<gate>.bench.jsonl`; once the process
 //! passes, the samples are judged against `verify/baselines/` ([`crate::perf`]) and a hard limit
-//! or a regression fails the gate with a finding per benchmark.
+//! or a regression fails the gate with a finding per benchmark. A gate with shots writes
+//! screenshots into `<run>/<gate>.shots/`; once it passes, they are compared with their image
+//! goldens ([`crate::shots`]).
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -20,13 +22,15 @@ use crate::finding::{
     parse_test_failures, write_atomic, FindingDraft, FindingKind, FindingStore, Location,
     ReproBundle,
 };
-use crate::gate::{Gate, GateKind, GateRegistry, GateRun};
+use crate::gate::{Gate, GateKind, GateRegistry, GateRun, SHOTS_ARG};
+use crate::golden::{FsGoldenStore, NoTasksDone, GPU_CLASS_ENV};
 use crate::perf::{
     judge_benches, load_baselines, read_bench_log, runner_class, PerfVerdict, BENCH_LOG_ENV,
     PERF_SAMPLES_ENV, REFERENCE_CLASS,
 };
 use crate::report::{BuildRef, GateOutcome, GateReport, GateResult, REPORT_SCHEMA};
 use crate::settings::VerifySettings;
+use crate::shots::{compare_shots, machine_gpu_class, shot_comparator};
 use crate::suite::TestSuite;
 use crate::VerifyError;
 
@@ -191,6 +195,16 @@ impl GateRunner {
                 return (result, Vec::new());
             }
         };
+        let shots_dir = dir.join(format!("{}.shots", gate.id));
+        let command = match &gate.shots {
+            Some(_) => with_display(
+                command
+                    .into_iter()
+                    .map(|arg| arg.replace(SHOTS_ARG, &shots_dir.display().to_string()))
+                    .collect(),
+            ),
+            None => command,
+        };
         result.command = command.clone();
         let bench_log = dir.join(format!("{}.bench.jsonl", gate.id));
         let mut env = Vec::new();
@@ -218,10 +232,26 @@ impl GateRunner {
             result.log = Some(log_name);
             let tests = dir.join(format!("{}.tests.jsonl", gate.id));
             let _ = fs::remove_file(&bench_log);
+            if gate.shots.is_some() {
+                // Screenshots from a failed attempt are not compared.
+                let _ = fs::remove_dir_all(&shots_dir);
+                if let Err(err) = fs::create_dir_all(&shots_dir) {
+                    result.outcome = GateOutcome::Fail;
+                    result.detail = format!("could not make {}: {err}", shots_dir.display());
+                    break;
+                }
+            }
+            let judged = gate.kind == GateKind::Perf || gate.shots.is_some();
             match self.attempt_with_env(&command, gate.timeout(), &log, &tests, &env) {
-                Ok(run) if run.passed && gate.kind == GateKind::Perf => {
-                    // A perf verdict is not retried: the samples already are repeats.
-                    match self.judge_perf(gate, &result, &bench_log, dir) {
+                Ok(run) if run.passed && judged => {
+                    // A verdict on the output is not retried: a perf run's samples already are
+                    // repeats, and a golden that differs differs again.
+                    let verdict = if gate.kind == GateKind::Perf {
+                        self.judge_perf(gate, &result, &bench_log, dir)
+                    } else {
+                        self.judge_shots(gate, &result, &shots_dir, dir)
+                    };
+                    match verdict {
                         Ok((detail, failed)) if failed.is_empty() => {
                             result.outcome = GateOutcome::Pass;
                             result.detail = detail;
@@ -233,7 +263,7 @@ impl GateRunner {
                         }
                         Err(err) => {
                             result.outcome = GateOutcome::Fail;
-                            result.detail = format!("could not judge the benchmarks: {err}");
+                            result.detail = format!("could not judge the output: {err}");
                         }
                     }
                     break;
@@ -273,6 +303,53 @@ impl GateRunner {
         }
         result.duration_ms = started.elapsed().as_millis() as u64;
         (result, drafts)
+    }
+
+    /// Compares a gate's screenshots with their goldens on this machine's platform and GPU
+    /// class. Writes `<gate>.shots.json`, and the golden and heatmap of each failed compare
+    /// under `<gate>.compare/`. Returns a summary and the findings of a failure.
+    fn judge_shots(
+        &self,
+        gate: &Gate,
+        result: &GateResult,
+        shots_dir: &Path,
+        dir: &Path,
+    ) -> Result<(String, Vec<FindingDraft>), VerifyError> {
+        let Some(shots) = &gate.shots else {
+            return Ok((String::new(), Vec::new()));
+        };
+        let Some(gpu) = machine_gpu_class() else {
+            let detail = format!(
+                "no GPU adapter names this machine's GPU class for {}; set {GPU_CLASS_ENV}",
+                shots.test
+            );
+            let mut draft = FindingDraft::new(
+                FindingKind::GateFailure,
+                format!("{}: {detail}", gate.id),
+                vec![gate.id.to_string(), "(no GPU class)".into()],
+            );
+            draft.gate = Some(gate.id.clone());
+            return Ok((detail, vec![draft]));
+        };
+        let store =
+            FsGoldenStore::new(&self.project_root, NoTasksDone).with_settings(self.settings);
+        let comparator = shot_comparator(&self.settings, gate);
+        let evidence = dir.join(format!("{}.compare", gate.id));
+        let report = compare_shots(&store, shots, shots_dir, &gpu, &comparator, Some(&evidence))?;
+        let path = dir.join(format!("{}.shots.json", gate.id));
+        let json = serde_json::to_string_pretty(&report)
+            .map_err(|err| VerifyError::Golden(err.to_string()))?;
+        write_atomic(&path, json.as_bytes())?;
+        if report.passed() {
+            return Ok((report.summary(), Vec::new()));
+        }
+        let relative = |p: &Path| self.relative(p);
+        let mut drafts = report.findings(gate, &relative);
+        for draft in &mut drafts {
+            draft.evidence.push(self.relative(&path));
+            draft.repro = Some(rerun(&result.command, gate.timeout_s));
+        }
+        Ok((report.summary(), drafts))
     }
 
     /// Judges a perf gate's logged samples against `verify/baselines/` for this runner class,
@@ -511,11 +588,29 @@ pub fn findings_for(
         }
     }
     if drafts.is_empty() {
-        let mut draft = FindingDraft::new(
-            FindingKind::GateFailure,
-            format!("{} failed: {}", gate.id, result.detail),
-            vec![gate.id.to_string()],
-        );
+        // A bot or scenario that ran and failed missed an objective (a round that did not land);
+        // its last words say which.
+        let objective = matches!(gate.kind, GateKind::Bot | GateKind::Scenario)
+            && result.outcome == GateOutcome::Fail;
+        let (kind, message) = if objective {
+            let said =
+                log.lines().rev().map(str::trim).find(|line| {
+                    !line.is_empty() && !line.starts_with("error: process didn't exit")
+                });
+            (
+                FindingKind::ScenarioAssertion,
+                match said {
+                    Some(line) => format!("{} failed: {line}", gate.id),
+                    None => format!("{} failed: {}", gate.id, result.detail),
+                },
+            )
+        } else {
+            (
+                FindingKind::GateFailure,
+                format!("{} failed: {}", gate.id, result.detail),
+            )
+        };
+        let mut draft = FindingDraft::new(kind, message, vec![gate.id.to_string()]);
         draft.gate = Some(gate.id.clone());
         draft.suspected_crates = packages.iter().map(|p| p.to_string()).collect();
         draft.log = log.lines().map(str::to_string).collect();
@@ -524,6 +619,28 @@ pub fn findings_for(
         drafts.push(draft);
     }
     drafts
+}
+
+/// A gate that takes screenshots opens a window. On Linux with no display it runs under
+/// `xvfb-run` when that is installed; otherwise as it is, and fails if it cannot open one.
+fn with_display(command: Vec<String>) -> Vec<String> {
+    let headless = cfg!(target_os = "linux")
+        && std::env::var_os("DISPLAY").is_none()
+        && std::env::var_os("WAYLAND_DISPLAY").is_none();
+    if !headless || !on_path("xvfb-run") {
+        return command;
+    }
+    ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24"]
+        .into_iter()
+        .map(str::to_string)
+        .chain(command)
+        .collect()
+}
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+        .unwrap_or(false)
 }
 
 fn rerun(command: &[String], expected_runtime_s: u64) -> ReproBundle {
@@ -676,6 +793,45 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_bot_that_misses_its_objective_files_a_scenario_finding_in_its_own_words() {
+        let registry = gates(
+            r#"[(id: "gate.bot.game.tier2", kind: Bot, scope: (crates: ["b"]),
+                 triggers: [PreMerge], owner: "qa", timeout_s: 60,
+                 run: Cargo(["run", "-q", "-p", "b", "--", "--headless", "--bot", "--round", "2"]))]"#,
+        );
+        let gate = registry.gates()[0].clone();
+        let result = GateResult {
+            gate: gate.id.clone(),
+            kind: gate.kind,
+            outcome: GateOutcome::Fail,
+            detail: "exited with 1".into(),
+            attempts: 1,
+            duration_ms: 10,
+            command: vec!["cargo".into(), "run".into(), "-p".into(), "b".into()],
+            log: Some("gate.bot.game.tier2.log".into()),
+            findings: Vec::new(),
+        };
+        let log = "Tier two: did not land in 10800 ticks (slabs 3)\n\
+                   sky-pool-drop: a round did not land\n\n";
+        let drafts = findings_for(&gate, &result, log, &registry, Vec::new());
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].kind, FindingKind::ScenarioAssertion);
+        assert_eq!(
+            drafts[0].message,
+            "gate.bot.game.tier2 failed: sky-pool-drop: a round did not land"
+        );
+        assert!(drafts[0].log[0].contains("did not land in 10800 ticks"));
+        assert_eq!(drafts[0].identity, ["gate.bot.game.tier2"]);
+        // A bot gate that timed out is a gate failure, not a missed objective.
+        let timed_out = GateResult {
+            outcome: GateOutcome::TimedOut,
+            ..result
+        };
+        let drafts = findings_for(&gate, &timed_out, log, &registry, Vec::new());
+        assert_eq!(drafts[0].kind, FindingKind::GateFailure);
+    }
+
     #[test]
     fn a_slow_gate_times_out() {
         let root = temp("timeout");
