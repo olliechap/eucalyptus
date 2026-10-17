@@ -1,0 +1,13 @@
+[package]
+name = "mer_verify_harness_macros"
+description = "The #[mer_test] attribute of the verification harness."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+[lints.rust]
+unsafe_code = "forbid"

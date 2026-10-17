@@ -1,0 +1,71 @@
+{
+  "crate": "mer_env_render",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "mer_env_render::bench_env_storm_ocean",
+      "metric": "Total environment GPU, single-player High, storm over ocean",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0022,
+      "hard_limit": 0.0028,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/environment.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_env_render::bench_150_pocket",
+      "metric": "Total environment GPU, competitive (clouds 2D + fog Low)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0008,
+      "hard_limit": 0.001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/environment.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_env_render::bench_harbour",
+      "metric": "Water shading at 50% screen coverage",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0005,
+      "hard_limit": 0.0008,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/environment.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_env_render::bench_water_sample",
+      "metric": "`WaterQuery::sample` CPU",
+      "unit": "s",
+      "dimension": "time",
+      "target": 8e-8,
+      "hard_limit": 1.5000000000000002e-7,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/environment.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_env_render::bench_water_batch",
+      "metric": "`sample_batch`, 64 points",
+      "unit": "s",
+      "dimension": "time",
+      "target": 2e-6,
+      "hard_limit": 4e-6,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/environment.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

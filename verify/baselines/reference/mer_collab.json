@@ -1,0 +1,71 @@
+{
+  "crate": "mer_collab",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "mer_collab::bench_sequencer",
+      "metric": "Sequencer throughput per session shard",
+      "unit": "",
+      "dimension": "count",
+      "target": 20000.0,
+      "hard_limit": 5000.0,
+      "higher_is_better": true,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/collaboration.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_collab::bench_apply_remote",
+      "metric": "Client apply cost per remote op (typical patch)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000019999999999999998,
+      "hard_limit": 0.00009999999999999999,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/collaboration.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_collab::bench_rebase",
+      "metric": "Client rebase of 100 pending ops over 1,000 remote ops",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.01,
+      "hard_limit": 0.05,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/collaboration.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_collab::bench_vcs_status_1m",
+      "metric": "VCS status of 1M tracked files (sparse, warm)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.0,
+      "hard_limit": 3.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/collaboration.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "mer_collab::bench_lock_rtt",
+      "metric": "Lock request round trip (soft/claim)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.05,
+      "hard_limit": 0.2,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/collaboration.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

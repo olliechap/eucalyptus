@@ -5,6 +5,8 @@ name: playtest
 # build and not a release: no store, no platform code signing, no notarisation.
 # It runs when the game or this workflow changes, and on demand from the Actions tab
 # ("Run workflow"), because macOS and Windows runner minutes cost more on a private repository.
+# A pull request packages Linux only, to catch packaging failures before merge; main and a manual
+# run package all three platforms.
 on:
   push:
     branches: [main]
@@ -26,14 +28,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            platform: windows
-          - os: macos-latest
-            platform: macos
-          - os: ubuntu-latest
-            platform: linux
-    runs-on: ${{ matrix.os }}
+        platform: ${{ fromJSON(github.event_name == 'pull_request' && '["linux"]' || '["windows", "macos", "linux"]') }}
+    runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || matrix.platform == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: engine
