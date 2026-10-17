@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod actor;
+pub mod agent;
 pub mod camera;
 pub mod component;
 pub mod document;

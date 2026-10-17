@@ -162,6 +162,10 @@ impl CellId {
     }
 }
 
+/// The read-only asset id whose value is the whole level ([`WorldDocument::index_value`]):
+/// what the agent tools read to plan their edits.
+pub const LEVEL_INDEX: &str = "@level";
+
 /// An open level.
 #[derive(Clone, Debug)]
 pub struct WorldDocument {
@@ -397,6 +401,51 @@ impl WorldDocument {
         self.dirty.insert(actor.guid);
         self.actors.insert(actor.guid, actor);
         self.touch();
+    }
+
+    /// The level as one value: its root, cell size, load problems and every actor.
+    pub fn index_value(&self) -> Value {
+        crate::component::structv(
+            "Level",
+            vec![
+                ("root", Value::Str(self.root.to_string_lossy().into_owned())),
+                ("cell_size", Value::F64(self.cell_size)),
+                (
+                    "problems",
+                    Value::List(self.problems.iter().cloned().map(Value::Str).collect()),
+                ),
+                (
+                    "actors",
+                    Value::List(self.actors.values().map(|a| a.to_value(true)).collect()),
+                ),
+            ],
+        )
+    }
+
+    /// A level rebuilt from [`WorldDocument::index_value`], not tied to files.
+    pub fn from_index(value: &Value) -> Result<WorldDocument, WorldEditorError> {
+        let Some(Value::Str(root)) = value.field("root") else {
+            return Err(WorldEditorError::Invalid("not a level index".into()));
+        };
+        let mut doc = WorldDocument::new(PathBuf::from(root));
+        if let Some(size) = value.field("cell_size").and_then(Value::as_f64) {
+            doc.cell_size = size;
+        }
+        if let Some(Value::List(problems)) = value.field("problems") {
+            doc.problems = problems
+                .iter()
+                .filter_map(|p| match p {
+                    Value::Str(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
+        if let Some(Value::List(actors)) = value.field("actors") {
+            for actor in actors {
+                doc.insert(Actor::from_value(actor)?);
+            }
+        }
+        Ok(doc)
     }
 
     /// The world transform: the actor's transform under its parents'.
@@ -734,6 +783,7 @@ impl TxStore for WorldDocument {
                     name => actor.components.get(name).cloned().unwrap_or(Value::Unit),
                 })
             }
+            TxTarget::Asset { id } if id == LEVEL_INDEX => Ok(self.index_value()),
             TxTarget::Asset { id } => match self.peek_prefab(id) {
                 Ok(prefab) => Ok(prefab.to_value()),
                 Err(_) => Ok(Value::Unit),
