@@ -13,6 +13,7 @@ pub mod camera;
 pub mod client;
 pub mod clips;
 pub mod crowd;
+pub mod pie;
 pub mod progress;
 pub mod round;
 pub mod scene;
