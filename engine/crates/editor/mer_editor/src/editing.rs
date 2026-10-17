@@ -3,8 +3,9 @@
 //! Every change the studio makes to project data or to the person's settings is an
 //! `EditorCommand` run through the dispatcher, so it lands in one transaction with its inverse,
 //! shows in the edit history, and comes back with `Ctrl Z` (EDSHELL-D1). The [`StudioStore`]
-//! is where those commands read and write: setting values today. Studio settings live in the
-//! person's `studio.json`; game and project settings are saved through the `settings_set` tool.
+//! is where those commands read and write: setting values and open graph documents. Studio
+//! settings live in the person's `studio.json`; game and project settings are saved through
+//! the `settings_set` tool.
 
 use std::collections::BTreeMap;
 
@@ -58,6 +59,11 @@ impl Default for Editing {
                 tracing::error!(target: "mer.editor", %error, "A studio command did not register");
             }
         }
+        // Graph tools: the graph.* commands the Graphs page and agents run.
+        if let Err(error) = core.add_plugin(&mer_editor_graph::GraphPlugin) {
+            tracing::error!(target: "mer.editor", %error, "The graph commands did not register");
+        }
+        mer_editor_graph_domains::register();
         Self {
             core,
             focus: settings_document(),
@@ -80,6 +86,9 @@ pub fn studio_values(prefs: &Settings) -> Values {
             values.set(key, value);
         }
     }
+    for (key, value) in &prefs.values {
+        values.set(key.as_str(), value.clone());
+    }
     values
 }
 
@@ -97,9 +106,7 @@ pub fn studio_value(prefs: &Settings, key: &str) -> Option<SettingValue> {
         MERGE_WINDOW_SETTING => SettingValue::Int(prefs.merge_window_ms as i64),
         UNDO_BUDGET_SETTING => SettingValue::Int(prefs.undo_budget_mb as i64),
         KEYMAP_SETTING => SettingValue::Text(prefs.keymap.clone()),
-        other if !other.starts_with("editor.") => {
-            return prefs.modules.get(other).and_then(SettingValue::from_json)
-        }
+        other if !other.starts_with("editor.") => return prefs.values.get(other).cloned(),
         _ => return None,
     })
 }
@@ -129,9 +136,10 @@ pub fn set_studio_value(prefs: &mut Settings, key: &str, value: &SettingValue) -
             Some(name) => prefs.keymap = name.to_string(),
             None => return false,
         },
-        // Other modules' Studio settings, such as the world editor's snapping.
+        // Other modules' Studio settings, such as the world editor's snapping and graph tools'
+        // canvas preferences.
         other if !other.starts_with("editor.") => {
-            prefs.modules.insert(other.to_string(), value.to_json());
+            prefs.values.insert(other.to_string(), value.clone());
         }
         _ => return false,
     }
@@ -142,6 +150,8 @@ pub fn set_studio_value(prefs: &mut Settings, key: &str, value: &SettingValue) -
 pub struct StudioStore<'a> {
     pub settings: &'a mut Settings,
     pub project: &'a mut Project,
+    /// Open graph documents (graph tools): graph assets' targets.
+    pub graphs: &'a mut mer_editor_graph::GraphDocs,
     /// The person's studio settings changed, so `studio.json` needs saving.
     pub prefs_changed: bool,
     /// The level open in World: entity edits and prefab files go to it.
@@ -171,6 +181,9 @@ fn setting<'p>(project: &'p Project, key: &str) -> Result<&'p Setting, EditorErr
 
 impl TxStore for StudioStore<'_> {
     fn read(&self, target: &TxTarget) -> Result<Value, EditorError> {
+        if mer_editor_graph::GraphDocs::handles(target) {
+            return self.graphs.read(target);
+        }
         let TxTarget::Setting { key, game } = target else {
             return self.level()?.read(target);
         };
@@ -184,6 +197,9 @@ impl TxStore for StudioStore<'_> {
     }
 
     fn write(&mut self, target: &TxTarget, value: Value) -> Result<(), EditorError> {
+        if mer_editor_graph::GraphDocs::handles(target) {
+            return self.graphs.write(target, value);
+        }
         let TxTarget::Setting { key, game } = target else {
             return self.level_mut()?.write(target, value);
         };
@@ -486,6 +502,7 @@ impl Studio {
         let mut store = StudioStore {
             settings: &mut self.settings,
             project: &mut self.project,
+            graphs: &mut self.graphs.docs,
             prefs_changed: false,
             level: self.world.level.as_mut().map(|level| &mut level.doc),
         };

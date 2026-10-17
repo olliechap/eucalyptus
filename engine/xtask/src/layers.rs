@@ -58,6 +58,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("mer_collab_vcs", 6),
     ("mer_editor_world", 6),
     ("mer_editor_graph", 6),
+    ("mer_editor_graph_domains", 6),
 ];
 
 /// Same-layer edges the specs name. Each one must be in use.
@@ -90,6 +91,13 @@ const PEERS: &[(&str, &str)] = &[
     ("mer_editor", "mer_collab_vcs"),
     // The studio wraps the shell's toolkit-free core (EDSHELL-D10).
     ("mer_editor", "mer_editor_core"),
+    // Graph tools edit through the shell's commands and transactions (graph-tools.md).
+    ("mer_editor_graph", "mer_editor_core"),
+    // The studio draws graph tools' Graphs page.
+    ("mer_editor", "mer_editor_graph"),
+    // Domain adapters plug into the graph framework; the studio registers them.
+    ("mer_editor_graph_domains", "mer_editor_graph"),
+    ("mer_editor", "mer_editor_graph_domains"),
     // Verification reads specs and settings through the engine MCP module's knowledge crate.
     ("mer_verify", "mer_knowledge"),
     // The harness re-exports its own attribute macro.

@@ -49,6 +49,7 @@ members = [
     "crates/editor/mer_collab_vcs",
     "crates/editor/mer_editor_world",
     "crates/editor/mer_editor_graph",
+    "crates/editor/mer_editor_graph_domains",
     "games/two-up",
     "games/sky-pool-drop",
 ]
@@ -106,6 +107,7 @@ mer_collab = { path = "crates/editor/mer_collab" }
 mer_collab_vcs = { path = "crates/editor/mer_collab_vcs" }
 mer_editor_world = { path = "crates/editor/mer_editor_world" }
 mer_editor_graph = { path = "crates/editor/mer_editor_graph" }
+mer_editor_graph_domains = { path = "crates/editor/mer_editor_graph_domains" }
 
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

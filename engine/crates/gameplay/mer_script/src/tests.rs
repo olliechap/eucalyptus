@@ -684,3 +684,33 @@ fn compile_cdylib(src: &Path, out: &Path) {
         .expect("rustc");
     assert!(status.success(), "rustc cdylib failed");
 }
+
+#[test]
+fn every_core_kind_has_a_signature_with_its_default_params() {
+    use crate::nodes::{default_params, node_signature, CORE_NODE_KINDS};
+    let api = ScriptApi::new(ApiVersion::new(1, 0));
+    let vars = vec![GraphVariable {
+        name: "count".into(),
+        ty: PinType::Int,
+        default: None,
+    }];
+    for (kind, _) in CORE_NODE_KINDS {
+        let mut graph = ScriptGraph::new(ApiVersion::new(1, 0));
+        let mut params: Vec<(&str, Literal)> = default_params(kind);
+        if kind.starts_with("var.") {
+            params = vec![("name", text("count"))];
+        }
+        let id = graph.add_with(kind, &params);
+        let node = graph.node(id).unwrap();
+        let found = node_signature(node, &api, &vars);
+        if kind.starts_with("host.") {
+            assert!(found.is_err(), "{kind} needs an item of the host API");
+        } else {
+            let sig = found.unwrap_or_else(|e| panic!("{kind}: {e}"));
+            assert_eq!(
+                sig.event,
+                kind.starts_with("event.") && *kind != "event.emit"
+            );
+        }
+    }
+}

@@ -6,6 +6,7 @@ pub mod builds;
 pub mod changes;
 pub mod content;
 pub mod engine;
+pub mod graphs;
 pub mod home;
 pub mod live;
 pub mod new_game;
@@ -24,6 +25,9 @@ use crate::studio::{Page, Studio};
 pub const NO_RUNNER: &str = "Run opens a terminal with an agent working on the task. Install Claude Code, or set up another harness on the Agents page.";
 
 pub fn show(ui: &mut Ui, studio: &mut Studio) {
+    if studio.page != Page::Graphs {
+        graphs::release_focus(studio);
+    }
     match studio.page {
         Page::Home => home::show(ui, studio),
         Page::Tasks => tasks::show(ui, studio),
@@ -34,6 +38,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         Page::Builds => builds::show(ui, studio),
         Page::Live => live::show(ui, studio),
         Page::Content => content::show(ui, studio),
+        Page::Graphs => graphs::show(ui, studio),
         Page::Changes => changes::show(ui, studio),
         Page::Agents => agents::show(ui, studio),
         Page::Engine => engine::show(ui, studio),
@@ -54,6 +59,7 @@ pub fn has_detail(studio: &Studio) -> bool {
             .is_some_and(|id| studio.project.task(id).is_some()),
         // World docks its inspector beside the viewport instead.
         Page::Content => studio.content.selected.is_some(),
+        Page::Graphs => graphs::has_detail(studio),
         Page::Agents => studio.agents.tool.is_some(),
         Page::Engine => studio.engine.selected.is_some(),
         Page::Settings => studio.settings_page.selected.is_some(),
@@ -65,6 +71,7 @@ pub fn detail(ui: &mut Ui, studio: &mut Studio) {
     match studio.page {
         Page::Tasks | Page::Review => tasks::detail(ui, studio),
         Page::Content => content::detail(ui, studio),
+        Page::Graphs => graphs::detail(ui, studio),
         Page::Agents => agents::detail(ui, studio),
         Page::Engine => engine::detail(ui, studio),
         Page::Settings => settings::detail(ui, studio),
@@ -77,6 +84,7 @@ pub fn close_detail(studio: &mut Studio) {
     match studio.page {
         Page::Tasks | Page::Review => tasks::close_detail(studio),
         Page::Content => studio.content.selected = None,
+        Page::Graphs => graphs::close_detail(studio),
         Page::Agents => studio.agents.tool = None,
         Page::Engine => studio.engine.selected = None,
         Page::Settings => studio.settings_page.selected = None,
