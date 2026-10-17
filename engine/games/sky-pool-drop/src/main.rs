@@ -43,13 +43,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--checkpoint" => args.checkpoint = true,
             "--silent" => args.silent = true,
             "--shots" => args.shots = Some(PathBuf::from(value("--shots")?)),
-            "--size" => {
-                let text = value("--size")?;
-                let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
-                let w = w.parse().map_err(|e| format!("--size: {e}"))?;
-                let h = h.parse().map_err(|e| format!("--size: {e}"))?;
-                args.size = Some((w, h));
-            }
+            "--size" => args.size = Some(mer_client::parse_size(&value("--size")?)?),
             "--round" => {
                 let n: usize = value("--round")?
                     .parse()

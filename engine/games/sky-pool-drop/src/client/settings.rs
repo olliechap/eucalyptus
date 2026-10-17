@@ -49,10 +49,16 @@ pub const ROWS: [&str; 28] = [
     "ui.scale",
 ];
 
+/// The Settings screen with [`ROWS`], for the client (`mer_client`), which opens it from the
+/// player's save folder and applies it to the window, the renderer, the mixer and input.
+pub fn desc() -> PlayerSettingsDesc {
+    PlayerSettingsDesc::rows(&ROWS)
+}
+
 /// Opens the player's settings in `dir` (the save folder), or in memory with `None` (the
-/// screenshot run, which uses the defaults and saves nothing).
+/// screenshot run, which uses the defaults and saves nothing), as the client does.
 pub fn open(dir: Option<&Path>) -> (PlayerSettings, LoadReport) {
-    PlayerSettings::open(PlayerSettingsDesc::rows(&ROWS), dir)
+    PlayerSettings::open(desc(), dir)
 }
 
 /// The Settings screen in `content/ui/theme.uss`'s classes: the menus' fill and panel, their

@@ -1,5 +1,6 @@
 //! Sound through `mer_audio`: the bank in `content/sounds/bank.ron`, its WAV media, and the
-//! step from game events to posted sound events.
+//! step from game events to posted sound events. The engine is the client's (`mer_client`),
+//! which opens the output device, applies the player's mix and mutes on focus loss.
 //!
 //! The listener is the camera. Troy's sounds come from Troy, the hoist's from the cage, the
 //! splash and the slab from where he landed, and the party and the landing call from the crowd
@@ -7,14 +8,10 @@
 //! [`HEIGHT`] (Troy's height above the street) brings the wind bed up and opens its filter, and
 //! [`DECK_GAP`] (how far he is above or below the party) brings the crowd up as he nears the deck.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
-use mer_asset_pipeline::decode_wav;
-use mer_audio::{
-    AudioConfig, AudioEngine, ContainerNode, EmitterPose, EventInstance, ListenerPose, ParamId,
-    SoundBank, SoundEventId,
-};
+use mer_audio::{AudioEngine, EmitterPose, EventInstance, ListenerPose, ParamId, SoundEventId};
+use mer_client::Audio;
 use mer_ecs::{Entity, World, WorldDesc};
 use mer_math::{Quat, Vec3, WorldPos};
 
@@ -170,36 +167,9 @@ pub fn listener(position: WorldPos, rotation: Quat) -> ListenerPose {
     }
 }
 
-fn media_of(node: &ContainerNode, out: &mut BTreeSet<String>) {
-    match node {
-        ContainerNode::Sample { media, .. } => {
-            out.insert(media.clone());
-        }
-        ContainerNode::Random { children, .. }
-        | ContainerNode::Sequence { children }
-        | ContainerNode::Layer { children } => {
-            for child in children {
-                media_of(child, out);
-            }
-        }
-        ContainerNode::Switch { cases, default, .. } => {
-            for (_, child) in cases {
-                media_of(child, out);
-            }
-            if let Some(child) = default {
-                media_of(child, out);
-            }
-        }
-        #[allow(unreachable_patterns)]
-        _ => {}
-    }
-}
-
-/// The game's sound: an engine on the output device (or headless when there is none) and the
-/// loops it keeps running.
+/// The game's sound: the loops it keeps running in the client's audio engine, and the emitters
+/// its placed sounds come from.
 pub struct Sound {
-    engine: AudioEngine,
-    pub device: Option<String>,
     motor: EventInstance,
     wind: EventInstance,
     murmur: EventInstance,
@@ -211,138 +181,82 @@ fn id(name: &str) -> SoundEventId {
     SoundEventId::from_name(name)
 }
 
+fn stop(engine: &mut AudioEngine, which: EventInstance, fade_ms: u16) {
+    if !which.is_none() {
+        engine.stop(which, fade_ms);
+    }
+}
+
 impl Sound {
-    /// Opens the output device and loads the bank and its media from `sounds`.
-    pub fn new(sounds: &Path, silent: bool) -> Result<Self, String> {
-        let config = AudioConfig::default();
-        let (engine, device) = if silent {
-            (AudioEngine::new(config).map_err(|e| e.to_string())?, None)
-        } else {
-            match AudioEngine::open_device(config.clone()) {
-                Ok(engine) => {
-                    let name = engine.output_device().ok().map(|o| o.device.clone());
-                    (engine, name)
-                }
-                Err(e) => {
-                    eprintln!("sky-pool-drop: no sound output ({e}); playing silently");
-                    (AudioEngine::new(config).map_err(|e| e.to_string())?, None)
-                }
-            }
-        };
+    /// Loads the bank and its media from `sounds` into the client's audio engine.
+    pub fn new(audio: &mut Audio, sounds: &Path) -> Result<Self, String> {
         // The emitters only need ids of their own; nothing else lives in this world.
         let mut ids = World::new(WorldDesc::default());
         let emitters = [ids.spawn(), ids.spawn(), ids.spawn(), ids.spawn()];
-        let mut sound = Self {
-            engine,
-            device,
+        audio.load_bank_dir(sounds)?;
+        Ok(Self {
             motor: EventInstance::NONE,
             wind: EventInstance::NONE,
             murmur: EventInstance::NONE,
             emitters,
-        };
-        let text = std::fs::read_to_string(sounds.join("bank.ron")).map_err(|e| e.to_string())?;
-        let bank = SoundBank::from_ron(&text).map_err(|e| e.to_string())?;
-        let mut media = BTreeSet::new();
-        for event in &bank.events {
-            media_of(&event.root, &mut media);
-        }
-        for name in media {
-            let path = sounds.join(format!("{name}.wav"));
-            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let wav = decode_wav(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-            sound
-                .engine
-                .load_media(
-                    &name,
-                    &wav.samples,
-                    usize::from(wav.channels),
-                    wav.sample_rate,
-                )
-                .map_err(|e| format!("{name}: {e}"))?;
-        }
-        sound.engine.load_bank(&bank).map_err(|e| e.to_string())?;
-        Ok(sound)
+        })
     }
 
-    fn post(&mut self, name: &str) -> EventInstance {
-        self.post_from(name, Source::Around)
+    fn post(&self, engine: &mut AudioEngine, name: &str) -> EventInstance {
+        self.post_from(engine, name, Source::Around)
     }
 
     fn emitter(&self, source: Source) -> Option<Entity> {
         source.slot().map(|i| self.emitters[i])
     }
 
-    fn post_from(&mut self, name: &str, source: Source) -> EventInstance {
-        let emitter = self.emitter(source);
-        self.engine.post(id(name), emitter, &[])
+    fn post_from(&self, engine: &mut AudioEngine, name: &str, source: Source) -> EventInstance {
+        engine.post(id(name), self.emitter(source), &[])
     }
 
     /// Moves the listener to the camera and the emitters to `places`, and sets the height
     /// parameters the beds follow. Once a frame, before [`Sound::play`].
-    pub fn follow(&mut self, places: &Places, listener: ListenerPose) {
-        self.engine.set_listener(listener);
+    pub fn follow(&self, engine: &mut AudioEngine, places: &Places, listener: ListenerPose) {
+        engine.set_listener(listener);
         let [troy, cage, crowd, _] = self.emitters;
-        self.engine.set_emitter(troy, EmitterPose::at(places.troy));
-        self.engine.set_emitter(
+        engine.set_emitter(troy, EmitterPose::at(places.troy));
+        engine.set_emitter(
             cage,
             EmitterPose {
                 size_m: 2.0,
                 ..EmitterPose::at(places.cage)
             },
         );
-        self.engine.set_emitter(
+        engine.set_emitter(
             crowd,
             EmitterPose {
                 size_m: places.crowd_size_m,
                 ..EmitterPose::at(places.crowd)
             },
         );
-        self.engine
-            .set_global_param_over(ParamId::from_name(HEIGHT), places.height_m(), FOLLOW_MS);
-        self.engine.set_global_param_over(
-            ParamId::from_name(DECK_GAP),
-            places.deck_gap_m(),
-            FOLLOW_MS,
-        );
+        engine.set_global_param_over(ParamId::from_name(HEIGHT), places.height_m(), FOLLOW_MS);
+        engine.set_global_param_over(ParamId::from_name(DECK_GAP), places.deck_gap_m(), FOLLOW_MS);
     }
 
-    fn stop(&mut self, which: EventInstance, fade_ms: u16) {
-        if !which.is_none() {
-            self.engine.stop(which, fade_ms);
-        }
+    pub fn ui_click(&self, engine: &mut AudioEngine) {
+        self.post(engine, "spd.ui.click");
     }
 
-    /// The player's volumes, mono, night mode and mute on focus loss.
-    pub fn set_mix(&mut self, mix: mer_audio::MixSettings) {
-        self.engine.set_mix_settings(mix);
+    pub fn ui_confirm(&self, engine: &mut AudioEngine) {
+        self.post(engine, "spd.ui.confirm");
     }
 
-    /// Whether the window has focus, for mute on focus loss.
-    pub fn set_focused(&mut self, focused: bool) {
-        self.engine.set_focused(focused);
-    }
-
-    pub fn ui_click(&mut self) {
-        self.post("spd.ui.click");
-    }
-
-    pub fn ui_confirm(&mut self) {
-        self.post("spd.ui.confirm");
-    }
-
-    pub fn ui_back(&mut self) {
-        self.post("spd.ui.back");
+    pub fn ui_back(&self, engine: &mut AudioEngine) {
+        self.post(engine, "spd.ui.back");
     }
 
     /// Starts the round's wind bed and the party's murmur, or stops them with `None`.
-    pub fn set_round(&mut self, round: Option<Round>) {
-        let (wind, murmur) = (self.wind, self.murmur);
-        self.stop(wind, 600);
-        self.stop(murmur, 600);
+    pub fn set_round(&mut self, engine: &mut AudioEngine, round: Option<Round>) {
+        stop(engine, self.wind, 600);
+        stop(engine, self.murmur, 600);
         self.wind = EventInstance::NONE;
         self.murmur = EventInstance::NONE;
-        let motor = self.motor;
-        self.stop(motor, 100);
+        stop(engine, self.motor, 100);
         self.motor = EventInstance::NONE;
         let Some(round) = round else {
             return;
@@ -352,38 +266,30 @@ impl Sound {
             Round::TierTwo | Round::NightRun => "spd.wind.moderate",
             Round::TierThree => "spd.wind.strong",
         };
-        self.wind = self.post(bed);
-        self.murmur = self.post_from("spd.crowd.murmur", Source::Crowd);
+        self.wind = self.post(engine, bed);
+        self.murmur = self.post_from(engine, "spd.crowd.murmur", Source::Crowd);
     }
 
     /// Plays what this frame's game events sound like, each from where it happens.
-    pub fn play(&mut self, events: &[GameEvent], places: &Places) {
+    pub fn play(&mut self, engine: &mut AudioEngine, events: &[GameEvent], places: &Places) {
         for event in events {
             if matches!(event, GameEvent::HoistStopped) {
-                let motor = self.motor;
-                self.stop(motor, 150);
+                stop(engine, self.motor, 150);
                 self.motor = EventInstance::NONE;
             }
             if let (Some(at), Some(landing)) =
                 (places.landing(event), self.emitter(Source::Landing))
             {
-                self.engine.set_emitter(landing, EmitterPose::at(at));
+                engine.set_emitter(landing, EmitterPose::at(at));
             }
             for &(name, source) in cues(event) {
-                let instance = self.post_from(name, source);
+                let instance = self.post_from(engine, name, source);
                 if name == MOTOR {
                     self.motor = instance;
                 }
             }
         }
-        self.engine.update();
-    }
-
-    /// Mixes `frames` when there is no device, so voices still advance and end.
-    pub fn idle(&mut self, frames: usize) {
-        if self.device.is_none() {
-            let _ = self.engine.mix(frames);
-        }
+        engine.update();
     }
 }
 
@@ -391,7 +297,7 @@ impl Sound {
 mod tests {
     use std::path::PathBuf;
 
-    use mer_audio::{ParamTarget, SpatialMode};
+    use mer_audio::{AudioConfig, ParamTarget, SoundBank, SpatialMode};
     use mer_gameplay::MemorySaveStorage;
     use mer_math::DVec3;
 
@@ -444,8 +350,11 @@ mod tests {
         (diff / level.max(1e-12)).sqrt()
     }
 
-    fn quiet() -> Sound {
-        Sound::new(&sounds(), true).unwrap()
+    /// A headless engine with the game's bank, as the screenshot run has.
+    fn quiet() -> (Audio, Sound) {
+        let mut audio = Audio::headless(AudioConfig::default()).unwrap();
+        let sound = Sound::new(&mut audio, &sounds()).unwrap();
+        (audio, sound)
     }
 
     /// The listener at `position`, facing -z, so +x is to its right.
@@ -559,26 +468,34 @@ mod tests {
     #[test]
     fn a_sound_comes_from_where_it_happens() {
         // A step with Troy to the listener's right is louder on the right.
-        let mut sound = quiet();
+        let (mut audio, mut sound) = quiet();
         let places = troy_at(at(6.0, 0.0, 0.0));
-        sound.follow(&places, ears(WorldPos::ORIGIN));
-        sound.play(&[GameEvent::Footstep(Surface::Mast)], &places);
-        let (left, right) = rms(&sound.engine.mix(9_600));
+        sound.follow(&mut audio.engine, &places, ears(WorldPos::ORIGIN));
+        sound.play(
+            &mut audio.engine,
+            &[GameEvent::Footstep(Surface::Mast)],
+            &places,
+        );
+        let (left, right) = rms(&audio.engine.mix(9_600));
         assert!(right > 2.0 * left, "left {left} right {right}");
         let near = left + right;
         // The same step 80 m off is quieter.
-        let mut sound = quiet();
+        let (mut audio, mut sound) = quiet();
         let places = troy_at(at(80.0, 0.0, 0.0));
-        sound.follow(&places, ears(WorldPos::ORIGIN));
-        sound.play(&[GameEvent::Footstep(Surface::Mast)], &places);
-        let (left, right) = rms(&sound.engine.mix(9_600));
+        sound.follow(&mut audio.engine, &places, ears(WorldPos::ORIGIN));
+        sound.play(
+            &mut audio.engine,
+            &[GameEvent::Footstep(Surface::Mast)],
+            &places,
+        );
+        let (left, right) = rms(&audio.engine.mix(9_600));
         assert!(
             left + right < 0.3 * near,
             "near {near} far {}",
             left + right
         );
         // A slab comes from where Troy hit, to the left, even with Troy to the right.
-        let mut sound = quiet();
+        let (mut audio, mut sound) = quiet();
         let places = troy_at(at(6.0, 0.0, 0.0));
         let miss = Miss {
             at: at(-8.0, 0.0, 0.0),
@@ -586,50 +503,50 @@ mod tests {
             speed_m_s: 20.0,
             surface: Some(Surface::Slab),
         };
-        sound.follow(&places, ears(WorldPos::ORIGIN));
-        sound.play(&[GameEvent::Slab(miss)], &places);
-        let (left, right) = rms(&sound.engine.mix(9_600));
+        sound.follow(&mut audio.engine, &places, ears(WorldPos::ORIGIN));
+        sound.play(&mut audio.engine, &[GameEvent::Slab(miss)], &places);
+        let (left, right) = rms(&audio.engine.mix(9_600));
         assert!(left > 2.0 * right, "left {left} right {right}");
         // The landing call comes from the party, ahead and to the right.
-        let mut sound = quiet();
+        let (mut audio, mut sound) = quiet();
         let mut places = troy_at(at(0.0, 0.0, 0.0));
         places.crowd = at(30.0, 0.0, -10.0);
         places.crowd_size_m = 4.0;
-        sound.follow(&places, ears(WorldPos::ORIGIN));
-        sound.play(&[GameEvent::CallTen], &places);
-        let (left, right) = rms(&sound.engine.mix(24_000));
+        sound.follow(&mut audio.engine, &places, ears(WorldPos::ORIGIN));
+        sound.play(&mut audio.engine, &[GameEvent::CallTen], &places);
+        let (left, right) = rms(&audio.engine.mix(24_000));
         assert!(right > 1.5 * left, "left {left} right {right}");
     }
 
     #[test]
     fn the_hoist_motor_runs_from_the_cage_until_it_stops() {
-        let mut sound = quiet();
+        let (mut audio, mut sound) = quiet();
         let mut places = troy_at(far());
         places.cage = at(-5.0, 0.0, 0.0);
-        sound.follow(&places, ears(WorldPos::ORIGIN));
-        sound.play(&[GameEvent::HoistStarted], &places);
-        let _ = sound.engine.mix(48_000);
+        sound.follow(&mut audio.engine, &places, ears(WorldPos::ORIGIN));
+        sound.play(&mut audio.engine, &[GameEvent::HoistStarted], &places);
+        let _ = audio.engine.mix(48_000);
         let motor = sound.motor;
-        assert!(sound.engine.is_playing(motor));
-        let (left, right) = rms(&sound.engine.mix(9_600));
+        assert!(audio.engine.is_playing(motor));
+        let (left, right) = rms(&audio.engine.mix(9_600));
         assert!(left > 2.0 * right, "left {left} right {right}");
-        sound.play(&[GameEvent::HoistStopped], &places);
-        let _ = sound.engine.mix(48_000);
+        sound.play(&mut audio.engine, &[GameEvent::HoistStopped], &places);
+        let _ = audio.engine.mix(48_000);
         // The next update hears that the voice ended.
-        sound.engine.update();
-        assert!(!sound.engine.is_playing(motor));
+        audio.engine.update();
+        assert!(!audio.engine.is_playing(motor));
         assert!(sound.motor.is_none());
     }
 
     /// The tier three wind bed with Troy at `height`, alone: level and brightness.
     fn wind_at(height: f64) -> (f32, f32) {
-        let mut sound = quiet();
+        let (mut audio, mut sound) = quiet();
         let places = troy_at(at(0.0, height, 0.0));
-        sound.follow(&places, ears(at(0.0, height, 5.0)));
-        sound.set_round(Some(Round::TierThree));
-        sound.play(&[], &places);
-        let _ = sound.engine.mix(24_000);
-        let out = sound.engine.mix(48_000);
+        sound.follow(&mut audio.engine, &places, ears(at(0.0, height, 5.0)));
+        sound.set_round(&mut audio.engine, Some(Round::TierThree));
+        sound.play(&mut audio.engine, &[], &places);
+        let _ = audio.engine.mix(24_000);
+        let out = audio.engine.mix(48_000);
         let (left, right) = rms(&out);
         (left + right, brightness(&out))
     }
@@ -653,17 +570,17 @@ mod tests {
 
     /// The murmur alone with Troy `gap` metres above the party, which stays put.
     fn murmur_at(gap: f64) -> f32 {
-        let mut sound = quiet();
+        let (mut audio, sound) = quiet();
         let places = Places {
             troy: at(0.0, 128.0 + gap, 0.0),
             cage: far(),
             crowd: at(0.0, 128.0, -20.0),
             crowd_size_m: 10.0,
         };
-        sound.follow(&places, ears(at(0.0, 128.0, 0.0)));
-        sound.post_from("spd.crowd.murmur", Source::Crowd);
-        let _ = sound.engine.mix(24_000);
-        let (left, right) = rms(&sound.engine.mix(48_000));
+        sound.follow(&mut audio.engine, &places, ears(at(0.0, 128.0, 0.0)));
+        sound.post_from(&mut audio.engine, "spd.crowd.murmur", Source::Crowd);
+        let _ = audio.engine.mix(24_000);
+        let (left, right) = rms(&audio.engine.mix(48_000));
         left + right
     }
 
