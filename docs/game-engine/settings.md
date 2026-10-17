@@ -228,7 +228,7 @@ or range, its settings file chose one and its comment says why.
 | Brightness: `settings.brightness` and `r.post.exposure_compensation` | Both declared |
 | Dynamic dialogue: `narrative.dynamic.enabled` is on; behaviour's `ai.intent.enabled` is off until approved | No rule between them |
 | Lists: `terrain.lod_ranges_m` and `r.char.lod_distances_m` | Text, until the format has a list kind |
-| Play modes: editor-shell put dedicated-server Play at v2 (P5); phase 3 M1 needs it, and phase 1 M4 needs Play | `editor.pie.default_mode` arrives at P1 with standalone; listen server and simulate only at P2; dedicated server at P3 |
+| Play modes: editor-shell put dedicated-server Play at v2 (P5); phase 3 M1 needs it, and phase 1 M4 needs Play | `editor.pie.default_mode` arrives at P1 with standalone; simulate only at P2; listen server and dedicated server at P3, with phase 3 M1's transport and replication (listen server was P2 until Play v1 showed it needs them) |
 
 Two questions stay open. They are on the module review's list for a person to decide, and each
 settings file holds its spec's current value until then.
