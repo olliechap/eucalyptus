@@ -9,6 +9,7 @@ pub mod controls;
 pub mod effects;
 pub mod figure;
 pub mod hud;
+pub mod rumble;
 pub mod settings;
 pub mod sound;
 pub mod world_view;
@@ -49,6 +50,7 @@ use crate::session::{GameEvent, Session, SessionDesc, Start};
 use controls::{Controls, INTERACT, JUMP, MOVE};
 use effects::Effects;
 use hud::{hud_frame, Hud, HudInput, MenuCommand, Screen};
+use rumble::Rumble;
 use settings::{adapter_facts, quality_tier, Settings};
 use sound::Sound;
 use world_view::{Look, WorldView};
@@ -245,6 +247,7 @@ struct Game {
     hud: Hud,
     controls: Controls,
     sound: Option<Sound>,
+    rumble: Rumble,
     /// The player's settings, the screen Settings goes back to, the quality tier the renderer
     /// has, and the monitors the display rows offer.
     settings: Settings,
@@ -444,6 +447,7 @@ impl Game {
             hud,
             controls,
             sound,
+            rumble: Rumble::new(),
             settings,
             settings_back: Screen::Title,
             quality: None,
@@ -483,6 +487,9 @@ impl Game {
 
     fn set_screen(&mut self, screen: Screen) {
         self.screen = screen;
+        if self.screen == Screen::Paused {
+            self.rumble.stop(&mut self.controls.runtime.haptics);
+        }
         let grab = self.screen == Screen::Playing && !self.offscreen;
         if grab != self.grabbed {
             self.grabbed = grab;
@@ -823,6 +830,18 @@ impl Game {
                 sound.idle((dt * 48_000.0) as usize);
             }
         }
+        // Rumble goes out with input's next sample.
+        let grip = self
+            .session
+            .round
+            .and(self.session.movement().map(|m| m.stamina));
+        self.rumble.play(
+            &self.events,
+            grip,
+            &self.session.tuning,
+            &mut self.controls.runtime.haptics,
+            now_ns(),
+        );
         self.draw(&ui_input, dt, None)
     }
 
