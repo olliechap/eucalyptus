@@ -9,16 +9,20 @@
 //! - [`HARNESSES`]: how to connect Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code.
 //! - [`open_terminal`]: the studio's Run and Launch, which open a terminal at the project with
 //!   a harness running in it.
+//! - [`CONTENT_AGENTS`]: placement, dressing and lighting suggestions, as task templates and
+//!   briefs a harness's model follows through a person's open studio.
 //!
 //! This crate does not open a socket and does not call a model. A harness it starts in a
 //! terminal calls the model, in the person's own window and account.
 
 #![forbid(unsafe_code)]
 
+mod content;
 mod harness;
 mod launch;
 mod tasks;
 
+pub use content::{ContentAgent, ContentScene, CONTENT_AGENTS, CONTENT_LABEL};
 pub use harness::{
     find_program, task_prompt, ConfigFormat, Harness, BUILD_ARGS, HARNESSES, SERVER_ARGS,
     SERVER_NAME, SERVER_PROGRAM,
