@@ -119,7 +119,7 @@ impl PieLauncher for CargoLauncher {
                     }
                 };
                 let _ = tx.send(RunEvent::Built { exe: exe.clone() });
-                start_game(&exe, &args, &target.dir, &tx, &shared);
+                start_game(&exe, &args, &target.dir, &target.launch.env, &tx, &shared);
             })
             .map_err(|e| format!("the build could not start: {e}"))?;
         Ok(Box::new(run))
@@ -141,11 +141,12 @@ impl PieLauncher for ExeLauncher {
         } else {
             std::env::current_dir().unwrap_or_default()
         };
+        let env = target.launch.env.clone();
         std::thread::Builder::new()
             .name("pie-start".into())
             .spawn(move || {
                 let _ = tx.send(RunEvent::Built { exe: exe.clone() });
-                start_game(&exe, &args, &dir, &tx, &shared);
+                start_game(&exe, &args, &dir, &env, &tx, &shared);
             })
             .map_err(|e| format!("the game could not start: {e}"))?;
         Ok(Box::new(run))
@@ -387,12 +388,20 @@ fn cargo_level(line: &str) -> LineLevel {
     }
 }
 
-/// Starts the game's program with piped stdin, stdout and stderr, and reports its lines and
-/// its exit.
-fn start_game(exe: &Path, args: &[String], dir: &Path, tx: &Sender<RunEvent>, shared: &SharedRef) {
+/// Starts the game's program with piped stdin, stdout and stderr and `env` added to the
+/// studio's environment, and reports its lines and its exit.
+fn start_game(
+    exe: &Path,
+    args: &[String],
+    dir: &Path,
+    env: &[(String, String)],
+    tx: &Sender<RunEvent>,
+    shared: &SharedRef,
+) {
     let mut command = Command::new(exe);
     command
         .args(args)
+        .envs(env.iter().map(|(key, value)| (key, value)))
         .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

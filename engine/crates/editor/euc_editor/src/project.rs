@@ -148,7 +148,10 @@ pub struct Project {
 
 impl Project {
     pub fn open(root: &Path) -> Self {
-        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let root = root
+            .canonicalize()
+            .map(|path| plain_path(&path))
+            .unwrap_or_else(|_| root.to_path_buf());
         let name = root
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -778,6 +781,20 @@ fn scan_assets(root: &Path) -> (Vec<Asset>, bool) {
     (assets, scan.truncated)
 }
 
+/// Drops the `\\?\` prefix Windows gives canonical paths. With it, the project folder shows
+/// as `\\?\C:\...`, never matches paths git and cargo report, and some build tools Play runs
+/// from it cannot start in it.
+pub fn plain_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{share}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 fn games(root: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(root.join("engine/games")) else {
         return Vec::new();
@@ -921,5 +938,20 @@ mod tests {
     fn finds_the_root_from_inside_the_engine() {
         let root = repo().canonicalize().unwrap();
         assert_eq!(find_project_root(&root.join("engine/crates")), root);
+    }
+
+    #[test]
+    fn the_project_folder_has_no_verbatim_prefix() {
+        assert_eq!(
+            plain_path(Path::new(r"\\?\C:\Users\me\game")),
+            PathBuf::from(r"C:\Users\me\game")
+        );
+        assert_eq!(
+            plain_path(Path::new(r"\\?\UNC\server\share")),
+            PathBuf::from(r"\\server\share")
+        );
+        assert_eq!(plain_path(Path::new("/home/me")), PathBuf::from("/home/me"));
+        let project = Project::open(&repo());
+        assert!(!project.root.to_string_lossy().starts_with(r"\\?\"));
     }
 }

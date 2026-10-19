@@ -158,6 +158,16 @@ pub fn shadow_area(rect: Rect, blur: f32) -> Rect {
     Rect::new(rect.x - r, rect.y - r, rect.w + 2.0 * r, rect.h + 2.0 * r)
 }
 
+/// Added to a shadow tap's atlas position before it picks its texel.
+///
+/// Taps often land exactly on a texel edge: a pixel centre at `.5` plus a tap offset of
+/// `2.5` (blur 2.5, three taps) is a whole number. There the texel picked depends on the last
+/// bit of the sum, and GPUs differ from the CPU in that bit (WGSL division is not correctly
+/// rounded, and shader compilers fuse multiply-adds), so one renderer read the texel either
+/// side of the edge and shadows came out up to 6 levels apart on some GPUs. Moving every tap
+/// by this small amount keeps exact sums off the edges, so both renderers pick the same texel.
+pub const SHADOW_TAP_BIAS: f32 = 1.0 / 128.0;
+
 /// A glyph shadow's coverage at pixel centre `(px, py)`: the glyph's atlas coverage around the
 /// matching texel, weighted by a tent `blur` pixels wide on each side. `k` taps either side
 /// (at most [`SHADOW_TAPS`]) are spaced `blur / k` apart; taps outside the glyph's `uv` box
@@ -176,7 +186,7 @@ pub fn shadow_coverage(
     let u = uv.x + (px - rect.x) / rect.w * uv.w;
     let v = uv.y + (py - rect.y) / rect.h * uv.h;
     let tap = |x: f32, y: f32| -> f32 {
-        let (tx, ty) = (x.floor(), y.floor());
+        let (tx, ty) = ((x + SHADOW_TAP_BIAS).floor(), (y + SHADOW_TAP_BIAS).floor());
         if tx < uv.x || ty < uv.y || tx >= uv.x + uv.w || ty >= uv.y + uv.h {
             0.0
         } else {

@@ -96,6 +96,7 @@ impl MetaFile {
         canonical.tags.sort();
         canonical.tags.dedup();
         let config = ron::ser::PrettyConfig::default()
+            .new_line("\n")
             .indentor("    ".to_string())
             .struct_names(false);
         ron::ser::to_string_pretty(&canonical, config)

@@ -202,6 +202,11 @@ impl Settings {
     }
 
     fn load(root: &Path) -> Self {
+        // Tests start from the defaults: the person's own file (a layout with a panel closed,
+        // a theme) must not change what a test sees, as it never does on a clean CI machine.
+        if cfg!(test) {
+            return Self::default();
+        }
         let read = |path: PathBuf| {
             std::fs::read(path)
                 .ok()
@@ -236,19 +241,47 @@ impl Settings {
 pub struct ProjectPrefs {
     /// The game the studio shows, when the project has several.
     pub game: Option<String>,
+    /// Play's launch options for this machine, by game folder name.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub play: std::collections::BTreeMap<String, GameLaunchPrefs>,
+}
+
+/// What one person gives Play for one game on their machine: the values its `game.ron` asks
+/// for (a data pack outside the repository) and arguments of their own. Kept out of git,
+/// because the paths are this machine's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameLaunchPrefs {
+    /// By the input's id in `game.ron`.
+    pub values: std::collections::BTreeMap<String, String>,
+    /// More arguments, after the game's own, as typed: quotes keep spaces.
+    pub args: String,
+}
+
+impl GameLaunchPrefs {
+    pub fn is_empty(&self) -> bool {
+        self.values.values().all(|value| value.trim().is_empty()) && self.args.trim().is_empty()
+    }
 }
 
 impl ProjectPrefs {
     pub const FILE: &'static str = ".eucalyptus/studio-project.json";
 
     fn load(root: &Path) -> Self {
+        // As with `Settings`: tests on the repository never see or change the person's picks.
+        if cfg!(test) {
+            return Self::default();
+        }
         std::fs::read(root.join(Self::FILE))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
     }
 
-    fn save(&self, root: &Path) {
+    pub(crate) fn save(&self, root: &Path) {
+        if cfg!(test) {
+            return;
+        }
         let path = root.join(Self::FILE);
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);

@@ -722,3 +722,54 @@ done
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A game's launch needs: its arguments follow the run's, a way to play it does not take is
+/// refused by name and replaced when it is only the default, and a launch problem blocks Play.
+#[test]
+fn a_games_launch_adds_its_arguments_and_limits_its_ways_to_play() {
+    let (mut pie, handle) = fake_pie();
+    let mut game = target();
+    game.launch = crate::pie::PieLaunch {
+        args: vec!["--data".into(), "/packs/red".into()],
+        env: vec![("GAME_DATA".into(), "/packs/red".into())],
+        modes: vec![PieMode::Standalone],
+        modes_note: "the game lives in its window.".into(),
+        problem: None,
+    };
+    pie.set_target(Some(game.clone()));
+    assert!(pie
+        .mode_blocked(PieMode::SimulateOnly)
+        .unwrap()
+        .contains("lives in its window"));
+    assert_eq!(pie.mode_blocked(PieMode::Standalone), None);
+    let refused = pie
+        .start(PieDesc {
+            mode: Some(PieMode::SimulateOnly),
+            ..PieDesc::default()
+        })
+        .unwrap_err();
+    assert!(refused.contains("does not play as Simulate"), "{refused}");
+    pie.defaults.mode = PieMode::SimulateOnly;
+    let status = pie
+        .start(PieDesc {
+            args: vec!["--size".into(), "640x576".into()],
+            ..PieDesc::default()
+        })
+        .unwrap();
+    assert_eq!(status.mode, PieMode::Standalone);
+    assert!(
+        status.note.contains("as Standalone instead"),
+        "{}",
+        status.note
+    );
+    let args = handle.lock().unwrap().launched[0].join(" ");
+    assert!(args.ends_with("--size 640x576 --data /packs/red"), "{args}");
+    pie.stop(None).unwrap();
+
+    game.launch.problem = Some("Data pack is not set.".into());
+    pie.set_target(Some(game));
+    assert!(pie
+        .start_blocked()
+        .unwrap()
+        .starts_with("Data pack is not set. Set it in Play's launch options"));
+}

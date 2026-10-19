@@ -128,6 +128,31 @@ pub struct PieTarget {
     pub crate_name: String,
     /// The game's folder; the game runs from here.
     pub dir: PathBuf,
+    /// What else the game needs to run: arguments, environment, the ways it plays.
+    pub launch: PieLaunch,
+}
+
+/// What a game needs beyond Play's flags, from its `game.ron` and the person's own values
+/// (a data pack outside the repository, say). The host fills it in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PieLaunch {
+    /// Arguments after Play's flags and the run's own.
+    pub args: Vec<String>,
+    /// Environment variables the game starts with.
+    pub env: Vec<(String, String)>,
+    /// The ways to play the game takes; empty takes every way.
+    pub modes: Vec<PieMode>,
+    /// Why a way to play is left out.
+    pub modes_note: String,
+    /// Why Play cannot start the game as it is set up, such as a data pack that is not set.
+    pub problem: Option<String>,
+}
+
+impl PieLaunch {
+    /// True when the game takes `mode`.
+    pub fn takes(&self, mode: PieMode) -> bool {
+        self.modes.is_empty() || self.modes.contains(&mode)
+    }
 }
 
 impl PieTarget {
@@ -150,6 +175,7 @@ impl PieTarget {
             name,
             crate_name: slug.replace('-', "_"),
             dir: project.join("engine/games").join(slug),
+            launch: PieLaunch::default(),
         }
     }
 
@@ -789,6 +815,16 @@ impl Drop for PieSession {
     }
 }
 
+/// Why `target` cannot be played as `mode`: the game's own words when it gives them.
+fn not_taken(target: &PieTarget, mode: PieMode) -> String {
+    let note = target.launch.modes_note.trim();
+    if note.is_empty() {
+        format!("{} does not play as {}.", target.name, mode.label())
+    } else {
+        format!("{} does not play as {}: {note}", target.name, mode.label())
+    }
+}
+
 fn cannot(game: &str, what: &str) -> String {
     format!(
         "{game} does not take {what} from the studio in this mode. Simulate runs it with pause and step."
@@ -893,8 +929,13 @@ impl Pie {
                 session.target.name
             ));
         }
-        if self.target.is_none() {
+        let Some(target) = &self.target else {
             return Some("This project has no game to play. Add one with New game.".into());
+        };
+        if let Some(problem) = &target.launch.problem {
+            return Some(format!(
+                "{problem} Set it in Play's launch options, then press Play."
+            ));
         }
         if self.launcher.is_none() {
             return Some("This editor has no way to build and run games.".into());
@@ -926,6 +967,12 @@ impl Pie {
         (!honours).then(|| cannot(&session.target.name, control))
     }
 
+    /// Why the game cannot be played as `mode`, or `None` when it can.
+    pub fn mode_blocked(&self, mode: PieMode) -> Option<String> {
+        let target = self.target.as_ref()?;
+        (!target.launch.takes(mode)).then(|| not_taken(target, mode))
+    }
+
     /// Starts a session: builds the game and runs it with the Play flags.
     pub fn start(&mut self, desc: PieDesc) -> Result<PieStatus, String> {
         self.start_at(desc, Instant::now())
@@ -935,18 +982,35 @@ impl Pie {
         if let Some(why) = self.start_blocked() {
             return Err(why);
         }
-        let mode = desc.mode.unwrap_or(self.defaults.mode);
-        let run_mode = mode.run_mode()?;
         let (Some(target), Some(launcher)) = (self.target.clone(), self.launcher.as_mut()) else {
             return Err("Play is not set up.".into());
         };
+        let mut notes = Vec::new();
+        // A way to play the game does not take: refused when asked for by name, and the
+        // game's first way instead when it is only the person's default.
+        let mode = match desc.mode {
+            Some(mode) if !target.launch.takes(mode) => {
+                return Err(not_taken(&target, mode));
+            }
+            Some(mode) => mode,
+            None if target.launch.takes(self.defaults.mode) => self.defaults.mode,
+            None => {
+                let instead = target.launch.modes[0];
+                notes.push(format!(
+                    "{} Play runs it as {} instead.",
+                    not_taken(&target, self.defaults.mode),
+                    instead.label()
+                ));
+                instead
+            }
+        };
+        let run_mode = mode.run_mode()?;
         // The open level and its camera go to the game only when the level is the game's;
         // otherwise the game starts at its own default.
         let open = self.context.level.clone();
         let open_is_games = open
             .as_deref()
             .is_some_and(|level| target.owns_level(level));
-        let mut notes = Vec::new();
         let level = match (desc.level.clone(), open) {
             (Some(level), _) => Some(level),
             (None, Some(open)) if open_is_games => Some(open),
@@ -985,6 +1049,7 @@ impl Pie {
         };
         let mut line = args.to_args();
         line.extend(desc.args.iter().cloned());
+        line.extend(target.launch.args.iter().cloned());
         let run = launcher.launch(&target, line)?;
         let id = self.next_id;
         self.next_id += 1;

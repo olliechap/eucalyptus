@@ -53,6 +53,9 @@ pub fn check(root: &Path, catalogue: &Catalogue, specs: &[ModuleSpec]) -> Vec<Pr
             ),
             Some(Err(err)) => problems.add(Some(game), format!("game.ron does not read: {err}")),
             Some(Ok(manifest)) => {
+                for problem in manifest.play.problems() {
+                    problems.add(Some(game.clone()), format!("game.ron: {problem}"));
+                }
                 let readme = root.join(GAMES_DIR).join(&game).join("README.md");
                 let text = fs::read_to_string(&readme).unwrap_or_default();
                 let outgrown = outgrown_readme_lines(&text, &game_progress(root, &manifest));

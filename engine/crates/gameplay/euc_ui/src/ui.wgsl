@@ -90,9 +90,11 @@ fn inside(r: vec4<f32>, p: vec2<f32>) -> bool {
     return p.x >= r.x && p.y >= r.y && p.x < r.x + r.z && p.y < r.y + r.w;
 }
 
-// One atlas tap of a glyph shadow: 0 outside the glyph's texel box `uv`.
+// One atlas tap of a glyph shadow: 0 outside the glyph's texel box `uv`. The bias is
+// `draw::SHADOW_TAP_BIAS`: it keeps taps that sum to a whole number off the texel edge, where
+// this GPU's last bit and the CPU's would pick different texels.
 fn shadow_tap(uv: vec4<f32>, t: vec2<f32>) -> f32 {
-    let f = floor(t);
+    let f = floor(t + vec2<f32>(1.0 / 128.0));
     if f.x < uv.x || f.y < uv.y || f.x >= uv.x + uv.z || f.y >= uv.y + uv.w {
         return 0.0;
     }

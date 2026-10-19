@@ -200,6 +200,37 @@ the game; another level stays in the editor and the game starts at its own. Sky 
 scene, so it plays Skeleton Row whatever is open. Its window does not take pause or step from the
 studio yet; press `Esc` in the game to pause it there.
 
+Play also sits beside the project name at the top of the sidebar, so a game plays from any
+page; a 2D game such as Pokered never needs World open. Stop is in the same place while it runs.
+
+**Launch options** in Play's menu hold what the game needs on this machine. A game lists them in
+the `play` block of its `game.ron`: values such as a data pack folder kept outside the
+repository, which Play passes to the game as an argument or an environment variable, and the
+ways to play it takes. Type each value (a relative path is from the project folder); the window
+checks it at once, says how the game gets it, and shows the command Play will run. **More
+arguments** are added after the game's own, for you only, such as `--size 640x576`. The values
+stay on this machine, in `.eucalyptus/studio-project.json`. While a value the game needs is
+missing or wrong, Play says why and opens the options instead of playing. A way to play the game
+does not take is greyed out with the game's reason: Pokered plays in its window only, so with
+Simulate as your default it opens its window and says so.
+
+```ron
+play: (
+    args: ["--root", "{game}"],          // for everyone; {project} and {game} are folders
+    env: {"GAME_LOG": "{project}/logs"},
+    modes: ["standalone"],               // leave out to take Standalone and Simulate
+    modes_note: "the game lives in its window.",
+    inputs: [
+        (id: "data", label: "Data pack", kind: folder, arg: Some("--data"),
+         env: Some("POKERED_DATA"), optional: true, expect: Some("pack.ron"),
+         help: "The folder pokered-import made."),
+    ],
+),
+```
+
+`kind` is `text`, `folder` or `file`. An `optional` input may stay empty when the game finds the
+value itself (Pokered remembers its pack from an earlier `--data`).
+
 The default way to play, where Play starts and how it builds (like the studio, debug or
 optimised) are in Settings, under Play in editor. The server modes, network conditions and
 replays are greyed out until phases 3 and 6.
@@ -296,7 +327,8 @@ ignores, apart from the roles files in `agents/`.
 |---|---|
 | `.eucalyptus/tasks/<id>.json` | One file per task, written by the studio and by agents |
 | `.eucalyptus/audit.jsonl` | Every tool call, from agents and from the studio's tool playground. Older calls roll into `audit.1.jsonl` to `audit.7.jsonl` |
-| `.eucalyptus/studio-project.json` | The game you picked for this project |
+| `.eucalyptus/studio-project.json` | The game you picked for this project, and each game's launch options on this machine |
+| `.eucalyptus/changelists/` | Your changelists, one file each (studios before the rename kept them in `.meridian/changelists/`, which moves here on its own) |
 | `.eucalyptus/journal/` | Every edit of each studio session, newest 20 sessions kept. The studio does not read it back yet |
 | `.eucalyptus/launch/` | The scripts Run and Launch give the terminal. Safe to delete. |
 | `.eucalyptus/studio/` | While the studio lets agents drive it: who is at it, its editor tools, and agents' calls and results. Gone when it stops, apart from the empty folders |
@@ -316,7 +348,9 @@ queue, landing an approved task, stopping or pausing agents and their cost, pack
 certification, roll back and drain region, the Story and Live pages, switching projects, the
 high-contrast theme, and every setting the engine does not read yet. Run and Launch are greyed out
 only until a harness is installed and set up. [gui/README.md](game-engine/gui/README.md) says when
-each arrives.
+each arrives. [studio-proposal.md](studio-proposal.md) proposes where the studio goes next for
+making whole games: a game hub, data tables, 2D maps, scripts with flags and Play in the
+viewport.
 
 ## If something is wrong
 
@@ -339,6 +373,10 @@ each arrives.
   press Play again.
 - **Play is greyed out.** Hover it. The project has no game under `engine/games/`, or a game is
   already running: Stop it first.
+- **Play opens Launch options instead of playing.** The game needs a value on this machine, such
+  as Pokered's data pack folder, and it is missing or wrong. The window says which and why.
+- **The game says it cannot find its data.** Set the folder in Play's Launch options, or check
+  the path the window shows under Play runs.
 - **Run says the terminal did not open.** On macOS Run uses Terminal, and on Windows a new
   console window. On Linux it uses `$TERMINAL` if set, then the desktop's terminal. Set
   `TERMINAL` to your terminal's program, such as `TERMINAL=kitty`, before you open the studio.
