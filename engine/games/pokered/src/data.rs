@@ -10,8 +10,8 @@ use euc_tilemap::{TileLayer, TileSet};
 use serde::de::DeserializeOwned;
 
 use crate::pack::{
-    paths, FontMap, Items, LedgeRule, MapData, MapIndex, Move, PackInfo, Palettes, Species,
-    TextTable, TilesetRules, TypeChart, PACK_FORMAT,
+    paths, DexEntry, FontMap, Items, LedgeRule, MapData, MapIndex, Move, PackInfo, Palettes,
+    Species, TextTable, TilesetRules, TrainerClass, Trainers, TypeChart, PACK_FORMAT,
 };
 
 /// Reads RON from the pack.
@@ -59,6 +59,8 @@ pub struct GameData {
     pub palettes: Palettes,
     pub ledges: Vec<LedgeRule>,
     pub font: FontMap,
+    pub trainers: Trainers,
+    pub dex: Vec<DexEntry>,
     species_by_id: HashMap<String, usize>,
     moves_by_id: HashMap<String, usize>,
     matchups: HashMap<(String, String), u32>,
@@ -79,9 +81,32 @@ impl GameData {
                 info.format
             ));
         }
-        let species: Vec<Species> = ron(&content, paths::SPECIES)?;
-        let moves: Vec<Move> = ron(&content, paths::MOVES)?;
-        let types: TypeChart = ron(&content, paths::TYPES)?;
+        let mut data = Self::from_parts(
+            ron(&content, paths::SPECIES)?,
+            ron(&content, paths::MOVES)?,
+            ron(&content, paths::TYPES)?,
+            ron(&content, paths::TEXT)?,
+        );
+        data.info = info;
+        data.index = ron(&content, paths::MAP_INDEX)?;
+        data.items = ron(&content, paths::ITEMS)?;
+        data.palettes = ron(&content, paths::PALETTES)?;
+        data.ledges = ron(&content, paths::LEDGES)?;
+        data.font = ron(&content, paths::FONT_MAP)?;
+        data.trainers = ron(&content, paths::TRAINERS)?;
+        data.dex = ron(&content, paths::DEX)?;
+        data.content = content;
+        Ok(data)
+    }
+
+    /// Game data with no pack behind it: the given species, moves, types and texts, and
+    /// nothing else. Tests build small fixtures with it.
+    pub fn from_parts(
+        species: Vec<Species>,
+        moves: Vec<Move>,
+        types: TypeChart,
+        texts: TextTable,
+    ) -> Self {
         let species_by_id = species
             .iter()
             .enumerate()
@@ -97,14 +122,33 @@ impl GameData {
             .iter()
             .map(|(a, d, m)| ((a.clone(), d.clone()), *m))
             .collect();
-        Ok(Self {
-            info,
-            index: ron(&content, paths::MAP_INDEX)?,
-            texts: ron(&content, paths::TEXT)?,
-            items: ron(&content, paths::ITEMS)?,
-            palettes: ron(&content, paths::PALETTES)?,
-            ledges: ron(&content, paths::LEDGES)?,
-            font: ron(&content, paths::FONT_MAP)?,
+        Self {
+            info: PackInfo {
+                format: PACK_FORMAT,
+                source: String::new(),
+                revision: None,
+                maps: 0,
+                species: species.len(),
+                moves: moves.len(),
+            },
+            index: MapIndex {
+                order: Vec::new(),
+                names: BTreeMap::new(),
+                first_route: 0,
+                first_indoor: 0,
+            },
+            texts,
+            items: Items {
+                names: BTreeMap::new(),
+            },
+            palettes: Palettes {
+                palettes: BTreeMap::new(),
+                order: Vec::new(),
+            },
+            ledges: Vec::new(),
+            font: FontMap { glyphs: Vec::new() },
+            trainers: Trainers::default(),
+            dex: Vec::new(),
             species,
             moves,
             types,
@@ -113,8 +157,31 @@ impl GameData {
             matchups,
             tilesets: RefCell::new(HashMap::new()),
             maps: RefCell::new(HashMap::new()),
-            content,
-        })
+            content: Content::empty(),
+        }
+    }
+
+    /// A trainer class by constant (`YOUNGSTER`, or `OPP_YOUNGSTER`).
+    pub fn trainer_class(&self, id: &str) -> Option<&TrainerClass> {
+        let id = id.strip_prefix("OPP_").unwrap_or(id);
+        self.trainers.classes.iter().find(|c| c.id == id)
+    }
+
+    /// The Pokédex entry of a species.
+    pub fn dex_entry(&self, species: &str) -> Option<&DexEntry> {
+        self.dex.iter().find(|e| e.species == species)
+    }
+
+    /// A move's shown name, or its constant when the pack has no such move.
+    pub fn move_name(&self, id: &str) -> String {
+        self.move_data(id)
+            .map_or_else(|| id.to_string(), |m| m.name.clone())
+    }
+
+    /// A species' shown name.
+    pub fn species_name(&self, id: &str) -> String {
+        self.species(id)
+            .map_or_else(|| id.to_string(), |s| s.name.clone())
     }
 
     /// A text by label, or a stand-in naming it when the pack has none, so a missing text

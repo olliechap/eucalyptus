@@ -133,8 +133,193 @@ fn the_bot_plays_from_bed_to_a_wild_battle_on_route_1() {
     assert_eq!(at("pallet").as_deref(), Some("PalletTown"));
     assert_eq!(at("lab").as_deref(), Some("OaksLab"));
     assert_eq!(at("route1").as_deref(), Some("Route1"));
-    // The battle ended and the player is back on the route (or home, after losing).
+    assert_eq!(at("trainer-battle").as_deref(), Some("Route3"));
+    // The trainer battle ended and the player is back on the route (or home, after losing).
     assert!(!s.in_battle());
+    assert!(s.defeated.contains("Route3:2"), "{:?}", s.defeated);
+    assert!(!s.dex.caught.is_empty());
+}
+
+/// Plays until the player can walk again, pressing A through everything.
+fn play_until_walking(s: &mut Session, max: u32) {
+    let mut pad = Pad::idle();
+    for t in 0..max {
+        if t > 10 && s.walking() {
+            return;
+        }
+        let held = if t % 2 == 0 {
+            Held::a()
+        } else {
+            Held::default()
+        };
+        pad = Pad::next(&pad, held);
+        s.tick(&pad).unwrap();
+    }
+    panic!(
+        "never got back to walking ({}, text {:?}, asking {})",
+        s.scene_name(),
+        s.text_rows(),
+        s.asking()
+    );
+}
+
+#[test]
+fn talking_to_a_trainer_starts_a_battle_once() {
+    let Some(data) = pack() else { return };
+    let mut s = Session::new(data, None, 11);
+    s.new_game().unwrap();
+    let sp = s.data.species("CHARMANDER").unwrap().clone();
+    let mut rng = euc_math::Rng::stream(1, euc_math::StreamId(9));
+    let mut lead = pokered::mon::Mon::new(&s.data, &sp, 25, &mut rng);
+    // The bot presses A on the first move: make it a strong one.
+    lead.moves.retain(|m| m.id == "EMBER");
+    s.add_to_party(lead);
+    s.money = 1000;
+    let w = s.world.as_mut().unwrap();
+    w.enter(&s.data, "Route3", (14, 5), Dir4::Up).unwrap();
+    let mut pad = Pad::idle();
+    for t in 0..600 {
+        if s.in_battle() {
+            break;
+        }
+        let held = if t % 2 == 0 {
+            Held::a()
+        } else {
+            Held::default()
+        };
+        pad = Pad::next(&pad, held);
+        s.tick(&pad).unwrap();
+    }
+    assert!(s.in_battle(), "talking to the youngster starts a battle");
+    play_until_walking(&mut s, 60 * 60 * 10);
+    assert!(
+        s.is_defeated("Route3", 2),
+        "money {} party {:?} map {:?} defeated {:?}",
+        s.money,
+        s.party
+            .iter()
+            .map(|m| (m.species.clone(), m.level, m.hp))
+            .collect::<Vec<_>>(),
+        s.world.as_ref().map(|w| w.map_name().to_string()),
+        s.defeated
+    );
+    assert!(s.flags.contains("EVENT_BEAT_ROUTE_3_TRAINER_1"));
+    // 1500 times the last creature's level (11), over 100.
+    assert_eq!(s.money, 1000 + 165);
+    assert!(s.dex.seen.contains("EKANS"));
+    // Talking again: what they say after, and no battle.
+    let w = s.world.as_mut().unwrap();
+    w.enter(&s.data, "Route3", (14, 5), Dir4::Up).unwrap();
+    let battles = s.battles;
+    play_until_walking(&mut s, 600);
+    let mut pad = Pad::idle();
+    for t in 0..300 {
+        let held = if t % 2 == 0 {
+            Held::a()
+        } else {
+            Held::default()
+        };
+        pad = Pad::next(&pad, held);
+        s.tick(&pad).unwrap();
+    }
+    assert_eq!(s.battles, battles);
+}
+
+#[test]
+fn every_move_effect_in_the_pack_is_handled() {
+    let Some(data) = pack() else { return };
+    for m in &data.moves {
+        assert_ne!(
+            pokered::moves::Effect::from_id(&m.effect),
+            pokered::moves::Effect::Unknown,
+            "{} has effect {}",
+            m.id,
+            m.effect
+        );
+    }
+}
+
+#[test]
+fn random_fights_with_every_move_run_without_panics() {
+    use pokered::fight::{Choice, Fight, ENEMY, PLAYER};
+    let Some(data) = pack() else { return };
+    let mut rng = euc_math::Rng::stream(5, euc_math::StreamId(5));
+    let pick = |rng: &mut euc_math::Rng, n: usize| rng.range_u32(0..n as u32) as usize;
+    for round in 0..400 {
+        let mut mons = Vec::new();
+        for _ in 0..2 {
+            let sp = data.species[pick(&mut rng, data.species.len())].clone();
+            let level = 1 + rng.range_u32(0..100);
+            let mut m = pokered::mon::Mon::new(&data, &sp, level, &mut rng);
+            m.moves = (0..4)
+                .map(|_| {
+                    let mv = &data.moves[pick(&mut rng, data.moves.len())];
+                    pokered::mon::KnownMove {
+                        id: mv.id.clone(),
+                        pp: mv.pp,
+                    }
+                })
+                .collect();
+            mons.push(m);
+        }
+        let (mut a, mut b) = (mons[0].clone(), mons[1].clone());
+        let mut f = Fight::new(
+            euc_math::Rng::stream(round, euc_math::StreamId(6)),
+            round % 2 == 0,
+        );
+        f.send_out(PLAYER, &a);
+        f.send_out(ENEMY, &b);
+        for _ in 0..60 {
+            for side in [PLAYER, ENEMY] {
+                let choice = if f.vol[side].locked_in() || f.vol[side].bide.is_some() {
+                    Choice::Continue
+                } else if f.must_struggle(side) {
+                    Choice::Struggle
+                } else {
+                    let n = f.vol[side].moves.len();
+                    Choice::Slot(pick(&mut rng, n))
+                };
+                f.vol[side].selected = None;
+                f.use_move(&data, &mut [&mut a, &mut b], side, choice);
+                f.residual(&data, &mut [&mut a, &mut b], side);
+            }
+            f.end_turn();
+            f.out.clear();
+            if a.fainted() || b.fainted() || f.escaped {
+                break;
+            }
+        }
+        assert!(a.hp <= a.max_hp(&data) && b.hp <= b.max_hp(&data));
+    }
+}
+
+#[test]
+fn every_trainer_party_in_the_pack_builds() {
+    let Some(data) = pack() else { return };
+    let mut n = 0;
+    for class in &data.trainers.classes {
+        for i in 1..=class.parties.len() {
+            let party = pokered::trainer::party(&data, class, i)
+                .unwrap_or_else(|| panic!("{} party {i}", class.id));
+            assert!(!party.is_empty() && party.len() <= 6, "{} {i}", class.id);
+            n += 1;
+        }
+    }
+    assert!(n > 300, "{n} parties");
+    // Every map trainer names a class and party that exist.
+    for name in data.map_names().values() {
+        let map = data.map(name).unwrap();
+        for o in &map.data.objects {
+            if let (Some(c), Some(p)) = (o.extra.first(), o.extra.get(1)) {
+                if c.starts_with("OPP_") {
+                    let class = data.trainer_class(c).unwrap_or_else(|| panic!("{c}"));
+                    let p: usize = p.parse().unwrap();
+                    assert!(p >= 1 && p <= class.parties.len(), "{name} {c} {p}");
+                }
+            }
+        }
+    }
+    assert!(data.dex_entry("MEW").is_some());
 }
 
 #[test]
@@ -151,6 +336,11 @@ fn the_sound_follows_the_slice() {
     for _ in 0..60 * 60 * 20 {
         if b.done() {
             break;
+        }
+        if let Some(bot::Goal::Setup(f)) = b.goal().cloned() {
+            f(&mut s).unwrap();
+            b.next_goal();
+            continue;
         }
         pad = Pad::next(&pad, b.held(&s).unwrap());
         s.tick(&pad).unwrap();

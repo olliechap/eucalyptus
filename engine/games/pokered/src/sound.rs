@@ -101,9 +101,8 @@ pub fn scene_music(session: &Session, index: &MusicIndex) -> Option<String> {
     if session.at_title() {
         return Some(music::TITLE.to_string());
     }
-    if session.in_battle() {
-        // Every battle is wild until trainer battles are built.
-        return Some(battle_music(BattleKind::Wild).to_string());
+    if let Some(kind) = session.battle_kind() {
+        return Some(battle_music(kind).to_string());
     }
     let world = session.world.as_ref()?;
     index.maps.get(world.map_name()).cloned()

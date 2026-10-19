@@ -10,8 +10,21 @@ use crate::input::{Held, Pad};
 use crate::session::Session;
 
 /// One thing the bot sets out to do.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Goal {
+    /// Press a button once (A, B, Start or a direction) and let go.
+    Tap(Tap),
+    /// Open the start menu and pick the item with this label.
+    Menu(&'static str),
+    /// Press A until a battle starts (talking to a trainer).
+    TalkUntilBattle,
+    /// Press A every other tick for this many ticks.
+    Mash(u32),
+    /// Press A through text until the move-learning screen asks something.
+    UntilAsked,
+    /// Change the session directly, standing in for story the slice does not have yet (a
+    /// test and screenshot hook, not something a player can do).
+    Setup(fn(&mut Session) -> Result<(), String>),
     /// Walk to `cell` on `map`. Done there, or as soon as the map changes.
     WalkTo { map: &'static str, cell: Cell },
     /// Walk to the nearest walkable cell in row 0 of the current map.
@@ -28,14 +41,151 @@ pub enum Goal {
     FindBattle,
     /// Press A through the battle until it ends.
     Fight,
+    /// Press B until the overworld shows (out of any screen or menu).
+    BackToWorld,
     /// Wait this many ticks.
     Wait(u32),
     /// A named moment, for screenshots.
     Mark(&'static str),
 }
 
-/// The slice from the start of a new game to the end of the first wild battle.
+/// A button for [`Goal::Tap`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tap {
+    A,
+    B,
+    Start,
+    Dir(Dir4),
+}
+
+/// The slice, then the party and Pokédex screens and a trainer battle on Route 3.
 pub fn slice_plan() -> Vec<Goal> {
+    let mut plan = wild_plan();
+    plan.extend(screens_plan());
+    plan.extend(trainer_plan());
+    plan.extend(growth_plan());
+    plan
+}
+
+/// Learning a fifth move (forgetting one) and an evolution, started directly as a machine
+/// and a level-up would.
+pub fn growth_plan() -> Vec<Goal> {
+    use Goal::*;
+    vec![
+        Setup(|s| {
+            let data = &s.data;
+            if let Some(lead) = s.party.first_mut() {
+                for id in ["SCRATCH", "GROWL", "EMBER", "LEER"] {
+                    lead.learn(data, id);
+                }
+            }
+            s.teach(0, "SLASH");
+            Ok(())
+        }),
+        UntilAsked,
+        Wait(10),
+        Mark("learn-ask"),
+        Tap(self::Tap::A),
+        UntilAsked,
+        Wait(10),
+        Mark("learn-choose"),
+        Tap(self::Tap::A),
+        ClearText,
+        Setup(|s| {
+            let into = s
+                .party
+                .first()
+                .and_then(|m| s.data.species(&m.species))
+                .and_then(|sp| sp.evolutions.first())
+                .map(|(_, _, into)| into.clone())
+                .ok_or("the lead does not evolve")?;
+            s.evolve(0, &into);
+            Ok(())
+        }),
+        Mash(60),
+        Wait(100),
+        Mark("evolving"),
+        Wait(120),
+        Mash(30),
+        Mark("evolved"),
+        ClearText,
+        Mark("end"),
+    ]
+}
+
+/// The party menu with a summary, then the Pokédex with an entry.
+pub fn screens_plan() -> Vec<Goal> {
+    use Goal::*;
+    vec![
+        ClearText,
+        Menu("POKéMON"),
+        Wait(10),
+        Mark("party"),
+        Tap(self::Tap::A),
+        Tap(self::Tap::A),
+        Wait(10),
+        Mark("summary"),
+        Tap(self::Tap::A),
+        Wait(10),
+        Mark("summary-2"),
+        Tap(self::Tap::B),
+        Tap(self::Tap::B),
+        Tap(self::Tap::B),
+        Wait(10),
+        // The Pokédex comes with the parcel errand, which is not built; give it here.
+        Setup(|s| {
+            s.flags.insert("got_pokedex".into());
+            s.mark_caught("BULBASAUR");
+            Ok(())
+        }),
+        Menu("POKéDEX"),
+        Wait(10),
+        Mark("dex"),
+        Tap(self::Tap::A),
+        Wait(10),
+        Mark("dex-entry"),
+        BackToWorld,
+        Wait(10),
+    ]
+}
+
+/// A trainer battle: the first youngster on Route 3, with the party's lead trained up to
+/// level 20 as the routes before it are not played.
+pub fn trainer_plan() -> Vec<Goal> {
+    use Goal::*;
+    vec![
+        Setup(|s| {
+            let data = &s.data;
+            if let Some(lead) = s.party.first_mut() {
+                let need = data
+                    .species(&lead.species)
+                    .map_or(0, |sp| crate::mon::exp_for_level(&sp.growth, 20));
+                let _ = lead.gain_exp(data, need.saturating_sub(lead.exp));
+                lead.heal(data);
+                // The bot presses A on the first move: put the strongest first.
+                lead.moves.sort_by_key(|m| {
+                    std::cmp::Reverse(data.move_data(&m.id).map_or(0, |d| d.power))
+                });
+            }
+            let w = s.world.as_mut().ok_or("no world")?;
+            w.enter(&s.data, "Route3", (14, 5), Dir4::Up)
+        }),
+        Wait(10),
+        TalkUntilBattle,
+        Wait(60),
+        Mark("trainer-battle"),
+        Mash(150),
+        Mark("trainer-sent-out"),
+        Fight,
+        Wait(10),
+        Mark("after-trainer"),
+        ClearText,
+        Mark("trainer-done"),
+    ]
+}
+
+/// The slice from the start of a new game to the end of the first wild battle.
+pub fn wild_plan() -> Vec<Goal> {
     use Goal::*;
     vec![
         Mark("start"),
@@ -121,7 +271,8 @@ impl Bot {
         self.goals.front()
     }
 
-    fn next_goal(&mut self) {
+    /// Moves on to the next goal (a driver that runs `Setup` goals itself calls it).
+    pub fn next_goal(&mut self) {
         self.goals.pop_front();
         self.on_goal = 0;
         self.wait = 0;
@@ -159,6 +310,81 @@ impl Bot {
         }
         let changed = self.start_map.as_deref() != Some(map.as_str());
         match goal {
+            Goal::Setup(_) => {
+                // Run by `run`, which has the session to change.
+                Ok(Held::default())
+            }
+            Goal::Tap(button) => {
+                if self.on_goal >= 4 {
+                    self.next_goal();
+                    return Ok(Held::default());
+                }
+                if self.on_goal > 1 {
+                    return Ok(Held::default());
+                }
+                Ok(match button {
+                    Tap::A => Held::a(),
+                    Tap::B => Held::b(),
+                    Tap::Start => Held::start(),
+                    Tap::Dir(d) => Held::toward(d),
+                })
+            }
+            Goal::Menu(label) => {
+                let pulse = self.tick.is_multiple_of(4);
+                match s.start_menu() {
+                    Some((index, items)) => {
+                        let Some(want) = items.iter().position(|i| *i == label) else {
+                            return Err(format!("no {label} in the start menu"));
+                        };
+                        if !pulse {
+                            Ok(Held::default())
+                        } else if index == want {
+                            Ok(Held::a())
+                        } else {
+                            Ok(Held::toward(Dir4::Down))
+                        }
+                    }
+                    None if s.walking() => Ok(if pulse {
+                        Held::start()
+                    } else {
+                        Held::default()
+                    }),
+                    None if self.on_goal > 8 && s.scene_name() != "world" => {
+                        self.next_goal();
+                        Ok(Held::default())
+                    }
+                    None => Ok(alternate(Held::a())),
+                }
+            }
+            Goal::UntilAsked => {
+                if s.learner_waiting() {
+                    self.next_goal();
+                    return Ok(Held::default());
+                }
+                Ok(alternate(Held::a()))
+            }
+            Goal::Mash(n) => {
+                let held = alternate(Held::a());
+                self.wait += 1;
+                if self.wait >= n {
+                    self.next_goal();
+                }
+                Ok(held)
+            }
+            Goal::BackToWorld => {
+                if s.walking() && s.scene_name() == "world" {
+                    self.next_goal();
+                    return Ok(Held::default());
+                }
+                Ok(alternate(Held::b()))
+            }
+            Goal::TalkUntilBattle => {
+                if s.in_battle() {
+                    self.next_goal();
+                    return Ok(Held::default());
+                }
+                Ok(alternate(Held::a()))
+            }
             Goal::Mark(name) => {
                 self.marks.push(name);
                 self.next_goal();
@@ -282,10 +508,13 @@ pub fn walk_grid(s: &Session) -> String {
     };
     let (cw, ch) = w.map.cells();
     let mut out = format!(
-        "{} at {:?} facing {:?}\n",
+        "{} at {:?} facing {:?}, scene {}, text {:?}, asking {}\n",
         w.map_name(),
         w.player.cell,
-        w.player.facing
+        w.player.facing,
+        s.scene_name(),
+        s.text_rows(),
+        s.asking()
     );
     for y in 0..ch {
         for x in 0..cw {
@@ -368,6 +597,12 @@ pub fn run(
     for t in 0..max_ticks {
         if bot.done() {
             return Ok(t);
+        }
+        if let Some(Goal::Setup(f)) = bot.goal() {
+            let f = *f;
+            f(session)?;
+            bot.next_goal();
+            continue;
         }
         let held = bot.held(session)?;
         while seen < bot.marks.len() {

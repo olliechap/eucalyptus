@@ -10,7 +10,7 @@ use euc_narrative::dialogue::Dialogue;
 use serde::{Deserialize, Serialize};
 
 /// The pack format this build writes and reads.
-pub const PACK_FORMAT: u32 = 1;
+pub const PACK_FORMAT: u32 = 2;
 
 /// `pack.ron`: what made the pack.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -133,6 +133,65 @@ pub struct MapObject {
     /// Hidden when a new game starts; a story event shows it.
     #[serde(default)]
     pub hidden: bool,
+    /// For a trainer who fights when talked to (or seen): the map script's trainer header.
+    #[serde(default)]
+    pub trainer: Option<TrainerHeader>,
+}
+
+/// A map's trainer header: the event set once the trainer is beaten, how far they see, and
+/// what they say before, at the end of and after the battle (labels in `text.ron`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrainerHeader {
+    pub event: String,
+    pub sight: u32,
+    pub battle_text: Option<String>,
+    pub end_text: Option<String>,
+    pub after_text: Option<String>,
+}
+
+/// One trainer class: its name, picture, prize money and AI, and its parties in order (a map
+/// object's `OPP_<CLASS>, <n>` picks party `n`, counting from 1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrainerClass {
+    /// The constant without `OPP_`, such as `YOUNGSTER`.
+    pub id: String,
+    pub name: String,
+    /// `trainers/<pic>.png`.
+    pub pic: String,
+    /// Base prize money; the prize is this times the last creature's level, over 100.
+    pub money: u32,
+    /// The move-choice modifications the AI applies (1, 2 and 3).
+    pub move_choices: Vec<u32>,
+    /// How many times per creature the class's AI routine may act, and the routine's name
+    /// (such as `BrockAI`).
+    pub ai_uses: u32,
+    pub ai: String,
+    /// Each party: level and species of each creature.
+    pub parties: Vec<Vec<(u32, String)>>,
+}
+
+/// `trainers.ron`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Trainers {
+    pub classes: Vec<TrainerClass>,
+    /// Gym leaders' signature moves, picked by a script: the party slot (from 1) and the
+    /// move that replaces its third move.
+    pub lone_moves: Vec<(u32, String)>,
+    /// Classes whose fifth creature always gets a move in its third slot.
+    pub team_moves: Vec<(String, String)>,
+}
+
+/// `dex.ron` entries: what the Pokédex says about a species.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DexEntry {
+    pub species: String,
+    /// Its kind, such as `SEED` (shown as "SEED POKéMON").
+    pub kind: String,
+    /// Feet and inches.
+    pub height: (u32, u32),
+    /// Tenths of a pound.
+    pub weight: u32,
+    pub text: Dialogue,
 }
 
 /// Wild encounters in one place.
@@ -292,6 +351,13 @@ pub mod paths {
     /// A species' cry, by its constant.
     pub fn cry(species: &str) -> String {
         format!("cries/{}.ron", species.to_lowercase())
+    }
+
+    pub const TRAINERS: &str = "trainers.ron";
+    pub const DEX: &str = "dex.ron";
+
+    pub fn trainer_pic(pic: &str) -> String {
+        format!("trainers/{pic}.png")
     }
 
     pub fn map(name: &str) -> String {
