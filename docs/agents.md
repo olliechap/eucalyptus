@@ -145,7 +145,7 @@ shows them on the card and in the task's detail, and uses them to group, rank an
 | `approvers` | list | Roles from `agents/people.ron`, or people's names, who may approve it. Empty means any person |
 | `spec_refs` | list | Spec sections the work answers to, such as `docs/game-engine/modules/core/kernel.md#ticks` |
 | `depends_on` | list of task ids | Tasks that must be done first |
-| `game` | text | The game under `engine/games/`, such as `two-up` |
+| `game` | text | The game under `engine/games/`, such as `pokered` |
 | `labels` | list | Free labels |
 | `priority` | `low`, `normal`, `high`, `urgent` | How soon; `normal` when left out |
 | `origin` | text | Where the task came from: a person, a milestone, a telemetry alert, a finding |
@@ -157,11 +157,11 @@ A typical hand-in:
 {
   "id": 7,
   "state": "review",
-  "note": "The coin glints on each toss. Run the replay test to check.",
-  "write_set": ["engine/games/two-up/src/coin.rs", "engine/games/two-up/assets/glint.png"],
+  "note": "Sleep now counts down from 1-7 turns. Run the slice test to check.",
+  "write_set": ["engine/games/pokered/src/battle.rs", "engine/games/pokered/README.md"],
   "checks": [
-    { "name": "cargo test -p two_up", "outcome": "pass" },
-    { "name": "golden: coin glint", "outcome": "pending", "link": ".eucalyptus/captures/glint.png" }
+    { "name": "cargo test -p pokered", "outcome": "pass" },
+    { "name": "golden: battle screen", "outcome": "pending", "link": ".eucalyptus/captures/battle.png" }
   ]
 }
 ```

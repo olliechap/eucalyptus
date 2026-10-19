@@ -835,10 +835,16 @@ mod tests {
     #[test]
     fn a_slow_gate_times_out() {
         let root = temp("timeout");
-        let registry = gates(
+        // Something that takes 30 seconds on each system: Windows has no `sleep`.
+        let (program, args) = if cfg!(windows) {
+            ("ping", r#""-n", "31", "127.0.0.1""#)
+        } else {
+            ("sleep", r#""30""#)
+        };
+        let registry = gates(&format!(
             r#"[(id: "gate.slow", kind: Soak, scope: (always: true), triggers: [Nightly], owner: "qa",
-                timeout_s: 1, run: Exec(program: "sleep", args: ["30"]))]"#,
-        );
+                timeout_s: 1, run: Exec(program: "{program}", args: [{args}]))]"#
+        ));
         let runner = GateRunner::new(&root, registry, VerifySettings::default());
         let report = runner
             .run(

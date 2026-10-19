@@ -184,8 +184,7 @@ level as you left it. The arrow beside Play picks a way to play:
 - **Standalone** opens the game in its own window, as a player sees it. Close the window or press
   Stop to come back.
 - **Simulate** runs the game with no window and no player. Pause, step one tick and resume it
-  from the header. Sky Pool Drop's traversal bot plays its rounds, and the header shows the tick;
-  hover it for the round, the phase and the scores. A game with no window simulates in Standalone too
+  from the header, and the header shows the tick and what the game reports. A game with no window simulates in Standalone too
   and says so. A game New game makes opens its window in Standalone, with the engine's empty lit
   scene until it draws its own.
 - **Start from** picks the player start or the editor camera. A game that cannot start from the
@@ -196,9 +195,8 @@ the first Play takes a while; later ones build only what changed. The header say
 the seconds so far, then the game's state. The game's lines and the build's are in the Output
 log. When the build fails or the game stops early, a message says why, and Play failed stays on
 the header until the next Play: hover it for the reason. A level in the game's folder plays in
-the game; another level stays in the editor and the game starts at its own. Sky Pool Drop has one
-scene, so it plays Skeleton Row whatever is open. Its window does not take pause or step from the
-studio yet; press `Esc` in the game to pause it there.
+the game; another level stays in the editor and the game starts at its own. A game's window does not take
+pause or step from the studio yet.
 
 Play also sits beside the project name at the top of the sidebar, so a game plays from any
 page; a 2D game such as Pokered never needs World open. Stop is in the same place while it runs.

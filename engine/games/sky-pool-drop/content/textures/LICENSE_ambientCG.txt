@@ -1,5 +1,0 @@
-ambientCG materials used here are licensed under the Creative Commons CC0 1.0 Universal licence.
-Stated on https://ambientcg.com/license (fetched 2026-10-16): 'CC0 1.0 Universal License ... CC0 license gives you
-near limitless freedom to use the materials, models and other assets'. The zips contain no licence file.
-Licence text: https://creativecommons.org/publicdomain/zero/1.0/
-Materials: ambientCG Chipboard004 (Chipboard 004) https://ambientcg.com/a/Chipboard004, ambientCG Concrete024 (Concrete 024) https://ambientcg.com/a/Concrete024, ambientCG Concrete036 (Concrete 036) https://ambientcg.com/a/Concrete036, ambientCG Fabric030 (Fabric 030) https://ambientcg.com/a/Fabric030, ambientCG MetalWalkway006 (Metal Walkway 006) https://ambientcg.com/a/MetalWalkway006, ambientCG PaintedMetal001 (Painted Metal 001) https://ambientcg.com/a/PaintedMetal001, ambientCG Road012A (Road 012 A) https://ambientcg.com/a/Road012A, ambientCG Rust009 (Rust 009) https://ambientcg.com/a/Rust009, ambientCG Tiles020 (Tiles 020) https://ambientcg.com/a/Tiles020, ambientCG Travertine009 (Travertine 009) https://ambientcg.com/a/Travertine009

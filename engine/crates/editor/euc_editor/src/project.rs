@@ -861,7 +861,7 @@ mod tests {
         let mut project = Project::open(&repo());
         // Every game folder is listed, so a new game does not break this test.
         assert!(
-            project.games.iter().any(|game| game == "two-up"),
+            project.games.iter().any(|game| game == "pokered"),
             "{:?}",
             project.games
         );

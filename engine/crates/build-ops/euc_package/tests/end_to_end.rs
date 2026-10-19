@@ -134,13 +134,16 @@ fn rewrite_zip(from: &Path, to: &Path, mut edit: impl FnMut(&str, Vec<u8>) -> Op
     for index in 0..source.len() {
         let mut entry = source.by_index(index).unwrap();
         let name = entry.name().unwrap().into_owned();
-        let mode = entry.unix_mode().unwrap_or(0o644);
+        // Permission bits only: the full mode carries the file-type bits too.
+        let mode = entry.unix_mode().unwrap_or(0o644) & 0o777;
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes).unwrap();
         if let Some(bytes) = edit(&name, bytes) {
             let options = zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Stored)
-                .unix_permissions(mode);
+                .unix_permissions(mode)
+                // Mark it Unix, as the packager does, or Windows writes no mode.
+                .system(zip::System::Unix);
             out.start_file(name, options).unwrap();
             out.write_all(&bytes).unwrap();
         }

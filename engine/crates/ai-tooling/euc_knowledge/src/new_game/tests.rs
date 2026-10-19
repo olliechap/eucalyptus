@@ -331,14 +331,14 @@ fn temp_project(name: &str) -> PathBuf {
         &real.join("docs/game-engine"),
         &root.join("docs/game-engine"),
     );
-    fs::create_dir_all(root.join("engine/games/two-up")).unwrap();
-    fs::write(root.join("engine/games/two-up/Cargo.toml"), "").unwrap();
+    fs::create_dir_all(root.join("engine/games/pokered")).unwrap();
+    fs::write(root.join("engine/games/pokered/Cargo.toml"), "").unwrap();
     let manifest = fs::read_to_string(real.join("engine/Cargo.toml")).unwrap();
     let manifest: String = manifest
         .lines()
         .filter(|line| {
             let member = line.trim();
-            !member.starts_with("\"games/") || member == "\"games/two-up\","
+            !member.starts_with("\"games/") || member == "\"games/pokered\","
         })
         .map(|line| format!("{line}\n"))
         .collect();
@@ -441,7 +441,7 @@ fn create_writes_the_game_and_refuses_it_twice() {
     );
     assert!(folder.join("README.md").is_file());
     let workspace = fs::read_to_string(root.join("engine/Cargo.toml")).unwrap();
-    assert!(workspace.contains("    \"games/two-up\",\n    \"games/sky-pool-drop\",\n]"));
+    assert!(workspace.contains("    \"games/pokered\",\n    \"games/sky-pool-drop\",\n]"));
     assert!(created.files.contains(&"engine/Cargo.toml".to_string()));
     assert!(crate::settings::games(&root).contains(&"sky-pool-drop".to_string()));
 

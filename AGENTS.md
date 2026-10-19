@@ -1,17 +1,12 @@
 # Eucalyptus
 
-The Eucalyptus Engine lives in `engine/`. Its crates use the `euc_` prefix. The first game lives in `engine/games/two-up/`. That game is not written yet: no rules, coins, art, kip, pot, or ring screens. Read the design in `docs/game-engine/roadmap/phase-1-two-up.md`. Do not invent past it.
+The Eucalyptus Engine lives in `engine/`. Its crates use the `euc_` prefix. Games live in `engine/games/<game>/` as plugin crates and never fork `euc_*` crates; a game records the engine changes it needs in its `docs/engine-improvements.md`. The phase 1 and 2 games (*Two-Up* and *Sky Pool Drop*) were removed in October 2026; the roadmap's phase plans in `docs/game-engine/roadmap/` still describe the module levels each phase brings.
 
-The shared engine install stays as released. Do not fork `euc_*` crates. Game code stays in `games/two-up/`. An engine change for this game would be a patch set in `.meridian/patches/`, named from `docs/game/10-technical.md`. Patches are not in use yet. Do not apply any.
-
-The phase 2 game, Sky Pool Drop, lives in `engine/games/sky-pool-drop/`. Its design is in that folder's `docs/`, decided by Claude because Ollie handed it the game's decisions; later decisions go in its `docs/decisions.md`. Its content is CC0 or similar, with sources and licences recorded beside the files. Engine changes it needs are recorded in its `docs/engine-improvements.md`.
+The game in the repo is `engine/games/pokered/`: a reimplementation of the pret/pokered disassembly. Its content belongs to its owners and is never committed: each player makes a data pack from their own pokered clone with `pokered-import` and keeps it outside the repo. Never add files from a pokered clone or a pack, and write the game's own messages in our own words or read them from the pack by label.
 
 ## Game docs
 
-Read `docs/game/` in filename order before adding a feature.
-Do not implement `docs/game/11-open.md`.
-Do not mark an Open section Decided. The bible is not written yet.
-Record a recommended engine change in `engine/games/two-up/docs/engine-improvements.md`. Do not invent a row.
+Read a game's `docs/` before adding a feature to it. Do not mark an Open section Decided; a person does that. `docs/game/` (the Aus Vegas bible) is open: do not implement `docs/game/11-open.md`. Record a recommended engine change in the game's `docs/engine-improvements.md`. Do not invent a row.
 
 ## Licences
 
@@ -37,9 +32,7 @@ From `engine/`, with Rust 1.99 (`engine/rust-toolchain.toml`):
 cargo test
 cargo run -p xtask -- check-deps
 cargo run -p xtask -- check-settings
-cargo test -p two_up
-cargo test -p sky_pool_drop
-cargo run -p euc_editor
-```
+cargo test -p pokered
++```
 
 `cargo run -p euc_editor` opens the studio ([guide](docs/studio.md)). The studio does not call a model. It uses the network only for Git Sync, Push and LFS locks, when a person presses them.

@@ -1,7 +1,7 @@
 name: playtest
 
-# Downloadable playtest builds of a game for Windows, macOS and Linux. A merge builds Sky Pool
-# Drop; "Run workflow" builds any game in engine/games/ by its folder name, which is also the
+# Downloadable playtest builds of a game for Windows, macOS and Linux, made on demand: "Run
+# workflow" builds any game in engine/games/ by its folder name, which is also the
 # name of the game's program and its cargo package with underscores. Each is a sideload archive
 # from euc-package, signed with a throwaway development key made on the runner, so it is a
 # playtest build and not a release: no store, no platform code signing, no notarisation.
@@ -14,22 +14,16 @@ name: playtest
 # Every game's package carries the engine's PSO payload beside content/, written with no GPU
 # by euc-materials (with the game's own materials from content/materials/ when it has that
 # folder); a game warms it on first launch with euc_package::prewarm::warm_pipelines.
-# A merge to main that changes Sky Pool Drop or this workflow packages Linux, which checks the
-# cook and the packaging and leaves a Linux build. Windows and macOS builds are made on demand
-# from the Actions tab ("Run workflow", then pick a game and a platform), because their runner
-# minutes bill at twice and ten times the Linux rate on a private repository.
+# Pokered's package carries no game content: its players make their own data pack and pass it
+# with --data (see engine/games/pokered/README.md). Windows and macOS runner minutes bill at
+# twice and ten times the Linux rate on a private repository.
 on:
-  push:
-    branches: [main]
-    paths:
-      - engine/games/sky-pool-drop/**
-      - .github/workflows/playtest.yml
   workflow_dispatch:
     inputs:
       game:
         description: Game folder under engine/games/
         type: string
-        default: sky-pool-drop
+        default: pokered
       platform:
         description: Platform to package (Windows bills 2x the minutes, macOS 10x)
         type: choice
@@ -54,7 +48,7 @@ jobs:
         working-directory: engine
         shell: bash
     env:
-      GAME: ${{ inputs.game || 'sky-pool-drop' }}
+      GAME: ${{ inputs.game || 'pokered' }}
     steps:
       - uses: actions/checkout@v4
       # The game's cargo package is its folder name with underscores.

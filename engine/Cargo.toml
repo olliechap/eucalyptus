@@ -53,8 +53,6 @@ members = [
     "crates/editor/euc_editor_world",
     "crates/editor/euc_editor_graph",
     "crates/editor/euc_editor_graph_domains",
-    "games/two-up",
-    "games/sky-pool-drop",
     "games/pokered",
 ]
 

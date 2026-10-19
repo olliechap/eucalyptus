@@ -2,7 +2,7 @@
 
 This is the Eucalyptus Engine. Its crates use the `euc_` prefix (they were `mer_`, from the old codename Meridian, until October 2026).
 
-The first game is `engine/games/two-up`. The plugin loads and does nothing else. The game is not written yet: no rules, coins, art, kip, pot, or ring screens. Read `docs/game-engine/roadmap/phase-1-two-up.md` for the design. Phase 2 engine modules are in `docs/game-engine/roadmap/phase-2-sky-pool.md`. The phase 2 game, Sky Pool Drop, is `engine/games/sky-pool-drop`: climb a crane, walk the jib in the wind and jump for a rooftop pool. Its README says how to build, run and play it. `engine/games/pokered` is a side game outside the phases: the pret/pokered disassembly reimplemented on the engine, reading a data pack each player makes from their own clone and keeps out of this repo (its README says how). `docs/game/` is open.
+The game in the repo is `engine/games/pokered`: the pret/pokered disassembly reimplemented on the engine, in 2D or a voxel 3D view, with chip music. It reads a data pack each player makes from their own clone and keeps out of this repo; its README says how. The phase 1 and 2 games were removed; the roadmap in `docs/game-engine/roadmap/` still sets the module levels each phase brings, and `progress.md` tracks where every module stands. `docs/game/` is open.
 
 ## Install
 
@@ -27,7 +27,7 @@ cargo run -p xtask -- check-deps
 cargo run -p euc_editor
 ```
 
-`cargo run -p xtask -- ci` runs the same checks as the engine workflow (format, clippy, tests, the layer and settings checks, and cargo-deny when it is installed). `cargo test -p two_up` checks that the empty game plugin loads. `cargo run --release -p sky_pool_drop` plays Sky Pool Drop, and `cargo test -p sky_pool_drop` has its traversal bot land every round. Build artifacts go to `engine/target/`.
+`cargo run -p xtask -- ci` runs the same checks as the engine workflow (format, clippy, tests, the layer and settings checks, and cargo-deny when it is installed). `cargo run --release -p pokered -- --data <pack>` plays Pokered, and `cargo test -p pokered --test slice` (with `POKERED_DATA` set) has its bot play the demo. Build artifacts go to `engine/target/`.
 
 `cargo run -p euc_editor` opens the studio: describe work on Home, press Run to open a terminal with Claude Code working on it, and review the result on Tasks and Changes. World previews meshes, Content browses assets, Agents shows every tool call, and Engine maps the modules. The studio does not call a model; the agent in the terminal does. It uses the network only for Git Sync, Push and LFS locks, when you press them. [`docs/studio.md`](docs/studio.md) is the guide.
 

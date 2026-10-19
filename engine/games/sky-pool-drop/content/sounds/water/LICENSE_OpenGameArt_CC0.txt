@@ -1,6 +1,0 @@
-These sounds come from OpenGameArt.org entries whose only listed licence is CC0 (Creative Commons Zero 1.0,
-https://creativecommons.org/publicdomain/zero/1.0/). The licence is stated in each page's 'License(s)' field (checked 2026-10-16).
-
-- 40-cc0-water-splash-slime-sfx by rubberduck
-  page: https://opengameart.org/content/40-cc0-water-splash-slime-sfx
-  files: https://opengameart.org/sites/default/files/water-splash-slime-sfx.zip
