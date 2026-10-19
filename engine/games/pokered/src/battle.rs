@@ -1361,7 +1361,8 @@ impl Battle {
             Mode::Party(PartyWhy::Forced) => ("party-forced", self.party_menu.index()),
             Mode::Party(_) => ("party", self.party_menu.index()),
             Mode::Bag => ("bag", self.bag_menu.index()),
-            Mode::Ask(_) if self.text.is_none() => ("ask", self.yes_no.index()),
+            Mode::Ask(Ask::Switch) if self.text.is_none() => ("ask-switch", self.yes_no.index()),
+            Mode::Ask(Ask::NextMon) if self.text.is_none() => ("ask-next", self.yes_no.index()),
             Mode::Learn => ("learn", 0),
             _ => ("text", 0),
         }
@@ -1374,6 +1375,11 @@ impl Battle {
             .iter()
             .map(|m| (m.id.clone(), m.pp))
             .collect()
+    }
+
+    /// The trainer class fought (`BROCK`), or `None` in the wild.
+    pub fn foe_class(&self) -> Option<&str> {
+        self.foe.as_ref().map(|f| f.class.id.as_str())
     }
 
     /// Whether a learner inside the battle waits for an answer.

@@ -726,6 +726,16 @@ impl Session {
             && self.question.is_none()
     }
 
+    /// The next few queued acts, for working out why a bot is stuck.
+    pub fn pending(&self) -> String {
+        format!("{:?}", self.acts.iter().take(3).collect::<Vec<_>>())
+    }
+
+    /// Whether a script (or anything queued) is running.
+    pub fn scripted(&self) -> bool {
+        !self.acts.is_empty()
+    }
+
     /// The rows of the open text box, for tests and bots.
     pub fn text_rows(&self) -> Option<&[String]> {
         self.text.as_ref().map(|t| t.rows())

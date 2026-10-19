@@ -273,7 +273,7 @@ impl euc_client::Game for Game {
 }
 
 /// Marks the bot's run also takes in the voxel view, as `<mark>-3d`.
-pub const VOXEL_SHOTS: [&str; 3] = ["pallet", "oak-stops", "route1"];
+pub const VOXEL_SHOTS: [&str; 4] = ["pallet", "oak-walks", "route1", "pewter"];
 
 /// Plays the slice with the bot on a headless client and saves a screenshot at each of its
 /// marks into `dir`, and a voxel-view one at each of [`VOXEL_SHOTS`]. Prints each shot, each
@@ -285,12 +285,13 @@ pub fn bot_shots(dir: &Path, data: Option<&Path>) -> Result<(), String> {
     let mut client = Client::headless(desc)?;
     client.apply_settings();
     let content = std::mem::replace(&mut client.content, euc_client::Content::empty());
+    // From the title, as a player starts.
     let mut session = Session::new(GameData::load(content)?, None, 7);
-    session.new_game()?;
     let mut textures = Textures::new(client.features.canvas()?.clone())?;
     let mut voxel = VoxelView::new();
-    let mut bot = crate::bot::Bot::new(crate::bot::slice_plan());
-    let ticks = crate::bot::run(&mut session, &mut bot, 60 * 60 * 20, |name, session| {
+    let mut bot = crate::bot::Bot::new(crate::bot::story_plan())
+        .watching(crate::bot::story_watchers());
+    let ticks = crate::bot::run(&mut session, &mut bot, crate::bot::STORY_TICKS, |name, session| {
         let path = dir.join(format!("{name}.png"));
         draw_2d(&mut client, session, &mut textures, Some(&path))?;
         println!("shot {}", path.display());
@@ -314,11 +315,14 @@ pub fn bot_shots(dir: &Path, data: Option<&Path>) -> Result<(), String> {
         .first()
         .map(|m| format!("{} lv{} {}hp", m.nick, m.level, m.hp));
     println!(
-        "done in {ticks} ticks ({:.0} s of play): party {:?}, {} battles, {} steps",
+        "done in {ticks} ticks ({:.0} s of play): party {:?}, {} battles ({} won, {} lost), {} steps, badges {:?}",
         ticks as f32 / TICK_HZ,
         lead,
         session.battles,
-        session.steps
+        bot.won,
+        bot.lost,
+        session.steps,
+        session.badges
     );
     Ok(())
 }
