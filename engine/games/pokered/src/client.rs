@@ -12,6 +12,7 @@ use crate::data::GameData;
 use crate::gfx::{Textures, SCREEN_H, SCREEN_W};
 use crate::input::{self, Held, Pad};
 use crate::session::{SaveData, Session};
+use crate::sound::Sound;
 use crate::TICK_HZ;
 
 pub const NAME: &str = "Pokered";
@@ -76,6 +77,8 @@ pub struct Game {
     pad: Pad,
     accumulator: f32,
     shot: Option<PathBuf>,
+    /// Music and sound, when there is an audio engine and the pack has sound.
+    sound: Option<Sound>,
 }
 
 impl Game {
@@ -88,12 +91,18 @@ impl Game {
             session.new_game()?;
         }
         let textures = Textures::new(client.features.canvas()?.clone())?;
+        // A screenshot run plays nothing.
+        let sound = match (&mut client.audio, &shot) {
+            (Some(audio), None) => Sound::new(&session, &mut audio.engine),
+            _ => None,
+        };
         Ok(Self {
             session,
             textures,
             pad: Pad::idle(),
             accumulator: 0.0,
             shot,
+            sound,
         })
     }
 
@@ -145,6 +154,9 @@ impl euc_client::Game for Game {
             ticks += 1;
             self.pad = Pad::next(&self.pad, held);
             self.session.tick(&self.pad)?;
+        }
+        if let (Some(sound), Some(audio)) = (&mut self.sound, &mut client.audio) {
+            sound.update(&mut self.session, &mut audio.engine);
         }
         if let Some(save) = self.session.saved.take() {
             match (storage(), serde_json::to_vec_pretty(&save)) {

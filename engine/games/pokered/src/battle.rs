@@ -15,6 +15,7 @@ use crate::gfx::{Ink, Palette, Textures};
 use crate::input::Pad;
 use crate::mon::{exp_reward, Gain, Mon};
 use crate::pack::paths;
+use crate::sound::{sfx, victory_music, BattleKind, SoundCue};
 use crate::text_box_params;
 
 /// How a battle ended.
@@ -56,6 +57,8 @@ enum Step {
     End(Outcome),
     /// Ask the player to pick another creature after theirs fainted.
     ForceSwitch,
+    /// A sound, in its place among the steps.
+    Sound(SoundCue),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +99,8 @@ pub struct Battle {
     run_attempts: u32,
     rng: Rng,
     outcome: Option<Outcome>,
+    /// Sounds since the session last took them.
+    pub sounds: Vec<SoundCue>,
 }
 
 /// What the battle can see of the player.
@@ -126,16 +131,24 @@ impl Battle {
             run_attempts: 0,
             rng: Rng::stream(seed, StreamId(0x4241_5454)),
             outcome: None,
+            sounds: Vec::new(),
         };
         let enemy_name = b.enemy.nick.clone();
+        b.sound(SoundCue::Cry(b.enemy.species.clone()));
         b.say(
             data.text("_WildMonAppearedText")
                 .fill(|k| (k == "wEnemyMonNick").then(|| enemy_name.clone())),
         );
         if let Some(m) = party.get(active) {
             b.say(Dialogue::line(format!("Go! {}!", m.nick)));
+            b.sound(SoundCue::Cry(m.species.clone()));
         }
         b
+    }
+
+    /// Queues a sound among the steps.
+    fn sound(&mut self, cue: SoundCue) {
+        self.queue.push_back(Step::Sound(cue));
     }
 
     /// How it ended, once it has.
@@ -155,6 +168,11 @@ impl Battle {
         if self.blink.1 > 0 {
             self.blink.1 -= 1;
             return;
+        }
+        let menu = !matches!(self.mode, Mode::Playing | Mode::Done);
+        let text = self.text.as_ref().is_some_and(|t| t.waiting());
+        if (menu && pad.a_pressed) || (text && (pad.a_pressed || pad.b_pressed)) {
+            self.sounds.push(SoundCue::Ui(sfx::PRESS_AB));
         }
         match self.mode {
             Mode::Playing => self.play(data, pad, side),
@@ -201,7 +219,11 @@ impl Battle {
             }
             Step::Hit { enemy } => self.blink = (enemy, 18),
             Step::Faint { enemy } => self.fainted_shown[usize::from(enemy)] = true,
+            Step::Sound(cue) => self.sounds.push(cue),
             Step::SendOut(i) => {
+                if let Some(m) = side.party.get(i) {
+                    self.sounds.push(SoundCue::Cry(m.species.clone()));
+                }
                 self.active = i;
                 self.stages[0] = [0; 6];
                 self.fainted_shown[0] = false;
@@ -343,6 +365,7 @@ impl Battle {
         match action {
             Action::Run => {
                 if self.try_run(data, side) {
+                    self.sound(SoundCue::Sfx(sfx::RUN));
                     self.say(data.text("_GotAwayText"));
                     self.queue.push_back(Step::End(Outcome::Ran));
                     return;
@@ -366,9 +389,11 @@ impl Battle {
                         .then(Break::Next, format!("{}!", data.item_name(&item))),
                 );
                 if is_ball(&item) {
+                    self.sound(SoundCue::Sfx(sfx::BALL_TOSS));
                     if self.throw_ball(data, &item) {
                         let caught = self.enemy.clone();
                         let name = caught.nick.clone();
+                        self.sound(SoundCue::Jingle(sfx::CAUGHT_MON));
                         self.say(
                             data.text("_ItemUseBallText05")
                                 .fill(|k| (k == "wEnemyMonNick").then(|| name.clone())),
@@ -377,6 +402,7 @@ impl Battle {
                             .push_back(Step::End(Outcome::Caught(Box::new(caught))));
                         return;
                     }
+                    self.sound(SoundCue::Sfx(sfx::BALL_POOF));
                     self.say(Dialogue::line("Oh no! It got out").then(Break::Next, "of the ball!"));
                 } else if let Some(amount) = heals(&item) {
                     let max = side.party[self.active].max_hp(data);
@@ -593,6 +619,11 @@ impl Battle {
                 &mut self.enemy
             };
             target.hp = target.hp.saturating_sub(dmg);
+            self.sound(SoundCue::Sfx(match eff {
+                e if e > 10 => sfx::SUPER_EFFECTIVE,
+                e if e < 10 => sfx::NOT_VERY_EFFECTIVE,
+                _ => sfx::DAMAGE,
+            }));
             self.queue.push_back(Step::Hit { enemy: !enemy_side });
             self.queue.push_back(Step::Hp { enemy: !enemy_side });
             if crit {
@@ -672,12 +703,14 @@ impl Battle {
     /// Faints, experience, and the end of the battle.
     fn after_turn(&mut self, data: &GameData, side: &mut PlayerSide<'_>) {
         if self.enemy.fainted() {
+            self.sound(SoundCue::Sfx(sfx::FAINT_FALL));
             self.queue.push_back(Step::Faint { enemy: true });
             let name = self.enemy.nick.clone();
             self.say(
                 data.text("_EnemyMonFaintedText")
                     .fill(|k| (k == "wEnemyMonNick").then(|| name.clone())),
             );
+            self.sound(SoundCue::Music(victory_music(BattleKind::Wild)));
             if let Some(foe) = data.species(&self.enemy.species).cloned() {
                 let exp = exp_reward(&foe, self.enemy.level, false);
                 let mon = &mut side.party[self.active];
@@ -687,6 +720,10 @@ impl Battle {
                 ));
                 for gain in mon.gain(data, exp, &foe) {
                     let nick = mon.nick.clone();
+                    if matches!(gain, Gain::Level(_)) {
+                        self.queue
+                            .push_back(Step::Sound(SoundCue::Jingle(sfx::LEVEL_UP)));
+                    }
                     let d = match gain {
                         Gain::Level(lv) => data.text("_GrewLevelText").fill(|k| match k {
                             "STRING" => Some(nick.clone()),
@@ -717,6 +754,7 @@ impl Battle {
             return;
         }
         if side.party[self.active].fainted() {
+            self.sound(SoundCue::Sfx(sfx::FAINT_THUD));
             self.queue.push_back(Step::Faint { enemy: false });
             let name = side.party[self.active].nick.clone();
             self.say(Dialogue::line(name).then(Break::Next, "fainted!"));

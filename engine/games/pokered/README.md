@@ -16,7 +16,9 @@ A vertical slice, built so the rest of the game can follow on the same code:
 - The start menu: POKéMON, ITEM, your card, SAVE and EXIT.
 - Every other map in the pack can be walked: connections, doors, stairs and mats, signs, people who wander, items on the ground, ledges, and the grass of every route. Scripted events beyond the ones above are not built; a scripted person says the first plain line of their script.
 
-Not built yet: sound and music, trainers, the rival, marts and the PC, the Pokédex, naming, the options screen, status conditions and most move side effects, evolution, and the story's scripts. `docs/engine-improvements.md` lists what the engine still needs for them.
+- Music and sound: each map's song (kept playing across maps that share it), wild battle and victory music, the healing, level-up and item jingles, menu, bump, door, stairs, ledge, ball, hit, faint and run sounds, and each species' cry, all played from the pack's chip songs through the engine's mixer at the player's volumes.
+
+Not built yet: trainers, the rival, marts and the PC, the Pokédex, naming, the options screen, status conditions and most move side effects, evolution, and the story's scripts. `docs/engine-improvements.md` lists what the engine still needs for them.
 
 ## Make the data pack
 
@@ -27,7 +29,7 @@ git clone https://github.com/pret/pokered.git ../../pokered          # anywhere 
 cargo run --release -p pokered --bin pokered-import -- ../../pokered ../../pokered-data --zip ../../pokered-data.zip
 ```
 
-`pokered-import SOURCE OUT [--zip FILE]` reads the clone's data tables and PNG graphics and writes the pack in the engine's formats: PNG images, `euc_tilemap` tilesets, and RON files of the types in `src/pack.rs` (maps, text, species, moves, types, items, palettes). It replaces `OUT` if it exists. It needs no assembler or ROM. A pack is about 700 files and 2 MB.
+`pokered-import SOURCE OUT [--zip FILE]` reads the clone's data tables and PNG graphics and writes the pack in the engine's formats: PNG images, `euc_tilemap` tilesets, and RON files of the types in `src/pack.rs` (maps, text, species, moves, types, items, palettes), and chip songs for the music, sound effects and cries (`music/`, `sfx/`, `cries/`, with `music.ron` naming each map's song). It replaces `OUT` if it exists. It needs no assembler or ROM. A pack is about 1,000 files and 5 MB. A pack made before sound was imported still plays, silently; make it again to hear it.
 
 ## Play
 
@@ -61,11 +63,12 @@ The unit tests need no pack. `tests/slice.rs` has the bot play from the bed to t
 
 | Path | What |
 |---|---|
-| `src/import/` | `pokered-import`: the disassembly's assembly data tables (`asm.rs`), text macros and character map (`text.rs`), and the pack writer (`mod.rs`) |
+| `src/import/` | `pokered-import`: the disassembly's assembly data tables (`asm.rs`), text macros and character map (`text.rs`), the sound scripts, cries and map songs (`audio.rs`), and the pack writer (`mod.rs`) |
 | `src/pack.rs` | The pack's types and paths |
 | `src/data.rs` | The pack, loaded: maps on demand, palettes by map |
 | `src/overworld.rs` | Maps, neighbours, warps, people, signs, ledges, grass, drawing |
 | `src/battle.rs`, `src/mon.rs` | Battles and creatures |
+| `src/sound.rs` | Music and sound: cues from play, the scene's song, songs rendered on a worker thread |
 | `src/session.rs` | Title, scenes, scripts, start menu, saves |
 | `src/gfx.rs`, `src/input.rs`, `src/client.rs` | Palettes and text on the canvas, the pad, the window |
 | `src/bot.rs` | The bot that plays the slice |

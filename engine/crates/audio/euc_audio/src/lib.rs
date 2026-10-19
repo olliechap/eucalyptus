@@ -7,14 +7,20 @@
 //! device callback (feature `device`), on the calling thread for headless use, or wherever the
 //! caller puts it ([`AudioEngine::with_renderer`]).
 //!
+//! Retro games can make their sound on a Game Boy-style chip ([`ChipSynth`]) from chip-tune
+//! songs ([`ChipSong`]): [`render_song`] plays a song into PCM with its loop point, and
+//! [`AudioEngine::load_chip_song`] loads it as looping media the mixer plays like any other.
+//!
 //! Toss, call, and crowd samples are game content and do not live here.
 
 #![deny(unsafe_code)]
 
+mod chip;
 mod engine;
 mod event;
 mod ring;
 mod rt;
+mod sequencer;
 mod spatial;
 
 #[cfg(feature = "device")]
@@ -23,6 +29,7 @@ mod device;
 use euc_reflect::settings::SettingValue;
 use thiserror::Error;
 
+pub use chip::{lfsr_step, pulse_hz, ChipChannel, ChipSynth, CHIP_CLOCK_HZ};
 pub use engine::{
     AudioEngine, AudioStats, BankHandle, CaptionCue, MediaId, MixSettings, OutputInfo,
     STANDARD_BUSES, STEAL_FADE_MS,
@@ -33,6 +40,10 @@ pub use event::{
     SwitchId, VoicePriority, BANK_VERSION,
 };
 pub use rt::{AudioRenderer, BLOCK, MAX_BUSES};
+pub use sequencer::{
+    note_frequency, render_song, ChipEvent, ChipPlayer, ChipSong, ChipSongError, ChipTrack,
+    RenderedSong, CHIP_SONG_VERSION, FRAME_CLOCKS, NOTE_TABLE, TEMPO_ONE_FRAME,
+};
 pub use spatial::{
     apparent_spread_deg, doppler_pitch, pan, ChannelGains, EmitterPose, ListenerPose,
     OutputProfile, MAX_CHANNELS, SPEED_OF_SOUND_M_S,

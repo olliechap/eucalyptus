@@ -28,11 +28,20 @@ pub struct Media {
     channels: usize,
     sample_rate: u32,
     frames: usize,
+    /// The frame a looping voice goes back to at the end.
+    loop_start: usize,
 }
 
 impl Media {
-    /// Interleaved samples with 1 or 2 channels. Other channel counts are refused.
-    pub(crate) fn new(samples: &[f32], channels: usize, sample_rate: u32) -> Option<Self> {
+    /// Interleaved samples with 1 or 2 channels; other channel counts are refused. Looping
+    /// voices go back to frame `loop_start` (0 when it is outside the media), so an intro
+    /// plays once.
+    pub(crate) fn with_loop(
+        samples: &[f32],
+        channels: usize,
+        sample_rate: u32,
+        loop_start: usize,
+    ) -> Option<Self> {
         if !(1..=2).contains(&channels) || sample_rate == 0 {
             return None;
         }
@@ -46,11 +55,22 @@ impl Media {
             channels,
             sample_rate,
             frames,
+            loop_start: if loop_start < frames { loop_start } else { 0 },
         })
     }
 
     pub fn frames(&self) -> usize {
         self.frames
+    }
+
+    /// Wraps a play position past the end back into the loop.
+    pub(crate) fn wrap(&self, cursor: f64) -> f64 {
+        let len = self.frames as f64;
+        if cursor < len || self.frames == 0 {
+            return cursor;
+        }
+        let start = self.loop_start as f64;
+        start + (cursor - len) % (len - start)
     }
 
     pub fn channels(&self) -> usize {
@@ -619,7 +639,7 @@ impl AudioRenderer {
             let next = if i + 1 < media.frames {
                 Some(i + 1)
             } else if v.looping {
-                Some(0)
+                Some(media.loop_start)
             } else {
                 None
             };
@@ -670,7 +690,7 @@ impl AudioRenderer {
             v.cursor += v.step.max(0.0);
             if v.cursor >= len {
                 if v.looping {
-                    v.cursor %= len;
+                    v.cursor = media.wrap(v.cursor);
                 } else {
                     return Some(true);
                 }
