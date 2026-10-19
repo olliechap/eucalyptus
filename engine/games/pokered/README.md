@@ -46,9 +46,16 @@ cargo run --release -p pokered -- --data ../../pokered-data
 | B | X, Backspace or K | East (B / Circle) |
 | Start | Enter | Start |
 | Select | Right Shift | Select |
+| 2D or voxel view | F2 (or Select) | Select |
 | Quit | Escape | |
 
-The window opens at four times the Game Boy's 160 by 144 and scales by whole pixels. `--size WxH` picks another size, `--shot PATH` starts a new game and saves one screenshot, and `--bot-shots DIR` lets the bot play the slice and saves a screenshot at each step. Saves go to the game's save folder (`save.msav`).
+The window opens at four times the Game Boy's 160 by 144 and scales by whole pixels. `--size WxH` picks another size, `--voxel` starts in the voxel view, `--shot PATH` starts a new game and saves one screenshot, and `--bot-shots DIR` lets the bot play the slice and saves a screenshot at each step, plus `pallet-3d`, `oak-stops-3d` and `route1-3d` in the voxel view. Saves go to the game's save folder (`save.msav`).
+
+## Voxel view
+
+F2 or Select switches the overworld between the classic 2D view and a 3D one: the map's pixel art extruded into voxels (`euc_voxel`), under a sun and sky, seen from above and behind the player by a camera tilted about 50 degrees that eases after them. Text boxes, menus and the flashes into a battle stay 2D, drawn over the world; the title, battles and the party screen stay fully 2D. Both views read the same session, so switching changes nothing in the game.
+
+Each map is built once when the player enters it, with its connected neighbours and the border six blocks round it, as one mesh and one texture in the map's palette, and the last four maps are kept. Heights come from each cell's foot tile: water sunk a voxel, paths and floors flat, tall grass raised, ledges low, and blocked cells (trees, fences, signs) raised with the art's background shade left low, so each stands up in its own outline. A building, found by growing out from its door over its walls, is a box whose front wall stands up. People and the player are their sprite frames extruded three voxels deep, leaning back to face the camera, swapped per walking frame and facing, and lifted by the ledge jump. In a debug build Pallet Town with its surroundings is about 124 000 vertices built in 0.3 to 0.7 s, and Route 1 about 256 000 in 0.6 to 1.1 s. Tile animations show their first frame in 3D.
 
 ## Tests
 
@@ -71,6 +78,7 @@ The unit tests need no pack. `tests/slice.rs` has the bot play from the bed to t
 | `src/sound.rs` | Music and sound: cues from play, the scene's song, songs rendered on a worker thread |
 | `src/session.rs` | Title, scenes, scripts, start menu, saves |
 | `src/gfx.rs`, `src/input.rs`, `src/client.rs` | Palettes and text on the canvas, the pad, the window |
+| `src/voxel.rs` | The voxel view: maps, buildings and people in 3D, the camera and the daylight |
 | `src/bot.rs` | The bot that plays the slice |
 
 ## Design

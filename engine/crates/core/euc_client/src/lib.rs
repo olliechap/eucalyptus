@@ -13,7 +13,9 @@
 //!   characters, materials with the standard surface material, lighting and shadows, the
 //!   analytic sky and height fog, particles and post (auto exposure, TAA, bloom, AgX); for a
 //!   2D game the pixel canvas (`euc_renderer::Canvas2d`), drawn by [`Client::render_2d`];
-//!   and the UI on top for both;
+//!   for a game with both ([`ClientDesc::two_d_with_world`]) the world features and the
+//!   canvas after post, whose overlay frames draw text boxes and menus over the world; and
+//!   the UI on top for all;
 //! - input (`euc_input`) with the game's actions and the menus' bridge, and sound
 //!   (`euc_audio`) on the output device, or headless;
 //! - the game's content ([`Content`]) from the source the game names
@@ -52,7 +54,7 @@ pub use client::{
 };
 pub use content::{content_source, packaged_content};
 pub use euc_asset_pipeline::{Content, ContentSource};
-pub use features::{Features, WorldFeatures, FEATURES, FEATURES_2D};
+pub use features::{Features, WorldFeatures, FEATURES, FEATURES_2D, FEATURES_WORLD_2D};
 pub use input::{Input, InputDesc, PLAYER};
 pub use run::{frame, run, start_game, Game};
 pub use starter::{EmptyCanvas, EmptyScene, EMPTY_CANVAS_SIZE, QUIT, SHOT_WARM_FRAMES};

@@ -33,6 +33,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("euc_char_render", 3),
     ("euc_lighting", 3),
     ("euc_env_render", 3),
+    ("euc_voxel", 3),
     ("euc_animation", 3),
     ("euc_nav", 3),
     ("euc_behavior", 3),
@@ -85,6 +86,10 @@ const PEERS: &[(&str, &str)] = &[
     ("euc_env_render", "euc_weather"),
     ("euc_env_render", "euc_renderer"),
     ("euc_env_render", "euc_lighting"),
+    // Voxel meshes go to the renderer's mesh pool and draw with a pixel-art material (voxel
+    // spec, Integration points).
+    ("euc_voxel", "euc_renderer"),
+    ("euc_voxel", "euc_materials"),
     // Player settings draws its Settings screen with the UI runtime's widgets (player-settings
     // spec, Dependencies).
     ("euc_settings", "euc_ui"),

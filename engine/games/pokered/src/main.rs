@@ -1,6 +1,7 @@
 //! The game's program. It opens the game's window through the engine's game client
 //! (`euc_client`) on the 2D pixel canvas and plays from the data pack. `--data PATH` names the
-//! pack (remembered for later runs; `POKERED_DATA` works too), `--size WxH` keeps the window
+//! pack (remembered for later runs; `POKERED_DATA` works too), `--voxel` starts in the voxel
+//! view (F2 or Select switches views), `--size WxH` keeps the window
 //! at that size, `--silent` plays no sound, and `--shot PATH` starts a new game, saves one
 //! screenshot and quits. Escape quits.
 //!
@@ -25,15 +26,22 @@ fn app(desc: AppDesc) -> Result<App, String> {
     Ok(app)
 }
 
-/// Takes `--data PATH` and `--bot-shots DIR` out of the arguments.
-#[allow(clippy::type_complexity)]
-fn take_own(args: Vec<String>) -> Result<(Option<PathBuf>, Option<PathBuf>, Vec<String>), String> {
-    let (mut data, mut shots) = (None, None);
+/// The game's own arguments.
+struct Own {
+    data: Option<PathBuf>,
+    shots: Option<PathBuf>,
+    voxel: bool,
+}
+
+/// Takes `--data PATH`, `--bot-shots DIR` and `--voxel` out of the arguments.
+fn take_own(args: Vec<String>) -> Result<(Own, Vec<String>), String> {
+    let (mut data, mut shots, mut voxel) = (None, None, false);
     let mut rest = Vec::new();
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--data" => data = Some(PathBuf::from(it.next().ok_or("--data needs a folder")?)),
+            "--voxel" => voxel = true,
             "--bot-shots" => {
                 shots = Some(PathBuf::from(
                     it.next().ok_or("--bot-shots needs a folder")?,
@@ -42,7 +50,7 @@ fn take_own(args: Vec<String>) -> Result<(Option<PathBuf>, Option<PathBuf>, Vec<
             _ => rest.push(arg),
         }
     }
-    Ok((data, shots, rest))
+    Ok((Own { data, shots, voxel }, rest))
 }
 
 fn main() -> ExitCode {
@@ -54,7 +62,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (data, shots, rest) = match take_own(rest) {
+    let (Own { data, shots, voxel }, rest) = match take_own(rest) {
         Ok(taken) => taken,
         Err(e) => {
             eprintln!("{PROGRAM}: {e}");
@@ -74,7 +82,7 @@ fn main() -> ExitCode {
         Ok((args, rest)) if rest.is_empty() => args,
         Ok((_, rest)) => {
             eprintln!("{PROGRAM}: unknown argument {}", rest[0]);
-            eprintln!("usage: {PROGRAM} [--data PATH] {CLIENT_USAGE}");
+            eprintln!("usage: {PROGRAM} [--data PATH] [--voxel] {CLIENT_USAGE}");
             return ExitCode::from(2);
         }
         Err(e) => {
@@ -88,11 +96,11 @@ fn main() -> ExitCode {
             let game = PieGame::new(NAME, desc.tick_rate);
             game.run_with_window(
                 play,
-                || pokered::client::run(&args, data.as_deref()),
+                || pokered::client::run(&args, data.as_deref(), voxel),
                 |_| app(desc),
             )
         }
-        None => pokered::client::run(&args, data.as_deref()),
+        None => pokered::client::run(&args, data.as_deref(), voxel),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

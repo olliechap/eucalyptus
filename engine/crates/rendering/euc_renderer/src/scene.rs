@@ -450,6 +450,24 @@ impl GpuScene {
         Ok(())
     }
 
+    /// Draws an instance with another geometry, such as the next frame of a figure's walk.
+    pub fn set_geometry(
+        &mut self,
+        id: InstanceId,
+        geometry: GeometryId,
+    ) -> Result<(), RenderError> {
+        let slot = self.slot_or_err(id)?;
+        if self.meshes.geometry(geometry).is_none() {
+            return Err(RenderError::UnknownHandle(format!(
+                "geometry {}",
+                geometry.0
+            )));
+        }
+        self.instances[slot as usize].geometry = geometry;
+        self.mark(slot);
+        Ok(())
+    }
+
     pub fn set_flags(&mut self, id: InstanceId, flags: u32) -> Result<(), RenderError> {
         let slot = self.slot_or_err(id)?;
         self.instances[slot as usize].flags = flags;
@@ -878,6 +896,26 @@ mod tests {
         let d = scene.spawn(InstanceDesc::new(geometry, at(4.0))).unwrap();
         assert_ne!(d, a);
         assert_eq!(scene.slot(d), Some(2));
+    }
+
+    #[test]
+    fn an_instance_swaps_its_geometry_in_place() {
+        let Some((device, mut scene, geometry)) = scene() else {
+            return;
+        };
+        let other = scene
+            .meshes_mut()
+            .upload(&device, &MeshData::cube(1.0))
+            .unwrap();
+        let other = scene.meshes_mut().single(other).unwrap();
+        let a = scene.spawn(InstanceDesc::new(geometry, at(1.0))).unwrap();
+        scene.upload(&device).unwrap();
+        scene.set_geometry(a, other).unwrap();
+        assert_eq!(scene.upload(&device).unwrap().uploaded_slots, 1);
+        assert_eq!(scene.draw_items().next().map(|(_, g, _)| g), Some(other));
+        assert!(scene.set_geometry(a, GeometryId(999)).is_err());
+        scene.despawn(a);
+        assert!(scene.set_geometry(a, geometry).is_err());
     }
 
     #[test]

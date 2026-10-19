@@ -23,6 +23,7 @@ pub mod overworld;
 pub mod pack;
 pub mod session;
 pub mod sound;
+pub mod voxel;
 
 use euc_narrative::dialogue::TextBoxParams;
 

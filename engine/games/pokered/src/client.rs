@@ -1,5 +1,6 @@
-//! The game in its window, through the engine's game client on the `forward2d` pipeline: a
-//! 160 by 144 pixel canvas scaled up by whole pixels, the fixed tick, input and saves.
+//! The game in its window, through the engine's game client with both the pixel canvas and
+//! the 3D world features: a 160 by 144 canvas scaled up by whole pixels (the classic view),
+//! or the voxel view's world with the canvas over it, the fixed tick, input and saves.
 
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,7 @@ use crate::gfx::{Textures, SCREEN_H, SCREEN_W};
 use crate::input::{self, Held, Pad};
 use crate::session::{SaveData, Session};
 use crate::sound::Sound;
+use crate::voxel::VoxelView;
 use crate::TICK_HZ;
 
 pub const NAME: &str = "Pokered";
@@ -70,6 +72,19 @@ fn read_save() -> Option<SaveData> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// The game's client description: a 160 by 144 canvas at four times, over the 3D world
+/// features the voxel view draws with.
+fn client_desc() -> ClientDesc {
+    let mut desc = ClientDesc::new(NAME, PROGRAM).two_d_with_world();
+    desc.width = SCREEN_W * 4;
+    desc.height = SCREEN_H * 4;
+    desc
+}
+
+/// Frames a voxel-view screenshot settles for, and their step.
+const SHOT_WARM: usize = 20;
+const SHOT_DT: f32 = 1.0 / 60.0;
+
 /// The game in the client.
 pub struct Game {
     session: Session,
@@ -79,10 +94,15 @@ pub struct Game {
     shot: Option<PathBuf>,
     /// Music and sound, when there is an audio engine and the pack has sound.
     sound: Option<Sound>,
+    voxel: VoxelView,
+    /// Whether the voxel view is on.
+    three_d: bool,
+    /// Whether the view button was held last frame.
+    view_held: bool,
 }
 
 impl Game {
-    pub fn new(client: &mut Client, shot: Option<PathBuf>) -> Result<Self, String> {
+    pub fn new(client: &mut Client, shot: Option<PathBuf>, three_d: bool) -> Result<Self, String> {
         let content = std::mem::replace(&mut client.content, euc_client::Content::empty());
         let data = GameData::load(content)?;
         let save = if shot.is_some() { None } else { read_save() };
@@ -103,6 +123,9 @@ impl Game {
             accumulator: 0.0,
             shot,
             sound,
+            voxel: VoxelView::new(),
+            three_d,
+            view_held: false,
         })
     }
 
@@ -121,12 +144,32 @@ impl Game {
         }
     }
 
-    fn draw(&mut self, client: &mut Client, capture: Option<&Path>) -> Result<(), String> {
-        let mut frame = CanvasFrame::new(SCREEN_W, SCREEN_H);
-        self.session.draw(&mut frame, &mut self.textures)?;
-        self.textures.canvas().submit(frame);
-        client.render_2d(capture)
+    fn draw(
+        &mut self,
+        client: &mut Client,
+        dt: Option<f32>,
+        capture: Option<&Path>,
+    ) -> Result<(), String> {
+        if self.three_d {
+            return self
+                .voxel
+                .draw(client, &mut self.session, &mut self.textures, dt, capture);
+        }
+        draw_2d(client, &mut self.session, &mut self.textures, capture)
     }
+}
+
+/// One frame of the classic view: the whole canvas.
+fn draw_2d(
+    client: &mut Client,
+    session: &mut Session,
+    textures: &mut Textures,
+    capture: Option<&Path>,
+) -> Result<(), String> {
+    let mut frame = CanvasFrame::new(SCREEN_W, SCREEN_H);
+    session.draw(&mut frame, textures)?;
+    textures.canvas().submit(frame);
+    client.render_2d(capture)
 }
 
 impl euc_client::Game for Game {
@@ -136,8 +179,16 @@ impl euc_client::Game for Game {
             for _ in 0..30 {
                 self.session.tick(&Pad::idle())?;
             }
-            self.draw(client, Some(&path))?;
-            println!("shot {}", path.display());
+            if self.three_d {
+                let (voxel, session, textures) =
+                    (&mut self.voxel, &mut self.session, &mut self.textures);
+                client.shot(&path, SHOT_WARM, SHOT_DT, |client, capture| {
+                    voxel.draw(client, session, textures, Some(SHOT_DT), capture)
+                })?;
+            } else {
+                self.draw(client, None, Some(&path))?;
+                println!("shot {}", path.display());
+            }
             return Ok(false);
         }
         let dt = client.begin_frame();
@@ -146,6 +197,15 @@ impl euc_client::Game for Game {
             return Ok(false);
         }
         let held = Self::held(client);
+        // F2 or Select switches views; the session does not see it.
+        let view = held.select || client.input.map().pressed(PLAYER, input::VIEW.id);
+        if view && !self.view_held {
+            self.three_d = !self.three_d;
+            if !self.three_d {
+                self.voxel.hide(client);
+            }
+        }
+        self.view_held = view;
         self.accumulator += dt;
         let step = 1.0 / TICK_HZ;
         let mut ticks = 0;
@@ -168,32 +228,46 @@ impl euc_client::Game for Game {
                 _ => eprintln!("{PROGRAM}: save: no save folder"),
             }
         }
-        self.draw(client, None)?;
+        self.draw(client, Some(dt), None)?;
         Ok(true)
     }
 }
 
+/// Marks the bot's run also takes in the voxel view, as `<mark>-3d`.
+pub const VOXEL_SHOTS: [&str; 3] = ["pallet", "oak-stops", "route1"];
+
 /// Plays the slice with the bot on a headless client and saves a screenshot at each of its
-/// marks into `dir`. Prints each shot and what happened.
+/// marks into `dir`, and a voxel-view one at each of [`VOXEL_SHOTS`]. Prints each shot, each
+/// voxel map build, and what happened.
 pub fn bot_shots(dir: &Path, data: Option<&Path>) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut desc = ClientDesc::new(NAME, PROGRAM).two_d();
-    desc.width = SCREEN_W * 4;
-    desc.height = SCREEN_H * 4;
+    let mut desc = client_desc();
     desc.content = Some(data_source(data)?);
     let mut client = Client::headless(desc)?;
+    client.apply_settings();
     let content = std::mem::replace(&mut client.content, euc_client::Content::empty());
     let mut session = Session::new(GameData::load(content)?, None, 7);
     session.new_game()?;
     let mut textures = Textures::new(client.features.canvas()?.clone())?;
+    let mut voxel = VoxelView::new();
     let mut bot = crate::bot::Bot::new(crate::bot::slice_plan());
     let ticks = crate::bot::run(&mut session, &mut bot, 60 * 60 * 20, |name, session| {
-        let mut frame = CanvasFrame::new(SCREEN_W, SCREEN_H);
-        session.draw(&mut frame, &mut textures)?;
-        textures.canvas().submit(frame);
         let path = dir.join(format!("{name}.png"));
-        client.render_2d(Some(&path))?;
+        draw_2d(&mut client, session, &mut textures, Some(&path))?;
         println!("shot {}", path.display());
+        if VOXEL_SHOTS.contains(&name) {
+            let path = dir.join(format!("{name}-3d.png"));
+            client.shot(&path, SHOT_WARM, SHOT_DT, |client, capture| {
+                voxel.draw(client, session, &mut textures, Some(SHOT_DT), capture)
+            })?;
+            if let Some(b) = voxel.last_build.take() {
+                println!(
+                    "voxel {}: {} vertices, {} triangles, {} buildings, {}x{} texture, built in {:.1} ms",
+                    b.map, b.vertices, b.triangles, b.buildings, b.texture.0, b.texture.1, b.millis
+                );
+            }
+            voxel.hide(&mut client);
+        }
         Ok(())
     })?;
     let lead = session
@@ -210,14 +284,12 @@ pub fn bot_shots(dir: &Path, data: Option<&Path>) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens the window and plays until the player quits.
-pub fn run(args: &ClientArgs, data: Option<&Path>) -> Result<(), String> {
-    let mut desc = ClientDesc::new(NAME, PROGRAM).two_d();
-    desc.width = SCREEN_W * 4;
-    desc.height = SCREEN_H * 4;
+/// Opens the window and plays until the player quits; `three_d` starts in the voxel view.
+pub fn run(args: &ClientArgs, data: Option<&Path>, three_d: bool) -> Result<(), String> {
+    let mut desc = client_desc();
     desc.input = input::input_desc();
     desc.content = Some(data_source(data)?);
     args.apply(&mut desc);
     let shot = args.shot.clone();
-    euc_client::run(desc, |client| Game::new(client, shot))
+    euc_client::run(desc, |client| Game::new(client, shot, three_d))
 }

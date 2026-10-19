@@ -743,11 +743,50 @@ impl Session {
         Ok(Scene::World)
     }
 
+    /// Whether this frame shows the overworld: walking, reading, the start menu and bag over
+    /// it, and the flashes into a battle. The voxel view draws the world in 3D for these and
+    /// the rest of the frame with [`Session::draw_overlay`].
+    pub fn shows_world(&self) -> bool {
+        self.world.is_some()
+            && matches!(
+                self.scene,
+                Scene::World | Scene::StartMenu(_) | Scene::Transition { .. } | Scene::Bag(_)
+            )
+    }
+
     /// Draws one frame onto `frame` (a 160x144 canvas).
     pub fn draw(&mut self, frame: &mut CanvasFrame, tex: &mut Textures) -> Result<(), String> {
+        self.draw_with(frame, tex, true)
+    }
+
+    /// Draws everything but the map and its people, as an overlay frame
+    /// (`CanvasFrame::overlay`): text boxes, menus and the flashes into a battle, for the
+    /// voxel view to put over its 3D world. Scenes that do not show the world draw whole.
+    pub fn draw_overlay(
+        &mut self,
+        frame: &mut CanvasFrame,
+        tex: &mut Textures,
+    ) -> Result<(), String> {
+        frame.overlay = self.shows_world();
+        self.draw_with(frame, tex, !frame.overlay)
+    }
+
+    fn draw_with(
+        &mut self,
+        frame: &mut CanvasFrame,
+        tex: &mut Textures,
+        world: bool,
+    ) -> Result<(), String> {
         let palette = self.palette();
         frame.clear = crate::gfx::linear(palette[0]);
         let ink = Ink::new(tex, &self.data.content, &self.data.font, &palette)?;
+        let draw_world =
+            |w: &Overworld, frame: &mut CanvasFrame, tex: &mut Textures| -> Result<(), String> {
+                if world {
+                    w.draw(frame, tex, &self.data, &palette)?;
+                }
+                Ok(())
+            };
         match &self.scene {
             Scene::Title { menu, has_save } => {
                 ink.rect(frame, 0, 0, SCREEN_W, SCREEN_H, 0);
@@ -764,7 +803,7 @@ impl Session {
             }
             Scene::World | Scene::StartMenu(_) | Scene::Transition { .. } => {
                 if let Some(w) = &self.world {
-                    w.draw(frame, tex, &self.data, &palette)?;
+                    draw_world(w, frame, tex)?;
                 }
                 if let Scene::StartMenu(menu) = &self.scene {
                     let n = START_ITEMS.len() as i32;
@@ -816,7 +855,7 @@ impl Session {
             }
             Scene::Bag(menu) => {
                 if let Some(w) = &self.world {
-                    w.draw(frame, tex, &self.data, &palette)?;
+                    draw_world(w, frame, tex)?;
                 }
                 ink.frame_box(frame, 4, 2, 19, 12);
                 for (row, i) in menu.visible().enumerate() {
@@ -845,7 +884,7 @@ impl Session {
     }
 
     /// The palette for this frame: the map's, or grey at the title.
-    fn palette(&self) -> Palette {
+    pub fn palette(&self) -> Palette {
         match (&self.scene, &self.world) {
             (Scene::Title { .. }, _) | (_, None) => self.data.palette("PAL_ROUTE"),
             (_, Some(w)) => self.data.map_palette(&w.map.data, w.last_outdoor_index),

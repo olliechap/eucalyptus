@@ -11,6 +11,9 @@ Recommended changes to the shared engine for this game. Add a row only when a la
 | Narrative | Text boxes that type, scroll, page and wait | Signs, people and battle messages | Done (`euc_narrative::dialogue`) |
 | UI runtime | A menu cursor with no widgets | Menus drawn on the canvas | Done (`euc_ui::MenuCursor`) |
 | New-game flow | 2D games start on the 2D path | They were scaffolded with the 3D starter scene | Done (`EmptyCanvas`) |
+| Game client and renderer | A game with both the 3D world features and the pixel canvas, the canvas drawn as an overlay over the world | The voxel view draws the overworld in 3D with the text boxes and menus still on the canvas | Done (`ClientDesc::two_d_with_world`, `CanvasFrame::overlay`, `Canvas2dFeature::over_world`) |
+| Rendering | Pixel art as voxel meshes: merged height fields with UVs into the image, oblique boxes, extruded sprite figures, a nearest-sampled material; swapping an instance's mesh | The voxel view needs maps and people in 3D that keep the art's pixels | Done (`euc_voxel`, new spec; `GpuScene::set_geometry`) |
+| Rendering | Shared vertices and LODs in `euc_voxel`, and a texture atlas so maps share a material | A route with its surroundings is about 256 000 vertices of unshared quads | Open |
 | Audio | A Game Boy-style sound chip (two pulse channels, a wave channel, noise) and a sequencer for note data | The game is silent; its music and sound effects are note data, not recordings | Done (`euc_audio::ChipSynth`, `ChipSong`, `render_song`) |
 | UI runtime | Bitmap-font text in the widget tree, so the engine's Settings screen can match a pixel game | OPTION in the start menu should open the engine's Settings screen | Open |
 | Tilemap | Several layers per map with draw priority | The original draws some tiles over sprites (grass); the game redraws them by hand | Open |
