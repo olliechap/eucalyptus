@@ -14,6 +14,7 @@ use crate::data::{GameData, Map, Tileset};
 use crate::gfx::{Ink, Palette, Textures};
 use crate::input::Pad;
 use crate::pack::{flags, paths, Connection, MapObject, Speech};
+use crate::sound::{sfx, SoundCue};
 
 /// Cell size in pixels.
 pub const CELL: i32 = 16;
@@ -89,6 +90,8 @@ pub struct Overworld {
     pub shown: BTreeSet<String>,
     /// Map names the player may not enter by walking (the game lifts the block).
     pub blocked: BTreeSet<String>,
+    /// Sounds since the session last took them.
+    pub sounds: Vec<SoundCue>,
     neighbours: Vec<Neighbour>,
     /// A step the player takes on their own after a warp (out of a door).
     auto_step: Option<Dir4>,
@@ -117,6 +120,7 @@ impl Overworld {
             gone: BTreeSet::new(),
             shown: BTreeSet::new(),
             blocked: BTreeSet::new(),
+            sounds: Vec::new(),
             neighbours: Vec::new(),
             auto_step: None,
             tick: 0,
@@ -346,11 +350,18 @@ impl Overworld {
             return self.warp(data, w).map(Some);
         }
         for e in events {
-            if let GridEvent::Arrived { cell, dir } = e {
-                self.auto_step = None;
-                if let Some(e) = self.arrived(data, cell, dir)? {
-                    return Ok(Some(e));
+            match e {
+                GridEvent::Bumped(_) => self.sounds.push(SoundCue::Sfx(sfx::COLLISION)),
+                GridEvent::Started { jump: true, .. } => {
+                    self.sounds.push(SoundCue::Sfx(sfx::LEDGE))
                 }
+                GridEvent::Arrived { cell, dir } => {
+                    self.auto_step = None;
+                    if let Some(e) = self.arrived(data, cell, dir)? {
+                        return Ok(Some(e));
+                    }
+                }
+                _ => {}
             }
         }
         Ok(None)
@@ -488,6 +499,17 @@ impl Overworld {
             .get(warp.dest_warp.saturating_sub(1) as usize)
             .cloned()
             .ok_or_else(|| format!("{dest} has no warp {}", warp.dest_warp))?;
+        // Through a door from outdoors sounds like going in; stairs and mats like going out.
+        let door = self
+            .map
+            .foot_tile(self.player.cell)
+            .is_some_and(|t| self.tileset.set.has(t, flags::DOOR));
+        let inside = door && self.is_outdoor(data);
+        self.sounds.push(SoundCue::Sfx(if inside {
+            sfx::GO_INSIDE
+        } else {
+            sfx::GO_OUTSIDE
+        }));
         let facing = self.player.facing;
         self.enter(data, &dest, (w.x, w.y), facing)?;
         // Out of a door, the player steps down off it.

@@ -6,6 +6,7 @@
 //! repository; the player runs it on their own clone and keeps the pack outside the repo.
 
 pub mod asm;
+mod audio;
 pub mod text;
 
 use std::collections::{BTreeMap, HashMap};
@@ -35,6 +36,8 @@ pub struct Report {
     pub species: usize,
     pub moves: usize,
     pub sprites: usize,
+    /// Songs, sound effects and cries.
+    pub sounds: usize,
     pub files: usize,
     pub warnings: Vec<String>,
 }
@@ -259,6 +262,7 @@ pub fn import(source: &Path, out: &Path) -> Result<Report, String> {
         &sprites,
         &mut report,
     )?;
+    audio::import(&src, &mut w, &mut report)?;
     report.texts = texts.len();
     w.ron(paths::TEXT, &texts)?;
     let names = species(&src, &mut w, &charset, &mut report)?;

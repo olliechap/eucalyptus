@@ -22,6 +22,7 @@ pub mod mon;
 pub mod overworld;
 pub mod pack;
 pub mod session;
+pub mod sound;
 
 use euc_narrative::dialogue::TextBoxParams;
 

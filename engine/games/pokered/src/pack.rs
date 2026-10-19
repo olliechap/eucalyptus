@@ -247,6 +247,20 @@ pub struct Items {
     pub names: BTreeMap<String, String>,
 }
 
+/// `music.ron`: the sounds the pack has and the song each map plays. Songs are
+/// `music/<name>.ron`, sound effects `sfx/<name>.ron` and cries `cries/<species>.ron`, each a
+/// `euc_audio::ChipSong`. A pack made before sound was imported has none of these; the game
+/// then plays silently.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MusicIndex {
+    /// Map name (CamelCase) to song name.
+    pub maps: BTreeMap<String, String>,
+    pub songs: Vec<String>,
+    pub sfx: Vec<String>,
+    /// Species constants with a cry.
+    pub cries: Vec<String>,
+}
+
 /// `text.ron`: every text by label.
 pub type TextTable = BTreeMap<String, Dialogue>;
 
@@ -265,6 +279,20 @@ pub mod paths {
     pub const PALETTES: &str = "palettes.ron";
     pub const LEDGES: &str = "ledges.ron";
     pub const PLAYER_BACK: &str = "gfx/player_back.png";
+    pub const MUSIC_INDEX: &str = "music.ron";
+
+    pub fn music(name: &str) -> String {
+        format!("music/{name}.ron")
+    }
+
+    pub fn sfx(name: &str) -> String {
+        format!("sfx/{name}.ron")
+    }
+
+    /// A species' cry, by its constant.
+    pub fn cry(species: &str) -> String {
+        format!("cries/{}.ron", species.to_lowercase())
+    }
 
     pub fn map(name: &str) -> String {
         format!("maps/{name}.ron")

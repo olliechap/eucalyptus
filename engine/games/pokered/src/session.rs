@@ -18,7 +18,11 @@ use crate::input::Pad;
 use crate::mon::Mon;
 use crate::overworld::{Overworld, WorldEvent};
 use crate::pack::Speech;
+use crate::sound::{music, sfx, SoundCue};
 use crate::text_box_params;
+
+/// Cues kept for a game that does not take them (bots, tests).
+const SOUNDS_KEPT: usize = 64;
 
 /// The save format this build writes.
 pub const SAVE_VERSION: u32 = 1;
@@ -124,6 +128,7 @@ pub struct Session {
     /// Battles fought, for checks.
     pub battles: u32,
     pending_save: Option<SaveData>,
+    sounds: Vec<SoundCue>,
 }
 
 const START_ITEMS: [&str; 5] = ["POKéMON", "ITEM", "PLAYER", "SAVE", "EXIT"];
@@ -154,6 +159,7 @@ impl Session {
             saved: None,
             battles: 0,
             pending_save: None,
+            sounds: Vec::new(),
         };
         if let Some(save) = save {
             s.pending_save = Some(save);
@@ -269,10 +275,32 @@ impl Session {
         self.text = Some(TextBox::new(d, text_box_params()));
     }
 
+    /// What to hear since the last call: cues from the session, the overworld and the battle,
+    /// in order. See [`crate::sound`].
+    pub fn take_sounds(&mut self) -> Vec<SoundCue> {
+        self.gather_sounds();
+        std::mem::take(&mut self.sounds)
+    }
+
+    fn gather_sounds(&mut self) {
+        if let Some(w) = &mut self.world {
+            self.sounds.append(&mut w.sounds);
+        }
+        if let Scene::Battle(b) | Scene::Transition { battle: b, .. } = &mut self.scene {
+            self.sounds.append(&mut b.sounds);
+        }
+        let over = self.sounds.len().saturating_sub(SOUNDS_KEPT);
+        self.sounds.drain(..over);
+    }
+
     /// One tick of play.
     pub fn tick(&mut self, pad: &Pad) -> Result<(), String> {
+        self.gather_sounds();
         // Text first: everything waits for the box.
         if let Some(tb) = &mut self.text {
+            if tb.waiting() && (pad.a_pressed || pad.b_pressed) {
+                self.sounds.push(SoundCue::Ui(sfx::PRESS_AB));
+            }
             tb.tick(pad.a_pressed || pad.b_pressed, pad.a || pad.b);
             if tb.done() {
                 self.text = None;
@@ -289,6 +317,7 @@ impl Session {
                 q.menu.step(0, dy);
             }
             if pad.a_pressed || pad.b_pressed {
+                self.sounds.push(SoundCue::Ui(sfx::PRESS_AB));
                 let yes = pad.a_pressed && q.menu.index() == 0;
                 let q = self.question.take().expect("question");
                 let branch = if yes { q.yes } else { q.no };
@@ -308,6 +337,7 @@ impl Session {
                     menu.step(0, dy);
                 }
                 if pad.a_pressed {
+                    self.sounds.push(SoundCue::Ui(sfx::PRESS_AB));
                     let cont = has_save && menu.index() == 0;
                     match (cont, self.pending_save.take()) {
                         (true, Some(save)) => self.load(save)?,
@@ -360,6 +390,7 @@ impl Session {
                 if pad.b_pressed {
                     Scene::StartMenu(MenuCursor::list(START_ITEMS.len()).wrapping())
                 } else if pad.a_pressed {
+                    self.sounds.push(SoundCue::Ui(sfx::PRESS_AB));
                     match self.bag.get(menu.index()).cloned() {
                         Some((item, _)) => {
                             if let Some(amount) = heals(&item) {
@@ -409,6 +440,7 @@ impl Session {
         };
         match event {
             WorldEvent::Menu => {
+                self.sounds.push(SoundCue::Ui(sfx::START_MENU));
                 self.scene = Scene::StartMenu(MenuCursor::list(START_ITEMS.len()).wrapping())
             }
             WorldEvent::Talk {
@@ -604,6 +636,7 @@ impl Session {
                     return Ok(true);
                 }
                 Act::Heal => {
+                    self.sounds.push(SoundCue::Jingle(music::PKMN_HEALED));
                     let data = &self.data;
                     for m in &mut self.party {
                         m.heal(data);
@@ -616,8 +649,12 @@ impl Session {
                             self.party.push(mon);
                         }
                     }
+                    self.sounds.push(SoundCue::Jingle(sfx::GET_KEY_ITEM));
                 }
-                Act::GiveItem { item, count } => give_item(&mut self.bag, &item, count),
+                Act::GiveItem { item, count } => {
+                    self.sounds.push(SoundCue::Jingle(sfx::GET_ITEM));
+                    give_item(&mut self.bag, &item, count)
+                }
                 Act::RemoveActor(i) => {
                     if let Some(w) = &mut self.world {
                         w.remove_actor(i);
@@ -658,6 +695,7 @@ impl Session {
         if !pad.a_pressed {
             return Ok(None);
         }
+        self.sounds.push(SoundCue::Ui(sfx::PRESS_AB));
         Ok(Some(match menu.index() {
             0 => Scene::Party(MenuCursor::list(self.party.len().max(1))),
             1 => Scene::Bag(MenuCursor::list(self.bag.len() + 1).windowed(4)),

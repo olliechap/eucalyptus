@@ -34,7 +34,7 @@ fn main() -> ExitCode {
     match pokered::import::import(source, out) {
         Ok(report) => {
             println!(
-                "pack {}: {} maps, {} tilesets, {} texts, {} species, {} moves, {} sprites, {} files",
+                "pack {}: {} maps, {} tilesets, {} texts, {} species, {} moves, {} sprites, {} sounds, {} files",
                 out.display(),
                 report.maps,
                 report.tilesets,
@@ -42,6 +42,7 @@ fn main() -> ExitCode {
                 report.species,
                 report.moves,
                 report.sprites,
+                report.sounds,
                 report.files
             );
             for warning in &report.warnings {

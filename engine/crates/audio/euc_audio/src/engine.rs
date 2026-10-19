@@ -494,9 +494,62 @@ impl AudioEngine {
         if let Some(old) = self.media_names.get(name).copied() {
             self.unload_media(old);
         }
-        let id = self.attach_media(Some(name), samples, channels, sample_rate, false)?;
+        self.load_media_looped(name, samples, channels, sample_rate, 0)
+    }
+
+    /// Like [`AudioEngine::load_media`], for media whose looping voices go back to frame
+    /// `loop_start` rather than to the start: an intro that plays once, then a loop body.
+    pub fn load_media_looped(
+        &mut self,
+        name: &str,
+        samples: &[f32],
+        channels: usize,
+        sample_rate: u32,
+        loop_start: usize,
+    ) -> Result<MediaId, AudioError> {
+        if let Some(old) = self.media_names.get(name).copied() {
+            self.unload_media(old);
+        }
+        let id = self.attach_media(
+            Some(name),
+            samples,
+            channels,
+            sample_rate,
+            loop_start,
+            false,
+        )?;
         self.media_names.insert(name.to_string(), id);
         Ok(id)
+    }
+
+    /// Renders a chip-tune song (see [`crate::render_song`]) and loads it under `name` at the
+    /// engine's sample rate, looping at its loop point when it has one. Returns the media and
+    /// whether it loops.
+    pub fn load_chip_song(
+        &mut self,
+        name: &str,
+        song: &crate::ChipSong,
+    ) -> Result<(MediaId, bool), AudioError> {
+        let rendered = crate::render_song(song, self.config.sample_rate)
+            .map_err(|e| AudioError::Config(e.to_string()))?;
+        self.load_rendered(name, &rendered)
+    }
+
+    /// Loads a song rendered elsewhere (such as on a worker thread) under `name`. Returns the
+    /// media and whether it loops.
+    pub fn load_rendered(
+        &mut self,
+        name: &str,
+        song: &crate::RenderedSong,
+    ) -> Result<(MediaId, bool), AudioError> {
+        let id = self.load_media_looped(
+            name,
+            &song.samples,
+            2,
+            song.sample_rate,
+            song.loop_start.unwrap_or(0),
+        )?;
+        Ok((id, song.loop_start.is_some()))
     }
 
     fn attach_media(
@@ -505,11 +558,13 @@ impl AudioEngine {
         samples: &[f32],
         channels: usize,
         sample_rate: u32,
+        loop_start: usize,
         transient: bool,
     ) -> Result<MediaId, AudioError> {
-        let media = Media::new(samples, channels, sample_rate).ok_or_else(|| {
-            AudioError::Config("media must have 1 or 2 channels and a sample rate".into())
-        })?;
+        let media =
+            Media::with_loop(samples, channels, sample_rate, loop_start).ok_or_else(|| {
+                AudioError::Config("media must have 1 or 2 channels and a sample rate".into())
+            })?;
         if self.media_bytes + media.bytes() > self.config.memory_budget_bytes {
             return Err(AudioError::BudgetExceeded);
         }
@@ -1048,7 +1103,33 @@ impl AudioEngine {
     ) -> Result<EventInstance, AudioError> {
         self.bus(bus)?;
         let rate = self.config.sample_rate;
-        let media = self.attach_media(None, samples, 1, rate, true)?;
+        let media = self.attach_media(None, samples, 1, rate, 0, true)?;
+        Ok(self.start_2d(media, bus, volume, false))
+    }
+
+    /// Plays loaded media on `bus` at linear `volume`, 2D, looping when `looping` (from the
+    /// media's loop point). Stop it with [`AudioEngine::stop`].
+    pub fn play_media(
+        &mut self,
+        media: MediaId,
+        bus: BusId,
+        volume: f32,
+        looping: bool,
+    ) -> Result<EventInstance, AudioError> {
+        self.bus(bus)?;
+        if self.media_ref(media).is_none() {
+            return Err(AudioError::Config(format!("no media {}", media.0)));
+        }
+        Ok(self.start_2d(media, bus, volume, looping))
+    }
+
+    fn start_2d(
+        &mut self,
+        media: MediaId,
+        bus: BusId,
+        volume: f32,
+        looping: bool,
+    ) -> EventInstance {
         let id = self.next_instance;
         self.next_instance += 1;
         let now = self.now();
@@ -1071,7 +1152,7 @@ impl AudioEngine {
             priority: VoicePriority::Normal,
             gain: if volume.is_finite() { volume } else { 0.0 },
             pitch: 1.0,
-            looping: false,
+            looping,
             position: 0.0,
             clock: now,
             start_frame: 0,
@@ -1084,7 +1165,7 @@ impl AudioEngine {
             audibility: 0.0,
             sent: None,
         });
-        Ok(EventInstance(id))
+        EventInstance(id)
     }
 
     /// Stops an instance, fading over `fade_ms` (0 stops at once).
@@ -1491,7 +1572,7 @@ impl AudioEngine {
                     let len = media.frames() as f64;
                     if v.position >= len {
                         if v.looping && len > 0.0 {
-                            v.position %= len;
+                            v.position = media.wrap(v.position);
                         } else {
                             v.finished = true;
                         }

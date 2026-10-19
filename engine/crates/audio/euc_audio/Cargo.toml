@@ -14,6 +14,7 @@ device = ["dep:cpal"]
 euc_ecs = { workspace = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
+ron = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 cpal = { workspace = true, optional = true }
