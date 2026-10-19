@@ -348,7 +348,9 @@ queue, landing an approved task, stopping or pausing agents and their cost, pack
 certification, roll back and drain region, the Story and Live pages, switching projects, the
 high-contrast theme, and every setting the engine does not read yet. Run and Launch are greyed out
 only until a harness is installed and set up. [gui/README.md](game-engine/gui/README.md) says when
-each arrives.
+each arrives. [studio-proposal.md](studio-proposal.md) proposes where the studio goes next for
+making whole games: a game hub, data tables, 2D maps, scripts with flags and Play in the
+viewport.
 
 ## If something is wrong
 
