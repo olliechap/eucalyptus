@@ -1,0 +1,637 @@
+//! GPU tests. Each returns early when the machine has no adapter (CI without a GPU driver).
+
+use std::time::Duration;
+
+use euc_rhi::*;
+
+fn device() -> Option<Device> {
+    match Device::headless() {
+        Ok(device) => Some(device),
+        Err(RhiError::NoAdapter) => None,
+        Err(err) => panic!("device: {err}"),
+    }
+}
+
+fn readable(device: &Device, label: &str, size: u64) -> Buffer {
+    device
+        .create_buffer(&BufferDesc::new(
+            label,
+            size,
+            BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+        ))
+        .unwrap()
+}
+
+fn words(bytes: &[u8]) -> Vec<u32> {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b))
+        .collect()
+}
+
+#[test]
+fn adapters_report_caps_as_json() {
+    let Some(device) = device() else { return };
+    let info = device.info();
+    assert!(!info.name.is_empty());
+    let json = device.info_json();
+    assert!(json.starts_with('{') && json.contains("\"caps\":{"));
+    assert!(
+        device.caps().compute,
+        "every wgpu adapter we use runs compute"
+    );
+    assert_eq!(device.caps().tier, FeatureTier::T0);
+    // The device asks for the WebGPU defaults or the adapter's better limits, so a storage
+    // binding sees at least 128 MiB.
+    let binding = device.caps().max_storage_buffer_binding_size;
+    assert!(binding >= 128 << 20, "{binding}");
+    assert!(json.contains(&format!("\"max_storage_buffer_binding_size\":{binding}")));
+    assert!(!probe().is_empty());
+}
+
+#[test]
+fn buffers_upload_and_read_back() {
+    let Some(device) = device() else { return };
+    let buffer = readable(&device, "bytes", 16);
+    device.write_buffer(buffer, 0, &[1, 2, 3, 4, 5, 6]).unwrap();
+    device.write_buffer(buffer, 8, &7u32.to_le_bytes()).unwrap();
+    let back = device.read_buffer(buffer, 0, 12).unwrap();
+    assert_eq!(&back[..6], &[1, 2, 3, 4, 5, 6]);
+    assert_eq!(&back[6..8], &[0, 0], "short writes pad with zeros");
+    assert_eq!(&back[8..12], &7u32.to_le_bytes());
+    assert!(
+        device.write_buffer(buffer, 12, &[0; 8]).is_err(),
+        "overrun is an error"
+    );
+
+    let mut readback = device.read_buffer_async(buffer, 8, 4).unwrap();
+    let bytes = loop {
+        device.poll();
+        if let Some(result) = readback.try_take() {
+            break result.unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(bytes, 7u32.to_le_bytes());
+}
+
+const TRIANGLE: &str = r#"
+struct Out { @builtin(position) clip: vec4<f32>, @location(0) color: vec4<f32> }
+@vertex fn vs(@location(0) pos: vec2<f32>, @location(1) color: vec4<f32>) -> Out {
+    var out: Out;
+    out.clip = vec4<f32>(pos, 0.5, 1.0);
+    out.color = color;
+    return out;
+}
+@fragment fn fs(in: Out) -> @location(0) vec4<f32> { return in.color; }
+"#;
+
+fn triangle_pipeline(device: &Device, library: &ShaderLibrary, depth: bool) -> PipelineHandle {
+    let mut desc = GraphicsPipelineDesc::new("triangle", library.stage(TRIANGLE, "vs"));
+    desc.fragment = Some(library.stage(TRIANGLE, "fs"));
+    desc.vertex_buffers = vec![VertexBufferLayout {
+        stride: 24,
+        step: VertexStepMode::Vertex,
+        attributes: vec![
+            VertexAttribute {
+                location: 0,
+                format: VertexFormat::Float32x2,
+                offset: 0,
+            },
+            VertexAttribute {
+                location: 1,
+                format: VertexFormat::Float32x4,
+                offset: 8,
+            },
+        ],
+    }];
+    desc.color_targets = vec![ColorTarget::new(Format::Rgba8Unorm)];
+    if depth {
+        desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
+    }
+    let handle = device
+        .pipeline_cache()
+        .get_or_create_blocking(&PipelineDesc::Graphics(desc), library);
+    assert_eq!(
+        device.pipeline_cache().status(handle),
+        PipelineStatus::Ready,
+        "{:?}",
+        device.pipeline_cache().error(handle)
+    );
+    handle
+}
+
+fn vertices(device: &Device, color: [f32; 4]) -> Buffer {
+    let mut bytes = Vec::new();
+    for [x, y] in [[-1.0f32, -1.0], [3.0, -1.0], [-1.0, 3.0]] {
+        for v in [x, y].into_iter().chain(color) {
+            bytes.extend(v.to_le_bytes());
+        }
+    }
+    device
+        .create_buffer_init(
+            &BufferDesc::new("vertices", bytes.len() as u64, BufferUsage::VERTEX),
+            &bytes,
+        )
+        .unwrap()
+}
+
+fn color_target(device: &Device, size: u32) -> Texture {
+    device
+        .create_texture(&TextureDesc::d2(
+            "target",
+            size,
+            size,
+            Format::Rgba8Unorm,
+            TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
+        ))
+        .unwrap()
+}
+
+#[test]
+fn render_pass_draws_and_reads_back() {
+    let Some(device) = device() else { return };
+    let library = ShaderLibrary::new();
+    let pipeline = triangle_pipeline(&device, &library, true);
+    let target = color_target(&device, 8);
+    let depth = device
+        .create_texture(&TextureDesc::d2(
+            "depth",
+            8,
+            8,
+            Format::Depth32Float,
+            TextureUsage::DEPTH_STENCIL | TextureUsage::COPY_SRC,
+        ))
+        .unwrap();
+    let green = vertices(&device, [0.0, 1.0, 0.0, 1.0]);
+    let queue = device.queue(QueueKind::Graphics);
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    encoder.begin_marker("frame");
+    encoder.begin_render_pass(&RenderPassDesc {
+        label: "draw".into(),
+        color: vec![ColorAttachment::clear(target, [1.0, 0.0, 0.0, 1.0])],
+        depth: Some(DepthAttachment::clear(depth, 0.0)),
+        timestamps: None,
+    });
+    encoder.set_pipeline(pipeline);
+    encoder.set_vertex_buffer(0, green, 0);
+    encoder.draw(3, 1, 0, 0);
+    encoder.end_render_pass();
+    encoder.end_marker();
+    let list = encoder.finish();
+    assert_eq!(list.stats().draws, 1);
+    assert_eq!(list.stats().validation_errors, 0);
+    queue.submit(vec![list], &[], &[]).unwrap();
+    let rgba = device.read_texture_rgba8(target).unwrap();
+    assert_eq!(&rgba[..4], &[0, 255, 0, 255]);
+    let depth_values = device.read_texture_f32(depth).unwrap();
+    assert!(
+        (depth_values[0][0] - 0.5).abs() < 1e-6,
+        "{:?}",
+        depth_values[0]
+    );
+    assert!(device.take_validation_errors().is_empty());
+}
+
+#[test]
+fn float_targets_read_back_as_floats() {
+    let Some(device) = device() else { return };
+    let hdr = device
+        .create_texture(&TextureDesc::d2(
+            "hdr",
+            4,
+            4,
+            Format::Rgba16Float,
+            TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
+        ))
+        .unwrap();
+    device.submit_with("clear", |encoder| {
+        encoder.begin_render_pass(&RenderPassDesc {
+            label: "clear".into(),
+            color: vec![ColorAttachment::clear(hdr, [2.5, -1.0, 0.25, 1.0])],
+            ..RenderPassDesc::default()
+        });
+        encoder.end_render_pass();
+    });
+    let data = device.read_texture(hdr, 0, 0).unwrap();
+    assert_eq!(data.texel(3, 3), Some([2.5, -1.0, 0.25, 1.0]));
+    assert_eq!(data.to_rgba8().unwrap()[..4], [255, 0, 64, 255]);
+}
+
+const COMPUTE: &str = r#"
+@group(0) @binding(0) var<storage, read_write> values: array<u32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x < arrayLength(&values)) {
+        values[id.x] = id.x * 3u + 1u;
+    }
+}
+"#;
+
+fn storage_layout(device: &Device) -> BindGroupLayout {
+    device
+        .create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "storage",
+            vec![BindGroupLayoutEntry::new(
+                0,
+                ShaderStages::COMPUTE,
+                BindingType::STORAGE_RW,
+            )],
+        ))
+        .unwrap()
+}
+
+#[test]
+fn compute_dispatch_and_indirect_dispatch_write_buffers() {
+    let Some(device) = device() else { return };
+    let library = ShaderLibrary::new();
+    let layout = storage_layout(&device);
+    assert_eq!(
+        layout,
+        storage_layout(&device),
+        "identical layouts share a handle"
+    );
+    let pipeline = device.pipeline_cache().get_or_create_blocking(
+        &PipelineDesc::Compute(ComputePipelineDesc {
+            label: "fill".into(),
+            shader: library.stage(COMPUTE, "main"),
+            layouts: vec![layout],
+            push_constant_bytes: 0,
+        }),
+        &library,
+    );
+    let values = readable(&device, "values", 100 * 4);
+    let group = device
+        .create_bind_group(&BindGroupDesc::sequential(
+            "values",
+            layout,
+            vec![BindingResource::buffer(values)],
+        ))
+        .unwrap();
+    let args = device
+        .create_buffer_init(
+            &BufferDesc::new("args", 12, BufferUsage::INDIRECT),
+            &[2u32, 1, 1]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+    device.submit_with("compute", |encoder| {
+        encoder.begin_compute_pass(&ComputePassDesc::new("fill"));
+        encoder.set_pipeline(pipeline);
+        encoder.set_bind_group(0, group);
+        encoder.dispatch(1, 1, 1);
+        encoder.end_compute_pass();
+    });
+    let first = words(&device.read_buffer(values, 0, 400).unwrap());
+    assert_eq!(first[63], 190);
+    assert_eq!(first[64], 0, "one group of 64 ran");
+    device.submit_with("compute indirect", |encoder| {
+        encoder.begin_compute_pass(&ComputePassDesc::new("fill"));
+        encoder.set_pipeline(pipeline);
+        encoder.set_bind_group(0, group);
+        encoder.dispatch_indirect(args, 0);
+        encoder.end_compute_pass();
+    });
+    let second = words(&device.read_buffer(values, 0, 400).unwrap());
+    assert_eq!(second[99], 298, "two groups cover all 100 values");
+}
+
+#[test]
+fn indexed_indirect_and_count_draws_render() {
+    let Some(device) = device() else { return };
+    let library = ShaderLibrary::new();
+    let pipeline = triangle_pipeline(&device, &library, false);
+    let blue = vertices(&device, [0.0, 0.0, 1.0, 1.0]);
+    let indices = device
+        .create_buffer_init(
+            &BufferDesc::new("indices", 12, BufferUsage::INDEX),
+            &[0u32, 1, 2]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+    // Two indexed draws: the first draws, the second has zero instances.
+    let args: Vec<u8> = [3u32, 1, 0, 0, 0, 3, 0, 0, 0, 0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let args = device
+        .create_buffer_init(&BufferDesc::new("args", 40, BufferUsage::INDIRECT), &args)
+        .unwrap();
+    let count = device
+        .create_buffer_init(
+            &BufferDesc::new("count", 4, BufferUsage::INDIRECT),
+            &1u32.to_le_bytes(),
+        )
+        .unwrap();
+    for mode in 0..3 {
+        let target = color_target(&device, 4);
+        device.submit_with("indirect", |encoder| {
+            encoder.begin_render_pass(&RenderPassDesc {
+                label: "indirect".into(),
+                color: vec![ColorAttachment::clear(target, [0.0, 0.0, 0.0, 1.0])],
+                ..RenderPassDesc::default()
+            });
+            encoder.set_pipeline(pipeline);
+            encoder.set_vertex_buffer(0, blue, 0);
+            encoder.set_index_buffer(indices, 0, IndexFormat::U32);
+            match mode {
+                0 => encoder.draw_indexed_indirect(args, 0),
+                1 => encoder.multi_draw_indexed_indirect(args, 0, 2),
+                _ => encoder.draw_indexed_indirect_count(args, 0, count, 0, 2),
+            }
+            encoder.end_render_pass();
+        });
+        let rgba = device.read_texture_rgba8(target).unwrap();
+        assert_eq!(&rgba[..4], &[0, 0, 255, 255], "mode {mode}");
+    }
+    assert!(device.take_validation_errors().is_empty());
+}
+
+#[test]
+fn destroyed_resources_free_after_the_gpu_finishes() {
+    let Some(device) = device() else { return };
+    let before = device.memory_report();
+    let buffer = readable(&device, "short-lived", 256);
+    let texture = color_target(&device, 4);
+    assert_eq!(device.memory_report().buffers, before.buffers + 1);
+    device.destroy_buffer(buffer);
+    device.destroy_texture(texture);
+    assert!(
+        device.buffer_desc(buffer).is_none(),
+        "a destroyed handle fails lookup at once"
+    );
+    assert!(matches!(
+        device.read_buffer(buffer, 0, 4),
+        Err(RhiError::InvalidHandle(_))
+    ));
+    device.wait_idle().unwrap();
+    let after = device.memory_report();
+    assert_eq!(after.pending_destroy, 0);
+    assert_eq!(after.buffers, before.buffers);
+    let reused = readable(&device, "reused", 4);
+    assert_ne!(reused, buffer, "a new handle never equals a destroyed one");
+    device.destroy_buffer(buffer);
+    let errors = device.take_validation_errors();
+    assert_eq!(
+        errors.last().map(|e| e.kind),
+        Some(ValidationKind::InvalidHandle)
+    );
+}
+
+#[test]
+fn broken_shaders_fail_without_panicking() {
+    let Some(device) = device() else { return };
+    let library = ShaderLibrary::new();
+    let desc = PipelineDesc::Compute(ComputePipelineDesc {
+        label: "broken".into(),
+        shader: library.stage("@compute @workgroup_size(1) fn main( {", "main"),
+        layouts: Vec::new(),
+        push_constant_bytes: 0,
+    });
+    let handle = device
+        .pipeline_cache()
+        .get_or_create_blocking(&desc, &library);
+    assert_eq!(
+        device.pipeline_cache().status(handle),
+        PipelineStatus::Failed
+    );
+    assert!(device.pipeline_cache().error(handle).is_some());
+    device.take_validation_errors();
+    let list = {
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        encoder.begin_compute_pass(&ComputePassDesc::new("broken"));
+        encoder.set_pipeline(handle);
+        encoder.dispatch(1, 1, 1);
+        encoder.end_compute_pass();
+        encoder.finish()
+    };
+    assert_eq!(list.stats().skipped, 1);
+    assert_eq!(list.stats().dispatches, 0);
+    let errors = device.take_validation_errors();
+    assert!(errors
+        .iter()
+        .any(|e| e.kind == ValidationKind::PipelineNotReady));
+    device
+        .queue(QueueKind::Graphics)
+        .submit(vec![list], &[], &[])
+        .unwrap();
+    device.wait_idle().unwrap();
+}
+
+#[test]
+fn background_compiles_become_ready() {
+    let Some(device) = device() else { return };
+    let library = ShaderLibrary::new();
+    let desc = PipelineDesc::Compute(ComputePipelineDesc {
+        label: "background".into(),
+        shader: library.stage("@compute @workgroup_size(8) fn main() { }", "main"),
+        layouts: Vec::new(),
+        push_constant_bytes: 0,
+    });
+    let handle = device.pipeline_cache().get_or_create(&desc, &library);
+    assert_eq!(
+        device
+            .pipeline_cache()
+            .wait(handle, Duration::from_secs(60)),
+        PipelineStatus::Ready
+    );
+    let again = device.pipeline_cache().get_or_create(&desc, &library);
+    assert_eq!(handle, again);
+    let stats = device.pipeline_cache().stats();
+    assert!(
+        stats.hits >= 1 && stats.background_compiles >= 1,
+        "{stats:?}"
+    );
+}
+
+#[test]
+fn encoder_misuse_is_logged_not_panicking() {
+    let Some(device) = device() else { return };
+    let target = color_target(&device, 4);
+    let sampled_only = device
+        .create_texture(&TextureDesc::d2(
+            "sampled",
+            4,
+            4,
+            Format::Rgba8Unorm,
+            TextureUsage::SAMPLED,
+        ))
+        .unwrap();
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    encoder.draw(3, 1, 0, 0);
+    encoder.barriers(&[
+        Barrier::Texture {
+            texture: target,
+            range: SubresourceRange::ALL,
+            before: TextureState::Undefined,
+            after: TextureState::ColorTarget,
+            queue_transfer: None,
+            split: SplitPhase::Full,
+        },
+        Barrier::Texture {
+            texture: target,
+            range: SubresourceRange::ALL,
+            before: TextureState::ShaderRead,
+            after: TextureState::CopySrc,
+            queue_transfer: None,
+            split: SplitPhase::Full,
+        },
+        Barrier::Texture {
+            texture: target,
+            range: SubresourceRange::mip(3),
+            before: TextureState::CopySrc,
+            after: TextureState::ShaderRead,
+            queue_transfer: None,
+            split: SplitPhase::Full,
+        },
+        Barrier::Texture {
+            texture: sampled_only,
+            range: SubresourceRange::ALL,
+            before: TextureState::Undefined,
+            after: TextureState::ColorTarget,
+            queue_transfer: None,
+            split: SplitPhase::Begin,
+        },
+    ]);
+    assert_eq!(
+        encoder.tracked_state(target, 0),
+        Some(TextureState::CopySrc)
+    );
+    encoder.begin_render_pass(&RenderPassDesc {
+        label: "bad target".into(),
+        color: vec![ColorAttachment::clear(sampled_only, [0.0; 4])],
+        ..RenderPassDesc::default()
+    });
+    encoder.draw(3, 1, 0, 0);
+    encoder.end_render_pass();
+    encoder.end_marker();
+    let list = encoder.finish();
+    let kinds: Vec<ValidationKind> = device
+        .take_validation_errors()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ValidationKind::EncoderState,    // draw outside a pass
+            ValidationKind::BarrierMismatch, // ShaderRead expected, ColorTarget tracked
+            ValidationKind::BarrierMismatch, // mip 3 of a one-mip texture
+            ValidationKind::BarrierMismatch, // ColorTarget on a texture without COLOR_TARGET
+            ValidationKind::EncoderState,    // attachment without COLOR_TARGET
+            ValidationKind::EncoderState,    // end_marker without begin
+            ValidationKind::BarrierMismatch, // split barrier never ended
+        ]
+    );
+    assert_eq!(list.stats().skipped, 1, "the draw in the skipped pass");
+    assert_eq!(list.stats().barriers, 4);
+    device
+        .queue(QueueKind::Graphics)
+        .submit(vec![list], &[], &[])
+        .unwrap();
+    assert!(
+        device.take_validation_errors().is_empty(),
+        "the skipped commands never reached wgpu"
+    );
+}
+
+#[test]
+fn fences_follow_submissions() {
+    let Some(device) = device() else { return };
+    let fence = device.create_fence(0).unwrap();
+    let queue = device.queue(QueueKind::Graphics);
+    let compute = device.queue(QueueKind::AsyncCompute);
+    let buffer = readable(&device, "fence", 4);
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    encoder.clear_buffer(buffer, 0, None);
+    queue
+        .submit(vec![encoder.finish()], &[], &[(fence.clone(), 1)])
+        .unwrap();
+    let waited = compute.submit(
+        vec![device.encoder(QueueKind::AsyncCompute).finish()],
+        &[(fence.clone(), 1)],
+        &[(fence.clone(), 2)],
+    );
+    assert!(waited.is_ok());
+    fence.wait(2, Duration::from_secs(30)).unwrap();
+    assert_eq!(fence.completed_value(), 2);
+    let early = queue.submit(Vec::new(), &[(fence.clone(), 5)], &[]);
+    assert!(matches!(early, Err(RhiError::Validation(e)) if e.kind == ValidationKind::FenceOrder));
+    assert!(matches!(
+        fence.wait(9, Duration::from_millis(1)),
+        Err(RhiError::Validation(_))
+    ));
+    let lower = queue.submit(Vec::new(), &[], &[(fence.clone(), 1)]);
+    assert!(lower.is_err(), "a fence value must rise");
+}
+
+#[test]
+fn timestamps_measure_passes_when_supported() {
+    let Some(device) = device() else { return };
+    if !device.caps().timestamps {
+        assert!(matches!(
+            device.create_timestamp_pool(2),
+            Err(RhiError::Unsupported(_))
+        ));
+        return;
+    }
+    let pool = device.create_timestamp_pool(4).unwrap();
+    let library = ShaderLibrary::new();
+    let pipeline = triangle_pipeline(&device, &library, false);
+    let target = color_target(&device, 64);
+    let red = vertices(&device, [1.0, 0.0, 0.0, 1.0]);
+    device.submit_with("timed", |encoder| {
+        encoder.begin_render_pass(&RenderPassDesc {
+            label: "timed".into(),
+            color: vec![ColorAttachment::clear(target, [0.0; 4])],
+            depth: None,
+            timestamps: Some(PassTimestamps {
+                begin: Some(pool.at(0)),
+                end: Some(pool.at(1)),
+            }),
+        });
+        encoder.set_pipeline(pipeline);
+        encoder.set_vertex_buffer(0, red, 0);
+        encoder.draw(3, 1, 0, 0);
+        encoder.end_render_pass();
+        encoder.resolve_timestamps(pool, 0, 2);
+    });
+    let times = device.read_timestamps(pool, 0, 2).unwrap();
+    assert!(times[1] >= times[0], "{times:?}");
+}
+
+#[test]
+fn the_canned_timed_pass_measures_the_adapter() {
+    let desc = TimedPassDesc {
+        width: 160,
+        height: 90,
+        warmup_passes: 1,
+        passes: 3,
+        budget: Duration::from_millis(200),
+    };
+    let Some(device) = device() else {
+        assert!(matches!(run_timed_pass_headless(&desc), Ok(None)));
+        return;
+    };
+    let pass = run_timed_pass(&device, &desc).unwrap();
+    assert_eq!(pass.adapter, device.info().name);
+    assert!((1..=3).contains(&pass.passes), "{pass:?}");
+    assert!(
+        pass.median_ms > 0.0 && pass.fastest_ms <= pass.median_ms,
+        "{pass:?}"
+    );
+    // 160×90 is 1/144 of a 1080p frame.
+    assert!((pass.frame_ms() / pass.median_ms - 144.0).abs() < 1e-6);
+    assert_eq!(pass.frame_us(), (pass.frame_ms() * 1000.0).round() as u32);
+    if device.caps().timestamps {
+        assert_eq!(pass.clock, PassClock::GpuTimestamps);
+    }
+    let errors = device.take_validation_errors();
+    assert!(errors.is_empty(), "{errors:?}");
+}

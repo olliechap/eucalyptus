@@ -1,4 +1,4 @@
-//! Rumble through `mer_input`'s haptics, as `06-feel.md` asks: a soft rumble in the water and a
+//! Rumble through `euc_input`'s haptics, as `06-feel.md` asks: a soft rumble in the water and a
 //! hard short one on a slab, a light buzz when grip runs low, a rising buzz with the gust
 //! whistle and a low rumble while the gust pushes, and a clunk when the hoist starts and stops.
 //!
@@ -8,7 +8,7 @@
 //! sends the result to the pads on its next sample. This file keeps only which of the game's
 //! events rumble, and how.
 
-use mer_input::{HapticCue, HapticEffect, HapticsPlayer, LowWarning, PlayerSlot};
+use euc_input::{HapticCue, HapticEffect, HapticsPlayer, LowWarning, PlayerSlot};
 
 use crate::session::GameEvent;
 use crate::tuning::Tuning;
@@ -121,8 +121,8 @@ mod tests {
     use super::*;
     use crate::score::ScoreCard;
     use crate::session::Miss;
-    use mer_input::{ActionMap, InputRuntime};
-    use mer_platform::{DeviceDesc, DeviceKind, HapticsCommand, RawInput};
+    use euc_input::{ActionMap, InputRuntime};
+    use euc_platform::{DeviceDesc, DeviceKind, HapticsCommand, RawInput};
 
     const MS: u64 = 1_000_000;
 
@@ -165,7 +165,7 @@ mod tests {
 
     fn slab_miss() -> Miss {
         Miss {
-            at: mer_math::WorldPos(mer_math::DVec3::new(0.0, 0.0, 6.0)),
+            at: euc_math::WorldPos(euc_math::DVec3::new(0.0, 0.0, 6.0)),
             distance_m: 1.0,
             speed_m_s: 30.0,
             surface: None,

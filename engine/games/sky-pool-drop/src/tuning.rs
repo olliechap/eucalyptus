@@ -1,9 +1,9 @@
-//! The game's numbers: `content/tuning.ron`, read through `mer_reflect`, each number also a cvar
+//! The game's numbers: `content/tuning.ron`, read through `euc_reflect`, each number also a cvar
 //! named `spd.<section>.<field>` (such as `spd.fall.steer_accel_m_s2`).
 
-use mer_gameplay::MovementParams;
-use mer_reflect::settings::SettingValue;
-use mer_reflect::CVarRegistry;
+use euc_gameplay::MovementParams;
+use euc_reflect::settings::SettingValue;
+use euc_reflect::CVarRegistry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
@@ -239,7 +239,7 @@ impl Default for RoundWind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Wind {
-    /// `(height_m, factor)` points; see `mer_weather::WindProfile::height_profile`.
+    /// `(height_m, factor)` points; see `euc_weather::WindProfile::height_profile`.
     pub height_profile: Vec<[f32; 2]>,
     pub gust_rise_s: f32,
     pub gust_hold_s: f32,
@@ -258,7 +258,7 @@ pub struct Wind {
 impl Default for Wind {
     fn default() -> Self {
         Self {
-            height_profile: mer_weather::WindProfile::default().height_profile,
+            height_profile: euc_weather::WindProfile::default().height_profile,
             gust_rise_s: 1.0,
             gust_hold_s: 1.0,
             gust_fall_s: 1.0,
@@ -463,7 +463,7 @@ fn set_number(value: &mut Json, path: &[&str], v: f64) -> bool {
 
 impl Tuning {
     pub fn from_ron(text: &str) -> Result<Self, TuningError> {
-        let t: Self = mer_reflect::from_ron(text).map_err(|e| TuningError::Parse(e.to_string()))?;
+        let t: Self = euc_reflect::from_ron(text).map_err(|e| TuningError::Parse(e.to_string()))?;
         if t.version > TUNING_VERSION {
             return Err(TuningError::Version(t.version));
         }
@@ -477,7 +477,7 @@ impl Tuning {
     }
 
     pub fn to_ron(&self) -> Result<String, TuningError> {
-        mer_reflect::to_ron(self).map_err(|e| TuningError::Parse(e.to_string()))
+        euc_reflect::to_ron(self).map_err(|e| TuningError::Parse(e.to_string()))
     }
 
     /// Every tunable number as `(cvar name, value)`, in name order.
@@ -518,9 +518,9 @@ impl Tuning {
                 "walk_half_stick_m_s must be below run_m_s".into(),
             ));
         }
-        let wind = mer_weather::WindProfile {
+        let wind = euc_weather::WindProfile {
             height_profile: self.wind.height_profile.clone(),
-            ..mer_weather::WindProfile::default()
+            ..euc_weather::WindProfile::default()
         };
         wind.validate()
             .map_err(|e| TuningError::Invalid(e.to_string()))?;

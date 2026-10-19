@@ -1,7 +1,7 @@
 (
     format: 1,
     id: "01a147ee-fe92-7061-874a-eebb4cbb2e6a",
-    type: "mer.scene",
+    type: "euc.scene",
     importer: (
         name: "gltf",
         version: 3,

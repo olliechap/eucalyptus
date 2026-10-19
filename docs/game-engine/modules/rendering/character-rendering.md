@@ -1,4 +1,4 @@
-# Character rendering (`mer_char_render`)
+# Character rendering (`euc_char_render`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | rendering |
 | Layer | L3 World and systems |
-| Crate(s) | `mer_char_render` |
+| Crate(s) | `euc_char_render` |
 | Depends on | [renderer](renderer.md), [geometry](geometry.md), [materials-shaders](materials-shaders.md), [lighting-gi](lighting-gi.md) (shadow terms, GI, `lit_hdr`), [physics](../simulation/physics.md) (`ClothSim` positions), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)), [asset-pipeline](../assets/asset-pipeline.md), [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md) |
 | Used by | [world-editor](../editor/world-editor.md) (character preview), [verification](../ai-tooling/verification.md) (golden characters) |
 | Phase first needed | P2 (hero mesh on the skinned path), v1 by P3 (the deck's cast with a LOD chain), v2 skin/hair/crowds by P5, 150-participant LOD by P6, v3 by P7 |
@@ -76,7 +76,7 @@ registers the shading models that evaluate it.
 16. **Appearance variants**: seed → palette, outfit material instance, hair card set and face blendshape preset. Tables are assets; this crate does not generate meshes.
 17. **P6 player policy**: in competitive mode, at most 16 characters on LOD0/LOD1; the other players in a 150-participant session use LOD2. Strands and the SSS blur are disabled.
 18. **Cook processors**: groom compression, card bake, animation-texture bake from cooked clips, skin LUT (imposter atlases come from geometry). Registered with [asset-pipeline](../assets/asset-pipeline.md).
-19. **Debug views**: LOD colour, strand count, batch id, profile id. Metrics under `mer.char.*`.
+19. **Debug views**: LOD colour, strand count, batch id, profile id. Metrics under `euc.char.*`.
 20. **Agent surface**: set LOD overrides, dump batch stats, capture a character golden, validate a groom (see Agent surface).
 
 ## How it works
@@ -161,8 +161,8 @@ batches grow from a frame arena.
 Signatures only. Canonical names: `HairAsset`, `SkinProfile`, `CrowdRenderBatch`, `CharacterLodChain`.
 
 ```rust
-use mer_materials::{MaterialInstance, ShadingModel, ShadingModelId};
-use mer_renderer::MaterialId;                // renderer-owned GPU table index
+use euc_materials::{MaterialInstance, ShadingModel, ShadingModelId};
+use euc_renderer::MaterialId;                // renderer-owned GPU table index
 
 /// Diffusion profile. Lengths are millimetres inside the asset, metres at runtime.
 #[derive(Clone, Debug, Reflect)]
@@ -243,7 +243,7 @@ pub enum CharacterError {
 ```
 
 `SkeletonBinding` is a bone-name map into animation's `Skeleton`, stored as data so this crate
-does not link `mer_animation`. `CharacterQuery` is the extract view: entity, world position,
+does not link `euc_animation`. `CharacterQuery` is the extract view: entity, world position,
 `PopulationMember.tier` when present, distance to camera, and whether the pawn is a player.
 
 ## Data formats and schemas
@@ -279,12 +279,12 @@ does not link `mer_animation`. `CharacterQuery` is the extract view: entity, wor
 | [physics](../simulation/physics.md) | `ClothSim::positions()` → `(WorldPos, &[Vec3])` (L2, a downward edge) | Cloth shading only; normals rebuilt here |
 | [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookTarget` | Groom, card, animation-texture and LUT processors |
 | [io-streaming](../assets/io-streaming.md) | `StreamHandle`, `ResidencyManager` | Strand page requests |
-| [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor`, `DebugDraw` | `mer.char.*` spans |
+| [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor`, `DebugDraw` | `euc.char.*` spans |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `char.*` commands |
 
 **Interface requests**
 
-- **animation**: keep the cooked `AnimClip` layout stable and documented so the groom/crowd cook can sample it with no crate dependency (`mer_char_render` is not allowed to depend on `mer_animation`; both are L3 and the dependency is not in the spec). Publish extract `SkinningPalette` as contiguous `[Mat3x4]` for LOD0/1.
+- **animation**: keep the cooked `AnimClip` layout stable and documented so the groom/crowd cook can sample it with no crate dependency (`euc_char_render` is not allowed to depend on `euc_animation`; both are L3 and the dependency is not in the spec). Publish extract `SkinningPalette` as contiguous `[Mat3x4]` for LOD0/1.
 - **population**: put `appearance_seed: u64` on `PopulationMember` (today `seed` lives on `VirtualAgent` only) so extract can colour a crowd batch after the entity exists.
 - **physics** (answered): `ClothSim::positions()` returns `(WorldPos, &[Vec3])` in authored vertex order with no normals, so this crate rebuilds normals every frame. `ClothDeformSource` (origin, origin-relative positions and normals, authored vertex order) is defined by geometry; this crate implements it.
 - **geometry**: `bench_crowd_skinning` is the LOD0/LOD1 GPU path only (about 64). Animation-texture crowds stay outside that bench.
@@ -298,7 +298,7 @@ LOD0/1 stays inside [geometry](geometry.md)'s ≤ 0.6 ms mixed-LOD skinning budg
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
-| Character feature CPU (extract, classify, batch) | ≤ 0.20 ms | 0.40 ms | Tracy `mer.char.*` |
+| Character feature CPU (extract, classify, batch) | ≤ 0.20 ms | 0.40 ms | Tracy `euc.char.*` |
 | SSS blur, ≤ 8 heroes | ≤ 0.40 ms GPU | 0.70 ms | `bench_hero_skin` |
 | Strand lighting, 4 grooms × 30k strands | ≤ 0.60 ms GPU | 1.00 ms | `bench_hero_hair` |
 | LOD2 bone-texture skinning, P5 cap 200 | ≤ 0.20 ms GPU | 0.40 ms | `bench_crowd_p5` |
@@ -400,7 +400,7 @@ Tasks 6–7 also need population's tier enum. Do not give agents unrelated modul
 - Running SSS on the whole city because the mask was left on. The mask is the shading-model id, tested in the bench with 1,000 non-hero pixels.
 - Skinning crowds through geometry's deformed cluster path and blowing the 0.6 ms budget.
 - Divergent strand counts per batch (one indirect draw per batch, not per strand).
-- Linking `mer_animation` to read a type. Use the cooked layout.
+- Linking `euc_animation` to read a type. Use the cooked layout.
 
 ### Human review required
 
@@ -450,6 +450,6 @@ v3 does not turn crowds into per-character strand grooms. That cost stays on LOD
 | CHAR-D2 | Separable screen-space SSS only for ≤ 8 heroes; Penner LUT otherwise | Blur cost tracks hero count, not city count | Pre-integrated skin everywhere (waxy heroes); SSS on every pedestrian |
 | CHAR-D3 | Chiang 2016 analytic lobes, not path-traced Marschner | Fits the strand GPU budget at 60 fps | Full hair path tracing |
 | CHAR-D4 | Appearance from agent seed, shared by mesh and impostor | Promotion does not change clothes | Randomise on spawn (pops) |
-| CHAR-D5 | No dependency on `mer_animation` | Layer peer rule; the cook parses the documented `AnimClip` layout. `mer_physics` is L2, so reading `ClothSim` is a legal downward edge | Link `mer_animation` for convenience |
+| CHAR-D5 | No dependency on `euc_animation` | Layer peer rule; the cook parses the documented `AnimClip` layout. `euc_physics` is L2, so reading `ClothSim` is a legal downward edge | Link `euc_animation` for convenience |
 | CHAR-D6 | Competitive mode disables strands and SSS | 150 participants at 120 fps cannot spend 0.6 ms on hair | Scale strands down per player and hope |
 | CHAR-D7 | One `HairAsset` for hair and fur | Same LOD chain and cook | A second fur system |

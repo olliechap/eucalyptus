@@ -1,4 +1,4 @@
-# Asset database (`mer_asset_db`)
+# Asset database (`euc_asset_db`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | assets |
 | Layer | L1 Data |
-| Crate(s) | `mer_asset_db` (identity, records, graph, query; runtime-safe subset), `mer_asset_db_index` (feature `tools`: persistent index, structured and full-text search) |
+| Crate(s) | `euc_asset_db` (identity, records, graph, query; runtime-safe subset), `euc_asset_db_index` (feature `tools`: persistent index, structured and full-text search) |
 | Depends on | [memory](../core/memory.md), [math](../core/math.md), [reflection](../core/reflection.md), [platform](../core/platform.md), [runtime-kernel](../core/runtime-kernel.md), [diagnostics](../core/diagnostics.md) |
 | Used by | [asset-pipeline](asset-pipeline.md), [io-streaming](io-streaming.md), every L2+ module that references assets, [collaboration](../editor/collaboration.md), [replication](../networking/replication.md) (`AssetId`, `ContentHash` in replicated references), [engine-mcp](../ai-tooling/engine-mcp.md) (`asset.*` search for agents and harnesses), [agent-orchestration](../ai-tooling/agent-orchestration.md) (task-board review of agent-made and harness-made assets), [editor-shell](../editor/editor-shell.md) content browser |
 | Phase first needed | P1 (stub: `AssetId` by path), v1 by P2, v2 by P5, v3 by P7 |
@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** UUIDv7 ids in `.meta` sidecars next to each source, written atomically, with duplicate ids repaired on open and orphans reported. Sub-asset ids derive from the parent and a sub-path, by node name or stable index (`assetdb.sub_asset_id_policy`). Moves keep ids and leave redirects. Hard, soft and build edges with cycle checks, dependents and closures. Structured provenance (human, agent, generated, third-party) with SPDX licences, and approval of generated or third-party bytes by one person. A game's source list of downloaded files (`SourceList`, `content/assets.json`) imports as `ThirdParty` entries, after each file's size and SHA-256 are checked against the list, with the licence name mapped to SPDX, the author as attribution, the source page and its site, and the list's date as the entry time, so a second import writes nothing. `check_source_list` reports every place the database and the list disagree. `eucalyptus-cook provenance import|check|agent` runs the import, the check, and records an agent's bytes. Queries with filters and paging, and BM25 text search. Validation rules for missing dependencies, hard cycles, provenance, licences, generated approval, third-party provenance (`provenance.third_party`: a source URL and an SPDX licence, and a person's approval of the current bytes before `PreShip`), consent, budget profiles and dev-only references, run on save, import, cook and ship. Budget profiles select assets by type and by content path prefix (`paths`). A release cook is refused while a generated or third-party asset is unapproved or a source has no licence for its current bytes. When a person marks a task done on the task board, `mer_agents` approves the task's batch under their name: the generated entries that name the task and the generated or third-party sources in its write set or accepted file decisions, leaving out files they rejected. *Sky Pool Drop*'s content holds its provenance in `.meta` sidecars: 125 third-party files from its source list (CC0-1.0, the display font OFL-1.1) and 13 data files the game's agent wrote (CC0-1.0, each naming the commit that wrote it), with budget profiles for Troy, the crowd, props, textures, icons, sounds, the crane scene and the game's data in `assetdb/budget_profiles.ron`. A test keeps the sidecars and `assets.json` in agreement. `ContentHash` is blake3. The legacy path ids, `set_dependencies` and `validate` still work.
+**Done.** UUIDv7 ids in `.meta` sidecars next to each source, written atomically, with duplicate ids repaired on open and orphans reported. Sub-asset ids derive from the parent and a sub-path, by node name or stable index (`assetdb.sub_asset_id_policy`). Moves keep ids and leave redirects. Hard, soft and build edges with cycle checks, dependents and closures. Structured provenance (human, agent, generated, third-party) with SPDX licences, and approval of generated or third-party bytes by one person. A game's source list of downloaded files (`SourceList`, `content/assets.json`) imports as `ThirdParty` entries, after each file's size and SHA-256 are checked against the list, with the licence name mapped to SPDX, the author as attribution, the source page and its site, and the list's date as the entry time, so a second import writes nothing. `check_source_list` reports every place the database and the list disagree. `eucalyptus-cook provenance import|check|agent` runs the import, the check, and records an agent's bytes. Queries with filters and paging, and BM25 text search. Validation rules for missing dependencies, hard cycles, provenance, licences, generated approval, third-party provenance (`provenance.third_party`: a source URL and an SPDX licence, and a person's approval of the current bytes before `PreShip`), consent, budget profiles and dev-only references, run on save, import, cook and ship. Budget profiles select assets by type and by content path prefix (`paths`). A release cook is refused while a generated or third-party asset is unapproved or a source has no licence for its current bytes. When a person marks a task done on the task board, `euc_agents` approves the task's batch under their name: the generated entries that name the task and the generated or third-party sources in its write set or accepted file decisions, leaving out files they rejected. *Sky Pool Drop*'s content holds its provenance in `.meta` sidecars: 125 third-party files from its source list (CC0-1.0, the display font OFL-1.1) and 13 data files the game's agent wrote (CC0-1.0, each naming the commit that wrote it), with budget profiles for Troy, the crowd, props, textures, icons, sounds, the crane scene and the game's data in `assetdb/budget_profiles.ron`. A test keeps the sidecars and `assets.json` in agreement. `ContentHash` is blake3. The legacy path ids, `set_dependencies` and `validate` still work.
 
 **Still to do.** The on-disk index cache (the index is rebuilt from `.meta` files on open), `.mreg`, the built-in placeholder fallbacks, semantic search and the agent surface. No person has approved *Sky Pool Drop*'s third-party batch yet, so a release cook of it refuses and a playtest cook reports it; task 202 on the board holds the batch for a person to approve. `CREDITS.md` is still written by hand beside the source list. The budget for the crane and the pool measures their scene file's size, since the game builds their geometry at run time.
 
@@ -70,10 +70,10 @@ references, undo, collaboration) keys off those two values.
 
 1. **`AssetId` and `ContentHash` types**: `AssetId(u128)` generated as UUIDv7 (time-ordered for index locality) or derived deterministically for sub-assets (`AssetId::derive(parent, sub_path)` via blake3 keyed hash); `ContentHash([u8; 32])` blake3. Both `Copy`, `Reflect`, hex and base32 display.
 2. **Sub-asset addressing**: one source file can yield many assets (a glTF with 40 meshes, 12 materials, 3 animations); sub-assets get derived IDs so re-import keeps IDs stable as long as the sub-path (node name or index policy) is stable.
-3. **`AssetRecord` model**: reflected struct holding everything in "In scope"; versioned with `mer_reflect` migrations.
+3. **`AssetRecord` model**: reflected struct holding everything in "In scope"; versioned with `euc_reflect` migrations.
 4. **Sidecar `.meta` files**: RON file beside each source (`truck.glb.meta`) holding the ID, import settings, tags, provenance and declared references; written atomically; merge-friendly (sorted keys, one field per line).
 5. **Asset type registry**: modules register asset types (`AssetTypeDesc`: name, extensions, cooked kinds, default validation rules, reference extractor) at startup so the database stays agnostic of content semantics.
-6. **Local index store** (`mer_asset_db_index`): embedded key-value store holding records, reverse-dependency index, path → ID map, tag postings; rebuilt from `.meta` files on demand; incremental update from the file watcher and VCS events.
+6. **Local index store** (`euc_asset_db_index`): embedded key-value store holding records, reverse-dependency index, path → ID map, tag postings; rebuilt from `.meta` files on demand; incremental update from the file watcher and VCS events.
 7. **Dependency graph** (`DependencyGraph`): adjacency lists with edge kinds (`Hard`, `Soft`, `Build` for cook-time-only inputs such as a shader include), forward and reverse lookups, cycle detection (Tarjan SCC) with reportable cycles, transitive closure queries with depth limits, topological order for cook scheduling.
 8. **Reference extraction**: for every asset type, a reflection walk that finds `AssetRef<T>` fields in the source or intermediate data, so dependencies are discovered, not hand-declared; declared-but-missing and present-but-undeclared references are validation errors.
 9. **Redirects**: move/rename keeps the `AssetId` and records a path redirect; merging duplicates records an ID redirect (`from → to`); redirects are resolved transparently and collapsed by a "fix up redirects" maintenance command that rewrites referrers.
@@ -144,7 +144,7 @@ scans are ordered):
 
 | Table | Key | Value |
 |---|---|---|
-| `records` | `AssetId` | `AssetRecord` (fast binary `mer_reflect` encoding) |
+| `records` | `AssetId` | `AssetRecord` (fast binary `euc_reflect` encoding) |
 | `paths` | normalised path bytes | `AssetId` |
 | `deps_fwd` | `(AssetId, EdgeKind, AssetId)` | — |
 | `deps_rev` | `(AssetId, EdgeKind, AssetId)` reversed | — |
@@ -267,7 +267,7 @@ pub enum RefKind { Hard, Soft }
 
 /// Implemented by every asset payload type (Mesh, Texture, Material, SoundEvent, ...).
 pub trait AssetType: Reflect + Send + Sync + 'static {
-    /// Stable type name, e.g. "mer.texture". Part of cooked keys; never rename casually.
+    /// Stable type name, e.g. "euc.texture". Part of cooked keys; never rename casually.
     const TYPE_NAME: &'static str;
 }
 
@@ -462,7 +462,7 @@ pub enum AssetDbError {
 (
     format: 3,
     id: "0190f3a2-7c41-7b9e-9d1a-5c2e8f0b4d11",
-    type: "mer.mesh_source",
+    type: "euc.mesh_source",
     importer: (name: "gltf", version: 4, settings: (scale: 1.0, sub_asset_ids: NodeName)),
     tags: ["vehicle", "pickup", "rusty"],
     description: Some("Rusty red pickup truck, 1980s, low damage state"),
@@ -487,7 +487,7 @@ pub enum AssetDbError {
   16 B ID + 4 B type + 4 B flags + 4 B package hint + 4 B pad), redirect array (32 B each),
   type-name table. Little-endian, 16-byte aligned, memory-mappable, blake3 trailer.
 - **JSON Schemas**: `AssetRecord`, `AssetQuery`, `Provenance` and every registered asset type's
-  metadata are exported via `mer_reflect` `SchemaExport` for agents.
+  metadata are exported via `euc_reflect` `SchemaExport` for agents.
 - **Licence report**: JSON + human-readable Markdown per ship build: SPDX per shipped asset,
   attribution list, and any `ShipBlocker` findings.
 - **CVars owned**:
@@ -507,7 +507,7 @@ pub enum AssetDbError {
 | [runtime-kernel](../core/runtime-kernel.md) | `JobSystem`, `TaskPriority::Background`, `JobHandle` | — |
 | [memory](../core/memory.md) | `MemTag`, `MemoryBudget`, `MemoryPressure` (drops record cache) | Budget reports |
 | [platform](../core/platform.md) | `PlatformFs` (file IO, watch, atomic rename) | — |
-| [diagnostics](../core/diagnostics.md) | `tracing`, `Metrics` | `mer.assetdb.*` spans and metrics; integrity findings |
+| [diagnostics](../core/diagnostics.md) | `tracing`, `Metrics` | `euc.assetdb.*` spans and metrics; integrity findings |
 | [asset-pipeline](asset-pipeline.md) | `CookTarget` (mapped to `CookTargetKey`), `CookedArtifact` hashes, extracted references | `AssetId`, `AssetRecord`, `DependencyGraph` (reverse deps for incremental cook), `ValidationRule` triggers `OnImport`/`PreCook`, `AssetRecordChanged` |
 | [io-streaming](io-streaming.md) | — | `AssetId`, `ContentHash`, `RuntimeRegistry` (redirects, types, package hints), `DependencyGraph` hard closures at cook time for package layout |
 | [world-partition](../world/world-partition.md) | — | Hard-dependency closures for cell manifests; `AssetRef<T>` in placed instances |
@@ -532,7 +532,7 @@ pub enum AssetDbError {
 ## Performance budgets
 
 Measured on the dev workstation reference (16 cores, NVMe) with the synthetic 1M-asset corpus
-unless stated. Benchmarks live in `mer_asset_db/benches`.
+unless stated. Benchmarks live in `euc_asset_db/benches`.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
@@ -565,10 +565,10 @@ Verify current versions and licences at implementation time.
 | `tantivy` (MIT) | latest stable 0.x | 0 → 1 | Full-text BM25 index and fuzzy search | Segment merges cause latency spikes during bulk imports; Rust-only API churn | Tier 0 in P2; Tier 1 by P4 with merge scheduling tied to `TaskPriority::Background` and an asset-aware tokenizer (path segments, camelCase, units). Why: command palette latency must stay under 50 ms while agents import thousands of assets |
 | `blake3` (CC0-1.0/Apache-2.0) | 1.x | 0 | `ContentHash`, derived sub-asset IDs | None significant; SIMD-accelerated | Keep |
 | `uuid` (MIT/Apache-2.0) | 1.x | 0 | UUIDv7 generation and parsing | None | Keep |
-| `ron` (MIT/Apache-2.0) | latest stable | 0 | `.meta` sidecar format (through `mer_reflect` adapters) | Non-canonical formatting by default | Use `mer_reflect`'s canonical RON writer (sorted keys, stable float formatting) so diffs are minimal |
+| `ron` (MIT/Apache-2.0) | latest stable | 0 | `.meta` sidecar format (through `euc_reflect` adapters) | Non-canonical formatting by default | Use `euc_reflect`'s canonical RON writer (sorted keys, stable float formatting) so diffs are minimal |
 | `petgraph` (MIT/Apache-2.0) | latest stable | 0 (tests/tools) | Reference graph algorithms (Tarjan SCC, toposort) used in property-test models | In-memory only; not index-backed | Production graph is index-backed in-house; `petgraph` is the oracle in tests |
 | `spdx` (MIT/Apache-2.0) | latest stable | 0 | Parsing and evaluating SPDX licence expressions | None significant | Keep; add studio-specific `LicenseRef-*` allow/deny lists as data |
-| `notify` (licence: verify; currently permissive dual licence) | latest stable | 0 | File watching for the index in the editor | Unreliable on network drives; event storms on branch switch | Wrapped by `mer_platform` `PlatformFs` watch API; on > 5k events in 1 s fall back to a VCS-status-driven rescan |
+| `notify` (licence: verify; currently permissive dual licence) | latest stable | 0 | File watching for the index in the editor | Unreliable on network drives; event storms on branch switch | Wrapped by `euc_platform` `PlatformFs` watch API; on > 5k events in 1 s fall back to a VCS-status-driven rescan |
 
 Nothing off the shelf provides game-asset identity, sub-asset ID derivation, provenance or a
 runtime registry; those are in-house from P2.
@@ -640,7 +640,7 @@ v3 (P7) adds: shared team index service (see Evolution path).
 
 ### Context to give agents
 
-- This doc; `mer_reflect` serialisation and migration API; `PlatformFs` API; the crate's `AGENT.md`.
+- This doc; `euc_reflect` serialisation and migration API; `PlatformFs` API; the crate's `AGENT.md`.
 - For graph tasks: the "Dependency graph" subsection verbatim and the property-test model.
 - For search tasks: the labelled query set and current baseline scores.
 
@@ -670,7 +670,7 @@ v3 (P7) adds: shared team index service (see Evolution path).
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the one `asset.` namespace
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under the one `asset.` namespace
 (`asset_*` on the wire, EMCP-D9; `asset_list`, `asset_inspect` and `asset_preview` ship today). Cvars keep the `assetdb.` prefix.
 Reads need `asset.read`. Mutating commands need `asset.write`, go through the same write transactions
 as the editor, and are recorded in the audit log under the caller's run ID.

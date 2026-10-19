@@ -1,0 +1,110 @@
+{
+  "crate": "euc_kernel",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_kernel::bench_spawn_empty",
+      "metric": "Spawn + execute empty job, single thread",
+      "unit": "s",
+      "dimension": "time",
+      "target": 4e-8,
+      "hard_limit": 8e-8,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/runtime-kernel.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_kernel::bench_steal_latency",
+      "metric": "Steal latency (victim push → thief start)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 3.0000000000000004e-7,
+      "hard_limit": 1e-6,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/runtime-kernel.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_kernel::bench_par_for",
+      "metric": "`for_each_chunk` over 1M items, batch 4096, trivial body, 14 workers",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00008,
+      "hard_limit": 0.00015,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/runtime-kernel.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_kernel::bench_fork_join",
+      "metric": "Fork-join tree, 100k leaf jobs",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0015,
+      "hard_limit": 0.003,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/runtime-kernel.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_kernel::bench_frame_sim",
+      "metric": "Parallel efficiency, synthetic 5 ms frame workload",
+      "unit": "%",
+      "dimension": "percent",
+      "target": 85.0,
+      "hard_limit": 75.0,
+      "higher_is_better": true,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/runtime-kernel.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_kernel::bench_priority_preempt",
+      "metric": "`Critical` job start latency with all workers busy on `Background`",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000049999999999999996,
+      "hard_limit": 0.00019999999999999998,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/runtime-kernel.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_kernel::bench_wake",
+      "metric": "Idle worker wake latency",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000019999999999999998,
+      "hard_limit": 0.00009999999999999999,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/runtime-kernel.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_kernel::bench_frame_sim#2",
+      "metric": "Kernel overhead per frame (orchestration, pacing, counters)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0001,
+      "hard_limit": 0.00025,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/runtime-kernel.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

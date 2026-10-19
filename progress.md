@@ -29,51 +29,51 @@ Levels: **S** stub, **v1** bootstrap, **v2** in-house or scaled, **v3** 10-year 
 | # | Module | Crate(s) | Due by P2 | Status | Done | Still to do (phase) |
 |---|---|---|---|---|---|---|
 | **Core** | | | | | | |
-| 1 | Runtime kernel | `mer_kernel`, `mer_client` | v1 ↑ | 🟡 | Priority job pool, fixed tick clock, plugins, frame loop, the Play (PIE) protocol, and a game client that opens any game's window, renderer, input, audio and content; the client honours `r.pipeline`, so 2D games get the pixel canvas and new 2D games start on it | **P1 debt:** `ProfilerHooks` trait, deterministic mode, latency markers, agent surface, frame pacing on the kernel loop. **P2:** pause and step in the game window. **P3:** network phase, `TickTime`, latency priorities. **P4 (v2):** work-stealing deques, pipelined frames, server tick loop. **P7:** v3 |
-| 2 | Memory | `mer_memory` | v1 ↑ | 🟡 | Arena, pools, frame arena, tagged budgets, opt-in counting allocator | **P1 debt:** mimalloc-class backend, virtual-memory frame arenas, pressure, guards, leak sampling, the aligned allocator ECS needs. **P4 (v2):** per-subsystem budgets, per-cell arenas. **P5:** console page providers. **P7:** v3 |
-| 3 | Math | `mer_math` | v1, ↑ 3D | 🟡 | 2D and 3D vectors, quaternions, transforms, AABBs, `f64` world positions, PCG32 streams | **P1 debt:** matrices, `Vec4`, `Vec3A`, unbiased `range_u32`, SplitMix stream derivation, `HashRng`, noise, splines. **P3:** strict determinism mode, fixed point, network quantisers, SIMD/SoA kernels. **P4 (v2):** `DAabb`, `f64` world. **P7:** v3 |
-| 4 | ECS | `mer_ecs` | v1 ↑ | 🟡 | Archetype tables, sparse sets, entities, resources, change ticks, commands, events, seven schedules, snapshots, a system graph, a wave planner | **P1 debt:** running waves in parallel (needs typed queries), 64-byte chunk alignment, hard-limit benches, Miri. **P3:** rollback snapshots (compression waits on the zstd licence), `EntityGuid`, per-job command buffers. **P4 (v2):** in-house deterministic scheduler. **P5+:** `Relation<R>` |
-| 5 | Platform | `mer_platform` | v1, ↑ gamepads | ✅ | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, known folders | **P1 debt:** crash handler, hang watchdog, text input and IME, clipboard, file dialogs. **P3:** raw input thread, raw mouse on every OS, adaptive triggers. **P5:** first console backend. **P7:** all platforms |
-| 6 | Reflection | `mer_reflect` | v1, ↑ editor hints | 🟡 | `derive_reflect!` (a declarative macro), RON, hardened binary codec, typed cvars, JSON Schema, patches with diff and invert | **P1 debt:** proc-macro `#[derive(Reflect)]`. **P2 debt:** `EditorHint` field attributes (not in the code). **P3:** replication attributes, `#[script_api]` and function reflection. **P4 (v2):** migrations, in-house codecs, `LocKey`. **P7:** v3 |
-| 7 | Diagnostics | `mer_diagnostics` | v1, ↑ GPU profiling | 🟡 | Tracing, log ring and capture, metrics, histograms, budget monitors, checks, Tracy spans, `trace.json`, local crash report | **P1 debt:** kernel `ProfilerHooks` trait, `CrashReport` schema and folder, `math.*`/`mem.*` adapters, the *Two-Up* overlay. **P2 debt:** GPU spans on the shared timeline. **P3:** net metrics registry. **P4 (v2):** overlay pages, capture artifacts in CI. **P7:** v3 |
+| 1 | Runtime kernel | `euc_kernel`, `euc_client` | v1 ↑ | 🟡 | Priority job pool, fixed tick clock, plugins, frame loop, the Play (PIE) protocol, and a game client that opens any game's window, renderer, input, audio and content; the client honours `r.pipeline`, so 2D games get the pixel canvas and new 2D games start on it | **P1 debt:** `ProfilerHooks` trait, deterministic mode, latency markers, agent surface, frame pacing on the kernel loop. **P2:** pause and step in the game window. **P3:** network phase, `TickTime`, latency priorities. **P4 (v2):** work-stealing deques, pipelined frames, server tick loop. **P7:** v3 |
+| 2 | Memory | `euc_memory` | v1 ↑ | 🟡 | Arena, pools, frame arena, tagged budgets, opt-in counting allocator | **P1 debt:** mimalloc-class backend, virtual-memory frame arenas, pressure, guards, leak sampling, the aligned allocator ECS needs. **P4 (v2):** per-subsystem budgets, per-cell arenas. **P5:** console page providers. **P7:** v3 |
+| 3 | Math | `euc_math` | v1, ↑ 3D | 🟡 | 2D and 3D vectors, quaternions, transforms, AABBs, `f64` world positions, PCG32 streams | **P1 debt:** matrices, `Vec4`, `Vec3A`, unbiased `range_u32`, SplitMix stream derivation, `HashRng`, noise, splines. **P3:** strict determinism mode, fixed point, network quantisers, SIMD/SoA kernels. **P4 (v2):** `DAabb`, `f64` world. **P7:** v3 |
+| 4 | ECS | `euc_ecs` | v1 ↑ | 🟡 | Archetype tables, sparse sets, entities, resources, change ticks, commands, events, seven schedules, snapshots, a system graph, a wave planner | **P1 debt:** running waves in parallel (needs typed queries), 64-byte chunk alignment, hard-limit benches, Miri. **P3:** rollback snapshots (compression waits on the zstd licence), `EntityGuid`, per-job command buffers. **P4 (v2):** in-house deterministic scheduler. **P5+:** `Relation<R>` |
+| 5 | Platform | `euc_platform` | v1, ↑ gamepads | ✅ | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, known folders | **P1 debt:** crash handler, hang watchdog, text input and IME, clipboard, file dialogs. **P3:** raw input thread, raw mouse on every OS, adaptive triggers. **P5:** first console backend. **P7:** all platforms |
+| 6 | Reflection | `euc_reflect` | v1, ↑ editor hints | 🟡 | `derive_reflect!` (a declarative macro), RON, hardened binary codec, typed cvars, JSON Schema, patches with diff and invert | **P1 debt:** proc-macro `#[derive(Reflect)]`. **P2 debt:** `EditorHint` field attributes (not in the code). **P3:** replication attributes, `#[script_api]` and function reflection. **P4 (v2):** migrations, in-house codecs, `LocKey`. **P7:** v3 |
+| 7 | Diagnostics | `euc_diagnostics` | v1, ↑ GPU profiling | 🟡 | Tracing, log ring and capture, metrics, histograms, budget monitors, checks, Tracy spans, `trace.json`, local crash report | **P1 debt:** kernel `ProfilerHooks` trait, `CrashReport` schema and folder, `math.*`/`mem.*` adapters, the *Two-Up* overlay. **P2 debt:** GPU spans on the shared timeline. **P3:** net metrics registry. **P4 (v2):** overlay pages, capture artifacts in CI. **P7:** v3 |
 | **Assets** | | | | | | |
-| 8 | Asset pipeline | `mer_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), PNG, EXR, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks | **P2–P3 (v1):** BC6H, partitioned BC7, JPEG, KTX2, OBJ, FBX textures and morphs, meshlets, audio encoding, uploading compressed blocks to the GPU, agent surface. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
-| 9 | IO and streaming | `mer_io` | v1 | ✅ | Async reads with five priorities and deadlines, `.mpak` v1 with block hashes, a VFS mount stack, residency budgets; games load cooked content through it | **P2–P3 (v1):** io_uring/IOCP adapters, compression (waits on the zstd licence), package signing, read coalescing. **P4 (v2):** mip and LOD streaming by distance, GPU decompression, DirectStorage, prefetch governor, device simulation, overlay. **P6:** patch and DLC packages. **P7:** v3 |
-| 10 | Asset database | `mer_asset_db` | v1 | ✅ | UUID ids in `.meta` sidecars, dependencies, BM25 search, provenance with approval, source-list import, validation rules, budget profiles | **Now:** a person approves the *Sky Pool Drop* batch (task 202). **P2–P4 (v1):** on-disk index cache, `.mreg`, placeholder fallbacks, agent surface, generated `CREDITS.md`. **P4:** generated props and foliage. **P5 (v2):** provenance at scale. **P7:** shared index, signed attestations |
+| 8 | Asset pipeline | `euc_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), PNG, EXR, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks | **P2–P3 (v1):** BC6H, partitioned BC7, JPEG, KTX2, OBJ, FBX textures and morphs, meshlets, audio encoding, uploading compressed blocks to the GPU, agent surface. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
+| 9 | IO and streaming | `euc_io` | v1 | ✅ | Async reads with five priorities and deadlines, `.mpak` v1 with block hashes, a VFS mount stack, residency budgets; games load cooked content through it | **P2–P3 (v1):** io_uring/IOCP adapters, compression (waits on the zstd licence), package signing, read coalescing. **P4 (v2):** mip and LOD streaming by distance, GPU decompression, DirectStorage, prefetch governor, device simulation, overlay. **P6:** patch and DLC packages. **P7:** v3 |
+| 10 | Asset database | `euc_asset_db` | v1 | ✅ | UUID ids in `.meta` sidecars, dependencies, BM25 search, provenance with approval, source-list import, validation rules, budget profiles | **Now:** a person approves the *Sky Pool Drop* batch (task 202). **P2–P4 (v1):** on-disk index cache, `.mreg`, placeholder fallbacks, agent surface, generated `CREDITS.md`. **P4:** generated props and foliage. **P5 (v2):** provenance at scale. **P7:** shared index, signed attestations |
 | **World** | | | | | | |
 | 11 | World partition | — | — | ⚪ | Not started | **P4 (v1):** grid cells, streaming planner, sliced activation, spatial index, HLOD, origin rebasing, data layers, level instances. **P5 (v2):** interiors and portals. **P6:** server interest grid. **P7:** v3 |
 | 12 | Terrain and foliage | — | — | ⚪ | Not started | **P4 (v1):** CDLOD terrain, 8-layer weights, VT, splines, foliage, impostors, collision and nav exports. **P6 (v2):** the Zone frame, mesh-shader terrain, virtualised foliage, deformation. **P7:** v3 |
 | 13 | Procedural generation | — | — | ⚪ | Not started | **P4 (v1):** graph runtime, tiled evaluator, terrain, erosion, biome, scatter and road nodes. **P5 (v2):** city layout, buildings, interiors. **P7:** v3 |
-| 14a | Tilemaps (new) | `mer_tilemap` | — (v1 for 2D games) | ✅ | Tilesets with per-tile flags and animations, metatile blocks, layers, border patterns, visibility queries; *Pokered* draws every map with it | **When a 2D game needs it (v2):** several layers with draw priority, object layers, Tiled/LDtk import, chunked streamed layers, a world-editor paint tool, agent surface |
-| 14 | Time and weather | `mer_weather` | S wind field | ✅ | A wind field that rises with height, seeded gusts, a global gust boost | **P4 (v1):** clock, calendar, sun and moon, weather states and fronts, regions, wetness, snapshot, settings. **P5:** seasons, shelter. **P6:** networked and locked weather, lightning. **P7:** v3 |
+| 14a | Tilemaps (new) | `euc_tilemap` | — (v1 for 2D games) | ✅ | Tilesets with per-tile flags and animations, metatile blocks, layers, border patterns, visibility queries; *Pokered* draws every map with it | **When a 2D game needs it (v2):** several layers with draw priority, object layers, Tiled/LDtk import, chunked streamed layers, a world-editor paint tool, agent surface |
+| 14 | Time and weather | `euc_weather` | S wind field | ✅ | A wind field that rises with height, seeded gusts, a global gust boost | **P4 (v1):** clock, calendar, sun and moon, weather states and fronts, regions, wetness, snapshot, settings. **P5:** seasons, shelter. **P6:** networked and locked weather, lightning. **P7:** v3 |
 | **Rendering** | | | | | | |
-| 15 | RHI | `mer_rhi` | v1 ↑ | ✅ | `wgpu` behind handles, adapter pick with software fallback, async pipeline cache, passes, indirect draws, validated barriers, fences, readback, timed GPU probe pass | **P2 debt:** apply `rhi.present_mode`, on-disk pipeline cache (packaging's warm-up waits on it). **P3:** low-latency present, staging ring, breadcrumbs. **P4 (v2):** native Vulkan/D3D12/Metal, real barriers and aliasing, async queues, bindless, mesh shaders, adapter memory. **P5:** ray tracing. **P7:** consoles |
-| 16 | Renderer | `mer_renderer` | v1 | ✅ | Render graph with culling, aliasing and barriers, views, GPU scene, mesh pool, deferred 3D path, debug views, 2D camera and sprites, and the pixel canvas for 2D games (persistent textures, whole-pixel scaling, bitmap fonts) | **P2–P3 (v1):** visibility buffer and material binning, forward 3D, translucency, more debug views, GPU timings overlay, `render.*` agent surface. **P4 (v2):** async compute, virtual texturing, compact instances. **P7:** v3 |
-| 17 | Geometry | `mer_geometry` | v1 | ✅ | GPU frustum and HZB culling, discrete LODs, indirect draws, shadow-view culling | **P2–P3 (v1):** meshlets and the cluster builder, compute skinning, `geo.freeze_culling`, `geo.debug_view`, `geo.*` surface. **P4 (v2):** two-pass occlusion, cluster DAG, streamed pages, software raster, imposters. **P7:** v3 |
-| 18 | Materials and shaders | `mer_materials` | v1 | ✅ | Material graph to WGSL, instances, standard PBR, G-buffer drawing, PSO cache and cooked PSO manifest, first-launch warm-up, hot reload | **P2–P3:** drawing translucent materials, masked shadows, occlusion channel and UV1, per-entity overrides, `mat.*` surface. **P3:** PSO precompile. **P4:** terrain domain, bindless parameters, Slang with native shader targets. **P5 (v2):** layered BSDF, character shading models. **P7:** v3 |
-| 19 | Character rendering | `mer_char_render` | S | ✅ | GPU linear-blend skinning, G-buffer and shadow draws, per-view frustum checks, screen-door fade | **P3 (v1):** pre-integrated skin, eyes, teeth, blendshapes, `CharacterLodChain`, culling and LOD, `r.char.*`. **P5 (v2):** subsurface, hair, crowds, impostors. **P6:** 150-participant LOD. **P7:** v3 |
-| 20 | Lighting and GI | `mer_lighting` | v1 | ✅ | Clustered lights in physical units, deferred PBR resolve, sun cascades, spot and point shadows, GTAO, one-bounce SSGI with denoiser, baked SH probes | **P2–P4 (v1):** contact shadows, SSR, path-traced reference, budgets measured on a real GPU, `light.*` surface. **P4:** virtual shadow maps, SDF real-time GI, lightmaps. **P5 (v2):** hardware RT GI and reflections, ReSTIR, night city, area and IES lights. **P7:** v3 |
-| 21 | Environment rendering | `mer_env_render` | S | ✅ | GPU analytic sky and height fog tied to the sun, wind from the weather field | **P4 (v1):** Hillaire sky, aerial perspective, clouds, froxel fog and dust, moon and stars, sky capture, `r.env.*`. **P5 (v2):** the Drink's water (`WaterQuery`), rain. **P7:** v3 |
-| 22 | Post and upscaling | `mer_post` | v1 | ✅ | TAA, histogram auto exposure, bloom, LUT colour grade, AgX/ACES/Neutral tonemappers | **P2–P3 (v1):** TAAU, lens effects, post volumes, accessibility filters, flash limiter. **P3:** competitive profile. **P4 (v2):** `Upscaler` plugins, DRS, HDR output, DOF, motion blur. **P5:** ML upscaler. **P7:** v3 |
-| 23 | VFX | `mer_vfx` | v1 | ✅ | `.mvfx` effects, fixed 60 Hz GPU simulation, depth collision, sorted sprites, seeded spawns, budgets and significance culling | **P2–P4 (v1):** graph model and compiler, mesh, ribbon and beam renderers, decals, lit particles, flipbooks, entity attachment, `vfx.*` surface. **P3:** impacts, tracers, `ImpactTable`, CPU sim target. **P4:** dust, spray, weather particles. **P5 (v2):** explosions, fire, smoke. **P7:** v3 |
+| 15 | RHI | `euc_rhi` | v1 ↑ | ✅ | `wgpu` behind handles, adapter pick with software fallback, async pipeline cache, passes, indirect draws, validated barriers, fences, readback, timed GPU probe pass | **P2 debt:** apply `rhi.present_mode`, on-disk pipeline cache (packaging's warm-up waits on it). **P3:** low-latency present, staging ring, breadcrumbs. **P4 (v2):** native Vulkan/D3D12/Metal, real barriers and aliasing, async queues, bindless, mesh shaders, adapter memory. **P5:** ray tracing. **P7:** consoles |
+| 16 | Renderer | `euc_renderer` | v1 | ✅ | Render graph with culling, aliasing and barriers, views, GPU scene, mesh pool, deferred 3D path, debug views, 2D camera and sprites, and the pixel canvas for 2D games (persistent textures, whole-pixel scaling, bitmap fonts) | **P2–P3 (v1):** visibility buffer and material binning, forward 3D, translucency, more debug views, GPU timings overlay, `render.*` agent surface. **P4 (v2):** async compute, virtual texturing, compact instances. **P7:** v3 |
+| 17 | Geometry | `euc_geometry` | v1 | ✅ | GPU frustum and HZB culling, discrete LODs, indirect draws, shadow-view culling | **P2–P3 (v1):** meshlets and the cluster builder, compute skinning, `geo.freeze_culling`, `geo.debug_view`, `geo.*` surface. **P4 (v2):** two-pass occlusion, cluster DAG, streamed pages, software raster, imposters. **P7:** v3 |
+| 18 | Materials and shaders | `euc_materials` | v1 | ✅ | Material graph to WGSL, instances, standard PBR, G-buffer drawing, PSO cache and cooked PSO manifest, first-launch warm-up, hot reload | **P2–P3:** drawing translucent materials, masked shadows, occlusion channel and UV1, per-entity overrides, `mat.*` surface. **P3:** PSO precompile. **P4:** terrain domain, bindless parameters, Slang with native shader targets. **P5 (v2):** layered BSDF, character shading models. **P7:** v3 |
+| 19 | Character rendering | `euc_char_render` | S | ✅ | GPU linear-blend skinning, G-buffer and shadow draws, per-view frustum checks, screen-door fade | **P3 (v1):** pre-integrated skin, eyes, teeth, blendshapes, `CharacterLodChain`, culling and LOD, `r.char.*`. **P5 (v2):** subsurface, hair, crowds, impostors. **P6:** 150-participant LOD. **P7:** v3 |
+| 20 | Lighting and GI | `euc_lighting` | v1 | ✅ | Clustered lights in physical units, deferred PBR resolve, sun cascades, spot and point shadows, GTAO, one-bounce SSGI with denoiser, baked SH probes | **P2–P4 (v1):** contact shadows, SSR, path-traced reference, budgets measured on a real GPU, `light.*` surface. **P4:** virtual shadow maps, SDF real-time GI, lightmaps. **P5 (v2):** hardware RT GI and reflections, ReSTIR, night city, area and IES lights. **P7:** v3 |
+| 21 | Environment rendering | `euc_env_render` | S | ✅ | GPU analytic sky and height fog tied to the sun, wind from the weather field | **P4 (v1):** Hillaire sky, aerial perspective, clouds, froxel fog and dust, moon and stars, sky capture, `r.env.*`. **P5 (v2):** the Drink's water (`WaterQuery`), rain. **P7:** v3 |
+| 22 | Post and upscaling | `euc_post` | v1 | ✅ | TAA, histogram auto exposure, bloom, LUT colour grade, AgX/ACES/Neutral tonemappers | **P2–P3 (v1):** TAAU, lens effects, post volumes, accessibility filters, flash limiter. **P3:** competitive profile. **P4 (v2):** `Upscaler` plugins, DRS, HDR output, DOF, motion blur. **P5:** ML upscaler. **P7:** v3 |
+| 23 | VFX | `euc_vfx` | v1 | ✅ | `.mvfx` effects, fixed 60 Hz GPU simulation, depth collision, sorted sprites, seeded spawns, budgets and significance culling | **P2–P4 (v1):** graph model and compiler, mesh, ribbon and beam renderers, decals, lit particles, flipbooks, entity attachment, `vfx.*` surface. **P3:** impacts, tracers, `ImpactTable`, CPU sim target. **P4:** dust, spray, weather particles. **P5 (v2):** explosions, fire, smoke. **P7:** v3 |
 | **Simulation** | | | | | | |
-| 24 | Physics | `mer_physics` | v1 | ✅ | rapier3d wrapper with fixed-tick determinism, bodies, colliders, joints, layers, events, scene queries, `move_and_slide`, snapshots | **P3:** rewind buffers, `step_subset`, binary snapshots, allocation-free batched queries, debug draw, agent surface. **P4 (v2):** large world (regions, origin moves), CCD, cooking, vehicle hooks. **P5:** cloth, ragdolls, destruction hooks. **P7:** v3 |
+| 24 | Physics | `euc_physics` | v1 | ✅ | rapier3d wrapper with fixed-tick determinism, bodies, colliders, joints, layers, events, scene queries, `move_and_slide`, snapshots | **P3:** rewind buffers, `step_subset`, binary snapshots, allocation-free batched queries, debug draw, agent surface. **P4 (v2):** large world (regions, origin moves), CCD, cooking, vehicle hooks. **P5:** cloth, ragdolls, destruction hooks. **P7:** v3 |
 | 25 | Vehicles | — | — | ⚪ | Not started | **P4 (v1):** ute, dirt bike, billy cart, emu mount, haul-road traffic. **P5:** tier A list, tinnies. **P6 (v2):** networked in sessions. **P7:** the plane |
 | 26 | Destruction | — | — | ⚪ | Not started | **P5 (v1):** cook-time fracture, support graphs, damage, collapse, debris. **P6 (v2):** networked, late join. **P7:** v3 |
-| 27 | Animation | `mer_animation` | v1 | ✅ | Skeletons, clips, blend trees and state machines (RON), eased parameters, notifies, two-bone and foot IK, root motion, skinning palettes | **P2–P4 (v1):** graph hot reload, clip and graph cooks, `.mclip`, root-motion yaw, batched foot probes, debug views, agent surface. **P3:** `AnimNetState`, aim offsets, montages. **P4:** driving, mount and rider lean, retargeting. **P5 (v2):** motion matching, crowd LOD, facial. **P7:** v3 |
+| 27 | Animation | `euc_animation` | v1 | ✅ | Skeletons, clips, blend trees and state machines (RON), eased parameters, notifies, two-bone and foot IK, root motion, skinning palettes | **P2–P4 (v1):** graph hot reload, clip and graph cooks, `.mclip`, root-motion yaw, batched foot probes, debug views, agent surface. **P3:** `AnimNetState`, aim offsets, montages. **P4:** driving, mount and rider lean, retargeting. **P5 (v2):** motion matching, crowd LOD, facial. **P7:** v3 |
 | **Audio** | | | | | | |
-| 28 | Audio engine | `mer_audio` | v1, ↑ 3D | ✅ | Sound events and banks, 3D panning, attenuation, Doppler, voice stealing, parameters driving buses, allocation-free mixer (cpal or headless) | **P2 debt:** streaming decode, bank import through the pipeline, raised device-thread priority, loom/Miri on the queue. **P3:** HRTF, occlusion, gunshot readability. **P4:** vehicle loops, propagation. **P5 (v2):** music system, acoustics, dialogue banks. **P6:** voice playback |
+| 28 | Audio engine | `euc_audio` | v1, ↑ 3D | ✅ | Sound events and banks, 3D panning, attenuation, Doppler, voice stealing, parameters driving buses, allocation-free mixer (cpal or headless) | **P2 debt:** streaming decode, bank import through the pipeline, raised device-thread priority, loom/Miri on the queue. **P3:** HRTF, occlusion, gunshot readability. **P4:** vehicle loops, propagation. **P5 (v2):** music system, acoustics, dialogue banks. **P6:** voice playback |
 | **Game AI** | | | | | | |
-| 29 | Navigation | `mer_nav` | S | ✅ | Offline navmesh bake, `.mnav` files, nearest point, A* with funnel paths, random points | **P3 (v1):** regions and contours, detail mesh, BV tree, tile stitching, links, raycasts, sliced queries, crowds and avoidance, bots. **P4:** lane graph. **P5 (v2):** crowds, dynamic tiles. **P7:** flight |
-| 30 | Behaviour | `mer_behavior` | S | ✅ | A crowd score with response curves (no combat) | **P3 (v1):** brain runtime, behaviour trees, blackboard, perception, cover, squads, combat bots. **P5 (v2):** utility, GOAP, smart objects, intent layer. **P6:** bot fill. **P7:** v3 |
+| 29 | Navigation | `euc_nav` | S | ✅ | Offline navmesh bake, `.mnav` files, nearest point, A* with funnel paths, random points | **P3 (v1):** regions and contours, detail mesh, BV tree, tile stitching, links, raycasts, sliced queries, crowds and avoidance, bots. **P4:** lane graph. **P5 (v2):** crowds, dynamic tiles. **P7:** flight |
+| 30 | Behaviour | `euc_behavior` | S | ✅ | A crowd score with response curves (no combat) | **P3 (v1):** brain runtime, behaviour trees, blackboard, perception, cover, squads, combat bots. **P5 (v2):** utility, GOAP, smart objects, intent layer. **P6:** bot fill. **P7:** v3 |
 | 31 | Population | — | — | ⚪ | Not started | **P4 (v1):** haul-road traffic. **P5 (v2):** pedestrians, Redline, schedules. **P7:** v3 |
 | **Gameplay** | | | | | | |
-| 32 | Input | `mer_input` | v1, ↑ contexts and gamepad | ✅ | Actions, triggers, contexts with consumption, dead zones and curves, rebinding, haptics with priorities, bit-identical recording and replay | **P3:** timestamped bit-packed `InputFrame`, aim assist, gyro, cm/360 and DPI, late latch, latency markers, haptic assets, adaptive triggers. **P4:** vehicle controls. **P5:** accessibility, input glyphs. **P6 (v2):** competitive tuning |
-| 33 | Gameplay framework | `mer_gameplay` | S, then v1 | ✅ | Pawns, controllers, the feel-spec movement modes (walk to ladder, with stamina), riding moving bodies, third-person camera, checkpoints, saves; grid movement and wandering for tile games | **P1:** the pot (game content, waits on *Two-Up*). **P3:** weapons, damage, attributes, prediction and reconciliation, teams. **P4:** mount, race rules, replays, photo mode. **P5 (v2):** inventory, interaction, world-state saves, swim, prone, ragdoll. **P6:** race sessions, Count Night |
-| 34 | Scripting | `mer_script` | S, then v1 | ✅ | Visual-script graphs compiled to an IR, run on the fixed tick with budgets, host bindings, wind node, hot reload, gameplay dylib reload | **P1 debt:** under-2 s reload on the P1 game. **P2–P4 (v1):** `#[script_api]` and bindgen, Rust back end, plugin ABI, graph debugger, agent surface. **P5 (v2):** WASM sandbox. **P7:** mods |
-| 35 | UI runtime | `mer_ui` | v1 | ✅ | Retained tree, style sheets, flex and grid (taffy), shaped text (swash), widgets, signals, controller focus, screen stack, HUD pieces, GPU pass, a toolkit-free menu cursor | **P2–P4 (v1):** `mer_ui_core` split, input glyphs, style inheritance, MSDF text, transitions, subtitle timing, golden captures. **P3:** mission HUD. **P4:** the fringe map. **P5 (v2):** localisation with RTL, text input and IME, accessibility. **P7:** v3 |
-| 36 | Player settings | `mer_settings` | v1 | ✅ | Machine and profile documents, presets, display confirm and revert, GPU probe preset, settings menu and screen, P1 import | **P2:** calibrate probe bands on the reference GPU, first-launch card and brightness, rebind rows, `settings.applied`. **P3:** session locks, cm/360, roaming. **P4:** distance, foliage, DOF, DRS, HDR rows. **P5:** accessibility, console. **P6:** voice, telemetry |
-| 37 | Narrative and cinematics | `mer_narrative` | S | ✅ | Camera sequences from RON with shots, cuts and checkpoints; the tier-three camera beat; text boxes that type, scroll, page and wait | **P3:** the apron beat. **P4:** race definitions. **P5 (v2):** animation, audio, subtitle and event tracks, missions, journal, dialogue, sequencer. **P6:** Swing Sheet, Count Night. **P7:** v3 |
+| 32 | Input | `euc_input` | v1, ↑ contexts and gamepad | ✅ | Actions, triggers, contexts with consumption, dead zones and curves, rebinding, haptics with priorities, bit-identical recording and replay | **P3:** timestamped bit-packed `InputFrame`, aim assist, gyro, cm/360 and DPI, late latch, latency markers, haptic assets, adaptive triggers. **P4:** vehicle controls. **P5:** accessibility, input glyphs. **P6 (v2):** competitive tuning |
+| 33 | Gameplay framework | `euc_gameplay` | S, then v1 | ✅ | Pawns, controllers, the feel-spec movement modes (walk to ladder, with stamina), riding moving bodies, third-person camera, checkpoints, saves; grid movement and wandering for tile games | **P1:** the pot (game content, waits on *Two-Up*). **P3:** weapons, damage, attributes, prediction and reconciliation, teams. **P4:** mount, race rules, replays, photo mode. **P5 (v2):** inventory, interaction, world-state saves, swim, prone, ragdoll. **P6:** race sessions, Count Night |
+| 34 | Scripting | `euc_script` | S, then v1 | ✅ | Visual-script graphs compiled to an IR, run on the fixed tick with budgets, host bindings, wind node, hot reload, gameplay dylib reload | **P1 debt:** under-2 s reload on the P1 game. **P2–P4 (v1):** `#[script_api]` and bindgen, Rust back end, plugin ABI, graph debugger, agent surface. **P5 (v2):** WASM sandbox. **P7:** mods |
+| 35 | UI runtime | `euc_ui` | v1 | ✅ | Retained tree, style sheets, flex and grid (taffy), shaped text (swash), widgets, signals, controller focus, screen stack, HUD pieces, GPU pass, a toolkit-free menu cursor | **P2–P4 (v1):** `euc_ui_core` split, input glyphs, style inheritance, MSDF text, transitions, subtitle timing, golden captures. **P3:** mission HUD. **P4:** the fringe map. **P5 (v2):** localisation with RTL, text input and IME, accessibility. **P7:** v3 |
+| 36 | Player settings | `euc_settings` | v1 | ✅ | Machine and profile documents, presets, display confirm and revert, GPU probe preset, settings menu and screen, P1 import | **P2:** calibrate probe bands on the reference GPU, first-launch card and brightness, rebind rows, `settings.applied`. **P3:** session locks, cm/360, roaming. **P4:** distance, foliage, DOF, DRS, HDR rows. **P5:** accessibility, console. **P6:** voice, telemetry |
+| 37 | Narrative and cinematics | `euc_narrative` | S | ✅ | Camera sequences from RON with shots, cuts and checkpoints; the tier-three camera beat; text boxes that type, scroll, page and wait | **P3:** the apron beat. **P4:** race definitions. **P5 (v2):** animation, audio, subtitle and event tracks, missions, journal, dialogue, sequencer. **P6:** Swing Sheet, Count Night. **P7:** v3 |
 | **Networking** | | | | | | |
 | 38 | Transport | — | — | ⚪ | Not started | **P3 (v1):** sockets, tokens, channels, network conditioner, loopback, QUIC control plane, relay. **P6 (v2):** in-house, batched IO, hole punching. **P7:** shard links |
 | 39 | Replication | — | — | ⚪ | Not started | **P3 (v1):** registry, baselines and deltas, RPCs, relevancy, ownership, replay log. **P4:** cells. **P6 (v2):** interest management at 150 players. **P7:** server meshing |
@@ -81,18 +81,18 @@ Levels: **S** stub, **v1** bootstrap, **v2** in-house or scaled, **v3** 10-year 
 | 41 | Anti-cheat | — | — | ⚪ | Not started | **P3 (v1):** server validation. **P6 (v2):** detection, integrity. **P7:** v3 |
 | 42 | Online services | — | — | ⚪ | Not started | **P3 (v1):** servers, private sessions, accounts. **P4:** race drop-in. **P6 (v2):** fleet scale, voice, parties. **P7:** persistence |
 | **Editor** | | | | | | |
-| 43 | Editor shell | `mer_editor`, `mer_editor_core` | v1 | ✅ | The studio: task board, review, Goldens, docked World page, inspector, output log, cvars, undo with authors, Play (Standalone and Simulate), serving `editor_*` tools to agents | **P2:** Play in the viewport, pause and step in the game window, `editor_inspect`/layout/capture/problems tools, crash journal replay, entity edits as commands. **P3:** multi-client PIE. **P5 (v2):** retained UI, accessibility, localisation. **P6:** replays. **P7:** v3 |
-| 44 | World editor | `mer_editor_world` | v1 | ✅ | Levels as one file per actor, GPU viewport, picking, f64 gizmos, snapping, placement and painting, outliner, prefabs, lighting preview, agent tools | **P2:** build the crane as a level (exit criterion), nested prefabs, a prefab document, the ruler. **P4 (v2):** world index, region loading, minimap, terrain, foliage, splines, procgen. **P5:** city tools. **P7:** v3 |
-| 45 | Graph tools | `mer_editor_graph`, `mer_editor_graph_domains` | v1 | ✅ | One graph document for materials, animation and scripts; undoable commands; diff; auto-layout; previews; comment-preserving saves; agent tools | **P2–P4 (v1):** better layout, real clips in the animation preview, script stepping, `merge3`, debug values, golden corpus, usability study. **P3:** VFX graphs. **P4:** procgen graphs. **P5 (v2):** behaviour graphs, three-way merge UI, live debugging |
-| 46 | Collaboration | `mer_collab`, `mer_collab_vcs` | v1 | ✅ | Git and LFS backend, changelists, hard locks, pre-submit checks, provenance trailers, the studio's Changes page | **P2–P4:** shelving, forge calls (pull requests, merge queue), review comments, `collab_*` agent tools, check override by role. **P4:** one file per actor, whole-cell locks. **P5 (v2):** live multi-user sessions, Perforce-class backend. **P7:** v3 |
+| 43 | Editor shell | `euc_editor`, `euc_editor_core` | v1 | ✅ | The studio: task board, review, Goldens, docked World page, inspector, output log, cvars, undo with authors, Play (Standalone and Simulate), serving `editor_*` tools to agents | **P2:** Play in the viewport, pause and step in the game window, `editor_inspect`/layout/capture/problems tools, crash journal replay, entity edits as commands. **P3:** multi-client PIE. **P5 (v2):** retained UI, accessibility, localisation. **P6:** replays. **P7:** v3 |
+| 44 | World editor | `euc_editor_world` | v1 | ✅ | Levels as one file per actor, GPU viewport, picking, f64 gizmos, snapping, placement and painting, outliner, prefabs, lighting preview, agent tools | **P2:** build the crane as a level (exit criterion), nested prefabs, a prefab document, the ruler. **P4 (v2):** world index, region loading, minimap, terrain, foliage, splines, procgen. **P5:** city tools. **P7:** v3 |
+| 45 | Graph tools | `euc_editor_graph`, `euc_editor_graph_domains` | v1 | ✅ | One graph document for materials, animation and scripts; undoable commands; diff; auto-layout; previews; comment-preserving saves; agent tools | **P2–P4 (v1):** better layout, real clips in the animation preview, script stepping, `merge3`, debug values, golden corpus, usability study. **P3:** VFX graphs. **P4:** procgen graphs. **P5 (v2):** behaviour graphs, three-way merge UI, live debugging |
+| 46 | Collaboration | `euc_collab`, `euc_collab_vcs` | v1 | ✅ | Git and LFS backend, changelists, hard locks, pre-submit checks, provenance trailers, the studio's Changes page | **P2–P4:** shelving, forge calls (pull requests, merge queue), review comments, `collab_*` agent tools, check override by role. **P4:** one file per actor, whole-cell locks. **P5 (v2):** live multi-user sessions, Perforce-class backend. **P7:** v3 |
 | **AI tooling** | | | | | | |
-| 47 | Agent orchestration | `mer_agents` | v1, ↑ content tasks | 🟡 | Task board, harness catalogue, Run and Launch in a terminal, done-approves-assets, content agents (placement, dressing, lighting) | **P1 debt:** plans and plan validator, git-worktree workspaces with write-set checks, approval gates from diffs, merge queue, post-merge rollback. **P4:** terrain, foliage, spline and procgen content agents; **(v2)** harness plans by default. **P6:** live-ops tasks. **P7:** v3 |
-| 48 | Engine MCP | `mer_engine_mcp`, `mer_agent_surface`, `mer_knowledge` | v1, ↑ editor automation | 🟡 | `eucalyptus-mcp` on stdio with permissions and audit; engine, asset, session, ECS, tasks, settings, games and studio `editor_*` tools | **P1 debt:** `render.capture_frame`, `input.replay`, metrics tools, spec and symbol search tools, capability tokens, signed audit, HTTP transport, `Process` sessions, game plugins in sessions. **P3:** networked multi-world sessions. **P4 (v2):** GPU sessions, warm pools, tool profiles. **P7:** v3 |
-| 49 | Verification | `mer_verify`, `mer_verify_harness` | v1, ↑ golden images | 🔴 | Test harness and `#[mer_test]`, gates as data, suite selection, golden store with FLIP compare, determinism checker, perf baselines, bot and screenshot gates per round | **Now (P2):** a person approves the 48 goldens (task 201); run gates in CI (no nightly job exists); collect perf samples. **P1:** *Two-Up* replay goldens. **P3:** bots, 16-client net soak, fuzz and mutation workers. **P4 (v2):** streaming gates. **P6:** 150-player soak. **P7:** v3 |
+| 47 | Agent orchestration | `euc_agents` | v1, ↑ content tasks | 🟡 | Task board, harness catalogue, Run and Launch in a terminal, done-approves-assets, content agents (placement, dressing, lighting) | **P1 debt:** plans and plan validator, git-worktree workspaces with write-set checks, approval gates from diffs, merge queue, post-merge rollback. **P4:** terrain, foliage, spline and procgen content agents; **(v2)** harness plans by default. **P6:** live-ops tasks. **P7:** v3 |
+| 48 | Engine MCP | `euc_engine_mcp`, `euc_agent_surface`, `euc_knowledge` | v1, ↑ editor automation | 🟡 | `eucalyptus-mcp` on stdio with permissions and audit; engine, asset, session, ECS, tasks, settings, games and studio `editor_*` tools | **P1 debt:** `render.capture_frame`, `input.replay`, metrics tools, spec and symbol search tools, capability tokens, signed audit, HTTP transport, `Process` sessions, game plugins in sessions. **P3:** networked multi-world sessions. **P4 (v2):** GPU sessions, warm pools, tool profiles. **P7:** v3 |
+| 49 | Verification | `euc_verify`, `euc_verify_harness` | v1, ↑ golden images | 🔴 | Test harness and `#[euc_test]`, gates as data, suite selection, golden store with FLIP compare, determinism checker, perf baselines, bot and screenshot gates per round | **Now (P2):** a person approves the 48 goldens (task 201); run gates in CI (no nightly job exists); collect perf samples. **P1:** *Two-Up* replay goldens. **P3:** bots, 16-client net soak, fuzz and mutation workers. **P4 (v2):** streaming gates. **P6:** 150-player soak. **P7:** v3 |
 | **Build and ops** | | | | | | |
-| 50 | Build system | `mer_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`ci`, `cargo-deny`, GitHub workflow (fmt, clippy, tests) | **P1 debt:** RON layer map checked against `cargo metadata`, `CiPipeline`/`CiReport`, affected-crate selector, sccache, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
-| 51 | Packaging and deployment | `mer_package` | v1 | ✅ | Signed deterministic desktop archives, PC store depot layouts (SteamPipe and first-party), FastCDC chunks, notices, PSO warm-up; *Sky Pool Drop* playtest archives in CI | **P2:** first-launch hitch gate, signature check in warm-up, loading-screen progress, real code signing and a store upload (needs a person with certificates). **P3:** server images. **P4:** patching. **P5:** consoles. **P6 (v2):** live patches, DLC. **P7:** v3 |
-| 52 | Telemetry and live ops | `mer_telemetry` | S | 🟡 | Writes a local crash report with symbols (duplicates diagnostics) | **P1 debt:** read diagnostics' `CrashReport` instead, build id, crash-free rate across playtests (a P1 and P2 exit criterion). **P3 (v1):** event registry, consent, upload, symbolication, remote config. **P6 (v2):** experiments, heatmaps, alerts. **P7:** v3 |
+| 50 | Build system | `euc_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`ci`, `cargo-deny`, GitHub workflow (fmt, clippy, tests) | **P1 debt:** RON layer map checked against `cargo metadata`, `CiPipeline`/`CiReport`, affected-crate selector, sccache, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
+| 51 | Packaging and deployment | `euc_package` | v1 | ✅ | Signed deterministic desktop archives, PC store depot layouts (SteamPipe and first-party), FastCDC chunks, notices, PSO warm-up; *Sky Pool Drop* playtest archives in CI | **P2:** first-launch hitch gate, signature check in warm-up, loading-screen progress, real code signing and a store upload (needs a person with certificates). **P3:** server images. **P4:** patching. **P5:** consoles. **P6 (v2):** live patches, DLC. **P7:** v3 |
+| 52 | Telemetry and live ops | `euc_telemetry` | S | 🟡 | Writes a local crash report with symbols (duplicates diagnostics) | **P1 debt:** read diagnostics' `CrashReport` instead, build id, crash-free rate across playtests (a P1 and P2 exit criterion). **P3 (v1):** event registry, consent, upload, symbolication, remote config. **P6 (v2):** experiments, heatmaps, alerts. **P7:** v3 |
 
 **Tally:** 30 ✅, 10 🟡, 1 🔴, 12 ⚪ (53 modules, counting the new Tilemaps).
 
@@ -150,7 +150,7 @@ For each module: the crate, its roadmap levels (P1 → P7), what is built, and w
 
 ### Core
 
-#### 1. Runtime kernel: `mer_kernel`, `mer_client` (L0)
+#### 1. Runtime kernel: `euc_kernel`, `euc_client` (L0)
 
 Roadmap: P1 **v1** · P2 ↑ · P3 ↑ latency priorities · P4 v2 · P5 ↑ · P6 ↑ · P7 v3
 
@@ -158,8 +158,8 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ latency priorities · P4 v2 · P5 ↑ · 
 - Priority job pool with four FIFO lanes; `JobHandle::wait` helps while waiting; panics reach the waiter.
 - Fixed `TickClock` (default 120 Hz, at most 8 ticks a frame, dropped ticks counted), `FramePacer`, `for_each_chunk`.
 - `App` plugins with dependency and duplicate checks; `FrameLoop` with phase callbacks.
-- Play protocol (`mer_kernel::pie`): `PieArgs`, `PieLink`, `TickGate`, `PieGame`, `PieSimulation`; every game gets Play from the engine.
-- Game client (`mer_client`): owns the window loop; opens settings, window, GPU, PSO warm-up, quality pick, renderer with standard features, input, UI, content and audio; Settings screen; screenshot runs; `content_source`; `EmptyScene`.
+- Play protocol (`euc_kernel::pie`): `PieArgs`, `PieLink`, `TickGate`, `PieGame`, `PieSimulation`; every game gets Play from the engine.
+- Game client (`euc_client`): owns the window loop; opens settings, window, GPU, PSO warm-up, quality pick, renderer with standard features, input, UI, content and audio; Settings screen; screenshot runs; `content_source`; `EmptyScene`.
 
 **To do**
 - **P1 debt:** the `ProfilerHooks` trait (diagnostics has a separate struct today); deterministic mode and latency markers from the v1 contents; agent surface; `#[plugin]`, `job!`.
@@ -168,7 +168,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ latency priorities · P4 v2 · P5 ↑ · 
 - **P4 (v2):** work-stealing per-priority deques, borrow-safe `scope`, `spawn_after`, async jobs, pipelined frames, pacer with late input sampling, server tick loop, hybrid-core topology; more than one window or view.
 - **P7 (v3):** console topologies, fiber waits, NUMA-aware stealing, job-graph caching, critical-path reports.
 
-#### 2. Memory: `mer_memory` (L0)
+#### 2. Memory: `euc_memory` (L0)
 
 Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 budgets per subsystem · P5 ↑ · P6 ↑ · P7 v3
 
@@ -183,7 +183,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 budgets per subsystem · P5 ↑ 
 - **P5:** console page providers; large pages on servers.
 - **P6–P7 (v3):** predictive pressure from world partition, per-crate budgets in CI, unified CPU/GPU budget view.
 
-#### 3. Math: `mer_math` (L0)
+#### 3. Math: `euc_math` (L0)
 
 Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ determinism, quantisation · P4 v2 `f64` world · P5 ↑ · P6 ↑ · P7 v3
 
@@ -197,7 +197,7 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ determinism, quantisation · P4 v2 `f6
 - **P4 (v2):** `DAabb`, `f64` world; forked core types, correctly-rounded trig, intrinsic SoA kernels, fixed-point rollback types.
 - **P7 (v3):** determinism matrix across PC, consoles, ARM and WASM; wider SIMD.
 
-#### 4. ECS: `mer_ecs` (L0)
+#### 4. ECS: `euc_ecs` (L0)
 
 Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · P6 ↑ · P7 v3
 
@@ -212,7 +212,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · 
 - **P4 (v2):** in-house chunked storage, deterministic scheduler, per-world budgets.
 - **P5–P7 (v3):** `Relation<R>` (pairs, wildcard queries), GPU-mirrored columns, cross-shard handoff.
 
-#### 5. Platform: `mer_platform` (L0)
+#### 5. Platform: `euc_platform` (L0)
 
 Roadmap: P1 **v1** desktop · P2 ↑ gamepads · P3 ↑ raw high-poll input · P4 ↑ · P5 ↑ first console · P6 ↑ · P7 v3 all platforms
 
@@ -226,11 +226,11 @@ Roadmap: P1 **v1** desktop · P2 ↑ gamepads · P3 ↑ raw high-poll input · P
 **To do**
 - **P1 debt:** crash handler, hang watchdog, text input and IME, clipboard, file dialogs, power events.
 - **P3:** raw input thread at high poll rates, raw mouse on every OS, adaptive triggers, out-of-process crash dumps.
-- **P5:** first console backend (`mer_platform_<console>`), Steam Deck profile, native audio devices.
+- **P5:** first console backend (`euc_platform_<console>`), Steam Deck profile, native audio devices.
 - **P7 (v3):** every shipping platform on in-house backends.
 - Note: gamepads need `libudev` on Linux to build.
 
-#### 6. Reflection: `mer_reflect` (L0)
+#### 6. Reflection: `euc_reflect` (L0)
 
 Roadmap: P1 **v1** · P2 ↑ editor hints · P3 ↑ replication attributes · P4 v2 · P5 ↑ · P6 ↑ · P7 v3
 
@@ -245,26 +245,26 @@ Roadmap: P1 **v1** · P2 ↑ editor hints · P3 ↑ replication attributes · P4
 - **P4 (v2):** migrations, `LocKey`, in-house text codecs, registry re-seal on hot reload.
 - **P5–P7 (v3):** schema packages for WASM mods, compile-fail tests for field-id reuse.
 
-#### 7. Diagnostics: `mer_diagnostics` (L0)
+#### 7. Diagnostics: `euc_diagnostics` (L0)
 
 Roadmap: P1 **v1** · P2 ↑ GPU profiling · P3 ↑ net metrics · P4 v2 · P5 ↑ · P6 ↑ · P7 v3
 
 **Done**
 - Tracing init, log ring that drops Debug first, `log_capture()` for the studio's output log.
-- Counters, gauges, histograms, `profile_scope!`, `mer_check!`/`mer_invariant!`, budget monitors, debug lines.
+- Counters, gauges, histograms, `profile_scope!`, `euc_check!`/`euc_invariant!`, budget monitors, debug lines.
 - Local crash report and an allocation-free crash tail.
 - `ProfilerHooks` struct wrapping closures in Tracy spans and writing `trace.json`.
 
 **To do**
 - **P1 debt:** implement the kernel's `ProfilerHooks` trait once the kernel defines it; the `CrashReport` schema and folder; `math.*` and `mem.*` adapters; measure the shipping tax; the *Two-Up* overlay (waits on the game).
 - **P2 debt:** GPU spans on the shared timeline (lighting and materials report pass timings through their own handles only).
-- **P3:** net metrics registry for transport's `mer.net.*`.
+- **P3:** net metrics registry for transport's `euc.net.*`.
 - **P4 (v2):** overlay pages, capture sessions as CI artifacts, per-tag memory rows.
 - **P5–P7 (v3):** rolling capture ring, breach diffs for agents.
 
 ### Assets
 
-#### 8. Asset pipeline: `mer_asset_pipeline` (L1)
+#### 8. Asset pipeline: `euc_asset_pipeline` (L1)
 
 Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 ↑ · P6 ↑ · P7 v3
 
@@ -282,7 +282,7 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 - **P6–P7 (v3):** in-house cache service, predictive pre-cook.
 - **Unscheduled, waits on a licence decision:** OpenUSD, Alembic. Tangents match MikkTSpace's method but are not bit-identical.
 
-#### 9. IO and streaming: `mer_io` (L1)
+#### 9. IO and streaming: `euc_io` (L1)
 
 Roadmap: P1 S sync loads · P2 **v1** async · P3 ↑ packages · P4 v2 deadline streaming · P5 ↑ · P6 ↑ · P7 v3
 
@@ -298,7 +298,7 @@ Roadmap: P1 S sync loads · P2 **v1** async · P3 ↑ packages · P4 v2 deadline
 - **P6:** patch and DLC packages.
 - **P6–P7 (v3):** console paths, read-only mod mount, networked streaming.
 
-#### 10. Asset database: `mer_asset_db` (L1)
+#### 10. Asset database: `euc_asset_db` (L1)
 
 Roadmap: P1 S · P2 **v1** generated-asset provenance · P3 ↑ · P4 ↑ generated props, foliage · P5 v2 provenance at scale · P6 ↑ · P7 v3
 
@@ -352,7 +352,7 @@ Roadmap: P1–P3 — · P4 **v1** terrain, roads · P5 v2 city, buildings · P6 
 - **P5 (v2):** city layout, shape grammars, interiors (constraints and WFC), dressing, GPU erosion.
 - **P7 (v3):** layout priors from approved districts, agent graph authoring, fast whole-world regeneration.
 
-#### 14. Time and weather: `mer_weather` (L3)
+#### 14. Time and weather: `euc_weather` (L3)
 
 Roadmap: P1 — · P2 S wind field · P3 (unchanged) · P4 **v1** · P5 ↑ · P6 ↑ networked · P7 v3
 
@@ -367,7 +367,7 @@ Roadmap: P1 — · P2 S wind field · P3 (unchanged) · P4 **v1** · P5 ↑ · P
 
 ### Rendering
 
-#### 15. RHI: `mer_rhi` (L2)
+#### 15. RHI: `euc_rhi` (L2)
 
 Roadmap: P1 **v1** `wgpu` · P2 ↑ · P3 ↑ low-latency present · P4 v2 native backends, bindless · P5 ↑ ray tracing · P6 ↑ · P7 v3 consoles
 
@@ -385,7 +385,7 @@ Roadmap: P1 **v1** `wgpu` · P2 ↑ · P3 ↑ low-latency present · P4 v2 nativ
 - **P5:** ray tracing pipelines and ray query.
 - **P6–P7 (v3):** console backends, work graphs, sampler feedback.
 
-#### 16. Renderer: `mer_renderer` (L3)
+#### 16. Renderer: `euc_renderer` (L3)
 
 Roadmap: P1 S 2D passes · P2 **v1** render graph · P3 ↑ · P4 v2 GPU scene, virtual texturing · P5 ↑ · P6 ↑ · P7 v3
 
@@ -396,11 +396,11 @@ Roadmap: P1 S 2D passes · P2 **v1** render graph · P3 ↑ · P4 v2 GPU scene, 
 - `RenderFeature` with declared resource uses and automatic ordering; deferred 3D path with a thin G-buffer; debug views; 2D camera and sprite batch.
 
 **To do**
-- **P2–P3 (v1):** visibility buffer with material classification and binning (`visbuffer`, the default `r.pipeline`, falls back to `deferred`); `forward3d`; translucency; wireframe, cluster id, mip level debug views and the GPU timings overlay; the `render.*` agent surface and the studio map; glow as a `mer_post` feature; tangents for skinned vertices.
+- **P2–P3 (v1):** visibility buffer with material classification and binning (`visbuffer`, the default `r.pipeline`, falls back to `deferred`); `forward3d`; translucency; wireframe, cluster id, mip level debug views and the GPU timings overlay; the `render.*` agent surface and the studio map; glow as a `euc_post` feature; tangents for skinned vertices.
 - **P4 (v2):** async compute scheduling, compact static instances, scatter uploads, virtual texturing, aliasing heaps (with RHI v2).
 - **P7 (v3):** GPU-generated passes, sampler-feedback VT.
 
-#### 17. Geometry: `mer_geometry` (L3)
+#### 17. Geometry: `euc_geometry` (L3)
 
 Roadmap: P1 — · P2 **v1** instancing, culling · P3 ↑ · P4 v2 virtualised geometry · P5 ↑ · P6 ↑ · P7 v3
 
@@ -409,11 +409,11 @@ Roadmap: P1 — · P2 **v1** instancing, culling · P3 ↑ · P4 v2 virtualised 
 - `CullStatsReader`; CPU mirrors of frustum, depth pyramid and LOD; `geo.error_threshold_px` live.
 
 **To do**
-- **P2–P3 (v1 contents, not counted by the P2 row):** meshlets and the cluster builder (`mer_geometry_build`, `ClusterMesh`); compute skinning (`geo.skinning_method`); `geo.freeze_culling`, `geo.debug_view` and the rest of the `geo.*` surface.
+- **P2–P3 (v1 contents, not counted by the P2 row):** meshlets and the cluster builder (`euc_geometry_build`, `ClusterMesh`); compute skinning (`geo.skinning_method`); `geo.freeze_culling`, `geo.debug_view` and the rest of the `geo.*` surface.
 - **P4 (v2):** two-pass occlusion (an instance can pop in a frame late today), cluster DAG, streamed pages, software raster, mesh shading, imposters.
 - **P6–P7 (v3):** work-graph traversal, micro-geometry.
 
-#### 18. Materials and shaders: `mer_materials` (L3)
+#### 18. Materials and shaders: `euc_materials` (L3)
 
 Roadmap: P1 S sprite shaders · P2 **v1** material graph · P3 ↑ PSO precompile · P4 ↑ terrain domain · P5 v2 layered BSDF · P6 ↑ · P7 v3
 
@@ -421,7 +421,7 @@ Roadmap: P1 S sprite shaders · P2 **v1** material graph · P3 ↑ PSO precompil
 - Material graph compiled to WGSL (PBR node library), errors by node and pin, source-mapped WGSL errors.
 - `Material` and `MaterialInstance` from RON; per-instance parameter blocks; standard PBR material from glTF data.
 - G-buffer drawing of opaque and masked instances, static and skinned; tangent and screen-derivative normal frames.
-- Permutation budgets; PSO cache; cooked PSO manifest and `.mpso` blobs; GPU-less `PsoCook`; `mer-materials pso-payload`; first-launch warm-up.
+- Permutation budgets; PSO cache; cooked PSO manifest and `.mpso` blobs; GPU-less `PsoCook`; `euc-materials pso-payload`; first-launch warm-up.
 - Hot reload keeping the last good pipeline; fallback material while compiling; `r.mat.debug_bins`.
 
 **To do**
@@ -431,7 +431,7 @@ Roadmap: P1 S sprite shaders · P2 **v1** material graph · P3 ↑ PSO precompil
 - **P5 (v2):** layered BSDF, character shading models; decal, volume, post, UI and particle domains.
 - **P7 (v3):** hit-lighting permutations.
 
-#### 19. Character rendering: `mer_char_render` (L3)
+#### 19. Character rendering: `euc_char_render` (L3)
 
 Roadmap: P1 — · P2 S Troy · P3 **v1** the deck's cast · P4 ↑ · P5 v2 skin, hair, crowds · P6 ↑ 150-participant LOD · P7 v3
 
@@ -446,7 +446,7 @@ Roadmap: P1 — · P2 S Troy · P3 **v1** the deck's cast · P4 ↑ · P5 v2 ski
 - **P6:** 150-participant LOD policy.
 - **P7 (v3):** 2,000 pedestrians, fur, wrinkle maps.
 
-#### 20. Lighting and GI: `mer_lighting` (L3)
+#### 20. Lighting and GI: `euc_lighting` (L3)
 
 Roadmap: P1 — · P2 **v1** direct, shadows, screen-space GI · P3 ↑ · P4 ↑ real-time GI, VSM · P5 v2 RT GI, night city · P6 ↑ · P7 v3
 
@@ -457,12 +457,12 @@ Roadmap: P1 — · P2 **v1** direct, shadows, screen-space GI · P3 ↑ · P4 �
 - GPU pass timings; all 15 read settings live; GPU tests on lavapipe.
 
 **To do**
-- **P2–P4 (v1 window):** contact shadows; SSR; slope-scaled raster bias; half-resolution GTAO and SVGF; path-traced reference; probe relighting and placement tools; `mer_lighting_bake` split; the `light.*` agent surface and editor panels; budgets measured on real GPUs (only lavapipe timings exist).
+- **P2–P4 (v1 window):** contact shadows; SSR; slope-scaled raster bias; half-resolution GTAO and SVGF; path-traced reference; probe relighting and placement tools; `euc_lighting_bake` split; the `light.*` agent surface and editor panels; budgets measured on real GPUs (only lavapipe timings exist).
 - **P4:** virtual shadow maps with caching, SDF-traced real-time GI (surface and radiance caches), baked lightmaps (`r.shadow.method baked`); shadowed directional lights past the first.
 - **P5 (v2):** hardware RT GI, shadows and reflections; ReSTIR DI; night-city light aggregation; area, IES and emissive-mesh lights.
 - **P7 (v3):** path-traced tier with ReSTIR GI, ML denoiser.
 
-#### 21. Environment rendering: `mer_env_render` (L3)
+#### 21. Environment rendering: `euc_env_render` (L3)
 
 Roadmap: P1 — · P2 S sky · P3 ↑ · P4 **v1** atmosphere, clouds, dust · P5 v2 the Drink, rain · P6 ↑ · P7 v3
 
@@ -472,10 +472,10 @@ Roadmap: P1 — · P2 S sky · P3 ↑ · P4 **v1** atmosphere, clouds, dust · P
 
 **To do**
 - **P4 (v1):** Hillaire sky LUTs, aerial perspective, moon and stars, sky SH and cubemap capture, cloud layers, froxel fog with dust, wind volume as a GPU texture, `r.env.*` settings (none are read yet).
-- **P5 (v2):** water (`mer_env_water`, `WaterQuery`), rain, wetness and puddles, weather surface effects.
+- **P5 (v2):** water (`euc_env_water`, `WaterQuery`), rain, wetness and puddles, weather surface effects.
 - **P7 (v3):** spectral sky, storm-scale clouds.
 
-#### 22. Post and upscaling: `mer_post` (L3)
+#### 22. Post and upscaling: `euc_post` (L3)
 
 Roadmap: P1 S simple glow · P2 **v1** TAA, tonemap · P3 ↑ competitive mode · P4 v2 upscalers, dynamic resolution · P5 ↑ · P6 ↑ · P7 v3
 
@@ -491,7 +491,7 @@ Roadmap: P1 S simple glow · P2 **v1** TAA, tonemap · P3 ↑ competitive mode �
 - **P5:** in-house ML upscaler.
 - **P7 (v3):** frame interpolation, perceptual DRS.
 
-#### 23. VFX: `mer_vfx` (L3)
+#### 23. VFX: `euc_vfx` (L3)
 
 Roadmap: P1 S 2D particles · P2 **v1** · P3 ↑ impacts, tracers · P4 ↑ dust, spray · P5 v2 explosions, fire · P6 ↑ · P7 v3
 
@@ -500,7 +500,7 @@ Roadmap: P1 S 2D particles · P2 **v1** · P3 ↑ impacts, tracers · P4 ↑ dus
 - Seeded, frame-rate-independent spawns; paged particle heap sized from device limits; per-category budgets with significance culling; CPU 2D particles.
 
 **To do**
-- **P2–P4 (v1):** the graph model and compiler (`mer_vfx_graph`, fused kernels); user parameters; entity attachment and auto-stop; ECS events; lit particles; flipbook, ribbon, mesh and volume renderers; decals and `DecalPool`; VFX lights; frustum culling; interpolation between steps; LOD changes for running effects; `vfx.debug_view` and the `vfx.*` surface.
+- **P2–P4 (v1):** the graph model and compiler (`euc_vfx_graph`, fused kernels); user parameters; entity attachment and auto-stop; ECS events; lit particles; flipbook, ribbon, mesh and volume renderers; decals and `DecalPool`; VFX lights; frustum culling; interpolation between steps; LOD changes for running effects; `vfx.debug_view` and the `vfx.*` surface.
 - **P3:** `ImpactTable`, weapon FX, CPU simulation target and determinism, off-screen collision through physics, low-res translucency, OIT.
 - **P4:** weather particles, dust and spray.
 - **P5 (v2):** explosions, fire, sparse-grid smoke, VDB volumes.
@@ -508,7 +508,7 @@ Roadmap: P1 S 2D particles · P2 **v1** · P3 ↑ impacts, tracers · P4 ↑ dus
 
 ### Simulation
 
-#### 24. Physics: `mer_physics` (L2)
+#### 24. Physics: `euc_physics` (L2)
 
 Roadmap: P1 S planar collisions · P2 **v1** · P3 ↑ rewind, batched queries, determinism · P4 v2 large world, CCD · P5 ↑ cloth, ragdolls · P6 ↑ · P7 v3
 
@@ -547,7 +547,7 @@ Roadmap: P1–P4 — · P5 **v1** · P6 v2 networked · P7 v3
 - **P6 (v2):** `DestructionLog` with replay and late join, rewind-relevant chunks, vehicle deformation.
 - **P7 (v3):** persistent destruction across shards.
 
-#### 27. Animation: `mer_animation` (L3)
+#### 27. Animation: `euc_animation` (L3)
 
 Roadmap: P1 — · P2 **v1** · P3 ↑ net sync, aim offsets · P4 ↑ driving · P5 v2 motion matching, crowd LOD · P6 ↑ · P7 v3
 
@@ -558,7 +558,7 @@ Roadmap: P1 — · P2 **v1** · P3 ↑ net sync, aim offsets · P4 ↑ driving �
 - `TwoBoneIk`; `FootIk` with sole clamp and narrow-support handling; `AnimationPlugin` on the fixed tick after physics; deterministic across worker counts.
 
 **To do**
-- **P2–P4 (v1):** clip and graph cook processors and graph hot reload; ACL variable bit rate, `.mclip`, notifies in the cooked clip; root-motion yaw in gameplay; batched foot probes; nested state machines resetting on re-entry; debug views, `mer.animation.*` spans, agent surface, `Reflect` on runtime types.
+- **P2–P4 (v1):** clip and graph cook processors and graph hot reload; ACL variable bit rate, `.mclip`, notifies in the cooked clip; root-motion yaw in gameplay; batched foot probes; nested state machines resetting on re-entry; debug views, `euc.animation.*` spans, agent surface, `Reflect` on runtime types.
 - **P3:** `AnimNetState` (carrying eased values), aim offsets, montages and slots, look-at and hand IK.
 - **P4:** driving, mount, dismount and rider lean; sockets and retargeting; warp targets.
 - **P5 (v2):** motion matching, crowd phase-only LOD, physical animation, FABRIK and full-body IK, facial weights and lipsync.
@@ -566,7 +566,7 @@ Roadmap: P1 — · P2 **v1** · P3 ↑ net sync, aim offsets · P4 ↑ driving �
 
 ### Audio
 
-#### 28. Audio engine: `mer_audio` (L2)
+#### 28. Audio engine: `euc_audio` (L2)
 
 Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ gunshot readability · P4 ↑ vehicles, propagation · P5 v2 acoustics, adaptive music · P6 ↑ voice playback · P7 v3
 
@@ -580,13 +580,13 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ gunshot readability · P4 ↑ vehicles
 - **P2 debt (v1.x):** streaming decode and media decoding (callers hand in PCM today); bank import through the asset pipeline; `snd.debug_view`; raised device-thread priority; Miri or loom on the lock-free queue.
 - **P3 (cue bar):** HRTF for 64 voices, direct-path occlusion, distance bands, duck cap, 30 ms marker.
 - **P4:** vehicle loops from telemetry, early portal propagation.
-- **P5 (v2):** music system, reverb zones, baked probes, Ambisonic beds, per-locale dialogue banks, native `AudioDevice`, `mer_audio_types`.
+- **P5 (v2):** music system, reverb zones, baked probes, Ambisonic beds, per-locale dialogue banks, native `AudioDevice`, `euc_audio_types`.
 - **P6:** voice playback and microphone capture.
 - **P7 (v3):** higher-order propagation.
 
 ### Game AI
 
-#### 29. Navigation: `mer_nav` (L3)
+#### 29. Navigation: `euc_nav` (L3)
 
 Roadmap: P1 — · P2 S · P3 **v1** bots · P4 ↑ lane graph · P5 v2 crowds, dynamic tiles · P6 ↑ · P7 v3
 
@@ -595,12 +595,12 @@ Roadmap: P1 — · P2 S · P3 **v1** bots · P4 ↑ lane graph · P5 v2 crowds, 
 - `.mnav` save and load; `NavMesh` nearest polygon, A* with a 3D funnel, random points, reachability, area lookup.
 
 **To do**
-- **P3 (v1):** `mer_nav_build` split; watershed regions and contours; detail mesh; BV-tree; tile stitching; nav links and doors; raycasts; sliced and hierarchical queries through `PathRequests`; crowds and avoidance; agent surface; `nav.*` settings (none read yet).
+- **P3 (v1):** `euc_nav_build` split; watershed regions and contours; detail mesh; BV-tree; tile stitching; nav links and doors; raycasts; sliced and hierarchical queries through `PathRequests`; crowds and avoidance; agent surface; `nav.*` settings (none read yet).
 - **P4:** lane graph for traffic.
 - **P5 (v2):** in-house generator, dynamic obstacles and tile rebuild, area marking, sidewalks, HPA*, flow fields.
 - **P7 (v3):** flight and water navigation.
 
-#### 30. Behaviour: `mer_behavior` (L3)
+#### 30. Behaviour: `euc_behavior` (L3)
 
 Roadmap: P1 — · P2 S · P3 **v1** combat bots · P4 ↑ · P5 v2 perception, squads, LLM intent · P6 ↑ · P7 v3
 
@@ -609,7 +609,7 @@ Roadmap: P1 — · P2 S · P3 **v1** combat bots · P4 ↑ · P5 v2 perception, 
 
 **To do**
 - **P3 (v1):** brain runtime with scheduler and LOD intervals, behaviour trees, HSM, blackboard, perception with batched rays, cover and EQS, squads and attack tokens, combat bots, debugger.
-- **P5 (v2):** utility sets, GOAP, smart objects, threat maps, AI LOD, the on-device intent layer through `mer_inference` (needs a person's approval).
+- **P5 (v2):** utility sets, GOAP, smart objects, threat maps, AI LOD, the on-device intent layer through `euc_inference` (needs a person's approval).
 - **P6:** server bot fill for sessions of 48 or fewer at 128 Hz.
 - **P7 (v3):** bot fill at 150 players, persistent NPC memory.
 
@@ -626,7 +626,7 @@ Roadmap: P1–P3 — · P4 **v1** haul-road traffic · P5 v2 pedestrians, Redlin
 
 ### Gameplay
 
-#### 32. Input: `mer_input` (L2)
+#### 32. Input: `euc_input` (L2)
 
 Roadmap: P1 **v1** · P2 ↑ contexts, gamepad · P3 ↑ timestamped `InputFrame`, aim assist · P4 ↑ vehicle controls · P5 ↑ · P6 v2 competitive tuning · P7 v3
 
@@ -644,7 +644,7 @@ Roadmap: P1 **v1** · P2 ↑ contexts, gamepad · P3 ↑ timestamped `InputFrame
 - **P6 (v2):** competitive tuning, split-screen.
 - **P7 (v3):** server batch decode, latency rig in CI.
 
-#### 33. Gameplay framework: `mer_gameplay` (L4)
+#### 33. Gameplay framework: `euc_gameplay` (L4)
 
 Roadmap: P1 S the pot · P2 **v1** climb and jump · P3 ↑ the spanner, predicted hits · P4 ↑ mount, race rules, replays, photo mode · P5 v2 inventory, saves, interaction · P6 ↑ race sessions, Count Night · P7 v3
 
@@ -663,7 +663,7 @@ Roadmap: P1 S the pot · P2 **v1** climb and jump · P3 ↑ the spanner, predict
 - **P6:** session join and leave, crew seats, race spectating, Count Night.
 - **P7 (v3):** batched movement, online persistence.
 
-#### 34. Scripting: `mer_script` (L4)
+#### 34. Scripting: `euc_script` (L4)
 
 Roadmap: P1 S Rust hot reload · P2 **v1** visual scripting · P3 ↑ · P4 ↑ · P5 v2 WASM sandbox · P6 ↑ · P7 v3 mods
 
@@ -678,7 +678,7 @@ Roadmap: P1 S Rust hot reload · P2 **v1** visual scripting · P3 ↑ · P4 ↑ 
 - **P5 (v2):** WASM sandbox, WASM back end for graphs, mission scripting, mod loader, trial pipeline for agent code.
 - **P7 (v3):** console AOT for mods, signed UGC.
 
-#### 35. UI runtime: `mer_ui` (L4)
+#### 35. UI runtime: `euc_ui` (L4)
 
 Roadmap: P1 S text, the pot · P2 **v1** menus, HUD · P3 ↑ mission HUD · P4 ↑ the fringe map · P5 v2 localisation, accessibility · P6 ↑ · P7 v3
 
@@ -690,13 +690,13 @@ Roadmap: P1 S text, the pot · P2 **v1** menus, HUD · P3 ↑ mission HUD · P4 
 - GPU draw at the renderer's UI point with a CPU reference rasteriser; HUD prompts, meters, toasts, subtitles, compass.
 
 **To do**
-- **P2–P4 (v1):** the `mer_ui_core` split; style inheritance; box shadows; `em` units; MSDF glyphs; templates; transitions; ECS and resource bindings; input glyph images; subtitle timing and line rules; captions; HDR paper white; per-layer draw lists; partial atlas uploads; golden captures; a measured GPU budget; debug overlay.
+- **P2–P4 (v1):** the `euc_ui_core` split; style inheritance; box shadows; `em` units; MSDF glyphs; templates; transitions; ECS and resource bindings; input glyph images; subtitle timing and line rules; captions; HDR paper white; per-layer draw lists; partial atlas uploads; golden captures; a measured GPU budget; debug overlay.
 - **P3:** mission HUD (minimap, kill feed, hit markers, damage indicators, crosshair, waypoints, nameplates), session browser.
 - **P4:** the board, the fringe map, race HUD.
 - **P5 (v2):** ICU localisation for 10 languages, BiDi and RTL, text input and IME, accessibility and screen reader, pager and phone widgets; world-space UI.
 - **P7 (v3):** world-space UI at city density.
 
-#### 36. Player settings: `mer_settings` (L4)
+#### 36. Player settings: `euc_settings` (L4)
 
 Roadmap: P1 — · P2 **v1** display, presets, controls · P3 ↑ locks, look units, roam · P4 ↑ distance, foliage · P5 ↑ accessibility, HDR, console · P6 ↑ voice, telemetry · P7 v3
 
@@ -714,7 +714,7 @@ Roadmap: P1 — · P2 **v1** display, presets, controls · P3 ↑ locks, look un
 - **P6:** voice and telemetry rows.
 - **P7 (v3):** per-user profiles, suspend and restore, certification.
 
-#### 37. Narrative and cinematics: `mer_narrative` (L4)
+#### 37. Narrative and cinematics: `euc_narrative` (L4)
 
 Roadmap: P1 — · P2 S the jump beat · P3 ↑ the apron beat · P4 ↑ race definitions · P5 **v2** missions, dialogue, sequencer · P6 ↑ weekly Swing Sheet, Count Night · P7 v3
 
@@ -782,7 +782,7 @@ Roadmap: P1–P2 — · P3 **v1** servers, private sessions · P4 ↑ race drop-
 
 ### Editor
 
-#### 43. Editor shell: `mer_editor`, `mer_editor_core` (L6)
+#### 43. Editor shell: `euc_editor`, `euc_editor_core` (L6)
 
 Roadmap: P1 S launcher, log, inspector, agent Run and Launch · P2 **v1** · P3 ↑ multi-client PIE · P4 ↑ · P5 v2 retained UI · P6 ↑ · P7 v3
 
@@ -797,11 +797,11 @@ Roadmap: P1 S launcher, log, inspector, agent Run and Launch · P2 **v1** · P3 
 **To do**
 - **P2:** `editor_inspect`, `editor_layout_get`/`set`, `editor_panel_capture`, `editor_problems`; journal replay after a crash; entity and asset-data edits as commands; Play drawn in the viewport (`editor.pie.windowed`); pause and step in *Sky Pool Drop*'s window (needs the client loop on the kernel's `TickGate`); camera start in the game; eject and possess; keep changes at Stop; separate Play saves; Play from a packaged studio; other workspaces and floating windows; keymap presets; onboarding; performance HUD.
 - **P3:** listen and dedicated server PIE modes with network conditions.
-- **P5 (v2):** retained UI on `mer_ui_core`, localisation, high contrast and screen reader, problem auto-fixes.
+- **P5 (v2):** retained UI on `euc_ui_core`, localisation, high contrast and screen reader, problem auto-fixes.
 - **P6:** replays in Play.
 - **P7 (v3):** review at scale, remote editor sessions.
 
-#### 44. World editor: `mer_editor_world` (L6)
+#### 44. World editor: `euc_editor_world` (L6)
 
 Roadmap: P1 — · P2 **v1** · P3 ↑ · P4 v2 partition-aware, terrain tools · P5 ↑ city tools · P6 ↑ · P7 v3
 
@@ -818,7 +818,7 @@ Roadmap: P1 — · P2 **v1** · P3 ↑ · P4 v2 partition-aware, terrain tools �
 - **P5:** city tools.
 - **P6–P7 (v3):** budget heatmaps, district-scale agent dressing.
 
-#### 45. Graph tools: `mer_editor_graph`, `mer_editor_graph_domains` (L6)
+#### 45. Graph tools: `euc_editor_graph`, `euc_editor_graph_domains` (L6)
 
 Roadmap: P1 — · P2 **v1** · P3 ↑ · P4 ↑ procgen graphs · P5 v2 · P6 ↑ · P7 v3
 
@@ -836,7 +836,7 @@ Roadmap: P1 — · P2 **v1** · P3 ↑ · P4 ↑ procgen graphs · P5 v2 · P6 �
 - **P5 (v2):** behaviour domain, three-way merge UI, live debugging, in-house canvas.
 - **P7 (v3):** cross-domain paste, graph-to-code.
 
-#### 46. Collaboration: `mer_collab`, `mer_collab_vcs` (L6)
+#### 46. Collaboration: `euc_collab`, `euc_collab_vcs` (L6)
 
 Roadmap: P1 S Git · P2 **v1** VCS, locks · P3 ↑ · P4 ↑ one file per actor · P5 v2 real-time multi-user · P6 ↑ · P7 v3
 
@@ -853,7 +853,7 @@ Roadmap: P1 S Git · P2 **v1** VCS, locks · P3 ↑ · P4 ↑ one file per actor
 
 ### AI tooling
 
-#### 47. Agent orchestration: `mer_agents` (L6)
+#### 47. Agent orchestration: `euc_agents` (L6)
 
 Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 ↑ · P6 ↑ live-ops tasks · P7 v3
 
@@ -869,7 +869,7 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - **P6:** live-ops tasks from telemetry.
 - **P7 (v3):** 500 concurrent runs, autonomous revert.
 
-#### 48. Engine MCP: `mer_engine_mcp`, `mer_agent_surface`, `mer_knowledge` (L6, surface at L0)
+#### 48. Engine MCP: `euc_engine_mcp`, `euc_agent_surface`, `euc_knowledge` (L6, surface at L0)
 
 Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · P3 ↑ multi-world · P4 v2 · P5 ↑ · P6 ↑ · P7 v3
 
@@ -877,43 +877,43 @@ Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · 
 - `AgentSurface`, `ToolDesc`, schema-checked `Registry` with permissions, discovery and a rotating audit log.
 - `eucalyptus-mcp` over stdio (MCP revisions 2024-11-05 to 2025-11-25): tools, prompts, batches.
 - Namespaces: `engine_*`, `asset_*` (with PNG preview), `session_*`/`ecs_*` headless sessions, `tasks_*`, `settings_*`, `games_*`, and studio `editor_*` tools while a studio serves.
-- New-game generation through `mer_knowledge::new_game`.
+- New-game generation through `euc_knowledge::new_game`.
 
 **To do**
-- **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; capability tokens; hash-chained, signed audit segments; streamable HTTP; `Process` sessions; game plugins in sessions; input injection; `run_until`; the kernel `AgentSync` phase; `mer://` resources; contract tests and the typed client; calling `new_game::refresh_readme`.
+- **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; capability tokens; hash-chained, signed audit segments; streamable HTTP; `Process` sessions; game plugins in sessions; input injection; `run_until`; the kernel `AgentSync` phase; `euc://` resources; contract tests and the typed client; calling `new_game::refresh_readme`.
 - **P2:** asset edits as commands (agents edit actors and graphs only today); PIE worlds served as sessions.
 - **P3:** `Networked` sessions (one server and N clients).
 - **P4 (v2):** `ProcessGpu` sessions, warm pools, tool profiles, state subscriptions.
 - **P7 (v3):** session forks, federation.
 
-#### 49. Verification: `mer_verify`, `mer_verify_harness` (L6)
+#### 49. Verification: `euc_verify`, `euc_verify_harness` (L6)
 
 Roadmap: P1 **v1** · P2 ↑ golden images · P3 ↑ bots, net soak · P4 v2 streaming gates · P5 ↑ · P6 ↑ 150-player soak · P7 v3
 
 **Done**
-- `#[mer_test]` harness, seeded fixture world, benchmarks.
-- Gates as data (`verify/gates/*.ron`), changed-crate suite selection, runner with retries, hashed `GateReport`, `mer-verify`.
+- `#[euc_test]` harness, seeded fixture world, benchmarks.
+- Gates as data (`verify/gates/*.ron`), changed-crate suite selection, runner with retries, hashed `GateReport`, `euc-verify`.
 - Findings and repro bundles; `GoldenStore` with FLIP-like compare and heatmaps, person-only approval; determinism checker; perf baselines with Mann-Whitney verdicts; `xtask budgets-sync`.
 - *Sky Pool Drop*: a bot gate and a screenshot gate per round; 48 shots proposed on task 201.
 
 **To do**
-- **Now (P2, the one unmet row):** a person approves the 48 goldens on task 201 (the screenshot gates fail with "no golden" until then); a CI step for the gates (no workflow runs `mer-verify` or a nightly schedule); filling the 249 empty baselines with samples; flake quarantine; finding retention; goldens per extra GPU class.
+- **Now (P2, the one unmet row):** a person approves the 48 goldens on task 201 (the screenshot gates fail with "no golden" until then); a CI step for the gates (no workflow runs `euc-verify` or a nightly schedule); filling the 249 empty baselines with samples; flake quarantine; finding retention; goldens per extra GPU class.
 - **P1:** *Two-Up* replay goldens (waits on the game).
-- **P3:** `mer_verify_bots` (scripted and explorer bots, detectors), the net soak driver, 16-client soak, hit-registration scenarios, fuzz and mutation workers, hidden variants.
+- **P3:** `euc_verify_bots` (scripted and explorer bots, detectors), the net soak driver, 16-client soak, hit-registration scenarios, fuzz and mutation workers, hidden variants.
 - **P4 (v2):** streaming gates (300 km/h drive, hitches, memory slope), visual-bug classifier.
 - **P5–P6:** city traversal bots, 150-client soak.
 - **P7 (v3):** flagship soaks.
 
 ### Build and ops
 
-#### 50. Build system: `mer_build`, `xtask` (L5)
+#### 50. Build system: `euc_build`, `xtask` (L5)
 
 Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · P6 ↑ · P7 v3
 
 **Done**
 - Cargo workspace; `xtask check-deps` (layers and peers hard-coded), `check-settings`, `ci`, `package`, `repro`, `budgets-sync`.
 - `deny.toml`; `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, cargo-deny); `playtest.yml` for archives.
-- `mer_build` names the required checks (18 lines).
+- `euc_build` names the required checks (18 lines).
 
 **To do**
 - **P1 debt:** the RON layer map checked against `cargo metadata`; profiles; `CiPipeline` and `CiReport`; affected-crate selector; sccache; codegen and hot-build drivers; advisories and `cargo-vet`; forge hook; agent surface.
@@ -921,7 +921,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 - **P4 (v2):** remote execution, shared remote cache, warm snapshots.
 - **P7 (v3):** hermetic REAPI, release matrix.
 
-#### 51. Packaging and deployment: `mer_package` (L5)
+#### 51. Packaging and deployment: `euc_package` (L5)
 
 Roadmap: P1 S desktop zip · P2 **v1** PC store · P3 ↑ server images · P4 ↑ patching · P5 ↑ consoles · P6 v2 live patches, DLC · P7 v3
 
@@ -940,12 +940,12 @@ Roadmap: P1 S desktop zip · P2 **v1** PC store · P3 ↑ server images · P4 �
 - **P6 (v2):** live patch at a cell boundary with a mount swap, DLC entitlements.
 - **P7 (v3):** streaming-host image, multi-store patch automation.
 
-#### 52. Telemetry and live ops: `mer_telemetry` (L5)
+#### 52. Telemetry and live ops: `euc_telemetry` (L5)
 
 Roadmap: P1 S reads local crash reports · P2 ↑ · P3 **v1** uploads · P4 ↑ · P5 ↑ · P6 v2 live ops · P7 v3
 
 **Done**
-- `LocalReport` writes a local crash report with symbol names (45 lines; duplicates `mer_diagnostics::write_crash_report`). Nothing is sent.
+- `LocalReport` writes a local crash report with symbol names (45 lines; duplicates `euc_diagnostics::write_crash_report`). Nothing is sent.
 
 **To do**
 - **P1 debt:** remove `LocalReport` and read diagnostics' `CrashReport`; a build id in the report; a crash-free figure across closed playtests that return their reports (needed for the P1 and P2 exit criteria).

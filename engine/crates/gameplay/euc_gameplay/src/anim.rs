@@ -1,0 +1,133 @@
+//! Animation hookup. The capsule is authoritative: movement writes graph parameters, and the
+//! root motion animation hands back feeds the next movement step.
+//!
+//! - `gameplay.root_motion` runs before `gameplay.movement`. It turns each pawn's
+//!   `RootMotionDelta` (from last tick's `anim.evaluate`, in the character's frame) into a
+//!   world-space [`RootMotion`] displacement, which movement collision-checks and applies.
+//! - `gameplay.anim_params` runs before `anim.evaluate`. It writes the movement state into
+//!   every pawn's `AnimGraphInstance` ([`write_anim_params`]) and turns foot IK off in the air.
+
+use euc_animation::{placement_of, AnimGraphInstance, FootIk, RootMotionDelta};
+use euc_ecs::{Entity, World};
+use euc_math::{Quat, Vec3};
+
+use crate::{CharacterMovement, MovementMode, RootMotion};
+
+pub const ROOT_MOTION: &str = "gameplay.root_motion";
+pub const ANIM_PARAMS: &str = "gameplay.anim_params";
+
+/// Graph parameters [`write_anim_params`] sets when a graph declares them. Speeds are metres
+/// per second; `move_forward` and `move_right` are in the pawn's frame; `mode` is the
+/// [`MovementMode`] index in declaration order, and each mode also has a bool.
+pub const ANIM_PARAM_NAMES: &[&str] = &[
+    "speed",
+    "vertical_speed",
+    "move_forward",
+    "move_right",
+    "mode_time",
+    "stamina",
+    "mode",
+    "grounded",
+    "hanging",
+    "crouched",
+    "walking",
+    "sprinting",
+    "crouching",
+    "sliding",
+    "falling",
+    "mantling",
+    "climbing",
+    "ladder",
+    "external",
+];
+
+fn mode_index(mode: MovementMode) -> u32 {
+    match mode {
+        MovementMode::Walking => 0,
+        MovementMode::Sprinting => 1,
+        MovementMode::Crouching => 2,
+        MovementMode::Sliding => 3,
+        MovementMode::Falling => 4,
+        MovementMode::Mantling => 5,
+        MovementMode::Climbing => 6,
+        MovementMode::Ladder => 7,
+        MovementMode::External => 8,
+    }
+}
+
+/// Writes the movement state into a graph's parameters. Parameters the graph does not
+/// declare, or declares with another kind, are left alone.
+pub fn write_anim_params(m: &CharacterMovement, graph: &mut AnimGraphInstance) {
+    let v = m.velocity;
+    let local = Quat::from_axis_angle(Vec3::UP, m.facing_yaw)
+        .inverse()
+        .rotate(v);
+    let floats = [
+        ("speed", (v.x * v.x + v.z * v.z).sqrt()),
+        ("vertical_speed", v.y),
+        ("move_forward", -local.z),
+        ("move_right", local.x),
+        ("mode_time", m.mode_time),
+        ("stamina", m.stamina),
+    ];
+    for (name, value) in floats {
+        if value.is_finite() {
+            let _ = graph.set_float(name, value);
+        }
+    }
+    let _ = graph.set_int("mode", mode_index(m.mode));
+    let bools = [
+        ("grounded", m.grounded),
+        ("hanging", m.hanging),
+        ("crouched", m.crouched),
+        ("walking", m.mode == MovementMode::Walking),
+        ("sprinting", m.mode == MovementMode::Sprinting),
+        ("crouching", m.mode == MovementMode::Crouching),
+        ("sliding", m.mode == MovementMode::Sliding),
+        ("falling", m.mode == MovementMode::Falling),
+        ("mantling", m.mode == MovementMode::Mantling),
+        ("climbing", m.mode == MovementMode::Climbing),
+        ("ladder", m.mode == MovementMode::Ladder),
+        ("external", m.mode == MovementMode::External),
+    ];
+    for (name, value) in bools {
+        let _ = graph.set_bool(name, value);
+    }
+}
+
+fn sorted(mut ids: Vec<Entity>) -> Vec<Entity> {
+    ids.sort_by_key(|e| e.to_bits());
+    ids
+}
+
+pub(crate) fn root_motion(world: &mut World) {
+    for pawn in sorted(world.entities_with::<RootMotionDelta>()) {
+        let Some(delta) = world.get::<RootMotionDelta>(pawn).copied() else {
+            continue;
+        };
+        if delta == RootMotionDelta::default() || world.get::<RootMotion>(pawn).is_none() {
+            continue;
+        }
+        let d = placement_of(world, pawn)
+            .rotation
+            .rotate(delta.translation());
+        if let Some(r) = world.get_mut::<RootMotion>(pawn) {
+            r.displacement = r.displacement + d;
+        }
+        let _ = world.insert(pawn, RootMotionDelta::default());
+    }
+}
+
+pub(crate) fn anim_params(world: &mut World) {
+    for pawn in sorted(world.entities_with::<AnimGraphInstance>()) {
+        let Some(m) = world.get::<CharacterMovement>(pawn).cloned() else {
+            continue;
+        };
+        if let Some(graph) = world.get_mut::<AnimGraphInstance>(pawn) {
+            write_anim_params(&m, graph);
+        }
+        if let Some(ik) = world.get_mut::<FootIk>(pawn) {
+            ik.weight = if m.mode.is_grounded() { 1.0 } else { 0.0 };
+        }
+    }
+}

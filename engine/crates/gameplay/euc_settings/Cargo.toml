@@ -1,0 +1,21 @@
+[package]
+name = "euc_settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+euc_input = { workspace = true }
+euc_math = { workspace = true }
+euc_platform = { workspace = true }
+euc_reflect = { workspace = true }
+euc_renderer = { workspace = true }
+euc_rhi = { workspace = true }
+# The Settings screen is drawn with the UI runtime's widgets (player-settings spec).
+euc_ui = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"

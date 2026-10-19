@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use mer_narrative::dialogue::Dialogue;
+use euc_narrative::dialogue::Dialogue;
 use serde::{Deserialize, Serialize};
 
 /// The pack format this build writes and reads.
@@ -25,7 +25,7 @@ pub struct PackInfo {
     pub moves: usize,
 }
 
-/// Tile flags in the pack's tilesets (`mer_tilemap::TileSet::flags`).
+/// Tile flags in the pack's tilesets (`euc_tilemap::TileSet::flags`).
 pub mod flags {
     /// A cell whose foot tile has this can be walked on.
     pub const PASSABLE: u32 = 1;
@@ -41,13 +41,13 @@ pub mod flags {
     pub const WARP: u32 = 32;
 }
 
-/// `tilesets/<name>.ron` holds a `mer_tilemap::TileSet`; this sits beside it as
+/// `tilesets/<name>.ron` holds a `euc_tilemap::TileSet`; this sits beside it as
 /// `tilesets/<name>.blocks.ron`, with the rules a map's cells follow.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TilesetRules {
     pub name: String,
-    /// 4x4-tile blocks (`mer_tilemap::Metatiles`).
-    pub blocks: mer_tilemap::Metatiles,
+    /// 4x4-tile blocks (`euc_tilemap::Metatiles`).
+    pub blocks: euc_tilemap::Metatiles,
     /// Whether the tileset is drawn outdoors (a map that uses it connects to its neighbours
     /// and has a border).
     pub outdoor: bool,

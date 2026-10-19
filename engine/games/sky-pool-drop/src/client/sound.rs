@@ -1,5 +1,5 @@
-//! Sound through `mer_audio`: the bank in `content/sounds/bank.ron`, its WAV media, and the
-//! step from game events to posted sound events. The engine is the client's (`mer_client`),
+//! Sound through `euc_audio`: the bank in `content/sounds/bank.ron`, its WAV media, and the
+//! step from game events to posted sound events. The engine is the client's (`euc_client`),
 //! which opens the output device, applies the player's mix and mutes on focus loss.
 //!
 //! The listener is the camera. Troy's sounds come from Troy, the hoist's from the cage, the
@@ -8,10 +8,10 @@
 //! [`HEIGHT`] (Troy's height above the street) brings the wind bed up and opens its filter, and
 //! [`DECK_GAP`] (how far he is above or below the party) brings the crowd up as he nears the deck.
 
-use mer_audio::{AudioEngine, EmitterPose, EventInstance, ListenerPose, ParamId, SoundEventId};
-use mer_client::{Audio, Content};
-use mer_ecs::{Entity, World, WorldDesc};
-use mer_math::{Quat, Vec3, WorldPos};
+use euc_audio::{AudioEngine, EmitterPose, EventInstance, ListenerPose, ParamId, SoundEventId};
+use euc_client::{Audio, Content};
+use euc_ecs::{Entity, World, WorldDesc};
+use euc_math::{Quat, Vec3, WorldPos};
 
 use crate::round::Round;
 use crate::scene::Surface;
@@ -110,14 +110,14 @@ impl Places {
             let n = people.len() as f64;
             let sum = people
                 .iter()
-                .fold(mer_math::DVec3::new(0.0, 0.0, 0.0), |a, p| {
-                    mer_math::DVec3::new(
+                .fold(euc_math::DVec3::new(0.0, 0.0, 0.0), |a, p| {
+                    euc_math::DVec3::new(
                         a.x + p.position.0.x,
                         a.y + p.position.0.y,
                         a.z + p.position.0.z,
                     )
                 });
-            let centre = WorldPos(mer_math::DVec3::new(sum.x / n, sum.y / n, sum.z / n));
+            let centre = WorldPos(euc_math::DVec3::new(sum.x / n, sum.y / n, sum.z / n));
             let reach = people
                 .iter()
                 .map(|p| {
@@ -298,9 +298,9 @@ impl Sound {
 mod tests {
     use std::path::PathBuf;
 
-    use mer_audio::{AudioConfig, ParamTarget, SoundBank, SpatialMode};
-    use mer_gameplay::MemorySaveStorage;
-    use mer_math::DVec3;
+    use euc_audio::{AudioConfig, ParamTarget, SoundBank, SpatialMode};
+    use euc_gameplay::MemorySaveStorage;
+    use euc_math::DVec3;
 
     use super::*;
     use crate::round::Phase;

@@ -72,7 +72,7 @@
 | [Editor shell](../modules/editor/editor-shell.md) | S | Launcher, output log, entity inspector, cvar panel, agent integration (Run and Launch open the user's harness in a terminal; the studio calls no model), PIE |
 | [Collaboration](../modules/editor/collaboration.md) | S | Git integration for change review |
 | [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | v1 | Task board, plans, approval gates, git-worktree workspaces, provenance |
-| [Engine MCP](../modules/ai-tooling/engine-mcp.md) | v1 | Headless sessions, `ecs.*`, `render.capture_frame`, `input.replay`, metrics; module catalogue, spec and symbol search (`mer_knowledge`) |
+| [Engine MCP](../modules/ai-tooling/engine-mcp.md) | v1 | Headless sessions, `ecs.*`, `render.capture_frame`, `input.replay`, metrics; module catalogue, spec and symbol search (`euc_knowledge`) |
 | [Verification](../modules/ai-tooling/verification.md) | v1 | Unit/property test harness, perf gates, golden frames, replay-based gameplay tests |
 | [Build system](../modules/build-ops/build-system.md) | v1 | Workspace, `xtask`, CI, `cargo-deny`, layer checks |
 | [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | S | Desktop archives with signed binaries |
@@ -82,8 +82,8 @@
 
 A game plugin can call the rows above from `engine/`. The studio module map shows that status. These rows are not in the tree, because they need the game:
 
-- **Packaging.** `mer_package` builds signed desktop archives for all three OSes (see [packaging and deployment](../modules/build-ops/packaging-deployment.md)). Two-Up has no game to package yet.
-- **Telemetry crash-rate.** `mer_telemetry` writes a local report with symbol names. It does not compute a crash rate and it does not upload.
+- **Packaging.** `euc_package` builds signed desktop archives for all three OSes (see [packaging and deployment](../modules/build-ops/packaging-deployment.md)). Two-Up has no game to package yet.
+- **Telemetry crash-rate.** `euc_telemetry` writes a local report with symbol names. It does not compute a crash rate and it does not upload.
 - **Player-ship.** There is no release channel.
 
 ECS archetypes, sparse sets, schedules, snapshots, and the system graph are callable. Diagnostics links the Tracy client behind `ProfilerHooks` and writes `trace.json`. Scripting can swap a gameplay cdylib and keep an ECS snapshot. The studio project section shows the launcher, inspector, cvars, PIE, and that graph. The Miri component is not published for toolchain 1.99.0, so it was not run. The ECS hard-limit benches stay ignored. zstd, OpenUSD, and DirectStorage are not dependencies, and their licences are not chosen.
@@ -156,6 +156,6 @@ Modules not listed are not needed in P1.
 |---|---|
 | Agent loop immature; agents thrash on foundational crates | Start with the most specified crates (ECS, math); keep tasks small; keep engine MCP spec search working from day one |
 | Over-engineering the stub modules | Stubs implement only what the ring needs, behind the final public API from the module docs |
-| Wrapped ECS leaks third-party types | `xtask check-deps` forbids imports outside `mer_ecs` (see [ECS](../modules/core/ecs.md) risks) |
+| Wrapped ECS leaks third-party types | `xtask check-deps` forbids imports outside `euc_ecs` (see [ECS](../modules/core/ecs.md) risks) |
 | Latency targets hard to measure | Build the latency measurement rig in M2, not at the end |
 | The toss is faked instead of simulated | Replay tests assert heads, tails and odds from the same `Rng` stream the player saw |

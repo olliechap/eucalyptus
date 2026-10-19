@@ -16,7 +16,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
             eprintln!("       cargo run -p xtask -- repro <finding id>");
             eprintln!("       cargo run -p xtask -- budgets-sync [--check | --write]");
-            eprintln!("Open the studio with: cargo run -p mer_editor");
+            eprintln!("Open the studio with: cargo run -p euc_editor");
             std::process::exit(2);
         }
     }
@@ -100,7 +100,7 @@ fn cargo_quiet(args: &[&str]) -> bool {
 /// new-game questions file. With a module name, prints only that module's problems.
 fn check_settings(module: Option<String>) {
     let project = workspace_root().join("..");
-    let problems = match mer_knowledge::settings::check_project(&project) {
+    let problems = match euc_knowledge::settings::check_project(&project) {
         Ok(problems) => problems,
         Err(err) => {
             eprintln!("could not read the settings: {err}");
@@ -114,13 +114,13 @@ fn check_settings(module: Option<String>) {
     for problem in &problems {
         eprintln!("{problem}");
     }
-    let catalogue = mer_knowledge::settings::load_catalogue(&project)
+    let catalogue = euc_knowledge::settings::load_catalogue(&project)
         .map(|loaded| loaded.catalogue)
         .unwrap_or_default();
     let live = catalogue.settings().filter(|(_, s)| s.live).count();
     let rules = catalogue.rules().count();
-    let answer_sets = mer_knowledge::new_game::NewGame::load(&project)
-        .map(|game| mer_knowledge::new_game::combinations(&game.data).len())
+    let answer_sets = euc_knowledge::new_game::NewGame::load(&project)
+        .map(|game| euc_knowledge::new_game::combinations(&game.data).len())
         .unwrap_or(0);
     if problems.is_empty() {
         println!(
@@ -134,8 +134,8 @@ fn check_settings(module: Option<String>) {
     }
 }
 
-/// Builds the packer in release and runs `mer-package package` with the given arguments, in
-/// this folder so relative paths stay as typed. `mer-package help` lists the options.
+/// Builds the packer in release and runs `euc-package package` with the given arguments, in
+/// this folder so relative paths stay as typed. `euc-package help` lists the options.
 fn package(mut args: Vec<String>) {
     if !args
         .iter()
@@ -148,7 +148,7 @@ fn package(mut args: Vec<String>) {
     let status = std::process::Command::new(cargo)
         .args(["run", "-q", "--release", "--manifest-path"])
         .arg(workspace_root().join("Cargo.toml"))
-        .args(["-p", "mer_package", "--bin", "mer-package", "--", "package"])
+        .args(["-p", "euc_package", "--bin", "euc-package", "--", "package"])
         .args(&args)
         .status();
     match status {
@@ -160,14 +160,14 @@ fn package(mut args: Vec<String>) {
     }
 }
 
-/// Runs `mer-verify <command> <args>` from the verification crate, in this folder, and exits
+/// Runs `euc-verify <command> <args>` from the verification crate, in this folder, and exits
 /// with its code. xtask stays light: the verification code builds only when it is asked for.
 fn verify(command: &[&str], args: Vec<String>) {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let status = std::process::Command::new(cargo)
         .args(["run", "-q", "--manifest-path"])
         .arg(workspace_root().join("Cargo.toml"))
-        .args(["-p", "mer_verify", "--bin", "mer-verify", "--"])
+        .args(["-p", "euc_verify", "--bin", "euc-verify", "--"])
         .args(command)
         .args(&args)
         .status();

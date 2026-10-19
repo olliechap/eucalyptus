@@ -1,4 +1,4 @@
-# ECS (`mer_ecs`)
+# ECS (`euc_ecs`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | core |
 | Layer | L0 Foundation |
-| Crate(s) | `mer_ecs`, `mer_ecs_macros` (derives and system macros) |
+| Crate(s) | `euc_ecs`, `euc_ecs_macros` (derives and system macros) |
 | Depends on | [runtime-kernel](runtime-kernel.md), [memory](memory.md), [reflection](reflection.md), [diagnostics](diagnostics.md) (tracing only) |
 | Used by | Every L1+ runtime module; editor and tooling through worlds and snapshots |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
@@ -26,11 +26,11 @@
 
 **Done.** Archetype tables (16 KB chunks, add/remove edges), sparse sets, generational entities with an O(1) live count, resources, change ticks, deferred commands, double-buffered events, the seven schedules, `ChildOf` cascade, RON snapshots and an uncompressed `MSNP` binary snapshot, and the system graph on `World::agent_surface`. Systems declare reads and writes, and `add_system_before` and `add_system_after` order a `Tick` system around a named one. The parallel executor mode packs them into conflict-free waves and records the plan. `map_parallel` runs a per-component map on kernel jobs. Component storage is fixed the first time a type is stored or registered.
 
-**Still to do.** 64-byte chunk alignment, which needs an aligned allocator from `mer_memory`. Running waves in parallel. Systems take `&mut World`, so each wave still runs one system at a time on the calling thread until systems take typed queries. Lock-free id reservation, per-job command buffers, `EntityGuid` and its index, and `Relation<R>`. The binary snapshot is uncompressed because the zstd licence is not chosen. Hard-limit benches are ignored tests and are not proven on the console-baseline machine. Miri is not published for toolchain 1.99.0, so it was not run.
+**Still to do.** 64-byte chunk alignment, which needs an aligned allocator from `euc_memory`. Running waves in parallel. Systems take `&mut World`, so each wave still runs one system at a time on the calling thread until systems take typed queries. Lock-free id reservation, per-job command buffers, `EntityGuid` and its index, and `Relation<R>`. The binary snapshot is uncompressed because the zstd licence is not chosen. Hard-limit benches are ignored tests and are not proven on the console-baseline machine. Miri is not published for toolchain 1.99.0, so it was not run.
 
 ## Purpose and scope
 
-The ECS is the runtime data model of Meridian. All game state (characters, vehicles, props,
+The ECS is the runtime data model of Eucalyptus. All game state (characters, vehicles, props,
 lights, network proxies, NPC brains) lives as **entities** made of plain-data **components**,
 transformed by **systems** that the scheduler runs in parallel on kernel jobs. It is the
 backbone that lets the engine use every core every tick and lets agents reason about state
@@ -56,12 +56,12 @@ through one uniform, reflectable model.
 - Prediction rollback buffers: [prediction-lag-compensation](../networking/prediction-lag-compensation.md).
 - Spatial indexing (what is near X): [world-partition](../world/world-partition.md) and [physics](../simulation/physics.md).
 - Prefab and level-instance authoring: [world-editor](../editor/world-editor.md), [world-partition](../world/world-partition.md).
-- Undo/redo transactions: [editor-shell](../editor/editor-shell.md) (built on ECS change tracking plus `mer_reflect` patches).
+- Undo/redo transactions: [editor-shell](../editor/editor-shell.md) (built on ECS change tracking plus `euc_reflect` patches).
 
 ## What to build
 
 1. **Entity allocator**: `Entity` = 32-bit index + 32-bit generation; free-list reuse; reserve IDs from any thread lock-free (atomic cursor) so commands can create entities in parallel.
-2. **Component registry**: assigns a dense `ComponentId` per type at registration; stores layout, drop fn, storage kind (table or sparse), and the `mer_reflect` `TypeInfo` handle.
+2. **Component registry**: assigns a dense `ComponentId` per type at registration; stores layout, drop fn, storage kind (table or sparse), and the `euc_reflect` `TypeInfo` handle.
 3. **Archetype table storage**: one table per unique component set, struct-of-arrays columns, 16 KB chunked columns aligned to 64 bytes; archetype graph edges cache add/remove transitions.
 4. **Sparse-set storage**: for tags and components added/removed every tick (e.g. `Stunned`, `InCover`), avoiding archetype moves.
 5. **Resources**: typed singletons in the world (e.g. `TickClock`, `PhysicsWorld` handle), with `Res<T>` / `ResMut<T>` access.
@@ -193,7 +193,7 @@ layer (loopback transport), which keeps PIE behaviour identical to real networki
 
 ### Memory
 
-- Columns allocate from `mer_memory` with tag `MemTag::Ecs`; the budget is tracked per world.
+- Columns allocate from `euc_memory` with tag `MemTag::Ecs`; the budget is tracked per world.
 - Command buffers use the kernel's per-thread `FrameAllocator` and are reset each frame.
 - Despawned rows are reclaimed immediately; empty archetype tables keep their chunks for reuse
   until `World::shrink_to_fit` (called on level transitions or memory pressure events).
@@ -392,12 +392,12 @@ fn integrate_velocity(
 
 ## Data formats and schemas
 
-- **Component schemas**: generated from `mer_reflect` as JSON Schema per component, exported by
+- **Component schemas**: generated from `euc_reflect` as JSON Schema per component, exported by
   `xtask schema` and served via the agent surface. Field attributes (`#[reflect(range = 0.0..=1.0, unit = "m")]`)
   appear in the schema.
 - **WorldSnapshot (binary)**: header `{magic "MSNP", version u16, schema_hash u64, tick u64, entity_count u32}`,
   then per archetype: component ID list (stable type names hashed to u64), entity bit list, column
-  blobs in `mer_reflect` fast binary encoding, zstd-compressed per archetype. Used for tests,
+  blobs in `euc_reflect` fast binary encoding, zstd-compressed per archetype. Used for tests,
   replays, PIE start state and agent repro bundles.
 - **WorldSnapshot (text)**: RON for small debug captures and golden tests (diff-friendly).
 - **Entity templates**: RON/asset form of a bundle (component values by type name), loaded via
@@ -431,7 +431,7 @@ fn integrate_velocity(
 ## Performance budgets
 
 Measured on the console-baseline reference machine (README §2.1) unless stated. Benchmarks live
-in `mer_ecs/benches` and run as perf gates in CI on a fixed runner class.
+in `euc_ecs/benches` and run as perf gates in CI on a fixed runner class.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
@@ -457,7 +457,7 @@ overhead (scheduling, commands, change detection) must stay ≤ 10% of that (0.5
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `bevy_ecs` | latest stable (0.x; verify at implementation time) | 1 | Bootstrap the whole ECS in P1–P2 behind our `mer_ecs` API: archetype + sparse storage, queries, change detection, schedules, commands, observers | Executor uses its own task pool (we need kernel jobs and priorities); deterministic mode is partial; 32-bit change ticks with periodic checks; no chunked columns; snapshot/rollback not built in; API churn between releases | Wrap behind `mer_ecs` traits from day one so consumers never import Bevy types. Fork in P2 to plug in the kernel executor and priorities. Replace storage and scheduler in-house by P4 (v2) to get chunked columns, deterministic executor, fast column snapshots for netcode rollback, and per-world memory budgets. Why: netcode rollback and the 2M-entity flagship target need control over layout and scheduling |
+| `bevy_ecs` | latest stable (0.x; verify at implementation time) | 1 | Bootstrap the whole ECS in P1–P2 behind our `euc_ecs` API: archetype + sparse storage, queries, change detection, schedules, commands, observers | Executor uses its own task pool (we need kernel jobs and priorities); deterministic mode is partial; 32-bit change ticks with periodic checks; no chunked columns; snapshot/rollback not built in; API churn between releases | Wrap behind `euc_ecs` traits from day one so consumers never import Bevy types. Fork in P2 to plug in the kernel executor and priorities. Replace storage and scheduler in-house by P4 (v2) to get chunked columns, deterministic executor, fast column snapshots for netcode rollback, and per-world memory budgets. Why: netcode rollback and the 2M-entity flagship target need control over layout and scheduling |
 | `hecs` | latest stable | 0 (reference only) | Minimal archetype ECS useful for reading and microbenchmarks | No scheduler, no change detection | Use as a baseline in benches to keep our iteration speed honest |
 | `flecs` (C, via study) | v4 | Reference | Design reference for relations, pairs, and query caching | C library; FFI not wanted in core | Borrow relation and query-cache ideas for v3 relations |
 | `smallvec`, `hashbrown`, `fixedbitset` | latest stable | 0 | Children lists, archetype maps, access bitsets | None significant | Keep |
@@ -469,9 +469,9 @@ v2 design; the API sketch above is designed so either path fits behind it.
 
 ## Everything needed to be fully operational
 
-- **Kernel integration**: executor backed by `mer_kernel` jobs with priorities; fixed-step loop from `TickClock`.
+- **Kernel integration**: executor backed by `euc_kernel` jobs with priorities; fixed-step loop from `TickClock`.
 - **Reflection integration**: `#[derive(Component)]` also derives/requires `Reflect`; registry sync on hot reload.
-- **Macros crate** (`mer_ecs_macros`): `Component`, `Resource`, `Bundle`, `Event`, `SystemSet`, `ScheduleLabel` derives with good compile errors (agents read them).
+- **Macros crate** (`euc_ecs_macros`): `Component`, `Resource`, `Bundle`, `Event`, `SystemSet`, `ScheduleLabel` derives with good compile errors (agents read them).
 - **Standard plugin** (`EcsPlugin`) adding core schedules, transform hierarchy hooks, and diagnostics.
 - **Benchmark worlds**: `bench_worlds` module generating the standard synthetic worlds deterministically from a seed.
 - **Editor tooling**: entity inspector (via reflection), archetype browser, system graph viewer with conflict highlighting, per-system timing panel ([editor-shell](../editor/editor-shell.md) panels using the agent surface data).
@@ -488,7 +488,7 @@ v2 design; the API sketch above is designed so either path fits behind it.
 - [ ] All perf budgets met at "hard limit" level; "target" level tracked.
 - [ ] Miri clean on storage and command modules; loom clean on entity reservation.
 - [ ] System graph and conflict reports visible in the editor and through the agent surface.
-- [ ] P1 arcade game runs entirely on this ECS with no direct use of third-party ECS types outside `mer_ecs`.
+- [ ] P1 arcade game runs entirely on this ECS with no direct use of third-party ECS types outside `euc_ecs`.
 
 v2 (P4) adds: in-house storage and scheduler, rollback-grade column snapshots, all "target" budgets met.
 v3 (P7) adds: flagship-scale soak (2M entities, 1 hour, no budget violations), relations v3.
@@ -514,9 +514,9 @@ v3 (P7) adds: flagship-scale soak (2M entities, 1 hour, no budget violations), r
 
 ### Task slicing (in order)
 
-1. **API skeleton**: create `mer_ecs` with the public types from this doc as stubs; compile-only. Context: this doc's API sketch, workspace conventions.
+1. **API skeleton**: create `euc_ecs` with the public types from this doc as stubs; compile-only. Context: this doc's API sketch, workspace conventions.
 2. **Wrapped v1**: implement the API over the bootstrap crate (Tier 1), with adapters for systems/queries. Gate: P1 sample systems compile and run; unit tests pass.
-3. **Kernel executor**: plug scheduling into `mer_kernel` jobs and priorities. Context: kernel spec `JobSystem`/`Scope`. Gate: scheduler overlap test, perf scheduler budget.
+3. **Kernel executor**: plug scheduling into `euc_kernel` jobs and priorities. Context: kernel spec `JobSystem`/`Scope`. Gate: scheduler overlap test, perf scheduler budget.
 4. **Reflection bridge**: component registration → `TypeRegistry`; dynamic access; patches. Gate: snapshot round-trip tests.
 5. **Snapshots and determinism mode**. Gate: determinism test across worker counts.
 6. **Diagnostics and agent surface**. Gate: agent surface contract tests.
@@ -556,7 +556,7 @@ v3 (P7) adds: flagship-scale soak (2M entities, 1 hour, no budget violations), r
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `ecs.` namespace. All
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under the `ecs.` namespace. All
 commands take a `world` argument (`client`, `server`, `editor`, or a `WorldId`). Mutating commands
 require the `world.write` permission scope and are recorded in the audit log.
 
@@ -583,7 +583,7 @@ Invariants exposed to agents (`ecs.invariants`): the seven invariants from "Impl
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P1–P2 | Wrapped bootstrap crate behind `mer_ecs` API; kernel-backed executor; reflection bridge; snapshots; agent surface | Any of: rollback restore budget missed in P3 netcode work; deterministic mode gaps; scheduler overhead > budget at 500 systems |
+| v1 | P1–P2 | Wrapped bootstrap crate behind `euc_ecs` API; kernel-backed executor; reflection bridge; snapshots; agent surface | Any of: rollback restore budget missed in P3 netcode work; deterministic mode gaps; scheduler overhead > budget at 500 systems |
 | v2 | P3–P4 | In-house chunked storage, deterministic scheduler, rollback-grade column snapshots, per-world budgets | Flagship-scale soak shows > 10% ECS overhead or memory overhead > 32 B/entity |
 | v3 | P5–P7 | Relations v3 (pairs, wildcard queries), GPU-mirrored columns for GPU scene and crowds, cross-shard entity handoff support for server meshing, compile-time schedule verification exported for agents | — (10-year target) |
 
@@ -594,7 +594,7 @@ ordering without human help.
 ## Risks and open questions
 
 - **Wrapping cost of the bootstrap crate.** System-parameter machinery is hard to wrap without
-  re-exporting its types. Mitigation: v1 may re-export via type aliases inside `mer_ecs` only;
+  re-exporting its types. Mitigation: v1 may re-export via type aliases inside `euc_ecs` only;
   a lint (`xtask check-deps`) forbids importing the bootstrap crate anywhere else.
 - **Determinism vs throughput.** Deterministic executor may cost parallelism. Mitigation: keep
   parallel execution of disjoint systems; only forbid ambiguous pairs. Measure in P3.
@@ -603,9 +603,9 @@ ordering without human help.
 - **Huge archetype counts** from combinatorial tags (thousands of archetypes) slow query caches.
   Mitigation: archetype count metric with budget (≤ 4,096 per world); sparse tags.
 - **Hot reload with changed component layouts.** Mitigation: snapshot via reflection, migrate with
-  `mer_reflect` migrations, restore; reject reload if migration missing.
-- **Open question**: should GPU-resident component mirrors (v3) live in `mer_ecs` or in
-  `mer_renderer`'s GPU scene? Current lean: renderer owns GPU data; ECS provides change streams.
+  `euc_reflect` migrations, restore; reject reload if migration missing.
+- **Open question**: should GPU-resident component mirrors (v3) live in `euc_ecs` or in
+  `euc_renderer`'s GPU scene? Current lean: renderer owns GPU data; ECS provides change streams.
 
 ## Design decisions
 

@@ -80,7 +80,7 @@ Everything from P3 carries forward. New or hardened in P4:
 | [Navigation](../modules/game-ai/navigation.md) | ↑ | Lane graph for the haul-road traffic; the Derby field follows the course |
 | [Population](../modules/game-ai/population.md) | v1 | Ambient traffic density on the haul road; spawn and despawn around streaming sources |
 | [Input](../modules/gameplay/input.md) | ↑ | Emu (weight, heels, whistle), bike and ute, wheel support where a wheel is fitted |
-| [Gameplay framework](../modules/gameplay/gameplay-framework.md) | ↑ | Mount and enter/exit, race rules, Jarrod's book, a save of the board; the replay viewer and photo mode (`mer_gameplay_camera`) |
+| [Gameplay framework](../modules/gameplay/gameplay-framework.md) | ↑ | Mount and enter/exit, race rules, Jarrod's book, a save of the board; the replay viewer and photo mode (`euc_gameplay_camera`) |
 | [UI runtime](../modules/gameplay/ui-runtime.md) | ↑ | The board, the temper meter, a map of the fringe, race HUD |
 | [Player settings](../modules/gameplay/player-settings.md) | ↑ | View distance, foliage, volumetrics, shadow distance. Wheel rows only while a wheel is connected |
 | [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | ↑ | Race and challenge definitions |

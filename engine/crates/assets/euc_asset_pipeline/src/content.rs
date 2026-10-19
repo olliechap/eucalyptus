@@ -1,0 +1,521 @@
+//! Content at run time. A game names one [`ContentSource`]: its `content/` folder in
+//! development, or the cook's `content.mpak` in a package. [`Content`] loads scenes, textures,
+//! sounds and files from either with the same calls and gives the same IR back, so game code
+//! does not know which it has.
+//!
+//! - From a folder, scenes import from glTF, GLB or FBX, images decode from PNG or EXR and
+//!   sounds from WAV, as the cook's importers read them.
+//! - From a package, a scene is its cooked record (`MSCN`) and its parts: meshes (`MSH2`),
+//!   materials (`MMAT`), skeletons (`MSKL`), clips (`MANI`) and embedded textures (`MTEX`).
+//!   Their reads go out together. Textures decode to 8-bit RGBA (or float for HDR), and clips
+//!   to linear keys at the cook's sample rate.
+//!
+//! Every read goes through `euc_io`'s IO service ([`Io`]) on its own threads, at `Critical`
+//! priority, with each asset in its streaming category. The calls block until their reads
+//! finish, so a game makes them while it loads, not in a frame. A scene's parts, and the sounds
+//! of [`Content::sounds`], are read together.
+//!
+//! [`Content::read`] gives the bytes of a file the cook packs as it is: a data file (`.ron`),
+//! or a plain file with an asset record (a font, a script, a style sheet). Files an importer
+//! reads are cooked into other formats, so asking `read` for one is an error in both modes.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use euc_asset_db::{meta_path_for, types, AssetId, MetaFile};
+use euc_io::package::type_code;
+use euc_io::{
+    priority, Deadline, DirMount, Io, IoConfig, IoPriority, IoRequest, IoSettings, LoadingScope,
+    PackageMount, RequestHandle, ResidencyManager, StreamCategory, Vfs,
+};
+
+use crate::cook::{
+    decode_audio, decode_material, decode_skeleton, importer_for, texture_usage, CookedScene,
+    PACKAGE_FILE,
+};
+use crate::ir::{SceneTexture, TextureSource};
+use crate::texture::{CookedTexture, TextureFormat};
+use crate::{
+    decode_cooked_mesh, decode_exr, decode_png_texture, decode_wav, f16_to_f32, import_gltf_scene,
+    is_exr, AssetError, AssetFormat, CompressedClip, FbxWorker, PcmWav, Pixels, SceneIr, TextureIr,
+    TextureUsage,
+};
+
+/// Where a game's content comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ContentSource {
+    /// The source files, as in the project: `content/`.
+    Folder(PathBuf),
+    /// The cook's package, `content.mpak`.
+    Package(PathBuf),
+}
+
+impl ContentSource {
+    /// A package for a file, or for a folder that holds the cook's `content.mpak`; otherwise
+    /// the folder.
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        if path.is_file() {
+            return Self::Package(path);
+        }
+        let package = path.join(PACKAGE_FILE);
+        if package.is_file() {
+            Self::Package(package)
+        } else {
+            Self::Folder(path)
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Folder(path) | Self::Package(path) => path,
+        }
+    }
+
+    pub fn is_package(&self) -> bool {
+        matches!(self, Self::Package(_))
+    }
+}
+
+impl fmt::Display for ContentSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Folder(path) => write!(f, "content folder {}", path.display()),
+            Self::Package(path) => write!(f, "package {}", path.display()),
+        }
+    }
+}
+
+/// A game's content, from a folder or a package, read through the IO service.
+pub struct Content {
+    source: Option<ContentSource>,
+    io: Io,
+    /// For a package: each path it names, with the asset and its type code.
+    paths: BTreeMap<String, (AssetId, u32)>,
+}
+
+impl Content {
+    /// Opens `source` with the IO service's default settings.
+    pub fn open(source: ContentSource) -> Result<Self, AssetError> {
+        Self::open_with(source, &IoSettings::default())
+    }
+
+    /// Opens `source` with these IO settings: the scheduler's threads and limits, the
+    /// residency budgets, and when a package's blocks are checked.
+    pub fn open_with(source: ContentSource, settings: &IoSettings) -> Result<Self, AssetError> {
+        let vfs = Vfs::new();
+        let mut paths = BTreeMap::new();
+        match &source {
+            ContentSource::Folder(dir) => {
+                if !dir.is_dir() {
+                    return Err(AssetError::Io(euc_io::IoError::NotFound(format!(
+                        "content folder {}",
+                        dir.display()
+                    ))));
+                }
+                vfs.mount(Box::new(DirMount::new(dir.clone())), priority::DEV_LOOSE);
+            }
+            ContentSource::Package(file) => {
+                let mount = PackageMount::open(file, settings.verify_blocks)?;
+                for asset in mount.reader().assets() {
+                    if let Some(path) = asset.path {
+                        paths.insert(path, (asset.id, asset.type_code));
+                    }
+                }
+                vfs.mount(Box::new(mount), priority::BASE);
+            }
+        }
+        let residency = Arc::new(ResidencyManager::new(settings.budgets()));
+        Ok(Self {
+            source: Some(source),
+            io: Io::new(Arc::new(vfs), residency, settings.io_config()),
+            paths,
+        })
+    }
+
+    /// Content with no source, for a game that loads none: every load says so.
+    pub fn empty() -> Self {
+        let config = IoConfig {
+            threads: 1,
+            ..IoConfig::default()
+        };
+        Self {
+            source: None,
+            io: Io::new(
+                Arc::new(Vfs::new()),
+                Arc::new(ResidencyManager::default()),
+                config,
+            ),
+            paths: BTreeMap::new(),
+        }
+    }
+
+    pub fn source(&self) -> Option<&ContentSource> {
+        self.source.as_ref()
+    }
+
+    /// True when the content is the cook's package.
+    pub fn is_cooked(&self) -> bool {
+        self.source.as_ref().is_some_and(ContentSource::is_package)
+    }
+
+    /// The IO service the content reads through, for its stats and residency.
+    pub fn io(&self) -> &Io {
+        &self.io
+    }
+
+    /// True when `path` is in the content.
+    pub fn exists(&self, path: &str) -> bool {
+        match &self.source {
+            Some(ContentSource::Folder(dir)) => {
+                !path.split(['/', '\\']).any(|part| part == "..") && dir.join(path).is_file()
+            }
+            Some(ContentSource::Package(_)) => self.paths.contains_key(path),
+            None => false,
+        }
+    }
+
+    /// The bytes of a data file or a plain file (see the module notes).
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, AssetError> {
+        let scope = LoadingScope::begin(format!("content {path}"));
+        match self.locate(path, &[types::DATA, types::FILE], "read")? {
+            Found::Folder => self.fetch_path(path, StreamCategory::Misc, &scope),
+            Found::Asset(id) => self.fetch_asset(id, StreamCategory::Misc, &scope),
+        }
+    }
+
+    /// A data file or a plain file as UTF-8 text.
+    pub fn text(&self, path: &str) -> Result<String, AssetError> {
+        String::from_utf8(self.read(path)?)
+            .map_err(|_| AssetError::Format(format!("{path} is not UTF-8 text")))
+    }
+
+    /// A scene with its meshes, materials, textures, skins and clips.
+    pub fn scene(&self, path: &str) -> Result<SceneIr, AssetError> {
+        let scope = LoadingScope::begin(format!("scene {path}"));
+        let mut scene = match self.locate(path, &[types::SCENE], "scene")? {
+            Found::Folder => self.import_scene(path, &scope)?,
+            Found::Asset(id) => self.cooked_scene(path, id, &scope)?,
+        };
+        // An 8-bit image is sRGB when the scene uses it as colour, as the cook treats it.
+        for texture in &mut scene.textures {
+            if let TextureSource::Embedded(image) = &mut texture.source {
+                if matches!(image.pixels, Pixels::Rgba8(_)) {
+                    image.srgb = texture.usage == TextureUsage::Color;
+                }
+            }
+        }
+        Ok(scene)
+    }
+
+    /// A standalone image. 8-bit pixels are sRGB when the image is colour, by its importer's
+    /// `usage` setting or its name ([`texture_usage`]).
+    pub fn texture(&self, path: &str) -> Result<TextureIr, AssetError> {
+        let scope = LoadingScope::begin(format!("texture {path}"));
+        match self.locate(path, &[types::TEXTURE], "texture")? {
+            Found::Folder => {
+                let bytes = self.fetch_path(path, StreamCategory::Textures, &scope)?;
+                let mut texture = if is_exr(&bytes) {
+                    decode_exr(&bytes)?
+                } else {
+                    decode_png_texture(&bytes)?
+                };
+                texture.name = stem(path);
+                if matches!(texture.pixels, Pixels::Rgba8(_)) {
+                    let importer = self.folder_meta(path, &scope).map(|meta| meta.importer);
+                    texture.srgb = texture_usage(path, importer.as_ref()) == TextureUsage::Color;
+                }
+                Ok(texture)
+            }
+            Found::Asset(id) => {
+                let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
+                let cooked = CookedTexture::decode(&bytes).map_err(|e| context(path, e))?;
+                texture_ir(&cooked).map_err(|e| context(path, e))
+            }
+        }
+    }
+
+    /// A sound's PCM.
+    pub fn sound(&self, path: &str) -> Result<PcmWav, AssetError> {
+        Ok(self.sounds(&[path])?.remove(0))
+    }
+
+    /// Several sounds' PCM, in order. Every read is sent before the first is waited for.
+    pub fn sounds(&self, paths: &[&str]) -> Result<Vec<PcmWav>, AssetError> {
+        let scope = LoadingScope::begin(format!("{} sounds", paths.len()));
+        let mut reads = Vec::with_capacity(paths.len());
+        for path in paths {
+            let read = match self.locate(path, &[types::AUDIO], "sound")? {
+                Found::Folder => (None, self.request_path(path, StreamCategory::Audio)),
+                Found::Asset(id) => (Some(id), self.request_asset(id, StreamCategory::Audio)),
+            };
+            reads.push(read);
+        }
+        paths
+            .iter()
+            .zip(reads)
+            .map(|(path, read)| match read {
+                (None, handle) => decode_wav(&handle.wait(&scope)?).map_err(|e| context(path, e)),
+                (Some(id), handle) => {
+                    decode_audio(&self.claim(id, handle, &scope)?).map_err(|e| context(path, e))
+                }
+            })
+            .collect()
+    }
+
+    /// Where `path` is, checked against the types the caller loads.
+    fn locate(&self, path: &str, want: &[&str], call: &str) -> Result<Found, AssetError> {
+        let wrong = |type_id: &str| {
+            let call_for = match type_id {
+                types::SCENE => "scene",
+                types::TEXTURE => "texture",
+                types::AUDIO => "sound",
+                _ => "read",
+            };
+            AssetError::Format(format!(
+                "{path} is a {type_id}; load it with Content::{call_for}, not Content::{call}"
+            ))
+        };
+        match &self.source {
+            None => Err(AssetError::Io(euc_io::IoError::NotFound(format!(
+                "{path} (the game has no content source)"
+            )))),
+            Some(ContentSource::Folder(_)) => {
+                let type_id = importer_for(path).map_or(types::FILE, |(type_id, _, _)| type_id);
+                if want.contains(&type_id) {
+                    Ok(Found::Folder)
+                } else {
+                    Err(wrong(type_id))
+                }
+            }
+            Some(ContentSource::Package(file)) => {
+                let (id, code) = self.paths.get(path).copied().ok_or_else(|| {
+                    AssetError::Io(euc_io::IoError::NotFound(format!(
+                        "{path} in {}",
+                        file.display()
+                    )))
+                })?;
+                if want.iter().any(|type_id| type_code(type_id) == code) {
+                    return Ok(Found::Asset(id));
+                }
+                let known = [
+                    types::SCENE,
+                    types::TEXTURE,
+                    types::AUDIO,
+                    types::DATA,
+                    types::FILE,
+                ];
+                let type_id = known
+                    .into_iter()
+                    .find(|type_id| type_code(type_id) == code)
+                    .unwrap_or("another type");
+                Err(wrong(type_id))
+            }
+        }
+    }
+
+    fn request_path(&self, path: &str, category: StreamCategory) -> RequestHandle {
+        self.io.request(
+            IoRequest::path(path, IoPriority::Critical)
+                .with_deadline(Deadline::Asap)
+                .with_category(category),
+        )
+    }
+
+    fn request_asset(&self, id: AssetId, category: StreamCategory) -> RequestHandle {
+        self.io.request(
+            IoRequest::asset(id, 0, IoPriority::Critical)
+                .with_deadline(Deadline::Asap)
+                .with_category(category),
+        )
+    }
+
+    fn fetch_path(
+        &self,
+        path: &str,
+        category: StreamCategory,
+        scope: &LoadingScope,
+    ) -> Result<Vec<u8>, AssetError> {
+        Ok(self.request_path(path, category).wait(scope)?)
+    }
+
+    fn fetch_asset(
+        &self,
+        id: AssetId,
+        category: StreamCategory,
+        scope: &LoadingScope,
+    ) -> Result<Vec<u8>, AssetError> {
+        self.claim(id, self.request_asset(id, category), scope)
+    }
+
+    /// The bytes of an asset read. They are decoded and handed to the caller, so the
+    /// residency manager stops counting them.
+    fn claim(
+        &self,
+        id: AssetId,
+        handle: RequestHandle,
+        scope: &LoadingScope,
+    ) -> Result<Vec<u8>, AssetError> {
+        let bytes = handle.wait(scope)?;
+        self.io.residency().remove(id);
+        Ok(bytes)
+    }
+
+    /// The `.meta` beside a source file, when it has one.
+    fn folder_meta(&self, path: &str, scope: &LoadingScope) -> Option<MetaFile> {
+        let meta = meta_path_for(Path::new(path));
+        let meta = meta.to_str()?;
+        let bytes = self.fetch_path(meta, StreamCategory::Misc, scope).ok()?;
+        MetaFile::parse(std::str::from_utf8(&bytes).ok()?, meta).ok()
+    }
+
+    /// Imports a source scene, reading its buffers and images through the IO service.
+    fn import_scene(&self, path: &str, scope: &LoadingScope) -> Result<SceneIr, AssetError> {
+        let bytes = self.fetch_path(path, StreamCategory::World, scope)?;
+        if AssetFormat::of(Path::new(path)) == Some(AssetFormat::Fbx) {
+            return FbxWorker::find()?.import(&bytes);
+        }
+        import_gltf_scene(path, &bytes, &mut |rel: &str| {
+            self.fetch_path(rel, StreamCategory::Geometry, scope)
+        })
+    }
+
+    /// A cooked scene and its parts, every part's read sent before the first is waited for.
+    fn cooked_scene(
+        &self,
+        path: &str,
+        id: AssetId,
+        scope: &LoadingScope,
+    ) -> Result<SceneIr, AssetError> {
+        let bytes = self.fetch_asset(id, StreamCategory::World, scope)?;
+        let cooked = CookedScene::decode(&bytes).map_err(|e| context(path, e))?;
+        let ask = |ids: &[AssetId], category: StreamCategory| -> Vec<(AssetId, RequestHandle)> {
+            ids.iter()
+                .map(|id| (*id, self.request_asset(*id, category)))
+                .collect()
+        };
+        let embedded: Vec<AssetId> = cooked
+            .textures
+            .iter()
+            .filter(|texture| texture.external.is_none())
+            .map(|texture| texture.id)
+            .collect();
+        let meshes = ask(&cooked.meshes, StreamCategory::Geometry);
+        let materials = ask(&cooked.materials, StreamCategory::Misc);
+        let textures = ask(&embedded, StreamCategory::Textures);
+        let skins = ask(&cooked.skins, StreamCategory::Animation);
+        let clips = ask(&cooked.animations, StreamCategory::Animation);
+        let part = |(id, handle): (AssetId, RequestHandle)| -> Result<Vec<u8>, AssetError> {
+            self.claim(id, handle, scope)
+                .map_err(|e| context(&format!("{path} (part {id})"), e))
+        };
+        let decoded = |e| context(path, e);
+
+        let texture_ids: Vec<AssetId> = cooked.textures.iter().map(|t| t.id).collect();
+        let mut scene = SceneIr {
+            name: cooked.name.clone(),
+            nodes: cooked.nodes.clone(),
+            roots: cooked.roots.clone(),
+            ..SceneIr::default()
+        };
+        for read in meshes {
+            scene
+                .meshes
+                .push(decode_cooked_mesh(&part(read)?).map_err(decoded)?);
+        }
+        for read in materials {
+            scene
+                .materials
+                .push(decode_material(&part(read)?, &texture_ids).map_err(decoded)?);
+        }
+        let mut textures = textures.into_iter();
+        for texture in &cooked.textures {
+            let source = match &texture.external {
+                Some(external) => TextureSource::External(external.clone()),
+                None => {
+                    let read = textures.next().expect("one read per embedded texture");
+                    let image = CookedTexture::decode(&part(read)?).map_err(decoded)?;
+                    TextureSource::Embedded(texture_ir(&image).map_err(decoded)?)
+                }
+            };
+            scene.textures.push(SceneTexture {
+                name: texture.name.clone(),
+                source,
+                usage: texture.usage,
+            });
+        }
+        for read in skins {
+            scene
+                .skins
+                .push(decode_skeleton(&part(read)?).map_err(decoded)?);
+        }
+        for read in clips {
+            let clip = CompressedClip::decode(&part(read)?).map_err(decoded)?;
+            scene.animations.push(clip.to_ir());
+        }
+        let materials = scene.materials.len();
+        if scene
+            .meshes
+            .iter()
+            .flat_map(|mesh| &mesh.submeshes)
+            .any(|submesh| submesh.material.is_some_and(|m| m as usize >= materials))
+        {
+            return Err(context(
+                path,
+                AssetError::Format("a submesh names a material the scene does not have".into()),
+            ));
+        }
+        Ok(scene)
+    }
+}
+
+enum Found {
+    Folder,
+    Asset(AssetId),
+}
+
+/// A cooked texture's top level as an image: 8-bit RGBA (block formats decoded), or float
+/// for RGBA16F.
+fn texture_ir(cooked: &CookedTexture) -> Result<TextureIr, AssetError> {
+    let (pixels, srgb) = match cooked.format {
+        TextureFormat::Rgba16F => (
+            Pixels::RgbaF32(
+                cooked.mips[0]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| f16_to_f32(u16::from_le_bytes(*c)))
+                    .collect(),
+            ),
+            false,
+        ),
+        format => (
+            Pixels::Rgba8(cooked.level_rgba8(0)?),
+            matches!(format, TextureFormat::Rgba8Srgb | TextureFormat::Bc7Srgb),
+        ),
+    };
+    Ok(TextureIr {
+        name: cooked.name.clone(),
+        width: cooked.width,
+        height: cooked.height,
+        pixels,
+        srgb,
+    })
+}
+
+fn context(path: &str, error: AssetError) -> AssetError {
+    match error {
+        AssetError::Io(_) => error,
+        other => AssetError::Format(format!("{path}: {other}")),
+    }
+}
+
+fn stem(path: &str) -> String {
+    Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string()
+}

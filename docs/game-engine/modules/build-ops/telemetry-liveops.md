@@ -1,4 +1,4 @@
-# Telemetry and live ops (`mer_telemetry`)
+# Telemetry and live ops (`euc_telemetry`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | build-ops |
 | Layer | L5 Product and services |
-| Crate(s) | `mer_telemetry` (client and server SDK), `mer_telemetry_svc` (ingest, config, experiments) |
+| Crate(s) | `euc_telemetry` (client and server SDK), `euc_telemetry_svc` (ingest, config, experiments) |
 | Depends on | [diagnostics](../core/diagnostics.md), [transport](../networking/transport.md) or HTTPS, [online-services](../networking/online-services.md), [world-partition](../world/world-partition.md) (`CellId`), [player-settings](../gameplay/player-settings.md) (consumes its `SettingsApplied` event); downward extra: [anti-cheat](../networking/anti-cheat.md) for case export |
 | Used by | Game client, dedicated server, [agent-orchestration](../ai-tooling/agent-orchestration.md) (regression task requests over HTTP; no crate edge), live-ops staff |
 | Phase first needed | P1 (stub: reads local crash reports); v1 at P3; v2 at P6; v3 at P7 |
@@ -22,13 +22,13 @@
 
 ## Implementation status
 
-**Done.** `LocalReport` writes a local crash report file with symbol names. It duplicates `mer_diagnostics::write_crash_report`; diagnostics owns the local report.
+**Done.** `LocalReport` writes a local crash report file with symbol names. It duplicates `euc_diagnostics::write_crash_report`; diagnostics owns the local report.
 
 **Still to do.** Remove `LocalReport` and read diagnostics' `CrashReport` instead, a crash-free figure across closed playtests that return their local reports, a build id in the report, the event registry and sink, consent, upload and ingest, symbolication, remote config, experiments, heatmaps, alerts and the agent surface. Nothing is sent.
 
 ## Purpose and scope
 
-`mer_telemetry` carries operational data off the machine and pushes live configuration back.
+`euc_telemetry` carries operational data off the machine and pushes live configuration back.
 Diagnostics records spans and metrics and writes the local `CrashReport`; platform writes the
 dump. This module uploads what policy allows, stores it, serves dashboards and alerts, and distributes signed remote config
 and experiments. It is also the path that turns a budget regression into a task for the agent
@@ -65,7 +65,7 @@ and regression tasks. P7 keeps the same pipeline at flagship concurrency.
 2. **`TelemetrySink` trait**: `emit` copies into a ring buffer. The default sink is `BatchingSink`. A `NullSink` is the default when consent is off. Tests use `MemorySink`.
 3. **Consent and privacy gate**: no upload until the account's consent bit is set, except crash uploads in regions where the policy says crash reports are legitimate interest (recorded per region, default off until legal signs). A schema lint rejects property names and string values that look like email, raw IP, or platform tokens.
 4. **Uploader**: a job (not the sim tick) posts batches over HTTPS. Target size 32 KB, interval 30 s, sooner if the ring is half full. Lossy drop of `perf.*` when the ring overflows; never drop `crash` or `economy` (economy events are counts, not the ledger).
-5. **`CrashUpload`**: minidump plus build id, GPU name and the last 50 `mer.*` span names. Upload retries for 24 h. The symbol server (debuginfod-compatible or a simple index of the build's symbols) symbolicates in the ingest service.
+5. **`CrashUpload`**: minidump plus build id, GPU name and the last 50 `euc.*` span names. Upload retries for 24 h. The symbol server (debuginfod-compatible or a simple index of the build's symbols) symbolicates in the ingest service.
 6. **Performance stream**: frame time, hitch flag, camera cell id, sim tick microseconds, downstream bytes. Sampled: 1 Hz steady, every hitch. This is what heatmaps aggregate.
 7. **Gameplay events**: session start and end, death, weapon used. The game registers them. The SDK does not scrape ECS.
 8. **Ingest service**: validate schema, drop unknown names, write to a column store partitioned by day and region. p99 durable under 200 ms.
@@ -119,7 +119,7 @@ by build can be anonymous).
 `settings.applied` is registered with exactly these props: `preset`, `width`, `height`,
 `upscaler`, `frame_cap`, `hdr`, `device_kind`. Bindings, centimetres per turn, and DPI are not
 props. The schema lint rejects a build that adds them. [Player settings](../gameplay/player-settings.md)
-publishes a `SettingsApplied` ECS event and does not call this module; `mer_telemetry` consumes
+publishes a `SettingsApplied` ECS event and does not call this module; `euc_telemetry` consumes
 that event and emits `settings.applied`. Dashboards may chart it from P6.
 
 Heatmap aggregation runs nightly: group by `CellId`, write counts, delete raw positions past
@@ -218,7 +218,7 @@ impl TelemetryClient {
 ## Data formats and schemas
 
 - **Event registry** (`telemetry/events.toml`): name, owner module, props with types, `pii: deny` (the only allowed value), sampling, whether the event may include `account`. Compiled in. Unknown names are a startup error in dev and a drop in shipping.
-- **Batch body**: zstd-compressed concatenation of events, content-type `application/meridian-telemetry`, max 256 KB. Crash dumps are a separate multipart upload, max 8 MB compressed.
+- **Batch body**: zstd-compressed concatenation of events, content-type `application/eucalyptus-telemetry`, max 256 KB. Crash dumps are a separate multipart upload, max 8 MB compressed.
 - **Config document**: RON or JSON, signed, generation counter. Clients ignore a generation older than the cached one.
 - **Experiment assignment**: not stored server-side as a row per player. It is recomputed. Exposure events are the record.
 - **Heatmap buckets**: `(metric, cell_id, day) → count`. Raw `WorldPos` is not a warehouse column.
@@ -272,7 +272,7 @@ The server tick ceilings (P6: ≤ 12 ms at 150 players and 60 Hz; ≤ 6 ms at 12
 | Grafana (AGPL-3.0) | current | 0, flag the licence | Dashboards | AGPL: do not link it into the game; run it as a separate service | Allowed as an external tool. Do not vendor the code into a game crate |
 | `reqwest` or `hyper` (MIT / Apache-2.0) | latest stable | 0 | HTTPS upload | None | Keep |
 | `zstd` (BSD-3) | latest stable | 0 | Batch compression | BSD-3; flag in `cargo-deny` | Keep |
-| `minidump` / `symbolic` (MIT; checked on crates.io 2026-10-16, minidump 0.27, symbolic 14.x) | latest stable | 1 | Symbolication in the ingest service | Large dependency trees | Use as a sidecar in the ingest service, not linked into the `mer_telemetry` client. A human vet audit is still needed when they are added |
+| `minidump` / `symbolic` (MIT; checked on crates.io 2026-10-16, minidump 0.27, symbolic 14.x) | latest stable | 1 | Symbolication in the ingest service | Large dependency trees | Use as a sidecar in the ingest service, not linked into the `euc_telemetry` client. A human vet audit is still needed when they are added |
 | Remote-config SaaS | — | Rejected for v1 | — | Data residency and lock-in | In-house signed documents over our ingest |
 
 ## Everything needed to be fully operational
@@ -348,7 +348,7 @@ The event registry's privacy annotations, region crash policy, config signing, e
 
 ## Agent surface
 
-Registered under `telemetry.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Reads need `catalogue.read`. `telemetry.config_publish` is live config, so it needs a human principal and an audit entry (README §4.3); agents prepare documents with `telemetry.config_preview`.
+Registered under `telemetry.` with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md). Reads need `catalogue.read`. `telemetry.config_publish` is live config, so it needs a human principal and an audit entry (README §4.3); agents prepare documents with `telemetry.config_preview`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -376,7 +376,7 @@ Registered under `telemetry.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.m
 - **AGPL dashboard.** Mitigation: Grafana runs beside the service, not in the game binary. If policy forbids AGPL in the org, swap the dashboard tool without changing events.
 - **Consent and crash usefulness.** A region with crashes off will have a blind spot. Mitigation: the local dump still exists on the player's machine for support they opt into.
 - **Heatmaps feeling like surveillance.** Mitigation: 128 m cells, 24 h raw retention, no account id on the position event.
-- **Proposed:** no new module. Ingest stays `mer_telemetry_svc`.
+- **Proposed:** no new module. Ingest stays `euc_telemetry_svc`.
 
 ## Design decisions
 

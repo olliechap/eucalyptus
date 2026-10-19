@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 
-use mer_asset_pipeline::{Content, ContentSource};
-use mer_gameplay::grid::Dir4;
+use euc_asset_pipeline::{Content, ContentSource};
+use euc_gameplay::grid::Dir4;
 use pokered::bot::{self, Bot};
 use pokered::data::GameData;
 use pokered::input::{Held, Pad};

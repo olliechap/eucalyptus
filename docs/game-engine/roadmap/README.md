@@ -1,4 +1,4 @@
-# Meridian roadmap: seven slices of Aus Vegas, one engine
+# Eucalyptus roadmap: seven slices of Aus Vegas, one engine
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@
 | Reviewed by | — |
 | Status | Draft |
 
-Meridian is built by shipping Aus Vegas in slices. Each phase is a game you can finish and enjoy
+Eucalyptus is built by shipping Aus Vegas in slices. Each phase is a game you can finish and enjoy
 without the later ones: a night at the ring, a climb, one shift, a race night, then the city,
 then that city with other people. Each slice also forces a defined set of engine modules to a
 defined maturity. The module levels do not move. The engine is never finished first and used later.
@@ -64,7 +64,7 @@ with the session scale P6 already proved.
 
 | Phase | Inherits | Adds | Proves |
 |---|---|---|---|
-| P1 | Nothing | Kernel, ECS, platform, basic 2D-capable RHI and renderer path, input, audio, editor-shell skeleton, the full agent loop (task board, MCP, verification, build) | Agents can build, test and ship *Two-Up* end to end on Meridian |
+| P1 | Nothing | Kernel, ECS, platform, basic 2D-capable RHI and renderer path, input, audio, editor-shell skeleton, the full agent loop (task board, MCP, verification, build) | Agents can build, test and ship *Two-Up* end to end on Eucalyptus |
 | P2 | P1 engine and agent loop | Asset pipeline and database, 3D renderer, materials, physics, animation, UI runtime, gameplay framework v1, editor shell v1 and world editor v1, graph tools v1 | Designers can build the Skeleton Row crane in the editor; content flows source → cooked → hot reload |
 | P3 | P2 3D stack | Transport, replication, prediction and lag compensation, weapons in the gameplay framework, basic anti-cheat, online services v1, navigation v1 and playtest bots, telemetry v1 | *Spanner* on the Night Shift deck, with 16 clients at 60 Hz under realistic latency and loss |
 | P4 | P3 net stack (two-player race sessions) | World partition, IO streaming at speed, terrain and foliage, procedural generation v1, time and weather, vehicles, the emu mount, environment rendering, lighting GI v1, the navigation lane graph, light haul-road traffic | The Zone frame streamed at the 300 km/h gate without hitches, with the Derby course dressed |
@@ -246,7 +246,7 @@ The same working model applies to all phases; each phase doc adds specifics.
 | Risk | Impact | Mitigation |
 |---|---|---|
 | Agent-written code quality plateaus at large scale | Slower phases, fragile engine | Strong gates, small crates, spec freshness checks, human review on protected areas; measure agent output quality per phase |
-| Bootstrap crates block later scale | Rewrites mid-phase | Every crate wrapped behind Meridian APIs; Tier-change triggers defined in module docs; v2 scheduled a phase before it is needed |
+| Bootstrap crates block later scale | Rewrites mid-phase | Every crate wrapped behind Eucalyptus APIs; Tier-change triggers defined in module docs; v2 scheduled a phase before it is needed |
 | Scope creep inside a slice | Phases slip, engine work starves | Each slice is scoped by the module features it must prove and by the wiki pages it cites; anything else waits |
 | The open city is too much content for P5 | Launch slips | Tier A is the exit bar; tier B and C are listed in §9 and are not required to ship P5 |
 | Content production cost at P5–P7 | Districts unaffordable to dress | Procedural build-out plus agent-made content from P4; P6 and P7 reuse the P5 city |

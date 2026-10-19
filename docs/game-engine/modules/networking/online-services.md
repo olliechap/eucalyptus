@@ -1,4 +1,4 @@
-# Online services (`mer_online`)
+# Online services (`euc_online`)
 
 | | |
 |---|---|
@@ -14,8 +14,8 @@
 |---|---|
 | Group | networking |
 | Layer | L5 Product and services |
-| Crate(s) | `mer_online` (client SDK, shared proto types), `mer_online_svc` (axum/tonic services: matchmaker, fleet, accounts, voice signal, persistence) |
-| Depends on | [transport](transport.md), [replication](replication.md), [gameplay-framework](../gameplay/gameplay-framework.md) (data contracts only, no `mer_gameplay` crate edge), [diagnostics](../core/diagnostics.md); downward extras: [platform](../core/platform.md) (`PlatformServices`, client SDK), [anti-cheat](anti-cheat.md), [audio-engine](../audio/audio-engine.md) (`push_voice`, client SDK); as data: [packaging-deployment](../build-ops/packaging-deployment.md) (server image digest) |
+| Crate(s) | `euc_online` (client SDK, shared proto types), `euc_online_svc` (axum/tonic services: matchmaker, fleet, accounts, voice signal, persistence) |
+| Depends on | [transport](transport.md), [replication](replication.md), [gameplay-framework](../gameplay/gameplay-framework.md) (data contracts only, no `euc_gameplay` crate edge), [diagnostics](../core/diagnostics.md); downward extras: [platform](../core/platform.md) (`PlatformServices`, client SDK), [anti-cheat](anti-cheat.md), [audio-engine](../audio/audio-engine.md) (`push_voice`, client SDK); as data: [packaging-deployment](../build-ops/packaging-deployment.md) (server image digest) |
 | Used by | Game client and dedicated server, [telemetry-liveops](../build-ops/telemetry-liveops.md); as data: [packaging-deployment](../build-ops/packaging-deployment.md) (entitlement ids) |
 | Phase first needed | P3 (v1); co-op sessions at P4; v2 at P6; v3 at P7 |
 | Status | Design |
@@ -28,7 +28,7 @@
 
 ## Purpose and scope
 
-`mer_online` is the control plane around matches: who plays with whom, which server they join,
+`euc_online` is the control plane around matches: who plays with whom, which server they join,
 who they are on a platform, and what persists after the match. The match itself is a dedicated
 server running the simulation crates. This module allocates that process, fills it, and stores
 the account around it.
@@ -67,7 +67,7 @@ for the flagship online mode.
 
 ## What to build
 
-1. **Service processes**: `matchmaker`, `fleet`, `accounts`, `presence`, `voice-signal`, `persistence`. Each is a `tonic` gRPC service plus a small `axum` health and metrics port. Shared types live in `mer_online` as the proto contract (`prost`).
+1. **Service processes**: `matchmaker`, `fleet`, `accounts`, `presence`, `voice-signal`, `persistence`. Each is a `tonic` gRPC service plus a small `axum` health and metrics port. Shared types live in `euc_online` as the proto contract (`prost`).
 2. **`MatchRequest` / `MatchTicket`**: a party asks for a mode, a region list and a skill snapshot. The ticket is the queued object. State: `Queued → Proposed → Accepted → Allocated → Failed | Cancelled`.
 3. **Matchmaker loop**: once a second, group tickets by mode and region. Skill uses OpenSkill (Weng–Lin, plackett-luce for more than two teams). Latency is a hard cap (default 150 ms RTT to the region's beacon) before skill widens. Parties are atomic: a party of 4 is never split.
 4. **`ServerAllocation`**: ask the fleet for a ready process in that region with the mode's resource class (P3: 2 vCPU; P6 150-participant: 16 vCPU, 32 GB, the README §2.1 reference VM; P6 ≤ 48 at 128 Hz: 4 vCPU). Return IP, port and a join token.
@@ -103,7 +103,7 @@ flowchart LR
   CL -->|Opus frames| SFU[Voice SFU]
   SFU -->|≤ 8 speakers| CL
   GS -->|match result, signed| LB[Leaderboards / ledger]
-  ACH[mer_anticheat EnforcementRequest] --> AC
+  ACH[euc_anticheat EnforcementRequest] --> AC
 ```
 
 ### Matchmaking
@@ -148,8 +148,8 @@ The SDK does not spatialise.
 ### Data contracts
 
 Gameplay persistence crosses the process boundary as proto messages (`InventorySnapshot`,
-`MatchResult`), versioned with `mer_reflect` schema hashes. `mer_online` does not depend on
-`mer_gameplay`. The dedicated server binary depends on both and performs the translation.
+`MatchResult`), versioned with `euc_reflect` schema hashes. `euc_online` does not depend on
+`euc_gameplay`. The dedicated server binary depends on both and performs the translation.
 
 ### Failure domains
 
@@ -164,7 +164,7 @@ Signatures only. Canonical names: `MatchRequest`, `MatchTicket`, `ServerAllocati
 `PlayerProfile`, `PartyId`, `VoiceChannel`.
 
 ```rust
-use mer_net_transport::ConnectToken;
+use euc_net_transport::ConnectToken;
 
 /// What a party asks the matchmaker for.
 #[derive(Clone, Debug)]
@@ -254,7 +254,7 @@ above are the in-process view of those messages.
 - **Join token**: binary, 64 bytes, HMAC over `{session_id, account_id, expiry_s}` with the match key. Carried in transport's `ConnectToken`.
 - **Skill record**: `{mu f64, sigma f64, matches u32}` per mode. Updated only from signed `MatchResult`.
 - **`MatchResult`**: `{session_id, placements: [(account, team, place)], schema_hash}`. Signed by the server key for that build.
-- **Inventory snapshot**: opaque bytes plus a `mer_reflect` schema hash. This service stores and returns them; gameplay interprets them.
+- **Inventory snapshot**: opaque bytes plus a `euc_reflect` schema hash. This service stores and returns them; gameplay interprets them.
 - **Ledger entry**: `{account, currency, delta i64, reason, idempotency_key, schema_hash}`. Stored append-only. Balance is a fold.
 - **Voice frame**: Opus packet, 20 ms, plus a speaker id. No position in the packet; the listener uses replicated positions.
 - **UGC catalogue entry**: `{mod_id, version, content_hash, capabilities, api}`, copied from the `ModManifest` metadata packaging uploads.
@@ -267,7 +267,7 @@ above are the in-process view of those messages.
 |---|---|---|
 | [transport](transport.md) | `ConnectToken` format (the join token rides in `user_data`), `RelayProvider`, UDP for beacons and the game handshake | Join tokens, server-shared token keys and their rotation, beacon endpoints |
 | [replication](replication.md) | Player positions for the proximity SFU (read on the sidecar, not inside the 12 ms tick), `ReplayManifest`, per-session bandwidth stats | `Session` id stamped into the match, replay upload destination, the P7 shard region config as data (`ShardMap` itself is replication's) |
-| [gameplay-framework](../gameplay/gameplay-framework.md) | `MatchResult` and inventory bytes produced by the server binary | Profile, entitlements, ledger. No `mer_gameplay` dependency |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | `MatchResult` and inventory bytes produced by the server binary | Profile, entitlements, ledger. No `euc_gameplay` dependency |
 | [player-settings](../gameplay/player-settings.md) | The profile document as opaque versioned bytes (from P3) | Those bytes and a timestamp per category, as stored; no machine settings |
 | [anti-cheat](anti-cheat.md) | `EnforcementRequest`, integrity stamp | Sanctions on `PlayerProfile`; ranked refuses `integrity: dev` |
 | [diagnostics](../core/diagnostics.md) | `Metrics` | Service metrics: queue time, allocations, voice drops |
@@ -329,7 +329,7 @@ These are control-plane budgets, not the simulation tick. The dedicated server's
 - [ ] P6: 150-participant session fill, 128 Hz only on modes with cap ≤ 48, proximity voice at 8 speakers, cross-play link, entitlements hook, 10k CCU test passed once.
 - [ ] Ranked queue rejects `integrity: dev` and sanctioned accounts.
 - [ ] Ledger retries do not double-grant.
-- [ ] Client SDK and services share proto tests. No `mer_gameplay` dependency in `mer_online`.
+- [ ] Client SDK and services share proto tests. No `euc_gameplay` dependency in `euc_online`.
 - [ ] Agent surface contract tests green.
 
 ## Testing and acceptance criteria
@@ -364,7 +364,7 @@ These are control-plane budgets, not the simulation tick. The dedicated server's
 
 1. Parties are never split.
 2. Placements and currency come from the server, with a signature or an idempotency key.
-3. `mer_online` does not depend on `mer_gameplay`.
+3. `euc_online` does not depend on `euc_gameplay`.
 4. 128 Hz is not assigned to a mode whose cap is above 48, before P7.
 5. Voice work is not on the simulation tick.
 6. Scale-in does not kill `Allocated` servers.
@@ -413,7 +413,7 @@ No agent command grants currency. That stays a signed server result or a human l
 - **Ledger and gameplay schema drift.** Mitigation: schema hash on the blob; refuse to load a snapshot the running gameplay cannot migrate.
 - **Open question**: whether proximity voice is recorded for review. Default is no. A yes requires a privacy decision, not a code default.
 - **Decided: account deletion and the append-only ledger.** Ledger entries are keyed by an opaque account id that holds nothing personal. Deletion removes the profile, inventory snapshots and voice metadata, destroys the link from every identity to that id, and appends a `Deleted` entry. The ledger stays append-only and its anonymised fold stays for audit and fraud checks. Check retention rules for each store region before launch.
-- **Proposed:** no new module. The SFU stays in `mer_online_svc`.
+- **Proposed:** no new module. The SFU stays in `euc_online_svc`.
 
 ## Design decisions
 
@@ -422,7 +422,7 @@ No agent command grants currency. That stays a signed server result or a human l
 | ON-D1 | Control plane is separate processes | The sim tick stays small | Matchmaking inside the dedicated server |
 | ON-D2 | OpenSkill / Weng–Lin | Handles more than two sides and parties | Elo; TrueSkill (licence) |
 | ON-D3 | Agones-style fleet | Existing, Apache-2.0, warm pools | A custom orchestrator |
-| ON-D4 | Data contracts, not a gameplay dependency | L5 must not import `Inventory` | Linking `mer_gameplay` |
+| ON-D4 | Data contracts, not a gameplay dependency | L5 must not import `Inventory` | Linking `euc_gameplay` |
 | ON-D5 | Voice SFU with a cap of 8 | 150-player full mesh does not fit the tick or the bandwidth | Full mesh; server-mixed audio on the tick |
 | ON-D6 | Append-only ledger | Retries must not double-pay | Mutable balance column |
 | ON-D7 | 128 Hz sessions only for caps ≤ 48 until P7 | Matches README §2.4 | Advertising 150-player 128 Hz in P6 |

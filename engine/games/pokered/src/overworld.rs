@@ -1,14 +1,14 @@
 //! The overworld: the map the player walks on, its neighbours, its people and signs, warps,
-//! ledges and wild grass, on a 16-pixel grid with `mer_gameplay::grid` movement and
-//! `mer_tilemap` tiles.
+//! ledges and wild grass, on a 16-pixel grid with `euc_gameplay::grid` movement and
+//! `euc_tilemap` tiles.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use mer_gameplay::grid::{Cell, Dir4, Enter, GridEvent, GridMover, GridParams, Wander, WanderAxes};
-use mer_math::{Rng, StreamId};
-use mer_renderer::{CanvasFrame, CanvasQuad};
-use mer_tilemap::PixelRect;
+use euc_gameplay::grid::{Cell, Dir4, Enter, GridEvent, GridMover, GridParams, Wander, WanderAxes};
+use euc_math::{Rng, StreamId};
+use euc_renderer::{CanvasFrame, CanvasQuad};
+use euc_tilemap::PixelRect;
 
 use crate::data::{GameData, Map, Tileset};
 use crate::gfx::{Ink, Palette, Textures};
@@ -521,8 +521,8 @@ impl Overworld {
         let content = &data.content;
         let set_tex = tex.get(content, &self.tileset.set.image, palette, false)?;
         let draw_tiles = |frame: &mut CanvasFrame,
-                          draws: Vec<mer_tilemap::TileDraw>,
-                          set: &mer_tilemap::TileSet,
+                          draws: Vec<euc_tilemap::TileDraw>,
+                          set: &euc_tilemap::TileSet,
                           t: crate::gfx::Tex| {
             for d in draws {
                 if let Some(src) = set.source_rect(d.tile) {

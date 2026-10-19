@@ -1,4 +1,4 @@
-# World editor (`mer_editor_world`)
+# World editor (`euc_editor_world`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | editor |
 | Layer | L6 Tooling |
-| Crate(s) | `mer_editor_world` (viewports, gizmos, outliner, tools), `mer_editor_world_tools` (terrain, foliage, spline and procgen tool panels; split for build times) |
+| Crate(s) | `euc_editor_world` (viewports, gizmos, outliner, tools), `euc_editor_world_tools` (terrain, foliage, spline and procgen tool panels; split for build times) |
 | Depends on | [editor-shell](editor-shell.md), [world-partition](../world/world-partition.md), [terrain-foliage](../world/terrain-foliage.md), [procedural-generation](../world/procedural-generation.md), [time-weather](../world/time-weather.md), [renderer](../rendering/renderer.md) and other rendering modules, [physics](../simulation/physics.md) (scene queries for placement), [asset-database](../assets/asset-database.md), [ecs](../core/ecs.md) (`EntityGuid`), [reflection](../core/reflection.md), [collaboration](collaboration.md) (`Presence`, `LockRequest`) |
 | Used by | Level designers, artists and agents. The `world_editor.*` tools register with [engine-mcp](../ai-tooling/engine-mcp.md) through `AgentSurface` (no crate edge) |
 | Phase first needed | P2 (v1), v2 by P4, v3 by P7 |
@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** v1 is built in `mer_editor_world` and the studio's World page. Levels are one file per actor under `cells/` and reload to the same snapshot; the page opens, edits, saves and reverts them, and starts new ones. The GPU viewport draws a level lit, unlit, in wireframe or with colliders, with sun shadows and lamps, and the camera flies, orbits and pans. Picking reads the ID buffer, with a ray through the physics query world when there is no GPU frame; click, Ctrl click and marquee select in step with the outliner. Move, Rotate and Scale gizmos work in f64 with axis, plane and screen handles, local or world axes, grid, angle and scale snapping, surface snap with normal alignment, and numbers typed while dragging; a drag is one undo step and stays exact far from the origin. Placement drags a mesh or prefab in from Content, places by click, or paints with radius, density, spacing, random turn and scale and surface alignment; grid arrays, drop to floor, align and space evenly are there too, each one undo step. The outliner shows folders and children, searches with `name:`, `type:`, `tag:` and `cell:`, hides, locks and isolates, draws only the rows on screen, and splits crowded parents into buckets. Prefabs are made from the selection, placed, edited in place with the rest dimmed, saved with their differences as patches, applied to the prefab or broken. The lighting preview has a time of day scrubber and a night toggle that leave the level alone until Save sun. Duplicate, copy and paste, arrow key nudge, typed transform fields and Delete work. The agent tools `world_editor.find`, `.place`, `.transform`, `.align`, `.capture`, `.measure` and `.validate` are editor commands served by the shell's `EditorSurface`, with contract tests.
+**Done.** v1 is built in `euc_editor_world` and the studio's World page. Levels are one file per actor under `cells/` and reload to the same snapshot; the page opens, edits, saves and reverts them, and starts new ones. The GPU viewport draws a level lit, unlit, in wireframe or with colliders, with sun shadows and lamps, and the camera flies, orbits and pans. Picking reads the ID buffer, with a ray through the physics query world when there is no GPU frame; click, Ctrl click and marquee select in step with the outliner. Move, Rotate and Scale gizmos work in f64 with axis, plane and screen handles, local or world axes, grid, angle and scale snapping, surface snap with normal alignment, and numbers typed while dragging; a drag is one undo step and stays exact far from the origin. Placement drags a mesh or prefab in from Content, places by click, or paints with radius, density, spacing, random turn and scale and surface alignment; grid arrays, drop to floor, align and space evenly are there too, each one undo step. The outliner shows folders and children, searches with `name:`, `type:`, `tag:` and `cell:`, hides, locks and isolates, draws only the rows on screen, and splits crowded parents into buckets. Prefabs are made from the selection, placed, edited in place with the rest dimmed, saved with their differences as patches, applied to the prefab or broken. The lighting preview has a time of day scrubber and a night toggle that leave the level alone until Save sun. Duplicate, copy and paste, arrow key nudge, typed transform fields and Delete work. The agent tools `world_editor.find`, `.place`, `.transform`, `.align`, `.capture`, `.measure` and `.validate` are editor commands served by the shell's `EditorSurface`, with contract tests.
 
 **Still to do.** A prefab edited in place uses the level's undo history, not a prefab document of its own, and Apply lists other instances in the open level only. Nested prefabs. The ruler in the studio; agents can measure already. View mode and the night preview are session settings, so they are not live until Play. Then v2: the world index, region loading, the minimap, terrain, foliage, splines, procgen, vertex snap, bookmarks, several viewports and orthographic views.
 
@@ -435,7 +435,7 @@ entities) and an 8 GB loaded region, unless stated.
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
 | Viewport frame (lit, 1440p, loaded region + HLOD outside) | ≤ 16.6 ms | 33 ms | `ui_test_viewport_fly` p95 |
-| Editor overlay pass (gizmo, grid, outline, presence) | ≤ 0.5 ms GPU | 1 ms | GPU timestamp `mer.world_editor.overlay` |
+| Editor overlay pass (gizmo, grid, outline, presence) | ≤ 0.5 ms GPU | 1 ms | GPU timestamp `euc.world_editor.overlay` |
 | Gizmo drag response (input to moved pixels) | ≤ 1 frame | 2 frames | latency markers |
 | Hover pick latency | ≤ 1 frame | 2 frames | readback ticket timing |
 | Marquee select, 100k instances in rect | ≤ 50 ms | 150 ms | `bench_marquee_100k` |
@@ -455,7 +455,7 @@ entities) and an 8 GB loaded region, unless stated.
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
 | `transform-gizmo` (egui/bevy-agnostic gizmo crate) | latest stable (verify at implementation time) | 1 | v1 translate/rotate/scale gizmo math and drawing | `f32` math (precision breaks far from origin), limited snapping modes, no surface snap | Wrap; run drag math in `f64` from drag-start state; draw via our overlay feature. Replace in-house in v2 (it is ~2k lines of well-understood math). Why: D11 precision and our snapping rules |
-| `egui` widgets (through shell `PanelCtx`) | via editor-shell | 1 | Tool options, outliner rows in v1 | Immediate-mode trees with millions of rows need custom virtualisation | Custom virtualised row source; move to `mer_ui_core` with the shell in v2 |
+| `egui` widgets (through shell `PanelCtx`) | via editor-shell | 1 | Tool options, outliner rows in v1 | Immediate-mode trees with millions of rows need custom virtualisation | Custom virtualised row source; move to `euc_ui_core` with the shell in v2 |
 | `memmap2` | latest stable | 0 | Memory-mapped world index | None significant | Keep |
 | `tantivy` | latest stable | 1 | Optional full-text index for outliner search on the world index | Heavyweight for prefix/token search; index build time at 50M docs | Start with our own token inverted index; evaluate `tantivy` only if fuzzy multi-field search is required. Why: we need sub-second incremental updates on save |
 | `rstar` | latest stable | 0 | R-tree over entity bounds for marquee/region queries on unloaded index | Rebuild cost on bulk edits | Keep for the index; loaded entities use world-partition `SpatialQuery` |
@@ -559,7 +559,7 @@ v3 (P7) adds: 50M-entity budgets met, budget heatmaps, collaborative presence at
 
 ## Agent surface
 
-Registered under `world_editor.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Reads need
+Registered under `world_editor.` with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md). Reads need
 `world.read`. Mutating tools need `editor.drive` and produce staged transactions when an agent
 calls them. `world_editor.capture` and `world_editor.procgen.preview` also need `capture`.
 

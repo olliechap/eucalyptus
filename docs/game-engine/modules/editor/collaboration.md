@@ -1,4 +1,4 @@
-# Collaboration (`mer_collab`)
+# Collaboration (`euc_collab`)
 
 | | |
 |---|---|
@@ -14,21 +14,21 @@
 |---|---|
 | Group | editor |
 | Layer | L6 Tooling |
-| Crate(s) | `mer_collab` (editor client: operations, presence, locks, changelists, conflict UI), `mer_collab_server` (session sequencer service), `mer_collab_vcs` (`VcsProvider` backends) |
-| Depends on | [editor-shell](editor-shell.md), [asset-database](../assets/asset-database.md), [reflection](../core/reflection.md); also [graph-tools](graph-tools.md) (`GraphDiff`/`merge3`), [transport](../networking/transport.md) (QUIC channels), [verification](../ai-tooling/verification.md) (pre-submit gates), `mer_agent_surface` (`Permission`, `AuditEntry`; L0, README §7.1 rule 6; the `collab.*` tools register with [engine-mcp](../ai-tooling/engine-mcp.md) through it) |
+| Crate(s) | `euc_collab` (editor client: operations, presence, locks, changelists, conflict UI), `euc_collab_server` (session sequencer service), `euc_collab_vcs` (`VcsProvider` backends) |
+| Depends on | [editor-shell](editor-shell.md), [asset-database](../assets/asset-database.md), [reflection](../core/reflection.md); also [graph-tools](graph-tools.md) (`GraphDiff`/`merge3`), [transport](../networking/transport.md) (QUIC channels), [verification](../ai-tooling/verification.md) (pre-submit gates), `euc_agent_surface` (`Permission`, `AuditEntry`; L0, README §7.1 rule 6; the `collab.*` tools register with [engine-mcp](../ai-tooling/engine-mcp.md) through it) |
 | Used by | Every editor user and agent; [agent-orchestration](../ai-tooling/agent-orchestration.md) (agents as participants, workspace branches); [world-editor](world-editor.md) (presence, cell locks); [build-system](../build-ops/build-system.md) (CI on the changes this crate opens, through the forge webhook; no crate edge) |
 | Phase first needed | P1 (stub: Git status for change review), v1 by P2 (Git + LFS, changelists, locks), v2 real-time multi-user by P5, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** v1 is built. `mer_collab` holds the `VcsProvider` trait and its data, changelists stored in `.meridian/changelists/`, hard-lock policy from the `collab.*` settings, lock records, provenance trailers, pre-submit checks and per-file source-control state. `mer_collab_vcs` holds `GitBackend`, which runs the `git` and `git lfs` commands for status, diff (binary files by size), log, a file at a revision, stage, unstage, discard, commit with trailers, branch create and switch, sync (fetch, then fast-forward or merge) and push. Git LFS is used when it is installed: `track_in_lfs` writes lockable patterns to `.gitattributes`, locks go to the LFS server when the remote offers them, and otherwise to a local record in the git folder that every worktree of the clone shares. The pre-submit checks cover files, locks, provenance, LFS tracking, asset decoding and dependencies, and the commands in `collab.submit_checks`. An agent's changelist needs its task's trailers and a person's approval. The studio's Changes page stages, groups by changelist, locks, checks, commits, lands a done task with its trailers, syncs, pushes, switches and makes branches, and shows history. Content cards show changed, new and lock badges. The studio refuses to save over a hard-locked file someone else holds, through `Project::write_file`.
+**Done.** v1 is built. `euc_collab` holds the `VcsProvider` trait and its data, changelists stored in `.meridian/changelists/`, hard-lock policy from the `collab.*` settings, lock records, provenance trailers, pre-submit checks and per-file source-control state. `euc_collab_vcs` holds `GitBackend`, which runs the `git` and `git lfs` commands for status, diff (binary files by size), log, a file at a revision, stage, unstage, discard, commit with trailers, branch create and switch, sync (fetch, then fast-forward or merge) and push. Git LFS is used when it is installed: `track_in_lfs` writes lockable patterns to `.gitattributes`, locks go to the LFS server when the remote offers them, and otherwise to a local record in the git folder that every worktree of the clone shares. The pre-submit checks cover files, locks, provenance, LFS tracking, asset decoding and dependencies, and the commands in `collab.submit_checks`. An agent's changelist needs its task's trailers and a person's approval. The studio's Changes page stages, groups by changelist, locks, checks, commits, lands a done task with its trailers, syncs, pushes, switches and makes branches, and shows history. Content cards show changed, new and lock badges. The studio refuses to save over a hard-locked file someone else holds, through `Project::write_file`.
 
 **Still to do.** Shelving, the forge calls (pull requests, merge queue, forge events) and a Perforce-class depot backend return "not supported yet". Syncing only some folders needs sparse checkout. Review comments, the agent surface tools (`collab_status`, `collab_lock` and the rest) and an override for failed checks by a person with the right role are not built. `collab.lock_whole_cells` waits for world cells. No studio editor saves binary assets yet, so the save guard has no caller beyond its test. Live sessions (sequencer, presence, soft locks, claims) are v2.
 
 ## Purpose and scope
 
-A GTA-scale game is built by hundreds of people and, in Meridian's model, thousands of agents.
+A GTA-scale game is built by hundreds of people and, in Eucalyptus's model, thousands of agents.
 Collaboration makes that safe: many participants editing the same world at once, seeing each
 other, not overwriting each other, and landing their work through version control with review.
 Humans and AI agents are both first-class participants (`ParticipantKind::Human`,
@@ -67,7 +67,7 @@ There are two complementary modes:
 ## What to build
 
 1. **`Operation` model**: serialisable form of a committed shell `Transaction` (patches with base versions, structural ops, asset ops) plus author, session sequence number and dependency vector.
-2. **Session sequencer service (`mer_collab_server`)**: per-session authoritative ordering of operations, rebroadcast, late-join snapshot, persistence of the session log, auth via project identity; horizontally sharded by world region for flagship sessions.
+2. **Session sequencer service (`euc_collab_server`)**: per-session authoritative ordering of operations, rebroadcast, late-join snapshot, persistence of the session log, auth via project identity; horizontally sharded by world region for flagship sessions.
 3. **Client sync engine**: sends local operations optimistically, receives the ordered stream, rebases pending local ops on top of remote ones (operational transform over reflected field paths), and applies remote ops through `TransactionManager::apply_remote`.
 4. **Field-level conflict rules**: last-writer-wins per reflected field path in sequencer order; structural conflicts (edit on a despawned entity, reparent cycles) rejected with a reason and surfaced to the losing author.
 5. **CRDT documents**: text fields marked `#[reflect(collab = "text")]`, script files, dialogue lines and notes synced as sequence CRDTs; list-like fields marked `collab = "list"` use a list CRDT.
@@ -91,15 +91,15 @@ There are two complementary modes:
 ```mermaid
 flowchart LR
     subgraph E1[Editor A - human]
-        TX1[TransactionManager] --> C1[mer_collab client]
+        TX1[TransactionManager] --> C1[euc_collab client]
     end
     subgraph E2[Editor B - human]
-        TX2[TransactionManager] --> C2[mer_collab client]
+        TX2[TransactionManager] --> C2[euc_collab client]
     end
     subgraph AG[Agent workspace - headless editor]
-        TX3[TransactionManager] --> C3[mer_collab client]
+        TX3[TransactionManager] --> C3[euc_collab client]
     end
-    C1 <-->|QUIC: ops, presence| S[Session sequencer<br/>mer_collab_server]
+    C1 <-->|QUIC: ops, presence| S[Session sequencer<br/>euc_collab_server]
     C2 <--> S
     C3 <--> S
     S --> LOG[(Session log<br/>ops + snapshots)]
@@ -242,7 +242,7 @@ pub struct Participant {
     pub display_name: String,
     pub colour: [u8; 3],
     pub agent_run: Option<String>,         // opaque run ID from agent-orchestration; Some for agents
-    pub permissions: Vec<Permission>,      // from engine-mcp (mer_agent_surface)
+    pub permissions: Vec<Permission>,      // from engine-mcp (euc_agent_surface)
 }
 
 // ---------- Sessions ----------
@@ -360,7 +360,7 @@ pub struct Changelist {
     pub files: Vec<PathBuf>,
     pub authors: Vec<ParticipantId>,
     pub task: Option<String>,              // opaque task ID from agent-orchestration
-    pub trailers: Vec<(String, String)>,   // Meridian-* provenance trailers, as data
+    pub trailers: Vec<(String, String)>,   // Eucalyptus-* provenance trailers, as data
     pub validation: ValidationState,       // NotRun, Running, Passed, Failed(Vec<Finding>)
     pub review: ReviewState,               // Draft, InReview, Approved { by } (the linked task marked done), ChangesRequested
 }
@@ -382,7 +382,7 @@ pub enum CollabError {
 
 ## Data formats and schemas
 
-- **Wire protocol** (QUIC, TLS 1.3): reliable stream for ops (`OpEnvelope { session, seq?, base_seq, author, body: mer_reflect binary }`),
+- **Wire protocol** (QUIC, TLS 1.3): reliable stream for ops (`OpEnvelope { session, seq?, base_seq, author, body: euc_reflect binary }`),
   unreliable datagrams for presence, separate stream for snapshot download (content-addressed blobs by `ContentHash`).
   Protocol version negotiated at join; schema hash of reflected types must match or the client is
   asked to update.
@@ -390,7 +390,7 @@ pub enum CollabError {
   snapshot manifests `snap-<seq>.ron` listing `{path, ContentHash}`; retained 30 days after the
   session's changelists are submitted.
 - **Changelist metadata**: `.meridian/changelists/<id>.ron` locally; mirrored into commit
-  trailers (Git: `Meridian-Task:`, `Meridian-Run:`, `Meridian-Approved-By:` and the other
+  trailers (Git: `Eucalyptus-Task:`, `Eucalyptus-Run:`, `Eucalyptus-Approved-By:` and the other
   [agent-orchestration](../ai-tooling/agent-orchestration.md) trailers) or depot changelist fields.
 - **Review comments**: anchored to `{path, entity_guid?, field_path?, node_id?, line?}`; stored in the
   forge (Git PR comments) or the depot review tool through the provider, with a local cache.
@@ -414,9 +414,9 @@ pub enum CollabError {
 | [asset-database](../assets/asset-database.md) | `AssetId`, `ContentHash`, `AssetRecord` (source-control state), `Provenance`, `ValidationRule` | `VcsStateFeed` implementation (modified, locked, out of date), branch-aware lookups |
 | [reflection](../core/reflection.md) | `Patch`, field paths, `TypeRegistry` schema hash, collab attributes | — |
 | [transport](../networking/transport.md) | QUIC `Connection`, `Channel` | — |
-| `mer_agent_surface` ([engine-mcp](../ai-tooling/engine-mcp.md)) | `Permission`, `AuditEntry`, `AgentSurface` | `collab.*` tools, registered with the engine MCP server |
+| `euc_agent_surface` ([engine-mcp](../ai-tooling/engine-mcp.md)) | `Permission`, `AuditEntry`, `AgentSurface` | `collab.*` tools, registered with the engine MCP server |
 | [agent-orchestration](../ai-tooling/agent-orchestration.md) | Run and task IDs and provenance trailers, as data (orchestration depends on this crate, so no edge back) | `VcsProvider` (branches, push, changes, merge queue, revert, events), agents as participants, claims, agent changelists for review |
-| [build-system](../build-ops/build-system.md) | — | Changes on the forge with Meridian trailers. CI starts from the forge webhook, so there is no crate edge |
+| [build-system](../build-ops/build-system.md) | — | Changes on the forge with Eucalyptus trailers. CI starts from the forge webhook, so there is no crate edge |
 | [verification](../ai-tooling/verification.md) | Quick pre-submit `Gate` set, `Finding` | Validation state on changelists |
 
 **Interface requests**
@@ -441,7 +441,7 @@ sequencer VM, clients on "PC high", same-region network (≤ 30 ms RTT), unless 
 | Sequencer throughput per session shard | ≥ 20,000 ops/s | 5,000 ops/s | `bench_sequencer` |
 | Client apply cost per remote op (typical patch) | ≤ 20 µs | 100 µs | `bench_apply_remote` |
 | Client rebase of 100 pending ops over 1,000 remote ops | ≤ 10 ms | 50 ms | `bench_rebase` |
-| Main-thread time spent on collab per editor frame | ≤ 0.5 ms | 1 ms | `mer.collab.frame` span |
+| Main-thread time spent on collab per editor frame | ≤ 0.5 ms | 1 ms | `euc.collab.frame` span |
 | Late join (region of 40 cells, 50k ops since snapshot) | ≤ 20 s | 60 s | `test_late_join` |
 | Presence bandwidth per client (300 participants) | ≤ 30 KB/s down | 100 KB/s | interest-filtered presence metric |
 | VCS status of 1M tracked files (sparse, warm) | ≤ 1 s | 3 s | `bench_vcs_status_1m` |
@@ -460,12 +460,12 @@ sequencer VM, clients on "PC high", same-region network (≤ 30 ms RTT), unless 
 | `yrs` (Yjs port) or `loro` | latest stable | 1 | Sequence/list CRDTs for text, scripts, dialogue | Generic CRDTs; memory overhead for long histories | Wrap behind our CRDT doc type; compact histories at snapshot time; pick one after benchmarking on script-sized docs |
 | `automerge` | latest stable | Reference | JSON-like CRDT design reference | Overhead too high for per-field world edits | Not used for world data; ideas for rich-text merging |
 | `quinn` (via transport) | via [transport](../networking/transport.md) | 0 | QUIC streams and datagrams | — | Owned by transport |
-| `tokio` (server only) | latest stable | 0 | Async runtime for `mer_collab_server` | Not used in engine runtime (kernel owns threads) | Server is a backend service, like `mer_online` services |
+| `tokio` (server only) | latest stable | 0 | Async runtime for `euc_collab_server` | Not used in engine runtime (kernel owns threads) | Server is a backend service, like `euc_online` services |
 | Unreal Multi-User Editing, Figma multiplayer, Google Docs OT (study) | current | Reference | Session model, presence UX, OT/LWW design | Not code we can use | Central sequencer + LWW per field follows Figma's published approach |
 
 ## Everything needed to be fully operational
 
-- **Services**: `mer_collab_server` deployable (container image via
+- **Services**: `euc_collab_server` deployable (container image via
   [packaging-deployment](../build-ops/packaging-deployment.md)), session log storage (object
   store), auth integration with the studio identity provider, region-sharded deployment for
   flagship sessions.
@@ -572,7 +572,7 @@ Roadmap §4 puts real-time multi-user at P5 (v2), not at P4. P4 is the one-file-
 - **Perforce-class API is proprietary.** Mitigation: separate crate, excluded from the open workspace, no dependency until a human approves the licence.
 - **Sequencer failover.** Mitigation: the fault-injection row in Testing; acknowledged ops are not dropped.
 - **Agent scope escalation.** Mitigation: claims reject `OutsideClaim` and write an audit entry.
-- **Proposed: no new module.** The session sequencer is `mer_collab_server`, already named in the header.
+- **Proposed: no new module.** The session sequencer is `euc_collab_server`, already named in the header.
 
 ## Design decisions
 
@@ -583,5 +583,5 @@ Roadmap §4 puts real-time multi-user at P5 (v2), not at P4. P4 is the one-file-
 | COLLAB-D3 | `VcsProvider` hides Git and any later depot | The editor calls one trait | Git commands inlined in the shell |
 | COLLAB-D4 | Live sessions are v2 at P5 | Roadmap cell is real-time multi-user at P5 | Starting live sessions at P4 |
 | COLLAB-D5 | The v1 Git backend runs the `git` and `git lfs` commands with argument lists, checked paths and literal pathspecs | Keeps the person's Git configuration, hooks, credential helpers, signing and LFS filters, and adds no library | `git2` (a C library with its own licence review); `gix` for every call (no LFS, locks or push yet; a later choice for fast status) |
-| COLLAB-D6 | The trait and its data live in `mer_collab`; backends live in `mer_collab_vcs` | The studio and tests use one trait; a depot backend joins without touching callers | One crate with Git inside |
+| COLLAB-D6 | The trait and its data live in `euc_collab`; backends live in `euc_collab_vcs` | The studio and tests use one trait; a depot backend joins without touching callers | One crate with Git inside |
 | COLLAB-D7 | Without an LFS lock server, locks are a record in the clone's git folder (`meridian/locks.ron`), and the studio says which kind is in use | Locks still work on one machine and across its worktrees; nothing pretends to be shared | Refusing to lock; a lock file committed to the repository |

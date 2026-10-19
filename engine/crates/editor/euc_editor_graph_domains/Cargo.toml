@@ -1,0 +1,23 @@
+[package]
+name = "euc_editor_graph_domains"
+description = "Graph tools' domain adapters: material, animation and visual-script graphs on the graph framework, with the material and animation previews."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+euc_animation = { workspace = true }
+euc_editor_graph = { workspace = true }
+euc_materials = { workspace = true }
+euc_math = { workspace = true }
+euc_reflect = { workspace = true }
+euc_renderer = { workspace = true }
+euc_rhi = { workspace = true }
+euc_script = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"

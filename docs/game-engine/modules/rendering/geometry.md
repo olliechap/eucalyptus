@@ -1,4 +1,4 @@
-# Geometry (`mer_geometry`)
+# Geometry (`euc_geometry`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | rendering |
 | Layer | L3 World and systems |
-| Crate(s) | `mer_geometry` (runtime: GPU scene geometry, culling, rasterisation, streaming), `mer_geometry_build` (cook-time cluster builder, registered as an asset-pipeline processor; feature `tools`) |
+| Crate(s) | `euc_geometry` (runtime: GPU scene geometry, culling, rasterisation, streaming), `euc_geometry_build` (cook-time cluster builder, registered as an asset-pipeline processor; feature `tools`) |
 | Depends on | [renderer](renderer.md), [rhi](rhi.md), [asset-pipeline](../assets/asset-pipeline.md), [io-streaming](../assets/io-streaming.md), [asset-database](../assets/asset-database.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)); peers [animation](../simulation/animation.md) (`SkinningPalette`), [destruction](../simulation/destruction.md) (implements its `FractureRenderSink`), [world-partition](../world/world-partition.md) (cells, `HlodSet`) |
 | Used by | [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md) (shadow views, RT BLAS inputs), [terrain-foliage](../world/terrain-foliage.md), [vfx](vfx.md) (mesh particles), [world-editor](../editor/world-editor.md) |
 | Phase first needed | P2 (v1 meshlets + GPU culling), v2 virtualised geometry by P4, v3 by P7 |
@@ -24,7 +24,7 @@
 
 **Done.** `CullingFeature` replaces the renderer's CPU draws. Per view, a compute pass tests every GPU scene instance against the frustum and the previous frame's HZB (tested with the previous view-projection), picks a discrete LOD by projected geometric error against `geo.error_threshold_px`, and writes compacted indirect draws for the static and skinned bins. A second pass builds the view's HZB from the G-buffer depth. Shadow views cull without occlusion and draw only shadow casters. Skinned meshes draw with a joint palette per instance. `CullStatsReader` reads back per-view counts. The CPU frustum, depth-pyramid and LOD functions remain, with `select_lod` matching the GPU choice. `geo.error_threshold_px` is live.
 
-**Still to do.** Two-pass occlusion (an instance can appear one frame late after leaving cover), the cluster builder (`mer_geometry_build`) and `ClusterMesh` format, mesh shading and software raster, streamed pages, imposters, compute skinning (`geo.skinning_method`), `geo.freeze_culling`, `geo.debug_view` and the rest of the `geo.*` surface.
+**Still to do.** Two-pass occlusion (an instance can appear one frame late after leaving cover), the cluster builder (`euc_geometry_build`) and `ClusterMesh` format, mesh shading and software raster, streamed pages, imposters, compute skinning (`geo.skinning_method`), `geo.freeze_culling`, `geo.debug_view` and the rest of the `geo.*` surface.
 
 ## Purpose and scope
 
@@ -61,7 +61,7 @@ for the farthest LOD.
 
 ## What to build
 
-1. **Cluster builder (`mer_geometry_build`)**: split meshes into clusters of ≤ 128 triangles / ≤ 128 vertices with good spatial locality (meshoptimizer-class meshlet building + graph partitioning).
+1. **Cluster builder (`euc_geometry_build`)**: split meshes into clusters of ≤ 128 triangles / ≤ 128 vertices with good spatial locality (meshoptimizer-class meshlet building + graph partitioning).
 2. **Cluster DAG builder**: repeatedly group adjacent clusters (graph partitioning into groups of 8–32), lock group boundaries, simplify each group to half its triangles (quadric error metric with attribute weights), re-split into clusters; record parent/child error so any LOD cut is crack-free.
 3. **Error and bounds**: per cluster a bounding sphere, normal cone and monotonic error (`max(self, children)`) in object space; per group a bounding sphere for hierarchy culling.
 4. **Hierarchy (BVH over cluster groups)**: 8-wide BVH for traversal on the GPU; nodes carry bounds and max error of the subtree.
@@ -224,12 +224,12 @@ Signatures only. `ClusterMesh`, `MeshletProcessor`, `GeometryPageTable`, `Cullin
 `InstanceCullData` are canonical names.
 
 ```rust
-// ---------- Cook time (mer_geometry_build, feature "tools") ----------
+// ---------- Cook time (euc_geometry_build, feature "tools") ----------
 /// Asset-pipeline processor: source mesh -> ClusterMesh. Registered at startup.
 pub struct MeshletProcessor { pub settings: ClusterBuildSettings }
 
 impl Processor for MeshletProcessor {
-    type Input = SourceMesh;            // from mer_asset_pipeline importers
+    type Input = SourceMesh;            // from euc_asset_pipeline importers
     type Output = ClusterMesh;
     fn version(&self) -> u32;          // bump invalidates derived-data cache
     fn process(&self, input: &SourceMesh, ctx: &mut ProcessContext) -> Result<ClusterMesh, GeometryBuildError>;
@@ -302,7 +302,7 @@ pub struct InstanceCullData {
 pub struct MeshRenderer {
     pub mesh: AssetRef<ClusterMesh>,
     /// Material instance assets per section. Plain `AssetId`s because geometry does not depend on
-    /// mer_materials; the materials feature resolves them to renderer `MaterialId`s at extraction.
+    /// euc_materials; the materials feature resolves them to renderer `MaterialId`s at extraction.
     pub materials: SmallVec<[AssetId; 4]>,
     pub cull: CullSettings,
 }
@@ -343,7 +343,7 @@ pub struct GeometryFeature { /* ... */ }
 impl RenderFeature for GeometryFeature { /* extract MeshRenderer, build passes at VisibilityBuffer */ }
 
 // ---------- Skinning ----------
-/// Skinning matrices (from mer_animation Pose) and blendshape weights, extracted per frame.
+/// Skinning matrices (from euc_animation Pose) and blendshape weights, extracted per frame.
 #[derive(Component, Reflect, Clone)]
 pub struct SkinnedMesh {
     pub skeleton_binding: SkinBindingId,
@@ -367,7 +367,7 @@ impl GeometryFeature {
 }
 
 // ---------- Destruction hook ----------
-/// Implements mer_destruction's `FractureRenderSink` under `client`. Destruction defines the
+/// Implements euc_destruction's `FractureRenderSink` under `client`. Destruction defines the
 /// trait so servers build without the renderer. Pages for the fractured version are prefetched
 /// when damage starts; the swap happens at the next frame boundary.
 pub struct FractureSwap { /* registry handle, pending swaps */ }
@@ -459,7 +459,7 @@ pub enum GeometryBuildError {
   `MeshRenderer` and `SkinnedMesh` components, the `ClothDeformSource` trait and `GeometryRegistry`.
 - **Materials**: needs a `MaterialDomain`-level flag for "requires per-pixel alpha test" and
   "has WPO with max displacement", readable by geometry from a renderer-side material table
-  keyed by `MaterialId` (geometry cannot depend on `mer_materials`). Resolved inside this batch:
+  keyed by `MaterialId` (geometry cannot depend on `euc_materials`). Resolved inside this batch:
   the renderer owns `MaterialGpuInfo` (see [renderer](renderer.md) Data formats), filled by materials.
 - **Animation**: skinning extract buffer is `SkinningPalette` (contiguous `[Mat3x4]`, current and
   previous tick, camera-relative), owned by animation. LOD0/LOD1 only (about 64) use this GPU path.
@@ -476,7 +476,7 @@ Console baseline, 1440p internal (4K output), flagship city block benchmark (2M 
 | Instance cull, 2M instances | ≤ 0.25 ms | 0.4 ms | timestamps |
 | Triangles rasterised per frame | ≈ 1–2 per pixel (≤ 8M at 1440p) | 15M | `CullStats` |
 | Shadow views geometry GPU (all cascades/VSM pages) | ≤ 1.5 ms | 2.5 ms | timestamps |
-| CPU cost of geometry feature per frame | ≤ 0.15 ms | 0.3 ms | Tracy `mer.geometry.*` |
+| CPU cost of geometry feature per frame | ≤ 0.15 ms | 0.3 ms | Tracy `euc.geometry.*` |
 | Page request → resident (near-camera) | ≤ 3 frames p95 | 6 frames | `geo.page_latency_frames` |
 | Visible coarser-than-target LOD after streaming at 300 km/h | ≤ 0.5% of frames | 2% | drive soak |
 | Disocclusion pop (object visible one frame late) | 0 | 0 | two-pass occlusion test scene |
@@ -493,7 +493,7 @@ Verify current versions at implementation time.
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `meshopt` (Rust bindings to meshoptimizer, MIT) | latest stable | 1 | Meshlet building, vertex cache/fetch optimisation, simplification (`simplify` with locked borders and attribute weights), vertex quantisation helpers | General-purpose; simplifier attribute handling and border locking need tuning for cluster DAGs; C++ via FFI in the cook only | Use in `mer_geometry_build` (tools feature, never in runtime). Contribute DAG-specific improvements upstream; replace simplifier in-house in v3 only if quality metrics demand it. Why: best-in-class, permissive, cook-time FFI is acceptable |
+| `meshopt` (Rust bindings to meshoptimizer, MIT) | latest stable | 1 | Meshlet building, vertex cache/fetch optimisation, simplification (`simplify` with locked borders and attribute weights), vertex quantisation helpers | General-purpose; simplifier attribute handling and border locking need tuning for cluster DAGs; C++ via FFI in the cook only | Use in `euc_geometry_build` (tools feature, never in runtime). Contribute DAG-specific improvements upstream; replace simplifier in-house in v3 only if quality metrics demand it. Why: best-in-class, permissive, cook-time FFI is acceptable |
 | `metis` (bindings to METIS, Apache-2.0) | latest stable | 1 | Graph partitioning for cluster grouping | C library; determinism depends on seed and version | Pin version and seed for deterministic builds; evaluate a Rust partitioner (in-house, multilevel KL/FM) in v2 to drop FFI and make builds bit-reproducible across platforms |
 | `bevy` meshlet module (MIT/Apache-2.0) | latest stable 0.x | Reference | Working Rust/WGSL implementation of cluster DAG build, two-pass occlusion and SW raster | Tied to Bevy renderer; scale-tested far below our targets | Study shaders and builder structure; do not depend |
 | `gltf` (MIT/Apache-2.0) | latest stable | 0 | Source mesh input via asset-pipeline importers | Owned by [asset-pipeline](../assets/asset-pipeline.md) | — |
@@ -572,7 +572,7 @@ v3 (P7) adds: all targets on the flagship soak; work-graph traversal; in-house p
 4. Rendering never waits for geometry pages; a resident ancestor always renders.
 5. The builder is deterministic for a given input hash and version; bump `version()` on any output change.
 6. GPU struct layouts come from `GpuPod` types; shaders include generated headers.
-7. Geometry never references `mer_materials` types; material info comes from `MaterialGpuInfo`.
+7. Geometry never references `euc_materials` types; material info comes from `MaterialGpuInfo`.
 
 ### Known traps for agents
 
@@ -589,7 +589,7 @@ v3 (P7) adds: all targets on the flagship soak; work-graph traversal; in-house p
 
 ## Agent surface
 
-Registered under `geo.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). `geo.mesh_info` and
+Registered under `geo.` with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md). `geo.mesh_info` and
 `geo.validate` need `asset.read`, the other reads need `world.read`, `geo.cook` needs
 `asset.write`, and `geo.set_threshold`, `geo.freeze_culling` and `geo.debug_view` need `world.write`.
 

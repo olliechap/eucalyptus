@@ -23,7 +23,7 @@ pub mod overworld;
 pub mod pack;
 pub mod session;
 
-use mer_narrative::dialogue::TextBoxParams;
+use euc_narrative::dialogue::TextBoxParams;
 
 /// Fixed ticks per second, as the Game Boy's frames.
 pub const TICK_HZ: f32 = 60.0;
@@ -43,18 +43,18 @@ pub fn text_box_params() -> TextBoxParams {
 /// [`client::run`].
 pub struct PokeredPlugin;
 
-impl mer_kernel::EnginePlugin for PokeredPlugin {
+impl euc_kernel::EnginePlugin for PokeredPlugin {
     fn name(&self) -> &'static str {
         "pokered"
     }
 
-    fn build(&self, _app: &mut mer_kernel::App) {}
+    fn build(&self, _app: &mut euc_kernel::App) {}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mer_kernel::{App, AppDesc};
+    use euc_kernel::{App, AppDesc};
 
     #[test]
     fn plugin_loads() {

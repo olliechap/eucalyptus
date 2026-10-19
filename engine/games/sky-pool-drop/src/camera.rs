@@ -1,11 +1,11 @@
-//! The game's camera framings on `mer_gameplay`'s camera rig (follow, beam, jump, fall) and the
-//! tier-three camera beat on `mer_narrative`'s sequencer.
+//! The game's camera framings on `euc_gameplay`'s camera rig (follow, beam, jump, fall) and the
+//! tier-three camera beat on `euc_narrative`'s sequencer.
 
 use std::sync::Arc;
 
-use mer_gameplay::{CameraParams, CameraRig, CameraView};
-use mer_math::{Quat, Vec3, WorldPos};
-use mer_narrative::{CinematicCamera, NarrativeError, Sequence, Sequencer};
+use euc_gameplay::{CameraParams, CameraRig, CameraView};
+use euc_math::{Quat, Vec3, WorldPos};
+use euc_narrative::{CinematicCamera, NarrativeError, Sequence, Sequencer};
 
 use crate::tuning::Tuning;
 
@@ -297,17 +297,17 @@ pub fn cinematic_view(c: &CinematicCamera) -> CameraView {
     let yaw = (-d.x).atan2(-d.z);
     let pitch = d.y.clamp(-1.0, 1.0).asin();
     CameraView {
-        position: WorldPos(mer_math::DVec3::new(
+        position: WorldPos(euc_math::DVec3::new(
             f64::from(c.position.x),
             f64::from(c.position.y),
             f64::from(c.position.z),
         )),
-        rotation: mer_gameplay::camera::quat_mul(
+        rotation: euc_gameplay::camera::quat_mul(
             Quat::from_axis_angle(Vec3::UP, yaw),
             Quat::from_axis_angle(Vec3::X, pitch),
         ),
         fov_deg: c.fov_deg,
-        mode: mer_gameplay::CameraMode::ThirdPerson,
+        mode: euc_gameplay::CameraMode::ThirdPerson,
     }
 }
 

@@ -1,13 +1,13 @@
 //! The game's visual-script graphs and the host API they call: the gust schedule
 //! (`wind.mgraph`), the tier gates (`tier-gates.mgraph`) and the landing call
-//! (`landing-call.mgraph`), all run through `mer_script` on the fixed tick.
+//! (`landing-call.mgraph`), all run through `euc_script` on the fixed tick.
 
-use mer_math::{Rng, StreamId};
-use mer_script::{
+use euc_math::{Rng, StreamId};
+use euc_script::{
     ApiVersion, GraphCompiler, HostBindings, PinType, ScriptError, ScriptGraph, ScriptHost,
     ScriptModuleId, TickEnv, Value,
 };
-use mer_weather::WindField;
+use euc_weather::WindField;
 
 use crate::round::Round;
 

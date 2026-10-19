@@ -1,6 +1,6 @@
 # two-up
 
-This crate is a Meridian plugin. It loads and does nothing else.
+This crate is a Eucalyptus plugin. It loads and does nothing else.
 
 The game is not written yet. There are no rules, coins, art, a kip, a pot, or ring screens.
 

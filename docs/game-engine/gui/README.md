@@ -16,7 +16,7 @@ engine's MCP server, described in [agents.md](../../agents.md). The studio reads
 write and never runs a model. Its Run button opens a terminal where a harness works on a task.
 
 This is the design developers build to. The user guide is [studio.md](../../studio.md). The code
-is `engine/crates/editor/mer_editor`. The shell's later command, transaction and panel API is in
+is `engine/crates/editor/euc_editor`. The shell's later command, transaction and panel API is in
 [editor shell](../modules/editor/editor-shell.md).
 
 ## 1. Principles
@@ -89,15 +89,15 @@ remembers it per project in `.eucalyptus/studio-project.json`.
 | Home `Ctrl 1` | A composer that files a task, with Run for the new task; cards for the board, agents and engine; "Waiting for you": tasks in review this person may approve, riskiest first, capped with "Review all N"; recent agent activity | `.eucalyptus/tasks/`, the audit log, harness configs, module specs, `agents/people.ron` | — |
 | Tasks `Ctrl 2` | The board: To do, In progress, In review, Done (Cancelled on request), with virtualised lanes. Cards carry the milestone, area or chapter, risk, and a "changes requested" mark. Filters for kind, game, milestone, area, chapter and assignee; text search covers the intent and notes. Detail: the plan fields (milestone, area, chapter, priority, risk, assignee, approvers, depends on, spec refs, write set, attachments); an evidence block in review (files changed, checks with their outcome and link, golden proposals with a link to Goldens, the generated and third-party files approving it approves, runs, attachments); a decision per file; Approve, gated by the task's named approvers; Run, and Copy command for each set-up harness; notes and history with each person's name | `.eucalyptus/tasks/`, `git`, `agents/*.ron` | Land approved task |
 | Review `Ctrl 3` | Every task in review, grouped by intent (game, milestone, area or chapter), ranked by risk: protected areas, `human_required`, failing checks and gate relaxations first. Each item shows who must approve it and whether you may. Approve a group of low-risk tasks in one step; a spot-check sample draws autonomous work for a person to look at | `.eucalyptus/tasks/`, `git`, `agents/*.ron` | Merge queue, Land approved task |
-| Changes `Ctrl 4` | Files changed since the last commit, grouped by the task whose write set claims them, by changelist or by folder. Images before and after side by side, RON wrapped, binary files by size, a protected badge with the owners on files in a protected area, and lock marks. Stage per file, lock and unlock, move to a changelist. A commit box checks and commits a changelist, lands a done task with its trailers, and pushes on request. Branch picker, Sync and Push in the header; a History tab. Filter by path | `git` through `mer_collab`, `.meridian/changelists/`, `.eucalyptus/tasks/`, `agents/protected-areas.ron` | Merge queue, procgen preview |
+| Changes `Ctrl 4` | Files changed since the last commit, grouped by the task whose write set claims them, by changelist or by folder. Images before and after side by side, RON wrapped, binary files by size, a protected badge with the owners on files in a protected area, and lock marks. Stage per file, lock and unlock, move to a changelist. A commit box checks and commits a changelist, lands a done task with its trailers, and pushes on request. Branch picker, Sync and Push in the header; a History tab. Filter by path | `git` through `euc_collab`, `.meridian/changelists/`, `.eucalyptus/tasks/`, `agents/protected-areas.ron` | Merge queue, procgen preview |
 | Agents `Ctrl 5` | Harness setup and status read from activity; a fleet panel with every agent seen, its task, runs, last call and last error; every tool call, paged back through all the audit log's segments and filtered by agent, tool and outcome; the tool catalogue with a playground that runs a tool as `studio`; Let agents drive this studio, with its status, the agents connected, their recent calls and Stop serving; content agents (placement, dressing, lighting) that file a task with the open level and selection | harness configs, the audit log, task runs, the tool registry, `.eucalyptus/studio/` | Stop, Pause all, cost |
 | Engine `Ctrl 6` | Every module in layer bands, started or not, with its maturity (v0 to v3) and the phase each version arrives. Detail: done, still to do, the spec's sections, tasks whose spec refs name it, File a task | `docs/game-engine/modules/`, `.eucalyptus/tasks/` | — |
-| World `Ctrl 7` | Levels: the GPU viewport (lit, unlit, wireframe, collision) with a fly and orbit camera, Select, Move, Rotate, Scale and Place tools with f64 gizmos and snapping, ID-buffer picking and marquee, the virtualised outliner, prefabs edited in place, and the lighting preview. Play in the header: Standalone in the game's window or Simulate with no window, with its state and tick, pause, step and Stop. Preview: any mesh at its real size in metres, or side-on for 2D games. Inspector with the actor's fields, prefab and arrange controls | level folders through `mer_editor_world`, glTF files, the game's binary through `mer_editor_core::pie` | Play's server modes, Play in the viewport, network conditions, Measure, the world map, the city map |
+| World `Ctrl 7` | Levels: the GPU viewport (lit, unlit, wireframe, collision) with a fly and orbit camera, Select, Move, Rotate, Scale and Place tools with f64 gizmos and snapping, ID-buffer picking and marquee, the virtualised outliner, prefabs edited in place, and the lighting preview. Play in the header: Standalone in the game's window or Simulate with no window, with its state and tick, pause, step and Stop. Preview: any mesh at its real size in metres, or side-on for 2D games. Inspector with the actor's fields, prefab and arrange controls | level folders through `euc_editor_world`, glTF files, the game's binary through `euc_editor_core::pie` | Play's server modes, Play in the viewport, network conditions, Measure, the world map, the city map |
 | Story `Ctrl 8` (P5) | Chapters across, mains and sides down, each cell a mission with its state and nightly runner result. A mission opens on its quest graph, dialogue lines (speaker, text, draft or signed, VO), sequence, VO and runs. The cast: characters, places and voices, each with the missions it appears in and its first-degree relations | the game's story, cast and voice files | Everything until [narrative-cinematics](../modules/gameplay/narrative-cinematics.md) v2 and [graph-tools](../modules/editor/graph-tools.md) v2 |
-| Content `Ctrl 9` | Every asset by kind in a real folder tree with thumbnails: mesh renders, images, audio waveforms. A World data toggle keeps actor, cell and layer files apart from art. Cards carry source-control badges: New, Changed, Locked by you, Locked by someone else. Detail: preview, facts with the source-control state, RON validity with the error's line, Lock or Unlock, Ask for a change | the project folder, `git` through `mer_collab` | Audio playback, Import of other formats, Generate |
+| Content `Ctrl 9` | Every asset by kind in a real folder tree with thumbnails: mesh renders, images, audio waveforms. A World data toggle keeps actor, cell and layer files apart from art. Cards carry source-control badges: New, Changed, Locked by you, Locked by someone else. Detail: preview, facts with the source-control state, RON validity with the error's line, Lock or Unlock, Ask for a change | the project folder, `git` through `euc_collab` | Audio playback, Import of other formats, Generate |
 | Graphs | Open graphs as tabs: the canvas with palette (ranked by title, keywords and the person's use), problems, changes since saved, minimap and Lay out; a detail panel with the preview (material on the renderer, animation on a test skeleton) and the selected node's values; Ask an agent (Explain, Generate) and proposals to review, applied as one undo step | `.mgraph` (material and script) and `.magraph` (animation) files, `.eucalyptus/graph_usage.ron`, `.eucalyptus/graph-requests/` | Stepping through a running script, a skinned preview character, three-way merge |
 | Reports | Problems: failing checks on tasks, golden proposals waiting for a person, broken setting rules, settings and people files that do not load, each with File a task. Soak and matrix runs against their thresholds, with the nightly streak. Replays and network captures with their facts. Goldens approved and waiting, with a link to Goldens. Crash reports | task checks, `verify/` reports, module settings files, `agents/*.ron`, replay and capture files, crash reports | Open in World for replays |
-| Goldens | Each golden proposal under the task it waits on: the proposed image beside the approved golden and the FLIP difference heatmap, with its key (test, variant, platform, GPU class, config), who proposed it and when, and the FLIP numbers; a click shows a picture large. The task's state says what comes next: Approve task (marks it done under your name), then Approve all or Approve one by one, or Reject with a reason. Approved and Closed views list the goldens in use, with who approved each and when, and the proposals approved or rejected | `goldens/`, `verify/golden-proposals/` through `mer_verify`'s store, `.eucalyptus/tasks/`, `agents/*.ron` | — |
+| Goldens | Each golden proposal under the task it waits on: the proposed image beside the approved golden and the FLIP difference heatmap, with its key (test, variant, platform, GPU class, config), who proposed it and when, and the FLIP numbers; a click shows a picture large. The task's state says what comes next: Approve task (marks it done under your name), then Approve all or Approve one by one, or Reject with a reason. Approved and Closed views list the goldens in use, with who approved each and when, and the proposals approved or rejected | `goldens/`, `verify/golden-proposals/` through `euc_verify`'s store, `.eucalyptus/tasks/`, `agents/*.ron` | — |
 | Builds | A package for each platform, and its certification checklist from `cert/<platform>.ron`: each row automatic (with its gate) or manual (with its owner) | `cert/*.ron`, `config/` | Package, Certification report |
 | Live (P6) | Environments by regions, each with its build, weekly set and config generation; the Monday turnover with staged, approved by (a named person), live and rolled back; remote config; anti-cheat review cases; dashboards and alerting, linked out | `online.environments`, `online.fleet_regions`, `telemetry.turnover`, `telemetry.dashboard_url` | Roll back, Drain region, and everything until [telemetry-liveops](../modules/build-ops/telemetry-liveops.md) and [online-services](../modules/networking/online-services.md) v2 |
 | Settings `Ctrl ,` | Every module's settings, generated from the declarations, in module groups; the game's player menu; a preset preview (Low to Ultra); broken rules with their fix; your name and the roles it holds, your studio preferences, project files, shortcuts. Detail: value and source, presets, options by phase, rules, File a task | `docs/game-engine/modules/*/*.settings.ron`, `config/`, `engine/games/<game>/config/`, `agents/people.ron`, `studio.json` in the user config folder | Each setting until its module reads it; switch project, collaboration, high contrast |
@@ -167,7 +167,7 @@ The open seams, each a disabled control today:
 | Stop, Pause all | The orchestrator's per-run control and the kill switch, `agents.paused` (agent orchestration) | Agents fleet panel |
 | Cost | Harness runs that report what they cost | Agents fleet panel |
 | Open in World | Replay playback in the World viewport (replication's `ReplayLog`, input's recordings) | Reports, on a replay |
-| Package | `mer_package`: the signed desktop archive first (P1 M5) | Builds, on each platform |
+| Package | `euc_package`: the signed desktop archive first (P1 M5) | Builds, on each platform |
 | Certification report | `package.cert_report` (P6) | Builds, on a platform |
 | Roll back, Drain region | Live patches (packaging v2) and `online.drain_region`, a person only (P6) | Live |
 | Every greyed-out setting | The module's crate reading the key, then `live: true` in its settings file ([settings.md](../settings.md)) | Settings page, drawn from the file; nothing in the studio changes |
@@ -177,19 +177,19 @@ The open seams, each a disabled control today:
 | File | Holds |
 |---|---|
 | `src/main.rs`, `src/app.rs` | Arguments, the window, the GPU, the event loop. Only the binary touches the GPU. |
-| `src/studio.rs` | `Studio`: pages and their groups, settings (per person) and project preferences (the active game), commands, shortcuts, toasts. Run and Launch call `mer_agents::open_terminal`. |
+| `src/studio.rs` | `Studio`: pages and their groups, settings (per person) and project preferences (the active game), commands, shortcuts, toasts. Run and Launch call `euc_agents::open_terminal`. |
 | `src/shell.rs` | Sidebar with the game switcher, page header, detail panel, finder, toasts, and `Planned` cards for parts not built yet. |
 | `src/pages/*.rs` | One file per page: `home`, `tasks`, `review`, `changes`, `agents`, `engine`, `world`, `story`, `content`, `reports`, `goldens`, `builds`, `live`, `settings`, `new_game`. Each has its `State`, `show`, and `detail` for the panel. |
 | `src/project.rs` | Reads the project: tasks (reloaded in the background), the audit log across its segments, specs and their settings, saved setting values, assets, git, people. Scans run on background threads. |
-| `src/goldens.rs` | Goldens through `mer_verify`'s `FsGoldenStore`: the scan `Project` keeps fresh, the task board as the store's approval record (`Board`), and the approve and reject the Goldens page runs. |
+| `src/goldens.rs` | Goldens through `euc_verify`'s `FsGoldenStore`: the scan `Project` keeps fresh, the task board as the store's approval record (`Board`), and the approve and reject the Goldens page runs. |
 | `src/people.rs` | `People`: roles from `agents/people.ron`, protected areas from `agents/protected-areas.ron`, and who may approve a task. |
 | `src/git.rs`, `src/viewport.rs` | Status and diffs; mesh rendering, thumbnails and the orbit view. |
 | `src/theme.rs`, `src/icons.rs`, `src/widgets.rs` | Palette, fonts, icons and controls. |
-| `src/serve.rs` | Serving the studio to agents while `editor.agent.serve` is on: `mer_engine_mcp::StudioHost`, the frame's call budget, the calls kept for the Agents page, and filing content agents' tasks. |
-| `src/editing.rs` | The studio's `mer_editor_core::EditorCore`: settings edits as commands (`settings.set`, `settings.reset`, `layout.reset`), the store that applies them, and `Studio::edit`. Every project-data edit goes through `Studio::edit` so it can be undone. |
-| `src/dock.rs` | Docked pages: the World layout and its panels, converted between `mer_editor_core::Layout` and `egui_dock`, saved per person, and the Panels menu. |
+| `src/serve.rs` | Serving the studio to agents while `editor.agent.serve` is on: `euc_engine_mcp::StudioHost`, the frame's call budget, the calls kept for the Agents page, and filing content agents' tasks. |
+| `src/editing.rs` | The studio's `euc_editor_core::EditorCore`: settings edits as commands (`settings.set`, `settings.reset`, `layout.reset`), the store that applies them, and `Studio::edit`. Every project-data edit goes through `Studio::edit` so it can be undone. |
+| `src/dock.rs` | Docked pages: the World layout and its panels, converted between `euc_editor_core::Layout` and `egui_dock`, saved per person, and the Panels menu. |
 | `src/panels/*.rs` | Docked panels: `inspector`, `content`, `log` (output log), `cvars`, `history` (edit history). |
-| `src/pages/graphs.rs`, `src/pages/graphs/` | The Graphs page over `mer_editor_graph`: `canvas` (drawing and input; every change is a `graph.*` command), `overlay` (changes), `preview` (material and animation previews), `values` (node values), `requests` (Ask an agent and proposals). |
+| `src/pages/graphs.rs`, `src/pages/graphs/` | The Graphs page over `euc_editor_graph`: `canvas` (drawing and input; every change is a `graph.*` command), `overlay` (changes), `preview` (material and animation previews), `values` (node values), `requests` (Ask an agent and proposals). |
 
 To add a page: add a `Page` variant with its label, its place in `Page::MAIN` and in one of
 `Page::SECTIONS`, and its phase in `Page::arrives` if it mostly waits on a later one; write
@@ -198,7 +198,7 @@ it an icon in `shell::page_icon`, and add it to `pages::show` (and to `has_detai
 `close_detail` if it has a detail panel). The sidebar, the shortcuts and the finder pick it up
 from `Page::MAIN`.
 
-`cargo test -p mer_editor` draws every page in both themes without a GPU, drives the finder
+`cargo test -p euc_editor` draws every page in both themes without a GPU, drives the finder
 from the keyboard, undoes a studio setting with `Ctrl Z`, and draws every docked World panel.
 
 ## 7. Names, roles and approval
@@ -212,14 +212,14 @@ name: tasks filed, notes, decisions on files and approvals. With no name it writ
 
 **Roles.** `agents/people.ron`, committed with the project, maps a role to the people in it.
 `agents/protected-areas.ron` lists the paths only certain roles may approve, with why. The
-formats are in `engine/crates/editor/mer_editor/src/people.rs`, and the repository root has
+formats are in `engine/crates/editor/euc_editor/src/people.rs`, and the repository root has
 examples.
 
 ```ron
 // agents/people.ron
 (roles: { "network-lead": ["your-name"] })
 // agents/protected-areas.ron
-(areas: [(path: "engine/crates/*/mer_net_*/**", owners: ["network-lead"], why: "Netcode")])
+(areas: [(path: "engine/crates/*/euc_net_*/**", owners: ["network-lead"], why: "Netcode")])
 ```
 
 A path with no wildcard covers the folder under it; `*` matches within one folder and `**`

@@ -3,10 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use mer_client::{Client, ClientArgs, ClientDesc, ContentSource, PLAYER};
-use mer_gameplay::{DirSaveStorage, SaveStorage};
-use mer_platform::{known_dir, KnownDir};
-use mer_renderer::CanvasFrame;
+use euc_client::{Client, ClientArgs, ClientDesc, ContentSource, PLAYER};
+use euc_gameplay::{DirSaveStorage, SaveStorage};
+use euc_platform::{known_dir, KnownDir};
+use euc_renderer::CanvasFrame;
 
 use crate::data::GameData;
 use crate::gfx::{Textures, SCREEN_H, SCREEN_W};
@@ -80,7 +80,7 @@ pub struct Game {
 
 impl Game {
     pub fn new(client: &mut Client, shot: Option<PathBuf>) -> Result<Self, String> {
-        let content = std::mem::replace(&mut client.content, mer_client::Content::empty());
+        let content = std::mem::replace(&mut client.content, euc_client::Content::empty());
         let data = GameData::load(content)?;
         let save = if shot.is_some() { None } else { read_save() };
         let mut session = Session::new(data, save, 7);
@@ -99,7 +99,7 @@ impl Game {
 
     fn held(client: &Client) -> Held {
         let map = client.input.map();
-        let on = |a: mer_input::InputAction| map.pressed(PLAYER, a.id);
+        let on = |a: euc_input::InputAction| map.pressed(PLAYER, a.id);
         Held {
             up: on(input::UP),
             down: on(input::DOWN),
@@ -120,7 +120,7 @@ impl Game {
     }
 }
 
-impl mer_client::Game for Game {
+impl euc_client::Game for Game {
     fn frame(&mut self, client: &mut Client) -> Result<bool, String> {
         if let Some(path) = self.shot.take() {
             // A screenshot: a few ticks to settle, then one frame.
@@ -170,7 +170,7 @@ pub fn bot_shots(dir: &Path, data: Option<&Path>) -> Result<(), String> {
     desc.height = SCREEN_H * 4;
     desc.content = Some(data_source(data)?);
     let mut client = Client::headless(desc)?;
-    let content = std::mem::replace(&mut client.content, mer_client::Content::empty());
+    let content = std::mem::replace(&mut client.content, euc_client::Content::empty());
     let mut session = Session::new(GameData::load(content)?, None, 7);
     session.new_game()?;
     let mut textures = Textures::new(client.features.canvas()?.clone())?;
@@ -207,5 +207,5 @@ pub fn run(args: &ClientArgs, data: Option<&Path>) -> Result<(), String> {
     desc.content = Some(data_source(data)?);
     args.apply(&mut desc);
     let shot = args.shot.clone();
-    mer_client::run(desc, |client| Game::new(client, shot))
+    euc_client::run(desc, |client| Game::new(client, shot))
 }

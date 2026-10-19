@@ -1,7 +1,7 @@
 (
     format: 1,
     id: "01a147ef-61a7-71c8-9b7b-dc2155ce6470",
-    type: "mer.file",
+    type: "euc.file",
     importer: (
         name: "file",
         version: 1,

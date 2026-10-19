@@ -5,18 +5,18 @@
 /// Plugin entry. `build` registers the name and adds no game state.
 pub struct TwoUpPlugin;
 
-impl mer_kernel::EnginePlugin for TwoUpPlugin {
+impl euc_kernel::EnginePlugin for TwoUpPlugin {
     fn name(&self) -> &'static str {
         "two-up"
     }
 
-    fn build(&self, _app: &mut mer_kernel::App) {}
+    fn build(&self, _app: &mut euc_kernel::App) {}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mer_kernel::{App, AppDesc};
+    use euc_kernel::{App, AppDesc};
 
     #[test]
     fn plugin_loads_and_does_nothing() {

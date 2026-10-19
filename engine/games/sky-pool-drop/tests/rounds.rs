@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use mer_gameplay::{MemorySaveStorage, SaveError, SaveStorage};
+use euc_gameplay::{MemorySaveStorage, SaveError, SaveStorage};
 use sky_pool_drop::bot::{play_round, Bot, BotRun};
 use sky_pool_drop::progress::Progress;
 use sky_pool_drop::round::{Phase, Round};

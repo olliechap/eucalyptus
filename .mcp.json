@@ -8,7 +8,7 @@
         "--manifest-path",
         "engine/Cargo.toml",
         "-p",
-        "mer_engine_mcp",
+        "euc_engine_mcp",
         "--bin",
         "eucalyptus-mcp",
         "--",

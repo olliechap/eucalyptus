@@ -2,56 +2,56 @@
 resolver = "2"
 members = [
     "xtask",
-    "crates/core/mer_math",
-    "crates/core/mer_memory",
-    "crates/core/mer_platform",
-    "crates/core/mer_reflect",
-    "crates/core/mer_kernel",
-    "crates/core/mer_diagnostics",
-    "crates/core/mer_ecs",
-    "crates/assets/mer_asset_db",
-    "crates/assets/mer_io",
-    "crates/assets/mer_asset_pipeline",
-    "crates/rendering/mer_rhi",
-    "crates/rendering/mer_renderer",
-    "crates/rendering/mer_materials",
-    "crates/rendering/mer_post",
-    "crates/rendering/mer_vfx",
-    "crates/rendering/mer_geometry",
-    "crates/rendering/mer_char_render",
-    "crates/rendering/mer_lighting",
-    "crates/rendering/mer_env_render",
-    "crates/world/mer_weather",
-    "crates/world/mer_tilemap",
-    "crates/simulation/mer_physics",
-    "crates/simulation/mer_animation",
-    "crates/audio/mer_audio",
-    "crates/gameplay/mer_input",
-    "crates/gameplay/mer_ui",
-    "crates/gameplay/mer_settings",
-    "crates/gameplay/mer_gameplay",
-    "crates/gameplay/mer_script",
-    "crates/gameplay/mer_narrative",
-    "crates/game-ai/mer_nav",
-    "crates/game-ai/mer_behavior",
-    "crates/ai-tooling/mer_agent_surface",
-    "crates/ai-tooling/mer_agents",
-    "crates/ai-tooling/mer_engine_mcp",
-    "crates/ai-tooling/mer_knowledge",
-    "crates/ai-tooling/mer_verify",
-    "crates/ai-tooling/mer_verify_harness",
-    "crates/ai-tooling/mer_verify_harness_macros",
-    "crates/build-ops/mer_telemetry",
-    "crates/build-ops/mer_build",
-    "crates/build-ops/mer_package",
-    "crates/core/mer_client",
-    "crates/editor/mer_editor",
-    "crates/editor/mer_editor_core",
-    "crates/editor/mer_collab",
-    "crates/editor/mer_collab_vcs",
-    "crates/editor/mer_editor_world",
-    "crates/editor/mer_editor_graph",
-    "crates/editor/mer_editor_graph_domains",
+    "crates/core/euc_math",
+    "crates/core/euc_memory",
+    "crates/core/euc_platform",
+    "crates/core/euc_reflect",
+    "crates/core/euc_kernel",
+    "crates/core/euc_diagnostics",
+    "crates/core/euc_ecs",
+    "crates/assets/euc_asset_db",
+    "crates/assets/euc_io",
+    "crates/assets/euc_asset_pipeline",
+    "crates/rendering/euc_rhi",
+    "crates/rendering/euc_renderer",
+    "crates/rendering/euc_materials",
+    "crates/rendering/euc_post",
+    "crates/rendering/euc_vfx",
+    "crates/rendering/euc_geometry",
+    "crates/rendering/euc_char_render",
+    "crates/rendering/euc_lighting",
+    "crates/rendering/euc_env_render",
+    "crates/world/euc_weather",
+    "crates/world/euc_tilemap",
+    "crates/simulation/euc_physics",
+    "crates/simulation/euc_animation",
+    "crates/audio/euc_audio",
+    "crates/gameplay/euc_input",
+    "crates/gameplay/euc_ui",
+    "crates/gameplay/euc_settings",
+    "crates/gameplay/euc_gameplay",
+    "crates/gameplay/euc_script",
+    "crates/gameplay/euc_narrative",
+    "crates/game-ai/euc_nav",
+    "crates/game-ai/euc_behavior",
+    "crates/ai-tooling/euc_agent_surface",
+    "crates/ai-tooling/euc_agents",
+    "crates/ai-tooling/euc_engine_mcp",
+    "crates/ai-tooling/euc_knowledge",
+    "crates/ai-tooling/euc_verify",
+    "crates/ai-tooling/euc_verify_harness",
+    "crates/ai-tooling/euc_verify_harness_macros",
+    "crates/build-ops/euc_telemetry",
+    "crates/build-ops/euc_build",
+    "crates/build-ops/euc_package",
+    "crates/core/euc_client",
+    "crates/editor/euc_editor",
+    "crates/editor/euc_editor_core",
+    "crates/editor/euc_collab",
+    "crates/editor/euc_collab_vcs",
+    "crates/editor/euc_editor_world",
+    "crates/editor/euc_editor_graph",
+    "crates/editor/euc_editor_graph_domains",
     "games/two-up",
     "games/sky-pool-drop",
     "games/pokered",
@@ -64,55 +64,55 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-mer_math = { path = "crates/core/mer_math" }
-mer_memory = { path = "crates/core/mer_memory" }
-mer_platform = { path = "crates/core/mer_platform" }
-mer_reflect = { path = "crates/core/mer_reflect" }
-mer_kernel = { path = "crates/core/mer_kernel" }
-mer_diagnostics = { path = "crates/core/mer_diagnostics" }
-mer_ecs = { path = "crates/core/mer_ecs" }
-mer_asset_db = { path = "crates/assets/mer_asset_db" }
-mer_io = { path = "crates/assets/mer_io" }
-mer_asset_pipeline = { path = "crates/assets/mer_asset_pipeline" }
-mer_rhi = { path = "crates/rendering/mer_rhi" }
-mer_renderer = { path = "crates/rendering/mer_renderer" }
-mer_materials = { path = "crates/rendering/mer_materials" }
-mer_post = { path = "crates/rendering/mer_post" }
-mer_vfx = { path = "crates/rendering/mer_vfx" }
-mer_geometry = { path = "crates/rendering/mer_geometry" }
-mer_char_render = { path = "crates/rendering/mer_char_render" }
-mer_lighting = { path = "crates/rendering/mer_lighting" }
-mer_env_render = { path = "crates/rendering/mer_env_render" }
-mer_weather = { path = "crates/world/mer_weather" }
-mer_tilemap = { path = "crates/world/mer_tilemap" }
-mer_physics = { path = "crates/simulation/mer_physics" }
-mer_animation = { path = "crates/simulation/mer_animation" }
-mer_audio = { path = "crates/audio/mer_audio" }
-mer_input = { path = "crates/gameplay/mer_input" }
-mer_ui = { path = "crates/gameplay/mer_ui" }
-mer_settings = { path = "crates/gameplay/mer_settings" }
-mer_gameplay = { path = "crates/gameplay/mer_gameplay" }
-mer_script = { path = "crates/gameplay/mer_script" }
-mer_narrative = { path = "crates/gameplay/mer_narrative" }
-mer_nav = { path = "crates/game-ai/mer_nav" }
-mer_behavior = { path = "crates/game-ai/mer_behavior" }
-mer_agent_surface = { path = "crates/ai-tooling/mer_agent_surface" }
-mer_agents = { path = "crates/ai-tooling/mer_agents" }
-mer_engine_mcp = { path = "crates/ai-tooling/mer_engine_mcp" }
-mer_knowledge = { path = "crates/ai-tooling/mer_knowledge" }
-mer_verify = { path = "crates/ai-tooling/mer_verify" }
-mer_verify_harness = { path = "crates/ai-tooling/mer_verify_harness" }
-mer_verify_harness_macros = { path = "crates/ai-tooling/mer_verify_harness_macros" }
-mer_telemetry = { path = "crates/build-ops/mer_telemetry" }
-mer_build = { path = "crates/build-ops/mer_build" }
-mer_editor_core = { path = "crates/editor/mer_editor_core" }
-mer_package = { path = "crates/build-ops/mer_package", default-features = false }
-mer_client = { path = "crates/core/mer_client" }
-mer_collab = { path = "crates/editor/mer_collab" }
-mer_collab_vcs = { path = "crates/editor/mer_collab_vcs" }
-mer_editor_world = { path = "crates/editor/mer_editor_world" }
-mer_editor_graph = { path = "crates/editor/mer_editor_graph" }
-mer_editor_graph_domains = { path = "crates/editor/mer_editor_graph_domains" }
+euc_math = { path = "crates/core/euc_math" }
+euc_memory = { path = "crates/core/euc_memory" }
+euc_platform = { path = "crates/core/euc_platform" }
+euc_reflect = { path = "crates/core/euc_reflect" }
+euc_kernel = { path = "crates/core/euc_kernel" }
+euc_diagnostics = { path = "crates/core/euc_diagnostics" }
+euc_ecs = { path = "crates/core/euc_ecs" }
+euc_asset_db = { path = "crates/assets/euc_asset_db" }
+euc_io = { path = "crates/assets/euc_io" }
+euc_asset_pipeline = { path = "crates/assets/euc_asset_pipeline" }
+euc_rhi = { path = "crates/rendering/euc_rhi" }
+euc_renderer = { path = "crates/rendering/euc_renderer" }
+euc_materials = { path = "crates/rendering/euc_materials" }
+euc_post = { path = "crates/rendering/euc_post" }
+euc_vfx = { path = "crates/rendering/euc_vfx" }
+euc_geometry = { path = "crates/rendering/euc_geometry" }
+euc_char_render = { path = "crates/rendering/euc_char_render" }
+euc_lighting = { path = "crates/rendering/euc_lighting" }
+euc_env_render = { path = "crates/rendering/euc_env_render" }
+euc_weather = { path = "crates/world/euc_weather" }
+euc_tilemap = { path = "crates/world/euc_tilemap" }
+euc_physics = { path = "crates/simulation/euc_physics" }
+euc_animation = { path = "crates/simulation/euc_animation" }
+euc_audio = { path = "crates/audio/euc_audio" }
+euc_input = { path = "crates/gameplay/euc_input" }
+euc_ui = { path = "crates/gameplay/euc_ui" }
+euc_settings = { path = "crates/gameplay/euc_settings" }
+euc_gameplay = { path = "crates/gameplay/euc_gameplay" }
+euc_script = { path = "crates/gameplay/euc_script" }
+euc_narrative = { path = "crates/gameplay/euc_narrative" }
+euc_nav = { path = "crates/game-ai/euc_nav" }
+euc_behavior = { path = "crates/game-ai/euc_behavior" }
+euc_agent_surface = { path = "crates/ai-tooling/euc_agent_surface" }
+euc_agents = { path = "crates/ai-tooling/euc_agents" }
+euc_engine_mcp = { path = "crates/ai-tooling/euc_engine_mcp" }
+euc_knowledge = { path = "crates/ai-tooling/euc_knowledge" }
+euc_verify = { path = "crates/ai-tooling/euc_verify" }
+euc_verify_harness = { path = "crates/ai-tooling/euc_verify_harness" }
+euc_verify_harness_macros = { path = "crates/ai-tooling/euc_verify_harness_macros" }
+euc_telemetry = { path = "crates/build-ops/euc_telemetry" }
+euc_build = { path = "crates/build-ops/euc_build" }
+euc_editor_core = { path = "crates/editor/euc_editor_core" }
+euc_package = { path = "crates/build-ops/euc_package", default-features = false }
+euc_client = { path = "crates/core/euc_client" }
+euc_collab = { path = "crates/editor/euc_collab" }
+euc_collab_vcs = { path = "crates/editor/euc_collab_vcs" }
+euc_editor_world = { path = "crates/editor/euc_editor_world" }
+euc_editor_graph = { path = "crates/editor/euc_editor_graph" }
+euc_editor_graph_domains = { path = "crates/editor/euc_editor_graph_domains" }
 
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

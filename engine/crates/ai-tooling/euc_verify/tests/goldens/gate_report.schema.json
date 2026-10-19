@@ -1,0 +1,283 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "build": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "type": "string"
+        },
+        "dirty": {
+          "type": "boolean"
+        },
+        "profile": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "commit",
+        "dirty",
+        "profile"
+      ],
+      "type": "object"
+    },
+    "finished_ms": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "hash": {
+      "maxLength": 64,
+      "minLength": 64,
+      "type": "string"
+    },
+    "results": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "findings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "gate": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "Build",
+              "Lint",
+              "Unit",
+              "Property",
+              "Concurrency",
+              "Miri",
+              "Golden",
+              "Determinism",
+              "Perf",
+              "Scenario",
+              "Bot",
+              "NetSoak",
+              "Soak",
+              "Fuzz",
+              "Visual",
+              "SurfaceContract",
+              "DocFreshness",
+              "Mutation"
+            ]
+          },
+          "log": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "enum": [
+              "pass",
+              "fail",
+              "flaky",
+              "skipped",
+              "timed_out"
+            ]
+          }
+        },
+        "required": [
+          "gate",
+          "kind",
+          "outcome",
+          "detail",
+          "attempts",
+          "duration_ms",
+          "command",
+          "log",
+          "findings"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "schema": {
+      "enum": [
+        "euc_verify.gate_report.v1"
+      ]
+    },
+    "signature": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "started_ms": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "suite": {
+      "additionalProperties": false,
+      "properties": {
+        "change": {
+          "additionalProperties": false,
+          "properties": {
+            "base": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "paths": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "added",
+                      "modified",
+                      "deleted"
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "kind"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "base",
+            "paths"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "crates": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "gates": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "crate": {
+                    "type": "string"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "glob": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "enum": [
+                      "always_on",
+                      "all",
+                      "changed",
+                      "reverse_dependency",
+                      "path",
+                      "gate_file_changed",
+                      "workspace"
+                    ]
+                  },
+                  "of": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "trigger": {
+          "enum": [
+            "SelfCheck",
+            "PreMerge",
+            "MergeQueue",
+            "Nightly",
+            "Weekly",
+            "Release"
+          ]
+        },
+        "whole_workspace": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "change",
+        "trigger",
+        "gates",
+        "reason",
+        "crates",
+        "whole_workspace"
+      ],
+      "type": "object"
+    },
+    "verdict": {
+      "enum": [
+        "pass",
+        "fail"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "run_id",
+    "started_ms",
+    "finished_ms",
+    "suite",
+    "build",
+    "results",
+    "verdict",
+    "hash",
+    "signature"
+  ],
+  "type": "object"
+}

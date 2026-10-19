@@ -1,0 +1,595 @@
+//! Handles, descriptors, shapes, materials, collision layers and errors.
+
+use euc_ecs::Entity;
+use euc_math::{Quat, Transform, Vec3, WorldPos};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::serde_math;
+
+macro_rules! handle {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+        pub struct $name {
+            index: u32,
+            generation: u32,
+        }
+
+        impl $name {
+            pub(crate) fn new(index: u32, generation: u32) -> Self {
+                Self { index, generation }
+            }
+
+            pub fn index(self) -> u32 {
+                self.index
+            }
+
+            pub fn generation(self) -> u32 {
+                self.generation
+            }
+
+            /// Generation in the high 32 bits, index in the low 32 bits.
+            pub fn to_bits(self) -> u64 {
+                (u64::from(self.generation) << 32) | u64::from(self.index)
+            }
+
+            pub fn from_bits(bits: u64) -> Self {
+                Self {
+                    index: bits as u32,
+                    generation: (bits >> 32) as u32,
+                }
+            }
+        }
+    };
+}
+
+handle!(
+    /// A body in one [`crate::PhysicsWorld`]. Stale handles are rejected, never reused silently.
+    BodyHandle
+);
+handle!(
+    /// A collider attached to a body.
+    ColliderHandle
+);
+handle!(
+    /// A joint between two bodies, or between a body and the world.
+    JointHandle
+);
+
+/// Errors at the crate boundary. Bad content and bad input come back as values.
+#[derive(Error, Debug, Clone, PartialEq)]
+pub enum PhysicsError {
+    #[error("invalid shape: {0}")]
+    InvalidShape(String),
+    #[error("invalid value: {0}")]
+    InvalidValue(String),
+    #[error("handle {0:#x} is stale or unknown")]
+    StaleHandle(u64),
+    #[error("position is {distance:.0} m from the physics origin; the limit is {limit:.0} m")]
+    OutOfRegion { distance: f64, limit: f64 },
+    #[error("invalid joint: {0}")]
+    InvalidJoint(String),
+    #[error("invalid world description: {0}")]
+    InvalidDesc(String),
+    #[error("snapshot from incompatible build or schema")]
+    SnapshotMismatch,
+}
+
+pub(crate) fn finite(name: &str, value: f32) -> Result<f32, PhysicsError> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(PhysicsError::InvalidValue(format!("{name} is {value}")))
+    }
+}
+
+pub(crate) fn finite_vec(name: &str, v: Vec3) -> Result<Vec3, PhysicsError> {
+    if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() {
+        Ok(v)
+    } else {
+        Err(PhysicsError::InvalidValue(format!("{name} is {v:?}")))
+    }
+}
+
+pub(crate) fn finite_pos(name: &str, p: WorldPos) -> Result<WorldPos, PhysicsError> {
+    if p.0.x.is_finite() && p.0.y.is_finite() && p.0.z.is_finite() {
+        Ok(p)
+    } else {
+        Err(PhysicsError::InvalidValue(format!("{name} is {p:?}")))
+    }
+}
+
+/// Returns a unit rotation, or an error for a zero or non-finite quaternion.
+pub(crate) fn unit_quat(name: &str, q: Quat) -> Result<Quat, PhysicsError> {
+    let n = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt();
+    if !n.is_finite() || n < 1e-6 {
+        return Err(PhysicsError::InvalidValue(format!("{name} is {q:?}")));
+    }
+    Ok(Quat {
+        x: q.x / n,
+        y: q.y / n,
+        z: q.z / n,
+        w: q.w / n,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BodyKind {
+    #[default]
+    Dynamic,
+    /// Moved by the caller through kinematic targets; pushes dynamics, is not pushed.
+    Kinematic,
+    Static,
+}
+
+/// How a dynamic body gets its mass.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum MassProps {
+    /// From the colliders' shapes and their material density.
+    #[default]
+    Auto,
+    /// Given directly. Collider densities are ignored.
+    Explicit {
+        mass: f32,
+        #[serde(with = "serde_math::vec3")]
+        center_of_mass: Vec3,
+        /// Principal moments of inertia about the centre of mass.
+        #[serde(with = "serde_math::vec3")]
+        inertia: Vec3,
+    },
+}
+
+/// Continuous collision detection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Ccd {
+    /// Discrete contacts only.
+    Off,
+    /// Contacts are predicted one tick ahead at the swept-CCD speed.
+    #[default]
+    Speculative,
+    /// Speculative, plus time-of-impact sweeps while faster than `ccd_swept_speed_mps`.
+    Swept,
+}
+
+/// A collision shape. All sizes are in metres and must be finite and positive.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ShapeRef {
+    Sphere {
+        radius: f32,
+    },
+    /// Along local Y. `half_height` is the half length of the straight part.
+    Capsule {
+        half_height: f32,
+        radius: f32,
+    },
+    Box {
+        #[serde(with = "serde_math::vec3")]
+        half_extents: Vec3,
+    },
+    /// Along local Y.
+    Cylinder {
+        half_height: f32,
+        radius: f32,
+    },
+    /// The convex hull of the points.
+    ConvexHull {
+        #[serde(with = "serde_math::vec3_list")]
+        points: Vec<Vec3>,
+    },
+    /// Triangles; static or kinematic bodies only in practice.
+    TriMesh {
+        #[serde(with = "serde_math::vec3_list")]
+        vertices: Vec<Vec3>,
+        indices: Vec<[u32; 3]>,
+    },
+    /// A grid of heights, row-major: `heights[row * cols + col]`. Rows run along local Z and
+    /// columns along local X. `scale` is the total size of the grid on each axis.
+    HeightField {
+        rows: u32,
+        cols: u32,
+        heights: Vec<f32>,
+        #[serde(with = "serde_math::vec3")]
+        scale: Vec3,
+    },
+}
+
+impl ShapeRef {
+    pub fn sphere(radius: f32) -> Self {
+        Self::Sphere { radius }
+    }
+
+    pub fn capsule(half_height: f32, radius: f32) -> Self {
+        Self::Capsule {
+            half_height,
+            radius,
+        }
+    }
+
+    pub fn cuboid(half_extents: Vec3) -> Self {
+        Self::Box { half_extents }
+    }
+
+    /// Checks sizes and point data without building anything.
+    pub fn validate(&self) -> Result<(), PhysicsError> {
+        crate::convert::shared_shape(self).map(|_| ())
+    }
+}
+
+/// One of 64 collision layers. Layer names and presets are project data.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
+pub struct CollisionLayer(u8);
+
+impl CollisionLayer {
+    pub const DEFAULT: Self = Self(0);
+    pub const COUNT: u8 = 64;
+
+    /// `None` when `index` is 64 or more.
+    pub const fn new(index: u8) -> Option<Self> {
+        if index < Self::COUNT {
+            Some(Self(index))
+        } else {
+            None
+        }
+    }
+
+    pub const fn index(self) -> u8 {
+        self.0
+    }
+
+    pub const fn mask(self) -> LayerMask {
+        LayerMask(1u64 << self.0)
+    }
+}
+
+/// A set of collision layers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LayerMask(pub u64);
+
+impl LayerMask {
+    pub const ALL: Self = Self(u64::MAX);
+    pub const NONE: Self = Self(0);
+
+    pub fn from_layers(layers: &[CollisionLayer]) -> Self {
+        Self(layers.iter().fold(0, |acc, l| acc | (1u64 << l.0)))
+    }
+
+    pub const fn contains(self, layer: CollisionLayer) -> bool {
+        self.0 & (1u64 << layer.0) != 0
+    }
+
+    pub const fn with(self, layer: CollisionLayer) -> Self {
+        Self(self.0 | (1u64 << layer.0))
+    }
+
+    pub const fn without(self, layer: CollisionLayer) -> Self {
+        Self(self.0 & !(1u64 << layer.0))
+    }
+}
+
+impl Default for LayerMask {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// Which layers make contacts and trigger events with which. Symmetric; every pair collides
+/// by default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<u64>", into = "Vec<u64>")]
+pub struct CollisionMatrix {
+    rows: Vec<u64>,
+}
+
+impl CollisionMatrix {
+    pub fn all() -> Self {
+        Self {
+            rows: vec![u64::MAX; CollisionLayer::COUNT as usize],
+        }
+    }
+
+    pub fn set(&mut self, a: CollisionLayer, b: CollisionLayer, collide: bool) {
+        let (ai, bi) = (a.0 as usize, b.0 as usize);
+        if collide {
+            self.rows[ai] |= 1u64 << b.0;
+            self.rows[bi] |= 1u64 << a.0;
+        } else {
+            self.rows[ai] &= !(1u64 << b.0);
+            self.rows[bi] &= !(1u64 << a.0);
+        }
+    }
+
+    pub fn collides(&self, a: CollisionLayer, b: CollisionLayer) -> bool {
+        self.rows[a.0 as usize] & (1u64 << b.0) != 0
+    }
+
+    /// The layers `layer` collides with.
+    pub fn row(&self, layer: CollisionLayer) -> LayerMask {
+        LayerMask(self.rows[layer.0 as usize])
+    }
+}
+
+impl Default for CollisionMatrix {
+    fn default() -> Self {
+        Self::all()
+    }
+}
+
+impl TryFrom<Vec<u64>> for CollisionMatrix {
+    type Error = String;
+
+    fn try_from(rows: Vec<u64>) -> Result<Self, Self::Error> {
+        if rows.len() != CollisionLayer::COUNT as usize {
+            return Err(format!(
+                "collision matrix needs 64 rows, found {}",
+                rows.len()
+            ));
+        }
+        for (i, row) in rows.iter().enumerate() {
+            for (j, other) in rows.iter().enumerate() {
+                let ij = row & (1u64 << j) != 0;
+                let ji = other & (1u64 << i) != 0;
+                if ij != ji {
+                    return Err(format!("collision matrix is not symmetric at ({i}, {j})"));
+                }
+            }
+        }
+        Ok(Self { rows })
+    }
+}
+
+impl From<CollisionMatrix> for Vec<u64> {
+    fn from(m: CollisionMatrix) -> Self {
+        m.rows
+    }
+}
+
+/// How two colliders' coefficients combine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CombineMode {
+    #[default]
+    Average,
+    Min,
+    Max,
+    Multiply,
+}
+
+/// A project-defined surface id (concrete, metal, glass) for VFX, audio and footsteps.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
+pub struct SurfaceType(pub u16);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PhysicsMaterial {
+    pub name: String,
+    /// Kept for authoring. The v1 backend uses one friction coefficient, `dynamic_friction`.
+    pub static_friction: f32,
+    pub dynamic_friction: f32,
+    pub restitution: f32,
+    pub density_kg_m3: f32,
+    pub friction_combine: CombineMode,
+    pub restitution_combine: CombineMode,
+    pub surface: SurfaceType,
+}
+
+impl Default for PhysicsMaterial {
+    fn default() -> Self {
+        Self {
+            name: "default".to_string(),
+            static_friction: 0.6,
+            dynamic_friction: 0.5,
+            restitution: 0.0,
+            density_kg_m3: 1000.0,
+            friction_combine: CombineMode::Average,
+            restitution_combine: CombineMode::Average,
+            surface: SurfaceType(0),
+        }
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
+pub struct PhysicsMaterialId(pub u16);
+
+impl PhysicsMaterialId {
+    pub const DEFAULT: Self = Self(0);
+}
+
+/// Dense material table. Id 0 is the default material. Ids are never reused.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MaterialTable {
+    materials: Vec<PhysicsMaterial>,
+}
+
+impl MaterialTable {
+    pub const MAX: usize = 4096;
+
+    pub fn new() -> Self {
+        Self {
+            materials: vec![PhysicsMaterial::default()],
+        }
+    }
+
+    pub fn add(&mut self, material: PhysicsMaterial) -> Result<PhysicsMaterialId, PhysicsError> {
+        if self.materials.len() >= Self::MAX {
+            return Err(PhysicsError::InvalidValue(format!(
+                "material table is full ({} entries)",
+                Self::MAX
+            )));
+        }
+        for (name, value) in [
+            ("static_friction", material.static_friction),
+            ("dynamic_friction", material.dynamic_friction),
+            ("restitution", material.restitution),
+            ("density_kg_m3", material.density_kg_m3),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                return Err(PhysicsError::InvalidValue(format!(
+                    "material {} {name} is {value}",
+                    material.name
+                )));
+            }
+        }
+        self.materials.push(material);
+        Ok(PhysicsMaterialId((self.materials.len() - 1) as u16))
+    }
+
+    /// The material, or the default material for an unknown id.
+    pub fn get(&self, id: PhysicsMaterialId) -> &PhysicsMaterial {
+        self.materials
+            .get(id.0 as usize)
+            .unwrap_or(&self.materials[0])
+    }
+
+    pub fn len(&self) -> usize {
+        self.materials.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.materials.is_empty()
+    }
+}
+
+impl Default for MaterialTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A body to create.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BodyDesc {
+    pub kind: BodyKind,
+    pub position: WorldPos,
+    pub rotation: Quat,
+    pub linear_velocity: Vec3,
+    pub angular_velocity: Vec3,
+    pub mass: MassProps,
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub gravity_scale: f32,
+    pub ccd: Ccd,
+    pub can_sleep: bool,
+    /// The ECS entity this body mirrors, reported in events and query hits.
+    pub entity: Option<Entity>,
+}
+
+impl BodyDesc {
+    pub fn new(kind: BodyKind, position: WorldPos) -> Self {
+        Self {
+            kind,
+            position,
+            rotation: Quat::IDENTITY,
+            linear_velocity: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+            mass: MassProps::Auto,
+            linear_damping: 0.0,
+            angular_damping: 0.05,
+            gravity_scale: 1.0,
+            ccd: Ccd::Speculative,
+            can_sleep: true,
+            entity: None,
+        }
+    }
+
+    pub fn dynamic(position: WorldPos) -> Self {
+        Self::new(BodyKind::Dynamic, position)
+    }
+
+    pub fn kinematic(position: WorldPos) -> Self {
+        Self::new(BodyKind::Kinematic, position)
+    }
+
+    pub fn fixed(position: WorldPos) -> Self {
+        Self::new(BodyKind::Static, position)
+    }
+}
+
+/// A collider to attach to a body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColliderDesc {
+    pub shape: ShapeRef,
+    /// Offset from the body. Scale is ignored.
+    pub local: Transform,
+    pub material: PhysicsMaterialId,
+    pub layer: CollisionLayer,
+    /// A trigger volume: events, no contact response.
+    pub sensor: bool,
+    /// Recorded for rewound hit checks once the rewind buffer exists.
+    pub hit_relevant: bool,
+    /// Caller-owned tag returned in every hit (gameplay keeps hit zones and surface tags here).
+    pub user_tag: u32,
+    pub entity: Option<Entity>,
+}
+
+impl ColliderDesc {
+    pub fn new(shape: ShapeRef) -> Self {
+        Self {
+            shape,
+            local: Transform::IDENTITY,
+            material: PhysicsMaterialId::DEFAULT,
+            layer: CollisionLayer::DEFAULT,
+            sensor: false,
+            hit_relevant: false,
+            user_tag: 0,
+            entity: None,
+        }
+    }
+}
+
+/// The constraint a joint applies. Axes and anchors are in each body's local frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum JointKind {
+    Fixed,
+    Revolute {
+        #[serde(with = "serde_math::vec3")]
+        axis: Vec3,
+        limits: Option<[f32; 2]>,
+    },
+    Prismatic {
+        #[serde(with = "serde_math::vec3")]
+        axis: Vec3,
+        limits: Option<[f32; 2]>,
+    },
+    Spherical,
+    /// Keeps the anchors no further apart than `max`.
+    Distance {
+        max: f32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct JointDesc {
+    pub body_a: BodyHandle,
+    /// `None` joins `body_a` to the world.
+    pub body_b: Option<BodyHandle>,
+    pub frame_a: Transform,
+    pub frame_b: Transform,
+    pub kind: JointKind,
+    /// Newtons. The joint breaks when its linear force goes above this.
+    pub break_force: Option<f32>,
+    /// Newton metres.
+    pub break_torque: Option<f32>,
+    pub contacts_enabled: bool,
+    pub entity: Option<Entity>,
+}
+
+impl JointDesc {
+    pub fn new(body_a: BodyHandle, body_b: Option<BodyHandle>, kind: JointKind) -> Self {
+        Self {
+            body_a,
+            body_b,
+            frame_a: Transform::IDENTITY,
+            frame_b: Transform::IDENTITY,
+            kind,
+            break_force: None,
+            break_torque: None,
+            contacts_enabled: false,
+            entity: None,
+        }
+    }
+}

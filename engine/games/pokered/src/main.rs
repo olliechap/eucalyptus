@@ -1,19 +1,19 @@
 //! The game's program. It opens the game's window through the engine's game client
-//! (`mer_client`) on the 2D pixel canvas and plays from the data pack. `--data PATH` names the
+//! (`euc_client`) on the 2D pixel canvas and plays from the data pack. `--data PATH` names the
 //! pack (remembered for later runs; `POKERED_DATA` works too), `--size WxH` keeps the window
 //! at that size, `--silent` plays no sound, and `--shot PATH` starts a new game, saves one
 //! screenshot and quits. Escape quits.
 //!
 //! The studio's Play builds it and runs it with `--pie` flags, through the engine's Play adapter
-//! (`mer_kernel::pie::PieGame`): Standalone opens the same window, and Simulate runs the plugin's
+//! (`euc_kernel::pie::PieGame`): Standalone opens the same window, and Simulate runs the plugin's
 //! app with no window at its fixed tick, which Play pauses, steps and stops.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use mer_client::{ClientArgs, CLIENT_USAGE};
-use mer_kernel::pie::{PieArgs, PieGame};
-use mer_kernel::{App, AppDesc};
+use euc_client::{ClientArgs, CLIENT_USAGE};
+use euc_kernel::pie::{PieArgs, PieGame};
+use euc_kernel::{App, AppDesc};
 
 use pokered::client::{NAME, PROGRAM};
 use pokered::PokeredPlugin as Plugin;

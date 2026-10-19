@@ -1,4 +1,4 @@
-//! Play in the studio: Sky Pool Drop's side of the studio's Play (`mer_kernel::pie`).
+//! Play in the studio: Sky Pool Drop's side of the studio's Play (`euc_kernel::pie`).
 //!
 //! The studio starts `sky-pool-drop --pie ...` and talks to it over stdin and stdout.
 //!
@@ -13,13 +13,13 @@
 //! The game has one scene, Skeleton Row, so it plays that whatever level is open in World, and
 //! it starts from the hoist (or a checkpoint), not from the editor camera.
 //!
-//! The engine's adapter (`mer_kernel::pie::PieGame`) does the rest of Play: the hello, the
+//! The engine's adapter (`euc_kernel::pie::PieGame`) does the rest of Play: the hello, the
 //! fixed-tick loop with the studio's pause, step and stop, and stop for the window. This file
 //! holds only what is the game's: [`game`] says what it is, and the bot's run steps a round and
 //! reports it.
 
-use mer_gameplay::MemorySaveStorage;
-use mer_kernel::pie::{Hello, PieArgs, PieGame, PieSimulation, PieStep};
+use euc_gameplay::MemorySaveStorage;
+use euc_kernel::pie::{Hello, PieArgs, PieGame, PieSimulation, PieStep};
 use serde_json::json;
 
 use crate::bot::Bot;
@@ -44,7 +44,7 @@ pub struct SimulateOptions {
 }
 
 /// What the game tells the studio's Play: its one scene, the hoist it starts from, what its
-/// window takes and who plays in Simulate. The engine's adapter (`mer_kernel::pie::PieGame`)
+/// window takes and who plays in Simulate. The engine's adapter (`euc_kernel::pie::PieGame`)
 /// makes the hello from it.
 pub fn game() -> PieGame {
     PieGame::new(NAME, TICK_HZ)
@@ -218,7 +218,7 @@ impl PieSimulation for BotRun {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mer_kernel::pie::{CameraStart, PieMode, PieStart};
+    use euc_kernel::pie::{CameraStart, PieMode, PieStart};
 
     #[test]
     fn the_hello_says_what_each_mode_takes_from_the_studio() {

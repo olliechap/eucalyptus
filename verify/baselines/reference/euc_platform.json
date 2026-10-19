@@ -1,0 +1,123 @@
+{
+  "crate": "euc_platform",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_platform::bench_pump_idle",
+      "metric": "`pump_events`, empty queue",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00002,
+      "hard_limit": 0.00005,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/platform.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_platform::bench_pump_flood",
+      "metric": "`pump_events` returns by its budget under a flooded queue",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.002,
+      "hard_limit": 0.0025,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/platform.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_platform::bench_now",
+      "metric": "`now_ns`",
+      "unit": "s",
+      "dimension": "time",
+      "target": 2e-8,
+      "hard_limit": 5.0000000000000004e-8,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/platform.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_platform::bench_pacer",
+      "metric": "`sleep_until` jitter, 8.3 ms period, p99",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00015,
+      "hard_limit": 0.0004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/platform.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_platform::bench_drain",
+      "metric": "Drain 1,024 input events",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000014999999999999999,
+      "hard_limit": 0.000039999999999999996,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/platform.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_platform::bench_io_submit",
+      "metric": "`submit_reads` of 64 ops",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000019999999999999998,
+      "hard_limit": 0.000049999999999999996,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/platform.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_platform::bench_io_poll",
+      "metric": "`poll_completions` of 64",
+      "unit": "s",
+      "dimension": "time",
+      "target": 9.999999999999999e-6,
+      "hard_limit": 0.000029999999999999997,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/platform.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_platform::bench_crash_hook",
+      "metric": "Crash-hook writes into the 64 KB buffer",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00005,
+      "hard_limit": 0.0001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/platform.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_platform::bench_dylib",
+      "metric": "Shadow-load a 4 MB dylib",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.05,
+      "hard_limit": 0.15,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/platform.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

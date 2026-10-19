@@ -1,7 +1,7 @@
 //! Skeleton Row as data: the scene file format and the loader that builds the physics world.
 //!
 //! A scene is a list of named, tagged primitives (box, capsule, beam), each with a surface kind,
-//! plus named markers. The loader spawns one static or kinematic `mer_physics` collider per
+//! plus named markers. The loader spawns one static or kinematic `euc_physics` collider per
 //! piece. Each collider's `user_tag` carries the engine's climb and ladder bits, one bit for the
 //! surface kind and the piece's index, so a query hit names the piece it hit. A piece tagged
 //! `lattice` is open steel whose collider is its solid outline: it goes on [`LATTICE_LAYER`],
@@ -9,11 +9,11 @@
 
 use std::collections::BTreeMap;
 
-use mer_ecs::{Entity, World};
-use mer_gameplay::camera::quat_mul;
-use mer_gameplay::Checkpoint;
-use mer_math::{DVec3, Quat, Vec3, WorldPos};
-use mer_physics::{Collider, CollisionLayer, RigidBody, ShapeRef, WorldTransform};
+use euc_ecs::{Entity, World};
+use euc_gameplay::camera::quat_mul;
+use euc_gameplay::Checkpoint;
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_physics::{Collider, CollisionLayer, RigidBody, ShapeRef, WorldTransform};
 use serde::{Deserialize, Serialize};
 
 /// The newest scene format this build reads.
@@ -375,13 +375,13 @@ pub fn piece_index(tag: u32) -> Option<usize> {
 impl SceneFile {
     pub fn from_ron(text: &str) -> Result<Self, SceneError> {
         let scene: Self =
-            mer_reflect::from_ron(text).map_err(|e| SceneError::Parse(e.to_string()))?;
+            euc_reflect::from_ron(text).map_err(|e| SceneError::Parse(e.to_string()))?;
         scene.validate()?;
         Ok(scene)
     }
 
     pub fn to_ron(&self) -> Result<String, SceneError> {
-        mer_reflect::to_ron(self).map_err(|e| SceneError::Parse(e.to_string()))
+        euc_reflect::to_ron(self).map_err(|e| SceneError::Parse(e.to_string()))
     }
 
     /// Version, unique names and every piece's shape.

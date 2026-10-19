@@ -1,7 +1,7 @@
-//! The windowed client. The engine's game client (`mer_client`) opens the window and runs it:
+//! The windowed client. The engine's game client (`euc_client`) opens the window and runs it:
 //! the GPU, the deferred renderer with materials, lighting, the analytic sky and haze, post (auto
-//! exposure, TAA, bloom, AgX) and the UI pass, the player's settings, input through `mer_input`
-//! and sound through `mer_audio`. This module is the game's side of it: the session, the
+//! exposure, TAA, bloom, AgX) and the UI pass, the player's settings, input through `euc_input`
+//! and sound through `euc_audio`. This module is the game's side of it: the session, the
 //! greybox, the menus and HUD, the camera, the game's sounds and its rumble. `--shots DIR` lets
 //! the bot play every round and saves screenshots of each round's key moments.
 
@@ -17,15 +17,15 @@ pub mod world_view;
 
 use std::path::{Path, PathBuf};
 
-use mer_client::{
+use euc_client::{
     Camera, Client, ClientDesc, Content, ContentSource, SettingsStep, WorldFeatures,
     SHOT_WARM_FRAMES,
 };
-use mer_gameplay::{DirSaveStorage, MemorySaveStorage, SaveStorage};
-use mer_math::{DVec3, WorldPos};
-use mer_platform::{known_dir, now_ns, KnownDir};
-use mer_settings::{Page, ScreenCommand};
-use mer_ui::UiFrameInput;
+use euc_gameplay::{DirSaveStorage, MemorySaveStorage, SaveStorage};
+use euc_math::{DVec3, WorldPos};
+use euc_platform::{known_dir, now_ns, KnownDir};
+use euc_settings::{Page, ScreenCommand};
+use euc_ui::UiFrameInput;
 
 use crate::bot::{Bot, BOT_YAW};
 use crate::pie::NAME;
@@ -85,7 +85,7 @@ pub fn dev_content_dir() -> PathBuf {
 /// packaged on Windows and Linux (`<exe dir>/content/content.mpak`), or in a macOS bundle's
 /// `Contents/Resources/content`; else the crate's own `content/` when run with cargo.
 pub fn content_source() -> ContentSource {
-    mer_client::content_source("SPD_CONTENT", dev_content_dir())
+    euc_client::content_source("SPD_CONTENT", dev_content_dir())
 }
 
 /// The crate's own content folder, opened, for tests and tools.
@@ -121,7 +121,7 @@ pub fn client_desc(options: &ClientOptions) -> ClientDesc {
 
 /// Opens the window and runs the game until the player quits.
 pub fn run(options: ClientOptions) -> Result<(), String> {
-    mer_client::run(client_desc(&options), |client| {
+    euc_client::run(client_desc(&options), |client| {
         SkyPoolDrop::new(client, options)
     })
 }
@@ -178,15 +178,15 @@ fn save_storage(shots: bool) -> Box<dyn SaveStorage> {
 struct BoxedStorage(Box<dyn SaveStorage>);
 
 impl SaveStorage for BoxedStorage {
-    fn write(&self, slot: &str, bytes: &[u8]) -> Result<(), mer_gameplay::SaveError> {
+    fn write(&self, slot: &str, bytes: &[u8]) -> Result<(), euc_gameplay::SaveError> {
         self.0.write(slot, bytes)
     }
-    fn read(&self, slot: &str) -> Result<Vec<u8>, mer_gameplay::SaveError> {
+    fn read(&self, slot: &str) -> Result<Vec<u8>, euc_gameplay::SaveError> {
         self.0.read(slot)
     }
 }
 
-impl mer_client::Game for SkyPoolDrop {
+impl euc_client::Game for SkyPoolDrop {
     /// Lighting's debug view, then the screenshot run or the round the command line asks for,
     /// once the client has applied the player's settings.
     fn start(&mut self, client: &mut Client) -> Result<(), String> {

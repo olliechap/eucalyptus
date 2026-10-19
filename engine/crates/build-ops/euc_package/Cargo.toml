@@ -1,0 +1,62 @@
+[package]
+name = "euc_package"
+description = "Packaging and deployment: signed manifests, desktop archives, notices, store depots and PSO warm-up."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "euc-package"
+path = "src/bin/euc-package.rs"
+required-features = ["tools"]
+
+[[test]]
+name = "end_to_end"
+required-features = ["tools"]
+
+# Packs a stand-in install and warms its payload on a real device.
+[[test]]
+name = "prewarm"
+required-features = ["prewarm", "tools"]
+
+[features]
+default = ["tools"]
+# The packer: archives, chunking, notices, signing keys, store layouts and the CLI. Games that
+# only verify an install and run the PSO warm-up build without it.
+tools = [
+    "dep:fastcdc",
+    "dep:getrandom",
+    "dep:euc_kernel",
+    "dep:euc_reflect",
+    "dep:serde_json",
+    "dep:zip",
+]
+# The first-launch PSO warm-up on the game's device (`prewarm`): finds the package from the
+# executable, checks its payload and compiles it through the materials' prewarmer. Games link
+# it; the packer does not.
+prewarm = ["dep:euc_materials", "dep:euc_platform", "dep:euc_rhi"]
+
+[dependencies]
+blake3 = { workspace = true }
+ed25519-dalek = { workspace = true }
+fastcdc = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+euc_kernel = { workspace = true, optional = true }
+euc_materials = { workspace = true, optional = true }
+euc_platform = { workspace = true, optional = true }
+euc_reflect = { workspace = true, optional = true }
+euc_rhi = { workspace = true, optional = true }
+ron = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true, optional = true }
+thiserror = { workspace = true }
+zip = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The PSO warm-up tests run the materials cook's payload through `PsoWarmup` on a real device.
+euc_materials = { workspace = true }
+euc_rhi = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"

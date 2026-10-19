@@ -4,11 +4,11 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use mer_gameplay::grid::{Cell, Dir4};
-use mer_math::{Rng, StreamId};
-use mer_narrative::dialogue::{Break, Dialogue, End, TextBox};
-use mer_renderer::CanvasFrame;
-use mer_ui::MenuCursor;
+use euc_gameplay::grid::{Cell, Dir4};
+use euc_math::{Rng, StreamId};
+use euc_narrative::dialogue::{Break, Dialogue, End, TextBox};
+use euc_renderer::CanvasFrame;
+use euc_ui::MenuCursor;
 use serde::{Deserialize, Serialize};
 
 use crate::battle::{heals, take_item, Battle, Outcome, PlayerSide};

@@ -1,4 +1,4 @@
-# Audio engine (`mer_audio`)
+# Audio engine (`euc_audio`)
 
 | | |
 |---|---|
@@ -14,10 +14,10 @@
 | Field | Value |
 |---|---|
 | Group | audio |
-| Layer | L2 Engine services (`mer_audio`); `mer_audio_world` adapter sub-crate at L3 |
-| Crate(s) | `mer_audio` (mixer, voices, DSP, spatialisation, events, music; `cook` module behind `tools` for encoders, bank builder, acoustic bake), `mer_audio_types` (server-safe: `SoundEventId`, `GameplayLoudness` event, parameter ids; no mixer), `mer_audio_world` (L3 adapter: ECS sync, `AcousticQuery` over physics and world-partition) |
-| Depends on | core/* (kernel, memory, math, ecs, platform, reflection, diagnostics), assets/* (asset-pipeline processors, io-streaming, asset-database); `mer_audio_world` additionally on [physics](../simulation/physics.md), [world-partition](../world/world-partition.md) and [environment](../rendering/environment.md) (`mer_env_water`, for `Underwater`) |
-| Used by | [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [online-services](../networking/online-services.md) (voice playback, microphone PCM), [vfx](../rendering/vfx.md) (sound cue ids), [behavior](../game-ai/behavior.md) (`mer_audio_types` only: `GameplayLoudness`), [editor-shell](../editor/editor-shell.md). Via data through gameplay, no crate edge: [vehicles](../simulation/vehicles.md), [ui-runtime](../gameplay/ui-runtime.md), [player-settings](../gameplay/player-settings.md) |
+| Layer | L2 Engine services (`euc_audio`); `euc_audio_world` adapter sub-crate at L3 |
+| Crate(s) | `euc_audio` (mixer, voices, DSP, spatialisation, events, music; `cook` module behind `tools` for encoders, bank builder, acoustic bake), `euc_audio_types` (server-safe: `SoundEventId`, `GameplayLoudness` event, parameter ids; no mixer), `euc_audio_world` (L3 adapter: ECS sync, `AcousticQuery` over physics and world-partition) |
+| Depends on | core/* (kernel, memory, math, ecs, platform, reflection, diagnostics), assets/* (asset-pipeline processors, io-streaming, asset-database); `euc_audio_world` additionally on [physics](../simulation/physics.md), [world-partition](../world/world-partition.md) and [environment](../rendering/environment.md) (`euc_env_water`, for `Underwater`) |
+| Used by | [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [online-services](../networking/online-services.md) (voice playback, microphone PCM), [vfx](../rendering/vfx.md) (sound cue ids), [behavior](../game-ai/behavior.md) (`euc_audio_types` only: `GameplayLoudness`), [editor-shell](../editor/editor-shell.md). Via data through gameplay, no crate edge: [vehicles](../simulation/vehicles.md), [ui-runtime](../gameplay/ui-runtime.md), [player-settings](../gameplay/player-settings.md) |
 | Phase first needed | P1 (v1 mixer, events, 2D), competitive-cue bar by P3, v2 acoustics and adaptive music by P5, v3 by P7 |
 | Status | Design |
 
@@ -25,11 +25,11 @@
 
 **Done.** `AudioEngine` posts `SoundEvent`s from RON `SoundBank`s with random, sequence, layer and switch containers, variations that avoid repeats, instance limits, cooldowns and caption cues. Voices are spatialised from a listener and emitters: distance attenuation curves, air absorption as a low-pass, cones, Doppler, and panning for stereo, 5.1, 7.1.4 and headphones. Voice management keeps the most audible voices real up to `snd.max_voices`, steals with a 10 ms fade, and resumes virtual voices where they would be. Parameters drive event volume, pitch and low-pass, and global parameters drive bus volume and low-pass, for example by height. `post_at_tick` starts on the tick's sample. The `AudioRenderer` mixes on the device thread through cpal (feature `device`), or headless through `mix`. It takes commands through a lock-free queue and does not allocate or free; a test checks this with a counting allocator. Mono, night mode, mute when unfocused and the bus volume settings are applied.
 
-**Still to do.** HRTF, occlusion and propagation, the music system, media decoding and streaming (media are PCM handed in by the caller), Ambisonic beds, `mer_audio_types`, per-locale dialogue banks, microphone capture, `snd.debug_view`, and asset-pipeline import of banks. The device thread runs without raised priority. The lock-free queue has unit tests but no Miri or loom run. cpal is 0.18, not the 0.15 the spec names.
+**Still to do.** HRTF, occlusion and propagation, the music system, media decoding and streaming (media are PCM handed in by the caller), Ambisonic beds, `euc_audio_types`, per-locale dialogue banks, microphone capture, `snd.debug_view`, and asset-pipeline import of banks. The device thread runs without raised priority. The lock-free queue has unit tests but no Miri or loom run. cpal is 0.18, not the 0.15 the spec names.
 
 ## Purpose and scope
 
-`mer_audio` is the complete runtime audio system: a real-time mixer on its own thread, an
+`euc_audio` is the complete runtime audio system: a real-time mixer on its own thread, an
 event/parameter authoring model (Wwise/FMOD-like) so designers and agents describe *what* should be
 heard rather than which file to play, voice management for thousands of emitters, 3D
 spatialisation, acoustics, streaming music and dialogue, adaptive music, and the special rules
@@ -56,7 +56,7 @@ audible), and gameplay sounds (shots, footsteps, hit markers) must reach the spe
 - Competitive readability: gunshot propagation model emphasising distance/direction, footstep priority, guaranteed voice slots for threats near the local player.
 - Voice chat playback: decoded VOIP streams as spatialised or radio emitters (transport/decoding by online-services).
 - Microphone capture through platform `AudioDevice` input. The PCM goes to online-services, which encodes it as Opus.
-- Platform output and input via `mer_platform` `AudioDevice` (WASAPI, CoreAudio, PipeWire/ALSA, consoles), device hot-swap, headphone vs speaker profiles.
+- Platform output and input via `euc_platform` `AudioDevice` (WASAPI, CoreAudio, PipeWire/ALSA, consoles), device hot-swap, headphone vs speaker profiles.
 
 **Out of scope (owned elsewhere)**
 
@@ -79,7 +79,7 @@ audible), and gameplay sounds (shots, footsteps, hit markers) must reach the spe
 8. **Bus hierarchy and mixing**: master → (music, sfx, dialogue, ui, voice chat, ambience) → sub-buses; snapshots (e.g. "underwater", "pause", "low health") with blend times; sidechain ducking (dialogue ducks music); HDR loudness window.
 9. **Spatialiser**: VBAP for speakers (stereo to 7.1.4), HRTF convolution (partitioned FFT, 128-tap min-phase) for headphones with SOFA-loaded datasets and user selection, 3rd-order Ambisonics bus for ambience/reverb decoded per output.
 10. **Attenuation and Doppler**: authored curves per event, air absorption by distance (high-shelf), speed-of-sound delay for distant gunshots/explosions (competitive-tunable), Doppler with smoothing.
-11. **Acoustics** (`mer_audio_world`): occlusion/obstruction via batched rays (`AcousticQuery`), interior portals graph from world-partition interiors, reverb zones with priority blending, early reflections (image-source, ≤ 6 taps) on High tier.
+11. **Acoustics** (`euc_audio_world`): occlusion/obstruction via batched rays (`AcousticQuery`), interior portals graph from world-partition interiors, reverb zones with priority blending, early reflections (image-source, ≤ 6 taps) on High tier.
 12. **Propagation tiers**: Low: reverb zones + direct-path occlusion; Medium: portal propagation (path around corners through doors/windows); High: baked probe-based propagation (per-cell impulse descriptors) or GPU ray-traced acoustics (v3).
 13. **Music system**: `MusicState` machine with segments, layers, transitions on bar/beat with tempo maps, stingers, intensity parameter fed by gameplay (combat, wanted level, mission).
 14. **Dialogue playback**: dialogue banks per locale, picked from the speech-language setting the game passes in; streamed voice lines with lipsync timing export (visemes/phoneme timings as asset data for animation), radio/phone filters, priority ducking.
@@ -87,7 +87,7 @@ audible), and gameplay sounds (shots, footsteps, hit markers) must reach the spe
 16. **Competitive cue system**: threat-priority voices reserved for enemy gunfire within 50 m and footsteps within 30 m, direction-preserving spatialisation even when HDR mixing ducks loud events, distance bands for gunshots (near/mid/far/very far samples), anti-masking rule (own gunfire ducks enemy cues by at most 3 dB).
 17. **Voice chat playback and microphone**: `Emitter`s fed by decoded VOIP PCM from online-services, proximity (spatialised) or team radio (2D with filter), per-player volume and mute. Microphone PCM from platform `open_audio_input` goes to online-services for Opus encoding.
 18. **Gameplay loudness events**: emitted on the simulation side (not from mixed audio) so NPC hearing and server-side information rules are deterministic and server-safe. `GameplayLoudness` is the one NPC-hearing output; behavior builds its `Stimulus` from it.
-19. **Server-safe types crate** (`mer_audio_types`): `mer_audio` is excluded from servers (README §7.1 rule 5), so `SoundEventId`, `ParamId`, `GameplayLoudness` and switch ids live in a crate that depends only on core/*, which gameplay, VFX and servers can use without linking the mixer.
+19. **Server-safe types crate** (`euc_audio_types`): `euc_audio` is excluded from servers (README §7.1 rule 5), so `SoundEventId`, `ParamId`, `GameplayLoudness` and switch ids live in a crate that depends only on core/*, which gameplay, VFX and servers can use without linking the mixer.
 20. **Debug and profiling**: voice list overlay, 3D emitter gizmos with attenuation radii, bus meters, RT thread load graph, underrun counter, occlusion ray visualisation.
 21. **Agent surface**: post events, set parameters, capture output to WAV, golden audio compare, voice stats, mix snapshots.
 
@@ -100,7 +100,7 @@ flowchart LR
     subgraph Game["Game/main + kernel jobs (Frame schedule)"]
         GP[Gameplay, vehicles, narrative, UI] -->|post SoundEvent, set params| EVT[Event system]
         ECS[Extract: Emitter, Listener transforms] --> SPAT[Spatial update<br/>attenuation, Doppler]
-        AW[mer_audio_world:<br/>AcousticQuery batches] --> OCC[Occlusion / propagation]
+        AW[euc_audio_world:<br/>AcousticQuery batches] --> OCC[Occlusion / propagation]
         EVT --> VS[Voice selection<br/>audibility top-N]
         SPAT --> VS
         OCC --> VS
@@ -141,7 +141,7 @@ SoundEvent "weapon.ar.fire"
 
 Gameplay posts `"weapon.ar.fire"` on an `Emitter` with parameters; it never chooses files. This
 is what makes agent-authored gameplay sound correct by construction: agents call events by name,
-and the event schema (from `mer_reflect`) lists valid parameters and switch values.
+and the event schema (from `euc_reflect`) lists valid parameters and switch values.
 
 ### Voice management
 
@@ -160,7 +160,7 @@ and the event schema (from `mer_reflect`) lists valid parameters and switch valu
 - **HRTF**: per-voice partitioned convolution (uniform partitions of 64 samples) for the ≤ 64
   nearest/most important voices; others go through an Ambisonics bus and a single binaural decode
   (cheap, slightly less precise). Competitive cues always get the per-voice HRTF path.
-- **Occlusion**: `mer_audio_world` casts 1 direct + 4 jittered rays per important emitter at 30 Hz
+- **Occlusion**: `euc_audio_world` casts 1 direct + 4 jittered rays per important emitter at 30 Hz
   (amortised round-robin) through `AcousticQuery`, mapping each hit's `SurfaceType` through an
   audio-owned transmission table to low-pass and gain. Results are smoothed (≥ 50 ms) to avoid zipper noise.
 - **Portal propagation**: interior cells from [world-partition](../world/world-partition.md) carry
@@ -194,13 +194,13 @@ drives vertical layering. Music streams from disk with 2 s look-ahead.
 ### Memory
 
 Resident SFX banks budget 256 MB on console (ADPCM/Opus mix), streaming buffers 32 MB, HRTF and IR
-data 16 MB, DSP state 8 MB. Allocated through `mer_memory` with `MemTag::Audio`; the RT thread
+data 16 MB, DSP state 8 MB. Allocated through `euc_memory` with `MemTag::Audio`; the RT thread
 uses only pre-allocated pools.
 
 ## Public API sketch
 
 ```rust
-// ================= mer_audio_types (server-safe) =================
+// ================= euc_audio_types (server-safe) =================
 /// Stable id of a `SoundEvent` asset (hash of its path-independent GUID). Plain data.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
 pub struct SoundEventId(pub u64);
@@ -215,7 +215,7 @@ pub struct GameplayLoudness { pub pos: WorldPos, pub radius_m: f32, pub kind: Lo
 
 pub enum LoudnessKind { Footstep, Gunshot, SuppressedShot, Explosion, Vehicle, Voice, Impact }
 
-// ================= mer_audio =================
+// ================= euc_audio =================
 /// Engine handle; owns the RT thread and device. One per process (client builds only).
 pub struct AudioEngine { /* command queues, voice tables, banks */ }
 
@@ -268,10 +268,10 @@ pub struct SoundEvent {
     pub attenuation: AttenuationCurve,
     pub priority: VoicePriority,         // Low, Normal, High, Threat, Critical
     pub spatial: SpatialMode,            // TwoD, ThreeD { spread_deg }, Ambisonic
-    pub caption: Option<(LocKey, u8)>,   // caption key and importance; `LocKey` from mer_reflect
+    pub caption: Option<(LocKey, u8)>,   // caption key and importance; `LocKey` from euc_reflect
 }
 
-// ---------- ECS components (synced by mer_audio_world) ----------
+// ---------- ECS components (synced by euc_audio_world) ----------
 /// Anything that emits sound. Position comes from the entity's Transform at Extract.
 #[derive(Component, Reflect, Clone, Default)]
 pub struct Emitter {
@@ -298,7 +298,7 @@ pub trait DspNode: Send + 'static {
 }
 
 // ---------- Acoustics ----------
-/// Geometry queries for acoustics. Implemented in `mer_audio_world` over physics `SceneQuery`
+/// Geometry queries for acoustics. Implemented in `euc_audio_world` over physics `SceneQuery`
 /// and world-partition interiors. Called from kernel jobs, never from the RT thread.
 pub trait AcousticQuery: Send + Sync {
     fn occlusion_batch(&self, rays: &[AcousticRay], out: &mut [OcclusionResult]);
@@ -360,14 +360,14 @@ pub enum AudioError {
 | [memory](../core/memory.md) | `Pool<T>`, `MemTag::Audio`, `MemoryBudget` | Budget reports |
 | [io-streaming](../assets/io-streaming.md) | `IoRequest` with `Deadline` for streamed media and banks | Prefetch hints for upcoming music/dialogue |
 | [asset-pipeline](../assets/asset-pipeline.md) | `Importer`, `Processor` registration | WAV/FLAC/Ogg importers, Opus/ADPCM encoders, bank builder, loudness normaliser |
-| [physics](../simulation/physics.md) (via `mer_audio_world`) | `SceneQuery::batch_raycast`, the hit material's `SurfaceType` | — |
-| [world-partition](../world/world-partition.md) (via `mer_audio_world`) | Interior cells and portal graphs, `CellState` (bank load/unload) | — |
-| [environment](../rendering/environment.md) (via `mer_audio_world`) | `Underwater` component on listener | — |
+| [physics](../simulation/physics.md) (via `euc_audio_world`) | `SceneQuery::batch_raycast`, the hit material's `SurfaceType` | — |
+| [world-partition](../world/world-partition.md) (via `euc_audio_world`) | Interior cells and portal graphs, `CellState` (bank load/unload) | — |
+| [environment](../rendering/environment.md) (via `euc_audio_world`) | `Underwater` component on listener | — |
 | [time-weather](../world/time-weather.md) | — (via data: gameplay sets rain and wind from `WeatherState` and `WindField` as global parameters) | — |
 | [gameplay-framework](../gameplay/gameplay-framework.md) | Weapon/ability/footstep events, competitive mode flag | `AudioEngine::post`, `post_at_tick`, `GameplayLoudness` type |
 | [vehicles](../simulation/vehicles.md) | — (via data: a gameplay bridge sets RPM, load, skid and gear from `VehicleTelemetry` as parameters) | Engine model events |
 | [narrative-cinematics](../gameplay/narrative-cinematics.md) | Dialogue line ids, sequencer audio tracks | Lipsync timing data, line-finished callbacks. Subtitles are narrative's `SubtitleLine`, not ours |
-| [behavior](../game-ai/behavior.md) | — | `GameplayLoudness`, the one NPC-hearing output; behavior builds `Stimulus` from it. Behavior reads it through `mer_audio_types` (a downward edge; it never links the mixer) |
+| [behavior](../game-ai/behavior.md) | — | `GameplayLoudness`, the one NPC-hearing output; behavior builds `Stimulus` from it. Behavior reads it through `euc_audio_types` (a downward edge; it never links the mixer) |
 | [vfx](../rendering/vfx.md) | — | `SoundEventId` type for `ImpactTable` cues |
 | [online-services](../networking/online-services.md) | — (it pushes decoded voice PCM through `push_voice`) | `push_voice`, voice emitters with proximity/radio modes, microphone PCM captured through platform `AudioDevice` |
 | [ui-runtime](../gameplay/ui-runtime.md) | — (games post UI sound events and forward caption keys) | `CaptionCue` (caption key and direction), which games forward as `CaptionEvent` |
@@ -382,7 +382,7 @@ pub enum AudioError {
 - To [reflection](../core/reflection.md): `LocKey` for caption keys. Accepted there.
 - To [physics](../simulation/physics.md): none. `PhysicsMaterial` carries a stable `SurfaceType`; transmission lives in an audio table keyed by it, as VFX's `ImpactTable` does.
 - To [world-partition](../world/world-partition.md): interiors expose a portal graph with open/closed state queries. Answered there: `SpatialQuery::portals` and `portal_openness`.
-- README §6 lists `mer_audio_types` as the server-safe sub-crate owning `SoundEventId`, `ParamId`, `GameplayLoudness`. Done.
+- README §6 lists `euc_audio_types` as the server-safe sub-crate owning `SoundEventId`, `ParamId`, `GameplayLoudness`. Done.
 
 ## Performance budgets
 
@@ -392,11 +392,11 @@ Console-baseline reference (README §2.1). The audio thread is not on the simula
 |---|---|---|---|
 | RT callback, 256 frames, 128 real voices, HRTF on 64 | ≤ 3.0 ms | 4.5 ms | `bench_rt_callback` on the audio thread |
 | RT callback, 128 frames, competitive mix | ≤ 1.5 ms | 2.2 ms | `bench_rt_callback_ll` |
-| Game-side work per frame (events, spatial, selection, acoustics submit) | ≤ 0.6 ms | 1.0 ms | Tracy `mer.audio.game` |
+| Game-side work per frame (events, spatial, selection, acoustics submit) | ≤ 0.6 ms | 1.0 ms | Tracy `euc.audio.game` |
 | Voice selection, 2,048 virtual, pick 256 | ≤ 0.20 ms | 0.40 ms | `bench_select` (inside the 0.6 ms) |
 | Acoustics job, ≤ 64 rays, including the physics query | ≤ 0.20 ms | 0.40 ms | `bench_occlusion`. Over hard limit, next frame halves the ray count |
 | One Opus stream, 20 ms of audio, decode on a worker | ≤ 0.15 ms | 0.40 ms | `bench_opus` |
-| `post` to samples at the device, 256-frame buffer, local event | ≤ 30 ms | 40 ms | latency marker `mer.audio.event_to_device` |
+| `post` to samples at the device, 256-frame buffer, local event | ≤ 30 ms | 40 ms | latency marker `euc.audio.event_to_device` |
 | Underruns | 0 in a 10-minute PR soak | 0 in a 1-hour soak | `snd.underruns` counter |
 | Resident banks + streams + HRTF/IR + DSP state | ≤ 312 MB (256+32+16+8) | 384 MB | `MemTag::Audio` |
 | Music start after a prefetch hint | ≤ 100 ms | 250 ms | `bench_music_start` |
@@ -428,7 +428,7 @@ A regression that pushes the 256-frame callback over 4.5 ms, or the game side ov
 - **`VoicePcm` push**, the shape [online-services](../networking/online-services.md) asked for: samples, speaker entity, `WorldPos`, 48 kHz. `AudioEngine::push_voice` copies into a preallocated ring. P6.
 - **Graph editor** for `.msnd` and DSP: [graph-tools](../editor/graph-tools.md), not this crate. Its L6 adapters map our graph assets to `GraphModel`.
 - **Acoustic bake** (P5 High tier): a cook processor writing the per-cell probe blob named in Data formats. GPU acoustics are v3.
-- **Server CI check**: `cargo build -p mer_dedicated --no-default-features` links `mer_audio_types` and does not link `mer_audio`.
+- **Server CI check**: `cargo build -p euc_dedicated --no-default-features` links `euc_audio_types` and does not link `euc_audio`.
 - **Docs**: rustdoc on `DspNode` stating the RT rules; `AGENT.md` with the invariants below.
 
 ### Definition of done (v1, P1)
@@ -437,7 +437,7 @@ A regression that pushes the 256-frame callback over 4.5 ms, or the game side ov
 - [ ] Device callback runs 10 minutes at 256 frames with zero underruns on the CI machine's default output (or the offline path if the runner has no device, recorded as such).
 - [ ] Virtual voice count never exceeds 8,192 and real voices never exceed the cvar.
 - [ ] RT callback does not allocate: a test allocator aborts the process on `alloc` during `process`.
-- [ ] `mer_audio_types` builds with no dependency on the mixer, math SIMD, or `cpal`.
+- [ ] `euc_audio_types` builds with no dependency on the mixer, math SIMD, or `cpal`.
 - [ ] P1 plays the toss, the call and the crowd through `post` only. No file paths in gameplay code.
 
 P3 stays the competitive-cue bar: distance bands, the 3 dB duck cap, occlusion, and the 30 ms marker. Roadmap v2 is P5 (portal propagation, baked probes, and `MusicState`). P6 adds `push_voice`. v3 (P7) adds GPU or baked propagation on the High tier inside the same RT cap.
@@ -453,7 +453,7 @@ P3 stays the competitive-cue bar: distance bands, the 3 dB duck cap, occlusion, 
 | RT safety | Callback under a test allocator | Zero allocs, zero locks taken (lock count instrumented in debug) |
 | Occlusion | Fixture world, one wall, one door | Closed door: low-pass and gain drop; open door: portal path length within 1 m of the nav distance |
 | Music | Tempo map at 120 BPM, transition requested mid-bar | Transition starts on the next bar, sample-accurate within one block (64 frames) |
-| Server | Dedicated-server build | Links `mer_audio_types` only |
+| Server | Dedicated-server build | Links `euc_audio_types` only |
 | Perf | Budget table | Hard limits block merge; > 5% callback regression blocks merge |
 | Soak | 1 hour, 200 emitters, music streaming, device idle | 0 underruns; `MemTag::Audio` flat after warm-up (±4 MB) |
 | Fuzz | `.msnd` loader and the cooked bank header | 1 CPU-hour per night, zero crashes |
@@ -464,7 +464,7 @@ Golden files are regenerated only with a human approval. An agent that "updates 
 
 ### Task slicing (in order)
 
-1. **`mer_audio_types`**: `SoundEventId`, `ParamId`, `GameplayLoudness`. Gate: the server build check.
+1. **`euc_audio_types`**: `SoundEventId`, `ParamId`, `GameplayLoudness`. Gate: the server build check.
 2. **Offline mixer**: fixed clock, silence, one bus, WAV out. Gate: golden of a sine through the limiter.
 3. **SPSC queues and the device callback** (`cpal` allowed). Gate: 10-minute underrun test; alloc abort test.
 4. **Voices**: virtual table, selection, 10 ms fades. Gate: `bench_select` and the property test.
@@ -472,7 +472,7 @@ Golden files are regenerated only with a human approval. An agent that "updates 
 6. **Decoders** (ADPCM, Opus) on kernel jobs. Gate: `bench_opus`, ring stays ≥ 200 ms ahead in the soak.
 7. **Spatial**: attenuation, VBAP, Doppler. Gate: golden stereo of a circling emitter.
 8. **HRTF** for the nearest 64. Gate: cue-sector test.
-9. **`mer_audio_world`**: `AcousticQuery` over a fake physics world first, real `SceneQuery` second. Gate: door fixture.
+9. **`euc_audio_world`**: `AcousticQuery` over a fake physics world first, real `SceneQuery` second. Gate: door fixture.
 10. **Competitive mix rules**. Gate: duck measurement.
 11. **`MusicState`** (P5). Gate: bar-quantised transition.
 12. **`push_voice` and microphone** (P6). Gate: a tone plays at the speaker's position; captured mic PCM reaches a test sink at 48 kHz.
@@ -488,7 +488,7 @@ This doc's How it works, API sketch, and the budget table. For task 9, the physi
 2. Decoding and acoustics run on kernel jobs, never inside the device callback.
 3. Gameplay posts `SoundEventId`. It does not pass file paths.
 4. NPC hearing reads `GameplayLoudness`, never a tap of the mixed bus.
-5. Servers link `mer_audio_types` only.
+5. Servers link `euc_audio_types` only.
 6. Own-weapon ducking of an enemy cue stays ≤ 3 dB in the competitive snapshot.
 7. Voice counts stay inside `snd.max_voices` and the 8,192 virtual cap.
 8. `unsafe` only in the decoder and the device backend, each with `// SAFETY:`.
@@ -498,7 +498,7 @@ This doc's How it works, API sketch, and the budget table. For task 9, the physi
 - Decoding Opus inside the callback because the ring was empty. That is an underrun to report, not a place to decode.
 - Using `Mutex` around voice state shared with the RT thread.
 - Randomising pan on footsteps or gunshots. Competitive cues are deterministic in direction.
-- Importing `mer_audio` from a server crate. The types crate exists so this fails CI.
+- Importing `euc_audio` from a server crate. The types crate exists so this fails CI.
 - Updating a golden WAV to silence a real mix change.
 - Running physics queries from the audio thread.
 
@@ -508,7 +508,7 @@ The RT callback, any new `unsafe`, the competitive duck and distance-band rules,
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `audio.`. Reads need `world.read`. `post`, `stop`, parameters, snapshots, banks and `push_voice` need `world.write` and are audited. `audio.capture` needs `capture`. Capture writes a WAV under the session temp dir; it does not change the mix.
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under `audio.`. Reads need `world.read`. `post`, `stop`, parameters, snapshots, banks and `push_voice` need `world.write` and are audited. `audio.capture` needs `capture`. Capture writes a WAV under the session temp dir; it does not change the mix.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -547,11 +547,11 @@ Leaving `cpal` in past P3 is a trigger of its own: any underrun attributed to de
 - **Linux real-time priority** denied in CI containers. Mitigation: same rule as platform. The bare-metal runner fails closed. Other runners record the skip.
 - **HRTF data licence.** Mitigation: one MIT set, licence file in-tree, no scraped SOFA files. Personalised HRTF stays an open question for v3.
 - **Physics ray cost.** Mitigation: round-robin, 64 rays per frame, halve the count when the job exceeds 0.40 ms. Never query from the RT thread.
-- **Server link.** Mitigation: `mer_audio_types` and a CI build that fails if the mixer is linked.
+- **Server link.** Mitigation: `euc_audio_types` and a CI build that fails if the mixer is linked.
 - **MPL cook crates.** Mitigation: `symphonia` is banned in Open-source starting points. Review rejects it if an agent adds it "to support every format".
 - **Loudness wars versus cues.** Mitigation: the competitive snapshot and `test_cue_sectors`. A mix change that fails that test does not land, golden or not.
 - **Open question**: GPU acoustics (v3) need an rhi feature. This crate should consume a baked blob first. A GPU path is a render feature that writes the same probe struct, not a second propagation model.
-- **Proposed**: no new module. `mer_audio_types` and `mer_audio_world` are the sub-crates the header and README §6 already name.
+- **Proposed**: no new module. `euc_audio_types` and `euc_audio_world` are the sub-crates the header and README §6 already name.
 
 ## Design decisions
 
@@ -561,7 +561,7 @@ Leaving `cpal` in past P3 is a trigger of its own: any underrun attributed to de
 | AUD-D2 | SPSC queues, no alloc on that thread | Priority inversion and heap locks show up as clicks | `Mutex<Voice>` shared with the callback |
 | AUD-D3 | Gameplay posts events, not files | Agents and designers share one schema | `play("gun.wav")` in gameplay |
 | AUD-D4 | Virtual voices, 256 real | Thousands of emitters, a few hundred decoders | One voice per emitter |
-| AUD-D5 | `mer_audio_types` is what servers link | README §7.1: server builds exclude `mer_audio` | Cfg-stripping the mixer crate |
+| AUD-D5 | `euc_audio_types` is what servers link | README §7.1: server builds exclude `euc_audio` | Cfg-stripping the mixer crate |
 | AUD-D6 | NPC hearing uses `GameplayLoudness` | Hearing must be deterministic and identical on the server | An FFT of the mixed output |
 | AUD-D7 | Competitive cues beat realism; own gun ducks enemy cues by at most 3 dB | Direction under fire is the product | A purely physical mix |
 | AUD-D8 | Acoustics run on kernel jobs | The callback cannot wait on a raycast | Rays inside `DspNode::process` |

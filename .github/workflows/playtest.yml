@@ -3,17 +3,17 @@ name: playtest
 # Downloadable playtest builds of a game for Windows, macOS and Linux. A merge builds Sky Pool
 # Drop; "Run workflow" builds any game in engine/games/ by its folder name, which is also the
 # name of the game's program and its cargo package with underscores. Each is a sideload archive
-# from mer-package, signed with a throwaway development key made on the runner, so it is a
+# from euc-package, signed with a throwaway development key made on the runner, so it is a
 # playtest build and not a release: no store, no platform code signing, no notarisation.
 # Before packing, a playtest cook checks the content against the asset database (provenance,
 # licences and budgets; an error stops the build) and cooks it for the PC client: content.mpak,
 # the licence report the notices list the content from, and the content's notices (licence
 # texts, credits and the source list). The archive's content/ is that content.mpak with the
 # notices beside it, and NOTICES.txt carries the licence texts; a game loads the package
-# through the engine's game client (mer_client's Content), as it loads content/ from cargo.
+# through the engine's game client (euc_client's Content), as it loads content/ from cargo.
 # Every game's package carries the engine's PSO payload beside content/, written with no GPU
-# by mer-materials (with the game's own materials from content/materials/ when it has that
-# folder); a game warms it on first launch with mer_package::prewarm::warm_pipelines.
+# by euc-materials (with the game's own materials from content/materials/ when it has that
+# folder); a game warms it on first launch with euc_package::prewarm::warm_pipelines.
 # A merge to main that changes Sky Pool Drop or this workflow packages Linux, which checks the
 # cook and the packaging and leaves a Linux build. Windows and macOS builds are made on demand
 # from the Actions tab ("Run workflow", then pick a game and a platform), because their runner
@@ -72,10 +72,10 @@ jobs:
           workspaces: engine
           key: playtest
       - name: development key
-        run: cargo run --release -p mer_package --bin mer-package -- keygen --out "$RUNNER_TEMP/dev.key"
+        run: cargo run --release -p euc_package --bin euc-package -- keygen --out "$RUNNER_TEMP/dev.key"
       - name: content cook
         run: >
-          cargo run --release -p mer_asset_pipeline --bin eucalyptus-cook --
+          cargo run --release -p euc_asset_pipeline --bin eucalyptus-cook --
           cook --project "games/$GAME" --target pc-client --playtest
           --out "$RUNNER_TEMP/cooked"
       # The engine's payload writer, for every game: the standard material's pipelines, and
@@ -86,10 +86,10 @@ jobs:
           if [ -d "games/$GAME/content/materials" ]; then
             args+=(--material "games/$GAME/content/materials")
           fi
-          cargo run --release -p mer_materials --bin mer-materials -- "${args[@]}"
+          cargo run --release -p euc_materials --bin euc-materials -- "${args[@]}"
       - name: package
         run: >
-          cargo run --release -p mer_package --bin mer-package --
+          cargo run --release -p euc_package --bin euc-package --
           package --game "$CRATE" --bin "$GAME" --product "$GAME"
           --content "$RUNNER_TEMP/cooked/pc-client"
           --pso "$RUNNER_TEMP/pso"

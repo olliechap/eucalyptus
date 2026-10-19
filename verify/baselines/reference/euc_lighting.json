@@ -1,0 +1,97 @@
+{
+  "crate": "euc_lighting",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_lighting::bench_city_day",
+      "metric": "Total lighting GPU, single-player High, city day",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.005,
+      "hard_limit": 0.006,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/lighting-gi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_lighting::bench_city_night_rain",
+      "metric": "Total lighting GPU, single-player High, city night (rain)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0055,
+      "hard_limit": 0.006500000000000001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/lighting-gi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_lighting::bench_150_pocket",
+      "metric": "Total lighting GPU, competitive tier (Medium GI, 1080p)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.002,
+      "hard_limit": 0.0025,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/lighting-gi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_lighting::bench_froxel_cull",
+      "metric": "Clustered culling, 20k visible lights",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00025,
+      "hard_limit": 0.0004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/lighting-gi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_lighting::bench_vsm_steady",
+      "metric": "VSM page render, steady camera",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0006,
+      "hard_limit": 0.001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/lighting-gi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_lighting::bench_vsm_drive",
+      "metric": "VSM page render, 300 km/h drive",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0012,
+      "hard_limit": 0.002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/lighting-gi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_lighting::bench_city_night_rain#2",
+      "metric": "Reflections (High, wet city)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.001,
+      "hard_limit": 0.0016,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/lighting-gi.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

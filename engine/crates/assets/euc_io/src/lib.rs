@@ -1,0 +1,728 @@
+//! IO and streaming: the mount stack, the IO service, `.mpak` packages and residency.
+//!
+//! - [`Vfs`] resolves paths and asset ids through mounts in priority order ([`priority`]):
+//!   patch and DLC packages over base packages over loose development files.
+//! - [`Io`] serves [`IoRequest`]s on its own IO threads with five priority levels, deadlines,
+//!   promotion and aging, a reserve for `Critical` reads and a cap on unclaimed bytes.
+//! - [`package`] writes and reads `.mpak` v1 packages; [`PackageMount`] mounts one.
+//! - [`ResidencyManager`] keeps each [`StreamCategory`] within its budget and reports use.
+//!
+//! Compression is still to do: zstd and the DirectStorage SDK are not dependencies, and their
+//! licences are not chosen, so packages hold raw blocks.
+
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use euc_asset_db::AssetId;
+use thiserror::Error;
+
+pub mod package;
+mod residency;
+mod sched;
+mod settings;
+
+pub use package::{
+    PackageAsset, PackageCheck, PackageReader, PackageSummary, PackageWriter, VerifyMode,
+};
+pub use residency::{CategoryUsage, Eviction, ResidencyManager, ResidencyReport, StreamCategory};
+pub use sched::{
+    Deadline, Io, IoConfig, IoPriority, IoRequest, IoSource, IoStats, LoadingScope, RequestHandle,
+    RequestStatus,
+};
+pub use settings::{IoSettings, AUTO_QUEUE_DEPTH};
+
+/// Mount priorities from the spec's mount stack. Higher wins.
+pub mod priority {
+    pub const PATCH: i32 = 100;
+    pub const DLC: i32 = 90;
+    pub const MOD: i32 = 70;
+    pub const BASE: i32 = 50;
+    /// Loose cooked files and the derived-data cache, in development.
+    pub const DEV_LOOSE: i32 = 20;
+    pub const COOK_ON_DEMAND: i32 = 10;
+    pub const TEST: i32 = 0;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MountId(u32);
+
+impl MountId {
+    pub fn raw(self) -> u32 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+pub enum IoError {
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error("asset {0} not found in any mount")]
+    AssetNotFound(AssetId),
+    #[error("path escapes its mount: {0}")]
+    EscapesMount(String),
+    #[error("read {path}: {message}")]
+    Read { path: String, message: String },
+    #[error("residency budget exceeded")]
+    OverBudget,
+    #[error("package: {0}")]
+    Package(String),
+    #[error("integrity check failed for block {block} of {package}")]
+    Corrupt { package: String, block: u32 },
+    #[error("unsupported: {0}")]
+    Unsupported(String),
+    #[error("cancelled")]
+    Cancelled,
+    #[error("timed out")]
+    Timeout,
+}
+
+/// What a mount is, for listings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MountKind {
+    Package,
+    Loose,
+    Memory,
+    Mod,
+    Custom,
+}
+
+/// A source of files and assets. The first mount that has a path or an asset wins, highest
+/// priority first.
+pub trait MountSource: Send + Sync {
+    fn name(&self) -> &str;
+    /// The bytes at `path`, `None` when this mount does not have it.
+    fn read(&self, path: &str) -> Option<Result<Vec<u8>, IoError>>;
+    /// True when this mount answers for `id`.
+    fn contains_asset(&self, _id: AssetId) -> bool {
+        false
+    }
+    /// One level of an asset, `None` when this mount does not have it.
+    fn read_asset(&self, _id: AssetId, _level: u8) -> Option<Result<Vec<u8>, IoError>> {
+        None
+    }
+    /// A byte range of level 0. The default reads the level and slices it.
+    fn read_asset_range(
+        &self,
+        id: AssetId,
+        offset: u64,
+        len: u64,
+    ) -> Option<Result<Vec<u8>, IoError>> {
+        Some(self.read_asset(id, 0)?.and_then(|bytes| {
+            let end = offset
+                .checked_add(len)
+                .filter(|end| *end <= bytes.len() as u64)
+                .ok_or_else(|| IoError::Package(format!("range past the end of {id}")))?;
+            Ok(bytes[offset as usize..end as usize].to_vec())
+        }))
+    }
+    fn kind(&self) -> MountKind {
+        MountKind::Custom
+    }
+}
+
+impl<T: MountSource + ?Sized> MountSource for Arc<T> {
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+    fn read(&self, path: &str) -> Option<Result<Vec<u8>, IoError>> {
+        (**self).read(path)
+    }
+    fn contains_asset(&self, id: AssetId) -> bool {
+        (**self).contains_asset(id)
+    }
+    fn read_asset(&self, id: AssetId, level: u8) -> Option<Result<Vec<u8>, IoError>> {
+        (**self).read_asset(id, level)
+    }
+    fn read_asset_range(
+        &self,
+        id: AssetId,
+        offset: u64,
+        len: u64,
+    ) -> Option<Result<Vec<u8>, IoError>> {
+        (**self).read_asset_range(id, offset, len)
+    }
+    fn kind(&self) -> MountKind {
+        (**self).kind()
+    }
+}
+
+/// Loose files under a directory. Paths are relative to that directory.
+pub struct DirMount {
+    name: String,
+    root: PathBuf,
+}
+
+impl DirMount {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
+        Self {
+            name: root.display().to_string(),
+            root,
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+}
+
+impl MountSource for DirMount {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn read(&self, path: &str) -> Option<Result<Vec<u8>, IoError>> {
+        let Some(full) = join_under(&self.root, path) else {
+            return Some(Err(IoError::EscapesMount(path.to_string())));
+        };
+        if !full.is_file() {
+            return None;
+        }
+        Some(std::fs::read(&full).map_err(|err| IoError::Read {
+            path: path.to_string(),
+            message: err.to_string(),
+        }))
+    }
+
+    fn kind(&self) -> MountKind {
+        MountKind::Loose
+    }
+}
+
+/// In-memory files and assets, for tests and boot data that is already bytes.
+#[derive(Default)]
+pub struct MemoryMount {
+    name: String,
+    files: Mutex<BTreeMap<String, Vec<u8>>>,
+    assets: Mutex<BTreeMap<(AssetId, u8), Vec<u8>>>,
+}
+
+impl MemoryMount {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn insert(&self, path: impl Into<String>, bytes: impl Into<Vec<u8>>) {
+        self.files
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(path.into(), bytes.into());
+    }
+
+    pub fn insert_asset(&self, id: AssetId, level: u8, bytes: impl Into<Vec<u8>>) {
+        self.assets
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert((id, level), bytes.into());
+    }
+}
+
+impl MountSource for MemoryMount {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn read(&self, path: &str) -> Option<Result<Vec<u8>, IoError>> {
+        self.files
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(path)
+            .cloned()
+            .map(Ok)
+    }
+
+    fn contains_asset(&self, id: AssetId) -> bool {
+        self.assets
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .range((id, 0)..=(id, u8::MAX))
+            .next()
+            .is_some()
+    }
+
+    fn read_asset(&self, id: AssetId, level: u8) -> Option<Result<Vec<u8>, IoError>> {
+        self.assets
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&(id, level))
+            .cloned()
+            .map(Ok)
+    }
+
+    fn kind(&self) -> MountKind {
+        MountKind::Memory
+    }
+}
+
+/// A mounted `.mpak`. Path reads return level 0 of the asset stored for that path.
+pub struct PackageMount {
+    reader: PackageReader,
+}
+
+impl PackageMount {
+    pub fn new(reader: PackageReader) -> Self {
+        Self { reader }
+    }
+
+    pub fn open(path: &Path, verify: VerifyMode) -> Result<Self, IoError> {
+        PackageReader::open(path, verify).map(Self::new)
+    }
+
+    pub fn reader(&self) -> &PackageReader {
+        &self.reader
+    }
+}
+
+impl MountSource for PackageMount {
+    fn name(&self) -> &str {
+        self.reader.name()
+    }
+
+    fn read(&self, path: &str) -> Option<Result<Vec<u8>, IoError>> {
+        let id = self.reader.lookup_path(path)?;
+        Some(self.reader.read_level(id, 0))
+    }
+
+    fn contains_asset(&self, id: AssetId) -> bool {
+        self.reader.contains(id)
+    }
+
+    fn read_asset(&self, id: AssetId, level: u8) -> Option<Result<Vec<u8>, IoError>> {
+        self.reader
+            .contains(id)
+            .then(|| self.reader.read_level(id, level))
+    }
+
+    fn read_asset_range(
+        &self,
+        id: AssetId,
+        offset: u64,
+        len: u64,
+    ) -> Option<Result<Vec<u8>, IoError>> {
+        self.reader
+            .contains(id)
+            .then(|| self.reader.read_range(id, offset, len))
+    }
+
+    fn kind(&self) -> MountKind {
+        MountKind::Package
+    }
+}
+
+/// A read-only mod mount: answers only for the asset ids its loader allowed.
+struct ModMount {
+    inner: Box<dyn MountSource>,
+    allowed: BTreeSet<AssetId>,
+}
+
+impl MountSource for ModMount {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn read(&self, _path: &str) -> Option<Result<Vec<u8>, IoError>> {
+        None
+    }
+
+    fn contains_asset(&self, id: AssetId) -> bool {
+        self.allowed.contains(&id) && self.inner.contains_asset(id)
+    }
+
+    fn read_asset(&self, id: AssetId, level: u8) -> Option<Result<Vec<u8>, IoError>> {
+        if self.allowed.contains(&id) {
+            self.inner.read_asset(id, level)
+        } else {
+            None
+        }
+    }
+
+    fn kind(&self) -> MountKind {
+        MountKind::Mod
+    }
+}
+
+struct Mount {
+    id: MountId,
+    priority: i32,
+    source: Box<dyn MountSource>,
+}
+
+/// One mount in a listing (`io.mounts`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MountInfo {
+    pub id: MountId,
+    pub name: String,
+    pub priority: i32,
+    pub kind: MountKind,
+}
+
+/// The mount stack. Higher priority wins; at equal priority the newer mount wins. Asset
+/// resolutions are cached per id until a mount changes or [`Vfs::invalidate`] drops them.
+pub struct Vfs {
+    mounts: RwLock<Vec<Mount>>,
+    resolved: RwLock<HashMap<AssetId, MountId>>,
+}
+
+impl Vfs {
+    pub fn new() -> Self {
+        Self {
+            mounts: RwLock::new(Vec::new()),
+            resolved: RwLock::new(HashMap::new()),
+        }
+    }
+
+    fn read_mounts(&self) -> RwLockReadGuard<'_, Vec<Mount>> {
+        self.mounts
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn write_mounts(&self) -> RwLockWriteGuard<'_, Vec<Mount>> {
+        self.mounts
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn clear_cache(&self) {
+        self.resolved
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
+    }
+
+    pub fn mount(&self, source: Box<dyn MountSource>, priority: i32) -> MountId {
+        let mut mounts = self.write_mounts();
+        let id = MountId(mounts.iter().map(|mount| mount.id.0).max().unwrap_or(0) + 1);
+        mounts.push(Mount {
+            id,
+            priority,
+            source,
+        });
+        mounts.sort_by(|a, b| b.priority.cmp(&a.priority).then(b.id.0.cmp(&a.id.0)));
+        drop(mounts);
+        self.clear_cache();
+        id
+    }
+
+    /// Mounts a mod at [`priority::MOD`]. It answers only for `allowed`; every other lookup
+    /// falls through to the mounts below.
+    pub fn mount_mod(&self, source: Box<dyn MountSource>, allowed: &[AssetId]) -> MountId {
+        self.mount(
+            Box::new(ModMount {
+                inner: source,
+                allowed: allowed.iter().copied().collect(),
+            }),
+            priority::MOD,
+        )
+    }
+
+    pub fn unmount(&self, id: MountId) -> bool {
+        let mut mounts = self.write_mounts();
+        let before = mounts.len();
+        mounts.retain(|mount| mount.id != id);
+        let changed = mounts.len() != before;
+        drop(mounts);
+        if changed {
+            self.clear_cache();
+        }
+        changed
+    }
+
+    /// Every mount, highest priority first.
+    pub fn mounts(&self) -> Vec<MountInfo> {
+        self.read_mounts()
+            .iter()
+            .map(|mount| MountInfo {
+                id: mount.id,
+                name: mount.source.name().to_string(),
+                priority: mount.priority,
+                kind: mount.source.kind(),
+            })
+            .collect()
+    }
+
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, IoError> {
+        let mounts = self.read_mounts();
+        for mount in mounts.iter() {
+            if let Some(result) = mount.source.read(path) {
+                return result;
+            }
+        }
+        Err(IoError::NotFound(path.to_string()))
+    }
+
+    /// The mount that answers for `id`.
+    pub fn resolve(&self, id: AssetId) -> Option<MountInfo> {
+        let mounts = self.read_mounts();
+        let index = self.resolve_index(&mounts, id)?;
+        let mount = &mounts[index];
+        Some(MountInfo {
+            id: mount.id,
+            name: mount.source.name().to_string(),
+            priority: mount.priority,
+            kind: mount.source.kind(),
+        })
+    }
+
+    fn resolve_index(&self, mounts: &[Mount], id: AssetId) -> Option<usize> {
+        let cached = self
+            .resolved
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&id)
+            .copied();
+        if let Some(mount_id) = cached {
+            if let Some(index) = mounts.iter().position(|mount| mount.id == mount_id) {
+                return Some(index);
+            }
+        }
+        let index = mounts
+            .iter()
+            .position(|mount| mount.source.contains_asset(id))?;
+        self.resolved
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(id, mounts[index].id);
+        Some(index)
+    }
+
+    /// One level of an asset from the highest mount that has the asset.
+    pub fn read_asset(&self, id: AssetId, level: u8) -> Result<Vec<u8>, IoError> {
+        let mounts = self.read_mounts();
+        let index = self
+            .resolve_index(&mounts, id)
+            .ok_or(IoError::AssetNotFound(id))?;
+        mounts[index]
+            .source
+            .read_asset(id, level)
+            .unwrap_or(Err(IoError::AssetNotFound(id)))
+    }
+
+    /// `len` bytes at `offset` of an asset's level 0.
+    pub fn read_asset_range(&self, id: AssetId, offset: u64, len: u64) -> Result<Vec<u8>, IoError> {
+        let mounts = self.read_mounts();
+        let index = self
+            .resolve_index(&mounts, id)
+            .ok_or(IoError::AssetNotFound(id))?;
+        mounts[index]
+            .source
+            .read_asset_range(id, offset, len)
+            .unwrap_or(Err(IoError::AssetNotFound(id)))
+    }
+
+    /// Drops cached resolutions for these assets (hot reload, a patch applied).
+    pub fn invalidate(&self, ids: &[AssetId]) {
+        let mut cache = self
+            .resolved
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner());
+        for id in ids {
+            cache.remove(id);
+        }
+    }
+}
+
+impl Default for Vfs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Higher priority first. Equal priorities keep their original order.
+pub fn order_reads(requests: &[(i32, &str)]) -> Vec<String> {
+    let mut indexed: Vec<(usize, i32, &str)> = requests
+        .iter()
+        .enumerate()
+        .map(|(index, (priority, path))| (index, *priority, *path))
+        .collect();
+    indexed.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
+    indexed
+        .into_iter()
+        .map(|(_, _, path)| path.to_string())
+        .collect()
+}
+
+/// A single byte budget. [`ResidencyManager`] keeps one per category.
+#[derive(Clone, Debug)]
+pub struct Residency {
+    budget: u64,
+    used: u64,
+}
+
+impl Residency {
+    pub fn new(budget: u64) -> Self {
+        Self { budget, used: 0 }
+    }
+
+    pub fn try_charge(&mut self, bytes: u64) -> Result<(), IoError> {
+        if self.used.saturating_add(bytes) > self.budget {
+            return Err(IoError::OverBudget);
+        }
+        self.used += bytes;
+        Ok(())
+    }
+
+    pub fn release(&mut self, bytes: u64) {
+        self.used = self.used.saturating_sub(bytes);
+    }
+
+    pub fn used(&self) -> u64 {
+        self.used
+    }
+}
+
+fn join_under(root: &Path, path: &str) -> Option<PathBuf> {
+    if path.is_empty() || path.starts_with('/') || path.starts_with('\\') {
+        return None;
+    }
+    let relative = Path::new(path);
+    if relative
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(root.join(relative))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn higher_priority_mount_wins_and_read_is_synchronous() {
+        let vfs = Vfs::new();
+        let low = MemoryMount::new("low");
+        low.insert("boot.ron", b"low");
+        let high = MemoryMount::new("high");
+        high.insert("boot.ron", b"high");
+        vfs.mount(Box::new(low), 0);
+        vfs.mount(Box::new(high), 10);
+        assert_eq!(vfs.read("boot.ron").unwrap(), b"high");
+        assert_eq!(
+            vfs.read("missing.ron"),
+            Err(IoError::NotFound("missing.ron".into()))
+        );
+    }
+
+    #[test]
+    fn dir_mount_reads_a_file_and_rejects_parent_segments() {
+        let dir = std::env::temp_dir().join(format!("euc-io-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("note.txt"), b"hello").unwrap();
+        let vfs = Vfs::new();
+        let id = vfs.mount(Box::new(DirMount::new(&dir)), 1);
+        assert_eq!(vfs.read("note.txt").unwrap(), b"hello");
+        assert_eq!(
+            vfs.read("../note.txt"),
+            Err(IoError::EscapesMount("../note.txt".into()))
+        );
+        assert!(vfs.unmount(id));
+        assert!(vfs.read("note.txt").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn packages_mount_over_loose_files_and_patches_over_packages() {
+        let dir = std::env::temp_dir().join(format!("euc-io-stack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("loose")).unwrap();
+        std::fs::write(dir.join("loose/a.txt"), b"loose a").unwrap();
+        std::fs::write(dir.join("loose/only_loose.txt"), b"dev").unwrap();
+        let pack = |name: &str, assets: Vec<(u128, &str, &[u8])>| {
+            let mut writer = PackageWriter::new(1, 0);
+            for (id, path, bytes) in assets {
+                writer
+                    .add(PackageAsset {
+                        id: AssetId(id),
+                        type_name: "euc.data".into(),
+                        path: Some(path.into()),
+                        locality: 0,
+                        levels: vec![bytes.to_vec()],
+                    })
+                    .unwrap();
+            }
+            let path = dir.join(name);
+            writer.write_to(&path).unwrap();
+            PackageMount::open(&path, VerifyMode::FirstRead).unwrap()
+        };
+        let base = pack(
+            "base.mpak",
+            vec![(1, "a.txt", b"base a"), (2, "b.txt", b"base b")],
+        );
+        let patch = pack("patch.mpak", vec![(2, "b.txt", b"patched b")]);
+        let vfs = Vfs::new();
+        vfs.mount(
+            Box::new(DirMount::new(dir.join("loose"))),
+            priority::DEV_LOOSE,
+        );
+        vfs.mount(Box::new(base), priority::BASE);
+        assert_eq!(vfs.read("a.txt").unwrap(), b"base a", "packages over loose");
+        assert_eq!(
+            vfs.read("only_loose.txt").unwrap(),
+            b"dev",
+            "loose fills gaps"
+        );
+        assert_eq!(vfs.read_asset(AssetId(2), 0).unwrap(), b"base b");
+        assert_eq!(vfs.resolve(AssetId(2)).unwrap().kind, MountKind::Package);
+        let patch_id = vfs.mount(Box::new(patch), priority::PATCH);
+        assert_eq!(vfs.read_asset(AssetId(2), 0).unwrap(), b"patched b");
+        assert_eq!(vfs.read("b.txt").unwrap(), b"patched b");
+        assert_eq!(vfs.read_asset(AssetId(1), 0).unwrap(), b"base a");
+        assert_eq!(vfs.resolve(AssetId(2)).unwrap().id, patch_id);
+        assert_eq!(vfs.read_asset_range(AssetId(2), 0, 7).unwrap(), b"patched");
+        assert!(vfs.unmount(patch_id));
+        assert_eq!(vfs.read_asset(AssetId(2), 0).unwrap(), b"base b");
+        assert!(matches!(
+            vfs.read_asset(AssetId(3), 0),
+            Err(IoError::AssetNotFound(_))
+        ));
+        let priorities: Vec<i32> = vfs.mounts().iter().map(|m| m.priority).collect();
+        assert_eq!(priorities, [priority::BASE, priority::DEV_LOOSE]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mods_override_only_allowed_assets() {
+        let vfs = Vfs::new();
+        let base = MemoryMount::new("base");
+        base.insert_asset(AssetId(1), 0, b"base 1".to_vec());
+        base.insert_asset(AssetId(2), 0, b"base 2".to_vec());
+        vfs.mount(Box::new(base), priority::BASE);
+        let modded = MemoryMount::new("mod");
+        modded.insert_asset(AssetId(1), 0, b"mod 1".to_vec());
+        modded.insert_asset(AssetId(2), 0, b"mod 2".to_vec());
+        modded.insert("x.txt", b"mod file");
+        vfs.mount_mod(Box::new(modded), &[AssetId(1)]);
+        assert_eq!(vfs.read_asset(AssetId(1), 0).unwrap(), b"mod 1");
+        assert_eq!(vfs.read_asset(AssetId(2), 0).unwrap(), b"base 2");
+        assert!(vfs.read("x.txt").is_err());
+        vfs.invalidate(&[AssetId(1)]);
+        assert_eq!(vfs.read_asset(AssetId(1), 0).unwrap(), b"mod 1");
+    }
+
+    #[test]
+    fn residency_budget_and_read_order() {
+        let mut residency = Residency::new(4);
+        residency.try_charge(4).unwrap();
+        assert_eq!(residency.try_charge(1), Err(IoError::OverBudget));
+        residency.release(4);
+        assert_eq!(residency.used(), 0);
+        assert_eq!(
+            order_reads(&[(1, "low"), (5, "first"), (5, "second"), (0, "last")]),
+            vec![
+                "first".to_string(),
+                "second".to_string(),
+                "low".to_string(),
+                "last".to_string()
+            ]
+        );
+    }
+}

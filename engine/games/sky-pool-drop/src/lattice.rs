@@ -2,7 +2,7 @@
 //! client draws each bar and hides the ones that would stand in front of the camera; the camera
 //! tests check its sight of Troy and the pool against the rest.
 
-use mer_math::Vec3;
+use euc_math::Vec3;
 
 use crate::scene::{Piece, SceneFile, Shape};
 

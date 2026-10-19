@@ -1,4 +1,4 @@
-# Destruction (`mer_destruction`)
+# Destruction (`euc_destruction`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | simulation |
 | Layer | L3 World and systems |
-| Crate(s) | `mer_destruction` (runtime), `mer_destruction_cook` (fracture and support-graph processors, `tools` feature) |
+| Crate(s) | `euc_destruction` (runtime), `euc_destruction_cook` (fracture and support-graph processors, `tools` feature) |
 | Depends on | [physics](physics.md), [world-partition](../world/world-partition.md) (peer: `CellId`, cell events, `LevelInstance`), assets/* ([asset-pipeline](../assets/asset-pipeline.md), [io-streaming](../assets/io-streaming.md), [asset-database](../assets/asset-database.md)), core/* |
 | Used by | [vehicles](vehicles.md) (deformable bodies), [geometry](../rendering/geometry.md) (implements `FractureRenderSink`), [gameplay-framework](../gameplay/gameplay-framework.md). Via data, no crate edge: [replication](../networking/replication.md) (`DestructionLog` through a gameplay adapter), [vfx](../rendering/vfx.md) and [audio-engine](../audio/audio-engine.md) (gameplay bridge) |
 | Phase first needed | P5 (v1), v2 by P6, v3 by P7 |
@@ -28,7 +28,7 @@
 
 ## Purpose and scope
 
-`mer_destruction` makes the world breakable: windows shatter, walls get holed, cover erodes under
+`euc_destruction` makes the world breakable: windows shatter, walls get holed, cover erodes under
 fire, lamp posts snap, building facades partially collapse, and vehicle bodies crumple. It owns
 the data (pre-fractured assets, structural support graphs), the runtime rules (damage
 accumulation, fracture triggers, support propagation, debris lifecycle) and the network model
@@ -70,7 +70,7 @@ Design pressures:
 
 ## What to build
 
-1. **Fracture processor** (`mer_destruction_cook`): asset-pipeline `Processor` that takes a source mesh plus a `FractureRecipe` and produces a `FractureAsset`: chunk meshes (interior faces with interior material), per-chunk convex colliders, hierarchy levels (L0 intact → L1 large pieces → L2 small pieces), deterministic from seed.
+1. **Fracture processor** (`euc_destruction_cook`): asset-pipeline `Processor` that takes a source mesh plus a `FractureRecipe` and produces a `FractureAsset`: chunk meshes (interior faces with interior material), per-chunk convex colliders, hierarchy levels (L0 intact → L1 large pieces → L2 small pieces), deterministic from seed.
 2. **Fracture patterns**: uniform Voronoi, clustered Voronoi (impact-biased), planar slicing (planks, beams), radial glass, brick/masonry pattern from a layout grid; patterns authored as data.
 3. **Support graph builder**: computes chunk adjacency (shared face area), anchor chunks (touching ground or a parent structure), bond strengths from area × material strength; for buildings, supports multi-instance assemblies (floor slabs, columns, walls placed as separate assets) joined by authored or auto-detected bonds.
 4. **`DestructibleComponent`**: per instance, references the `FractureAsset`, holds sparse runtime state (damage per touched chunk, broken bond bitset, active chunk list); zero cost while dormant beyond a 16-byte header.
@@ -375,7 +375,7 @@ pub enum DestructionError {
 | Module | Destruction consumes | Destruction provides |
 |---|---|---|
 | [physics](physics.md) | `PhysicsWorld` bulk body create/destroy, compound edit, `insert_static_batch`/`remove_static_batch`, `CollisionEvent::Impact`, `RayHit.feature`, `ColliderHandle`, `GeometryChanged` (we trigger it via collider changes), `RewindBuffer` retention of removed `hit_relevant` chunks | Debris LOD requests when physics is over budget |
-| [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookTarget`, `DerivedDataCache` | Fracture and support-graph processors (`mer_destruction_cook`) |
+| [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookTarget`, `DerivedDataCache` | Fracture and support-graph processors (`euc_destruction_cook`) |
 | [io-streaming](../assets/io-streaming.md), [asset-database](../assets/asset-database.md) | `StreamHandle<T>`, `AssetRef<T>`, `AssetId` | — |
 | [geometry](../rendering/geometry.md) | Implements `FractureRenderSink` under the `client` feature; the `MeshletProcessor` builds chunk cluster meshes | `FractureAsset` chunk ranges and cage data |
 | [vehicles](vehicles.md) | `DamageEvent`s from vehicle impacts | `DeformableBody`, `PartDetached`/`Deformed` events (vehicles updates aero and damage) |
@@ -385,7 +385,7 @@ pub enum DestructionError {
 | [replication](../networking/replication.md) | No crate edge: replication is a peer that depends on world-partition, not on us | Log content types are `Reflect` with replication hints; a gameplay-level adapter registers them as replicated event streams (see interface request) |
 | [prediction-lag-compensation](../networking/prediction-lag-compensation.md), [anti-cheat](../networking/anti-cheat.md) | — | Nothing direct: removed relevant chunks reach rewound line-of-sight and hit checks through physics `RewindBuffer::view_at` |
 | [world-partition](../world/world-partition.md) | Cell load/unload events, `CellId`, `LevelInstance` (assembly placement) | Compacted per-cell state restored on load |
-| [diagnostics](../core/diagnostics.md), [reflection](../core/reflection.md), [ecs](../core/ecs.md), [memory](../core/memory.md), [kernel](../core/runtime-kernel.md), [math](../core/math.md) | `Metrics`, `DebugDraw`, `CVar<T>`, `Events<T>`, `Pool<T>`, `Scope`, `Rng` | `mer.destruction.*` spans and metrics |
+| [diagnostics](../core/diagnostics.md), [reflection](../core/reflection.md), [ecs](../core/ecs.md), [memory](../core/memory.md), [kernel](../core/runtime-kernel.md), [math](../core/math.md) | `Metrics`, `DebugDraw`, `CVar<T>`, `Events<T>`, `Pool<T>`, `Scope`, `Rng` | `euc.destruction.*` spans and metrics |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `destruction.*` commands |
 | [verification](../ai-tooling/verification.md) | `GoldenStore` | Determinism scenes, late-join tests |
 
@@ -395,8 +395,8 @@ pub enum DestructionError {
   `CellId`, cell load events and `LevelInstance` from [world-partition](../world/world-partition.md)
   (an L3 peer). Both specs list the edge destruction → world-partition (README §7.1 rule 2), and
   world-partition does not depend on destruction, so there is no cycle.
-- **Geometry edge inverted**: resolved. `mer_destruction` defines `FractureRenderSink` and
-  `mer_geometry` implements it under `client`, so the edge is geometry → destruction (geometry
+- **Geometry edge inverted**: resolved. `euc_destruction` defines `FractureRenderSink` and
+  `euc_geometry` implements it under `client`, so the edge is geometry → destruction (geometry
   lists it, and this spec has geometry in Used by only).
 - **Replication registration**: [replication](../networking/replication.md) should support
   reliable, ordered, per-cell **event streams** with relevancy by `CellId` (not only component
@@ -407,7 +407,7 @@ pub enum DestructionError {
 
 ## Performance budgets
 
-Reference machine: console baseline. Benches in `mer_destruction/benches`, run as CI perf gates.
+Reference machine: console baseline. Benches in `euc_destruction/benches`, run as CI perf gates.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
@@ -417,7 +417,7 @@ Reference machine: console baseline. Benches in `mer_destruction/benches`, run a
 | Same, client including cosmetic debris spawn | ≤ 1.0 ms | 2.0 ms | `bench_explosion_200_client` |
 | Connectivity after bond change, 2,000-node assembly | ≤ 50 µs | 120 µs | `bench_connectivity_2k` |
 | Stress pass per collapsing island per tick | ≤ 30 µs | 80 µs | `bench_stress` |
-| Steady-state destruction systems, flagship city (no active events) | ≤ 0.05 ms | 0.1 ms | `mer.destruction.tick` span |
+| Steady-state destruction systems, flagship city (no active events) | ≤ 0.05 ms | 0.1 ms | `euc.destruction.tick` span |
 | Debris active on client | ≤ 1,500 | 2,500 (physics debris LOD engages) | `destruction.active_debris` gauge |
 | Log bandwidth per client, 150-participant heavy-combat peak | ≤ 2 KB/s | 4 KB/s | net stats, 150-bot soak |
 | Late-join catch-up: reconstruct all destruction from compacted state and log (a P6 Count Night) | ≤ 100 ms | 200 ms (roadmap P6 target) | `late_join_reconstruct` test |
@@ -430,7 +430,7 @@ Reference machine: console baseline. Benches in `mer_destruction/benches`, run a
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `voronator` / `delaunator` (MIT/ISC) | latest stable (verify at implementation time) | 1 | Voronoi/Delaunay for 2D glass patterns and as a reference for 3D cell generation | 2D only (`voronator`); no mesh clipping | Write in-house 3D Voronoi cell clipping against the source mesh (half-space clipping per cell, BSP-assisted) in `mer_destruction_cook`; keep these as test oracles |
+| `voronator` / `delaunator` (MIT/ISC) | latest stable (verify at implementation time) | 1 | Voronoi/Delaunay for 2D glass patterns and as a reference for 3D cell generation | 2D only (`voronator`); no mesh clipping | Write in-house 3D Voronoi cell clipping against the source mesh (half-space clipping per cell, BSP-assisted) in `euc_destruction_cook`; keep these as test oracles |
 | NVIDIA Blast (BSD-3, C++) | latest | Reference | Design reference: support graphs, bond health, stress solver, chunk hierarchies | C++ SDK; not maintained for our use; FFI unwanted | Port the concepts (support graph, stress solver) in-house |
 | `parry3d` convex hull / `quickhull` crates | latest stable | 0 | Convex hulls for chunk colliders at cook time (through physics' cook processors) | Cook-time only | Keep; physics owns the cook processors |
 | `meshopt` (MIT) | latest stable | 0 | Simplifying chunk meshes and interior faces | — | Keep |
@@ -577,6 +577,6 @@ headlessly before a human looks at it.
 | DEST-D3 | Support graph with union-find connectivity plus a simplified multi-tick stress pass | Plausible progressive collapse at low cost | Full FEM (too costly); connectivity only (instant, unconvincing drops) |
 | DEST-D4 | Relevant/cosmetic split; only relevant state is authoritative and replicated | Competitive integrity with bounded bandwidth | Replicate all debris (bandwidth); all client-side (cheating, desync) |
 | DEST-D5 | The log records broken bonds, not damage | Replicas apply exact decisions; no float drift | Re-deriving breaks from replicated damage |
-| DEST-D6 | Destruction defines `FractureRenderSink`; geometry implements it | Server builds compile without the renderer | Destruction depending on `mer_geometry` |
+| DEST-D6 | Destruction defines `FractureRenderSink`; geometry implements it | Server builds compile without the renderer | Destruction depending on `euc_geometry` |
 | DEST-D7 | Navigation invalidation goes through physics `GeometryChanged` | No peer edge between destruction and navigation | Destruction calling navigation directly |
 | DEST-D8 | Vehicle deformation through low-resolution cages | Cheap GPU deformation and small replication deltas | Per-vertex deformation (bandwidth, cost) |

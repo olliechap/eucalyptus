@@ -1,4 +1,4 @@
-# Engine MCP (`mer_engine_mcp`)
+# Engine MCP (`euc_engine_mcp`)
 
 | | |
 |---|---|
@@ -13,24 +13,24 @@
 | Field | Value |
 |---|---|
 | Group | ai-tooling |
-| Layer | L6 Tooling (the `mer_agent_surface` sub-crate sits at L0, README §7.1 rule 6, EMCP-D1) |
-| Crate(s) | `mer_agent_surface` (trait, descriptor types, registry, audit), `mer_engine_mcp` (MCP server, engine surfaces, sessions, the `eucalyptus-mcp` binary), `mer_engine_mcp_client` (typed Rust client), `mer_knowledge` (module catalogue reader; spec, symbol and decision search) |
-| Depends on | Every runtime module through its registered `AgentSurface`; [reflection](../core/reflection.md) (schemas); [runtime-kernel](../core/runtime-kernel.md) (sync point, async tasks); [ecs](../core/ecs.md) (world access); [diagnostics](../core/diagnostics.md) (metrics, tracing); [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md), [asset-pipeline](../assets/asset-pipeline.md) and [renderer](../rendering/renderer.md) (the `asset_*` tools and the CPU mesh preview); [agent-orchestration](agent-orchestration.md) (task store, harness catalogue); the module catalogue (`mer_knowledge`, internal) |
+| Layer | L6 Tooling (the `euc_agent_surface` sub-crate sits at L0, README §7.1 rule 6, EMCP-D1) |
+| Crate(s) | `euc_agent_surface` (trait, descriptor types, registry, audit), `euc_engine_mcp` (MCP server, engine surfaces, sessions, the `eucalyptus-mcp` binary), `euc_engine_mcp_client` (typed Rust client), `euc_knowledge` (module catalogue reader; spec, symbol and decision search) |
+| Depends on | Every runtime module through its registered `AgentSurface`; [reflection](../core/reflection.md) (schemas); [runtime-kernel](../core/runtime-kernel.md) (sync point, async tasks); [ecs](../core/ecs.md) (world access); [diagnostics](../core/diagnostics.md) (metrics, tracing); [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md), [asset-pipeline](../assets/asset-pipeline.md) and [renderer](../rendering/renderer.md) (the `asset_*` tools and the CPU mesh preview); [agent-orchestration](agent-orchestration.md) (task store, harness catalogue); the module catalogue (`euc_knowledge`, internal) |
 | Used by | [verification](verification.md) (sessions, catalogue export for `DocFreshness`), [editor-shell](../editor/editor-shell.md) (the studio's agent pages, module map and tool playground; it registers `editor.*` through `AgentSurface`, so there is no edge back), external MCP clients and agent harnesses |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** `mer_agent_surface` has the `AgentSurface` trait, `ToolDesc` (a JSON Schema input and one `Permission`), `ToolError` with JSON Pointer errors and hints, and a `Registry`. The registry checks tool names, grants, and arguments, adds discovery (`surface_namespaces`, `surface_describe`, `surface_search`), and appends every call to a JSON Lines audit log in `.eucalyptus/audit.jsonl`. `mer_engine_mcp` serves the registry over MCP on stdio (revisions 2024-11-05 to 2025-11-25: `initialize`, `ping`, tools, prompts, and batches) as the `eucalyptus-mcp` binary. Its surfaces are `engine_*` (status and the module catalogue from `mer_knowledge`, which reads each spec's title, layer, crates, phase, Done and Still to do paragraphs and section headings from `docs/game-engine/modules/`; the studio's Engine page uses the same reader), `asset_*` (list, inspect, and a PNG preview the model can see), in-process `session_*` and `ecs_*` sessions that start paused and step on request (EMCP-D6), `tasks_*` over the shared task board, and `games_questions`, `games_plan` and `games_create`, which make a new game from the answers in `docs/game-engine/new-game.ron` through `mer_knowledge::new_game` (the studio's New game page uses the same code). A new game is a plugin crate with a program named after its folder (`src/main.rs`). Run with no flags, the program opens the game's window through the engine's game client (`mer_client`, [runtime-kernel](../core/runtime-kernel.md#game-client)), which shows an empty lit scene (`EmptyScene`) until the game draws its own, and takes `--size`, `--silent` and `--shot PATH`. It names its content through `mer_client::content_source`: `content/` under cargo, the cook's `content.mpak` when packaged, or what `<CRATE>_CONTENT` names. It takes the studio's Play through `mer_kernel::pie::PieGame`: Standalone opens the same window, and Simulate steps the plugin's app with no window, which Play pauses, steps and stops. `new_game::refresh_readme` drops the new game's README lines that say it has no gameplay code or that its design is all Open once it has code (more than the plugin and program the flow wrote) or a Decided note, and `xtask check-settings` reports a README that still has them. A server grants every permission or runs `--read-only`. `serve_registry` adds the `editor` namespace: `editor_status` always, and while a person's studio serves the project (editor-shell's `editor.agent.serve`), the studio's own `editor_*` tools, called through a file mailbox in `.eucalyptus/studio/` with a heartbeat, a call timeout (`mcp.studio_call_timeout_ms`) and clean errors when no studio is open (EMCP-D12, [Serving a running studio](#serving-a-running-studio)). The server tells its client when those tools come and go (`notifications/tools/list_changed`), shows the person which agents are connected, never lets a client call itself `studio`, sends a capture's PNG as image content, and offers `placement`, `dressing` and `lighting` prompts for agent-orchestration's content agents. Claude Code connects through the shipped `.mcp.json`; `eucalyptus-mcp setup` prints the config for Codex CLI, Gemini CLI, Cursor and VS Code. Tool names use underscores (EMCP-D9). `mer_knowledge` also holds a plain-text doc and symbol index with substring search and context packs, which no tool serves yet. Setup and the tool list are in [docs/agents.md](../../../agents.md).
+**Done.** `euc_agent_surface` has the `AgentSurface` trait, `ToolDesc` (a JSON Schema input and one `Permission`), `ToolError` with JSON Pointer errors and hints, and a `Registry`. The registry checks tool names, grants, and arguments, adds discovery (`surface_namespaces`, `surface_describe`, `surface_search`), and appends every call to a JSON Lines audit log in `.eucalyptus/audit.jsonl`. `euc_engine_mcp` serves the registry over MCP on stdio (revisions 2024-11-05 to 2025-11-25: `initialize`, `ping`, tools, prompts, and batches) as the `eucalyptus-mcp` binary. Its surfaces are `engine_*` (status and the module catalogue from `euc_knowledge`, which reads each spec's title, layer, crates, phase, Done and Still to do paragraphs and section headings from `docs/game-engine/modules/`; the studio's Engine page uses the same reader), `asset_*` (list, inspect, and a PNG preview the model can see), in-process `session_*` and `ecs_*` sessions that start paused and step on request (EMCP-D6), `tasks_*` over the shared task board, and `games_questions`, `games_plan` and `games_create`, which make a new game from the answers in `docs/game-engine/new-game.ron` through `euc_knowledge::new_game` (the studio's New game page uses the same code). A new game is a plugin crate with a program named after its folder (`src/main.rs`). Run with no flags, the program opens the game's window through the engine's game client (`euc_client`, [runtime-kernel](../core/runtime-kernel.md#game-client)), which shows an empty lit scene (`EmptyScene`) until the game draws its own, and takes `--size`, `--silent` and `--shot PATH`. It names its content through `euc_client::content_source`: `content/` under cargo, the cook's `content.mpak` when packaged, or what `<CRATE>_CONTENT` names. It takes the studio's Play through `euc_kernel::pie::PieGame`: Standalone opens the same window, and Simulate steps the plugin's app with no window, which Play pauses, steps and stops. `new_game::refresh_readme` drops the new game's README lines that say it has no gameplay code or that its design is all Open once it has code (more than the plugin and program the flow wrote) or a Decided note, and `xtask check-settings` reports a README that still has them. A server grants every permission or runs `--read-only`. `serve_registry` adds the `editor` namespace: `editor_status` always, and while a person's studio serves the project (editor-shell's `editor.agent.serve`), the studio's own `editor_*` tools, called through a file mailbox in `.eucalyptus/studio/` with a heartbeat, a call timeout (`mcp.studio_call_timeout_ms`) and clean errors when no studio is open (EMCP-D12, [Serving a running studio](#serving-a-running-studio)). The server tells its client when those tools come and go (`notifications/tools/list_changed`), shows the person which agents are connected, never lets a client call itself `studio`, sends a capture's PNG as image content, and offers `placement`, `dressing` and `lighting` prompts for agent-orchestration's content agents. Claude Code connects through the shipped `.mcp.json`; `eucalyptus-mcp setup` prints the config for Codex CLI, Gemini CLI, Cursor and VS Code. Tool names use underscores (EMCP-D9). `euc_knowledge` also holds a plain-text doc and symbol index with substring search and context packs, which no tool serves yet. Setup and the tool list are in [docs/agents.md](../../../agents.md).
 
 **Done (2D new games).** `games_create` writes a 2D game's program on the 2D path: a game made with `r.pipeline` `forward2d` opens `ClientDesc::new(..).two_d()` with the `EmptyCanvas` starter scene, and its README says so; 3D games keep the empty lit scene.
 
-**Still to do.** Capability tokens (EMCP-D4) and hash-chained, signed audit segments (EMCP-D5). The kernel `AgentSync` phase: sessions run on the server's thread. `Process`, `ProcessGpu` and `Networked` sessions, game plugins in sessions, input injection, and `run_until`. `mer://` resources, tool profiles, the `#[agent_tool]` macro, versioned schemas, contract tests, the typed client, and streamable HTTP. The studio runs agents' calls on its own frame within `mcp.sync_budget_us`, not yet at a kernel `AgentSync` phase, and PIE worlds are not served as sessions. Spec, symbol and decision search tools. Module surfaces outside these namespaces. No tool or studio page calls `new_game::refresh_readme` yet.
+**Still to do.** Capability tokens (EMCP-D4) and hash-chained, signed audit segments (EMCP-D5). The kernel `AgentSync` phase: sessions run on the server's thread. `Process`, `ProcessGpu` and `Networked` sessions, game plugins in sessions, input injection, and `run_until`. `euc://` resources, tool profiles, the `#[agent_tool]` macro, versioned schemas, contract tests, the typed client, and streamable HTTP. The studio runs agents' calls on its own frame within `mcp.sync_budget_us`, not yet at a kernel `AgentSync` phase, and PIE worlds are not served as sessions. Spec, symbol and decision search tools. Module surfaces outside these namespaces. No tool or studio page calls `new_game::refresh_readme` yet.
 
 ## Purpose and scope
 
-The engine MCP is the single machine interface to Meridian. Every module registers an **agent
+The engine MCP is the single machine interface to Eucalyptus. Every module registers an **agent
 surface** (typed commands, queries, schemas and invariants); this module collects them into one
 catalogue and serves it to agents over the Model Context Protocol (MCP) and an equivalent typed
 Rust/JSON-RPC API. It is how an agent "sees" and "touches" a running engine: spawn a headless
@@ -52,7 +52,7 @@ session, inspect the colliders involved, apply a fix, and prove it with a state 
 - Append-only, hash-chained audit log (`AuditEntry`).
 - Large-payload handling (frames, snapshots, traces) as MCP resources.
 - Surface contract tests and the catalogue export.
-- Spec, symbol and decision search and the module catalogue (`mer_knowledge` sub-crate).
+- Spec, symbol and decision search and the module catalogue (`euc_knowledge` sub-crate).
 - Refusing `SideEffect::External` tools in v1; the harness does external work.
 
 **Out of scope (owned elsewhere)**
@@ -68,24 +68,24 @@ session, inspect the colliders involved, apply a fix, and prove it with a state 
 
 ## What to build
 
-1. **`mer_agent_surface` crate**: the `AgentSurface` trait, `ToolDesc`, `ToolCall`, `ToolResult`, `ToolError`, `SideEffect`, `Permission`, `InvariantDesc` and the `#[agent_tool]` attribute macro. Depends only on `serde`, `serde_json` and `thiserror`, and sits at L0; compiled into every build, but implementations sit behind the `tools` feature (EMCP-D1).
-2. **`#[agent_tool]` macro**: turns a plain Rust function with `Reflect` input/output types into a `ToolDesc` plus an erased handler, generating input/output JSON Schemas from `mer_reflect` and pulling the summary from the doc comment.
+1. **`euc_agent_surface` crate**: the `AgentSurface` trait, `ToolDesc`, `ToolCall`, `ToolResult`, `ToolError`, `SideEffect`, `Permission`, `InvariantDesc` and the `#[agent_tool]` attribute macro. Depends only on `serde`, `serde_json` and `thiserror`, and sits at L0; compiled into every build, but implementations sit behind the `tools` feature (EMCP-D1).
+2. **`#[agent_tool]` macro**: turns a plain Rust function with `Reflect` input/output types into a `ToolDesc` plus an erased handler, generating input/output JSON Schemas from `euc_reflect` and pulling the summary from the doc comment.
 3. **Tool registry**: collects surfaces at startup through `EnginePlugin` registration, enforces unique `<namespace>.<verb>` names, semver per tool, schema hashes, and rejects surfaces whose declared side effects lack a matching permission.
 4. **Call router and validator**: validates input against the schema, checks permission and quota, routes to the sync lane (world access) or async lane (no world access), enforces per-call timeouts, and validates output against the output schema in debug and CI builds.
 5. **Sync-point bridge**: a kernel `FramePhase` hook (`AgentSync`, after `PostTick`, before `Extract`) that drains queued world-touching calls with exclusive world access, within a per-frame time budget.
 6. **MCP protocol server**: JSON-RPC 2.0 framing; `initialize`, `tools/list`, `tools/call`, `resources/list|read|subscribe`, `prompts/list|get`, notifications, cancellation and progress. Transports: stdio (a local harness) and streamable HTTP (remote, session IDs). Track the current MCP spec revision; verify at implementation time.
-7. **Typed client (`mer_engine_mcp_client`)**: Rust API generated from the catalogue (`client.ecs().query(..)`), used by verification and the editor; same validation and audit path as the wire protocol.
+7. **Typed client (`euc_engine_mcp_client`)**: Rust API generated from the catalogue (`client.ecs().query(..)`), used by verification and the editor; same validation and audit path as the wire protocol.
 8. **`HeadlessSession` manager**: creates engine instances (in-process world for cheap queries, or a child `eucalyptus-mcp --headless` process for isolation) with seed, deterministic flag, tick control, memory and wall-time budgets, warm pools, and teardown.
 9. **Input injection**: replay `InputFrame` streams and `InputRecorder` recordings into a session at exact ticks so bots and repros drive the game exactly like players.
 10. **Capture service**: offscreen frame capture (colour, depth, motion vectors, debug views), audio capture windows, trace capture (Tracy/`tracing` export), all stored as session resources.
 11. **Permission system**: scopes, capability tokens (signed, short-lived, bound to a task's harness run, workspace and session set), quotas and rate limits per token.
 12. **Audit log**: hash-chained `AuditEntry` records for every call (allowed or denied), segment files with an index, retention and export for provenance.
-13. **Resource store**: content-addressed store for large results (`mer://` URIs) with paging, TTL per session, and size caps.
+13. **Resource store**: content-addressed store for large results (`euc://` URIs) with paging, TTL per session, and size caps.
 14. **Discovery tools**: `surface.list_namespaces`, `surface.describe`, `surface.search` (lexical), tool profiles (curated subsets per task kind) so a model's context never holds the whole catalogue.
 15. **Catalogue export**: `xtask surface-export` writes the full catalogue (descriptors, schemas, examples, invariants) to JSON for search and verification's `DocFreshness` gate.
 16. **Contract test generator**: every tool must ship examples; the generator turns them into tests run by verification (`surface-contract` gate).
 17. **Editor automation bridge**: the editor registers its own `editor.*` surface at startup; this module provides the main-thread marshalling and UI-idle wait helpers it needs.
-18. **Spec, symbol and decision search (`mer_knowledge`)**: lexical search over spec sections, public symbols and design-decision rows, and the module catalogue reader (`load_modules`) that `engine_modules`, `engine_module` and the studio use. No embeddings or reranker (README D13).
+18. **Spec, symbol and decision search (`euc_knowledge`)**: lexical search over spec sections, public symbols and design-decision rows, and the module catalogue reader (`load_modules`) that `engine_modules`, `engine_module` and the studio use. No embeddings or reranker (README D13).
 19. **Operator console**: an editor panel (built by [editor-shell](../editor/editor-shell.md)) listing sessions, live calls, denials and audit tail, using this module's own `mcp.*` surface.
 
 ## How it works
@@ -97,16 +97,16 @@ flowchart LR
     subgraph Clients
         A[Agent harness<br/>stdio MCP]
         B[Remote agent<br/>streamable HTTP]
-        V[mer_verify / editor<br/>typed client, in-process]
+        V[euc_verify / editor<br/>typed client, in-process]
     end
-    subgraph mer_engine_mcp
+    subgraph euc_engine_mcp
         T[Transport + JSON-RPC] --> AU[Auth: capability token]
         V --> AU
         AU --> RT[Router + schema validation]
         RT -->|no world access| AL[Async lane<br/>kernel async tasks]
         RT -->|world access| Q[Per-world call queue]
         RT --> LOG[(Audit log<br/>hash chain)]
-        AL --> RS[(Resource store<br/>mer://)]
+        AL --> RS[(Resource store<br/>euc://)]
     end
     Q -->|drained at AgentSync phase| W[Engine worlds<br/>client / server / editor / headless]
     W --> S[Module surfaces<br/>ecs.*, physics.*, render.*, ...]
@@ -136,7 +136,7 @@ the same way engine crates do. Mod tools are namespaced `mod.<mod_id>.*` and lim
 5. Dispatch:
    - **Async lane** for tools flagged `world_access = None` (schemas, cvar listing, asset queries, catalogue). Runs as kernel async tasks at `TaskPriority::Background`.
    - **Sync lane** for `Read` or `Write` world access: the call is pushed into the target world's queue and the client awaits a oneshot. At the `AgentSync` phase, the bridge pops calls in arrival order and runs each handler with `&mut World` (reads still go through this path so they observe a consistent tick boundary).
-6. Handler returns `ToolResult` (small JSON inline; large payloads written to the resource store and returned as `mer://` URIs).
+6. Handler returns `ToolResult` (small JSON inline; large payloads written to the resource store and returned as `euc://` URIs).
 7. Output is schema-validated (debug/CI), the audit entry is completed with status, duration and result hash, and the response is sent.
 
 ### Sync-point budget
@@ -236,7 +236,7 @@ editing an entry breaks the chain. Entries record caller, token ID, tool and ver
 (entities touched, assets written), duration, and result hash. Segments roll every 64 MB or hour;
 each segment head is signed. The newest `mcp.audit_keep_segments` segments stay on disk; an older
 one is exported to the provenance index before it is dropped, so an audit range a commit names
-stays readable. Until segments are signed, the log in `mer_agent_surface` rolls at 4 MiB and keeps
+stays readable. Until segments are signed, the log in `euc_agent_surface` rolls at 4 MiB and keeps
 seven older files. Provenance (`ChangeProvenance`) references audit ranges, which lets a
 reviewer see exactly what an agent observed and changed before it wrote a patch.
 
@@ -256,15 +256,15 @@ into a prompt. Discovery is therefore layered: `surface.list_namespaces` (one li
 `surface.describe(namespace)` (summaries), then full schemas for chosen tools. **Tool profiles**
 (for example `profile.gameplay_debug`, `profile.render_debug`, `profile.netcode`) are named subsets
 that the orchestrator attaches to a task, and MCP `tools/list` returns only the profile's tools for
-that token. Spec, symbol and decision search (`mer_knowledge`) is lexical too; no model ranks results (README D13).
+that token. Spec, symbol and decision search (`euc_knowledge`) is lexical too; no model ranks results (README D13).
 
 ## Public API sketch
 
-Signatures only. Types in `mer_agent_surface` are re-exported by `mer_engine_mcp`. The type is
+Signatures only. Types in `euc_agent_surface` are re-exported by `euc_engine_mcp`. The type is
 `Permission`, because `Scope` is already the kernel's scoped parallel-for type.
 
 ```rust
-// ===== mer_agent_surface (L0, depends only on serde, serde_json and thiserror) =====
+// ===== euc_agent_surface (L0, depends only on serde, serde_json and thiserror) =====
 
 /// Implemented by every module (in its `agent_surface.rs`, behind `feature = "tools"`).
 pub trait AgentSurface: Send + Sync + 'static {
@@ -272,7 +272,7 @@ pub trait AgentSurface: Send + Sync + 'static {
     fn namespace(&self) -> &'static str;
     /// Tool descriptors and handlers. Called once at registration.
     fn tools(&self) -> Vec<RegisteredTool>;
-    /// Resource URI templates this surface can resolve, e.g. "mer://physics/snapshot/{id}".
+    /// Resource URI templates this surface can resolve, e.g. "euc://physics/snapshot/{id}".
     fn resources(&self) -> Vec<ResourceTemplate> { Vec::new() }
     /// Machine-readable invariants (mirrors the module doc's "Invariants" list).
     fn invariants(&self) -> Vec<InvariantDesc> { Vec::new() }
@@ -284,7 +284,7 @@ pub struct ToolDesc {
     pub version: semver::Version,
     pub summary: String,                // one line, from doc comment
     pub description: String,            // full doc comment, markdown
-    pub input_schema: SchemaRef,        // JSON Schema value; the implementing crate fills it from mer_reflect SchemaExport
+    pub input_schema: SchemaRef,        // JSON Schema value; the implementing crate fills it from euc_reflect SchemaExport
     pub output_schema: SchemaRef,
     pub schema_hash: ContentHash,
     pub world_access: WorldAccess,      // None | Read | Write
@@ -372,9 +372,9 @@ pub enum ToolError {
 ///              example(input = r#"{"origin":[0,2,0],"dir":[0,-1,0],"max_dist":10}"#))]
 /// fn raycast(world: &World, args: RaycastArgs) -> Result<Option<RaycastHit>, ToolError>;
 /// ```
-pub use mer_agent_surface_macros::agent_tool;
+pub use euc_agent_surface_macros::agent_tool;
 
-// ===== mer_engine_mcp =====
+// ===== euc_engine_mcp =====
 
 pub struct McpServer { /* registry, router, transports, audit, sessions */ }
 
@@ -506,12 +506,12 @@ impl AgentSurface for PhysicsSurface {
 ## Data formats and schemas
 
 - **Wire protocol**: MCP over JSON-RPC 2.0, UTF-8 JSON. Tool `inputSchema` / `outputSchema` are
-  JSON Schema (draft 2020-12) exported by `mer_reflect`. Meridian-specific descriptor fields
+  JSON Schema (draft 2020-12) exported by `euc_reflect`. Eucalyptus-specific descriptor fields
   (`world_access`, `side_effects`, `determinism`, `cost_hint`, `schema_hash`) travel in the tool's
   `annotations`/metadata object so standard MCP clients still work.
-- **Resource URIs**: `mer://session/<session_id>/<kind>/<id>` (kind: `snapshot`, `frame`, `audio`,
-  `trace`, `crash`, `calllog`), `mer://schema/<type_name>`, `mer://catalogue/<namespace>`.
-  Resources carry `mimeType` (`image/png`, `image/webp`, `application/x-mer-snapshot`,
+- **Resource URIs**: `euc://session/<session_id>/<kind>/<id>` (kind: `snapshot`, `frame`, `audio`,
+  `trace`, `crash`, `calllog`), `euc://schema/<type_name>`, `euc://catalogue/<namespace>`.
+  Resources carry `mimeType` (`image/png`, `image/webp`, `application/x-euc-snapshot`,
   `application/json`) and a `ContentHash`.
 - **Capability token**: compact binary (postcard) payload `{v, token_id, run_id, caller, scopes:
   bitset, workspace_id, sessions: [SessionId] | may_create(max), quotas, issued, expires}` +
@@ -537,10 +537,10 @@ impl AgentSurface for PhysicsSurface {
 | Module | Engine MCP consumes | Engine MCP provides |
 |---|---|---|
 | Every runtime module | Its `AgentSurface` implementation (registered via `EnginePlugin`) | `AgentSurface` trait, `#[agent_tool]` macro, registry, contract tests |
-| [reflection](../core/reflection.md) | `Reflect`, `TypeRegistry`, `SchemaExport` (JSON Schema per type), `Patch` | Schema serving (`mer://schema/*`) |
+| [reflection](../core/reflection.md) | `Reflect`, `TypeRegistry`, `SchemaExport` (JSON Schema per type), `Patch` | Schema serving (`euc://schema/*`) |
 | [runtime-kernel](../core/runtime-kernel.md) | `FrameLoop`, `FramePhase` (installs `AgentSync`), `JobSystem` async tasks, `TaskPriority::Background`, `EnginePlugin`, `App` builder | — |
 | [ecs](../core/ecs.md) | `World`, `WorldSnapshot`, deterministic mode | Hosts the `ecs.*` tools ECS registers |
-| [diagnostics](../core/diagnostics.md) | `Metrics`, `MetricKey`, `CrashReport`, `tracing` spans | Spans `mer.engine_mcp.call`, metrics per tool (latency, errors, denials) |
+| [diagnostics](../core/diagnostics.md) | `Metrics`, `MetricKey`, `CrashReport`, `tracing` spans | Spans `euc.engine_mcp.call`, metrics per tool (latency, errors, denials) |
 | [input](../gameplay/input.md) | `InputFrame`, `InputRecorder` playback | Input injection into sessions |
 | [transport](../networking/transport.md) | `NetConditioner` profiles for `Networked` sessions | — |
 | [renderer](../rendering/renderer.md) | `View`, offscreen `FrameContext` capture via `render.*` tools | — |
@@ -549,17 +549,17 @@ impl AgentSurface for PhysicsSurface {
 | [agent-orchestration](agent-orchestration.md) | `TaskStore` (the `tasks_*` tools), `HARNESSES` (`eucalyptus-mcp setup`), capability tokens (issuer, planned), run IDs as `CallerId`, tool profiles chosen per task | Audit ranges referenced by `ChangeProvenance`, as data |
 | [verification](verification.md) | — | `HeadlessSession`, typed client, contract-test generator, call-log replay, `catalogue.json` export for the `DocFreshness` gate |
 | [asset-pipeline](../assets/asset-pipeline.md) | Mesh and image decoding for `asset_inspect` | `session.capture_frame` previews of imported, harness-made assets |
-| [collaboration](../editor/collaboration.md) | `ParticipantKind` for caller display | `Permission` and `AuditEntry` (from `mer_agent_surface`); audit records when agents touch a shared session |
+| [collaboration](../editor/collaboration.md) | `ParticipantKind` for caller display | `Permission` and `AuditEntry` (from `euc_agent_surface`); audit records when agents touch a shared session |
 
 **Interface requests**
 
 - [runtime-kernel](../core/runtime-kernel.md): a named `FramePhase::AgentSync` slot between
   `PostTick` and `Extract` (compiled only with `tools`), with exclusive access to each `World`.
 - [reflection](../core/reflection.md): `SchemaExport` must emit JSON Schema 2020-12 with stable
-  `$id`s and include `FieldAttr` units/ranges as `x-mer-unit` / `minimum` / `maximum`.
+  `$id`s and include `FieldAttr` units/ranges as `x-euc-unit` / `minimum` / `maximum`.
 - [diagnostics](../core/diagnostics.md): `CrashReport` must be retrievable by session ID so
   `ToolError::SessionCrashed` can link it.
-- Layering (all modules): permission for every crate to depend on `mer_agent_surface` under the
+- Layering (all modules): permission for every crate to depend on `euc_agent_surface` under the
   `tools` feature (EMCP-D1). Recorded as README §7.1 rule 6.
 
 ## Performance budgets
@@ -572,7 +572,7 @@ hardware for in-frame numbers.
 | In-process typed call overhead (validate + route + audit, trivial async tool) | ≤ 20 µs | 50 µs | `bench_call_overhead` |
 | stdio MCP round trip, trivial tool, p50 / p99 | ≤ 0.5 ms / 2 ms | 1 ms / 5 ms | `bench_stdio_roundtrip` |
 | HTTP MCP round trip (localhost) p50 / p99 | ≤ 1 ms / 4 ms | 2 ms / 10 ms | `bench_http_roundtrip` |
-| `AgentSync` phase cost in editor per frame | ≤ 1 ms | 2 ms | `mer.engine_mcp.sync` span, editor perf gate |
+| `AgentSync` phase cost in editor per frame | ≤ 1 ms | 2 ms | `euc.engine_mcp.sync` span, editor perf gate |
 | Frame-time impact on PIE with an agent issuing 50 read calls/s | ≤ 2% | 5% | PIE perf scenario |
 | Schema validation of 4 KB input | ≤ 15 µs | 40 µs | `bench_validate` |
 | Audit append (buffered, fsync per 100 ms) | ≤ 5 µs per entry | 20 µs | `bench_audit_append` |
@@ -593,7 +593,7 @@ module, so the call overhead and session start budgets directly bound agent cycl
 |---|---|---|---|---|---|
 | `rmcp` (official Rust MCP SDK) | latest stable; verify version and licence at implementation time | 1 | MCP protocol types, JSON-RPC framing, stdio and streamable HTTP transports in v1 | Follows a moving spec; no notion of our sync lane, capability tokens or audit; schema handling is generic | Wrap behind `McpServer`; keep our router, auth and audit in-house. Fork if the spec revision we need lags. Replace the transport layer in v2 only if profiling shows framing overhead above budget |
 | `serde_json` | 1.x | 0 | JSON values at the boundary | Allocation-heavy for large payloads | Keep; large payloads go to resources, not JSON |
-| `jsonschema` (crate) | latest stable | 1 | Compiled JSON Schema validation | Error messages not tuned for agents | Wrap; post-process errors into `InvalidInput { pointer, hint }`. Replace in v2 with validators generated from `mer_reflect` type info (no schema interpretation at runtime) for 3–5× speed |
+| `jsonschema` (crate) | latest stable | 1 | Compiled JSON Schema validation | Error messages not tuned for agents | Wrap; post-process errors into `InvalidInput { pointer, hint }`. Replace in v2 with validators generated from `euc_reflect` type info (no schema interpretation at runtime) for 3–5× speed |
 | `axum` + `hyper` | latest stable | 0 | HTTP transport, health endpoints | None significant | Keep |
 | `ed25519-dalek` | 2.x | 0 | Capability token signatures, audit segment signing | None | Keep |
 | `blake3` | 1.x | 0 | Audit hash chain, schema hashes, resource content hashes | None | Keep |
@@ -619,7 +619,7 @@ let `cargo-deny` enforce it.
 
 ### Definition of done (v1, P1)
 
-- [ ] `mer_agent_surface` and `#[agent_tool]` produce valid `ToolDesc`s with schemas for all P1 modules (kernel, ECS, platform, input, audio, basic RHI).
+- [ ] `euc_agent_surface` and `#[agent_tool]` produce valid `ToolDesc`s with schemas for all P1 modules (kernel, ECS, platform, input, audio, basic RHI).
 - [ ] MCP server passes the reference MCP client's conformance flow over stdio and HTTP.
 - [ ] `InProcess` and `Process` sessions with deterministic replay of a recorded call log for *Two-Up*.
 - [ ] Capability tokens enforced; every call audited; `verify_chain` clean over a 24-hour agent run.
@@ -651,7 +651,7 @@ v3 (P7) adds: multi-host session federation, 1,500-tool catalogue at full budget
 
 ### Task slicing (in order)
 
-1. **`mer_agent_surface` types**: descriptors, errors, `AgentSurface` trait as in this doc; compile-only. Context: API sketch, reflection `SchemaExport` API. Gate: compiles with only `serde`, `serde_json` and `thiserror`.
+1. **`euc_agent_surface` types**: descriptors, errors, `AgentSurface` trait as in this doc; compile-only. Context: API sketch, reflection `SchemaExport` API. Gate: compiles with only `serde`, `serde_json` and `thiserror`.
 2. **`#[agent_tool]` macro**: schema generation from `Reflect` types, doc-comment extraction, example capture. Gate: trybuild tests with good error messages for 10 misuse cases.
 3. **Registry + router (in-process only)**: registration checks, validation, async lane. Gate: unit + property tests.
 4. **Sync-lane bridge**: `AgentSync` phase, per-world queues, budget. Context: kernel `FrameLoop`/`FramePhase` API. Gate: loom model, editor budget bench.
@@ -747,12 +747,12 @@ and it needs ECS snapshot restore under 1 ms for typical gameplay scenes.
 ## Risks and open questions
 
 - **Layering.** README §7.1 rule 4 forbids L0–L5 from depending on L6, but every module must
-  implement `AgentSurface`. Resolved: `mer_agent_surface` sits at L0 with no engine dependencies
+  implement `AgentSurface`. Resolved: `euc_agent_surface` sits at L0 with no engine dependencies
   (README §7.1 rule 6, EMCP-D1) and is used only under `tools`.
 - **Name `Scope`.** `Scope` is the kernel's scoped parallel-for, so this module's type is
   `Permission` only.
 - **No edge to editor-shell.** editor-shell depends on this crate. The editor registers its
-  `editor.*` surface through `AgentSurface`; this crate does not import `mer_editor`.
+  `editor.*` surface through `AgentSurface`; this crate does not import `euc_editor`.
 - **Tool output folders.** Resolved by invariant 8: `build.run`, `verify.run` and `package.write`
   declare their output folders as `SideEffect::Output` and write nowhere else; every write is
   audited.
@@ -775,7 +775,7 @@ and it needs ECS snapshot restore under 1 ms for typical gameplay scenes.
 
 | ID | Decision | Rationale | Alternatives rejected |
 |---|---|---|---|
-| EMCP-D1 | Trait and descriptor types in a tiny L0 crate `mer_agent_surface` (README §7.1 rule 6); implementations behind `tools` | Every module can implement the trait without depending on L6; shipping builds carry no surface code | Trait in `mer_reflect` (bloats L0 with tooling concepts); runtime-registered closures without a trait (no compile-time contract) |
+| EMCP-D1 | Trait and descriptor types in a tiny L0 crate `euc_agent_surface` (README §7.1 rule 6); implementations behind `tools` | Every module can implement the trait without depending on L6; shipping builds carry no surface code | Trait in `euc_reflect` (bloats L0 with tooling concepts); runtime-registered closures without a trait (no compile-time contract) |
 | EMCP-D2 | World-touching calls execute only at a dedicated `AgentSync` phase | No races with the scheduler; consistent tick-boundary observations; budgetable | Locking worlds from MCP threads (breaks parallel scheduler and determinism) |
 | EMCP-D3 | MCP as the external protocol, own descriptor model internally | Interoperates with off-the-shelf agents; our model carries side effects, determinism and cost | Custom protocol only (no ecosystem); MCP types as the internal model (too thin) |
 | EMCP-D4 | Capability tokens issued by the orchestrator, verified here with a public key | Harnesses cannot escalate; MCP host holds no signing secret | Static API keys (no per-run scoping); ambient trust in the harness |
@@ -785,5 +785,5 @@ and it needs ECS snapshot restore under 1 ms for typical gameplay scenes.
 | EMCP-D8 | Large results always as content-addressed resources | Bounded context use; dedupe; provenance by hash | Base64 inline payloads |
 | EMCP-D9 | Tool names on the wire are `<namespace>_<verb>` (`physics_raycast`); dotted names in this spec read as underscores | Model APIs such as Claude's accept only letters, digits, `_` and `-` in tool names, so one shape works in every harness | Dotted names (rejected or rewritten by some clients) |
 | EMCP-D10 | Until per-run tokens arrive in P1, a server grants permissions per process (everything, or `--read-only`) | One developer's local harness needs no token issuer; the scopes match the token scopes, so tokens can replace grants in P1 | Tokens from the first build (needs the orchestrator service) |
-| EMCP-D11 | The protocol-free core (registry, validation, audit) lives in `mer_agent_surface`; MCP is one adapter over it | A new protocol or harness is an adapter, not a rewrite, and the studio can host the same registry | The registry inside the MCP crate |
+| EMCP-D11 | The protocol-free core (registry, validation, audit) lives in `euc_agent_surface`; MCP is one adapter over it | A new protocol or harness is an adapter, not a rewrite, and the studio can host the same registry | The registry inside the MCP crate |
 | EMCP-D12 | A running studio is reached through a file mailbox in `.eucalyptus/studio/`: a heartbeat file, a tool catalogue, and one call file and one result file per call, written atomically and claimed by rename. The harness's `eucalyptus-mcp` stays the only MCP server; the studio serves no protocol | The studio opens no port and calls no model. Files work the same on Linux, macOS and Windows with the standard library only: no unsafe code, no new dependency, nothing listening. A person can read every call, and a crash leaves files to inspect rather than a hung socket. It matches the task board and graph requests, which agents and the studio already share through `.eucalyptus/`. A call costs 20 to 100 ms of polling, which is small beside a model's turn | A localhost TCP or HTTP port (opens a port; firewall prompts; any local process can connect); a Unix socket and a Windows named pipe (two code paths, and named pipes need FFI or a new dependency); the studio as an MCP server itself (a second server per project, and harnesses start servers as child processes) |

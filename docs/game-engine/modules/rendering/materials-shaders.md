@@ -1,4 +1,4 @@
-# Materials and shaders (`mer_materials`)
+# Materials and shaders (`euc_materials`)
 
 | | |
 |---|---|
@@ -15,7 +15,7 @@
 |---|---|
 | Group | rendering |
 | Layer | L3 World and systems |
-| Crate(s) | `mer_materials` (runtime: materials, instances, parameter buffers, resolve passes), `mer_shader_compiler` (shader toolchain, compiler service, permutation and cache management; feature `tools`, also shipped as a standalone cook/compile worker), `shaders/` (workspace shader library) |
+| Crate(s) | `euc_materials` (runtime: materials, instances, parameter buffers, resolve passes), `euc_shader_compiler` (shader toolchain, compiler service, permutation and cache management; feature `tools`, also shipped as a standalone cook/compile worker), `shaders/` (workspace shader library) |
 | Depends on | [renderer](renderer.md), [rhi](rhi.md), [asset-pipeline](../assets/asset-pipeline.md), [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md), [platform](../core/platform.md)) |
 | Used by | [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md), [environment](environment.md), [post-upscaling](post-upscaling.md), [vfx](vfx.md) (not geometry: GEO-D6), [terrain-foliage](../world/terrain-foliage.md), [ui-runtime](../gameplay/ui-runtime.md), [graph-tools](../editor/graph-tools.md) (material graph model), [packaging-deployment](../build-ops/packaging-deployment.md) (PSO prewarm) |
 | Phase first needed | P1 (stub: sprite shaders), v1 material graph by P2, PSO precompile by P3, terrain domain by P4, v2 layered BSDF by P5, v3 by P7 |
@@ -23,7 +23,7 @@
 
 ## Implementation status
 
-**Done.** `mer_materials` v1. Slang is the long-term front end; v1 emits WGSL directly, and naga validates each module when the RHI creates its pipeline.
+**Done.** `euc_materials` v1. Slang is the long-term front end; v1 emits WGSL directly, and naga validates each module when the RHI creates its pipeline.
 
 - The material graph compiles to WGSL. Its node library covers a PBR surface: texture sample, UV, tiling, constants, parameters, math, lerp, swizzle and combine, normal map unpack, fresnel, static switches and custom WGSL calls. The outputs are base colour, normal, roughness, metallic, emissive, opacity and opacity mask.
 - Compile errors name the node and pin. WGSL errors name the include and line through a source map.
@@ -34,7 +34,7 @@
 - Normal maps use the mesh's stored tangent, in glTF's convention: the map's +Y points where V decreases. A mesh without tangents, and every skinned mesh, gets a frame from screen derivatives with the same convention. Back faces of two-sided materials flip the frame.
 - Permutations are static switches, the static and skinned vertex paths, masked discard and two-sided cull state. The cook enforces `mat.max_permutations` and `mat.surface_permutation_budget`. Deferred materials stay under `mat.cost_samples_max` and `mat.cost_alu_max`.
 - The PSO cache is keyed by the hash of a pipeline's manifest entry and sits on the RHI pipeline cache.
-- The cook writes a versioned PSO manifest (`pso_manifest.ron`, format 1) and `.mpso` shader blobs. `PsoPrewarmer` warms a device from them through `mer_package`'s install-time warm-up. `PsoCook` writes the same payload with no device, from the settings, includes, materials and cull states a runtime would have, so a build machine without a GPU can cook it; a test checks it matches the runtime's manifest entry for entry. `PsoCook::standard` is the engine's standard payload: the standard opaque material in both cull states, since glTF content decides at run time which materials are double-sided. `mer-materials pso-payload --out DIR` writes it for any game's package, and `--material` adds a game's own material RON files (or a folder of them), each in both cull states, with `--include` for the WGSL includes they call. The playtest workflow runs it for every game, adding `content/materials/` when a game has one. *Sky Pool Drop*'s package carries the standard payload and warms it on first launch.
+- The cook writes a versioned PSO manifest (`pso_manifest.ron`, format 1) and `.mpso` shader blobs. `PsoPrewarmer` warms a device from them through `euc_package`'s install-time warm-up. `PsoCook` writes the same payload with no device, from the settings, includes, materials and cull states a runtime would have, so a build machine without a GPU can cook it; a test checks it matches the runtime's manifest entry for entry. `PsoCook::standard` is the engine's standard payload: the standard opaque material in both cull states, since glTF content decides at run time which materials are double-sided. `euc-materials pso-payload --out DIR` writes it for any game's package, and `--material` adds a game's own material RON files (or a folder of them), each in both cull states, with `--include` for the WGSL includes they call. The playtest workflow runs it for every game, adding `content/materials/` when a game has one. *Sky Pool Drop*'s package carries the standard payload and warms it on first launch.
 - Hot reload of graphs and WGSL includes, from calls or watched files, swaps pipelines at the frame boundary (`mat.hot_reload`). A failed compile keeps the last good pipeline.
 - While an instance's pipelines compile, the renderer's default material draws it with fallback parameters (`mat.uber_fallback`).
 - `r.mat.debug_bins` colours the G-buffer by material module.
@@ -91,7 +91,7 @@ The two hard requirements are **no shader-compile hitches ever** (competitive re
 ## What to build
 
 1. **Shader library (`shaders/`)**: Slang modules for common code: GPU scene access, view constants, bindless helpers, VT sampling, visibility-buffer attribute fetch (provided by geometry), BRDF/BSDF functions, colour spaces, noise. Generated headers from `GpuPod` types for every CPU/GPU shared struct.
-2. **`ShaderCompiler` service (`mer_shader_compiler`)**: compiles `(module, entry, permutation, target)` to bytecode; targets SPIR-V (Vulkan), DXIL (D3D12), MSL/metallib (Metal), WGSL (wgpu v1), console formats via private plugins; returns bytecode, reflection and diagnostics.
+2. **`ShaderCompiler` service (`euc_shader_compiler`)**: compiles `(module, entry, permutation, target)` to bytecode; targets SPIR-V (Vulkan), DXIL (D3D12), MSL/metallib (Metal), WGSL (wgpu v1), console formats via private plugins; returns bytecode, reflection and diagnostics.
 3. **Compiler cache**: content-addressed by `ContentHash(source closure + defines + compiler version + target)`; local disk + the shared [asset-pipeline](../assets/asset-pipeline.md) `DerivedDataCache`.
 4. **Distributed compile**: compile jobs farmed to cook workers; deterministic outputs; per-job timeout and retry.
 5. **Shader reflection**: bindings, push-constant layout, workgroup sizes, resource usage; validated against the engine's single bindless pipeline layout (any non-bindless binding is a compile error).
@@ -479,7 +479,7 @@ pub enum ShaderError {
 **Interface requests**
 
 - **renderer**: keep `MaterialGpuInfo` (masked flag, `wpo_max_m`, shading model, pipeline readiness)
-  as the table geometry reads, so `mer_geometry` does not depend on this crate. Geometry already
+  as the table geometry reads, so `euc_geometry` does not depend on this crate. Geometry already
   asked for this; this doc confirms the fields.
 - **character-rendering**: five shading models fit in the 4-bit id. Strand lighting should use
   `MaterialDomain::Custom` so it does not consume another G-buffer id. See that module's request.
@@ -503,7 +503,7 @@ Console baseline. Material resolve is part of the GPU frame (README §2.3, ≤ 1
 | One-graph hot reload | ≤ 1 s | 2 s | watcher test |
 | Shared-library edit, 1,000 materials | ≤ 30 s | 60 s | workstation with the compile farm |
 | PSO miss after boot prewarm, bot run | 0 frames on uber fallback | 0 | `mat.uber_frames` metric |
-| Material resolve, city view, 1440p | ≤ 2.0 ms GPU | 3.0 ms | GPU timestamp `mer.materials.resolve` |
+| Material resolve, city view, 1440p | ≤ 2.0 ms GPU | 3.0 ms | GPU timestamp `euc.materials.resolve` |
 | Resolve, competitive 1080p | ≤ 1.0 ms GPU | 1.5 ms | `bench_150_materials` |
 | CPU of `MaterialRuntime::resolve` cache hit | ≤ 50 ns | 200 ns | `bench_resolve` |
 | Allocations on the resolve hot path | 0 | 0 | allocation harness |
@@ -542,7 +542,7 @@ more than one phase.
 - [ ] P5 (v2): layered BSDF (≤ 4 slabs) and character shading-model registration.
 - [ ] P6: cost gates on in CI, held at competitive budgets.
 - [ ] P7 (v3): hit-lighting permutation for every surface, shared-library reload of 1,000 materials ≤ 30 s.
-- [ ] Shipping builds contain no compiler. `#![forbid(unsafe_code)]` in `mer_materials` (the cook worker may shell out; it does not embed `unsafe`).
+- [ ] Shipping builds contain no compiler. `#![forbid(unsafe_code)]` in `euc_materials` (the cook worker may shell out; it does not embed `unsafe`).
 
 ## Testing and acceptance criteria
 
@@ -628,7 +628,7 @@ BSDF at P5 (v2), v3 at P7.
 - **DXC licence** is NCSA, not MIT/Apache. Mitigation: validator only, legal review before the binary is vendored.
 - **4-bit shading models** shared with character rendering, terrain and foliage. Mitigation: the interface request above; if the field overflows, extended-buffer ids are a v3 change owned by the renderer.
 - **Permutation telemetry** can lock out a rare but required cinematic shader. Mitigation: manifests union *recorded* keys with *enumerated* keys; the reducer only drops keys that enumeration itself marks optional.
-- **Proposed:** no new module. The cook worker is a binary of `mer_shader_compiler`, already named in the header, not a separate module.
+- **Proposed:** no new module. The cook worker is a binary of `euc_shader_compiler`, already named in the header, not a separate module.
 - **Open question:** should dynamic branches replace static axes by default for quality enums? Current lean: quality stays static so low-end GPUs do not pay the high path.
 
 ## Design decisions

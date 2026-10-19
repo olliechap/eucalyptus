@@ -15,7 +15,7 @@ Every engine module says what can be configured about it in one file beside its 
 MCP server's `settings_*` tools and the engine crates all read those files, so a setting has one
 name, one default, one range and one set of rules everywhere. This is README principle 8
 ("everything reflectable") for settings: [reflection](modules/core/reflection.md) owns the
-format, in `mer_reflect::settings`.
+format, in `euc_reflect::settings`.
 
 A setting that the engine does not read yet is still declared. The studio shows it greyed out
 with the phase it arrives in, and the tools refuse to change it, so the full set is visible from
@@ -172,7 +172,7 @@ cargo run -p xtask -- check-settings            # every module
 cargo run -p xtask -- check-settings rhi        # one module's problems
 ```
 
-`cargo test -p mer_knowledge` runs the same check. It fails on a file that does not read, a
+`cargo test -p euc_knowledge` runs the same check. It fails on a file that does not read, a
 spec with no settings file, a duplicate key or prefix, a key outside its module's prefixes, a
 default or tier value outside its kind, a rule naming a setting that does not exist, a `spec`
 heading the spec does not have, a preset whose defaults break a rule, a live setting no crate

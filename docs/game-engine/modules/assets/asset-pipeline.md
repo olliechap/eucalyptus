@@ -1,4 +1,4 @@
-# Asset pipeline (`mer_asset_pipeline`)
+# Asset pipeline (`euc_asset_pipeline`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | assets |
 | Layer | L1 Data |
-| Crate(s) | `mer_asset_pipeline` (cook graph, scheduling, hot reload, plugin registry), `mer_asset_import` (built-in importers), `mer_ddc` (derived-data cache: local CAS + remote client); cook-farm worker binary (planned) in `mer_asset_pipeline` |
+| Crate(s) | `euc_asset_pipeline` (cook graph, scheduling, hot reload, plugin registry), `euc_asset_import` (built-in importers), `euc_ddc` (derived-data cache: local CAS + remote client); cook-farm worker binary (planned) in `euc_asset_pipeline` |
 | Depends on | [memory](../core/memory.md), [math](../core/math.md), [reflection](../core/reflection.md), [platform](../core/platform.md), [runtime-kernel](../core/runtime-kernel.md), [diagnostics](../core/diagnostics.md), [ecs](../core/ecs.md) (entity templates only), [asset-database](asset-database.md), [io-streaming](io-streaming.md) (peer L1 edge; both specs list it, see Integration points) |
 | Used by | Processor plugins from [geometry](../rendering/geometry.md), [materials-shaders](../rendering/materials-shaders.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [destruction](../simulation/destruction.md), [terrain-foliage](../world/terrain-foliage.md), [world-partition](../world/world-partition.md); [editor-shell](../editor/editor-shell.md), [engine-mcp](../ai-tooling/engine-mcp.md) (`pipeline.import`, how a harness hands in files it made), [build-system](../build-ops/build-system.md), [packaging-deployment](../build-ops/packaging-deployment.md) |
 | Phase first needed | P1 (stub: loose files), P2 (v1), v2 by P4, v3 by P7 |
@@ -69,14 +69,14 @@ Two properties matter more than any individual importer:
 
 ## What to build
 
-1. **Asset type and processor registry**: startup registration of `Importer`s and `Processor`s with name, version, input/output types and a settings schema (`mer_reflect`); conflicting registrations are startup errors.
-2. **`Importer` trait and built-in importers** (`mer_asset_import`): parse source files into engine **intermediate representations** (IR: `MeshIr`, `TextureIr`, `AudioIr`, `AnimIr`, `SceneIr`), extract sub-assets and references, and run in a crash-isolated worker process for C/C++-backed parsers.
+1. **Asset type and processor registry**: startup registration of `Importer`s and `Processor`s with name, version, input/output types and a settings schema (`euc_reflect`); conflicting registrations are startup errors.
+2. **`Importer` trait and built-in importers** (`euc_asset_import`): parse source files into engine **intermediate representations** (IR: `MeshIr`, `TextureIr`, `AudioIr`, `AnimIr`, `SceneIr`), extract sub-assets and references, and run in a crash-isolated worker process for C/C++-backed parsers.
 3. **Intermediate representations**: reflected, versioned plain-data types shared by importers and processors (positions in `f32` local space plus `f64` scene placement, explicit units and axes converted to engine conventions at import).
 4. **`Processor` trait**: pure function from IR + settings + `CookTarget` to one or more `CookedArtifact`s; declares every input it reads so the cache key is complete.
 5. **Built-in processors**: mesh optimisation and quantisation, LOD generation fallback (simplification), texture mip/compress, normal-map and channel packing, audio encode, collision cook (convex hull, decomposition, trimesh BVH), data-table compile, entity-template compile.
 6. **Cook graph builder**: per requested root set, expand the [asset-database](asset-database.md) dependency closure, instantiate import and process steps, compute cache keys bottom-up, and schedule only cache misses.
 7. **Cache keys**: `blake3(step kind, processor name, processor version, settings hash, sorted input ContentHashes, CookTarget key, tool versions)`; no timestamps, paths or machine data.
-8. **`DerivedDataCache`** (`mer_ddc`): local content-addressable store (sharded directories, size-bounded, LRU eviction) and remote backends (HTTP/S3-compatible object store, plus a gRPC remote-execution-API-compatible CAS) with read-through, async write-back and integrity check on read.
+8. **`DerivedDataCache`** (`euc_ddc`): local content-addressable store (sharded directories, size-bounded, LRU eviction) and remote backends (HTTP/S3-compatible object store, plus a gRPC remote-execution-API-compatible CAS) with read-through, async write-back and integrity check on read.
 9. **Local cook scheduler**: runs steps as kernel jobs at `TaskPriority::Background` in the editor (raised to normal for interactive requests), with per-step memory estimates so concurrent steps stay within the cook memory budget.
 10. **Cook farm**: coordinator service that accepts `CookRequest`s, splits the graph into hermetic steps, dispatches to workers, collects artifacts into the shared DDC; workers are the same binary in `--worker` mode; supports heterogeneous workers (GPU-equipped for texture/ML steps).
 11. **Determinism harness**: sandbox that denies wall-clock, environment variables, unordered iteration and unseeded RNG inside processors (debug-build checks), and a double-cook check that compares outputs.
@@ -129,7 +129,7 @@ For a `CookRequest` (roots + targets), the graph builder:
 import_key  = H("import", importer.name, importer.version, settings_hash, source_hash, tool_versions)
 process_key = H("process", processor.name, processor.version, settings_hash,
                 target.key, sorted(input_keys_or_hashes), tool_versions)
-H = blake3, fields length-prefixed, settings hashed via mer_reflect canonical binary
+H = blake3, fields length-prefixed, settings hashed via euc_reflect canonical binary
 ```
 
 4. Looks each key up in the DDC (local, then remote). Hits are skipped; misses are scheduled.
@@ -150,7 +150,7 @@ Processors must be pure functions of their declared inputs. The harness enforces
 | Unseeded RNG | `CookCtx::rng(stream)` provides a seeded `Rng` derived from the step key |
 | Third-party tool versions | Tool binaries are content-hashed and included in `tool_versions` |
 | GPU-based processors (texture compression on GPU, ML) | Allowed only if output is verified identical across the farm's GPU classes; otherwise marked `nondeterministic` and keyed by GPU class |
-| Float behaviour across CPUs | Processors that must match across x86/ARM workers use `mer_math` deterministic float mode |
+| Float behaviour across CPUs | Processors that must match across x86/ARM workers use `euc_math` deterministic float mode |
 
 The nightly **double-cook** job cooks a sample on two different worker classes and compares
 artifact hashes; any mismatch is a release-blocking finding.
@@ -227,7 +227,7 @@ t=0     source saved (editor, external DCC tool, or agent)
 budget  textures/materials < 1 s end to end, meshes < 3 s (README §2.5)
 ```
 
-Consumers handle `AssetChanged` by re-loading through `mer_io` and swapping at a safe point
+Consumers handle `AssetChanged` by re-loading through `euc_io` and swapping at a safe point
 (renderer: next frame; physics: next tick; audio: next voice start). The pipeline does not touch
 runtime state itself.
 
@@ -300,7 +300,7 @@ pub struct ImportOutput {
 
 // ---------- Processors ----------
 pub trait Processor: Send + Sync + 'static {
-    fn name(&self) -> &'static str;              // "mer.texture.bc"
+    fn name(&self) -> &'static str;              // "euc.texture.bc"
     fn version(&self) -> u32;
     fn input_type(&self) -> IrTypeId;
     fn output_kinds(&self) -> &[CookedKind];
@@ -434,10 +434,10 @@ pub enum PipelineError {
 Example: a processor plugin registered by an L3 module.
 
 ```rust
-pub struct MeshletProcessor; // owned by mer_geometry
+pub struct MeshletProcessor; // owned by euc_geometry
 
 impl Processor for MeshletProcessor {
-    fn name(&self) -> &'static str { "mer.geometry.meshlets" }
+    fn name(&self) -> &'static str { "euc.geometry.meshlets" }
     fn version(&self) -> u32 { 3 }
     fn input_type(&self) -> IrTypeId { MeshIr::IR_TYPE }
     fn output_kinds(&self) -> &[CookedKind] { &[CookedKind::GEOMETRY_PAGES] }
@@ -452,7 +452,7 @@ impl Processor for MeshletProcessor {
 
 - **Import settings**: reflected per-importer structs stored in the asset's `.meta` (owned by
   [asset-database](asset-database.md)); JSON Schemas exported for agents and the editor inspector.
-- **IR blobs**: `mer_reflect` fast binary encoding, header `{magic "MIR0", ir_type u32,
+- **IR blobs**: `euc_reflect` fast binary encoding, header `{magic "MIR0", ir_type u32,
   ir_version u16, byte_size u64}`, zstd level 3, stored in the DDC under the import key.
 - **Cooked artifact manifest** (DDC value for a process key): `{format u16, asset AssetId, kind,
   target key, header_blob, levels: [{blob, size, codec_hint, dest_hint}], hash, processor,
@@ -496,7 +496,7 @@ impl Processor for MeshletProcessor {
 | [math](../core/math.md) | `Vec3`, `Quat`, `Transform`, `DVec3`, `Aabb`, `Rng`, deterministic float mode | — |
 | [platform](../core/platform.md) | `PlatformFs` (read, watch), subprocess spawn for isolated importers | — |
 | [ecs](../core/ecs.md) | `Events<T>` (to publish `AssetChanged`), entity template types | Compiled entity templates |
-| [diagnostics](../core/diagnostics.md) | `tracing`, `Metrics`, `BudgetMonitor` | `mer.pipeline.*` spans, cook metrics |
+| [diagnostics](../core/diagnostics.md) | `tracing`, `Metrics`, `BudgetMonitor` | `euc.pipeline.*` spans, cook metrics |
 | [geometry](../rendering/geometry.md), [materials-shaders](../rendering/materials-shaders.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [destruction](../simulation/destruction.md), [world-partition](../world/world-partition.md), [terrain-foliage](../world/terrain-foliage.md), [procedural-generation](../world/procedural-generation.md) | `Processor` implementations (e.g. `MeshletProcessor`) registered via `EnginePlugin` | IR types, `CookCtx`, scheduling, caching, `AssetChanged` for their runtime reload |
 | [renderer](../rendering/renderer.md), [physics](../simulation/physics.md), all runtime consumers | — | `AssetChanged` event for hot reload |
 | [editor-shell](../editor/editor-shell.md) | — | Import dialogs data, cook status, key explanations |
@@ -511,7 +511,7 @@ impl Processor for MeshletProcessor {
 - **Peer edge `asset-pipeline → io-streaming`** (L1 → L1, one-directional; README §7.1): needed
   for `MountSource` (DDC mount), `PackageFormat` (dev packages) and `Vfs::invalidate` (hot reload).
   Both specs list it, so it is accepted; `PEERS` records it once code uses it.
-- **`mer_ecs` use**: the pipeline uses `mer_ecs` only to publish `AssetChanged` and compile
+- **`euc_ecs` use**: the pipeline uses `euc_ecs` only to publish `AssetChanged` and compile
   entity templates; this is a downward edge to L0, noted for the dependency map.
 - **asset-database**: needs `CookTargetKey` (defined there) and batched `set_cooked` for farm
   results (thousands per second).
@@ -630,7 +630,7 @@ in-house cache service, processors for ML-based steps with per-GPU-class determi
 
 1. **API skeleton**: public types from this doc as stubs, compile-only. Context: API sketch, asset-database API, workspace conventions.
 2. **IR types**: `MeshIr`, `TextureIr`, `AudioIr`, `AnimIr`, `SceneIr` with reflection and unit/axis conventions. Gate: round-trip tests; schema export.
-3. **Cache keys and local DDC** (`mer_ddc` local CAS). Gate: key unit tests, DDC benches, corruption tests.
+3. **Cache keys and local DDC** (`euc_ddc` local CAS). Gate: key unit tests, DDC benches, corruption tests.
 4. **Cook graph builder and local scheduler** with admission control. Gate: incremental-equals-clean property test.
 5. **Built-in importers**, one agent per format (glTF, OBJ, images, EXR, KTX2, audio; then FBX/USD/Alembic in subprocesses). Gate: fixtures, goldens, fuzz job per importer.
 6. **Built-in processors**: texture (mips, BC/ASTC), mesh optimisation, audio encode, collision cook, data tables, entity templates. Gate: goldens, benches.
@@ -648,7 +648,7 @@ only the `Processor` trait, the IR types and the determinism rules from this doc
 ### Context to give agents
 
 - This doc (especially "Cook graph and cache keys" and "Determinism rules" verbatim), the
-  asset-database API, the `mer_reflect` canonical serialiser API, the crate's `AGENT.md`.
+  asset-database API, the `euc_reflect` canonical serialiser API, the crate's `AGENT.md`.
 - For importer tasks: the IR type definitions, the format spec, and the fixture folder.
 - For farm tasks: the farm protocol section and the fault-injection test.
 
@@ -680,7 +680,7 @@ only the `Processor` trait, the IR types and the determinism rules from this doc
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `pipeline.` namespace.
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under the `pipeline.` namespace.
 Reads need `asset.read`. Commands that cook or import need `asset.write`; commands that run on the
 cook farm need `admin`. All are audit-logged.
 
@@ -732,7 +732,7 @@ what make that cheap: unchanged outputs are free, and every output is reproducib
   depend on.
 - **Proposed: cook farm and shared cache service ownership.** The coordinator and cache servers
   are deployable services; they could belong to [build-system](../build-ops/build-system.md) as
-  infrastructure. Current lean: code lives here (binaries in `mer_asset_pipeline`; there is no `apps/` folder), operations in build-ops.
+  infrastructure. Current lean: code lives here (binaries in `euc_asset_pipeline`; there is no `apps/` folder), operations in build-ops.
 - **Open question**: should procedural generation bakes run as processors (cached, farm-able)
   or as a separate offline tool? Current lean: processors, so they get caching and determinism checks.
 

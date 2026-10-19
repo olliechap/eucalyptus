@@ -1,0 +1,110 @@
+{
+  "crate": "euc_rhi",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_rhi::bench_record_100k_draws",
+      "metric": "CPU cost per recorded draw/dispatch (bindless, push constants)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 6.000000000000001e-8,
+      "hard_limit": 1.2000000000000002e-7,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/rhi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_rhi::bench_barriers",
+      "metric": "CPU cost per barrier (batched)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 3.0000000000000004e-8,
+      "hard_limit": 6.000000000000001e-8,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/rhi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_rhi::bench_submit",
+      "metric": "`queue.submit` of 64 command lists",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000049999999999999996,
+      "hard_limit": 0.00011999999999999999,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/rhi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_rhi::bench_create_resources",
+      "metric": "Resource create (buffer/texture, sub-allocated)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 4.9999999999999996e-6,
+      "hard_limit": 0.000019999999999999998,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/rhi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_rhi::bench_bindless_write",
+      "metric": "Bindless descriptor write",
+      "unit": "s",
+      "dimension": "time",
+      "target": 4e-8,
+      "hard_limit": 1.0000000000000001e-7,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/rhi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_rhi::bench_pso_cache_load",
+      "metric": "PSO cache load at boot (50k entries)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.3,
+      "hard_limit": 0.8,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/rhi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_rhi::bench_blas_build",
+      "metric": "BLAS build, 1M triangles",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.002,
+      "hard_limit": 0.004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/rhi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_rhi::bench_tlas_build",
+      "metric": "TLAS rebuild, 200k instances",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0006,
+      "hard_limit": 0.0012,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/rhi.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

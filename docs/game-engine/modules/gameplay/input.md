@@ -1,4 +1,4 @@
-# Input (`mer_input`)
+# Input (`euc_input`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | gameplay |
 | Layer | L2 Engine services |
-| Crate(s) | `mer_input` |
+| Crate(s) | `euc_input` |
 | Depends on | [platform](../core/platform.md), [ecs](../core/ecs.md), [runtime-kernel](../core/runtime-kernel.md), [math](../core/math.md), [reflection](../core/reflection.md), [memory](../core/memory.md), [diagnostics](../core/diagnostics.md), [asset-database](../assets/asset-database.md) (`AssetRef` for context and haptic assets) |
 | Used by | [gameplay-framework](gameplay-framework.md), [ui-runtime](ui-runtime.md), [player-settings](player-settings.md), [scripting](scripting.md), [narrative-cinematics](narrative-cinematics.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md), [anti-cheat](../networking/anti-cheat.md), [verification](../ai-tooling/verification.md), [editor-shell](../editor/editor-shell.md) |
 | Phase first needed | P1 (v1), v2 by P6, v3 by P7 |
@@ -28,7 +28,7 @@
 
 ## Purpose and scope
 
-`mer_input` turns raw device events from [platform](../core/platform.md) into the game-level
+`euc_input` turns raw device events from [platform](../core/platform.md) into the game-level
 vocabulary every other module uses: named **actions** ("Jump", "Fire", "Look", "Throttle") with
 typed values, grouped into **contexts** ("OnFoot", "InVehicle", "Menu") that can be pushed and
 popped. Its second job is just as important: every input that affects simulation is packed into a
@@ -66,7 +66,7 @@ late-latched just before render extraction.
 
 1. **Action registry**: `InputAction` definitions (name, `ActionValueKind`: `Button`, `Axis1D`, `Axis2D`, `Axis3D`), declared in code via `#[derive(InputActions)]` enums or as data assets; each gets a stable `ActionId` hashed from its name.
 2. **Binding model**: `Binding` = device control (key, mouse button/axis, gamepad button/stick/trigger, gyro, touch region) + modifier chain + trigger; multiple bindings per action; composite bindings (WASD → `Axis2D`).
-3. **Modifier library**: radial and axial dead zones (inner/outer), response curves (linear, power, custom spline from `mer_math::Spline`), sensitivity, invert, swizzle, smoothing (optional, disabled in competitive presets), per-axis scale for DPI normalisation.
+3. **Modifier library**: radial and axial dead zones (inner/outer), response curves (linear, power, custom spline from `euc_math::Spline`), sensitivity, invert, swizzle, smoothing (optional, disabled in competitive presets), per-axis scale for DPI normalisation.
 4. **Trigger library**: `Pressed`, `Released`, `Down`, `Hold { secs }`, `Tap { max_secs }`, `DoubleTap`, `Chord { with: ActionId }`, `Combo { sequence, window }`, `Pulse { interval }`; each a small state machine with explicit tick-independent timing.
 5. **Context stack**: per local player, ordered by priority; each context has `consume` policy per action (block lower contexts or pass through); push/pop via ECS commands; contexts declared as data.
 6. **Device manager**: maps `DeviceId` → local player slot; join-on-press for split-screen; hot-plug reassignment; tracks `LastUsedDeviceKind` per player and emits `DeviceKindChanged` events.
@@ -91,7 +91,7 @@ late-latched just before render extraction.
 
 ```mermaid
 flowchart LR
-    P[mer_platform<br/>RawInputEvent ring<br/>timestamps, DeviceId] --> D[Device manager<br/>device to player slot]
+    P[euc_platform<br/>RawInputEvent ring<br/>timestamps, DeviceId] --> D[Device manager<br/>device to player slot]
     D --> M[Mapper per player<br/>context stack, bindings]
     M --> MOD[Modifiers<br/>dead zone, curve, scale]
     MOD --> TR[Triggers<br/>press, hold, tap, chord]
@@ -102,14 +102,14 @@ flowchart LR
     AA --> IF
     IF --> SIM[Tick: gameplay, prediction]
     IF --> REC[InputRecorder]
-    IF --> NET[mer_netcode<br/>send with redundancy]
+    IF --> NET[euc_netcode<br/>send with redundancy]
     M --> LL[Late-latch look<br/>deltas after last tick]
     LL --> CAM[Camera view rotation<br/>just before Extract]
 ```
 
 1. **Raw events.** [platform](../core/platform.md) collects `RawInputEvent`s on its input thread
    (high-poll mice can deliver 1–8 kHz) into a lock-free SPSC ring per device class, each stamped
-   with a monotonic high-resolution timestamp. `mer_input` never touches OS APIs.
+   with a monotonic high-resolution timestamp. `euc_input` never touches OS APIs.
 2. **Drain in `PreTick`.** The `input.drain` system (priority `Critical`) drains rings once per
    frame, routes each event by `DeviceId` to a local player slot, and buckets events by the tick
    whose time window contains the timestamp. Events newer than the last tick boundary stay pending
@@ -371,7 +371,7 @@ impl InputFrame {
     pub fn read(prev: Option<&InputFrame>, r: &mut impl InputBitReader, schema: &InputSchema) -> Result<InputFrame, InputError>;
 }
 
-/// Implemented by mer_net_transport's BitWriter/BitReader via a blanket adapter in mer_netcode.
+/// Implemented by euc_net_transport's BitWriter/BitReader via a blanket adapter in euc_netcode.
 pub trait InputBitWriter { fn write_bits(&mut self, value: u64, bits: u32); }
 pub trait InputBitReader { fn read_bits(&mut self, bits: u32) -> Result<u64, InputError>; }
 
@@ -535,9 +535,9 @@ Measured on the console-baseline reference machine (README §2.1).
 | `gilrs` (used inside [platform](../core/platform.md)) | latest stable | 0 (via platform) | Gamepad events on desktop | Limited gyro/adaptive trigger support; polling model | Platform's concern; input only requires timestamps and gyro events (Interface request) |
 | SDL3 gamepad mapping database (`SDL_GameControllerDB`, zlib) | current | 0 | Default mappings for thousands of controllers | Data only; quality varies | Import at build time into our `PadMapping` table; add our own test-verified overrides |
 | `JoyShockLibrary` / GyroWiki (MIT, study) | current | Reference | Gyro calibration, player-space gyro, flick stick algorithms | C++ library; we only need the maths | Reimplement in Rust from the documented techniques, with golden tests on recorded IMU data |
-| `bitvec` or hand-rolled bit packing | latest stable | 0 | Prototype `InputFrame` codec in P1 | Generic; slower than specialised code | Switch to `mer_net_transport` `BitWriter`/`BitReader` adapters in P3; keep codec tests |
+| `bitvec` or hand-rolled bit packing | latest stable | 0 | Prototype `InputFrame` codec in P1 | Generic; slower than specialised code | Switch to `euc_net_transport` `BitWriter`/`BitReader` adapters in P3; keep codec tests |
 | `smallvec`, `arrayvec` | latest stable | 0 | Edges, modifiers, candidates without allocation | None | Keep |
-| `serde` + `ron` / `serde_json` (via `mer_reflect`) | latest stable | 0 | Binding profiles and context assets | None at this size | Keep behind `mer_reflect` adapters |
+| `serde` + `ron` / `serde_json` (via `euc_reflect`) | latest stable | 0 | Binding profiles and context assets | None at this size | Keep behind `euc_reflect` adapters |
 | `proptest`, `criterion`/`divan` | latest stable | 0 | Property tests and benches | Test-only | Keep |
 
 Nothing off the shelf provides sub-tick timestamped, network-serialisable input frames with
@@ -571,7 +571,7 @@ accessibility layer (item 15).
 v2 (P6) adds: competitive tuning, split-screen device manager, 150-participant server decode budget,
 aim-assist audit at scale with anti-cheat, latency rig gates in CI, all target budgets.
 v3 (P7) adds: ML-assisted per-player dead-zone/curve calibration (opt-in; on-device inference only
-through `mer_inference`, if a person approves it, and never in competitive modes).
+through `euc_inference`, if a person approves it, and never in competitive modes).
 
 ## Testing and acceptance criteria
 
@@ -644,7 +644,7 @@ through `mer_inference`, if a person approves it, and never in competitive modes
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `input.`. Commands that
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under `input.`. Commands that
 inject input or change contexts, bindings or recordings require `world.write`; `input.record_stop`
 saves a `.mrec` asset and also needs `asset.write`. All are audited.
 

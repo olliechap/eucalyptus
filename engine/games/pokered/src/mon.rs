@@ -1,6 +1,6 @@
 //! One creature: its species, level, hidden values, stats and moves, by the original's rules.
 
-use mer_math::Rng;
+use euc_math::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::data::GameData;

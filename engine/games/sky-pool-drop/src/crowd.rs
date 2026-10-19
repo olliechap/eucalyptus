@@ -1,12 +1,12 @@
 //! The deck's crowd: Lachie and two mates in the day rounds, about twenty-four at the night
-//! run's party. They walk a `mer_nav` navmesh baked from the deck, turn to the pool when Troy
-//! jumps and score a water landing with `mer_behavior` response curves.
+//! run's party. They walk a `euc_nav` navmesh baked from the deck, turn to the pool when Troy
+//! jumps and score a water landing with `euc_behavior` response curves.
 
 use std::sync::Arc;
 
-use mer_behavior::{CrowdScore, ResponseCurve};
-use mer_math::{Rng, StreamId, Vec3, WorldPos};
-use mer_nav::{
+use euc_behavior::{CrowdScore, ResponseCurve};
+use euc_math::{Rng, StreamId, Vec3, WorldPos};
+use euc_nav::{
     bake_tile, AgentProfile, NavBuildConfig, NavError, NavGeometry, NavLayer, NavMesh, NavTileKey,
     QueryFilter,
 };
@@ -240,7 +240,7 @@ impl Crowd {
                         let len = flat.length();
                         if len <= step {
                             p.position =
-                                WorldPos(mer_math::DVec3::new(next.0.x, next.0.y, next.0.z));
+                                WorldPos(euc_math::DVec3::new(next.0.x, next.0.y, next.0.z));
                             p.path.remove(0);
                             step -= len;
                         } else {

@@ -1,7 +1,7 @@
 //! `pokered-import`: makes the data pack from a local clone of the pret/pokered disassembly.
 //!
 //! It reads the disassembly's data tables (maps, tilesets, text, species, moves) and its PNG
-//! graphics, and writes them in the engine's formats: PNG images, `mer_tilemap` tilesets, and
+//! graphics, and writes them in the engine's formats: PNG images, `euc_tilemap` tilesets, and
 //! RON files of the types in [`crate::pack`]. Nothing it reads or writes is part of this
 //! repository; the player runs it on their own clone and keeps the pack outside the repo.
 
@@ -13,9 +13,9 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use mer_asset_pipeline::{decode_png, encode_png};
-use mer_narrative::dialogue::Dialogue;
-use mer_tilemap::{Metatiles, TileAnimation, TileSet};
+use euc_asset_pipeline::{decode_png, encode_png};
+use euc_narrative::dialogue::Dialogue;
+use euc_tilemap::{Metatiles, TileAnimation, TileSet};
 use serde::Serialize;
 
 use crate::pack::{

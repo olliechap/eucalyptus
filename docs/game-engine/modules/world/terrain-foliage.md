@@ -1,4 +1,4 @@
-# Terrain and foliage (`mer_terrain`)
+# Terrain and foliage (`euc_terrain`)
 
 | | |
 |---|---|
@@ -14,9 +14,9 @@
 |---|---|
 | Group | world |
 | Layer | L3 World and systems |
-| Crate(s) | `mer_terrain` (runtime), `mer_terrain_cook` (tile, virtual-texture and scatter bake processors, feature `tools`) |
+| Crate(s) | `euc_terrain` (runtime), `euc_terrain_cook` (tile, virtual-texture and scatter bake processors, feature `tools`) |
 | Depends on | [core/*](../core/ecs.md), [assets/*](../assets/asset-pipeline.md), [world-partition](world-partition.md), [renderer](../rendering/renderer.md) (render features, via traits), [geometry](../rendering/geometry.md) (foliage instancing and culling), [materials-shaders](../rendering/materials-shaders.md) (terrain domain), [physics](../simulation/physics.md) (heightfield colliders); the three rendering crates only with the `client` feature |
-| Used by | [procedural-generation](procedural-generation.md), [environment](../rendering/environment.md) (cook: heightfield), [world-editor](../editor/world-editor.md). Via data, no crate edge: [navigation](../game-ai/navigation.md) and [population](../game-ai/population.md) read our cooked data; [vehicles](../simulation/vehicles.md) and [audio-engine](../audio/audio-engine.md) (`mer_audio_world`) get surface types from physics materials; [vfx](../rendering/vfx.md) stamps persistent marks into our virtual texture |
+| Used by | [procedural-generation](procedural-generation.md), [environment](../rendering/environment.md) (cook: heightfield), [world-editor](../editor/world-editor.md). Via data, no crate edge: [navigation](../game-ai/navigation.md) and [population](../game-ai/population.md) read our cooked data; [vehicles](../simulation/vehicles.md) and [audio-engine](../audio/audio-engine.md) (`euc_audio_world`) get surface types from physics materials; [vfx](../rendering/vfx.md) stamps persistent marks into our virtual texture |
 | Phase first needed | P4 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
@@ -79,7 +79,7 @@ draw them, and the exports other systems need (colliders, nav input, surface typ
 14. **Nav export**: per-cell area flags (road, sidewalk, grass, steep, water) and road lane metadata, cooked as asset data that [navigation](../game-ai/navigation.md) reads with no crate edge; its triangles come from the cooked tiles and colliders.
 15. **Surface-type map**: per-quad dominant surface (asphalt, dirt, grass, mud, snow...) carried by the physics material on our colliders, where tyres, footsteps, impacts and AI read it; `surface_at` serves tools.
 16. **Edit data model**: brush stroke log (sculpt, smooth, flatten, erode-lite, paint, hole) applied to source tiles, stored as patches for undo and collaboration; region re-cook on change.
-17. **Cook processors** (`mer_terrain_cook`): tile cook (heights, weights, holes, normals), HLOD heightfields, foliage instance bake, virtual-texture source prep, collision/nav exports, and the [time-weather](time-weather.md) `ShelterMask` blob (`SHLT`: 1 m sky exposure under terrain, canopy and the cell's placed geometry, and puddle capacity from curvature and road camber), written to time-weather's exported layout.
+17. **Cook processors** (`euc_terrain_cook`): tile cook (heights, weights, holes, normals), HLOD heightfields, foliage instance bake, virtual-texture source prep, collision/nav exports, and the [time-weather](time-weather.md) `ShelterMask` blob (`SHLT`: 1 m sky exposure under terrain, canopy and the cell's placed geometry, and puddle capacity from curvature and road camber), written to time-weather's exported layout.
 18. **Render features**: terrain, ground-cover and foliage `RenderFeature` implementations registered with the renderer.
 19. **Diagnostics**: tile/page residency, VT feedback misses, instance counts per type, scatter GPU time, debug views (LOD levels, layer weights, surface types, density heatmap).
 20. **Agent surface**: sample height/normal/surface, list layers and foliage types, apply brush strokes and scatter rule edits in editor sessions, request region re-cook, density reports.
@@ -96,7 +96,7 @@ flowchart LR
       SP[Spline roads/rivers] --> SRC
       SR[ScatterRules + FoliageTypes]
     end
-    SRC --> CK[mer_terrain_cook]
+    SRC --> CK[euc_terrain_cook]
     SR --> CK
     CK --> TT[Cooked tile payloads<br/>per cell]
     CK --> FI[Persistent foliage<br/>instance lists]
@@ -227,7 +227,7 @@ the HLOD heightfield and reports the reduced precision in the result.
 ## Public API sketch
 
 Canonical names owned here: `Terrain`, `HeightfieldTile`, `TerrainLayer`, `FoliageType`,
-`ScatterRule`, `SplineRoad`. Others are local to `mer_terrain`.
+`ScatterRule`, `SplineRoad`. Others are local to `euc_terrain`.
 
 ```rust
 // ---------- Terrain resource ----------
@@ -272,7 +272,7 @@ pub struct HeightfieldTile {
 
 impl HeightfieldTile {
     pub fn height_at_local(&self, x_m: f32, z_m: f32) -> f32;
-    /// Collider description handed to mer_physics (no physics types stored here).
+    /// Collider description handed to euc_physics (no physics types stored here).
     pub fn collider_desc(&self) -> HeightfieldDesc<'_>; // physics's type
 }
 
@@ -284,7 +284,7 @@ pub struct TerrainLayerId(u16);
 pub struct TerrainLayer {
     pub id: TerrainLayerId,
     pub name: String,
-    pub material: AssetRef<Material>,        // terrain material domain (mer_materials)
+    pub material: AssetRef<Material>,        // terrain material domain (euc_materials)
     pub physics: AssetRef<PhysicsMaterial>,   // its `surface` is the layer's SurfaceType
     pub tiling_m: f32,
     pub height_blend_contrast: f32,
@@ -292,7 +292,7 @@ pub struct TerrainLayer {
     pub accepts_snow: bool,
 }
 
-// `SurfaceType` is owned by mer_physics (`PhysicsMaterial.surface`); `surface_at` returns it.
+// `SurfaceType` is owned by euc_physics (`PhysicsMaterial.surface`); `surface_at` returns it.
 
 // ---------- Foliage ----------
 #[derive(Asset, Reflect)]
@@ -319,7 +319,7 @@ pub struct ScatterRule {
     pub altitude_m: Curve,
     pub biome_mask: Option<AssetId>,
     pub spline_distance: Option<(SplineKind, Curve)>, // e.g. no trees within 6 m of roads
-    pub noise: Option<NoiseDesc>,                      // mer_math noise parameters
+    pub noise: Option<NoiseDesc>,                      // euc_math noise parameters
     pub seed: u64,
 }
 
@@ -427,26 +427,26 @@ CVars owned:
 | [procedural-generation](procedural-generation.md) | — (procgen depends on us) | `TerrainSource` (read view of source or cooked tiles), `TerrainSourceWriter` (cook-time writes of heights, weights and holes per cell region, with provenance; separate from `TerrainEditor`), `ScatterRule` evaluation API, `SplineRoad` creation |
 | [time-weather](time-weather.md) | — (no crate edge) | `ShelterMask` cell blob in time-weather's `SHLT` layout, from our cook |
 | [environment](../rendering/environment.md) | Global wind texture (`wind_volume` render-graph resource and the `env_wind()` shader function, through materials and the render graph; no crate edge back) | Heightfield for its shore cook (puddle capacity is time-weather's `ShelterMask`); river splines and bed heights for `WaterBody`; `accepts_wetness`/`accepts_snow` per layer |
-| [vehicles](../simulation/vehicles.md), [audio-engine](../audio/audio-engine.md) (`mer_audio_world`), [vfx](../rendering/vfx.md) | — | Via data, no crate edge: they read `SurfaceType` from the physics materials on our colliders (`ImpactTable` keys) |
+| [vehicles](../simulation/vehicles.md), [audio-engine](../audio/audio-engine.md) (`euc_audio_world`), [vfx](../rendering/vfx.md) | — | Via data, no crate edge: they read `SurfaceType` from the physics materials on our colliders (`ImpactTable` keys) |
 | [vfx](../rendering/vfx.md) (persistent marks) | Mark stamps written into our VT through the renderer's `VirtualTexture` (no crate edge) | Per-cell storage of the stamps, recomposed into VT pages and kept across cell reloads |
 | [population](../game-ai/population.md) | — | No crate edge: biome tags for its cook-time habitat maps |
 | [replication](../networking/replication.md) | — (no crate edge) | `FoliageRemoved` as a `Reflect` event that a gameplay-level adapter registers as a reliable server event |
-| [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookRequest`, `DerivedDataCache` | `mer_terrain_cook` processors |
+| [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookRequest`, `DerivedDataCache` | `euc_terrain_cook` processors |
 | [world-editor](../editor/world-editor.md) | — (L6; its `EditorTool`s host our brushes) | `TerrainEditor`, `BrushStroke`, debug views |
 
 **Interface requests**
 
-- `mer_env_render` (accepted by environment, its What to build 16): upload `WindField` (from
+- `euc_env_render` (accepted by environment, its What to build 16): upload `WindField` (from
   time-weather) to a global wind texture bound per frame, so foliage shaders read wind without
-  `mer_terrain` depending on time-weather. Terrain and time-weather are L3 peers with no listed edge.
-- `mer_env_render`: snow and wetness accumulation from `SurfaceWetness` is applied in the terrain
+  `euc_terrain` depending on time-weather. Terrain and time-weather are L3 peers with no listed edge.
+- `euc_env_render`: snow and wetness accumulation from `SurfaceWetness` is applied in the terrain
   material domain by environment rendering's global parameters; terrain only exposes
   `accepts_wetness`/`accepts_snow` per layer.
-- `mer_memory`: add `MemTag::Terrain`.
-- `mer_renderer` (answered): `VirtualTextureSystem::create_runtime` registers terrain's
+- `euc_memory`: add `MemTag::Terrain`.
+- `euc_renderer` (answered): `VirtualTextureSystem::create_runtime` registers terrain's
   `VtPageProducer` (`compose_pages`), and `stamp` queues vfx's persistent marks for the producer to
   store and recompose.
-- `mer_physics`: `HeightfieldDesc` accepting quantised `u16` heights with scale/offset, a hole
+- `euc_physics`: `HeightfieldDesc` accepting quantised `u16` heights with scale/offset, a hole
   bitmask and per-quad material indices without copying to `f32`.
 
 ## Performance budgets
@@ -460,8 +460,8 @@ Console baseline, 4K output with upscaling from 1440p internal unless stated.
 | Ground-cover scatter + draw (80 m radius, dense meadow) | ≤ 1.2 ms | 2.0 ms | `foliage.scatter` + `foliage.draw` |
 | Persistent foliage (trees) culling + draw, dense forest | ≤ 1.5 ms | 2.5 ms | via geometry passes, tagged `foliage` |
 | Shadow passes share (terrain + foliage) | ≤ 1.0 ms | 1.5 ms | VSM page timestamps |
-| CPU per frame (render feature extract + VT requests) | ≤ 0.2 ms | 0.4 ms | `mer.terrain.extract` span |
-| Tile activation (upload staging + collider), per cell | ≤ 0.15 ms worker | 0.3 ms | `mer.terrain.activate` span |
+| CPU per frame (render feature extract + VT requests) | ≤ 0.2 ms | 0.4 ms | `euc.terrain.extract` span |
+| Tile activation (upload staging + collider), per cell | ≤ 0.15 ms worker | 0.3 ms | `euc.terrain.activate` span |
 | `Terrain::sample` | ≤ 30 ns | 60 ns | `bench_sample` |
 | `sample_batch` 10k points | ≤ 0.15 ms | 0.3 ms | `bench_sample_batch` |
 | VT pages missing at 300 km/h (blurry terrain) | ≤ 1% of screen pixels for > 3 frames | 3% | `terrain.vt_miss_ratio` in `drive_300` |
@@ -479,10 +479,10 @@ Engine context: README §2.3 gives a 16 ms GPU frame at 60 fps; terrain + foliag
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
 | `bevy_terrain` / community wgpu terrain renderers (study) | latest | Reference | Reading clipmap/quadtree and VT-style terrain on wgpu | Not built for streamed 200 km² worlds; no VT composition; API churn | Reference only; in-house CDLOD + VT from v1 because terrain is tightly bound to our tile pool and VT |
-| `noise` (noise-rs) | latest stable (0.x) | 0 → 2 | Noise in scatter rule prototypes and editor brushes | Scalar, slow; not SIMD; not guaranteed bit-identical across platforms | Move to `mer_math` SIMD deterministic noise in v2 (needed for deterministic ground cover) |
+| `noise` (noise-rs) | latest stable (0.x) | 0 → 2 | Noise in scatter rule prototypes and editor brushes | Scalar, slow; not SIMD; not guaranteed bit-identical across platforms | Move to `euc_math` SIMD deterministic noise in v2 (needed for deterministic ground cover) |
 | `fast_poisson` / in-house Bridson sampler | latest stable | 0 → 2 | Generating Poisson-disc point tiles at cook time | Fine for offline | Replace with in-house tileable blue-noise generator (toroidal, multi-class) in v2 for multi-type scatter |
-| `rapier` heightfield (via `mer_physics`) | latest stable | 0 | Heightfield colliders in v1 (through physics wrapper) | Copies to `f32`; no per-quad material indices in older versions | Physics team adds quantised heightfield (interface request); terrain unchanged |
-| `image`, `exr`, `tiff` | latest stable | 0 | Importing heightmaps (16-bit PNG, EXR, GeoTIFF) from external tools | Large GeoTIFFs load fully into memory | Add tiled streaming import in `mer_terrain_cook` for > 16k² inputs |
+| `rapier` heightfield (via `euc_physics`) | latest stable | 0 | Heightfield colliders in v1 (through physics wrapper) | Copies to `f32`; no per-quad material indices in older versions | Physics team adds quantised heightfield (interface request); terrain unchanged |
+| `image`, `exr`, `tiff` | latest stable | 0 | Importing heightmaps (16-bit PNG, EXR, GeoTIFF) from external tools | Large GeoTIFFs load fully into memory | Add tiled streaming import in `euc_terrain_cook` for > 16k² inputs |
 | `gdal` (bindings) | latest stable | 1 (tools only) | Real-world DEM/GIS import (reference terrain, road networks from OSM) | C++ dependency; MIT/X licence, large install | Keep tools-only behind a feature; never in runtime |
 | `meshopt` | latest stable | 0 | Simplifying patches and road meshes | — | Keep |
 | Gaea / World Machine / Houdini heightfields (external DCC) | current | External | Optional artist pipelines feeding source tiles | Commercial, not shipped | Import only; our procgen replaces most uses by P5 |
@@ -563,7 +563,7 @@ Licences: all permissive (MIT/Apache-2.0/BSD/zlib); GDAL MIT/X, tools-only.
 4. Source tiles stay `f32`; quantisation happens only in the cook.
 5. No per-frame CPU allocation in render features; scatter and VT requests use frame arenas.
 6. Competitive modes never let a quality setting remove foliage that can hide a player (density and distance clamps).
-7. `mer_terrain` never stores physics or renderer types; it hands over descriptors.
+7. `euc_terrain` never stores physics or renderer types; it hands over descriptors.
 
 ### Known traps for agents
 
@@ -606,7 +606,7 @@ Invariants exposed via `surface.invariants {namespace: "terrain"}`: the seven in
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
 | v1 | P4 | CDLOD tiles, 8-layer weights, VT composition with persistent marks, splines with junction templates, persistent and GPU ground-cover foliage, geometry-baked impostors, collision/nav/surface exports, editor data model | P5/P6 worlds exceed GPU budget in dense forests, or GPU scatter determinism fails cross-vendor |
-| v2 | P5–P6 | Mesh-shader terrain path, GPU-driven VT request ranking, deterministic SIMD noise in `mer_math`, fully virtualised foliage via geometry clusters (Nanite-style foliage with alpha-free geometry), snow/mud deformation fields (persistent tyre tracks) | Flagship world (200 km²) exceeds tile pool or VT memory; need for voxel caves |
+| v2 | P5–P6 | Mesh-shader terrain path, GPU-driven VT request ranking, deterministic SIMD noise in `euc_math`, fully virtualised foliage via geometry clusters (Nanite-style foliage with alpha-free geometry), snow/mud deformation fields (persistent tyre tracks) | Flagship world (200 km²) exceeds tile pool or VT memory; need for voxel caves |
 | v3 | P7 | Sparse voxel/SDF terrain patches for caves and destruction-carved craters, streaming hero-detail displacement (micro-displacement on GPU), procedural material layer synthesis (procedural-generation), seasonal foliage states driven by time-weather | — (10-year target) |
 
 ## Risks and open questions

@@ -1,0 +1,623 @@
+//! The settings store: documents, presets, the cvar bridge, the display transaction, the
+//! probe cache and the phase 1 import.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use euc_input::{BindingProfile, InputRuntime, InputTuning, StickPreview};
+use euc_platform::{DisplaySettings, Side, WindowMode};
+use euc_reflect::settings::{Catalogue, PlayerScope, Resolved, SettingValue, Tier, Values};
+use euc_reflect::CVarRegistry;
+
+use crate::document::{
+    merged, parse_doc, read_doc, same, set_aside, write_doc, LoadReport, MachineSettings,
+    ProbeCache, ProfileSettings, MACHINE_FILE, PROFILE_FILE,
+};
+use crate::probe::{recommend, AdapterFacts};
+use crate::SettingsError;
+
+/// The quality preset row. Reflection names the same key (`PRESET_KEY`) so the studio can
+/// preview presets.
+pub const QUALITY_PRESET_KEY: &str = "settings.preset";
+
+/// Seconds a new display mode waits for confirmation before it reverts.
+pub const CONFIRM_TIMEOUT_KEY: &str = "settings.confirm_timeout_s";
+/// Boot with safe video (a session flag, never saved).
+pub const SAFE_VIDEO_KEY: &str = "settings.safe_video";
+/// Display brightness, written to its cvar for the renderer's output transform.
+pub const BRIGHTNESS_KEY: &str = "settings.brightness";
+/// The vsync row on the Display page, owned by the RHI.
+pub const PRESENT_MODE_KEY: &str = "rhi.present_mode";
+/// The phase 1 audio buses the ring saves.
+pub const P1_VOLUME_KEYS: [&str; 3] = ["snd.master_db", "snd.music_db", "snd.sfx_db"];
+
+/// The preset in effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QualityPreset {
+    Tier(Tier),
+    /// Rows were edited after choosing `base`; they are stored one by one.
+    Custom {
+        base: Tier,
+    },
+}
+
+/// A display change waiting for the player to confirm it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayChange {
+    /// The confirmed mode to go back to.
+    pub previous: DisplaySettings,
+    /// The mode on screen now.
+    pub staged: DisplaySettings,
+    pub remaining_s: f32,
+}
+
+/// Where the phase 1 game saved volume and bindings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct P1Files {
+    /// Input's `BindingProfile`, RON or JSON.
+    pub bindings: Option<PathBuf>,
+    /// A RON map of the bus dB cvars (`snd.master_db` and so on).
+    pub volumes: Option<PathBuf>,
+}
+
+/// What the phase 1 import did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportReport {
+    /// False when the import had already run.
+    pub ran: bool,
+    pub bindings: bool,
+    pub volumes: Vec<String>,
+    /// Files or keys that could not be read, in words.
+    pub skipped: Vec<String>,
+}
+
+/// The player's settings for one machine and one profile.
+pub struct SettingsStore {
+    catalogue: Catalogue,
+    machine: MachineSettings,
+    profile: ProfileSettings,
+    dir: Option<PathBuf>,
+    safe_video: bool,
+    display: Option<DisplayChange>,
+    /// Values last written to cvars, so restart rows keep their boot value.
+    applied: BTreeMap<String, SettingValue>,
+}
+
+impl SettingsStore {
+    /// A store with no saved values and no directory (nothing is written).
+    pub fn new(catalogue: Catalogue) -> Self {
+        Self {
+            catalogue,
+            machine: MachineSettings::default(),
+            profile: ProfileSettings::default(),
+            dir: None,
+            safe_video: false,
+            display: None,
+            applied: BTreeMap::new(),
+        }
+    }
+
+    /// Loads both documents from `dir` (the platform config directory). Missing files mean
+    /// first launch. A file that cannot be read is renamed aside and the session boots with
+    /// safe video. Saved values that no longer fit the catalogue are dropped.
+    pub fn open(catalogue: Catalogue, dir: &Path) -> (Self, LoadReport) {
+        let mut store = Self::new(catalogue);
+        store.dir = Some(dir.to_path_buf());
+        let mut report = LoadReport::default();
+        let machine_path = dir.join(MACHINE_FILE);
+        let profile_path = dir.join(PROFILE_FILE);
+        let mut found = 0;
+        match read_doc::<MachineSettings>(&machine_path) {
+            Ok(Some(doc)) => {
+                store.machine = doc;
+                found += 1;
+            }
+            Ok(None) => {}
+            Err(_) => report.set_aside.extend(set_aside(&machine_path)),
+        }
+        match read_doc::<ProfileSettings>(&profile_path) {
+            Ok(Some(doc)) => {
+                store.profile = doc;
+                found += 1;
+            }
+            Ok(None) => {}
+            Err(_) => report.set_aside.extend(set_aside(&profile_path)),
+        }
+        report.first_launch = found == 0 && report.set_aside.is_empty();
+        report.dropped = store.sanitize();
+        store.safe_video = report.safe_video();
+        (store, report)
+    }
+
+    /// Imports a profile document from bytes (a roaming copy, a backup). Machine rows in it
+    /// are ignored.
+    pub fn import_profile(&mut self, text: &str) -> Result<Vec<String>, SettingsError> {
+        let doc: ProfileSettings = parse_doc(text, "profile import")?;
+        self.profile = doc;
+        let dropped = self.sanitize();
+        self.save()?;
+        Ok(dropped)
+    }
+
+    /// The profile document as RON, for export.
+    pub fn export_profile(&self) -> Result<String, SettingsError> {
+        euc_reflect::to_ron(&self.profile).map_err(|e| SettingsError::Parse {
+            path: "profile export".into(),
+            message: e.to_string(),
+        })
+    }
+
+    /// Drops saved keys that are unknown, in the wrong document, or out of range.
+    fn sanitize(&mut self) -> Vec<String> {
+        let mut dropped = Vec::new();
+        for (values, scope) in [
+            (&mut self.machine.values, PlayerScope::Machine),
+            (&mut self.profile.values, PlayerScope::Profile),
+        ] {
+            let keys: Vec<String> = values.iter().map(|(k, _)| k.clone()).collect();
+            for key in keys {
+                let ok = self.catalogue.setting(&key).is_some_and(|s| {
+                    s.player == Some(scope)
+                        && values.get(&key).is_some_and(|v| s.kind.accept(v).is_ok())
+                });
+                if !ok {
+                    values.remove(&key);
+                    dropped.push(key);
+                }
+            }
+        }
+        dropped
+    }
+
+    pub fn catalogue(&self) -> &Catalogue {
+        &self.catalogue
+    }
+
+    pub fn machine(&self) -> &MachineSettings {
+        &self.machine
+    }
+
+    pub fn profile(&self) -> &ProfileSettings {
+        &self.profile
+    }
+
+    /// Writes both documents. Without a directory this does nothing.
+    pub fn save(&self) -> Result<(), SettingsError> {
+        let Some(dir) = &self.dir else {
+            return Ok(());
+        };
+        write_doc(&dir.join(MACHINE_FILE), &self.machine)?;
+        write_doc(&dir.join(PROFILE_FILE), &self.profile)
+    }
+
+    // ----- values -----
+
+    /// Safe video for this session: windowed 1280x720, Low, vsync on. Never saved.
+    pub fn set_safe_video(&mut self, on: bool) {
+        self.safe_video = on;
+    }
+
+    pub fn safe_video(&self) -> bool {
+        self.safe_video
+    }
+
+    /// Every setting's effective value: defaults, the preset, the documents, then safe video
+    /// and a staged display mode.
+    pub fn resolved(&self) -> Resolved {
+        let mut saved = merged(&self.machine.values, &self.profile.values);
+        let mut preset = None;
+        if self.safe_video {
+            preset = Some(Tier::Low);
+            for (k, v) in safe_video_values() {
+                saved.set(k, v);
+            }
+        }
+        if let Some(change) = &self.display {
+            for (k, v) in change.staged.to_settings() {
+                saved.set(k, v);
+            }
+        }
+        self.catalogue.resolve(&saved, preset)
+    }
+
+    /// One effective value.
+    pub fn get(&self, key: &str) -> Option<SettingValue> {
+        self.resolved().get(key).cloned()
+    }
+
+    /// The preset in effect, Custom when tiered rows were edited.
+    pub fn preset(&self) -> QualityPreset {
+        let base = self
+            .resolved()
+            .tier
+            .or_else(|| self.catalogue.default_tier())
+            .unwrap_or(Tier::High);
+        if self
+            .tiered_rows()
+            .any(|k| self.machine.values.get(k).is_some())
+        {
+            QualityPreset::Custom { base }
+        } else {
+            QualityPreset::Tier(base)
+        }
+    }
+
+    fn tiered_rows(&self) -> impl Iterator<Item = &str> {
+        self.catalogue
+            .settings()
+            .filter(|(_, s)| s.tiers.is_some() && s.player.is_some() && s.key != QUALITY_PRESET_KEY)
+            .map(|(_, s)| s.key.as_str())
+    }
+
+    /// Chooses a preset: every tiered row follows it again.
+    pub fn apply_preset(&mut self, tier: Tier) -> Result<(), SettingsError> {
+        let rows: Vec<String> = self.tiered_rows().map(str::to_string).collect();
+        for key in rows {
+            self.machine.values.remove(&key);
+        }
+        let value = SettingValue::Text(tier.as_str().to_string());
+        self.store_row(QUALITY_PRESET_KEY, PlayerScope::Machine, value);
+        self.save()
+    }
+
+    /// Changes one row and saves. Editing a tiered row stores every tiered row at the current
+    /// preset first, so the edit is the only change (Custom). Display rows go through
+    /// [`SettingsStore::stage_display`] instead.
+    pub fn set(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
+        let setting = self
+            .catalogue
+            .setting(key)
+            .ok_or_else(|| SettingsError::Unknown(key.to_string()))?;
+        let scope = setting
+            .player
+            .ok_or_else(|| SettingsError::NotPlayer(key.to_string()))?;
+        if is_display_key(key) {
+            return Err(SettingsError::NeedsConfirm(key.to_string()));
+        }
+        let value = setting
+            .kind
+            .accept(&value)
+            .map_err(|message| SettingsError::Invalid {
+                key: key.to_string(),
+                message,
+            })?;
+        if key == QUALITY_PRESET_KEY {
+            let tier =
+                value
+                    .as_str()
+                    .and_then(Tier::parse)
+                    .ok_or_else(|| SettingsError::Invalid {
+                        key: key.to_string(),
+                        message: "not a preset".into(),
+                    })?;
+            return self.apply_preset(tier);
+        }
+        if setting.tiers.is_some() {
+            let resolved = self.resolved();
+            let rows: Vec<String> = self.tiered_rows().map(str::to_string).collect();
+            for row in rows {
+                if row != key && self.machine.values.get(&row).is_none() {
+                    if let Some(v) = resolved.get(&row) {
+                        self.machine.values.set(row, v.clone());
+                    }
+                }
+            }
+            self.machine.values.set(key, value);
+        } else {
+            self.store_row(key, scope, value);
+        }
+        self.save()
+    }
+
+    /// Stores a non-tiered row, or removes it when it equals its default.
+    fn store_row(&mut self, key: &str, scope: PlayerScope, value: SettingValue) {
+        let default = self.catalogue.setting(key).map(|s| s.default.clone());
+        let values = match scope {
+            PlayerScope::Machine => &mut self.machine.values,
+            PlayerScope::Profile => &mut self.profile.values,
+        };
+        if default.is_some_and(|d| same(&d, &value)) {
+            values.remove(key);
+        } else {
+            values.set(key, value);
+        }
+    }
+
+    /// Restores one row to its default (or its preset value).
+    pub fn reset(&mut self, key: &str) -> Result<(), SettingsError> {
+        self.machine.values.remove(key);
+        self.profile.values.remove(key);
+        self.save()
+    }
+
+    // ----- the cvar bridge -----
+
+    /// Writes every player row's effective value to its cvar, by key. A row marked
+    /// `restart` keeps the value it booted with until the next launch. Returns the keys
+    /// written.
+    pub fn apply_cvars(&mut self, cvars: &mut CVarRegistry) -> Result<Vec<String>, SettingsError> {
+        let resolved = self.resolved();
+        let mut written = Vec::new();
+        let rows: Vec<(String, bool)> = self
+            .catalogue
+            .settings()
+            .filter(|(_, s)| s.player.is_some())
+            .map(|(_, s)| (s.key.clone(), s.restart))
+            .collect();
+        for (key, restart) in rows {
+            let Some(value) = resolved.get(&key) else {
+                continue;
+            };
+            if let Some(old) = self.applied.get(&key) {
+                if restart || same(old, value) {
+                    continue;
+                }
+            }
+            write_cvar(cvars, &key, value)?;
+            self.applied.insert(key.clone(), value.clone());
+            written.push(key);
+        }
+        Ok(written)
+    }
+
+    /// Restart rows whose saved value differs from the one running.
+    pub fn pending_restart(&self) -> Vec<String> {
+        let resolved = self.resolved();
+        self.catalogue
+            .settings()
+            .filter(|(_, s)| s.restart && s.player.is_some())
+            .filter(|(_, s)| {
+                matches!((self.applied.get(&s.key), resolved.get(&s.key)), (Some(a), Some(b)) if !same(a, b))
+            })
+            .map(|(_, s)| s.key.clone())
+            .collect()
+    }
+
+    /// Applies the profile to input: writes the cvars, then lets input read its tuning and
+    /// vibration strength from them, and applies the bindings document to every player.
+    pub fn apply_input(
+        &mut self,
+        cvars: &mut CVarRegistry,
+        input: &mut InputRuntime,
+    ) -> Result<Vec<String>, SettingsError> {
+        self.apply_cvars(cvars)?;
+        input.apply_cvars(cvars);
+        let mut skipped = Vec::new();
+        let mut players = input.devices.players();
+        if players.is_empty() {
+            players.push(euc_input::PlayerSlot(0));
+        }
+        for player in players {
+            skipped.extend(input.map.apply_profile(player, &self.profile.bindings));
+        }
+        Ok(skipped)
+    }
+
+    /// The input tuning the profile describes.
+    pub fn input_tuning(&self) -> InputTuning {
+        let resolved = self.resolved();
+        InputTuning::from_settings(|k| resolved.get(k).cloned())
+    }
+
+    /// The dead-zone visualiser's data: a raw stick position through the player's dead
+    /// zone and curve as they are now (unsaved edits included).
+    pub fn dead_zone_preview(&self, side: Side, raw: euc_math::Vec2) -> StickPreview {
+        self.input_tuning().preview(side, raw)
+    }
+
+    /// Stores the player's bindings (after a rebind) and saves.
+    pub fn set_bindings(&mut self, profile: BindingProfile) -> Result<(), SettingsError> {
+        self.profile.bindings = profile;
+        self.save()
+    }
+
+    // ----- display transaction -----
+
+    /// The confirmed display settings.
+    pub fn confirmed_display(&self) -> DisplaySettings {
+        let saved = merged(&self.machine.values, &Values::new());
+        let mut lookup = self.catalogue.resolve(&saved, None);
+        if self.safe_video {
+            let mut s = saved.clone();
+            for (k, v) in safe_video_values() {
+                s.set(k, v);
+            }
+            lookup = self.catalogue.resolve(&s, Some(Tier::Low));
+        }
+        DisplaySettings::from_settings(|k| lookup.get(k).cloned())
+    }
+
+    /// Stages a display mode: the caller applies the returned settings now, and the store
+    /// reverts after `settings.confirm_timeout_s` unless confirmed. Nothing is saved yet.
+    pub fn stage_display(&mut self, staged: DisplaySettings) -> DisplaySettings {
+        let previous = match self.display.take() {
+            Some(change) => change.previous,
+            None => self.confirmed_display(),
+        };
+        let timeout = self
+            .resolved()
+            .get(CONFIRM_TIMEOUT_KEY)
+            .and_then(SettingValue::as_f64)
+            .unwrap_or(15.0) as f32;
+        self.display = Some(DisplayChange {
+            previous,
+            staged: staged.clone(),
+            remaining_s: timeout.max(1.0),
+        });
+        staged
+    }
+
+    pub fn display_change(&self) -> Option<&DisplayChange> {
+        self.display.as_ref()
+    }
+
+    /// Keeps the staged mode and saves the machine document.
+    pub fn confirm_display(&mut self) -> Result<(), SettingsError> {
+        let change = self.display.take().ok_or(SettingsError::NoDisplayChange)?;
+        for (key, value) in change.staged.to_settings() {
+            self.store_row(key, PlayerScope::Machine, value);
+        }
+        self.safe_video = false;
+        self.save()
+    }
+
+    /// Drops the staged mode. Returns the confirmed settings to apply again.
+    pub fn cancel_display(&mut self) -> Result<DisplaySettings, SettingsError> {
+        let change = self.display.take().ok_or(SettingsError::NoDisplayChange)?;
+        Ok(change.previous)
+    }
+
+    /// Counts the confirmation down. Returns the settings to apply when it runs out.
+    pub fn tick_display(&mut self, dt_s: f32) -> Option<DisplaySettings> {
+        let change = self.display.as_mut()?;
+        change.remaining_s -= dt_s.max(0.0);
+        if change.remaining_s > 1e-3 {
+            return None;
+        }
+        self.display.take().map(|c| c.previous)
+    }
+
+    // ----- probe -----
+
+    /// The recommended preset for this GPU, from the cache when the GPU is the same.
+    /// A new GPU is probed and cached (and saved).
+    pub fn probe(&mut self, facts: &AdapterFacts) -> Result<Tier, SettingsError> {
+        self.probe_with(&facts.name, || facts.clone())
+    }
+
+    /// The recommended preset for the GPU called `gpu_name`: the cache answers when it is the
+    /// GPU probed before, and only a new GPU calls `measure` (which runs the timed pass) and
+    /// is cached and saved.
+    pub fn probe_with(
+        &mut self,
+        gpu_name: &str,
+        measure: impl FnOnce() -> AdapterFacts,
+    ) -> Result<Tier, SettingsError> {
+        if let Some(cache) = &self.machine.probe {
+            if cache.gpu_name == gpu_name {
+                if let Some(tier) = Tier::parse(&cache.recommended) {
+                    return Ok(tier);
+                }
+            }
+        }
+        let facts = measure();
+        let tier = recommend(&facts);
+        self.machine.probe = Some(ProbeCache {
+            gpu_name: gpu_name.to_string(),
+            recommended: tier.as_str().to_string(),
+        });
+        self.save()?;
+        Ok(tier)
+    }
+
+    /// The cached recommendation, a mark on the preset row and not a preset.
+    pub fn recommended(&self) -> Option<Tier> {
+        self.machine
+            .probe
+            .as_ref()
+            .and_then(|p| Tier::parse(&p.recommended))
+    }
+
+    /// First launch: probe, choose the recommended preset, save.
+    pub fn first_launch(&mut self, facts: &AdapterFacts) -> Result<Tier, SettingsError> {
+        let tier = self.probe(facts)?;
+        self.apply_preset(tier)?;
+        Ok(tier)
+    }
+
+    // ----- phase 1 import -----
+
+    /// Reads the phase 1 bindings and volume files into the profile, once. Later calls do
+    /// nothing, even if the files are still there.
+    pub fn import_p1(&mut self, files: &P1Files) -> Result<ImportReport, SettingsError> {
+        let mut report = ImportReport::default();
+        if self.profile.imported_p1 {
+            return Ok(report);
+        }
+        report.ran = true;
+        if let Some(path) = files.bindings.as_deref().filter(|p| p.exists()) {
+            match std::fs::read_to_string(path) {
+                Ok(text) => {
+                    let parsed = BindingProfile::from_ron(&text)
+                        .or_else(|_| BindingProfile::from_json(&text));
+                    match parsed {
+                        Ok(profile) => {
+                            self.profile.bindings = profile;
+                            report.bindings = true;
+                        }
+                        Err(e) => report.skipped.push(format!("{}: {e}", path.display())),
+                    }
+                }
+                Err(e) => report.skipped.push(format!("{}: {e}", path.display())),
+            }
+        }
+        if let Some(path) = files.volumes.as_deref().filter(|p| p.exists()) {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            match Values::from_ron(&text) {
+                Ok(values) => {
+                    for (key, value) in values.iter() {
+                        if !P1_VOLUME_KEYS.contains(&key.as_str()) {
+                            report.skipped.push(key.clone());
+                            continue;
+                        }
+                        match self.set(key, value.clone()) {
+                            Ok(()) => report.volumes.push(key.clone()),
+                            Err(e) => report.skipped.push(e.to_string()),
+                        }
+                    }
+                }
+                Err(e) => report.skipped.push(format!("{}: {e}", path.display())),
+            }
+        }
+        self.profile.imported_p1 = true;
+        self.save()?;
+        Ok(report)
+    }
+}
+
+fn is_display_key(key: &str) -> bool {
+    use euc_platform::{MONITOR_KEY, REFRESH_KEY, RESOLUTION_KEY, WINDOW_MODE_KEY};
+    [WINDOW_MODE_KEY, MONITOR_KEY, RESOLUTION_KEY, REFRESH_KEY].contains(&key)
+}
+
+/// Safe video: windowed 1280x720 at the Low preset with vsync on.
+pub fn safe_video_values() -> Vec<(&'static str, SettingValue)> {
+    let mut out = DisplaySettings {
+        mode: WindowMode::Windowed,
+        resolution: Some((1280, 720)),
+        ..DisplaySettings::default()
+    }
+    .to_settings();
+    out.push((PRESENT_MODE_KEY, SettingValue::Text("fifo".into())));
+    out.push((
+        QUALITY_PRESET_KEY,
+        SettingValue::Text(Tier::Low.as_str().into()),
+    ));
+    out
+}
+
+/// Writes one value to its cvar with the type its value has.
+pub fn write_cvar(
+    cvars: &mut CVarRegistry,
+    key: &str,
+    value: &SettingValue,
+) -> Result<(), SettingsError> {
+    let result = match value {
+        SettingValue::Bool(v) => cvars.set(key, "bool", v),
+        SettingValue::Int(v) => cvars.set(key, "i64", v),
+        SettingValue::Float(v) => cvars.set(key, "f64", v),
+        SettingValue::Text(v) => cvars.set(key, "String", v),
+    };
+    result.map_err(|e| SettingsError::CVar {
+        key: key.to_string(),
+        message: e.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn preset_key_matches_reflection() {
+        assert_eq!(super::QUALITY_PRESET_KEY, euc_reflect::settings::PRESET_KEY);
+    }
+}

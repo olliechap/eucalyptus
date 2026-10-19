@@ -1,0 +1,286 @@
+//! `euc_ui`: the game UI runtime.
+//!
+//! A retained widget tree ([`UiTree`]) with style sheets, flex and grid layout (taffy),
+//! shaped text with a glyph atlas (swash), signals that update only the widgets bound to
+//! them, spatial controller navigation with explicit overrides, pointer input, a screen
+//! stack (HUD, menus, modals), string tables keyed by [`LocKey`] and HUD widgets ([`Prompt`],
+//! [`Meter`], [`RingMeter`], [`Toast`], [`Subtitle`], [`Compass`]).
+//!
+//! A frame produces a [`DrawList`] of boxes, rounded boxes, circles, arcs, images, glyph quads
+//! with atlas UVs, soft glyph shadows and clip rectangles. [`UiFeature`] draws it on the GPU at the renderer's `Ui`
+//! insertion point, after post-processing; [`UiRenderer`] draws it into any texture without
+//! the 3D renderer; [`Canvas`] rasterises it on the CPU for tests and tools.
+//!
+//! ```text
+//! signals changed -> bound widgets only -> style -> layout (dirty) -> paint (dirty nodes)
+//!   -> draw list -> UiFrameHandle::submit -> UI feature (GPU) after post
+//! ```
+//!
+//! # Showing the UI in a window
+//!
+//! Each frame the game updates its tree, then hands the frame to the feature through the
+//! [`UiFrameHandle`] it kept. Only changed glyph pages and images are copied and uploaded.
+//!
+//! ```no_run
+//! use euc_math::WorldPos;
+//! use euc_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId};
+//! use euc_ui::{ReactiveCx, ScreenLayer, UiFeature, UiFrameInput, UiRootDesc, UiTree};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let mut renderer = Renderer::headless(RendererDesc::default())?;
+//! let feature = UiFeature::new();
+//! let ui_frame = feature.handle();
+//! renderer.add_feature(Box::new(feature))?;
+//!
+//! let mut ui = UiTree::new(UiRootDesc { width: 1280.0, height: 720.0, scale: 1.0 });
+//! let mut cx = ReactiveCx::new();
+//! let (_, hud) = ui.push_screen(ScreenLayer::Hud);
+//! // Insert widgets under `hud` and bind them to signals here.
+//! # let _ = hud;
+//! // A window's view targets its swapchain image: `.with_target(ViewTarget::Texture(..))`.
+//! let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, 1280, 720);
+//! loop {
+//!     ui.update(&mut cx, &UiFrameInput::default());
+//!     ui_frame.submit(&ui);
+//!     renderer.render(&FrameInput { views: std::slice::from_ref(&view), time: 0.0 })?;
+//! #   break;
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A menu-only screen does not need the 3D renderer. [`UiRenderer::render`] draws the tree
+//! straight into a swapchain image:
+//!
+//! ```no_run
+//! # fn frame(
+//! #     device: &euc_rhi::Device,
+//! #     swapchain: &mut euc_rhi::Swapchain,
+//! #     ui: &euc_ui::UiTree,
+//! # ) -> Result<(), Box<dyn std::error::Error>> {
+//! let mut gpu = euc_ui::UiRenderer::new(device, swapchain.format())?;
+//! if let Some(image) = swapchain.acquire()? {
+//!     gpu.render(ui, image.texture(), Some(euc_ui::Color::BLACK))?;
+//!     swapchain.present(image);
+//! }
+//! # Ok(())
+//! # }
+//! ```
+
+#![forbid(unsafe_code)]
+
+mod bridge;
+mod draw;
+mod feature;
+mod geom;
+mod gpu;
+mod hud;
+mod loc;
+mod menu;
+mod raster;
+mod reactive;
+mod style;
+mod text;
+mod tree;
+mod widgets;
+
+pub use bridge::{
+    menu_context, ui_actions, UiInputBridge, MENU_CONTEXT, MENU_PRIORITY, UI_ACCEPT, UI_BACK,
+    UI_NAVIGATE, UI_POINT,
+};
+pub use draw::{DrawCmd, DrawList, ImageId, ImageStore, UiImage};
+pub use euc_reflect::LocKey;
+pub use feature::UiFeature;
+pub use geom::{Color, Dir, Edges, Rect, Size};
+pub use gpu::{UiDraw, UiFrameHandle, UiRenderError, UiRenderStats, UiRenderer, INSTANCE_BYTES};
+pub use hud::{
+    control_label, Compass, CompassMark, Fade, Meter, Prompt, RingMeter, Subtitle,
+    SubtitleSettings, Toast, ToastFeed,
+};
+pub use loc::{LocArg, PseudoLoc, StringTable, Strings, LOCALE_KEY};
+pub use menu::MenuCursor;
+pub use raster::Canvas;
+pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
+pub use style::{
+    Align, Display, FlexDirection, Justify, Length, States, Style, StyleDiagnostic, StyleSheet,
+    StyleTarget, TextAlign, TextShadow, Track, DEFAULT_THEME,
+};
+pub use text::{
+    AtlasGlyph, AtlasPage, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine, TextSystem,
+    ATLAS_PAGE,
+};
+pub use tree::{
+    nav_score, ScreenId, ScreenLayer, UiAction, UiCommand, UiFrameInput, UiFrameOutput, UiNodeId,
+    UiRootDesc, UiStats, UiTree,
+};
+pub use widgets::{
+    A11yRole, AccessibilityNode, Button, Choice, EventResult, Image, List, MeasureCx, PaintCx,
+    Panel, ProgressBar, PropValue, Screen, Slider, StickView, Text, TextSource, Toggle, UiEvent,
+    Widget,
+};
+
+/// The UI scale setting.
+pub const SCALE_KEY: &str = "ui.scale";
+/// The layout debug view setting.
+pub const DEBUG_LAYOUT_KEY: &str = "ui.debug.layout";
+
+/// Errors at the crate boundary.
+#[derive(thiserror::Error, Debug, Clone, PartialEq)]
+pub enum UiError {
+    #[error("string table: {0}")]
+    Strings(String),
+    #[error("no string table for locale {0}")]
+    UnknownLocale(String),
+    #[error("font: {0}")]
+    Font(String),
+    #[error("style sheet: {0}")]
+    Style(String),
+    #[error("layout: {0}")]
+    Layout(String),
+    #[error("the node was removed")]
+    DeadNode,
+    #[error("{0} cannot hold children")]
+    NotAContainer(&'static str),
+}
+
+/// The live `ui.*` settings the runtime reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiSettings {
+    /// `ui.locale`; empty means the system locale (the fallback table).
+    pub locale: String,
+    /// `ui.scale`, clamped to 0.5..=2.0.
+    pub scale: f32,
+    /// `ui.debug.layout`: outline every widget's box.
+    pub debug_layout: bool,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            locale: String::new(),
+            scale: 1.0,
+            debug_layout: false,
+        }
+    }
+}
+
+impl UiSettings {
+    /// Reads the settings through a lookup by key (a cvar registry or a settings document).
+    pub fn from_settings(
+        get: impl Fn(&str) -> Option<euc_reflect::settings::SettingValue>,
+    ) -> Self {
+        let mut s = Self::default();
+        if let Some(v) = get(LOCALE_KEY).and_then(|v| v.as_str().map(str::to_string)) {
+            s.locale = v;
+        }
+        if let Some(v) = get(SCALE_KEY).and_then(|v| v.as_f64()) {
+            s.scale = (v as f32).clamp(0.5, 2.0);
+        }
+        if let Some(v) = get(DEBUG_LAYOUT_KEY).and_then(|v| v.as_bool()) {
+            s.debug_layout = v;
+        }
+        s
+    }
+
+    /// Applies the settings to a tree: the scale (times the display's own `display_scale`),
+    /// the layout debug view and the locale. An unknown locale is an error and leaves the
+    /// locale unchanged.
+    pub fn apply(&self, ui: &mut UiTree, display_scale: f32) -> Result<(), UiError> {
+        let d = ui.desc();
+        ui.set_viewport(d.width, d.height, self.scale * display_scale.max(0.1));
+        ui.set_debug_layout(self.debug_layout);
+        ui.strings_mut().set_locale(&self.locale)
+    }
+}
+
+/// Phase 1 menu model: a title and items with a wrapping selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Menu {
+    pub title: String,
+    pub items: Vec<String>,
+    pub selected: usize,
+}
+
+impl Menu {
+    pub fn new(title: impl Into<String>, items: Vec<String>) -> Self {
+        Self {
+            title: title.into(),
+            items,
+            selected: 0,
+        }
+    }
+
+    pub fn move_selection(&mut self, delta: i32) {
+        if self.items.is_empty() {
+            return;
+        }
+        let len = self.items.len() as i32;
+        self.selected = (self.selected as i32 + delta).rem_euclid(len) as usize;
+    }
+
+    pub fn selected_label(&self) -> Option<&str> {
+        self.items.get(self.selected).map(String::as_str)
+    }
+}
+
+/// Phase 1 HUD value: a key and a fallback text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HudValue {
+    pub key: String,
+    pub text: String,
+}
+
+/// Phase 1 string bindings for HUD values. New code binds signals with [`UiTree::bind`].
+#[derive(Clone, Debug, Default)]
+pub struct Bindings {
+    values: std::collections::BTreeMap<String, String>,
+}
+
+impl Bindings {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set(&mut self, key: impl Into<String>, value: impl Into<String>) {
+        self.values.insert(key.into(), value.into());
+    }
+
+    /// The bound string when `hud.key` is set, otherwise the value's own text.
+    pub fn resolve(&self, hud: &HudValue) -> String {
+        self.values
+            .get(&hud.key)
+            .cloned()
+            .unwrap_or_else(|| hud.text.clone())
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    #[test]
+    fn menu_wraps_and_hud_binds_a_value() {
+        let mut menu = Menu::new("Pause", vec!["Resume".into(), "Leave".into()]);
+        menu.move_selection(-1);
+        assert_eq!(menu.selected_label(), Some("Leave"));
+        let hud = HudValue {
+            key: "height".into(),
+            text: "12".into(),
+        };
+        let mut bindings = Bindings::new();
+        assert_eq!(bindings.resolve(&hud), "12");
+        bindings.set("height", "40");
+        assert_eq!(bindings.resolve(&hud), "40");
+    }
+
+    #[test]
+    fn settings_read_by_key() {
+        let s = UiSettings::from_settings(|k| match k {
+            "ui.scale" => Some(euc_reflect::settings::SettingValue::Float(3.0)),
+            "ui.locale" => Some(euc_reflect::settings::SettingValue::Text("fr".into())),
+            _ => None,
+        });
+        assert_eq!(s.scale, 2.0);
+        assert_eq!(s.locale, "fr");
+    }
+}

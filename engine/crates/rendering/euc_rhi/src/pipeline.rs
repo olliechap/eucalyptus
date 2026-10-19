@@ -1,0 +1,1026 @@
+//! Shader bytecode, pipeline descriptions and the pipeline cache.
+//!
+//! A pipeline description names shader bytecode by [`ContentHash`] and adds fixed-function state.
+//! Its hash, without the label, is the [`PipelineKey`]. On `wgpu` the bytecode is WGSL text.
+//!
+//! [`PipelineCache::get_or_create`] never blocks: it returns a handle in [`PipelineStatus::Pending`]
+//! and compiles on the cache's background thread. [`PipelineCache::get_or_create_blocking`]
+//! compiles in the caller, for start-up and tools. A pipeline that fails to compile is
+//! [`PipelineStatus::Failed`] with the backend's message; nothing panics.
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use crate::binding::BindGroupLayout;
+use crate::types::{CompareFunction, Format};
+use crate::validation::{ErrorLog, ValidationKind};
+use crate::LayoutStore;
+
+/// FNV-1a over bytes, stable across runs and machines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ContentHash(pub u64);
+
+impl ContentHash {
+    pub fn of(bytes: &[u8]) -> Self {
+        let mut hasher = StableHasher::default();
+        hasher.write(bytes);
+        Self(hasher.finish())
+    }
+}
+
+/// A 64-bit FNV-1a hasher, so keys do not change between runs.
+pub struct StableHasher(u64);
+
+impl Default for StableHasher {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Hasher for StableHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 ^= u64::from(*byte);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+}
+
+/// The bytecode flavour a backend wants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BytecodeTarget {
+    /// WGSL text, UTF-8. The only target on `wgpu` v1.
+    Wgsl,
+    SpirV,
+    Dxil,
+    MetalLib,
+}
+
+/// Where pipelines find shader bytecode. `euc_materials` provides its compiler's output through
+/// this, so the RHI never depends on the shader toolchain.
+pub trait BytecodeSource: Send + Sync {
+    fn bytecode(&self, hash: ContentHash, target: BytecodeTarget) -> Option<Arc<[u8]>>;
+}
+
+/// An in-memory [`BytecodeSource`] for WGSL written in Rust crates.
+#[derive(Default)]
+pub struct ShaderLibrary {
+    sources: Mutex<HashMap<ContentHash, Arc<[u8]>>>,
+}
+
+impl ShaderLibrary {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds WGSL source and returns its hash. Adding the same text twice is free.
+    pub fn add_wgsl(&self, source: &str) -> ContentHash {
+        let hash = ContentHash::of(source.as_bytes());
+        if let Ok(mut sources) = self.sources.lock() {
+            sources
+                .entry(hash)
+                .or_insert_with(|| Arc::from(source.as_bytes()));
+        }
+        hash
+    }
+
+    /// A stage reference to `entry` in freshly added WGSL.
+    pub fn stage(&self, source: &str, entry: &str) -> ShaderStageRef {
+        ShaderStageRef {
+            bytecode: self.add_wgsl(source),
+            entry: entry.to_string(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.sources.lock().map(|s| s.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl BytecodeSource for ShaderLibrary {
+    fn bytecode(&self, hash: ContentHash, target: BytecodeTarget) -> Option<Arc<[u8]>> {
+        if target != BytecodeTarget::Wgsl {
+            return None;
+        }
+        self.sources.lock().ok()?.get(&hash).cloned()
+    }
+}
+
+/// One shader stage: bytecode plus entry point.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ShaderStageRef {
+    pub bytecode: ContentHash,
+    pub entry: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VertexFormat {
+    Float32,
+    Float32x2,
+    Float32x3,
+    Float32x4,
+    Uint32,
+    Uint32x2,
+    Uint32x3,
+    Uint32x4,
+    Unorm8x4,
+    Uint8x4,
+    Uint16x4,
+    Float16x2,
+    Float16x4,
+}
+
+impl VertexFormat {
+    fn to_wgpu(self) -> wgpu::VertexFormat {
+        match self {
+            VertexFormat::Float32 => wgpu::VertexFormat::Float32,
+            VertexFormat::Float32x2 => wgpu::VertexFormat::Float32x2,
+            VertexFormat::Float32x3 => wgpu::VertexFormat::Float32x3,
+            VertexFormat::Float32x4 => wgpu::VertexFormat::Float32x4,
+            VertexFormat::Uint32 => wgpu::VertexFormat::Uint32,
+            VertexFormat::Uint32x2 => wgpu::VertexFormat::Uint32x2,
+            VertexFormat::Uint32x3 => wgpu::VertexFormat::Uint32x3,
+            VertexFormat::Uint32x4 => wgpu::VertexFormat::Uint32x4,
+            VertexFormat::Unorm8x4 => wgpu::VertexFormat::Unorm8x4,
+            VertexFormat::Uint8x4 => wgpu::VertexFormat::Uint8x4,
+            VertexFormat::Uint16x4 => wgpu::VertexFormat::Uint16x4,
+            VertexFormat::Float16x2 => wgpu::VertexFormat::Float16x2,
+            VertexFormat::Float16x4 => wgpu::VertexFormat::Float16x4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct VertexAttribute {
+    pub location: u32,
+    pub format: VertexFormat,
+    pub offset: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum VertexStepMode {
+    #[default]
+    Vertex,
+    Instance,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct VertexBufferLayout {
+    pub stride: u64,
+    pub step: VertexStepMode,
+    pub attributes: Vec<VertexAttribute>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum PrimitiveTopology {
+    #[default]
+    TriangleList,
+    TriangleStrip,
+    LineList,
+    LineStrip,
+    PointList,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum CullMode {
+    #[default]
+    None,
+    Front,
+    Back,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum FrontFace {
+    #[default]
+    Ccw,
+    Cw,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum PolygonMode {
+    #[default]
+    Fill,
+    /// Needs `DeviceCaps::wireframe`.
+    Line,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct RasterState {
+    pub topology: PrimitiveTopology,
+    pub cull: CullMode,
+    pub front_face: FrontFace,
+    pub polygon: PolygonMode,
+}
+
+/// Depth test and write state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DepthState {
+    pub format: Format,
+    pub write: bool,
+    pub compare: CompareFunction,
+    pub bias: i32,
+    pub bias_slope_scale: f32,
+}
+
+impl DepthState {
+    /// Reverse-Z: near is 1, far is 0, nearer wins.
+    pub fn reverse_z(format: Format, write: bool) -> Self {
+        Self {
+            format,
+            write,
+            compare: CompareFunction::GreaterEqual,
+            bias: 0,
+            bias_slope_scale: 0.0,
+        }
+    }
+}
+
+impl Hash for DepthState {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.format.hash(state);
+        self.write.hash(state);
+        self.compare.hash(state);
+        self.bias.hash(state);
+        self.bias_slope_scale.to_bits().hash(state);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BlendMode {
+    /// `src * a + dst * (1 - a)`.
+    Alpha,
+    /// `src + dst * (1 - a)`.
+    Premultiplied,
+    /// `src + dst`.
+    Additive,
+}
+
+impl BlendMode {
+    fn to_wgpu(self) -> wgpu::BlendState {
+        match self {
+            BlendMode::Alpha => wgpu::BlendState::ALPHA_BLENDING,
+            BlendMode::Premultiplied => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            BlendMode::Additive => wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            },
+        }
+    }
+}
+
+/// One colour output of a graphics pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ColorTarget {
+    pub format: Format,
+    pub blend: Option<BlendMode>,
+    /// Bits 0..4 are red, green, blue, alpha.
+    pub write_mask: u8,
+}
+
+impl ColorTarget {
+    pub fn new(format: Format) -> Self {
+        Self {
+            format,
+            blend: None,
+            write_mask: 0xf,
+        }
+    }
+
+    pub fn blended(format: Format, blend: BlendMode) -> Self {
+        Self {
+            format,
+            blend: Some(blend),
+            write_mask: 0xf,
+        }
+    }
+}
+
+/// A raster pipeline.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub struct GraphicsPipelineDesc {
+    pub label: String,
+    pub vertex: ShaderStageRef,
+    pub fragment: Option<ShaderStageRef>,
+    pub vertex_buffers: Vec<VertexBufferLayout>,
+    pub raster: RasterState,
+    pub depth: Option<DepthState>,
+    pub color_targets: Vec<ColorTarget>,
+    pub samples: u8,
+    /// Bind group layouts by group index.
+    pub layouts: Vec<BindGroupLayout>,
+    /// Push-constant bytes, at most 128 and only with `DeviceCaps::push_constant_bytes`.
+    pub push_constant_bytes: u32,
+}
+
+impl GraphicsPipelineDesc {
+    /// A triangle-list pipeline with no vertex buffers, depth or targets yet.
+    pub fn new(label: impl Into<String>, vertex: ShaderStageRef) -> Self {
+        Self {
+            label: label.into(),
+            vertex,
+            fragment: None,
+            vertex_buffers: Vec::new(),
+            raster: RasterState::default(),
+            depth: None,
+            color_targets: Vec::new(),
+            samples: 1,
+            layouts: Vec::new(),
+            push_constant_bytes: 0,
+        }
+    }
+}
+
+/// A compute pipeline.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ComputePipelineDesc {
+    pub label: String,
+    pub shader: ShaderStageRef,
+    pub layouts: Vec<BindGroupLayout>,
+    pub push_constant_bytes: u32,
+}
+
+/// Any pipeline. Mesh and ray-tracing pipelines wait for the native backends.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub enum PipelineDesc {
+    Graphics(GraphicsPipelineDesc),
+    Compute(ComputePipelineDesc),
+}
+
+impl PipelineDesc {
+    pub fn label(&self) -> &str {
+        match self {
+            PipelineDesc::Graphics(desc) => &desc.label,
+            PipelineDesc::Compute(desc) => &desc.label,
+        }
+    }
+
+    /// The cache key: a stable hash of everything but the label.
+    pub fn key(&self) -> PipelineKey {
+        let mut hasher = StableHasher::default();
+        match self {
+            PipelineDesc::Graphics(desc) => {
+                0u8.hash(&mut hasher);
+                desc.vertex.hash(&mut hasher);
+                desc.fragment.hash(&mut hasher);
+                desc.vertex_buffers.hash(&mut hasher);
+                desc.raster.hash(&mut hasher);
+                desc.depth.hash(&mut hasher);
+                desc.color_targets.hash(&mut hasher);
+                desc.samples.hash(&mut hasher);
+                desc.layouts.hash(&mut hasher);
+                desc.push_constant_bytes.hash(&mut hasher);
+            }
+            PipelineDesc::Compute(desc) => {
+                1u8.hash(&mut hasher);
+                desc.shader.hash(&mut hasher);
+                desc.layouts.hash(&mut hasher);
+                desc.push_constant_bytes.hash(&mut hasher);
+            }
+        }
+        PipelineKey(hasher.finish())
+    }
+
+    fn stages(&self) -> Vec<&ShaderStageRef> {
+        match self {
+            PipelineDesc::Graphics(desc) => std::iter::once(&desc.vertex)
+                .chain(desc.fragment.as_ref())
+                .collect(),
+            PipelineDesc::Compute(desc) => vec![&desc.shader],
+        }
+    }
+
+    fn layouts(&self) -> &[BindGroupLayout] {
+        match self {
+            PipelineDesc::Graphics(desc) => &desc.layouts,
+            PipelineDesc::Compute(desc) => &desc.layouts,
+        }
+    }
+
+    fn push_constant_bytes(&self) -> u32 {
+        match self {
+            PipelineDesc::Graphics(desc) => desc.push_constant_bytes,
+            PipelineDesc::Compute(desc) => desc.push_constant_bytes,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct PipelineKey(pub u64);
+
+/// A pipeline in the cache. Pipelines live as long as the device.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PipelineHandle(pub(crate) u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PipelineStatus {
+    Pending,
+    Ready,
+    Failed,
+}
+
+/// Counters for agents and the studio.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PipelineCacheStats {
+    pub entries: u32,
+    pub ready: u32,
+    pub pending: u32,
+    pub failed: u32,
+    pub hits: u64,
+    pub misses: u64,
+    pub blocking_compiles: u64,
+    pub background_compiles: u64,
+    pub compile_micros: u64,
+}
+
+#[derive(Clone)]
+pub(crate) enum CompiledPipeline {
+    Render(wgpu::RenderPipeline),
+    Compute(wgpu::ComputePipeline),
+}
+
+struct Entry {
+    key: PipelineKey,
+    label: String,
+    status: PipelineStatus,
+    error: Option<String>,
+    compiled: Option<CompiledPipeline>,
+    push_constant_bytes: u32,
+}
+
+/// Everything a compile needs, gathered on the calling thread.
+struct Job {
+    index: u32,
+    desc: PipelineDesc,
+    sources: Vec<(ContentHash, Arc<[u8]>)>,
+    layouts: Vec<wgpu::BindGroupLayout>,
+}
+
+pub(crate) struct CacheInner {
+    device: wgpu::Device,
+    features: wgpu::Features,
+    layouts: Arc<LayoutStore>,
+    errors: Arc<ErrorLog>,
+    entries: Mutex<Vec<Entry>>,
+    by_key: Mutex<HashMap<PipelineKey, u32>>,
+    modules: Mutex<HashMap<ContentHash, wgpu::ShaderModule>>,
+    changed: Condvar,
+    worker: Mutex<Option<mpsc::Sender<Box<Job>>>>,
+    hits: AtomicU64,
+    misses: AtomicU64,
+    blocking: AtomicU64,
+    background: AtomicU64,
+    compile_micros: AtomicU64,
+}
+
+/// Creates and keeps render and compute pipelines, keyed by [`PipelineKey`].
+#[derive(Clone)]
+pub struct PipelineCache {
+    inner: Arc<CacheInner>,
+}
+
+impl PipelineCache {
+    pub(crate) fn new(
+        device: wgpu::Device,
+        layouts: Arc<LayoutStore>,
+        errors: Arc<ErrorLog>,
+    ) -> Self {
+        let features = device.features();
+        Self {
+            inner: Arc::new(CacheInner {
+                device,
+                features,
+                layouts,
+                errors,
+                entries: Mutex::new(Vec::new()),
+                by_key: Mutex::new(HashMap::new()),
+                modules: Mutex::new(HashMap::new()),
+                changed: Condvar::new(),
+                worker: Mutex::new(None),
+                hits: AtomicU64::new(0),
+                misses: AtomicU64::new(0),
+                blocking: AtomicU64::new(0),
+                background: AtomicU64::new(0),
+                compile_micros: AtomicU64::new(0),
+            }),
+        }
+    }
+
+    /// Returns at once. A new pipeline is `Pending` and compiles on the cache's background thread.
+    pub fn get_or_create(
+        &self,
+        desc: &PipelineDesc,
+        bytecode: &dyn BytecodeSource,
+    ) -> PipelineHandle {
+        let (index, job) = self.lookup_or_insert(desc, bytecode);
+        if let Some(job) = job {
+            if let Err(job) = self.send(Box::new(job)) {
+                // No worker thread: compile here rather than leave the pipeline pending.
+                self.inner.compile(*job, false);
+            }
+        }
+        PipelineHandle(index)
+    }
+
+    /// Like [`Self::get_or_create`] but compiles in the caller and waits for a pipeline another
+    /// thread is compiling. The result is `Ready` or `Failed`.
+    pub fn get_or_create_blocking(
+        &self,
+        desc: &PipelineDesc,
+        bytecode: &dyn BytecodeSource,
+    ) -> PipelineHandle {
+        let (index, job) = self.lookup_or_insert(desc, bytecode);
+        match job {
+            Some(job) => self.inner.compile(job, true),
+            None => {
+                self.wait(PipelineHandle(index), Duration::from_secs(120));
+            }
+        }
+        PipelineHandle(index)
+    }
+
+    /// Waits until the pipeline leaves `Pending` or `timeout` passes.
+    pub fn wait(&self, handle: PipelineHandle, timeout: Duration) -> PipelineStatus {
+        let deadline = Instant::now() + timeout;
+        let Ok(mut entries) = self.inner.entries.lock() else {
+            return PipelineStatus::Failed;
+        };
+        loop {
+            let status = entries
+                .get(handle.0 as usize)
+                .map_or(PipelineStatus::Failed, |entry| entry.status);
+            if status != PipelineStatus::Pending {
+                return status;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return status;
+            }
+            match self.inner.changed.wait_timeout(entries, deadline - now) {
+                Ok((guard, _)) => entries = guard,
+                Err(_) => return PipelineStatus::Failed,
+            }
+        }
+    }
+
+    pub fn status(&self, handle: PipelineHandle) -> PipelineStatus {
+        self.inner
+            .entries
+            .lock()
+            .ok()
+            .and_then(|entries| entries.get(handle.0 as usize).map(|e| e.status))
+            .unwrap_or(PipelineStatus::Failed)
+    }
+
+    /// The backend's message for a failed pipeline.
+    pub fn error(&self, handle: PipelineHandle) -> Option<String> {
+        self.inner
+            .entries
+            .lock()
+            .ok()
+            .and_then(|entries| entries.get(handle.0 as usize).and_then(|e| e.error.clone()))
+    }
+
+    pub fn key(&self, handle: PipelineHandle) -> Option<PipelineKey> {
+        self.inner
+            .entries
+            .lock()
+            .ok()
+            .and_then(|entries| entries.get(handle.0 as usize).map(|e| e.key))
+    }
+
+    pub fn label(&self, handle: PipelineHandle) -> Option<String> {
+        self.inner
+            .entries
+            .lock()
+            .ok()
+            .and_then(|entries| entries.get(handle.0 as usize).map(|e| e.label.clone()))
+    }
+
+    /// Compiles every description, waiting for all of them. Returns how many are ready.
+    pub fn prewarm(&self, descs: &[PipelineDesc], bytecode: &dyn BytecodeSource) -> usize {
+        descs
+            .iter()
+            .map(|desc| self.get_or_create_blocking(desc, bytecode))
+            .filter(|handle| self.status(*handle) == PipelineStatus::Ready)
+            .count()
+    }
+
+    pub fn stats(&self) -> PipelineCacheStats {
+        let mut stats = PipelineCacheStats {
+            hits: self.inner.hits.load(Ordering::Relaxed),
+            misses: self.inner.misses.load(Ordering::Relaxed),
+            blocking_compiles: self.inner.blocking.load(Ordering::Relaxed),
+            background_compiles: self.inner.background.load(Ordering::Relaxed),
+            compile_micros: self.inner.compile_micros.load(Ordering::Relaxed),
+            ..PipelineCacheStats::default()
+        };
+        if let Ok(entries) = self.inner.entries.lock() {
+            stats.entries = entries.len() as u32;
+            for entry in entries.iter() {
+                match entry.status {
+                    PipelineStatus::Pending => stats.pending += 1,
+                    PipelineStatus::Ready => stats.ready += 1,
+                    PipelineStatus::Failed => stats.failed += 1,
+                }
+            }
+        }
+        stats
+    }
+
+    pub(crate) fn compiled(
+        &self,
+        handle: PipelineHandle,
+    ) -> Result<(CompiledPipeline, u32), PipelineStatus> {
+        let entries = self
+            .inner
+            .entries
+            .lock()
+            .map_err(|_| PipelineStatus::Failed)?;
+        let entry = entries
+            .get(handle.0 as usize)
+            .ok_or(PipelineStatus::Failed)?;
+        match (&entry.compiled, entry.status) {
+            (Some(compiled), PipelineStatus::Ready) => {
+                Ok((compiled.clone(), entry.push_constant_bytes))
+            }
+            (_, status) => Err(status),
+        }
+    }
+
+    fn lookup_or_insert(
+        &self,
+        desc: &PipelineDesc,
+        bytecode: &dyn BytecodeSource,
+    ) -> (u32, Option<Job>) {
+        let key = desc.key();
+        let Ok(mut by_key) = self.inner.by_key.lock() else {
+            return (u32::MAX, None);
+        };
+        if let Some(index) = by_key.get(&key) {
+            self.inner.hits.fetch_add(1, Ordering::Relaxed);
+            return (*index, None);
+        }
+        self.inner.misses.fetch_add(1, Ordering::Relaxed);
+        let Ok(mut entries) = self.inner.entries.lock() else {
+            return (u32::MAX, None);
+        };
+        let index = entries.len() as u32;
+        let mut entry = Entry {
+            key,
+            label: desc.label().to_string(),
+            status: PipelineStatus::Pending,
+            error: None,
+            compiled: None,
+            push_constant_bytes: desc.push_constant_bytes(),
+        };
+        let job = match self.gather(index, desc, bytecode) {
+            Ok(job) => Some(job),
+            Err(message) => {
+                entry.status = PipelineStatus::Failed;
+                entry.error = Some(message.clone());
+                self.inner.errors.report(
+                    ValidationKind::Backend,
+                    format!("pipeline {}: {message}", desc.label()),
+                );
+                None
+            }
+        };
+        entries.push(entry);
+        by_key.insert(key, index);
+        (index, job)
+    }
+
+    fn gather(
+        &self,
+        index: u32,
+        desc: &PipelineDesc,
+        bytecode: &dyn BytecodeSource,
+    ) -> Result<Job, String> {
+        let push = desc.push_constant_bytes();
+        if push > 0 {
+            if !self.inner.features.contains(wgpu::Features::IMMEDIATES) {
+                return Err("push constants are not supported on this adapter".into());
+            }
+            if push > crate::command::MAX_PUSH_CONSTANT_BYTES || !push.is_multiple_of(4) {
+                return Err(format!(
+                    "{push} push-constant bytes (at most 128, a multiple of 4)"
+                ));
+            }
+        }
+        if let PipelineDesc::Graphics(graphics) = desc {
+            if graphics.raster.polygon == PolygonMode::Line
+                && !self
+                    .inner
+                    .features
+                    .contains(wgpu::Features::POLYGON_MODE_LINE)
+            {
+                return Err("line polygon mode is not supported on this adapter".into());
+            }
+        }
+        let mut sources = Vec::new();
+        for stage in desc.stages() {
+            let bytes = bytecode
+                .bytecode(stage.bytecode, BytecodeTarget::Wgsl)
+                .ok_or_else(|| format!("no WGSL for shader {:016x}", stage.bytecode.0))?;
+            if std::str::from_utf8(&bytes).is_err() {
+                return Err(format!(
+                    "shader {:016x} is not UTF-8 WGSL",
+                    stage.bytecode.0
+                ));
+            }
+            sources.push((stage.bytecode, bytes));
+        }
+        let mut layouts = Vec::new();
+        for layout in desc.layouts() {
+            layouts.push(
+                self.inner
+                    .layouts
+                    .get(*layout)
+                    .ok_or_else(|| format!("bind group layout {layout:?} does not exist"))?,
+            );
+        }
+        Ok(Job {
+            index,
+            desc: desc.clone(),
+            sources,
+            layouts,
+        })
+    }
+
+    fn send(&self, job: Box<Job>) -> Result<(), Box<Job>> {
+        let Ok(mut worker) = self.inner.worker.lock() else {
+            return Err(job);
+        };
+        if worker.is_none() {
+            let (sender, receiver) = mpsc::channel::<Box<Job>>();
+            let weak: Weak<CacheInner> = Arc::downgrade(&self.inner);
+            let spawned = std::thread::Builder::new()
+                .name("euc_rhi.pso".into())
+                .spawn(move || {
+                    while let Ok(job) = receiver.recv() {
+                        match weak.upgrade() {
+                            Some(inner) => inner.compile(*job, false),
+                            None => break,
+                        }
+                    }
+                });
+            if spawned.is_err() {
+                return Err(job);
+            }
+            *worker = Some(sender);
+        }
+        match worker.as_ref() {
+            Some(sender) => sender.send(job).map_err(|err| err.0),
+            None => Err(job),
+        }
+    }
+}
+
+impl CacheInner {
+    fn module(&self, hash: ContentHash, source: &[u8]) -> wgpu::ShaderModule {
+        if let Ok(modules) = self.modules.lock() {
+            if let Some(module) = modules.get(&hash) {
+                return module.clone();
+            }
+        }
+        let text = String::from_utf8_lossy(source);
+        let module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(&format!("shader {:016x}", hash.0)),
+                source: wgpu::ShaderSource::Wgsl(text),
+            });
+        if let Ok(mut modules) = self.modules.lock() {
+            modules.insert(hash, module.clone());
+        }
+        module
+    }
+
+    fn compile(&self, job: Job, blocking: bool) {
+        let started = Instant::now();
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let modules: HashMap<ContentHash, wgpu::ShaderModule> = job
+            .sources
+            .iter()
+            .map(|(hash, bytes)| (*hash, self.module(*hash, bytes)))
+            .collect();
+        let layout_refs: Vec<Option<&wgpu::BindGroupLayout>> =
+            job.layouts.iter().map(Some).collect();
+        let layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(job.desc.label()),
+                bind_group_layouts: &layout_refs,
+                immediate_size: job.desc.push_constant_bytes(),
+            });
+        let compiled = match &job.desc {
+            PipelineDesc::Graphics(desc) => {
+                CompiledPipeline::Render(self.create_render(desc, &modules, &layout))
+            }
+            PipelineDesc::Compute(desc) => {
+                let module = &modules[&desc.shader.bytecode];
+                CompiledPipeline::Compute(self.device.create_compute_pipeline(
+                    &wgpu::ComputePipelineDescriptor {
+                        label: Some(&desc.label),
+                        layout: Some(&layout),
+                        module,
+                        entry_point: Some(&desc.shader.entry),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        cache: None,
+                    },
+                ))
+            }
+        };
+        let error = pollster::block_on(scope.pop());
+        self.compile_micros
+            .fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+        if blocking {
+            self.blocking.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.background.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(error) = &error {
+            self.errors.report(
+                ValidationKind::Backend,
+                format!("pipeline {}: {error}", job.desc.label()),
+            );
+        }
+        if let Ok(mut entries) = self.entries.lock() {
+            if let Some(entry) = entries.get_mut(job.index as usize) {
+                match error {
+                    None => {
+                        entry.status = PipelineStatus::Ready;
+                        entry.compiled = Some(compiled);
+                    }
+                    Some(error) => {
+                        entry.status = PipelineStatus::Failed;
+                        entry.error = Some(error.to_string());
+                    }
+                }
+            }
+        }
+        self.changed.notify_all();
+    }
+
+    fn create_render(
+        &self,
+        desc: &GraphicsPipelineDesc,
+        modules: &HashMap<ContentHash, wgpu::ShaderModule>,
+        layout: &wgpu::PipelineLayout,
+    ) -> wgpu::RenderPipeline {
+        let attributes: Vec<Vec<wgpu::VertexAttribute>> = desc
+            .vertex_buffers
+            .iter()
+            .map(|buffer| {
+                buffer
+                    .attributes
+                    .iter()
+                    .map(|attr| wgpu::VertexAttribute {
+                        format: attr.format.to_wgpu(),
+                        offset: attr.offset,
+                        shader_location: attr.location,
+                    })
+                    .collect()
+            })
+            .collect();
+        let buffers: Vec<Option<wgpu::VertexBufferLayout>> = desc
+            .vertex_buffers
+            .iter()
+            .zip(&attributes)
+            .map(|(buffer, attributes)| {
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: buffer.stride,
+                    step_mode: match buffer.step {
+                        VertexStepMode::Vertex => wgpu::VertexStepMode::Vertex,
+                        VertexStepMode::Instance => wgpu::VertexStepMode::Instance,
+                    },
+                    attributes,
+                })
+            })
+            .collect();
+        let targets: Vec<Option<wgpu::ColorTargetState>> = desc
+            .color_targets
+            .iter()
+            .map(|target| {
+                Some(wgpu::ColorTargetState {
+                    format: target.format.to_wgpu(),
+                    blend: target.blend.map(BlendMode::to_wgpu),
+                    write_mask: wgpu::ColorWrites::from_bits_truncate(u32::from(target.write_mask)),
+                })
+            })
+            .collect();
+        let raster = desc.raster;
+        let primitive = wgpu::PrimitiveState {
+            topology: match raster.topology {
+                PrimitiveTopology::TriangleList => wgpu::PrimitiveTopology::TriangleList,
+                PrimitiveTopology::TriangleStrip => wgpu::PrimitiveTopology::TriangleStrip,
+                PrimitiveTopology::LineList => wgpu::PrimitiveTopology::LineList,
+                PrimitiveTopology::LineStrip => wgpu::PrimitiveTopology::LineStrip,
+                PrimitiveTopology::PointList => wgpu::PrimitiveTopology::PointList,
+            },
+            strip_index_format: None,
+            front_face: match raster.front_face {
+                FrontFace::Ccw => wgpu::FrontFace::Ccw,
+                FrontFace::Cw => wgpu::FrontFace::Cw,
+            },
+            cull_mode: match raster.cull {
+                CullMode::None => None,
+                CullMode::Front => Some(wgpu::Face::Front),
+                CullMode::Back => Some(wgpu::Face::Back),
+            },
+            unclipped_depth: false,
+            polygon_mode: match raster.polygon {
+                PolygonMode::Fill => wgpu::PolygonMode::Fill,
+                PolygonMode::Line => wgpu::PolygonMode::Line,
+            },
+            conservative: false,
+        };
+        let depth_stencil = desc.depth.map(|depth| wgpu::DepthStencilState {
+            format: depth.format.to_wgpu(),
+            depth_write_enabled: Some(depth.write),
+            depth_compare: Some(depth.compare.to_wgpu()),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState {
+                constant: depth.bias,
+                slope_scale: depth.bias_slope_scale,
+                clamp: 0.0,
+            },
+        });
+        let fragment = desc.fragment.as_ref().map(|stage| wgpu::FragmentState {
+            module: &modules[&stage.bytecode],
+            entry_point: Some(&stage.entry),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &targets,
+        });
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(&desc.label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &modules[&desc.vertex.bytecode],
+                    entry_point: Some(&desc.vertex.entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &buffers,
+                },
+                primitive,
+                depth_stencil,
+                multisample: wgpu::MultisampleState {
+                    count: u32::from(desc.samples.max(1)),
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                fragment,
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_ignore_labels_and_follow_state() {
+        let library = ShaderLibrary::new();
+        let stage = library.stage("@compute @workgroup_size(1) fn main() {}", "main");
+        let a = PipelineDesc::Compute(ComputePipelineDesc {
+            label: "a".into(),
+            shader: stage.clone(),
+            layouts: Vec::new(),
+            push_constant_bytes: 0,
+        });
+        let mut b = a.clone();
+        if let PipelineDesc::Compute(desc) = &mut b {
+            desc.label = "b".into();
+        }
+        assert_eq!(a.key(), b.key());
+        if let PipelineDesc::Compute(desc) = &mut b {
+            desc.push_constant_bytes = 16;
+        }
+        assert_ne!(a.key(), b.key());
+        assert_eq!(ContentHash::of(b"abc"), ContentHash::of(b"abc"));
+        assert_eq!(library.len(), 1);
+        library.add_wgsl("@compute @workgroup_size(1) fn main() {}");
+        assert_eq!(library.len(), 1);
+    }
+}

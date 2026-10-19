@@ -1,0 +1,185 @@
+//! `euc_input`: raw device events in, named actions out.
+//!
+//! - [`ActionMap`] maps timestamped [`euc_platform::RawInputEvent`]s through a stack of
+//!   [`InputContext`]s to per-player [`ActionState`]s. Button, 1D and 2D actions; composite
+//!   bindings; modifiers ([`DeadZone`] radial and axial, [`ResponseCurve`], scale, invert, and
+//!   the player's own tuning from the `input.*` settings); timestamp-driven [`Trigger`]s.
+//! - Contexts have priorities and a [`ConsumePolicy`]. A menu pushed over play with
+//!   `ConsumePolicy::All` gets the stick and the buttons; play sees nothing, and an action held
+//!   when the menu opened is `Canceled`.
+//! - Rebinding listens for keys, mouse buttons, pad buttons, triggers and sticks, detects
+//!   conflicts and offers a swap, refuses to strip a required action, and keeps keyboard and
+//!   gamepad overrides apart in a [`BindingProfile`].
+//! - [`HapticsPlayer`] plays rumble effects with envelopes and priorities, mixes what plays at
+//!   the top priority, scales it by the player's vibration setting (0 is off) and sends it to
+//!   the player's pads through platform haptics. A game says how its events rumble with
+//!   [`HapticCue`]s, and [`LowWarning`] cues one once as a value runs low.
+//! - [`InputRecorder`] records raw samples; [`InputRuntime::replay`] reproduces every action
+//!   state bit for bit.
+//! - [`InputPlugin`] samples devices once per frame in the kernel's `InputSample` phase.
+//!
+//! Not built yet: `InputFrame` and its wire codec, sub-tick fractions, late-latched look, aim
+//! assist, gyro, chords and combos, smoothing, and the agent surface.
+
+#![forbid(unsafe_code)]
+
+mod action;
+mod context;
+mod control;
+mod device;
+mod error;
+mod haptics;
+mod map;
+mod modifier;
+mod rebind;
+mod record;
+mod runtime;
+mod trigger;
+
+pub use action::{ActionId, ActionPhase, ActionState, ActionValue, ActionValueKind, InputAction};
+pub use context::{Binding, BindingDef, ConsumePolicy, ContextDef, ContextStack, InputContext};
+pub use control::{stick_axes, trigger_axis, Control, ControlKey, DeviceFamily};
+pub use device::{DeviceKindChanged, DeviceManager};
+pub use error::InputError;
+pub use haptics::{
+    HapticCue, HapticEffect, HapticEnvelope, HapticHandle, HapticPulse, HapticQueue, HapticsPlayer,
+    HapticsSink, LowWarning,
+};
+pub use map::{ActionMap, PlayerSlot, STICK_PRESS};
+pub use modifier::{
+    AxisCurve, DeadZone, DeadZoneKind, InputTuning, Modifier, ResponseCurve, StickPreview,
+    BINDINGS_PRESET_KEY, BUFFER_SECS_KEY, HAPTICS_VIBRATION_KEY, LOOK_INVERT_X_KEY,
+    LOOK_INVERT_Y_KEY, PAD_CURVE_KEY, PAD_DEAD_ZONE_SHAPE_KEY, PAD_LEFT_INNER_KEY,
+    PAD_LEFT_OUTER_KEY, PAD_LOOK_SPEED_KEY, PAD_RIGHT_INNER_KEY, PAD_RIGHT_OUTER_KEY,
+    PAD_TRIGGER_THRESHOLD_KEY, POWER_CURVE_EXPONENT,
+};
+pub use rebind::{
+    BindingOverride, BindingProfile, ConflictChoice, RebindOptions, RebindStatus, RebindTicket,
+    BINDING_PROFILE_VERSION,
+};
+pub use record::{InputRecorder, InputRecording, RecordedSample, MREC_VERSION};
+pub use runtime::{InputClock, InputPlugin, InputRuntime, INPUT_PLUGIN};
+pub use trigger::Trigger;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use euc_platform::{GamepadButton, InputEvent, KeyCode, Modifiers};
+
+    fn press(key: KeyCode) -> InputEvent {
+        InputEvent::KeyDown {
+            key,
+            mods: Modifiers {
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
+        }
+    }
+
+    const TOSS: InputAction = InputAction::button("toss");
+
+    fn map_with_space() -> ActionMap {
+        let mut map = ActionMap::new(&[TOSS]);
+        map.push_context(InputContext::new("ring", 0).bind(Binding::new(
+            TOSS.id,
+            Control::Key(KeyCode::Space),
+            Trigger::Pressed,
+        )));
+        map
+    }
+
+    #[test]
+    fn pressed_fires_once_per_key_down() {
+        let mut map = map_with_space();
+        let player = PlayerSlot(0);
+        map.sample(player, &[press(KeyCode::Space)], 1.0 / 120.0);
+        assert!(map.pressed(player, TOSS.id));
+        assert_eq!(map.state(player, TOSS.id).phase, ActionPhase::Triggered);
+        map.sample(player, &[], 1.0 / 120.0);
+        assert!(!map.pressed(player, TOSS.id));
+    }
+
+    #[test]
+    fn rebind_replaces_the_key_and_replay_matches() {
+        let mut map = map_with_space();
+        let player = PlayerSlot(0);
+        let ticket = map.listen(player, TOSS.id);
+        assert_eq!(map.poll(ticket), RebindStatus::Waiting);
+        map.sample(player, &[press(KeyCode::Enter)], 0.0);
+        assert_eq!(
+            map.poll(ticket),
+            RebindStatus::Captured(Control::Key(KeyCode::Enter))
+        );
+        map.sample(player, &[press(KeyCode::Space)], 0.0);
+        assert!(!map.pressed(player, TOSS.id));
+        map.sample(
+            player,
+            &[InputEvent::KeyUp {
+                key: KeyCode::Enter,
+            }],
+            0.0,
+        );
+        map.sample(player, &[press(KeyCode::Enter)], 0.0);
+        assert!(map.pressed(player, TOSS.id));
+
+        let mut recorder = InputRecorder::new();
+        recorder.record(&[press(KeyCode::Enter)]);
+        let mut replay = map_with_space();
+        replay.apply_profile(player, &map.profile(player));
+        recorder.replay(&mut replay, player, 0.0);
+        assert!(replay.pressed(player, TOSS.id));
+    }
+
+    #[test]
+    fn higher_priority_context_wins() {
+        let mut map = ActionMap::new(&[TOSS]);
+        map.push_context(InputContext::new("play", 0).bind(Binding::new(
+            TOSS.id,
+            Control::Key(KeyCode::Space),
+            Trigger::Pressed,
+        )));
+        map.push_context(InputContext::new("pause", 10).bind(Binding::new(
+            TOSS.id,
+            Control::Key(KeyCode::Escape),
+            Trigger::Pressed,
+        )));
+        let player = PlayerSlot(0);
+        map.sample(player, &[press(KeyCode::Space)], 0.0);
+        assert!(!map.pressed(player, TOSS.id));
+        map.sample(player, &[press(KeyCode::Escape)], 0.0);
+        assert!(map.pressed(player, TOSS.id));
+    }
+
+    #[test]
+    fn gamepad_binding_and_axis_curve() {
+        let mut map = ActionMap::new(&[TOSS]);
+        map.push_context(InputContext::new("pad", 0).bind(Binding::new(
+            TOSS.id,
+            Control::Gamepad(GamepadButton::South),
+            Trigger::Pressed,
+        )));
+        let player = PlayerSlot(0);
+        map.sample(
+            player,
+            &[InputEvent::GamepadDown {
+                button: GamepadButton::South,
+            }],
+            0.0,
+        );
+        assert!(map.pressed(player, TOSS.id));
+        let curve = AxisCurve {
+            deadzone: 0.2,
+            exponent: 1.0,
+        };
+        assert_eq!(curve.apply(0.1), 0.0);
+        assert!(curve.apply(1.0) > 0.9);
+        let mut haptics = HapticQueue::new();
+        haptics.push(HapticPulse {
+            low_freq: 0.2,
+            high_freq: 0.0,
+            seconds: 0.05,
+        });
+        assert_eq!(haptics.drain().len(), 1);
+    }
+}

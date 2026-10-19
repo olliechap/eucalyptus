@@ -1,5 +1,5 @@
 // Engine gates: what every change to the engine must pass. Format and rules:
-// docs/game-engine/modules/ai-tooling/verification.md ("Gate model"), read by mer_verify.
+// docs/game-engine/modules/ai-tooling/verification.md ("Gate model"), read by euc_verify.
 //
 // Protected (agents/protected-areas.ron): a change to this file needs the qa-lead's approval,
 // and a change is always judged by the gates as they were at its base revision.
@@ -65,7 +65,7 @@
         run: Cargo(["run", "-q", "-p", "xtask", "--", "budgets-sync", "--check"]),
     ),
     // Benchmarks are ignored tests named bench_* that record samples through
-    // mer_verify_harness::bench; the runner judges them against verify/baselines/ (hard limit,
+    // euc_verify_harness::bench; the runner judges them against verify/baselines/ (hard limit,
     // then Mann-Whitney against main's samples). Optimised builds, so nightly only.
     (
         id: "gate.perf",

@@ -27,7 +27,7 @@ git clone https://github.com/pret/pokered.git ../../pokered          # anywhere 
 cargo run --release -p pokered --bin pokered-import -- ../../pokered ../../pokered-data --zip ../../pokered-data.zip
 ```
 
-`pokered-import SOURCE OUT [--zip FILE]` reads the clone's data tables and PNG graphics and writes the pack in the engine's formats: PNG images, `mer_tilemap` tilesets, and RON files of the types in `src/pack.rs` (maps, text, species, moves, types, items, palettes). It replaces `OUT` if it exists. It needs no assembler or ROM. A pack is about 700 files and 2 MB.
+`pokered-import SOURCE OUT [--zip FILE]` reads the clone's data tables and PNG graphics and writes the pack in the engine's formats: PNG images, `euc_tilemap` tilesets, and RON files of the types in `src/pack.rs` (maps, text, species, moves, types, items, palettes). It replaces `OUT` if it exists. It needs no assembler or ROM. A pack is about 700 files and 2 MB.
 
 ## Play
 

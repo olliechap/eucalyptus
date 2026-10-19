@@ -1,0 +1,97 @@
+{
+  "crate": "euc_vfx",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_vfx::bench_150_firefight",
+      "metric": "CPU per frame, session peak (40 players firing in view)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00035,
+      "hard_limit": 0.0005,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/vfx.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_vfx::bench_city_day",
+      "metric": "GPU sim + render, typical city",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.001,
+      "hard_limit": 0.0015,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/vfx.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_vfx::bench_explosion_hero",
+      "metric": "GPU, large explosion + smoke at 30 m",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.002,
+      "hard_limit": 0.0025,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/vfx.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_vfx::bench_150_firefight#2",
+      "metric": "GPU, competitive firefight",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0008,
+      "hard_limit": 0.001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/vfx.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_vfx::bench_spawn_storm",
+      "metric": "Spawn requests per frame",
+      "unit": "",
+      "dimension": "count",
+      "target": 4000.0,
+      "hard_limit": 8000.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/vfx.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_vfx::bench_tracers",
+      "metric": "Tracers per frame (batched ribbons)",
+      "unit": "",
+      "dimension": "count",
+      "target": 2000.0,
+      "hard_limit": 4000.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/vfx.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_vfx::bench_impact_lookup",
+      "metric": "Impact lookup (CPU)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 4e-8,
+      "hard_limit": 1.0000000000000001e-7,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/vfx.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

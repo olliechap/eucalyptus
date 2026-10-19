@@ -1,4 +1,4 @@
-# Player settings (`mer_settings`)
+# Player settings (`euc_settings`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | gameplay |
 | Layer | L4 Gameplay |
-| Crate(s) | `mer_settings` |
+| Crate(s) | `euc_settings` |
 | Depends on | [reflection](../core/reflection.md) (`CVar`, `LocKey`), [platform](../core/platform.md), [input](input.md), [rhi](../rendering/rhi.md) (adapter info and the canned timed pass for the probe), [renderer](../rendering/renderer.md) (its quality tier for the preset), [ui-runtime](ui-runtime.md) (same layer, a listed peer edge: the Settings screen is drawn with its widgets) |
 | Used by | Game crates (the Settings screen on their menus), [online-services](../networking/online-services.md) (profile bytes from P3, moved by the game client; no crate edge), [telemetry-liveops](../build-ops/telemetry-liveops.md) (the allow-listed `SettingsApplied` event) |
 | Phase first needed | P2 (v1). P1 saves volume and bindings without this crate. Hardened at each phase through P6, v3 by P7 |
@@ -22,13 +22,13 @@
 
 ## Implementation status
 
-**Done.** `mer_settings` keeps a machine document and a profile document as versioned RON with non-default values only, saved through the platform file layer on every change. A file that cannot be read is renamed aside and the session boots with safe video (windowed 1280x720, Low, vsync on). `SettingsStore` resolves the catalogue's player rows and writes them to cvars by key (`apply_cvars`); restart rows keep their boot value. Presets Low to Ultra come from each row's `tiers`; editing a tiered row stores the rows and reads Custom. Display changes stage, count down `settings.confirm_timeout_s`, and revert unless confirmed (`stage_display`, `tick_display`, `confirm_display`, `cancel_display`). The GPU probe turns adapter facts (`AdapterFacts`: kind, memory, caps and the time of the RHI's canned timed pass at 1080p) into a recommended preset and caches it by GPU name. `SettingsStore::probe_device` fills the facts from a device (`adapter_facts`) and runs the pass only for a GPU it has not cached, before the first interactive frame; software rasterisers skip the pass, and `probe_headless` skips the probe with no adapter. The pass can only lower the memory-based preset (`timed_tier`: within 2 ms of a 1080p frame allows Ultra, 5 ms High, 15 ms Medium, slower Low). A hardware adapter that reports no memory, as every adapter does through `wgpu`, is ranked by the pass alone, up to High for a discrete part and Medium for any other; with no pass either, a discrete part gets Medium and any other Low. The menu model (`build_menu`) lists live player rows by page with `LocKey` names, greys options that are not built, and marks dead-zone rows with their stick; `dead_zone_preview` feeds the UI's `StickView`. `apply_input` applies dead zones, curves, invert, look speed, vibration strength and bindings through input. `import_p1` reads the phase 1 binding and volume files once and remembers it. The player Settings screen ships here for any game to put on its menus. `PlayerSettings` opens the store over the engine's built-in catalogue (`ENGINE_SETTINGS`, the `.settings.ron` files with player rows) plus any module of the game's own, narrowed to the rows the game honours (`PlayerSettingsDesc`); it turns a page into a view of controls (`SettingsView`: toggles, sliders, choices, volume in percent, monitors, sizes and refresh rates from the platform, the preset's Custom and Recommended notes, which rows hide when they would change nothing), and carries out what the player did (`run` → `ScreenEffect`: a new page, a changed row to apply, a display mode to apply, or leaving, with a display mode not kept put back). `SettingsScreen` draws the view as a menu screen with `mer_ui` widgets (title, page tabs, the display countdown with Keep and Revert, the rows with their notes, the stick visualiser for the focused dead-zone row, Back), sets changed values in place so the list keeps its scroll, rebuilds a changed page focused where it was, and turns the UI's commands into `ScreenCommand`s. A game supplies its class names (`ScreenStyle`, or the default `SCREEN_STYLE` sheet) and may override the screen's English strings (`SCREEN_STRINGS`). `device_facts` and `renderer_tier` connect the probe and the preset to the device and renderer. *Sky Pool Drop* puts it on its title and pause menus in its own theme's classes, and takes the probe's preset from its window's device with the timed pass on first launch.
+**Done.** `euc_settings` keeps a machine document and a profile document as versioned RON with non-default values only, saved through the platform file layer on every change. A file that cannot be read is renamed aside and the session boots with safe video (windowed 1280x720, Low, vsync on). `SettingsStore` resolves the catalogue's player rows and writes them to cvars by key (`apply_cvars`); restart rows keep their boot value. Presets Low to Ultra come from each row's `tiers`; editing a tiered row stores the rows and reads Custom. Display changes stage, count down `settings.confirm_timeout_s`, and revert unless confirmed (`stage_display`, `tick_display`, `confirm_display`, `cancel_display`). The GPU probe turns adapter facts (`AdapterFacts`: kind, memory, caps and the time of the RHI's canned timed pass at 1080p) into a recommended preset and caches it by GPU name. `SettingsStore::probe_device` fills the facts from a device (`adapter_facts`) and runs the pass only for a GPU it has not cached, before the first interactive frame; software rasterisers skip the pass, and `probe_headless` skips the probe with no adapter. The pass can only lower the memory-based preset (`timed_tier`: within 2 ms of a 1080p frame allows Ultra, 5 ms High, 15 ms Medium, slower Low). A hardware adapter that reports no memory, as every adapter does through `wgpu`, is ranked by the pass alone, up to High for a discrete part and Medium for any other; with no pass either, a discrete part gets Medium and any other Low. The menu model (`build_menu`) lists live player rows by page with `LocKey` names, greys options that are not built, and marks dead-zone rows with their stick; `dead_zone_preview` feeds the UI's `StickView`. `apply_input` applies dead zones, curves, invert, look speed, vibration strength and bindings through input. `import_p1` reads the phase 1 binding and volume files once and remembers it. The player Settings screen ships here for any game to put on its menus. `PlayerSettings` opens the store over the engine's built-in catalogue (`ENGINE_SETTINGS`, the `.settings.ron` files with player rows) plus any module of the game's own, narrowed to the rows the game honours (`PlayerSettingsDesc`); it turns a page into a view of controls (`SettingsView`: toggles, sliders, choices, volume in percent, monitors, sizes and refresh rates from the platform, the preset's Custom and Recommended notes, which rows hide when they would change nothing), and carries out what the player did (`run` → `ScreenEffect`: a new page, a changed row to apply, a display mode to apply, or leaving, with a display mode not kept put back). `SettingsScreen` draws the view as a menu screen with `euc_ui` widgets (title, page tabs, the display countdown with Keep and Revert, the rows with their notes, the stick visualiser for the focused dead-zone row, Back), sets changed values in place so the list keeps its scroll, rebuilds a changed page focused where it was, and turns the UI's commands into `ScreenCommand`s. A game supplies its class names (`ScreenStyle`, or the default `SCREEN_STYLE` sheet) and may override the screen's English strings (`SCREEN_STRINGS`). `device_facts` and `renderer_tier` connect the probe and the preset to the device and renderer. *Sky Pool Drop* puts it on its title and pause menus in its own theme's classes, and takes the probe's preset from its window's device with the timed pass on first launch.
 
 **Still to do.** Calibrating the timed pass's bands on the reference GPU (they are estimates from GPU throughput), session locks, the first-launch card and brightness pattern, the controls page's rebind rows, roaming, the `settings.applied` event, cm/360 and DPI, and the agent surface. Adapter memory: the RHI reports none through `wgpu`, so the probe cannot give a known 12 GB card Ultra.
 
 ## Purpose and scope
 
-`mer_settings` is the player's saved configuration and the rules for applying it. Rendering,
+`euc_settings` is the player's saved configuration and the rules for applying it. Rendering,
 audio, input and UI keep owning the effects. This crate owns the two documents, the menu model,
 first launch, confirm-and-revert, session locks, and which values may leave the machine.
 
@@ -130,7 +130,7 @@ These are the rules the menu is built to. The decision log records the ones that
 
 ```mermaid
 flowchart LR
-    DOC[Machine file + profile file] --> SET[mer_settings]
+    DOC[Machine file + profile file] --> SET[euc_settings]
     CLOUD[Account profile bytes<br/>from P3] -->|profile only| SET
     SET -->|CVar::set| LIVE[Live cvars]
     LIVE --> R[Renderer, post, RHI]
@@ -153,7 +153,7 @@ difference.
 
 ### Before this crate (P1)
 
-*Two-Up* links audio and input, not `mer_settings`. The ring's settings screen still follows
+*Two-Up* links audio and input, not `euc_settings`. The ring's settings screen still follows
 the rules that already have something to control:
 
 - Master, music and effects, each a 0–100 slider with gain `(percent / 100)²`, stored as the bus dB cvars. 0 is silence.
@@ -284,7 +284,7 @@ The GPU probe is not on the frame path. It runs once per GPU, before the first i
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it |
 |---|---|---|---|---|---|
-| `serde` + `ron` via `mer_reflect` | latest stable | 0 | The two documents | None at this size | Keep |
+| `serde` + `ron` via `euc_reflect` | latest stable | 0 | The two documents | None at this size | Keep |
 | OS display panels, Steam Input, vendor graphics overlays | — | Reference | Confirm timeout, per-device binds, one upscaler control | Not linkable, and they double-apply if we also sample raw HID | Do not depend. Reimplement the rules above |
 
 No crate covers machine-versus-profile, session locks and a confirm timeout together. The crate is in-house, and it stays small because it does not render, mix or sample input.

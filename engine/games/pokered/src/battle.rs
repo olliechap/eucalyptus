@@ -5,10 +5,10 @@
 
 use std::collections::VecDeque;
 
-use mer_math::{Rng, StreamId};
-use mer_narrative::dialogue::{Break, Dialogue, TextBox};
-use mer_renderer::{CanvasFrame, CanvasQuad};
-use mer_ui::MenuCursor;
+use euc_math::{Rng, StreamId};
+use euc_narrative::dialogue::{Break, Dialogue, TextBox};
+use euc_renderer::{CanvasFrame, CanvasQuad};
+use euc_ui::MenuCursor;
 
 use crate::data::GameData;
 use crate::gfx::{Ink, Palette, Textures};

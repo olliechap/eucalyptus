@@ -2,9 +2,9 @@
 //! (speed cap, wind push, edge falls) and the game's own fall (steer, tuck, spread, wind drift,
 //! tilt), with its water and slab landings.
 
-use mer_gameplay::MovementParams;
-use mer_math::{Vec2, Vec3, WorldPos};
-use mer_physics::{move_and_slide, BodyHandle, QueryFilter, Ray, SceneQuery};
+use euc_gameplay::MovementParams;
+use euc_math::{Vec2, Vec3, WorldPos};
+use euc_physics::{move_and_slide, BodyHandle, QueryFilter, Ray, SceneQuery};
 
 use crate::scene::{BeamTop, Surface};
 use crate::tuning::{Beam, Fall, Tuning};

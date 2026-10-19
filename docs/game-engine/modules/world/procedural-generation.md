@@ -1,4 +1,4 @@
-# Procedural generation (`mer_procgen`)
+# Procedural generation (`euc_procgen`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | world |
 | Layer | L3 World and systems |
-| Crate(s) | `mer_procgen` (graph runtime and node library), `mer_procgen_nodes_offline` (heavy cook-only nodes: erosion, city layout, feature `tools`) |
+| Crate(s) | `euc_procgen` (graph runtime and node library), `euc_procgen_nodes_offline` (heavy cook-only nodes: erosion, city layout, feature `tools`) |
 | Depends on | [core/*](../core/ecs.md), [assets/*](../assets/asset-pipeline.md), [world-partition](world-partition.md), [terrain-foliage](terrain-foliage.md), [rhi](../rendering/rhi.md) (GPU nodes, `tools` builds only) |
 | Used by | [world-editor](../editor/world-editor.md), [graph-tools](../editor/graph-tools.md) (graph model), game plugins (runtime generators and extra nodes). Cooked outputs (no crate edge) feed [population](../game-ai/population.md), [navigation](../game-ai/navigation.md) and [world-partition](world-partition.md) |
 | Phase first needed | P4 (v1: terrain, biomes, scatter, roads), v2 by P5 (cities, buildings, interiors), v3 by P7 |
@@ -195,7 +195,7 @@ Runtime generation runs a restricted, budgeted subset of graphs as a world-parti
 ### Threading and memory
 
 - All evaluation runs as kernel jobs (`Background` at runtime, `Normal` in tools); GPU nodes use compute
-  directly through [`mer_rhi`](../rendering/rhi.md) (an L2, downward dependency) in tools builds only.
+  directly through [`euc_rhi`](../rendering/rhi.md) (an L2, downward dependency) in tools builds only.
 - Intermediate tile data lives in `MemTag::Procgen` arenas freed per tile batch; runtime generation
   has a fixed 256 MB pool.
 
@@ -284,12 +284,12 @@ impl Evaluator {
 pub struct GenOutput {
     pub heightfields: Vec<(CellId, HeightfieldPatch)>,
     pub masks: Vec<(String, MaskTile)>,
-    pub splines: Vec<SplineRoad>,                 // from mer_terrain
-    pub scatter_rules: Vec<ScatterRule>,          // from mer_terrain
+    pub splines: Vec<SplineRoad>,                 // from euc_terrain
+    pub scatter_rules: Vec<ScatterRule>,          // from euc_terrain
     pub placements: Vec<Placement>,
     pub meshes: Vec<GeneratedMesh>,
     pub city: Option<CityLayout>,
-    pub findings: Vec<ProcFinding>,       // not mer_verify::Finding (L6)
+    pub findings: Vec<ProcFinding>,       // not euc_verify::Finding (L6)
     pub stats: GenStats,
 }
 
@@ -376,7 +376,7 @@ pub enum ProcError {
   nodes: [{stable_id, node_type: "name@ver", params}], edges: [{from: [node, pin], to: [node, pin]}],
   layout: {node: [x, y]}}`. Layout is editor-only and excluded from the content hash so moving
   nodes never invalidates caches. RON for diff-friendly reviews by humans and agents.
-- **Node schemas**: generated JSON Schema per node type from `mer_reflect` (`NodeDesc` with pin
+- **Node schemas**: generated JSON Schema per node type from `euc_reflect` (`NodeDesc` with pin
   types and param schema), exported by `xtask schema` and served to [graph-tools](../editor/graph-tools.md)
   and agents.
 - **Zoning and mask maps**: 16-bit PNG/EXR per district or world at 4–8 m per texel, with a sidecar
@@ -386,7 +386,7 @@ pub enum ProcError {
 - **Override patches**: per graph and region, `overrides.ron` = `[{element_id, op: Move|Delete|Replace|Lock, value}]`,
   stored next to the graph's baked outputs in version control.
 - **Proc DDC entries**: key = `blake3(node@version, params, inputs, seed stream, tile)`, value =
-  zstd-compressed `mer_reflect` binary of the node outputs; shared with the asset pipeline's DDC
+  zstd-compressed `euc_reflect` binary of the node outputs; shared with the asset pipeline's DDC
   backend (local disk + remote store).
 - **Baked outputs**: regular source assets (terrain source tiles, spline assets, one-file-per-object
   placements in world-partition layout, generated meshes) with
@@ -424,15 +424,15 @@ CVars owned:
 
 **Interface requests**
 
-- `mer_terrain`: a source-tile write API (`TerrainSourceWriter`: write heights/weights/holes for a cell
+- `euc_terrain`: a source-tile write API (`TerrainSourceWriter`: write heights/weights/holes for a cell
   region, with provenance) usable from cook processes, separate from the editor's `TerrainEditor`
   brush API. This doc refers to it as `TerrainSource` (read) and the writer by that name.
-- `mer_math`: noise functions must offer a bit-exact deterministic mode (no FMA contraction,
+- `euc_math`: noise functions must offer a bit-exact deterministic mode (no FMA contraction,
   fixed polynomial approximations) for cross-machine cooks.
-- `mer_memory`: add `MemTag::Procgen`.
-- `mer_editor_graph`: its `GraphModel` adapter for `ProcGraph` must support typed spatial previews (heightfield, mask, point
+- `euc_memory`: add `MemTag::Procgen`.
+- `euc_editor_graph`: its `GraphModel` adapter for `ProcGraph` must support typed spatial previews (heightfield, mask, point
   set) rendered in a viewport, not only node thumbnails.
-- `mer_asset_db`: extend `Origin::Procedural { graph, seed }` with `graph_hash`, `node` and `engine_version`.
+- `euc_asset_db`: extend `Origin::Procedural { graph, seed }` with `graph_hash`, `node` and `engine_version`.
 
 ## Performance budgets
 
@@ -448,7 +448,7 @@ console baseline.
 | Incremental regen after one parameter change in one district | ≤ 30 s | 90 s | cook metric (DDC warm) |
 | Editor live preview: 512 m tile, terrain stack, warm cache | ≤ 300 ms | 1 s | editor bench |
 | Editor live preview: one building from grammar | ≤ 50 ms | 150 ms | editor bench |
-| Runtime interior generation (apartment, 3 rooms) | ≤ 15 ms worker | 30 ms | `mer.procgen.runtime` span |
+| Runtime interior generation (apartment, 3 rooms) | ≤ 15 ms worker | 30 ms | `euc.procgen.runtime` span |
 | Runtime generation critical-path cost per tick | 0 ms (workers only) | 0.1 ms | sync-point span |
 | Runtime memory pool | ≤ 128 MB | 256 MB | `MemTag::Procgen` |
 | DDC hit rate on incremental cooks | ≥ 90% | 75% | DDC metrics |
@@ -460,13 +460,13 @@ procgen stages must stay ≤ 40% of that (24 min) warm.
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `noise` (noise-rs) | latest stable (0.x) | 0 → 2 | Prototyping heightfield and mask nodes in v1 | Scalar, not SIMD; not guaranteed bit-exact across platforms | Replace with `mer_math` deterministic SIMD noise (interface request) by v2 |
+| `noise` (noise-rs) | latest stable (0.x) | 0 → 2 | Prototyping heightfield and mask nodes in v1 | Scalar, not SIMD; not guaranteed bit-exact across platforms | Replace with `euc_math` deterministic SIMD noise (interface request) by v2 |
 | `wfc` / `wave-function-collapse` crates | latest stable | 1 | Interior kit tiling in v1 | Single-threaded, no backtracking budget, weak constraint expressiveness, contradiction restarts | Fork for seeded streams and budgets; replace with in-house constraint solver + WFC hybrid in v2 because interiors need reachability and façade-matching constraints WFC alone can't express |
 | `geo`, `geo-booleanop`, `i_overlay` | latest stable | 1 | Polygon ops for districts, blocks and lots (offset, clip, union) | `f64` robustness edge cases; performance on 100k polygons | Wrap; add robust predicates (Shewchuk) and tile-parallel ops in-house where profiling shows need |
 | `straight_skeleton` (or port of CGAL algorithm) | latest stable | 1 → 2 | Lot subdivision and roof generation | Few mature Rust crates; robustness issues on degenerate polygons | Start with the best available crate behind our wrapper; replace with in-house robust implementation in v2 |
 | `petgraph` | latest stable | 0 | Graph DAG utilities, road graph algorithms (A*, components) | Generic, allocation-heavy for huge graphs | Keep for the node DAG; road graph moves to in-house DCEL |
 | `spade` | latest stable | 0 | Delaunay/constrained triangulation for masks and polygons | — | Keep |
-| `rayon` | — | Not used | — | Would bypass `mer_kernel` | Use kernel `Scope` instead (convention) |
+| `rayon` | — | Not used | — | Would bypass `euc_kernel` | Use kernel `Scope` instead (convention) |
 | Houdini (SideFX), CityEngine (Esri) | current | External/reference | Design reference (node graph UX, CGA grammar); optional artist import | Commercial; not shippable | Import via USD/Alembic in tools only; our graphs replace them for core world generation |
 | Papers: Müller 2006 (CGA), Chen 2008 (tensor fields), Mei 2007 (erosion), Gumin WFC | — | Reference | Algorithms | — | Implement in-house |
 
@@ -538,7 +538,7 @@ contracts. The risk is determinism drift and seams, so the gates do most of the 
 
 ### Context to give agents
 
-- This doc; `ProcNode` trait and `GenContext` rules verbatim; `mer_math` `Rng`/noise APIs;
+- This doc; `ProcNode` trait and `GenContext` rules verbatim; `euc_math` `Rng`/noise APIs;
   terrain source-tile and spline APIs; for node tasks, the relevant paper summary from
   engine-mcp's spec search; for city tasks, the `CityLayout` schema.
 
@@ -612,7 +612,7 @@ changed and why.
   interiors as level instances for missions; generation only for ambient buildings.
 - **Cook-farm cost** for erosion at flagship scale. Mitigation: coarse-to-fine erosion, DDC sharing, regional bakes.
 - **Open question**: should runtime generation also run on servers for online interiors, or should servers stream baked interiors? Lean: run on both, verified identical by test.
-- **Proposed: a shared `mer_geom2d` robust computational-geometry crate** (polygons, DCEL, straight skeleton, triangulation) at L0/L1, also useful for navigation and world-editor tools. Not in the module list; until accepted it lives inside `mer_procgen`.
+- **Proposed: a shared `euc_geom2d` robust computational-geometry crate** (polygons, DCEL, straight skeleton, triangulation) at L0/L1, also useful for navigation and world-editor tools. Not in the module list; until accepted it lives inside `euc_procgen`.
 
 ## Design decisions
 

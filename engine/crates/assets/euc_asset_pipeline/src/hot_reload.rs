@@ -1,0 +1,249 @@
+//! Hot reload: a polling watcher over the content folder, debounced by
+//! `cook.hot_reload_debounce_ms`. A changed source is registered again and re-cooked, with
+//! every source that depends on it (a glTF whose `.bin` changed, say). Each change is
+//! reported with the assets it touched, and the VFS forgets their resolved mounts.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use euc_asset_db::{AssetDb, AssetId, ContentHash, EdgeMask, META_EXTENSION};
+use euc_io::Vfs;
+
+use crate::cook::{importer_for, CookTarget, Cooker};
+use crate::AssetError;
+
+/// What happened to a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Removed,
+}
+
+/// One reloaded change.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssetChanged {
+    /// Content-relative path of the file that changed.
+    pub path: String,
+    pub kind: ChangeKind,
+    /// The changed file's asset, when the database knows it.
+    pub asset: Option<AssetId>,
+    /// Sources cooked again: the file itself when it is a source, and sources that read it.
+    pub recooked: Vec<AssetId>,
+    /// Every asset whose cooked bytes were rewritten, sub-assets included.
+    pub artifacts: Vec<AssetId>,
+    /// Assets that depend on the changed one over any edge, the asset itself included.
+    pub dependents: Vec<AssetId>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileState {
+    len: u64,
+    modified: Option<SystemTime>,
+    hash: ContentHash,
+}
+
+/// Polls a folder for changed files. A change is reported once the file has stayed the same
+/// for the debounce time.
+pub struct ContentWatch {
+    root: PathBuf,
+    debounce: Duration,
+    files: BTreeMap<String, FileState>,
+    pending: BTreeMap<String, (Option<FileState>, Instant)>,
+}
+
+impl ContentWatch {
+    /// Records the folder as it is now; later polls report differences.
+    pub fn new(root: &Path, debounce: Duration) -> Self {
+        let mut watch = Self {
+            root: root.to_path_buf(),
+            debounce,
+            files: BTreeMap::new(),
+            pending: BTreeMap::new(),
+        };
+        watch.files = watch.scan(&BTreeMap::new());
+        watch
+    }
+
+    fn scan(&self, previous: &BTreeMap<String, FileState>) -> BTreeMap<String, FileState> {
+        let mut out = BTreeMap::new();
+        let mut stack = vec![self.root.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with('.') || name == "target" || name == "node_modules" {
+                    continue;
+                }
+                let path = entry.path();
+                let Ok(meta) = entry.metadata() else { continue };
+                if meta.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) == Some(META_EXTENSION) {
+                    continue;
+                }
+                let Some(rel) = euc_asset_db::relative(&self.root, &path) else {
+                    continue;
+                };
+                let (len, modified) = (meta.len(), meta.modified().ok());
+                let state = match previous.get(&rel) {
+                    Some(old) if old.len == len && old.modified == modified => *old,
+                    _ => match std::fs::read(&path) {
+                        Ok(bytes) => FileState {
+                            len,
+                            modified,
+                            hash: ContentHash::of(&bytes),
+                        },
+                        Err(_) => continue,
+                    },
+                };
+                out.insert(rel, state);
+            }
+        }
+        out
+    }
+
+    /// Changes that have been still for the debounce time, sorted by path.
+    pub fn poll(&mut self, now: Instant) -> Vec<(String, ChangeKind)> {
+        let current = self.scan(&self.files);
+        let paths: BTreeSet<&String> = current.keys().chain(self.files.keys()).collect();
+        let mut seen = Vec::new();
+        for path in paths {
+            let (old, new) = (self.files.get(path), current.get(path));
+            let differs = match (old, new) {
+                (Some(a), Some(b)) => a.hash != b.hash,
+                (None, None) => false,
+                _ => true,
+            };
+            if !differs {
+                self.pending.remove(path);
+                continue;
+            }
+            match self.pending.get(path) {
+                Some((state, _)) if state.as_ref().map(|s| s.hash) == new.map(|s| s.hash) => {}
+                _ => {
+                    self.pending.insert(path.clone(), (new.copied(), now));
+                }
+            }
+            seen.push(path.clone());
+        }
+        let mut ready = Vec::new();
+        for path in seen {
+            let (state, since) = self.pending[&path];
+            if now.saturating_duration_since(since) < self.debounce {
+                continue;
+            }
+            let kind = match (self.files.get(&path), state) {
+                (None, _) => ChangeKind::Added,
+                (Some(_), None) => ChangeKind::Removed,
+                (Some(_), Some(_)) => ChangeKind::Modified,
+            };
+            match state {
+                Some(state) => {
+                    self.files.insert(path.clone(), state);
+                }
+                None => {
+                    self.files.remove(&path);
+                }
+            }
+            self.pending.remove(&path);
+            ready.push((path, kind));
+        }
+        ready
+    }
+}
+
+/// Re-imports and re-cooks changed content for one target.
+pub struct HotReload {
+    watch: ContentWatch,
+    target: CookTarget,
+}
+
+impl HotReload {
+    /// Watches the cooker's content folder with its debounce setting.
+    pub fn new(cooker: &Cooker, target: CookTarget) -> Self {
+        Self {
+            watch: ContentWatch::new(
+                cooker.content_root(),
+                Duration::from_millis(cooker.settings().hot_reload_debounce_ms),
+            ),
+            target,
+        }
+    }
+
+    pub fn target(&self) -> &CookTarget {
+        &self.target
+    }
+
+    /// Polls once and reloads what changed.
+    pub fn poll(
+        &mut self,
+        cooker: &Cooker,
+        db: &mut AssetDb,
+        vfs: Option<&Vfs>,
+        now: Instant,
+    ) -> Result<Vec<AssetChanged>, AssetError> {
+        let mut out = Vec::new();
+        for (path, kind) in self.watch.poll(now) {
+            let mut change = AssetChanged {
+                path: path.clone(),
+                kind,
+                asset: None,
+                recooked: Vec::new(),
+                artifacts: Vec::new(),
+                dependents: Vec::new(),
+                errors: Vec::new(),
+            };
+            change.asset = match kind {
+                ChangeKind::Removed => db.by_path(&path),
+                _ if importer_for(&path).is_some() => cooker.register_source(db, &path)?,
+                _ => db.by_path(&path),
+            };
+            if let Some(id) = change.asset {
+                change.dependents = db.graph().reverse_closure(&[id], EdgeMask::ALL);
+            }
+            let sources: Vec<AssetId> = change
+                .dependents
+                .iter()
+                .copied()
+                .filter(|id| {
+                    db.get(*id)
+                        .and_then(|r| r.source_path.as_deref())
+                        .is_some_and(|p| {
+                            importer_for(p).is_some() && cooker.content_root().join(p).is_file()
+                        })
+                })
+                .collect();
+            for id in &sources {
+                if let Some(p) = db.get(*id).and_then(|r| r.source_path.clone()) {
+                    cooker.register_source(db, &p)?;
+                }
+            }
+            for result in cooker.cook_sources(db, &sources, &self.target)? {
+                match &result.error {
+                    Some(e) => change.errors.push(format!("{}: {e}", result.path)),
+                    None => {
+                        change.recooked.push(result.id);
+                        change
+                            .artifacts
+                            .extend(result.artifacts.iter().map(|a| a.id));
+                    }
+                }
+            }
+            if let Some(vfs) = vfs {
+                let mut ids = change.artifacts.clone();
+                ids.extend(&change.dependents);
+                vfs.invalidate(&ids);
+            }
+            out.push(change);
+        }
+        Ok(out)
+    }
+}

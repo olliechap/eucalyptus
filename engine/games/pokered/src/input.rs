@@ -1,9 +1,9 @@
 //! The Game Boy's buttons as the game reads them each tick, from the engine's input actions:
 //! held state, and presses since the last tick. Bots and tests build a [`Pad`] directly.
 
-use mer_gameplay::grid::Dir4;
-use mer_input::{Binding, Control, InputAction, InputContext, Trigger};
-use mer_platform::{KeyCode, PadButton};
+use euc_gameplay::grid::Dir4;
+use euc_input::{Binding, Control, InputAction, InputContext, Trigger};
+use euc_platform::{KeyCode, PadButton};
 
 pub const UP: InputAction = InputAction::button("pokered.up");
 pub const DOWN: InputAction = InputAction::button("pokered.down");
@@ -19,7 +19,7 @@ pub const QUIT: InputAction = InputAction::button("pokered.quit");
 /// The actions and their default bindings: arrows or WASD, Z or Space for A, X or Backspace
 /// for B, Enter for Start, Right Shift for Select, Escape to quit; the pad's d-pad, South, East,
 /// Start and Select.
-pub fn input_desc() -> mer_client::InputDesc {
+pub fn input_desc() -> euc_client::InputDesc {
     let bind = |action: InputAction, controls: &[Control]| {
         controls
             .iter()
@@ -70,7 +70,7 @@ pub fn input_desc() -> mer_client::InputDesc {
     {
         ctx = ctx.bind(b);
     }
-    mer_client::InputDesc {
+    euc_client::InputDesc {
         actions: vec![UP, DOWN, LEFT, RIGHT, A_BUTTON, B, START, SELECT, QUIT],
         contexts: vec![ctx],
     }

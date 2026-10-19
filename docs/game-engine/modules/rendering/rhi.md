@@ -1,4 +1,4 @@
-# RHI (`mer_rhi`)
+# RHI (`euc_rhi`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | rendering |
 | Layer | L2 Engine services |
-| Crate(s) | `mer_rhi` (API, validation, common code), `mer_rhi_wgpu` (v1 backend), `mer_rhi_vulkan`, `mer_rhi_d3d12`, `mer_rhi_metal` (v2 native backends), private console backends |
+| Crate(s) | `euc_rhi` (API, validation, common code), `euc_rhi_wgpu` (v1 backend), `euc_rhi_vulkan`, `euc_rhi_d3d12`, `euc_rhi_metal` (v2 native backends), private console backends |
 | Depends on | [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [platform](../core/platform.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) |
 | Used by | [renderer](renderer.md), [geometry](geometry.md), [materials-shaders](materials-shaders.md), [lighting-gi](lighting-gi.md), [post-upscaling](post-upscaling.md), [vfx](vfx.md), [ui-runtime](../gameplay/ui-runtime.md) (through renderer), [editor-shell](../editor/editor-shell.md) (bootstrap `egui` painter), [verification](../ai-tooling/verification.md) |
 | Phase first needed | P1 (v1 on `wgpu`), v2 native backends by P4, v3 by P7 |
@@ -67,7 +67,7 @@ and frame pacing hooks that make competitive responsiveness possible.
 
 ## What to build
 
-1. **Core API crate (`mer_rhi`)**: backend-agnostic traits and handle types listed in the API sketch; no backend code. Every public type is `Send + Sync` where the underlying API allows it.
+1. **Core API crate (`euc_rhi`)**: backend-agnostic traits and handle types listed in the API sketch; no backend code. Every public type is `Send + Sync` where the underlying API allows it.
 2. **Backend trait (`RhiBackend`)**: the internal contract each backend implements; static dispatch via a cargo feature per backend plus an enum-dispatch `Device` for multi-backend editor builds.
 3. **Adapter and capability model**: `AdapterInfo`, `DeviceCaps` and `FeatureTier` (T0 minimum: compute + bindless sampled textures; T1: mesh shaders, 64-bit atomics, ray query; T2: full RT pipelines, work graphs, sampler feedback). Engine features query tiers, never vendor IDs.
 4. **Handle system**: generational 32-bit handles (`Buffer`, `Texture`, `Sampler`, `AccelStruct`, pipelines) backed by per-type pools; deferred destruction queued until the GPU timeline passes the last-use fence value.
@@ -83,13 +83,13 @@ and frame pacing hooks that make competitive responsiveness possible.
 14. **Swapchain (`Swapchain`, `PresentMode`)**: creation from `SurfaceHandle`, resize, HDR10/scRGB formats and metadata, VRR awareness, waitable-swapchain frame latency control, present timing feedback.
 15. **Low-latency module**: one `LatencyProvider` trait with backends for NVIDIA Reflex, AMD Anti-Lag 2, Intel XeLL and a vendor-neutral fallback (waitable swapchain + CPU sleep to target); exposes simulation-start, render-submit and present markers.
 16. **GPU crash diagnostics**: breadcrumb buffer written by markers at pass boundaries, device-lost handler that reads breadcrumbs and emits a `CrashReport` via [diagnostics](../core/diagnostics.md); vendor hooks (Aftermath-class, DRED) behind optional features.
-17. **Validation layer (`mer_rhi` feature `validate`)**: tracks resource states per subresource, handle lifetimes, bindless index validity, queue ownership and fence ordering; reports structured `RhiValidationError`s that agents can act on.
+17. **Validation layer (`euc_rhi` feature `validate`)**: tracks resource states per subresource, handle lifetimes, bindless index validity, queue ownership and fence ordering; reports structured `RhiValidationError`s that agents can act on.
 18. **Null and software backends**: a null backend (records, validates, does nothing) for server builds and tests; a software rasteriser path via `wgpu` on a CPU adapter (lavapipe/WARP) for deterministic golden images in CI.
 19. **`wgpu` backend (v1)**: implements the API over `wgpu`, emulating what is missing (see "How it works").
-20. **Native backends (v2)**: `mer_rhi_vulkan` (Vulkan 1.3 + extensions), `mer_rhi_d3d12` (Agility SDK, Enhanced Barriers), `mer_rhi_metal` (Metal 3 argument buffers); console backends under NDA in private repos implementing the same trait.
-21. **Debug tooling hooks**: RenderDoc/PIX capture triggers, object debug names, GPU marker regions mirrored from `tracing` spans named `mer.rhi.*` and `mer.render.*`.
+20. **Native backends (v2)**: `euc_rhi_vulkan` (Vulkan 1.3 + extensions), `euc_rhi_d3d12` (Agility SDK, Enhanced Barriers), `euc_rhi_metal` (Metal 3 argument buffers); console backends under NDA in private repos implementing the same trait.
+21. **Debug tooling hooks**: RenderDoc/PIX capture triggers, object debug names, GPU marker regions mirrored from `tracing` spans named `euc.rhi.*` and `euc.render.*`.
 22. **Agent surface**: device/caps queries, memory report, pipeline-cache stats, capture trigger, validation-error stream, latency stats (see Agent surface).
-23. **Conformance test suite (`mer_rhi_cts`)**: backend-agnostic tests every backend must pass, plus image goldens for a set of reference passes.
+23. **Conformance test suite (`euc_rhi_cts`)**: backend-agnostic tests every backend must pass, plus image goldens for a set of reference passes.
 
 ## How it works
 
@@ -98,11 +98,11 @@ and frame pacing hooks that make competitive responsiveness possible.
 ```mermaid
 flowchart TB
     subgraph Consumers["L3 consumers"]
-        RG[mer_renderer<br/>render graph]
-        MAT[mer_materials<br/>bytecode + pipeline keys]
-        GEO[mer_geometry / mer_lighting / mer_post / mer_vfx<br/>passes recorded via render graph]
+        RG[euc_renderer<br/>render graph]
+        MAT[euc_materials<br/>bytecode + pipeline keys]
+        GEO[euc_geometry / euc_lighting / euc_post / euc_vfx<br/>passes recorded via render graph]
     end
-    subgraph RHI["mer_rhi (L2)"]
+    subgraph RHI["euc_rhi (L2)"]
         API[Public API<br/>handles, encoders, queues]
         VAL[Validation layer<br/>feature 'validate']
         MEM[GPU memory manager<br/>TLSF heaps, aliasing]
@@ -112,10 +112,10 @@ flowchart TB
         DIAG[Breadcrumbs + device-lost]
     end
     subgraph Backends
-        W[mer_rhi_wgpu v1]
-        VK[mer_rhi_vulkan v2]
-        DX[mer_rhi_d3d12 v2]
-        MT[mer_rhi_metal v2]
+        W[euc_rhi_wgpu v1]
+        VK[euc_rhi_vulkan v2]
+        DX[euc_rhi_d3d12 v2]
+        MT[euc_rhi_metal v2]
         NULL[null / software]
         CON[console backends]
     end
@@ -401,7 +401,7 @@ pub enum PipelineDesc {
 
 #[derive(Clone, Debug, Reflect)]
 pub struct ShaderStageRef {
-    pub bytecode: ContentHash,      // produced by mer_materials::ShaderCompiler
+    pub bytecode: ContentHash,      // produced by euc_materials::ShaderCompiler
     pub entry: SmolStr,
 }
 
@@ -423,7 +423,7 @@ impl PipelineCache {
     pub fn stats(&self) -> PipelineCacheStats;
 }
 
-/// Provided by mer_materials so the RHI never depends on the shader toolchain.
+/// Provided by euc_materials so the RHI never depends on the shader toolchain.
 pub trait BytecodeSource: Send + Sync {
     fn bytecode(&self, hash: ContentHash, target: BytecodeTarget) -> Option<std::sync::Arc<[u8]>>;
 }
@@ -549,12 +549,12 @@ pub enum RhiError {
 - **Pipeline key manifest (`pso_manifest.ron`)**: list of `PipelineDesc`s seen during playtests and
   bot runs ([verification](../ai-tooling/verification.md)), merged in CI, shipped with the game for
   install-time prewarm. Human-readable so diffs are reviewable.
-- **Capability report (JSON)**: `AdapterInfo` + `DeviceCaps` serialised via `mer_reflect`; attached
+- **Capability report (JSON)**: `AdapterInfo` + `DeviceCaps` serialised via `euc_reflect`; attached
   to crash reports, telemetry and agent sessions.
 - **GPU crash attachment**: `{frame, queue, last_started_pass, last_finished_pass, pass_names[],
   pipeline_keys[], validation_tail[], vendor_dump_ref?}` as JSON inside the `CrashReport`.
 - **Validation error records**: `RhiValidationError { code: u32, kind, object, pass?, message,
-  backtrace? }`, JSON-serialisable, stable `code` values documented in `mer_rhi/AGENT.md`.
+  backtrace? }`, JSON-serialisable, stable `code` values documented in `euc_rhi/AGENT.md`.
 - **Texture/buffer descriptions** are `Reflect` structs; cooked texture formats (BCn/ASTC layouts,
   mip tails) are defined by [asset-pipeline](../assets/asset-pipeline.md) and only consumed here.
 
@@ -592,7 +592,7 @@ pub enum RhiError {
 | [post-upscaling](post-upscaling.md) | — | Native resource interop (raw API handles behind `unsafe` accessors) for DLSS/FSR/XeSS SDKs; HDR swapchain |
 | [editor-shell](../editor/editor-shell.md) | — | Multiple swapchains (one per window), capture trigger |
 | [packaging-deployment](../build-ops/packaging-deployment.md) | — | `.mpso` format, prewarm API for install-time PSO compile |
-| [verification](../ai-tooling/verification.md) | — | Null/software backends, deterministic readback for goldens, `mer_rhi_cts` |
+| [verification](../ai-tooling/verification.md) | — | Null/software backends, deterministic readback for goldens, `euc_rhi_cts` |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `rhi.*` commands |
 
 **Interface requests**
@@ -610,14 +610,14 @@ pub enum RhiError {
 
 Measured on the console-baseline reference machine (README §2.1) with the native backend unless
 stated; v1 `wgpu` numbers are tracked separately with relaxed hard limits (×2). Benchmarks live in
-`mer_rhi/benches` and `mer_rhi_cts/perf`.
+`euc_rhi/benches` and `euc_rhi_cts/perf`.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
 | CPU cost per recorded draw/dispatch (bindless, push constants) | ≤ 60 ns | 120 ns | `bench_record_100k_draws` |
 | CPU cost per barrier (batched) | ≤ 30 ns | 60 ns | `bench_barriers` |
 | `queue.submit` of 64 command lists | ≤ 50 µs | 120 µs | `bench_submit` |
-| Total RHI CPU time per frame (flagship scene, all threads) | ≤ 0.8 ms | 1.5 ms | Tracy `mer.rhi.*` spans in soak run |
+| Total RHI CPU time per frame (flagship scene, all threads) | ≤ 0.8 ms | 1.5 ms | Tracy `euc.rhi.*` spans in soak run |
 | Resource create (buffer/texture, sub-allocated) | ≤ 5 µs | 20 µs | `bench_create_resources` |
 | Bindless descriptor write | ≤ 40 ns | 100 ns | `bench_bindless_write` |
 | PSO creation stalls on render thread | 0 | 0 | `rhi.pso_blocking_creates` counter must be 0 |
@@ -641,11 +641,11 @@ Verify current versions at implementation time.
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `wgpu` (MIT/Apache-2.0) | latest stable major | 1 | Entire v1 backend (P1–P3): portable device, pipelines, swapchain on Vulkan/D3D12/Metal | Implicit state tracking costs CPU and hides barrier bugs; single queue; bindless and mesh/RT features partial or native-only; no low-latency SDK hooks; no console backends | Wrap behind `mer_rhi` from day one. Contribute fixes upstream where cheap. Keep `mer_rhi_wgpu` as the fallback and web/tools backend after v2. Why replace for shipping: explicit barriers, async compute, full bindless, RT pipelines and Reflex are required for the 8.3 ms competitive budget |
+| `wgpu` (MIT/Apache-2.0) | latest stable major | 1 | Entire v1 backend (P1–P3): portable device, pipelines, swapchain on Vulkan/D3D12/Metal | Implicit state tracking costs CPU and hides barrier bugs; single queue; bindless and mesh/RT features partial or native-only; no low-latency SDK hooks; no console backends | Wrap behind `euc_rhi` from day one. Contribute fixes upstream where cheap. Keep `euc_rhi_wgpu` as the fallback and web/tools backend after v2. Why replace for shipping: explicit barriers, async compute, full bindless, RT pipelines and Reflex are required for the 8.3 ms competitive budget |
 | `naga` (MIT/Apache-2.0) | ships with `wgpu` | 0 | WGSL/SPIR-V translation inside the v1 backend | Owned by [materials-shaders](materials-shaders.md) for authoring; here only as `wgpu` internals | No RHI-level changes |
-| `ash` (MIT/Apache-2.0) | latest stable | 0 | Raw Vulkan bindings for `mer_rhi_vulkan` | Bindings only; all safety is ours | Keep; generate thin safe wrappers in-crate |
-| `windows` / `windows-sys` (MIT/Apache-2.0) | latest stable | 0 | D3D12, DXGI bindings for `mer_rhi_d3d12` | Bindings only | Keep; ship with the D3D12 Agility SDK redistributable |
-| `objc2-metal` (MIT) | latest stable | 0 | Metal bindings for `mer_rhi_metal` | Bindings only | Keep |
+| `ash` (MIT/Apache-2.0) | latest stable | 0 | Raw Vulkan bindings for `euc_rhi_vulkan` | Bindings only; all safety is ours | Keep; generate thin safe wrappers in-crate |
+| `windows` / `windows-sys` (MIT/Apache-2.0) | latest stable | 0 | D3D12, DXGI bindings for `euc_rhi_d3d12` | Bindings only | Keep; ship with the D3D12 Agility SDK redistributable |
+| `objc2-metal` (MIT) | latest stable | 0 | Metal bindings for `euc_rhi_metal` | Bindings only | Keep |
 | `gpu-allocator` (MIT/Apache-2.0) | latest stable | 1 | GPU sub-allocation for Vulkan/D3D12 in early v2 | General-purpose; no aliasing heaps or our budget tags; fragmentation reporting limited | Start with it, replace with in-house TLSF heaps once aliasing and budget telemetry are needed (P4). Why: transient aliasing saves 30–50% of render-target memory at 4K |
 | `gpu-descriptor` / `gpu-alloc` | latest stable | Reference | Ideas for descriptor and memory management | Not needed with one bindless heap | Study only |
 | `raw-window-handle` (MIT/Apache-2.0/zlib) | latest stable | 0 | Surface interop with [platform](../core/platform.md) | None | Keep |
@@ -660,11 +660,11 @@ Nothing open-source provides a console backend; those are in-house under platfor
 
 ## Everything needed to be fully operational
 
-- **Backends**: `mer_rhi_wgpu` (P1), then Vulkan + D3D12 (P4), Metal (P4 for Mac/handheld dev), consoles (P6).
+- **Backends**: `euc_rhi_wgpu` (P1), then Vulkan + D3D12 (P4), Metal (P4 for Mac/handheld dev), consoles (P6).
 - **Platform SDKs**: Vulkan SDK (validation layers), Windows SDK + D3D12 Agility SDK, Xcode/Metal tools, console SDKs (NDA), vendor latency and crash SDKs (optional).
-- **Validation layer** and its error-code catalogue in `mer_rhi/AGENT.md`.
-- **Conformance suite `mer_rhi_cts`**: ~300 tests (resource lifecycle, barriers, queue sync, bindless, pipelines, RT, present), runnable on every backend including null.
-- **CI runners**: CPU adapters (lavapipe/WARP) on every PR; GPU runner pool (NVIDIA, AMD, Intel, Apple) nightly and on any `mer_rhi*` change; console devkits on a farm from P6.
+- **Validation layer** and its error-code catalogue in `euc_rhi/AGENT.md`.
+- **Conformance suite `euc_rhi_cts`**: ~300 tests (resource lifecycle, barriers, queue sync, bindless, pipelines, RT, present), runnable on every backend including null.
+- **CI runners**: CPU adapters (lavapipe/WARP) on every PR; GPU runner pool (NVIDIA, AMD, Intel, Apple) nightly and on any `euc_rhi*` change; console devkits on a farm from P6.
 - **Latency test rig**: a photodiode/LDAT-class rig and a software estimator, used to calibrate `LatencyReport` against real photon timing.
 - **Editor UI** ([editor-shell](../editor/editor-shell.md) panels): GPU memory browser (heaps, top allocations, aliasing timeline), pipeline cache panel (counts, pending, failures, fallback draws), validation log with click-through to pass and resource, adapter/caps viewer, "capture next frame" button.
 - **Tooling**: `xtask pso-manifest merge`, `xtask rhi-cts --backend <b>`, capture triggers from the agent surface.
@@ -673,8 +673,8 @@ Nothing open-source provides a console backend; those are in-house under platfor
 ### Definition of done (v1, P1)
 
 - [ ] All "What to build" items 1–4, 6–8, 10, 11, 13, 14, 17–19, 21–23 exist behind the API in this doc on the `wgpu` backend; item 15 exists with the vendor-neutral fallback provider only.
-- [ ] P1 *Two-Up* and the `egui` editor bootstrap render through `mer_rhi` only; no `wgpu` types outside `mer_rhi_wgpu`.
-- [ ] `mer_rhi_cts` passes on wgpu (Vulkan, D3D12, Metal) and null backends.
+- [ ] P1 *Two-Up* and the `egui` editor bootstrap render through `euc_rhi` only; no `wgpu` types outside `euc_rhi_wgpu`.
+- [ ] `euc_rhi_cts` passes on wgpu (Vulkan, D3D12, Metal) and null backends.
 - [ ] Zero blocking PSO creations in the P1 game; fallback draws metric exported.
 - [ ] Validation layer catches the seeded-bug suite (see Testing) with ≥ 95% detection.
 - [ ] Agent surface registered and covered by contract tests.
@@ -687,10 +687,10 @@ v3 (P7) adds: console backends, work graphs, all "target" budgets met in flagshi
 
 | Kind | What | Pass threshold |
 |---|---|---|
-| Unit | Handle pools (alloc/free/generation), deferred destruction timing, TLSF allocator, bindless free lists, PSO key hashing | 100% of listed behaviours; line coverage ≥ 90% in `mer_rhi` common code |
+| Unit | Handle pools (alloc/free/generation), deferred destruction timing, TLSF allocator, bindless free lists, PSO key hashing | 100% of listed behaviours; line coverage ≥ 90% in `euc_rhi` common code |
 | Property (`proptest`) | Random create/use/destroy sequences against a model of fence values: no resource freed before its last-use fence completes | 10k cases per PR, 1M nightly; zero violations |
 | Property | TLSF allocator vs naive reference allocator: no overlap, bounded fragmentation | Zero overlaps; fragmentation ≤ 15% on randomised workloads |
-| Conformance | `mer_rhi_cts` on every backend | 100% pass on supported features; unsupported features report `Unsupported`, never crash |
+| Conformance | `euc_rhi_cts` on every backend | 100% pass on supported features; unsupported features report `Unsupported`, never crash |
 | Validation seeded bugs | Suite of 120 deliberately broken command streams (missing barrier, wrong layout, stale bindless index, use-after-destroy, cross-queue race, aliasing overlap) | ≥ 95% detected with correct error code; zero false positives on the clean CTS |
 | Golden image | 40 reference passes (clear, triangle, MSAA resolve, compute blur, bindless material grid, mesh shader, RT shadows) on CPU adapters and GPU runners | CPU adapter: bit-exact vs golden. GPU: FLIP error ≤ 0.01 mean, ≤ 0.05 at p99 pixel |
 | Concurrency | `loom` models of command-pool slot reuse and deferred-destroy queues | All interleavings pass |
@@ -705,7 +705,7 @@ v3 (P7) adds: console backends, work graphs, all "target" budgets met in flagshi
 
 ### Task slicing (in order)
 
-1. **API skeleton**: `mer_rhi` with every public type in this doc as stubs, plus `RhiBackend` trait. Compile-only. Context: this API sketch, workspace conventions.
+1. **API skeleton**: `euc_rhi` with every public type in this doc as stubs, plus `RhiBackend` trait. Compile-only. Context: this API sketch, workspace conventions.
 2. **Null backend + validation layer core**: handle pools, deferred destruction, state tracking. Gate: unit + property + loom tests.
 3. **`wgpu` backend**: device, buffers, textures, samplers, render/compute pipelines, swapchain. Gate: CTS subset + 10 golden passes on lavapipe.
 4. **Bindless on `wgpu`** (binding arrays / mega bind group fallback). Gate: bindless material grid golden.
@@ -721,14 +721,14 @@ v3 (P7) adds: console backends, work graphs, all "target" budgets met in flagshi
 
 ### Context to give agents
 
-- This doc, `mer_rhi/AGENT.md` (invariants, error codes), the CTS test list, and for native work
+- This doc, `euc_rhi/AGENT.md` (invariants, error codes), the CTS test list, and for native work
   the relevant API spec sections (Vulkan synchronisation chapter, D3D12 Enhanced Barriers spec,
   Metal resource model), quoted rather than paraphrased.
 - The barrier mapping table for the backend being written.
 
 ### Invariants to put in every prompt
 
-1. No graphics-API type or call appears outside `mer_rhi*` crates.
+1. No graphics-API type or call appears outside `euc_rhi*` crates.
 2. A resource is never freed or reused before every queue has passed its last-use fence value.
 3. The RHI never inserts barriers on native backends; it only validates them.
 4. No RHI call blocks the main thread on the GPU in shipping builds.
@@ -754,7 +754,7 @@ v3 (P7) adds: console backends, work graphs, all "target" budgets met in flagshi
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `rhi.` namespace.
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under the `rhi.` namespace.
 Scopes are engine-mcp's. Reads need `world.read` (`rhi.latency_report` and `rhi.timestamps` need
 `perf.measure`), `rhi.capture_frame` needs `capture`, `rhi.set_validation` and `rhi.set_present`
 need `world.write`, and `rhi.simulate_device_lost` needs `admin`.
@@ -780,7 +780,7 @@ Invariants exposed (`rhi.invariants`): the eight invariants from "Implementing w
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P1–P3 | `mer_rhi` API over `wgpu`; null backend; validation layer; bindless emulation; async PSO cache; fallback latency provider; CTS | Any of: render submit CPU > 2.5 ms on the P3 *Night Shift* deck at 120 fps; need for async compute, RT or mesh shaders (P4 open world); competitive latency p99 > 25 ms |
+| v1 | P1–P3 | `euc_rhi` API over `wgpu`; null backend; validation layer; bindless emulation; async PSO cache; fallback latency provider; CTS | Any of: render submit CPU > 2.5 ms on the P3 *Night Shift* deck at 120 fps; need for async compute, RT or mesh shaders (P4 open world); competitive latency p99 > 25 ms |
 | v2 | P4–P5 | Native Vulkan, D3D12, Metal; explicit barriers; async compute; full bindless; mesh shaders; RT pipelines and ray query; TLSF heaps with aliasing; vendor latency providers; breadcrumbs and device-lost recovery | Console ship (P6); work graphs available on target hardware; flagship GPU-driven pipeline needs GPU-side work generation |
 | v3 | P6–P7 | Console backends; work graphs / GPU-generated command streams; sampler feedback for virtual texturing; multi-GPU-free but cloud-streaming aware present path; neural-shader (cooperative vector / matrix) ops exposed as capability-gated commands | — (10-year target) |
 
@@ -810,7 +810,7 @@ previews and new platforms.
   bytecode per target? Current lean: bytecode per target, owned by [materials-shaders](materials-shaders.md).
 - **Open question**: support for multiple GPUs (e.g. dedicated cloud encode GPU) is out of scope
   until a platform needs it.
-- **Proposed**: a separate `mer_gpu_capture` tool crate for automated frame-capture analysis by
+- **Proposed**: a separate `euc_gpu_capture` tool crate for automated frame-capture analysis by
   agents (diffing captures, finding redundant barriers). For now, folded into the RHI agent surface.
 
 ## Design decisions

@@ -1,27 +1,27 @@
 //! The greybox on the GPU: every scene piece as a box, the mast and jib as lattices, the
 //! ladders as rails and rungs, Troy and the crowd as figures, and the light of each round: its
-//! sun and lamps, the sky and haze `mer_env_render` draws, and the exposure `mer_post` meters.
+//! sun and lamps, the sky and haze `euc_env_render` draws, and the exposure `euc_post` meters.
 
 use std::sync::Arc;
 
-use mer_env_render::{AnalyticSky, FogSettings, HeightFog, SkyBrightness};
-use mer_gameplay::camera::quat_mul;
-use mer_lighting::LightDesc;
-use mer_materials::material::EMISSIVE_FACTOR;
-use mer_materials::{ParameterValue, PbrMaterialData, SharedRuntime};
-use mer_math::{DVec3, Quat, Vec3, WorldPos};
-use mer_physics::WorldTransform;
-use mer_post::exposure::exposure_from_ev100;
-use mer_post::{ExposureMode, ExposureSettings};
-use mer_renderer::{
+use euc_env_render::{AnalyticSky, FogSettings, HeightFog, SkyBrightness};
+use euc_gameplay::camera::quat_mul;
+use euc_lighting::LightDesc;
+use euc_materials::material::EMISSIVE_FACTOR;
+use euc_materials::{ParameterValue, PbrMaterialData, SharedRuntime};
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_physics::WorldTransform;
+use euc_post::exposure::exposure_from_ev100;
+use euc_post::{ExposureMode, ExposureSettings};
+use euc_renderer::{
     GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData, Renderer, FLAG_CAST_SHADOW,
     FLAG_HIDDEN,
 };
 
-use mer_animation::BoundGraph;
-use mer_asset_pipeline::SceneIr;
-use mer_char_render::{CharacterDesc, CharacterId, CharacterMeshId, Characters};
-use mer_client::{Content, WorldFeatures};
+use euc_animation::BoundGraph;
+use euc_asset_pipeline::SceneIr;
+use euc_char_render::{CharacterDesc, CharacterId, CharacterMeshId, Characters};
+use euc_client::{Content, WorldFeatures};
 
 use super::anim::{Palette, Rig};
 use super::figure::{load_figure, srgb, FigurePart, Pose, Tint};
@@ -186,7 +186,7 @@ impl RoundLight {
         exposure_from_ev100(self.ev100, 0.0)
     }
 
-    /// The sky `mer_env_render` draws, blue above the horizon and the ground's grey below, and
+    /// The sky `euc_env_render` draws, blue above the horizon and the ground's grey below, and
     /// the plainer, dimmer sky it hands lighting as ambient.
     pub fn sky(&self) -> AnalyticSky {
         let scaled = |tint: [f32; 3], nits: f32| tint.map(|c| c * nits.max(0.0));
@@ -534,7 +534,7 @@ impl WorldView {
         r: &mut Renderer,
         p: Placed,
         m: Mat,
-    ) -> Result<InstanceId, mer_renderer::RenderError> {
+    ) -> Result<InstanceId, euc_renderer::RenderError> {
         let mut desc = InstanceDesc::new(self.cube, at(p.centre));
         desc.rotation = p.rotation;
         desc.scale = p.size;
@@ -546,7 +546,7 @@ impl WorldView {
         &mut self,
         r: &mut Renderer,
         s: &Session,
-    ) -> Result<(), mer_renderer::RenderError> {
+    ) -> Result<(), euc_renderer::RenderError> {
         // A wide ground past the street's edge.
         self.spawn(
             r,
@@ -630,7 +630,7 @@ impl WorldView {
         &mut self,
         r: &mut Renderer,
         s: &Session,
-    ) -> Result<(), mer_renderer::RenderError> {
+    ) -> Result<(), euc_renderer::RenderError> {
         let Ok(marker) = s.scene.marker("neon_dirt") else {
             return Ok(());
         };
@@ -685,7 +685,7 @@ impl WorldView {
         &mut self,
         r: &mut Renderer,
         bars: Vec<Bar>,
-    ) -> Result<(), mer_renderer::RenderError> {
+    ) -> Result<(), euc_renderer::RenderError> {
         for bar in bars {
             let placed = if bar.upright() {
                 Placed {
@@ -737,7 +737,7 @@ impl WorldView {
     }
 
     /// A ladder volume as two rails and rungs every 0.3 m on its face.
-    fn ladder(&mut self, r: &mut Renderer, piece: &Piece) -> Result<(), mer_renderer::RenderError> {
+    fn ladder(&mut self, r: &mut Renderer, piece: &Piece) -> Result<(), euc_renderer::RenderError> {
         let Shape::Box { min, max } = piece.shape else {
             return Ok(());
         };
@@ -1149,7 +1149,7 @@ impl WorldView {
                 Some(pose) => fig.anim.show(rig, pose),
                 None => fig
                     .anim
-                    .show(rig, &mer_animation::Pose::rest(&rig.skeleton)),
+                    .show(rig, &euc_animation::Pose::rest(&rig.skeleton)),
             }
             let scale = if hidden { Vec3::ZERO } else { Vec3::ONE };
             let pos = feet.offset(Vec3::new(0.0, -fig.feet_y, 0.0));
@@ -1173,7 +1173,7 @@ impl WorldView {
                 if hidden {
                     FLAG_HIDDEN
                 } else {
-                    mer_renderer::FLAG_CAST_SHADOW
+                    euc_renderer::FLAG_CAST_SHADOW
                 },
             );
         }
@@ -1227,7 +1227,7 @@ impl WorldView {
                         (pos, Vec3::ONE)
                     };
                     let _ = r.scene_mut().set_transform(*id, at, rot, scale);
-                    let _ = r.scene_mut().set_flags(*id, mer_renderer::FLAG_CAST_SHADOW);
+                    let _ = r.scene_mut().set_flags(*id, euc_renderer::FLAG_CAST_SHADOW);
                 }
             }
             // A judge holds a card over their head after a landing.
@@ -1441,7 +1441,7 @@ mod tests {
     /// What the client shows for `nits` of scene light at `ev100` through the round's grade,
     /// as sRGB bytes.
     fn shown(light: &RoundLight, ev100: f32, nits: [f32; 3]) -> [u8; 3] {
-        use mer_post::color::{grade_color, srgb_encode, ColorGrade};
+        use euc_post::color::{grade_color, srgb_encode, ColorGrade};
         let grade = ColorGrade {
             white_balance_k: light.white_balance_k,
             contrast: GRADE_CONTRAST,
@@ -1452,18 +1452,18 @@ mod tests {
         grade_color(&grade, nits.map(|v| v * k)).map(|v| (srgb_encode(v) * 255.0 + 0.5) as u8)
     }
 
-    fn sun_of(light: &RoundLight) -> mer_env_render::Sun {
-        mer_env_render::Sun {
+    fn sun_of(light: &RoundLight) -> euc_env_render::Sun {
+        euc_env_render::Sun {
             to_sun: light.sun_dir * -1.0,
             color: light.sun_color,
             illuminance_lux: light.sun_lux,
-            ..mer_env_render::Sun::default()
+            ..euc_env_render::Sun::default()
         }
     }
 
     #[test]
     fn the_midday_sky_reads_as_the_palettes_blue_and_lights_the_scene_plainer() {
-        use mer_env_render::{composite, sky_ambient};
+        use euc_env_render::{composite, sky_ambient};
         let noon = round_light(Some(Round::TierTwo));
         let sun = sun_of(&noon);
         let away = Vec3::new(-sun.to_sun.x, 0.0, -sun.to_sun.z).normalize_or_zero();
@@ -1503,7 +1503,7 @@ mod tests {
 
     #[test]
     fn the_haze_is_light_over_the_drop_and_shows_in_the_distance() {
-        use mer_env_render::fog_amount_ray;
+        use euc_env_render::fog_amount_ray;
         for round in Round::ALL {
             let light = round_light(Some(round));
             let fog = light.fog();

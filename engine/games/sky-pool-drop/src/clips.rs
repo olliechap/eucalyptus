@@ -21,7 +21,7 @@ pub struct CrowdClipMap {
 
 impl CrowdClipMap {
     pub fn from_ron(text: &str) -> Result<Self, String> {
-        let map: Self = mer_reflect::from_ron(text).map_err(|e| e.to_string())?;
+        let map: Self = euc_reflect::from_ron(text).map_err(|e| e.to_string())?;
         if map.lists().any(|l| l.is_empty()) {
             return Err("every crowd mood needs at least one clip".into());
         }
@@ -74,8 +74,8 @@ mod tests {
     fn clip_names(path: &Path) -> Vec<String> {
         let bytes = std::fs::read(path).unwrap();
         let scene =
-            mer_asset_pipeline::import_gltf_scene(&path.to_string_lossy(), &bytes, &mut |_| {
-                Err(mer_asset_pipeline::AssetError::Gltf(
+            euc_asset_pipeline::import_gltf_scene(&path.to_string_lossy(), &bytes, &mut |_| {
+                Err(euc_asset_pipeline::AssetError::Gltf(
                     "no external files".into(),
                 ))
             })

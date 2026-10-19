@@ -4,9 +4,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use mer_asset_pipeline::Content;
-use mer_narrative::dialogue::Dialogue;
-use mer_tilemap::{TileLayer, TileSet};
+use euc_asset_pipeline::Content;
+use euc_narrative::dialogue::Dialogue;
+use euc_tilemap::{TileLayer, TileSet};
 use serde::de::DeserializeOwned;
 
 use crate::pack::{

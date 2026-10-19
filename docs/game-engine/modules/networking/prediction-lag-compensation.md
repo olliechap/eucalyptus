@@ -1,4 +1,4 @@
-# Prediction and lag compensation (`mer_netcode`)
+# Prediction and lag compensation (`euc_netcode`)
 
 | | |
 |---|---|
@@ -15,7 +15,7 @@
 |---|---|
 | Group | networking |
 | Layer | L3 World and systems |
-| Crate(s) | `mer_netcode`, `mer_netcode_macros` (`#[predicted]`, `#[interpolated]` attributes) |
+| Crate(s) | `euc_netcode`, `euc_netcode_macros` (`#[predicted]`, `#[interpolated]` attributes) |
 | Depends on | [replication](replication.md), [transport](transport.md), [physics](../simulation/physics.md) (`RewindBuffer::view_at`, `SceneQuery`, `step_subset`), [input](../gameplay/input.md) (`InputFrame`), [ecs](../core/ecs.md), [runtime-kernel](../core/runtime-kernel.md), [math](../core/math.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) |
 | Used by | [gameplay-framework](../gameplay/gameplay-framework.md), [vehicles](../simulation/vehicles.md) (via gameplay registration), [animation](../simulation/animation.md) (via data, registered by gameplay), [anti-cheat](anti-cheat.md), [verification](../ai-tooling/verification.md) (bots), [editor-shell](../editor/editor-shell.md) (PIE net debugging), [telemetry-liveops](../build-ops/telemetry-liveops.md) (via metrics) |
 | Phase first needed | P3 (v1), v2 by P6, v3 by P7 |
@@ -70,7 +70,7 @@ tick, ≥ 99% of corrections imperceptible (< 5 cm visual snap), rewind window �
 
 1. **`ClockSync`**: estimates server tick offset from transport packet timestamps and server-reported input-buffer occupancy; drives a client **simulation lead** of `RTT/2 + input buffer target + jitter margin`; adjusts by time dilation (tick period scaled within ±`kernel.max_time_scale_nudge`, see Interface requests) instead of jumps; hard resync only on > 250 ms error.
 2. **Tick-rate negotiation**: server announces tick rate (60 or 128 Hz) and mode at connect and on mode changes (the P7 densest-pocket 128 Hz switch on a tick boundary agreed 1 s ahead); client simulation tick matches the server tick rate for predicted entities.
-3. **Input sender**: each client tick, take the `InputFrame` from `mer_input`, stamp it with the client tick and sub-tick sample time, append to `InputHistory`, and send the last N inputs (default 6, adaptive with loss) delta-coded on an `Unreliable` channel in the same packet as the next flush.
+3. **Input sender**: each client tick, take the `InputFrame` from `euc_input`, stamp it with the client tick and sub-tick sample time, append to `InputHistory`, and send the last N inputs (default 6, adaptive with loss) delta-coded on an `Unreliable` channel in the same packet as the next flush.
 4. **Server input buffer**: per client jitter buffer keyed by tick; target depth adaptive (0.5–3 ticks) from measured arrival jitter; reports occupancy and drops back to the client in each snapshot so `ClockSync` converges.
 5. **Missing-input policy**: if a client's input for tick T is absent when T is simulated, repeat the last input with decaying analogue values, mark the tick `InputSynthesized`, and accept the real input late only for non-competitive cosmetic fields. Counted for anti-cheat (lag switch detection).
 6. **`#[predicted]` attribute and `PredictedComponent`**: marks components that the client predicts for entities it owns (or that are predicted spawns), with comparison tolerances per field (`#[predict(tolerance = 0.01)]`).
@@ -142,7 +142,7 @@ dropped and counted for anti-cheat).
 
 ```mermaid
 sequenceDiagram
-    participant I as mer_input
+    participant I as euc_input
     participant C as Client netcode
     participant T as Transport
     participant S as Server netcode
@@ -285,7 +285,7 @@ and deterministic (fighting, arcade, sports, the P1 game if it adds online play)
   full world snapshot per tick (ECS `WorldSnapshot`, deterministic mode on), and on receiving a
   real remote input for a past tick restores that snapshot and re-simulates.
 - Input delay 1–3 frames trades latency for fewer rollbacks; rollback window ≤ 8 frames.
-- Requires the ECS deterministic executor and `mer_math` deterministic float mode; state checksums
+- Requires the ECS deterministic executor and `euc_math` deterministic float mode; state checksums
   exchanged every 30 frames detect desyncs (dump both snapshots for agents to diff).
 
 ### Threading and memory
@@ -306,7 +306,7 @@ Signatures only. `PredictedComponent`, `InputHistory`, `Reconciler`, `Interpolat
 
 ```rust
 // ---------- Declaring predicted and interpolated state ----------
-/// Implemented by #[predicted] (from mer_netcode_macros) on replicated components.
+/// Implemented by #[predicted] (from euc_netcode_macros) on replicated components.
 ///
 /// #[derive(Component, Reflect, NetCodec, Clone)]
 /// #[replicated(condition = All)]
@@ -736,7 +736,7 @@ Changes to `max_rewind_ms`, `max_favor_ms`, or the cover rule; any competitive m
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `netcode.`. Reads need
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under `netcode.`. Reads need
 `world.read`. `inject_latency` needs `net.simulate`; `hitreg_scenario` needs `session.manage` and
 `net.simulate`, plus `perf.measure` for its timings; `capture` needs `capture`. All calls are
 audit-logged. Tools follow `AgentSurface` (`Permission`, not the kernel `Scope`).

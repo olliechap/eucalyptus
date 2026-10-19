@@ -1,15 +1,15 @@
-//! Sky Pool Drop's player settings: the engine's Settings screen (`mer_settings`) with the rows
+//! Sky Pool Drop's player settings: the engine's Settings screen (`euc_settings`) with the rows
 //! this game honours and its theme's class names. The screen shows from the title and pause
 //! menus, saves in the player's save folder, and the client applies it to the window, the
 //! renderer, the mixer, input and the HUD.
 
 use std::path::Path;
 
-use mer_platform::{MONITOR_KEY, REFRESH_KEY, RESOLUTION_KEY, WINDOW_MODE_KEY};
-use mer_settings::{
+use euc_platform::{MONITOR_KEY, REFRESH_KEY, RESOLUTION_KEY, WINDOW_MODE_KEY};
+use euc_settings::{
     LoadReport, PlayerSettings, PlayerSettingsDesc, ScreenStyle, QUALITY_PRESET_KEY,
 };
-use mer_ui::SubtitleSettings;
+use euc_ui::SubtitleSettings;
 
 /// The rows Sky Pool Drop honours, in the order its pages show them. A row the engine does not
 /// read yet (not `live`) stays hidden even when it is here.
@@ -49,7 +49,7 @@ pub const ROWS: [&str; 28] = [
     "ui.scale",
 ];
 
-/// The Settings screen with [`ROWS`], for the client (`mer_client`), which opens it from the
+/// The Settings screen with [`ROWS`], for the client (`euc_client`), which opens it from the
 /// player's save folder and applies it to the window, the renderer, the mixer and input.
 pub fn desc() -> PlayerSettingsDesc {
     PlayerSettingsDesc::rows(&ROWS)
@@ -85,7 +85,7 @@ pub fn screen_style() -> ScreenStyle {
 
 #[cfg(test)]
 mod tests {
-    use mer_settings::Page;
+    use euc_settings::Page;
 
     use super::*;
 

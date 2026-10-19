@@ -1,4 +1,4 @@
-//! Text: the character map, and text macros turned into `mer_narrative` dialogue.
+//! Text: the character map, and text macros turned into `euc_narrative` dialogue.
 //!
 //! A character the font draws as one tile but writes with several letters (`'s`, `<PK>`) gets
 //! a private-use character, U+E000 plus its tile number, so the game's bitmap font has one
@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use mer_narrative::dialogue::{Break, Dialogue, DialogueLine, End};
+use euc_narrative::dialogue::{Break, Dialogue, DialogueLine, End};
 
 use super::asm::{number, unquote, Line};
 

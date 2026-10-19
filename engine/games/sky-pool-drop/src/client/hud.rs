@@ -1,16 +1,16 @@
-//! The HUD and the menus, drawn with `mer_ui`. Everything goes through [`hud_frame`]: it reads
+//! The HUD and the menus, drawn with `euc_ui`. Everything goes through [`hud_frame`]: it reads
 //! the session and the menu state, updates the widgets, and returns what the player chose.
 //!
 //! The HUD screen's root carries the `hud` class, so `content/ui/theme.uss` styles everything
 //! under it as `07-look.md` asks: white type with a soft shadow, no panels, and the grip as a
 //! ring. The menus keep their panels. The Settings screen is the engine's
-//! (`mer_settings::SettingsScreen`) in the menus' classes.
+//! (`euc_settings::SettingsScreen`) in the menus' classes.
 
-use mer_client::Content;
-use mer_math::Vec3;
-use mer_reflect::LocKey;
-use mer_settings::{Page, ScreenCommand, ScreenState, SettingsScreen};
-use mer_ui::{
+use euc_client::Content;
+use euc_math::Vec3;
+use euc_reflect::LocKey;
+use euc_settings::{Page, ScreenCommand, ScreenState, SettingsScreen};
+use euc_ui::{
     Button, Compass, LocArg, Panel, Prompt, PropValue, ReactiveCx, RingMeter, ScreenId,
     ScreenLayer, StringTable, Subtitle, SubtitleSettings, Text, TextSource, Toast, UiAction,
     UiError, UiFrameInput, UiNodeId, UiRootDesc, UiTree,
@@ -579,7 +579,7 @@ pub fn hud_frame(
     let climbing = mode.is_some_and(|m| {
         matches!(
             m,
-            mer_gameplay::MovementMode::Ladder | mer_gameplay::MovementMode::Climbing
+            euc_gameplay::MovementMode::Ladder | euc_gameplay::MovementMode::Climbing
         )
     });
     let stamina = movement.map_or(100.0, |m| m.stamina);
@@ -690,7 +690,7 @@ mod tests {
         use crate::bot::Bot;
         use crate::client::world_view::round_light;
         use crate::session::{SessionDesc, Start};
-        use mer_gameplay::MemorySaveStorage;
+        use euc_gameplay::MemorySaveStorage;
 
         let mut s = Session::new(
             SessionDesc::shipped(0, 7).unwrap(),
@@ -729,10 +729,10 @@ mod tests {
     #[test]
     fn settings_open_from_the_title_and_pause_menus_and_edit_a_row() {
         use crate::session::SessionDesc;
-        use mer_gameplay::MemorySaveStorage;
-        use mer_math::Vec2;
-        use mer_settings::{RowInput, ScreenEffect};
-        use mer_ui::Dir;
+        use euc_gameplay::MemorySaveStorage;
+        use euc_math::Vec2;
+        use euc_settings::{RowInput, ScreenEffect};
+        use euc_ui::Dir;
 
         let (mut settings, _) = crate::client::settings::open(None);
         let content = crate::client::dev_content();
@@ -818,7 +818,7 @@ mod tests {
         assert_eq!(hud.settings.row_node(master), Some(node));
 
         // Back leaves the screen as a command; the client then shows the menu it came from.
-        let back = hud.ui.find(&format!("#{}", mer_settings::BACK_ID))[0];
+        let back = hud.ui.find(&format!("#{}", euc_settings::BACK_ID))[0];
         hud.ui.focus(back);
         let accept = UiFrameInput {
             accept: true,
@@ -848,8 +848,8 @@ mod tests {
     #[test]
     fn the_settings_page_fits_a_short_window_with_back_on_screen() {
         use crate::session::SessionDesc;
-        use mer_gameplay::MemorySaveStorage;
-        use mer_math::Vec2;
+        use euc_gameplay::MemorySaveStorage;
+        use euc_math::Vec2;
 
         let (settings, _) = crate::client::settings::open(None);
         let content = crate::client::dev_content();
@@ -879,7 +879,7 @@ mod tests {
             };
             hud_frame(&mut hud, &s, &input, &UiFrameInput::default());
             hud_frame(&mut hud, &s, &input, &UiFrameInput::default());
-            let back = hud.ui.find(&format!("#{}", mer_settings::BACK_ID))[0];
+            let back = hud.ui.find(&format!("#{}", euc_settings::BACK_ID))[0];
             let rect = hud.ui.layout_rect(back).unwrap();
             assert!(
                 rect.y >= 0.0 && rect.bottom() <= h,

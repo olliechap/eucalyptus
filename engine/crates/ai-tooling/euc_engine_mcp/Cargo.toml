@@ -1,0 +1,28 @@
+[package]
+name = "euc_engine_mcp"
+description = "The engine's MCP server: every agent surface, served to any harness over stdio."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "eucalyptus-mcp"
+path = "src/bin/eucalyptus-mcp.rs"
+
+[dependencies]
+euc_agent_surface = { workspace = true }
+euc_agents = { workspace = true }
+euc_knowledge = { workspace = true }
+euc_reflect = { workspace = true }
+euc_ecs = { workspace = true }
+euc_io = { workspace = true }
+euc_asset_db = { workspace = true }
+euc_asset_pipeline = { workspace = true }
+euc_renderer = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"

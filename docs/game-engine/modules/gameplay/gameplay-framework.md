@@ -1,4 +1,4 @@
-# Gameplay framework (`mer_gameplay`)
+# Gameplay framework (`euc_gameplay`)
 
 | | |
 |---|---|
@@ -14,15 +14,15 @@
 |---|---|
 | Group | gameplay |
 | Layer | L4 Gameplay |
-| Crate(s) | `mer_gameplay` (sub-crates: `mer_gameplay_abilities`, `mer_gameplay_weapons`, `mer_gameplay_save`; planned: `mer_gameplay_camera` for camera rigs, spectator and replay viewer, and photo mode) |
-| Depends on | core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [math](../core/math.md), [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [platform](../core/platform.md) (`PlatformFs::write_atomic` for saves), [diagnostics](../core/diagnostics.md)), [asset-database](../assets/asset-database.md), [input](input.md), [physics](../simulation/physics.md), [animation](../simulation/animation.md), [vehicles](../simulation/vehicles.md), [destruction](../simulation/destruction.md), [navigation](../game-ai/navigation.md), [behavior](../game-ai/behavior.md), [population](../game-ai/population.md), [world-partition](../world/world-partition.md), [time-weather](../world/time-weather.md) (`WindField` sampling), [environment](../rendering/environment.md) (`WaterQuery` from `mer_env_water` only), [replication](../networking/replication.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md); [audio-engine](../audio/audio-engine.md) through the server-safe `mer_audio_types` only (`SoundEventId`, `GameplayLoudness`); [vfx](../rendering/vfx.md) `SpawnVfx` events behind the `client` feature only |
+| Crate(s) | `euc_gameplay` (sub-crates: `euc_gameplay_abilities`, `euc_gameplay_weapons`, `euc_gameplay_save`; planned: `euc_gameplay_camera` for camera rigs, spectator and replay viewer, and photo mode) |
+| Depends on | core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [math](../core/math.md), [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [platform](../core/platform.md) (`PlatformFs::write_atomic` for saves), [diagnostics](../core/diagnostics.md)), [asset-database](../assets/asset-database.md), [input](input.md), [physics](../simulation/physics.md), [animation](../simulation/animation.md), [vehicles](../simulation/vehicles.md), [destruction](../simulation/destruction.md), [navigation](../game-ai/navigation.md), [behavior](../game-ai/behavior.md), [population](../game-ai/population.md), [world-partition](../world/world-partition.md), [time-weather](../world/time-weather.md) (`WindField` sampling), [environment](../rendering/environment.md) (`WaterQuery` from `euc_env_water` only), [replication](../networking/replication.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md); [audio-engine](../audio/audio-engine.md) through the server-safe `euc_audio_types` only (`SoundEventId`, `GameplayLoudness`); [vfx](../rendering/vfx.md) `SpawnVfx` events behind the `client` feature only |
 | Used by | [scripting](scripting.md), [ui-runtime](ui-runtime.md) (via ECS data), [narrative-cinematics](narrative-cinematics.md), [anti-cheat](../networking/anti-cheat.md), [online-services](../networking/online-services.md) (data contracts), [editor-shell](../editor/editor-shell.md), [verification](../ai-tooling/verification.md) |
 | Phase first needed | P1 (stub), v1 by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** `PlayerController`, `Pawn`, `possess` and `unpossess`, and a `GameMode` trait with a `FreeRoam` default. Each tick a controller holds one plain `MoveIntent`. `intent_from_actions` builds it from `mer_input` actions; bots, replays and tests write it directly. `CharacterMovement` is a kinematic capsule controller over physics scene queries. Its modes are walk, sprint, crouch, slide, jump and fall (with coyote time and a jump buffer), vault and mantle, climb and ladder. Climbing drains stamina. With no stamina left the pawn hangs and does not fall, and it climbs again after a rest. It climbs over the top edge of a wall. Ladders snap the pawn on, go up and down, and let it off at the top and the bottom. A game can make ladders drain stamina too (`ladder_drain_moving`, `ladder_drain_idle`); the pawn then hangs on the ladder when it runs out. `MovementMode::External` hands a pawn to another system, such as a game's own fall model or a lift it rides: movement leaves it where that system puts it until the system sets the next mode. A grounded pawn rides the kinematic body under it: each tick it moves and turns with how that body moved in the last physics step, swept so a wall holds it while the body slides on. Its walking velocity is relative to that body; a jump or a walk off the edge keeps the body's velocity, and landing on a moving body takes it away again. Saves leave the ground body out. Releasing the stick stops the pawn within `stop_time`, and a stick against the motion brakes at twice the acceleration rate. Every feel number is a field of `MovementParams`, loaded from a `.move.ron` file through `mer_reflect`, tunable by `gameplay.move.<field>` cvars, with step height also a setting. The values in `templates/default.move.ron` are template defaults (climb at 1.5 m/s). `RootMotion` adds a per-tick displacement; `gameplay.root_motion` feeds it the animation runtime's `RootMotionDelta` before movement (translation only, not yaw yet), and `gameplay.anim_params` writes the animation graph's parameters and the foot IK weight from `CharacterMovement` before `anim.evaluate`. The third-person camera (3.2 m back, 0.55 m off the shoulder, no rotational lag by default) and the optional first-person mode live in this crate until the camera module has a crate. A game can shift the camera's pivot with `CameraRig::pivot_offset`, for a lead or a sway. The camera's sweep hits only the layers in `CameraParams::collision_layers`, so a game can let it pass through an open lattice or a fence whose collider is its solid outline. Checkpoint trigger volumes set a pawn's `RespawnPoint`. Pawns respawn on `RespawnRequest` or below the kill height. `SaveGame` files are versioned, migrated, checksummed with blake3 and written to a temporary file that is then renamed. Damaged, truncated and newer files are refused with an error. `Saves` runs requests, autosave and checkpoint saves at the end of the tick. `harness` is a public scripted-input harness with a greybox builder. Movement runs on the job system, and replays match across 0, 1, 2 and 4 workers.
+**Done.** `PlayerController`, `Pawn`, `possess` and `unpossess`, and a `GameMode` trait with a `FreeRoam` default. Each tick a controller holds one plain `MoveIntent`. `intent_from_actions` builds it from `euc_input` actions; bots, replays and tests write it directly. `CharacterMovement` is a kinematic capsule controller over physics scene queries. Its modes are walk, sprint, crouch, slide, jump and fall (with coyote time and a jump buffer), vault and mantle, climb and ladder. Climbing drains stamina. With no stamina left the pawn hangs and does not fall, and it climbs again after a rest. It climbs over the top edge of a wall. Ladders snap the pawn on, go up and down, and let it off at the top and the bottom. A game can make ladders drain stamina too (`ladder_drain_moving`, `ladder_drain_idle`); the pawn then hangs on the ladder when it runs out. `MovementMode::External` hands a pawn to another system, such as a game's own fall model or a lift it rides: movement leaves it where that system puts it until the system sets the next mode. A grounded pawn rides the kinematic body under it: each tick it moves and turns with how that body moved in the last physics step, swept so a wall holds it while the body slides on. Its walking velocity is relative to that body; a jump or a walk off the edge keeps the body's velocity, and landing on a moving body takes it away again. Saves leave the ground body out. Releasing the stick stops the pawn within `stop_time`, and a stick against the motion brakes at twice the acceleration rate. Every feel number is a field of `MovementParams`, loaded from a `.move.ron` file through `euc_reflect`, tunable by `gameplay.move.<field>` cvars, with step height also a setting. The values in `templates/default.move.ron` are template defaults (climb at 1.5 m/s). `RootMotion` adds a per-tick displacement; `gameplay.root_motion` feeds it the animation runtime's `RootMotionDelta` before movement (translation only, not yaw yet), and `gameplay.anim_params` writes the animation graph's parameters and the foot IK weight from `CharacterMovement` before `anim.evaluate`. The third-person camera (3.2 m back, 0.55 m off the shoulder, no rotational lag by default) and the optional first-person mode live in this crate until the camera module has a crate. A game can shift the camera's pivot with `CameraRig::pivot_offset`, for a lead or a sway. The camera's sweep hits only the layers in `CameraParams::collision_layers`, so a game can let it pass through an open lattice or a fence whose collider is its solid outline. Checkpoint trigger volumes set a pawn's `RespawnPoint`. Pawns respawn on `RespawnRequest` or below the kill height. `SaveGame` files are versioned, migrated, checksummed with blake3 and written to a temporary file that is then renamed. Damaged, truncated and newer files are refused with an error. `Saves` runs requests, autosave and checkpoint saves at the end of the tick. `harness` is a public scripted-input harness with a greybox builder. Movement runs on the job system, and replays match across 0, 1, 2 and 4 workers.
 
 **Done (grid movement).** `grid` moves a pawn on a grid for top-down tile games: `GridMover` steps a cell at a time in four directions (`Dir4`) on the fixed tick, turns in place when a new direction is tapped, bumps into what blocks it, jumps ledges, and keeps walking without a pause while a direction is held; the game says what each cell allows through a callback (`Enter`). It reports `GridEvent`s and gives pixel offsets, jump heights and step counts for drawing. `Wander` picks seeded directions for a pawn that strolls near a home cell on chosen axes. *Pokered*'s player and townsfolk move with it.
 
@@ -30,7 +30,7 @@
 
 ## Purpose and scope
 
-`mer_gameplay` is the set of reusable game rules every Meridian game builds on: who the players
+`euc_gameplay` is the set of reusable game rules every Eucalyptus game builds on: who the players
 are, what they control, how characters move, how abilities, damage and weapons work, what can be
 picked up and carried, and how a single-player world is saved. It is the layer where competitive
 responsiveness meets open-city breadth: the same ability, weapon and movement code must be predicted on
@@ -42,7 +42,7 @@ no actor class hierarchy.
 
 - Game modes and rules (`GameMode`): match flow state machine, spawn rules, scoring, teams, win conditions; single-player "free roam" mode.
 - Player model: `PlayerController` (who is playing, local or remote, human or bot), `Pawn` (what they control), possession and spectating.
-- Camera rigs and modes (planned `mer_gameplay_camera`): follow, over-shoulder, first person, vehicle and mount chase; spectator and replay viewer (scrub, free camera) over [replication](../networking/replication.md)'s `ReplayLog`; photo mode (paused world, collision-bounded free camera, HUD hidden).
+- Camera rigs and modes (planned `euc_gameplay_camera`): follow, over-shoulder, first person, vehicle and mount chase; spectator and replay viewer (scrub, free camera) over [replication](../networking/replication.md)'s `ReplayLog`; photo mode (paused world, collision-bounded free camera, HUD hidden).
 - Character movement (`CharacterMovement`): walk, sprint, crouch, slide, prone, jump, mantle/vault, climb, ladder, swim, dive, parachute/freefall, ragdoll handoff; predicted and reconciled.
 - Abilities, effects and attributes (GAS-class): `Ability`, `GameplayEffect`, `Attribute`, gameplay tags, cooldowns, costs, prediction keys.
 - Weapons (`Weapon`): hitscan, projectile and ballistic weapons, fire modes, recoil patterns and spread, attachments, ammo, reload, ADS, melee, throwables.
@@ -93,7 +93,7 @@ no actor class hierarchy.
 22. **Server validation hooks**: per-system validation data for [anti-cheat](../networking/anti-cheat.md) (movement speed envelopes, fire rate, reload timing, interaction range).
 23. **Debug and tuning tools**: weapon test range scene, ability timeline visualiser, movement trace recorder, damage log, cvars for every tunable.
 24. **Agent surface**: spawn pawns, give items, apply effects, fire weapons, run test scenarios, read damage logs, save/load (see Agent surface).
-25. **Camera rigs, spectator, replays and photo mode** (`mer_gameplay_camera`, planned): rigs per mode (on-foot follow and over-shoulder, first person, vehicle and mount chase, death cam) driven by `VehicleDesc` camera hints for vehicles; spectator cameras; a replay viewer that seeks and steps a `ReplayReader` from [replication](../networking/replication.md) into a client world, with scrub and a free camera; photo mode that pauses the single-player world, hides the HUD through a `PhotoMode` resource the HUD binds to, and moves a free camera bounded by a physics sweep and a range the game registers. Kill-cams and race replays use the same viewer.
+25. **Camera rigs, spectator, replays and photo mode** (`euc_gameplay_camera`, planned): rigs per mode (on-foot follow and over-shoulder, first person, vehicle and mount chase, death cam) driven by `VehicleDesc` camera hints for vehicles; spectator cameras; a replay viewer that seeks and steps a `ReplayReader` from [replication](../networking/replication.md) into a client world, with scrub and a free camera; photo mode that pauses the single-player world, hides the HUD through a `PhotoMode` resource the HUD binds to, and moves a free camera bounded by a physics sweep and a range the game registers. Kill-cams and race replays use the same viewer.
 26. **Crime and wanted heat**: crime definitions and heat rules as data; gameplay reports crimes as `ReportIncident` with location and severity and calls population's `ResponseDispatcher::set_wanted`; [population](../game-ai/population.md) runs the response.
 27. **Replication registration for population**: register population's components and the traffic signal phase vector as replicated state, and add a tier-aware `RelevancyPolicy` that reads `PopulationMember.tier`, so [population](../game-ai/population.md) needs no replication edge.
 
@@ -203,7 +203,7 @@ Client tick t (sub-tick s):
   Fire edge at s → Weapon state allows shot → compute shot (origin, dir from authoritative view
   angles + deterministic recoil[pattern_index] + seeded spread) → cosmetic: muzzle VFX, sound,
   tracer immediately → hitscan: local SceneQuery for predicted impact decal →
-  HitClaim{tick t, sub_tick s, shot_seq, origin, dir, claimed_target?} via mer_netcode
+  HitClaim{tick t, sub_tick s, shot_seq, origin, dir, claimed_target?} via euc_netcode
 
 Server tick:
   LagCompensator rewinds colliders to client's view time (t + s − interp_delay)
@@ -249,7 +249,7 @@ replay reproduces the same loot.
 SaveGame
  ├─ header {version, game_version, timestamp, playtime, thumbnail}
  ├─ global: player controller, pawn state, inventory, attributes, progression, mode state
- ├─ narrative: mission/quest state blob (owned by mer_narrative, opaque here)
+ ├─ narrative: mission/quest state blob (owned by euc_narrative, opaque here)
  └─ cells: CellId → CellDelta {spawned persistent entities, destroyed authored entities,
            changed components on persistent entities (reflect Patch)}
 ```
@@ -257,11 +257,11 @@ SaveGame
 - Only entities with `Persistent` are saved. Authored world content is *not* saved; only deltas
   against the cooked cell are, so a save for a 200 km² world stays small (target ≤ 8 MB).
 - When a cell loads, [world-partition](../world/world-partition.md) streams authored content and
-  applies the cell's persistence patch log before the cell activates. `mer_gameplay_save` only
+  applies the cell's persistence patch log before the cell activates. `euc_gameplay_save` only
   stores that log in `cells` and hands it back on load.
 - Cells never loaded since the last save keep their delta in memory compressed; saving serialises
   the dirty set on a background job (snapshot taken in one sync point, ≤ 2 ms).
-- Versioning uses `mer_reflect` migrations per component; unknown components are kept as opaque
+- Versioning uses `euc_reflect` migrations per component; unknown components are kept as opaque
   blobs and reported, never silently dropped.
 
 ### Threading and memory
@@ -301,7 +301,7 @@ pub struct GameModeDef { pub teams: Vec<TeamDef>, pub spawn: SpawnRules, pub sco
 
 // ---------- Players and pawns ----------
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
-pub struct PlayerId(pub u64); // stable for the session; maps to online identity via mer_online
+pub struct PlayerId(pub u64); // stable for the session; maps to online identity via euc_online
 
 #[derive(Component, Reflect, Replicated)]
 pub struct PlayerController {
@@ -464,7 +464,7 @@ pub struct Killed { pub victim: Entity, pub killer: Option<Entity>, pub source: 
 #[derive(Clone, Debug, Reflect)]
 pub struct Item {
     pub id: ItemId,
-    pub name: LocKey,               // mer_reflect's key; ui-runtime resolves the text
+    pub name: LocKey,               // euc_reflect's key; ui-runtime resolves the text
     pub category: TagId,
     pub max_stack: u32,
     pub weight: f32,
@@ -530,14 +530,14 @@ pub enum GameplayError {
 }
 ```
 
-`LocKey(u64)` and its `const` hash come from [reflection](../core/reflection.md) (`mer_reflect`), so this
+`LocKey(u64)` and its `const` hash come from [reflection](../core/reflection.md) (`euc_reflect`), so this
 crate stores keys with no [ui-runtime](ui-runtime.md) edge; ui-runtime owns the string tables and lookup. `Replicated` and `Predicted` derive attributes are owned by
 [replication](../networking/replication.md) and [prediction-lag-compensation](../networking/prediction-lag-compensation.md)
 (`Replicated` attribute and `PredictedComponent`).
 
 ## Data formats and schemas
 
-All definitions are `mer_reflect` types authored as RON assets (or in the editor), cooked to binary.
+All definitions are `euc_reflect` types authored as RON assets (or in the editor), cooked to binary.
 
 | Asset | Contents | Notes |
 |---|---|---|
@@ -545,7 +545,7 @@ All definitions are `mer_reflect` types authored as RON assets (or in the editor
 | `MovementParams` (`.move`) | Per-mode speeds, accelerations, friction, air control, step height, slope limit, mantle heights | Hot-reloadable; changes in a live match require server push |
 | `TagRegistry` (`tags.ron`) | Hierarchical tag list | Stable `TagId` assignment sorted by name; adding tags never renumbers existing ones (append + redirect table) |
 | `AttributeSetDef` | Attribute IDs, defaults, clamps | Fixed layout for compact replication |
-| `GameplayEffect` (`.effect`) | See API | Curves via `mer_math::Spline` |
+| `GameplayEffect` (`.effect`) | See API | Curves via `euc_math::Spline` |
 | `Ability` (`.ability`) | See API; task graph | Visual editing via [graph-tools](../editor/graph-tools.md) |
 | `WeaponDef` (`.weapon`), `RecoilPattern` (`.recoil`), `AttachmentDef` | Stats, delivery, patterns | Recoil authored in a pattern editor |
 | `Item` (`.item`), `InventoryLayout`, `LootTable` (`.loot`) | Items, slots, weighted entries | Loot tables reference items by `ItemId` |
@@ -574,12 +574,12 @@ All definitions are `mer_reflect` types authored as RON assets (or in the editor
 | [population](../game-ai/population.md) | `ResponseDispatcher::set_wanted`; `PopulationSave` and notable-agent records for `SaveGame`; `PopulationMember.tier` for relevancy | Crime and wanted-heat rules and crime events (`ReportIncident`); `SaveGame` storage; replication registration of population components |
 | [world-partition](../world/world-partition.md) | `CellActivated`/`CellDeactivated` events, `CellId`, `StreamingSource`, the persistence patch log | Player pawns registered as streaming sources; the stored patch log handed back on load |
 | [time-weather](../world/time-weather.md) | `WindField` sample | — |
-| [environment](../rendering/environment.md) | `WaterQuery` (from `mer_env_water`) for swim and dive | — |
+| [environment](../rendering/environment.md) | `WaterQuery` (from `euc_env_water`) for swim and dive | — |
 | [replication](../networking/replication.md) | `Replicated` attribute, `Rpc`, `Authority`, `RelevancyPolicy`, `ReplayReader` (`seek`, `step_into`) for the replay viewer | Replicated declarations, relevancy hints (team visibility for fog-of-war); population's components and the signal phase vector registered as replicated state; a tier-aware `RelevancyPolicy` over `PopulationMember.tier` |
 | [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | `PredictedComponent`, `InputHistory`, `LagCompensator`, `HitClaim`, `HitVerdict`, `HitResolved` events, `Reconciler` | Predicted system sets for re-simulation; hit claim fields |
-| [audio-engine](../audio/audio-engine.md), [vfx](../rendering/vfx.md) | `SoundEventId` (from `mer_audio_types`) | `SoundEventId` cues and, in client builds, `SpawnVfx` events from `GameplaySet::Output`; replicated cosmetic events carry a stable `event_id: u64` for VFX seeding |
+| [audio-engine](../audio/audio-engine.md), [vfx](../rendering/vfx.md) | `SoundEventId` (from `euc_audio_types`) | `SoundEventId` cues and, in client builds, `SpawnVfx` events from `GameplaySet::Output`; replicated cosmetic events carry a stable `event_id: u64` for VFX seeding |
 | [ui-runtime](ui-runtime.md) | — | ECS components and events that HUD binds to (health, ammo, inventory, kill feed, prompts), and the `PhotoMode` resource that hides the HUD |
-| [scripting](scripting.md) | — | Host API surface (spawn, effects, abilities, inventory, damage) exported via `mer_reflect` |
+| [scripting](scripting.md) | — | Host API surface (spawn, effects, abilities, inventory, damage) exported via `euc_reflect` |
 | [narrative-cinematics](narrative-cinematics.md) | `SaveParticipant` implementation | Gameplay events (killed, item acquired, entered area), pawn control for cinematics, authority-only `Inventories::give` for quest item grants |
 | [anti-cheat](../networking/anti-cheat.md) | — (anti-cheat depends on this crate, not the reverse) | Read-only validation data anti-cheat's `ServerValidator`s consume: movement envelopes per mode, fire-rate limits from `WeaponStats`, interaction ranges, `DamageLog` |
 | [online-services](../networking/online-services.md) | — (no crate edge either way) | Progression/economy events and inventory state, which the dedicated server binary translates to `MatchResult` and `InventorySnapshot` |
@@ -620,10 +620,10 @@ this crate is in-house. The table lists what we borrow and the references we des
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
 | Unreal Gameplay Ability System (study, not code) | UE5 docs | Reference | Model for abilities, effects, attributes, tags, prediction keys | C++/UObject based; proprietary licence, so no code reuse | Reimplement the concepts on ECS with rollback-friendly data tasks instead of latent async actions |
-| `bevy_tnua`, `bevy_rapier` character controller (study) | latest stable | Reference | Ideas for floating character controllers and slopes | Bevy-coupled; not deterministic across our physics | In-house kinematic controller over `mer_physics` queries from P1 |
+| `bevy_tnua`, `bevy_rapier` character controller (study) | latest stable | Reference | Ideas for floating character controllers and slopes | Bevy-coupled; not deterministic across our physics | In-house kinematic controller over `euc_physics` queries from P1 |
 | Quake III / Source movement (GPL / SDK study, design only) | — | Reference | Ground/air acceleration feel, strafe behaviour | GPL code cannot be used; study the published maths only | Write our own from first principles; feel is tuned by data |
 | `rapier3d` (inside [physics](../simulation/physics.md)) | latest stable | 0 (via physics) | Sweeps and queries for movement and hitscan in P1–P3 | Physics module's concern | Movement only uses `SceneQuery`; swapping physics backends does not touch this crate |
-| `rand_pcg` / `rand_xoshiro` (via `mer_math::Rng`) | latest stable | 0 | Seeded streams for recoil, spread and loot | None | Keep behind `Rng` |
+| `rand_pcg` / `rand_xoshiro` (via `euc_math::Rng`) | latest stable | 0 | Seeded streams for recoil, spread and loot | None | Keep behind `Rng` |
 | `smallvec`, `arrayvec`, `bitflags` | latest stable | 0 | Inline storage for tags, modifiers, ops | None | Keep |
 | `zstd`, `blake3` | latest stable | 0 | Save compression and checksums | None | Keep |
 | `proptest`, `criterion`/`divan` | latest stable | 0 | Property tests and benches | Test-only | Keep |
@@ -680,7 +680,7 @@ online persistence contracts.
 
 ### Task slicing (in order)
 
-1. **API skeleton** for all sub-crates (`mer_gameplay`, `_abilities`, `_weapons`, `_save`). Gate: compiles; `xtask check-deps` passes.
+1. **API skeleton** for all sub-crates (`euc_gameplay`, `_abilities`, `_weapons`, `_save`). Gate: compiles; `xtask check-deps` passes.
 2. **Controllers, pawns, possession, game mode (data-driven)**. Context: ECS, input specs. Gate: P1 sample mode runs.
 3. **Movement core** (walk, sprint, crouch, jump, fall) on physics sweeps. Gate: movement gym goldens, perf.
 4. **Tags and attributes**. Gate: aggregation property test.
@@ -693,7 +693,7 @@ online persistence contracts.
 11. **(P3) Anti-cheat validation data**, then the **spawn system** (P5). Gate: bot matches.
 12. **Advanced traversal**: vault, climb, ladder and slide at P2 (feel spec); vehicle enter/exit and the emu mount at P4; swim/dive and parachute/freefall when a phase needs them (one task each).
 13. **Editor tools** (editor crates), **designer guide** (docs task reviewed by a human designer).
-14. **Cameras** (`mer_gameplay_camera`): follow rigs at P2; the race replay viewer and photo mode at P4; spectating a race at P6. Gate: camera goldens per mode and a replay seek test.
+14. **Cameras** (`euc_gameplay_camera`): follow rigs at P2; the race replay viewer and photo mode at P4; spectating a race at P6. Gate: camera goldens per mode and a replay seek test.
 
 ### Context to give agents
 

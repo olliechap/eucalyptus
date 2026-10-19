@@ -1,0 +1,187 @@
+//! The render features every game client draws with, and the handles a game drives them by.
+//! A 3D game (the `deferred` pipeline) gets the world features; a 2D game (`forward2d`) gets
+//! the pixel canvas. Both get the UI on top.
+
+use std::time::Duration;
+
+use euc_char_render::{CharacterFeature, Characters};
+use euc_env_render::{EnvironmentFeature, EnvironmentHandle};
+use euc_lighting::{GiMethod, LightingDebug, LightingFeature, LightingHandle};
+use euc_materials::{
+    standard_material, MaterialDomain, MaterialFeature, MaterialRuntime, MaterialSettings,
+    SharedRuntime,
+};
+use euc_post::{PostFeature, PostHandle};
+use euc_renderer::{Canvas2d, Canvas2dFeature, PipelineKind, Renderer};
+use euc_ui::{UiFeature, UiFrameHandle};
+use euc_vfx::{Vfx, VfxFeature};
+
+/// The names of the features [`Features::add`] adds on the `deferred` pipeline, in the order
+/// it adds them.
+pub const FEATURES: [&str; 7] = [
+    CharacterFeature::NAME,
+    MaterialFeature::NAME,
+    LightingFeature::NAME,
+    EnvironmentFeature::NAME,
+    VfxFeature::NAME,
+    PostFeature::NAME,
+    UiFeature::NAME,
+];
+
+/// The names of the features [`Features::add`] adds on the `forward2d` pipeline.
+pub const FEATURES_2D: [&str; 2] = [Canvas2dFeature::NAME, UiFeature::NAME];
+
+/// Handles to a 3D game's render features. A game builds its scene with them and sets its look
+/// through them; each reads its own settings from the module settings files when the client
+/// applies the player's settings.
+#[derive(Clone)]
+pub struct WorldFeatures {
+    /// Skinned characters, drawn into the G-buffer (`euc_char_render`).
+    pub characters: Characters,
+    /// The material runtime, with the standard opaque surface material (`euc_materials`).
+    pub materials: SharedRuntime,
+    /// Lights, shadows and GI (`euc_lighting`).
+    pub lighting: LightingHandle,
+    /// The analytic sky and height fog on the lit image, which hand lighting the sky's ambient
+    /// (`euc_env_render`).
+    pub environment: EnvironmentHandle,
+    /// Particles (`euc_vfx`).
+    pub vfx: Vfx,
+    /// Auto exposure, TAA, bloom and the AgX tonemap, from the lit image to the screen
+    /// (`euc_post`).
+    pub post: PostHandle,
+}
+
+/// Handles to the client's render features.
+#[derive(Clone)]
+pub struct Features {
+    /// The 3D features, on the `deferred` pipeline.
+    pub world: Option<WorldFeatures>,
+    /// The pixel canvas, on the `forward2d` pipeline (`euc_renderer::canvas`).
+    pub canvas: Option<Canvas2d>,
+    /// The game's UI, drawn last at output resolution (`euc_ui`). Submit a tree each frame
+    /// with [`UiFrameHandle::submit`].
+    pub ui: UiFrameHandle,
+}
+
+impl Features {
+    /// Adds the features of `pipeline` to `renderer`, then the UI. On `deferred`: characters,
+    /// materials with the standard surface material, lighting, the sky and fog, particles and
+    /// post. On `forward2d`: the pixel canvas. The renderer orders them by the resources they
+    /// share; features that share nothing keep this order.
+    pub fn add(renderer: &mut Renderer, pipeline: PipelineKind) -> Result<Self, String> {
+        let err = |e: euc_renderer::RenderError| e.to_string();
+        let (world, canvas) = match pipeline {
+            PipelineKind::Deferred => (Some(WorldFeatures::add(renderer)?), None),
+            PipelineKind::Forward2d => {
+                let feature = Canvas2dFeature::new();
+                let canvas = feature.canvas();
+                renderer.add_feature(Box::new(feature)).map_err(err)?;
+                (None, Some(canvas))
+            }
+        };
+        let ui_feature = UiFeature::new();
+        let ui = ui_feature.handle();
+        renderer.add_feature(Box::new(ui_feature)).map_err(err)?;
+        Ok(Self { world, canvas, ui })
+    }
+
+    /// The 3D features, or an error naming what needs them.
+    pub fn world(&self) -> Result<&WorldFeatures, String> {
+        self.world
+            .as_ref()
+            .ok_or_else(|| "this client draws 2D (forward2d); it has no 3D features".to_string())
+    }
+
+    /// The pixel canvas, or an error naming what needs it.
+    pub fn canvas(&self) -> Result<&Canvas2d, String> {
+        self.canvas
+            .as_ref()
+            .ok_or_else(|| "this client draws 3D (deferred); it has no pixel canvas".to_string())
+    }
+
+    /// Waits for every material pipeline to compile, up to five minutes, so a capture shows
+    /// each material rather than its fallback. A 2D client has none to wait for.
+    pub fn wait_for_materials(&self) {
+        if let Some(world) = &self.world {
+            world.wait_for_materials();
+        }
+    }
+}
+
+impl WorldFeatures {
+    fn add(renderer: &mut Renderer) -> Result<Self, String> {
+        let err = |e: euc_renderer::RenderError| e.to_string();
+        // Skinned characters draw into the G-buffer after the deferred feature clears it.
+        let character_feature = CharacterFeature::new();
+        let characters = character_feature.characters();
+        renderer
+            .add_feature(Box::new(character_feature))
+            .map_err(err)?;
+        let device = renderer.device().clone();
+        let mut materials = MaterialRuntime::new(&device, MaterialSettings::default())
+            .map_err(|e| e.to_string())?;
+        materials
+            .add_material(standard_material(MaterialDomain::Surface))
+            .map_err(|e| e.to_string())?;
+        let runtime = materials.shared();
+        renderer
+            .add_feature(Box::new(MaterialFeature::new(runtime.clone())))
+            .map_err(err)?;
+        let lighting_feature = LightingFeature::new();
+        let lighting = lighting_feature.handle();
+        // The analytic sky and height fog go on the lit image, so they come after lighting.
+        let environment_feature = EnvironmentFeature::new().with_lighting(lighting.clone());
+        let environment = environment_feature.handle();
+        renderer
+            .add_feature(Box::new(lighting_feature))
+            .map_err(err)?;
+        renderer
+            .add_feature(Box::new(environment_feature))
+            .map_err(err)?;
+        let vfx_feature = VfxFeature::new();
+        let vfx = vfx_feature.vfx();
+        renderer.add_feature(Box::new(vfx_feature)).map_err(err)?;
+        // Auto exposure, TAA, bloom and the AgX tonemap, from the lit image to the screen.
+        let post_feature = PostFeature::new();
+        let post = post_feature.handle();
+        renderer.add_feature(Box::new(post_feature)).map_err(err)?;
+        Ok(Self {
+            characters,
+            materials: runtime,
+            lighting,
+            environment,
+            vfx,
+            post,
+        })
+    }
+
+    /// Waits for every material pipeline to compile, up to five minutes, so a capture shows
+    /// each material rather than its fallback.
+    pub fn wait_for_materials(&self) {
+        if let Ok(mut runtime) = self.materials.lock() {
+            runtime.wait_idle(Duration::from_secs(300));
+        }
+    }
+
+    /// Shows one lighting term, for checking screenshots: `ao`, `indirect`, `shadow`, or
+    /// `baked` for sky-only ambient instead of screen-space GI.
+    pub fn light_debug(&self, mode: &str) -> Result<(), String> {
+        match mode {
+            "ao" => self.lighting.set_debug(LightingDebug::Ao),
+            "indirect" => self.lighting.set_debug(LightingDebug::DiffuseIndirect),
+            "shadow" => self.lighting.set_debug(LightingDebug::SunShadow),
+            "baked" => {
+                let mut settings = self.lighting.settings();
+                settings.gi_method = GiMethod::Baked;
+                self.lighting.set_settings(settings);
+            }
+            other => {
+                return Err(format!(
+                    "unknown light debug mode {other}; expected ao, indirect, shadow or baked"
+                ))
+            }
+        }
+        Ok(())
+    }
+}

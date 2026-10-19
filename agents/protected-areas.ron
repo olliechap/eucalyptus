@@ -1,5 +1,5 @@
 // Protected areas: paths only their owners may approve changes to. Read by the studio
-// (engine/crates/editor/mer_editor/src/people.rs), which badges these files in Changes and gates
+// (engine/crates/editor/euc_editor/src/people.rs), which badges these files in Changes and gates
 // Approve, and named by agent orchestration's protected-area gate
 // (docs/game-engine/modules/ai-tooling/agent-orchestration.md, "Approval gates").
 //
@@ -13,22 +13,22 @@
 (
     areas: [
         (
-            path: "engine/crates/core/mer_memory",
+            path: "engine/crates/core/euc_memory",
             owners: ["architect"],
             why: "The allocator and memory budgets every crate relies on.",
         ),
         (
-            path: "engine/crates/*/mer_rhi*/**",
+            path: "engine/crates/*/euc_rhi*/**",
             owners: ["architect"],
             why: "The GPU abstraction and its backends: unsafe code under every renderer.",
         ),
         (
-            path: "engine/crates/*/mer_net_*/**",
+            path: "engine/crates/*/euc_net_*/**",
             owners: ["network-lead"],
             why: "Transport and the network conditioner.",
         ),
         (
-            path: "engine/crates/*/mer_anticheat*/**",
+            path: "engine/crates/*/euc_anticheat*/**",
             owners: ["security"],
             why: "Anti-cheat validators and client integrity.",
         ),

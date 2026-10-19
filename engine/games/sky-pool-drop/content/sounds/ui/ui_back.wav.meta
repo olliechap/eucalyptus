@@ -1,7 +1,7 @@
 (
     format: 1,
     id: "01a147ee-fe92-7061-874a-eee8bea1fb01",
-    type: "mer.audio",
+    type: "euc.audio",
     importer: (
         name: "wav",
         version: 1,

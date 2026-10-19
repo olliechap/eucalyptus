@@ -1,7 +1,7 @@
-//! Unlocks and best scores, saved through `mer_gameplay`'s saves.
+//! Unlocks and best scores, saved through `euc_gameplay`'s saves.
 
-use mer_ecs::{Resource, World};
-use mer_gameplay::{SaveError, SaveParticipant};
+use euc_ecs::{Resource, World};
+use euc_gameplay::{SaveError, SaveParticipant};
 use serde::{Deserialize, Serialize};
 
 use crate::round::Round;

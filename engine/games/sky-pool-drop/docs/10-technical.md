@@ -24,7 +24,7 @@ Decided by Claude on 2026-10-16. Ollie, the project owner, handed every game dec
 | Sound | Audio: buses for wind, crowd, effects and UI; height and wind drive the wind bed |
 | Menus and HUD | UI runtime v1 and player settings v1 |
 | Pictures | Renderer, materials, lighting (sun, cascaded shadows, the night's work lights), environment (sky, fog), post (tonemap, bloom), VFX (splash, dust) |
-| The window, its frames, the player's settings, input and sound devices, screenshots | The game client (`mer_client`), with the game's session, scene, camera, HUD and sounds on top |
+| The window, its frames, the player's settings, input and sound devices, screenshots | The game client (`euc_client`), with the game's session, scene, camera, HUD and sounds on top |
 
 ## Run and check
 

@@ -1,0 +1,1083 @@
+//! `.mpak` v1: the release package format, its writer and its reader.
+//!
+//! Layout (little-endian), as in the IO and streaming spec, "Data formats and schemas":
+//!
+//! ```text
+//! 0      header, 4 KiB, zero padded
+//! 4096   TOC, 32 B per asset, sorted by AssetId
+//!        sub-resource table, 24 B per (asset, level)
+//!        block table, 24 B per block
+//!        path table: per TOC entry, u16 length + UTF-8 (0 = no path)
+//! align  data blocks, each 4 KiB aligned, at most 64 KiB
+//! ```
+//!
+//! v1 writes every block with codec `Raw`; codecs are not chosen yet. Each block carries the
+//! low 32 bits of its xxh3-64 hash, and the header carries a blake3 root over the blocks.
+//! Signatures stay zero until packaging signs packages.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use euc_asset_db::{write_atomic, AssetId, ContentHash};
+
+use crate::IoError;
+
+pub const MAGIC: [u8; 4] = *b"MPAK";
+pub const VERSION: u16 = 1;
+pub const HEADER_SIZE: u64 = 4096;
+pub const BLOCK_ALIGN: u64 = 4096;
+pub const MAX_BLOCK: u32 = 64 * 1024;
+const TOC_ENTRY: u64 = 32;
+const SUB_ENTRY: u64 = 24;
+const BLOCK_ENTRY: u64 = 24;
+/// Header flag: the package has a path table.
+pub const FLAG_PATHS: u16 = 1;
+/// Header flag: the signature field is set.
+pub const FLAG_SIGNED: u16 = 2;
+
+/// Block codecs. v1 reads and writes `Raw` only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Codec {
+    Raw = 0,
+    Lz4 = 1,
+    Zstd = 2,
+    GDeflate = 3,
+}
+
+/// When block hashes are checked (`io.verify_blocks`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VerifyMode {
+    Never,
+    /// Each block once, the first time it is read.
+    #[default]
+    FirstRead,
+    /// Every read.
+    Always,
+}
+
+/// A stable 32-bit code for an asset type name, stored in the TOC.
+pub fn type_code(type_name: &str) -> u32 {
+    xxhash_rust::xxh3::xxh3_64(type_name.as_bytes()) as u32
+}
+
+fn block_hash(bytes: &[u8]) -> u32 {
+    xxhash_rust::xxh3::xxh3_64(bytes) as u32
+}
+
+/// The fixed-size package header.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PackageHeader {
+    pub version: u16,
+    pub flags: u16,
+    pub asset_count: u32,
+    pub sub_count: u32,
+    pub block_count: u32,
+    pub dict_count: u16,
+    pub toc_off: u64,
+    pub sub_off: u64,
+    pub block_off: u64,
+    pub dict_off: u64,
+    pub data_off: u64,
+    pub merkle_root: [u8; 32],
+    pub signature: Vec<u8>,
+    pub build_id: u128,
+    pub platform: u32,
+    pub names_off: u64,
+    pub names_len: u64,
+}
+
+impl PackageHeader {
+    fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(HEADER_SIZE as usize);
+        out.extend(MAGIC);
+        out.extend(self.version.to_le_bytes());
+        out.extend(self.flags.to_le_bytes());
+        out.extend(self.asset_count.to_le_bytes());
+        out.extend(self.sub_count.to_le_bytes());
+        out.extend(self.block_count.to_le_bytes());
+        out.extend(self.dict_count.to_le_bytes());
+        for value in [
+            self.toc_off,
+            self.sub_off,
+            self.block_off,
+            self.dict_off,
+            self.data_off,
+        ] {
+            out.extend(value.to_le_bytes());
+        }
+        out.extend(self.merkle_root);
+        let mut signature = [0u8; 64];
+        let n = self.signature.len().min(64);
+        signature[..n].copy_from_slice(&self.signature[..n]);
+        out.extend(signature);
+        out.extend(self.build_id.to_le_bytes());
+        out.extend(self.platform.to_le_bytes());
+        out.extend(self.names_off.to_le_bytes());
+        out.extend(self.names_len.to_le_bytes());
+        out.resize(HEADER_SIZE as usize, 0);
+        out
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self, IoError> {
+        let mut r = Cursor::new(bytes);
+        if r.take(4)? != MAGIC {
+            return Err(IoError::Package("not an .mpak file".into()));
+        }
+        let version = r.u16()?;
+        if version != VERSION {
+            return Err(IoError::Package(format!(
+                "version {version}; this build reads {VERSION}"
+            )));
+        }
+        let flags = r.u16()?;
+        let asset_count = r.u32()?;
+        let sub_count = r.u32()?;
+        let block_count = r.u32()?;
+        let dict_count = r.u16()?;
+        let toc_off = r.u64()?;
+        let sub_off = r.u64()?;
+        let block_off = r.u64()?;
+        let dict_off = r.u64()?;
+        let data_off = r.u64()?;
+        let merkle_root: [u8; 32] = r.take(32)?.try_into().expect("32 bytes");
+        let signature = r.take(64)?.to_vec();
+        let build_id = u128::from_le_bytes(r.take(16)?.try_into().expect("16 bytes"));
+        let platform = r.u32()?;
+        let names_off = r.u64()?;
+        let names_len = r.u64()?;
+        Ok(Self {
+            version,
+            flags,
+            asset_count,
+            sub_count,
+            block_count,
+            dict_count,
+            toc_off,
+            sub_off,
+            block_off,
+            dict_off,
+            data_off,
+            merkle_root,
+            signature,
+            build_id,
+            platform,
+            names_off,
+            names_len,
+        })
+    }
+}
+
+/// One TOC entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TocEntry {
+    pub id: AssetId,
+    pub type_code: u32,
+    pub first_sub: u32,
+    pub sub_count: u16,
+    pub flags: u16,
+}
+
+/// One sub-resource: a level of an asset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubEntry {
+    pub first_block: u32,
+    pub block_count: u32,
+    pub size: u64,
+    pub level: u8,
+    pub codec: u8,
+    pub dest_kind: u8,
+}
+
+/// One data block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockEntry {
+    pub offset: u64,
+    pub csize: u32,
+    pub usize: u32,
+    pub dict: u16,
+    pub codec: u8,
+    pub hash: u32,
+}
+
+/// An asset to write into a package.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PackageAsset {
+    pub id: AssetId,
+    pub type_name: String,
+    /// The content path loose reads use, so a package can answer path reads too.
+    pub path: Option<String>,
+    /// Data ordering from the cook (a world cell, or 0). Coarse levels of one locality sit
+    /// together before finer ones.
+    pub locality: u64,
+    /// Level 0 is the coarsest. Most assets have one level.
+    pub levels: Vec<Vec<u8>>,
+}
+
+/// What [`PackageWriter::write_to`] wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageSummary {
+    pub assets: u32,
+    pub blocks: u32,
+    pub bytes: u64,
+    pub merkle_root: ContentHash,
+}
+
+/// Builds an `.mpak`. The output depends only on the assets added, not on the order they
+/// were added in, so the same cook writes byte-identical packages.
+#[derive(Clone, Debug, Default)]
+pub struct PackageWriter {
+    build_id: u128,
+    platform: u32,
+    assets: BTreeMap<AssetId, PackageAsset>,
+}
+
+impl PackageWriter {
+    pub fn new(build_id: u128, platform: u32) -> Self {
+        Self {
+            build_id,
+            platform,
+            assets: BTreeMap::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.assets.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.assets.is_empty()
+    }
+
+    pub fn add(&mut self, asset: PackageAsset) -> Result<(), IoError> {
+        if asset.id == AssetId::NONE {
+            return Err(IoError::Package("asset id is zero".into()));
+        }
+        if asset.levels.is_empty() || asset.levels.len() > usize::from(u8::MAX) + 1 {
+            return Err(IoError::Package(format!(
+                "asset {} has {} levels; 1 to 256 are allowed",
+                asset.id,
+                asset.levels.len()
+            )));
+        }
+        if asset
+            .path
+            .as_ref()
+            .is_some_and(|path| path.len() > usize::from(u16::MAX))
+        {
+            return Err(IoError::Package(format!(
+                "asset {} has too long a path",
+                asset.id
+            )));
+        }
+        if self.assets.contains_key(&asset.id) {
+            return Err(IoError::Package(format!(
+                "asset {} is added twice",
+                asset.id
+            )));
+        }
+        self.assets.insert(asset.id, asset);
+        Ok(())
+    }
+
+    /// The whole package as bytes.
+    pub fn finish(self) -> Result<Vec<u8>, IoError> {
+        let assets: Vec<PackageAsset> = self.assets.into_values().collect();
+        let too_many = |what: &str| IoError::Package(format!("too many {what} for one package"));
+        let asset_count = u32::try_from(assets.len()).map_err(|_| too_many("assets"))?;
+
+        // Data order: locality, then level (coarse first), then type, then id.
+        let mut order: Vec<(u64, u8, u32, AssetId, usize)> = Vec::new();
+        for asset in &assets {
+            let code = type_code(&asset.type_name);
+            for level in 0..asset.levels.len() {
+                order.push((asset.locality, level as u8, code, asset.id, level));
+            }
+        }
+        order.sort();
+        let sub_count = u32::try_from(order.len()).map_err(|_| too_many("levels"))?;
+
+        // Table sizes, then the data offset.
+        let mut names = Vec::new();
+        for asset in &assets {
+            let path = asset.path.as_deref().unwrap_or("");
+            names.extend((path.len() as u16).to_le_bytes());
+            names.extend(path.as_bytes());
+        }
+        let block_total: u64 = order
+            .iter()
+            .map(|(_, _, _, id, level)| {
+                let asset = &assets[assets.binary_search_by_key(id, |a| a.id).expect("id")];
+                blocks_for(asset.levels[*level].len() as u64)
+            })
+            .sum();
+        let block_count = u32::try_from(block_total).map_err(|_| too_many("blocks"))?;
+        let toc_off = HEADER_SIZE;
+        let sub_off = toc_off + u64::from(asset_count) * TOC_ENTRY;
+        let block_off = sub_off + u64::from(sub_count) * SUB_ENTRY;
+        let names_off = block_off + u64::from(block_count) * BLOCK_ENTRY;
+        let data_off = align(names_off + names.len() as u64);
+
+        // Lay out the data blocks.
+        let mut data: Vec<u8> = Vec::new();
+        let mut blocks: Vec<BlockEntry> = Vec::with_capacity(block_count as usize);
+        let mut leaves = ContentHash::hasher();
+        leaves.field(b"euc.mpak merkle v1");
+        // (asset id, level) -> (first block, block count, size)
+        let mut placed: BTreeMap<(AssetId, u8), (u32, u32, u64)> = BTreeMap::new();
+        for (_, level, _, id, index) in &order {
+            let asset = &assets[assets.binary_search_by_key(id, |a| a.id).expect("id")];
+            let bytes = &asset.levels[*index];
+            let first = blocks.len() as u32;
+            let mut chunks: Vec<&[u8]> = bytes.chunks(MAX_BLOCK as usize).collect();
+            if chunks.is_empty() {
+                chunks.push(&[]);
+            }
+            for chunk in chunks {
+                let pad = align(data.len() as u64) as usize;
+                data.resize(pad, 0);
+                blocks.push(BlockEntry {
+                    offset: data_off + data.len() as u64,
+                    csize: chunk.len() as u32,
+                    usize: chunk.len() as u32,
+                    dict: 0,
+                    codec: Codec::Raw as u8,
+                    hash: block_hash(chunk),
+                });
+                leaves.update(&ContentHash::of(chunk).0);
+                data.extend_from_slice(chunk);
+            }
+            placed.insert(
+                (*id, *level),
+                (first, blocks.len() as u32 - first, bytes.len() as u64),
+            );
+        }
+        let merkle_root = leaves.finish();
+
+        // Tables in TOC order.
+        let mut toc = Vec::with_capacity((u64::from(asset_count) * TOC_ENTRY) as usize);
+        let mut subs = Vec::with_capacity((u64::from(sub_count) * SUB_ENTRY) as usize);
+        let mut sub_index = 0u32;
+        for asset in &assets {
+            toc.extend(asset.id.to_bytes());
+            toc.extend(type_code(&asset.type_name).to_le_bytes());
+            toc.extend(sub_index.to_le_bytes());
+            toc.extend((asset.levels.len() as u16).to_le_bytes());
+            toc.extend(0u16.to_le_bytes());
+            toc.extend(0u32.to_le_bytes());
+            for level in 0..asset.levels.len() {
+                let (first, count, size) = placed[&(asset.id, level as u8)];
+                subs.extend(first.to_le_bytes());
+                subs.extend(count.to_le_bytes());
+                subs.extend(size.to_le_bytes());
+                subs.extend([level as u8, Codec::Raw as u8, 0, 0, 0, 0, 0, 0]);
+                sub_index += 1;
+            }
+        }
+        let mut block_table = Vec::with_capacity(blocks.len() * BLOCK_ENTRY as usize);
+        for block in &blocks {
+            block_table.extend(block.offset.to_le_bytes());
+            block_table.extend(block.csize.to_le_bytes());
+            block_table.extend(block.usize.to_le_bytes());
+            block_table.extend(block.dict.to_le_bytes());
+            block_table.push(block.codec);
+            block_table.push(0);
+            block_table.extend(block.hash.to_le_bytes());
+        }
+        let header = PackageHeader {
+            version: VERSION,
+            flags: FLAG_PATHS,
+            asset_count,
+            sub_count,
+            block_count,
+            dict_count: 0,
+            toc_off,
+            sub_off,
+            block_off,
+            dict_off: 0,
+            data_off,
+            merkle_root: merkle_root.0,
+            signature: Vec::new(),
+            build_id: self.build_id,
+            platform: self.platform,
+            names_off,
+            names_len: names.len() as u64,
+        };
+        let mut out = header.to_bytes();
+        out.extend(toc);
+        out.extend(subs);
+        out.extend(block_table);
+        out.extend(names);
+        out.resize(data_off as usize, 0);
+        out.extend(data);
+        Ok(out)
+    }
+
+    /// Writes the package atomically to `path`.
+    pub fn write_to(self, path: &Path) -> Result<PackageSummary, IoError> {
+        let assets = self.assets.len() as u32;
+        let bytes = self.finish()?;
+        let header = PackageHeader::parse(&bytes)?;
+        write_atomic(path, &bytes).map_err(|err| IoError::Read {
+            path: path.display().to_string(),
+            message: err.to_string(),
+        })?;
+        Ok(PackageSummary {
+            assets,
+            blocks: header.block_count,
+            bytes: bytes.len() as u64,
+            merkle_root: ContentHash(header.merkle_root),
+        })
+    }
+}
+
+fn blocks_for(len: u64) -> u64 {
+    len.div_ceil(u64::from(MAX_BLOCK)).max(1)
+}
+
+fn align(offset: u64) -> u64 {
+    offset.div_ceil(BLOCK_ALIGN) * BLOCK_ALIGN
+}
+
+enum Source {
+    Memory(Vec<u8>),
+    File(Mutex<std::fs::File>),
+}
+
+/// Information about one packaged asset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackagedAsset {
+    pub id: AssetId,
+    pub type_code: u32,
+    pub path: Option<String>,
+    /// `(level, bytes)`, coarse first.
+    pub levels: Vec<(u8, u64)>,
+}
+
+/// The result of [`PackageReader::verify_all`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PackageCheck {
+    pub bad_blocks: Vec<u32>,
+    pub merkle_ok: bool,
+}
+
+impl PackageCheck {
+    pub fn ok(&self) -> bool {
+        self.bad_blocks.is_empty() && self.merkle_ok
+    }
+}
+
+/// A mounted `.mpak`. Tables are read and checked at open; data is read on demand.
+///
+/// Every count and offset in an untrusted package is checked against the file's length
+/// before anything is allocated for it.
+pub struct PackageReader {
+    name: String,
+    source: Source,
+    len: u64,
+    header: PackageHeader,
+    toc: Vec<TocEntry>,
+    subs: Vec<SubEntry>,
+    blocks: Vec<BlockEntry>,
+    paths: Vec<Option<String>>,
+    by_path: BTreeMap<String, u32>,
+    verify: VerifyMode,
+    verified: Vec<AtomicBool>,
+}
+
+impl std::fmt::Debug for PackageReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PackageReader")
+            .field("name", &self.name)
+            .field("assets", &self.toc.len())
+            .finish()
+    }
+}
+
+impl PackageReader {
+    /// Opens a package file. Only the header and tables are read now.
+    pub fn open(path: &Path, verify: VerifyMode) -> Result<Self, IoError> {
+        let name = path.display().to_string();
+        let io = |err: std::io::Error| IoError::Read {
+            path: name.clone(),
+            message: err.to_string(),
+        };
+        let mut file = std::fs::File::open(path).map_err(io)?;
+        let len = file.metadata().map_err(io)?.len();
+        let read_at = |file: &mut std::fs::File, off: u64, n: u64| -> Result<Vec<u8>, IoError> {
+            let mut buf = vec![0u8; n as usize];
+            file.seek(SeekFrom::Start(off)).map_err(io)?;
+            file.read_exact(&mut buf).map_err(io)?;
+            Ok(buf)
+        };
+        if len < HEADER_SIZE {
+            return Err(IoError::Package(format!("{name}: shorter than its header")));
+        }
+        let header = PackageHeader::parse(&read_at(&mut file, 0, HEADER_SIZE)?)?;
+        let extents = Extents::check(&header, len, &name)?;
+        let tables = read_at(&mut file, header.toc_off, extents.tables_len)?;
+        let names = read_at(&mut file, header.names_off, header.names_len)?;
+        Self::build(
+            name,
+            Source::File(Mutex::new(file)),
+            len,
+            header,
+            &tables,
+            &names,
+            verify,
+        )
+    }
+
+    /// Reads a package held in memory.
+    pub fn from_bytes(name: &str, bytes: Vec<u8>, verify: VerifyMode) -> Result<Self, IoError> {
+        let len = bytes.len() as u64;
+        if len < HEADER_SIZE {
+            return Err(IoError::Package(format!("{name}: shorter than its header")));
+        }
+        let header = PackageHeader::parse(&bytes[..HEADER_SIZE as usize])?;
+        let extents = Extents::check(&header, len, name)?;
+        let tables =
+            bytes[header.toc_off as usize..(header.toc_off + extents.tables_len) as usize].to_vec();
+        let names = bytes
+            [header.names_off as usize..(header.names_off + header.names_len) as usize]
+            .to_vec();
+        Self::build(
+            name.to_string(),
+            Source::Memory(bytes),
+            len,
+            header,
+            &tables,
+            &names,
+            verify,
+        )
+    }
+
+    fn build(
+        name: String,
+        source: Source,
+        len: u64,
+        header: PackageHeader,
+        tables: &[u8],
+        names: &[u8],
+        verify: VerifyMode,
+    ) -> Result<Self, IoError> {
+        let bad = |what: String| IoError::Package(format!("{name}: {what}"));
+        let mut r = Cursor::new(tables);
+        let mut toc = Vec::with_capacity(header.asset_count as usize);
+        for _ in 0..header.asset_count {
+            let id = AssetId::from_bytes(r.take(16)?.try_into().expect("16 bytes"));
+            let entry = TocEntry {
+                id,
+                type_code: r.u32()?,
+                first_sub: r.u32()?,
+                sub_count: r.u16()?,
+                flags: r.u16()?,
+            };
+            r.u32()?;
+            if toc.last().is_some_and(|prev: &TocEntry| prev.id >= id) || id == AssetId::NONE {
+                return Err(bad("the TOC is not sorted by id".into()));
+            }
+            let end = u64::from(entry.first_sub) + u64::from(entry.sub_count);
+            if entry.sub_count == 0 || end > u64::from(header.sub_count) {
+                return Err(bad(format!("asset {id} has a bad level range")));
+            }
+            toc.push(entry);
+        }
+        let mut subs = Vec::with_capacity(header.sub_count as usize);
+        for _ in 0..header.sub_count {
+            let entry = SubEntry {
+                first_block: r.u32()?,
+                block_count: r.u32()?,
+                size: r.u64()?,
+                level: r.u8()?,
+                codec: r.u8()?,
+                dest_kind: r.u8()?,
+            };
+            r.take(5)?;
+            let end = u64::from(entry.first_block) + u64::from(entry.block_count);
+            if entry.block_count == 0 || end > u64::from(header.block_count) {
+                return Err(bad("a level has a bad block range".into()));
+            }
+            subs.push(entry);
+        }
+        let mut blocks: Vec<BlockEntry> = Vec::with_capacity(header.block_count as usize);
+        // Blocks follow each other without overlapping, so the bytes a package can claim
+        // are bounded by its length.
+        let mut data_end = header.data_off;
+        for index in 0..header.block_count {
+            let entry = BlockEntry {
+                offset: r.u64()?,
+                csize: r.u32()?,
+                usize: r.u32()?,
+                dict: r.u16()?,
+                codec: r.u8()?,
+                hash: {
+                    r.u8()?;
+                    r.u32()?
+                },
+            };
+            if entry.codec != Codec::Raw as u8 {
+                return Err(IoError::Unsupported(format!(
+                    "{name}: block {index} uses codec {}; this build reads raw blocks only",
+                    entry.codec
+                )));
+            }
+            let end = entry.offset.checked_add(u64::from(entry.csize));
+            if entry.csize > MAX_BLOCK
+                || entry.csize != entry.usize
+                || entry.offset < data_end
+                || end.is_none_or(|end| end > len)
+            {
+                return Err(IoError::Corrupt {
+                    package: name.clone(),
+                    block: index,
+                });
+            }
+            data_end = end.unwrap_or(len);
+            blocks.push(entry);
+        }
+        for sub in &subs {
+            let range = sub.first_block as usize..(sub.first_block + sub.block_count) as usize;
+            let total: u64 = blocks[range].iter().map(|b| u64::from(b.usize)).sum();
+            if total != sub.size {
+                return Err(bad("a level's size does not match its blocks".into()));
+            }
+        }
+        let mut paths = Vec::with_capacity(toc.len());
+        let mut by_path = BTreeMap::new();
+        if header.flags & FLAG_PATHS != 0 {
+            let mut r = Cursor::new(names);
+            for index in 0..toc.len() {
+                let n = r.u16()?;
+                let text = std::str::from_utf8(r.take(usize::from(n))?)
+                    .map_err(|_| bad("a path is not UTF-8".into()))?;
+                if text.is_empty() {
+                    paths.push(None);
+                } else {
+                    if by_path.insert(text.to_string(), index as u32).is_some() {
+                        return Err(bad(format!("`{text}` is listed twice")));
+                    }
+                    paths.push(Some(text.to_string()));
+                }
+            }
+        } else {
+            paths.resize(toc.len(), None);
+        }
+        let verified = (0..blocks.len()).map(|_| AtomicBool::new(false)).collect();
+        Ok(Self {
+            name,
+            source,
+            len,
+            header,
+            toc,
+            subs,
+            blocks,
+            paths,
+            by_path,
+            verify,
+            verified,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn header(&self) -> &PackageHeader {
+        &self.header
+    }
+
+    pub fn len_bytes(&self) -> u64 {
+        self.len
+    }
+
+    pub fn asset_count(&self) -> usize {
+        self.toc.len()
+    }
+
+    fn index_of(&self, id: AssetId) -> Option<usize> {
+        self.toc.binary_search_by_key(&id, |entry| entry.id).ok()
+    }
+
+    pub fn contains(&self, id: AssetId) -> bool {
+        self.index_of(id).is_some()
+    }
+
+    /// The id stored for a content path.
+    pub fn lookup_path(&self, path: &str) -> Option<AssetId> {
+        self.by_path
+            .get(path)
+            .map(|index| self.toc[*index as usize].id)
+    }
+
+    /// Every asset, in id order.
+    pub fn assets(&self) -> impl Iterator<Item = PackagedAsset> + '_ {
+        self.toc
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| PackagedAsset {
+                id: entry.id,
+                type_code: entry.type_code,
+                path: self.paths[index].clone(),
+                levels: self
+                    .levels_of(entry)
+                    .map(|sub| (sub.level, sub.size))
+                    .collect(),
+            })
+    }
+
+    fn levels_of<'a>(&'a self, entry: &TocEntry) -> impl Iterator<Item = &'a SubEntry> + 'a {
+        let start = entry.first_sub as usize;
+        self.subs[start..start + usize::from(entry.sub_count)].iter()
+    }
+
+    fn sub(&self, id: AssetId, level: u8) -> Result<&SubEntry, IoError> {
+        let index = self.index_of(id).ok_or(IoError::AssetNotFound(id))?;
+        self.levels_of(&self.toc[index])
+            .find(|sub| sub.level == level)
+            .ok_or(IoError::AssetNotFound(id))
+    }
+
+    /// The bytes of one level of an asset.
+    pub fn read_level(&self, id: AssetId, level: u8) -> Result<Vec<u8>, IoError> {
+        let sub = *self.sub(id, level)?;
+        let mut out = Vec::with_capacity(sub.size as usize);
+        for index in sub.first_block..sub.first_block + sub.block_count {
+            out.extend(self.read_block(index)?);
+        }
+        Ok(out)
+    }
+
+    /// `len` bytes at `offset` of level 0, reading only the blocks that hold them.
+    pub fn read_range(&self, id: AssetId, offset: u64, len: u64) -> Result<Vec<u8>, IoError> {
+        let sub = *self.sub(id, 0)?;
+        let end = offset
+            .checked_add(len)
+            .filter(|end| *end <= sub.size)
+            .ok_or_else(|| IoError::Package(format!("range past the end of {id}")))?;
+        let mut out = Vec::with_capacity(len as usize);
+        let mut at = 0u64;
+        for index in sub.first_block..sub.first_block + sub.block_count {
+            let size = u64::from(self.blocks[index as usize].usize);
+            if at + size > offset && at < end {
+                let block = self.read_block(index)?;
+                let from = offset.saturating_sub(at) as usize;
+                let to = (end - at).min(size) as usize;
+                out.extend_from_slice(&block[from..to]);
+            }
+            at += size;
+        }
+        Ok(out)
+    }
+
+    fn raw_block(&self, index: u32) -> Result<Vec<u8>, IoError> {
+        let block = self.blocks[index as usize];
+        match &self.source {
+            Source::Memory(bytes) => {
+                let start = block.offset as usize;
+                Ok(bytes[start..start + block.csize as usize].to_vec())
+            }
+            Source::File(file) => {
+                let mut buf = vec![0u8; block.csize as usize];
+                let mut file = file.lock().unwrap_or_else(|poison| poison.into_inner());
+                file.seek(SeekFrom::Start(block.offset))
+                    .and_then(|_| file.read_exact(&mut buf))
+                    .map_err(|err| IoError::Read {
+                        path: self.name.clone(),
+                        message: err.to_string(),
+                    })?;
+                Ok(buf)
+            }
+        }
+    }
+
+    fn read_block(&self, index: u32) -> Result<Vec<u8>, IoError> {
+        let bytes = self.raw_block(index)?;
+        let check = match self.verify {
+            VerifyMode::Never => false,
+            VerifyMode::Always => true,
+            VerifyMode::FirstRead => !self.verified[index as usize].load(Ordering::Acquire),
+        };
+        if check {
+            if block_hash(&bytes) != self.blocks[index as usize].hash {
+                return Err(IoError::Corrupt {
+                    package: self.name.clone(),
+                    block: index,
+                });
+            }
+            self.verified[index as usize].store(true, Ordering::Release);
+        }
+        Ok(bytes)
+    }
+
+    /// Checks every block hash and the blake3 root (`io.verify_package`).
+    pub fn verify_all(&self) -> Result<PackageCheck, IoError> {
+        let mut check = PackageCheck::default();
+        let mut leaves = ContentHash::hasher();
+        leaves.field(b"euc.mpak merkle v1");
+        for index in 0..self.blocks.len() as u32 {
+            let bytes = self.raw_block(index)?;
+            if block_hash(&bytes) != self.blocks[index as usize].hash {
+                check.bad_blocks.push(index);
+            }
+            leaves.update(&ContentHash::of(&bytes).0);
+        }
+        check.merkle_ok = leaves.finish().0 == self.header.merkle_root;
+        Ok(check)
+    }
+}
+
+/// Table extents checked against the file length.
+struct Extents {
+    tables_len: u64,
+}
+
+impl Extents {
+    fn check(header: &PackageHeader, len: u64, name: &str) -> Result<Self, IoError> {
+        let bad = |what: &str| IoError::Package(format!("{name}: {what}"));
+        let toc_len = u64::from(header.asset_count) * TOC_ENTRY;
+        let sub_len = u64::from(header.sub_count) * SUB_ENTRY;
+        let block_len = u64::from(header.block_count) * BLOCK_ENTRY;
+        if header.toc_off != HEADER_SIZE
+            || header.sub_off != header.toc_off + toc_len
+            || header.block_off != header.sub_off + sub_len
+        {
+            return Err(bad("table offsets do not follow each other"));
+        }
+        let tables_end = header.block_off + block_len;
+        let names_end = header
+            .names_off
+            .checked_add(header.names_len)
+            .ok_or_else(|| bad("path table overflows"))?;
+        if tables_end > len || names_end > len || header.data_off > len {
+            return Err(bad("tables run past the end of the file"));
+        }
+        if header.names_off < tables_end || header.data_off < names_end {
+            return Err(bad("tables overlap"));
+        }
+        if header.dict_count != 0 {
+            return Err(IoError::Unsupported(format!(
+                "{name}: dictionaries are not supported yet"
+            )));
+        }
+        Ok(Self {
+            tables_len: tables_end - header.toc_off,
+        })
+    }
+}
+
+/// Bounds-checked little-endian reads.
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, at: 0 }
+    }
+
+    fn take(&mut self, n: usize) -> Result<&'a [u8], IoError> {
+        let end = self
+            .at
+            .checked_add(n)
+            .filter(|end| *end <= self.bytes.len())
+            .ok_or_else(|| IoError::Package("truncated".into()))?;
+        let slice = &self.bytes[self.at..end];
+        self.at = end;
+        Ok(slice)
+    }
+
+    fn u8(&mut self) -> Result<u8, IoError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, IoError> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().expect("2")))
+    }
+
+    fn u32(&mut self) -> Result<u32, IoError> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("4")))
+    }
+
+    fn u64(&mut self) -> Result<u64, IoError> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("8")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asset(n: u128, path: &str, levels: Vec<Vec<u8>>) -> PackageAsset {
+        PackageAsset {
+            id: AssetId(n),
+            type_name: "euc.data".into(),
+            path: Some(path.into()),
+            locality: 0,
+            levels,
+        }
+    }
+
+    fn sample() -> Vec<PackageAsset> {
+        let big: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+        vec![
+            asset(3, "c.bin", vec![b"coarse".to_vec(), big.clone()]),
+            asset(1, "a.bin", vec![b"hello".to_vec()]),
+            asset(2, "b.bin", vec![Vec::new()]),
+        ]
+    }
+
+    fn pack(assets: Vec<PackageAsset>) -> Vec<u8> {
+        let mut writer = PackageWriter::new(7, 1);
+        for asset in assets {
+            writer.add(asset).unwrap();
+        }
+        writer.finish().unwrap()
+    }
+
+    #[test]
+    fn packages_round_trip_and_are_byte_identical() {
+        let bytes = pack(sample());
+        let mut reversed = sample();
+        reversed.reverse();
+        assert_eq!(bytes, pack(reversed), "insertion order does not matter");
+        let reader = PackageReader::from_bytes("t.mpak", bytes, VerifyMode::Always).unwrap();
+        assert_eq!(reader.asset_count(), 3);
+        assert_eq!(reader.read_level(AssetId(1), 0).unwrap(), b"hello");
+        assert_eq!(reader.read_level(AssetId(2), 0).unwrap(), b"");
+        assert_eq!(reader.read_level(AssetId(3), 0).unwrap(), b"coarse");
+        let big = reader.read_level(AssetId(3), 1).unwrap();
+        assert_eq!(big.len(), 200_000);
+        assert_eq!(big[150_000], (150_000u32 % 251) as u8);
+        assert_eq!(
+            reader.read_range(AssetId(3), 0, 6).unwrap(),
+            b"coarse",
+            "ranges read level 0"
+        );
+        assert_eq!(reader.lookup_path("a.bin"), Some(AssetId(1)));
+        assert!(reader.verify_all().unwrap().ok());
+        assert!(matches!(
+            reader.read_level(AssetId(9), 0),
+            Err(IoError::AssetNotFound(_))
+        ));
+        let listed: Vec<_> = reader.assets().map(|a| (a.id.0, a.levels.len())).collect();
+        assert_eq!(listed, [(1, 1), (2, 1), (3, 2)]);
+        for block in &reader.blocks {
+            assert_eq!(block.offset % BLOCK_ALIGN, 0, "blocks are 4 KiB aligned");
+            assert!(block.csize <= MAX_BLOCK);
+        }
+    }
+
+    #[test]
+    fn coarse_levels_come_first_in_the_data() {
+        let reader = PackageReader::from_bytes("t", pack(sample()), VerifyMode::Never).unwrap();
+        let first_of = |id, level| {
+            let sub = reader.sub(AssetId(id), level).unwrap();
+            reader.blocks[sub.first_block as usize].offset
+        };
+        assert!(first_of(3, 0) < first_of(3, 1));
+        assert!(first_of(1, 0) < first_of(3, 1));
+    }
+
+    #[test]
+    fn corrupt_blocks_are_reported() {
+        let mut bytes = pack(sample());
+        let reader = PackageReader::from_bytes("t", bytes.clone(), VerifyMode::Never).unwrap();
+        let sub = *reader.sub(AssetId(1), 0).unwrap();
+        let block = reader.blocks[sub.first_block as usize];
+        bytes[block.offset as usize] ^= 0xff;
+        let reader = PackageReader::from_bytes("t", bytes.clone(), VerifyMode::FirstRead).unwrap();
+        assert_eq!(
+            reader.read_level(AssetId(1), 0),
+            Err(IoError::Corrupt {
+                package: "t".into(),
+                block: sub.first_block
+            })
+        );
+        let check = reader.verify_all().unwrap();
+        assert_eq!(check.bad_blocks, [sub.first_block]);
+        assert!(!check.merkle_ok);
+        let lax = PackageReader::from_bytes("t", bytes, VerifyMode::Never).unwrap();
+        assert!(lax.read_level(AssetId(1), 0).is_ok(), "Never skips hashes");
+    }
+
+    #[test]
+    fn hostile_headers_are_rejected_without_allocating() {
+        let good = pack(sample());
+        assert!(PackageReader::from_bytes("t", b"MPAK".to_vec(), VerifyMode::Never).is_err());
+        for (at, value) in [
+            (8usize, u32::MAX), // asset count
+            (12, u32::MAX),     // sub count
+            (16, u32::MAX),     // block count
+        ] {
+            let mut bytes = good.clone();
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            assert!(
+                PackageReader::from_bytes("t", bytes, VerifyMode::Never).is_err(),
+                "field at {at}"
+            );
+        }
+        let mut bytes = good.clone();
+        bytes[54..62].copy_from_slice(&u64::MAX.to_le_bytes()); // data offset
+        assert!(PackageReader::from_bytes("t", bytes, VerifyMode::Never).is_err());
+        let mut bytes = good.clone();
+        bytes[4] = 9; // version
+        assert!(PackageReader::from_bytes("t", bytes, VerifyMode::Never).is_err());
+        // A block pointing past the end.
+        let reader = PackageReader::from_bytes("t", good.clone(), VerifyMode::Never).unwrap();
+        let block_off = reader.header.block_off as usize;
+        let mut bytes = good.clone();
+        bytes[block_off..block_off + 8].copy_from_slice(&(u64::MAX - 2).to_le_bytes());
+        assert!(PackageReader::from_bytes("t", bytes, VerifyMode::Never).is_err());
+        // Truncation anywhere errors.
+        for cut in [100, 4096, 4200, good.len() - 1] {
+            assert!(
+                PackageReader::from_bytes("t", good[..cut].to_vec(), VerifyMode::Never)
+                    .and_then(|r| r.read_level(AssetId(3), 1))
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn writer_refuses_bad_assets() {
+        let mut writer = PackageWriter::new(0, 0);
+        assert!(writer.add(asset(0, "x", vec![vec![1]])).is_err());
+        assert!(writer.add(asset(1, "x", Vec::new())).is_err());
+        writer.add(asset(1, "x", vec![vec![1]])).unwrap();
+        assert!(writer.add(asset(1, "y", vec![vec![1]])).is_err());
+        let mut dup = PackageWriter::new(0, 0);
+        dup.add(asset(1, "same", vec![vec![1]])).unwrap();
+        dup.add(asset(2, "same", vec![vec![2]])).unwrap();
+        let bytes = dup.finish().unwrap();
+        assert!(
+            PackageReader::from_bytes("t", bytes, VerifyMode::Never).is_err(),
+            "two assets with one path"
+        );
+    }
+
+    #[test]
+    fn files_open_and_read_on_demand() {
+        let dir = std::env::temp_dir().join(format!("euc_io_pkg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("base.mpak");
+        let mut writer = PackageWriter::new(1, 0);
+        for asset in sample() {
+            writer.add(asset).unwrap();
+        }
+        let summary = writer.write_to(&path).unwrap();
+        assert_eq!(summary.assets, 3);
+        let reader = PackageReader::open(&path, VerifyMode::FirstRead).unwrap();
+        assert_eq!(reader.read_level(AssetId(1), 0).unwrap(), b"hello");
+        assert_eq!(reader.read_level(AssetId(3), 1).unwrap().len(), 200_000);
+        assert_eq!(
+            ContentHash(reader.header().merkle_root),
+            summary.merkle_root
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

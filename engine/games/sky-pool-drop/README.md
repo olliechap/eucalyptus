@@ -42,7 +42,7 @@ cargo run --release -p sky_pool_drop
 
 ALSA (`libasound2-dev`) is for sound and udev (`libudev-dev`) is for gamepads. The game needs a Vulkan driver. With no sound device it plays silently.
 
-The build puts the game at `engine/target/release/sky-pool-drop` (`sky-pool-drop.exe` on Windows). Run from the repository, it reads `engine/games/sky-pool-drop/content/`. A packaged build reads the cooked `content/content.mpak` beside the executable, or in `Contents/Resources/content` inside a macOS app bundle, with the content's licence texts and credits in `content/notices/`. Both load through the engine's game client with the same calls. Set `SPD_CONTENT=<path>` to point the game at another copy: a cooked `content.mpak`, a folder that holds one, or a content folder. Progress and best scores save to the platform's save folder for `sky-pool-drop`. A packaged build also carries the PSO payload in `pso/` (written by the engine's `cargo run -p mer_materials --bin mer-materials -- pso-payload --out <dir>`); on first launch, and after a driver change, it compiles those pipelines before the first frame (`mer_package::prewarm`) and records that it did in the platform's cache folder for `sky-pool-drop`.
+The build puts the game at `engine/target/release/sky-pool-drop` (`sky-pool-drop.exe` on Windows). Run from the repository, it reads `engine/games/sky-pool-drop/content/`. A packaged build reads the cooked `content/content.mpak` beside the executable, or in `Contents/Resources/content` inside a macOS app bundle, with the content's licence texts and credits in `content/notices/`. Both load through the engine's game client with the same calls. Set `SPD_CONTENT=<path>` to point the game at another copy: a cooked `content.mpak`, a folder that holds one, or a content folder. Progress and best scores save to the platform's save folder for `sky-pool-drop`. A packaged build also carries the PSO payload in `pso/` (written by the engine's `cargo run -p euc_materials --bin euc-materials -- pso-payload --out <dir>`); on first launch, and after a driver change, it compiles those pipelines before the first frame (`euc_package::prewarm`) and records that it did in the platform's cache folder for `sky-pool-drop`.
 
 ### Command line
 
@@ -162,10 +162,10 @@ The tests check that:
 The engine's verification gates in `verify/gates/sky-pool-drop.ron` also check the game. Before a change merges, the bot plays each round on its own (`--headless --bot --round N`), and a round that does not land files a finding. Each night, every round runs with `--shots` at 640x360, and each screenshot is compared with its approved golden for that machine's GPU. Run them by hand from `engine/`:
 
 ```bash
-cargo run -p mer_verify --bin mer-verify -- run --trigger nightly --only gate.golden.sky_pool_drop.tier1
+cargo run -p euc_verify --bin euc-verify -- run --trigger nightly --only gate.golden.sky_pool_drop.tier1
 ```
 
-A shot with no golden, or one that changed, fails until a person approves it: `mer-verify golden propose-shots` proposes a run's shots on a task, and the studio's Goldens page approves them once that task is done.
+A shot with no golden, or one that changed, fails until a person approves it: `euc-verify golden propose-shots` proposes a run's shots on a task, and the studio's Goldens page approves them once that task is done.
 
 ## Made with the new-game questions
 

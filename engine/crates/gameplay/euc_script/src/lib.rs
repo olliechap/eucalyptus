@@ -1,0 +1,282 @@
+//! Scripting: the visual-script compiler and interpreter, and hot reload of a gameplay library.
+//!
+//! A graph asset ([`ScriptGraph`], RON) is type-checked and lowered by [`GraphCompiler`] to a
+//! [`GraphProgram`], which [`ScriptHost`] runs on the fixed tick with an op budget per module.
+//! Games expose values and functions to graphs through [`HostBindings`]. The host also loads a
+//! gameplay cdylib and swaps it while an ECS snapshot is restored.
+//!
+//! The `#[script_api]` attribute and bindgen, the Rust and WASM graph back ends, the WASM
+//! sandbox and the debugger are later phases.
+
+#![forbid(unsafe_code)]
+
+pub mod api;
+pub mod compile;
+pub mod graph;
+mod host;
+pub mod interp;
+pub mod ir;
+pub mod nodes;
+
+use std::collections::VecDeque;
+use std::path::Path;
+
+use euc_ecs::World;
+use euc_platform::DynLib;
+use euc_reflect::settings::SettingValue;
+
+pub use api::{ApiItem, ApiItemKind, ApiVersion, CompatReport, HostBindings, ScriptApi, Stability};
+pub use compile::{GraphCompiler, GraphDiagnostic, Severity};
+pub use graph::{
+    GraphLink, GraphNode, GraphVariable, Literal, NodeId, PinId, PinRef, PinType, ScriptGraph,
+    Value, GRAPH_EXTENSION, GRAPH_VERSION,
+};
+pub use host::{
+    variable_type, GraphReloadReport, ModuleInfo, ModuleKind, ModuleStats, ModuleStatus,
+    ScriptModuleId, TickReport,
+};
+pub use interp::{GraphState, ScriptEvent, SlotState, TickEnv};
+pub use ir::{CapabilitySet, GraphProgram, HostCapability};
+
+/// Setting key: hot reload on or off.
+pub const HOT_RELOAD_KEY: &str = "script.hot_reload";
+/// Setting key: what a reload does when a changed type has no migration.
+pub const MIGRATION_POLICY_KEY: &str = "script.migration_policy";
+/// Setting key: what happens to a module that faults.
+pub const FAULT_POLICY_KEY: &str = "script.fault_policy";
+/// Setting key: per-tick cost of one graph above which it counts as slow, in ms.
+pub const GRAPH_WARN_MS_KEY: &str = "script.graph.warn_ms";
+
+/// Errors from loading, compiling, reloading and running scripts.
+#[derive(Debug, thiserror::Error)]
+pub enum ScriptError {
+    #[error("API version {wanted:?} not supported (host supports {supported:?})")]
+    ApiVersion {
+        wanted: ApiVersion,
+        supported: Vec<ApiVersion>,
+    },
+    #[error("migration missing for {type_path}")]
+    MigrationMissing { type_path: String },
+    #[error("graph has {0} errors")]
+    Graph(usize),
+    #[error("graph version {0} is newer than this build reads")]
+    GraphVersion(u16),
+    #[error("graph does not parse: {0}")]
+    Parse(String),
+    #[error("bad host binding: {0}")]
+    Binding(String),
+    #[error("no script module {0:?}")]
+    UnknownModule(ScriptModuleId),
+    #[error("no graph variable named {0}")]
+    UnknownVariable(String),
+    #[error("{name} is {want}, not {found}")]
+    WrongType {
+        name: String,
+        want: &'static str,
+        found: &'static str,
+    },
+    #[error("hot reload is off (script.hot_reload)")]
+    HotReloadOff,
+    #[error("game library: {0}")]
+    Load(String),
+    #[error("world snapshot: {0}")]
+    Snapshot(String),
+}
+
+/// What a reload does when a changed type has no migration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MigrationPolicy {
+    /// Refuse the reload and keep the old code running.
+    Reject,
+    /// Reset the changed type to its default.
+    DefaultInit,
+}
+
+/// What happens to a module that faults or runs over its budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultPolicy {
+    DisableModule,
+    SkipThisTick,
+    ReloadLastGood,
+}
+
+/// Scripting settings the host reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptSettings {
+    pub hot_reload: bool,
+    pub migration_policy: MigrationPolicy,
+    pub fault_policy: FaultPolicy,
+    /// A graph tick costing more than this counts as slow in [`ModuleStats::slow_ticks`].
+    pub graph_warn_ms: f64,
+    /// Ops one graph module may run per tick before it faults. Not a player setting.
+    pub max_ops_per_tick: u64,
+}
+
+impl Default for ScriptSettings {
+    fn default() -> Self {
+        Self {
+            hot_reload: true,
+            migration_policy: MigrationPolicy::Reject,
+            fault_policy: FaultPolicy::DisableModule,
+            graph_warn_ms: 0.1,
+            max_ops_per_tick: 100_000,
+        }
+    }
+}
+
+impl ScriptSettings {
+    /// Reads the scripting settings through `get`, such as a resolved settings catalogue.
+    /// Missing or ill-typed values keep their defaults.
+    pub fn from_settings(get: impl Fn(&str) -> Option<SettingValue>) -> Self {
+        let mut settings = Self::default();
+        if let Some(v) = get(HOT_RELOAD_KEY).and_then(|v| v.as_bool()) {
+            settings.hot_reload = v;
+        }
+        match get(MIGRATION_POLICY_KEY).as_ref().and_then(|v| v.as_str()) {
+            Some("reject") => settings.migration_policy = MigrationPolicy::Reject,
+            Some("default_init") => settings.migration_policy = MigrationPolicy::DefaultInit,
+            _ => {}
+        }
+        match get(FAULT_POLICY_KEY).as_ref().and_then(|v| v.as_str()) {
+            Some("disable_module") => settings.fault_policy = FaultPolicy::DisableModule,
+            Some("skip_this_tick") => settings.fault_policy = FaultPolicy::SkipThisTick,
+            Some("reload_last_good") => settings.fault_policy = FaultPolicy::ReloadLastGood,
+            _ => {}
+        }
+        if let Some(v) = get(GRAPH_WARN_MS_KEY).and_then(|v| v.as_f64()) {
+            if v.is_finite() && v > 0.0 {
+                settings.graph_warn_ms = v;
+            }
+        }
+        settings
+    }
+}
+
+/// Runs script modules: graph programs on the fixed tick, and the native gameplay library.
+pub struct ScriptHost {
+    generation: u64,
+    preserved: Option<String>,
+    loaded_version: Option<u32>,
+    loaded: Option<DynLib>,
+    native: Option<ModuleInfo>,
+    settings: ScriptSettings,
+    next_id: u64,
+    graphs: Vec<host::GraphModule>,
+    queue: VecDeque<ScriptEvent>,
+}
+
+impl Default for ScriptHost {
+    fn default() -> Self {
+        Self::with_settings(ScriptSettings::default())
+    }
+}
+
+impl ScriptHost {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_settings(settings: ScriptSettings) -> Self {
+        Self {
+            generation: 0,
+            preserved: None,
+            loaded_version: None,
+            loaded: None,
+            native: None,
+            settings,
+            next_id: 0,
+            graphs: Vec::new(),
+            queue: VecDeque::new(),
+        }
+    }
+
+    pub fn settings(&self) -> &ScriptSettings {
+        &self.settings
+    }
+
+    pub fn set_settings(&mut self, settings: ScriptSettings) {
+        self.settings = settings;
+    }
+
+    pub fn capture(&mut self, entities_ron: &str) {
+        self.preserved = Some(entities_ron.to_string());
+    }
+
+    pub fn reload(&mut self) -> u64 {
+        self.generation = self.generation.saturating_add(1);
+        self.generation
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn preserved(&self) -> Option<&str> {
+        self.preserved.as_deref()
+    }
+
+    pub fn loaded_version(&self) -> Option<u32> {
+        self.loaded_version
+    }
+
+    /// Load a gameplay cdylib that exports `euc_game_version() -> u32`.
+    pub fn load_game(&mut self, path: &Path) -> Result<u32, ScriptError> {
+        let lib = DynLib::open(path).map_err(|err| ScriptError::Load(err.to_string()))?;
+        let version = lib
+            .symbol_u32(b"euc_game_version")
+            .map_err(|err| ScriptError::Load(err.to_string()))?;
+        self.loaded = Some(lib);
+        self.loaded_version = Some(version);
+        self.generation = self.generation.saturating_add(1);
+        let id = match &self.native {
+            Some(info) => info.id,
+            None => {
+                self.next_id += 1;
+                ScriptModuleId(self.next_id)
+            }
+        };
+        self.native = Some(ModuleInfo {
+            id,
+            name: path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            kind: ModuleKind::Native,
+            version,
+            api: ApiVersion::default(),
+            capabilities: CapabilitySet::default(),
+            deterministic: false,
+            status: ModuleStatus::Running,
+        });
+        Ok(version)
+    }
+
+    /// Snapshot the world, swap the library, then restore the snapshot.
+    pub fn reload_preserving(
+        &mut self,
+        path: &Path,
+        world: &mut World,
+    ) -> Result<u32, ScriptError> {
+        if !self.settings.hot_reload {
+            return Err(ScriptError::HotReloadOff);
+        }
+        let snap = world
+            .snapshot_ron()
+            .map_err(|err| ScriptError::Snapshot(err.to_string()))?;
+        self.capture(&snap);
+        self.loaded = None;
+        let version = self.load_game(path)?;
+        world
+            .restore_ron(&snap)
+            .map_err(|err| ScriptError::Snapshot(err.to_string()))?;
+        Ok(version)
+    }
+}
+
+pub trait GamePlugin {
+    fn name(&self) -> &'static str;
+    fn version(&self) -> u32;
+}
+
+#[cfg(test)]
+mod tests;

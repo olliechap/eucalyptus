@@ -1,0 +1,58 @@
+{
+  "crate": "euc_renderer",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_renderer::bench_graph_compile_cached",
+      "metric": "Render graph compile, topology cache hit (300 passes)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000049999999999999996,
+      "hard_limit": 0.00015,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/renderer.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_renderer::bench_graph_compile_cold",
+      "metric": "Render graph compile, cold (300 passes)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0008,
+      "hard_limit": 0.002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/renderer.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_renderer::bench_extract_100k_dynamic",
+      "metric": "Extraction cost per changed dynamic instance",
+      "unit": "s",
+      "dimension": "time",
+      "target": 4e-8,
+      "hard_limit": 8e-8,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/renderer.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_renderer::bench_rebase",
+      "metric": "Origin rebase of 16M instances",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0015,
+      "hard_limit": 0.003,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/renderer.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

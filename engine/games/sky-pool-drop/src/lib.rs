@@ -29,18 +29,18 @@ pub mod wind;
 /// Plugin entry. `build` registers the name; the game state lives in a session.
 pub struct SkyPoolDropPlugin;
 
-impl mer_kernel::EnginePlugin for SkyPoolDropPlugin {
+impl euc_kernel::EnginePlugin for SkyPoolDropPlugin {
     fn name(&self) -> &'static str {
         "sky-pool-drop"
     }
 
-    fn build(&self, _app: &mut mer_kernel::App) {}
+    fn build(&self, _app: &mut euc_kernel::App) {}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mer_kernel::{App, AppDesc};
+    use euc_kernel::{App, AppDesc};
 
     #[test]
     fn plugin_loads() {

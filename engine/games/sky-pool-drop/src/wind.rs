@@ -1,8 +1,8 @@
-//! Each round's wind: a `mer_weather::WindField` built from the mechanics table, plus the gust
+//! Each round's wind: a `euc_weather::WindField` built from the mechanics table, plus the gust
 //! schedule's gusts (raised by `content/scripts/wind.mgraph`) as the field's gust boost.
 
-use mer_math::{Vec3, WorldPos};
-use mer_weather::{EnvError, WindField, WindProfile};
+use euc_math::{Vec3, WorldPos};
+use euc_weather::{EnvError, WindField, WindProfile};
 
 use crate::round::Round;
 use crate::tuning::Tuning;

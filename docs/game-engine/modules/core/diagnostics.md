@@ -1,4 +1,4 @@
-# Diagnostics (`mer_diagnostics`)
+# Diagnostics (`euc_diagnostics`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | core |
 | Layer | L0 Foundation |
-| Crate(s) | `mer_diagnostics` (subscriber, metrics, budgets, debug draw, crash reports), `mer_diagnostics_macros` (`profile_scope!`, `mer_check!`, `mer_invariant!`) |
+| Crate(s) | `euc_diagnostics` (subscriber, metrics, budgets, debug draw, crash reports), `euc_diagnostics_macros` (`profile_scope!`, `euc_check!`, `euc_invariant!`) |
 | Depends on | [runtime-kernel](runtime-kernel.md) (implements `ProfilerHooks`), [memory](memory.md), [math](math.md). Requested peer edges: [platform](platform.md), [reflection](reflection.md) (see Integration points) |
 | Used by | Every runtime crate for spans, metrics and budgets; [rhi](../rendering/rhi.md) (GPU spans, crash attachment); [renderer](../rendering/renderer.md) (draws `DebugDraw`); [editor-shell](../editor/editor-shell.md); [telemetry-liveops](../build-ops/telemetry-liveops.md); [engine-mcp](../ai-tooling/engine-mcp.md); [verification](../ai-tooling/verification.md) |
 | Phase first needed | P1 (v1), GPU spans by P2, net metrics by P3, v2 by P4, v3 by P7 |
@@ -22,17 +22,17 @@
 
 ## Implementation status
 
-**Done.** Tracing init, a log ring that drops Debug before Warn, counters, gauges, histograms, `profile_scope!`, `mer_check!` / `mer_invariant!` (the failure log keeps the latest 256), budget monitors including `assert_clean`, debug lines, a local crash report (`write_crash_report` writes a text file and does not upload), and a crash-tail copy with no allocation. `log_capture()` is a `tracing` layer that keeps the latest 20,000 records with level, target, message and fields, for the studio's output log. `ProfilerHooks` is a struct today, not the kernel trait: `job(name, work)` runs a closure inside a Tracy span and records begin/end events that `trace_json` writes with monotonic timestamps. Tracy types stay inside this crate. This crate does not depend on the kernel yet.
+**Done.** Tracing init, a log ring that drops Debug before Warn, counters, gauges, histograms, `profile_scope!`, `euc_check!` / `euc_invariant!` (the failure log keeps the latest 256), budget monitors including `assert_clean`, debug lines, a local crash report (`write_crash_report` writes a text file and does not upload), and a crash-tail copy with no allocation. `log_capture()` is a `tracing` layer that keeps the latest 20,000 records with level, target, message and fields, for the studio's output log. `ProfilerHooks` is a struct today, not the kernel trait: `job(name, work)` runs a closure inside a Tracy span and records begin/end events that `trace_json` writes with monotonic timestamps. Tracy types stay inside this crate. This crate does not depend on the kernel yet.
 
-**Still to do.** Implementing the kernel's `ProfilerHooks` trait once `mer_kernel` defines it (with the kernel edge in PEERS), the `CrashReport` schema and directory, and the `math.*` and `mem.*` adapters. A Tracy GUI capture needs a connected profiler. The 0.08 ms shipping tax is not measured here. GPU spans and the *Two-Up* overlay are still to do.
+**Still to do.** Implementing the kernel's `ProfilerHooks` trait once `euc_kernel` defines it (with the kernel edge in PEERS), the `CrashReport` schema and directory, and the `math.*` and `mem.*` adapters. A Tracy GUI capture needs a connected profiler. The 0.08 ms shipping tax is not measured here. GPU spans and the *Two-Up* overlay are still to do.
 
 
 ## Purpose and scope
 
-`mer_diagnostics` is how the engine proves it is inside its budgets. It owns structured logging,
+`euc_diagnostics` is how the engine proves it is inside its budgets. It owns structured logging,
 CPU and GPU profiles on one timeline, the metrics registry, budget monitors, the debug-draw
 command buffer, overlay page data, assertion macros, and the `CrashReport` document. Every other
-module emits `tracing` spans named `mer.<module>.<system>` and registers the budgets from its own
+module emits `tracing` spans named `euc.<module>.<system>` and registers the budgets from its own
 doc here. Agents and CI read the same numbers the overlay shows.
 
 The crate sits under almost everything, so its hot path has to be cheaper than the work it
@@ -48,7 +48,7 @@ Nothing on a per-entity or per-draw path takes a lock or allocates.
 - `BudgetMonitor`: target, hard limit, window, and a `BudgetAlert` when the hard limit holds.
 - `DebugDraw`: lines, shapes and text, recorded in world space and consumed by the renderer.
 - `OverlayPage` data (rows and sparklines). Widgets belong to the editor and UI.
-- `mer_check!` (content and network input: log, count, continue) and `mer_invariant!` (broken engine invariants: panic).
+- `euc_check!` (content and network input: log, count, continue) and `euc_invariant!` (broken engine invariants: panic).
 - The local `CrashReport`: preformatted crash tail, schema, the report file written next to platform's dump, non-fatal reports, lookup by session id. Platform writes the dump; [telemetry-liveops](../build-ops/telemetry-liveops.md) uploads the report (from P3).
 - Capture sessions (trace + metric window) for agents and perf gates.
 - Tools-only symbolication of leak stacks from [memory](memory.md), and the mirror cvars plus `mem.*` adapter that memory cannot register itself.
@@ -57,7 +57,7 @@ Nothing on a per-entity or per-draw path takes a lock or allocates.
 **Out of scope (owned elsewhere)**
 
 - Upload, consent, dashboards, the symbol server, hitch heatmaps: [telemetry-liveops](../build-ops/telemetry-liveops.md) reads `CrashReport` and `BudgetReport`. It does not write a local crash report.
-- OS crash handlers, the out-of-process minidump writer, the annotation buffer: [platform](platform.md) (`CrashHook`, `mer_platform_crash`).
+- OS crash handlers, the out-of-process minidump writer, the annotation buffer: [platform](platform.md) (`CrashHook`, `euc_platform_crash`).
 - GPU timestamp queries, breadcrumb buffers, vendor dumps: [rhi](../rendering/rhi.md) (`GpuTimestamp`); the dump is an attachment we store.
 - Drawing the debug primitives and the on-screen HUD: [renderer](../rendering/renderer.md) and [editor-shell](../editor/editor-shell.md) / [ui-runtime](../gameplay/ui-runtime.md).
 - Deciding a module's numbers: each module doc owns its table; this crate only stores and evaluates it.
@@ -67,21 +67,21 @@ Nothing on a per-entity or per-draw path takes a lock or allocates.
 
 1. **Subscriber**: one process-wide `tracing` subscriber installed at boot, before plugins. Spans and events accept structured fields (`tick`, `entity`, `cell`). Format strings are stored, not rendered, on the hot path.
 2. **Log ring**: fixed records (dev 8 MB, shipping 1 MB) in a lossy MPSC ring. Overflow drops `TRACE`/`DEBUG` first and counts the drops. The editor output log and the crash tail read this ring.
-3. **`profile_scope!`**: enters a `tracing` span named `mer.<module>.<system>` and, when a capture is active, a matching profiler zone. Disabled, it is a single relaxed load of the capture flag.
+3. **`profile_scope!`**: enters a `tracing` span named `euc.<module>.<system>` and, when a capture is active, a matching profiler zone. Disabled, it is a single relaxed load of the capture flag.
 4. **`ProfilerHooks`**: `job_begin`/`job_end`/`wait_*`/`thread_park`/`thread_unpark`/`frame_mark` from [runtime-kernel](runtime-kernel.md) become zones and frame boundaries on the same timeline. Hooks are a no-op function table until capture starts.
-5. **GPU spans**: `record_gpu_span(name, queue, begin_ns, end_ns)` where the nanoseconds are already on `EngineTime`. [rhi](../rendering/rhi.md) calibrates `GpuTimestamp`. We histogram `mer.gpu.<pass>` every frame and forward zones only while capturing.
-6. **`Metrics` registry**: counters (monotonic), gauges (last value), histograms. Registration is startup-only and sealed with the memory tag table. Per-thread shards, summed once per frame by `mer.diagnostics.aggregate`.
-7. **`MetricKey`**: interned `u32` for a static name `mer.<module>.<metric>`, cap 4,096 keys. Dynamic names are rejected (cardinality is a bug, not a feature).
+5. **GPU spans**: `record_gpu_span(name, queue, begin_ns, end_ns)` where the nanoseconds are already on `EngineTime`. [rhi](../rendering/rhi.md) calibrates `GpuTimestamp`. We histogram `euc.gpu.<pass>` every frame and forward zones only while capturing.
+6. **`Metrics` registry**: counters (monotonic), gauges (last value), histograms. Registration is startup-only and sealed with the memory tag table. Per-thread shards, summed once per frame by `euc.diagnostics.aggregate`.
+7. **`MetricKey`**: interned `u32` for a static name `euc.<module>.<metric>`, cap 4,096 keys. Dynamic names are rejected (cardinality is a bug, not a feature).
 8. **Histograms**: HdrHistogram, 3 significant figures, range 1 ns–60 s, for frame time, tick time, input-to-photon and queue latency. A gauge or counter is the wrong tool for those.
-9. **`BudgetMonitor`**: binds a `MetricKey` to a target, a hard limit, a window (frames or samples) and a consecutive-breach count (default 3). Breach emits `BudgetAlert` and increments `mer.diagnostics.budget_breaches`.
+9. **`BudgetMonitor`**: binds a `MetricKey` to a target, a hard limit, a window (frames or samples) and a consecutive-breach count (default 3). Breach emits `BudgetAlert` and increments `euc.diagnostics.budget_breaches`.
 10. **`DebugDraw`**: lines, AABB, sphere, capsule, arrow, axes, world text and screen text. Channels (`Physics`, `Nav`, `Audio`, `Net`, `World`, `Gameplay`, `Custom(u16)`) with a cvar mask. Capacity 64k commands per frame; overflow drops the lowest channel and counts it.
 11. **Coordinates**: positions are `WorldPos` or a camera-relative `Vec3` plus an explicit space enum. No `f32` world positions, so `OriginShift` does not rewrite the buffer. The renderer converts at extract.
 12. **`OverlayPage`**: named pages of `{label, value, unit, sparkline[120]}`. Built-ins: frame, tick, memory (from `BudgetReport`), top breached budgets, top 10 spans. Shipping builds keep a single FPS/budget page; the rest are `editor`/`tools`.
-13. **Assertions**: `mer_check!` for content, network and asset input (log at `ERROR`, increment a counter, continue). `mer_invariant!` for broken internal invariants (panic with the span name). Matches the workspace rule: no panics on user input.
+13. **Assertions**: `euc_check!` for content, network and asset input (log at `ERROR`, increment a counter, continue). `euc_invariant!` for broken internal invariants (panic with the span name). Matches the workspace rule: no panics on user input.
 14. **`CrashReport`**: schema and writer. Each frame the aggregate job refreshes a 32 KB preformatted tail (last 64 log lines, frame, tick, pressure, top 8 breaches, build id, session id) that the platform `CrashHook` copies with no allocation and no locks. Non-fatal path (`write_nonfatal`) for GPU device-lost. Lookup by session id for [engine-mcp](../ai-tooling/engine-mcp.md).
 15. **Capture sessions**: `Capture::start/stop` writes a Chrome trace, a metric CSV and a budget-breach list into a directory. Agents attach the directory to a failing perf gate.
 16. **Leak symbolication** (`tools` only): resolve [memory](memory.md) leak-diff instruction pointers to `function + offset` using local debug info. No network. Shipping builds store the raw pointers.
-17. **Memory mirrors and adapters**: register the `mem.*` cvars from [memory](memory.md) and call its setters. Host the `mem.*` agent commands, and the `math.*` commands from [math](math.md), through `mer_agent_surface` under the `tools` feature, because neither crate depends on it.
+17. **Memory mirrors and adapters**: register the `mem.*` cvars from [memory](memory.md) and call its setters. Host the `mem.*` agent commands, and the `math.*` commands from [math](math.md), through `euc_agent_surface` under the `tools` feature, because neither crate depends on it.
 18. **Headless queries**: the agent commands in Agent surface, all read-only except capture start/stop and cvar sets.
 
 ## How it works
@@ -100,7 +100,7 @@ flowchart LR
     JOB --> RING
     GPU --> RING
     DRAW --> DBUF[Debug-draw write buffer]
-    RING --> AGG["job mer.diagnostics.aggregate<br/>once per frame"]
+    RING --> AGG["job euc.diagnostics.aggregate<br/>once per frame"]
     AGG --> MET[Sealed metric snapshot]
     AGG --> BUD[BudgetMonitor]
     AGG --> TAIL[32 KB crash tail]
@@ -115,7 +115,7 @@ flowchart LR
 ### Threads and memory
 
 This crate spawns no OS threads. Aggregation is one kernel job at the end of the frame
-(`TaskPriority::Normal`, name `mer.diagnostics.aggregate`), after gameplay and after GPU timestamp
+(`TaskPriority::Normal`, name `euc.diagnostics.aggregate`), after gameplay and after GPU timestamp
 readback has been submitted for the previous frame. The Tracy client library starts its own
 helper thread inside that dependency; we do not. See Risks for the thread-policy note.
 
@@ -133,7 +133,7 @@ The aggregate job allocates nothing; it writes into these buffers.
 
 ### Hot path
 
-`profile_scope!("mer.physics.step")` expands to a scope guard. If the capture flag is clear and
+`profile_scope!("euc.physics.step")` expands to a scope guard. If the capture flag is clear and
 the span level is off, the only work is the flag load. Field values are written only when the
 span is actually recorded. `Metrics::counter(key).inc()` is `fetch_add` on the calling thread's
 shard (the kernel's worker id, or a small external-thread table for the audio and IO threads).
@@ -195,21 +195,21 @@ pub struct Diagnostics;
 impl Diagnostics {
     /// Before plugins. Installs the tracing subscriber and the empty ProfilerHooks table.
     pub fn init(desc: DiagnosticsDesc) -> Result<(), DiagError>;
-    /// Called by the kernel once the JobSystem exists. Registers mer.diagnostics.aggregate.
+    /// Called by the kernel once the JobSystem exists. Registers euc.diagnostics.aggregate.
     pub fn attach_kernel(jobs: &JobSystem);
-    /// Implements mer_kernel::ProfilerHooks. Installed via JobSystem::set_profiler_hooks.
+    /// Implements euc_kernel::ProfilerHooks. Installed via JobSystem::set_profiler_hooks.
     pub fn profiler_hooks() -> &'static dyn ProfilerHooks;
 }
 
 // ---------- Spans ----------
-/// `profile_scope!("mer.physics.step")` or `profile_scope!("mer.physics.step", tick = tick)`.
+/// `profile_scope!("euc.physics.step")` or `profile_scope!("euc.physics.step", tick = tick)`.
 #[macro_export]
 macro_rules! profile_scope { ($name:literal $(, $($field:tt)*)?) => { /* scope guard */ } }
 
 #[macro_export]
-macro_rules! mer_check { ($cond:expr, $($arg:tt)*) => { /* log ERROR, inc counter, do not panic */ } }
+macro_rules! euc_check { ($cond:expr, $($arg:tt)*) => { /* log ERROR, inc counter, do not panic */ } }
 #[macro_export]
-macro_rules! mer_invariant { ($cond:expr, $($arg:tt)*) => { /* panic if false */ } }
+macro_rules! euc_invariant { ($cond:expr, $($arg:tt)*) => { /* panic if false */ } }
 
 // ---------- Metrics ----------
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -217,7 +217,7 @@ pub struct MetricKey(u16);
 
 pub struct Metrics;
 impl Metrics {
-    pub fn key(name: &'static str) -> Result<MetricKey, DiagError>; // mer.<module>.<name>, ≤ 4096
+    pub fn key(name: &'static str) -> Result<MetricKey, DiagError>; // euc.<module>.<name>, ≤ 4096
     pub fn counter(key: MetricKey) -> Counter;
     pub fn gauge(key: MetricKey) -> Gauge;
     pub fn histogram(key: MetricKey) -> Histogram;                  // HdrHistogram, 3 sig figs
@@ -257,7 +257,7 @@ pub struct BudgetDesc {
 pub enum BudgetStat { Last, Mean, P99, Max }
 pub struct BudgetAlert { pub id: BudgetId, pub frame: u64, pub value: f64, pub hard: f64 }
 
-// ---------- GPU spans (called by mer_rhi, never queries the device) ----------
+// ---------- GPU spans (called by euc_rhi, never queries the device) ----------
 pub struct GpuSpan;
 impl GpuSpan {
     pub fn record(name: &'static str, queue: GpuQueueLabel, begin_ns: u64, end_ns: u64);
@@ -327,7 +327,7 @@ impl Capture {
 
 #[derive(thiserror::Error, Debug)]
 pub enum DiagError {
-    #[error("metric name {0} is not mer.<module>.<name> or the registry is full")]
+    #[error("metric name {0} is not euc.<module>.<name> or the registry is full")]
     BadMetric(&'static str),
     #[error("budget {0} already registered")]
     DuplicateBudget(String),
@@ -348,7 +348,7 @@ redefine them. `BuildId` is a content hash of the running binary, filled in by t
 
 - **Log record** (in the ring, 128 B fixed): `{level u8, target_id u16, frame u32, tick_lo u32, field_count u8, msg_id u16, payload[96]}`. `target_id` and `msg_id` index into a startup string table so the ring never stores heap strings. Text rendering happens on read.
 - **Log export** (editor and `diag.log_tail`): line-oriented text, one event per line, `time_ns level target message {fields}`. Not a second source of truth.
-- **Metric snapshot** (JSON, agent and telemetry): `{frame, rows: [{name, kind, value, p99?}]}`. Names are the static `mer.*` strings. No high-cardinality labels.
+- **Metric snapshot** (JSON, agent and telemetry): `{frame, rows: [{name, kind, value, p99?}]}`. Names are the static `euc.*` strings. No high-cardinality labels.
 - **Budget table** (`budgets.ron`, merged from each crate's registration in tests): `{name, stat, target, hard, window, unit}`. The golden file is the union of every module's budget table. A missing row fails CI.
 - **Chrome trace** (`trace.json`): Trace Event Format, phases `B`/`E`/`X`, process per OS thread, GPU queues as separate process ids. Frame marks are `I` events named `frame`. This is the interchange format; Tracy's own binary capture is an optional sidecar when the Tracy server is attached.
 - **Crash report directory** `crashes/<session_id_hex>/`: `report.json` (`CrashReport` via reflection), `tail.txt` (the 32 KB buffer verbatim), `attachments/<name>.json` (rhi GPU crash JSON and any other caller attachment, unmodified). The minidump next to it is written by [platform](platform.md), not by us.
@@ -382,21 +382,21 @@ redefine them. `BuildId` is a content hash of the running binary, filled in by t
 | [renderer](../rendering/renderer.md) | — | `DebugDraw::read_buffer` for the debug-draw render feature |
 | [editor-shell](../editor/editor-shell.md) | — | Log tail, `OverlayPage`, `BudgetAlert` list for the output log and problems panel |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — | `CrashReport` files and metric snapshots. Upload is theirs |
-| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` (via `mer_agent_surface`, `tools` only) | `diag.*` commands; `mem.*` and `math.*` adapters on memory's and math's behalf; `CrashReport::by_session` |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` (via `euc_agent_surface`, `tools` only) | `diag.*` commands; `mem.*` and `math.*` adapters on memory's and math's behalf; `CrashReport::by_session` |
 | [verification](../ai-tooling/verification.md) | — | `BudgetMonitor::assert_clean`, capture directories, perf baselines |
 
 **Interface requests**
 
-- **Diagnostics → platform (peer L0)**: writing the crash tail into `CrashHook` needs `mer_diagnostics` → `mer_platform`. Platform lists this edge and does not depend on diagnostics (it only stores opaque annotation bytes), so there is no cycle. Under README §7.1 both specs list it; `PEERS` records it once code uses it.
-- **Diagnostics → reflection (peer L0)**: `CVar` and `Reflect` live in `mer_reflect`. Memory requires this crate to register `mem.*` mirrors, which means we call `CVar`. Reflection does not depend on diagnostics. Needs the edge listed in reflection's spec too (README §7.1).
-- **`mem.*` and `math.*` agent adapters**: [memory](memory.md) asks us to host `mem.*`, and [math](math.md) asks us to host `math.*`. Accepted for both. We do that only against `mer_agent_surface` under `tools`, which is the layering exception [engine-mcp](../ai-tooling/engine-mcp.md) already requested. We do not depend on `mer_engine_mcp`.
+- **Diagnostics → platform (peer L0)**: writing the crash tail into `CrashHook` needs `euc_diagnostics` → `euc_platform`. Platform lists this edge and does not depend on diagnostics (it only stores opaque annotation bytes), so there is no cycle. Under README §7.1 both specs list it; `PEERS` records it once code uses it.
+- **Diagnostics → reflection (peer L0)**: `CVar` and `Reflect` live in `euc_reflect`. Memory requires this crate to register `mem.*` mirrors, which means we call `CVar`. Reflection does not depend on diagnostics. Needs the edge listed in reflection's spec too (README §7.1).
+- **`mem.*` and `math.*` agent adapters**: [memory](memory.md) asks us to host `mem.*`, and [math](math.md) asks us to host `math.*`. Accepted for both. We do that only against `euc_agent_surface` under `tools`, which is the layering exception [engine-mcp](../ai-tooling/engine-mcp.md) already requested. We do not depend on `euc_engine_mcp`.
 - **Crash lookup**: [engine-mcp](../ai-tooling/engine-mcp.md) asks for `CrashReport` by session id. `CrashReport::by_session` and `diag.crash_get` are that API.
-- **Unsafe allowlist**: this crate is `#![forbid(unsafe_code)]`. Tracy FFI stays inside the `tracing-tracy` dependency. If v3 replaces that client with in-house code, add `mer_diagnostics` to README §7.3 before any `unsafe` lands.
+- **Unsafe allowlist**: this crate is `#![forbid(unsafe_code)]`. Tracy FFI stays inside the `tracing-tracy` dependency. If v3 replaces that client with in-house code, add `euc_diagnostics` to README §7.3 before any `unsafe` lands.
 
 ## Performance budgets
 
 Measured on the console-baseline reference (README §2.1) unless noted. Benches live in
-`mer_diagnostics/benches` and are CI gates. The README frame is 16.6 ms at 60 fps and 8.3 ms at
+`euc_diagnostics/benches` and are CI gates. The README frame is 16.6 ms at 60 fps and 8.3 ms at
 120 fps; diagnostics must stay under 1% of the competitive frame.
 
 | Metric | Target | Hard limit | How measured |
@@ -416,7 +416,7 @@ Measured on the console-baseline reference (README §2.1) unless noted. Benches 
 | Frame-time tax, dev overlay on | ≤ 0.15 ms | 0.25 ms | trace of a gameplay frame |
 
 Engine context: input-to-photon ≤ 25 ms competitive (README §2.3) is not a diagnostics budget.
-We only record it (`mer.kernel.input_to_photon` histogram) from kernel `LatencyMarker`s. A
+We only record it (`euc.kernel.input_to_photon` histogram) from kernel `LatencyMarker`s. A
 diagnostics regression that pushes the empty-frame tax over 0.08 ms blocks merge.
 
 ## Open-source starting points
@@ -450,7 +450,7 @@ enough to write in P1.
 
 ### Definition of done (v1, P1)
 
-- [ ] Subscriber, log ring, `profile_scope!`, counters/gauges/histograms, `BudgetMonitor`, `CrashReport` tail and `mer_check!` / `mer_invariant!` work headless on Linux CI.
+- [ ] Subscriber, log ring, `profile_scope!`, counters/gauges/histograms, `BudgetMonitor`, `CrashReport` tail and `euc_check!` / `euc_invariant!` work headless on Linux CI.
 - [ ] `ProfilerHooks` shows named kernel jobs in a Tracy capture and in `trace.json`.
 - [ ] `BudgetMonitor::assert_clean` fails a test that deliberately overruns a toy budget.
 - [ ] Crash hook copies the tail with no allocation (test uses a fake signal context).
@@ -474,7 +474,7 @@ v2 (P4) adds GPU spans from the native RHI, the full overlay pages, capture sess
 | Perf | Table above | Hard limits block merge; > 5% regression vs baseline blocks merge |
 | Soak | 1 hour, capture off, gameplay frame | Diagnostics memory flat after warm-up (±1%); zero unexplained `BudgetAlert`s |
 | Fuzz | `report.json` parser | 1 CPU-hour per night, zero crashes |
-| Negative | `mer_check!` on bad content does not unwind; `mer_invariant!` does | Both asserted |
+| Negative | `euc_check!` on bad content does not unwind; `euc_invariant!` does | Both asserted |
 
 ## Implementing with AI
 
@@ -500,8 +500,8 @@ This doc, the kernel `ProfilerHooks` signatures, the memory `BudgetReport` struc
 
 1. Disabled scopes and counter increments do not allocate and do not lock.
 2. The crash hook body only copies the preformatted tail.
-3. Metric names are static `mer.<module>.<name>`. No dynamic labels.
-4. `mer_check!` does not panic. `mer_invariant!` panics only for broken engine invariants.
+3. Metric names are static `euc.<module>.<name>`. No dynamic labels.
+4. `euc_check!` does not panic. `euc_invariant!` panics only for broken engine invariants.
 5. No Tracy, `tracing` subscriber, or `hdrhistogram` type in the public API.
 6. `#![forbid(unsafe_code)]` stays on.
 7. Debug-draw positions that are in the world use `WorldPos`.
@@ -521,7 +521,7 @@ exception if it is ever requested, and any relaxation of the frame-time tax.
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `diag.`. Reads need
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under `diag.`. Reads need
 `world.read`. Capture start and stop need `capture`; cvar writes need `world.write`. Both are audited.
 `mem.*` and `math.*` are registered by this crate on memory's and math's behalf; their scopes and
 command lists stay in the [memory](memory.md) and [math](math.md) docs.
@@ -545,7 +545,7 @@ Invariants exposed as `diag.invariants`: the seven items in Implementing with AI
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
 | v1 | P1 | Subscriber, ring, metrics, budgets, CPU capture, crash tail, checks. Tracy behind our API | P2 needs GPU spans on the same timeline; the empty-frame tax is over budget |
-| v1.x | P2–P3 | `GpuSpan::record` fed by rhi; standard net metrics (`mer.net.*`) registered by transport, not invented here | World-scale dev builds need overlay pages and capture artifacts in CI |
+| v1.x | P2–P3 | `GpuSpan::record` fed by rhi; standard net metrics (`euc.net.*`) registered by transport, not invented here | World-scale dev builds need overlay pages and capture artifacts in CI |
 | v2 | P4 | Overlay pages, capture sessions as CI artifacts, per-tag memory budget rows, symbolicated leak diffs | One-hour flagship soak needs a rolling capture that does not fill the disk |
 | v3 | P5–P7 | Rolling 10-minute capture ring, breach diffs an agent can apply without a human opening Tracy, shipping overlay limited to the frame page | — (10-year target) |
 
@@ -558,9 +558,9 @@ networking crates; this crate only supplies the registry.
 - **Tracy's helper thread.** The dependency starts a thread we do not own. Mitigation: it runs only while `diag.capture` is set; v2 pins it off the worker set. If that is not enough, v3 replaces the client.
 - **Peer edges (README §7.1).** Diagnostics → platform and diagnostics → reflection are required by the crash hook and by memory's cvar request. Flagged as interface requests until both specs list them.
 - **Measuring the measurer.** A slow aggregate job shows up inside the frame it is timing. Mitigation: the tax benches use an empty frame and the aggregate job's own span is excluded from gameplay budgets.
-- **Cardinality.** Agents will try to put entity ids in metric names. Mitigation: `Metrics::key` accepts only `&'static str` matching `mer.<module>.<name>`, and the cap is 4,096.
+- **Cardinality.** Agents will try to put entity ids in metric names. Mitigation: `Metrics::key` accepts only `&'static str` matching `euc.<module>.<name>`, and the cap is 4,096.
 - **PII in logs.** Mitigation: a lint rejects `info!`/`warn!` field names in `{user, email, ip, account}`; telemetry is still responsible for the upload filter.
-- **Debug draw at flagship scale.** 64k commands is a lot of lines if a system draws every collider. Mitigation: channel mask default off for `Physics` in shipping, and the overflow counter is itself a budget (`mer.diagnostics.draw_dropped`, hard limit 0 in tests, unbounded in free-fly dev).
+- **Debug draw at flagship scale.** 64k commands is a lot of lines if a system draws every collider. Mitigation: channel mask default off for `Physics` in shipping, and the overflow counter is itself a budget (`euc.diagnostics.draw_dropped`, hard limit 0 in tests, unbounded in free-fly dev).
 - **Open question**: should the aggregate job run before or after GPU readback? Current lean: CPU metrics seal at frame end; GPU spans for frame N arrive at the start of frame N+2 and are stamped with the original frame id so the trace stays honest.
 
 ## Design decisions
@@ -575,6 +575,6 @@ networking crates; this crate only supplies the registry.
 | DIAG-D6 | Crash hook copies a preformatted tail | Signal-safe and still useful | Formatting inside the handler |
 | DIAG-D7 | Tracy behind our API, Chrome trace as the agent format | Humans already know Tracy; agents need a text format with a stable schema | Tracy binary as the only capture; in-house profiler in P1 |
 | DIAG-D8 | `#![forbid(unsafe_code)]`; FFI stays in the Tracy dependency | Matches README §7.3, which does not list this crate | An allowlist entry on day one |
-| DIAG-D9 | `mer_check!` continues, `mer_invariant!` panics | Content bugs must not take down a 150-participant server; broken invariants must | One macro that always panics |
-| DIAG-D10 | This crate hosts memory's cvar mirrors and the `mem.*` and `math.*` adapters | Memory is the bottom of the graph and cannot depend on reflection or `mer_agent_surface` | Making memory depend on reflection (cycle) |
+| DIAG-D9 | `euc_check!` continues, `euc_invariant!` panics | Content bugs must not take down a 150-participant server; broken invariants must | One macro that always panics |
+| DIAG-D10 | This crate hosts memory's cvar mirrors and the `mem.*` and `math.*` adapters | Memory is the bottom of the graph and cannot depend on reflection or `euc_agent_surface` | Making memory depend on reflection (cycle) |
 

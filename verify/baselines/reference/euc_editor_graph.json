@@ -1,0 +1,97 @@
+{
+  "crate": "euc_editor_graph",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_editor_graph::bench_canvas_500",
+      "metric": "Canvas frame, 500-node graph, all visible",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.001,
+      "hard_limit": 0.002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/graph-tools.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_editor_graph::bench_canvas_10k",
+      "metric": "Canvas frame, 10k-node graph, zoomed out (LOD)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.002,
+      "hard_limit": 0.004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/graph-tools.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_editor_graph::bench_drag_highlight",
+      "metric": "Pin compatibility highlight while dragging",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0002,
+      "hard_limit": 0.0005,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/graph-tools.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_editor_graph::bench_palette",
+      "metric": "Palette search (2k node kinds)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.005,
+      "hard_limit": 0.016,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/graph-tools.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_editor_graph::bench_layout_500",
+      "metric": "Auto-layout 500 nodes",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.1,
+      "hard_limit": 0.4,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/graph-tools.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_editor_graph::bench_diff_2k",
+      "metric": "Diff two 2k-node graphs",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.02,
+      "hard_limit": 0.1,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/graph-tools.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_editor_graph::bench_merge3_2k",
+      "metric": "Three-way merge two 2k-node graphs",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.05,
+      "hard_limit": 0.2,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/graph-tools.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

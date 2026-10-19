@@ -11,8 +11,8 @@ for them, and the studio shows what they did. The design behind it is in
 From `engine/`:
 
 ```bash
-cargo run -p mer_editor                     # the project around this folder
-cargo run -p mer_editor -- --root <folder>  # another project
+cargo run -p euc_editor                     # the project around this folder
+cargo run -p euc_editor -- --root <folder>  # another project
 ```
 
 It needs a GPU through Vulkan, Metal or DirectX 12. The root [README](../README.md) lists the
@@ -224,7 +224,7 @@ questions are data in `docs/game-engine/new-game.ron`, and agents get the same f
 `games_*` tools. The new game's README says it has no gameplay code and that its design notes are
 all Open. Once the game has code or a note is marked Decided,
 `cargo run -p xtask -- check-settings` reports those lines, and
-`mer_knowledge::new_game::refresh_readme` drops them.
+`euc_knowledge::new_game::refresh_readme` drops them.
 
 | Keys | Does |
 |---|---|

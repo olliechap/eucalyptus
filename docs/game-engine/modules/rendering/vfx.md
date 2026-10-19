@@ -1,4 +1,4 @@
-# VFX (`mer_vfx`)
+# VFX (`euc_vfx`)
 
 | | |
 |---|---|
@@ -14,21 +14,21 @@
 |---|---|
 | Group | rendering |
 | Layer | L3 World and systems |
-| Crate(s) | `mer_vfx` (runtime: GPU simulation, rendering, spawning), `mer_vfx_graph` (graph model and compiler to GPU/CPU modules; used by runtime cook and editor) |
-| Depends on | [renderer](renderer.md), [materials-shaders](materials-shaders.md), [geometry](geometry.md) (mesh particles), [lighting-gi](lighting-gi.md) (froxel lights, `RadianceCache`, `PointLight`), [environment](environment.md) (`WaterQuery`, `WaterInteraction`, `media_density_target`), [animation](../simulation/animation.md) (peer: notifies, socket transforms), [world-partition](../world/world-partition.md) (peer: `OriginShift`), [physics](../simulation/physics.md) (collision queries via trait), [audio-engine](../audio/audio-engine.md) (`mer_audio_types` only: `SoundEventId`), core/*, assets/* |
+| Crate(s) | `euc_vfx` (runtime: GPU simulation, rendering, spawning), `euc_vfx_graph` (graph model and compiler to GPU/CPU modules; used by runtime cook and editor) |
+| Depends on | [renderer](renderer.md), [materials-shaders](materials-shaders.md), [geometry](geometry.md) (mesh particles), [lighting-gi](lighting-gi.md) (froxel lights, `RadianceCache`, `PointLight`), [environment](environment.md) (`WaterQuery`, `WaterInteraction`, `media_density_target`), [animation](../simulation/animation.md) (peer: notifies, socket transforms), [world-partition](../world/world-partition.md) (peer: `OriginShift`), [physics](../simulation/physics.md) (collision queries via trait), [audio-engine](../audio/audio-engine.md) (`euc_audio_types` only: `SoundEventId`), core/*, assets/* |
 | Used by | [gameplay-framework](../gameplay/gameplay-framework.md) (weapons, abilities, and the client-side bridges), [graph-tools](../editor/graph-tools.md). Via the gameplay bridge, no crate edge: [destruction](../simulation/destruction.md), [vehicles](../simulation/vehicles.md) |
 | Phase first needed | P1 (stub: 2D particles), v1 by P2 (GPU particles, decals), impacts and weapon FX by P3, weather particles by P4, v2 by P5 (hero explosions, fire, smoke), v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** Effects are versioned RON assets (`.mvfx`, version 1): a `VfxSystem` of emitters, each a list of modules for spawn rate, bursts and duration, lifetime, sphere or box start shapes, cone or radial velocity, start size, gravity, drag, depth collision, colour and size over life, and the sprite. `VfxSystem::compile` checks every module and packs each emitter into one parameter block that a shared GPU kernel reads. The crate ships a neutral example effect for tests. `VfxFeature` simulates particles in compute at a fixed 60 Hz from `FrameInput::time`: each step resets counters, updates particles (age, gravity, drag, bounce off the main view's depth and normals), returns dead slots to a free list, and spawns into reserved slots. Each view gathers live particles, sorts them back to front with a bitonic sort, and draws camera-facing sprites into `scene.hdr` in the translucent slot with premultiplied blending, soft edges near opaque depth, and occlusion by it. Game code spawns effects with `SpawnVfx` through the `Vfx` handle. Every random value comes from the `VfxSeed` (derived with `mer_math`'s RNG) and the particle's spawn number, so the same seed gives the same particles at 60 and 144 fps. `VfxWorld` hands out 4,096-particle pages from a heap sized by `vfx.heap_mb`. The particle buffer is bound whole, so `heap_page_limit` caps the heap at what one storage binding holds (`DeviceCaps::max_storage_buffer_binding_size` from the RHI, and the largest buffer), and at the 2^24 particles the sort takes: 682 pages at the WebGPU default of 128 MiB, which lavapipe reports, and any `vfx.heap_mb` up to its 512 MB maximum where a binding may hold 512 MiB. `VfxBudgets::heap_pages` reports the size in use. The world scales detail by `vfx.tier`, and keeps each category under `vfx.budget.<category>.particles`. Over budget a new effect starts at LOD 1, then the lowest-scoring effects are culled, but `Critical` effects never are. The CPU 2D particles stay.
+**Done.** Effects are versioned RON assets (`.mvfx`, version 1): a `VfxSystem` of emitters, each a list of modules for spawn rate, bursts and duration, lifetime, sphere or box start shapes, cone or radial velocity, start size, gravity, drag, depth collision, colour and size over life, and the sprite. `VfxSystem::compile` checks every module and packs each emitter into one parameter block that a shared GPU kernel reads. The crate ships a neutral example effect for tests. `VfxFeature` simulates particles in compute at a fixed 60 Hz from `FrameInput::time`: each step resets counters, updates particles (age, gravity, drag, bounce off the main view's depth and normals), returns dead slots to a free list, and spawns into reserved slots. Each view gathers live particles, sorts them back to front with a bitonic sort, and draws camera-facing sprites into `scene.hdr` in the translucent slot with premultiplied blending, soft edges near opaque depth, and occlusion by it. Game code spawns effects with `SpawnVfx` through the `Vfx` handle. Every random value comes from the `VfxSeed` (derived with `euc_math`'s RNG) and the particle's spawn number, so the same seed gives the same particles at 60 and 144 fps. `VfxWorld` hands out 4,096-particle pages from a heap sized by `vfx.heap_mb`. The particle buffer is bound whole, so `heap_page_limit` caps the heap at what one storage binding holds (`DeviceCaps::max_storage_buffer_binding_size` from the RHI, and the largest buffer), and at the 2^24 particles the sort takes: 682 pages at the WebGPU default of 128 MiB, which lavapipe reports, and any `vfx.heap_mb` up to its 512 MB maximum where a binding may hold 512 MiB. `VfxBudgets::heap_pages` reports the size in use. The world scales detail by `vfx.tier`, and keeps each category under `vfx.budget.<category>.particles`. Over budget a new effect starts at LOD 1, then the lowest-scoring effects are culled, but `Critical` effects never are. The CPU 2D particles stay.
 
-**Still to do.** The graph model and compiler (`mer_vfx_graph`, `VfxModule`, `ModuleRegistry`, fused kernels per effect), the CPU simulation target, user parameters, entity attachment and owner auto-stop, ECS events and components, lit particles, flipbook, ribbon, mesh and volume renderers, low-resolution translucency, interpolation between steps, frustum culling of particles, LOD changes for running effects, decals and `DecalPool`, VFX lights, `ImpactTable`, off-screen collision through physics, smoke opacity floors, async compute, `vfx.debug_view`, and the `vfx.*` surface. Splash and dust are game content.
+**Still to do.** The graph model and compiler (`euc_vfx_graph`, `VfxModule`, `ModuleRegistry`, fused kernels per effect), the CPU simulation target, user parameters, entity attachment and owner auto-stop, ECS events and components, lit particles, flipbook, ribbon, mesh and volume renderers, low-resolution translucency, interpolation between steps, frustum culling of particles, LOD changes for running effects, decals and `DecalPool`, VFX lights, `ImpactTable`, off-screen collision through physics, smoke opacity floors, async compute, `vfx.debug_view`, and the `vfx.*` surface. Splash and dust are game content.
 
 ## Purpose and scope
 
-`mer_vfx` is the visual-effects runtime: GPU particle simulation authored as emitter/module graphs
+`euc_vfx` is the visual-effects runtime: GPU particle simulation authored as emitter/module graphs
 (Niagara-class), mesh/ribbon/beam particles, decals, volumetric explosions, smoke and fire, and the
 **impact system** that turns a gameplay or physics event ("bullet hit wet concrete at this normal")
 into the right effect, decal and sound cue within the same frame. It must sustain a 150-participant
@@ -36,7 +36,7 @@ session at peak (thousands of tracers and impacts per second) inside a sub-milli
 CPU budget and keep cosmetic effects seeded so every client sees the same explosion shape.
 
 VFX is purely cosmetic: nothing in it affects simulation, hit registration or gameplay state.
-Dedicated servers do not link `mer_vfx`; gameplay raises `SpawnVfx` only in client builds,
+Dedicated servers do not link `euc_vfx`; gameplay raises `SpawnVfx` only in client builds,
 rebuilt from its replicated cosmetic events.
 
 **In scope**
@@ -64,7 +64,7 @@ rebuilt from its replicated cosmetic events.
 
 ## What to build
 
-1. **VFX graph model** (`mer_vfx_graph`): emitters with stages (Spawn, Init, Update, Render), modules as typed nodes, parameters (user, system, emitter, particle), data interfaces (curves, textures, skeletal mesh surface, spline, water, wind); [graph-tools](../editor/graph-tools.md) wraps it in its VFX adapter.
+1. **VFX graph model** (`euc_vfx_graph`): emitters with stages (Spawn, Init, Update, Render), modules as typed nodes, parameters (user, system, emitter, particle), data interfaces (curves, textures, skeletal mesh surface, spline, water, wind); [graph-tools](../editor/graph-tools.md) wraps it in its VFX adapter.
 2. **Graph compiler**: emits Slang compute kernels per emitter stage (fused modules, dead-attribute stripping) through [materials-shaders](materials-shaders.md) `ShaderCompiler`; CPU fallback compiles to a Rust interpreter bytecode for tiny systems.
 3. **Particle data layout**: SoA attribute buffers per emitter, pooled in a global GPU particle heap (bindless), with alive/dead lists and indirect dispatch args.
 4. **GPU simulation runtime**: per-frame spawn → init → update → compaction → sort (where needed) → indirect render, all as render-graph compute passes on async compute.
@@ -306,12 +306,12 @@ pub enum VfxCompileError {
 ```
 
 `SurfaceType` comes from [physics](../simulation/physics.md) `PhysicsMaterial`; `SoundEventId`
-from [audio-engine](../audio/audio-engine.md)'s server-safe `mer_audio_types` (no mixer dependency).
+from [audio-engine](../audio/audio-engine.md)'s server-safe `euc_audio_types` (no mixer dependency).
 
 ## Data formats and schemas
 
 - **VFX graph source** (`.mvfx`, RON): emitters, nodes, links, parameter defaults; diff-friendly for agents and merges.
-- **Cooked VFX** (binary): attribute layouts, compiled shader IDs per backend, renderer bindings, LOD descriptors; versioned via `mer_reflect` migrations.
+- **Cooked VFX** (binary): attribute layouts, compiled shader IDs per backend, renderer bindings, LOD descriptors; versioned via `euc_reflect` migrations.
 - **Flipbooks**: texture arrays (BC7/BC6H) + motion-vector textures (RG8) cooked by asset pipeline.
 - **Volumes**: VDB-class sparse volumes imported (OpenVDB via converter) to cooked sparse bricks (8³ R8/R16F).
 - **ImpactTable** (RON source → cooked hash): `{entries: [{kind, surface, vfx, decals, sound, energy_curve}], fallbacks: {surface: parent}}`.
@@ -336,7 +336,7 @@ from [audio-engine](../audio/audio-engine.md)'s server-safe `mer_audio_types` (n
 | [terrain-foliage](../world/terrain-foliage.md) | — (no crate edge) | Persistent mark stamps through the renderer's VT stamp queue; terrain stores them |
 | [post-upscaling](post-upscaling.md) | — | Reactive mask contribution, heavy-frame hints for DRS |
 | [audio-engine](../audio/audio-engine.md) | `SoundEventId` type only | Sound cue IDs in `ImpactResult` (caller plays them) |
-| [graph-tools](../editor/graph-tools.md) | — | `VfxSystem`, `Emitter`, `VfxModule` and the `mer_vfx_graph` model for its VFX adapter |
+| [graph-tools](../editor/graph-tools.md) | — | `VfxSystem`, `Emitter`, `VfxModule` and the `euc_vfx_graph` model for its VFX adapter |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `vfx.*` commands |
 
 **Interface requests**
@@ -353,7 +353,7 @@ large explosion (DRS absorbs spikes), ≤ 1.0 ms competitive.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
-| CPU per frame, session peak (40 players firing in view) | ≤ 0.35 ms | 0.5 ms | `mer.vfx.*` spans, `bench_150_firefight` |
+| CPU per frame, session peak (40 players firing in view) | ≤ 0.35 ms | 0.5 ms | `euc.vfx.*` spans, `bench_150_firefight` |
 | GPU sim + render, typical city | ≤ 1.0 ms | 1.5 ms | per-pass timers, `bench_city_day` |
 | GPU, large explosion + smoke at 30 m | ≤ 2.0 ms | 2.5 ms | `bench_explosion_hero` |
 | GPU, competitive firefight | ≤ 0.8 ms | 1.0 ms | `bench_150_firefight` |
@@ -370,10 +370,10 @@ large explosion (DRS absorbs spikes), ≤ 1.0 ms competitive.
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `bevy_hanabi` | latest (verify at implementation time; MIT/Apache) | 1 (study + prototype) | P2 prototype of GPU particle graph concepts: modules, spawners, GPU sim in WGSL | Bevy-coupled; no impact system, no significance, no deterministic seeding, limited renderers | Use as design reference and for a P2 spike only; implement `mer_vfx` in-house from v1 behind our API. Why: tight coupling to our render graph, budgets and netcode seeding |
+| `bevy_hanabi` | latest (verify at implementation time; MIT/Apache) | 1 (study + prototype) | P2 prototype of GPU particle graph concepts: modules, spawners, GPU sim in WGSL | Bevy-coupled; no impact system, no significance, no deterministic seeding, limited renderers | Use as design reference and for a P2 spike only; implement `euc_vfx` in-house from v1 behind our API. Why: tight coupling to our render graph, budgets and netcode seeding |
 | OpenVDB / NanoVDB (MPL-2.0 / Apache-2.0) via converter | latest | 1 (tools only) | Importing baked volumetric explosions from DCC tools | C++; not for runtime | Convert to our sparse brick format at cook time |
 | EmberGen / Houdini exports (tools, commercial) | — | Content source | Flipbooks and volumes authoring | Licensed tools | Import paths only |
-| `rand_pcg` (via `mer_math` `Rng`) | latest | 0 | CPU seeding | — | Through `mer_math` |
+| `rand_pcg` (via `euc_math` `Rng`) | latest | 0 | CPU seeding | — | Through `euc_math` |
 | Published techniques | — | 2 | Motion-vector flipbooks, weighted blended OIT (McGuire & Bavoil 2013), GPU ribbons, sparse-grid smoke (Wrenninge / "Fluid simulation for VFX") | — | In-house |
 
 No open-source runtime covers Niagara-class GPU graphs plus an impact system at our scale; the
@@ -431,7 +431,7 @@ flipbook compression, and harness-made effect sources imported through [asset-pi
 
 ### Task slicing (in order)
 
-1. **Graph model** (`mer_vfx_graph`): emitters, stages, modules, parameters, RON format. Gate: round-trip tests.
+1. **Graph model** (`euc_vfx_graph`): emitters, stages, modules, parameters, RON format. Gate: round-trip tests.
 2. **Compiler v1**: modules emit Slang snippets, fusion per stage, attribute layout. Gate: compile tests for each module.
 3. **GPU runtime**: page heap, spawn upload, sim dispatch, compaction, indirect args. Gate: page leak test, perf.
 4. **Sprite renderer + particle lighting**, then **mesh**, **ribbon**, **beam** renderers (separate tasks). Gate: goldens.
@@ -517,7 +517,7 @@ Invariants exposed (`vfx.invariants`): the seven invariants above.
 | VFX-D1 | GPU simulation by default, CPU only for tiny systems | Millions of particles at low CPU cost | CPU particles (cost scales with count) |
 | VFX-D2 | Graphs compiled to fused kernels at cook time | No runtime compilation; fewer dispatches | Runtime interpretation on GPU (slow) |
 | VFX-D3 | Batch dispatch per emitter type across instances | 500 impacts = one dispatch | Per-instance dispatch |
-| VFX-D4 | `ImpactTable` returns sound cues instead of playing audio | Keeps VFX free of the mixer (`mer_audio_types` only); gameplay controls playback | VFX calling audio directly |
+| VFX-D4 | `ImpactTable` returns sound cues instead of playing audio | Keeps VFX free of the mixer (`euc_audio_types` only); gameplay controls playback | VFX calling audio directly |
 | VFX-D5 | Cosmetic determinism via seeds from replicated event ids | Same visuals on all clients with zero extra bandwidth | Replicating particle state (bandwidth); unseeded randomness |
 | VFX-D6 | Gameplay owns smoke occlusion volumes; VFX renders a clamped cosmetic | Fairness across tiers; server LOS stays simple | Rendering-only smoke (exploitable) |
 | VFX-D7 | In-house runtime from v1, `bevy_hanabi` as reference only | Tight integration with render graph, budgets, netcode | Wrapping a third-party runtime (coupling, missing features) |

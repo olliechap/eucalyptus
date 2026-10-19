@@ -1,4 +1,4 @@
-# Scripting (`mer_script`)
+# Scripting (`euc_script`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | gameplay |
 | Layer | L4 Gameplay |
-| Crate(s) | `mer_script` (host, `ScriptHost`), `mer_script_hot` (Rust dylib hot reload), `mer_script_wasm` (WASM component sandbox), `mer_script_graph` (visual-script compiler and runtime), `mer_script_bindgen` (build-time binding generator) |
+| Crate(s) | `euc_script` (host, `ScriptHost`), `euc_script_hot` (Rust dylib hot reload), `euc_script_wasm` (WASM component sandbox), `euc_script_graph` (visual-script compiler and runtime), `euc_script_bindgen` (build-time binding generator) |
 | Depends on | core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [platform](../core/platform.md) `DynLib`, [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [diagnostics](../core/diagnostics.md)), [asset-database](../assets/asset-database.md), [asset-pipeline](../assets/asset-pipeline.md) (graph and WASM cook processors), [io-streaming](../assets/io-streaming.md) (read-only mod mount), [gameplay-framework](gameplay-framework.md) (host API) |
 | Used by | Game crates under `games/*`, mods, [graph-tools](../editor/graph-tools.md), [editor-shell](../editor/editor-shell.md), [packaging-deployment](../build-ops/packaging-deployment.md) (mod packages), [agent-orchestration](../ai-tooling/agent-orchestration.md) (trial code), [verification](../ai-tooling/verification.md) |
 | Phase first needed | P1 (stub hot reload), v1 visual scripting by P2, v2 by P5, v3 by P7 |
@@ -22,13 +22,13 @@
 
 ## Implementation status
 
-**Done.** Visual-script graphs are versioned RON assets (`ScriptGraph`, `.mgraph`) with typed pins. `GraphCompiler` type-checks a graph, reports errors by node and pin, and lowers it to the `GraphProgram` IR. `ScriptHost` runs programs on the fixed tick with an op budget per tick. Nodes cover begin play, tick, trigger enter and exit, custom events, branch, sequence, gate, do-once, delay in ticks, variables, float, int, vector, compare and bool math, and host get, set and call through `HostBindings`. `world.wind` reads `mer_weather::WindField`. Reloading a graph keeps variables whose types match and follows `script.migration_policy`. Fault policies disable the module, skip the tick or roll back to the last good program. The cdylib `ScriptHost` reload with an ECS RON snapshot still works.
+**Done.** Visual-script graphs are versioned RON assets (`ScriptGraph`, `.mgraph`) with typed pins. `GraphCompiler` type-checks a graph, reports errors by node and pin, and lowers it to the `GraphProgram` IR. `ScriptHost` runs programs on the fixed tick with an op budget per tick. Nodes cover begin play, tick, trigger enter and exit, custom events, branch, sequence, gate, do-once, delay in ticks, variables, float, int, vector, compare and bool math, and host get, set and call through `HostBindings`. `world.wind` reads `euc_weather::WindField`. Reloading a graph keeps variables whose types match and follows `script.migration_policy`. Fault policies disable the module, skip the tick or roll back to the last good program. The cdylib `ScriptHost` reload with an ECS RON snapshot still works.
 
 **Still to do.** WASM modules, the `#[script_api]` macro and bindgen, the `emit_rust` back end, the `register`/`unregister` plugin ABI, the graph debugger, type migration across a real game crate, the agent surface, and the under-2 s reload on the P1 game. `script.graph.interpret_in_pie` is not read. `GraphDiagnostic.node` is an `Option` so graph-level errors have no node.
 
 ## Purpose and scope
 
-`mer_script` is how game logic gets into the engine quickly and safely. It has three execution
+`euc_script` is how game logic gets into the engine quickly and safely. It has three execution
 paths that share one generated API (decision D7):
 
 1. **Rust hot reload** for first-party engine and gameplay code: edit a gameplay crate, rebuild,
@@ -41,7 +41,7 @@ paths that share one generated API (decision D7):
    `GraphProgram`, which runs interpreted in the editor and compiles to Rust (first-party
    shipping) or WASM (mods) for production.
 
-The common contract is `ScriptApi`: bindings generated from `mer_reflect` metadata on engine
+The common contract is `ScriptApi`: bindings generated from `euc_reflect` metadata on engine
 and gameplay types, so the same functions and components are callable from all three paths,
 are described as JSON Schema for agents, and are versioned.
 
@@ -70,11 +70,11 @@ are described as JSON Schema for agents, and are versioned.
 ## What to build
 
 1. **`ScriptHost` core**: registry of loaded script modules (native, WASM, graph), each with an ID, version, capability set and the systems/event handlers it contributes; inserts them into ECS schedules at declared sets; isolates faults (a failing module is disabled and reported, the engine keeps running).
-2. **`#[script_api]` attribute and `mer_script_bindgen`**: marks functions, components, resources and events as scriptable; generates (a) WIT interfaces for WASM, (b) node descriptors for visual scripts, (c) Rust host shims, (d) JSON Schemas and docs for agents. Runs as a build step in `xtask codegen`.
+2. **`#[script_api]` attribute and `euc_script_bindgen`**: marks functions, components, resources and events as scriptable; generates (a) WIT interfaces for WASM, (b) node descriptors for visual scripts, (c) Rust host shims, (d) JSON Schemas and docs for agents. Runs as a build step in `xtask codegen`.
 3. **API versioning**: `ScriptApi` has a semantic version; each item has a stability level (`Stable`, `Experimental`, `Internal`); a compatibility checker fails CI if a `Stable` item changes incompatibly.
 4. **Hot reload driver (`HotReload`)**: watches gameplay crates, triggers incremental rebuild of the game dylib via `xtask`, then performs the swap protocol (pause at sync point → snapshot → unload → load → re-register → migrate → restore → resume).
 5. **Function-level hot patching**: for edits that do not change types, patch function bodies via a jump table (subsecond-style) to cut reload to ≤ 500 ms with no snapshot at all.
-6. **State preservation**: snapshot of all components and resources whose types are defined in the reloading dylib, keyed by stable type name + schema hash (`TypeId` changes across builds); `mer_reflect` migrations for changed layouts; rejection with a clear report if migration is missing.
+6. **State preservation**: snapshot of all components and resources whose types are defined in the reloading dylib, keyed by stable type name + schema hash (`TypeId` changes across builds); `euc_reflect` migrations for changed layouts; rejection with a clear report if migration is missing.
 7. **Stable plugin ABI for dylibs**: a single `extern "C"` entry point returning a versioned vtable (`register(&mut App)`, `unregister`), compiled with the same toolchain and dependency set as the host (enforced by a build fingerprint check).
 8. **WASM runtime wrapper (`WasmModule`)**: load, instantiate, link host functions per granted capability; per-instance memory cap; fuel and epoch-based interruption; trap handling that disables the module and reports.
 9. **Capability system (`HostCapability`)**: fine-grained grants (`ecs.read:<component set>`, `ecs.write:<component set>`, `ecs.spawn:<templates>`, `events.emit:<types>`, `ui.widgets`, `audio.play`, `net.rpc:<declared>`, `storage.mod_kv`, `log`), declared in the module manifest, approved by the player/server operator for mods and by policy for AI trial code. No file system, sockets, clock or threads unless granted (most never are).
@@ -82,13 +82,13 @@ are described as JSON Schema for agents, and are versioned.
 11. **Deterministic WASM mode**: no threads, canonical NaNs, no relaxed SIMD, fuel-based (not wall-clock) limits; required for server-side and predicted mod logic so replays and netcode stay deterministic.
 12. **AOT path for restricted platforms**: precompile WASM to native code at cook/package time (signed artefacts) for consoles and platforms that forbid runtime code generation; interpreter fallback for development on those platforms.
 13. **Visual script IR (`GraphProgram`)**: typed SSA-like IR from node graphs; event entry nodes (`OnTick`, `OnInteract`, `OnDamaged`, `OnTriggerEnter`, custom events), pure and impure nodes, flow control, latent nodes (`Delay`, `WaitForEvent`, `MoveTo`) lowered to explicit state machines whose state is ECS data (snapshot- and save-friendly).
-14. **Graph type checker**: pin types from `mer_reflect`, implicit conversions table, error messages with node IDs for the editor and agents.
+14. **Graph type checker**: pin types from `euc_reflect`, implicit conversions table, error messages with node IDs for the editor and agents.
 15. **Graph interpreter**: register-based interpreter for editor iteration (instant edits without compile), with breakpoints, step, watches and per-node timing.
 16. **Graph back ends**: Rust code generator (readable, formatted, `#![forbid(unsafe_code)]`, compiled into the game crate for shipping) and WASM generator (for mods, via Rust → `wasm32` target or direct WASM emission).
 17. **Debugger protocol**: breakpoints, stepping, variable inspection for graphs and WASM (DWARF for WASM where available), exposed to the editor and the agent surface.
 18. **AI trial pipeline**: agent-generated gameplay logic is first compiled as a WASM module with a restricted capability set and run in headless gates; promotion to native Rust is a separate reviewed change. The host records `ChangeProvenance` IDs on trial modules.
 19. **Mod loader**: reads `.mmod` packages through io-streaming's read-only mod mount (WASM modules, graph programs, assets, manifest), resolves dependencies and load order, verifies signatures, applies capability prompts, and hands the mount the asset overrides the manifest declares.
-20. **Diagnostics**: per-module CPU time, fuel used, memory, traps, host-call counts; budget monitors per module; spans `mer.script.<module>.<system>`.
+20. **Diagnostics**: per-module CPU time, fuel used, memory, traps, host-call counts; budget monitors per module; spans `euc.script.<module>.<system>`.
 21. **Agent surface**: list modules, load/unload, hot reload, compile/run graphs, inspect capabilities, debug, run trial modules (see Agent surface).
 
 ## How it works
@@ -97,7 +97,7 @@ are described as JSON Schema for agents, and are versioned.
 
 ```mermaid
 flowchart TB
-    R["mer_reflect metadata<br/>#[script_api] on gameplay and engine types"] --> BG[mer_script_bindgen<br/>xtask codegen]
+    R["euc_reflect metadata<br/>#[script_api] on gameplay and engine types"] --> BG[euc_script_bindgen<br/>xtask codegen]
     BG --> WIT[WIT interfaces<br/>meridian:game@x.y]
     BG --> ND[Node descriptors<br/>for graph-tools]
     BG --> SH[Host shims<br/>Rust]
@@ -139,9 +139,9 @@ Full swap protocol (runs at an ECS sync point, world paused):
   1. Snapshot every component/resource registered by the old dylib (reflect, keyed by
      stable type path + schema hash). Drop events of those types.
   2. Remove the dylib's systems from schedules; drop resources holding fn pointers/trait objects.
-  3. Unload old dylib (DynLib from mer_platform); load new; call entry → vtable.register(app).
+  3. Unload old dylib (DynLib from euc_platform); load new; call entry → vtable.register(app).
   4. New types register; for each snapshotted type: same schema hash → restore directly;
-     changed hash → run mer_reflect Migration chain; no migration → keep snapshot, report,
+     changed hash → run euc_reflect Migration chain; no migration → keep snapshot, report,
      and (policy) either reject reload and reload the old dylib, or default-init.
   5. Rebuild schedules; resume. Emit HotReloaded{module, strategy, ms}.
 ```
@@ -195,7 +195,7 @@ Run:  ScriptHost calls exported `run-system(name, tick)` / `on-event(kind, paylo
 
 ```mermaid
 flowchart LR
-    GM[Graph asset<br/>nodes, pins, edges] --> TC[Type check<br/>pin types from mer_reflect]
+    GM[Graph asset<br/>nodes, pins, edges] --> TC[Type check<br/>pin types from euc_reflect]
     TC --> IR[GraphProgram IR<br/>blocks, SSA values,<br/>latent states]
     IR --> INT[Interpreter<br/>editor, PIE]
     IR --> RG[Rust codegen<br/>first-party shipping]
@@ -263,7 +263,7 @@ pub struct ModuleInfo {
     pub api: ApiVersion,
     pub capabilities: CapabilitySet,
     pub deterministic: bool,
-    pub provenance: Option<Provenance>,         // from mer_asset_db; set for AI trial modules and mods
+    pub provenance: Option<Provenance>,         // from euc_asset_db; set for AI trial modules and mods
     pub status: ModuleStatus,                   // Loaded, Running, Disabled{reason}, Unloaded
 }
 
@@ -287,7 +287,7 @@ pub enum FaultPolicy { DisableModule, SkipThisTick, ReloadLastGood }
 /// Implemented by every gameplay crate; static in shipping, dylib in development.
 pub trait GamePlugin: Send + Sync + 'static {
     fn name(&self) -> &'static str;
-    fn register(&self, app: &mut App);     // App from mer_kernel
+    fn register(&self, app: &mut App);     // App from euc_kernel
     fn unregister(&self, app: &mut App);   // remove systems, resources holding fn pointers
 }
 
@@ -366,11 +366,11 @@ pub struct CapabilityGrant { pub granted: CapabilitySet, pub granted_by: GrantSo
 
 // ---------- Generated API ----------
 /// Marks items as part of the ScriptApi; drives bindgen. The attribute is defined in
-/// `mer_reflect_macros` as reflection metadata, so crates below or beside scripting (gameplay,
-/// UI, narrative) can annotate items without depending on `mer_script`.
+/// `euc_reflect_macros` as reflection metadata, so crates below or beside scripting (gameplay,
+/// UI, narrative) can annotate items without depending on `euc_script`.
 /// #[script_api(stability = "stable", since = "1.2")]
 /// pub fn apply_effect(target: Entity, effect: AssetRef<GameplayEffect>) -> Option<ActiveEffectHandle>;
-pub use mer_reflect::script_api;
+pub use euc_reflect::script_api;
 
 /// Generated registry of everything callable from scripts.
 pub struct ScriptApi { /* functions, components, events, enums with schemas */ }
@@ -441,9 +441,9 @@ pub enum ScriptError {
 
 ## Data formats and schemas
 
-- **`ModManifest` (`manifest.ron`)**: `{id, name, version, api: "meridian:game@MAJOR.MINOR", kind: Wasm|Graph, capabilities: [..], deterministic: bool, side: Client|Server|Both, depends: [{id, version_req}], load_after: [..], overrides: [asset path prefix]}`. `overrides` lists the base assets the mod may replace; the mod mount refuses any other. Validated against a JSON Schema exported by `mer_reflect`.
+- **`ModManifest` (`manifest.ron`)**: `{id, name, version, api: "meridian:game@MAJOR.MINOR", kind: Wasm|Graph, capabilities: [..], deterministic: bool, side: Client|Server|Both, depends: [{id, version_req}], load_after: [..], overrides: [asset path prefix]}`. `overrides` lists the base assets the mod may replace; the mod mount refuses any other. Validated against a JSON Schema exported by `euc_reflect`.
 - **WIT package `meridian:game@MAJOR.MINOR`**: generated from `ScriptApi`; one interface per capability group (`ecs-read`, `ecs-write`, `spawn`, `events`, `ui`, `audio`, `net`, `storage`, `log`) so linking only the granted interfaces enforces capabilities. Checked into the repo as a generated artefact for diffing.
-- **Graph asset (`.mgraph`)**: `{nodes: [{id, kind: ApiItemRef|Core, pos, pin_defaults}], edges: [{from: (node, pin), to: (node, pin)}], variables, api_version}` in RON; cooked to `GraphProgram` binary (`mer_reflect` fast binary) by an [asset-pipeline](../assets/asset-pipeline.md) `Processor`.
+- **Graph asset (`.mgraph`)**: `{nodes: [{id, kind: ApiItemRef|Core, pos, pin_defaults}], edges: [{from: (node, pin), to: (node, pin)}], variables, api_version}` in RON; cooked to `GraphProgram` binary (`euc_reflect` fast binary) by an [asset-pipeline](../assets/asset-pipeline.md) `Processor`.
 - **AOT artefact (`.mwasm-<platform>`)**: header `{magic "MWAOT", runtime_version, wasm_hash: ContentHash, platform, signature}` + native code; produced by the cook farm; signature checked at load.
 - **Hot reload snapshot**: in-memory only; `{type_path, schema_hash, rows: reflect binary}` per type.
 - **Build fingerprint**: blake3 over `rustc -vV`, enabled features, `Cargo.lock` subset of host-shared crates, target triple.
@@ -477,7 +477,7 @@ pub enum ScriptError {
 **Interface requests**
 
 - [reflection](../core/reflection.md): stable `type_path` and `schema_hash` per registered type, and registry support for unregistering/re-registering types at runtime (hot reload).
-- [reflection](../core/reflection.md): host the `#[script_api(stability, since)]` attribute (in `mer_reflect_macros`) and reflect free functions as well as types, so any crate can expose items to scripts without a dependency on `mer_script`; bindgen reads the registry.
+- [reflection](../core/reflection.md): host the `#[script_api(stability, since)]` attribute (in `euc_reflect_macros`) and reflect free functions as well as types, so any crate can expose items to scripts without a dependency on `euc_script`; bindgen reads the registry.
 - [platform](../core/platform.md): `DynLib::unload` must be supported on desktop development platforms, and a file-watch primitive with debounced change events.
 - [graph-tools](../editor/graph-tools.md): `GraphModel` must allow the model to supply diagnostics per node/pin and live debug values (breakpoint hit, watch values).
 - [packaging-deployment](../build-ops/packaging-deployment.md): `ModPackage` carries the manifest above and per-platform AOT artefacts; signing keys are platform-specific.
@@ -529,7 +529,7 @@ compile them to WASM components.
 
 - **Build integration**: `xtask hot-build` (incremental dylib build with shared target dir and sccache), `xtask codegen` (bindgen → WIT, node descriptors, schemas), `xtask check-hot-reload` lint (no statics/thread-locals/`'static` borrows in gameplay dylibs), API compatibility check in CI.
 - **Project templates**: each `games/*` template splits into a static shell plus gameplay dylib crates, with `GamePlugin` implementations and hot reload wired.
-- **Guest SDK**: `mer_mod_sdk` Rust crate (generated guest bindings, query-view helpers, test harness), a mod template, and docs; a second SDK example in one other component-model language to prove language neutrality.
+- **Guest SDK**: `euc_mod_sdk` Rust crate (generated guest bindings, query-view helpers, test harness), a mod template, and docs; a second SDK example in one other component-model language to prove language neutrality.
 - **Editor**: script module panel (loaded modules, status, budgets, capabilities), hot-reload status toasts with timings and migration warnings, graph debugger (breakpoints, watches, step), capability prompt UI for mods, API browser generated from `ScriptApi`.
 - **Platform work**: AOT pipeline per console target, signing keys, loader that maps signed artefacts; desktop JIT allowed.
 - **Security review**: threat model for the WASM boundary (capability escape, memory-view bugs, resource exhaustion), external audit before UGC launch (P7).
@@ -669,7 +669,7 @@ engine extensions as well, not only mods.
 | ID | Decision | Rationale | Alternatives rejected |
 |---|---|---|---|
 | SCRIPT-D1 | Three paths (native hot reload, WASM, graphs) over one generated `ScriptApi` | One API surface for code, mods, designers and agents | Separate APIs per path (drift, duplicated docs) |
-| SCRIPT-D2 | Bindings generated from `mer_reflect`, never hand-written | Reflection is the single source of truth (README principle 8) | Hand-written bindings |
+| SCRIPT-D2 | Bindings generated from `euc_reflect`, never hand-written | Reflection is the single source of truth (README principle 8) | Hand-written bindings |
 | SCRIPT-D3 | Snapshot reloadable state by type path + schema hash | `TypeId` is unstable across builds | `TypeId` keys; restart-on-reload |
 | SCRIPT-D4 | WASM component model with link-time capability enforcement | Unforgeable capabilities, typed interfaces, language-neutral | Core WASM with ad-hoc imports; runtime per-call permission checks |
 | SCRIPT-D5 | Batched query views for guest ECS access | Host-call overhead dominates otherwise | Per-entity host calls |

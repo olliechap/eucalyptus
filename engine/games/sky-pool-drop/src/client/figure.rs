@@ -1,10 +1,10 @@
 //! People from their glTF files, in the bind pose with the arms lowered, split into tinted parts.
 //! Troy's hi-vis singlet, shorts and boots are tints by height band until his own model exists.
 
-use mer_asset_pipeline::ir::{AlphaMode, MaterialIr, Pixels, TextureSource};
-use mer_asset_pipeline::{AssetError, SceneIr};
-use mer_materials::{PbrAlphaMode, PbrMaterialData, SharedRuntime};
-use mer_renderer::MeshData;
+use euc_asset_pipeline::ir::{AlphaMode, MaterialIr, Pixels, TextureSource};
+use euc_asset_pipeline::{AssetError, SceneIr};
+use euc_materials::{PbrAlphaMode, PbrMaterialData, SharedRuntime};
+use euc_renderer::MeshData;
 
 /// One part of a figure: its triangles and its standard material.
 #[derive(Clone, Debug)]
@@ -18,7 +18,7 @@ pub struct FigurePart {
 /// `<file>/texture<index>`, the keys [`upload_textures`] registers them under. Normal maps are
 /// left off: the renderer's static vertices carry no tangents yet.
 pub fn pbr_from_gltf(file: &str, ir: &MaterialIr) -> PbrMaterialData {
-    let name = |t: &Option<mer_asset_pipeline::ir::TextureRef>| {
+    let name = |t: &Option<euc_asset_pipeline::ir::TextureRef>| {
         t.map(|t| format!("{file}/texture{}", t.texture))
     };
     PbrMaterialData {

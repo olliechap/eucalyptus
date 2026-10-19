@@ -4,7 +4,7 @@
 // per AI LOD tier it ends, keyed `ai.lod_distances_m.<tier>`. `ai.attack_tokens` is a table by
 // difficulty, keyed `ai.attack_tokens.<difficulty>`, with the two values the spec gives.
 //
-// On-device models (the intent layer and learned behaviour, both through `mer_inference`) run only
+// On-device models (the intent layer and learned behaviour, both through `euc_inference`) run only
 // after a person approves the feature, and never in competitive or deterministic modes (README
 // D13). The rules below force them off when `gameplay.competitive` or `kernel.deterministic` is on.
 (

@@ -1,4 +1,4 @@
-# Population (`mer_population`)
+# Population (`euc_population`)
 
 | | |
 |---|---|
@@ -15,7 +15,7 @@
 |---|---|
 | Group | game-ai |
 | Layer | L3 World and systems |
-| Crate(s) | `mer_population` |
+| Crate(s) | `euc_population` |
 | Depends on | [navigation](navigation.md), [behavior](behavior.md), [vehicles](../simulation/vehicles.md), [world-partition](../world/world-partition.md), [time-weather](../world/time-weather.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)) |
 | Used by | [gameplay-framework](../gameplay/gameplay-framework.md) (wanted system, missions), [narrative-cinematics](../gameplay/narrative-cinematics.md) (scene overrides), [character-rendering](../rendering/character-rendering.md) (crowd batches via ECS data), [world-editor](../editor/world-editor.md) (district painting), [telemetry-liveops](../build-ops/telemetry-liveops.md) |
 | Phase first needed | P4 (v1 light traffic), v2 by P5 (dense city), v3 by P7 |
@@ -464,7 +464,7 @@ pub enum PopulationError {
   floor, escalation steps`.
 - **Ambient event assets**: roles, participant archetypes, trigger conditions, BT references for roles.
 - **Persistence**: `PopulationSave { world_seed, virtual_agents_notable: [VirtualAgent + memory],
-  parked_player_vehicles, active_incidents, clock_tick }` serialised via `mer_reflect` into
+  parked_player_vehicles, active_incidents, clock_tick }` serialised via `euc_reflect` into
   [gameplay-framework](../gameplay/gameplay-framework.md) `SaveGame`. Non-notable agents are
   regenerated from seeds, so saves stay small (≤ 3 MB at P7).
 - **Network**: spawned population entities replicate through normal ECS replication
@@ -490,7 +490,7 @@ pub enum PopulationError {
 | [character-rendering](../rendering/character-rendering.md) | — | ECS data only: `PopulationMember.tier` and `appearance_seed` let it build `CrowdRenderBatch`es (no crate dependency) |
 | [replication](../networking/replication.md) | — | No crate edge: gameplay registers population components for replication and reads `PopulationMember.tier` in its `RelevancyPolicy` |
 | [asset-pipeline](../assets/asset-pipeline.md) | `Processor` | District, capacity, habitat, place and signal cook processors |
-| [diagnostics](../core/diagnostics.md) | `DebugDraw`, `Metrics`, `BudgetMonitor`, frame-time pressure | `mer.population.*` spans and metrics |
+| [diagnostics](../core/diagnostics.md) | `DebugDraw`, `Metrics`, `BudgetMonitor`, frame-time pressure | `euc.population.*` spans and metrics |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — (`RemoteConfig` overrides `pop.*` cvars; no crate edge) | Density, spawn-failure and budget metrics for its heatmaps |
 | [world-editor](../editor/world-editor.md) | — | District painting, signal plan editing, density preview via agent surface |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `pop.*` commands |
@@ -522,8 +522,8 @@ crowd/path time in [navigation](navigation.md).
 | Spawned pedestrians near player (all near tiers) | 1,000 | 2,000 | — | City soak, densest district |
 | Spawned vehicles near player | 400 | 800 | — | City soak, rush hour |
 | Virtual agents simulated | ≈ 30k | 100k+ | — | Soak |
-| Population CPU, active agents (worker time across 14 workers; critical-path share in README §2.3) | ≤ 2.0 ms | ≤ 2.0 ms | 2.5 ms | `mer.population.*` spans excluding `Virtual` |
-| Virtual simulation CPU | ≤ 0.5 ms | ≤ 0.5 ms | 0.8 ms | `mer.population.virtual` span |
+| Population CPU, active agents (worker time across 14 workers; critical-path share in README §2.3) | ≤ 2.0 ms | ≤ 2.0 ms | 2.5 ms | `euc.population.*` spans excluding `Virtual` |
+| Virtual simulation CPU | ≤ 0.5 ms | ≤ 0.5 ms | 0.8 ms | `euc.population.virtual` span |
 | Minimal-tier vehicle lane movement + IDM/MOBIL | ≤ 0.15 ms (150 veh) | ≤ 0.3 ms (350 veh) | 2× target | `bench_minimal_traffic` |
 | Signal controller update, 2k junctions in range | ≤ 0.05 ms | ≤ 0.05 ms | 0.1 ms | `bench_signals` |
 | Spawn cost per pedestrian (commands + setup, amortised) | ≤ 20 µs | ≤ 15 µs | 40 µs | `bench_spawn_ped` |
@@ -545,7 +545,7 @@ the city simulator is in-house.
 |---|---|---|---|---|---|
 | SUMO | latest stable | Reference only | Check IDM/MOBIL numbers and signal plans against a known traffic simulator | Eclipse Public Licence 2.0, not MIT/Apache/BSD/zlib. Java, not a runtime we can link. Does not model 100k virtual agents inside a game tick | Do not depend on it. Reimplement IDM (Treiber, Hennecke, Helbing 2000) and MOBIL (Kesting, Treiber, Helbing 2007) in this crate |
 | Recast/Detour | — | — | Not used here | Navigation owns the navmesh | Crowd steering stays in [navigation](navigation.md) |
-| `mer_math` `Rng` | in-engine | 0 | Per-agent streams (`agent id` + world seed) | — | Keep |
+| `euc_math` `Rng` | in-engine | 0 | Per-agent streams (`agent id` + world seed) | — | Keep |
 
 No permissive crate runs a living city at the P5 (v2) counts of 1,000 pedestrians and 400
 vehicles, or the P7 (v3) counts of 2,000 and 800, with a virtual tier beside them. v1 ships

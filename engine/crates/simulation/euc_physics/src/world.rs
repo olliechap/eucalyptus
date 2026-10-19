@@ -1,0 +1,1492 @@
+//! [`PhysicsWorld`]: bodies, colliders, joints, the fixed-tick step, events and snapshots.
+//!
+//! v1 wraps `rapier3d` with its enhanced-determinism build. One region: every position is a
+//! [`WorldPos`] at the boundary and an `f32` offset from the world's fixed origin inside (D11).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use euc_ecs::{Entity, Event};
+use euc_kernel::JobSystem;
+use euc_math::{Quat, Vec3, WorldPos};
+use euc_reflect::settings::{Resolved, SettingValue};
+use euc_reflect::CVarRegistry;
+use rapier3d::math::{Pose, Vector};
+use rapier3d::prelude as rp;
+
+use crate::convert::{m3, mquat, pose, shared_shape, v3};
+use crate::query::{BodyMove, QueryEntry, QueryTree, SceneQuery};
+use crate::types::{
+    finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc,
+    ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode, JointDesc, JointHandle,
+    JointKind, LayerMask, MassProps, MaterialTable, PhysicsError, PhysicsMaterialId,
+};
+
+/// Settings keys this crate reads, from `physics.settings.ron`.
+pub const SETTING_KEYS: [&str; 7] = [
+    "physics.gravity",
+    "physics.deterministic",
+    "physics.substeps",
+    "physics.sleep_linear_threshold",
+    "physics.sleep_time_s",
+    "physics.ccd_swept_speed_mps",
+    "physics.batch_ray_bucket",
+];
+
+/// How a physics world is set up. [`PhysicsWorldDesc::from_settings`] reads the module settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhysicsWorldDesc {
+    pub gravity: Vec3,
+    /// Must match the kernel `TickClock`.
+    pub tick_hz: u32,
+    /// Solver substeps per tick.
+    pub substeps: u8,
+    /// Forces the fixed tick length whatever `dt` the caller passes.
+    pub deterministic: bool,
+    /// The fixed origin local `f32` coordinates are measured from.
+    pub origin: WorldPos,
+    pub sleep_linear_threshold: f32,
+    pub sleep_time_s: f32,
+    /// Bodies with [`Ccd::Swept`] use time-of-impact sweeps above this speed. Speculative
+    /// contacts reach as far as a body moves in one tick at this speed.
+    pub ccd_swept_speed_mps: f32,
+    /// Rays per job in [`SceneQuery::batch_raycast`].
+    pub batch_ray_bucket: u32,
+    /// Contact impulse (N·s) at which a pair raises [`CollisionEvent::Impact`].
+    pub impact_impulse_threshold: f32,
+    pub matrix: CollisionMatrix,
+    pub materials: MaterialTable,
+}
+
+impl Default for PhysicsWorldDesc {
+    fn default() -> Self {
+        Self {
+            gravity: Vec3::new(0.0, -9.81, 0.0),
+            tick_hz: 60,
+            substeps: 4,
+            deterministic: false,
+            origin: WorldPos::ORIGIN,
+            sleep_linear_threshold: 0.05,
+            sleep_time_s: 0.5,
+            ccd_swept_speed_mps: 30.0,
+            batch_ray_bucket: 64,
+            impact_impulse_threshold: 1.0,
+            matrix: CollisionMatrix::all(),
+            materials: MaterialTable::new(),
+        }
+    }
+}
+
+impl PhysicsWorldDesc {
+    /// The defaults with every live physics setting applied.
+    pub fn from_settings(values: &Resolved) -> Self {
+        let mut desc = Self::default();
+        desc.apply_settings(values);
+        desc
+    }
+
+    /// Applies the live settings in [`SETTING_KEYS`] that `values` holds.
+    pub fn apply_settings(&mut self, values: &Resolved) {
+        self.apply_with(|key| values.get(key).cloned());
+    }
+
+    /// Applies cvars with the same names as the settings, such as `physics.substeps`.
+    pub fn apply_cvars(&mut self, cvars: &CVarRegistry) {
+        self.apply_with(|key| cvars.get::<SettingValue>(key).ok());
+    }
+
+    fn apply_with(&mut self, get: impl Fn(&str) -> Option<SettingValue>) {
+        let num = |key: &str| get(key).and_then(|v| v.as_f64()).filter(|v| v.is_finite());
+        if let Some(g) = num("physics.gravity") {
+            self.gravity = Vec3::new(0.0, -(g as f32), 0.0);
+        }
+        if let Some(on) = get("physics.deterministic").and_then(|v| v.as_bool()) {
+            self.deterministic = on;
+        }
+        if let Some(n) = num("physics.substeps") {
+            self.substeps = n.clamp(1.0, 16.0) as u8;
+        }
+        if let Some(v) = num("physics.sleep_linear_threshold") {
+            self.sleep_linear_threshold = v.max(0.0) as f32;
+        }
+        if let Some(v) = num("physics.sleep_time_s") {
+            self.sleep_time_s = v.max(0.0) as f32;
+        }
+        if let Some(v) = num("physics.ccd_swept_speed_mps") {
+            self.ccd_swept_speed_mps = v.max(0.0) as f32;
+        }
+        if let Some(v) = num("physics.batch_ray_bucket") {
+            self.batch_ray_bucket = v.clamp(1.0, 65536.0) as u32;
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), PhysicsError> {
+        let bad = |msg: String| Err(PhysicsError::InvalidDesc(msg));
+        if !(10..=240).contains(&self.tick_hz) {
+            return bad(format!("tick_hz {} is outside 10..=240", self.tick_hz));
+        }
+        if self.substeps == 0 {
+            return bad("substeps must be at least 1".into());
+        }
+        finite_vec("gravity", self.gravity)?;
+        finite_pos("origin", self.origin)?;
+        for (name, value) in [
+            ("sleep_linear_threshold", self.sleep_linear_threshold),
+            ("sleep_time_s", self.sleep_time_s),
+            ("ccd_swept_speed_mps", self.ccd_swept_speed_mps),
+            ("impact_impulse_threshold", self.impact_impulse_threshold),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                return bad(format!("{name} is {value}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Seconds per tick.
+    pub fn tick_dt(&self) -> f32 {
+        1.0 / self.tick_hz as f32
+    }
+}
+
+/// Physics events, sent to the ECS after each step in a fixed order.
+///
+/// Only colliders and bodies that carry an entity raise events.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CollisionEvent {
+    ContactBegin {
+        a: Entity,
+        b: Entity,
+    },
+    ContactEnd {
+        a: Entity,
+        b: Entity,
+    },
+    TriggerEnter {
+        sensor: Entity,
+        other: Entity,
+    },
+    TriggerExit {
+        sensor: Entity,
+        other: Entity,
+    },
+    /// A pair's contact impulse rose above `impact_impulse_threshold` this step.
+    Impact {
+        a: Entity,
+        b: Entity,
+        point: WorldPos,
+        normal: Vec3,
+        impulse: f32,
+        material_a: PhysicsMaterialId,
+        material_b: PhysicsMaterialId,
+    },
+    JointBroken {
+        joint: Entity,
+    },
+    Sleep {
+        body: Entity,
+    },
+    Wake {
+        body: Entity,
+    },
+}
+
+impl Event for CollisionEvent {}
+
+impl CollisionEvent {
+    fn sort_key(&self) -> (u8, u64, u64) {
+        match self {
+            Self::ContactBegin { a, b } => (0, a.to_bits(), b.to_bits()),
+            Self::ContactEnd { a, b } => (1, a.to_bits(), b.to_bits()),
+            Self::TriggerEnter { sensor, other } => (2, sensor.to_bits(), other.to_bits()),
+            Self::TriggerExit { sensor, other } => (3, sensor.to_bits(), other.to_bits()),
+            Self::Impact { a, b, .. } => (4, a.to_bits(), b.to_bits()),
+            Self::JointBroken { joint } => (5, joint.to_bits(), 0),
+            Self::Sleep { body } => (6, body.to_bits(), 0),
+            Self::Wake { body } => (7, body.to_bits(), 0),
+        }
+    }
+}
+
+/// Static geometry changed: navigation and cover caches should rebuild inside these bounds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GeometryChanged {
+    pub min: WorldPos,
+    pub max: WorldPos,
+    pub layers: LayerMask,
+    pub tick: u64,
+}
+
+impl Event for GeometryChanged {}
+
+/// Body counts for stats and the debug overlay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhysicsStats {
+    pub dynamic: usize,
+    pub kinematic: usize,
+    pub statics: usize,
+    pub sleeping: usize,
+    pub colliders: usize,
+    pub joints: usize,
+    pub tick: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BodyMeta {
+    kind: BodyKind,
+    ccd: Ccd,
+    explicit_mass: bool,
+    entity: Option<Entity>,
+    sleeping: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ColliderMeta {
+    body: BodyHandle,
+    entity: Option<Entity>,
+    layer: CollisionLayer,
+    sensor: bool,
+    user_tag: u32,
+    material: PhysicsMaterialId,
+    hit_relevant: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct JointMeta {
+    entity: Option<Entity>,
+    break_force: Option<f32>,
+    break_torque: Option<f32>,
+}
+
+/// Everything a snapshot restores. The backend sets are cloned as a whole.
+#[derive(Clone)]
+struct State {
+    tick: u64,
+    params: rp::IntegrationParameters,
+    islands: rp::IslandManager,
+    broad_phase: rp::BroadPhaseBvh,
+    narrow_phase: rp::NarrowPhase,
+    bodies: rp::RigidBodySet,
+    colliders: rp::ColliderSet,
+    impulse_joints: rp::ImpulseJointSet,
+    multibody_joints: rp::MultibodyJointSet,
+    soft_bodies: rp::SoftBodySet,
+    ccd_solver: rp::CCDSolver,
+    body_meta: BTreeMap<BodyHandle, BodyMeta>,
+    collider_meta: BTreeMap<ColliderHandle, ColliderMeta>,
+    joint_meta: BTreeMap<JointHandle, JointMeta>,
+    /// Kept for one step so the backend's stop events for removed colliders can be reported.
+    removed_colliders: BTreeMap<ColliderHandle, ColliderMeta>,
+    entity_bodies: BTreeMap<u64, BodyHandle>,
+    impact_pairs: BTreeSet<(ColliderHandle, ColliderHandle)>,
+    world_anchor: Option<BodyHandle>,
+    ecs: crate::ecs::EcsLinks,
+    /// How each kinematic body that moved in the last step moved, for carrying what rides it.
+    moves: BTreeMap<BodyHandle, BodyMove>,
+}
+
+/// A full copy of a world's mutable state, for rollback, replays and tests.
+#[derive(Clone)]
+pub struct PhysicsSnapshot {
+    tick: u64,
+    layout: u64,
+    state: Box<State>,
+}
+
+impl PhysicsSnapshot {
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+}
+
+#[derive(Default)]
+struct Published {
+    query: Option<Arc<SceneQuery>>,
+    statics: Option<Arc<QueryTree>>,
+}
+
+/// Physics state for one ECS world.
+pub struct PhysicsWorld {
+    desc: PhysicsWorldDesc,
+    state: State,
+    pipeline: rp::PhysicsPipeline,
+    published: Mutex<Published>,
+    events: Vec<CollisionEvent>,
+    geometry_changes: Vec<GeometryChanged>,
+}
+
+fn lock(m: &Mutex<Published>) -> MutexGuard<'_, Published> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn raw_body(h: BodyHandle) -> rp::RigidBodyHandle {
+    rp::RigidBodyHandle::from_raw_parts(h.index(), h.generation())
+}
+
+fn body_handle(h: rp::RigidBodyHandle) -> BodyHandle {
+    let (i, g) = h.into_raw_parts();
+    BodyHandle::new(i, g)
+}
+
+fn raw_collider(h: ColliderHandle) -> rp::ColliderHandle {
+    rp::ColliderHandle::from_raw_parts(h.index(), h.generation())
+}
+
+fn collider_handle(h: rp::ColliderHandle) -> ColliderHandle {
+    let (i, g) = h.into_raw_parts();
+    ColliderHandle::new(i, g)
+}
+
+fn raw_joint(h: JointHandle) -> rp::ImpulseJointHandle {
+    rp::ImpulseJointHandle::from_raw_parts(h.index(), h.generation())
+}
+
+fn joint_handle(h: rp::ImpulseJointHandle) -> JointHandle {
+    let (i, g) = h.into_raw_parts();
+    JointHandle::new(i, g)
+}
+
+fn combine(mode: CombineMode) -> rp::CoefficientCombineRule {
+    match mode {
+        CombineMode::Average => rp::CoefficientCombineRule::Average,
+        CombineMode::Min => rp::CoefficientCombineRule::Min,
+        CombineMode::Max => rp::CoefficientCombineRule::Max,
+        CombineMode::Multiply => rp::CoefficientCombineRule::Multiply,
+    }
+}
+
+/// Layer filtering through the collision matrix. The layer lives in the collider's user data.
+struct Hooks<'a> {
+    matrix: &'a CollisionMatrix,
+}
+
+impl Hooks<'_> {
+    fn allowed(&self, ctx: &rp::PairFilterContext) -> bool {
+        let layer = |h: rp::ColliderHandle| {
+            ctx.colliders
+                .get(h)
+                .and_then(|c| CollisionLayer::new(c.user_data as u8))
+                .unwrap_or_default()
+        };
+        self.matrix
+            .collides(layer(ctx.collider1), layer(ctx.collider2))
+    }
+}
+
+impl rp::PhysicsHooks for Hooks<'_> {
+    fn filter_contact_pair(&self, ctx: &rp::PairFilterContext) -> Option<rp::SolverFlags> {
+        self.allowed(ctx)
+            .then_some(rp::SolverFlags::COMPUTE_RIGID_IMPULSES)
+    }
+
+    fn filter_intersection_pair(&self, ctx: &rp::PairFilterContext) -> bool {
+        self.allowed(ctx)
+    }
+}
+
+struct RawForce {
+    c1: rp::ColliderHandle,
+    c2: rp::ColliderHandle,
+    impulse: f32,
+    normal: Vector,
+    point: Vector,
+}
+
+#[derive(Default)]
+struct Collector {
+    collisions: Mutex<Vec<rp::CollisionEvent>>,
+    forces: Mutex<Vec<RawForce>>,
+}
+
+impl rp::EventHandler for Collector {
+    fn handle_collision_event(
+        &self,
+        _bodies: &rp::RigidBodySet,
+        _colliders: &rp::ColliderSet,
+        event: rp::CollisionEvent,
+        _pair: Option<&rp::ContactPair>,
+    ) {
+        self.collisions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event);
+    }
+
+    fn handle_contact_force_event(
+        &self,
+        dt: f32,
+        _bodies: &rp::RigidBodySet,
+        colliders: &rp::ColliderSet,
+        pair: &rp::ContactPair,
+        total_force_magnitude: f32,
+    ) {
+        let (_, normal) = pair.max_impulse();
+        let point = pair
+            .find_deepest_contact()
+            .and_then(|(_, contact)| {
+                colliders
+                    .get(pair.collider1)
+                    .map(|c| c.position() * contact.local_p1)
+            })
+            .unwrap_or(Vector::ZERO);
+        self.forces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(RawForce {
+                c1: pair.collider1,
+                c2: pair.collider2,
+                impulse: total_force_magnitude * dt,
+                normal,
+                point,
+            });
+    }
+
+    fn handle_soft_body_tear_event(
+        &self,
+        _soft_bodies: &rp::SoftBodySet,
+        _event: &rp::SoftBodyTearEvent,
+    ) {
+    }
+}
+
+/// FNV-1a, for state hashes.
+pub(crate) struct Fnv(u64);
+
+impl Fnv {
+    pub(crate) fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    pub(crate) fn u64(&mut self, v: u64) {
+        for b in v.to_le_bytes() {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    pub(crate) fn f32(&mut self, v: f32) {
+        self.u64(u64::from(v.to_bits()));
+    }
+
+    pub(crate) fn vec(&mut self, v: Vector) {
+        self.f32(v.x);
+        self.f32(v.y);
+        self.f32(v.z);
+    }
+
+    pub(crate) fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+impl PhysicsWorld {
+    pub fn new(desc: PhysicsWorldDesc) -> Result<Self, PhysicsError> {
+        desc.validate()?;
+        let params = rp::IntegrationParameters {
+            dt: desc.tick_dt(),
+            num_solver_iterations: usize::from(desc.substeps),
+            ..rp::IntegrationParameters::default()
+        };
+        Ok(Self {
+            state: State {
+                tick: 0,
+                params,
+                islands: rp::IslandManager::new(),
+                broad_phase: rp::BroadPhaseBvh::new(),
+                narrow_phase: rp::NarrowPhase::new(),
+                bodies: rp::RigidBodySet::new(),
+                colliders: rp::ColliderSet::new(),
+                impulse_joints: rp::ImpulseJointSet::new(),
+                multibody_joints: rp::MultibodyJointSet::new(),
+                soft_bodies: rp::SoftBodySet::new(),
+                ccd_solver: rp::CCDSolver::new(),
+                body_meta: BTreeMap::new(),
+                collider_meta: BTreeMap::new(),
+                joint_meta: BTreeMap::new(),
+                removed_colliders: BTreeMap::new(),
+                entity_bodies: BTreeMap::new(),
+                impact_pairs: BTreeSet::new(),
+                world_anchor: None,
+                ecs: crate::ecs::EcsLinks::default(),
+                moves: BTreeMap::new(),
+            },
+            desc,
+            pipeline: rp::PhysicsPipeline::new(),
+            published: Mutex::new(Published::default()),
+            events: Vec::new(),
+            geometry_changes: Vec::new(),
+        })
+    }
+
+    pub(crate) fn links(&self) -> &crate::ecs::EcsLinks {
+        &self.state.ecs
+    }
+
+    pub(crate) fn links_mut(&mut self) -> &mut crate::ecs::EcsLinks {
+        &mut self.state.ecs
+    }
+
+    pub fn desc(&self) -> &PhysicsWorldDesc {
+        &self.desc
+    }
+
+    /// Ticks stepped so far.
+    pub fn tick(&self) -> u64 {
+        self.state.tick
+    }
+
+    pub fn origin(&self) -> WorldPos {
+        self.desc.origin
+    }
+
+    fn local(&self, name: &str, p: WorldPos) -> Result<Vec3, PhysicsError> {
+        finite_pos(name, p)?;
+        let distance = p.distance(self.desc.origin);
+        let limit = f64::from(WorldPos::MAX_LOCAL_RANGE);
+        if distance > limit {
+            return Err(PhysicsError::OutOfRegion { distance, limit });
+        }
+        Ok(p.relative_to(self.desc.origin))
+    }
+
+    fn world_pos(&self, v: Vector) -> WorldPos {
+        self.desc.origin.offset(m3(v))
+    }
+
+    fn invalidate(&mut self, statics: bool) {
+        let published = self
+            .published
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        published.query = None;
+        if statics {
+            published.statics = None;
+        }
+    }
+
+    fn meta(&self, body: BodyHandle) -> Result<&BodyMeta, PhysicsError> {
+        self.state
+            .body_meta
+            .get(&body)
+            .ok_or(PhysicsError::StaleHandle(body.to_bits()))
+    }
+
+    fn rb_mut(&mut self, body: BodyHandle) -> Result<&mut rp::RigidBody, PhysicsError> {
+        self.state
+            .bodies
+            .get_mut(raw_body(body))
+            .ok_or(PhysicsError::StaleHandle(body.to_bits()))
+    }
+
+    // ---------------------------------------------------------------- bodies
+
+    pub fn create_body(&mut self, desc: &BodyDesc) -> Result<BodyHandle, PhysicsError> {
+        let local = self.local("position", desc.position)?;
+        let rotation = unit_quat("rotation", desc.rotation)?;
+        finite_vec("linear_velocity", desc.linear_velocity)?;
+        finite_vec("angular_velocity", desc.angular_velocity)?;
+        for (name, v) in [
+            ("linear_damping", desc.linear_damping),
+            ("angular_damping", desc.angular_damping),
+        ] {
+            if finite(name, v)? < 0.0 {
+                return Err(PhysicsError::InvalidValue(format!("{name} is {v}")));
+            }
+        }
+        finite("gravity_scale", desc.gravity_scale)?;
+        let builder = match desc.kind {
+            BodyKind::Dynamic => rp::RigidBodyBuilder::dynamic(),
+            BodyKind::Kinematic => rp::RigidBodyBuilder::kinematic_position_based(),
+            BodyKind::Static => rp::RigidBodyBuilder::fixed(),
+        };
+        let mut builder = builder
+            .pose(pose(local, rotation))
+            .linvel(v3(desc.linear_velocity))
+            .angvel(v3(desc.angular_velocity))
+            .linear_damping(desc.linear_damping)
+            .angular_damping(desc.angular_damping)
+            .gravity_scale(desc.gravity_scale)
+            .can_sleep(desc.can_sleep)
+            .user_data(u128::from(desc.entity.map_or(0, Entity::to_bits)));
+        if desc.kind == BodyKind::Dynamic && desc.ccd != Ccd::Off {
+            builder =
+                builder.soft_ccd_prediction(self.desc.ccd_swept_speed_mps * self.desc.tick_dt());
+        }
+        let explicit_mass = matches!(desc.mass, MassProps::Explicit { .. });
+        if let MassProps::Explicit {
+            mass,
+            center_of_mass,
+            inertia,
+        } = desc.mass
+        {
+            if !(mass.is_finite() && mass > 0.0) {
+                return Err(PhysicsError::InvalidValue(format!("mass is {mass}")));
+            }
+            finite_vec("center_of_mass", center_of_mass)?;
+            finite_vec("inertia", inertia)?;
+            if inertia.x < 0.0 || inertia.y < 0.0 || inertia.z < 0.0 {
+                return Err(PhysicsError::InvalidValue(format!(
+                    "inertia is {inertia:?}"
+                )));
+            }
+            builder = builder.additional_mass_properties(rp::MassProperties::new(
+                v3(center_of_mass),
+                mass,
+                v3(inertia),
+            ));
+        }
+        let raw = self.state.bodies.insert(builder);
+        if let Some(rb) = self.state.bodies.get_mut(raw) {
+            rb.recompute_mass_properties_from_colliders(&self.state.colliders);
+            let activation = rb.activation_mut();
+            activation.normalized_linear_threshold = self.desc.sleep_linear_threshold;
+            activation.time_until_sleep = self.desc.sleep_time_s;
+        }
+        let handle = body_handle(raw);
+        self.state.body_meta.insert(
+            handle,
+            BodyMeta {
+                kind: desc.kind,
+                ccd: desc.ccd,
+                explicit_mass,
+                entity: desc.entity,
+                sleeping: false,
+            },
+        );
+        if let Some(entity) = desc.entity {
+            self.state.entity_bodies.insert(entity.to_bits(), handle);
+        }
+        self.invalidate(desc.kind == BodyKind::Static);
+        Ok(handle)
+    }
+
+    /// Removes a body with its colliders and joints.
+    pub fn destroy_body(&mut self, body: BodyHandle) -> Result<(), PhysicsError> {
+        let meta = *self.meta(body)?;
+        let st = &mut self.state;
+        let had_static_colliders =
+            meta.kind == BodyKind::Static && st.collider_meta.values().any(|c| c.body == body);
+        let bounds = if had_static_colliders {
+            self.collider_bounds(body)
+        } else {
+            None
+        };
+        let st = &mut self.state;
+        st.bodies.remove(
+            raw_body(body),
+            &mut st.islands,
+            &mut st.colliders,
+            &mut st.impulse_joints,
+            &mut st.multibody_joints,
+            &mut st.soft_bodies,
+            true,
+        );
+        st.body_meta.remove(&body);
+        if let Some(entity) = meta.entity {
+            if st.entity_bodies.get(&entity.to_bits()) == Some(&body) {
+                st.entity_bodies.remove(&entity.to_bits());
+            }
+        }
+        let gone: Vec<ColliderHandle> = st
+            .collider_meta
+            .iter()
+            .filter(|(_, c)| c.body == body)
+            .map(|(h, _)| *h)
+            .collect();
+        for h in gone {
+            if let Some(m) = st.collider_meta.remove(&h) {
+                st.removed_colliders.insert(h, m);
+            }
+        }
+        let joints = &st.impulse_joints;
+        st.joint_meta
+            .retain(|h, _| joints.get(raw_joint(*h)).is_some());
+        if let Some((min, max, layers)) = bounds {
+            self.geometry_changes.push(GeometryChanged {
+                min,
+                max,
+                layers,
+                tick: self.state.tick,
+            });
+        }
+        self.invalidate(meta.kind == BodyKind::Static);
+        Ok(())
+    }
+
+    fn collider_bounds(&self, body: BodyHandle) -> Option<(WorldPos, WorldPos, LayerMask)> {
+        let mut out: Option<(Vector, Vector, LayerMask)> = None;
+        for (h, m) in &self.state.collider_meta {
+            if m.body != body {
+                continue;
+            }
+            let Some(c) = self.state.colliders.get(raw_collider(*h)) else {
+                continue;
+            };
+            let aabb = c.compute_aabb();
+            out = Some(match out {
+                None => (aabb.mins, aabb.maxs, m.layer.mask()),
+                Some((lo, hi, layers)) => (
+                    lo.min(aabb.mins),
+                    hi.max(aabb.maxs),
+                    LayerMask(layers.0 | m.layer.mask().0),
+                ),
+            });
+        }
+        out.map(|(lo, hi, layers)| (self.world_pos(lo), self.world_pos(hi), layers))
+    }
+
+    pub fn body_kind(&self, body: BodyHandle) -> Option<BodyKind> {
+        self.state.body_meta.get(&body).map(|m| m.kind)
+    }
+
+    pub fn body_entity(&self, body: BodyHandle) -> Option<Entity> {
+        self.state.body_meta.get(&body).and_then(|m| m.entity)
+    }
+
+    /// The body created for `entity`, if any.
+    pub fn body_of(&self, entity: Entity) -> Option<BodyHandle> {
+        self.state.entity_bodies.get(&entity.to_bits()).copied()
+    }
+
+    pub fn contains_body(&self, body: BodyHandle) -> bool {
+        self.state.body_meta.contains_key(&body)
+    }
+
+    /// Every body, in handle order.
+    pub fn bodies(&self) -> Vec<BodyHandle> {
+        self.state.body_meta.keys().copied().collect()
+    }
+
+    pub fn body_pose(&self, body: BodyHandle) -> Option<(WorldPos, Quat)> {
+        let rb = self.state.bodies.get(raw_body(body))?;
+        Some((self.world_pos(rb.translation()), mquat(*rb.rotation())))
+    }
+
+    /// Linear and angular velocity.
+    pub fn body_velocity(&self, body: BodyHandle) -> Option<(Vec3, Vec3)> {
+        let rb = self.state.bodies.get(raw_body(body))?;
+        Some((m3(rb.linvel()), m3(rb.angvel())))
+    }
+
+    pub fn is_sleeping(&self, body: BodyHandle) -> Option<bool> {
+        self.state
+            .bodies
+            .get(raw_body(body))
+            .map(|rb| rb.is_sleeping())
+    }
+
+    pub fn mass(&self, body: BodyHandle) -> Option<f32> {
+        self.state.bodies.get(raw_body(body)).map(|rb| rb.mass())
+    }
+
+    pub fn wake_up(&mut self, body: BodyHandle) -> Result<(), PhysicsError> {
+        self.rb_mut(body)?.wake_up(true);
+        Ok(())
+    }
+
+    pub fn apply_impulse(
+        &mut self,
+        body: BodyHandle,
+        impulse: Vec3,
+        at: WorldPos,
+    ) -> Result<(), PhysicsError> {
+        finite_vec("impulse", impulse)?;
+        let at = self.local("at", at)?;
+        self.rb_mut(body)?
+            .apply_impulse_at_point(v3(impulse), v3(at), true);
+        Ok(())
+    }
+
+    pub fn set_velocity(
+        &mut self,
+        body: BodyHandle,
+        linear: Vec3,
+        angular: Vec3,
+    ) -> Result<(), PhysicsError> {
+        finite_vec("linear", linear)?;
+        finite_vec("angular", angular)?;
+        let rb = self.rb_mut(body)?;
+        rb.set_linvel(v3(linear), true);
+        rb.set_angvel(v3(angular), true);
+        Ok(())
+    }
+
+    /// Where a kinematic body moves during the next step. Dynamic bodies it meets are pushed.
+    pub fn set_kinematic_target(
+        &mut self,
+        body: BodyHandle,
+        target: WorldPos,
+        rotation: Quat,
+    ) -> Result<(), PhysicsError> {
+        if self.meta(body)?.kind != BodyKind::Kinematic {
+            return Err(PhysicsError::InvalidValue(
+                "set_kinematic_target needs a kinematic body".into(),
+            ));
+        }
+        let local = self.local("target", target)?;
+        let rotation = unit_quat("rotation", rotation)?;
+        self.rb_mut(body)?
+            .set_next_kinematic_position(pose(local, rotation));
+        Ok(())
+    }
+
+    /// Moves a body at once, without sweeping. Queries see the new pose immediately.
+    pub fn teleport_body(
+        &mut self,
+        body: BodyHandle,
+        position: WorldPos,
+        rotation: Quat,
+    ) -> Result<(), PhysicsError> {
+        let kind = self.meta(body)?.kind;
+        let local = self.local("position", position)?;
+        let rotation = unit_quat("rotation", rotation)?;
+        let target = pose(local, rotation);
+        let rb = self.rb_mut(body)?;
+        rb.set_position(target, true);
+        if kind == BodyKind::Kinematic {
+            rb.set_next_kinematic_position(target);
+        }
+        self.invalidate(kind == BodyKind::Static);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------- colliders
+
+    pub fn attach_collider(
+        &mut self,
+        body: BodyHandle,
+        desc: &ColliderDesc,
+    ) -> Result<ColliderHandle, PhysicsError> {
+        let meta = *self.meta(body)?;
+        let shape = shared_shape(&desc.shape)?;
+        finite_vec("local.translation", desc.local.translation)?;
+        let local_rot = unit_quat("local.rotation", desc.local.rotation)?;
+        let mat = self.desc.materials.get(desc.material).clone();
+        let dt = self.desc.tick_dt();
+        let mut builder = rp::ColliderBuilder::new(shape)
+            .position(pose(desc.local.translation, local_rot))
+            .friction(mat.dynamic_friction)
+            .restitution(mat.restitution)
+            .friction_combine_rule(combine(mat.friction_combine))
+            .restitution_combine_rule(combine(mat.restitution_combine))
+            .density(if meta.explicit_mass {
+                0.0
+            } else {
+                mat.density_kg_m3
+            })
+            .sensor(desc.sensor)
+            .user_data(u128::from(desc.layer.index()))
+            .active_hooks(
+                rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR,
+            );
+        if desc.sensor {
+            // Kinematic characters must be able to enter static triggers.
+            builder = builder
+                .active_events(rp::ActiveEvents::COLLISION_EVENTS)
+                .active_collision_types(
+                    rp::ActiveCollisionTypes::default()
+                        | rp::ActiveCollisionTypes::KINEMATIC_FIXED
+                        | rp::ActiveCollisionTypes::KINEMATIC_KINEMATIC,
+                );
+        } else {
+            builder = builder
+                .active_events(
+                    rp::ActiveEvents::COLLISION_EVENTS | rp::ActiveEvents::CONTACT_FORCE_EVENTS,
+                )
+                .contact_force_event_threshold(self.desc.impact_impulse_threshold / dt);
+        }
+        let st = &mut self.state;
+        let raw = st
+            .colliders
+            .insert_with_parent(builder, raw_body(body), &mut st.bodies);
+        if let Some(rb) = st.bodies.get_mut(raw_body(body)) {
+            rb.recompute_mass_properties_from_colliders(&st.colliders);
+        }
+        let handle = collider_handle(raw);
+        st.collider_meta.insert(
+            handle,
+            ColliderMeta {
+                body,
+                entity: desc.entity.or(meta.entity),
+                layer: desc.layer,
+                sensor: desc.sensor,
+                user_tag: desc.user_tag,
+                material: desc.material,
+                hit_relevant: desc.hit_relevant,
+            },
+        );
+        if meta.kind == BodyKind::Static {
+            if let Some(c) = self.state.colliders.get(raw) {
+                let aabb = self.parent_aabb(c);
+                self.geometry_changes.push(GeometryChanged {
+                    min: self.world_pos(aabb.0),
+                    max: self.world_pos(aabb.1),
+                    layers: desc.layer.mask(),
+                    tick: self.state.tick,
+                });
+            }
+        }
+        self.invalidate(meta.kind == BodyKind::Static);
+        Ok(handle)
+    }
+
+    pub fn detach_collider(&mut self, collider: ColliderHandle) -> Result<(), PhysicsError> {
+        let meta = *self
+            .state
+            .collider_meta
+            .get(&collider)
+            .ok_or(PhysicsError::StaleHandle(collider.to_bits()))?;
+        let kind = self.meta(meta.body).map(|m| m.kind).unwrap_or_default();
+        let st = &mut self.state;
+        st.colliders.remove(
+            raw_collider(collider),
+            &mut st.islands,
+            &mut st.bodies,
+            &mut st.soft_bodies,
+            true,
+        );
+        st.collider_meta.remove(&collider);
+        st.removed_colliders.insert(collider, meta);
+        self.invalidate(kind == BodyKind::Static);
+        Ok(())
+    }
+
+    pub fn collider_body(&self, collider: ColliderHandle) -> Option<BodyHandle> {
+        self.state.collider_meta.get(&collider).map(|m| m.body)
+    }
+
+    pub fn colliders_of(&self, body: BodyHandle) -> Vec<ColliderHandle> {
+        self.state
+            .collider_meta
+            .iter()
+            .filter(|(_, m)| m.body == body)
+            .map(|(h, _)| *h)
+            .collect()
+    }
+
+    /// Whether the collider is recorded for rewound hit checks.
+    pub fn is_hit_relevant(&self, collider: ColliderHandle) -> bool {
+        self.state
+            .collider_meta
+            .get(&collider)
+            .is_some_and(|m| m.hit_relevant)
+    }
+
+    /// World pose of a collider from its parent body, current even before the next step.
+    fn parent_pose(&self, c: &rp::Collider) -> Pose {
+        let parent = c
+            .parent()
+            .and_then(|p| self.state.bodies.get(p))
+            .map(|rb| *rb.position());
+        match parent {
+            Some(body_pose) => body_pose * c.position_wrt_parent().copied().unwrap_or_default(),
+            None => *c.position(),
+        }
+    }
+
+    fn parent_aabb(&self, c: &rp::Collider) -> (Vector, Vector) {
+        let aabb = c.shape().compute_aabb(&self.parent_pose(c));
+        (aabb.mins, aabb.maxs)
+    }
+
+    // ---------------------------------------------------------------- joints
+
+    pub fn create_joint(&mut self, desc: &JointDesc) -> Result<JointHandle, PhysicsError> {
+        self.meta(desc.body_a)?;
+        let body_b = match desc.body_b {
+            Some(b) => {
+                self.meta(b)?;
+                b
+            }
+            None => self.world_anchor()?,
+        };
+        if desc.body_b == Some(desc.body_a) {
+            return Err(PhysicsError::InvalidJoint(
+                "a body cannot join itself".into(),
+            ));
+        }
+        finite_vec("frame_a", desc.frame_a.translation)?;
+        finite_vec("frame_b", desc.frame_b.translation)?;
+        let ra = unit_quat("frame_a.rotation", desc.frame_a.rotation)?;
+        let rb = unit_quat("frame_b.rotation", desc.frame_b.rotation)?;
+        for (name, v) in [
+            ("break_force", desc.break_force),
+            ("break_torque", desc.break_torque),
+        ] {
+            if let Some(v) = v {
+                if !(v.is_finite() && v > 0.0) {
+                    return Err(PhysicsError::InvalidJoint(format!("{name} is {v}")));
+                }
+            }
+        }
+        let a = v3(desc.frame_a.translation);
+        let b = v3(desc.frame_b.translation);
+        let axis_of = |axis: Vec3| {
+            let n = axis.normalize_or_zero();
+            if n.length() < 0.5 {
+                Err(PhysicsError::InvalidJoint(format!("axis is {axis:?}")))
+            } else {
+                Ok(v3(n))
+            }
+        };
+        let limits_ok = |l: [f32; 2]| {
+            if l[0].is_finite() && l[1].is_finite() && l[0] <= l[1] {
+                Ok(l)
+            } else {
+                Err(PhysicsError::InvalidJoint(format!("limits are {l:?}")))
+            }
+        };
+        let joint: rp::GenericJoint = match desc.kind {
+            JointKind::Fixed => rp::FixedJointBuilder::new()
+                .local_frame1(pose(desc.frame_a.translation, ra))
+                .local_frame2(pose(desc.frame_b.translation, rb))
+                .contacts_enabled(desc.contacts_enabled)
+                .build()
+                .into(),
+            JointKind::Revolute { axis, limits } => {
+                let mut j = rp::RevoluteJointBuilder::new(axis_of(axis)?)
+                    .local_anchor1(a)
+                    .local_anchor2(b)
+                    .contacts_enabled(desc.contacts_enabled);
+                if let Some(l) = limits {
+                    j = j.limits(limits_ok(l)?);
+                }
+                j.build().into()
+            }
+            JointKind::Prismatic { axis, limits } => {
+                let mut j = rp::PrismaticJointBuilder::new(axis_of(axis)?)
+                    .local_anchor1(a)
+                    .local_anchor2(b)
+                    .contacts_enabled(desc.contacts_enabled);
+                if let Some(l) = limits {
+                    j = j.limits(limits_ok(l)?);
+                }
+                j.build().into()
+            }
+            JointKind::Spherical => rp::SphericalJointBuilder::new()
+                .local_anchor1(a)
+                .local_anchor2(b)
+                .contacts_enabled(desc.contacts_enabled)
+                .build()
+                .into(),
+            JointKind::Distance { max } => {
+                if !(max.is_finite() && max > 0.0) {
+                    return Err(PhysicsError::InvalidJoint(format!("max distance is {max}")));
+                }
+                rp::RopeJointBuilder::new(max)
+                    .local_anchor1(a)
+                    .local_anchor2(b)
+                    .contacts_enabled(desc.contacts_enabled)
+                    .build()
+                    .into()
+            }
+        };
+        let raw =
+            self.state
+                .impulse_joints
+                .insert(raw_body(desc.body_a), raw_body(body_b), joint, true);
+        let handle = joint_handle(raw);
+        self.state.joint_meta.insert(
+            handle,
+            JointMeta {
+                entity: desc.entity,
+                break_force: desc.break_force,
+                break_torque: desc.break_torque,
+            },
+        );
+        Ok(handle)
+    }
+
+    fn world_anchor(&mut self) -> Result<BodyHandle, PhysicsError> {
+        if let Some(h) = self.state.world_anchor {
+            return Ok(h);
+        }
+        let raw = self
+            .state
+            .bodies
+            .insert(rp::RigidBodyBuilder::fixed().pose(Pose::IDENTITY));
+        let h = body_handle(raw);
+        self.state.world_anchor = Some(h);
+        Ok(h)
+    }
+
+    pub fn destroy_joint(&mut self, joint: JointHandle) -> Result<(), PhysicsError> {
+        self.state
+            .joint_meta
+            .remove(&joint)
+            .ok_or(PhysicsError::StaleHandle(joint.to_bits()))?;
+        self.state.impulse_joints.remove(raw_joint(joint), true);
+        Ok(())
+    }
+
+    pub fn contains_joint(&self, joint: JointHandle) -> bool {
+        self.state.joint_meta.contains_key(&joint)
+    }
+
+    // ------------------------------------------------------------------ step
+
+    /// Advances one tick. In deterministic mode `dt` is ignored and the fixed tick is used.
+    ///
+    /// The v1 backend steps on the calling thread; `jobs` is accepted for the API and used by
+    /// batched queries. Results never depend on the worker count.
+    pub fn step(&mut self, jobs: &JobSystem, dt: f64) {
+        let _ = jobs;
+        let dt = if self.desc.deterministic || !dt.is_finite() || dt <= 0.0 {
+            self.desc.tick_dt()
+        } else {
+            dt.min(0.25) as f32
+        };
+        self.state.params.dt = dt;
+        self.update_swept_ccd();
+        let kinematic: Vec<(BodyHandle, Vector, Quat)> = self
+            .state
+            .body_meta
+            .iter()
+            .filter(|(_, meta)| meta.kind == BodyKind::Kinematic)
+            .filter_map(|(h, _)| {
+                let rb = self.state.bodies.get(raw_body(*h))?;
+                Some((*h, rb.translation(), mquat(*rb.rotation())))
+            })
+            .collect();
+        let collector = Collector::default();
+        let hooks = Hooks {
+            matrix: &self.desc.matrix,
+        };
+        let st = &mut self.state;
+        self.pipeline.step(
+            v3(self.desc.gravity),
+            &st.params,
+            &mut st.islands,
+            &mut st.broad_phase,
+            &mut st.narrow_phase,
+            &mut st.bodies,
+            &mut st.colliders,
+            &mut st.impulse_joints,
+            &mut st.multibody_joints,
+            &mut st.soft_bodies,
+            &mut st.ccd_solver,
+            &hooks,
+            &collector,
+        );
+        st.tick += 1;
+        st.moves.clear();
+        for (h, from, from_rotation) in kinematic {
+            let Some(rb) = st.bodies.get(raw_body(h)) else {
+                continue;
+            };
+            let (to, to_rotation) = (rb.translation(), mquat(*rb.rotation()));
+            if to == from && to_rotation == from_rotation {
+                continue;
+            }
+            st.moves.insert(
+                h,
+                BodyMove::new(
+                    self.desc.origin.offset(m3(from)),
+                    from_rotation,
+                    self.desc.origin.offset(m3(to)),
+                    to_rotation,
+                ),
+            );
+        }
+        self.events.clear();
+        self.collect_events(collector);
+        self.break_joints(dt);
+        self.update_sleep_events();
+        self.events.sort_by_key(CollisionEvent::sort_key);
+        self.state.removed_colliders.clear();
+        self.invalidate(false);
+    }
+
+    fn update_swept_ccd(&mut self) {
+        let threshold = self.desc.ccd_swept_speed_mps;
+        let st = &mut self.state;
+        for (h, meta) in &st.body_meta {
+            if meta.kind != BodyKind::Dynamic || meta.ccd != Ccd::Swept {
+                continue;
+            }
+            if let Some(rb) = st.bodies.get_mut(raw_body(*h)) {
+                let fast = rb.linvel().length() > threshold;
+                if rb.is_ccd_enabled() != fast {
+                    rb.enable_ccd(fast);
+                }
+            }
+        }
+    }
+
+    fn collider_info(&self, h: rp::ColliderHandle) -> Option<ColliderMeta> {
+        let h = collider_handle(h);
+        self.state
+            .collider_meta
+            .get(&h)
+            .or_else(|| self.state.removed_colliders.get(&h))
+            .copied()
+    }
+
+    fn collect_events(&mut self, collector: Collector) {
+        let collisions = collector
+            .collisions
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        for event in collisions {
+            let (c1, c2, started) = match event {
+                rp::CollisionEvent::Started(a, b, _) => (a, b, true),
+                rp::CollisionEvent::Stopped(a, b, _) => (a, b, false),
+            };
+            let (Some(m1), Some(m2)) = (self.collider_info(c1), self.collider_info(c2)) else {
+                continue;
+            };
+            let (Some(e1), Some(e2)) = (m1.entity, m2.entity) else {
+                continue;
+            };
+            let event = if m1.sensor || m2.sensor {
+                let (sensor, other) = if m1.sensor { (e1, e2) } else { (e2, e1) };
+                if started {
+                    CollisionEvent::TriggerEnter { sensor, other }
+                } else {
+                    CollisionEvent::TriggerExit { sensor, other }
+                }
+            } else {
+                let (a, b) = if e1.to_bits() <= e2.to_bits() {
+                    (e1, e2)
+                } else {
+                    (e2, e1)
+                };
+                if started {
+                    CollisionEvent::ContactBegin { a, b }
+                } else {
+                    CollisionEvent::ContactEnd { a, b }
+                }
+            };
+            self.events.push(event);
+        }
+
+        let forces = collector
+            .forces
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        let threshold = self.desc.impact_impulse_threshold;
+        let mut now = BTreeSet::new();
+        for f in forces {
+            if f.impulse < threshold {
+                continue;
+            }
+            let (h1, h2) = (collider_handle(f.c1), collider_handle(f.c2));
+            let key = (h1.min(h2), h1.max(h2));
+            now.insert(key);
+            if self.state.impact_pairs.contains(&key) {
+                continue;
+            }
+            let (Some(m1), Some(m2)) = (self.collider_info(f.c1), self.collider_info(f.c2)) else {
+                continue;
+            };
+            let (Some(a), Some(b)) = (m1.entity, m2.entity) else {
+                continue;
+            };
+            self.events.push(CollisionEvent::Impact {
+                a,
+                b,
+                point: self.world_pos(f.point),
+                normal: m3(f.normal),
+                impulse: f.impulse,
+                material_a: m1.material,
+                material_b: m2.material,
+            });
+        }
+        self.state.impact_pairs = now;
+    }
+
+    fn break_joints(&mut self, dt: f32) {
+        let mut broken = Vec::new();
+        for (h, meta) in &self.state.joint_meta {
+            if meta.break_force.is_none() && meta.break_torque.is_none() {
+                continue;
+            }
+            let Some(joint) = self.state.impulse_joints.get(raw_joint(*h)) else {
+                continue;
+            };
+            let i = joint.impulses;
+            let force = (i[0] * i[0] + i[1] * i[1] + i[2] * i[2]).sqrt() / dt;
+            let torque = (i[3] * i[3] + i[4] * i[4] + i[5] * i[5]).sqrt() / dt;
+            if meta.break_force.is_some_and(|max| force > max)
+                || meta.break_torque.is_some_and(|max| torque > max)
+            {
+                broken.push((*h, meta.entity));
+            }
+        }
+        for (h, entity) in broken {
+            self.state.impulse_joints.remove(raw_joint(h), true);
+            self.state.joint_meta.remove(&h);
+            if let Some(joint) = entity {
+                self.events.push(CollisionEvent::JointBroken { joint });
+            }
+        }
+    }
+
+    fn update_sleep_events(&mut self) {
+        let st = &mut self.state;
+        for meta in st.body_meta.iter_mut() {
+            let (h, meta) = meta;
+            if meta.kind != BodyKind::Dynamic {
+                continue;
+            }
+            let Some(rb) = st.bodies.get(raw_body(*h)) else {
+                continue;
+            };
+            let sleeping = rb.is_sleeping();
+            if sleeping == meta.sleeping {
+                continue;
+            }
+            meta.sleeping = sleeping;
+            if let Some(body) = meta.entity {
+                self.events.push(if sleeping {
+                    CollisionEvent::Sleep { body }
+                } else {
+                    CollisionEvent::Wake { body }
+                });
+            }
+        }
+    }
+
+    /// Events raised by the last step, in a fixed order.
+    pub fn events(&self) -> &[CollisionEvent] {
+        &self.events
+    }
+
+    /// Static geometry changes since the last call.
+    pub fn take_geometry_changes(&mut self) -> Vec<GeometryChanged> {
+        std::mem::take(&mut self.geometry_changes)
+    }
+
+    // --------------------------------------------------------------- queries
+
+    /// The query snapshot for the current state. Rebuilt lazily after any change, so it is
+    /// valid before the first step and between steps.
+    pub fn query(&self) -> Arc<SceneQuery> {
+        let mut published = lock(&self.published);
+        if let Some(q) = &published.query {
+            return Arc::clone(q);
+        }
+        let statics = match &published.statics {
+            Some(s) => Arc::clone(s),
+            None => {
+                let s = Arc::new(QueryTree::new(self.query_entries(true)));
+                published.statics = Some(Arc::clone(&s));
+                s
+            }
+        };
+        let dynamics = Arc::new(QueryTree::new(self.query_entries(false)));
+        let q = Arc::new(SceneQuery {
+            origin: self.desc.origin,
+            tick: self.state.tick,
+            statics,
+            dynamics,
+            moves: Arc::new(self.state.moves.clone()),
+            batch_bucket: self.desc.batch_ray_bucket as usize,
+        });
+        published.query = Some(Arc::clone(&q));
+        q
+    }
+
+    fn query_entries(&self, statics: bool) -> Vec<QueryEntry> {
+        let mut out = Vec::new();
+        for (h, m) in &self.state.collider_meta {
+            let Some(body) = self.state.body_meta.get(&m.body) else {
+                continue;
+            };
+            if (body.kind == BodyKind::Static) != statics {
+                continue;
+            }
+            let Some(c) = self.state.colliders.get(raw_collider(*h)) else {
+                continue;
+            };
+            let pose = self.parent_pose(c);
+            out.push(QueryEntry {
+                collider: *h,
+                body: m.body,
+                kind: body.kind,
+                entity: m.entity,
+                shape: c.shared_shape().clone(),
+                pose,
+                aabb: c.shape().compute_aabb(&pose),
+                layer: m.layer,
+                sensor: m.sensor,
+                user_tag: m.user_tag,
+                material: m.material,
+            });
+        }
+        out
+    }
+
+    // ------------------------------------------------- snapshots and hashes
+
+    fn layout(&self) -> u64 {
+        let mut h = Fnv::new();
+        h.u64(1); // snapshot layout version
+        h.u64(u64::from(self.desc.tick_hz));
+        h.u64(u64::from(self.desc.substeps));
+        h.finish()
+    }
+
+    pub fn snapshot(&self) -> PhysicsSnapshot {
+        PhysicsSnapshot {
+            tick: self.state.tick,
+            layout: self.layout(),
+            state: Box::new(self.state.clone()),
+        }
+    }
+
+    /// Restores a snapshot from this world (or one built with the same tick rate and substeps).
+    pub fn restore(&mut self, snapshot: &PhysicsSnapshot) -> Result<(), PhysicsError> {
+        if snapshot.layout != self.layout() {
+            return Err(PhysicsError::SnapshotMismatch);
+        }
+        self.state = (*snapshot.state).clone();
+        self.pipeline = rp::PhysicsPipeline::new();
+        self.events.clear();
+        self.invalidate(true);
+        Ok(())
+    }
+
+    /// A hash of every body's pose, velocity and sleep state, bit for bit.
+    pub fn state_hash(&self) -> u64 {
+        let mut h = Fnv::new();
+        h.u64(self.state.tick);
+        for handle in self.state.body_meta.keys() {
+            let Some(rb) = self.state.bodies.get(raw_body(*handle)) else {
+                continue;
+            };
+            h.u64(handle.to_bits());
+            h.vec(rb.translation());
+            let r = rb.rotation();
+            h.f32(r.x);
+            h.f32(r.y);
+            h.f32(r.z);
+            h.f32(r.w);
+            h.vec(rb.linvel());
+            h.vec(rb.angvel());
+            h.u64(u64::from(rb.is_sleeping()));
+        }
+        h.u64(self.state.joint_meta.len() as u64);
+        h.finish()
+    }
+
+    pub fn stats(&self) -> PhysicsStats {
+        let mut s = PhysicsStats {
+            colliders: self.state.collider_meta.len(),
+            joints: self.state.joint_meta.len(),
+            tick: self.state.tick,
+            ..PhysicsStats::default()
+        };
+        for (h, m) in &self.state.body_meta {
+            match m.kind {
+                BodyKind::Dynamic => s.dynamic += 1,
+                BodyKind::Kinematic => s.kinematic += 1,
+                BodyKind::Static => s.statics += 1,
+            }
+            if self.is_sleeping(*h) == Some(true) && m.kind == BodyKind::Dynamic {
+                s.sleeping += 1;
+            }
+        }
+        s
+    }
+}

@@ -1,0 +1,110 @@
+{
+  "crate": "euc_nav",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_nav::bench_path_city_200m",
+      "metric": "Path query, 200 m, dense city, `Human`",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000039999999999999996,
+      "hard_limit": 0.00009999999999999999,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/navigation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_nav::bench_path_long",
+      "metric": "Path query, 5 km cross-map (hierarchical, first segment ready)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00015,
+      "hard_limit": 0.00039999999999999996,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/navigation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_nav::bench_path_throughput",
+      "metric": "Path throughput, 14 workers",
+      "unit": "",
+      "dimension": "count",
+      "target": 50.0,
+      "hard_limit": 25.0,
+      "higher_is_better": true,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/navigation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_nav::bench_crowd_2000",
+      "metric": "Crowd update, 2,000 agents mixed LOD, 14 workers",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0006,
+      "hard_limit": 0.001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/navigation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_nav::bench_orca_single",
+      "metric": "ORCA per agent (10 neighbours)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.5e-6,
+      "hard_limit": 3e-6,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/navigation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_nav::bench_tilecache_carve",
+      "metric": "Obstacle carve, one tile",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.001,
+      "hard_limit": 0.002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/navigation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_nav::bench_tile_rebuild",
+      "metric": "Full tile rebuild, dense city tile",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.006,
+      "hard_limit": 0.012,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/navigation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_nav::bench_cook_cell",
+      "metric": "Cook one city cell, `Human` + `Vehicle` profiles",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.5,
+      "hard_limit": 4.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/navigation.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

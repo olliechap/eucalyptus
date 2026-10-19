@@ -1,4 +1,4 @@
-# Eucalyptus (codename Meridian): an AI-built Rust engine for GTA-scale worlds and responsive 150-participant sessions
+# Eucalyptus Engine: an AI-built Rust engine for GTA-scale worlds and responsive 150-participant sessions
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@
 | Reviewed by | — |
 | Status | Draft |
 
-Meridian is the design for a modular game engine written in Rust, planned for a future (~10
+Eucalyptus is the design for a modular game engine written in Rust, planned for a future (~10
 years out) in which AI agents write almost all of the engine and game code. Humans set direction,
 review, approve, and play. This document is the top-level plan: vision, targets, principles,
 architecture, crate layout, dependency rules, cross-cutting concerns, and an index of every
@@ -50,7 +50,7 @@ Build one engine that can ship:
 - **Both from the same codebase and content**, authored in a user-friendly editor where humans and
   AI agents work side by side.
 
-What makes Meridian different from engines built today:
+What makes Eucalyptus different from engines built today:
 
 1. **AI-native by construction.** Every module exposes a typed, documented, testable machine
    interface (its *agent surface*). Agents can discover what the engine can do, change it, run it
@@ -68,7 +68,7 @@ What makes Meridian different from engines built today:
 ## 2. Target specs and budgets
 
 These are the engine-wide targets for the P7 flagship. Module docs break these down into
-per-module budgets; the verification gates (`mer_verify`) enforce them.
+per-module budgets; the verification gates (`euc_verify`) enforce them.
 
 ### 2.1 Hardware targets (10-year horizon)
 
@@ -167,7 +167,7 @@ Final (P7, v3) targets unless a row says otherwise. Tick rate and server CPU are
 7. **Hard module boundaries.** One crate per module, layered dependencies, public APIs kept small
    and documented. Communicate upward via ECS data, events, or traits registered at startup.
 8. **Everything reflectable.** Every component, asset, setting and command is described by
-   `mer_reflect` metadata, which drives serialisation, the editor inspector, networking, undo,
+   `euc_reflect` metadata, which drives serialisation, the editor inspector, networking, undo,
    and the agent surface from one definition.
 9. **Safe Rust first.** `unsafe` only where profiling proves it necessary, isolated in a few
    crates (§7.3), each block justified and tested under Miri or loom.
@@ -178,14 +178,14 @@ Final (P7, v3) targets unless a row says otherwise. Tick rate and server CPU are
 
 ## 4. How AI builds and extends the engine
 
-Meridian assumes agents do the typing. The engine is designed so that agent work is safe,
+Eucalyptus assumes agents do the typing. The engine is designed so that agent work is safe,
 checkable, and cheap to review.
 
 ### 4.1 The loop
 
 ```mermaid
 flowchart LR
-    H[Human intent<br/>issue, roadmap item, task filed in the studio] --> B[Task board<br/>mer_agents]
+    H[Human intent<br/>issue, roadmap item, task filed in the studio] --> B[Task board<br/>euc_agents]
     B -->|task + acceptance tests| I[Agent in the developer's harness<br/>git worktree]
     I -->|spec and symbol search, drive engine headless| M[Engine MCP<br/>agent surfaces, module catalogue]
     I --> V[Verification gates<br/>tests, goldens, perf, bots]
@@ -198,14 +198,14 @@ flowchart LR
 
 1. **Intent** comes from a human (a roadmap item, an issue, or a task filed in the studio) or from telemetry (an automatically filed regression).
 2. **Planning**: a person, or an agent in their harness, splits it into agent-sized tasks on the
-   `mer_agents` task board. Each task names the crate(s) it may touch, the spec sections it
+   `euc_agents` task board. Each task names the crate(s) it may touch, the spec sections it
    implements, and the acceptance tests that define "done".
 3. **Context**: the agent reads the module spec, public APIs of dependencies, relevant invariants,
-   examples and recent changes through `mer_engine_mcp` spec, symbol and decision search (the
-   `mer_knowledge` catalogue). The harness decides how much to load.
+   examples and recent changes through `euc_engine_mcp` spec, symbol and decision search (the
+   `euc_knowledge` catalogue). The harness decides how much to load.
 4. **Implementation** happens in a git-worktree workspace. Agents run the engine headless through
    `eucalyptus-mcp`, inspect state, capture frames and read metrics.
-5. **Verification**: `mer_verify` runs unit/property tests, golden tests, determinism checks,
+5. **Verification**: `euc_verify` runs unit/property tests, golden tests, determinism checks,
    perf gates against budgets, and playtest bots. Failures come back as structured findings.
 6. **Review**: the task moves to `review`, and a person marks it done. §4.3 says where that
    review is required and where it is a spot check.
@@ -216,12 +216,12 @@ flowchart LR
 - **Specs as context.** Each module doc in this folder is written to be fed directly to agents.
   Specs follow one template so agents always know where to look.
 - **Agent surface per module.** Every crate implements `AgentSurface` (from
-  `mer_agent_surface`, which sits at L0 by §7.1 rule 6, served by [`mer_engine_mcp`](modules/ai-tooling/engine-mcp.md)) to
+  `euc_agent_surface`, which sits at L0 by §7.1 rule 6, served by [`euc_engine_mcp`](modules/ai-tooling/engine-mcp.md)) to
   register commands, queries, schemas and invariants. Example: `physics_raycast`,
   `world_load_region`, `render_capture_frame`.
 - **Any harness.** The engine runs no model. Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code or
   any other MCP client drives the same tools ([setup](../agents.md)).
-- **Reflection everywhere.** `mer_reflect` generates JSON Schemas for every component, asset and
+- **Reflection everywhere.** `euc_reflect` generates JSON Schemas for every component, asset and
   setting, so agents can construct valid data without guessing.
 - **Headless, deterministic runs.** Any scenario can be replayed bit-identically from a seed and
   an input recording, which makes agent-reported bugs reproducible.
@@ -247,7 +247,7 @@ flowchart LR
 
 New capability = new crate or new plugin, following the same rules: write the spec first using
 the module template, register its agent surface, add gates, then let agents implement it. Games
-extend the engine through `EnginePlugin`, ECS components/systems, scripting (`mer_script`), and
+extend the engine through `EnginePlugin`, ECS components/systems, scripting (`euc_script`), and
 editor panels (`Panel` trait), never by forking engine crates.
 
 ## 5. Layered architecture
@@ -280,11 +280,11 @@ Runtime configurations are assembled from these crates:
 
 | Binary | Includes | Excludes |
 |---|---|---|
-| `mer_editor` (the studio) | All layers | — |
-| `game-client` (each game's program, on `mer_client`) | L0–L4, client parts of L5 (the game client, the package's warm-up, online SDK, telemetry) | L6, server-only code |
+| `euc_editor` (the studio) | All layers | — |
+| `game-client` (each game's program, on `euc_client`) | L0–L4, client parts of L5 (the game client, the package's warm-up, online SDK, telemetry) | L6, server-only code |
 | `game-server` (dedicated) | L0–L4 without rendering, audio and UI (feature `server`) | L6, client-only code |
-| `eucalyptus-mcp` (in `mer_engine_mcp`) | L0–L4 headless + `mer_engine_mcp` (feature `tools`) | Window, audio output |
-| Backend services | `mer_online`, `mer_telemetry` service crates | Engine runtime |
+| `eucalyptus-mcp` (in `euc_engine_mcp`) | L0–L4 headless + `euc_engine_mcp` (feature `tools`) | Window, audio output |
+| Backend services | `euc_online`, `euc_telemetry` service crates | Engine runtime |
 
 ## 6. Cargo workspace and crate layout
 
@@ -300,56 +300,56 @@ engine/
 ├── xtask/                      # cargo xtask: check-deps (layer map in src/layers.rs), gates, codegen
 ├── crates/
 │   ├── core/
-│   │   ├── mer_kernel/         # core/runtime-kernel; + mer_kernel_macros
-│   │   ├── mer_client/         # core/runtime-kernel's game client (L5): window, features, frame loop
-│   │   ├── mer_memory/
-│   │   ├── mer_math/
-│   │   ├── mer_ecs/            # + mer_ecs_macros
-│   │   ├── mer_platform/       # + mer_platform_crash
-│   │   ├── mer_reflect/        # + mer_reflect_macros
-│   │   └── mer_diagnostics/    # + mer_diagnostics_macros
-│   ├── assets/   (mer_asset_pipeline + mer_asset_import, mer_ddc; mer_io;
-│   │              mer_asset_db + mer_asset_db_index)
-│   ├── world/    (mer_world + mer_world_cook, mer_terrain + mer_terrain_cook,
-│   │              mer_procgen + mer_procgen_nodes_offline, mer_weather)
-│   ├── rendering/(mer_rhi, mer_rhi_wgpu, mer_rhi_vulkan, mer_rhi_d3d12, mer_rhi_metal,
-│   │              mer_renderer + mer_renderer_vt, mer_geometry + mer_geometry_build,
-│   │              mer_materials + mer_shader_compiler, mer_char_render,
-│   │              mer_lighting + mer_lighting_bake,
-│   │              mer_env_render + mer_env_water, mer_env_render_cook,
-│   │              mer_post + mer_post_ml, mer_vfx + mer_vfx_graph)
-│   ├── simulation/(mer_physics + mer_physics_cook, mer_physics_simd, mer_vehicles,
-│   │              mer_destruction + mer_destruction_cook, mer_animation)
-│   ├── audio/    (mer_audio, mer_audio_types, mer_audio_world)
-│   ├── game-ai/  (mer_nav + mer_nav_build, mer_behavior + mer_behavior_intent,
-│   │              mer_inference (planned, L2), mer_population)
-│   ├── gameplay/ (mer_input, mer_gameplay + mer_gameplay_abilities, mer_gameplay_weapons,
-│   │              mer_gameplay_save, mer_gameplay_camera (planned), mer_script + mer_script_hot,
-│   │              mer_script_wasm, mer_script_graph, mer_script_bindgen, mer_ui_core, mer_ui,
-│   │              mer_narrative, mer_settings)
-│   ├── networking/(mer_net_transport + mer_net_transport_quic, mer_net_sim,
-│   │              mer_replication + mer_replication_macros, mer_replication_mesh,
-│   │              mer_netcode + mer_netcode_macros, mer_anticheat + mer_anticheat_integrity,
-│   │              mer_online + mer_online_svc)
-│   ├── editor/   (mer_editor + mer_editor_macros, mer_editor_world + mer_editor_world_tools,
-│   │              mer_editor_graph + mer_editor_graph_domains, mer_collab + mer_collab_server,
-│   │              mer_collab_vcs)
-│   ├── ai-tooling/(mer_agent_surface (L0), mer_agents, mer_engine_mcp + mer_knowledge,
-│   │              mer_engine_mcp_client, mer_verify + mer_verify_harness, mer_verify_bots)
-│   └── build-ops/(mer_build, mer_package, mer_telemetry + mer_telemetry_svc)
+│   │   ├── euc_kernel/         # core/runtime-kernel; + euc_kernel_macros
+│   │   ├── euc_client/         # core/runtime-kernel's game client (L5): window, features, frame loop
+│   │   ├── euc_memory/
+│   │   ├── euc_math/
+│   │   ├── euc_ecs/            # + euc_ecs_macros
+│   │   ├── euc_platform/       # + euc_platform_crash
+│   │   ├── euc_reflect/        # + euc_reflect_macros
+│   │   └── euc_diagnostics/    # + euc_diagnostics_macros
+│   ├── assets/   (euc_asset_pipeline + euc_asset_import, euc_ddc; euc_io;
+│   │              euc_asset_db + euc_asset_db_index)
+│   ├── world/    (euc_world + euc_world_cook, euc_terrain + euc_terrain_cook,
+│   │              euc_procgen + euc_procgen_nodes_offline, euc_weather)
+│   ├── rendering/(euc_rhi, euc_rhi_wgpu, euc_rhi_vulkan, euc_rhi_d3d12, euc_rhi_metal,
+│   │              euc_renderer + euc_renderer_vt, euc_geometry + euc_geometry_build,
+│   │              euc_materials + euc_shader_compiler, euc_char_render,
+│   │              euc_lighting + euc_lighting_bake,
+│   │              euc_env_render + euc_env_water, euc_env_render_cook,
+│   │              euc_post + euc_post_ml, euc_vfx + euc_vfx_graph)
+│   ├── simulation/(euc_physics + euc_physics_cook, euc_physics_simd, euc_vehicles,
+│   │              euc_destruction + euc_destruction_cook, euc_animation)
+│   ├── audio/    (euc_audio, euc_audio_types, euc_audio_world)
+│   ├── game-ai/  (euc_nav + euc_nav_build, euc_behavior + euc_behavior_intent,
+│   │              euc_inference (planned, L2), euc_population)
+│   ├── gameplay/ (euc_input, euc_gameplay + euc_gameplay_abilities, euc_gameplay_weapons,
+│   │              euc_gameplay_save, euc_gameplay_camera (planned), euc_script + euc_script_hot,
+│   │              euc_script_wasm, euc_script_graph, euc_script_bindgen, euc_ui_core, euc_ui,
+│   │              euc_narrative, euc_settings)
+│   ├── networking/(euc_net_transport + euc_net_transport_quic, euc_net_sim,
+│   │              euc_replication + euc_replication_macros, euc_replication_mesh,
+│   │              euc_netcode + euc_netcode_macros, euc_anticheat + euc_anticheat_integrity,
+│   │              euc_online + euc_online_svc)
+│   ├── editor/   (euc_editor + euc_editor_macros, euc_editor_world + euc_editor_world_tools,
+│   │              euc_editor_graph + euc_editor_graph_domains, euc_collab + euc_collab_server,
+│   │              euc_collab_vcs)
+│   ├── ai-tooling/(euc_agent_surface (L0), euc_agents, euc_engine_mcp + euc_knowledge,
+│   │              euc_engine_mcp_client, euc_verify + euc_verify_harness, euc_verify_bots)
+│   └── build-ops/(euc_build, euc_package, euc_telemetry + euc_telemetry_svc)
 ├── content/                    # engine sample content (meshes/box.gltf)
 ├── games/                      # one folder per roadmap game: two-up/ (P1, not written yet), sky-pool-drop/ (P2, playable)
 ├── services/                   # planned: backend deployables (matchmaker, fleet, telemetry ingest)
 └── shaders/                    # planned: shared shader library (Slang/WGSL)
 ```
 
-There is no `apps/` folder. The studio binary is `mer_editor`, and the MCP server binary
-`eucalyptus-mcp` lives in `mer_engine_mcp`. These specs live in `docs/game-engine/` at the
+There is no `apps/` folder. The studio binary is `euc_editor`, and the MCP server binary
+`eucalyptus-mcp` lives in `euc_engine_mcp`. These specs live in `docs/game-engine/` at the
 repository root, outside `engine/`.
 
 Conventions:
 
-- Crate names are `mer_<name>`; proc-macro crates are `<crate>_macros`.
+- Crate names are `euc_<name>`; proc-macro crates are `<crate>_macros`.
 - Each crate has `src/lib.rs`, `tests/`, `benches/`, `examples/`, `AGENT.md` (a short pointer to
   its spec and invariants, generated from the spec), and an `agent_surface.rs` module.
 - Shared versions live in `[workspace.dependencies]`; crates never pin third-party versions themselves.
@@ -366,10 +366,10 @@ Conventions:
    implemented in the higher one (e.g. input's `AimAssist` trait, implemented by
    gameplay-framework).
 4. L6 tooling may depend on anything; nothing in L0–L5 may depend on L6.
-5. Server builds must compile without `mer_renderer`, `mer_audio` and `mer_ui`; code that needs
+5. Server builds must compile without `euc_renderer`, `euc_audio` and `euc_ui`; code that needs
    them is behind the `client` feature.
-6. `mer_agent_surface` sits at L0 so any crate can implement `AgentSurface` (EMCP-D1);
-   `mer_verify_harness` is a dev-dependency `check-deps` ignores (VER-D1). No other exemptions.
+6. `euc_agent_surface` sits at L0 so any crate can implement `AgentSurface` (EMCP-D1);
+   `euc_verify_harness` is a dev-dependency `check-deps` ignores (VER-D1). No other exemptions.
 
 `xtask check-deps` checks rules 1, 2 and 4 in CI. It reads each crate's `[dependencies]` (not
 dev-dependencies) against the layer map in `engine/xtask/src/layers.rs`. Rule 5 is build-system's
@@ -379,16 +379,16 @@ dev-dependencies) against the layer map in `engine/xtask/src/layers.rs`. Rule 5 
 
 - Licences: MIT, Apache-2.0, BSD, zlib, ISC, BSL-1.0, MPL-2.0 (file-level) allowed; GPL/AGPL forbidden in
   runtime crates; anything else needs human approval.
-- Every third-party crate is wrapped behind a Meridian API in exactly one crate, so it can be
+- Every third-party crate is wrapped behind a Eucalyptus API in exactly one crate, so it can be
   replaced without touching consumers (this is what makes the "start with open source, replace
   later" plan workable).
 - Exception: plain functions over bytes whose types never cross a crate's public API may be used
-  directly where needed. Today that is `blake3` (content hashes in `mer_asset_db`, `mer_gameplay`
-  saves and `mer_package` manifests; decided 2026-10-16 while merging phase 2), alongside helpers such as
+  directly where needed. Today that is `blake3` (content hashes in `euc_asset_db`, `euc_gameplay`
+  saves and `euc_package` manifests; decided 2026-10-16 while merging phase 2), alongside helpers such as
   `bytemuck`. Every such crate is still declared once in `[workspace.dependencies]`.
-- On-device ML inference goes through one crate, `mer_inference` (planned, L2, owned by
-  [behaviour](modules/game-ai/behavior.md)), which wraps the ONNX runtime. `mer_behavior_intent`,
-  `mer_post_ml` and verification's learned bots use it; none wraps `ort` itself. D13 limits when a
+- On-device ML inference goes through one crate, `euc_inference` (planned, L2, owned by
+  [behaviour](modules/game-ai/behavior.md)), which wraps the ONNX runtime. `euc_behavior_intent`,
+  `euc_post_ml` and verification's learned bots use it; none wraps `ort` itself. D13 limits when a
   shipped feature may use it.
 - Each module doc's "Open-source starting points" table records Tier 0 (use as-is), Tier 1
   (fork/wrap and improve), or Tier 2 (replace in-house) and the trigger for moving tiers.
@@ -396,8 +396,8 @@ dev-dependencies) against the layer map in `engine/xtask/src/layers.rs`. Rule 5 
 
 ### 7.3 `unsafe` policy
 
-Allowed in: `mer_memory`, `mer_ecs`, `mer_kernel`, `mer_platform`, `mer_rhi*`, `mer_io`,
-`mer_audio` (real-time thread), `mer_physics_simd` (SIMD kernels), `mer_script` (host boundary).
+Allowed in: `euc_memory`, `euc_ecs`, `euc_kernel`, `euc_platform`, `euc_rhi*`, `euc_io`,
+`euc_audio` (real-time thread), `euc_physics_simd` (SIMD kernels), `euc_script` (host boundary).
 Everywhere else `#![forbid(unsafe_code)]`. Each `unsafe` block needs a `// SAFETY:` comment and a
 Miri or loom test.
 
@@ -419,7 +419,7 @@ CPU prepares frame N+1 while the GPU renders frame N, but input is sampled as la
  Network    | receive → before tick ; send → after tick (server) ──────────────────
 ```
 
-- **Input latency path**: platform raw input → `mer_input` (timestamped `InputFrame`) → prediction
+- **Input latency path**: platform raw input → `euc_input` (timestamped `InputFrame`) → prediction
   tick → late camera update just before render extraction → low-latency present mode.
   Competitive mode caps pipelining at one frame in flight.
 - **Extract phase**: render, audio and UI read a read-only snapshot of ECS data they need into
@@ -432,12 +432,12 @@ CPU prepares frame N+1 while the GPU renders frame N, but input is sampled as la
 
 | Thread | Owner | Notes |
 |---|---|---|
-| Main | `mer_kernel` | OS event pump, frame orchestration |
-| Workers (N = cores − 2) | `mer_kernel` | Work-stealing job pool; all systems, culling, physics, animation |
-| IO threads | `mer_io` | Completions of platform `PlatformFs::submit_reads`, decompression dispatch |
-| Audio RT | `mer_audio` | Real-time priority, lock-free queues only |
-| GPU submit | `mer_renderer` (via kernel) | Optional dedicated submission thread |
-| Network IO (server) | `mer_net_transport` | Batched datagrams through platform `NetSubmit` (PLAT-D8) |
+| Main | `euc_kernel` | OS event pump, frame orchestration |
+| Workers (N = cores − 2) | `euc_kernel` | Work-stealing job pool; all systems, culling, physics, animation |
+| IO threads | `euc_io` | Completions of platform `PlatformFs::submit_reads`, decompression dispatch |
+| Audio RT | `euc_audio` | Real-time priority, lock-free queues only |
+| GPU submit | `euc_renderer` (via kernel) | Optional dedicated submission thread |
+| Network IO (server) | `euc_net_transport` | Batched datagrams through platform `NetSubmit` (PLAT-D8) |
 
 ### 8.3 Worlds
 
@@ -454,7 +454,7 @@ Each concern has one owning module; every other module follows the rules below.
 | Scheduling and threading | [runtime-kernel](modules/core/runtime-kernel.md) | All parallel work is kernel jobs; no ad-hoc threads (§8.2 exceptions only) |
 | Memory budgets | [memory](modules/core/memory.md) | Allocate through tagged allocators; hot paths allocate from frame arenas or pools; declare a budget |
 | Data description | [reflection](modules/core/reflection.md) | Every component, asset type, setting and command derives `Reflect`; tunables are cvars |
-| Logging, profiling, metrics | [diagnostics](modules/core/diagnostics.md) | `tracing` spans `mer.<module>.<system>`; each budget has a metric and a `BudgetMonitor` |
+| Logging, profiling, metrics | [diagnostics](modules/core/diagnostics.md) | `tracing` spans `euc.<module>.<system>`; each budget has a metric and a `BudgetMonitor` |
 | Large-world coordinates | [math](modules/core/math.md) | `WorldPos` (`f64`) for storage and networking; camera-relative `f32` for rendering and physics islands |
 | Determinism | [runtime-kernel](modules/core/runtime-kernel.md) + [math](modules/core/math.md) | Simulation code uses `Rng` streams, fixed tick, ordered iteration in deterministic mode; no wall-clock reads |
 | Streaming | [io-streaming](modules/assets/io-streaming.md) + [world-partition](modules/world/world-partition.md) | Every asset type supports partial residency and async load; nothing blocks the main thread on IO |
@@ -501,114 +501,114 @@ the other specs match.
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Runtime kernel](modules/core/runtime-kernel.md) | `mer_kernel`, `mer_client` (L5) | Job system, frame/tick loop, plugins, time; the game client every game's window runs on |
-| [Memory](modules/core/memory.md) | `mer_memory` | Allocators, arenas, pools, tagged budgets |
-| [Math](modules/core/math.md) | `mer_math` | SIMD math, `f64` world coordinates, bounds, RNG, noise, quantisation |
-| [ECS](modules/core/ecs.md) | `mer_ecs` | Archetype entity-component-system, schedules, change detection |
-| [Platform](modules/core/platform.md) | `mer_platform` | OS, windows, raw input, files, dynamic libraries, crash hooks |
-| [Reflection](modules/core/reflection.md) | `mer_reflect` | Runtime type info, serialisation, schemas, cvars, patches |
-| [Diagnostics](modules/core/diagnostics.md) | `mer_diagnostics` | Logging, profiling, metrics, budget monitors, debug draw |
+| [Runtime kernel](modules/core/runtime-kernel.md) | `euc_kernel`, `euc_client` (L5) | Job system, frame/tick loop, plugins, time; the game client every game's window runs on |
+| [Memory](modules/core/memory.md) | `euc_memory` | Allocators, arenas, pools, tagged budgets |
+| [Math](modules/core/math.md) | `euc_math` | SIMD math, `f64` world coordinates, bounds, RNG, noise, quantisation |
+| [ECS](modules/core/ecs.md) | `euc_ecs` | Archetype entity-component-system, schedules, change detection |
+| [Platform](modules/core/platform.md) | `euc_platform` | OS, windows, raw input, files, dynamic libraries, crash hooks |
+| [Reflection](modules/core/reflection.md) | `euc_reflect` | Runtime type info, serialisation, schemas, cvars, patches |
+| [Diagnostics](modules/core/diagnostics.md) | `euc_diagnostics` | Logging, profiling, metrics, budget monitors, debug draw |
 
 ### Assets (L1)
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Asset pipeline](modules/assets/asset-pipeline.md) | `mer_asset_pipeline` | Import, process, cook, derived-data cache, hot reload |
-| [IO and streaming](modules/assets/io-streaming.md) | `mer_io` | Async IO, packages, compression, residency, priorities |
-| [Asset database](modules/assets/asset-database.md) | `mer_asset_db` | Asset identity, metadata, dependencies, search, provenance |
+| [Asset pipeline](modules/assets/asset-pipeline.md) | `euc_asset_pipeline` | Import, process, cook, derived-data cache, hot reload |
+| [IO and streaming](modules/assets/io-streaming.md) | `euc_io` | Async IO, packages, compression, residency, priorities |
+| [Asset database](modules/assets/asset-database.md) | `euc_asset_db` | Asset identity, metadata, dependencies, search, provenance |
 
 ### World (L3)
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [World partition](modules/world/world-partition.md) | `mer_world` | Cells, streaming sources, HLOD, origin shifting, interiors |
-| [Terrain and foliage](modules/world/terrain-foliage.md) | `mer_terrain` | Heightfield terrain, layers, roads, GPU scatter |
-| [Procedural generation](modules/world/procedural-generation.md) | `mer_procgen` | Node-graph generators for terrain, cities, buildings, dressing |
-| [Time and weather](modules/world/time-weather.md) | `mer_weather` | World clock, weather fronts, wind, wetness |
-| [Tilemaps](modules/world/tilemap.md) | `mer_tilemap` | 2D tilesets with flags and animations, metatile blocks, layers, border patterns |
+| [World partition](modules/world/world-partition.md) | `euc_world` | Cells, streaming sources, HLOD, origin shifting, interiors |
+| [Terrain and foliage](modules/world/terrain-foliage.md) | `euc_terrain` | Heightfield terrain, layers, roads, GPU scatter |
+| [Procedural generation](modules/world/procedural-generation.md) | `euc_procgen` | Node-graph generators for terrain, cities, buildings, dressing |
+| [Time and weather](modules/world/time-weather.md) | `euc_weather` | World clock, weather fronts, wind, wetness |
+| [Tilemaps](modules/world/tilemap.md) | `euc_tilemap` | 2D tilesets with flags and animations, metatile blocks, layers, border patterns |
 
 ### Rendering (L2–L3)
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [RHI](modules/rendering/rhi.md) | `mer_rhi` | Explicit GPU abstraction, bindless, ray tracing, low-latency present |
-| [Renderer](modules/rendering/renderer.md) | `mer_renderer` | Render graph, views, GPU scene, virtual texturing |
-| [Geometry](modules/rendering/geometry.md) | `mer_geometry` | Virtualised geometry, GPU-driven culling, instancing |
-| [Materials and shaders](modules/rendering/materials-shaders.md) | `mer_materials` | Shader toolchain, material graphs, PSO caching |
-| [Character rendering](modules/rendering/character-rendering.md) | `mer_char_render` | Skin, hair, eyes, crowds |
-| [Lighting and GI](modules/rendering/lighting-gi.md) | `mer_lighting` | Many lights, virtual shadow maps, real-time GI, reflections |
-| [Environment rendering](modules/rendering/environment.md) | `mer_env_render` | Sky, clouds, fog, water |
-| [Post-processing and upscaling](modules/rendering/post-upscaling.md) | `mer_post` | TAA, upscalers, frame generation, HDR, dynamic resolution |
-| [VFX](modules/rendering/vfx.md) | `mer_vfx` | GPU particles, decals, impacts, explosions |
+| [RHI](modules/rendering/rhi.md) | `euc_rhi` | Explicit GPU abstraction, bindless, ray tracing, low-latency present |
+| [Renderer](modules/rendering/renderer.md) | `euc_renderer` | Render graph, views, GPU scene, virtual texturing |
+| [Geometry](modules/rendering/geometry.md) | `euc_geometry` | Virtualised geometry, GPU-driven culling, instancing |
+| [Materials and shaders](modules/rendering/materials-shaders.md) | `euc_materials` | Shader toolchain, material graphs, PSO caching |
+| [Character rendering](modules/rendering/character-rendering.md) | `euc_char_render` | Skin, hair, eyes, crowds |
+| [Lighting and GI](modules/rendering/lighting-gi.md) | `euc_lighting` | Many lights, virtual shadow maps, real-time GI, reflections |
+| [Environment rendering](modules/rendering/environment.md) | `euc_env_render` | Sky, clouds, fog, water |
+| [Post-processing and upscaling](modules/rendering/post-upscaling.md) | `euc_post` | TAA, upscalers, frame generation, HDR, dynamic resolution |
+| [VFX](modules/rendering/vfx.md) | `euc_vfx` | GPU particles, decals, impacts, explosions |
 
 ### Simulation (L2–L3)
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Physics](modules/simulation/physics.md) | `mer_physics` | Rigid bodies, queries, CCD, cloth, determinism, rewind |
-| [Vehicles](modules/simulation/vehicles.md) | `mer_vehicles` | Cars, bikes, boats, aircraft, damage |
-| [Destruction](modules/simulation/destruction.md) | `mer_destruction` | Fracture, structural collapse, networked destruction |
-| [Animation](modules/simulation/animation.md) | `mer_animation` | Animation graphs, motion matching, IK, physical animation |
+| [Physics](modules/simulation/physics.md) | `euc_physics` | Rigid bodies, queries, CCD, cloth, determinism, rewind |
+| [Vehicles](modules/simulation/vehicles.md) | `euc_vehicles` | Cars, bikes, boats, aircraft, damage |
+| [Destruction](modules/simulation/destruction.md) | `euc_destruction` | Fracture, structural collapse, networked destruction |
+| [Animation](modules/simulation/animation.md) | `euc_animation` | Animation graphs, motion matching, IK, physical animation |
 
 ### Audio (L2–L3)
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Audio engine](modules/audio/audio-engine.md) | `mer_audio` | Mixer, spatial audio, acoustics, adaptive music |
+| [Audio engine](modules/audio/audio-engine.md) | `euc_audio` | Mixer, spatial audio, acoustics, adaptive music |
 
 ### Game AI (L3)
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Navigation](modules/game-ai/navigation.md) | `mer_nav` | Navmesh, pathfinding, crowds, lane graphs |
-| [Behaviour](modules/game-ai/behavior.md) | `mer_behavior` | NPC brains, perception, tactics, optional on-device intent (`mer_inference`) |
-| [Population](modules/game-ai/population.md) | `mer_population` | Living city: pedestrians, traffic, services, schedules |
+| [Navigation](modules/game-ai/navigation.md) | `euc_nav` | Navmesh, pathfinding, crowds, lane graphs |
+| [Behaviour](modules/game-ai/behavior.md) | `euc_behavior` | NPC brains, perception, tactics, optional on-device intent (`euc_inference`) |
+| [Population](modules/game-ai/population.md) | `euc_population` | Living city: pedestrians, traffic, services, schedules |
 
 ### Gameplay (L2, L4)
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Input](modules/gameplay/input.md) | `mer_input` | Action mapping, timestamped input frames, aim assist, replay |
-| [Gameplay framework](modules/gameplay/gameplay-framework.md) | `mer_gameplay` | Game modes, characters, abilities, weapons, inventory, saves |
-| [Scripting](modules/gameplay/scripting.md) | `mer_script` | Rust hot reload, WASM sandbox, visual scripting runtime |
-| [UI runtime](modules/gameplay/ui-runtime.md) | `mer_ui` | In-game UI, HUD, localisation, accessibility |
-| [Player settings](modules/gameplay/player-settings.md) | `mer_settings` | Saved display, graphics, audio, controls and accessibility; machine file stays local |
-| [Narrative and cinematics](modules/gameplay/narrative-cinematics.md) | `mer_narrative` | Missions, dialogue, sequencer |
+| [Input](modules/gameplay/input.md) | `euc_input` | Action mapping, timestamped input frames, aim assist, replay |
+| [Gameplay framework](modules/gameplay/gameplay-framework.md) | `euc_gameplay` | Game modes, characters, abilities, weapons, inventory, saves |
+| [Scripting](modules/gameplay/scripting.md) | `euc_script` | Rust hot reload, WASM sandbox, visual scripting runtime |
+| [UI runtime](modules/gameplay/ui-runtime.md) | `euc_ui` | In-game UI, HUD, localisation, accessibility |
+| [Player settings](modules/gameplay/player-settings.md) | `euc_settings` | Saved display, graphics, audio, controls and accessibility; machine file stays local |
+| [Narrative and cinematics](modules/gameplay/narrative-cinematics.md) | `euc_narrative` | Missions, dialogue, sequencer |
 
 ### Networking (L2–L5)
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Transport](modules/networking/transport.md) | `mer_net_transport` | UDP/QUIC channels, encryption, bit packing, conditioner |
-| [Replication](modules/networking/replication.md) | `mer_replication` | ECS replication, interest management, deltas, server meshing |
-| [Prediction and lag compensation](modules/networking/prediction-lag-compensation.md) | `mer_netcode` | Prediction, reconciliation, interpolation, server rewind |
-| [Anti-cheat](modules/networking/anti-cheat.md) | `mer_anticheat` | Server validation, detection, integrity, information hiding |
-| [Online services](modules/networking/online-services.md) | `mer_online` | Fleet, matchmaking, accounts, voice, persistence |
+| [Transport](modules/networking/transport.md) | `euc_net_transport` | UDP/QUIC channels, encryption, bit packing, conditioner |
+| [Replication](modules/networking/replication.md) | `euc_replication` | ECS replication, interest management, deltas, server meshing |
+| [Prediction and lag compensation](modules/networking/prediction-lag-compensation.md) | `euc_netcode` | Prediction, reconciliation, interpolation, server rewind |
+| [Anti-cheat](modules/networking/anti-cheat.md) | `euc_anticheat` | Server validation, detection, integrity, information hiding |
+| [Online services](modules/networking/online-services.md) | `euc_online` | Fleet, matchmaking, accounts, voice, persistence |
 
 ### Editor (L6)
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Editor shell](modules/editor/editor-shell.md) | `mer_editor` | The studio: task board and review, inspector, undo, docking, PIE |
-| [World editor](modules/editor/world-editor.md) | `mer_editor_world` | Viewports, gizmos, outliner, terrain and placement tools |
-| [Graph tools](modules/editor/graph-tools.md) | `mer_editor_graph` | Shared node-graph editor for all graph assets |
-| [Collaboration](modules/editor/collaboration.md) | `mer_collab` | Multi-user editing, version control, human and AI participants |
+| [Editor shell](modules/editor/editor-shell.md) | `euc_editor` | The studio: task board and review, inspector, undo, docking, PIE |
+| [World editor](modules/editor/world-editor.md) | `euc_editor_world` | Viewports, gizmos, outliner, terrain and placement tools |
+| [Graph tools](modules/editor/graph-tools.md) | `euc_editor_graph` | Shared node-graph editor for all graph assets |
+| [Collaboration](modules/editor/collaboration.md) | `euc_collab` | Multi-user editing, version control, human and AI participants |
 
 ### AI tooling (L6)
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Agent orchestration](modules/ai-tooling/agent-orchestration.md) | `mer_agents` | Task board, plans, approval gates, merge queue, provenance, git-worktree workspaces |
-| [Engine MCP](modules/ai-tooling/engine-mcp.md) | `mer_engine_mcp` | Machine interface to every module's agent surface; module catalogue and spec, symbol and decision search |
-| [Verification](modules/ai-tooling/verification.md) | `mer_verify` | Gates: goldens, determinism, perf, fuzzing, playtest bots, doc freshness |
+| [Agent orchestration](modules/ai-tooling/agent-orchestration.md) | `euc_agents` | Task board, plans, approval gates, merge queue, provenance, git-worktree workspaces |
+| [Engine MCP](modules/ai-tooling/engine-mcp.md) | `euc_engine_mcp` | Machine interface to every module's agent surface; module catalogue and spec, symbol and decision search |
+| [Verification](modules/ai-tooling/verification.md) | `euc_verify` | Gates: goldens, determinism, perf, fuzzing, playtest bots, doc freshness |
 
 ### Build and operations (L5)
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Build system](modules/build-ops/build-system.md) | `mer_build` | Workspace, CI, distributed builds, dependency policy |
-| [Packaging and deployment](modules/build-ops/packaging-deployment.md) | `mer_package` | Platform packages, patching, DLC, mods, server images |
-| [Telemetry and live ops](modules/build-ops/telemetry-liveops.md) | `mer_telemetry` | Crash reports, perf and gameplay telemetry, remote config |
+| [Build system](modules/build-ops/build-system.md) | `euc_build` | Workspace, CI, distributed builds, dependency policy |
+| [Packaging and deployment](modules/build-ops/packaging-deployment.md) | `euc_package` | Platform packages, patching, DLC, mods, server images |
+| [Telemetry and live ops](modules/build-ops/telemetry-liveops.md) | `euc_telemetry` | Crash reports, perf and gameplay telemetry, remote config |
 
 ## 11. Roadmap
 
@@ -631,7 +631,7 @@ Engine-wide decisions. Module-local decisions live in each module's "Design deci
 
 | ID | Decision | Rationale | Alternatives rejected |
 |---|---|---|---|
-| D1 | Codename Meridian, crate prefix `mer_`. The product is Eucalyptus; Meridian stays the codename and the `mer_` prefix. | Short, unique, greppable | — |
+| D1 | The product is the Eucalyptus Engine, crate prefix `euc_`. (The codename was Meridian with the `mer_` prefix; renamed in October 2026.) | Short, unique, greppable | — |
 | D2 | One Cargo workspace, one crate per module | Ownership, parallel builds, small agent context | Monolithic crate (slow builds, huge context); multi-repo (version skew) |
 | D3 | Archetype ECS on a work-stealing job system | Cache-friendly at million-entity scale; natural parallelism | Actor/object model (pointer chasing); sparse-set only ECS (slower iteration) |
 | D4 | Seven layers, downward-only dependencies | No cycles; testable crates | Free-form graph |
@@ -639,11 +639,11 @@ Engine-wide decisions. Module-local decisions live in each module's "Design deci
 | D6 | Server-authoritative netcode with prediction and lag compensation | Competitive integrity at 150 players | Lockstep (does not scale to 150); client authority (cheating) |
 | D7 | Rust hot reload for first-party code, WASM sandbox for mods and untrusted code | Iteration speed plus safety | Embedded Lua/JS (second language, weaker typing) |
 | D8 | Editor built on the engine's renderer and UI; `egui` bootstrap | Dogfooding; one rendering path | Separate web/Qt editor (two stacks) |
-| D9 | Every module exposes an agent surface via `mer_engine_mcp` | Agents must drive and verify every module | Agents edit code only, no runtime access (blind changes) |
+| D9 | Every module exposes an agent surface via `euc_engine_mcp` | Agents must drive and verify every module | Agents edit code only, no runtime access (blind changes) |
 | D10 | Fixed simulation tick decoupled from render rate | Determinism for netcode, replays, tests | Variable-step simulation |
 | D11 | `f64` world positions, camera-relative `f32` for GPU and physics islands | Precision across 100+ km | `f32` with origin shifting only (breaks networking and persistence) |
 | D12 | Player graphics stay on the machine; bindings and accessibility may roam | A desktop Ultra file is a bad laptop boot. See [player settings](modules/gameplay/player-settings.md) SET-D1 | One cloud file for display and graphics |
-| D13 | Agents reach the engine through one harness-neutral tool surface, served over MCP; the engine does not run models. No engine or tooling crate calls, routes or hosts a model; the harness does. A shipped game feature may run on-device inference (the ML upscaler, NPC intent) only through `mer_inference`, only when a person approves that feature, and never in deterministic or competitive modes. | New models and harnesses work without engine changes; developers keep the harness they already use | A built-in model loop (ties the engine to providers); one adapter per harness |
+| D13 | Agents reach the engine through one harness-neutral tool surface, served over MCP; the engine does not run models. No engine or tooling crate calls, routes or hosts a model; the harness does. A shipped game feature may run on-device inference (the ML upscaler, NPC intent) only through `euc_inference`, only when a person approves that feature, and never in deterministic or competitive modes. | New models and harnesses work without engine changes; developers keep the harness they already use | A built-in model loop (ties the engine to providers); one adapter per harness |
 
 ## 13. Glossary
 
@@ -651,7 +651,7 @@ Engine-wide decisions. Module-local decisions live in each module's "Design deci
 |---|---|
 | Agent | An AI developer that writes, tests or reviews code or content. Not an in-game character. |
 | NPC brain | In-game AI controlling a character. |
-| Agent surface | Typed commands, queries, schemas and invariants a module exposes to agents through `mer_engine_mcp`. |
+| Agent surface | Typed commands, queries, schemas and invariants a module exposes to agents through `euc_engine_mcp`. |
 | Archetype | The set of component types an entity has; entities with the same set share storage. |
 | Cell | A world-partition streaming unit (default 128 m, hierarchical). |
 | Tick / Frame | Tick = one fixed simulation step. Frame = one rendered image. |

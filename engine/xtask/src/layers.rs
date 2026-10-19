@@ -1,129 +1,129 @@
-//! Layer rules for the `mer_*` crates.
+//! Layer rules for the `euc_*` crates.
 //!
 //! A crate may depend on crates in lower layers. Same-layer edges must be listed in [`PEERS`].
-//! Every `mer_*` workspace member must have a layer here, so a new crate cannot skip the check.
+//! Every `euc_*` workspace member must have a layer here, so a new crate cannot skip the check.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-/// Layer of every `mer_*` crate (see `docs/game-engine/README.md` §5).
+/// Layer of every `euc_*` crate (see `docs/game-engine/README.md` §5).
 const LAYERS: &[(&str, u8)] = &[
-    ("mer_math", 0),
-    ("mer_memory", 0),
-    ("mer_platform", 0),
-    ("mer_reflect", 0),
-    ("mer_kernel", 0),
-    ("mer_diagnostics", 0),
-    ("mer_ecs", 0),
+    ("euc_math", 0),
+    ("euc_memory", 0),
+    ("euc_platform", 0),
+    ("euc_reflect", 0),
+    ("euc_kernel", 0),
+    ("euc_diagnostics", 0),
+    ("euc_ecs", 0),
     // Layer-exempt by EMCP-D1: any module may implement the agent surface trait.
-    ("mer_agent_surface", 0),
-    ("mer_asset_db", 1),
-    ("mer_io", 1),
-    ("mer_asset_pipeline", 1),
-    ("mer_rhi", 2),
-    ("mer_audio", 2),
-    ("mer_input", 2),
-    ("mer_physics", 2),
-    ("mer_renderer", 3),
-    ("mer_materials", 3),
-    ("mer_post", 3),
-    ("mer_vfx", 3),
-    ("mer_geometry", 3),
-    ("mer_char_render", 3),
-    ("mer_lighting", 3),
-    ("mer_env_render", 3),
-    ("mer_animation", 3),
-    ("mer_nav", 3),
-    ("mer_behavior", 3),
-    ("mer_weather", 3),
-    ("mer_tilemap", 3),
-    ("mer_ui", 4),
-    ("mer_settings", 4),
-    ("mer_gameplay", 4),
-    ("mer_script", 4),
-    ("mer_narrative", 4),
-    ("mer_telemetry", 5),
-    ("mer_build", 5),
-    ("mer_package", 5),
+    ("euc_agent_surface", 0),
+    ("euc_asset_db", 1),
+    ("euc_io", 1),
+    ("euc_asset_pipeline", 1),
+    ("euc_rhi", 2),
+    ("euc_audio", 2),
+    ("euc_input", 2),
+    ("euc_physics", 2),
+    ("euc_renderer", 3),
+    ("euc_materials", 3),
+    ("euc_post", 3),
+    ("euc_vfx", 3),
+    ("euc_geometry", 3),
+    ("euc_char_render", 3),
+    ("euc_lighting", 3),
+    ("euc_env_render", 3),
+    ("euc_animation", 3),
+    ("euc_nav", 3),
+    ("euc_behavior", 3),
+    ("euc_weather", 3),
+    ("euc_tilemap", 3),
+    ("euc_ui", 4),
+    ("euc_settings", 4),
+    ("euc_gameplay", 4),
+    ("euc_script", 4),
+    ("euc_narrative", 4),
+    ("euc_telemetry", 5),
+    ("euc_build", 5),
+    ("euc_package", 5),
     // The game client, owned by runtime-kernel: it assembles L0 to L4 and calls packaging's
     // first-launch warm-up (runtime-kernel spec, "Game client").
-    ("mer_client", 5),
-    ("mer_agents", 6),
-    ("mer_engine_mcp", 6),
-    ("mer_knowledge", 6),
-    ("mer_verify", 6),
+    ("euc_client", 5),
+    ("euc_agents", 6),
+    ("euc_engine_mcp", 6),
+    ("euc_knowledge", 6),
+    ("euc_verify", 6),
     // A dev-dependency of any crate (VER-D1); dev-dependencies are not checked.
-    ("mer_verify_harness", 6),
-    ("mer_verify_harness_macros", 6),
-    ("mer_editor", 6),
-    ("mer_editor_core", 6),
-    ("mer_collab", 6),
-    ("mer_collab_vcs", 6),
-    ("mer_editor_world", 6),
-    ("mer_editor_graph", 6),
-    ("mer_editor_graph_domains", 6),
+    ("euc_verify_harness", 6),
+    ("euc_verify_harness_macros", 6),
+    ("euc_editor", 6),
+    ("euc_editor_core", 6),
+    ("euc_collab", 6),
+    ("euc_collab_vcs", 6),
+    ("euc_editor_world", 6),
+    ("euc_editor_graph", 6),
+    ("euc_editor_graph_domains", 6),
 ];
 
 /// Same-layer edges the specs name. Each one must be in use.
 const PEERS: &[(&str, &str)] = &[
-    ("mer_diagnostics", "mer_memory"),
-    ("mer_diagnostics", "mer_math"),
-    ("mer_kernel", "mer_memory"),
-    ("mer_platform", "mer_reflect"),
-    ("mer_ecs", "mer_kernel"),
-    ("mer_ecs", "mer_memory"),
-    ("mer_geometry", "mer_renderer"),
-    ("mer_lighting", "mer_renderer"),
-    ("mer_post", "mer_renderer"),
-    ("mer_materials", "mer_renderer"),
-    ("mer_char_render", "mer_renderer"),
-    ("mer_vfx", "mer_renderer"),
-    ("mer_asset_pipeline", "mer_asset_db"),
-    ("mer_asset_pipeline", "mer_io"),
-    ("mer_io", "mer_asset_db"),
-    ("mer_env_render", "mer_weather"),
-    ("mer_env_render", "mer_renderer"),
-    ("mer_env_render", "mer_lighting"),
+    ("euc_diagnostics", "euc_memory"),
+    ("euc_diagnostics", "euc_math"),
+    ("euc_kernel", "euc_memory"),
+    ("euc_platform", "euc_reflect"),
+    ("euc_ecs", "euc_kernel"),
+    ("euc_ecs", "euc_memory"),
+    ("euc_geometry", "euc_renderer"),
+    ("euc_lighting", "euc_renderer"),
+    ("euc_post", "euc_renderer"),
+    ("euc_materials", "euc_renderer"),
+    ("euc_char_render", "euc_renderer"),
+    ("euc_vfx", "euc_renderer"),
+    ("euc_asset_pipeline", "euc_asset_db"),
+    ("euc_asset_pipeline", "euc_io"),
+    ("euc_io", "euc_asset_db"),
+    ("euc_env_render", "euc_weather"),
+    ("euc_env_render", "euc_renderer"),
+    ("euc_env_render", "euc_lighting"),
     // Player settings draws its Settings screen with the UI runtime's widgets (player-settings
     // spec, Dependencies).
-    ("mer_settings", "mer_ui"),
+    ("euc_settings", "euc_ui"),
     // The game client runs the installed package's first-launch PSO warm-up (runtime-kernel
     // and packaging-deployment specs).
-    ("mer_client", "mer_package"),
-    ("mer_engine_mcp", "mer_agents"),
-    ("mer_engine_mcp", "mer_knowledge"),
-    ("mer_editor", "mer_agents"),
-    ("mer_editor", "mer_engine_mcp"),
-    ("mer_editor", "mer_knowledge"),
-    ("mer_collab_vcs", "mer_collab"),
-    ("mer_editor", "mer_collab"),
-    ("mer_editor", "mer_collab_vcs"),
+    ("euc_client", "euc_package"),
+    ("euc_engine_mcp", "euc_agents"),
+    ("euc_engine_mcp", "euc_knowledge"),
+    ("euc_editor", "euc_agents"),
+    ("euc_editor", "euc_engine_mcp"),
+    ("euc_editor", "euc_knowledge"),
+    ("euc_collab_vcs", "euc_collab"),
+    ("euc_editor", "euc_collab"),
+    ("euc_editor", "euc_collab_vcs"),
     // The studio wraps the shell's toolkit-free core (EDSHELL-D10).
-    ("mer_editor", "mer_editor_core"),
+    ("euc_editor", "euc_editor_core"),
     // Graph tools edit through the shell's commands and transactions (graph-tools.md).
-    ("mer_editor_graph", "mer_editor_core"),
+    ("euc_editor_graph", "euc_editor_core"),
     // The studio draws graph tools' Graphs page.
-    ("mer_editor", "mer_editor_graph"),
+    ("euc_editor", "euc_editor_graph"),
     // Domain adapters plug into the graph framework; the studio registers them.
-    ("mer_editor_graph_domains", "mer_editor_graph"),
-    ("mer_editor", "mer_editor_graph_domains"),
+    ("euc_editor_graph_domains", "euc_editor_graph"),
+    ("euc_editor", "euc_editor_graph_domains"),
     // Verification reads specs and settings through the engine MCP module's knowledge crate.
-    ("mer_verify", "mer_knowledge"),
+    ("euc_verify", "euc_knowledge"),
     // The harness re-exports its own attribute macro.
-    ("mer_verify_harness", "mer_verify_harness_macros"),
+    ("euc_verify_harness", "euc_verify_harness_macros"),
     // The world editor's level is a shell transaction store (world-editor spec, Dependencies).
-    ("mer_editor_world", "mer_editor_core"),
+    ("euc_editor_world", "euc_editor_core"),
     // The studio's World page edits levels through the world editor.
-    ("mer_editor", "mer_editor_world"),
+    ("euc_editor", "euc_editor_world"),
     // The studio's Goldens page approves golden proposals through verification's store, and
     // gives it the task board as the approval record (verification spec, "Goldens").
-    ("mer_editor", "mer_verify"),
+    ("euc_editor", "euc_verify"),
 ];
 
 pub fn check_layers(root: &Path) -> Result<(), String> {
     let layers: BTreeMap<&str, u8> = LAYERS.iter().copied().collect();
-    let manifests = mer_manifests(root)?;
+    let manifests = euc_manifests(root)?;
     let mut errors = Vec::new();
     let mut used_peers = Vec::new();
     for name in manifests.keys() {
@@ -142,7 +142,7 @@ pub fn check_layers(root: &Path) -> Result<(), String> {
         let Some(&from) = layers.get(name.as_str()) else {
             continue;
         };
-        for dep in mer_deps(text) {
+        for dep in euc_deps(text) {
             let Some(&to) = layers.get(dep.as_str()) else {
                 errors.push(format!("{name} depends on {dep}, which has no layer"));
                 continue;
@@ -175,13 +175,13 @@ pub fn check_layers(root: &Path) -> Result<(), String> {
     }
 }
 
-/// `mer_*` package name to manifest text, for every workspace member.
-fn mer_manifests(root: &Path) -> Result<BTreeMap<String, String>, String> {
+/// `euc_*` package name to manifest text, for every workspace member.
+fn euc_manifests(root: &Path) -> Result<BTreeMap<String, String>, String> {
     let workspace = read(&root.join("Cargo.toml"))?;
     let mut out = BTreeMap::new();
     for member in workspace_members(&workspace) {
         let text = read(&root.join(member).join("Cargo.toml"))?;
-        if let Some(name) = package_name(&text).filter(|name| name.starts_with("mer_")) {
+        if let Some(name) = package_name(&text).filter(|name| name.starts_with("euc_")) {
             out.insert(name, text);
         }
     }
@@ -218,8 +218,8 @@ fn package_name(manifest: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// `mer_*` entries of `[dependencies]`. Dev-dependencies are not checked.
-fn mer_deps(manifest: &str) -> Vec<String> {
+/// `euc_*` entries of `[dependencies]`. Dev-dependencies are not checked.
+fn euc_deps(manifest: &str) -> Vec<String> {
     let mut deps = Vec::new();
     let mut in_deps = false;
     for line in manifest.lines() {
@@ -232,7 +232,7 @@ fn mer_deps(manifest: &str) -> Vec<String> {
             continue;
         }
         let name = trimmed.split('=').next().unwrap_or_default().trim();
-        if name.starts_with("mer_") {
+        if name.starts_with("euc_") {
             deps.push(name.to_string());
         }
     }
@@ -252,13 +252,13 @@ mod tests {
     #[test]
     fn manifest_parsing_reads_members_names_and_deps() {
         let workspace =
-            "[workspace]\nmembers = [\n    \"xtask\",\n    \"crates/core/mer_math\",\n]\n";
+            "[workspace]\nmembers = [\n    \"xtask\",\n    \"crates/core/euc_math\",\n]\n";
         assert_eq!(
             workspace_members(workspace),
-            ["xtask", "crates/core/mer_math"]
+            ["xtask", "crates/core/euc_math"]
         );
-        let krate = "[package]\nname = \"mer_ecs\"\n\n[dependencies]\nmer_kernel = { workspace = true }\nserde = \"1\"\n\n[dev-dependencies]\nmer_math = { workspace = true }\n";
-        assert_eq!(package_name(krate).as_deref(), Some("mer_ecs"));
-        assert_eq!(mer_deps(krate), ["mer_kernel"]);
+        let krate = "[package]\nname = \"euc_ecs\"\n\n[dependencies]\neuc_kernel = { workspace = true }\nserde = \"1\"\n\n[dev-dependencies]\neuc_math = { workspace = true }\n";
+        assert_eq!(package_name(krate).as_deref(), Some("euc_ecs"));
+        assert_eq!(euc_deps(krate), ["euc_kernel"]);
     }
 }

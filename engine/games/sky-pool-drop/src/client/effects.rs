@@ -1,12 +1,12 @@
-//! Particle effects through `mer_vfx`: the pool splash and the dust off the slab, from
+//! Particle effects through `euc_vfx`: the pool splash and the dust off the slab, from
 //! `content/vfx/`. Particles are unlit and draw in nits, so each effect's colours (written as a
 //! share of white) are scaled by the round's exposure when the effect is loaded for that round.
 
 use std::collections::HashMap;
 
-use mer_client::Content;
-use mer_math::{Vec3, WorldPos};
-use mer_vfx::{EmitterModule, SpawnVfx, Vfx, VfxImportance, VfxSeed, VfxSystem, VfxSystemId};
+use euc_client::Content;
+use euc_math::{Vec3, WorldPos};
+use euc_vfx::{EmitterModule, SpawnVfx, Vfx, VfxImportance, VfxSeed, VfxSystem, VfxSystemId};
 
 use crate::round::Round;
 use crate::session::GameEvent;
@@ -110,7 +110,7 @@ impl Effects {
             match event {
                 GameEvent::Splash(_) => {
                     // At the surface: by the time the event comes, the feet are under it.
-                    let at = WorldPos(mer_math::DVec3::new(feet.0.x, self.water_y, feet.0.z));
+                    let at = WorldPos(euc_math::DVec3::new(feet.0.x, self.water_y, feet.0.z));
                     self.spawn("splash", round, at, tick)
                 }
                 GameEvent::Slab(_) => self.spawn(

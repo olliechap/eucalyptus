@@ -1,4 +1,4 @@
-# Runtime kernel (`mer_kernel`)
+# Runtime kernel (`euc_kernel`)
 
 | | |
 |---|---|
@@ -14,9 +14,9 @@
 |---|---|
 | Group | core |
 | Layer | L0 Foundation |
-| Crate(s) | `mer_kernel`, `mer_kernel_macros` (`#[plugin]`, `job!` helpers), `mer_client` (the game client, at L5: see [Game client](#game-client)) |
+| Crate(s) | `euc_kernel`, `euc_kernel_macros` (`#[plugin]`, `job!` helpers), `euc_client` (the game client, at L5: see [Game client](#game-client)) |
 | Depends on | [memory](memory.md); [platform](platform.md), [math](math.md) and [reflection](reflection.md) as assumed peer L0 edges (see Interface requests) |
-| Used by | Every runtime module (all parallel work is kernel jobs); [ecs](ecs.md) executor; [diagnostics](diagnostics.md) (implements the `ProfilerHooks` trait; diagnostics depends on the kernel, not the reverse); apps and editor through `App`; games through `mer_client`, which opens their window and runs their frames |
+| Used by | Every runtime module (all parallel work is kernel jobs); [ecs](ecs.md) executor; [diagnostics](diagnostics.md) (implements the `ProfilerHooks` trait; diagnostics depends on the kernel, not the reverse); apps and editor through `App`; games through `euc_client`, which opens their window and runs their frames |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -24,17 +24,17 @@
 
 **Done.** A priority job pool: four FIFO lanes, most urgent first. `JobHandle::wait` runs queued jobs while it waits, so nested waits cannot starve the pool, and a job that panics reaches its waiter while the worker survives. A fixed `TickClock` (default 120 Hz) that produces at most eight ticks per frame and counts the ticks it drops. `App` plugins with missing-dependency and duplicate checks. A `FrameLoop` that runs phase callbacks in phase order each frame, with `Tick` callbacks once per fixed tick. `FramePacer` (caller-supplied time) and ordered `for_each_chunk`.
 
-**Done (Play protocol).** `mer_kernel::pie` is the protocol between the studio's Play and a game ([editor-shell](../editor/editor-shell.md) EDSHELL-D12). `PieArgs` takes the `--pie` flags out of a game's command line. `Hello`, `status_line` and `bye_line` write the lines a game prints on stdout. `PieLink` reads the studio's commands from stdin on a thread, and the end of stdin means stop. `TickGate` lets a fixed-tick loop pause, resume and run single steps. It writes its JSON by hand, so the kernel gains no dependency. `PieGame` is the game's side of Play in one call, so every game gets it from the engine: it writes the hello from the flags and what the game says about itself (name, tick rate, notes, its own start, whether it can start at the camera or open the studio's level), runs Simulate's fixed-tick loop with pause, step, status and stop, and says bye. A game supplies a `PieSimulation` (start where the flags ask, step one tick, report its state as JSON); an `App` is one, stepping its `Tick` phase. A game with a window passes it to `run_with_window`, and the studio's stop ends the process until the window takes pause and step; a game with no window simulates in Standalone too and says so. Sky Pool Drop and every game the new-game flow makes use it.
+**Done (Play protocol).** `euc_kernel::pie` is the protocol between the studio's Play and a game ([editor-shell](../editor/editor-shell.md) EDSHELL-D12). `PieArgs` takes the `--pie` flags out of a game's command line. `Hello`, `status_line` and `bye_line` write the lines a game prints on stdout. `PieLink` reads the studio's commands from stdin on a thread, and the end of stdin means stop. `TickGate` lets a fixed-tick loop pause, resume and run single steps. It writes its JSON by hand, so the kernel gains no dependency. `PieGame` is the game's side of Play in one call, so every game gets it from the engine: it writes the hello from the flags and what the game says about itself (name, tick rate, notes, its own start, whether it can start at the camera or open the studio's level), runs Simulate's fixed-tick loop with pause, step, status and stop, and says bye. A game supplies a `PieSimulation` (start where the flags ask, step one tick, report its state as JSON); an `App` is one, stepping its `Tick` phase. A game with a window passes it to `run_with_window`, and the studio's stop ends the process until the window takes pause and step; a game with no window simulates in Standalone too and says so. Sky Pool Drop and every game the new-game flow makes use it.
 
-**Done (game client).** `mer_client` runs a game's window, so every game gets one from the engine ([Game client](#game-client)). `mer_client::run(desc, make)` owns the winit event loop. `Client::open` opens, in order, the player's settings (`mer_settings`, in the save folder named after the program, with the rows the game honours), the window as their display settings say or at a fixed size (`mer_platform`), the GPU device for it and its swapchain (`mer_rhi`), the package's first-launch PSO warm-up (`mer_package::prewarm`), the first launch's quality pick from the GPU probe, the renderer with the standard features (`Features`: skinned characters, materials with the standard surface material, lighting, the analytic sky and height fog, particles, post and the UI), input with the game's actions and the menus' bridge (`mer_input`, `mer_ui`), the game's content, and sound on the output device or headless (`mer_audio`). The game is made in the client, the client applies the player's settings (each feature reads its rows from the module settings files through them), and then the game starts. Each frame the client hands the game itself (`Game::frame`): the game steps its world, submits its UI and draws with `Client::render`. The client pushes the window's input (raw mouse motion only while the cursor is captured), resizes the swapchain, tells sound about focus, mixes headless sound, and carries out the Settings screen (`run_settings`). A screenshot run (`ClientDesc::offscreen`) draws offscreen with the defaults, and `Client::shot` saves a settled frame as a PNG. `ClientArgs` takes `--size`, `--silent` and `--shot`, `content_source` finds a game's content (its variable, then the cook's `content.mpak` beside the executable or in a macOS bundle, then the crate's `content/`) and `Client::content` opens it as the asset pipeline's `Content`, which loads from either with the same calls (`Audio::load_bank` reads a bank and its sounds through it), and `EmptyScene` is the lit ground, box and orbiting camera a new game shows until it draws its own. Play's Standalone opens the same window through `PieGame::run_with_window`. Sky Pool Drop and every game the new-game flow makes run on it and name their content through `content_source`. Tests: `mer_client/tests/client.rs`, on a headless device.
+**Done (game client).** `euc_client` runs a game's window, so every game gets one from the engine ([Game client](#game-client)). `euc_client::run(desc, make)` owns the winit event loop. `Client::open` opens, in order, the player's settings (`euc_settings`, in the save folder named after the program, with the rows the game honours), the window as their display settings say or at a fixed size (`euc_platform`), the GPU device for it and its swapchain (`euc_rhi`), the package's first-launch PSO warm-up (`euc_package::prewarm`), the first launch's quality pick from the GPU probe, the renderer with the standard features (`Features`: skinned characters, materials with the standard surface material, lighting, the analytic sky and height fog, particles, post and the UI), input with the game's actions and the menus' bridge (`euc_input`, `euc_ui`), the game's content, and sound on the output device or headless (`euc_audio`). The game is made in the client, the client applies the player's settings (each feature reads its rows from the module settings files through them), and then the game starts. Each frame the client hands the game itself (`Game::frame`): the game steps its world, submits its UI and draws with `Client::render`. The client pushes the window's input (raw mouse motion only while the cursor is captured), resizes the swapchain, tells sound about focus, mixes headless sound, and carries out the Settings screen (`run_settings`). A screenshot run (`ClientDesc::offscreen`) draws offscreen with the defaults, and `Client::shot` saves a settled frame as a PNG. `ClientArgs` takes `--size`, `--silent` and `--shot`, `content_source` finds a game's content (its variable, then the cook's `content.mpak` beside the executable or in a macOS bundle, then the crate's `content/`) and `Client::content` opens it as the asset pipeline's `Content`, which loads from either with the same calls (`Audio::load_bank` reads a bank and its sounds through it), and `EmptyScene` is the lit ground, box and orbiting camera a new game shows until it draws its own. Play's Standalone opens the same window through `PieGame::run_with_window`. Sky Pool Drop and every game the new-game flow makes run on it and name their content through `content_source`. Tests: `euc_client/tests/client.rs`, on a headless device.
 
 **Done (2D games).** The game client honours the render pipeline: `ClientDesc::pipeline` (or `ClientDesc::two_d()`) picks `forward2d`, and the client then adds the renderer's pixel canvas instead of the 3D world features. `Features` holds `world: Option<WorldFeatures>` (characters, materials, lighting, sky, particles, post), `canvas: Option<Canvas2d>` and the UI; `Client::render_2d` draws the canvas with the UI on top, and screenshots work for both. `EmptyCanvas` is the starter scene a new 2D game shows until it draws its own.
 
-**Still to do.** Work-stealing deques, a borrow-safe `scope`, `spawn_after`, async jobs, pipelined frames, the network and render phases, `TickTime`, `nudge_time_scale`, the `ProfilerHooks` trait (no kernel hook exists yet; `mer_diagnostics::ProfilerHooks` is a separate struct that wraps closures in Tracy spans and does not depend on this crate), `#[plugin]`, `job!`, and the rest of this spec. For the game client: its window taking pause and step from the studio's Play, frame pacing and the kernel's frame loop under it (the client's frame is the window's redraw, with the frame time capped at 0.1 s), more than one window or view, and the templates' starter scenes (the empty scene stands in for them).
+**Still to do.** Work-stealing deques, a borrow-safe `scope`, `spawn_after`, async jobs, pipelined frames, the network and render phases, `TickTime`, `nudge_time_scale`, the `ProfilerHooks` trait (no kernel hook exists yet; `euc_diagnostics::ProfilerHooks` is a separate struct that wraps closures in Tracy spans and does not depend on this crate), `#[plugin]`, `job!`, and the rest of this spec. For the game client: its window taking pause and step from the studio's Play, frame pacing and the kernel's frame loop under it (the client's frame is the window's redraw, with the frame time capped at 0.1 s), more than one window or view, and the templates' starter scenes (the empty scene stands in for them).
 
 ## Purpose and scope
 
-The kernel is the heartbeat of Meridian. It owns every worker thread, turns all parallel work
+The kernel is the heartbeat of Eucalyptus. It owns every worker thread, turns all parallel work
 into **jobs** on a work-stealing pool, and drives the engine's time: the fixed-step **tick** loop,
 the variable-rate **frame** loop, and the pipelining of frames N, N+1 and N+2 across CPU and GPU.
 It also boots and shuts down the engine through the `App` builder and the `EnginePlugin`
@@ -193,7 +193,7 @@ written to a lock-free ring (256 frames) read by diagnostics and the vendor SDK 
 
 ```text
 Core 0 (P)   Main thread (frame orchestration, OS pump, also runs jobs while waiting)
-Core 1 (P)   reserved for Audio RT (mer_audio) and Network IO (server builds)
+Core 1 (P)   reserved for Audio RT (euc_audio) and Network IO (server builds)
 Core 2..N (P) Workers, all priorities
 E-cores      Workers, Normal + Background only (configurable)
 ```
@@ -212,17 +212,17 @@ logs any job still running by tag.
 
 ### Game client
 
-`mer_client` is the game client of README §5's `game-client` configuration: what every game links
+`euc_client` is the game client of README §5's `game-client` configuration: what every game links
 to open its window and run. It is a crate of this module, not of the modules it assembles,
 because a window's frame is the kernel's concern (the frame loop, startup and shutdown), and no
 crate below can hold it: it puts together platform's window and display, the RHI's device and
 swapchain, the renderer and every standard render feature, input, the UI runtime, player
 settings and the audio engine, which sit from L0 to L4, so it sits at **L5**. It also runs
 [packaging](../build-ops/packaging-deployment.md)'s first-launch warm-up
-(`mer_package::prewarm::warm_pipelines`), a same-layer edge both specs list and `PEERS` records.
+(`euc_package::prewarm::warm_pipelines`), a same-layer edge both specs list and `PEERS` records.
 Nothing below L5 may depend on it, so a dedicated server leaves it out.
 
-A game supplies only what is its own, as a `mer_client::Game`: it makes its world or session and
+A game supplies only what is its own, as a `euc_client::Game`: it makes its world or session and
 its scene in the client (`make`), starts where its command line asks (`start`), and each frame
 steps its world, submits its UI and draws from its camera (`frame`), and pauses on focus loss if
 it wants (`focus`). The client owns the window, the GPU, the renderer and its features, the
@@ -275,7 +275,7 @@ impl JobHandle {
     pub fn wait(self);
 }
 
-/// Static description used by profiler and diagnostics. `name` follows `mer.<module>.<job>`.
+/// Static description used by profiler and diagnostics. `name` follows `euc.<module>.<job>`.
 #[derive(Clone, Copy, Debug)]
 pub struct JobDesc { pub name: &'static str, pub priority: TaskPriority, pub tag: MemTag }
 
@@ -411,7 +411,7 @@ pub struct AppDesc {
     pub tick_rate: u32,
 }
 
-// ---------- Profiler hooks (implemented by mer_diagnostics) ----------
+// ---------- Profiler hooks (implemented by euc_diagnostics) ----------
 pub trait ProfilerHooks: Send + Sync {
     fn job_begin(&self, desc: &JobDesc, worker: WorkerId);
     fn job_end(&self, desc: &JobDesc, worker: WorkerId);
@@ -442,7 +442,7 @@ Example: a parallel culling pass inside a system.
 
 ```rust
 fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u8]) {
-    const DESC: JobDesc = JobDesc { name: "mer.geometry.cull", priority: TaskPriority::Normal, tag: MemTag::Renderer };
+    const DESC: JobDesc = JobDesc { name: "euc.geometry.cull", priority: TaskPriority::Normal, tag: MemTag::Renderer };
     jobs.scope(|s| {
         s.for_each_chunk(DESC, 0..instances.len(), 4096, |r| {
             // each chunk writes a disjoint slice of `out` (split via chunks_mut in real code)
@@ -458,7 +458,7 @@ fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u
   frames_in_flight: u8, pacing: PacingMode}`.
 - **Job trace export**: when capture is enabled, job begin/end events go through `ProfilerHooks`
   to diagnostics (Tracy, Chrome trace JSON). The kernel defines no on-disk format of its own.
-- **Latency marker record**: `LatencyMarker` above, serialised via `mer_reflect` for the agent
+- **Latency marker record**: `LatencyMarker` above, serialised via `euc_reflect` for the agent
   surface and telemetry; nanoseconds since `EngineTime` epoch.
 - **Plugin manifest** (generated at `App::run`, served to agents): JSON
   `{plugins: [{name, dependencies, systems_added, resources_added, phase_callbacks}]}`.
@@ -496,26 +496,26 @@ fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u
 | [transport](../networking/transport.md) | — | Server-mode loop with tick-deadline sleep |
 | [input](../gameplay/input.md) | — | `InputSample` phase scheduled at the pacer's late-sample deadline |
 | [editor-shell](../editor/editor-shell.md) | — | Pause/step, PIE `App` instances, plugin manifest |
-| [packaging-deployment](../build-ops/packaging-deployment.md) | `prewarm::warm_pipelines` (peer L5 edge from `mer_client`) | The game client runs it on the window's device before the renderer asks for pipelines |
+| [packaging-deployment](../build-ops/packaging-deployment.md) | `prewarm::warm_pipelines` (peer L5 edge from `euc_client`) | The game client runs it on the window's device before the renderer asks for pipelines |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` trait | `kernel.*` commands (see Agent surface) |
 | [verification](../ai-tooling/verification.md) | — | Deterministic and shuffle modes; headless `step_ticks` |
 
 **Interface requests**
 
 - **Kernel → platform dependency (peer L0)**: threads, affinity, timers and the OS pump live in
-  [platform](platform.md), so `mer_kernel` depends on `mer_platform` (platform depends only on
+  [platform](platform.md), so `euc_kernel` depends on `euc_platform` (platform depends only on
   memory and math, so no cycle). Platform accepts this edge; under README §7.1 both specs list it
   and `PEERS` records it once code uses it.
 - **Kernel → math (peer L0)**: workers set and assert the floating-point environment
   (`det::assert_fp_env`) and the app selects strict math (`det::set_strict`) from
   `AppDesc.deterministic`. Math has no dependencies, so no cycle.
 - **CVar registration without depending on reflection**: [reflection](reflection.md) depends on
-  memory and math only, so the kernel can depend on `mer_reflect` without a cycle. This doc
+  memory and math only, so the kernel can depend on `euc_reflect` without a cycle. This doc
   assumes that peer L0 edge (kernel → reflect) for `TickClock` reflection and `#[cvar]`; reflection's
   spec must list it too (README §7.1).
 - **`TickTime` (physics, netcode)**: provided. `TickTime { tick, fraction }` sits next to `TickClock`,
   and `TickClock::now` returns it. Physics no longer needs a local copy.
-- **Game client → packaging (peer L5)**: `mer_client` calls `mer_package::prewarm` on first
+- **Game client → packaging (peer L5)**: `euc_client` calls `euc_package::prewarm` on first
   launch. Packaging depends on nothing in this module at L5, so no cycle; both specs list the edge
   and `PEERS` records it.
 - **Time-scale nudge (netcode)**: answered. `kernel.max_time_scale_nudge` defaults to 0.05, the top of
@@ -525,7 +525,7 @@ fn cull_instances(jobs: &JobSystem, instances: &[InstanceCullData], out: &mut [u
 ## Performance budgets
 
 Measured on the console-baseline reference machine (README §2.1, 16 cores, 14 workers) unless
-stated. Benchmarks live in `mer_kernel/benches` and run as CI perf gates on a fixed runner class.
+stated. Benchmarks live in `euc_kernel/benches` and run as CI perf gates on a fixed runner class.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
@@ -552,12 +552,12 @@ competitive frame (0.25 ms), and the pacer is responsible for keeping input-samp
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `rayon` / `rayon-core` | 1.x (verify at implementation time) | 1 | Bootstrap `scope`, `join` and `for_each_chunk` in P1 behind `JobSystem` | No priority classes; no help-while-waiting by priority; global pool assumptions; no deterministic mode; no affinity control | Wrap only behind `mer_kernel` (no `rayon` types in public API). Replace in P4 with in-house deques so `Critical` jobs cannot queue behind bulk work. Why: competitive latency needs priority preemption at job granularity |
+| `rayon` / `rayon-core` | 1.x (verify at implementation time) | 1 | Bootstrap `scope`, `join` and `for_each_chunk` in P1 behind `JobSystem` | No priority classes; no help-while-waiting by priority; global pool assumptions; no deterministic mode; no affinity control | Wrap only behind `euc_kernel` (no `rayon` types in public API). Replace in P4 with in-house deques so `Critical` jobs cannot queue behind bulk work. Why: competitive latency needs priority preemption at job granularity |
 | `crossbeam-deque`, `crossbeam-utils` | 0.8.x | 0 → 1 | Chase-Lev deques and injector for the v2 in-house pool; `CachePadded` | Generic; no per-priority layout; epoch reclamation adds overhead | Use as-is for v2; fork in v3 if profiling shows reclamation cost, moving to fixed-capacity ring deques |
 | `async-task` | 4.x | 0 | Task allocation and waker plumbing for `spawn_async` | None significant for our use | Keep; executor loop is ours |
 | `futures-lite` / `pin-project-lite` | latest stable | 0 | Small async utilities inside kernel | — | Keep |
 | `core_affinity` / `libc` / `windows` crates | latest stable | 0 | Affinity and thread priority, called via [platform](platform.md) only | Thin; no hybrid-core detection | Platform wraps them; kernel never calls OS APIs directly |
-| `tokio` | 1.x | Not used in runtime | Considered as the async executor | Separate thread pool, IO-centric, competes with workers for cores | Rejected in runtime crates; allowed in backend services (`mer_online`) only |
+| `tokio` | 1.x | Not used in runtime | Considered as the async executor | Separate thread pool, IO-centric, competes with workers for cores | Rejected in runtime crates; allowed in backend services (`euc_online`) only |
 | `bevy_tasks` | latest stable | Reference | Design reference for scoped tasks on top of `async-executor` | No priorities, no counters | Reference only |
 | `loom` | latest stable | 0 | Model-checking deques, counters, park/unpark | Test-only, small models | Keep |
 | `criterion` / `divan` | latest stable | 0 | Benchmarks | — | Keep |
@@ -619,7 +619,7 @@ v3 (P7) adds: hybrid-core aware scheduling tuned per console, fiber-backed waits
 
 ### Task slicing (in order)
 
-1. **API skeleton**: `mer_kernel` with every public type from this doc as stubs; compile-only. Context: API sketch, workspace conventions.
+1. **API skeleton**: `euc_kernel` with every public type from this doc as stubs; compile-only. Context: API sketch, workspace conventions.
 2. **v1 job system over the bootstrap crate**: `spawn`, `scope`, `for_each_chunk`, `join`, `JobHandle`. Gate: unit tests, `bench_par_for` hard limit.
 3. **Time and fixed step**: `TickClock`, `FrameTime`, accumulator with reference-model tests. Gate: fixed-step property tests.
 4. **Frame loop and `App`**: phases, plugin DAG, startup/shutdown. Gate: plugin ordering tests, P1 sample app runs.
@@ -664,7 +664,7 @@ v3 (P7) adds: hybrid-core aware scheduling tuned per console, fiber-backed waits
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `kernel.` namespace.
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under the `kernel.` namespace.
 Reads need `world.read`. Mutating commands (pause, resume, step, tick rate, time scale) need `session.manage` and are recorded in the audit log.
 
 | Command | Input | Output | Side effects |

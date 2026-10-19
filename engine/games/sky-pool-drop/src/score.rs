@@ -1,6 +1,6 @@
 //! The deck's score out of ten: line, speed and tilt.
 
-use mer_math::{Vec3, WorldPos};
+use euc_math::{Vec3, WorldPos};
 use serde::{Deserialize, Serialize};
 
 use crate::scene::Piece;

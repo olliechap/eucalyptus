@@ -1,4 +1,4 @@
-# Graph tools (`mer_editor_graph`)
+# Graph tools (`euc_editor_graph`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | editor |
 | Layer | L6 Tooling |
-| Crate(s) | `mer_editor_graph` (framework, widget, diff/merge, layout), `mer_editor_graph_domains` (one adapter module per graph domain) |
+| Crate(s) | `euc_editor_graph` (framework, widget, diff/merge, layout), `euc_editor_graph_domains` (one adapter module per graph domain) |
 | Depends on | [editor-shell](editor-shell.md), [reflection](../core/reflection.md); graph models from [materials-shaders](../rendering/materials-shaders.md), [animation](../simulation/animation.md), [vfx](../rendering/vfx.md), [procedural-generation](../world/procedural-generation.md), [scripting](../gameplay/scripting.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [audio-engine](../audio/audio-engine.md), [behavior](../game-ai/behavior.md). AI explain and generate file a task through the studio, so there is no agent-orchestration edge |
 | Used by | Technical artists, animators, designers, sound designers, agents; [collaboration](collaboration.md) (graph merges); [world-editor](world-editor.md) (procgen graph links) |
 | Phase first needed | P2 (v1: material, animation and visual-script graphs), v2 by P5, v3 by P7 |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** v1 is built. `mer_editor_graph` holds one graph document (`GraphDoc`) for every domain, the `GraphModel` trait over a `GraphDomainAdapter`, typed pins whose compatibility, conversions and refusal reasons are cached per document, stable `u64` node ids that are never reused, comments, reroutes, subgraphs, and edits as `mer_reflect` patches. Every edit is a `graph.*` command (`graph.edit` runs a batch), so it is one shell transaction that `Ctrl Z` and `Ctrl Y` undo and redo in that graph's document. `diff` and `apply` compare graphs by node id, with the property tests `diff(a, apply(a, d)) == d` and undo-all back to the original bytes. Copy and paste carries nodes as text and gives them new ids. Auto-layout (`layout`) is layered for dataflow graphs (back links turned around, longest-path layers, a dummy point for each layer a long link crosses, barycentric sweeps that keep the order with the fewest crossings, then least-squares heights against each node's neighbours) and stress layout with overlap removal for state machines. A file with no positions opens laid out. The layout golden is `mer_editor_graph/tests/golden/layout.txt`.
+**Done.** v1 is built. `euc_editor_graph` holds one graph document (`GraphDoc`) for every domain, the `GraphModel` trait over a `GraphDomainAdapter`, typed pins whose compatibility, conversions and refusal reasons are cached per document, stable `u64` node ids that are never reused, comments, reroutes, subgraphs, and edits as `euc_reflect` patches. Every edit is a `graph.*` command (`graph.edit` runs a batch), so it is one shell transaction that `Ctrl Z` and `Ctrl Y` undo and redo in that graph's document. `diff` and `apply` compare graphs by node id, with the property tests `diff(a, apply(a, d)) == d` and undo-all back to the original bytes. Copy and paste carries nodes as text and gives them new ids. Auto-layout (`layout`) is layered for dataflow graphs (back links turned around, longest-path layers, a dummy point for each layer a long link crosses, barycentric sweeps that keep the order with the fewest crossings, then least-squares heights against each node's neighbours) and stress layout with overlap removal for state machines. A file with no positions opens laid out. The layout golden is `euc_editor_graph/tests/golden/layout.txt`.
 
-`mer_editor_graph_domains` holds the adapters. Materials work over `mer_materials`: the palette comes from its `NodeOp` templates, its type rules and diagnostics show on the nodes, and the preview renders a sphere, plane or cube on the engine renderer, redrawing a parameter-only edit without a recompile. Animation works over `mer_animation`: a blend tree with each state machine as a subgraph and transitions as link settings, played on a test biped drawn as bone lines, with the graph's parameters to drive it. Visual scripts work over `mer_script`: the palette comes from `CORE_NODE_KINDS`, pins from `node_signature`, and checks from the graph compiler, with neutral tier-gate and wind fixtures. The editor does not have a game's host API, so a game's host items show the pins their links name and are warnings, checked when the game loads the script.
+`euc_editor_graph_domains` holds the adapters. Materials work over `euc_materials`: the palette comes from its `NodeOp` templates, its type rules and diagnostics show on the nodes, and the preview renders a sphere, plane or cube on the engine renderer, redrawing a parameter-only edit without a recompile. Animation works over `euc_animation`: a blend tree with each state machine as a subgraph and transitions as link settings, played on a test biped drawn as bone lines, with the graph's parameters to drive it. Visual scripts work over `euc_script`: the palette comes from `CORE_NODE_KINDS`, pins from `node_signature`, and checks from the graph compiler, with neutral tier-gate and wind fixtures. The editor does not have a game's host API, so a game's host items show the pins their links name and are warnings, checked when the game loads the script.
 
 Saving a material, animation or script graph keeps every comment in its file. `ron_comments` ties each one to the item it was written by (a node by its id or name, a link by its two pins, a parameter, variable, group or state machine by its name), to a field, or to the file's top or end, and puts it back there when the file is written. A comment inside a state machine goes before that machine. A deleted item's comment moves to the end of its list.
 
@@ -32,13 +32,13 @@ The studio's Graphs page opens these files from the Content page as tabs. It has
 
 Agents reach `graph.open`, `describe`, `catalogue`, `domains`, `add_node`, `remove`, `link`, `unlink`, `set_value`, `move`, `comment`, `paste`, `edit`, `validate`, `diff`, `layout`, `explain` and `apply_changes` as `editor_cmd_graph_*` tools on the shell's `EditorSurface`, with contract tests. Their edits are staged for a person. Explain and Generate on the Graphs page call no model: they file a task with the graph attached in `.eucalyptus/graph-requests/`. A graph the agent writes back opens as a proposal tab drawn as changes, and nothing changes until a person presses Apply (one undo step that keeps edits made since) or Discard.
 
-Small additive changes outside the editor: `NodeOp::summary` in `mer_materials`, `GraphNode::{templates, kind, summary}` in `mer_animation`, `NodeSignature`, `node_signature` and `default_params` in `mer_script`, and the graph formats in `mer_asset_pipeline`.
+Small additive changes outside the editor: `NodeOp::summary` in `euc_materials`, `GraphNode::{templates, kind, summary}` in `euc_animation`, `NodeSignature`, `node_signature` and `default_params` in `euc_script`, and the graph formats in `euc_asset_pipeline`.
 
 **Still to do.** Network-simplex layering and Brandes and Köpf coordinates (the layout uses longest-path layers and least-squares heights), a selection layout that keeps clear of the nodes around it, a skinned test character and real clips in the animation preview (it plays stand-in leg cycles), stepping through a running script, `graph.merge3`, `graph.preview.capture`, `graph.debug.values`, the generate benchmark (8 of 10 prompts), the usability study, the golden graph corpus, the benchmarks in the budget table, and everything in v2 and v3.
 
 ## Purpose and scope
 
-Meridian has at least eight kinds of node graph: materials, animation graphs and state machines,
+Eucalyptus has at least eight kinds of node graph: materials, animation graphs and state machines,
 VFX, procedural generation, visual scripts, quests and dialogue, audio DSP, and NPC behaviour
 (behaviour trees, state machines, utility sets, GOAP actions, EQS queries). Users should learn
 one graph editor, not eight. This module is that single editor: one widget, one interaction
@@ -72,8 +72,8 @@ type-checking connections as you drag, previewing, searching, commenting, diffin
 ## What to build
 
 1. **`GraphModel` trait**: domain-neutral view of a graph (nodes, pins, links, subgraphs, metadata) with read access, edit operations as reflected patches, and validation.
-2. **Domain adapters** (`mer_editor_graph_domains`): material, animation blend tree, animation state machine, VFX, procgen, visual script, quest, dialogue, audio DSP, and behaviour (behaviour tree, HSM, utility set, GOAP action set, EQS query). Each maps the domain asset to `GraphModel` and declares node catalogue, pin types and preview kind.
-3. **Node catalogue**: `NodeDesc` per node kind (category, title, pins, parameters, docs, icon, colour, keywords), generated from `mer_reflect` metadata on the domain's node types where possible.
+2. **Domain adapters** (`euc_editor_graph_domains`): material, animation blend tree, animation state machine, VFX, procgen, visual script, quest, dialogue, audio DSP, and behaviour (behaviour tree, HSM, utility set, GOAP action set, EQS query). Each maps the domain asset to `GraphModel` and declares node catalogue, pin types and preview kind.
+3. **Node catalogue**: `NodeDesc` per node kind (category, title, pins, parameters, docs, icon, colour, keywords), generated from `euc_reflect` metadata on the domain's node types where possible.
 4. **Pin type system (`PinType`)**: scalar/vector/colour/texture/bool/enum/struct/exec/event/pose/asset-ref/any-of; per-domain compatibility rules and implicit conversions (e.g. `f32` → `Vec3` splat in materials).
 5. **`GraphEditorWidget`**: zoomable/pannable canvas, node rendering with inline parameter widgets (from the shell inspector generator), wires with type colours, reroute points, comments/groups, minimap, frame-selected, breadcrumbs for subgraphs.
 6. **Connection UX**: drag from pin shows only compatible targets highlighted; drop on empty canvas opens the palette filtered to compatible nodes; invalid drops show the reason; `Alt`-click to break links; `Ctrl`-drag to move links.
@@ -94,11 +94,11 @@ type-checking connections as you drag, previewing, searching, commenting, diffin
 ### Layering: who owns what
 
 Runtime modules (L3–L4) cannot depend on this L6 crate. So adapters live here and depend
-downward on the domain crates; domain crates only describe their nodes through `mer_reflect`.
+downward on the domain crates; domain crates only describe their nodes through `euc_reflect`.
 
 ```mermaid
 flowchart TB
-    subgraph L6[L6 mer_editor_graph]
+    subgraph L6[L6 euc_editor_graph]
         W[GraphEditorWidget] --> GM[GraphModel trait]
         DIFF[GraphDiff engine] --> GM
         AI[Explain / generate<br/>files a task] --> GM
@@ -111,15 +111,15 @@ flowchart TB
         GM --> AD7[DspAdapter]
         GM --> AD8[BehaviorAdapters]
     end
-    AD1 --> MG[MaterialGraph<br/>mer_materials]
-    AD2 --> AG[AnimGraph<br/>mer_animation]
-    AD3 --> VS[VfxSystem<br/>mer_vfx]
-    AD4 --> PG[ProcGraph<br/>mer_procgen]
-    AD5 --> GP[GraphProgram<br/>mer_script]
-    AD6 --> QG[QuestGraph / DialogueGraph<br/>mer_narrative]
-    AD7 --> DSP[DspNode graphs<br/>mer_audio]
-    AD8 --> BH[BT / HSM / utility / GOAP / EQS<br/>mer_behavior]
-    MG & AG & VS & PG & GP & QG & DSP & BH --> R[mer_reflect metadata<br/>node + pin attributes]
+    AD1 --> MG[MaterialGraph<br/>euc_materials]
+    AD2 --> AG[AnimGraph<br/>euc_animation]
+    AD3 --> VS[VfxSystem<br/>euc_vfx]
+    AD4 --> PG[ProcGraph<br/>euc_procgen]
+    AD5 --> GP[GraphProgram<br/>euc_script]
+    AD6 --> QG[QuestGraph / DialogueGraph<br/>euc_narrative]
+    AD7 --> DSP[DspNode graphs<br/>euc_audio]
+    AD8 --> BH[BT / HSM / utility / GOAP / EQS<br/>euc_behavior]
+    MG & AG & VS & PG & GP & QG & DSP & BH --> R[euc_reflect metadata<br/>node + pin attributes]
 ```
 
 - **Most of an adapter is generated**: node kinds derive `Reflect` with node attributes
@@ -394,7 +394,7 @@ pub enum GraphError {
 | [scripting](../gameplay/scripting.md) | `GraphProgram`, `ScriptApi` (node catalogue from bindings), debug hooks | Visual script adapter, debugger UI |
 | [narrative-cinematics](../gameplay/narrative-cinematics.md) | `QuestGraph`, `DialogueGraph`, `Mission`, `Objective` | Quest and dialogue adapters |
 | [audio-engine](../audio/audio-engine.md) | `DspNode`, `SoundEvent`, `Bus` | DSP graph adapter, audio preview |
-| [behavior](../game-ai/behavior.md) | `BrainAsset` (BT, HSM, utility, GOAP), `EqsQueryAsset`, node types through `mer_reflect`, brain debug state | Behaviour adapters (tree, state machine, utility, GOAP, EQS), brain debugger view |
+| [behavior](../game-ai/behavior.md) | `BrainAsset` (BT, HSM, utility, GOAP), `EqsQueryAsset`, node types through `euc_reflect`, brain debug state | Behaviour adapters (tree, state machine, utility, GOAP, EQS), brain debugger view |
 | [collaboration](collaboration.md) | — | `GraphDiff`, `merge3` for graph assets |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `graph.*` tools |
 
@@ -433,7 +433,7 @@ Measured on "PC high" (README §2.1) in the editor, unless stated.
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `egui-snarl` or `egui_node_graph2` | latest stable (verify at implementation time) | 1 | v1 canvas, nodes, pins and wires on `egui` | Data model tied to the widget; weak LOD and culling for 10k nodes; no diff overlay | Use only the drawing/interaction layer behind `GraphEditorWidget`; our `GraphModel` stays source of truth. Replace with an in-house canvas on `mer_ui_core` in v2. Why: 10k-node graphs, diff overlays and debug bubbles |
+| `egui-snarl` or `egui_node_graph2` | latest stable (verify at implementation time) | 1 | v1 canvas, nodes, pins and wires on `egui` | Data model tied to the widget; weak LOD and culling for 10k nodes; no diff overlay | Use only the drawing/interaction layer behind `GraphEditorWidget`; our `GraphModel` stays source of truth. Replace with an in-house canvas on `euc_ui_core` in v2. Why: 10k-node graphs, diff overlays and debug bubbles |
 | `petgraph` | latest stable | 0 | Graph algorithms: cycle detection, topological order, SCCs | Generic structures, not our storage | Keep for algorithms on a temporary projection |
 | `layout-rs` / Sugiyama crates | latest stable | 1 | Starting point for layered layout | Quality and speed vary; no fixed-node constraints | Implement our own Sugiyama with network simplex + Brandes–Köpf (well documented) in v2 for incremental layout with pinned nodes |
 | `lyon` | latest stable | 0 | Tessellating Bézier wires and rounded node shapes | None significant | Keep, or move to GPU analytic curves in v2 |
@@ -463,7 +463,7 @@ Measured on "PC high" (README §2.1) in the editor, unless stated.
 - [ ] Usability: first-time technical artists build the tutorial PBR material in ≤ 10 min (≥ 80%).
 
 v2 (P5) adds: VFX, procgen, quest/dialogue, DSP and behaviour adapters; live debugging; three-way merge
-UI; in-house canvas on `mer_ui_core`. v3 (P7) adds: cross-domain paste, AI optimise with
+UI; in-house canvas on `euc_ui_core`. v3 (P7) adds: cross-domain paste, AI optimise with
 measured cost reduction, 10k-node budgets.
 
 ## Testing and acceptance criteria
@@ -497,7 +497,7 @@ measured cost reduction, 10k-node budgets.
 10. **Remaining adapters** (VFX, procgen, quest, dialogue, DSP, behaviour), one task each. Gate: per-domain corpus and tutorial UI test.
 11. **Three-way merge + conflict UI**, wired into collaboration. Gate: merge property tests.
 12. **Live debugging** per domain. Gate: debug value correctness against scripted PIE runs.
-13. **v2 canvas** on `mer_ui_core`. Gate: goldens re-approved by humans; 10k-node budgets.
+13. **v2 canvas** on `euc_ui_core`. Gate: goldens re-approved by humans; 10k-node budgets.
 
 ### Context to give agents
 
@@ -528,7 +528,7 @@ measured cost reduction, 10k-node budgets.
 
 ## Agent surface
 
-Registered under `graph.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Reads need
+Registered under `graph.` with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md). Reads need
 `asset.read`. `graph.edit`, `graph.layout` and `graph.merge3` need `asset.write`, plus
 `editor.drive` when they act on a document open in the studio; agent edits are staged for review.
 `graph.preview.capture` needs `capture`; `graph.debug.values` needs `world.read`.

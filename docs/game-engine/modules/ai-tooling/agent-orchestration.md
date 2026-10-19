@@ -1,4 +1,4 @@
-# Agent orchestration (`mer_agents`)
+# Agent orchestration (`euc_agents`)
 
 | | |
 |---|---|
@@ -14,15 +14,15 @@
 |---|---|
 | Group | ai-tooling |
 | Layer | L6 Tooling |
-| Crate(s) | `mer_agents` (task board, harness catalogue and launch, plans, approval gates, provenance), `mer_agents_runtime` (git-worktree workspaces, merge queue client, post-merge monitor), `mer_agents_service` (intake API for telemetry and CI, merge-queue watcher) |
-| Depends on | `mer_agent_surface` (`Permission` names for capability tokens; L0, README §7.1 rule 6; not used by the code yet); [verification](verification.md) (gates, findings); [collaboration](../editor/collaboration.md) (`VcsProvider`, locks, agents as participants); [build-system](../build-ops/build-system.md) (`xtask`, CI pipelines) |
+| Crate(s) | `euc_agents` (task board, harness catalogue and launch, plans, approval gates, provenance), `euc_agents_runtime` (git-worktree workspaces, merge queue client, post-merge monitor), `euc_agents_service` (intake API for telemetry and CI, merge-queue watcher) |
+| Depends on | `euc_agent_surface` (`Permission` names for capability tokens; L0, README §7.1 rule 6; not used by the code yet); [verification](verification.md) (gates, findings); [collaboration](../editor/collaboration.md) (`VcsProvider`, locks, agents as participants); [build-system](../build-ops/build-system.md) (`xtask`, CI pipelines) |
 | Used by | [engine-mcp](engine-mcp.md) (`TaskStore` behind the `tasks_*` tools, `HARNESSES` behind `eucalyptus-mcp setup`), [editor-shell](../editor/editor-shell.md) (task board, review, Run and Launch), [telemetry-liveops](../build-ops/telemetry-liveops.md) (files regression tasks through a data contract), every human who files work |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** The task board: `TaskStore` keeps one JSON file per `Task` in `.eucalyptus/tasks/`, with the spec's `TaskKind`s, a state (`todo`, `in_progress`, `review`, `done`, `cancelled`), and a history of notes and state changes by author. Agents reach it through the engine MCP `tasks_*` tools and cannot mark a task done; a person does. Marking a task done approves its asset batch in the asset database under the person's name (`approve_task_assets`): generated entries that name the task, and generated or third-party sources in its write set or accepted file decisions. The move to done is refused, and the task left as it was, when there is a batch and the studio has no name for the person. The harness catalogue (`HARNESSES`) says how Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code connect, finds their programs on `PATH`, and builds a start command for a task (AGT-D11). `open_terminal` opens the system terminal at the project with a harness working on a task, after building the MCP server (AGT-D12). The studio files tasks, shows the board, starts harnesses with Run and Launch, and is where a person approves work in review or sends it back. A golden proposal names the task it waits on, and `TaskStore::done_by` tells verification's golden store which person marked that task done. Content agents ([Content agents](#content-agents), AGT-D13): `CONTENT_AGENTS` holds placement, dressing and lighting suggestions as task templates and briefs (`mer_agents/prompts/`). The studio's Agents page files one with the person's ask, the open level and the selection (kind `content`, risk `review_required`, labels `content-agent` and `content-agent:<id>`), and can start a harness on it; `eucalyptus-mcp` also offers each brief as an MCP prompt. The agent works through the running studio's `editor_*` tools and leaves its suggestion staged as one run, `task-<id>`, for the person to accept or reject.
+**Done.** The task board: `TaskStore` keeps one JSON file per `Task` in `.eucalyptus/tasks/`, with the spec's `TaskKind`s, a state (`todo`, `in_progress`, `review`, `done`, `cancelled`), and a history of notes and state changes by author. Agents reach it through the engine MCP `tasks_*` tools and cannot mark a task done; a person does. Marking a task done approves its asset batch in the asset database under the person's name (`approve_task_assets`): generated entries that name the task, and generated or third-party sources in its write set or accepted file decisions. The move to done is refused, and the task left as it was, when there is a batch and the studio has no name for the person. The harness catalogue (`HARNESSES`) says how Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code connect, finds their programs on `PATH`, and builds a start command for a task (AGT-D11). `open_terminal` opens the system terminal at the project with a harness working on a task, after building the MCP server (AGT-D12). The studio files tasks, shows the board, starts harnesses with Run and Launch, and is where a person approves work in review or sends it back. A golden proposal names the task it waits on, and `TaskStore::done_by` tells verification's golden store which person marked that task done. Content agents ([Content agents](#content-agents), AGT-D13): `CONTENT_AGENTS` holds placement, dressing and lighting suggestions as task templates and briefs (`euc_agents/prompts/`). The studio's Agents page files one with the person's ask, the open level and the selection (kind `content`, risk `review_required`, labels `content-agent` and `content-agent:<id>`), and can start a harness on it; `eucalyptus-mcp` also offers each brief as an MCP prompt. The agent works through the running studio's `editor_*` tools and leaves its suggestion staged as one run, `task-<id>`, for the person to accept or reject.
 
 **Still to do.** Plans and the plan validator, git-worktree workspaces with write-set checks, approval gates computed from diffs, the merge queue, post-merge rollback, and provenance trailers. Links to a task from collaboration changelist review. Content agents for terrain, foliage, splines and procgen, when the world editor has those tools. This crate does not call a model or use the network; a harness it starts does, in the person's own terminal (README D13).
 
@@ -129,7 +129,7 @@ success is mechanical to check:
 | `kind` | `Feature`, `Bug`, `Perf`, `Refactor`, `Test`, `Content`, `Doc`, `SpecChange`, `Revert`, `Interface` | `Feature` |
 | `spec_refs` | Doc path + heading anchor this task implements | `games/p2/docs/movement.md#jump` |
 | `write_set` | Paths (globs) the run may modify | `games/p2/crates/p2_movement/**` |
-| `read_set` | Extra paths it may read beyond public APIs | `crates/gameplay/mer_gameplay/src/movement/**` |
+| `read_set` | Extra paths it may read beyond public APIs | `crates/gameplay/euc_gameplay/src/movement/**` |
 | `acceptance` | Gate IDs that must pass plus test names that must exist and pass | `gate.unit(p2_movement)`, `test jump_coyote_time_100ms` |
 | `risk` | `RiskClass` from the human-in-the-loop table | `Autonomous` |
 | `budget` | Wall time and submissions | `45 min`, `3` |
@@ -156,7 +156,7 @@ The engine does not see the harness's model calls.
 
 - **Debugging through the engine.** Agents use [engine-mcp](engine-mcp.md) sessions to reproduce failures: restore the finding's snapshot, replay input, query components, step ticks. The audit range of those calls goes into provenance so reviewers can see the evidence the agent relied on.
 - **Submission.** Submitting re-checks the diff against the write set and queues the verification pre-merge gates. Findings return the task to `in_progress` with the finding attached.
-- **Trial path for gameplay code.** Gameplay tasks from untrusted intake (mod requests, external issues) may ship first as a WASM module under `mer_script`'s sandbox (D7) with limited capabilities, then graduate to native Rust after one phase without findings.
+- **Trial path for gameplay code.** Gameplay tasks from untrusted intake (mod requests, external issues) may ship first as a WASM module under `euc_script`'s sandbox (D7) with limited capabilities, then graduate to native Rust after one phase without findings.
 
 ### Content agents
 
@@ -198,7 +198,7 @@ README §4.3 table. Inputs are deterministic diff analyses, not the agent's own 
 
 | Detector | Signal | Gate |
 |---|---|---|
-| Protected-area map (`agents/protected-areas.ron`) | Paths under `mer_memory`, `mer_rhi*`, `mer_net_*`, `mer_anticheat`, verification gate configs, golden stores, CI config | Human (the area's owners, a role in `agents/people.ron`) |
+| Protected-area map (`agents/protected-areas.ron`) | Paths under `euc_memory`, `euc_rhi*`, `euc_net_*`, `euc_anticheat`, verification gate configs, golden stores, CI config | Human (the area's owners, a role in `agents/people.ron`) |
 | Public API diff (rustdoc JSON / `cargo-semver-checks`) | Any change in a crate's public API | Architect human |
 | `unsafe` diff | New or changed `unsafe` blocks | Human + Miri/loom evidence attached |
 | Dependency diff | `Cargo.toml`/`Cargo.lock` changes, new licence | Human (licence owner) |
@@ -233,12 +233,12 @@ the task instead of keeping their own.
 Each commit carries trailers:
 
 ```text
-Meridian-Task: T-104233
-Meridian-Run: R-104233-02
-Meridian-Harness: claude-code
-Meridian-Audit: mcp:118220-118461
-Meridian-Gates: gate-report:blake3:9ab0…
-Meridian-Approved-By: human:alice (task T-104233)
+Eucalyptus-Task: T-104233
+Eucalyptus-Run: R-104233-02
+Eucalyptus-Harness: claude-code
+Eucalyptus-Audit: mcp:118220-118461
+Eucalyptus-Gates: gate-report:blake3:9ab0…
+Eucalyptus-Approved-By: human:alice (task T-104233)
 ```
 
 The provenance index stores the full `ChangeProvenance` record and its graph (task → runs →
@@ -264,7 +264,7 @@ underspecified doc) and which harness setups work for which crates.
 
 At P7 the system targets 500 concurrent runs. The scheduler treats crates like ECS components: two
 tasks conflict if their write sets overlap, and non-conflicting tasks run in parallel, exactly as
-`mer_ecs` schedules systems. A person watches hot crates (many queued tasks) to keep the queue
+`euc_ecs` schedules systems. A person watches hot crates (many queued tasks) to keep the queue
 moving.
 
 ## Public API sketch
@@ -327,7 +327,7 @@ pub enum RiskClass {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Acceptance {
-    pub gates: Vec<GateId>,               // from mer_verify
+    pub gates: Vec<GateId>,               // from euc_verify
     pub required_tests: Vec<TestName>,    // must exist and pass after the change
     pub must_not_regress: Vec<GateId>,    // e.g. perf gates of neighbouring crates
 }
@@ -443,11 +443,11 @@ pub enum AgentsError {
   [telemetry-liveops](../build-ops/telemetry-liveops.md) posts it to the orchestrator service's
   HTTP API (no crate dependency, so L5 stays below L6).
 - **Plans**: `TaskPlan` as JSON next to its tasks. **Protected areas**: `agents/protected-areas.ron`
-  (`(areas: [(path: "engine/crates/core/mer_memory/**", owners: ["architect"], why: "Allocator")])`):
+  (`(areas: [(path: "engine/crates/core/euc_memory/**", owners: ["architect"], why: "Allocator")])`):
   one entry per path, whose `owners` are roles or people's names. **Roles**: `agents/people.ron`
   (`(roles: { "architect": ["your-name"] })`), mapping each role an approval gate names to the
   people in it. Both are RON like the project's other config, committed with the project, and
-  read by the studio to gate Approve (`mer_editor::people`).
+  read by the studio to gate Approve (`euc_editor::people`).
 - **Launch scripts**: `.eucalyptus/launch/`, the scripts Run and Launch give the terminal. Safe to delete.
 - **Commit trailers**: as shown in "Provenance"; `xtask provenance verify` checks every commit on
   `main` has complete trailers and a matching index record.
@@ -459,7 +459,7 @@ pub enum AgentsError {
 
 | Module | Orchestration consumes | Orchestration provides |
 |---|---|---|
-| [engine-mcp](engine-mcp.md) | Audit ranges (as data), `Permission` names from `mer_agent_surface` | `TaskStore` for the `tasks_*` tools; `HARNESSES` for `eucalyptus-mcp setup`; capability tokens per run (planned, EMCP-D4) |
+| [engine-mcp](engine-mcp.md) | Audit ranges (as data), `Permission` names from `euc_agent_surface` | `TaskStore` for the `tasks_*` tools; `HARNESSES` for `eucalyptus-mcp setup`; capability tokens per run (planned, EMCP-D4) |
 | [verification](verification.md) | `Gate`, `TestSuite` selection, gate verdicts, `Finding`s (with repro bundles), `PerfBaseline` comparisons, `DocFreshness` reports (intake) | Requests to run gates for a change; finding triage status; the task a golden proposal links to |
 | [collaboration](../editor/collaboration.md) | `VcsProvider` (branches, merge queue, PRs), `Changelist` (carries opaque `task` and `trailers`), `LockRequest`, `CollabSession`, `ParticipantKind::Agent` | Agents as participants with scoped permissions and presence; the task a changelist review links to |
 | [build-system](../build-ops/build-system.md) | `xtask` commands, CI pipeline definitions, `BuildProfile`, the shared build cache, layer map | — |
@@ -504,7 +504,7 @@ rate and first-pass gate rate from the Metrics table above.
 | `tokio` | 1.x | 0 | Async runtime for the orchestrator service (a separate process, not the engine) | None | Keep; the engine's own executor is not involved here |
 | `axum` | latest stable | 0 | Intake HTTP API for telemetry and CI | None | Keep |
 | `gix` (gitoxide) | latest stable | 1 | Worktrees, diffs, trailers, blame | Some write operations still maturing | Wrap behind `WorkspaceProvider`; fall back to the `git` CLI for missing operations; contribute fixes upstream |
-| `cargo-semver-checks`, rustdoc JSON | latest stable | 0 | Public API diff detection for approval gates | rustdoc JSON format is unstable | Pin toolchain; adapter in `mer_agents` |
+| `cargo-semver-checks`, rustdoc JSON | latest stable | 0 | Public API diff detection for approval gates | rustdoc JSON format is unstable | Pin toolchain; adapter in `euc_agents` |
 | `opentelemetry` | latest stable | 0 | Traces across the orchestrator service and CI | None | Keep; export to the telemetry stack |
 
 Nothing off the shelf combines plan validation, write-set checks, approval gates and provenance on
@@ -546,7 +546,7 @@ v3 (P7) adds: 500 concurrent runs, v3 metric targets, autonomous revert for auto
 
 | Kind | What | Pass threshold |
 |---|---|---|
-| Unit | Plan rules, write-set matching, gate computation, task state transitions, budget accounting | 100% of rules and transitions covered; line coverage ≥ 90% in `mer_agents` |
+| Unit | Plan rules, write-set matching, gate computation, task state transitions, budget accounting | 100% of rules and transitions covered; line coverage ≥ 90% in `euc_agents` |
 | Property | Random plans: validator never accepts overlapping concurrent write sets or layer violations; random note sequences: the task file equals a naive replay | 10k cases per CI run; zero violations |
 | State machine | Model-based test of `TaskState` (every transition from every state, including an agent trying to set `done`) against a reference model | Zero illegal transitions; only a person reaches `done` |
 | Approval gates | Seeded corpus of 200 labelled diffs (protected path, API change, `unsafe`, dep, licence, budget, spec, benign) | Recall 100% on gate-required diffs; ≤ 5% false gates on benign |
@@ -610,7 +610,7 @@ first gates. Each task below then replaces one manual step.
 
 ## Agent surface
 
-v1 ships the `tasks_*` tools, served by [`mer_engine_mcp`](engine-mcp.md) over `TaskStore`:
+v1 ships the `tasks_*` tools, served by [`euc_engine_mcp`](engine-mcp.md) over `TaskStore`:
 `tasks_list` and `tasks_get` need `catalogue.read`; `tasks_create` and `tasks_update` need
 `task.write`. An agent cannot set a task to `done`. The `agents.*` commands below are still to do;
 they will be served the same way. Mutating commands need the caller to be working on the task, or

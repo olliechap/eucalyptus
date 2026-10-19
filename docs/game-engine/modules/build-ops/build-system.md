@@ -1,4 +1,4 @@
-# Build system (`mer_build`)
+# Build system (`euc_build`)
 
 | | |
 |---|---|
@@ -14,15 +14,15 @@
 |---|---|
 | Group | build-ops |
 | Layer | L5 Product and services |
-| Crate(s) | `mer_build` (policy, profiles, layer map, CI graph, codegen driver), `xtask` (workspace-root binary, thin CLI over `mer_build`) |
+| Crate(s) | `euc_build` (policy, profiles, layer map, CI graph, codegen driver), `xtask` (workspace-root binary, thin CLI over `euc_build`) |
 | Depends on | None at runtime. The `tools` feature shells out to [asset-pipeline](../assets/asset-pipeline.md) (`xtask cook`) and [verification](../ai-tooling/verification.md) (gate runner). It reads [reflection](../core/reflection.md) schema files. No Cargo edge to L6. |
-| Used by | [packaging-deployment](packaging-deployment.md), [engine-mcp](../ai-tooling/engine-mcp.md) (its `mer_knowledge` catalogue reads the layer map and schema files), [agent-orchestration](../ai-tooling/agent-orchestration.md), [collaboration](../editor/collaboration.md), [scripting](../gameplay/scripting.md), [asset-pipeline](../assets/asset-pipeline.md), every crate (workspace policy and CI) |
+| Used by | [packaging-deployment](packaging-deployment.md), [engine-mcp](../ai-tooling/engine-mcp.md) (its `euc_knowledge` catalogue reads the layer map and schema files), [agent-orchestration](../ai-tooling/agent-orchestration.md), [collaboration](../editor/collaboration.md), [scripting](../gameplay/scripting.md), [asset-pipeline](../assets/asset-pipeline.md), every crate (workspace policy and CI) |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** The Cargo workspace, `xtask check-deps` (layers and peers hard-coded in `xtask`, `[dependencies]` only), `engine/deny.toml`, and `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, `cargo deny` for licences and sources). `mer_build` only names the required checks and policy files.
+**Done.** The Cargo workspace, `xtask check-deps` (layers and peers hard-coded in `xtask`, `[dependencies]` only), `engine/deny.toml`, and `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, `cargo deny` for licences and sources). `euc_build` only names the required checks and policy files.
 
 **Still to do.** The RON layer map checked against `cargo metadata`, profiles, `CiPipeline` and `CiReport`, the affected-crate selector, sccache, codegen and hot-build drivers, cook and verify steps, advisories and `cargo-vet`, warm snapshots, the forge hook and the agent surface. Remote execution is v2.
 
@@ -52,13 +52,13 @@ use the same commands; a laptop and a CI runner differ only by profile and cache
 - Import, cook algorithms and the derived-data cache: [asset-pipeline](../assets/asset-pipeline.md). `xtask cook` is a subcommand that execs that crate's CLI.
 - Gate semantics, goldens, bots and findings: [verification](../ai-tooling/verification.md). CI starts the gate runner; it does not decide pass or fail.
 - Task planning, approval and provenance records: [agent-orchestration](../ai-tooling/agent-orchestration.md). This module checks that trailers exist (`xtask provenance verify`) using the format that crate defines.
-- Spec, symbol and decision search and the module catalogue: [engine-mcp](../ai-tooling/engine-mcp.md) (`mer_knowledge` sub-crate). `xtask index` execs its indexer after merge.
+- Spec, symbol and decision search and the module catalogue: [engine-mcp](../ai-tooling/engine-mcp.md) (`euc_knowledge` sub-crate). `xtask index` execs its indexer after merge.
 - Shipping packages, patches and store uploads: [packaging-deployment](packaging-deployment.md).
 - Hot-reload swap protocol: [scripting](../gameplay/scripting.md). `xtask hot-build` only produces the dylib and fingerprint.
 
 ## What to build
 
-1. **Workspace policy crate**: `mer_build` loads `Cargo.toml`, `rust-toolchain.toml` and the layer map, and refuses a workspace that drifts from README §6 (crate path, prefix `mer_`, shared `[workspace.dependencies]`, no per-crate version pins).
+1. **Workspace policy crate**: `euc_build` loads `Cargo.toml`, `rust-toolchain.toml` and the layer map, and refuses a workspace that drifts from README §6 (crate path, prefix `euc_`, shared `[workspace.dependencies]`, no per-crate version pins).
 2. **Layer map**: one RON file, crate → layer (L0–L6) and allowed same-layer edges copied from the module specs. `xtask check-deps` diffs it against `cargo metadata`.
 3. **`BuildProfile`**: named sets of target triple, Cargo features, LTO, codegen-units, debug info, strip, and whether `editor` / `tools` may be on. Shipping profiles set both off.
 4. **Profile resolver**: maps a request (`editor`, `client-ship`, `server-ship`, `headless`, `cook`) plus a host OS to one profile. Console profiles are data, not `#[cfg]` scattered through unrelated crates.
@@ -67,9 +67,9 @@ use the same commands; a laptop and a CI runner differ only by profile and cache
 7. **Affected-crate selector**: from a git diff, the crates whose sources changed plus reverse dependencies from `cargo metadata`. Used by `xtask check --affected` and passed to verification as changed paths (verification still applies its own conservative suite rules).
 8. **Remote execution (v2)**: hermetic compile actions submitted to a Remote Execution API (REAPI) service. Inputs are the crate sources, lockfile and toolchain digest; outputs are rmeta/rlib plus a log. Cache hits skip execution.
 9. **Cook integration**: `xtask cook` forwards to the asset-pipeline CLI with the active `CookTarget` and writes the cook report as a CI artefact. Build failure if the report contains a ship-blocker validation error.
-10. **Codegen driver**: `xtask codegen` runs, in order, reflection schema export, `#[cvar]` export, script bindgen (`mer_script_bindgen`), and a freshness stamp. `xtask schema` is the reflection-only subset engine-mcp's catalogue and agents consume.
+10. **Codegen driver**: `xtask codegen` runs, in order, reflection schema export, `#[cvar]` export, script bindgen (`euc_script_bindgen`), and a freshness stamp. `xtask schema` is the reflection-only subset engine-mcp's catalogue and agents consume.
 11. **Hot-build driver**: `xtask hot-build` incremental dylib build for gameplay crates (shared target dir, sccache), emitting the build fingerprint scripting defines. `xtask check-hot-reload` lints gameplay dylibs for `static`s, thread-locals and `'static` borrows.
-12. **CI graph**: pipelines as data (`CiPipeline`): trigger, profile, ordered steps (check-deps, fmt, clippy, deny, affected build, `verify run`, cook smoke). A pipeline step that names a gate ID does not link `mer_verify`; it execs the `mer_verify` binary (planned; not built yet).
+12. **CI graph**: pipelines as data (`CiPipeline`): trigger, profile, ordered steps (check-deps, fmt, clippy, deny, affected build, `verify run`, cook smoke). A pipeline step that names a gate ID does not link `euc_verify`; it execs the `euc_verify` binary (planned; not built yet).
 13. **Lint and `unsafe` audit**: workspace Clippy with `pedantic` exceptions listed, `rustfmt --check`, and a scan that `#![forbid(unsafe_code)]` holds outside the README §7.3 allow-list. Each allow-listed crate must have a Miri or loom job in CI.
 14. **Dependency policy**: `deny.toml` (licences MIT / Apache-2.0 / BSD / zlib / ISC / BSL-1.0 / MPL-2.0 file-level, plus exceptions a human approved; GPL and AGPL denied), advisory DB, `cargo-vet` audits. New third-party crates fail CI until a human records an audit.
 15. **Setup and snapshots**: `xtask setup` installs the pinned toolchain, sccache, protobuf/shader compilers and platform SDKs declared by the profile. `xtask snapshot-workspace` writes a content-addressed tarball of `target/` warm state for orchestration.
@@ -88,12 +88,12 @@ for each package edge A -> B (normal dependency, not dev):
     layer(A) must be > layer(B)           # downward only
     or (layer(A) == layer(B) and edge in allowed_peers)
 dev-dependencies:
-    ignored, except a crate outside L6 may dev-depend only on mer_verify_harness
+    ignored, except a crate outside L6 may dev-depend only on euc_verify_harness
 cycles:
     Tarjan SCC on the normal graph; any SCC larger than one package fails
 features:
     game-server profile must resolve with --no-default-features --features server
-    and must not activate mer_renderer, mer_audio, mer_ui
+    and must not activate euc_renderer, euc_audio, euc_ui
 ```
 
 Dev-dependencies are invisible to the runtime graph, which is why L0 crates can use the
@@ -109,7 +109,7 @@ flowchart LR
     PIPE --> POL[check-deps, fmt, clippy,<br/>deny, unsafe audit]
     POL --> BLD[cargo build -p affected<br/>profile + sccache or REAPI]
     BLD --> COOK[xtask cook smoke<br/>exec asset-pipeline]
-    COOK --> VER[exec mer_verify binary<br/>gate IDs only]
+    COOK --> VER[exec euc_verify binary<br/>gate IDs only]
     VER --> REP[CiReport JSON<br/>signed by runner]
     MERGE[merge to main] --> IDX[exec xtask index]
 ```
@@ -154,7 +154,7 @@ the verification pre-merge budget).
 
 ## Public API sketch
 
-`mer_build` is a library. `xtask` is the only binary. Shipping games do not link either.
+`euc_build` is a library. `xtask` is the only binary. Shipping games do not link either.
 Bodies omitted. `#![forbid(unsafe_code)]`.
 
 ```rust
@@ -195,7 +195,7 @@ impl BuildProfile {
     pub fn is_dev_only(&self) -> bool;
 }
 
-/// What CI runs. Steps are data; gate IDs are opaque strings owned by mer_verify.
+/// What CI runs. Steps are data; gate IDs are opaque strings owned by euc_verify.
 #[derive(Clone, Debug, Reflect)]
 pub struct CiPipeline {
     pub id: String,                       // "ci.pre-merge"
@@ -217,7 +217,7 @@ pub enum CiStep {
     Cook { target: String, scope: CookScope },
     /// Exec the verify binary. No crate dependency.
     Verify { trigger: String, extra_args: Vec<String> },
-    Index,                                // exec engine-mcp's mer_knowledge indexer after merge
+    Index,                                // exec engine-mcp's euc_knowledge indexer after merge
     ProvenanceVerify,
     SnapshotWorkspace,
     /// Release pipelines: exec the packaging CLI, as `Cook` execs the pipeline. No crate dependency.
@@ -291,9 +291,9 @@ pub enum BuildError {
 
 ## Data formats and schemas
 
-- **Layer map** (`build/layer-map.ron`): `{crates: [{name, layer, path}], allowed_peers: [(a, b)]}`. `xtask layer-map --json` prints the same document as JSON for engine-mcp's catalogue (`mer_knowledge`). Protected path: changing an edge requires human review.
+- **Layer map** (`build/layer-map.ron`): `{crates: [{name, layer, path}], allowed_peers: [(a, b)]}`. `xtask layer-map --json` prints the same document as JSON for engine-mcp's catalogue (`euc_knowledge`). Protected path: changing an edge requires human review.
 - **Profiles** (`build/profiles.ron`): list of `BuildProfile`. Shipping profiles are protected.
-- **Pipelines** (`build/pipelines/<id>.ron`): one `CiPipeline`. Gate IDs inside `Verify` steps are strings (`"gate.perf.mer_ecs"`); the verify crate owns their meaning.
+- **Pipelines** (`build/pipelines/<id>.ron`): one `CiPipeline`. Gate IDs inside `Verify` steps are strings (`"gate.perf.euc_ecs"`); the verify crate owns their meaning.
 - **`deny.toml`**: licence allow (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, Zlib, ISC, BSL-1.0, MPL-2.0, plus human-approved exceptions such as the Unicode, CC0 and font licences), bans (GPL-3.0, AGPL-3.0, and any non-allow licence), advisory DB age ≤ 7 days in CI.
 - **`vet` audits** (`supply-chain/`): `cargo-vet` imports and a `audits.toml` entry per third-party crate, with the human who accepted it.
 - **Unsafe allow-list** (`build/unsafe-crates.txt`): the README §7.3 list, one crate per line. CI fails if the file and the README list differ.
@@ -301,7 +301,7 @@ pub enum BuildError {
 - **CI report**: `CiReport` JSON in the run artefact store, keyed by `(pipeline, commit)`.
 - **Warm snapshot**: `snapshots/<toolchain>/<profile>/<lock-hash>.tar.zst` of the incremental `target/` directories agents reuse. Content-addressed; not a git object.
 - **Cook report**: whatever the asset-pipeline CLI writes (`cook-report.json`); this module stores it as a step artefact and fails the step on ship-blocker rows.
-- **Schema stamp**: `xtask schema` writes `target/schemas/*.json` (component schemas, cvar registry `{name, type, default, range, doc, crate}`). Engine-mcp's `mer_knowledge` reads those files. This module does not define `SchemaExport`.
+- **Schema stamp**: `xtask schema` writes `target/schemas/*.json` (component schemas, cvar registry `{name, type, default, range, doc, crate}`). Engine-mcp's `euc_knowledge` reads those files. This module does not define `SchemaExport`.
 - **Engine release and pin**: `CHANGELOG.md` entry per engine version; a project's engine pin records `{engine_version, engine_commit}`; a patch set directory under `.meridian/patches/` carries the pin it targets. Patch sets are not in use yet.
 - **Settings**: `build.jobs` (0 = auto), `build.sccache` (true), `build.remote_exec` (false until v2), `build.pre_merge_timeout_min` (15), `build.affected_tests` (true).
 
@@ -311,19 +311,19 @@ pub enum BuildError {
 |---|---|---|
 | [asset-pipeline](../assets/asset-pipeline.md) | Cook CLI and `cook-report.json` (exec, not a runtime link) | `xtask cook` entry, cook reports as CI artefacts, `CookScope` |
 | [verification](../ai-tooling/verification.md) | Gate runner binary, `GateReport` files | Pipeline steps that exec it with a trigger and changed paths; runner class labels |
-| [engine-mcp](../ai-tooling/engine-mcp.md) | — (exec its `mer_knowledge` indexer) | `xtask layer-map --json`, `xtask schema`, CI hook that runs `xtask index` on merge to `main` |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | — (exec its `euc_knowledge` indexer) | `xtask layer-map --json`, `xtask schema`, CI hook that runs `xtask index` on merge to `main` |
 | [agent-orchestration](../ai-tooling/agent-orchestration.md) | Commit trailers to check (format owned there) | Allow-listed `XtaskCommand`s, `CiPipeline` definitions, `BuildProfile`, warm snapshots, layer map |
 | [collaboration](../editor/collaboration.md) | Pull-request open and merge events from the forge webhook (data; `VcsProvider` is L6, so no crate edge) | CI start on those events; `CiReport` attached to the change |
 | [scripting](../gameplay/scripting.md) | Gameplay crate paths, fingerprint rules | `xtask hot-build`, `xtask codegen` (bindgen step), `xtask check-hot-reload` |
 | [reflection](../core/reflection.md) | Schema and cvar export CLIs | `xtask schema` ordering and output directory |
 | [packaging-deployment](packaging-deployment.md) | — | `BuildProfile` name, target triple, `CiReport` of the release pipeline, build ID; `CiStep::Package` execs its CLI |
-| [diagnostics](../core/diagnostics.md) | — | `tracing` spans `mer.build.<step>` and cache-hit metrics when xtask runs inside a tools process |
+| [diagnostics](../core/diagnostics.md) | — | `tracing` spans `euc.build.<step>` and cache-hit metrics when xtask runs inside a tools process |
 
 **Interface requests**
 
-- [asset-pipeline](../assets/asset-pipeline.md): a stable cook CLI (a `mer_asset_pipeline` binary, planned) with `--target`, `--scope smoke|changed|full` and a JSON report that includes ship-blocker validation rows. `xtask cook` will not grow its own cook types.
+- [asset-pipeline](../assets/asset-pipeline.md): a stable cook CLI (a `euc_asset_pipeline` binary, planned) with `--target`, `--scope smoke|changed|full` and a JSON report that includes ship-blocker validation rows. `xtask cook` will not grow its own cook types.
 - [verification](../ai-tooling/verification.md): the gate runner accepts `--trigger` and `--changed-file` and returns a non-zero exit plus a `GateReport` path. Already sketched there as `GateRunner::run`; this module needs the CLI shape.
-- [engine-mcp](../ai-tooling/engine-mcp.md): `xtask index` must exec a real subcommand of the `mer_knowledge` indexer so this module only execs it. The catalogue's request for `layer-map --json` and a post-merge hook is accepted here.
+- [engine-mcp](../ai-tooling/engine-mcp.md): `xtask index` must exec a real subcommand of the `euc_knowledge` indexer so this module only execs it. The catalogue's request for `layer-map --json` and a post-merge hook is accepted here.
 - [collaboration](../editor/collaboration.md): resolved. CI starts from the forge's webhook payload (item 16), because this L5 crate cannot use the L6 `VcsProvider`. That trait now has `open_change`, `enqueue_merge` and `events` for orchestration.
 - [reflection](../core/reflection.md): `xtask schema` needs the cvar registry export the module catalogue uses (`{name, type, default, range, doc, crate}`). Owned by reflection; this module only runs it.
 
@@ -355,14 +355,14 @@ P1 self-check only.
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| Cargo / rustc | pinned stable in `rust-toolchain.toml` (verify current at implementation time) | 0 | Workspace builds, features, `cargo metadata` | No layer checks, no game profiles, no cook graph | Keep. Policy lives in `mer_build`, not a Cargo fork |
+| Cargo / rustc | pinned stable in `rust-toolchain.toml` (verify current at implementation time) | 0 | Workspace builds, features, `cargo metadata` | No layer checks, no game profiles, no cook graph | Keep. Policy lives in `euc_build`, not a Cargo fork |
 | `sccache` | latest stable (verify at implementation time) | 0 | Local and remote rustc cache | Does not cache cooks or links reliably; no hermetic execution | Keep through v2. v3 may add a REAPI cache for non-rustc actions instead of extending sccache |
 | `cargo-deny` | latest stable | 0 | Licences, bans, advisories | Config-only; humans still accept exceptions | Keep. Exceptions require a named approver in `deny.toml` |
 | `cargo-vet` | latest stable | 0 | Supply-chain audits | Audit log is social, not cryptographic attestation of every crate | Keep. v3 adds a signature check on the imports we trust |
 | `cargo-audit` | latest stable | 0 | RustSec advisories | DB freshness depends on CI network | Keep. Fail closed if the DB is older than 7 days |
 | `cargo-nextest` | latest stable | 0 | Unit-test runner inside `CiStep::Test` | Not a gate model | Keep for crate tests. Verification owns suites and goldens |
 | `mold` or `lld` | latest stable | 0 | Faster native links on Linux CI | Platform-specific; MSVC and Apple linkers stay default there | Keep as a profile `rustflags` entry, not a required linker |
-| REAPI (BuildBarn / BuildBuddy-class server) | REAPI v2 | 1 | Remote execution in v2 | Operational cost; hermetic toolchains are easy to get wrong | Wrap the client in `mer_build`. Do not import REAPI types into other crates. Replace the server later if the licence of a chosen distribution is unacceptable |
+| REAPI (BuildBarn / BuildBuddy-class server) | REAPI v2 | 1 | Remote execution in v2 | Operational cost; hermetic toolchains are easy to get wrong | Wrap the client in `euc_build`. Do not import REAPI types into other crates. Replace the server later if the licence of a chosen distribution is unacceptable |
 | Bazel or Buck2 | — | — | — | A second build graph beside Cargo splits agent context and fights rust-analyzer | Rejected. Cargo remains the graph |
 
 Licences above are MIT, Apache-2.0 or BSD. `cargo-vet` and `cargo-deny` are Apache-2.0 / MIT.
@@ -394,7 +394,7 @@ v1 (P1)
 - [ ] `xtask hot-build` and `xtask check-hot-reload` exist; hot-reload lint tests cover `static` and thread-local.
 - [ ] Unsafe allow-list matches README §7.3.
 - [ ] Incremental leaf-crate rebuild meets the 10 s hard limit on the reference machine.
-- [ ] No `unsafe` in `mer_build` or `xtask`.
+- [ ] No `unsafe` in `euc_build` or `xtask`.
 
 v2 (P4) adds remote execution for compile actions, a shared remote sccache used by agents, and cook steps on the pre-merge pipeline for changed assets. All "target" rows above are met.
 
@@ -420,7 +420,7 @@ v3 (P7) adds hermetic REAPI coverage of link and cook-worker actions, multi-trip
 
 ### Task slicing (in order)
 
-1. **API skeleton**: `mer_build` types from this doc, `xtask` parses `XtaskCommand` and returns `todo` errors. Context: this doc's API sketch and README §6–§7.
+1. **API skeleton**: `euc_build` types from this doc, `xtask` parses `XtaskCommand` and returns `todo` errors. Context: this doc's API sketch and README §6–§7.
 2. **Layer map and `check-deps`** against fixture workspaces, then the real workspace. Gate: unit and property tests.
 3. **Profiles**: load RON, enforce shipping rules, emit a Cargo invocation plan (args only, no execution). Gate: golden profile JSON.
 4. **`xtask check`**: fmt, clippy, deny, affected `cargo check` on the P1 workspace with local sccache. Gate: integration test and the 10 s incremental budget.
@@ -432,23 +432,23 @@ v3 (P7) adds hermetic REAPI coverage of link and cook-worker actions, multi-trip
 
 ### Context to give agents
 
-This doc, README §6 and §7, the fixture workspaces under `mer_build/tests/fixtures`, and the
+This doc, README §6 and §7, the fixture workspaces under `euc_build/tests/fixtures`, and the
 allow-listed `XtaskCommand` list. Do not paste `deny.toml` exceptions into a task as something
 to "clean up".
 
 ### Invariants to put in every prompt
 
 1. Shipping profiles (`client-ship`, `server-ship`) never enable `editor` or `tools`.
-2. `server-ship` does not link `mer_renderer`, `mer_audio` or `mer_ui`.
-3. No normal Cargo dependency from a lower layer to a higher layer. The only tolerated upward edge is a dev-dependency on `mer_verify_harness`.
-4. `mer_build` does not depend on `mer_verify`, `mer_knowledge` or `mer_agents`. It execs their binaries.
+2. `server-ship` does not link `euc_renderer`, `euc_audio` or `euc_ui`.
+3. No normal Cargo dependency from a lower layer to a higher layer. The only tolerated upward edge is a dev-dependency on `euc_verify_harness`.
+4. `euc_build` does not depend on `euc_verify`, `euc_knowledge` or `euc_agents`. It execs their binaries.
 5. `#![forbid(unsafe_code)]` in this crate and in `xtask`.
 6. New third-party dependencies are proposals until a human records a `cargo-vet` audit and a licence check.
 7. Cache keys that match must produce bit-identical outputs.
 
 ### Known traps for agents
 
-- Adding `mer_verify` as a normal dependency to "make gates typed". The layer rule forbids it; use the CLI.
+- Adding `euc_verify` as a normal dependency to "make gates typed". The layer rule forbids it; use the CLI.
 - Weakening `check-deps` to warnings to get a fixture green.
 - Putting a cache endpoint URL or a signing key in a committed config.
 - Special-casing the incremental bench by skipping rustc (the bench must run the compiler).
@@ -461,7 +461,7 @@ remote-execution cluster config, and any relaxation of the 10 s incremental budg
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `build.`. Reads need
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under `build.`. Reads need
 `catalogue.read`. `build.run` writes `target/` and artefacts outside the workspace asset store, so it
 needs `admin` (humans and the orchestrator service) and is audited; agent harnesses run `xtask` in
 their own workspace. The allow list is `XtaskCommand`; anything else is denied.
@@ -496,16 +496,16 @@ Versions follow the roadmap table: v1 at P1, v2 at P4, v3 at P7.
 - **False affected sets.** Path filters that miss a build script or a feature flag under-test. Mitigation: when unsure, select `PackageSet::All` for nightly; pre-merge may use affected only if `cargo metadata` resolved.
 - **Licence exceptions accumulate.** Mitigation: exceptions carry an expiry date; CI fails after expiry.
 - **Proposed: no new module.** A dedicated remote-execution cluster is infrastructure, not a crate. If cook distribution outgrows `xtask cook`, it stays inside the asset pipeline's cook farm.
-- **Open question**: should `xtask` live in `crates/build-ops/mer_build` with a cargo alias, or at the workspace root as README §6 draws it? Decision BUILD-D4 keeps the README path (`xtask/` at the root) and puts the library in `crates/build-ops/mer_build`.
+- **Open question**: should `xtask` live in `crates/build-ops/euc_build` with a cargo alias, or at the workspace root as README §6 draws it? Decision BUILD-D4 keeps the README path (`xtask/` at the root) and puts the library in `crates/build-ops/euc_build`.
 
 ## Design decisions
 
 | ID | Decision | Rationale | Alternatives rejected |
 |---|---|---|---|
-| BUILD-D1 | No Cargo dependency from `mer_build` to L6 | Layer rule: nothing in L0–L5 depends on tooling at build-graph level for normal deps. Dev-deps on the verify harness are defined by verification, not here | Linking `mer_verify` for typed `Gate` values |
+| BUILD-D1 | No Cargo dependency from `euc_build` to L6 | Layer rule: nothing in L0–L5 depends on tooling at build-graph level for normal deps. Dev-deps on the verify harness are defined by verification, not here | Linking `euc_verify` for typed `Gate` values |
 | BUILD-D2 | Cargo stays the build graph | One graph for humans, rust-analyzer and agents | Bazel/Buck2 beside Cargo |
 | BUILD-D3 | Shipping profiles are data and are tested for feature flags | Agents routinely "turn tools on to debug a ship build" | Remembering to pass `--no-default-features` by hand |
-| BUILD-D4 | `xtask/` binary at the workspace root, library in `mer_build` | Matches README §6 and `cargo xtask` convention | A `mer_build_cli` crate only |
+| BUILD-D4 | `xtask/` binary at the workspace root, library in `euc_build` | Matches README §6 and `cargo xtask` convention | A `euc_build_cli` crate only |
 | BUILD-D5 | Cache identity is content-hashed and mismatches are findings | Silent recompute hides corruption | Recompute on any mismatch |
 | BUILD-D6 | New third-party crates need a human vet audit | README principle 10: licence decisions stay human | Agent-recorded audits |
 | BUILD-D7 | `#![forbid(unsafe_code)]` | Not on the README §7.3 allow-list | Hand-rolled cache code with `unsafe` |

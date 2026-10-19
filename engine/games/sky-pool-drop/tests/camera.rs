@@ -1,7 +1,7 @@
 //! The camera keeps Troy framed where the crane crowds it.
 
-use mer_gameplay::MemorySaveStorage;
-use mer_math::{DVec3, Vec3};
+use euc_gameplay::MemorySaveStorage;
+use euc_math::{DVec3, Vec3};
 use sky_pool_drop::bot::Bot;
 use sky_pool_drop::camera::Framing;
 use sky_pool_drop::lattice::{self, Bar};
@@ -60,15 +60,15 @@ fn the_camera_holds_its_distance_from_the_top_of_the_ladder_onto_the_tie_in() {
 }
 
 /// Whether `point` is inside a view's frustum, `margin` short of its edges, for a 16:9 frame.
-fn in_view(view: &mer_gameplay::CameraView, point: DVec3, margin: f32) -> bool {
+fn in_view(view: &euc_gameplay::CameraView, point: DVec3, margin: f32) -> bool {
     let c = view.position.0;
-    let rel = mer_math::Vec3::new(
+    let rel = euc_math::Vec3::new(
         (point.x - c.x) as f32,
         (point.y - c.y) as f32,
         (point.z - c.z) as f32,
     );
     let r = view.rotation;
-    let inv = mer_math::Quat {
+    let inv = euc_math::Quat {
         w: r.w,
         x: -r.x,
         y: -r.y,

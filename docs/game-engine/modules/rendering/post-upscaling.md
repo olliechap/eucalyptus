@@ -1,4 +1,4 @@
-# Post-processing and upscaling (`mer_post`)
+# Post-processing and upscaling (`euc_post`)
 
 | | |
 |---|---|
@@ -14,15 +14,15 @@
 |---|---|
 | Group | rendering |
 | Layer | L3 World and systems |
-| Crate(s) | `mer_post`, `mer_post_ml` (in-house ML upscaler and frame interpolation runtime; inference only through `mer_inference`) |
-| Depends on | [renderer](renderer.md), [rhi](rhi.md), [lighting-gi](lighting-gi.md) (`lit_hdr`), [environment](environment.md) (`Underwater`), [materials-shaders](materials-shaders.md) (`MaterialDomain::PostProcess`, shader toolchain), [behavior](../game-ai/behavior.md) (`mer_inference`, planned L2; `mer_post_ml` only), core/* |
+| Crate(s) | `euc_post`, `euc_post_ml` (in-house ML upscaler and frame interpolation runtime; inference only through `euc_inference`) |
+| Depends on | [renderer](renderer.md), [rhi](rhi.md), [lighting-gi](lighting-gi.md) (`lit_hdr`), [environment](environment.md) (`Underwater`), [materials-shaders](materials-shaders.md) (`MaterialDomain::PostProcess`, shader toolchain), [behavior](../game-ai/behavior.md) (`euc_inference`, planned L2; `euc_post_ml` only), core/* |
 | Used by | Every client view; [ui-runtime](../gameplay/ui-runtime.md) (composited after tonemap), [editor-shell](../editor/editor-shell.md) viewports |
 | Phase first needed | P1 (stub: simple glow), v1 by P2 (TAA, tonemap, exposure, bloom, LUT), competitive preset by P3, v2 by P4 (upscaler plugins, DRS, motion blur), v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** `PostFeature` in `mer_post` runs on the GPU at the Post insertion point, from the lit HDR (`scene.hdr`) to the view's output. Its write to the output culls the renderer's simple tonemap. It declares that write and its read of the lit HDR, so the renderer builds it after the deferred path in any add order. `PostHandle` sets the `PostStack`, resets history, captures each `Stage` and reads exposure, counters and GPU pass timings.
+**Done.** `PostFeature` in `euc_post` runs on the GPU at the Post insertion point, from the lit HDR (`scene.hdr`) to the view's output. Its write to the output culls the renderer's simple tonemap. It declares that write and its read of the lit HDR, so the renderer builds it after the deferred path in any add order. `PostHandle` sets the `PostStack`, resets history, captures each `Stage` and reads exposure, counters and GPU pass timings.
 
 - Jitter contract: `RenderFeature::jitter` lets one feature set each view's sub-pixel jitter, and the view uniforms shift the projection by it. Motion vectors stay free of jitter. Post uses Halton (2, 3) over 8 phases (`stack::jitter`).
 - TAA at native resolution: motion-vector reprojection from the closest depth in 3x3, Catmull-Rom history, variance clipping in YCoCg with `r.post.taa_gamma`, and history length in alpha. Disocclusion compares the closest depth with the stored history depth. The optional `post.reactive_mask` raises the current weight. A camera cut (`reset_history`), a teleport and a new size start a new history.
@@ -36,7 +36,7 @@
 
 ## Purpose and scope
 
-`mer_post` turns the lit, jittered, internal-resolution HDR scene into the final display image:
+`euc_post` turns the lit, jittered, internal-resolution HDR scene into the final display image:
 temporal anti-aliasing and upscaling, optional frame generation, camera effects (exposure, bloom,
 depth of field, motion blur, lens effects), colour grading, tonemapping and HDR/SDR output. It also
 owns the **dynamic resolution controller** that keeps the GPU frame inside budget, which makes it
@@ -48,7 +48,7 @@ default there; see POST-D3).
 
 **In scope**
 
-- Temporal anti-aliasing (TAA) and temporal upscaling (TAAU) in-house; plugin upscalers (FSR, DLSS, XeSS) behind `Upscaler`; own ML upscaler (`mer_post_ml`).
+- Temporal anti-aliasing (TAA) and temporal upscaling (TAAU) in-house; plugin upscalers (FSR, DLSS, XeSS) behind `Upscaler`; own ML upscaler (`euc_post_ml`).
 - Frame generation integration (vendor plugins and in-house interpolation) with latency accounting and Reflex/Anti-Lag interplay via RHI present hooks.
 - Sub-pixel jitter sequence ownership (Halton 2,3) and its hand-off to the renderer.
 - Dynamic resolution scaling (DRS) controller tied to GPU timing and frame budget.
@@ -65,14 +65,14 @@ default there; see POST-D3).
 - Present modes and latency markers: [rhi](rhi.md) (`PresentMode`, `Swapchain`) and [runtime-kernel](../core/runtime-kernel.md) (frame pacing, latency markers).
 - Cinematic camera authoring: [narrative-cinematics](../gameplay/narrative-cinematics.md). It has no DOF or grade tracks; camera entities carry `PhysicalCamera` and `PostStack` overrides that any owner can set.
 - The HDR calibration page and saved calibration: [player-settings](../gameplay/player-settings.md). Post supplies the calibration data and applies the result.
-- The ONNX runtime wrapper: `mer_inference` ([behavior](../game-ai/behavior.md)). `mer_post_ml` does not wrap `ort` itself.
+- The ONNX runtime wrapper: `euc_inference` ([behavior](../game-ai/behavior.md)). `euc_post_ml` does not wrap `ort` itself.
 
 ## What to build
 
 1. **Jitter and history contract**: Halton(2,3) sequence (8 or 16 phases scaled by upscale ratio), published per view in `FrameContext`; history reset on camera cut, resolution change and teleport.
 2. **TAA/TAAU** (in-house): reprojection with motion vectors, variance clipping in YCoCg (Salvi 2016), Catmull-Rom history sampling, reactive/transparency masks, disocclusion detection; upscales from 33–100% internal resolution (Ultra Performance is 33%).
 3. **`Upscaler` trait and plugins**: FSR (open source), DLSS and XeSS (vendor SDK plugins, optional), and our TAAU, all behind one trait with identical inputs (colour, depth, motion, exposure, reactive mask, jitter).
-4. **In-house ML upscaler** (`mer_post_ml`): a small convolutional network (≈ 1–2 GFLOP at 4K output) run through `mer_inference`, trained outside the engine on our own path-traced and supersampled captures; v2 target. It ships only when a person approves the feature, and it is off in deterministic and competitive modes (README D13).
+4. **In-house ML upscaler** (`euc_post_ml`): a small convolutional network (≈ 1–2 GFLOP at 4K output) run through `euc_inference`, trained outside the engine on our own path-traced and supersampled captures; v2 target. It ships only when a person approves the feature, and it is off in deterministic and competitive modes (README D13).
 5. **Frame generation**: plugin interface for vendor frame generation and an in-house interpolator (v3); requires UI-less scene buffer, HUD composited on generated frames, and latency accounting.
 6. **Dynamic resolution controller**: PID controller on GPU frame time from `GpuTimestamp`, outputting the internal resolution scale per view within `[min, max]` bounds; reacts within 2 frames; upscaler-aware.
 7. **Exposure**: luminance histogram (256 bins, log2 range −10..+20 EV) compute pass, auto exposure with speed-up/down rates, metering modes, physical camera mode (ISO, shutter, aperture) shared with DOF and motion blur.
@@ -322,7 +322,7 @@ pub enum PostError {
 | [vfx](vfx.md) | Reactive mask contributions (particles write to it); heavy-frame hints on large spawns | — |
 | [ui-runtime](../gameplay/ui-runtime.md) | UI texture/layer for composite (and for frame-generation HUD path) | `HdrOutput` paper white, final composite pass hook |
 | [runtime-kernel](../core/runtime-kernel.md) | Latency markers, frame pacing | `added_latency_ms` for frame generation/upscalers |
-| [behavior](../game-ai/behavior.md) | `mer_inference` (planned): model load and run for `mer_post_ml` | — |
+| [behavior](../game-ai/behavior.md) | `euc_inference` (planned): model load and run for `euc_post_ml` | — |
 | [player-settings](../gameplay/player-settings.md) | — (no crate edge; settings writes our `r.post.*` cvars) | Calibration data for its HDR calibration page; latency figure; competitive profile id |
 | [gameplay-framework](../gameplay/gameplay-framework.md) | Game-mode post profile (`Competitive`) | `PostError::ProfileViolation` |
 | [anti-cheat](../networking/anti-cheat.md) | — | Hash of active post profile and settings for integrity reports |
@@ -331,10 +331,10 @@ pub enum PostError {
 
 **Interface requests**
 
-- To [renderer](renderer.md): `FrameContext` must include per-view jitter set by `mer_post` before the frame is recorded, motion vectors in internal-res pixels including camera motion, and a reactive mask target that translucent features can write.
+- To [renderer](renderer.md): `FrameContext` must include per-view jitter set by `euc_post` before the frame is recorded, motion vectors in internal-res pixels including camera motion, and a reactive mask target that translucent features can write.
 - To [rhi](rhi.md): `Swapchain` must expose the display's HDR capabilities (peak/min nits, primaries) and allow present-mode switching without device recreation.
 - To [runtime-kernel](../core/runtime-kernel.md): latency markers need a slot for "post-render added latency" reported by frame generation.
-- To [behavior](../game-ai/behavior.md) (`mer_inference`): a GPU backend that runs on RHI buffers inside a render-graph pass, so the upscaler has a console path, and a per-feature enable that a person sets.
+- To [behavior](../game-ai/behavior.md) (`euc_inference`): a GPU backend that runs on RHI buffers inside a render-graph pass, so the upscaler has a console path, and a per-feature enable that a person sets.
 
 ## Performance budgets
 
@@ -350,7 +350,7 @@ competitive (1440p or 4K output from 1080p internal, minimal effects).
 | Bloom (4K) | ≤ 0.25 ms | 0.4 ms | per-pass timer |
 | DOF cinematic (4K) | ≤ 0.8 ms | 1.2 ms | per-pass timer (cinematic profile only) |
 | Grade + tonemap + output | ≤ 0.15 ms | 0.25 ms | per-pass timer |
-| CPU render-thread cost | ≤ 0.15 ms | 0.3 ms | `mer.post.*` spans |
+| CPU render-thread cost | ≤ 0.15 ms | 0.3 ms | `euc.post.*` spans |
 | DRS: frames over GPU budget during `bench_scene_spike` | ≤ 2 consecutive | 4 | `test_drs_spike` |
 | DRS: steady-state oscillation | ≤ 2% scale amplitude | 4% | `test_drs_steady` |
 | Added latency, competitive profile | 0 ms beyond render | 0 | latency markers (input-to-photon tests) |
@@ -367,7 +367,7 @@ competitive (1440p or 4K output from 1080p internal, minimal effects).
 | `bevy_core_pipeline` TAA/tonemapping (study) | latest (verify) | Reference | Readable WGSL TAA and AgX/TonyMcMapface tonemapping | Tied to Bevy | Read for reference; implement our own |
 | AgX (Troy Sobotka, open config) / OpenColorIO configs | — | 0 (data) | Tonemapper curve and display transforms reference | — | Bake into our LUT pipeline |
 | `lut-parser`-style `.cube` parsing (or in-house, ~200 lines) | — | 2 | `.cube` import | Trivial | In-house in asset-pipeline importer |
-| ONNX models via `ort` (ONNX Runtime, MIT) | latest (verify) | 1 (through `mer_inference` only) | Running the ML upscaler | No console GPU path, large | Not wrapped here: `mer_inference` is the engine's only `ort` wrapper (README §7.2). Why: one wrapper, one place to swap the runtime |
+| ONNX models via `ort` (ONNX Runtime, MIT) | latest (verify) | 1 (through `euc_inference` only) | Running the ML upscaler | No console GPU path, large | Not wrapped here: `euc_inference` is the engine's only `ort` wrapper (README §7.2). Why: one wrapper, one place to swap the runtime |
 
 TAAU, exposure, bloom, DOF, motion blur, grading and DRS are in-house from v1: they are small,
 well-documented techniques and must behave identically across backends.
@@ -435,7 +435,7 @@ P3 adds: competitive profile enforcement. v2 (P4) adds: DRS, `Upscaler` plugins 
 9. **DOF, motion blur**. Gate: goldens, perf.
 10. **HDR output**. Gate: HDR tests.
 11. **Competitive profile enforcement and integrity hash**. Gate: profile tests; human security review.
-12. **ML upscaler**: dataset tool (tools), the `mer_inference` integration, evaluation. Training is outside the engine. Each a separate task.
+12. **ML upscaler**: dataset tool (tools), the `euc_inference` integration, evaluation. Training is outside the engine. Each a separate task.
 13. **Frame generation plugins** with latency accounting.
 
 ### Context to give agents
@@ -515,4 +515,4 @@ keep the `Upscaler` inputs superset-friendly so that pass can drop in.
 | POST-D4 | PID DRS on GPU timestamps with predictive hints | Simple, stable, reacts within 2 frames | Fixed resolution tiers (coarse); purely predictive (fragile) |
 | POST-D5 | Bake grading chain into one 3D LUT | Constant cost regardless of grade complexity | Per-operation passes |
 | POST-D6 | AgX-class default tonemapper | Graceful highlight desaturation for neon nights and HDR | Reinhard (dull), ACES fitted (hue shifts on saturated lights) |
-| POST-D7 | Runtime ML inference only through `mer_inference`, gated by a person and off in deterministic and competitive modes | One wrapper per third-party crate (README §7.2); README D13 allows shipped on-device inference only this way | `mer_post_ml` wrapping `ort` or its own runtime |
+| POST-D7 | Runtime ML inference only through `euc_inference`, gated by a person and off in deterministic and competitive modes | One wrapper per third-party crate (README §7.2); README D13 allows shipped on-device inference only this way | `euc_post_ml` wrapping `ort` or its own runtime |

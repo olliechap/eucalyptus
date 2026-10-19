@@ -1,4 +1,4 @@
-# Lighting and GI (`mer_lighting`)
+# Lighting and GI (`euc_lighting`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | rendering |
 | Layer | L3 World and systems |
-| Crate(s) | `mer_lighting`, `mer_lighting_bake` (offline/low-end bake processor, `tools` feature) |
+| Crate(s) | `euc_lighting`, `euc_lighting_bake` (offline/low-end bake processor, `tools` feature) |
 | Depends on | [renderer](renderer.md), [geometry](geometry.md), [materials-shaders](materials-shaders.md), [rhi](rhi.md), [asset-pipeline](../assets/asset-pipeline.md) (bake and card processors), [world-partition](../world/world-partition.md) (peer: cells, `OriginShift`), core/* |
 | Used by | [environment](environment.md), [post-upscaling](post-upscaling.md) (exposure inputs), [vfx](vfx.md) (lit particles), [character-rendering](character-rendering.md), [world-editor](../editor/world-editor.md) (lighting preview) |
 | Phase first needed | P2 (v1 direct, cascaded shadows, screen-space GI), real-time GI and VSM by P4, v2 by P5 (RT GI, night city), v3 by P7 |
@@ -22,10 +22,10 @@
 
 ## Implementation status
 
-**Done.** The Phase 2 path above, in `mer_lighting`. `LightingFeature` replaces the renderer's
+**Done.** The Phase 2 path above, in `euc_lighting`. `LightingFeature` replaces the renderer's
 basic lighting resolve; `LightingHandle` sets lights, sky, probes, settings and debug views, and `sky_radiance` reads back the two hemispheres the resolve uses, which the environment's drawn sky can follow.
 Light components (`PointLight`, `SpotLight`, `DirectionalLight`, `SkyLight`, `LightCommon`) use
-lumens, lux and nits, and are read from the ECS with `mer_physics::WorldTransform`. GPU
+lumens, lux and nits, and are read from the ECS with `euc_physics::WorldTransform`. GPU
 clustered assignment matches the CPU oracle `assign_lights`. The resolve uses GGX and Lambert
 (`units::brdf_cos` is the CPU twin). The sun gets stabilised cascades with PCF and texel-sized
 bias; up to `r.shadow.max_local_lights` spot lights (one map) and point lights (six cube faces)
@@ -43,14 +43,14 @@ and HWRT GI paths, surface and radiance caches, ReSTIR DI and GI, and the path-t
 reference. Reflections: SSR and traced reflections; specular comes from probes or the sky only.
 Area, IES and emissive-mesh lights; night-city light aggregation. Half-resolution GTAO and the
 SVGF variance guide. Probe relighting at runtime, probe placement tools, and the separate
-`mer_lighting_bake` crate (the baker lives in `mer_lighting`). The `light.*` agent surface and
+`euc_lighting_bake` crate (the baker lives in `euc_lighting`). The `light.*` agent surface and
 editor panels. Shadowed directional lights beyond the first, and more than four directional
 lights. Budgets are unmeasured on real GPUs: lavapipe timings are a software rasteriser's and
 say nothing about the frame budget.
 
 ## Purpose and scope
 
-`mer_lighting` turns the GPU scene, material G-buffer/visibility data and light entities into lit
+`euc_lighting` turns the GPU scene, material G-buffer/visibility data and light entities into lit
 radiance every frame. It owns every algorithm that answers "how much light reaches this pixel":
 direct lighting from many lights, shadows, global illumination (diffuse indirect), reflections
 (specular indirect), ambient occlusion and the denoisers they need. It must light a 200+ km² city
@@ -67,7 +67,7 @@ mode inside an 8.3 ms GPU frame by degrading gracefully.
 - Reflections: screen-space traces, hit-lighting from the surface cache, HWRT reflections on high tier; probe fallback.
 - Ambient occlusion (GTAO-class) and specular occlusion.
 - Night-city emissive lighting: aggregated light "clusters" for distant windows and street lights.
-- Baked fallback for low-end tiers and dedicated photo modes: probe volumes and lightmaps produced by `mer_lighting_bake`.
+- Baked fallback for low-end tiers and dedicated photo modes: probe volumes and lightmaps produced by `euc_lighting_bake`.
 - Denoisers behind the `Denoiser` trait (spatio-temporal, per-signal).
 - Path-traced reference mode used for golden tests and the PC-high "full path tracing" option.
 
@@ -97,7 +97,7 @@ mode inside an 8.3 ms GPU frame by degrading gracefully.
 12. **Reflections**: roughness-driven: mirror and glossy via HWRT/SDF traces hitting the surface cache; rough reflections reuse screen probes; fallback to reflection probes.
 13. **AO**: GTAO at half resolution with temporal accumulation; bent normals for specular occlusion; disabled automatically when GI provides short-range occlusion on high tier.
 14. **Night-city aggregation**: emissive windows and distant street lights merged into per-cell light clusters (point clouds of radiant intensity) that inject into the radiance cache and render as glints beyond 300 m.
-15. **Baked fallback** (`mer_lighting_bake`): GPU path-traced bake of irradiance probe volumes (L2 spherical harmonics) and optional lightmaps per cell, as an asset-pipeline processor; runtime path selects baked or dynamic GI per tier.
+15. **Baked fallback** (`euc_lighting_bake`): GPU path-traced bake of irradiance probe volumes (L2 spherical harmonics) and optional lightmaps per cell, as an asset-pipeline processor; runtime path selects baked or dynamic GI per tier.
 16. **Denoisers**: `Denoiser` trait; v1 implementations: temporal accumulation + à-trous wavelet spatial filter (SVGF-class) per signal (shadow, diffuse, specular, AO); v2 adds an ML denoiser.
 17. **Path-traced reference mode**: unbiased progressive path tracer over the same scene for goldens, look development and the PC-high option (with ReSTIR GI + ML denoiser).
 18. **Scalability tiers**: Low (baked GI, VSM only, SSR, GTAO), Medium (SDF GI, VSM, SSR), High (HWRT GI + reflections, VSM + RT contact), Ultra (ReSTIR DI/GI, RT shadows), Path traced. Each tier maps to cvars and a per-frame ms budget.
@@ -213,7 +213,7 @@ by `Rng` stream).
 
 ### Baked fallback
 
-`mer_lighting_bake` is an asset-pipeline `Processor` that path-traces probe volumes (L2 SH, 1 probe
+`euc_lighting_bake` is an asset-pipeline `Processor` that path-traces probe volumes (L2 SH, 1 probe
 per 2–8 m adaptive) and optional lightmaps for static geometry, per cell and per time-of-day key
 (e.g. 8 keys interpolated). Low tier and dedicated servers that need lighting-aware AI visibility
 (not by default) use these. Bakes are deterministic and cached in the derived-data cache.
@@ -320,7 +320,7 @@ pub enum AreaShape { Rect { w: f32, h: f32 }, Disk { r: f32 }, Tube { length: f3
 #[derive(Component, Reflect, Clone)]
 pub struct DirectionalLight { pub illuminance_lux: f32, pub angular_diameter_rad: f32, pub body: CelestialBody }
 
-/// Distant sky lighting; radiance supplied by `mer_env_render` each frame.
+/// Distant sky lighting; radiance supplied by `euc_env_render` each frame.
 #[derive(Component, Reflect, Clone, Default)]
 pub struct SkyLight { pub intensity_scale: f32, pub lower_hemisphere_color: LinearRgb }
 
@@ -410,7 +410,7 @@ pub struct LightingOutputs {
 }
 
 // ---------- Baking ----------
-pub struct LightBakeProcessor; // implements mer_asset_pipeline::Processor
+pub struct LightBakeProcessor; // implements euc_asset_pipeline::Processor
 pub struct BakeRequest { pub cell: CellId, pub time_keys: SmallVec<[f32; 8]>, pub quality: BakeQuality }
 
 #[derive(thiserror::Error, Debug)]
@@ -429,7 +429,7 @@ pub enum LightingError {
 
 ## Data formats and schemas
 
-- **Light components** serialise via `mer_reflect` (RON in source, binary in cooked cells).
+- **Light components** serialise via `euc_reflect` (RON in source, binary in cooked cells).
 - **IES profiles**: imported from `.ies` (LM-63) to a cooked 1D/2D `R16F` texture asset (`IesProfile`).
 - **Surface cards**: cooked per mesh LOD by a geometry-adjacent processor registered by this crate: `{card_count u8, cards: [{obb, axis, resolution_log2}]}` stored alongside `ClusterMesh`.
 - **Mesh distance fields**: cooked 3D `R8_SNORM` bricks (8³) with a sparse brick index; ≤ 2% of mesh cooked size on average.
@@ -479,7 +479,7 @@ share is ≤ 6.0 ms single-player High and ≤ 2.5 ms competitive.
 | Screen probes + integrate (1440p) | ≤ 1.5 ms | 2.2 ms | per-pass timer |
 | Surface cache + radiance cache update (async compute) | ≤ 1.0 ms | 1.5 ms | per-pass timer |
 | Reflections (High, wet city) | ≤ 1.0 ms | 1.6 ms | `bench_city_night_rain` |
-| CPU render-thread cost (extract + setup) | ≤ 0.3 ms | 0.5 ms | `mer.lighting.*` spans |
+| CPU render-thread cost (extract + setup) | ≤ 0.3 ms | 0.5 ms | `euc.lighting.*` spans |
 | GI lag after light switch / door open | ≤ 4 frames to 90% converged | 8 frames | `test_gi_response` |
 | Lighting GPU memory (High, 4K) | ≤ 1.3 GB | 1.6 GB | RHI memory tags |
 | Shadow-related hitch (frame > 2× budget) | 0 in 1-hour soak | 0 | soak gate |
@@ -494,9 +494,9 @@ pipelining, and temporal history must survive camera cuts without a visible blac
 | `bevy_pbr` / Bevy Solari (study) | latest stable (verify at implementation time) | Reference | Clustered forward+ lighting, cascaded shadows, early ReSTIR experiments; readable Rust/WGSL | Tied to Bevy renderer types; no VSM; GI experimental | Port ideas (froxel layout, light packing) into our `RenderFeature`; do not depend on it. Why: we need our own render graph and GPU scene |
 | AMD FidelityFX (SSSR, CACAO, Denoiser, Brixelizer GI) | latest SDK (MIT) | 1 | v1 reflections, AO and shadow denoisers; Brixelizer as a candidate SDF GI backend | C++/HLSL; integration through RHI native backends only; some passes not portable to `wgpu` | Wrap behind `Denoiser` and pass traits; compile HLSL via our shader toolchain. Replace with in-house Slang ports by v2 so all backends share code |
 | NVIDIA RTXDI / NRD | latest (licence check required: NVIDIA RTX SDK licence, not OSI) | 1 (PC-high only, flagged) | ReSTIR DI/GI reference and NRD denoisers on NVIDIA hardware | Non-permissive licence; vendor-specific | Human licence approval required. Use only as optional plugin and as correctness reference; in-house ReSTIR is the default. Why: avoid vendor lock-in and licence risk in the core |
-| Intel Open Image Denoise (OIDN) | 2.x (Apache-2.0) | 0 | Offline denoise for `mer_lighting_bake` and path-traced reference | Not real-time | Keep for bakes |
+| Intel Open Image Denoise (OIDN) | 2.x (Apache-2.0) | 0 | Offline denoise for `euc_lighting_bake` and path-traced reference | Not real-time | Keep for bakes |
 | `embree` (Apache-2.0) via C API | 4.x | 0 | CPU ray tracing for bakes on build agents without GPUs | CPU only | Keep for bake farm; GPU bake is primary |
-| `glam` (via `mer_math`) | latest | 0 | Math in CPU-side light code | — | Through `mer_math` only |
+| `glam` (via `euc_math`) | latest | 0 | Math in CPU-side light code | — | Through `euc_math` only |
 | Published techniques (no code) | — | 2 | VSM (Epic), Lumen surface cache, ReSTIR (Bitterli 2020, Ouyang 2021), GTAO (Jimenez 2016), SVGF (Schied 2017) | — | In-house implementation is the plan for the core GI/shadow path; no suitable permissive Rust implementation exists at this scale |
 
 Plan: the core of this module (VSM, surface cache, radiance cache, screen probes) is in-house from
@@ -527,7 +527,7 @@ denoisers and bakes, behind traits, so it can be removed without touching consum
 
 - [ ] Light components, GPU light list, clustered culling and direct lighting working on all backends.
 - [ ] Cascaded shadow maps for the sun; contact shadows.
-- [ ] Screen-space GI (screen probes, screen traces only), GTAO, SSR and baked probe-volume GI via `mer_lighting_bake`.
+- [ ] Screen-space GI (screen probes, screen traces only), GTAO, SSR and baked probe-volume GI via `euc_lighting_bake`.
 - [ ] Temporal + à-trous denoisers behind `Denoiser`.
 - [ ] Debug views and agent surface registered and tested.
 - [ ] Hard-limit budgets met on the P2 crane at Low/Medium/High.

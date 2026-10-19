@@ -1,4 +1,4 @@
-# Environment rendering (`mer_env_render`)
+# Environment rendering (`euc_env_render`)
 
 | | |
 |---|---|
@@ -14,9 +14,9 @@
 |---|---|
 | Group | rendering |
 | Layer | L3 World and systems |
-| Crate(s) | `mer_env_render` (GPU rendering, `client`), `mer_env_water` (CPU water surface model and `WaterQuery`; no renderer dependency, builds for `server`), `mer_env_render_cook` (ocean spectra, river flow maps, cloud noise bake; `tools`) |
+| Crate(s) | `euc_env_render` (GPU rendering, `client`), `euc_env_water` (CPU water surface model and `WaterQuery`; no renderer dependency, builds for `server`), `euc_env_render_cook` (ocean spectra, river flow maps, cloud noise bake; `tools`) |
 | Depends on | [renderer](renderer.md), [lighting-gi](lighting-gi.md), [materials-shaders](materials-shaders.md), [time-weather](../world/time-weather.md), [world-partition](../world/world-partition.md) (peer: cells, `OriginShift`), [terrain-foliage](../world/terrain-foliage.md) (cook: heightfield), [asset-pipeline](../assets/asset-pipeline.md) (cook processors), core/* |
-| Used by | [vehicles](../simulation/vehicles.md) (`WaterQuery`), [gameplay-framework](../gameplay/gameplay-framework.md) (`WaterQuery` for swimming), [vfx](vfx.md) (water splashes, rain), [audio-engine](../audio/audio-engine.md) (`Underwater` from `mer_env_water`), [post-upscaling](post-upscaling.md), [world-editor](../editor/world-editor.md) |
+| Used by | [vehicles](../simulation/vehicles.md) (`WaterQuery`), [gameplay-framework](../gameplay/gameplay-framework.md) (`WaterQuery` for swimming), [vfx](vfx.md) (water splashes, rain), [audio-engine](../audio/audio-engine.md) (`Underwater` from `euc_env_water`), [post-upscaling](post-upscaling.md), [world-editor](../editor/world-editor.md) |
 | Phase first needed | P2 (stub sky, height fog, wind from time-weather's stub `WindField`), v1 by P4 (sky, clouds, fog, dust), v2 by P5 (water for the Drink, rain), v3 by P7 |
 | Status | Design |
 
@@ -35,11 +35,11 @@ How a game turns the sky on and feeds it:
 
 Geometry drawn far out to stand in for the sky hides it. The scale is worked out on the CPU from the last frame's sun, so it trails a moving sun by one frame.
 
-**Still to do.** The Hillaire sky LUTs, aerial perspective, moon and stars, sky SH and cubemap capture, volumetric clouds and fog, water with `WaterQuery` in `mer_env_water`, weather surface effects, uploading the wind volume as a GPU texture, and the `r.env.*` surface. None of the `r.env.*` settings is read yet.
+**Still to do.** The Hillaire sky LUTs, aerial perspective, moon and stars, sky SH and cubemap capture, volumetric clouds and fog, water with `WaterQuery` in `euc_env_water`, weather surface effects, uploading the wind volume as a GPU texture, and the `r.env.*` surface. None of the `r.env.*` settings is read yet.
 
 ## Purpose and scope
 
-`mer_env_render` draws everything between the camera and the ground that is not an object: the
+`euc_env_render` draws everything between the camera and the ground that is not an object: the
 physically-based sky and atmosphere, volumetric clouds, volumetric fog and light shafts, all water
 (ocean, rivers, lakes, puddles, underwater), and the visual response of surfaces to weather (wet
 roads, puddles, snow cover, rain streaks). It reads simulation state from
@@ -54,7 +54,7 @@ and VFX sample, so that a boat's buoyancy and the rendered wave agree to the cen
 - Volumetric fog and god rays: froxel-based participating media with local `FogVolume`s, height fog, lit by lighting's froxel lights and shadow atlas.
 - Water: FFT ocean (Tessendorf), shoreline waves, rivers with flow maps, lakes, interaction ripples and wakes, caustics, underwater fog and refraction, waterline.
 - Weather surface effects: wetness darkening and roughness drop, puddles (masked by time-weather's `ShelterMask` puddle-capacity plane), rain ripples, snow accumulation layer, rain/snow screen and lens effects hand-off to post.
-- `WaterQuery` (CPU height/normal/flow sampling) in the server-safe `mer_env_water` crate.
+- `WaterQuery` (CPU height/normal/flow sampling) in the server-safe `euc_env_water` crate.
 - Environment probes: sky radiance SH and cubemap for [lighting-gi](lighting-gi.md).
 - Global wind texture: time-weather's `WindField` uploaded into a camera-centred 3D texture each frame, so foliage and other shaders read wind without a crate edge to time-weather.
 
@@ -74,14 +74,14 @@ and VFX sample, so that a boat's buoyancy and the rendered wave agree to the cen
 3. **Sky light capture**: sky radiance projected to L2 SH and a 128² cubemap per frame (amortised over 6 frames) handed to `SkyLight` in lighting.
 4. **Volumetric clouds**: up to 3 `CloudLayer`s (cumulus, stratus, cirrus 2D), raymarched at 1/4 resolution with blue-noise jitter and temporal reprojection (Schneider 2015/2017 Nubis model), shaped by weather coverage/type maps; cloud shadow map (2k, 32 km extent) consumed by lighting and fog.
 5. **Volumetric fog**: froxel grid matching lighting's clustered froxels (160 × 90 × 64 at 1440p), media injection (global height fog + `FogVolume`s + weather), in-scattering from sun (VSM + cloud shadows), local lights (froxel light lists) and radiance cache; temporal integration and front-to-back accumulation.
-6. **Ocean**: FFT waves (Tessendorf 2001, JONSWAP spectrum, 3 cascades 250 m / 37 m / 5 m) computed on GPU; matching CPU cascade in `mer_env_water` at low resolution for queries; foam via Jacobian; geometry via camera-projected grid with adaptive tessellation.
+6. **Ocean**: FFT waves (Tessendorf 2001, JONSWAP spectrum, 3 cascades 250 m / 37 m / 5 m) computed on GPU; matching CPU cascade in `euc_env_water` at low resolution for queries; foam via Jacobian; geometry via camera-projected grid with adaptive tessellation.
 7. **Rivers and lakes**: spline-authored `WaterBody`s with cooked flow maps and depth; flow-mapped normal scrolling; lakes as flat bodies with local wind waves; waterfalls as mesh + VFX hand-off.
 8. **Shoreline**: signed-distance-to-shore field per cell driving breaking-wave bands (Gerstner-style) and foam.
 9. **Interactions**: GPU ripple/wake simulation (2D wave equation on a 256² camera-following grid, 64 m extent), fed by `WaterInteraction` events (bodies entering water, boat hulls, explosions).
 10. **Water shading**: Fresnel reflection (from lighting's reflection output), refraction with depth-based absorption and scattering, screen-space caustics, subsurface colour.
 11. **Underwater**: waterline detection per pixel, underwater fog/absorption, god rays under the surface, `Underwater` component on listener entities.
 12. **Weather surface effects**: global `WetnessParams` material inputs from `SurfaceWetness`, puddle mask from time-weather's `ShelterMask` puddle-capacity plane (`SHLT`) and `SurfaceWetness` puddle level, rain ripple normal atlas, snow accumulation height and coverage from time-weather's snow field, applied via material domains.
-13. **`WaterQuery`** (in `mer_env_water`): CPU height, normal and flow sampling at any `WorldPos`, batch API, deterministic for a given `EnvironmentSnapshot` and tick, used by server and client.
+13. **`WaterQuery`** (in `euc_env_water`): CPU height, normal and flow sampling at any `WorldPos`, batch API, deterministic for a given `EnvironmentSnapshot` and tick, used by server and client.
 14. **Scalability tiers**: cloud raymarch steps, fog froxel depth, ocean cascades, ripple sim resolution, caustics on/off.
 15. **Debug views**: atmosphere LUTs, cloud density slices, fog media and in-scatter, ocean cascades, flow maps, wetness/puddle masks.
 16. **Global wind texture**: sample `WindField` into a 3D texture (128 × 16 × 128 over 1 km around the camera), published as the `wind_volume` render-graph resource and read through a shared `env_wind()` shader function; terrain-foliage's foliage shaders are the first reader.
@@ -110,7 +110,7 @@ flowchart LR
     FOG --> COMP
     WR --> COMP
     COMP --> POST[post-upscaling]
-    TW --> CPU[mer_env_water CPU model] --> WQ[WaterQuery<br/>vehicles, gameplay]
+    TW --> CPU[euc_env_water CPU model] --> WQ[WaterQuery<br/>vehicles, gameplay]
 ```
 
 ### Atmosphere and sky
@@ -157,7 +157,7 @@ God rays fall out of shadowed in-scatter; no separate screen-space shafts pass.
 ### Water
 
 - **One surface model, two evaluators**: the GPU evaluates full-resolution FFT cascades for
-  rendering; `mer_env_water` evaluates a deterministic CPU model built from the same spectrum
+  rendering; `euc_env_water` evaluates a deterministic CPU model built from the same spectrum
   seed: a low-resolution FFT (64², largest cascade) plus analytic Gerstner swell and shoreline
   bands. Rendering adds detail cascades that are visual only (amplitude ≤ 0.15 m). Therefore
   `WaterQuery` height matches the rendered surface within 0.15 m by construction.
@@ -187,7 +187,7 @@ are excluded by a top-down occlusion depth map (2k, 256 m, rendered on demand).
 ### Threading and frame timeline
 
 CPU: `Extract` copies `EnvironmentSnapshot` and water bodies near the camera (≤ 0.1 ms).
-`mer_env_water` queries run in the caller's job (vehicles or gameplay) and are lock-free reads of
+`euc_env_water` queries run in the caller's job (vehicles or gameplay) and are lock-free reads of
 immutable per-tick tables.
 
 ```text
@@ -201,7 +201,7 @@ LUTs 4 MB, ripple 2 MB. Tagged `MemTag::Environment`.
 ## Public API sketch
 
 ```rust
-// ================= mer_env_water (server-safe) =================
+// ================= euc_env_water (server-safe) =================
 
 /// Result of sampling the water surface at one point.
 #[derive(Clone, Copy, Debug)]
@@ -265,7 +265,7 @@ impl WaterWorld {
 }
 impl WaterQuery for WaterWorld { /* ... */ }
 
-// ================= mer_env_render (client) =================
+// ================= euc_env_render (client) =================
 
 #[derive(Resource, Reflect, Clone)]
 pub struct SkySettings {
@@ -364,16 +364,16 @@ pub enum EnvError {
 | [materials-shaders](materials-shaders.md) | `MaterialDomain` (water, sky), `ShaderModule` | Shared shader functions `env_wetness()`, `env_snow()`, `env_fog_apply()`, `env_aerial_perspective()`, `env_wind()` for every surface/translucent material |
 | [terrain-foliage](../world/terrain-foliage.md) | Heightfield for shore distance cooking | Wetness and snow material inputs and the global wind texture (`wind_volume`, `env_wind()`), all via materials and the render graph, not a crate edge back |
 | [world-partition](../world/world-partition.md) | `CellId`, `CellState` (water bodies, flow maps stream with cells), `OriginShift` | — |
-| [vehicles](../simulation/vehicles.md), [gameplay-framework](../gameplay/gameplay-framework.md) | — | `WaterQuery` (via `mer_env_water`) |
+| [vehicles](../simulation/vehicles.md), [gameplay-framework](../gameplay/gameplay-framework.md) | — | `WaterQuery` (via `euc_env_water`) |
 | [vfx](vfx.md) | Smoke/fire density written by VFX into `media_density_target` before fog inject | `WaterQuery`, `WaterInteraction` events (VFX emits them for splashes), rain occlusion depth map, `wind_volume` and `WetnessParams` rain/snow rates (so VFX needs no time-weather edge) |
-| [audio-engine](../audio/audio-engine.md) | — | `Underwater` component (in `mer_env_water`); rain rate and wind via time-weather directly |
+| [audio-engine](../audio/audio-engine.md) | — | `Underwater` component (in `euc_env_water`); rain rate and wind via time-weather directly |
 | [post-upscaling](post-upscaling.md) | — | `Underwater` state and rain-on-lens intensity for lens effects |
 | [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `DerivedDataCache` | Cook processors for flow maps, shore fields, cloud noise |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `r.env.*` commands |
 
 **Interface requests**
 
-- To the README (§6 and §7.1): `WaterQuery` and `WaterBody` live in the server-safe sub-crate `mer_env_water` (still owned by this module), because dedicated servers must compile without `mer_renderer` (README §7.1 rule 5) yet need buoyancy. `mer_env_water` depends only on core/* and `mer_weather`. Vehicles should depend on `mer_env_water`, not `mer_env_render`.
+- To the README (§6 and §7.1): `WaterQuery` and `WaterBody` live in the server-safe sub-crate `euc_env_water` (still owned by this module), because dedicated servers must compile without `euc_renderer` (README §7.1 rule 5) yet need buoyancy. `euc_env_water` depends only on core/* and `euc_weather`. Vehicles should depend on `euc_env_water`, not `euc_env_render`.
 - To [time-weather](../world/time-weather.md): `EnvironmentSnapshot` must carry the world-time value used for ocean phase (`f64` seconds) and `WindField` must expose an altitude-dependent sample (`sample(pos, altitude)`) for clouds.
 - From [terrain-foliage](../world/terrain-foliage.md) (accepted): a global wind texture bound per frame. It is `EnvironmentOutputs::wind_volume` plus the `env_wind()` shader function (What to build 16).
 - To [lighting-gi](lighting-gi.md): expose a per-cell night-light intensity scalar for sky light pollution (cheap derivative of its point clouds).
@@ -394,7 +394,7 @@ GPU share is ≤ 2.5 ms single-player High and ≤ 1.0 ms competitive.
 | Water shading at 50% screen coverage | ≤ 0.5 ms | 0.8 ms | `bench_harbour` |
 | `WaterQuery::sample` CPU | ≤ 80 ns | 150 ns | `bench_water_sample` |
 | `sample_batch`, 64 points | ≤ 2 µs | 4 µs | `bench_water_batch` |
-| Server water update per tick (CPU FFT 64², 128 Hz) | ≤ 0.05 ms | 0.1 ms | `mer.r.env.water.update` span |
+| Server water update per tick (CPU FFT 64², 128 Hz) | ≤ 0.05 ms | 0.1 ms | `euc.r.env.water.update` span |
 | CPU/GPU water height agreement | ≤ 0.15 m | 0.25 m | `test_water_agreement` |
 | GPU memory (High) | ≤ 170 MB | 220 MB | RHI memory tags |
 
@@ -404,10 +404,10 @@ GPU share is ≤ 2.5 ms single-player High and ≤ 1.0 ms competitive.
 |---|---|---|---|---|---|
 | Hillaire 2020 reference implementation (Unreal/Sébastien Hillaire public sample, MIT) | — | 1 | Port of LUT shaders for v1 sky | Sample code, single view | Port to Slang in our shader library; add night sky, light pollution, weather Mie. Why: own code, all backends |
 | `bevy_atmosphere` / Bevy atmosphere module (study) | latest (verify) | Reference | Readable WGSL atmosphere code | Tied to Bevy | Read only |
-| `rustfft` | 6.x (MIT/Apache) | 0 | CPU FFT for `mer_env_water` (64²) and cook-time spectrum validation | CPU only, not bit-identical across ISAs unless we pin scalar path | Use with a pinned scalar/deterministic plan for server queries; replace with an in-house fixed-size radix-4 FFT in v2 for guaranteed cross-platform determinism |
+| `rustfft` | 6.x (MIT/Apache) | 0 | CPU FFT for `euc_env_water` (64²) and cook-time spectrum validation | CPU only, not bit-identical across ISAs unless we pin scalar path | Use with a pinned scalar/deterministic plan for server queries; replace with an in-house fixed-size radix-4 FFT in v2 for guaranteed cross-platform determinism |
 | GPU FFT (in-house compute shader) | — | 2 | Ocean cascades | No suitable portable crate | In-house from v2 (small: Stockham radix-2/4, 256²) |
 | Nubis cloud papers (Schneider, Guerrilla, SIGGRAPH 2015/2017/2022) | — | 2 (technique) | Cloud model | — | In-house implementation |
-| `noise` crate | latest (MIT/Apache) | 0 | Cook-time Perlin-Worley generation (via `mer_math` noise where available) | CPU, slow at 128³ | Prefer `mer_math` noise; GPU bake in v2 |
+| `noise` crate | latest (MIT/Apache) | 0 | Cook-time Perlin-Worley generation (via `euc_math` noise where available) | CPU, slow at 128³ | Prefer `euc_math` noise; GPU bake in v2 |
 | `oceanwaves`-style Tessendorf references (various MIT samples) | — | Reference | Spectrum parameter validation | — | Read only |
 
 No open-source Rust crate covers production sky + clouds + water at our scale; the module is
@@ -430,7 +430,7 @@ in-house from v1, with third-party code limited to CPU FFT and cook-time noise.
   `harbour` (ocean + boats), `river_valley`, `city_rain_night`, `mountain_fog`, `aircraft_clouds`.
 - **Test data**: reference sky radiance from a spectral path tracer (e.g. our path-traced mode
   with spectral atmosphere) at 12 sun angles; recorded boat-physics traces for agreement tests.
-- **Server support**: `mer_env_water` in the dedicated server build with ocean and river data.
+- **Server support**: `euc_env_water` in the dedicated server build with ocean and river data.
 - **Docs**: environment artist guide, water authoring guide, `AGENT.md`.
 
 ### Definition of done (v1, P4)
@@ -467,7 +467,7 @@ neural cloud upsampling, all target budgets at 200 km².
 
 ### Task slicing (in order)
 
-1. **`mer_env_water` skeleton and `WaterQuery`** with flat-water lakes, then Gerstner swell, then CPU FFT cascade. Gate: determinism and perf tests. This is first because vehicles depend on it.
+1. **`euc_env_water` skeleton and `WaterQuery`** with flat-water lakes, then Gerstner swell, then CPU FFT cascade. Gate: determinism and perf tests. This is first because vehicles depend on it.
 2. **Atmosphere LUTs + sky + aerial perspective**. Gate: sky goldens.
 3. **Sky light capture** for lighting. Gate: integration test with lighting's `SkyLight`.
 4. **Volumetric fog** on lighting's froxels. Gate: leaking test, budgets.
@@ -534,12 +534,12 @@ Invariants exposed (`r.env.invariants`): the six invariants above.
 
 ## Risks and open questions
 
-- **Cross-platform float determinism of `WaterQuery`** (FMA, transcendental differences). Mitigation: deterministic float mode from `mer_math`, polynomial approximations for sin/cos in the CPU model, in-house FFT in v2.
+- **Cross-platform float determinism of `WaterQuery`** (FMA, transcendental differences). Mitigation: deterministic float mode from `euc_math`, polynomial approximations for sin/cos in the CPU model, in-house FFT in v2.
 - **CPU/GPU water mismatch** making boats look like they float above or sink into waves. Mitigation: shared spectrum, visual-only detail capped at 0.15 m amplitude, agreement test.
 - **Fog over-darkening competitive visibility**. Mitigation: competitive mode caps fog extinction (`r.env.competitive_max_extinction`) and the anti-cheat/fairness review checks that visibility does not differ by tier.
 - **Cloud cost at 120 fps**. Mitigation: competitive tier uses 2D cloud layer + cached 3D clouds updated at 1/64 per frame.
 - **Open question**: should rivers support gameplay-relevant dynamic level changes (floods) in v3? Needs a time-weather decision.
-- **Proposed**: none (the `mer_env_water` sub-crate stays inside this module; see Interface requests).
+- **Proposed**: none (the `euc_env_water` sub-crate stays inside this module; see Interface requests).
 
 ## Design decisions
 
@@ -549,6 +549,6 @@ Invariants exposed (`r.env.invariants`): the six invariants above.
 | ENV-D2 | Raymarched Nubis-style clouds at 1/4 res with temporal reprojection | Proven quality/cost; supports fly-through | Sky-box cloud textures (no parallax, no weather) |
 | ENV-D3 | Fog froxels shared with lighting clusters | One light list, consistent lighting of media | Separate fog grid (duplicate culling) |
 | ENV-D4 | One water spectrum, CPU and GPU evaluators | Gameplay and visuals agree; server-safe queries | GPU readback for queries (latency, no server); separate physics water (mismatch) |
-| ENV-D5 | `WaterQuery` in server-safe `mer_env_water` sub-crate | Dedicated servers build without renderer | Trait in physics (wrong owner, and L2 cannot hold an environment type); query in vehicles (duplicated for swimming, AI) |
+| ENV-D5 | `WaterQuery` in server-safe `euc_env_water` sub-crate | Dedicated servers build without renderer | Trait in physics (wrong owner, and L2 cannot hold an environment type); query in vehicles (duplicated for swimming, AI) |
 | ENV-D6 | Wetness/snow as shared material functions | Every material gets weather response for free; consistent | Per-material weather authoring |
 | ENV-D7 | Ripples are visual-only | Keeps queries deterministic and cheap | Feeding ripples into buoyancy (nondeterministic, expensive) |

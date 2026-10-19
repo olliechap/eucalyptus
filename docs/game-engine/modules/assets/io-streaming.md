@@ -1,4 +1,4 @@
-# IO and streaming (`mer_io`)
+# IO and streaming (`euc_io`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | assets |
 | Layer | L1 Data |
-| Crate(s) | `mer_io` (scheduler, VFS, packages, residency, and the backend adapters over platform `PlatformFs` async submission; OS paths such as io_uring, IOCP, dispatch IO and console SDKs live in [platform](../core/platform.md)) |
+| Crate(s) | `euc_io` (scheduler, VFS, packages, residency, and the backend adapters over platform `PlatformFs` async submission; OS paths such as io_uring, IOCP, dispatch IO and console SDKs live in [platform](../core/platform.md)) |
 | Depends on | [memory](../core/memory.md), [platform](../core/platform.md), [runtime-kernel](../core/runtime-kernel.md), [math](../core/math.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md), [asset-database](asset-database.md) (IDs, runtime registry) |
 | Used by | [world-partition](../world/world-partition.md), [renderer](../rendering/renderer.md) (also the screenshots write mount), [geometry](../rendering/geometry.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [terrain-foliage](../world/terrain-foliage.md), [asset-pipeline](asset-pipeline.md) (dev mounts), [packaging-deployment](../build-ops/packaging-deployment.md) (package format), [scripting](../gameplay/scripting.md) (mod mount, P7), every module that loads assets |
 | Phase first needed | P1 (stub: sync loads), P2 (v1: loose files + simple packages), v2 by P4 (streaming open world), v3 by P7 |
@@ -28,8 +28,8 @@
 
 ## Purpose and scope
 
-`mer_io` gets bytes from storage into memory before they are needed, without ever stalling a
-frame. It is the reason Meridian has no loading screens: every asset type is loaded through it
+`euc_io` gets bytes from storage into memory before they are needed, without ever stalling a
+frame. It is the reason Eucalyptus has no loading screens: every asset type is loaded through it
 asynchronously, with a priority and a deadline, into a memory budget it enforces. At 300 km/h a
 car crosses a 128 m cell every 1.5 s; at 500 km/h a jet crosses one every 0.9 s. The module must
 sustain gigabytes per second from NVMe, decompress on CPU or GPU, keep the most important
@@ -61,7 +61,7 @@ runs short.
 
 ## What to build
 
-1. **Backend adapters** (in `mer_io`): an internal `IoBackend` trait with batched submit/complete over platform's `PlatformFs::submit_reads` / `poll_completions` (which use io_uring with registered buffers, IOCP with unbuffered overlapped reads, dispatch IO, or a console SDK), the optional GPU-direct path over platform's `gpu_direct_io` handle, and a portable thread-pool fallback for tests. This crate makes no OS calls.
+1. **Backend adapters** (in `euc_io`): an internal `IoBackend` trait with batched submit/complete over platform's `PlatformFs::submit_reads` / `poll_completions` (which use io_uring with registered buffers, IOCP with unbuffered overlapped reads, dispatch IO, or a console SDK), the optional GPU-direct path over platform's `gpu_direct_io` handle, and a portable thread-pool fallback for tests. This crate makes no OS calls.
 2. **IO threads**: one submission/completion thread per physical device (allowed thread exception per README §8.2), created with platform `spawn_thread` and pinned via its affinity, doing no decoding.
 3. **Request queue and scheduler**: multi-level queue by `IoPriority`, earliest-deadline-first within a level, aging to prevent starvation, per-device queue-depth targets, adjacent-range coalescing, cancellation, and live re-prioritisation.
 4. **`StreamHandle<T>`**: typed, reference-counted handle with state (`Pending`, `Partial(level)`, `Resident`, `Failed`) readable without locks from any job; dropping the last handle makes data evictable.
@@ -70,7 +70,7 @@ runs short.
 7. **GPU decompression path**: GDeflate blocks submitted through a `GpuUploadSink` trait (implemented by the RHI) so compressed bytes go straight from disk to a GPU staging buffer and are decompressed by a compute pass.
 8. **`.mpak` reader**: memory-mapped header and table of contents, block table, sub-resource lookup by `AssetId` + level, integrity check per block (xxh3 for speed) and per package (blake3 Merkle root, signed).
 9. **`PackageFormat` writer library**: the layout and writer API used by the pipeline (dev packages) and packaging (ship packages): locality ordering, alignment, block compression, dictionary training.
-10. **`Vfs` and mounts**: mount stack with priorities (patch > DLC > mod > base > dev loose > cook-on-demand); resolution by `AssetId` (via `RuntimeRegistry`) or path. A read-only mod mount (P7 private servers) serves only the overrides its `ModManifest.overrides` lists: scripting's mod loader passes that allow-set as plain `AssetId` data, so `mer_io` does not depend on scripting, and any other lookup falls through. Write mounts for screenshots (renderer, photo mode) and caches. Saves do not use `Vfs`; they go through platform `write_atomic`.
+10. **`Vfs` and mounts**: mount stack with priorities (patch > DLC > mod > base > dev loose > cook-on-demand); resolution by `AssetId` (via `RuntimeRegistry`) or path. A read-only mod mount (P7 private servers) serves only the overrides its `ModManifest.overrides` lists: scripting's mod loader passes that allow-set as plain `AssetId` data, so `euc_io` does not depend on scripting, and any other lookup falls through. Write mounts for screenshots (renderer, photo mode) and caches. Saves do not use `Vfs`; they go through platform `write_atomic`.
 11. **`MountSource` trait**: lets other crates provide mounts (the pipeline's derived-data cache mount, network mount for consoles and remote devkits, in-memory mount for tests).
 12. **Residency manager**: per-category budgets mapped to `MemTag`s, priority scoring, LRU-K eviction within score bands, partial-level eviction (drop top mips before whole textures), pinning for gameplay-critical data, memory-pressure response.
 13. **Prefetch intake**: `PrefetchHint` queue with confidence and expected-need time; converts to `Prefetch` requests and promotes them to `Near`/`Visible` as time-to-need shrinks.
@@ -433,7 +433,7 @@ impl ResidencyManager {
     pub fn report_coverage(&self, items: &[(AssetId, f32)]); // optional renderer feedback
 }
 
-// ---------- GPU path (implemented by mer_rhi) ----------
+// ---------- GPU path (implemented by euc_rhi) ----------
 pub trait GpuUploadSink: Send + Sync + 'static {
     fn supports(&self, codec: Codec) -> bool;
     fn begin(&self, target: &GpuUploadTarget, bytes: u64) -> Result<StagingSlice, IoError>;
@@ -464,7 +464,7 @@ pub enum IoError {
 }
 ```
 
-Example: a consumer-side system (it would live in an L3 crate such as `mer_renderer`) upgrading
+Example: a consumer-side system (it would live in an L3 crate such as `euc_renderer`) upgrading
 texture levels as objects approach the camera. `TextureSet` is illustrative.
 
 ```rust
@@ -494,7 +494,7 @@ fn update_texture_levels(
   Defaults by category: textures and geometry pages GDeflate (GPU path) with Zstd fallback;
   audio Raw (already Opus/ADPCM encoded); animation and collision Zstd level 9 with per-type
   dictionary; small metadata LZ4.
-- **Cell manifests**: produced by the cook as small assets (`mer.cell_manifest`) listing the
+- **Cell manifests**: produced by the cook as small assets (`euc.cell_manifest`) listing the
   hard-dependency closure of a cell with levels, so `HintTarget::Manifest` expands without
   touching the asset database at runtime.
 - **IO trace (`.miotrace`)**: binary log of `{t_ns, request_id, source, priority, deadline_ns,
@@ -525,7 +525,7 @@ fn update_texture_levels(
 | [memory](../core/memory.md) | `MemTag`, `MemoryBudget`, `MemoryPressure` events, `Pool<T>` for request slots | Residency usage in `BudgetReport` |
 | [asset-database](asset-database.md) | `AssetId`, `ContentHash`, `RuntimeRegistry` (redirects, types, package hints), `AssetType` | — |
 | [reflection](../core/reflection.md) | `Reflect`, `CVar<T>` | — |
-| [diagnostics](../core/diagnostics.md) | `tracing`, `Metrics`, `BudgetMonitor` | `mer.io.*` spans; deadline-miss and hitch attribution |
+| [diagnostics](../core/diagnostics.md) | `tracing`, `Metrics`, `BudgetMonitor` | `euc.io.*` spans; deadline-miss and hitch attribution |
 | [asset-pipeline](asset-pipeline.md) | `MountSource` implementation (DDC mount, cook-on-demand) | `PackageFormat` writer for dev packages; `Vfs::invalidate` for hot reload |
 | [world-partition](../world/world-partition.md) | — | `Io::load`, `PrefetchHint`, `StreamHandle<T>`, `ResidencyManager::set_sources`, cell manifests |
 | [renderer](../rendering/renderer.md), [geometry](../rendering/geometry.md) | Coverage feedback (`report_coverage`) | `IoRequest` with `AssetRange` for VT and geometry pages, `IoDestination::Gpu`; the screenshots write mount (renderer) |
@@ -540,11 +540,11 @@ fn update_texture_levels(
 
 **Interface requests**
 
-- **Peer edge (README §7.1)**: [asset-pipeline](asset-pipeline.md) depends on `mer_io` (both L1)
+- **Peer edge (README §7.1)**: [asset-pipeline](asset-pipeline.md) depends on `euc_io` (both L1)
   to implement `MountSource` for its derived-data cache and to write dev `.mpak` packages. The
-  edge is one-directional (pipeline → io); `mer_io` never depends on the pipeline. Both specs list
+  edge is one-directional (pipeline → io); `euc_io` never depends on the pipeline. Both specs list
   it, so it is accepted.
-- **platform**: OS async reads live in `mer_io` over `PlatformFs` (PLAT-D8); there is no separate backends crate. Platform
+- **platform**: OS async reads live in `euc_io` over `PlatformFs` (PLAT-D8); there is no separate backends crate. Platform
   provides `submit_reads`, `poll_completions`, direct-IO flags, the `gpu_direct_io` handle and a
   `Screenshots` known directory.
 - **rhi**: implement `GpuUploadSink` (defined here so L1 does not depend on L2). Needs a copy
@@ -598,7 +598,7 @@ Verify current versions and licences at implementation time.
 | `lz4_flex` (MIT) | latest stable | 0 | Low-latency codec for small and critical data | Lower ratio | Keep |
 | Oodle-class commercial codec | — | Optional plugin | Higher ratio at similar speed | Commercial licence | Codec slot `4` reserved; human licence decision required. Why: smaller downloads and faster loads on some platforms |
 | `memmap2` (MIT/Apache-2.0) | latest stable | 0 | Memory-mapping package headers and TOCs | Page-fault latency on cold maps | Pre-touch TOCs at mount on a background job |
-| `crossbeam` (MIT/Apache-2.0) | latest stable | 0 → 2 | SPSC/MPSC rings for submission and completion | Generic; extra fences | Replace hot rings with in-house fixed-capacity rings in `mer_memory`-backed storage in v2 (Miri/loom tested). Why: 100k requests/s with nanosecond submit |
+| `crossbeam` (MIT/Apache-2.0) | latest stable | 0 → 2 | SPSC/MPSC rings for submission and completion | Generic; extra fences | Replace hot rings with in-house fixed-capacity rings in `euc_memory`-backed storage in v2 (Miri/loom tested). Why: 100k requests/s with nanosecond submit |
 | `xxhash-rust` (BSL-1.0, on the README §7.2 allow-list), `blake3` (CC0/Apache-2.0), `ed25519-dalek` (BSD-3-Clause) | latest stable | 0 | Block hashes, Merkle roots, package signatures | None significant | Keep; signing keys handled by [packaging-deployment](../build-ops/packaging-deployment.md) |
 | `bevy_asset`, Unreal IoStore / Zen loader (study) | — | Reference | Design references for handles, loaders, container formats | Not designed for our priority/deadline model | Borrow ideas only |
 
@@ -628,7 +628,7 @@ scale; the scheduler, residency manager and `.mpak` are in-house from v1.
 ### Definition of done (v1, P2; v2, P4)
 
 - [ ] v1: all "What to build" items 1–12, 14, 16, 19 exist behind this API (over platform's Linux, Windows, macOS submission; CPU codecs; loose and `.mpak` mounts; residency with budgets).
-- [ ] v1: P2 *Sky Pool Drop* loads entirely through `mer_io` with zero main-thread blocking outside `LoadingScope`.
+- [ ] v1: P2 *Sky Pool Drop* loads entirely through `euc_io` with zero main-thread blocking outside `LoadingScope`.
 - [ ] v1: fuzzing of `.mpak` reader clean; Miri/loom clean on rings and handle epochs.
 - [ ] v2: GPU decompression path, prefetch intake, bandwidth governor, IO recorder/replayer and device simulator (items 7, 13, 15, 17, 18, 20).
 - [ ] v2: the P4 Zone frame passes the 300 km/h 1-hour soak with zero `Visible` deadline misses.
@@ -685,7 +685,7 @@ layouts from recorded traces.
 4. Residency never exceeds a category budget by more than one in-flight block.
 5. `Critical` requests always have reserved queue capacity; prefetch never consumes it.
 6. Content from packages is untrusted until its block hash (and, for downloaded content, package signature) verifies.
-7. Only `mer_io` IO threads and kernel jobs touch files on hot paths; no ad-hoc threads.
+7. Only `euc_io` IO threads and kernel jobs touch files on hot paths; no ad-hoc threads.
 8. Every `unsafe` block has a `// SAFETY:` comment and a Miri or loom test.
 
 ### Known traps for agents
@@ -704,7 +704,7 @@ layouts from recorded traces.
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `io.` namespace.
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under the `io.` namespace.
 Reads need `world.read`. `io.load`, `io.hint`, `io.set_budget` and `io.pressure` need
 `world.write`; `io.device_profile` and `io.trace_replay` need `session.manage`; trace start and
 stop need `capture`. Mutating commands are audit-logged; none are available in shipping builds.

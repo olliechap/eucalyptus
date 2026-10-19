@@ -1,6 +1,6 @@
 //! Skeletal animation for the GPU-skinned figures: a [`Rig`] is a model's skeleton and clips
-//! through `mer_animation`, and a [`Palette`] turns a pose into the joint rows
-//! `mer_char_render` skins with.
+//! through `euc_animation`, and a [`Palette`] turns a pose into the joint rows
+//! `euc_char_render` skins with.
 //!
 //! Troy's pose comes from his animation graph, which the session evaluates (see
 //! `troy_anim`); [`troy_graph`] binds the graph to his model here, with the clips the game
@@ -9,11 +9,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use mer_animation::{AnimClip, AnimGraph, BoundGraph, Placement, Pose, Skeleton, SkinningPalette};
-use mer_asset_pipeline::ir::{AnimChannelIr, AnimPath, Interpolation};
-use mer_asset_pipeline::SceneIr;
-use mer_gameplay::camera::quat_mul;
-use mer_math::{DVec3, Quat, Transform, Vec3, WorldPos};
+use euc_animation::{AnimClip, AnimGraph, BoundGraph, Placement, Pose, Skeleton, SkinningPalette};
+use euc_asset_pipeline::ir::{AnimChannelIr, AnimPath, Interpolation};
+use euc_asset_pipeline::SceneIr;
+use euc_gameplay::camera::quat_mul;
+use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
 
 use crate::troy_anim::{graph_clips, SPREAD_POSE};
 

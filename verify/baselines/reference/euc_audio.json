@@ -1,0 +1,84 @@
+{
+  "crate": "euc_audio",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_audio::bench_rt_callback",
+      "metric": "RT callback, 256 frames, 128 real voices, HRTF on 64",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.003,
+      "hard_limit": 0.0045000000000000005,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/audio/audio-engine.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_audio::bench_rt_callback_ll",
+      "metric": "RT callback, 128 frames, competitive mix",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0015,
+      "hard_limit": 0.0022,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/audio/audio-engine.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_audio::bench_select",
+      "metric": "Voice selection, 2,048 virtual, pick 256",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0002,
+      "hard_limit": 0.0004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/audio/audio-engine.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_audio::bench_occlusion",
+      "metric": "Acoustics job, ≤ 64 rays, including the physics query",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0002,
+      "hard_limit": 0.0004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/audio/audio-engine.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_audio::bench_opus",
+      "metric": "One Opus stream, 20 ms of audio, decode on a worker",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00015,
+      "hard_limit": 0.0004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/audio/audio-engine.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_audio::bench_music_start",
+      "metric": "Music start after a prefetch hint",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.1,
+      "hard_limit": 0.25,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/audio/audio-engine.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

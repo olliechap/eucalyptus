@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use mer_gameplay::grid::{Cell, Dir4};
+use euc_gameplay::grid::{Cell, Dir4};
 
 use crate::input::{Held, Pad};
 use crate::session::Session;

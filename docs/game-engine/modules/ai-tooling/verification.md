@@ -1,4 +1,4 @@
-# Verification (`mer_verify`)
+# Verification (`euc_verify`)
 
 | | |
 |---|---|
@@ -14,18 +14,18 @@
 | Field | Value |
 |---|---|
 | Group | ai-tooling |
-| Layer | L6 Tooling (the `mer_verify_harness` dev-dependency sub-crate is layer-exempt, see VER-D1) |
-| Crate(s) | `mer_verify` (gates, suites, runners, reports), `mer_verify_harness` (test attributes and fixtures used as a dev-dependency by every crate), `mer_verify_bots` (playtest bots and detectors) |
-| Depends on | [engine-mcp](engine-mcp.md) (headless sessions, catalogue export, spec and symbol search), [behavior](../game-ai/behavior.md) (`mer_inference` for RL bot policies), [diagnostics](../core/diagnostics.md) (metrics, traces, crash reports), [prediction-lag-compensation](../networking/prediction-lag-compensation.md) (bot clients), [input](../gameplay/input.md) (`InputRecorder`, `InputFrame`) |
+| Layer | L6 Tooling (the `euc_verify_harness` dev-dependency sub-crate is layer-exempt, see VER-D1) |
+| Crate(s) | `euc_verify` (gates, suites, runners, reports), `euc_verify_harness` (test attributes and fixtures used as a dev-dependency by every crate), `euc_verify_bots` (playtest bots and detectors) |
+| Depends on | [engine-mcp](engine-mcp.md) (headless sessions, catalogue export, spec and symbol search), [behavior](../game-ai/behavior.md) (`euc_inference` for RL bot policies), [diagnostics](../core/diagnostics.md) (metrics, traces, crash reports), [prediction-lag-compensation](../networking/prediction-lag-compensation.md) (bot clients), [input](../gameplay/input.md) (`InputRecorder`, `InputFrame`) |
 | Used by | [agent-orchestration](agent-orchestration.md) (gate verdicts, findings), [collaboration](../editor/collaboration.md) (pre-submit gates), [build-system](../build-ops/build-system.md) (CI pipelines invoke gates), every module (test conventions and perf gates), [editor-shell](../editor/editor-shell.md) (reports panel) |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** `mer_verify_harness` with `#[mer_test]` (tags, invariant, determinism, timeout), a seeded fixture world, `assert_within` and benchmark sample recording. Gates as data in `verify/gates/*.ron`, suite selection from changed crates and their reverse dependents (judged by the gate files at the base revision), a runner with timeouts and retries, and a hashed `GateReport` with its JSON Schema, all behind the `mer-verify` binary. Findings with signature dedupe and repro bundles, rerun with `xtask repro`. `GoldenStore` on disk with proposals, a FLIP-like image compare with heatmaps, and approval that refuses agents and waits for a person to mark the task done. `FsGoldenStore::review` gives a proposal with the golden approved for its key now and their comparison, and `entries` lists the approved goldens. The studio's Goldens page shows each proposal beside its golden with the heatmap and its key and task, and approves or rejects through the store, with the task board as the approval record (`TaskStore::done_by`). The determinism checker (one worker against many, naming the first divergent tick, components, entities and writing systems). Perf baselines in `verify/baselines/`, hard limits and a Mann-Whitney verdict, and `xtask budgets-sync` over every landed module's budget table. Headless scenarios on engine-mcp sessions with a stored call log. Gates whose command saves screenshots into `{shots}` compare each one with a per-test image golden for the machine's platform and GPU class. *Sky Pool Drop* is wired: a bot gate per round (`--headless --bot --round N`) from pre-merge, and a screenshot gate per round (`--shots`, 640x360) nightly. Its 48 shots from linux with lavapipe (GPU class `llvmpipe-llvm-20.1.2-256-bits`, config `debug-640x360`) are proposed on task 201, in `verify/golden-proposals/`; two runs of each gate gave identical images. Earlier pieces kept: golden byte compare, sequence compare and a traversal cursor.
+**Done.** `euc_verify_harness` with `#[euc_test]` (tags, invariant, determinism, timeout), a seeded fixture world, `assert_within` and benchmark sample recording. Gates as data in `verify/gates/*.ron`, suite selection from changed crates and their reverse dependents (judged by the gate files at the base revision), a runner with timeouts and retries, and a hashed `GateReport` with its JSON Schema, all behind the `euc-verify` binary. Findings with signature dedupe and repro bundles, rerun with `xtask repro`. `GoldenStore` on disk with proposals, a FLIP-like image compare with heatmaps, and approval that refuses agents and waits for a person to mark the task done. `FsGoldenStore::review` gives a proposal with the golden approved for its key now and their comparison, and `entries` lists the approved goldens. The studio's Goldens page shows each proposal beside its golden with the heatmap and its key and task, and approves or rejects through the store, with the task board as the approval record (`TaskStore::done_by`). The determinism checker (one worker against many, naming the first divergent tick, components, entities and writing systems). Perf baselines in `verify/baselines/`, hard limits and a Mann-Whitney verdict, and `xtask budgets-sync` over every landed module's budget table. Headless scenarios on engine-mcp sessions with a stored call log. Gates whose command saves screenshots into `{shots}` compare each one with a per-test image golden for the machine's platform and GPU class. *Sky Pool Drop* is wired: a bot gate per round (`--headless --bot --round N`) from pre-merge, and a screenshot gate per round (`--shots`, 640x360) nightly. Its 48 shots from linux with lavapipe (GPU class `llvmpipe-llvm-20.1.2-256-bits`, config `debug-640x360`) are proposed on task 201, in `verify/golden-proposals/`; two runs of each gate gave identical images. Earlier pieces kept: golden byte compare, sequence compare and a traversal cursor.
 
-**Still to do.** No golden is approved yet: a person approves *Sky Pool Drop*'s proposals on task 201 in the studio, and until then its screenshot gates fail with "no golden". A golden holds for one GPU class, so a CI runner of another class needs its own. `mer_verify_bots` (scripted and explorer bots, the detectors and the bot observation API), the net soak driver, fuzz and mutation workers, hidden variants, flake quarantine, the CI step, finding retention, and goldens for *Two-Up* once that game exists.
+**Still to do.** No golden is approved yet: a person approves *Sky Pool Drop*'s proposals on task 201 in the studio, and until then its screenshot gates fail with "no golden". A golden holds for one GPU class, so a CI runner of another class needs its own. `euc_verify_bots` (scripted and explorer bots, the detectors and the bot observation API), the net soak driver, fuzz and mutation workers, hidden variants, flake quarantine, the CI step, finding retention, and goldens for *Two-Up* once that game exists.
 
 ## Purpose and scope
 
@@ -40,7 +40,7 @@ stuck spots and exploits, soaks netcode with simulated players, and turns every 
 **In scope**
 
 - Gate model (`Gate`), suite composition (`TestSuite`), gate selection per change, verdicts.
-- Test harness conventions and fixtures (`mer_verify_harness`).
+- Test harness conventions and fixtures (`euc_verify_harness`).
 - Headless game runs via [engine-mcp](engine-mcp.md) sessions.
 - Golden tests for images, audio and state (`GoldenStore`) with an approval workflow.
 - Determinism checks with divergence localisation.
@@ -67,7 +67,7 @@ stuck spots and exploits, soaks netcode with simulated players, and turns every 
 1. **Gate model**: `Gate` with ID, kind, scope (crates/paths), trigger (pre-merge, merge queue, nightly, weekly, release), thresholds, owner, flake policy and timeout; gate definitions as data in `verify/gates/*.ron`.
 2. **Suite composition and selection**: `TestSuite` assembles gates for a change from changed paths, reverse dependencies (`cargo metadata`) and impact hints; always-on gates (build, clippy, freshness) included.
 3. **Gate runner**: executes gates in parallel on CI or agent hosts, streams progress, enforces timeouts, collects artefacts, produces a signed gate report.
-4. **`mer_verify_harness`**: `#[mer_test]` attribute (tags, invariants checked, determinism and timeout options), fixtures (seeded worlds, synthetic scenes, loopback net pairs), assertion helpers with structured output, `proptest` strategies for engine types.
+4. **`euc_verify_harness`**: `#[euc_test]` attribute (tags, invariants checked, determinism and timeout options), fixtures (seeded worlds, synthetic scenes, loopback net pairs), assertion helpers with structured output, `proptest` strategies for engine types.
 5. **Headless game runner**: scenario files describing game, map, seed, input script or bot, duration and assertions; executed through `HeadlessSession`.
 6. **`GoldenStore`**: content-addressed store of approved artefacts keyed by test, platform, GPU class and build config, with approval records; diff tools for images, audio and state.
 7. **Image comparison**: perceptual comparison (FLIP) with per-test thresholds and region masks; heatmap artefacts for reviewers.
@@ -77,7 +77,7 @@ stuck spots and exploits, soaks netcode with simulated players, and turns every 
 11. **Perf gates**: benchmark execution on pinned runner classes, `PerfBaseline` storage, statistical comparison, absolute hard-limit checks from module budgets, trend tracking.
 12. **Frame-time and hitch analysis**: soak scenarios with frame-time histograms, hitch detection (> 2× budget), memory growth checks.
 13. **Fuzzing infrastructure**: target registry, corpus storage and minimisation, continuous fuzzing cluster, crash triage into findings; schema-guided fuzzing of agent-surface tools from `ToolDesc` schemas.
-14. **Playtest bot framework** (`mer_verify_bots`): `PlaytestBot` trait, observation API, controllers that emit `InputFrame`s, bot kinds and a shared detector library.
+14. **Playtest bot framework** (`euc_verify_bots`): `PlaytestBot` trait, observation API, controllers that emit `InputFrame`s, bot kinds and a shared detector library.
 15. **Detectors**: crash, assert, stuck, fall-through-world, out-of-bounds, physics explosion, soft-lock, economy anomaly, hitch, memory spike, visual glitch.
 16. **Network soak**: N bot clients against a dedicated server with `NetConditioner` profiles; bandwidth, server tick time, misprediction and hit-registration metrics checked against README §2.4.
 17. **Visual-bug detection**: NaN/Inf and black-frame checks, missing-texture pattern detection, LOD pop and flicker metrics over frame sequences, ML glitch classifier (v2).
@@ -180,12 +180,12 @@ A gate can compare screenshots. Its command writes PNGs into `{shots}` (the runn
 ```
 
 Once the command passes, each screenshot is compared with the golden keyed by the test, its file
-name, the machine's platform and GPU class (`MER_VERIFY_GPU_CLASS`, else the adapter a game would
+name, the machine's platform and GPU class (`EUC_VERIFY_GPU_CLASS`, else the adapter a game would
 pick; lavapipe without a GPU), and the configuration. A shot that differs files a
 `GoldenMismatch` with the golden and heatmap as evidence; shots with no golden file one finding
 that names them; an expected shot that was not taken is a missed objective. On Linux with no
-display the runner starts one with `xvfb-run`. `mer-verify golden propose-shots` proposes a run's
-new or changed shots on a task, and `mer-verify flip` checks that a runner class renders the same
+display the runner starts one with `xvfb-run`. `euc-verify golden propose-shots` proposes a run's
+new or changed shots on a task, and `euc-verify flip` checks that a runner class renders the same
 twice before goldens are pinned to it.
 
 Golden updates are **never** part of the same change as the code that alters output unless the
@@ -229,7 +229,7 @@ for checking (for example, an exploit hunter that knows map bounds).
 |---|---|---|
 | Scripted | Replays `InputRecorder` recordings or waypoint scripts | Regressions in known flows |
 | Explorer | Go-Explore-style: archive of visited cells (position grid × state features), returns to frontier states via snapshot restore, then random/novelty-seeking actions | Stuck spots, falls through world, unreachable areas, crashes in rare states |
-| RL agent | Policies trained offline (navigation, driving, combat) and run as ONNX models through `mer_inference` | Movement and combat bugs needing competent play |
+| RL agent | Policies trained offline (navigation, driving, combat) and run as ONNX models through `euc_inference` | Movement and combat bugs needing competent play |
 | Goal-driven (external harness + controllers) | An agent harness reads objectives and HUD over MCP (D13: the engine runs no model) and chooses high-level actions ("go to marker", "talk to NPC", "equip rifle"); scripted controllers execute them | Soft-locks, mission logic bugs, UX dead ends |
 | Exploit hunter | Targeted searches: wall clipping with physics sweeps, speed exploits, economy duplication by fuzzing interaction order, out-of-bounds | Exploits; feeds [anti-cheat](../networking/anti-cheat.md) validation cases |
 | Load bot | Cheap scripted clients for net soaks | Scale and bandwidth issues |
@@ -296,10 +296,10 @@ Agents optimise for whatever passes. Countermeasures:
 ## Public API sketch
 
 ```rust
-// ===== mer_verify =====
+// ===== euc_verify =====
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Reflect)]
-pub struct GateId(pub String);         // "gate.perf.mer_ecs", "gate.golden.p2.lighting"
+pub struct GateId(pub String);         // "gate.perf.euc_ecs", "gate.golden.p2.lighting"
 
 #[derive(Clone, Debug, Reflect)]
 pub struct Gate {
@@ -383,7 +383,7 @@ pub enum Comparator {
 // ---------- Perf ----------
 #[derive(Clone, Debug, Reflect)]
 pub struct PerfBaseline {
-    pub bench: String,                 // "mer_ecs::bench_par_iter_simple"
+    pub bench: String,                 // "euc_ecs::bench_par_iter_simple"
     pub runner_class: String,
     pub unit: PerfUnit,                // Nanoseconds | Milliseconds | Bytes | BytesPerSecond | Count
     pub target: f64,
@@ -429,7 +429,7 @@ pub struct ReproBundle {
     pub expected_runtime: Duration,
 }
 
-// ===== mer_verify_bots =====
+// ===== euc_verify_bots =====
 
 /// A bot plays through the same input path as a human player.
 pub trait PlaytestBot: Send {
@@ -458,19 +458,19 @@ pub struct BotObservation {
     pub hud: HudView,
 }
 
-// ===== mer_verify_harness (dev-dependency for every crate) =====
+// ===== euc_verify_harness (dev-dependency for every crate) =====
 
-/// `#[mer_test]` adds tags, invariant links, determinism and timeout options to a test.
+/// `#[euc_test]` adds tags, invariant links, determinism and timeout options to a test.
 /// ```ignore
-/// #[mer_test(tags = ["storage"], invariant = "ECS-INV-3", deterministic, timeout_ms = 2000)]
+/// #[euc_test(tags = ["storage"], invariant = "ECS-INV-3", deterministic, timeout_ms = 2000)]
 /// fn entity_generation_never_reused() { ... }
 /// ```
-pub use mer_verify_harness_macros::mer_test;
+pub use euc_verify_harness_macros::euc_test;
 
 pub mod fixtures {
     pub fn seeded_world(seed: u64, desc: SyntheticWorldDesc) -> World;
     pub fn loopback_pair(profile: &str) -> (ServerWorld, ClientWorld);
-    pub fn headless(config: SessionConfig) -> HeadlessSession;   // via mer_engine_mcp_client in tests
+    pub fn headless(config: SessionConfig) -> HeadlessSession;   // via euc_engine_mcp_client in tests
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -520,7 +520,7 @@ pub enum VerifyError {
 | [transport](../networking/transport.md) | `NetConditioner` profiles | Soak profiles (`lan`, `good_wifi`, `mobile_hotspot`) as data, not a second conditioner |
 | [replication](../networking/replication.md) | Interest and bandwidth counters | Desync and bandwidth findings from soaks |
 | [ecs](../core/ecs.md) | Deterministic mode, `WorldSnapshot` hashes | Nothing ECS links; golden and determinism gates |
-| [engine-mcp](engine-mcp.md) (`mer_knowledge`) | Spec sections, symbol search for `Impact` hints, `catalogue.json`, invariant ids | `gate.doc_freshness` results; `#[mer_test(invariant = "...")]` links tests to invariants |
+| [engine-mcp](engine-mcp.md) (`euc_knowledge`) | Spec sections, symbol search for `Impact` hints, `catalogue.json`, invariant ids | `gate.doc_freshness` results; `#[euc_test(invariant = "...")]` links tests to invariants |
 | [agent-orchestration](agent-orchestration.md) | Changed paths, trigger, the task each golden proposal links to (approved when a person marks it done) | `TestSuite::impacted`, `GateReport`, `Finding`s with repro |
 | [build-system](../build-ops/build-system.md) | Pipeline step that execs this binary (`--trigger`, `--changed-file`) | Exit code plus `GateReport` path. No reverse crate dependency |
 | [collaboration](../editor/collaboration.md) | Changed paths of a changelist | Quick pre-submit `TestSuite` and `Finding`s for its validation state |
@@ -528,12 +528,12 @@ pub enum VerifyError {
 | [anti-cheat](../networking/anti-cheat.md) | — | Exploit-hunter cases as `Finding`s of kind `Exploit` |
 | [asset-pipeline](../assets/asset-pipeline.md), [physics](../simulation/physics.md), [navigation](../game-ai/navigation.md) | Module benches and scenes | Harness, budgets sync, determinism and golden machinery |
 
-`TestSuite::impacted` in the API sketch is the function orchestration asked for. The harness attribute `#[mer_test(invariant = "...")]` lets `DocFreshness` link invariants to tests.
+`TestSuite::impacted` in the API sketch is the function orchestration asked for. The harness attribute `#[euc_test(invariant = "...")]` lets `DocFreshness` link invariants to tests.
 
 **Interface requests**
 
 - [engine-mcp](engine-mcp.md): `HeadlessSession` must expose the call log URI, per-tick snapshot capture, and a read-only bot observation built in-process (pose, velocity, nav cell, visible entities, objectives, HUD). Privileged fields stay off unless the bot kind is an oracle.
-- [build-system](../build-ops/build-system.md): keep the verify step as an exec of the `mer_verify` binary (planned) with `--trigger <name> --changed-file <path>` (their request). This crate owns the flag parsing.
+- [build-system](../build-ops/build-system.md): keep the verify step as an exec of the `euc_verify` binary (planned) with `--trigger <name> --changed-file <path>` (their request). This crate owns the flag parsing.
 - [diagnostics](../core/diagnostics.md): histogram metrics for frame and tick time, and a crash report URI that remains valid for the repro retention window (90 days).
 - [input](../gameplay/input.md): `InputRecorder` files must be loadable headlessly and must carry the sub-tick timestamps `InputFrame` already defines.
 - [engine-mcp](engine-mcp.md): `Impact` from symbol search as a path list plus suggested test names, optional. Absence means the full reverse-dependency set, as suite selection already says.
@@ -562,13 +562,13 @@ P3 soaks use 16 clients. P6 soaks use 150 clients at 60 Hz. 150 clients at 128 H
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
 | `proptest` | latest stable (verify at implementation time) | 0 | Property tests inside the harness | Shrinking output is text; we wrap failures as `Finding`s | Keep |
-| `cargo-nextest` | latest stable | 0 | Runs `#[mer_test]` binaries | No golden or perf model | Keep as the process runner under `GateKind::Unit` |
+| `cargo-nextest` | latest stable | 0 | Runs `#[euc_test]` binaries | No golden or perf model | Keep as the process runner under `GateKind::Unit` |
 | `cargo-fuzz` / libFuzzer | latest stable | 0 | Fuzz targets, corpus minimisation | Needs a long-lived cluster for the nightly CPU budget | Keep. Corpus store is ours |
 | `cargo-mutants` | latest stable | 0 | Mutation testing of agent-written tests | Slow; nightly only, and only on changed crates | Keep. Survival above `verify.mutation_survival_max` (0.20) opens a task |
 | NVIDIA ƒLIP | current release (verify licence at implementation time) | 1 | Perceptual image comparison | Reference code is a library we shell or wrap; GPU class must be recorded on the golden key | Wrap. If the chosen distribution is not MIT, Apache-2.0 or BSD, stop and ask a human before linking. The comparison thresholds in "Goldens" stay either way |
 | `ebur128` | latest stable | 0 | Audio golden loudness | Spectral distance and onset alignment are ours on top | Keep |
 | `criterion` or `divan` | latest stable | 0 | Perf samples feeding `compare_perf` | Statistics are inputs to our Mann-Whitney check, not the gate | Keep |
-| ONNX Runtime (`ort`), through `mer_inference` | 2.x | 1 | RL bot policies | `mer_inference` (behavior) is the one wrapper; this module does not link `ort` itself | Run policies in-process through `mer_inference` if it stays on safe APIs; otherwise a bot subprocess |
+| ONNX Runtime (`ort`), through `euc_inference` | 2.x | 1 | RL bot policies | `euc_inference` (behavior) is the one wrapper; this module does not link `ort` itself | Run policies in-process through `euc_inference` if it stays on safe APIs; otherwise a bot subprocess |
 | `insta` or similar snapshot crates | — | — | — | Overlap our `GoldenStore` and hide approvals | Rejected. Goldens, approvals and protected paths are `GoldenStore` |
 
 `loom` and Miri stay the tools named in the README unsafe policy; this module schedules them for allow-listed crates, it does not reimplement them.
@@ -582,7 +582,7 @@ P3 soaks use 16 clients. P6 soaks use 150 clients at 60 Hz. 150 clients at 128 H
 - **`xtask budgets-sync`** reading every module's "Performance budgets" table. A row without a baseline fails the sync on `main`.
 - **Bot observation** inside headless sessions (interface request to engine-mcp).
 - **Conditioner profiles** published by transport, referenced by name from scenarios.
-- **CI step** from the build system that execs the `mer_verify` binary (planned). P1 may skip it only on developer machines, never on the release pipeline.
+- **CI step** from the build system that execs the `euc_verify` binary (planned). P1 may skip it only on developer machines, never on the release pipeline.
 - **Finding database** and a 90-day artefact retention for repro bundles.
 - **Mutation and fuzz workers** for nightly, even if P1's worker count is one.
 - **Docs**: `AGENT.md` stating that agents do not edit thresholds, goldens or hidden variants.
@@ -621,7 +621,7 @@ Verification is tested with the same harness, pointed at fixture games rather th
 
 ### Task slicing (in order)
 
-1. **Harness attribute and `VerifyError`**, plus one fixture world. Gate: a sample `#[mer_test]` runs under nextest.
+1. **Harness attribute and `VerifyError`**, plus one fixture world. Gate: a sample `#[euc_test]` runs under nextest.
 2. **`Gate`, `TestSuite::impacted`, runner that execs unit tests** and writes `GateReport`. Gate: selection fixtures.
 3. **Findings and `xtask repro`.** Gate: dedupe and repro integration.
 4. **Golden store for images**, human approval. Gate: agent approval rejected; FLIP bench.
@@ -640,7 +640,7 @@ Verification is tested with the same harness, pointed at fixture games rather th
 4. Bots emit `InputFrame`s. They do not write components directly, except oracle bot kinds named in the scenario.
 5. Hidden variant sources never appear in a `Finding`, a log or a context pack.
 6. Thresholds, goldens, baselines and gate files are protected paths.
-7. `#![forbid(unsafe_code)]` in `mer_verify`, `mer_verify_harness` and `mer_verify_bots`.
+7. `#![forbid(unsafe_code)]` in `euc_verify`, `euc_verify_harness` and `euc_verify_bots`.
 8. 150 players at 128 Hz is not required before P7.
 
 ### Known traps for agents
@@ -657,7 +657,7 @@ Gate definitions, thresholds, golden approvals, baseline relaxations, hidden-var
 
 ## Agent surface
 
-Registered under `verify.` with [`mer_engine_mcp`](engine-mcp.md). Reads need `catalogue.read`. `verify.run` needs `session.manage`, plus `perf.measure` for perf gates. `verify.propose_golden` needs `asset.write`. `verify.approve_golden` requires a human principal and a done task, and is also on the orchestration protected-path list.
+Registered under `verify.` with [`euc_engine_mcp`](engine-mcp.md). Reads need `catalogue.read`. `verify.run` needs `session.manage`, plus `perf.measure` for perf gates. `verify.propose_golden` needs `asset.write`. `verify.approve_golden` requires a human principal and a done task, and is also on the orchestration protected-path list.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -694,14 +694,14 @@ The visual-bug ML classifier described above as "v2" lands with v2 (P4–P5), no
 - **Bots that learn the tests.** Mitigation: hidden variants, plus explorers scored on coverage rather than on a scripted route.
 - **Cost of 150-client soaks.** Mitigation: nightly, not pre-merge; pre-merge keeps the 16-client smoke once P3 exists.
 - **ƒLIP licence.** If the distribution we would link is not permissive, ship a subprocess wrapper or a BSD implementation, and do not vendor a non-permissive library. Flagged for a human before the P2 image gate.
-- **Proposed: no new module.** Playtest bots stay in `mer_verify_bots`. A public crash-reporting service is telemetry, not a second verifier.
-- **Open question**: VER-D1 makes `mer_verify_harness` a dev-dependency that L0 crates may use. `xtask check-deps` must ignore that edge and no other upward dev-edge. Build-system's checker description matches this; both docs need to stay in lockstep if the rule changes.
+- **Proposed: no new module.** Playtest bots stay in `euc_verify_bots`. A public crash-reporting service is telemetry, not a second verifier.
+- **Open question**: VER-D1 makes `euc_verify_harness` a dev-dependency that L0 crates may use. `xtask check-deps` must ignore that edge and no other upward dev-edge. Build-system's checker description matches this; both docs need to stay in lockstep if the rule changes.
 
 ## Design decisions
 
 | ID | Decision | Rationale | Alternatives rejected |
 |---|---|---|---|
-| VER-D1 | `mer_verify_harness` is a dev-dependency and is the only upward edge `check-deps` ignores | L0 crates need `#[mer_test]` without a runtime dependency on L6. The header calls this layer-exempt for that sub-crate only | A second harness crate in L0 that drifts from gate types |
+| VER-D1 | `euc_verify_harness` is a dev-dependency and is the only upward edge `check-deps` ignores | L0 crates need `#[euc_test]` without a runtime dependency on L6. The header calls this layer-exempt for that sub-crate only | A second harness crate in L0 that drifts from gate types |
 | VER-D2 | Perf gates use a hard limit and a Mann-Whitney test at p < 0.01 and 5% median regression | Single-sample percentages flap; hard limits catch a baseline that was already illegal | A single mean comparison |
 | VER-D3 | Goldens change only with a human approval, in a separate step from the code change | Agents otherwise update the image and the shader together | Auto-approve under a FLIP epsilon |
 | VER-D4 | Bots act through `InputFrame` | The same path as players, so the input and netcode stacks are actually tested | Writing pawn velocities directly |

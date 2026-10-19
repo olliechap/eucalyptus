@@ -8,11 +8,11 @@
 //! graph eases his speed for its blend spaces, and foot IK keeps his soles out of the ground
 //! and his feet on the beam he walks ([`beam_support`]). The client only draws the pose.
 
-use mer_animation::{
+use euc_animation::{
     AnimError, AnimGraph, AnimGraphInstance, FootIk, FootIkSettings, FootSupport, Skeleton,
     SoleClamp,
 };
-use mer_math::Vec3;
+use euc_math::Vec3;
 
 use crate::round::Phase;
 use crate::scene::BeamTop;
@@ -44,7 +44,7 @@ pub fn troy_graph() -> Result<AnimGraph, AnimError> {
 pub fn graph_clips(graph: &AnimGraph) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for node in &graph.nodes {
-        if let mer_animation::GraphNode::Clip(c) = &node.node {
+        if let euc_animation::GraphNode::Clip(c) = &node.node {
             if !out.contains(&c.clip) {
                 out.push(c.clip.clone());
             }
@@ -158,7 +158,7 @@ mod tests {
         for p in &graph.parameters {
             assert!(
                 ROUND_PARAMS.contains(&p.name.as_str())
-                    || mer_gameplay::anim::ANIM_PARAM_NAMES.contains(&p.name.as_str()),
+                    || euc_gameplay::anim::ANIM_PARAM_NAMES.contains(&p.name.as_str()),
                 "nothing writes {}",
                 p.name
             );
@@ -175,8 +175,8 @@ mod tests {
     /// has no place for and writes it again, keeping its comments.
     #[test]
     fn the_graph_opens_and_validates_in_the_graphs_page() {
-        use mer_editor_graph::GraphDomainAdapter;
-        use mer_editor_graph_domains::AnimationAdapter;
+        use euc_editor_graph::GraphDomainAdapter;
+        use euc_editor_graph_domains::AnimationAdapter;
         use std::sync::Arc;
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/anim/troy.magraph");
@@ -184,10 +184,10 @@ mod tests {
         if std::env::var_os("SPD_WRITE_GRAPH").is_some() {
             let text = std::fs::read_to_string(&path).unwrap();
             let mut doc = adapter.import(&text).unwrap();
-            mer_editor_graph::layout::place_unplaced(
+            euc_editor_graph::layout::place_unplaced(
                 &mut doc,
                 Arc::new(AnimationAdapter::new()),
-                mer_editor_graph::layout::DEFAULT_SWEEPS,
+                euc_editor_graph::layout::DEFAULT_SWEEPS,
             );
             std::fs::write(&path, adapter.export(&doc).unwrap()).unwrap();
         }
@@ -197,10 +197,10 @@ mod tests {
         let doc = adapter.import(&text).unwrap();
         assert_eq!(adapter.validate(&doc), Vec::new());
         // Every node has a place on the page, and saving it again changes nothing.
-        let laid = mer_editor_graph::layout::place_unplaced(
+        let laid = euc_editor_graph::layout::place_unplaced(
             &mut doc.clone(),
             Arc::new(AnimationAdapter::new()),
-            mer_editor_graph::layout::DEFAULT_SWEEPS,
+            euc_editor_graph::layout::DEFAULT_SWEEPS,
         );
         assert_eq!(
             laid, 0,

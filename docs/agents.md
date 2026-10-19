@@ -27,7 +27,7 @@ in is the studio: file a task and press **Run** ([below](#start-from-the-studio)
    starts take about a second.
 
    ```bash
-   cargo build --manifest-path engine/Cargo.toml -p mer_engine_mcp
+   cargo build --manifest-path engine/Cargo.toml -p euc_engine_mcp
    ```
 
 2. Run `claude` from the repository root. Approve the `eucalyptus` server when Claude Code asks.
@@ -60,7 +60,7 @@ waits longer.
 For any other MCP client, start this stdio server from the project root:
 
 ```bash
-cargo run --quiet --manifest-path engine/Cargo.toml -p mer_engine_mcp --bin eucalyptus-mcp -- serve --root .
+cargo run --quiet --manifest-path engine/Cargo.toml -p euc_engine_mcp --bin eucalyptus-mcp -- serve --root .
 ```
 
 `eucalyptus-mcp` below means that command, or `engine/target/debug/eucalyptus-mcp` once built.
@@ -171,7 +171,7 @@ approves the task. Those decisions, and the runs the studio starts with **Run**,
 the task as `decisions` and `runs`; agents read them with `tasks_get`.
 
 A screenshot gate fails with "no golden" until a person approves its goldens. Propose a run's
-shots on your task with `cargo run -p mer_verify --bin mer-verify -- golden propose-shots --gate
+shots on your task with `cargo run -p euc_verify --bin euc-verify -- golden propose-shots --gate
 <gate> --dir <shots folder> --task T-<id> --by <your harness id>`, and say so in your hand-in. A
 person looks at them on the studio's Goldens page and approves them after marking the task done.
 Agents cannot approve a golden.
@@ -220,7 +220,7 @@ leave its changes staged for you to accept or reject. The studio opens no networ
 no model. It and the agent's `eucalyptus-mcp` meet in files under `.eucalyptus/studio/`
 ([engine-mcp](game-engine/modules/ai-tooling/engine-mcp.md#serving-a-running-studio)).
 
-1. Open the studio (`cargo run -p mer_editor` from `engine/`) and open a level in **World**.
+1. Open the studio (`cargo run -p euc_editor` from `engine/`) and open a level in **World**.
 2. On **Agents**, turn on **Let agents drive this studio** (the `editor.agent.serve` setting).
    It says how many tools it serves, which agents are connected, and their recent calls.
 3. Start your harness on the project as usual, or press **Run** on a task. Its `eucalyptus-mcp`
@@ -295,12 +295,12 @@ Images from `call` are saved under `.eucalyptus/captures/`.
 
 ## Adding tools
 
-A module adds tools by implementing `AgentSurface` from `mer_agent_surface`, and
-`mer_engine_mcp::engine_registry` registers it. The registry checks names, permissions and
+A module adds tools by implementing `AgentSurface` from `euc_agent_surface`, and
+`euc_engine_mcp::engine_registry` registers it. The registry checks names, permissions and
 arguments, and writes the audit log, so a surface only describes its tools and runs them.
 
 ```rust
-use mer_agent_surface::{AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput};
+use euc_agent_surface::{AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput};
 use serde_json::json;
 
 pub struct PhysicsSurface;
@@ -354,5 +354,5 @@ Rules that keep tools easy for models:
   do.
 - **Game sessions.** Sessions load the sandbox components, not a game's plugin.
 - **Scale and trust features from the spec:** capability tokens, signed audit segments,
-  `mer://` resources for large results, tool profiles, and an HTTP transport. See
+  `euc://` resources for large results, tool profiles, and an HTTP transport. See
   [engine-mcp](game-engine/modules/ai-tooling/engine-mcp.md).

@@ -1,4 +1,4 @@
-# Editor shell (`mer_editor`)
+# Editor shell (`euc_editor`)
 
 | | |
 |---|---|
@@ -14,27 +14,27 @@
 |---|---|
 | Group | editor |
 | Layer | L6 Tooling |
-| Crate(s) | `mer_editor` (the studio: shell, pages, panels framework, transactions, PIE; also the `mer_editor` binary), `mer_editor_macros` (panel/command derives), `mer_editor_core` (toolkit-free commands, transactions, selection, layouts and panel registry) |
-| Depends on | All L0–L5 modules as needed; peers [engine-mcp](../ai-tooling/engine-mcp.md), [agent-orchestration](../ai-tooling/agent-orchestration.md) and [verification](../ai-tooling/verification.md) (the golden store); UI core crate `mer_ui_core` from [ui-runtime](../gameplay/ui-runtime.md) (v2) |
+| Crate(s) | `euc_editor` (the studio: shell, pages, panels framework, transactions, PIE; also the `euc_editor` binary), `euc_editor_macros` (panel/command derives), `euc_editor_core` (toolkit-free commands, transactions, selection, layouts and panel registry) |
+| Depends on | All L0–L5 modules as needed; peers [engine-mcp](../ai-tooling/engine-mcp.md), [agent-orchestration](../ai-tooling/agent-orchestration.md) and [verification](../ai-tooling/verification.md) (the golden store); UI core crate `euc_ui_core` from [ui-runtime](../gameplay/ui-runtime.md) (v2) |
 | Used by | [world-editor](world-editor.md), [graph-tools](graph-tools.md), [collaboration](collaboration.md), every module that contributes editor panels. The `editor.*` surface registers with [engine-mcp](../ai-tooling/engine-mcp.md) through `AgentSurface`, so there is no edge back |
 | Phase first needed | P1 (stub: launcher, output log, inspector, cvar panel, standalone PIE, agent Run and Launch), v1 by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** The studio (`mer_editor`) is one window: a sidebar with the project, the game switcher and the pages in three groups (Home, Tasks, Review, Changes, Agents, Engine; World, Story, Content, Graphs; Reports, Goldens, Builds, Live), the open tasks and the agents seen, which collapses to an icon rail (`Ctrl B`); a page header with the page's actions; and a detail panel for the selection that `Esc` closes. `Ctrl K` searches actions, pages, tasks, assets, modules and changed files. Home files tasks on the board in `.eucalyptus/tasks/`, and Tasks is the board, where a person approves work in review or sends it back; a task's evidence lists the generated and third-party files approving it approves, and its golden proposals. Goldens shows each golden proposal beside the approved golden with the FLIP heatmap and its key (test, variant, platform, GPU class, config), under its task: a person approves the task, then its goldens, one at a time or all together, or rejects one with a reason. Approving writes the golden and its record through verification's store, and only a named person, after the task is done, may. World previews a glTF mesh with an orbit camera, ground grid and axis gizmo through the CPU preview renderer. Content lists assets with thumbnails. Changes shows `git` status and diffs. Agents shows harness setup, every audited tool call, and a playground that runs registry tools as `studio`. Engine maps every module spec by layer. Dark and light themes, the interface size and the person's name persist in `studio.json` in the user's settings folder; approvals are gated by the roles in `agents/people.ron` and the protected areas in `agents/protected-areas.ron`. Actions that are not built yet are disabled, with a tooltip that says what they wait on. New game (`pages/new_game.rs`, from the game switcher, Home and `Ctrl K`) asks a few questions one step at a time, greys out answers from a later phase, shows the modules, setting values, preset, files and starter tasks it will make, then makes the game through `mer_engine_mcp::create_game` and switches to it. A new game's `src/main.rs` opens its window through `mer_client` and takes Play's flags. The studio does not call a model. Design: [gui/README.md](../../gui/README.md).
+**Done.** The studio (`euc_editor`) is one window: a sidebar with the project, the game switcher and the pages in three groups (Home, Tasks, Review, Changes, Agents, Engine; World, Story, Content, Graphs; Reports, Goldens, Builds, Live), the open tasks and the agents seen, which collapses to an icon rail (`Ctrl B`); a page header with the page's actions; and a detail panel for the selection that `Esc` closes. `Ctrl K` searches actions, pages, tasks, assets, modules and changed files. Home files tasks on the board in `.eucalyptus/tasks/`, and Tasks is the board, where a person approves work in review or sends it back; a task's evidence lists the generated and third-party files approving it approves, and its golden proposals. Goldens shows each golden proposal beside the approved golden with the FLIP heatmap and its key (test, variant, platform, GPU class, config), under its task: a person approves the task, then its goldens, one at a time or all together, or rejects one with a reason. Approving writes the golden and its record through verification's store, and only a named person, after the task is done, may. World previews a glTF mesh with an orbit camera, ground grid and axis gizmo through the CPU preview renderer. Content lists assets with thumbnails. Changes shows `git` status and diffs. Agents shows harness setup, every audited tool call, and a playground that runs registry tools as `studio`. Engine maps every module spec by layer. Dark and light themes, the interface size and the person's name persist in `studio.json` in the user's settings folder; approvals are gated by the roles in `agents/people.ron` and the protected areas in `agents/protected-areas.ron`. Actions that are not built yet are disabled, with a tooltip that says what they wait on. New game (`pages/new_game.rs`, from the game switcher, Home and `Ctrl K`) asks a few questions one step at a time, greys out answers from a later phase, shows the modules, setting values, preset, files and starter tasks it will make, then makes the game through `euc_engine_mcp::create_game` and switches to it. A new game's `src/main.rs` opens its window through `euc_client` and takes Play's flags. The studio does not call a model. Design: [gui/README.md](../../gui/README.md).
 
-**Done (shell v1).** `mer_editor_core` holds the toolkit-free shell: `EditorCommand`, `CommandDispatcher` (register, invoke, invoke by id with JSON arguments, search for the palette, permission and author checks), `TransactionManager` (a stack per document, author-scoped undo, merge keys within `editor.tx_merge_window_ms`, groups, staged agent work, history with author and time, an undo memory of `editor.undo_budget_mb`), `TxOp` patches from `mer_reflect::patch`, a journal of every step in `.eucalyptus/journal/`, `Selection` with a generation, the keymap for `editor.keymap`, `Layout`, and `Panel`, `PanelDesc`, `EditorPlugin` and `EditorRegistry`. The studio routes Settings page, inspector and cvar edits through `settings.set`, `settings.reset` and `inspector.set`, so `Ctrl Z`, `Ctrl Shift Z` and `Ctrl Y` undo and redo them in the focused document. World is docked with `egui_dock`: viewport, outliner, inspector, content, output log, cvars and edit history, which a person drags, splits, tabs and closes. The layout is saved per person in `studio.json` and the Panels menu has Reset layout. The inspector draws numbers with ranges and units, toggles, text, choices, vectors, colours, nested structs and lists from a schema, edits several settings of one kind at once, showing a dash where their values differ, and refuses a value outside the rules with the reason. It shows a setting, an asset's facts and a mesh's measures. The output log reads the `mer_diagnostics` capture ring with level filters and search. The `editor_*` tools are registered on an `EditorSurface` and covered by contract tests.
+**Done (shell v1).** `euc_editor_core` holds the toolkit-free shell: `EditorCommand`, `CommandDispatcher` (register, invoke, invoke by id with JSON arguments, search for the palette, permission and author checks), `TransactionManager` (a stack per document, author-scoped undo, merge keys within `editor.tx_merge_window_ms`, groups, staged agent work, history with author and time, an undo memory of `editor.undo_budget_mb`), `TxOp` patches from `euc_reflect::patch`, a journal of every step in `.eucalyptus/journal/`, `Selection` with a generation, the keymap for `editor.keymap`, `Layout`, and `Panel`, `PanelDesc`, `EditorPlugin` and `EditorRegistry`. The studio routes Settings page, inspector and cvar edits through `settings.set`, `settings.reset` and `inspector.set`, so `Ctrl Z`, `Ctrl Shift Z` and `Ctrl Y` undo and redo them in the focused document. World is docked with `egui_dock`: viewport, outliner, inspector, content, output log, cvars and edit history, which a person drags, splits, tabs and closes. The layout is saved per person in `studio.json` and the Panels menu has Reset layout. The inspector draws numbers with ranges and units, toggles, text, choices, vectors, colours, nested structs and lists from a schema, edits several settings of one kind at once, showing a dash where their values differ, and refuses a value outside the rules with the reason. It shows a setting, an asset's facts and a mesh's measures. The output log reads the `euc_diagnostics` capture ring with level filters and search. The `editor_*` tools are registered on an `EditorSurface` and covered by contract tests.
 
-**Done (Play v1).** Play runs the project's game as its own program (EDSHELL-D12). `mer_editor_core::pie` holds the session: `Pie` builds the game's binary with `cargo build --offline` in the background, starts it with the `--pie` flags of `mer_kernel::pie`, and talks to it over the child's stdin and stdout, so nothing opens a port. A session goes building, starting, running or paused, stopping, then stopped or failed, and every failure is a sentence a person can act on: the first compiler error, a game that exits or stays silent for 30 s before it says hello, a crash with its last lines, a protocol from another engine version. The commands `pie.start`, `pie.pause`, `pie.resume`, `pie.step`, `pie.stop` and `pie.status` drive it, so the Play button, `Ctrl K`, the shortcuts (`Alt P`, `Shift F5`, `F10`) and agents (`editor_cmd_pie_*` on the `EditorSurface`) share one path, and none is an undo step. World's header has Play and its menu: Standalone, Simulate, where Play starts, and the server modes (P3) and replays (P6) greyed out. While a game runs, the header shows its state and tick, pause, step and Stop. Play saves the open level first. It passes the level to the game when the level is in the game's folder, and the editor camera when `editor.pie.start_at` asks for it; the game's hello says what it honours. The game's lines go to the output log under `pie`, its build's under `pie.build`. Stop asks the game to exit and ends it after 5 s. The level is as it was, because the game never gets the editor's documents. Sky Pool Drop takes the flags. Standalone opens its window, which takes Stop but not pause or step yet. Simulate runs it with no window while the traversal bot plays, with pause, step and Stop, and each status carries its round, phase and scores. `editor.pie.default_mode` (standalone and simulate), `editor.pie.start_at` and `editor.pie.build_profile` are live.
+**Done (Play v1).** Play runs the project's game as its own program (EDSHELL-D12). `euc_editor_core::pie` holds the session: `Pie` builds the game's binary with `cargo build --offline` in the background, starts it with the `--pie` flags of `euc_kernel::pie`, and talks to it over the child's stdin and stdout, so nothing opens a port. A session goes building, starting, running or paused, stopping, then stopped or failed, and every failure is a sentence a person can act on: the first compiler error, a game that exits or stays silent for 30 s before it says hello, a crash with its last lines, a protocol from another engine version. The commands `pie.start`, `pie.pause`, `pie.resume`, `pie.step`, `pie.stop` and `pie.status` drive it, so the Play button, `Ctrl K`, the shortcuts (`Alt P`, `Shift F5`, `F10`) and agents (`editor_cmd_pie_*` on the `EditorSurface`) share one path, and none is an undo step. World's header has Play and its menu: Standalone, Simulate, where Play starts, and the server modes (P3) and replays (P6) greyed out. While a game runs, the header shows its state and tick, pause, step and Stop. Play saves the open level first. It passes the level to the game when the level is in the game's folder, and the editor camera when `editor.pie.start_at` asks for it; the game's hello says what it honours. The game's lines go to the output log under `pie`, its build's under `pie.build`. Stop asks the game to exit and ends it after 5 s. The level is as it was, because the game never gets the editor's documents. Sky Pool Drop takes the flags. Standalone opens its window, which takes Stop but not pause or step yet. Simulate runs it with no window while the traversal bot plays, with pause, step and Stop, and each status carries its round, phase and scores. `editor.pie.default_mode` (standalone and simulate), `editor.pie.start_at` and `editor.pie.build_profile` are live.
 
-**Done (serving agents).** The running studio serves its `editor_*` tools to agents ([Serving agents from the studio](#serving-agents-from-the-studio)). With `editor.agent.serve` on (Agents > Let agents drive this studio), `mer_editor::serve` keeps `mer_engine_mcp`'s `StudioHost` running, publishes `EditorTools` for every registered command, and runs agents' calls on its frame within `mcp.sync_budget_us`, through the same dispatcher, transactions and store as the person's edits; each run's changes are one staged group, which the person accepts or rejects in History. The Agents page shows the switch, whether it is serving, the agents connected, their recent calls with outcome and time, and Stop serving, and files placement, dressing and lighting tasks for agent-orchestration's content agents with the open level and selection. `world_editor.find` returns components on request, so agents read and set lights. Play's `pie.*` commands are served too (`editor_cmd_pie_start` and the rest), and what a command asks of its host, such as `pie.start` saving the open level, happens for an agent's call as for the person's. Scripted harness tests drive a placement suggestion, and a Simulate session from start to stop, end to end through the served studio.
+**Done (serving agents).** The running studio serves its `editor_*` tools to agents ([Serving agents from the studio](#serving-agents-from-the-studio)). With `editor.agent.serve` on (Agents > Let agents drive this studio), `euc_editor::serve` keeps `euc_engine_mcp`'s `StudioHost` running, publishes `EditorTools` for every registered command, and runs agents' calls on its frame within `mcp.sync_budget_us`, through the same dispatcher, transactions and store as the person's edits; each run's changes are one staged group, which the person accepts or rejects in History. The Agents page shows the switch, whether it is serving, the agents connected, their recent calls with outcome and time, and Stop serving, and files placement, dressing and lighting tasks for agent-orchestration's content agents with the open level and selection. `world_editor.find` returns components on request, so agents read and set lights. Play's `pie.*` commands are served too (`editor_cmd_pie_start` and the rest), and what a command asks of its host, such as `pie.start` saving the open level, happens for an agent's call as for the person's. Scripted harness tests drive a placement suggestion, and a Simulate session from start to stop, end to end through the served studio.
 
 **Still to do.** `editor_inspect`, `editor_layout_get` and `editor_layout_set`, `editor_panel_capture`, `editor_problems`, journal replay after a crash, edits to entities and asset data as commands, other workspaces and floating windows, the other keymap presets, the rest of PIE (Play drawn in the studio's viewport, which `editor.pie.windowed` waits on; pause and step in Sky Pool Drop's window, whose client loop needs the kernel's `TickGate`; a camera start in Sky Pool Drop; eject and possess; keep changes at Stop; Play saves kept apart from the player's in Standalone; the listen and dedicated server modes with network conditions in P3; replays in P6; Play from a packaged studio with no cargo), onboarding tutorials and contextual help, high contrast and screen-reader support, and the performance HUD.
 
 ## Purpose and scope
 
-The editor shell is the application that people open to make games with Meridian. It owns the
+The editor shell is the application that people open to make games with Eucalyptus. It owns the
 window, the docking layout, the panel framework, the command system, undo/redo, selection, the
 reflection-driven inspector, the content browser, play-in-editor (PIE) and the task board where
 people file work for agents and review it. The studio runs no model: Run and Launch open the
@@ -48,7 +48,7 @@ The shell has two audiences with equal weight:
   create a project from a template, place content, tune values, play, and ship a build without
   opening a terminal or a Rust file.
 - **Agents**. Everything a human can do through the GUI is an `EditorCommand` that agents can
-  invoke through [`mer_engine_mcp`](../ai-tooling/engine-mcp.md), and every change an agent makes
+  invoke through [`euc_engine_mcp`](../ai-tooling/engine-mcp.md), and every change an agent makes
   shows up in the same undo history, diff review and presence UI as a human's change.
 
 **In scope**
@@ -57,9 +57,9 @@ The shell has two audiences with equal weight:
 - Window and docking: multi-window, dockable tabs, saved layouts, role-based workspaces.
 - Panel framework (`Panel` trait), menus, toolbars, status bar, notifications, modal dialogs.
 - Command system (`EditorCommand`), keymaps, command palette with fuzzy search.
-- Transactions and undo/redo built on `mer_reflect` `Patch`es, including grouping, merging and agent-authored transactions.
+- Transactions and undo/redo built on `euc_reflect` `Patch`es, including grouping, merging and agent-authored transactions.
 - Selection model shared by all panels.
-- Property inspector auto-generated from `mer_reflect` metadata (`InspectorWidget` trait for custom widgets).
+- Property inspector auto-generated from `euc_reflect` metadata (`InspectorWidget` trait for custom widgets).
 - Content browser over [asset-database](../assets/asset-database.md): folders, collections, search, thumbnails, drag-and-drop, import.
 - Output log, notifications, problem list (validation errors with "fix" actions).
 - Settings: editor preferences, project settings, cvar browser.
@@ -76,13 +76,13 @@ The shell has two audiences with equal weight:
 - Multi-user sessions, presence, locking, version control: [collaboration](collaboration.md) (the shell provides the hooks and UI slots).
 - The task store, plans and harness launch: [agent-orchestration](../ai-tooling/agent-orchestration.md); model calls: the person's harness (README D13). The shell hosts the board and task review.
 - The machine interface itself: [engine-mcp](../ai-tooling/engine-mcp.md); the shell registers editor commands with it.
-- In-game UI widgets and HUD: [ui-runtime](../gameplay/ui-runtime.md) (shares `mer_ui_core` with the editor in v2).
+- In-game UI widgets and HUD: [ui-runtime](../gameplay/ui-runtime.md) (shares `euc_ui_core` with the editor in v2).
 - Asset importing and cooking logic: [asset-pipeline](../assets/asset-pipeline.md); the shell triggers it and shows progress.
 - Packaging a shippable build: [packaging-deployment](../build-ops/packaging-deployment.md); the shell hosts the "Build and publish" dialog.
 
 ## What to build
 
-1. **Editor application (`EditorApp`)**: boots the engine with feature `editor`, creates the `EditorWorld`, loads plugins, restores the last layout, and runs the editor frame loop on `mer_kernel` (`FrameLoop` with an editor phase set).
+1. **Editor application (`EditorApp`)**: boots the engine with feature `editor`, creates the `EditorWorld`, loads plugins, restores the last layout, and runs the editor frame loop on `euc_kernel` (`FrameLoop` with an editor phase set).
 2. **Project launcher**: start screen listing recent projects, templates (2D arcade, third-person, arena shooter, open-world, empty), sample projects per roadmap phase, and "Describe your game" (files a task for the person's harness).
 3. **Project model**: `project.meridian` manifest (name, engine version, enabled plugins, target platforms, content roots), project settings stored as reflected assets, version-upgrade wizard with migration preview.
 4. **Docking and windows**: dockable tabs, splits, floating windows across monitors, maximise-panel, tab overflow, per-workspace layouts saved to `layouts/*.ron`; "reset layout" always available.
@@ -91,7 +91,7 @@ The shell has two audiences with equal weight:
 7. **Command system (`EditorCommand`)**: every user action is a named, reflected command with arguments, enablement condition, undo behaviour, keybinding and help text. Menus, toolbars, palette, keymaps, macros and agents all invoke commands; nothing performs edits directly from widget code.
 8. **Command palette**: `Ctrl K`/`Cmd K`, the studio's one search; fuzzy search over commands, assets, entities, settings and docs; a request nothing matches ("make the sun set later") can be filed as a task for the person's harness.
 9. **Keymaps**: default, plus importable presets (Unreal-like, Unity-like, Blender-like); conflict detection; per-context bindings (viewport vs graph vs text).
-10. **Transaction system (`Transaction`)**: groups `mer_reflect` `Patch`es plus structural ops (spawn/despawn/asset create/delete) into one undoable unit; merge rules for continuous drags; per-document and global undo stacks; persistent history across restarts.
+10. **Transaction system (`Transaction`)**: groups `euc_reflect` `Patch`es plus structural ops (spawn/despawn/asset create/delete) into one undoable unit; merge rules for continuous drags; per-document and global undo stacks; persistent history across restarts.
 11. **Selection model (`Selection`)**: typed, multi-kind selection (entities, assets, graph nodes, keyframes, terrain regions) with primary item, change events, and selection sets; synchronised across panels and to collaborators.
 12. **Property inspector**: auto-generated from `TypeInfo`/`FieldAttr` (ranges, units, enums, colour, curves, asset refs, entity refs), multi-object editing with mixed-value display, search/filter fields, favourites, reset-to-default, "show diff from prefab", inline validation, and per-field "why is this value this?" provenance.
 13. **Custom inspector widgets (`InspectorWidget` trait)**: modules override presentation for their types (curve editor, gradient, colour grading wheel, physics material preview) without forking the generator.
@@ -153,20 +153,20 @@ Layout rules that make it usable:
 
 ```mermaid
 flowchart LR
-    subgraph EditorProcess[mer_editor process]
+    subgraph EditorProcess[euc_editor process]
         UI[Shell UI<br/>docking, panels, palette] --> CMD[Command dispatcher]
         AIP[Task board and review] --> CMD
-        MCP[mer_engine_mcp<br/>editor.* tools] --> CMD
+        MCP[euc_engine_mcp<br/>editor.* tools] --> CMD
         CMD --> TX[Transaction manager<br/>undo/redo, journal]
-        TX --> EW[(EditorWorld<br/>mer_ecs)]
+        TX --> EW[(EditorWorld<br/>euc_ecs)]
         TX --> ADB[(Asset database)]
-        TX --> COL[mer_collab<br/>operation stream]
-        EW --> EXT[Extract] --> RND[mer_renderer<br/>viewports, thumbnails]
+        TX --> COL[euc_collab<br/>operation stream]
+        EW --> EXT[Extract] --> RND[euc_renderer<br/>viewports, thumbnails]
         PIE[PieSession] --> SW[(ServerWorld)]
         PIE --> CW[(ClientWorld x N)]
         EW -->|snapshot| PIE
     end
-    AGT[mer_agents<br/>task board, harness launch] <--> AIP
+    AGT[euc_agents<br/>task board, harness launch] <--> AIP
     AGT <--> MCP
     COL <--> REMOTE[Other editors and agents]
 ```
@@ -174,7 +174,7 @@ flowchart LR
 - **One dispatcher**: UI widgets, the palette, keymaps, macros and agents (through `editor.drive`)
   all produce `EditorCommand`s. The dispatcher checks enablement and permissions, opens a
   `Transaction`, runs the command, commits, and broadcasts.
-- **The `EditorWorld`** (a `mer_ecs` `World` with `WorldKind::Editor`) holds the open level's
+- **The `EditorWorld`** (a `euc_ecs` `World` with `WorldKind::Editor`) holds the open level's
   entities, editor-only components (selection highlight, gizmo state, lock icons) and resources.
   Panels read it through queries; they never mutate it outside a command.
 - **Assets** are edited through the asset database and reflected asset objects; saving writes
@@ -190,9 +190,9 @@ sequenceDiagram
     participant W as Widget / palette / agent
     participant D as Dispatcher
     participant T as TransactionManager
-    participant R as mer_reflect
+    participant R as euc_reflect
     participant E as EditorWorld / assets
-    participant C as mer_collab
+    participant C as euc_collab
     W->>D: invoke("transform.set", args)
     D->>D: can_execute? permission?
     D->>T: begin("Move Streetlight_042", author)
@@ -206,7 +206,7 @@ sequenceDiagram
 ```
 
 - **Patches, not snapshots.** Each edit records a forward `Patch` and its inverse, computed by
-  `mer_reflect` diffing only the touched fields. Undo applies the inverse; redo the forward patch.
+  `euc_reflect` diffing only the touched fields. Undo applies the inverse; redo the forward patch.
   Memory cost is proportional to what changed, not to the size of the world.
 - **Structural ops** (spawn, despawn, reparent, asset create/delete/rename) are recorded as
   explicit operations with their inverse (despawn stores a reflected snapshot of the entity
@@ -305,7 +305,7 @@ flowchart TB
     G --> H[Stopped, the studio takes focus back]
 ```
 
-Nothing opens a port. The protocol is `mer_kernel::pie`, version 1:
+Nothing opens a port. The protocol is `euc_kernel::pie`, version 1:
 
 | Direction | What | Form |
 |---|---|---|
@@ -319,7 +319,7 @@ Nothing opens a port. The protocol is `mer_kernel::pie`, version 1:
 - **What a game honours.** The game says in its hello whether it takes pause and step, and
   whether it started from the camera. The studio greys out what it does not take and says why.
   Pause and step are not optimistic: the header and `pie.status` follow the game's own status,
-  so the tick shown is the game's. `TickGate` in `mer_kernel::pie` lets a fixed-tick loop pause,
+  so the tick shown is the game's. `TickGate` in `euc_kernel::pie` lets a fixed-tick loop pause,
   resume and run single steps.
 - **Modes in v1.** Standalone opens the game's window as a player sees it. Simulate runs the game
   with no window and no player; the game decides what simulates (Sky Pool Drop's traversal bot
@@ -351,7 +351,7 @@ Nothing opens a port. The protocol is `mer_kernel::pie`, version 1:
               4. Add 12 point lights, warm 2700K
               [Run] [Edit plan] [Cancel]
    |
-   v  (agent runs through mer_engine_mcp; every step is a tagged transaction)
+   v  (agent runs through euc_engine_mcp; every step is a tagged transaction)
  [Progress]   step 3/4, 9 stalls placed, viewport highlights new entities in cyan
    |
    v
@@ -423,21 +423,21 @@ test (see Testing) with a time target for a first-time user who has watched a 3-
 ### UI stack and editor frame
 
 - **v1 (P2–P4)**: immediate-mode UI with `egui` for all shell panels, rendered by
-  `mer_renderer` as an overlay pass into the editor swapchain (D8). Docking via a tiles/dock
+  `euc_renderer` as an overlay pass into the editor swapchain (D8). Docking via a tiles/dock
   crate wrapped behind the `Panel` trait so panels never import `egui` types directly except
   inside a `ui` adapter module (lint-enforced).
-- **v2 (P5+)**: retained UI on `mer_ui_core` (shared with [ui-runtime](../gameplay/ui-runtime.md)):
+- **v2 (P5+)**: retained UI on `euc_ui_core` (shared with [ui-runtime](../gameplay/ui-runtime.md)):
   reactive bindings, virtualised lists, GPU text, proper accessibility tree. Panels migrate one by
   one because the `Panel` trait hides the toolkit.
 - **Editor frame**: the editor runs its own `Frame` schedule at display rate (capped at 144 Hz,
   throttled to 10 Hz when the window is unfocused and nothing animates). Simulation schedules run
   only during PIE/simulate. UI layout and painting run on the main thread; inspector generation,
-  search, thumbnail rendering and asset queries run as `mer_kernel` jobs and never block input.
+  search, thumbnail rendering and asset queries run as `euc_kernel` jobs and never block input.
 
 ```text
 Editor frame (60–144 Hz)
   platform events -> input routing (focused panel / viewport / palette)
-  command dispatch (queued commands, remote ops from mer_collab)
+  command dispatch (queued commands, remote ops from euc_collab)
   PIE tick(s) if playing                        [budgeted, see Performance]
   panel update + layout (main thread)           <= 2 ms target
   extract -> render viewports + UI overlay
@@ -480,7 +480,7 @@ pub struct EditorDesc {
     pub safe_mode: bool,           // skip third-party plugins and saved layout
 }
 
-/// Module-local extension point; wraps mer_kernel's EnginePlugin for editor-only registration.
+/// Module-local extension point; wraps euc_kernel's EnginePlugin for editor-only registration.
 pub trait EditorPlugin: Send + Sync + 'static {
     fn name(&self) -> &'static str;
     fn build(&self, reg: &mut EditorRegistry);
@@ -519,7 +519,7 @@ pub trait Panel: Send + 'static {
     fn empty_state(&self) -> Option<EmptyState> { None }
 }
 
-/// Toolkit-agnostic drawing and input context; v1 adapts egui, v2 adapts mer_ui_core.
+/// Toolkit-agnostic drawing and input context; v1 adapts egui, v2 adapts euc_ui_core.
 pub struct PanelCtx<'a> { /* ui builder, world read access, dispatcher, selection, theme */ }
 
 impl PanelCtx<'_> {
@@ -575,7 +575,7 @@ impl TransactionManager {
     pub fn redo(&self, doc: DocumentId) -> Result<TxId, EditorError>;
     pub fn undo_group(&self, group: TxGroupId) -> Result<usize, EditorError>; // e.g. whole agent run
     pub fn history(&self, filter: &HistoryFilter) -> Vec<TransactionSummary>;
-    pub fn apply_remote(&self, tx: Transaction) -> Result<TxId, EditorError>; // from mer_collab
+    pub fn apply_remote(&self, tx: Transaction) -> Result<TxId, EditorError>; // from euc_collab
 }
 
 pub struct TxBuilder<'a> { /* ... */ }
@@ -613,8 +613,8 @@ pub trait InspectorWidget: Send + Sync + 'static {
 }
 
 // ---------- PIE ----------
-// v1 (EDSHELL-D12) is mer_editor_core::pie: Pie (one session at a time), PieSession, PieDesc,
-// PieMode, PieStatus and the pie.* commands; the game's side is mer_kernel::pie. The sketch
+// v1 (EDSHELL-D12) is euc_editor_core::pie: Pie (one session at a time), PieSession, PieDesc,
+// PieMode, PieStatus and the pie.* commands; the game's side is euc_kernel::pie. The sketch
 // below is the in-process design that later modes grow into.
 pub struct PieSession { /* worlds, views, conditioners, start snapshot */ }
 
@@ -686,7 +686,7 @@ impl EditorPlugin for LightingPlugin {
 
 - **Project manifest** `project.meridian` (RON, diff-friendly):
   `{ name, engine_version, project_id: AssetId, plugins: [{crate, version, enabled}], platforms: [PlatformTarget], content_roots: [path], default_workspace, template_origin }`.
-  Versioned through `mer_reflect` `Migration`; the upgrade wizard shows the migration diff before applying.
+  Versioned through `euc_reflect` `Migration`; the upgrade wizard shows the migration diff before applying.
 - **Project settings**: reflected assets under `Config/` (one file per settings type), with
   per-platform override files `Config/<platform>/<Type>.ron`.
 - **Editor preferences** (per user, not in source control): `studio.json` in the user's settings
@@ -699,7 +699,7 @@ impl EditorPlugin for LightingPlugin {
   Unknown panels (plugin removed) are kept as placeholders so the layout survives plugin toggles.
 - **Keymaps**: `keymaps/<name>.ron`: `[{chord: "Ctrl+Shift+D", command: "entity.duplicate", context: "viewport"}]`.
 - **Transaction journal** `.meridian/journal/<session>.mtj`: append-only, length-prefixed records
-  `{tx_id u64, time, author, document, ops: [TxOp in mer_reflect binary]}`, blake3 checksum per
+  `{tx_id u64, time, author, document, ops: [TxOp in euc_reflect binary]}`, blake3 checksum per
   record so a torn final record is detected and dropped on recovery.
 - **Command registry export**: JSON `[{id, label, args_schema: JSON Schema, permission, undo, keybindings, contexts}]`,
   generated at startup and served to agents (`editor.list_commands`) and to the palette.
@@ -722,14 +722,14 @@ impl EditorPlugin for LightingPlugin {
 | [asset-database](../assets/asset-database.md) | `AssetId`, `AssetRecord`, `AssetQuery`, `DependencyGraph`, `Provenance`, `ValidationRule` | Content browser, reference viewer, provenance badges |
 | [asset-pipeline](../assets/asset-pipeline.md) | `Importer` list, `CookRequest`, `AssetChanged` events | Import dialog, cook progress UI |
 | [renderer](../rendering/renderer.md) | `View`, `RenderGraph` overlay pass, preview worlds for thumbnails | UI overlay pass registration |
-| [ui-runtime](../gameplay/ui-runtime.md) | `mer_ui_core` (v2 layout, text, accessibility), `LocKey`, `AccessibilityNode` | Second major consumer, driving `mer_ui_core` requirements (virtualised lists, docking) |
+| [ui-runtime](../gameplay/ui-runtime.md) | `euc_ui_core` (v2 layout, text, accessibility), `LocKey`, `AccessibilityNode` | Second major consumer, driving `euc_ui_core` requirements (virtualised lists, docking) |
 | [transport](../networking/transport.md) | `NetConditioner` presets, loopback `Connection` | PIE network profiles |
 | [replication](../networking/replication.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | `TransportStats`-style per-connection stats, misprediction counters | Network inspector panel host |
 | [scripting](../gameplay/scripting.md) | `HotReload`, `ScriptHost` | Hot-reload status, script error navigation |
 | [world-editor](world-editor.md) | `Viewport` panels, `EditorTool`s, `Outliner` | `Panel`, `EditorCommand`, `Transaction`, `Selection`, `PanelCtx` |
 | [graph-tools](graph-tools.md) | `GraphEditorWidget` as document panels | Document tabs, per-document undo stacks, diff review component |
 | [collaboration](collaboration.md) | `CollabSession`, `Presence`, `Operation`, `ParticipantKind`, `Changelist`, `LockRequest` | Committed `Transaction` stream; `apply_remote`; presence UI slots in outliner, inspector, tabs |
-| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface`, `ToolDesc`, `Permission`, `AuditEntry` (from `mer_agent_surface`), the registry, the module catalogue (`mer_knowledge`) | `editor.*` tools; every `EditorCommand` auto-exposed as a tool |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface`, `ToolDesc`, `Permission`, `AuditEntry` (from `euc_agent_surface`), the registry, the module catalogue (`euc_knowledge`) | `editor.*` tools; every `EditorCommand` auto-exposed as a tool |
 | [agent-orchestration](../ai-tooling/agent-orchestration.md) | `TaskStore`, `Task`, `TaskPlan`, `HARNESSES`, `open_terminal`, `ApprovalGate`, `ChangeProvenance` | Task board and review; Run and Launch; a person's done or send-back on a task |
 | [verification](../ai-tooling/verification.md) | `TestSuite`, `Finding` | Problems panel shows findings; UI tests run through headless editor |
 | [packaging-deployment](../build-ops/packaging-deployment.md), [build-system](../build-ops/build-system.md) | `PlatformTarget`, `PackageManifest`, `BuildProfile`, `xtask` commands | "Build and publish" dialog, build progress |
@@ -742,19 +742,19 @@ impl EditorPlugin for LightingPlugin {
   `color`, `hidden`, `category` and `tooltip: LocKey`; this is the minimum set of editor hints. `Patch` must support computing an inverse (`Patch::invert(&before)`).
 - [engine-mcp](../ai-tooling/engine-mcp.md): resolved. The studio uses engine-mcp's `Permission`:
   `editor.drive` for every editor tool, PIE included, and `admin` for project creation.
-- [ui-runtime](../gameplay/ui-runtime.md): `mer_ui_core` must provide a docking layout primitive
+- [ui-runtime](../gameplay/ui-runtime.md): `euc_ui_core` must provide a docking layout primitive
   and virtualised list/tree widgets by P5 for the v2 editor migration.
 
 ## Performance budgets
 
 Measured on the "PC high" reference machine (README §2.1) with the P5 city sample open
 (4 km², ~3M placed instances, 1,200 cells, 40 loaded), unless stated. Benches live in
-`mer_editor/benches`; UI tests run in the headless editor with offscreen rendering.
+`euc_editor/benches`; UI tests run in the headless editor with offscreen rendering.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
 | Editor cold start to interactive (project open, layout restored) | ≤ 4 s | 8 s | `ui_test_cold_start` timestamp to first input accepted |
-| Shell UI CPU per frame (all docked panels, excluding viewports) | ≤ 2 ms | 4 ms | `mer.editor.panels` span |
+| Shell UI CPU per frame (all docked panels, excluding viewports) | ≤ 2 ms | 4 ms | `euc.editor.panels` span |
 | Single panel `ui()` | ≤ 0.5 ms | 1 ms (flagged in HUD) | per-panel span |
 | Input-to-visible-response in UI (click, keypress) | ≤ 1 frame | 2 frames | latency marker from `RawInputEvent` to present |
 | Command palette results after keystroke (100k assets, 3k commands) | ≤ 16 ms | 50 ms | `bench_palette_search` |
@@ -768,7 +768,7 @@ Measured on the "PC high" reference machine (README §2.1) with the P5 city samp
 | PIE stop and return to edit | ≤ 0.5 s | 1.5 s | same |
 | Content browser scroll, 100k assets in folder view | 60 fps steady | no frame > 33 ms | `ui_test_browser_scroll` |
 | Thumbnail generation throughput (background) | ≥ 30 assets/s | 10 assets/s | `bench_thumbnails` |
-| Auto-save stall on the main thread | ≤ 5 ms | 16 ms | `mer.editor.autosave` span |
+| Auto-save stall on the main thread | ≤ 5 ms | 16 ms | `euc.editor.autosave` span |
 | Crash recovery: journal replay of 1,000 transactions | ≤ 2 s | 5 s | `test_journal_replay` |
 | Editor idle CPU (unfocused, nothing animating) | ≤ 2% of one core | 5% | soak test |
 | Editor memory overhead excluding worlds and assets | ≤ 1.5 GB | 3 GB | `editor.memory` metric |
@@ -780,9 +780,9 @@ running editor" includes editor relaunch; the cold-start hard limit above is hal
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `egui` (+ `egui-wgpu` integration patterns) | latest stable (0.x; verify at implementation time) | 1 | All v1 shell panels, inspector, palette, dialogs | Immediate mode re-lays-out every frame (cost grows with visible widgets); limited text shaping and RTL; accessibility via AccessKit is partial; styling is coarse; large virtualised trees need care | Wrap behind `PanelCtx` so panels never see `egui` types. Write our own renderer backend on `mer_renderer` (one render path, D8). Replace with retained `mer_ui_core` in v2 (P4) for virtualised lists, reactive binding, full a11y. Why: 3M-row outliners and 10k-element inspectors exceed what immediate mode does within 2 ms |
-| `egui_dock` or `egui_tiles` | latest stable | 1 | Docking, tabs, splits in v1 | Multi-window docking across monitors is limited; layout serialisation is crate-specific | Keep our own `DockNode` layout format and convert at the boundary so layouts survive the v2 switch. Replace with `mer_ui_core` docking in v2 |
-| `accesskit` | latest stable | 0 | Screen-reader tree on Windows/macOS/Linux | Coverage depends on the UI toolkit feeding it correctly | Keep; v2 `mer_ui_core` emits `AccessibilityNode` trees directly into it |
+| `egui` (+ `egui-wgpu` integration patterns) | latest stable (0.x; verify at implementation time) | 1 | All v1 shell panels, inspector, palette, dialogs | Immediate mode re-lays-out every frame (cost grows with visible widgets); limited text shaping and RTL; accessibility via AccessKit is partial; styling is coarse; large virtualised trees need care | Wrap behind `PanelCtx` so panels never see `egui` types. Write our own renderer backend on `euc_renderer` (one render path, D8). Replace with retained `euc_ui_core` in v2 (P4) for virtualised lists, reactive binding, full a11y. Why: 3M-row outliners and 10k-element inspectors exceed what immediate mode does within 2 ms |
+| `egui_dock` or `egui_tiles` | latest stable | 1 | Docking, tabs, splits in v1 | Multi-window docking across monitors is limited; layout serialisation is crate-specific | Keep our own `DockNode` layout format and convert at the boundary so layouts survive the v2 switch. Replace with `euc_ui_core` docking in v2 |
+| `accesskit` | latest stable | 0 | Screen-reader tree on Windows/macOS/Linux | Coverage depends on the UI toolkit feeding it correctly | Keep; v2 `euc_ui_core` emits `AccessibilityNode` trees directly into it |
 | `nucleo` (fuzzy matcher) | latest stable | 0 | Palette and quick-open fuzzy matching | Matching only; no ranking by usage or semantics | Wrap; add frecency ranking and blend with asset-database embedding search for semantic hits |
 | `rfd` | latest stable | 0 | Native file/folder dialogs | Blocking on some platforms | Call from a job; replace with in-editor file browser for console devkits |
 | `tracing-subscriber` | latest stable | 0 | Feeding the output log from `tracing` | Formatting only | Custom layer writes structured records into a ring buffer the log panel virtualises |
@@ -798,7 +798,7 @@ docking, matching, dialogs and accessibility only.
 
 - **Engine integration**: editor feature builds of every runtime crate; `EditorWorld` support in
   ECS; snapshots for PIE; loopback transport and conditioner for multi-client PIE.
-- **UI rendering**: `mer_renderer` overlay pass for UI, offscreen render targets for headless
+- **UI rendering**: `euc_renderer` overlay pass for UI, offscreen render targets for headless
   editor tests, icon atlas pipeline, font assets (UI font with full Latin/Cyrillic/Greek/CJK
   fallback, monospace font for logs/code).
 - **Content**: project templates for each roadmap phase (P1 *Two-Up*, P2 *Sky Pool Drop*, P3
@@ -832,7 +832,7 @@ docking, matching, dialogs and accessibility only.
 - [ ] `editor.*` agent surface registered with contract tests; every command reachable by agents.
 - [ ] *Sky Pool Drop* was built in this editor by designers using GUI tools only (no hand-written Rust for level content).
 
-v2 (P5) adds: `mer_ui_core` retained UI for outliner, inspector, content browser and log;
+v2 (P5) adds: `euc_ui_core` retained UI for outliner, inspector, content browser and log;
 full keymap presets; 5 languages; crash recovery from journal.
 v3 (P7) adds: flagship-scale budgets on the P7 world; task review handles multi-hour agent runs
 with incremental review; usability targets met for 90% of first-time users.
@@ -859,7 +859,7 @@ with incremental review; usability targets met for 90% of first-time users.
 
 ### Task slicing (in order)
 
-1. **API skeleton**: `mer_editor` with all public types from this doc as stubs; the `mer_editor` binary opens an empty window. Context: API sketch, workspace conventions.
+1. **API skeleton**: `euc_editor` with all public types from this doc as stubs; the `euc_editor` binary opens an empty window. Context: API sketch, workspace conventions.
 2. **Dispatcher and command derive**: `EditorCommand` derive macro, registry, JSON export, keymaps. Gate: unit tests; command JSON schema golden.
 3. **Transaction manager**: patches + inverses, structural ops, merge rules, per-document stacks. Gate: undo/redo property test against the snapshot model.
 4. **Shell UI v1**: `egui` adapter behind `PanelCtx`, docking, menus, toolbar, status bar, layouts. Gate: layout round trip; golden screenshots.
@@ -872,7 +872,7 @@ with incremental review; usability targets met for 90% of first-time users.
 11. **Accessibility and themes**. Gate: accessibility audit test.
 12. **Agent surface** (`editor.*`) and parity test. Gate: agent parity test for 100% of commands.
 13. **Crash safety**: journal, auto-save, panel isolation. Gate: crash-recovery nightly.
-14. **v2 migration (P5)**: one task per panel moving from `egui` adapter to `mer_ui_core`, golden screenshots updated by human approval.
+14. **v2 migration (P5)**: one task per panel moving from `egui` adapter to `euc_ui_core`, golden screenshots updated by human approval.
 
 Panels contributed by other modules (lighting panel, network inspector, ECS system graph) are
 tasks in those modules' crates that depend only on the `Panel`/`EditorCommand` API.
@@ -912,7 +912,7 @@ tasks in those modules' crates that depend only on the `Panel`/`EditorCommand` A
 
 ## Agent surface
 
-Registered under `editor.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Every
+Registered under `editor.` with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md). Every
 `EditorCommand` is also auto-exposed as `editor.cmd.<id>` with its reflected argument schema.
 Every tool needs `editor.drive`; `editor.panel.capture` also needs `capture`, and
 `editor.project.create` also needs `admin`. All are audit-logged and
@@ -945,7 +945,7 @@ Invariants exposed (`editor.invariants`): the seven invariants above.
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
 | v1 | P2–P4 | `egui`-based shell, docking, commands, transactions, inspector, content browser, PIE (standalone, listen + N, and dedicated + N from P3), task review with staging, launcher and templates | Inspector or outliner over budget on P4 world sizes; accessibility gaps block usability targets; multi-window docking needs |
-| v2 | P5–P6 | Retained UI on `mer_ui_core`, crash-safe journal, localisation, keymap presets, problem auto-fixes | Flagship content team size (100+ concurrent users and agents) or multi-hour agent runs strain review UX |
+| v2 | P5–P6 | Retained UI on `euc_ui_core`, crash-safe journal, localisation, keymap presets, problem auto-fixes | Flagship content team size (100+ concurrent users and agents) or multi-hour agent runs strain review UX |
 | v3 | P7 | Review at scale (agent runs summarised by intent, risk-ranked changes), any command driven from the person's harness through `editor.drive`, adaptive layouts that learn per user, remote/cloud editor sessions streaming the viewport, usability ≥ 90% | — (10-year target) |
 
 10-year notes: most edits will be made by agents; the shell's main job becomes making those
@@ -969,7 +969,7 @@ undo) matters more than widget count.
   [collaboration](collaboration.md)? Current lean: shell owns the widget, collaboration owns
   `Changelist` data; both consume the same `Transaction` model.
 - **Open question**: remote/cloud editor (stream the viewport to a thin client) in v3 needs a
-  video-streaming path. Proposed: a "remote editor streaming" sub-crate inside `mer_editor`
+  video-streaming path. Proposed: a "remote editor streaming" sub-crate inside `euc_editor`
   rather than a new module, revisit at P6.
 
 ## Design decisions
@@ -977,15 +977,15 @@ undo) matters more than widget count.
 | ID | Decision | Rationale | Alternatives rejected |
 |---|---|---|---|
 | EDSHELL-D1 | Every edit is an `EditorCommand` in a `Transaction` | One path for undo, collaboration, agents, audit and macros | Widget-level mutation with ad hoc undo (inconsistent, untestable) |
-| EDSHELL-D2 | Undo by field-level `mer_reflect` patches with inverses | Memory proportional to change size; same format as collaboration and network deltas | Full snapshots per step (memory); command-specific undo code (bug-prone) |
-| EDSHELL-D3 | Toolkit hidden behind `PanelCtx`; own layout format | Allows `egui` → `mer_ui_core` migration panel by panel | Exposing `egui` directly (lock-in) |
+| EDSHELL-D2 | Undo by field-level `euc_reflect` patches with inverses | Memory proportional to change size; same format as collaboration and network deltas | Full snapshots per step (memory); command-specific undo code (bug-prone) |
+| EDSHELL-D3 | Toolkit hidden behind `PanelCtx`; own layout format | Allows `egui` → `euc_ui_core` migration panel by panel | Exposing `egui` directly (lock-in) |
 | EDSHELL-D4 | PIE from in-memory snapshot, client/server via loopback | Fast play start; real netcode paths (ECS-D8) | Reload from disk (slow); shared world (hides net bugs) |
 | EDSHELL-D5 | AI changes staged until accepted | Humans stay in control (README principle 10); undo of a whole agent run | Direct commits by agents (silent changes) |
 | EDSHELL-D6 | Role-based workspaces over one configurable shell | Non-programmers see only relevant tools; experts customise | Separate apps per role (fragmented) |
 | EDSHELL-D7 | One search box for commands, assets, entities and settings, which files a task when nothing matches | Discoverability for new users and speed for experts | Separate menus and finders only |
 | EDSHELL-D8 | `EditorPlugin` as module-local extension wrapper over `EnginePlugin` | Editor-only registration stays out of runtime builds | Registering editor items through `EnginePlugin` directly (leaks editor types into runtime crates) |
 | EDSHELL-D9 | Author-scoped undo; never revert another participant's op | Predictable behaviour with collaborators and agents | Global linear undo (surprising, destructive) |
-| EDSHELL-D10 | Commands, transactions, selection, layouts and the panel registry live in `mer_editor_core`, a layer 6 crate with no UI toolkit in its API | Tests and agents drive the shell without a window; the studio converts layouts to `egui_dock` at its edge | Keeping them in `mer_editor` (tied to `egui`, hard to test headless) |
-| EDSHELL-D12 | Play v1 runs the game as a child process built by cargo and talks to it over stdin and stdout (`mer_kernel::pie`) | One studio plays any game with no `unsafe` and no second event loop; a game crash cannot take the studio down; the game runs as a player runs it; no port opens | Loading the game as a library (no stable ABI, needs `unsafe`); hosting its worlds in the studio now (EDSHELL-D4, waits on a studio built with the game); a local TCP control port (the studio opens no ports) |
+| EDSHELL-D10 | Commands, transactions, selection, layouts and the panel registry live in `euc_editor_core`, a layer 6 crate with no UI toolkit in its API | Tests and agents drive the shell without a window; the studio converts layouts to `egui_dock` at its edge | Keeping them in `euc_editor` (tied to `egui`, hard to test headless) |
+| EDSHELL-D12 | Play v1 runs the game as a child process built by cargo and talks to it over stdin and stdout (`euc_kernel::pie`) | One studio plays any game with no `unsafe` and no second event loop; a game crash cannot take the studio down; the game runs as a player runs it; no port opens | Loading the game as a library (no stable ABI, needs `unsafe`); hosting its worlds in the studio now (EDSHELL-D4, waits on a studio built with the game); a local TCP control port (the studio opens no ports) |
 | EDSHELL-D11 | The journal is `.eucalyptus/journal/<session>.mtj` with an FNV-1a check per record, and layouts are saved in `studio.json` | One project folder for studio files; no new hash dependency for a crash check | `.meridian/journal/` with blake3, and `layouts/<workspace>.ron` (both wait on a decision) |
-| EDSHELL-D13 | The running studio serves agents through `mer_engine_mcp`'s file mailbox, only while the person turns on `editor.agent.serve`, and runs their calls on its frame | The studio stays free of ports and protocols, and the harness keeps one MCP server; running on the frame keeps one writer for the studio's documents with no locks, and the budget keeps frames smooth; an invitation keeps an agent out of a person's studio until they want it there | An MCP server inside the studio (opens a port or needs the harness to start the studio); running calls on the link's thread behind a lock (a second writer for every document) |
+| EDSHELL-D13 | The running studio serves agents through `euc_engine_mcp`'s file mailbox, only while the person turns on `editor.agent.serve`, and runs their calls on its frame | The studio stays free of ports and protocols, and the harness keeps one MCP server; running on the frame keeps one writer for the studio's documents with no locks, and the budget keeps frames smooth; an invitation keeps an agent out of a person's studio until they want it there | An MCP server inside the studio (opens a port or needs the harness to start the studio); running calls on the link's thread behind a lock (a second writer for every document) |

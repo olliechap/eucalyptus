@@ -1,0 +1,71 @@
+{
+  "crate": "euc_editor_world",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_editor_world::bench_marquee_100k",
+      "metric": "Marquee select, 100k instances in rect",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.05,
+      "hard_limit": 0.15,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/world-editor.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_editor_world::bench_outliner_search",
+      "metric": "Outliner search, 50M entities, simple token",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.1,
+      "hard_limit": 3.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/world-editor.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_editor_world::bench_save_touched",
+      "metric": "Save after editing 1,000 entities",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.0,
+      "hard_limit": 3.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/world-editor.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_editor_world::bench_procgen_block_preview",
+      "metric": "Procgen preview, 1 city block (64 lots)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 3.0,
+      "hard_limit": 10.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/world-editor.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_editor_world::bench_procgen_bake",
+      "metric": "Procgen bake to entities, 50k entities",
+      "unit": "s",
+      "dimension": "time",
+      "target": 10.0,
+      "hard_limit": 30.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/editor/world-editor.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

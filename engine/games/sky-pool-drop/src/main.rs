@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use mer_gameplay::MemorySaveStorage;
-use mer_kernel::pie::PieArgs;
+use euc_gameplay::MemorySaveStorage;
+use euc_kernel::pie::PieArgs;
 use sky_pool_drop::bot::{play_round, Bot};
 use sky_pool_drop::client::{self, ClientOptions};
 use sky_pool_drop::pie::SimulateOptions;
@@ -43,7 +43,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--checkpoint" => args.checkpoint = true,
             "--silent" => args.silent = true,
             "--shots" => args.shots = Some(PathBuf::from(value("--shots")?)),
-            "--size" => args.size = Some(mer_client::parse_size(&value("--size")?)?),
+            "--size" => args.size = Some(euc_client::parse_size(&value("--size")?)?),
             "--round" => {
                 let n: usize = value("--round")?
                     .parse()

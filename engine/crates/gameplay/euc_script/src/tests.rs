@@ -1,0 +1,716 @@
+use super::*;
+use euc_ecs::{Component, Entity, WorldDesc};
+use euc_math::{DVec3, Vec3, WorldPos};
+use euc_weather::WindField;
+use std::process::Command;
+
+const API: ApiVersion = ApiVersion::new(1, 0);
+
+/// A small game context for tests.
+#[derive(Default)]
+struct Game {
+    height: f64,
+    position: Vec3,
+    wind_speed: f64,
+    wind_velocity: Vec3,
+    log: Vec<i64>,
+    door_open: bool,
+}
+
+fn bindings() -> HostBindings<Game> {
+    let mut host = HostBindings::new(API);
+    host.property("pawn.height", PinType::Float, |g: &Game| {
+        Value::Float(g.height)
+    })
+    .unwrap();
+    host.property("pawn.position", PinType::Vec3, |g: &Game| {
+        Value::Vec3(g.position)
+    })
+    .unwrap();
+    host.property_mut(
+        "wind.speed",
+        PinType::Float,
+        |g: &Game| Value::Float(g.wind_speed),
+        |g: &mut Game, v| g.wind_speed = v.as_float().unwrap_or(0.0),
+    )
+    .unwrap();
+    host.property_mut(
+        "wind.velocity",
+        PinType::Vec3,
+        |g: &Game| Value::Vec3(g.wind_velocity),
+        |g: &mut Game, v| g.wind_velocity = v.as_vec3().unwrap_or(Vec3::ZERO),
+    )
+    .unwrap();
+    host.property_mut(
+        "door.open",
+        PinType::Bool,
+        |g: &Game| Value::Bool(g.door_open),
+        |g: &mut Game, v| g.door_open = v.as_bool().unwrap_or(false),
+    )
+    .unwrap();
+    host.function(
+        "log",
+        &[("value", PinType::Int)],
+        None,
+        |g: &mut Game, args| {
+            g.log.push(args[0].as_int().unwrap_or(-1));
+            Ok(None)
+        },
+    )
+    .unwrap();
+    host.pure_function(
+        "double",
+        &[("value", PinType::Float)],
+        PinType::Float,
+        |_: &mut Game, args| Ok(Some(Value::Float(args[0].as_float().unwrap_or(0.0) * 2.0))),
+    )
+    .unwrap();
+    host.function("fail", &[], None, |_: &mut Game, _| Err("no".into()))
+        .unwrap();
+    host
+}
+
+fn text(s: &str) -> Literal {
+    Literal::Text(s.to_string())
+}
+
+fn run_ticks(
+    host: &mut ScriptHost,
+    game: &mut Game,
+    b: &mut HostBindings<Game>,
+    from: u64,
+    count: u64,
+) -> Vec<TickReport> {
+    (from..from + count)
+        .map(|t| host.tick(game, b, &TickEnv::fixed(t, 1.0 / 120.0)))
+        .collect()
+}
+
+/// tick -> gate (closed at start) -> log(tick). Begin play opens the gate after a 3-tick delay;
+/// a "close" event closes it; a do-once logs 100 the first time the gate passes.
+fn gate_graph() -> ScriptGraph {
+    let mut g = ScriptGraph::new(API);
+    let begin = g.add("event.begin_play");
+    let delay = g.add("flow.delay");
+    g.set_default(delay, "ticks", Literal::Int(3));
+    let gate = g.add("flow.gate");
+    let tick = g.add("event.tick");
+    let seq = g.add_with("flow.sequence", &[("outputs", Literal::Int(2))]);
+    let log_tick = g.add_with("host.call", &[("item", text("log"))]);
+    let once = g.add("flow.do_once");
+    let log_once = g.add_with("host.call", &[("item", text("log"))]);
+    g.set_default(log_once, "value", Literal::Int(100));
+    let close = g.add_with("event.custom", &[("name", text("close"))]);
+    g.connect(begin, "then", delay, "in");
+    g.connect(delay, "completed", gate, "open");
+    g.connect(tick, "then", gate, "enter");
+    g.connect(gate, "exit", seq, "in");
+    g.connect(seq, "then_0", log_tick, "in");
+    g.connect(tick, "tick", log_tick, "value");
+    g.connect(seq, "then_1", once, "in");
+    g.connect(once, "completed", log_once, "in");
+    g.connect(close, "then", gate, "close");
+    g
+}
+
+#[test]
+fn gates_delays_and_flow_run_deterministically() {
+    let run = || {
+        let mut b = bindings();
+        let program = GraphCompiler::compile(&gate_graph(), b.api()).unwrap();
+        let mut host = ScriptHost::new();
+        let id = host.load_graph(&program).unwrap();
+        let mut game = Game::default();
+        run_ticks(&mut host, &mut game, &mut b, 0, 6);
+        host.raise_custom("close");
+        run_ticks(&mut host, &mut game, &mut b, 6, 3);
+        let stats = host.stats(id);
+        (game.log, stats.ticks, stats.faults)
+    };
+    let (log, ticks, faults) = run();
+    // The delay set at tick 0 fires at tick 3 and opens the gate before tick 3's handler runs.
+    // The close event is handled at the start of tick 6.
+    assert_eq!(log, vec![3, 100, 4, 5]);
+    assert_eq!((ticks, faults), (9, 0));
+    assert_eq!(run().0, log, "same inputs, same trace");
+}
+
+#[test]
+fn branch_math_variables_and_pure_host_calls() {
+    let mut g = ScriptGraph::new(API);
+    g.add_variable("count", PinType::Int, Some(Literal::Int(0)));
+    let tick = g.add("event.tick");
+    let get = g.add_with("var.get", &[("name", text("count"))]);
+    let add = g.add("int.add");
+    g.set_default(add, "b", Literal::Int(1));
+    let set = g.add_with("var.set", &[("name", text("count"))]);
+    let rem = g.add("int.rem");
+    g.set_default(rem, "b", Literal::Int(2));
+    let is_even = g.add("cmp.eq");
+    g.set_default(is_even, "b", Literal::Int(0));
+    let branch = g.add("flow.branch");
+    let double = g.add_with("host.call", &[("item", text("double"))]);
+    let to_int = g.add("float.round");
+    let log = g.add_with("host.call", &[("item", text("log"))]);
+    g.connect(tick, "then", set, "in");
+    g.connect(get, "value", add, "a");
+    g.connect(add, "result", set, "value");
+    g.connect(set, "then", branch, "in");
+    g.connect(set, "value", rem, "a");
+    g.connect(rem, "result", is_even, "a");
+    g.connect(is_even, "result", branch, "condition");
+    g.connect(branch, "true", log, "in");
+    g.connect(set, "value", double, "value");
+    g.connect(double, "result", to_int, "value");
+    g.connect(to_int, "result", log, "value");
+    let mut b = bindings();
+    let program = GraphCompiler::compile(&g, b.api()).unwrap();
+    assert!(program
+        .capabilities
+        .0
+        .contains(&HostCapability::CallFunction("double".into())));
+    let mut host = ScriptHost::new();
+    let id = host.load_graph(&program).unwrap();
+    let mut game = Game::default();
+    run_ticks(&mut host, &mut game, &mut b, 0, 6);
+    assert_eq!(game.log, vec![4, 8, 12]);
+    assert_eq!(host.variable(id, "count"), Some(Value::Int(6)));
+    host.set_variable(id, "count", Value::Int(41)).unwrap();
+    assert!(host.set_variable(id, "count", Value::Bool(true)).is_err());
+    run_ticks(&mut host, &mut game, &mut b, 6, 1);
+    assert_eq!(game.log.last(), Some(&84));
+}
+
+#[test]
+fn type_checker_reports_errors_by_node_and_pin() {
+    let b = bindings();
+    let mut g = ScriptGraph::new(API);
+    let tick = g.add("event.tick");
+    let branch = g.add("flow.branch");
+    let height = g.add_with("host.get", &[("item", text("pawn.height"))]);
+    let bogus = g.add("float.teleport");
+    let set = g.add_with("host.set", &[("item", text("pawn.height"))]);
+    let missing_var = g.add_with("var.get", &[("name", text("nope"))]);
+    let a = g.add("float.add");
+    let c = g.add("float.mul");
+    let log = g.add_with("host.call", &[("item", text("log"))]);
+    let log2 = g.add_with("host.call", &[("item", text("log"))]);
+    g.set_default(log2, "value", Literal::Float(1.5));
+    g.connect(tick, "then", branch, "in");
+    // Float into Bool.
+    g.connect(height, "value", branch, "condition");
+    // Unknown pin, and a link from an input.
+    g.connect(tick, "later", log, "in");
+    g.connect(log, "value", branch, "in");
+    // A pure loop.
+    g.connect(a, "result", c, "a");
+    g.connect(c, "result", a, "a");
+    // Exec fan-out.
+    g.connect(branch, "true", log, "in");
+    g.connect(branch, "true", log2, "in");
+    // Two links into one input.
+    g.connect(tick, "dt", a, "b");
+    g.connect(height, "value", a, "b");
+    let diags = GraphCompiler::check(&g, b.api()).unwrap_err();
+    let has = |node: NodeId, pin: Option<&str>, text: &str| {
+        diags.iter().any(|d| {
+            d.severity == Severity::Error
+                && d.node == Some(node)
+                && d.pin.as_ref().map(|p| p.0.as_str()) == pin
+                && d.message.contains(text)
+        })
+    };
+    assert!(
+        has(branch, Some("condition"), "type mismatch: Float"),
+        "{diags:#?}"
+    );
+    assert!(has(bogus, None, "unknown node kind"));
+    assert!(has(set, None, "read-only"));
+    assert!(has(missing_var, None, "no variable named nope"));
+    assert!(has(tick, Some("later"), "no output pin"));
+    assert!(has(log, Some("value"), "starts at an input"));
+    assert!(has(a, None, "loop") || has(c, None, "loop"));
+    assert!(has(branch, Some("true"), "more than one node"));
+    assert!(has(a, Some("b"), "more than one link"));
+    assert!(has(log2, Some("value"), "default is not a Int"));
+    assert!(matches!(
+        GraphCompiler::compile_or_error(&g, b.api()),
+        Err(ScriptError::Graph(n)) if n >= 10
+    ));
+    // Graph-level errors and warnings.
+    let mut newer = ScriptGraph::new(ApiVersion::new(1, 3));
+    let orphan = newer.add_with("host.call", &[("item", text("log"))]);
+    let diags = GraphCompiler::diagnostics(&newer, b.api());
+    assert!(diags
+        .iter()
+        .any(|d| d.node.is_none() && d.message.contains("needs API 1.3")));
+    assert!(diags
+        .iter()
+        .any(|d| d.node == Some(orphan) && d.severity == Severity::Warning));
+}
+
+#[test]
+fn int_widens_to_float_but_not_back() {
+    let b = bindings();
+    let mut g = ScriptGraph::new(API);
+    let tick = g.add("event.tick");
+    let add = g.add("float.add");
+    let set = g.add_with("host.set", &[("item", text("wind.speed"))]);
+    g.connect(tick, "then", set, "in");
+    g.connect(tick, "tick", add, "a");
+    g.set_default(add, "b", Literal::Int(2));
+    g.connect(add, "result", set, "value");
+    assert!(GraphCompiler::check(&g, b.api()).is_ok());
+    let log = g.add_with("host.call", &[("item", text("log"))]);
+    g.connect(set, "then", log, "in");
+    g.connect(add, "result", log, "value");
+    let diags = GraphCompiler::check(&g, b.api()).unwrap_err();
+    assert!(diags
+        .iter()
+        .any(|d| d.node == Some(log) && d.message.contains("Float output")));
+}
+
+/// tick -> set wind.speed and wind.velocity from world.wind at the pawn.
+fn wind_graph() -> ScriptGraph {
+    let mut g = ScriptGraph::new(API);
+    let tick = g.add("event.tick");
+    let pos = g.add_with("host.get", &[("item", text("pawn.position"))]);
+    let height = g.add_with("host.get", &[("item", text("pawn.height"))]);
+    let wind = g.add("world.wind");
+    let speed = g.add_with("host.set", &[("item", text("wind.speed"))]);
+    let velocity = g.add_with("host.set", &[("item", text("wind.velocity"))]);
+    g.connect(pos, "value", wind, "position");
+    g.connect(height, "value", wind, "altitude");
+    g.connect(tick, "then", speed, "in");
+    g.connect(wind, "speed", speed, "value");
+    g.connect(speed, "then", velocity, "in");
+    g.connect(wind, "velocity", velocity, "value");
+    g
+}
+
+#[test]
+fn wind_node_matches_wind_field_samples() {
+    let field = WindField::default();
+    let mut b = bindings();
+    let program = GraphCompiler::compile(&wind_graph(), b.api()).unwrap();
+    assert!(program.capabilities.0.contains(&HostCapability::ReadWind));
+    let mut host = ScriptHost::new();
+    host.load_graph(&program).unwrap();
+    let mut game = Game {
+        position: Vec3::new(12.0, 30.0, -7.0),
+        ..Game::default()
+    };
+    let mut last = 0.0;
+    for (i, h) in [1.0, 10.0, 40.0, 80.0].into_iter().enumerate() {
+        game.height = h;
+        let env = TickEnv {
+            tick: i as u64,
+            dt: 1.0 / 120.0,
+            game_seconds: 3.25,
+            wind: Some(&field),
+        };
+        host.tick(&mut game, &mut b, &env);
+        let pos = WorldPos(DVec3::new(12.0, 30.0, -7.0));
+        let expect = field.sample(pos, h as f32, 3.25);
+        assert_eq!(game.wind_velocity, expect.velocity_m_s);
+        assert_eq!(game.wind_speed, f64::from(expect.velocity_m_s.length()));
+        assert!(game.wind_speed > last, "wind picks up with height");
+        last = game.wind_speed;
+    }
+    // No field means calm air.
+    host.tick(&mut game, &mut b, &TickEnv::fixed(9, 0.01));
+    assert_eq!(game.wind_speed, 0.0);
+}
+
+/// v1 counts ticks in `count` (Int) and keeps `ratio` (Int) and `flag` (Bool).
+fn counter_graph(step: i64, ratio_ty: PinType, flag_ty: PinType) -> ScriptGraph {
+    let mut g = ScriptGraph::new(API);
+    g.add_variable("count", PinType::Int, Some(Literal::Int(0)));
+    g.add_variable("ratio", ratio_ty, None);
+    g.add_variable("flag", flag_ty, None);
+    let begin = g.add("event.begin_play");
+    let gate = g.add("flow.gate");
+    let tick = g.add("event.tick");
+    let get = g.add_with("var.get", &[("name", text("count"))]);
+    let add = g.add("int.add");
+    g.set_default(add, "b", Literal::Int(step));
+    let set = g.add_with("var.set", &[("name", text("count"))]);
+    g.connect(begin, "then", gate, "open");
+    g.connect(tick, "then", gate, "enter");
+    g.connect(gate, "exit", set, "in");
+    g.connect(get, "value", add, "a");
+    g.connect(add, "result", set, "value");
+    g
+}
+
+#[test]
+fn hot_reload_keeps_matching_state() {
+    let mut b = bindings();
+    let v1 =
+        GraphCompiler::compile(&counter_graph(1, PinType::Int, PinType::Bool), b.api()).unwrap();
+    let mut host = ScriptHost::new();
+    let id = host.load_graph(&v1).unwrap();
+    let mut game = Game::default();
+    run_ticks(&mut host, &mut game, &mut b, 0, 5);
+    host.set_variable(id, "ratio", Value::Int(3)).unwrap();
+    assert_eq!(host.variable(id, "count"), Some(Value::Int(5)));
+
+    // v2: step 10, ratio becomes a float, a new variable appears.
+    let mut g2 = counter_graph(10, PinType::Float, PinType::Bool);
+    g2.add_variable("extra", PinType::Float, Some(Literal::Float(0.5)));
+    let v2 = GraphCompiler::compile(&g2, b.api()).unwrap();
+    let report = host.reload_graph(id, &v2).unwrap();
+    assert_eq!(report.kept, vec!["count".to_string(), "flag".to_string()]);
+    assert_eq!(report.migrated, vec!["ratio".to_string()]);
+    assert_eq!(report.added, vec!["extra".to_string()]);
+    assert_eq!(report.node_states_kept, 1, "the open gate carries over");
+    assert_eq!(host.variable(id, "ratio"), Some(Value::Float(3.0)));
+    run_ticks(&mut host, &mut game, &mut b, 5, 2);
+    // Begin play does not run again, and the gate is still open.
+    assert_eq!(host.variable(id, "count"), Some(Value::Int(25)));
+    assert_eq!(host.modules().next().unwrap().version, 2);
+
+    // v3 turns `flag` into an Int: rejected by default, old graph keeps running.
+    let v3 =
+        GraphCompiler::compile(&counter_graph(1, PinType::Float, PinType::Int), b.api()).unwrap();
+    assert!(matches!(
+        host.reload_graph(id, &v3),
+        Err(ScriptError::MigrationMissing { .. })
+    ));
+    run_ticks(&mut host, &mut game, &mut b, 7, 1);
+    assert_eq!(host.variable(id, "count"), Some(Value::Int(35)));
+    // With default_init the changed variable resets and the rest is kept.
+    host.set_settings(ScriptSettings {
+        migration_policy: MigrationPolicy::DefaultInit,
+        ..ScriptSettings::default()
+    });
+    let report = host.reload_graph(id, &v3).unwrap();
+    assert_eq!(report.reset, vec!["flag".to_string()]);
+    assert_eq!(report.dropped, vec!["extra".to_string()]);
+    assert_eq!(host.variable(id, "count"), Some(Value::Int(35)));
+    // Hot reload off refuses.
+    host.set_settings(ScriptSettings {
+        hot_reload: false,
+        ..ScriptSettings::default()
+    });
+    assert!(matches!(
+        host.reload_graph(id, &v3),
+        Err(ScriptError::HotReloadOff)
+    ));
+}
+
+/// tick -> branch(true) -> var.set -> back to the branch: an endless exec loop.
+fn endless_graph() -> ScriptGraph {
+    let mut g = ScriptGraph::new(API);
+    g.add_variable("n", PinType::Int, None);
+    let tick = g.add("event.tick");
+    let branch = g.add("flow.branch");
+    g.set_default(branch, "condition", Literal::Bool(true));
+    let get = g.add_with("var.get", &[("name", text("n"))]);
+    let add = g.add("int.add");
+    g.set_default(add, "b", Literal::Int(1));
+    let set = g.add_with("var.set", &[("name", text("n"))]);
+    g.connect(tick, "then", branch, "in");
+    g.connect(branch, "true", set, "in");
+    g.connect(get, "value", add, "a");
+    g.connect(add, "result", set, "value");
+    g.connect(set, "then", branch, "in");
+    g
+}
+
+#[test]
+fn budgets_and_fault_policies() {
+    let mut b = bindings();
+    let endless = GraphCompiler::compile(&endless_graph(), b.api()).unwrap();
+    let good =
+        GraphCompiler::compile(&counter_graph(1, PinType::Int, PinType::Bool), b.api()).unwrap();
+    let settings = |fault_policy| ScriptSettings {
+        fault_policy,
+        max_ops_per_tick: 1_000,
+        ..ScriptSettings::default()
+    };
+
+    // Disable: one fault, then the module stays off and others keep running.
+    let mut host = ScriptHost::with_settings(settings(FaultPolicy::DisableModule));
+    let bad = host.load_graph(&endless).unwrap();
+    let ok = host.load_graph(&good).unwrap();
+    let mut game = Game::default();
+    let reports = run_ticks(&mut host, &mut game, &mut b, 0, 3);
+    assert_eq!(reports[0].faults.len(), 1);
+    assert!(reports[0].faults[0].1.contains("budget"));
+    assert!(reports[1].faults.is_empty());
+    assert_eq!(host.stats(bad).faults, 1);
+    assert!(matches!(
+        host.modules().find(|m| m.id == bad).unwrap().status,
+        ModuleStatus::Disabled { .. }
+    ));
+    assert_eq!(host.variable(ok, "count"), Some(Value::Int(3)));
+
+    // Skip this tick: faults every tick but stays enabled.
+    let mut host = ScriptHost::with_settings(settings(FaultPolicy::SkipThisTick));
+    let bad = host.load_graph(&endless).unwrap();
+    let reports = run_ticks(&mut host, &mut game, &mut b, 0, 3);
+    assert!(reports.iter().all(|r| r.faults.len() == 1));
+    assert_eq!(host.stats(bad).faults, 3);
+
+    // Reload last good: a bad reload falls back to the version that ran cleanly.
+    let mut host = ScriptHost::with_settings(settings(FaultPolicy::ReloadLastGood));
+    let id = host.load_graph(&good).unwrap();
+    run_ticks(&mut host, &mut game, &mut b, 0, 2);
+    host.reload_graph(id, &endless).unwrap();
+    let reports = run_ticks(&mut host, &mut game, &mut b, 2, 1);
+    assert_eq!(reports[0].faults.len(), 1);
+    assert_eq!(host.graph_program(id), Some(&good));
+    run_ticks(&mut host, &mut game, &mut b, 3, 1);
+    assert_eq!(host.variable(id, "count"), Some(Value::Int(3)));
+    assert!(matches!(
+        host.modules().next().unwrap().status,
+        ModuleStatus::Running
+    ));
+}
+
+#[test]
+fn host_faults_and_missing_bindings() {
+    let mut b = bindings();
+    let mut g = ScriptGraph::new(API);
+    let tick = g.add("event.tick");
+    let fail = g.add_with("host.call", &[("item", text("fail"))]);
+    g.connect(tick, "then", fail, "in");
+    let program = GraphCompiler::compile(&g, b.api()).unwrap();
+    let mut host = ScriptHost::new();
+    let id = host.load_graph(&program).unwrap();
+    let mut game = Game::default();
+    let reports = run_ticks(&mut host, &mut game, &mut b, 0, 1);
+    assert!(reports[0].faults[0].1.contains("host item fail failed: no"));
+    host.set_enabled(id, true);
+    // A host without the item faults at resolve time.
+    let mut empty: HostBindings<Game> = HostBindings::new(API);
+    let reports = host.tick(&mut game, &mut empty, &TickEnv::fixed(1, 0.01));
+    assert!(reports.faults[0].1.contains("not registered"));
+    assert!(host.unload(id).is_ok());
+    assert!(host.unload(id).is_err());
+}
+
+#[test]
+fn trigger_events_carry_the_other_entity() {
+    let mut b = bindings();
+    let mut g = ScriptGraph::new(API);
+    let enter = g.add_with("event.trigger_enter", &[("trigger", text("plate"))]);
+    let exit = g.add("event.trigger_exit");
+    let valid = g.add("entity.valid");
+    let open = g.add_with("host.set", &[("item", text("door.open"))]);
+    let close = g.add_with("host.set", &[("item", text("door.open"))]);
+    g.connect(enter, "then", open, "in");
+    g.connect(enter, "other", valid, "entity");
+    g.connect(valid, "result", open, "value");
+    g.connect(exit, "then", close, "in");
+    let program = GraphCompiler::compile(&g, b.api()).unwrap();
+    let mut host = ScriptHost::new();
+    host.load_graph(&program).unwrap();
+    let mut game = Game::default();
+    let mut world = World::new(WorldDesc::default());
+    let pawn: Entity = world.spawn();
+    host.trigger_enter("other_plate", Some(pawn));
+    run_ticks(&mut host, &mut game, &mut b, 0, 1);
+    assert!(!game.door_open, "a different trigger does not match");
+    host.trigger_enter("plate", Some(pawn));
+    let reports = run_ticks(&mut host, &mut game, &mut b, 1, 1);
+    assert_eq!(reports[0].events_dispatched, 1);
+    assert!(game.door_open);
+    host.trigger_exit("anything", Some(pawn));
+    run_ticks(&mut host, &mut game, &mut b, 2, 1);
+    assert!(!game.door_open);
+}
+
+#[test]
+fn custom_events_raised_by_graphs_run_the_same_tick() {
+    let mut b = bindings();
+    let mut g = ScriptGraph::new(API);
+    let tick = g.add("event.tick");
+    let emit = g.add_with("event.emit", &[("name", text("ping"))]);
+    let ping = g.add_with("event.custom", &[("name", text("ping"))]);
+    let log = g.add_with("host.call", &[("item", text("log"))]);
+    g.set_default(log, "value", Literal::Int(7));
+    g.connect(tick, "then", emit, "in");
+    g.connect(ping, "then", log, "in");
+    let program = GraphCompiler::compile(&g, b.api()).unwrap();
+    let mut host = ScriptHost::new();
+    host.load_graph(&program).unwrap();
+    let mut game = Game::default();
+    run_ticks(&mut host, &mut game, &mut b, 0, 2);
+    assert_eq!(game.log, vec![7, 7]);
+}
+
+#[test]
+fn graph_asset_round_trips_through_ron() {
+    let graph = gate_graph();
+    let text = graph.to_ron().unwrap();
+    let back = ScriptGraph::load("scripts/gate.mgraph", &text).unwrap();
+    assert_eq!(back.nodes, graph.nodes);
+    assert_eq!(back.links, graph.links);
+    assert_eq!(
+        back.source,
+        euc_asset_db::AssetId::from_path("scripts/gate.mgraph")
+    );
+    let b = bindings();
+    let program = GraphCompiler::compile(&back, b.api()).unwrap();
+    assert_eq!(program.source, back.source);
+    assert!(program
+        .node_at(ir::IrLoc {
+            block: ir::BlockId(0),
+            op: 0
+        })
+        .is_some());
+    let hand = r#"(
+        graph_version: 1,
+        api_version: (major: 1, minor: 0),
+        variables: [(name: "speed", ty: Float, default: Some(2))],
+        nodes: [
+            (id: 1, kind: "event.tick"),
+            (id: 2, kind: "var.set", params: {"name": "speed"}, pin_defaults: {"value": 4.5}),
+            (id: 3, kind: "vec3.make", pin_defaults: {"x": 1, "y": 2.5}),
+        ],
+        links: [(from: (node: 1, pin: "then"), to: (node: 2, pin: "in"))],
+    )"#;
+    let parsed = ScriptGraph::from_ron(hand).unwrap();
+    assert_eq!(
+        parsed.nodes[1].pin_defaults[&PinId::from("value")],
+        Literal::Float(4.5)
+    );
+    assert!(GraphCompiler::check(&parsed, b.api()).is_ok());
+    assert!(matches!(
+        ScriptGraph::from_ron("(graph_version: 9, api_version: (major: 1, minor: 0))"),
+        Err(ScriptError::GraphVersion(9))
+    ));
+    assert!(matches!(
+        ScriptGraph::from_ron("nope"),
+        Err(ScriptError::Parse(_))
+    ));
+}
+
+#[test]
+fn settings_are_read_by_key() {
+    use euc_reflect::settings::SettingValue;
+    let settings = ScriptSettings::from_settings(|key| match key {
+        "script.hot_reload" => Some(SettingValue::Bool(false)),
+        "script.migration_policy" => Some(SettingValue::Text("default_init".into())),
+        "script.fault_policy" => Some(SettingValue::Text("reload_last_good".into())),
+        "script.graph.warn_ms" => Some(SettingValue::Float(0.5)),
+        _ => None,
+    });
+    assert!(!settings.hot_reload);
+    assert_eq!(settings.migration_policy, MigrationPolicy::DefaultInit);
+    assert_eq!(settings.fault_policy, FaultPolicy::ReloadLastGood);
+    assert_eq!(settings.graph_warn_ms, 0.5);
+    assert_eq!(
+        ScriptSettings::from_settings(|_| None),
+        ScriptSettings::default()
+    );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Hit(i32);
+impl Component for Hit {}
+
+#[test]
+fn hot_reload_swaps_the_dylib_and_keeps_ecs_state() {
+    let dir = std::env::temp_dir().join(format!("eucalyptus-script-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let v1 = dir.join("game_v1.rs");
+    let v2 = dir.join("game_v2.rs");
+    std::fs::write(
+        &v1,
+        "#[no_mangle]\npub extern \"C\" fn euc_game_version() -> u32 { 1 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &v2,
+        "#[no_mangle]\npub extern \"C\" fn euc_game_version() -> u32 { 2 }\n",
+    )
+    .unwrap();
+    let lib1 = dir.join("libgame_v1.so");
+    let lib2 = dir.join("libgame_v2.so");
+    compile_cdylib(&v1, &lib1);
+    compile_cdylib(&v2, &lib2);
+
+    let mut world = World::new(WorldDesc::default());
+    world.register_reflected::<Hit>("Hit");
+    let entity = world.spawn();
+    world.insert(entity, Hit(7)).unwrap();
+    let mut host = ScriptHost::new();
+    assert_eq!(host.load_game(&lib1).unwrap(), 1);
+    assert_eq!(host.loaded_version(), Some(1));
+    assert_eq!(host.reload_preserving(&lib2, &mut world).unwrap(), 2);
+    assert_eq!(host.loaded_version(), Some(2));
+    assert_eq!(host.generation(), 2);
+    assert!(host.preserved().unwrap().contains("Hit"));
+    assert_eq!(world.get::<Hit>(entity).copied(), Some(Hit(7)));
+    let native = host.modules().next().unwrap();
+    assert_eq!((native.kind, native.version), (ModuleKind::Native, 2));
+    struct Plug;
+    impl GamePlugin for Plug {
+        fn name(&self) -> &'static str {
+            "game"
+        }
+        fn version(&self) -> u32 {
+            2
+        }
+    }
+    let plug = Plug;
+    assert_eq!(plug.name(), "game");
+    assert_eq!(plug.version(), host.loaded_version().unwrap());
+    assert!(host.load_game(&dir.join("missing.so")).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn capture_and_generation_still_work() {
+    let world = World::new(WorldDesc::default());
+    let snap = world.snapshot_entities().unwrap();
+    let mut host = ScriptHost::new();
+    host.capture(&snap);
+    assert_eq!(host.reload(), 1);
+    assert_eq!(host.preserved(), Some(snap.as_str()));
+}
+
+fn compile_cdylib(src: &Path, out: &Path) {
+    let status = Command::new("rustc")
+        .arg("--crate-type")
+        .arg("cdylib")
+        .arg("-o")
+        .arg(out)
+        .arg(src)
+        .status()
+        .expect("rustc");
+    assert!(status.success(), "rustc cdylib failed");
+}
+
+#[test]
+fn every_core_kind_has_a_signature_with_its_default_params() {
+    use crate::nodes::{default_params, node_signature, CORE_NODE_KINDS};
+    let api = ScriptApi::new(ApiVersion::new(1, 0));
+    let vars = vec![GraphVariable {
+        name: "count".into(),
+        ty: PinType::Int,
+        default: None,
+    }];
+    for (kind, _) in CORE_NODE_KINDS {
+        let mut graph = ScriptGraph::new(ApiVersion::new(1, 0));
+        let mut params: Vec<(&str, Literal)> = default_params(kind);
+        if kind.starts_with("var.") {
+            params = vec![("name", text("count"))];
+        }
+        let id = graph.add_with(kind, &params);
+        let node = graph.node(id).unwrap();
+        let found = node_signature(node, &api, &vars);
+        if kind.starts_with("host.") {
+            assert!(found.is_err(), "{kind} needs an item of the host API");
+        } else {
+            let sig = found.unwrap_or_else(|e| panic!("{kind}: {e}"));
+            assert_eq!(
+                sig.event,
+                kind.starts_with("event.") && *kind != "event.emit"
+            );
+        }
+    }
+}

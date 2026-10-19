@@ -1,22 +1,22 @@
 //! The PSO payload the package carries covers what the client's materials request, and an
 //! installed package warms it once per driver. The payload is the engine's standard one
-//! (`PsoCook::standard`, which `mer-materials pso-payload` writes in CI), and the warm-up is the
-//! engine's (`mer_package::prewarm`). The GPU tests return early with no adapter.
+//! (`PsoCook::standard`, which `euc-materials pso-payload` writes in CI), and the warm-up is the
+//! engine's (`euc_package::prewarm`). The GPU tests return early with no adapter.
 
-use mer_materials::{
+use euc_materials::{
     standard_material, MaterialDomain, MaterialInstance, MaterialRuntime, MaterialSettings,
     PsoCook, STANDARD_OPAQUE,
 };
-use mer_package::codesign::CodeSignConfig;
-use mer_package::notices::{CrateNotice, Notices};
-use mer_package::pack::{PackRequest, Packager};
-use mer_package::prewarm::{warm_install, warm_pipelines};
-use mer_package::settings::PackageSettings;
-use mer_package::sign::SigningKey;
-use mer_package::warmup::WarmupOutcome;
-use mer_package::{Arch, KeyKind, PcOs, PcStore, PlatformTarget};
-use mer_renderer::{Renderer, RendererDesc};
-use mer_rhi::Device;
+use euc_package::codesign::CodeSignConfig;
+use euc_package::notices::{CrateNotice, Notices};
+use euc_package::pack::{PackRequest, Packager};
+use euc_package::prewarm::{warm_install, warm_pipelines};
+use euc_package::settings::PackageSettings;
+use euc_package::sign::SigningKey;
+use euc_package::warmup::WarmupOutcome;
+use euc_package::{Arch, KeyKind, PcOs, PcStore, PlatformTarget};
+use euc_renderer::{Renderer, RendererDesc};
+use euc_rhi::Device;
 
 /// The payload CI packs for the game.
 fn pso_cook() -> PsoCook {

@@ -1,0 +1,111 @@
+//! The renderer: a render graph over `euc_rhi`, views, the GPU scene, a feature API, the
+//! deferred path and debug views. The CPU mesh preview the studio uses lives in [`preview`].
+//!
+//! A frame: [`Renderer::extract`] runs each feature's extraction hook against the ECS world;
+//! [`Renderer::render`] uploads changed GPU scene data, builds one [`RenderGraph`] in which every
+//! enabled [`RenderFeature`] adds passes for every view, compiles it (ordering, culling,
+//! transient aliasing, barriers) and records it into one command encoder.
+#![forbid(unsafe_code)]
+
+pub mod canvas;
+pub mod deferred;
+pub mod feature;
+pub mod graph;
+pub mod math;
+pub mod mesh;
+pub mod preview;
+pub mod renderer;
+pub mod scene;
+pub mod settings;
+pub mod shaders;
+pub mod view;
+
+pub use canvas::{
+    canvas_viewport, BitmapFont, Canvas2d, Canvas2dFeature, CanvasFrame, CanvasQuad, CanvasScale,
+    CanvasTexture,
+};
+pub use deferred::{
+    gbuffer_uses, DebugView, DeferredFeature, DirectDrawFeature, DirectionalLight, DrawTemplate,
+    SceneDraw, ScenePipelines, SpriteFeature, SpriteQueue, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS,
+    DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
+    GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, OUTPUT, OVERDRAW, SCENE_HDR, SHADOW_DEPTH,
+};
+pub use feature::{
+    order_features, BuildContext, PrepareContext, QualityTier, RenderFeature, ResourceUse, UseKind,
+};
+pub use graph::{
+    AliasReport, BufferRead, BufferWrite, CompileOptions, CompiledGraph, ExecutedGraph,
+    GraphBarrier, GraphBuffer, GraphBufferDesc, GraphTexture, GraphTextureDesc, HistoryTexture,
+    InsertionPoint, PassBuilder, PassContext, PassExecutor, PassKind, RenderGraph, ResourcePool,
+    TextureRead, TextureWrite,
+};
+pub use math::Mat4;
+pub use mesh::{GeometryId, MeshData, MeshHandle, MeshPool, MeshRange, MAX_LODS};
+pub use preview::{
+    draw_mesh, fit_unit_box, layout_text, mesh_shade, Camera2d, MeshCamera, MeshFrame, MeshLight,
+    Sprite, SpriteBatch, MESH_CLEAR,
+};
+pub use renderer::{FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc};
+pub use scene::{
+    GpuScene, InstanceDesc, InstanceId, MaterialId, MaterialParams, SceneStats, FLAG_CAST_SHADOW,
+    FLAG_HIDDEN, MATERIAL_FLAG_FEATURE_DRAWN,
+};
+pub use settings::RendererSettings;
+pub use view::{Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
+
+use euc_rhi::{Buffer, RhiError};
+
+/// Renderer errors. None of them panic; a bad frame is reported and skipped.
+#[derive(Debug, thiserror::Error)]
+pub enum RenderError {
+    #[error("render graph is invalid: {0}")]
+    GraphInvalid(String),
+    #[error("transient resources need {need} bytes but the budget is {have}")]
+    TransientBudget { need: u64, have: u64 },
+    #[error("the GPU scene is full ({capacity} instances, r.max_instances)")]
+    SceneFull { capacity: u32 },
+    #[error("unknown handle: {0}")]
+    UnknownHandle(String),
+    #[error("bad mesh data: {0}")]
+    BadMesh(String),
+    #[error("feature {0} is already registered")]
+    DuplicateFeature(String),
+    /// Features whose [`RenderFeature::uses`] contradict each other: each pair says which
+    /// feature has to build first, for which resource, at which point.
+    #[error("features cannot be ordered: {0}")]
+    FeatureOrder(String),
+    #[error(transparent)]
+    Rhi(#[from] RhiError),
+}
+
+/// What every pass executor can see about the frame being recorded.
+#[derive(Clone, Debug, Default)]
+pub struct FrameContext {
+    /// The views drawn this frame, in order.
+    pub views: Vec<View>,
+    /// Frames rendered before this one.
+    pub frame_index: u64,
+    /// Seconds since the renderer started, from [`FrameInput::time`].
+    pub time: f32,
+    view_buffers: Vec<(ViewId, Buffer)>,
+}
+
+impl FrameContext {
+    /// A context for `views`, with one uniform buffer per view.
+    pub fn new(views: Vec<View>, frame_index: u64, view_buffers: Vec<(ViewId, Buffer)>) -> Self {
+        Self {
+            views,
+            frame_index,
+            time: 0.0,
+            view_buffers,
+        }
+    }
+
+    /// The uniform buffer holding [`ViewUniforms`] for `view`.
+    pub fn view_buffer(&self, view: ViewId) -> Option<Buffer> {
+        self.view_buffers
+            .iter()
+            .find(|(id, _)| *id == view)
+            .map(|(_, buffer)| *buffer)
+    }
+}

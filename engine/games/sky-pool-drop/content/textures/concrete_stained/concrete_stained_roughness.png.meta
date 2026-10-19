@@ -1,7 +1,7 @@
 (
     format: 1,
     id: "01a147ee-fe92-7061-874a-eefe818cfbd5",
-    type: "mer.texture",
+    type: "euc.texture",
     importer: (
         name: "png",
         version: 1,

@@ -1,8 +1,8 @@
 //! The traversal bot: rides the hoist, climbs, walks the beam against the wind, jumps and steers
 //! for the water. It drives a [`Session`] through the same [`SpdInput`] a player gives.
 
-use mer_gameplay::MovementMode;
-use mer_math::{Vec2, Vec3, WorldPos};
+use euc_gameplay::MovementMode;
+use euc_math::{Vec2, Vec3, WorldPos};
 
 use crate::round::{Phase, Round};
 use crate::scene::pos;

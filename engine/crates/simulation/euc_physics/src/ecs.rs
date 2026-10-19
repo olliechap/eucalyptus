@@ -1,0 +1,576 @@
+//! ECS components and the three physics systems: `physics.sync_in`, `physics.step` and
+//! `physics.sync_out`, run in that order in the `Tick` schedule.
+//!
+//! An entity with a [`WorldTransform`] and a [`Collider`] gets a body: the kind from its
+//! [`RigidBody`], or static when it has none. Joints are entities with a [`Joint`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use euc_ecs::{Component, Entity, Resource, SystemDesc, World};
+use euc_kernel::JobSystem;
+use euc_math::{Quat, Transform, Vec3, WorldPos};
+use serde::{Deserialize, Serialize};
+
+use crate::character::KinematicCharacter;
+use crate::serde_math;
+use crate::types::{
+    BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc, ColliderHandle, CollisionLayer, JointDesc,
+    JointHandle, JointKind, MassProps, PhysicsError, PhysicsMaterialId, ShapeRef,
+};
+use crate::world::{PhysicsWorld, PhysicsWorldDesc};
+
+/// System names, for ordering other systems with `add_system_before`.
+pub const SYNC_IN: &str = "physics.sync_in";
+pub const STEP: &str = "physics.step";
+pub const SYNC_OUT: &str = "physics.sync_out";
+
+/// Access names declared by the physics systems. Systems that read or write the same data
+/// declare these too so the parallel executor keeps them in order.
+pub const PHYSICS_ACCESS: &str = "euc_physics::PhysicsWorld";
+pub const TRANSFORM_ACCESS: &str = "euc_physics::WorldTransform";
+
+/// The authoritative pose of an entity: an `f64` world position and a rotation.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorldTransform {
+    #[serde(with = "serde_math::world_pos")]
+    pub position: WorldPos,
+    #[serde(with = "serde_math::quat")]
+    pub rotation: Quat,
+}
+
+impl WorldTransform {
+    pub fn at(position: WorldPos) -> Self {
+        Self {
+            position,
+            rotation: Quat::IDENTITY,
+        }
+    }
+}
+
+impl Default for WorldTransform {
+    fn default() -> Self {
+        Self::at(WorldPos::ORIGIN)
+    }
+}
+
+impl Component for WorldTransform {}
+
+/// Velocity written back by physics for dynamic and kinematic bodies.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct Velocity {
+    #[serde(with = "serde_math::vec3")]
+    pub linear: Vec3,
+    #[serde(with = "serde_math::vec3")]
+    pub angular: Vec3,
+}
+
+impl Component for Velocity {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RigidBody {
+    pub kind: BodyKind,
+    pub mass: MassProps,
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub gravity_scale: f32,
+    pub ccd: Ccd,
+    pub can_sleep: bool,
+}
+
+impl RigidBody {
+    pub fn new(kind: BodyKind) -> Self {
+        Self {
+            kind,
+            mass: MassProps::Auto,
+            linear_damping: 0.0,
+            angular_damping: 0.05,
+            gravity_scale: 1.0,
+            ccd: Ccd::Speculative,
+            can_sleep: true,
+        }
+    }
+
+    pub fn dynamic() -> Self {
+        Self::new(BodyKind::Dynamic)
+    }
+
+    pub fn kinematic() -> Self {
+        Self::new(BodyKind::Kinematic)
+    }
+
+    pub fn fixed() -> Self {
+        Self::new(BodyKind::Static)
+    }
+}
+
+impl Component for RigidBody {}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Collider {
+    pub shape: ShapeRef,
+    #[serde(with = "serde_math::transform")]
+    pub local: Transform,
+    pub material: PhysicsMaterialId,
+    pub layer: CollisionLayer,
+    pub sensor: bool,
+    pub hit_relevant: bool,
+    pub user_tag: u32,
+}
+
+impl Collider {
+    pub fn new(shape: ShapeRef) -> Self {
+        Self {
+            shape,
+            local: Transform::IDENTITY,
+            material: PhysicsMaterialId::DEFAULT,
+            layer: CollisionLayer::DEFAULT,
+            sensor: false,
+            hit_relevant: false,
+            user_tag: 0,
+        }
+    }
+
+    pub fn sensor(shape: ShapeRef) -> Self {
+        Self {
+            sensor: true,
+            ..Self::new(shape)
+        }
+    }
+
+    fn desc(&self, entity: Entity) -> ColliderDesc {
+        ColliderDesc {
+            shape: self.shape.clone(),
+            local: self.local,
+            material: self.material,
+            layer: self.layer,
+            sensor: self.sensor,
+            hit_relevant: self.hit_relevant,
+            user_tag: self.user_tag,
+            entity: Some(entity),
+        }
+    }
+}
+
+impl Component for Collider {}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Joint {
+    #[serde(with = "serde_math::entity")]
+    pub body_a: Entity,
+    /// `None` joins `body_a` to the world.
+    #[serde(with = "serde_math::opt_entity")]
+    pub body_b: Option<Entity>,
+    #[serde(with = "serde_math::transform")]
+    pub frame_a: Transform,
+    #[serde(with = "serde_math::transform")]
+    pub frame_b: Transform,
+    pub kind: JointKind,
+    pub break_force: Option<f32>,
+    pub break_torque: Option<f32>,
+}
+
+impl Component for Joint {}
+
+/// The job system simulation systems share. Defaults to running inline.
+#[derive(Clone)]
+pub struct SimJobs(pub Arc<JobSystem>);
+
+impl SimJobs {
+    pub fn new(workers: usize) -> Self {
+        Self(Arc::new(JobSystem::new(workers)))
+    }
+}
+
+impl Resource for SimJobs {}
+impl Resource for PhysicsWorld {}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct EcsBody {
+    pub body: BodyHandle,
+    pub collider: Option<ColliderHandle>,
+    pub rigid: Option<RigidBody>,
+    pub shape: Option<Collider>,
+    pub written: WorldTransform,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct EcsJoint {
+    pub joint: JointHandle,
+    pub source: Joint,
+}
+
+/// What the sync systems created for which entity. Lives inside the physics state so a
+/// snapshot restores it too.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct EcsLinks {
+    pub bodies: BTreeMap<u64, EcsBody>,
+    pub joints: BTreeMap<u64, EcsJoint>,
+    pub errors: BTreeMap<u64, PhysicsError>,
+}
+
+/// Registers components and systems on a world.
+pub struct PhysicsPlugin {
+    pub desc: PhysicsWorldDesc,
+}
+
+impl PhysicsPlugin {
+    pub fn new(desc: PhysicsWorldDesc) -> Self {
+        Self { desc }
+    }
+
+    /// Inserts the [`PhysicsWorld`] resource (and an inline [`SimJobs`] if none is present),
+    /// registers the reflected components and adds the three systems.
+    pub fn install(&self, world: &mut World) -> Result<(), PhysicsError> {
+        world.insert_resource(PhysicsWorld::new(self.desc.clone())?);
+        if world.resource::<SimJobs>().is_none() {
+            world.insert_resource(SimJobs::new(0));
+        }
+        world.register_reflected::<WorldTransform>("euc_physics::WorldTransform");
+        world.register_reflected::<Velocity>("euc_physics::Velocity");
+        world.register_reflected::<RigidBody>("euc_physics::RigidBody");
+        world.register_reflected::<Collider>("euc_physics::Collider");
+        world.register_reflected::<Joint>("euc_physics::Joint");
+        world.register_reflected::<KinematicCharacter>("euc_physics::KinematicCharacter");
+        let access = &[PHYSICS_ACCESS, TRANSFORM_ACCESS];
+        world.add_system_before(
+            STEP,
+            SystemDesc {
+                name: SYNC_IN,
+                reads: &[],
+                writes: access,
+            },
+            sync_in,
+        );
+        world.add_system_before(
+            SYNC_OUT,
+            SystemDesc {
+                name: STEP,
+                reads: &[],
+                writes: access,
+            },
+            step,
+        );
+        world.add_system_with(
+            SystemDesc {
+                name: SYNC_OUT,
+                reads: &[],
+                writes: access,
+            },
+            sync_out,
+        );
+        Ok(())
+    }
+}
+
+struct BodyInput {
+    entity: Entity,
+    rigid: Option<RigidBody>,
+    shape: Option<Collider>,
+    transform: WorldTransform,
+}
+
+fn sync_in(world: &mut World) {
+    let mut ids: Vec<Entity> = world.entities_with::<Collider>();
+    ids.extend(world.entities_with::<RigidBody>());
+    ids.sort_by_key(|e| e.to_bits());
+    ids.dedup();
+    let inputs: Vec<BodyInput> = ids
+        .into_iter()
+        .filter_map(|entity| {
+            Some(BodyInput {
+                entity,
+                rigid: world.get::<RigidBody>(entity).copied(),
+                shape: world.get::<Collider>(entity).cloned(),
+                transform: *world.get::<WorldTransform>(entity)?,
+            })
+        })
+        .collect();
+    let mut joint_ids = world.entities_with::<Joint>();
+    joint_ids.sort_by_key(|e| e.to_bits());
+    let joints: Vec<(Entity, Joint)> = joint_ids
+        .into_iter()
+        .filter_map(|e| world.get::<Joint>(e).cloned().map(|j| (e, j)))
+        .collect();
+    if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+        physics.sync_bodies(&inputs_view(&inputs));
+        physics.sync_joints(&joints);
+    }
+}
+
+type InputView<'a> = (
+    Entity,
+    Option<&'a RigidBody>,
+    Option<&'a Collider>,
+    WorldTransform,
+);
+
+fn inputs_view(inputs: &[BodyInput]) -> Vec<InputView<'_>> {
+    inputs
+        .iter()
+        .map(|i| (i.entity, i.rigid.as_ref(), i.shape.as_ref(), i.transform))
+        .collect()
+}
+
+fn step(world: &mut World) {
+    let jobs = world
+        .resource::<SimJobs>()
+        .map(|j| Arc::clone(&j.0))
+        .unwrap_or_else(|| Arc::new(JobSystem::new(0)));
+    if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+        let dt = f64::from(physics.desc().tick_dt());
+        physics.step(&jobs, dt);
+    }
+}
+
+fn sync_out(world: &mut World) {
+    let Some(physics) = world.resource_mut::<PhysicsWorld>() else {
+        return;
+    };
+    let updates = physics.ecs_outputs();
+    let events = physics.events().to_vec();
+    let geometry = physics.take_geometry_changes();
+    for (entity, transform, linear, angular) in updates {
+        if let Some(t) = world.get_mut::<WorldTransform>(entity) {
+            *t = transform;
+        }
+        if world.get::<Velocity>(entity).is_some() {
+            if let Some(v) = world.get_mut::<Velocity>(entity) {
+                *v = Velocity { linear, angular };
+            }
+        }
+    }
+    for event in events {
+        world.send_event(event);
+    }
+    for change in geometry {
+        world.send_event(change);
+    }
+}
+
+impl PhysicsWorld {
+    fn create_for(
+        &mut self,
+        entity: Entity,
+        rigid: Option<&RigidBody>,
+        shape: Option<&Collider>,
+        transform: WorldTransform,
+    ) -> Result<EcsBody, PhysicsError> {
+        let r = rigid.copied().unwrap_or_else(RigidBody::fixed);
+        let desc = BodyDesc {
+            kind: r.kind,
+            position: transform.position,
+            rotation: transform.rotation,
+            linear_velocity: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+            mass: r.mass,
+            linear_damping: r.linear_damping,
+            angular_damping: r.angular_damping,
+            gravity_scale: r.gravity_scale,
+            ccd: r.ccd,
+            can_sleep: r.can_sleep,
+            entity: Some(entity),
+        };
+        if let Some(c) = shape {
+            // Validate before creating anything so a bad shape leaves no orphan body.
+            c.shape.validate()?;
+        }
+        let body = self.create_body(&desc)?;
+        let collider = match shape {
+            Some(c) => match self.attach_collider(body, &c.desc(entity)) {
+                Ok(h) => Some(h),
+                Err(err) => {
+                    let _ = self.destroy_body(body);
+                    return Err(err);
+                }
+            },
+            None => None,
+        };
+        Ok(EcsBody {
+            body,
+            collider,
+            rigid: rigid.copied(),
+            shape: shape.cloned(),
+            written: transform,
+        })
+    }
+
+    pub(crate) fn sync_bodies(&mut self, inputs: &[InputView<'_>]) {
+        let alive: BTreeSet<u64> = inputs.iter().map(|i| i.0.to_bits()).collect();
+        let stale: Vec<u64> = self
+            .links()
+            .bodies
+            .keys()
+            .filter(|k| !alive.contains(k))
+            .copied()
+            .collect();
+        for key in stale {
+            if let Some(link) = self.links_mut().bodies.remove(&key) {
+                let _ = self.destroy_body(link.body);
+            }
+        }
+        self.links_mut().errors.retain(|k, _| alive.contains(k));
+        for &(entity, rigid, shape, transform) in inputs {
+            let key = entity.to_bits();
+            let existing = self.links().bodies.get(&key).cloned();
+            let result = match existing {
+                None => self.create_for(entity, rigid, shape, transform),
+                Some(link) if link.rigid.as_ref() != rigid => {
+                    let _ = self.destroy_body(link.body);
+                    self.create_for(entity, rigid, shape, transform)
+                }
+                Some(mut link) => self
+                    .update_link(entity, &mut link, shape, transform)
+                    .map(|_| link),
+            };
+            match result {
+                Ok(link) => {
+                    self.links_mut().errors.remove(&key);
+                    self.links_mut().bodies.insert(key, link);
+                }
+                Err(err) => {
+                    self.links_mut().bodies.remove(&key);
+                    self.links_mut().errors.insert(key, err);
+                }
+            }
+        }
+    }
+
+    fn update_link(
+        &mut self,
+        entity: Entity,
+        link: &mut EcsBody,
+        shape: Option<&Collider>,
+        transform: WorldTransform,
+    ) -> Result<(), PhysicsError> {
+        if link.shape.as_ref() != shape {
+            if let Some(old) = link.collider.take() {
+                let _ = self.detach_collider(old);
+            }
+            if let Some(c) = shape {
+                link.collider = Some(self.attach_collider(link.body, &c.desc(entity))?);
+            }
+            link.shape = shape.cloned();
+        }
+        if transform != link.written {
+            match self.body_kind(link.body) {
+                Some(BodyKind::Kinematic) => {
+                    self.set_kinematic_target(link.body, transform.position, transform.rotation)?
+                }
+                Some(_) => self.teleport_body(link.body, transform.position, transform.rotation)?,
+                None => return Err(PhysicsError::StaleHandle(link.body.to_bits())),
+            }
+            link.written = transform;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync_joints(&mut self, joints: &[(Entity, Joint)]) {
+        let alive: BTreeSet<u64> = joints.iter().map(|(e, _)| e.to_bits()).collect();
+        let stale: Vec<u64> = self
+            .links()
+            .joints
+            .keys()
+            .filter(|k| !alive.contains(k))
+            .copied()
+            .collect();
+        for key in stale {
+            if let Some(link) = self.links_mut().joints.remove(&key) {
+                let _ = self.destroy_joint(link.joint);
+            }
+        }
+        for (entity, joint) in joints {
+            let key = entity.to_bits();
+            match self.links().joints.get(&key) {
+                // Unchanged, or broken: a broken joint is not rebuilt every tick.
+                Some(link) if &link.source == joint => continue,
+                Some(link) => {
+                    let old = link.joint;
+                    let _ = self.destroy_joint(old);
+                    self.links_mut().joints.remove(&key);
+                }
+                None => {}
+            }
+            let (Some(a), b) = (
+                self.body_of(joint.body_a),
+                joint.body_b.map(|e| self.body_of(e)),
+            ) else {
+                continue;
+            };
+            let b = match b {
+                Some(None) => continue,
+                Some(Some(b)) => Some(b),
+                None => None,
+            };
+            let desc = JointDesc {
+                body_a: a,
+                body_b: b,
+                frame_a: joint.frame_a,
+                frame_b: joint.frame_b,
+                kind: joint.kind.clone(),
+                break_force: joint.break_force,
+                break_torque: joint.break_torque,
+                contacts_enabled: false,
+                entity: Some(*entity),
+            };
+            match self.create_joint(&desc) {
+                Ok(handle) => {
+                    self.links_mut().errors.remove(&key);
+                    self.links_mut().joints.insert(
+                        key,
+                        EcsJoint {
+                            joint: handle,
+                            source: joint.clone(),
+                        },
+                    );
+                }
+                Err(err) => {
+                    self.links_mut().errors.insert(key, err);
+                }
+            }
+        }
+    }
+
+    /// New poses and velocities for moving bodies whose pose changed since the last write.
+    pub(crate) fn ecs_outputs(&mut self) -> Vec<(Entity, WorldTransform, Vec3, Vec3)> {
+        let mut out = Vec::new();
+        let keys: Vec<u64> = self.links().bodies.keys().copied().collect();
+        for key in keys {
+            let Some(link) = self.links().bodies.get(&key) else {
+                continue;
+            };
+            let body = link.body;
+            if !matches!(
+                self.body_kind(body),
+                Some(BodyKind::Dynamic | BodyKind::Kinematic)
+            ) {
+                continue;
+            }
+            let (Some((position, rotation)), Some((linear, angular)), Some(entity)) = (
+                self.body_pose(body),
+                self.body_velocity(body),
+                Entity::from_bits(key),
+            ) else {
+                continue;
+            };
+            let transform = WorldTransform { position, rotation };
+            if transform == link.written {
+                continue;
+            }
+            if let Some(link) = self.links_mut().bodies.get_mut(&key) {
+                link.written = transform;
+            }
+            out.push((entity, transform, linear, angular));
+        }
+        out
+    }
+
+    /// Entities whose components could not become bodies or joints, with the reason.
+    pub fn sync_errors(&self) -> Vec<(Entity, PhysicsError)> {
+        self.links()
+            .errors
+            .iter()
+            .filter_map(|(k, e)| Entity::from_bits(*k).map(|ent| (ent, e.clone())))
+            .collect()
+    }
+}

@@ -1,4 +1,4 @@
-# Anti-cheat (`mer_anticheat`)
+# Anti-cheat (`euc_anticheat`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | networking |
 | Layer | L4 Gameplay |
-| Crate(s) | `mer_anticheat` (server validators, detection, review); `mer_anticheat_integrity` (client plugin trait, off in dedicated-server builds) |
+| Crate(s) | `euc_anticheat` (server validators, detection, review); `euc_anticheat_integrity` (client plugin trait, off in dedicated-server builds) |
 | Depends on | [replication](replication.md), [prediction-lag-compensation](prediction-lag-compensation.md), [gameplay-framework](../gameplay/gameplay-framework.md), [diagnostics](../core/diagnostics.md); downward extras: [physics](../simulation/physics.md) (`RewindBuffer::view_at`), [transport](transport.md) |
 | Used by | [online-services](online-services.md) (enforcement), [telemetry-liveops](../build-ops/telemetry-liveops.md) (event export) |
 | Phase first needed | P3 (v1 server validation); v2 at P6; v3 at P7 |
@@ -28,7 +28,7 @@
 
 ## Purpose and scope
 
-`mer_anticheat` is the competitive-integrity layer. The server already decides hits, movement
+`euc_anticheat` is the competitive-integrity layer. The server already decides hits, movement
 and damage ([prediction-lag-compensation](prediction-lag-compensation.md),
 [gameplay-framework](../gameplay/gameplay-framework.md)). This crate checks that those results
 are physically plausible, hides state the client should not have, scores suspicious play for
@@ -57,7 +57,7 @@ in the densest pockets and a persistent world.
 - Sockets, encryption, IP rate limits: [transport](transport.md). This crate consumes ban-list and malformed-packet counters.
 - Account bans, matchmaking, and the player record: [online-services](online-services.md).
 - Dashboards and upload: [telemetry-liveops](../build-ops/telemetry-liveops.md).
-- Mod sandbox: [scripting](../gameplay/scripting.md). Loaded-module hashes arrive in the replication handshake (scripting's existing workaround). This crate does not depend on `mer_script`.
+- Mod sandbox: [scripting](../gameplay/scripting.md). Loaded-module hashes arrive in the replication handshake (scripting's existing workaround). This crate does not depend on `euc_script`.
 - Writing or testing cheat software. The docs and the code describe checks and review, not bypasses.
 
 ## What to build
@@ -76,7 +76,7 @@ in the densest pockets and a persistent world.
 12. **`IntegrityProvider` trait**: `attest` at connect, `heartbeat` every 30 s, `module_digest`. Implementations: `DevNull` (editor, PIE), `SignedBuild` (hash of the executable and allow-listed modules versus a manifest), `VendorPlugin` (optional, not linked unless the platform feature is on).
 13. **Enforcement events**: `EnforcementRequest` emitted for online services. This crate does not store bans.
 14. **Obfuscation of client-only secrets**: no unrevealed objective locations, no other players' inventory in replicated state. This is a checklist on replication registrations, enforced by a test that fails if a component marked `Hidden` is relevant.
-15. **Metrics**: violations per minute, false-positive rate on the clean bot set, validator CPU, model latency. Spans `mer.anticheat.<check>`.
+15. **Metrics**: violations per minute, false-positive rate on the clean bot set, validator CPU, model latency. Spans `euc.anticheat.<check>`.
 16. **Agent surface**: list cases, run a validator on a replay slice, explain a score (see Agent surface).
 
 ## How it works
@@ -95,9 +95,9 @@ flowchart TD
   EV --> CASE[ReviewCase queue]
   REP[Player report] --> CASE
   CASE --> ENF[EnforcementRequest]
-  ENF --> ONLINE[mer_online]
-  EV --> TEL[mer_telemetry export]
-  POL[Visibility RelevancyPolicy] --> REPL[mer_replication]
+  ENF --> ONLINE[euc_online]
+  EV --> TEL[euc_telemetry export]
+  POL[Visibility RelevancyPolicy] --> REPL[euc_replication]
   INT[IntegrityProvider heartbeat] --> EV
 ```
 
@@ -174,9 +174,9 @@ Signatures only. Canonical names: `ServerValidator`, `ViolationEvent`, `Detectio
 `IntegrityProvider`, `ReviewCase`.
 
 ```rust
-use mer_ecs::{Event, Resource, World};
-use mer_netcode::{HitResolved, HitRejectReason};
-use mer_replication::{ClientView, RelevancyCandidate, RelevancyPolicy, RelevancyVerdicts, ReplayLog, RpcValidator};
+use euc_ecs::{Event, Resource, World};
+use euc_netcode::{HitResolved, HitRejectReason};
+use euc_replication::{ClientView, RelevancyCandidate, RelevancyPolicy, RelevancyVerdicts, ReplayLog, RpcValidator};
 
 /// A pure server-side check. Must not allocate on the hot path; must not change the match.
 pub trait ServerValidator: Send + Sync + 'static {
@@ -268,7 +268,7 @@ in this crate. They share rate-limit state with `AntiCheatServer`.
 - **Model asset (`.acmodel`)**: header `{magic "ACM1", feature_version, model_version}`, then a gradient-boosted tree blob. Signed with the build key. The server refuses an unsigned model in competitive modes.
 - **Build manifest**: `{build_id, executable ContentHash, modules: [(name, ContentHash)]}`. Published next to the dedicated-server image. Clients send the same hashes at attest.
 - **`ReviewCase` file**: RON for analyst tools, plus a `ReplaySpan { replay_id, tick_start, tick_end }` into replication's `ReplayLog`. The case does not embed the replay.
-- **Match id**: `MatchId(u128)` defined in this crate. Online services stores the same guid on `Session`. This crate does not depend on `mer_online` (that would be an upward edge).
+- **Match id**: `MatchId(u128)` defined in this crate. Online services stores the same guid on `Session`. This crate does not depend on `euc_online` (that would be an upward edge).
 - **CVars owned**: `anticheat.movement_slack` (1.05), `anticheat.los_sample_n` (1 = every hit at ≤ 40 shots, 4 = one in four above that), `anticheat.visibility_hysteresis_ms` (150), `anticheat.model_threshold` (0.97), `anticheat.heartbeat_s` (30), `anticheat.integrity_required` (true in competitive), `anticheat.auto_restrict` (true for rule checks only).
 
 ## Integration points
@@ -280,10 +280,10 @@ in this crate. They share rate-limit state with `AntiCheatServer`.
 | [gameplay-framework](../gameplay/gameplay-framework.md) | Movement envelopes, `WeaponStats`, interaction ranges, `DamageLog` | `ViolationEvent`s gameplay may show as a server log line |
 | [physics](../simulation/physics.md) | `RewindBuffer::view_at` (`RewoundView`, with removed hit-relevant statics), `SceneQuery` | — |
 | [transport](transport.md) | Malformed-packet and rate-limit counters; IP ban list is *applied* by transport | Account-level ban requests go to online services, not to the IP list, except a short transport ban on packet floods the transport already detected |
-| [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor` | Spans `mer.anticheat.*`, violation counters |
+| [diagnostics](../core/diagnostics.md) | `Metrics`, `BudgetMonitor` | Spans `euc.anticheat.*`, violation counters |
 | [online-services](online-services.md) | — (L5 depends downward on this crate) | `EnforcementRequest`, `ReviewCase` ids, integrity stamp `dev` / `signed` |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — | `ViolationEvent` and model scores as export rows. No crate edge upward |
-| [scripting](../gameplay/scripting.md) | Handshake `ContentHash` list via replication | Allow-list check. No dependency on `mer_script` |
+| [scripting](../gameplay/scripting.md) | Handshake `ContentHash` list via replication | Allow-list check. No dependency on `euc_script` |
 | [post-upscaling](../rendering/post-upscaling.md) | — | Interface request: a profile hash to include in attest |
 | [verification](../ai-tooling/verification.md) | Exploit-hunter `Finding`s as candidate cases, and the clean-bot soak as the false-positive baseline, both as data (no crate edge to L6) | — |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `anticheat.*` commands |
@@ -387,7 +387,7 @@ Rule checks, the visibility policy and the case file are in-house. There is no p
 - Scoring the model on the tick "because the row is small".
 - Logging raw IPs in the violation detail.
 - Tightening `max_rewind_ms`. That cvar belongs to netcode.
-- Adding a dependency on `mer_online` or `mer_script`.
+- Adding a dependency on `euc_online` or `euc_script`.
 
 ### Human review required
 
@@ -432,8 +432,8 @@ Invariants exposed to agents: the seven invariants above.
 | AC-D1 | Authority stays in gameplay and netcode | Checks that also mutate state become a second, disagreeing sim | Rolling back damage inside the validator |
 | AC-D2 | Models do not auto-ban | False positives on legitimate play are worse than a delayed ban | Score threshold bans the account |
 | AC-D3 | Visibility is a `RelevancyPolicy` | Replication already has the candidate list and the cadence | A second interest system in this crate |
-| AC-D4 | `MatchId` is a local newtype | Avoids an L4 → L5 dependency | Depending on `mer_online` |
+| AC-D4 | `MatchId` is a local newtype | Avoids an L4 → L5 dependency | Depending on `euc_online` |
 | AC-D5 | `VendorPlugin` is feature-gated and off by default | Kernel components are a certification and privacy decision | Linking a vendor SDK in every PC build |
 | AC-D6 | P6 128 Hz budgets are for ≤ 48 players | Matches the roadmap and README §2.4 | Treating 150 players at 128 Hz as a P6 exit bar |
-| AC-D7 | No dependency on `mer_script` | Module hashes ride the replication handshake | An L4 peer edge the spec does not list |
+| AC-D7 | No dependency on `euc_script` | Module hashes ride the replication handshake | An L4 peer edge the spec does not list |
 

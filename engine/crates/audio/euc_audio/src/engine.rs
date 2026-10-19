@@ -1,0 +1,1736 @@
+//! The game-thread half of the engine: events, parameters, spatialisation and voice selection.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use euc_ecs::Entity;
+use euc_math::{Rng, StreamId, Vec2, Vec3};
+
+use crate::event::{
+    ContainerNode, ParamBinding, ParamDesc, ParamId, ParamTarget, SoundBank, SoundEvent,
+    SoundEventId, SpatialMode, StealPolicy, SwitchId, VoicePriority,
+};
+use crate::ring::{channel, Consumer, Producer};
+use crate::rt::{
+    AudioRenderer, GainMatrix, Media, RtCommand, RtEvent, RtShared, VoiceStart, MAX_BUSES,
+};
+use crate::spatial::{
+    apparent_spread_deg, doppler_pitch, pan, EmitterPose, ListenerPose, MAX_CHANNELS,
+};
+use crate::{db_to_gain, AudioConfig, AudioError, Bus, BusId, EventInstance};
+
+/// Fade used when a voice is stolen or promoted.
+pub const STEAL_FADE_MS: u32 = 10;
+const COMMAND_RING: usize = 4096;
+const EVENT_RING: usize = 4096;
+
+/// Names of the buses every engine starts with, in id order.
+pub const STANDARD_BUSES: [&str; 7] = [
+    "master", "music", "sfx", "dialogue", "ui", "ambience", "voice",
+];
+
+/// A loaded media item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MediaId(pub u32);
+
+/// The events one [`SoundBank`] added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankHandle {
+    pub name: String,
+    pub events: Vec<SoundEventId>,
+}
+
+/// A caption for an event that started, for the game to forward to the UI.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptionCue {
+    pub caption: String,
+    /// Listener-relative direction on the ground plane (x right, y forward); `None` for 2D.
+    pub direction: Option<Vec2>,
+    pub importance: u8,
+}
+
+/// Engine counters.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AudioStats {
+    pub real_voices: u32,
+    pub virtual_voices: u32,
+    pub instances: u32,
+    pub max_real_voices: u32,
+    pub max_virtual_voices: u32,
+    pub frames_rendered: u64,
+    pub callbacks: u64,
+    /// Device errors, which include underruns.
+    pub underruns: u64,
+    pub last_callback_us: f32,
+    pub max_callback_us: f32,
+    /// Last callback time over the time its frames last.
+    pub rt_load: f32,
+    pub media_bytes: u64,
+    pub posts_refused: u64,
+    pub voices_stolen: u64,
+    pub voices_dropped: u64,
+}
+
+/// Mixer-side settings the engine applies. See [`AudioEngine::apply_settings`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct MixSettings {
+    /// Settings volume per standard bus, in dB, in [`STANDARD_BUSES`] order.
+    pub bus_db: [f32; STANDARD_BUSES.len()],
+    pub mute_unfocused: bool,
+    pub mono: bool,
+    pub night: bool,
+}
+
+impl Default for MixSettings {
+    fn default() -> Self {
+        Self {
+            bus_db: [0.0; STANDARD_BUSES.len()],
+            mute_unfocused: true,
+            mono: false,
+            night: false,
+        }
+    }
+}
+
+struct BusState {
+    name: String,
+    bindings: Vec<(ParamId, ParamTarget, Vec<[f32; 2]>)>,
+    sent: Option<(f32, f32)>,
+}
+
+enum MediaSlot {
+    Free,
+    Live {
+        media: Arc<Media>,
+        name: Option<String>,
+        transient: bool,
+    },
+    /// Detached; waiting for the audio thread to give it back.
+    Returning,
+}
+
+enum FlatNode {
+    Sample {
+        media: MediaId,
+        volume_db: f32,
+        pitch_semitones: f32,
+        looping: bool,
+    },
+    Random {
+        children: Vec<usize>,
+        avoid_repeat: bool,
+        volume_jitter_db: f32,
+        pitch_jitter_semitones: f32,
+    },
+    Sequence {
+        children: Vec<usize>,
+    },
+    Layer {
+        children: Vec<usize>,
+    },
+    Switch {
+        group: SwitchId,
+        cases: Vec<(SwitchId, usize)>,
+        default: Option<usize>,
+    },
+}
+
+struct LoadedEvent {
+    event: SoundEvent,
+    bus: BusId,
+    nodes: Vec<FlatNode>,
+    random_last: Vec<Option<usize>>,
+    sequence_next: Vec<usize>,
+    params: Vec<(ParamId, ParamDesc)>,
+    bindings: Vec<(ParamId, ParamBinding)>,
+    last_post_frame: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Ramp {
+    value: f32,
+    target: f32,
+    per_frame: f32,
+}
+
+impl Ramp {
+    fn at(value: f32) -> Self {
+        Self {
+            value,
+            target: value,
+            per_frame: 0.0,
+        }
+    }
+
+    fn advance(&mut self, frames: u64) {
+        if self.value == self.target {
+            return;
+        }
+        let delta = self.per_frame * frames as f32;
+        if delta <= 0.0 || (self.target - self.value).abs() <= delta {
+            self.value = self.target;
+        } else {
+            self.value += delta * (self.target - self.value).signum();
+        }
+    }
+}
+
+struct Instance {
+    id: u64,
+    event: Option<SoundEventId>,
+    emitter: Option<u64>,
+    params: Vec<(ParamId, Ramp)>,
+    posted_frame: u64,
+    stopping: bool,
+    audibility: f32,
+}
+
+struct GameVoice {
+    key: u64,
+    instance: u64,
+    event: Option<SoundEventId>,
+    emitter: Option<u64>,
+    media: MediaId,
+    bus: BusId,
+    priority: VoicePriority,
+    gain: f32,
+    pitch: f32,
+    looping: bool,
+    position: f64,
+    /// The frame up to which a virtual voice's position is counted.
+    clock: u64,
+    start_frame: u64,
+    rt: Option<(u32, u32)>,
+    demoting: bool,
+    stopping: bool,
+    finished: bool,
+    resumed: bool,
+    doppler: f32,
+    audibility: f32,
+    sent: Option<(GainMatrix, f64, f32)>,
+}
+
+#[derive(Clone, Copy)]
+struct VoiceMix {
+    gains: GainMatrix,
+    step: f64,
+    lowpass: f32,
+    audibility: f32,
+    doppler: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RtSlot {
+    Free,
+    Busy(u64),
+}
+
+/// What the renderer is attached to.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Backend {
+    /// The engine renders on the calling thread through `mix`.
+    Headless(AudioRenderer),
+    /// The renderer was handed to the caller.
+    Split,
+    #[cfg(feature = "device")]
+    Device(#[allow(dead_code)] crate::device::DeviceStream),
+}
+
+/// The open output, when there is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputInfo {
+    pub device: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub buffer_frames: Option<u32>,
+}
+
+/// The audio engine's game-thread handle.
+///
+/// Gameplay posts events by id, sets parameters, and moves the listener and emitters; once a
+/// frame [`AudioEngine::update`] spatialises every voice, picks which ones are real, and sends
+/// the audio thread its commands. The audio thread ([`AudioRenderer`]) only mixes.
+pub struct AudioEngine {
+    pub(crate) config: AudioConfig,
+    channels: usize,
+    buses: Vec<Bus>,
+    bus_state: Vec<BusState>,
+    media: Vec<MediaSlot>,
+    media_names: BTreeMap<String, MediaId>,
+    media_bytes: u64,
+    events: BTreeMap<SoundEventId, LoadedEvent>,
+    instances: Vec<Instance>,
+    voices: Vec<GameVoice>,
+    rt_slots: Vec<RtSlot>,
+    rt_generation: Vec<u32>,
+    listener: ListenerPose,
+    emitters: BTreeMap<u64, EmitterPose>,
+    switches: BTreeMap<(Option<u64>, SwitchId), SwitchId>,
+    globals: BTreeMap<ParamId, Ramp>,
+    rng: Rng,
+    next_instance: u64,
+    next_voice: u64,
+    tx: Producer<RtCommand>,
+    rx: Consumer<RtEvent>,
+    overflow: Vec<RtCommand>,
+    shared: Arc<RtShared>,
+    pub(crate) backend: Backend,
+    pub(crate) output: Option<OutputInfo>,
+    last_frame: u64,
+    settings: MixSettings,
+    focused: bool,
+    master_sent: Option<(bool, bool, bool)>,
+    captions: Vec<CaptionCue>,
+    stats: AudioStats,
+    order: Vec<usize>,
+}
+
+impl AudioEngine {
+    /// A headless engine: [`AudioEngine::mix`] renders on the calling thread. No device opens.
+    pub fn new(config: AudioConfig) -> Result<Self, AudioError> {
+        let (mut engine, renderer) = Self::with_renderer(config)?;
+        engine.backend = Backend::Headless(renderer);
+        Ok(engine)
+    }
+
+    /// An engine and its renderer, split: the caller runs [`AudioRenderer::process`] wherever it
+    /// wants, such as its own audio callback or an offline render.
+    pub fn with_renderer(config: AudioConfig) -> Result<(Self, AudioRenderer), AudioError> {
+        let channels = config.output.channels();
+        let sample_rate = config.sample_rate;
+        Self::build(config, sample_rate, channels)
+    }
+
+    pub(crate) fn build(
+        config: AudioConfig,
+        sample_rate: u32,
+        channels: usize,
+    ) -> Result<(Self, AudioRenderer), AudioError> {
+        if sample_rate == 0 {
+            return Err(AudioError::Config("sample rate is 0".into()));
+        }
+        let mut config = config;
+        config.sample_rate = sample_rate;
+        let real = usize::from(config.max_real_voices.max(1));
+        let slots = config.media_slots.max(1) as usize;
+        let (tx, commands) = channel(COMMAND_RING);
+        let (events, rx) = channel(EVENT_RING);
+        let shared = Arc::new(RtShared::default());
+        let renderer = AudioRenderer::new(
+            sample_rate,
+            channels,
+            real,
+            slots,
+            commands,
+            events,
+            Arc::clone(&shared),
+        );
+        let seed = config.seed;
+        let mut engine = Self {
+            channels: renderer.channels(),
+            config,
+            buses: Vec::new(),
+            bus_state: Vec::new(),
+            media: (0..slots).map(|_| MediaSlot::Free).collect(),
+            media_names: BTreeMap::new(),
+            media_bytes: 0,
+            events: BTreeMap::new(),
+            instances: Vec::new(),
+            voices: Vec::new(),
+            rt_slots: vec![RtSlot::Free; real],
+            rt_generation: vec![0; real],
+            listener: ListenerPose::default(),
+            emitters: BTreeMap::new(),
+            switches: BTreeMap::new(),
+            globals: BTreeMap::new(),
+            rng: Rng::stream(seed, StreamId::from_name("euc_audio.variations")),
+            next_instance: 1,
+            next_voice: 1,
+            tx,
+            rx,
+            overflow: Vec::new(),
+            shared,
+            backend: Backend::Split,
+            output: None,
+            last_frame: 0,
+            settings: MixSettings::default(),
+            focused: true,
+            master_sent: None,
+            captions: Vec::new(),
+            stats: AudioStats::default(),
+            order: Vec::new(),
+        };
+        for (i, name) in STANDARD_BUSES.iter().enumerate() {
+            let parent = if i == 0 { None } else { Some(BusId(0)) };
+            engine.push_bus(name, parent, 0.0);
+        }
+        engine.settings.bus_db = [0.0; STANDARD_BUSES.len()];
+        let settings = engine.config.mix.clone();
+        engine.settings = settings;
+        engine.update();
+        Ok((engine, renderer))
+    }
+
+    pub fn config(&self) -> &AudioConfig {
+        &self.config
+    }
+
+    /// Output channels, from the output profile.
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// The open output device, or [`AudioError::NoDevice`] for a headless engine.
+    pub fn output_device(&self) -> Result<&OutputInfo, AudioError> {
+        self.output.as_ref().ok_or(AudioError::NoDevice)
+    }
+
+    // ---------------------------------------------------------------- buses
+
+    pub fn master(&self) -> BusId {
+        BusId(0)
+    }
+
+    /// The standard or added bus with this name.
+    pub fn bus_named(&self, name: &str) -> Option<BusId> {
+        self.bus_state
+            .iter()
+            .position(|b| b.name == name)
+            .map(|i| BusId(i as u32))
+    }
+
+    pub fn buses(&self) -> &[Bus] {
+        &self.buses
+    }
+
+    fn push_bus(&mut self, name: &str, parent: Option<BusId>, volume_db: f32) -> BusId {
+        let id = BusId(self.buses.len() as u32);
+        self.buses.push(Bus {
+            id,
+            parent,
+            volume_db,
+        });
+        self.bus_state.push(BusState {
+            name: name.to_string(),
+            bindings: Vec::new(),
+            sent: None,
+        });
+        id
+    }
+
+    /// Adds a bus under `parent` (the master when `None`).
+    pub fn add_bus(&mut self, parent: Option<BusId>, volume_db: f32) -> Result<BusId, AudioError> {
+        let name = format!("bus{}", self.buses.len());
+        self.add_named_bus(&name, parent, volume_db)
+    }
+
+    /// Adds a named bus, so events can route to it by name.
+    pub fn add_named_bus(
+        &mut self,
+        name: &str,
+        parent: Option<BusId>,
+        volume_db: f32,
+    ) -> Result<BusId, AudioError> {
+        if let Some(parent) = parent {
+            self.bus(parent)?;
+        }
+        if self.buses.len() >= MAX_BUSES {
+            return Err(AudioError::Config(format!("at most {MAX_BUSES} buses")));
+        }
+        if self.bus_named(name).is_some() {
+            return Err(AudioError::Config(format!("bus {name} exists")));
+        }
+        Ok(self.push_bus(name, Some(parent.unwrap_or(BusId(0))), volume_db))
+    }
+
+    pub fn set_bus_volume_db(&mut self, bus: BusId, volume_db: f32) -> Result<(), AudioError> {
+        self.bus_mut(bus)?.volume_db = volume_db;
+        Ok(())
+    }
+
+    /// Drives a bus's volume or low-pass from a global parameter through a curve. This is how
+    /// a game value such as height shapes a wind or crowd bus.
+    pub fn bind_bus_param(
+        &mut self,
+        bus: BusId,
+        param: ParamId,
+        target: ParamTarget,
+        curve: &[[f32; 2]],
+    ) -> Result<(), AudioError> {
+        self.bus(bus)?;
+        if target == ParamTarget::PitchSemitones {
+            return Err(AudioError::Config("buses have no pitch".into()));
+        }
+        self.bus_state[bus.0 as usize]
+            .bindings
+            .push((param, target, curve.to_vec()));
+        Ok(())
+    }
+
+    fn bus(&self, id: BusId) -> Result<&Bus, AudioError> {
+        self.buses
+            .get(id.0 as usize)
+            .ok_or(AudioError::UnknownBus(id))
+    }
+
+    fn bus_mut(&mut self, id: BusId) -> Result<&mut Bus, AudioError> {
+        self.buses
+            .get_mut(id.0 as usize)
+            .ok_or(AudioError::UnknownBus(id))
+    }
+
+    // ---------------------------------------------------------------- media and banks
+
+    /// Loads interleaved PCM (1 or 2 channels) under a name banks refer to. The samples are
+    /// copied once, here; playing them later copies nothing.
+    pub fn load_media(
+        &mut self,
+        name: &str,
+        samples: &[f32],
+        channels: usize,
+        sample_rate: u32,
+    ) -> Result<MediaId, AudioError> {
+        if let Some(old) = self.media_names.get(name).copied() {
+            self.unload_media(old);
+        }
+        let id = self.attach_media(Some(name), samples, channels, sample_rate, false)?;
+        self.media_names.insert(name.to_string(), id);
+        Ok(id)
+    }
+
+    fn attach_media(
+        &mut self,
+        name: Option<&str>,
+        samples: &[f32],
+        channels: usize,
+        sample_rate: u32,
+        transient: bool,
+    ) -> Result<MediaId, AudioError> {
+        let media = Media::new(samples, channels, sample_rate).ok_or_else(|| {
+            AudioError::Config("media must have 1 or 2 channels and a sample rate".into())
+        })?;
+        if self.media_bytes + media.bytes() > self.config.memory_budget_bytes {
+            return Err(AudioError::BudgetExceeded);
+        }
+        let slot = self
+            .media
+            .iter()
+            .position(|m| matches!(m, MediaSlot::Free))
+            .ok_or_else(|| AudioError::Config("all media slots are in use".into()))?;
+        self.media_bytes += media.bytes();
+        let media = Arc::new(media);
+        self.send(RtCommand::AttachMedia {
+            slot: slot as u32,
+            media: Arc::clone(&media),
+        });
+        self.media[slot] = MediaSlot::Live {
+            media,
+            name: name.map(str::to_string),
+            transient,
+        };
+        Ok(MediaId(slot as u32))
+    }
+
+    /// Stops every voice using the media and frees it once the audio thread lets go.
+    pub fn unload_media(&mut self, id: MediaId) {
+        let Some(MediaSlot::Live { media, name, .. }) = self.media.get(id.0 as usize) else {
+            return;
+        };
+        self.media_bytes = self.media_bytes.saturating_sub(media.bytes());
+        if let Some(name) = name {
+            if self.media_names.get(name) == Some(&id) {
+                self.media_names.remove(name);
+            }
+        }
+        for v in &mut self.voices {
+            if v.media == id {
+                v.finished = true;
+            }
+        }
+        // Slots stay `Busy` until the audio thread reports the voices ended.
+        self.media[id.0 as usize] = MediaSlot::Returning;
+        self.send(RtCommand::DetachMedia { slot: id.0 });
+    }
+
+    pub fn media_named(&self, name: &str) -> Option<MediaId> {
+        self.media_names.get(name).copied()
+    }
+
+    fn media_ref(&self, id: MediaId) -> Option<&Arc<Media>> {
+        match self.media.get(id.0 as usize) {
+            Some(MediaSlot::Live { media, .. }) => Some(media),
+            _ => None,
+        }
+    }
+
+    /// Adds a bank's events. Every media name they use must be loaded first.
+    pub fn load_bank(&mut self, bank: &SoundBank) -> Result<BankHandle, AudioError> {
+        let mut loaded = Vec::new();
+        for event in &bank.events {
+            let bus = self.bus_named(&event.bus).ok_or_else(|| {
+                AudioError::BankLoad(
+                    bank.name.clone(),
+                    format!("event {}: no bus named {}", event.name, event.bus),
+                )
+            })?;
+            let mut nodes = Vec::new();
+            self.flatten(&event.root, &mut nodes, 0).map_err(|msg| {
+                AudioError::BankLoad(bank.name.clone(), format!("event {}: {msg}", event.name))
+            })?;
+            let count = nodes.len();
+            loaded.push((
+                event.id(),
+                LoadedEvent {
+                    event: event.clone(),
+                    bus,
+                    nodes,
+                    random_last: vec![None; count],
+                    sequence_next: vec![0; count],
+                    params: event
+                        .params
+                        .iter()
+                        .map(|p| (ParamId::from_name(&p.name), p.clone()))
+                        .collect(),
+                    bindings: event
+                        .bindings
+                        .iter()
+                        .map(|b| (ParamId::from_name(&b.param), b.clone()))
+                        .collect(),
+                    last_post_frame: None,
+                },
+            ));
+        }
+        let mut ids = Vec::new();
+        for (id, event) in loaded {
+            self.events.insert(id, event);
+            ids.push(id);
+        }
+        Ok(BankHandle {
+            name: bank.name.clone(),
+            events: ids,
+        })
+    }
+
+    /// Removes a bank's events and stops their instances.
+    pub fn unload_bank(&mut self, bank: &BankHandle) {
+        for id in &bank.events {
+            let live: Vec<u64> = self
+                .instances
+                .iter()
+                .filter(|i| i.event == Some(*id))
+                .map(|i| i.id)
+                .collect();
+            for instance in live {
+                self.stop(EventInstance(instance), 0);
+            }
+            self.events.remove(id);
+        }
+    }
+
+    pub fn has_event(&self, id: SoundEventId) -> bool {
+        self.events.contains_key(&id)
+    }
+
+    fn flatten(
+        &self,
+        node: &ContainerNode,
+        out: &mut Vec<FlatNode>,
+        depth: usize,
+    ) -> Result<usize, String> {
+        if depth > 32 {
+            return Err("containers nest too deep".into());
+        }
+        let index = out.len();
+        out.push(FlatNode::Layer {
+            children: Vec::new(),
+        });
+        let children = |list: &[ContainerNode], out: &mut Vec<FlatNode>| {
+            list.iter()
+                .map(|c| self.flatten(c, out, depth + 1))
+                .collect::<Result<Vec<usize>, String>>()
+        };
+        let flat = match node {
+            ContainerNode::Sample {
+                media,
+                volume_db,
+                pitch_semitones,
+                looping,
+            } => FlatNode::Sample {
+                media: self
+                    .media_named(media)
+                    .ok_or_else(|| format!("no media named {media}"))?,
+                volume_db: *volume_db,
+                pitch_semitones: *pitch_semitones,
+                looping: *looping,
+            },
+            ContainerNode::Random {
+                children: list,
+                avoid_repeat,
+                volume_jitter_db,
+                pitch_jitter_semitones,
+            } => FlatNode::Random {
+                children: children(list, out)?,
+                avoid_repeat: *avoid_repeat,
+                volume_jitter_db: volume_jitter_db.abs(),
+                pitch_jitter_semitones: pitch_jitter_semitones.abs(),
+            },
+            ContainerNode::Sequence { children: list } => FlatNode::Sequence {
+                children: children(list, out)?,
+            },
+            ContainerNode::Layer { children: list } => FlatNode::Layer {
+                children: children(list, out)?,
+            },
+            ContainerNode::Switch {
+                group,
+                cases,
+                default,
+            } => {
+                let mut flat_cases = Vec::new();
+                for (value, child) in cases {
+                    flat_cases.push((
+                        SwitchId::from_name(value),
+                        self.flatten(child, out, depth + 1)?,
+                    ));
+                }
+                let default = match default {
+                    Some(child) => Some(self.flatten(child, out, depth + 1)?),
+                    None => None,
+                };
+                FlatNode::Switch {
+                    group: SwitchId::from_name(group),
+                    cases: flat_cases,
+                    default,
+                }
+            }
+        };
+        out[index] = flat;
+        Ok(index)
+    }
+
+    // ---------------------------------------------------------------- listener and emitters
+
+    pub fn set_listener(&mut self, pose: ListenerPose) {
+        self.listener = pose;
+    }
+
+    pub fn listener(&self) -> ListenerPose {
+        self.listener
+    }
+
+    /// Places an emitter. Events posted on this entity follow it.
+    pub fn set_emitter(&mut self, entity: Entity, pose: EmitterPose) {
+        self.emitters.insert(entity.to_bits(), pose);
+    }
+
+    pub fn remove_emitter(&mut self, entity: Entity) {
+        self.emitters.remove(&entity.to_bits());
+    }
+
+    // ---------------------------------------------------------------- posting
+
+    /// Posts an event on an emitter, or 2D when `emitter` is `None`. Returns
+    /// [`EventInstance::NONE`] when the event is unknown or a limit refuses it.
+    pub fn post(
+        &mut self,
+        event: SoundEventId,
+        emitter: Option<Entity>,
+        params: &[(ParamId, f32)],
+    ) -> EventInstance {
+        self.try_post(event, emitter, params, None)
+            .unwrap_or(EventInstance::NONE)
+    }
+
+    /// Posts an event to start on a simulation tick, sample-accurately. The audio clock and the
+    /// tick clock both start at zero, at `AudioConfig::tick_hz`.
+    pub fn post_at_tick(
+        &mut self,
+        event: SoundEventId,
+        emitter: Option<Entity>,
+        tick: u64,
+        params: &[(ParamId, f32)],
+    ) -> EventInstance {
+        let rate = u64::from(self.config.sample_rate);
+        let hz = u64::from(self.config.tick_hz.max(1));
+        let frame = tick.saturating_mul(rate) / hz;
+        self.try_post(event, emitter, params, Some(frame))
+            .unwrap_or(EventInstance::NONE)
+    }
+
+    /// Like [`AudioEngine::post`], with the reason when nothing plays.
+    pub fn try_post(
+        &mut self,
+        event: SoundEventId,
+        emitter: Option<Entity>,
+        params: &[(ParamId, f32)],
+        start_frame: Option<u64>,
+    ) -> Result<EventInstance, AudioError> {
+        let now = self.now();
+        let emitter = emitter.map(Entity::to_bits);
+        let Some(loaded) = self.events.get(&event) else {
+            self.stats.posts_refused += 1;
+            return Err(AudioError::UnknownEvent(event));
+        };
+        let limits = loaded.event.limits;
+        let cooldown = u64::from(limits.cooldown_ms) * u64::from(self.config.sample_rate) / 1000;
+        if let Some(last) = loaded.last_post_frame {
+            if limits.cooldown_ms > 0 && now.saturating_sub(last) < cooldown {
+                self.stats.posts_refused += 1;
+                return Err(AudioError::Limited(event));
+            }
+        }
+        // Instance limits come before voices compete.
+        let over = |instances: &[Instance], per_emitter: bool, max: u16| -> Option<Vec<u64>> {
+            if max == 0 {
+                return None;
+            }
+            let live: Vec<&Instance> = instances
+                .iter()
+                .filter(|i| i.event == Some(event) && !i.stopping)
+                .filter(|i| !per_emitter || i.emitter == emitter)
+                .collect();
+            if live.len() < usize::from(max) {
+                return None;
+            }
+            Some(match limits.steal {
+                StealPolicy::Refuse => Vec::new(),
+                StealPolicy::Oldest => live
+                    .iter()
+                    .min_by_key(|i| (i.posted_frame, i.id))
+                    .map(|i| vec![i.id])
+                    .unwrap_or_default(),
+                StealPolicy::Quietest => live
+                    .iter()
+                    .min_by(|a, b| {
+                        a.audibility
+                            .partial_cmp(&b.audibility)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then(a.id.cmp(&b.id))
+                    })
+                    .map(|i| vec![i.id])
+                    .unwrap_or_default(),
+            })
+        };
+        let mut steal = Vec::new();
+        for (per_emitter, max) in [(false, limits.max_instances), (true, limits.per_emitter)] {
+            if per_emitter && emitter.is_none() {
+                continue;
+            }
+            if let Some(victims) = over(&self.instances, per_emitter, max) {
+                if victims.is_empty() {
+                    self.stats.posts_refused += 1;
+                    return Err(AudioError::Limited(event));
+                }
+                steal.extend(victims);
+            }
+        }
+        for victim in steal {
+            self.stop(EventInstance(victim), STEAL_FADE_MS as u16);
+        }
+        // Pick what plays.
+        let mut picks = Vec::new();
+        self.pick(event, 0, emitter, 0.0, 0.0, &mut picks);
+        let Some(loaded) = self.events.get_mut(&event) else {
+            return Err(AudioError::UnknownEvent(event));
+        };
+        loaded.last_post_frame = Some(now);
+        let bus = loaded.bus;
+        let priority = loaded.event.priority;
+        let caption = loaded.event.caption.clone();
+        let spatial = loaded.event.spatial;
+        let id = self.next_instance;
+        self.next_instance += 1;
+        let mut instance_params: Vec<(ParamId, Ramp)> = Vec::new();
+        for (param, value) in params {
+            if value.is_finite() {
+                instance_params.push((*param, Ramp::at(*value)));
+            }
+        }
+        self.instances.push(Instance {
+            id,
+            event: Some(event),
+            emitter,
+            params: instance_params,
+            posted_frame: now,
+            stopping: false,
+            audibility: 0.0,
+        });
+        for pick in picks {
+            self.add_voice(GameVoice {
+                key: 0,
+                instance: id,
+                event: Some(event),
+                emitter,
+                media: pick.media,
+                bus,
+                priority,
+                gain: db_to_gain(pick.volume_db),
+                pitch: semitones(pick.pitch_semitones),
+                looping: pick.looping,
+                position: 0.0,
+                clock: now.max(start_frame.unwrap_or(0)),
+                start_frame: start_frame.unwrap_or(0),
+                rt: None,
+                demoting: false,
+                stopping: false,
+                finished: false,
+                resumed: false,
+                doppler: 1.0,
+                audibility: 0.0,
+                sent: None,
+            });
+        }
+        if let Some((key, importance)) = caption {
+            let direction = match (spatial, emitter.and_then(|e| self.emitters.get(&e))) {
+                (SpatialMode::ThreeD { .. }, Some(pose)) => {
+                    let local = self
+                        .listener
+                        .to_local(pose.position.relative_to(self.listener.position));
+                    let flat = Vec2::new(local.x, local.z);
+                    Some(flat.normalize_or_zero())
+                }
+                _ => None,
+            };
+            self.captions.push(CaptionCue {
+                caption: key,
+                direction,
+                importance,
+            });
+        }
+        Ok(EventInstance(id))
+    }
+
+    fn pick(
+        &mut self,
+        event: SoundEventId,
+        node: usize,
+        emitter: Option<u64>,
+        volume_db: f32,
+        pitch: f32,
+        out: &mut Vec<Pick>,
+    ) {
+        enum Next {
+            Done,
+            One(usize, f32, f32),
+            Many(Vec<usize>),
+        }
+        let next = {
+            let Some(loaded) = self.events.get_mut(&event) else {
+                return;
+            };
+            match loaded.nodes.get(node) {
+                None => Next::Done,
+                Some(FlatNode::Sample {
+                    media,
+                    volume_db: v,
+                    pitch_semitones: p,
+                    looping,
+                }) => {
+                    out.push(Pick {
+                        media: *media,
+                        volume_db: volume_db + v,
+                        pitch_semitones: pitch + p,
+                        looping: *looping,
+                    });
+                    Next::Done
+                }
+                Some(FlatNode::Random {
+                    children,
+                    avoid_repeat,
+                    volume_jitter_db,
+                    pitch_jitter_semitones,
+                }) => {
+                    if children.is_empty() {
+                        Next::Done
+                    } else {
+                        let n = children.len() as u32;
+                        let last = loaded.random_last[node];
+                        let choice = match last {
+                            Some(last) if *avoid_repeat && n > 1 => {
+                                let r = self.rng.range_u32(0..n - 1) as usize;
+                                if r >= last {
+                                    r + 1
+                                } else {
+                                    r
+                                }
+                            }
+                            _ => self.rng.range_u32(0..n) as usize,
+                        };
+                        loaded.random_last[node] = Some(choice);
+                        let jv = (self.rng.f32() * 2.0 - 1.0) * volume_jitter_db;
+                        let jp = (self.rng.f32() * 2.0 - 1.0) * pitch_jitter_semitones;
+                        Next::One(children[choice], jv, jp)
+                    }
+                }
+                Some(FlatNode::Sequence { children }) => {
+                    if children.is_empty() {
+                        Next::Done
+                    } else {
+                        let i = loaded.sequence_next[node] % children.len();
+                        loaded.sequence_next[node] = i + 1;
+                        Next::One(children[i], 0.0, 0.0)
+                    }
+                }
+                Some(FlatNode::Layer { children }) => Next::Many(children.clone()),
+                Some(FlatNode::Switch {
+                    group,
+                    cases,
+                    default,
+                }) => {
+                    let value = self
+                        .switches
+                        .get(&(emitter, *group))
+                        .or_else(|| self.switches.get(&(None, *group)));
+                    let chosen = value
+                        .and_then(|v| cases.iter().find(|(c, _)| c == v).map(|(_, n)| *n))
+                        .or(*default);
+                    match chosen {
+                        Some(n) => Next::One(n, 0.0, 0.0),
+                        None => Next::Done,
+                    }
+                }
+            }
+        };
+        match next {
+            Next::Done => {}
+            Next::One(child, v, p) => {
+                self.pick(event, child, emitter, volume_db + v, pitch + p, out)
+            }
+            Next::Many(children) => {
+                for child in children {
+                    self.pick(event, child, emitter, volume_db, pitch, out);
+                }
+            }
+        }
+    }
+
+    fn add_voice(&mut self, mut voice: GameVoice) {
+        let max = self.config.max_virtual_voices.max(1) as usize;
+        let live = self.voices.iter().filter(|v| !v.finished).count();
+        if live >= max {
+            // Drop the least audible virtual voice to make room, unless the new one matters less.
+            let weight = voice.priority.weight();
+            let victim = self
+                .voices
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| !v.finished && v.rt.is_none())
+                .min_by(|(_, a), (_, b)| {
+                    a.audibility
+                        .partial_cmp(&b.audibility)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then(a.key.cmp(&b.key))
+                })
+                .map(|(i, v)| (i, v.audibility));
+            match victim {
+                Some((i, audibility)) if audibility < weight => {
+                    self.voices[i].finished = true;
+                }
+                _ => {
+                    self.stats.voices_dropped += 1;
+                    return;
+                }
+            }
+            self.stats.voices_dropped += 1;
+        }
+        voice.key = self.next_voice;
+        self.next_voice += 1;
+        self.voices.push(voice);
+    }
+
+    /// Plays interleaved mono PCM on `bus` at linear `volume`, 2D. The samples are copied into
+    /// new media that is freed when the voice ends. Prefer `load_media` and events.
+    pub fn play(
+        &mut self,
+        samples: &[f32],
+        bus: BusId,
+        volume: f32,
+    ) -> Result<EventInstance, AudioError> {
+        self.bus(bus)?;
+        let rate = self.config.sample_rate;
+        let media = self.attach_media(None, samples, 1, rate, true)?;
+        let id = self.next_instance;
+        self.next_instance += 1;
+        let now = self.now();
+        self.instances.push(Instance {
+            id,
+            event: None,
+            emitter: None,
+            params: Vec::new(),
+            posted_frame: now,
+            stopping: false,
+            audibility: 0.0,
+        });
+        self.add_voice(GameVoice {
+            key: 0,
+            instance: id,
+            event: None,
+            emitter: None,
+            media,
+            bus,
+            priority: VoicePriority::Normal,
+            gain: if volume.is_finite() { volume } else { 0.0 },
+            pitch: 1.0,
+            looping: false,
+            position: 0.0,
+            clock: now,
+            start_frame: 0,
+            rt: None,
+            demoting: false,
+            stopping: false,
+            finished: false,
+            resumed: false,
+            doppler: 1.0,
+            audibility: 0.0,
+            sent: None,
+        });
+        Ok(EventInstance(id))
+    }
+
+    /// Stops an instance, fading over `fade_ms` (0 stops at once).
+    pub fn stop(&mut self, instance: EventInstance, fade_ms: u16) {
+        let fade = u32::from(fade_ms) * self.config.sample_rate / 1000;
+        let mut stops = Vec::new();
+        for v in &mut self.voices {
+            if v.instance != instance.0 || v.finished || v.stopping {
+                continue;
+            }
+            v.stopping = true;
+            match v.rt {
+                Some((slot, generation)) => stops.push((slot, generation)),
+                None => v.finished = true,
+            }
+        }
+        for (slot, generation) in stops {
+            self.send(RtCommand::Stop {
+                voice: slot,
+                generation,
+                fade_frames: fade,
+            });
+        }
+        if let Some(i) = self.instances.iter_mut().find(|i| i.id == instance.0) {
+            i.stopping = true;
+        }
+    }
+
+    /// Whether any voice of the instance is still playing or waiting to.
+    pub fn is_playing(&self, instance: EventInstance) -> bool {
+        self.voices
+            .iter()
+            .any(|v| v.instance == instance.0 && !v.finished)
+    }
+
+    /// Sets an instance parameter, reaching `value` over `interp_ms`.
+    pub fn set_param(
+        &mut self,
+        instance: EventInstance,
+        param: ParamId,
+        value: f32,
+        interp_ms: u16,
+    ) {
+        if !value.is_finite() {
+            return;
+        }
+        let rate = self.config.sample_rate as f32;
+        let Some(i) = self.instances.iter_mut().find(|i| i.id == instance.0) else {
+            return;
+        };
+        match i.params.iter_mut().find(|(p, _)| *p == param) {
+            Some((_, ramp)) => set_ramp(ramp, value, interp_ms, rate),
+            None => i.params.push((param, Ramp::at(value))),
+        }
+    }
+
+    /// Sets a global parameter, read by every event and bus bound to it.
+    pub fn set_global_param(&mut self, param: ParamId, value: f32) {
+        self.set_global_param_over(param, value, 0);
+    }
+
+    /// Sets a global parameter, reaching `value` over `interp_ms`.
+    pub fn set_global_param_over(&mut self, param: ParamId, value: f32, interp_ms: u16) {
+        if !value.is_finite() {
+            return;
+        }
+        let rate = self.config.sample_rate as f32;
+        match self.globals.get_mut(&param) {
+            Some(ramp) => set_ramp(ramp, value, interp_ms, rate),
+            None => {
+                self.globals.insert(param, Ramp::at(value));
+            }
+        }
+    }
+
+    pub fn global_param(&self, param: ParamId) -> Option<f32> {
+        self.globals.get(&param).map(|r| r.value)
+    }
+
+    /// Sets a switch for one emitter, or globally when `emitter` is `None`.
+    pub fn set_switch(&mut self, emitter: Option<Entity>, group: SwitchId, value: SwitchId) {
+        self.switches
+            .insert((emitter.map(Entity::to_bits), group), value);
+    }
+
+    /// Captions of events started since the last drain.
+    pub fn drain_captions(&mut self, out: &mut Vec<CaptionCue>) {
+        out.append(&mut self.captions);
+    }
+
+    // ---------------------------------------------------------------- settings
+
+    /// Applies mixer settings (volumes, mono, night mode, mute when unfocused).
+    pub fn set_mix_settings(&mut self, settings: MixSettings) {
+        self.settings = settings;
+    }
+
+    pub fn mix_settings(&self) -> &MixSettings {
+        &self.settings
+    }
+
+    /// Tells the engine whether the game window has focus, for `snd.mute_unfocused`.
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+    }
+
+    // ---------------------------------------------------------------- frame update
+
+    fn now(&self) -> u64 {
+        self.shared.frames.load(Ordering::Acquire)
+    }
+
+    fn send(&mut self, command: RtCommand) {
+        if !self.overflow.is_empty() {
+            self.overflow.push(command);
+            return;
+        }
+        if let Err(command) = self.tx.push(command) {
+            self.overflow.push(command);
+        }
+    }
+
+    fn flush_overflow(&mut self) {
+        if self.overflow.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.overflow);
+        let mut iter = pending.into_iter();
+        for command in iter.by_ref() {
+            if let Err(command) = self.tx.push(command) {
+                self.overflow.push(command);
+                break;
+            }
+        }
+        self.overflow.extend(iter);
+    }
+
+    /// Once a frame: reads what the audio thread reported, spatialises voices, picks the real
+    /// ones, and sends the audio thread its commands.
+    pub fn update(&mut self) {
+        let now = self.now();
+        let elapsed = now.saturating_sub(self.last_frame);
+        self.last_frame = now;
+        self.flush_overflow();
+        self.read_events();
+        for ramp in self.globals.values_mut() {
+            ramp.advance(elapsed);
+        }
+        for instance in &mut self.instances {
+            for (_, ramp) in &mut instance.params {
+                ramp.advance(elapsed);
+            }
+        }
+        let chain = self.update_buses();
+        self.update_master();
+        self.update_voices(now, elapsed, &chain);
+        self.collect_finished();
+    }
+
+    fn read_events(&mut self) {
+        let now = self.now();
+        while let Some(event) = self.rx.pop() {
+            match event {
+                RtEvent::VoiceEnded {
+                    voice,
+                    generation,
+                    cursor,
+                    natural,
+                } => {
+                    let slot = voice as usize;
+                    if self.rt_generation.get(slot) != Some(&generation) {
+                        continue;
+                    }
+                    if let Some(RtSlot::Busy(key)) = self.rt_slots.get(slot).copied() {
+                        self.rt_slots[slot] = RtSlot::Free;
+                        if let Some(v) = self.voices.iter_mut().find(|v| v.key == key) {
+                            v.rt = None;
+                            v.sent = None;
+                            if natural || v.stopping {
+                                v.finished = true;
+                            } else {
+                                // Demoted: carry on virtually from where it stopped.
+                                v.demoting = false;
+                                v.resumed = true;
+                                v.position = cursor;
+                                v.clock = now;
+                            }
+                        }
+                    }
+                }
+                RtEvent::MediaDetached { slot, media } => {
+                    drop(media);
+                    if let Some(entry) = self.media.get_mut(slot as usize) {
+                        if matches!(entry, MediaSlot::Returning) {
+                            *entry = MediaSlot::Free;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn param_for(&self, instance: Option<&Instance>, param: ParamId, default: f32) -> f32 {
+        instance
+            .and_then(|i| i.params.iter().find(|(p, _)| *p == param))
+            .map(|(_, r)| r.value)
+            .or_else(|| self.globals.get(&param).map(|r| r.value))
+            .unwrap_or(default)
+    }
+
+    /// Sends bus gains and filters; returns each bus's gain times its parents'.
+    fn update_buses(&mut self) -> Vec<f32> {
+        let mut chain = vec![1.0f32; self.buses.len()];
+        let rate = self.config.sample_rate as f32;
+        let mut commands = Vec::new();
+        for i in 0..self.buses.len() {
+            let bus = &self.buses[i];
+            let state = &self.bus_state[i];
+            let mut db = bus.volume_db;
+            if let Some(setting) = self.settings.bus_db.get(i) {
+                db += setting;
+            }
+            let mut cutoff: Option<f32> = None;
+            for (param, target, curve) in &state.bindings {
+                let value = self.globals.get(param).map(|r| r.value).unwrap_or(0.0);
+                let out = crate::event::piecewise(curve, value, 0.0);
+                match target {
+                    ParamTarget::VolumeDb => db += out,
+                    ParamTarget::LowpassHz => cutoff = Some(cutoff.map_or(out, |c| c.min(out))),
+                    ParamTarget::PitchSemitones => {}
+                }
+            }
+            let gain = db_to_gain(db);
+            let lowpass = cutoff.map_or(1.0, |hz| one_pole(hz, rate));
+            let parent = bus.parent.map(|p| p.0 as usize).unwrap_or(0);
+            chain[i] = if i == 0 {
+                gain
+            } else {
+                gain * chain[parent.min(i)]
+            };
+            if state.sent != Some((gain, lowpass)) {
+                commands.push((i, parent, gain, lowpass));
+            }
+        }
+        for (i, parent, gain, lowpass) in commands {
+            self.bus_state[i].sent = Some((gain, lowpass));
+            self.send(RtCommand::Bus {
+                bus: i as u32,
+                parent: parent as u32,
+                gain,
+                lowpass,
+            });
+        }
+        chain
+    }
+
+    fn update_master(&mut self) {
+        let muted = self.settings.mute_unfocused && !self.focused;
+        let state = (self.settings.mono, self.settings.night, muted);
+        if self.master_sent != Some(state) {
+            self.master_sent = Some(state);
+            self.send(RtCommand::Master {
+                mono: state.0,
+                night: state.1,
+                muted: state.2,
+            });
+        }
+    }
+
+    fn mix_for(&self, v: &GameVoice, chain: &[f32], elapsed: u64) -> Option<VoiceMix> {
+        let media = self.media_ref(v.media)?;
+        let loaded = v.event.and_then(|e| self.events.get(&e));
+        let instance = self.instances.iter().find(|i| i.id == v.instance);
+        let rate = self.config.sample_rate as f32;
+        let mut gains: GainMatrix = [[0.0; MAX_CHANNELS]; 2];
+        let mut gain = v.gain;
+        let mut pitch_st = 0.0;
+        let mut cutoff: Option<f32> = None;
+        let mut doppler_target = 1.0;
+        let pose = v.emitter.and_then(|e| self.emitters.get(&e));
+        let spatial = loaded.map(|l| l.event.spatial).unwrap_or(SpatialMode::TwoD);
+        match (spatial, pose, loaded) {
+            (SpatialMode::ThreeD { spread_deg }, Some(pose), Some(loaded)) => {
+                let event = &loaded.event;
+                let rel = pose.position.relative_to(self.listener.position);
+                let distance = rel.length();
+                gain *= event.attenuation.gain(distance);
+                if let Some(cone) = event.cone {
+                    let forward = pose.forward.normalize_or_zero();
+                    if distance > 1e-4 && forward != Vec3::ZERO {
+                        let to_listener = rel * (-1.0 / distance);
+                        let angle = forward
+                            .dot(to_listener)
+                            .clamp(-1.0, 1.0)
+                            .acos()
+                            .to_degrees();
+                        gain *= cone.gain(angle);
+                    }
+                }
+                let local = self.listener.to_local(rel);
+                let spread = spread_deg.max(apparent_spread_deg(pose.size_m, distance)) / 360.0;
+                let row = pan(self.config.output, local, spread);
+                let share = if media.channels() == 2 { 0.5 } else { 1.0 };
+                for side in &mut gains {
+                    for (g, r) in side.iter_mut().zip(row.iter()) {
+                        *g = r * share;
+                    }
+                }
+                doppler_target =
+                    doppler_pitch(rel, self.listener.velocity, pose.velocity, event.doppler);
+                cutoff = event.attenuation.air_cutoff_hz(distance);
+            }
+            _ => {
+                if media.channels() == 2 {
+                    gains[0][0] = 1.0;
+                    gains[1][1.min(self.channels - 1)] = 1.0;
+                } else {
+                    gains[0][0] = 1.0;
+                    gains[0][1.min(self.channels - 1)] = 1.0;
+                }
+            }
+        }
+        if let Some(loaded) = loaded {
+            gain *= db_to_gain(loaded.event.volume_db);
+            let mut db = 0.0;
+            for (param, binding) in &loaded.bindings {
+                let default = loaded
+                    .params
+                    .iter()
+                    .find(|(p, _)| p == param)
+                    .map(|(_, d)| d.default)
+                    .unwrap_or(0.0);
+                let value = self.param_for(instance, *param, default);
+                let out = binding.eval(value);
+                match binding.target {
+                    ParamTarget::VolumeDb => db += out,
+                    ParamTarget::PitchSemitones => pitch_st += out,
+                    ParamTarget::LowpassHz => cutoff = Some(cutoff.map_or(out, |c| c.min(out))),
+                }
+            }
+            gain *= db_to_gain(db);
+        }
+        if !gain.is_finite() {
+            gain = 0.0;
+        }
+        for row in &mut gains {
+            for g in row.iter_mut() {
+                *g *= gain;
+            }
+        }
+        // Doppler moves toward its target over about 100 ms.
+        let smooth = (elapsed as f32 / (0.1 * rate)).clamp(0.0, 1.0);
+        let doppler = if v.sent.is_none() && !v.resumed {
+            doppler_target
+        } else {
+            v.doppler + (doppler_target - v.doppler) * smooth
+        };
+        let pitch = v.pitch * semitones(pitch_st) * doppler;
+        let step = f64::from(pitch) * f64::from(media.sample_rate()) / f64::from(rate);
+        let lowpass = cutoff.map_or(1.0, |hz| one_pole(hz, rate));
+        let bus_gain = chain.get(v.bus.0 as usize).copied().unwrap_or(1.0);
+        let weight = v.priority.weight();
+        let audibility = if weight.is_infinite() {
+            f32::INFINITY
+        } else {
+            gain * bus_gain * weight
+        };
+        Some(VoiceMix {
+            gains,
+            step: if step.is_finite() { step.max(0.0) } else { 1.0 },
+            lowpass,
+            audibility,
+            doppler,
+        })
+    }
+
+    fn update_voices(&mut self, now: u64, elapsed: u64, chain: &[f32]) {
+        let rate = self.config.sample_rate;
+        let mut mixes: Vec<Option<VoiceMix>> = Vec::with_capacity(self.voices.len());
+        for v in &self.voices {
+            mixes.push(if v.finished {
+                None
+            } else {
+                self.mix_for(v, chain, elapsed)
+            });
+        }
+        for (v, mix) in self.voices.iter_mut().zip(&mixes) {
+            let Some(mix) = mix else {
+                v.finished = true;
+                continue;
+            };
+            v.audibility = mix.audibility;
+            v.doppler = mix.doppler;
+            if v.rt.is_none() && !v.finished {
+                // Virtual voices keep time so they resume in the right place.
+                if now > v.clock {
+                    v.position += (now - v.clock) as f64 * mix.step;
+                    v.clock = now;
+                }
+                if let Some(media) = match self.media.get(v.media.0 as usize) {
+                    Some(MediaSlot::Live { media, .. }) => Some(media),
+                    _ => None,
+                } {
+                    let len = media.frames() as f64;
+                    if v.position >= len {
+                        if v.looping && len > 0.0 {
+                            v.position %= len;
+                        } else {
+                            v.finished = true;
+                        }
+                    }
+                }
+            }
+        }
+        // Instance audibility for "quietest" stealing.
+        for instance in &mut self.instances {
+            instance.audibility = self
+                .voices
+                .iter()
+                .filter(|v| v.instance == instance.id && !v.finished)
+                .map(|v| v.audibility)
+                .fold(0.0, f32::max);
+        }
+        // Rank: most audible first, then oldest.
+        let mut order = std::mem::take(&mut self.order);
+        order.clear();
+        order.extend(
+            (0..self.voices.len())
+                .filter(|&i| !self.voices[i].finished && !self.voices[i].stopping),
+        );
+        order.sort_by(|&a, &b| {
+            let (va, vb) = (&self.voices[a], &self.voices[b]);
+            vb.audibility
+                .partial_cmp(&va.audibility)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(va.key.cmp(&vb.key))
+        });
+        let budget = self.rt_slots.len();
+        let selected: Vec<bool> = {
+            let mut s = vec![false; self.voices.len()];
+            for &i in order.iter().take(budget) {
+                if self.voices[i].audibility > 0.0 {
+                    s[i] = true;
+                }
+            }
+            s
+        };
+        let fade = STEAL_FADE_MS * rate / 1000;
+        // Demote first so their slots free up soon.
+        let mut commands = Vec::new();
+        for (i, v) in self.voices.iter_mut().enumerate() {
+            let Some((slot, generation)) = v.rt else {
+                continue;
+            };
+            if v.finished && !v.stopping && !v.demoting {
+                v.stopping = true;
+                commands.push(RtCommand::Stop {
+                    voice: slot,
+                    generation,
+                    fade_frames: 0,
+                });
+            } else if !selected[i] && !v.demoting && !v.stopping {
+                v.demoting = true;
+                self.stats.voices_stolen += 1;
+                commands.push(RtCommand::Stop {
+                    voice: slot,
+                    generation,
+                    fade_frames: fade,
+                });
+            } else if selected[i] && !v.demoting && !v.stopping {
+                if let Some(mix) = mixes[i] {
+                    let changed = match v.sent {
+                        Some((gains, step, lowpass)) => {
+                            !close(&gains, &mix.gains)
+                                || (step - mix.step).abs() > 1e-6
+                                || (lowpass - mix.lowpass).abs() > 1e-4
+                        }
+                        None => true,
+                    };
+                    if changed {
+                        v.sent = Some((mix.gains, mix.step, mix.lowpass));
+                        commands.push(RtCommand::Update {
+                            voice: slot,
+                            generation,
+                            gains: mix.gains,
+                            step: mix.step,
+                            lowpass: mix.lowpass,
+                        });
+                    }
+                }
+            }
+        }
+        // Promote in rank order while slots are free.
+        for &i in &order {
+            if !selected[i] || self.voices[i].rt.is_some() {
+                continue;
+            }
+            let Some(slot) = self.rt_slots.iter().position(|s| *s == RtSlot::Free) else {
+                break;
+            };
+            let Some(mix) = mixes[i] else {
+                continue;
+            };
+            let v = &mut self.voices[i];
+            self.rt_generation[slot] = self.rt_generation[slot].wrapping_add(1);
+            let generation = self.rt_generation[slot];
+            self.rt_slots[slot] = RtSlot::Busy(v.key);
+            v.rt = Some((slot as u32, generation));
+            v.sent = Some((mix.gains, mix.step, mix.lowpass));
+            commands.push(RtCommand::Start(VoiceStart {
+                voice: slot as u32,
+                generation,
+                media: v.media.0,
+                bus: v.bus.0,
+                start_frame: v.start_frame,
+                cursor: v.position,
+                step: mix.step,
+                looping: v.looping,
+                gains: mix.gains,
+                lowpass: mix.lowpass,
+                fade_in_frames: if v.resumed { fade } else { 0 },
+            }));
+        }
+        self.order = order;
+        for command in commands {
+            self.send(command);
+        }
+    }
+
+    fn collect_finished(&mut self) {
+        // Finished voices still holding a slot wait for the audio thread to report them.
+        let mut transient = Vec::new();
+        self.voices.retain(|v| {
+            let gone = v.finished && v.rt.is_none();
+            if gone {
+                transient.push(v.media);
+            }
+            !gone
+        });
+        let voices = &self.voices;
+        self.instances
+            .retain(|i| voices.iter().any(|v| v.instance == i.id));
+        for media in transient {
+            let is_transient = matches!(
+                self.media.get(media.0 as usize),
+                Some(MediaSlot::Live {
+                    transient: true,
+                    ..
+                })
+            );
+            if is_transient && !self.voices.iter().any(|v| v.media == media) {
+                self.unload_media(media);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- rendering and stats
+
+    /// Renders interleaved output on the calling thread (headless engines only), after an
+    /// [`AudioEngine::update`].
+    pub fn mix_into(&mut self, out: &mut [f32]) -> Result<(), AudioError> {
+        self.update();
+        match &mut self.backend {
+            Backend::Headless(renderer) => {
+                renderer.process(out);
+                Ok(())
+            }
+            _ => Err(AudioError::NotHeadless),
+        }
+    }
+
+    /// Renders the next `frames` frames of interleaved output (headless engines only; others
+    /// return silence).
+    pub fn mix(&mut self, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0; frames * self.channels];
+        let _ = self.mix_into(&mut out);
+        out
+    }
+
+    pub fn stats(&self) -> AudioStats {
+        let mut stats = self.stats.clone();
+        stats.real_voices = self.voices.iter().filter(|v| v.rt.is_some()).count() as u32;
+        stats.virtual_voices = self
+            .voices
+            .iter()
+            .filter(|v| v.rt.is_none() && !v.finished)
+            .count() as u32;
+        stats.instances = self.instances.len() as u32;
+        stats.max_real_voices = self.rt_slots.len() as u32;
+        stats.max_virtual_voices = self.config.max_virtual_voices;
+        stats.frames_rendered = self.now();
+        stats.callbacks = self.shared.callbacks.load(Ordering::Relaxed);
+        stats.underruns = self.shared.device_errors.load(Ordering::Relaxed);
+        let last_ns = self.shared.last_callback_ns.load(Ordering::Relaxed) as f32;
+        stats.last_callback_us = last_ns / 1000.0;
+        stats.max_callback_us = self.shared.max_callback_ns.load(Ordering::Relaxed) as f32 / 1000.0;
+        let buffer_s = self.config.buffer_frames.max(1) as f32 / self.config.sample_rate as f32;
+        stats.rt_load = last_ns / 1e9 / buffer_s;
+        stats.media_bytes = self.media_bytes;
+        stats
+    }
+
+    pub(crate) fn shared(&self) -> &Arc<RtShared> {
+        &self.shared
+    }
+}
+
+struct Pick {
+    media: MediaId,
+    volume_db: f32,
+    pitch_semitones: f32,
+    looping: bool,
+}
+
+fn set_ramp(ramp: &mut Ramp, value: f32, interp_ms: u16, rate: f32) {
+    ramp.target = value;
+    if interp_ms == 0 {
+        ramp.value = value;
+        ramp.per_frame = 0.0;
+    } else {
+        let frames = f32::from(interp_ms) * rate / 1000.0;
+        ramp.per_frame = (value - ramp.value).abs() / frames.max(1.0);
+    }
+}
+
+fn semitones(st: f32) -> f32 {
+    let r = 2f32.powf(st / 12.0);
+    if r.is_finite() {
+        r
+    } else {
+        1.0
+    }
+}
+
+/// One-pole low-pass coefficient for `cutoff_hz`; 1 is open.
+fn one_pole(cutoff_hz: f32, sample_rate: f32) -> f32 {
+    if !cutoff_hz.is_finite() || cutoff_hz >= 0.45 * sample_rate {
+        return 1.0;
+    }
+    let a = 1.0 - (-2.0 * std::f32::consts::PI * cutoff_hz.max(10.0) / sample_rate).exp();
+    a.clamp(0.0, 1.0)
+}
+
+fn close(a: &GainMatrix, b: &GainMatrix) -> bool {
+    a.iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .all(|(x, y)| (x - y).abs() < 1e-4)
+}

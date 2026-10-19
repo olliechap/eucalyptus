@@ -1,4 +1,4 @@
-# Platform (`mer_platform`)
+# Platform (`euc_platform`)
 
 | | |
 |---|---|
@@ -15,7 +15,7 @@
 |---|---|
 | Group | core |
 | Layer | L0 Foundation |
-| Crate(s) | `mer_platform` (public API + desktop backends), `mer_platform_<console>` private backend crates (NDA repos), `mer_platform_crash` (out-of-process crash handler binary) |
+| Crate(s) | `euc_platform` (public API + desktop backends), `euc_platform_<console>` private backend crates (NDA repos), `euc_platform_crash` (out-of-process crash handler binary) |
 | Depends on | [memory](memory.md), [math](math.md) |
 | Used by | [runtime-kernel](runtime-kernel.md) (threads, timers, OS pump), [rhi](../rendering/rhi.md) (surfaces), [input](../gameplay/input.md) (raw input, haptics), [io-streaming](../assets/io-streaming.md) (file primitives), [scripting](../gameplay/scripting.md) (dynamic libraries), [diagnostics](diagnostics.md) (crash hooks), [audio-engine](../audio/audio-engine.md) (`AudioDevice` output and microphone input), [transport](../networking/transport.md) (`NetSubmit` datagrams), [gameplay-framework](../gameplay/gameplay-framework.md) (save storage), [online-services](../networking/online-services.md) (store and console service primitives), editor and apps |
 | Phase first needed | P1 (v1 desktop), raw high-poll by P3, first console by P5, v3 all platforms by P7 |
@@ -29,7 +29,7 @@
 
 ## Purpose and scope
 
-`mer_platform` is the only place in Meridian that talks to the operating system (graphics APIs
+`euc_platform` is the only place in Eucalyptus that talks to the operating system (graphics APIs
 aside, which belong to [rhi](../rendering/rhi.md)). It gives the rest of the engine one portable
 interface for windows and swapchain surfaces, raw input devices, high-resolution time, threads and
 core topology, file system primitives, dynamic library loading, crash capture, and power/thermal
@@ -85,7 +85,7 @@ be tested headless on Linux CI.
 10. **Thread primitives**: `spawn_thread(desc)` with name, stack size, affinity mask, priority class (`RealTime`, `High`, `Normal`, `Low`) and QoS mapping (Windows MMCSS "Games"/"Pro Audio", macOS QoS classes, Linux `SCHED_FIFO` when permitted); `CpuTopology` with P/E core and L3 group detection.
 11. **`PlatformFs`**: file open/read/write/stat, async read submission (`submit_reads`) using IOCP/io_uring/dispatch IO with completion polling, unbuffered/direct IO flags, memory mapping, directory listing, atomic file replace (saves), well-known directories, file watching (ReadDirectoryChangesW, inotify, FSEvents) with debouncing.
 12. **`DynLib`**: load with shadow copy (copy to a temp path first so the original can be rebuilt), `symbol<T>` lookup, explicit unload with a "no live references" contract checked by [scripting](../gameplay/scripting.md), PDB/debug-info handling so debuggers and profilers resolve symbols after reload.
-13. **Crash handling (`CrashHook`)**: in-process handlers (SEH vectored handler, POSIX signals on an alternate stack, Mach exception ports) that hand off to an out-of-process handler (`mer_platform_crash`) which writes the minidump; `CrashHook` callbacks registered by other modules add annotations (current tick, map, last `BudgetReport`) via a pre-allocated buffer; hang detector watchdog thread.
+13. **Crash handling (`CrashHook`)**: in-process handlers (SEH vectored handler, POSIX signals on an alternate stack, Mach exception ports) that hand off to an out-of-process handler (`euc_platform_crash`) which writes the minidump; `CrashHook` callbacks registered by other modules add annotations (current tick, map, last `BudgetReport`) via a pre-allocated buffer; hang detector watchdog thread.
 14. **Power and thermal**: battery/AC, thermal state (nominal, fair, serious, critical), OS game-mode and performance-mode hints, per-platform callbacks; feeds dynamic quality in [post-upscaling](../rendering/post-upscaling.md) and the frame cap.
 15. **System settings**: locale, reduced-motion, high-contrast, text scale, colour-blind OS filters (where exposed) for [ui-runtime](../gameplay/ui-runtime.md).
 16. **Headless backend**: no windows, synthetic input injection, deterministic fake clock option; used by servers, CI and agents.
@@ -99,12 +99,12 @@ be tested headless on Linux CI.
 ### Backend structure
 
 ```text
-mer_platform (public API, portable types)
+euc_platform (public API, portable types)
  ├── backend/windows   Win32 + Raw Input + XInput/WGI + IOCP + SEH
  ├── backend/linux     Wayland (X11 fallback) + evdev/libinput + io_uring (epoll fallback) + signals
  ├── backend/macos     AppKit + IOHID/GameController + dispatch IO + Mach exceptions
  ├── backend/headless  no windows, injected input, fake or real clock
- └── backend/<console> in private crates mer_platform_<console>, same trait, NDA SDKs
+ └── backend/<console> in private crates euc_platform_<console>, same trait, NDA SDKs
 ```
 
 Each backend implements one internal `Backend` trait; the public `Platform` type dispatches
@@ -132,7 +132,7 @@ sequenceDiagram
     participant OS as OS driver
     participant IT as Raw input thread
     participant RB as RawInputEvent ring (SPSC)
-    participant IN as mer_input (InputSample phase)
+    participant IN as euc_input (InputSample phase)
     HW->>OS: report
     OS->>IT: raw event (WM_INPUT buffer / evdev / IOHID)
     IT->>IT: timestamp = OS event time mapped to engine clock
@@ -188,7 +188,7 @@ only when the `DynLib` value and every `Symbol` borrowed from it are dropped (en
 ### Crash handling
 
 ```text
- game process                                     crash handler process (mer_platform_crash)
+ game process                                     crash handler process (euc_platform_crash)
  ┌──────────────────────────────────────┐        ┌────────────────────────────────────┐
  │ SEH / signal / Mach handler          │  pipe  │ waits on shared event               │
  │  1. write annotations from CrashHooks│ ─────► │ 2. suspends game, writes minidump   │
@@ -476,7 +476,7 @@ No network messages. Datagram bytes, if the transport request below is accepted,
 
 - **Kernel → platform (peer L0)**: [runtime-kernel](runtime-kernel.md) already asked for this edge. Accepted. Platform does not depend on the kernel, so there is no cycle. `PumpOs` is `pump_events`.
 - **Diagnostics → platform (peer L0)**: [diagnostics](diagnostics.md) asked to call `CrashHook`. Accepted. We store opaque bytes; we do not depend on diagnostics.
-- **Platform → reflection (peer L0)**: `#[cvar]` lives in `mer_reflect`. Same request the kernel made. Reflection does not depend on us.
+- **Platform → reflection (peer L0)**: `#[cvar]` lives in `euc_reflect`. Same request the kernel made. Reflection does not depend on us.
 - **Input**: `RawInputEvent.t_ns` is the engine clock (`now_ns`), which the kernel's `TickClock` also reads, so no second conversion is required. `RawInputKind::PadMotion` is the gyro and accelerometer sample they asked for.
 - **Audio output and microphone input** (PLAT-D8): [audio-engine](../audio/audio-engine.md) needs enumerate / open / callback / hot-plug for output, an input stream for microphone capture, plus a real-time priority (`ThreadPriority::RealTime` mapped to MMCSS "Pro Audio", Linux `SCHED_FIFO` via rtkit when permitted, macOS time-constraint threads). Accepted shape, implemented beside the existing thread API, not inside the mixer:
 
@@ -519,11 +519,11 @@ impl Platform {
 }
 ```
 
-- **`AgentSurface` below L6**: same `mer_agent_surface` + `tools` exception [engine-mcp](../ai-tooling/engine-mcp.md) already requested. No dependency on `mer_engine_mcp`.
+- **`AgentSurface` below L6**: same `euc_agent_surface` + `tools` exception [engine-mcp](../ai-tooling/engine-mcp.md) already requested. No dependency on `euc_engine_mcp`.
 
 ## Performance budgets
 
-Measured on the console-baseline reference (README §2.1) unless a row says otherwise. Benches live in `mer_platform/benches` and are CI gates on a fixed runner. The README frame is 16.6 ms at 60 fps and 8.3 ms at 120 fps; the OS pump must not be the thing that misses it.
+Measured on the console-baseline reference (README §2.1) unless a row says otherwise. Benches live in `euc_platform/benches` and are CI gates on a fixed runner. The README frame is 16.6 ms at 60 fps and 8.3 ms at 120 fps; the OS pump must not be the thing that misses it.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
@@ -537,7 +537,7 @@ Measured on the console-baseline reference (README §2.1) unless a row says othe
 | `poll_completions` of 64 | ≤ 10 µs | 30 µs | `bench_io_poll` |
 | Crash-hook writes into the 64 KB buffer | no alloc, ≤ 0.05 ms | 0.1 ms | `bench_crash_hook` in a fake signal context |
 | Shadow-load a 4 MB dylib | ≤ 50 ms | 150 ms | `bench_dylib` (part of the README < 2 s code-reload budget) |
-| Input-thread CPU at 8 kHz mouse | ≤ 1% of one core | 3% | Tracy `mer.platform.input` |
+| Input-thread CPU at 8 kHz mouse | ≤ 1% of one core | 3% | Tracy `euc.platform.input` |
 | `MemTag::Platform` peak, shipping | ≤ 4 MB | 8 MB | budget report |
 
 Input-to-photon (≤ 25 ms competitive, README §2.3) is a kernel and rhi budget. Our contribution is the timestamp error row and a pump that cannot stall the main thread past 2 ms. A regression that pushes idle pump over 0.05 ms blocks merge.
@@ -554,7 +554,7 @@ Input-to-photon (≤ 25 ms competitive, README §2.3) is a kernel and rhi budget
 | `objc2` | latest stable | 0 | AppKit, IOHID, dispatch | — | Keep |
 | `libloading` | latest stable | 0 | `dlopen` / `LoadLibrary` under `DynLib` | No shadow copy | Keep. Shadow path is ours |
 | `gilrs` | latest stable | 0 | Mapping-table reference for generic HID, not the runtime | Weak adaptive-trigger and gyro support | Do not link it in the game. Ship our `.mmap` instead |
-| `minidump-writer` (Rust) | latest stable | 1 | v1 out-of-process minidump on desktop | Not a console SDK | Crashpad (BSD-3-Clause, C++) is the design reference, not a link dependency. Consoles use the platform SDK writer inside `mer_platform_<console>`. Why: an in-process `dbghelp` call dies with a corrupted heap |
+| `minidump-writer` (Rust) | latest stable | 1 | v1 out-of-process minidump on desktop | Not a console SDK | Crashpad (BSD-3-Clause, C++) is the design reference, not a link dependency. Consoles use the platform SDK writer inside `euc_platform_<console>`. Why: an in-process `dbghelp` call dies with a corrupted heap |
 | `notify` | latest stable | 1 | Dev file watching on day one | Debounce and the watcher thread are easy to get wrong | Replace with ReadDirectoryChangesW / inotify / FSEvents directly by v2. Shipping builds do not watch |
 | `socket2` | latest stable | 0 | Socket options only, inside `open_udp` | Not a protocol stack | Keep if `NetSubmit` lands. Transport must not open sockets itself |
 | `io-uring` (Rust crate) | latest stable | 1 | Linux submission for files and, later, datagrams | Unsafe, kernel-version skew | Wrap in the Linux backend. Epoll fallback when the kernel is too old. Flagged because transport asked for this wrap to live here |
@@ -567,8 +567,8 @@ Licences: MIT, Apache-2.0, or BSD-3-Clause (`rustix`, Crashpad-as-reference). No
 - **Privilege notes**, documented in the crate `AGENT.md`: Windows MMCSS "Games" and "Pro Audio"; Linux real-time priority via rtkit or `CAP_SYS_NICE` (CI containers grant it or the RT benches skip with a hard failure only on the bare-metal runner); macOS time-constraint threads.
 - **HID lab**: one 8 kHz mouse, one Xbox-class pad, one DualSense, one Switch Pro, one generic HID pad. Timestamp and haptics rows that need hardware are lab gates, not PR gates.
 - **Steam Deck-class handheld** in the lab by P3 (VRR, 40 Hz mode, thermal). Not a separate backend; it is Linux plus a power/thermal profile.
-- **Console devkits** under NDA, private `mer_platform_<console>` crates, first title at P5. Certification checklists stay in [packaging-deployment](../build-ops/packaging-deployment.md).
-- **Crash handler binary** `mer_platform_crash`, signed with the game, started by the parent, tested by a child process that faults on purpose.
+- **Console devkits** under NDA, private `euc_platform_<console>` crates, first title at P5. Certification checklists stay in [packaging-deployment](../build-ops/packaging-deployment.md).
+- **Crash handler binary** `euc_platform_crash`, signed with the game, started by the parent, tested by a child process that faults on purpose.
 - **Symbol paths** for the dump (build system). Upload is telemetry.
 - **IME corpus**: composition sequences for at least English, Japanese, and a right-to-left locale, used by the editor text fields.
 - **Docs**: rustdoc on every public type; `AGENT.md` with the invariants below.
@@ -618,7 +618,7 @@ A backend that cannot run a row (console without the devkit on CI) documents the
 7. **Gamepads, `.mmap`, haptics**. Gate: inject plus one lab pad.
 8. **`PlatformFs` blocking, then `submit_reads`**. Gate: atomic-replace kill test, IO bench.
 9. **`DynLib` shadow load**. Gate: reload fixture.
-10. **Crash hook and `mer_platform_crash`**. Gate: child-process crash test. Human reviews the signal path.
+10. **Crash hook and `euc_platform_crash`**. Gate: child-process crash test. Human reviews the signal path.
 11. **Power, thermal, system settings**. Gate: headless can inject `ThermalState::Serious`.
 12. **`AudioDevice` (output and microphone input) and `NetSubmit`** to the signatures above. Not P1.
 13. **Agent surface**. Gate: contract tests for inject, hot-plug, and thermal.
@@ -654,7 +654,7 @@ Any `unsafe` outside the existing backend modules, the crash handler, real-time 
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `plat.`. Reads need `world.read`. Inject, hot-plug, lifecycle and thermal need `world.write` and are audited. `crash_test` needs `session.manage`, is audited, and is refused unless the session is headless.
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under `plat.`. Reads need `world.read`. Inject, hot-plug, lifecycle and thermal need `world.write` and are audited. `crash_test` needs `session.manage`, is audited, and is refused unless the session is headless.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -680,7 +680,7 @@ Roadmap §4 marks desktop v1 at P1, gamepads at P2, raw high-poll at P3, the fir
 | v1 | P1 | Headless, Windows, Linux windows, keyboard and mouse, clock, threads, blocking FS, crash hook | P2 needs pads; pump budget missed |
 | v1.x | P2 | Gamepads, `.mmap`, basic rumble, macOS backend on the editor | The P3 *Night Shift* deck needs sub-frame mouse timestamps |
 | ↑ | P3 | Raw-input thread, 8 kHz, haptics including adaptive triggers, async IO, shadow `DynLib`, out-of-process dumps on three desktops. This is the raw high-poll bar, not a v2 stamp | A console title is scheduled (P5), or `winit` misses the pump budget |
-| v2.x | P5–P6 | First `mer_platform_<console>` with its save container and store services, Steam Deck thermal profile, `NetSubmit` on the server OS, `AudioDevice` native backends | Cert failures or a missing `gpu_direct_io` path on the flagship target |
+| v2.x | P5–P6 | First `euc_platform_<console>` with its save container and store services, Steam Deck thermal profile, `NetSubmit` on the server OS, `AudioDevice` native backends | Cert failures or a missing `gpu_direct_io` path on the flagship target |
 | v3 | P7 | Every shipping platform on the in-house window/input/IO backends, GPU-direct IO where the OS has it, crash dumps the platform SDK accepts | — (10-year target) |
 
 ## Risks and open questions

@@ -3,8 +3,8 @@
 
 use std::collections::HashMap;
 
-use mer_asset_pipeline::{Content, Pixels};
-use mer_renderer::{BitmapFont, Canvas2d, CanvasFrame, CanvasQuad, CanvasTexture};
+use euc_asset_pipeline::{Content, Pixels};
+use euc_renderer::{BitmapFont, Canvas2d, CanvasFrame, CanvasQuad, CanvasTexture};
 
 use crate::pack::{paths, FontMap};
 

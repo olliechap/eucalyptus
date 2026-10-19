@@ -1,4 +1,4 @@
-//! Play in the studio, end to end: the studio's own Play session (`mer_editor_core::pie`)
+//! Play in the studio, end to end: the studio's own Play session (`euc_editor_core::pie`)
 //! runs this game's program in Simulate, with no window, the way the studio's Play button and
 //! agents do. It starts paused, steps exactly, resumes, pauses and stops, and the game exits
 //! cleanly.
@@ -6,8 +6,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use mer_editor_core::pie::process::ExeLauncher;
-use mer_editor_core::{Pie, PieDesc, PieMode, PieState, PieStatus, PieTarget};
+use euc_editor_core::pie::process::ExeLauncher;
+use euc_editor_core::{Pie, PieDesc, PieMode, PieState, PieStatus, PieTarget};
 
 fn wait(pie: &mut Pie, what: &str, until: impl Fn(&PieStatus) -> bool) -> PieStatus {
     let deadline = Instant::now() + Duration::from_secs(120);

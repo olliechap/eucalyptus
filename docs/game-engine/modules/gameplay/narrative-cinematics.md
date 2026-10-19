@@ -1,4 +1,4 @@
-# Narrative and cinematics (`mer_narrative`)
+# Narrative and cinematics (`euc_narrative`)
 
 | | |
 |---|---|
@@ -14,8 +14,8 @@
 |---|---|
 | Group | gameplay |
 | Layer | L4 Gameplay |
-| Crate(s) | `mer_narrative` (runtime, cook behind `tools`, graph data); no dependency on `mer_audio` (mixer) or `mer_script` |
-| Depends on | [gameplay-framework](gameplay-framework.md), [animation](../simulation/animation.md), [audio-engine](../audio/audio-engine.md) (`mer_audio_types` only: `SoundEventId`), [ui-runtime](ui-runtime.md), [behavior](../game-ai/behavior.md); downward extras allowed by the layer rule: core/*, [asset-database](../assets/asset-database.md), [input](input.md) (`SkipCinematic` context), [world-partition](../world/world-partition.md), [population](../game-ai/population.md), [time-weather](../world/time-weather.md), [replication](../networking/replication.md) (`#[replicated]` on the journal) |
+| Crate(s) | `euc_narrative` (runtime, cook behind `tools`, graph data); no dependency on `euc_audio` (mixer) or `euc_script` |
+| Depends on | [gameplay-framework](gameplay-framework.md), [animation](../simulation/animation.md), [audio-engine](../audio/audio-engine.md) (`euc_audio_types` only: `SoundEventId`), [ui-runtime](ui-runtime.md), [behavior](../game-ai/behavior.md); downward extras allowed by the layer rule: core/*, [asset-database](../assets/asset-database.md), [input](input.md) (`SkipCinematic` context), [world-partition](../world/world-partition.md), [population](../game-ai/population.md), [time-weather](../world/time-weather.md), [replication](../networking/replication.md) (`#[replicated]` on the journal) |
 | Used by | [graph-tools](../editor/graph-tools.md) (quest and dialogue adapters), [verification](../ai-tooling/verification.md) (mission-runner bots via the agent surface), game crates |
 | Phase first needed | P2 (stub: one camera beat); the apron beat at P3; race and challenge definitions at P4; v2 at P5; the weekly Swing Sheet board and the Count Night pager at P6; v3 at P7 |
 | Status | Design |
@@ -30,7 +30,7 @@
 
 ## Purpose and scope
 
-`mer_narrative` is the story runtime: missions, dialogue, cinematics and the in-game phone.
+`euc_narrative` is the story runtime: missions, dialogue, cinematics and the in-game phone.
 Designers and agents author graphs and timelines; the runtime evaluates them on the fixed tick,
 presents them through UI, audio and animation, and records outcomes into the save. *Aus Vegas*
 (P5) is the first real user: the eight chapters and every Main, from *Founding Aus Vegas* through
@@ -107,12 +107,12 @@ flowchart LR
   EV --> QE
   QE --> JN
   JN --> DLG
-  DLG -->|SubtitleLine, choices| UI[mer_ui]
-  DLG -->|SoundEventId| AU[mer_audio_types]
-  DLG -->|LipsyncLine: VisemeClip + start time| AN[mer_animation]
-  DLG -->|IntentGate::submit, async| BEH[mer_behavior]
-  SEQ -->|CinematicCamera + StreamingSource| WP[mer_world]
-  SEQ -->|PopulationOverride| POP[mer_population]
+  DLG -->|SubtitleLine, choices| UI[euc_ui]
+  DLG -->|SoundEventId| AU[euc_audio_types]
+  DLG -->|LipsyncLine: VisemeClip + start time| AN[euc_animation]
+  DLG -->|IntentGate::submit, async| BEH[euc_behavior]
+  SEQ -->|CinematicCamera + StreamingSource| WP[euc_world]
+  SEQ -->|PopulationOverride| POP[euc_population]
   JN -->|SaveParticipant blob| SAVE[SaveGame]
 ```
 
@@ -183,14 +183,14 @@ Signatures only. Canonical names: `Mission`, `Objective`, `QuestGraph`,
 `DialogueLine`, `DialogueGraph`, `Sequence`, `Track`, `CinematicCamera`.
 
 ```rust
-use mer_animation::{LipsyncLine, VisemeClip}; // animation owns the viseme types and driver
-use mer_asset_db::{AssetId, AssetRef};
-use mer_audio_types::SoundEventId;
-use mer_behavior::{IntentGate, IntentRequest};
-use mer_ecs::{Component, Entity, Event, Resource};
-use mer_math::{Spline, WorldPos};
-use mer_reflect::{LocKey, Reflect}; // LocKey lives in reflection; ui-runtime owns the string tables
-use mer_world::{DataLayerId, StreamingSource};
+use euc_animation::{LipsyncLine, VisemeClip}; // animation owns the viseme types and driver
+use euc_asset_db::{AssetId, AssetRef};
+use euc_audio_types::SoundEventId;
+use euc_behavior::{IntentGate, IntentRequest};
+use euc_ecs::{Component, Entity, Event, Resource};
+use euc_math::{Spline, WorldPos};
+use euc_reflect::{LocKey, Reflect}; // LocKey lives in reflection; ui-runtime owns the string tables
+use euc_world::{DataLayerId, StreamingSource};
 
 pub type MissionId = AssetId;
 pub type ObjectiveId = u32;
@@ -320,7 +320,7 @@ pub struct NarrativePlugin;
 - **Sequence source (`.mseq`, RON)** and cooked `.mseqb`: track list, spline knots (`WorldPos` + quat + fov + time), cut keys, checkpoint marks. Camera knots use `f64` world positions.
 - **Phone (`.mphone`, RON)**: threads and messages with `deliver_when` predicates.
 - **Viseme clip**: owned by the audio cook (`[(t_ms u16, viseme_id u8)]`), referenced here. Narrative does not re-encode it.
-- **Journal in `SaveGame`**: reflected `MissionJournal` blob written through gameplay's `SaveParticipant`, schema version, migration via `mer_reflect`.
+- **Journal in `SaveGame`**: reflected `MissionJournal` blob written through gameplay's `SaveParticipant`, schema version, migration via `euc_reflect`.
 - **Replication**: `MissionJournal` and the active `DialogueLine` id are replicated components. Line *text* for dynamic slots replicates as the filtered string plus the fallback id, never the model prompt.
 - **CVars owned**: `narrative.skip_enabled` (true), `narrative.bark_cooldown_s` (8), `narrative.dynamic.enabled` (true in P5+), `narrative.dynamic.deadline_ms` (300), `narrative.subtitle_lead_s` (0.05), `narrative.debug.journal` (false).
 
@@ -331,13 +331,13 @@ pub struct NarrativePlugin;
 | [gameplay-framework](gameplay-framework.md) | `Pawn`, `Inventory`, `Item`, tags, `Attribute`, gameplay events, `SaveParticipant`, authority-only `Inventories::give` | A `SaveParticipant` that saves `MissionJournal` as a versioned blob; `GiveItem` effects applied through `Inventories::give`, not a direct inventory write |
 | [input](input.md) | `ContextStack` push for the `SkipCinematic` context | — |
 | [ui-runtime](ui-runtime.md) | `SubtitleLine`, choice and phone widgets (`LocKey` itself comes from reflection) | Active line, choice list, phone thread model, objective text |
-| [audio-engine](../audio/audio-engine.md) | `SoundEventId` (`mer_audio_types`); viseme timings from the dialogue cook | Event ids and `MusicState` ids for the client audio bridge. No mixer calls on the server |
+| [audio-engine](../audio/audio-engine.md) | `SoundEventId` (`euc_audio_types`); viseme timings from the dialogue cook | Event ids and `MusicState` ids for the client audio bridge. No mixer calls on the server |
 | [animation](../simulation/animation.md) | `AnimGraph` parameter writes on sequence tracks (by id); the lipsync driver, started with a `LipsyncLine` (the line's `VisemeClip` and start time) | — (animation samples the visemes) |
 | [behavior](../game-ai/behavior.md) | `IntentGate::submit` and `poll` (budget gate, model, `IntentSafetyFilter`), `IntentRequest` with `max_chars` and `banned_topics`, `IntentResponse`, `Blackboard` reads for conditions | Dynamic-slot requests; accepted free text plays only through the dynamic-slot path (subtitled, flagged as generated); barks do not write the blackboard |
 | [world-partition](../world/world-partition.md) | `DataLayer` / `set_layer_state`, `StreamingSource`, `is_region_ready` | Cinematic `StreamingSource`, mission layer id |
 | [population](../game-ai/population.md) | `PopulationOverrides`, `PopulationOverride`, `TrafficController::force_phase` | Overrides for the active beat, popped on end, skip and fail |
 | [time-weather](../world/time-weather.md) | `WorldClock`, `WeatherState` for predicates | — |
-| [replication](../networking/replication.md) | `#[replicated]` from `mer_replication_macros` on the journal (a downward edge) | `MissionJournal` and the active line id as replicated state |
+| [replication](../networking/replication.md) | `#[replicated]` from `euc_replication_macros` on the journal (a downward edge) | `MissionJournal` and the active line id as replicated state |
 | [graph-tools](../editor/graph-tools.md) | — | `QuestGraph` and `DialogueGraph` data. The `GraphModel` adapter lives in the editor crate |
 | [scripting](scripting.md) | `QuestHook` registered at startup (trait object). No crate edge | Hook points: `on_objective`, `on_effect` |
 | [verification](../ai-tooling/verification.md) | — (the mission-runner drives this crate through the agent surface; no crate edge upward) | Journal hashes, beat ids, failure reasons |
@@ -358,7 +358,7 @@ P5 is the first phase with a full story. Costs are per frame or per tick on the 
 | Bark selection | ≤ 0.05 ms | 0.15 ms | `bench_barks` |
 | Sequencer sample, 8 tracks | ≤ 0.20 ms | 0.50 ms | `bench_sequence` |
 | Dynamic line, time to fallback or accept | ≤ 300 ms | 500 ms | P5 exit bar; `narrative.dynamic.latency` |
-| Dynamic line CPU on the frame that applies it | ≤ 1% of the 16.6 ms frame (≤ 0.17 ms) | 0.30 ms | Tracy span `mer.narrative.dynamic` |
+| Dynamic line CPU on the frame that applies it | ≤ 1% of the 16.6 ms frame (≤ 0.17 ms) | 0.30 ms | Tracy span `euc.narrative.dynamic` |
 | Mission graph load (one cooked mission) | ≤ 2 ms | 5 ms | cook-load test |
 | Journal memory, one campaign | ≤ 1 MB | 2 MB | `MemTag::Narrative` |
 | Subtitle appears after line start | same frame | next frame | integration test |
@@ -375,7 +375,7 @@ Dynamic inference is off the simulation critical path. If the deadline is missed
 | Yarn Spinner (MIT) | latest | Reference | Line/choice/command script shape | Separate VM, weak cook-time checks | Same: study the authoring model. Runtime stays `QuestGraph` / `DialogueGraph` |
 | `petgraph` (MIT / Apache-2.0) | latest stable | 0 | Cook-time graph checks (cycles, reachability) | Not a runtime | Keep for cook validation only |
 | `serde` + RON (MIT / Apache-2.0) | latest stable | 0 | Source graphs | None significant | Keep. Cooked form is our binary |
-| On-device model runtime | — | — | Not here | — | Hosted by [behavior](../game-ai/behavior.md) through `mer_inference`, behind `IntentGate`. This crate must not link a second runtime |
+| On-device model runtime | — | — | Not here | — | Hosted by [behavior](../game-ai/behavior.md) through `euc_inference`, behind `IntentGate`. This crate must not link a second runtime |
 
 Nothing on crates.io is a mission runtime for a 40-mission streaming game with save, replication and a sequencer. The runtime is in-house from v1.
 
@@ -451,8 +451,8 @@ This doc, the neighbour API sections named in the task, the sample mission, and 
 
 - Evaluating the whole graph every tick "to be safe" and blowing the idle budget.
 - Letting a dynamic line's raw string change quest state. Only a latched node and a `ChoiceId` may.
-- Calling `mer_audio` from the server build. Use `SoundEventId` only.
-- Adding a dependency on `mer_editor_graph` or `mer_script` to get a trait that should be registered at startup.
+- Calling `euc_audio` from the server build. Use `SoundEventId` only.
+- Adding a dependency on `euc_editor_graph` or `euc_script` to get a trait that should be registered at startup.
 - Forgetting to pop `PopulationOverride`s when a sequence is skipped.
 
 ### Human review required
@@ -461,7 +461,7 @@ Story structure, tone, the safety filter and its lists, any new effect kind, and
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `narrative.`. Mutating commands need `world.write` and an audit entry. Tools follow `AgentSurface` (`Permission`, not the kernel's `Scope`).
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under `narrative.`. Mutating commands need `world.write` and an audit entry. Tools follow `AgentSurface` (`Permission`, not the kernel's `Scope`).
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -501,7 +501,7 @@ Invariants exposed to agents: the seven invariants above.
 | NAR-D2 | Server evaluates; clients present | Stops clients from granting objectives | Client-side quest logic with a server check after the fact |
 | NAR-D3 | Dynamic lines cannot latch nodes | A model must not advance the story | Free-form dialogue that sets flags |
 | NAR-D4 | No model runtime in this crate | [behavior](../game-ai/behavior.md) already hosts `NpcIntentModel` | A second ONNX/llama dependency |
-| NAR-D5 | No dependency on `mer_script` or `mer_editor_graph` | Peer and upward edges the spec does not allow | Linking the script VM or the graph widget |
+| NAR-D5 | No dependency on `euc_script` or `euc_editor_graph` | Peer and upward edges the spec does not allow | Linking the script VM or the graph widget |
 | NAR-D6 | Skip applies latent effects once | Designers can reason about skip | Re-simulating the skipped interval |
-| NAR-D7 | Audio integration is `SoundEventId` only | Dedicated servers must not link the mixer | Depending on `mer_audio` |
+| NAR-D7 | Audio integration is `SoundEventId` only | Dedicated servers must not link the mixer | Depending on `euc_audio` |
 

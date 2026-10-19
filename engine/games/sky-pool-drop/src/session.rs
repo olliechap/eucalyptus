@@ -4,24 +4,24 @@
 
 use std::sync::Arc;
 
-use mer_animation::{
+use euc_animation::{
     AnimError, AnimGraphInstance, AnimationPlugin, BoundGraph, FootIk, FootSupport, ModelFacing,
     Pose,
 };
-use mer_ecs::{Component, Entity, ExecutorMode, SystemDesc, World, WorldDesc};
-use mer_gameplay::camera::quat_mul;
-use mer_gameplay::{
+use euc_ecs::{Component, Entity, ExecutorMode, SystemDesc, World, WorldDesc};
+use euc_gameplay::camera::quat_mul;
+use euc_gameplay::{
     spawn_player, CameraParams, CameraRig, CameraView, CharacterMovement, ControllerInput,
     ControllerKind, GameplayError, GameplayPlugin, MoveIntent, MovementMode, MovementParams,
     PlayerId, RespawnPoint, RespawnRequest, RespawnRules, RootMotion, SaveError, SaveKind,
     SaveStorage, Saves,
 };
-use mer_math::{Quat, Vec3, WorldPos};
-use mer_physics::{
+use euc_math::{Quat, Vec3, WorldPos};
+use euc_physics::{
     BodyHandle, LayerMask, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, Ray,
     SceneQuery, ShapeRef, SimJobs, WorldTransform,
 };
-use mer_weather::WindField;
+use euc_weather::WindField;
 
 use crate::camera::{self, Framing, GameCamera, LatticeLine, JUMP_HEADROOM_M};
 use crate::crowd::{bake_deck, Crowd};
@@ -61,13 +61,13 @@ pub enum SessionError {
     #[error("physics: {0}")]
     Physics(String),
     #[error(transparent)]
-    Script(#[from] mer_script::ScriptError),
+    Script(#[from] euc_script::ScriptError),
     #[error(transparent)]
-    Nav(#[from] mer_nav::NavError),
+    Nav(#[from] euc_nav::NavError),
     #[error(transparent)]
-    Narrative(#[from] mer_narrative::NarrativeError),
+    Narrative(#[from] euc_narrative::NarrativeError),
     #[error(transparent)]
-    Weather(#[from] mer_weather::EnvError),
+    Weather(#[from] euc_weather::EnvError),
     #[error(transparent)]
     Save(#[from] SaveError),
     #[error("{0:?} is locked")]
@@ -289,11 +289,11 @@ impl Session {
         // his graph (`Session::animate`).
         AnimationPlugin::default().install(&mut world);
         world.add_system_before(
-            mer_animation::EVALUATE,
+            euc_animation::EVALUATE,
             SystemDesc {
                 name: ROUND_ANIM,
                 reads: &[],
-                writes: &[mer_animation::ANIM_ACCESS],
+                writes: &[euc_animation::ANIM_ACCESS],
             },
             round_anim,
         );
@@ -1024,7 +1024,7 @@ impl Session {
                     let (s, c) = input.look_yaw.sin_cos();
                     let forward = Vec3::new(-s, 0.0, -c);
                     let right = Vec3::new(c, 0.0, -s);
-                    stick = mer_math::Vec2::new(dir.dot(right), dir.dot(forward));
+                    stick = euc_math::Vec2::new(dir.dot(right), dir.dot(forward));
                     let grabbed = self.movement().is_some_and(|m| {
                         matches!(m.mode, MovementMode::Ladder | MovementMode::Climbing)
                     });

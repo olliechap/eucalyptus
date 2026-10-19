@@ -1,0 +1,11 @@
+[package]
+name = "euc_memory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "allow"

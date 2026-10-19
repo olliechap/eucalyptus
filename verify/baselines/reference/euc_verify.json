@@ -1,0 +1,45 @@
+{
+  "crate": "euc_verify",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_verify::bench_runner_overhead",
+      "metric": "Gate runner overhead excluding the test process",
+      "unit": "s",
+      "dimension": "time",
+      "target": 2.0,
+      "hard_limit": 5.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/ai-tooling/verification.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_verify::bench_flip",
+      "metric": "Image FLIP, 1080p frame",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.15,
+      "hard_limit": 0.4,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/ai-tooling/verification.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_verify::bench_dedupe",
+      "metric": "Finding dedupe against 100k signatures",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.02,
+      "hard_limit": 0.05,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/ai-tooling/verification.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

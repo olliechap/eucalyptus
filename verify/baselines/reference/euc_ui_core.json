@@ -1,0 +1,71 @@
+{
+  "crate": "euc_ui_core",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_ui_core::bench_hud_150",
+      "metric": "UI CPU per frame, competitive HUD (≈ 300 widgets, ammo/health/kill feed changing)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00025,
+      "hard_limit": 0.0005,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/ui-runtime.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_ui_core::bench_inventory_menu",
+      "metric": "UI CPU per frame, heavy menu (inventory grid 200 items, 2,000 widgets)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.001,
+      "hard_limit": 0.002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/ui-runtime.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_ui_core::bench_ui_extract",
+      "metric": "Extract cost per changed bound field",
+      "unit": "s",
+      "dimension": "time",
+      "target": 5.0000000000000004e-8,
+      "hard_limit": 1.5000000000000002e-7,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/ui-runtime.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_ui_core::bench_msdf",
+      "metric": "MSDF glyph generation (new glyph)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000059999999999999995,
+      "hard_limit": 0.00015,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/ui-runtime.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_ui_core::bench_open_menu",
+      "metric": "Screen open (template instantiate + first layout) for a 500-widget menu",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.004,
+      "hard_limit": 0.008,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/ui-runtime.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

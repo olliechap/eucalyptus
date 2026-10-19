@@ -1,0 +1,16 @@
+[package]
+name = "euc_platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gilrs = { workspace = true }
+libloading = { workspace = true }
+euc_reflect = { workspace = true }
+thiserror = { workspace = true }
+winit = { workspace = true }
+
+[lints.rust]
+unsafe_code = "allow"

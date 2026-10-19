@@ -1,7 +1,7 @@
 (
     format: 1,
     id: "01a147ef-5cdd-718b-91f8-0b7cf4357de9",
-    type: "mer.data",
+    type: "euc.data",
     importer: (
         name: "ron",
         version: 1,

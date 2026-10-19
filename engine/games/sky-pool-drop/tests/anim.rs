@@ -9,11 +9,11 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
-use mer_animation::{placement_of, AnimGraph, Pose, Skeleton, EVALUATE};
-use mer_asset_pipeline::SceneIr;
-use mer_gameplay::{MemorySaveStorage, MovementMode};
-use mer_math::{Quat, Transform, Vec2, Vec3, WorldPos};
-use mer_physics::{PhysicsWorld, QueryFilter, Ray};
+use euc_animation::{placement_of, AnimGraph, Pose, Skeleton, EVALUATE};
+use euc_asset_pipeline::SceneIr;
+use euc_gameplay::{MemorySaveStorage, MovementMode};
+use euc_math::{Quat, Transform, Vec2, Vec3, WorldPos};
+use euc_physics::{PhysicsWorld, QueryFilter, Ray};
 use sky_pool_drop::bot::Bot;
 use sky_pool_drop::client::anim::troy_graph as bind_troy;
 use sky_pool_drop::round::{Phase, Round};
@@ -437,8 +437,8 @@ fn the_round_writes_its_parameters_between_the_gameplay_ones_and_evaluation() {
             .position(|s| *s == name)
             .unwrap_or_else(|| panic!("{name} did not run: {plan:?}"))
     };
-    assert!(at("physics.step") < at(mer_gameplay::anim::ANIM_PARAMS));
-    assert!(at(mer_gameplay::anim::ANIM_PARAMS) < at(ROUND_ANIM));
+    assert!(at("physics.step") < at(euc_gameplay::anim::ANIM_PARAMS));
+    assert!(at(euc_gameplay::anim::ANIM_PARAMS) < at(ROUND_ANIM));
     assert!(at(ROUND_ANIM) < at(EVALUATE));
 }
 

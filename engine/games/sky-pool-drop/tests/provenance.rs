@@ -4,11 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
-use mer_asset_db::{
+use euc_asset_db::{
     is_spdx_expression, parse_budget_profiles, AssetDb, ContentHash, DbSettings, Origin,
     SourceList, BUDGET_PROFILES_PATH, SOURCE_LIST_FILE,
 };
-use mer_asset_pipeline::{importer_for, scan_assets};
+use euc_asset_pipeline::{importer_for, scan_assets};
 
 fn game() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
@@ -83,7 +83,7 @@ fn every_source_says_where_it_came_from() {
     }
     // Every file the pipeline imports has a .meta, so nothing cooks without provenance.
     for file in scan_assets(&content()).files {
-        let rel = mer_asset_db::relative(&content(), &file).unwrap();
+        let rel = euc_asset_db::relative(&content(), &file).unwrap();
         if importer_for(&rel).is_some() {
             assert!(db.by_path(&rel).is_some(), "{rel} has no .meta");
         }

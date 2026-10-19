@@ -1,4 +1,4 @@
-# Math (`mer_math`)
+# Math (`euc_math`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | core |
 | Layer | L0 Foundation |
-| Crate(s) | `mer_math` |
+| Crate(s) | `euc_math` |
 | Depends on | None (pure library; `Reflect` impls for math types live in [reflection](reflection.md), which depends on math) |
 | Used by | Every crate that touches space, time curves, randomness or network-compressed vectors: [platform](platform.md), [reflection](reflection.md), [diagnostics](diagnostics.md), all of L1–L6 |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
@@ -28,7 +28,7 @@
 
 ## Purpose and scope
 
-`mer_math` is the shared numeric vocabulary of the engine: vectors, matrices, quaternions,
+`euc_math` is the shared numeric vocabulary of the engine: vectors, matrices, quaternions,
 transforms, bounds, random numbers, noise, curves and the compact encodings used on the wire.
 Two engine-wide requirements shape it. **GTA scale** needs positions that stay precise anywhere in
 a 100 km × 100 km world, so world positions are `f64` (`WorldPos`, decision D11) and everything
@@ -484,7 +484,7 @@ fn extract_instance(world_tf: &WorldTransform, camera_origin: WorldPos) -> Affin
 | `OctNormal32` | 32 | 2 × 16 octahedral | ≤ 0.005° |
 | `f16` | 16 | IEEE binary16 | 3 significant digits |
 
-- **GPU layout header**: `shaders/generated/mer_math.slang` (and `.wgsl`) generated from the `Gpu*`
+- **GPU layout header**: `shaders/generated/euc_math.slang` (and `.wgsl`) generated from the `Gpu*`
   types by `xtask codegen`; a test compiles it and checks offsets via reflection data from
   [materials-shaders](../rendering/materials-shaders.md).
 - **Spline asset form**: `{kind, anchor: WorldPos, points: [Vec3], tension?: f32, closed: bool}`,
@@ -526,7 +526,7 @@ fn extract_instance(world_tf: &WorldTransform, camera_origin: WorldPos) -> Affin
 ## Performance budgets
 
 Measured on the console-baseline reference machine (README §2.1), single core unless stated.
-Benchmarks live in `mer_math/benches` and run as CI perf gates.
+Benchmarks live in `euc_math/benches` and run as CI perf gates.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
@@ -552,7 +552,7 @@ simulation budgets of README §2.3.
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `glam` | 0.2x/0.3x (verify at implementation time) | 1 | Core `f32`/`f64` vector, quaternion and matrix types in P1, re-exported through `mer_math` newtypes or type aliases | No `WorldPos` semantics; strict cross-platform mode not guaranteed (uses platform `sin`/`cos` via std); no SoA wide types; API changes between minor versions | Wrap from day one (consumers import only `mer_math`). Fork in v2 (P4) to add `strict` dispatch and pin layouts; keep tracking upstream for SIMD improvements. Why: determinism for netcode and replays, and a stable layout contract for snapshots |
+| `glam` | 0.2x/0.3x (verify at implementation time) | 1 | Core `f32`/`f64` vector, quaternion and matrix types in P1, re-exported through `euc_math` newtypes or type aliases | No `WorldPos` semantics; strict cross-platform mode not guaranteed (uses platform `sin`/`cos` via std); no SoA wide types; API changes between minor versions | Wrap from day one (consumers import only `euc_math`). Fork in v2 (P4) to add `strict` dispatch and pin layouts; keep tracking upstream for SIMD improvements. Why: determinism for netcode and replays, and a stable layout contract for snapshots |
 | `wide` | latest stable | 1 | `f32x8`/`f32x4` lanes for SoA batch kernels | Portable but not always optimal per target | Use for v1 batch kernels; replace hot kernels with `core::arch` intrinsics where benches show > 20% gain; move to `std::simd` when stable |
 | `libm` | latest stable | 1 | Deterministic transcendental implementations (musl port, pure Rust) for `strict` mode | Not correctly rounded; speed lower than platform libm | Use in v1 strict mode; in v2 replace hot functions (sin, cos, atan2, exp) with CORE-MATH-derived correctly-rounded or fixed-polynomial versions with SIMD batch forms. Why: correctness bounds we can document, plus speed |
 | `fixed` | latest stable | 0 → 2 | Bootstrap `Fixed32`/`Fixed64` | Generic API is large; trig not included | Wrap in P1; in-house small fixed types with deterministic trig tables when the first rollback game needs them |
@@ -567,7 +567,7 @@ Licences: all MIT/Apache-2.0/zlib except `rug` (LGPL, dev-dependency only; needs
 
 ## Everything needed to be fully operational
 
-- **Wrapper layer** over `glam` with `mer_math` names only; `xtask check-deps` forbids `glam` imports outside `mer_math` (and wrapper crates that convert at third-party boundaries).
+- **Wrapper layer** over `glam` with `euc_math` names only; `xtask check-deps` forbids `glam` imports outside `euc_math` (and wrapper crates that convert at third-party boundaries).
 - **Strict-mode dispatch table** set at boot by the kernel's `App` (`det::set_strict` from `AppDesc.deterministic`), and FP-environment assertions in workers.
 - **Reflection impls** for all math types (in [reflection](reflection.md)) with editor display hints (Euler degrees for quaternions, colour pickers for `Vec4` tagged as colour).
 - **Editor widgets**: vector/quaternion/transform inspector widgets with unit display, spline handles in [world-editor](../editor/world-editor.md), noise preview panel (2D slice, octave controls) for procedural work.
@@ -653,7 +653,7 @@ cross-platform determinism including consoles and WASM.
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `math.` namespace, hosted
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under the `math.` namespace, hosted
 by the adapter in [diagnostics](diagnostics.md) (see Interface requests). All commands are pure (no side effects) and need
 `catalogue.read`.
 

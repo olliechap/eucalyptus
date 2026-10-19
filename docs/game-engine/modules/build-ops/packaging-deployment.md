@@ -1,4 +1,4 @@
-# Packaging and deployment (`mer_package`)
+# Packaging and deployment (`euc_package`)
 
 | | |
 |---|---|
@@ -14,17 +14,17 @@
 |---|---|
 | Group | build-ops |
 | Layer | L5 Product and services |
-| Crate(s) | `mer_package` (manifests, chunk store, patch planner, platform targets, mod packages, certification data, image descriptors) |
+| Crate(s) | `euc_package` (manifests, chunk store, patch planner, platform targets, mod packages, certification data, image descriptors) |
 | Depends on | [build-system](build-system.md) (`BuildProfile`, cooked build IDs), [io-streaming](../assets/io-streaming.md) (`PackageFormat`, `.mpak`), [asset-pipeline](../assets/asset-pipeline.md) (`CookedArtifact`, `CookTarget`), [asset-database](../assets/asset-database.md) (`ContentHash`, `AssetId`, `.mreg`, `Provenance`, the attribution list), [scripting](../gameplay/scripting.md) (`ModManifest`, `AotTarget`), [materials-shaders](../rendering/materials-shaders.md) (PSO manifest artefact, opaque; its `PsoPrewarmer` behind the `prewarm` feature), [rhi](../rendering/rhi.md) and [platform](../core/platform.md) (the device and cache folder of the first-launch warm-up, behind `prewarm`) |
-| Used by | Players and live-ops. Lower layers read its outputs as files, with no crate edge: [platform](../core/platform.md) (store installs); scripting's mod loader reads `.mmod` and the installer runs the materials prewarm step (both are in Depends on). The game client (`mer_client`, owned by [runtime-kernel](../core/runtime-kernel.md#game-client)) calls `prewarm::warm_pipelines`, a same-layer edge at L5 that runs one way: this crate does not depend on the client. [online-services](../networking/online-services.md) takes the server image digest and UGC metadata as data |
+| Used by | Players and live-ops. Lower layers read its outputs as files, with no crate edge: [platform](../core/platform.md) (store installs); scripting's mod loader reads `.mmod` and the installer runs the materials prewarm step (both are in Depends on). The game client (`euc_client`, owned by [runtime-kernel](../core/runtime-kernel.md#game-client)) calls `prewarm::warm_pipelines`, a same-layer edge at L5 that runs one way: this crate does not depend on the client. [online-services](../networking/online-services.md) takes the server image digest and UGC metadata as data |
 | Phase first needed | P1 (desktop archive spike), v1 by P2, v2 by P6, v3 by P7 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** `mer_package` builds the P1 signed desktop archive and the P2 PC store pieces. `PackageManifest` is canonical RON in `manifest.mpman`: files sorted by path with size, blake3 hash, role and FastCDC chunks, the `.mpak` mounts, the `.mreg` hash, the PSO payload and the notices. `manifest_hash` is blake3 over the file with that field zeroed, so the same inputs give the same bytes. `manifest.sig` is a detached ed25519 signature. Key files must live outside the project, and a dev key cannot sign or pass verification for a shipping manifest. `Packager::pack` stages the per-OS image (a `.app` bundle on macOS), hashes and chunks files on the kernel job pool, and signs the manifest. `write_archive` writes the zip in path order with fixed timestamps and modes, so two packs match byte for byte. `verify_archive`, `extract_archive` and `verify_install` fail closed on a bad signature, a changed, missing or extra file, or a lost execute bit. Code signing runs `signtool`, or `codesign` with notarisation, only when its `MER_*` variables are set, and otherwise says it skipped and what to set. `crates_from_metadata` lists linked crates from `cargo metadata` (no build, dev or proc-macro crates) with their licence texts, and content rows come from a RON or JSON list. A crate that publishes no licence file gets the standard text of each licence its SPDX expression needs (MIT, Apache-2.0, BSD-3-Clause, Zlib, OFL-1.1, Ubuntu-font-1.0; the first held choice of an `OR`), with its manifest authors as the copyright line. A crate with no licence text or a content row with no licence fails the pack, which writes `NOTICES.txt` and `notices.json`. `ChunkStore` stores FastCDC v2020 chunks at `chunks/aa/bb/<hex>`, and a golden test pins the cut points. `PatchPlan` lists missing chunks, boot files first. `StoreUploader` has `Sideload` (the zip), `SteamPipe` (a depot content folder and build scripts that never set a build live) and `FirstPartyDepot` (the chunk store and signed manifests, with `install_from_depot`). Upload stops before running any store tool unless `--upload` is given and `MER_STEAMCMD` with `MER_STEAM_LOGIN`, or `MER_DEPOT_SYNC`, are set outside the repo. It then says what to set. `PsoWarmup` passes each `pso_manifest.ron` entry to a `PipelinePrewarm`, reports progress, resumes after a cancel, and records the payload and `DriverId` so it runs again only after a change. `mer-package` and `cargo run -p xtask -- package` build the game in release, or take `--binary`, and write the archive and notices or a store build. Given a content cook's output, `--content` ships its `content.mpak` and `notices/` (the content's licence texts, credits and source list) in the package's `content/` folder and leaves the cook's manifest and licence report behind (`COOK_REPORTS`). The report gives the content rows unless `--content-licences` names another list, and `NOTICES.txt` carries each licence text from `notices/` once (`Notices::with_content_texts`), which `notices.json` lists by hash. A game that ships its source content gives its folder instead, and its `.meta` files (the asset database's sidecars) are left out, since a package never holds the database. `package.jobs` and `package.chunk_avg_kib` are read from `config/packaging-deployment.ron`. The playtest workflow (`.github/workflows/playtest.yml`) packages any game in `engine/games/`. CI first runs a playtest cook of its content (`eucalyptus-cook cook --target pc-client --playtest`), which stops the build on a budget or provenance error, and packs the cook's output: `content.mpak` and its notices, with its licence report as the content notices. A game loads the package through the game client's `Content`, with the same calls that load `content/` from cargo ([asset pipeline](../assets/asset-pipeline.md)), so *Sky Pool Drop* plays the same from its package as from cargo, with the same sounds and files; its screenshots differ only where the cook quantises Troy's and the crowd's meshes and clips ([engine improvements](../../../../engine/games/sky-pool-drop/docs/engine-improvements.md#cooked-content-at-run-time)). CI then writes the PSO payload with no GPU for every game (`mer-materials pso-payload`, through `mer_materials::PsoCook`, with the game's `content/materials/` when it has one), and packs it with `--pso`. With the `prewarm` feature any game runs the first-launch warm-up in one call, `prewarm::warm_pipelines(game, &device)`, and the engine's game client (`mer_client`, [runtime-kernel](../core/runtime-kernel.md#game-client)) makes that call when it opens a game's window, so a game on the client links it through the client. On first launch, and after a driver or payload change, it finds the package root from the executable, and `PsoWarmup::checked_install` reads the manifest only when its own hash matches and the payload only when every payload file's size and hash match. It then hands each entry to `PsoPrewarmer::prewarm_entry` through `PrewarmFn` on the game's device, before the material runtime asks for its pipelines, and keeps the record in the game's cache folder. A game's own materials are in the payload it was packed with, so the call is the same for every game. *Sky Pool Drop* calls it on its window's device; its four pipelines take about 0.1 s on the software Vulkan driver. Run from cargo, a game finds no package and skips the warm-up.
+**Done.** `euc_package` builds the P1 signed desktop archive and the P2 PC store pieces. `PackageManifest` is canonical RON in `manifest.mpman`: files sorted by path with size, blake3 hash, role and FastCDC chunks, the `.mpak` mounts, the `.mreg` hash, the PSO payload and the notices. `manifest_hash` is blake3 over the file with that field zeroed, so the same inputs give the same bytes. `manifest.sig` is a detached ed25519 signature. Key files must live outside the project, and a dev key cannot sign or pass verification for a shipping manifest. `Packager::pack` stages the per-OS image (a `.app` bundle on macOS), hashes and chunks files on the kernel job pool, and signs the manifest. `write_archive` writes the zip in path order with fixed timestamps and modes, so two packs match byte for byte. `verify_archive`, `extract_archive` and `verify_install` fail closed on a bad signature, a changed, missing or extra file, or a lost execute bit. Code signing runs `signtool`, or `codesign` with notarisation, only when its `EUC_*` variables are set, and otherwise says it skipped and what to set. `crates_from_metadata` lists linked crates from `cargo metadata` (no build, dev or proc-macro crates) with their licence texts, and content rows come from a RON or JSON list. A crate that publishes no licence file gets the standard text of each licence its SPDX expression needs (MIT, Apache-2.0, BSD-3-Clause, Zlib, OFL-1.1, Ubuntu-font-1.0; the first held choice of an `OR`), with its manifest authors as the copyright line. A crate with no licence text or a content row with no licence fails the pack, which writes `NOTICES.txt` and `notices.json`. `ChunkStore` stores FastCDC v2020 chunks at `chunks/aa/bb/<hex>`, and a golden test pins the cut points. `PatchPlan` lists missing chunks, boot files first. `StoreUploader` has `Sideload` (the zip), `SteamPipe` (a depot content folder and build scripts that never set a build live) and `FirstPartyDepot` (the chunk store and signed manifests, with `install_from_depot`). Upload stops before running any store tool unless `--upload` is given and `EUC_STEAMCMD` with `EUC_STEAM_LOGIN`, or `EUC_DEPOT_SYNC`, are set outside the repo. It then says what to set. `PsoWarmup` passes each `pso_manifest.ron` entry to a `PipelinePrewarm`, reports progress, resumes after a cancel, and records the payload and `DriverId` so it runs again only after a change. `euc-package` and `cargo run -p xtask -- package` build the game in release, or take `--binary`, and write the archive and notices or a store build. Given a content cook's output, `--content` ships its `content.mpak` and `notices/` (the content's licence texts, credits and source list) in the package's `content/` folder and leaves the cook's manifest and licence report behind (`COOK_REPORTS`). The report gives the content rows unless `--content-licences` names another list, and `NOTICES.txt` carries each licence text from `notices/` once (`Notices::with_content_texts`), which `notices.json` lists by hash. A game that ships its source content gives its folder instead, and its `.meta` files (the asset database's sidecars) are left out, since a package never holds the database. `package.jobs` and `package.chunk_avg_kib` are read from `config/packaging-deployment.ron`. The playtest workflow (`.github/workflows/playtest.yml`) packages any game in `engine/games/`. CI first runs a playtest cook of its content (`eucalyptus-cook cook --target pc-client --playtest`), which stops the build on a budget or provenance error, and packs the cook's output: `content.mpak` and its notices, with its licence report as the content notices. A game loads the package through the game client's `Content`, with the same calls that load `content/` from cargo ([asset pipeline](../assets/asset-pipeline.md)), so *Sky Pool Drop* plays the same from its package as from cargo, with the same sounds and files; its screenshots differ only where the cook quantises Troy's and the crowd's meshes and clips ([engine improvements](../../../../engine/games/sky-pool-drop/docs/engine-improvements.md#cooked-content-at-run-time)). CI then writes the PSO payload with no GPU for every game (`euc-materials pso-payload`, through `euc_materials::PsoCook`, with the game's `content/materials/` when it has one), and packs it with `--pso`. With the `prewarm` feature any game runs the first-launch warm-up in one call, `prewarm::warm_pipelines(game, &device)`, and the engine's game client (`euc_client`, [runtime-kernel](../core/runtime-kernel.md#game-client)) makes that call when it opens a game's window, so a game on the client links it through the client. On first launch, and after a driver or payload change, it finds the package root from the executable, and `PsoWarmup::checked_install` reads the manifest only when its own hash matches and the payload only when every payload file's size and hash match. It then hands each entry to `PsoPrewarmer::prewarm_entry` through `PrewarmFn` on the game's device, before the material runtime asks for its pipelines, and keeps the record in the game's cache folder. A game's own materials are in the payload it was packed with, so the call is the same for every game. *Sky Pool Drop* calls it on its window's device; its four pipelines take about 0.1 s on the software Vulkan driver. Run from cargo, a game finds no package and skips the warm-up.
 
-**Still to do.** The first-launch hitch gate on the reference GPU, and a warm-up that lasts past the first launch: the RHI has no on-disk pipeline cache yet (`rhi.pso_cache_path`), so later launches rely on the driver's own shader cache. The first-launch warm-up checks file hashes but not the signature, since a playtest build is signed with a key thrown away on the runner, and no loading screen shows its progress yet (`prewarm::warm_install_with` takes a progress callback for one). The round trip through io-streaming's `PackageFormat` and its `.mpak` merkle roots; the manifest records whole-file blake3 hashes for now. Real code signing, notarisation and store upload have only run against stand-in tools; they need a person with the certificates and store accounts. The Epic adapter. The delta applicator, the `CurrentCell` patch phase and live patch apply with a mount swap. DLC entitlements, the mod packer, console targets, server images, certification reports, streaming hosts and the agent surface. `CiStep::Package` in `mer_build`.
+**Still to do.** The first-launch hitch gate on the reference GPU, and a warm-up that lasts past the first launch: the RHI has no on-disk pipeline cache yet (`rhi.pso_cache_path`), so later launches rely on the driver's own shader cache. The first-launch warm-up checks file hashes but not the signature, since a playtest build is signed with a key thrown away on the runner, and no loading screen shows its progress yet (`prewarm::warm_install_with` takes a progress callback for one). The round trip through io-streaming's `PackageFormat` and its `.mpak` merkle roots; the manifest records whole-file blake3 hashes for now. Real code signing, notarisation and store upload have only run against stand-in tools; they need a person with the certificates and store accounts. The Epic adapter. The delta applicator, the `CurrentCell` patch phase and live patch apply with a mount swap. DLC entitlements, the mod packer, console targets, server images, certification reports, streaming hosts and the agent surface. `CiStep::Package` in `euc_build`.
 
 ## Purpose and scope
 
@@ -83,7 +83,7 @@ which platform they target.
 ```mermaid
 flowchart LR
     COOK[CookedArtifact set<br/>one CookTarget] --> GRP[Group into .mpak<br/>locality order]
-    GRP --> MPAK[PackageFormat writer<br/>mer_io]
+    GRP --> MPAK[PackageFormat writer<br/>euc_io]
     MPAK --> MAN[PackageManifest<br/>file list + hashes]
     MAN --> CDC[FastCDC chunking<br/>ChunkStore]
     OLD[Client manifest] --> PLAN[PatchPlan<br/>chunk set difference]
@@ -114,7 +114,7 @@ server build ID must match; mixed build IDs are refused.
 
 ```text
 ModPackage
-  manifest.ron          ModManifest from mer_script (id, api, capabilities, side, depends)
+  manifest.ron          ModManifest from euc_script (id, api, capabilities, side, depends)
   module.wasm           untrusted bytecode
   module.mwasm-<target> optional AOT, header magic "MWAOT", signed
   assets/...            cooked mod assets as .mpak or loose, still AssetIds
@@ -129,7 +129,7 @@ stores the catalogue and entitlement. This crate does not run a public HTTP API.
 
 ### Server images and certification
 
-The release pipeline (build-system) produces `server-ship` binaries. `mer_package` writes an
+The release pipeline (build-system) produces `server-ship` binaries. `euc_package` writes an
 OCI descriptor: base image digest, binary layer, `build_id`, exposed port, health command, and
 the feature flag proof (`editor` and `tools` off). Online-services' `ServerAllocation` is
 expected to carry that image digest; this module does not define `ServerAllocation`.
@@ -173,7 +173,7 @@ pub enum ConsoleVendor { Station, Box, Hybrid } // names are internal; vendor SD
 impl PlatformTarget {
     /// rustc triple for the matching BuildProfile. Packaging does not define BuildProfile.
     pub fn triple(&self) -> &'static str;
-    /// Key scripting uses as AotTarget. The AotTarget type stays in mer_script.
+    /// Key scripting uses as AotTarget. The AotTarget type stays in euc_script.
     pub fn aot_key(&self) -> &'static str;
 }
 
@@ -226,7 +226,7 @@ pub struct Packager { /* cook index, store, keys */ }
 
 impl Packager {
     pub fn build_manifest(&self, req: PackRequest) -> Result<PackageManifest, PackageError>;
-    /// Writes .mpak files via mer_io::PackageFormat::writer. feature = "tools".
+    /// Writes .mpak files via euc_io::PackageFormat::writer. feature = "tools".
     pub fn write_mpaks(&self, manifest: &PackageManifest, desc: MpakWrite) -> Result<(), PackageError>;
     pub fn apply(&self, plan: &PatchPlan, dest: &Path) -> Result<ApplyReport, PackageError>;
 }
@@ -234,7 +234,7 @@ impl Packager {
 /// Bytes on disk match scripting's ModManifest plus AOT artefacts.
 #[derive(Clone, Debug, Reflect)]
 pub struct ModPackage {
-    pub manifest_path: PathBuf,           // manifest.ron, schema owned by mer_script
+    pub manifest_path: PathBuf,           // manifest.ron, schema owned by euc_script
     pub wasm: PathBuf,
     pub aot: Vec<(String, PathBuf)>,      // aot_key -> .mwasm-<platform>
     pub assets_mpak: Option<PathBuf>,
@@ -285,7 +285,7 @@ pub enum PackageError {
 ```
 
 `SigningKeyRef`, `ContentHash` and `PackageFormat` are not redefined here. `ContentHash` is
-`mer_asset_db`. `SigningKeyRef` and `PackageFormat` are `mer_io`.
+`euc_asset_db`. `SigningKeyRef` and `PackageFormat` are `euc_io`.
 
 ## Data formats and schemas
 
@@ -307,7 +307,7 @@ pub enum PackageError {
 | [io-streaming](../assets/io-streaming.md) | `PackageFormat` writer, `SigningKeyRef`, block codecs, VFS priority rule | `.mpak` files, mount priorities, patch overlays as packages |
 | [asset-pipeline](../assets/asset-pipeline.md) | `CookedArtifact`, `CookTarget`, cook report | Nothing the pipeline links; ship manifests are an output |
 | [asset-database](../assets/asset-database.md) | `ContentHash`, `AssetId`, runtime registry blob, `Provenance` for mod assets, licence report and attribution list (for the notices file) | Manifest hashes recorded as cooked outputs |
-| [build-system](build-system.md) | `BuildProfile` name and triple, release `CiReport`, `build_id`, `cargo metadata` for the profile (for the notices file) | Release pipeline's package step (exec `mer_package`, same pattern as cooks) |
+| [build-system](build-system.md) | `BuildProfile` name and triple, release `CiReport`, `build_id`, `cargo metadata` for the profile (for the notices file) | Release pipeline's package step (exec `euc_package`, same pattern as cooks) |
 | [materials-shaders](../rendering/materials-shaders.md) | PSO manifest artefact and compiled blobs (opaque) | Install-time `prewarm_pso` step and the shipped payload |
 | [scripting](../gameplay/scripting.md) | `ModManifest` schema, AOT artefact layout (`MWAOT`), `AotTarget` key strings | `ModPackage` on disk, platform signatures |
 | [online-services](../networking/online-services.md) | Entitlement ID strings, `ServerAllocation` image field | `ServerImage` digest, UGC metadata `{mod_id, version, hash, capabilities}` for its UGC catalogue |
@@ -457,7 +457,7 @@ chunk-size changes, and any patch apply that runs while a server is live.
 
 ## Agent surface
 
-Registered under `package.` with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md). Reads need
+Registered under `package.` with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md). Reads need
 `asset.read`. `package.write` and `package.pack_mod` need `asset.write`, write only into the workspace
 (engine-mcp invariant 8) and are audited. Shipping a package stays human-gated (README §4.3). Agents
 do not receive signing-key material; the server-side tool attaches the key.
@@ -493,14 +493,14 @@ Roadmap alignment: spike at P1, v1 at P2, patching deepens through P4, consoles 
 - **PSO payloads are GPU-vendor specific.** A blob cooked on one GPU family will not prewarm another. Mitigation: `gpu_class` on the payload hash, matching verification's golden key. Interface request stands if materials does not already key artefacts that way.
 - **Live patch vs deterministic simulation.** Mounting new content under a player mid-match desyncs the server. Mitigation: apply at a cell boundary and refuse build-id skew. The exact boundary API is world-partition's `CellState`; we do not add a new one.
 - **Proposed: no new module.** Cloud pixel transport, if it grows past an image descriptor, belongs with online-services or a future streaming doc, not a second packager.
-- **Open question**: should the patch applicator live in `mer_io` (it already has the VFS) rather than here? Lean: io owns reading and mounting; this crate owns planning and the installer process. Apply calls io to swap mounts.
+- **Open question**: should the patch applicator live in `euc_io` (it already has the VFS) rather than here? Lean: io owns reading and mounting; this crate owns planning and the installer process. Apply calls io to swap mounts.
 
 ## Design decisions
 
 | ID | Decision | Rationale | Alternatives rejected |
 |---|---|---|---|
 | PKG-D1 | Content-defined chunks (FastCDC), not file-level or bsdiff patches | Cooked files are huge and shift internally when one asset changes; CDC reuses the unchanged bytes | Whole-file replacement; binary diffs that break when a compressor changes |
-| PKG-D2 | `.mpak` layout stays in `mer_io` | One container for dev and ship, already specified | A second ship-only archive format |
+| PKG-D2 | `.mpak` layout stays in `euc_io` | One container for dev and ship, already specified | A second ship-only archive format |
 | PKG-D3 | DLC and patches are mounts with priority, not overwrites | Matches the VFS rule and unmounts cleanly when an entitlement ends | Copying DLC bytes over the base package |
 | PKG-D4 | Mods are scripting's manifest plus a signature, not a new mod format | One loader, one capability model | A parallel plugin system |
 | PKG-D5 | Certification data is clause IDs plus gates | Vendor TRC text is confidential and not ours to republish | Checking the TRC PDF into the repo |

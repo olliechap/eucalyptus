@@ -1,0 +1,366 @@
+//! The `RenderFeature` API. A feature is a plug-in that adds passes to the render graph at named
+//! [`InsertionPoint`]s, for every view, and finds other features' resources by name.
+//!
+//! The deferred path, debug views and sprites are features in this crate; culling and LODs
+//! (`euc_geometry`) and post effects are features in their own crates.
+//!
+//! # Example
+//!
+//! A feature that tints the final image after post-processing:
+//!
+//! ```no_run
+//! use euc_renderer::{BuildContext, InsertionPoint, PassKind, RenderFeature, RenderGraph, View, OUTPUT};
+//! use euc_rhi::{LoadOp, StoreOp};
+//!
+//! struct Fade;
+//!
+//! impl RenderFeature for Fade {
+//!     fn name(&self) -> &'static str {
+//!         "example.fade"
+//!     }
+//!
+//!     fn build(&mut self, _view: &View, graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {
+//!         graph.add_pass("example.fade", InsertionPoint::Post, PassKind::Raster, |pass| {
+//!             // Loads the image the tonemapper wrote and draws over it.
+//!             if let Some(output) = pass.texture(OUTPUT) {
+//!                 pass.color_target(0, output, LoadOp::Load, StoreOp::Store);
+//!             }
+//!             Box::new(|ctx| {
+//!                 if ctx.begin_render_pass() {
+//!                     // ctx.encoder.set_pipeline(..); ctx.encoder.draw(3, 1, 0, 0);
+//!                     ctx.end_render_pass();
+//!                 }
+//!             })
+//!         });
+//!     }
+//! }
+//! ```
+//!
+//! Register it with [`crate::Renderer::add_feature`].
+//!
+//! # Order
+//!
+//! Passes at one insertion point run in the order their features build, and that order decides
+//! which write of a shared resource is the last. A feature says how it uses resources it shares
+//! with other features at a point with [`RenderFeature::uses`]; the renderer orders features by
+//! those uses ([`order_features`]), so they can be added in any order. Features that share
+//! nothing keep the order they were added in.
+
+use euc_reflect::settings::SettingValue;
+use euc_rhi::{BindGroup, BindGroupLayout, Device, Format, ShaderLibrary};
+
+use crate::deferred::DebugView;
+use crate::graph::{InsertionPoint, RenderGraph};
+use crate::scene::GpuScene;
+use crate::view::View;
+use crate::RenderError;
+
+/// Quality tiers features scale with (`r.quality`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum QualityTier {
+    Low,
+    Medium,
+    #[default]
+    High,
+    Ultra,
+    Cinematic,
+}
+
+/// What a feature sees when it is registered and before each frame's graph is built.
+pub struct PrepareContext<'a> {
+    pub device: &'a Device,
+    pub shaders: &'a ShaderLibrary,
+    pub scene: &'a mut GpuScene,
+    /// Group 0 layout: the view uniform buffer.
+    pub view_layout: BindGroupLayout,
+    pub output_format: Format,
+    pub frame: u64,
+}
+
+/// What a feature sees while it adds passes for one view.
+pub struct BuildContext<'a> {
+    pub device: &'a Device,
+    pub shaders: &'a ShaderLibrary,
+    pub scene: &'a GpuScene,
+    /// Group 0 layout: the view uniform buffer.
+    pub view_layout: BindGroupLayout,
+    /// Group 1: the GPU scene, current for this frame.
+    pub scene_group: BindGroup,
+    pub output_format: Format,
+    pub debug_view: DebugView,
+    pub frame: u64,
+    /// Names of the enabled features, in order.
+    pub features: &'a [&'static str],
+}
+
+impl BuildContext<'_> {
+    pub fn has_feature(&self, name: &str) -> bool {
+        self.features.contains(&name)
+    }
+}
+
+/// How a feature's passes use a graph resource at an insertion point, from first to last: at
+/// one point and for one resource, every `Fallback` builds before every `Write`, writes before
+/// `Modify`, and modifies before `Read`. A `Create` builds before every other use of the
+/// resource, at any point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum UseKind {
+    /// Creates it in the graph while it builds, so features that look it up by name build
+    /// after. Made with [`ResourceUse::creates`]; the point is not used.
+    Create,
+    /// Writes a stand-in another feature's write replaces, such as the deferred path's simple
+    /// lighting before full lighting, or its tonemap before post.
+    Fallback,
+    /// Writes it whole: a cleared target or a full overwrite.
+    Write,
+    /// Reads what is there and writes on top: a loaded colour target, blending, or a pass
+    /// that adds to the G-buffer.
+    Modify,
+    /// Only reads it.
+    Read,
+}
+
+/// One resource a feature's passes use at one insertion point ([`RenderFeature::uses`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ResourceUse {
+    pub point: InsertionPoint,
+    /// The graph name, such as [`crate::SCENE_HDR`].
+    pub resource: &'static str,
+    pub kind: UseKind,
+}
+
+impl ResourceUse {
+    pub const fn new(point: InsertionPoint, resource: &'static str, kind: UseKind) -> Self {
+        Self {
+            point,
+            resource,
+            kind,
+        }
+    }
+
+    /// The feature creates `resource` in the graph while it builds.
+    pub const fn creates(resource: &'static str) -> Self {
+        Self::new(InsertionPoint::PreDepth, resource, UseKind::Create)
+    }
+
+    /// Whether a feature with this use builds before one with `later`.
+    fn precedes(&self, later: &ResourceUse) -> bool {
+        if self.resource != later.resource {
+            return false;
+        }
+        match (self.kind, later.kind) {
+            (UseKind::Create, UseKind::Create) => false,
+            (UseKind::Create, _) => true,
+            (_, UseKind::Create) => false,
+            (a, b) => self.point == later.point && a < b,
+        }
+    }
+}
+
+/// The order features build in: a stable topological order of `features` (name and uses, in
+/// the order they were added) by their [`ResourceUse`]s. Two features are ordered only when
+/// they use the same resource at the same point with different [`UseKind`]s, or one creates a
+/// resource the other uses; otherwise the earlier-added one stays first. Uses that contradict
+/// each other are an error naming the features and the resources.
+pub fn order_features(features: &[(&str, &[ResourceUse])]) -> Result<Vec<usize>, RenderError> {
+    let n = features.len();
+    let mut after: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut indegree = vec![0usize; n];
+    let mut why: Vec<(usize, usize, ResourceUse)> = Vec::new();
+    for (a, (_, a_uses)) in features.iter().enumerate() {
+        for (b, (_, b_uses)) in features.iter().enumerate() {
+            if a == b {
+                continue;
+            }
+            let first = a_uses
+                .iter()
+                .find(|ua| b_uses.iter().any(|ub| ua.precedes(ub)));
+            if let Some(use_) = first {
+                after[a].push(b);
+                indegree[b] += 1;
+                why.push((a, b, *use_));
+            }
+        }
+    }
+    let mut order = Vec::with_capacity(n);
+    let mut done = vec![false; n];
+    while order.len() < n {
+        // The earliest-added feature nothing still has to precede.
+        let Some(next) = (0..n).find(|&i| !done[i] && indegree[i] == 0) else {
+            let stuck: Vec<String> = why
+                .iter()
+                .filter(|(a, b, _)| !done[*a] && !done[*b])
+                .map(|(a, b, u)| {
+                    let at = if u.kind == UseKind::Create {
+                        "created".to_string()
+                    } else {
+                        format!("at {}", u.point.name())
+                    };
+                    format!(
+                        "{} before {} ({} {at})",
+                        features[*a].0, features[*b].0, u.resource
+                    )
+                })
+                .collect();
+            return Err(RenderError::FeatureOrder(stuck.join(", ")));
+        };
+        done[next] = true;
+        order.push(next);
+        for &b in &after[next] {
+            indegree[b] -= 1;
+        }
+    }
+    Ok(order)
+}
+
+/// A renderer plug-in. Only [`RenderFeature::name`] and [`RenderFeature::build`] are required.
+pub trait RenderFeature: Send {
+    /// Unique, dotted: `renderer.deferred`, `geometry.culling`.
+    fn name(&self) -> &'static str;
+
+    /// Once, when added: create pipelines and persistent resources.
+    fn register(&mut self, _ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    /// Copies what the feature needs from the ECS world into the GPU scene or its own state.
+    fn extract(&mut self, _world: &euc_ecs::World, _scene: &mut GpuScene) {}
+
+    /// Once per frame, after the GPU scene upload and before any view is built.
+    fn prepare(&mut self, _ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    /// Sub-pixel jitter in pixels for `view` this frame, asked before the view uniforms are
+    /// written. The first enabled feature that answers sets [`View::jitter`] for the frame.
+    /// Post's temporal anti-aliasing owns the sequence.
+    fn jitter(&mut self, _view: &View, _frame: u64) -> Option<[f32; 2]> {
+        None
+    }
+
+    /// Adds this feature's passes for `view`.
+    fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>);
+
+    /// Setting keys this feature reads.
+    fn settings(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Applies one setting. Returns true when the feature used it.
+    fn apply_setting(&mut self, _key: &str, _value: &SettingValue) -> bool {
+        false
+    }
+
+    /// Follows the quality preset.
+    fn set_quality(&mut self, _tier: QualityTier) {}
+
+    /// The resources this feature's passes share with other features, per insertion point, so
+    /// the renderer can order it among them ([`order_features`]). Asked once, when it is added.
+    /// Resources only this feature touches need not be listed.
+    fn uses(&self) -> Vec<ResourceUse> {
+        Vec::new()
+    }
+
+    /// Features this one replaces; they are removed when it is added.
+    fn replaces(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Counters for tests and overlays, such as culling results.
+    fn counters(&self) -> Vec<(&'static str, u64)> {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use InsertionPoint::{Lighting, Post};
+    use UseKind::{Fallback, Modify, Read, Write};
+
+    fn order(features: &[(&str, &[ResourceUse])]) -> Vec<String> {
+        order_features(features)
+            .unwrap()
+            .into_iter()
+            .map(|i| features[i].0.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn features_order_by_their_uses_whatever_order_they_were_added_in() {
+        let fallback = [
+            ResourceUse::new(Lighting, "hdr", Fallback),
+            ResourceUse::new(Post, "hdr", Read),
+            ResourceUse::new(Post, "out", Fallback),
+        ];
+        let lighting = [ResourceUse::new(Lighting, "hdr", Write)];
+        let sky = [ResourceUse::new(Lighting, "hdr", Modify)];
+        let post = [
+            ResourceUse::new(Post, "hdr", Read),
+            ResourceUse::new(Post, "out", Write),
+        ];
+        let loner: [ResourceUse; 0] = [];
+        let right: Vec<(&str, &[ResourceUse])> = vec![
+            ("deferred", &fallback),
+            ("lighting", &lighting),
+            ("sky", &sky),
+            ("post", &post),
+        ];
+        assert_eq!(order(&right), ["deferred", "lighting", "sky", "post"]);
+        // In any order they are added, the fallback builds before lighting, lighting before the
+        // sky over it, and the fallback tonemap before post. Post shares nothing with lighting
+        // or the sky at one point, so it may build on either side of them.
+        let check = |features: Vec<(&str, &[ResourceUse])>| {
+            let got = order(&features);
+            let at = |name: &str| got.iter().position(|n| n == name).unwrap();
+            assert!(at("deferred") < at("lighting"), "{got:?}");
+            assert!(at("lighting") < at("sky"), "{got:?}");
+            assert!(at("deferred") < at("post"), "{got:?}");
+            got
+        };
+        let mut wrong = right.clone();
+        wrong.reverse();
+        check(wrong);
+        check(vec![right[2], right[3], right[0], right[1]]);
+        check(vec![right[1], right[2], right[3], right[0]]);
+        // A feature that shares nothing keeps its place.
+        let got = check(vec![
+            ("loner", &loner[..]),
+            right[3],
+            right[2],
+            right[1],
+            right[0],
+        ]);
+        assert_eq!(got[0], "loner");
+        // A feature that creates a resource builds before every use of it, at any point.
+        let maker = [ResourceUse::creates("hdr")];
+        let late_user = [ResourceUse::new(
+            InsertionPoint::Translucency,
+            "hdr",
+            Modify,
+        )];
+        let made: Vec<(&str, &[ResourceUse])> = vec![("user", &late_user), ("maker", &maker)];
+        assert_eq!(order(&made), ["maker", "user"]);
+        // The same resource at different points does not order anything.
+        let early = [ResourceUse::new(InsertionPoint::PreDepth, "hdr", Write)];
+        let late = [ResourceUse::new(Post, "hdr", Read)];
+        let apart: Vec<(&str, &[ResourceUse])> = vec![("late", &late), ("early", &early)];
+        assert_eq!(order(&apart), ["late", "early"]);
+    }
+
+    #[test]
+    fn contradicting_uses_are_an_error() {
+        let a = [
+            ResourceUse::new(Lighting, "x", Write),
+            ResourceUse::new(Lighting, "y", Read),
+        ];
+        let b = [
+            ResourceUse::new(Lighting, "x", Read),
+            ResourceUse::new(Lighting, "y", Write),
+        ];
+        let err = order_features(&[("a", &a), ("b", &b)]).unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("a before b (x at lighting)"), "{text}");
+        assert!(text.contains("b before a (y at lighting)"), "{text}");
+    }
+}

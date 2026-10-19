@@ -1,6 +1,6 @@
 //! Prints a bot round's trace. Run with `--ignored --nocapture` while tuning the bot.
 
-use mer_gameplay::MemorySaveStorage;
+use euc_gameplay::MemorySaveStorage;
 use sky_pool_drop::bot::Bot;
 use sky_pool_drop::progress::Progress;
 use sky_pool_drop::round::{Phase, Round};

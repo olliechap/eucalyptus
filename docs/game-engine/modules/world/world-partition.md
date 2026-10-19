@@ -1,4 +1,4 @@
-# World partition (`mer_world`)
+# World partition (`euc_world`)
 
 | | |
 |---|---|
@@ -14,9 +14,9 @@
 |---|---|
 | Group | world |
 | Layer | L3 World and systems |
-| Crate(s) | `mer_world`, `mer_world_cook` (cook-time HLOD and cell build processors, feature `tools`) |
+| Crate(s) | `euc_world`, `euc_world_cook` (cook-time HLOD and cell build processors, feature `tools`) |
 | Depends on | [core/*](../core/ecs.md), [asset-pipeline](../assets/asset-pipeline.md), [io-streaming](../assets/io-streaming.md), [asset-database](../assets/asset-database.md) |
-| Used by | [terrain-foliage](terrain-foliage.md), [procedural-generation](procedural-generation.md), [time-weather](time-weather.md), [renderer](../rendering/renderer.md), [geometry](../rendering/geometry.md), [lighting-gi](../rendering/lighting-gi.md), [environment](../rendering/environment.md), [vfx](../rendering/vfx.md) (`OriginShift`), [audio-engine](../audio/audio-engine.md) (`mer_audio_world`), [destruction](../simulation/destruction.md), [navigation](../game-ai/navigation.md), [population](../game-ai/population.md), [replication](../networking/replication.md), [world-editor](../editor/world-editor.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [telemetry-liveops](../build-ops/telemetry-liveops.md) (`CellId`) |
+| Used by | [terrain-foliage](terrain-foliage.md), [procedural-generation](procedural-generation.md), [time-weather](time-weather.md), [renderer](../rendering/renderer.md), [geometry](../rendering/geometry.md), [lighting-gi](../rendering/lighting-gi.md), [environment](../rendering/environment.md), [vfx](../rendering/vfx.md) (`OriginShift`), [audio-engine](../audio/audio-engine.md) (`euc_audio_world`), [destruction](../simulation/destruction.md), [navigation](../game-ai/navigation.md), [population](../game-ai/population.md), [replication](../networking/replication.md), [world-editor](../editor/world-editor.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [telemetry-liveops](../build-ops/telemetry-liveops.md) (`CellId`) |
 | Phase first needed | P4 (v1), v2 by P5, v3 by P7 |
 | Status | Design |
 
@@ -63,21 +63,21 @@ of the world exists right now, and at what fidelity" for every other world-facin
 
 1. **Cell grid and hierarchy**: `CellId` encoding (level, x, y, z-slab) in a `u64`; leaf size cvar (default 128 m); quadtree levels L0 (128 m) to L7 (16 km); optional vertical slabs of 64 m for skyscraper districts.
 2. **Cell manifest**: per-world cooked index mapping `CellId` to bounds, data layers present, payload list (entities, terrain tiles, nav tiles, HLOD), byte sizes, and dependency asset IDs. Memory-mapped at boot.
-3. **Payload registry**: a `CellPayloadKind` trait that other modules implement (terrain, foliage, nav, population, procgen, time-weather shelter masks) so their per-cell data streams and activates with the cell without `mer_world` knowing their types.
+3. **Payload registry**: a `CellPayloadKind` trait that other modules implement (terrain, foliage, nav, population, procgen, time-weather shelter masks) so their per-cell data streams and activates with the cell without `euc_world` knowing their types.
 4. **Streaming sources**: `StreamingSource` component with radius per payload kind, priority, and a motion model (static, ground vehicle, aircraft, scripted path, cinematic spline).
 5. **Predictive look-ahead**: extrapolates each source along its motion model for a horizon (default 4 s, up to 8 s for aircraft) and produces a time-to-need per cell, which becomes an IO `Deadline`.
 6. **Streaming planner**: per-tick job that unions all sources, computes desired cell set and fidelity (full, HLOD level n, unloaded), ranks by deadline and importance, and issues requests within byte and count budgets.
 7. **Cell state machine**: explicit states and transitions with timeouts, cancellation and retry; time-sliced activation (spawn N entities per tick) so activating a dense city block never exceeds its tick budget.
 8. **Activation pipeline**: deserialise cell entity blobs into batched ECS `Commands` (`spawn_batch`), resolve cross-cell references, register physics and nav payloads, emit `CellActivated`.
 9. **Data layers**: `DataLayer` assets with runtime state (inactive, loaded, active), a priority/override order, and conditions (time of day, mission flag, season); layer switches stream as diffs, not full reloads.
-10. **HLOD builder** (`mer_world_cook`): merges cell content into proxy meshes per HLOD level (merged meshes with simplified materials at level 1; at level 2+, impostor atlases that [geometry](../rendering/geometry.md), the only impostor baker, bakes as an asset-pipeline processor with no crate edge), registered as an asset-pipeline `Processor`; incremental rebuild when a cell's content hash changes.
+10. **HLOD builder** (`euc_world_cook`): merges cell content into proxy meshes per HLOD level (merged meshes with simplified materials at level 1; at level 2+, impostor atlases that [geometry](../rendering/geometry.md), the only impostor baker, bakes as an asset-pipeline processor with no crate edge), registered as an asset-pipeline `Processor`; incremental rebuild when a cell's content hash changes.
 11. **HLOD runtime**: `HlodSet` per cell group, screen-size-based selection with hysteresis, dithered cross-fade (8 frames) between HLOD and full content, and a guarantee that HLOD is resident before the full cell unloads.
 12. **Origin rebasing**: `OriginPolicy` keeps the render origin within 2 km of the primary source; on a shift, publishes `OriginShift` at a tick boundary so renderer, audio and VFX rebase their `f32` state in the same tick. Physics does not rebase: it keeps its own 2 km region origins.
 13. **Interiors**: interior cells keyed by a parent exterior cell and portal set; portal-graph visibility for streaming (an interior streams in when a portal is within radius and its door is openable); interiors may be level instances.
 14. **Level instances**: `LevelInstance` placements referencing a sub-level asset with transform and override patch; shared cooked payload, instanced at activation; supports nesting (depth ≤ 4).
 15. **Spatial index**: loose quadtree of entity bounds for active cells plus the manifest for unloaded ones; `SpatialQuery` for point, sphere, box, frustum and ray-against-cell-bounds queries.
-16. **Server partition**: on servers, streams gameplay payloads only and answers a batched cell-membership query (`SpatialQuery::cell_membership`): for many origins in one pass, the cells in range and the entities in each cell, so replication builds every client's candidate cells without one query per client. Replication owns per-client cell selection. On meshed servers (v3), `mer_replication_mesh` hands us the shard's cells from its `ShardMap` through `set_shard_cells`; we keep only those active, plus the border margin, and never read `ShardMap` ourselves.
-17. **Persistence hooks**: per-cell dirty state (destroyed props, moved vehicles, opened doors) serialised as `mer_reflect` patches so unloading and reloading a cell restores player-visible changes.
+16. **Server partition**: on servers, streams gameplay payloads only and answers a batched cell-membership query (`SpatialQuery::cell_membership`): for many origins in one pass, the cells in range and the entities in each cell, so replication builds every client's candidate cells without one query per client. Replication owns per-client cell selection. On meshed servers (v3), `euc_replication_mesh` hands us the shard's cells from its `ShardMap` through `set_shard_cells`; we keep only those active, plus the border margin, and never read `ShardMap` ourselves.
+17. **Persistence hooks**: per-cell dirty state (destroyed props, moved vehicles, opened doors) serialised as `euc_reflect` patches so unloading and reloading a cell restores player-visible changes.
 18. **Budgets and diagnostics**: resident cell counts, bytes in flight, missed deadlines, activation time per tick, pop-in events (full content arriving after it became visible) as metrics with `BudgetMonitor`s.
 19. **Debug visualisation**: cell grid overlay coloured by state, source look-ahead cones, HLOD levels, and a streaming timeline view via the agent surface.
 20. **Agent surface**: query cells and states, force region loads, move sources along paths in headless runs, dump streaming timelines and pop-in reports.
@@ -115,7 +115,7 @@ flowchart LR
     P --> D[Desired set: cells x fidelity<br/>+ time-to-need]
     M[Cell manifest mmap] --> D
     D --> R[Rank by deadline, importance<br/>apply byte and count budgets]
-    R -->|IoRequest + Deadline + PrefetchHint| IO[mer_io]
+    R -->|IoRequest + Deadline + PrefetchHint| IO[euc_io]
     IO -->|StreamHandle ready| A[Activation pipeline<br/>time-sliced spawn]
     A -->|CellActivated| C[Consumers: renderer, physics,<br/>nav, terrain, population]
     R -->|cells no longer desired| U[Deactivate then unload<br/>after HLOD resident]
@@ -132,12 +132,12 @@ Per tick (in `PreTick`, as a `Normal`-priority job that must finish before `Post
 3. **Desire**: the desired fidelity of a cell is the best level any source asks for. Fidelity is
    `Full`, `Hlod(n)` or `None`; HLOD selection uses projected screen size with 10% hysteresis.
 4. **Rank** requests by `(time_to_need, importance)`; importance boosts mission-critical layers
-   and the cell under the player. Convert time-to-need to an absolute `Deadline` for `mer_io`.
+   and the cell under the player. Convert time-to-need to an absolute `Deadline` for `euc_io`.
 5. **Budget**: stop issuing when bytes in flight ≥ `world.stream_inflight_mb` or resident cells
    reach `world.max_resident_cells`; when over budget, evict the lowest-priority `Full` cells to
    their HLOD (never evict a cell within the player's minimum radius).
 6. **Prefetch**: send `PrefetchHint`s for cells with time-to-need in the 4–12 s band so
-   `mer_io` can schedule them in idle bandwidth without committing memory.
+   `euc_io` can schedule them in idle bandwidth without committing memory.
 
 At 300 km/h (83 m/s) a 4 s horizon gives 333 m of look-ahead, roughly one L0 load radius. With
 NVMe at 10 GB/s and a ≤ 25 MB average cell payload, a full L0 ring ahead of the car streams in
@@ -165,7 +165,7 @@ Unloaded ────────► Requested ────────► Loade
 
 ### HLOD
 
-At cook time `mer_world_cook` builds, for every cell at L1 and above, an HLOD proxy of all
+At cook time `euc_world_cook` builds, for every cell at L1 and above, an HLOD proxy of all
 descendant content: level 1 = merged mesh with clustered geometry and a baked material atlas
 (albedo, normal, ORM); level 2+ = octahedral impostors for buildings and trees, plus merged
 terrain skirts. Geometry bakes the impostors; this cook only references them by `AssetId`. Proxies are geometry assets handled by [geometry](../rendering/geometry.md) as
@@ -220,13 +220,13 @@ and send decisions on top; this module makes none of them.
 - Cell entity payloads are decoded into `FrameAllocator`-backed staging buffers, then copied into
   ECS columns; nothing in the hot path allocates from the global heap.
 - Memory tag `MemTag::World` covers the manifest, spatial index and staging; payload bytes are
-  owned by `mer_io`'s `ResidencyManager` under its budget.
+  owned by `euc_io`'s `ResidencyManager` under its budget.
 
 ## Public API sketch
 
 Signatures only. `WorldPartition`, `CellId`, `CellState`, `StreamingSource`, `DataLayer`,
 `HlodSet`, `LevelInstance`, `OriginShift`, `SpatialQuery` and `CellPayloadKind` are canonical
-names owned here; the rest are local to `mer_world`.
+names owned here; the rest are local to `euc_world`.
 
 ```rust
 // ---------- Cells ----------
@@ -295,7 +295,7 @@ impl WorldPartition {
     pub fn set_layer_state(&mut self, layer: DataLayerId, state: LayerState);
     /// Door state for a portal (gameplay calls this when a door opens, closes or breaks).
     pub fn set_portal_openness(&mut self, portal: PortalId, openness: f32);
-    /// Meshed servers (v3): the shard's cells, handed over by mer_replication_mesh from its ShardMap.
+    /// Meshed servers (v3): the shard's cells, handed over by euc_replication_mesh from its ShardMap.
     pub fn set_shard_cells(&mut self, cells: &[CellId], border_margin_m: f32);
     pub fn stats(&self) -> StreamingStats;
 }
@@ -309,7 +309,7 @@ pub struct PartitionConfig {
 
 // ---------- Payload kinds (implemented by other modules) ----------
 /// Per-cell data owned by another module (terrain tiles, foliage, nav tiles, shelter masks).
-/// Registered at startup; mer_world streams and sequences it without knowing its type.
+/// Registered at startup; euc_world streams and sequences it without knowing its type.
 pub trait CellPayloadKind: Send + Sync + 'static {
     fn name(&self) -> &'static str;
     /// Radius multiplier relative to the cell's default load radius (nav uses > 1, foliage < 1).
@@ -341,7 +341,7 @@ pub enum LayerState { Inactive, Loaded, Active }
 #[derive(Component, Reflect)]
 pub struct HlodSet {
     pub cell: CellId,
-    /// Cooked HLOD mesh assets (cluster meshes interpreted by mer_geometry; opaque IDs here).
+    /// Cooked HLOD mesh assets (cluster meshes interpreted by euc_geometry; opaque IDs here).
     pub levels: SmallVec<[AssetId; 3]>,
     pub screen_size_thresholds: SmallVec<[f32; 3]>,
     pub emissive_night_mask: Option<AssetId>, // texture; opaque here like the meshes
@@ -366,7 +366,7 @@ pub struct CellActivated { pub cell: CellId }
 pub struct CellDeactivated { pub cell: CellId }
 
 // ---------- Spatial queries ----------
-/// Coarse spatial queries over cell content. Precise geometry queries go to mer_physics.
+/// Coarse spatial queries over cell content. Precise geometry queries go to euc_physics.
 pub trait SpatialQuery: Send + Sync {
     fn cell_at(&self, pos: WorldPos, level: u8) -> CellId;
     fn cells_overlapping(&self, bounds: DAabb, out: &mut Vec<CellId>);
@@ -410,7 +410,7 @@ pub enum WorldError {
 }
 ```
 
-Example (gameplay-crate code, not `mer_world`): a vehicle becomes a high-speed streaming source
+Example (gameplay-crate code, not `euc_world`): a vehicle becomes a high-speed streaming source
 when the player enters it.
 
 ```rust
@@ -438,13 +438,13 @@ fn on_enter_vehicle(mut cmds: Commands, q: Query<(Entity, &VehicleDesc), Added<D
   grid: GridDesc, cell_count u32, layer_count u16}`, then a sorted array of
   `CellRecord {id: CellId, bounds, layers_mask: u64, payload_offsets: [(kind_hash u64, PackageEntry)], bytes u32, hlod: Option<AssetId>, flags}`.
   Sorted by Morton order of (x, y) within each level so range queries are contiguous. Memory-mapped
-  via `mer_io`; ≈ 64 B per cell, so 1M cells ≈ 64 MB (counted in budget below).
-- **Cell entity payload**: per cell and layer, archetype-grouped columns in `mer_reflect` fast
+  via `euc_io`; ≈ 64 B per cell, so 1M cells ≈ 64 MB (counted in budget below).
+- **Cell entity payload**: per cell and layer, archetype-grouped columns in `euc_reflect` fast
   binary encoding (same layout family as ECS `WorldSnapshot`), positions stored as `f32` offsets
   from the cell centre and widened to `WorldPos` on activation; zstd per payload, packed into
   `.mpak` by [io-streaming](../assets/io-streaming.md).
 - **HLOD assets**: regular cluster-mesh and texture sub-assets of the world (`AssetId::derive`),
-  cooked by `mer_world_cook`, with a dependency on every source object's `ContentHash` so DDC
+  cooked by `euc_world_cook`, with a dependency on every source object's `ContentHash` so DDC
   invalidation is exact.
 - **Persistence patch log**: per cell, a list of `(EntityGuid, Patch)`; saved by
   [gameplay-framework](../gameplay/gameplay-framework.md) `SaveGame` for single player and by
@@ -479,9 +479,9 @@ CVars owned:
 | [reflection](../core/reflection.md) | `Reflect`, `Patch`, fast binary serializer, `CVar<T>` | Schemas for source cell files and manifest |
 | [io-streaming](../assets/io-streaming.md) | `Vfs`, `IoRequest`, `IoPriority`, `Deadline`, `StreamHandle<T>`, `ResidencyManager`, `PrefetchHint` | Desired cell set with deadlines; `PrefetchHint`s with `HintTarget::Manifest`; source positions and velocities each tick for `ResidencyManager::set_sources` |
 | [asset-database](../assets/asset-database.md) | `AssetId`, `AssetRef<T>`, `ContentHash`, `DependencyGraph` | Cell membership metadata for asset search ("which cells use this mesh") |
-| [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookRequest`, `DerivedDataCache`, `AssetChanged` | `mer_world_cook` processors: cell builder, HLOD builder, manifest writer |
+| [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookRequest`, `DerivedDataCache`, `AssetChanged` | `euc_world_cook` processors: cell builder, HLOD builder, manifest writer |
 | [terrain-foliage](terrain-foliage.md), [navigation](../game-ai/navigation.md) | `CellPayloadKind` implementations | Cell lifecycle callbacks, `OriginShift` |
-| [audio-engine](../audio/audio-engine.md) (`mer_audio_world`) | — | Interior cells and the portal graph (`SpatialQuery::portals`, `portal_openness`), answering audio's interface request; `CellState` for bank loads |
+| [audio-engine](../audio/audio-engine.md) (`euc_audio_world`) | — | Interior cells and the portal graph (`SpatialQuery::portals`, `portal_openness`), answering audio's interface request; `CellState` for bank loads |
 | [procedural-generation](procedural-generation.md) | — (procgen depends on us and writes placements into source cells at cook time) | `CellId` bounds and layer IDs for `GenContext`; on-demand runtime cells via `CellPayloadKind` |
 | [physics](../simulation/physics.md) (L2; no crate edge) | `StaticColliderBatch` components, spawned by reflection from cell payloads (physics loads them with `insert_static_batch`/`remove_static_batch`); region bounds for streaming hints. No origin rebase: physics keeps its own region origins | — |
 | [destruction](../simulation/destruction.md) | — (destruction depends on us: L3 peer edge accepted here, README §7.1 rule 2) | `CellId`, cell load/unload events, `LevelInstance` (assembly placement) |
@@ -513,18 +513,18 @@ Console-baseline reference machine (README §2.1), flagship content density.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
-| Planner tick (all sources, 4 players split-screen max) | ≤ 0.15 ms | 0.3 ms | `mer.world.plan` span |
-| Activation on main sync point per tick | ≤ 0.6 ms | 1.0 ms | `mer.world.activate` span |
+| Planner tick (all sources, 4 players split-screen max) | ≤ 0.15 ms | 0.3 ms | `euc.world.plan` span |
+| Activation on main sync point per tick | ≤ 0.6 ms | 1.0 ms | `euc.world.activate` span |
 | Activation decode jobs (worker time per tick) | ≤ 2 ms total | 4 ms | span sum |
 | Drive at 300 km/h through city: full-fidelity cells missing when visible | 0 per 10 min | 3 per 10 min | `world.pop_in` metric in `drive_300` bot |
 | Fly at 500 km/h at 300 m altitude: HLOD gaps (no representation) | 0 | 0 | `world.hole` metric in `fly_500` bot |
 | Time-to-need met (deadlines hit) | ≥ 99.5% of requests | 98% | `world.deadline_hit_ratio` |
 | Teleport to arbitrary point to playable (fade) | ≤ 1.5 s | 3 s | `teleport_random` test |
-| Origin shift handling (all consumers) | ≤ 0.2 ms | 0.5 ms | `mer.world.origin_shift` span |
+| Origin shift handling (all consumers) | ≤ 0.2 ms | 0.5 ms | `euc.world.origin_shift` span |
 | Spatial query: sphere 50 m in dense city | ≤ 4 µs | 10 µs | `bench_sphere_query` |
 | Resident memory: manifest + index + staging (flagship) | ≤ 160 MB | 256 MB | `MemTag::World` |
-| Resident payload bytes (owned by `mer_io`, requested by us) | ≤ 6 GB | 8 GB | `ResidencyManager` report |
-| Server partition + batched cell-membership query, 150 clients | ≤ 0.25 ms per tick | 0.5 ms | `mer.world.server_membership` span |
+| Resident payload bytes (owned by `euc_io`, requested by us) | ≤ 6 GB | 8 GB | `ResidencyManager` report |
+| Server partition + batched cell-membership query, 150 clients | ≤ 0.25 ms per tick | 0.5 ms | `euc.world.server_membership` span |
 | Cook: incremental HLOD rebuild after editing one building | ≤ 20 s | 60 s | cook farm metric |
 
 Phase exit gates use the Target column: the P4 gate needs 0 pop-ins in `drive_300` and the
@@ -543,19 +543,19 @@ borrow building blocks and study engines for design.
 |---|---|---|---|---|---|
 | Unreal Engine World Partition, HLOD and Level Instances (docs and talks) | UE5 line | Reference | Design reference for loose grid, data layers, one-file-per-actor, HLOD layers | Not usable code (licence); grid is 2D only | Adopt the concepts; add vertical slabs, velocity look-ahead and server cell-membership queries that UE leaves to game code |
 | `rstar` | latest stable (0.x) | 0 → 2 | R*-tree for static spatial index of loaded entity bounds in v1 | Rebuild-heavy for churn; not job-parallel; allocation on insert | Replace in v2 with our loose quadtree in pooled nodes, updated incrementally from ECS change ticks, which is cheaper for millions of moving entities |
-| `glam` (via `mer_math`) | latest stable | 0 | Vector math in planner | None (already wrapped by math) | Keep through `mer_math` |
-| `memmap2` (via `mer_io`/`mer_platform`) | latest stable | 0 | Memory-map manifests | None | Keep behind `mer_io` |
-| `zstd` (via `mer_io`) | latest stable | 0 | Payload compression | CPU decode cost at 10 GB/s | `mer_io` moves to GPU decompression paths; no change here |
-| `meshopt` (meshoptimizer bindings) | latest stable | 1 | HLOD mesh simplification and merging in `mer_world_cook` | Per-mesh, not scene-aware; no material baking | Wrap in v1; v2 adds scene-level merge, visibility-aware simplification and atlas baking in-house (shared with [geometry](../rendering/geometry.md)'s cluster builder) |
+| `glam` (via `euc_math`) | latest stable | 0 | Vector math in planner | None (already wrapped by math) | Keep through `euc_math` |
+| `memmap2` (via `euc_io`/`euc_platform`) | latest stable | 0 | Memory-map manifests | None | Keep behind `euc_io` |
+| `zstd` (via `euc_io`) | latest stable | 0 | Payload compression | CPU decode cost at 10 GB/s | `euc_io` moves to GPU decompression paths; no change here |
+| `meshopt` (meshoptimizer bindings) | latest stable | 1 | HLOD mesh simplification and merging in `euc_world_cook` | Per-mesh, not scene-aware; no material baking | Wrap in v1; v2 adds scene-level merge, visibility-aware simplification and atlas baking in-house (shared with [geometry](../rendering/geometry.md)'s cluster builder) |
 | `xatlas` (C++, via bindings) | latest stable | 1 | UV atlasing for HLOD material bakes | C++ FFI in a tools-only crate; slow for huge merges | Keep tools-only; replace with a parallel Rust chart packer in v2 if cook time budget is missed |
-| `morton-encoding` or in-house bit interleave | latest stable | 0 → 2 | Morton order for manifest sorting | Trivial | Replace with 20 lines in `mer_math` |
+| `morton-encoding` or in-house bit interleave | latest stable | 0 → 2 | Morton order for manifest sorting | Trivial | Replace with 20 lines in `euc_math` |
 
 Licences: the Rust crates are MIT, Apache-2.0 or zlib; `xatlas` (MIT) stays tools-only. zstd is
 not a dependency yet; its licence is decided when it is added.
 
 ## Everything needed to be fully operational
 
-- **Cook integration**: `mer_world_cook` processors registered with [asset-pipeline](../assets/asset-pipeline.md): cell assignment, entity payload writer, HLOD builder, manifest writer; incremental by `ContentHash`.
+- **Cook integration**: `euc_world_cook` processors registered with [asset-pipeline](../assets/asset-pipeline.md): cell assignment, entity payload writer, HLOD builder, manifest writer; incremental by `ContentHash`.
 - **IO integration**: deadline-aware requests and prefetch through [io-streaming](../assets/io-streaming.md); residency budget negotiated at boot.
 - **Payload registrations** from terrain-foliage, navigation, population, procgen and time-weather, each tested with a fake cell.
 - **Editor**: region load and pin UI, cell grid and state overlay, data layer panel, HLOD preview and rebuild button, level-instance editing, streaming timeline panel ([world-editor](../editor/world-editor.md) on our agent surface).
@@ -599,9 +599,9 @@ dirty state for online worlds.
 
 ### Task slicing (in order)
 
-1. **API skeleton**: `mer_world` with the types in this doc as stubs; compile-only. Context: this doc, ECS and math API sections.
+1. **API skeleton**: `euc_world` with the types in this doc as stubs; compile-only. Context: this doc, ECS and math API sections.
 2. **Cell grid**: `CellId`, `GridDesc`, bounds, loose assignment. Gate: unit + assignment property test.
-3. **Manifest format and writer** (`mer_world_cook`) plus mmap reader. Gate: golden manifest bit-identical across cooks; fuzz target exists.
+3. **Manifest format and writer** (`euc_world_cook`) plus mmap reader. Gate: golden manifest bit-identical across cooks; fuzz target exists.
 4. **State machine with fake IO**: all transitions, cancellation, retries. Gate: fake-IO integration test.
 5. **Planner v1**: sources, static radii, ranking, budgets (no prediction). Gate: hole property test with unlimited IO.
 6. **Prediction**: motion models and time-to-need deadlines. Gate: `drive_300` bot on `grid_test`.
@@ -616,8 +616,8 @@ dirty state for online worlds.
 
 ### Context to give agents
 
-- This doc; `mer_io` request/deadline API; ECS `Commands` and events; `WorldPos` rules from
-  `mer_math`; for HLOD tasks the geometry `ClusterMesh` API; for server tasks the replication
+- This doc; `euc_io` request/deadline API; ECS `Commands` and events; `WorldPos` rules from
+  `euc_math`; for HLOD tasks the geometry `ClusterMesh` API; for server tasks the replication
   `RelevancyPolicy` docs.
 
 ### Invariants to put in every prompt
@@ -628,7 +628,7 @@ dirty state for online worlds.
 4. Authoritative positions are `WorldPos` (`f64`); `f32` local positions never leave the client process and never enter save files or the network.
 5. `OriginShift` is applied by every consumer in the same tick it is published.
 6. Cook output is deterministic: same inputs give a bit-identical manifest regardless of machine count.
-7. `mer_world` never names a payload type from another crate; it only sees `CellPayloadKind`.
+7. `euc_world` never names a payload type from another crate; it only sees `CellPayloadKind`.
 
 ### Known traps for agents
 
@@ -647,7 +647,7 @@ dirty state for online worlds.
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `world.`. Reads need
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under `world.`. Reads need
 `world.read`. `world.load_region`, `world.unpin`, `world.set_layer` and `world.drive_source` need
 `world.write` (editor/headless sessions only) and are audit-logged; `world.rebuild_hlod` queues a
 cook and needs `asset.write`.
@@ -691,7 +691,7 @@ O(world cells).
 - **HLOD cook time** at flagship scale. Mitigation: incremental by content hash, DDC sharing, cook
   farm; budget gate on incremental rebuild.
 - **Cell size choice** (128 m) may be wrong for interiors or open countryside. Mitigation: leaf size is a cook-time cvar per world; benchmark 64/128/256 m in P4.
-- **Proposed: a shared `mer_spatial` utility crate (L0/L1)** for the loose quadtree used by world partition, navigation and population. Not in the module list; until accepted, the index lives in `mer_world` and others use `SpatialQuery`.
+- **Proposed: a shared `euc_spatial` utility crate (L0/L1)** for the loose quadtree used by world partition, navigation and population. Not in the module list; until accepted, the index lives in `euc_world` and others use `SpatialQuery`.
 
 ## Design decisions
 
@@ -699,9 +699,9 @@ O(world cells).
 |---|---|---|---|
 | WORLD-D1 | Loose hierarchical grid, one cell per object | No object splitting; big objects stream from coarser cells; simple manifests | Flat uniform grid (large objects duplicated or popping); octree of arbitrary depth (unbounded manifest) |
 | WORLD-D2 | 128 m default leaf with vertical slabs only where flagged | Balance payload size (≤ 25 MB) vs request count; slabs only cost where needed | 3D grid everywhere (wasteful in countryside) |
-| WORLD-D3 | Prediction converts to IO deadlines | Lets `mer_io` schedule globally against all requesters | Fixed larger radii (memory waste at 300 km/h) |
+| WORLD-D3 | Prediction converts to IO deadlines | Lets `euc_io` schedule globally against all requesters | Fixed larger radii (memory waste at 300 km/h) |
 | WORLD-D4 | HLOD must be resident before children unload | Never show holes | Best-effort HLOD (holes at speed) |
 | WORLD-D5 | Origin rebasing on clients only, servers stay `f64` | Networking and persistence stay in `WorldPos`; physics islands handle precision on servers | Global rebasing everywhere (complex for multi-player servers) |
 | WORLD-D6 | One file per placed object in source control | Merge-friendly for hundreds of humans and agents | One file per cell (constant conflicts) |
-| WORLD-D7 | Payload kinds via trait registration | Keeps `mer_world` independent of terrain, nav and audio crates | Hard-coded payload enum (dependency cycles) |
+| WORLD-D7 | Payload kinds via trait registration | Keeps `euc_world` independent of terrain, nav and audio crates | Hard-coded payload enum (dependency cycles) |
 | WORLD-D8 | Streaming is never networked; only data layer state is | Each client streams by its own camera; less bandwidth | Server-driven streaming (latency, cost) |

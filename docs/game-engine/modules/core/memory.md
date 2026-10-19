@@ -1,4 +1,4 @@
-# Memory (`mer_memory`)
+# Memory (`euc_memory`)
 
 | | |
 |---|---|
@@ -14,7 +14,7 @@
 |---|---|
 | Group | core |
 | Layer | L0 Foundation |
-| Crate(s) | `mer_memory` |
+| Crate(s) | `euc_memory` |
 | Depends on | Nothing in-engine (bottom of the dependency graph) |
 | Used by | Every crate (global allocator, tags, budgets); [runtime-kernel](runtime-kernel.md) and [ecs](ecs.md) heavily; [io-streaming](../assets/io-streaming.md) residency; [rhi](../rendering/rhi.md) staging accounting |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
@@ -29,7 +29,7 @@
 
 ## Purpose and scope
 
-`mer_memory` decides where every byte of CPU memory comes from and who it is charged to. A GTA-scale
+`euc_memory` decides where every byte of CPU memory comes from and who it is charged to. A GTA-scale
 open world on a 24 GB console budget lives or dies on memory discipline: streaming must know how
 much room it has, simulation must never allocate on the hot path, and a hitch caused by a
 fragmented heap or a page-fault storm is a competitive failure. This crate provides the global
@@ -59,7 +59,7 @@ streaming and caches shrink before the platform kills the process.
 
 ## What to build
 
-1. **Global allocator wrapper**: `MeridianAlloc` implementing `GlobalAlloc` over a mimalloc-class backend, adding tag accounting with per-thread counters flushed to global atomics; installed by every binary.
+1. **Global allocator wrapper**: `EucalyptusAlloc` implementing `GlobalAlloc` over a mimalloc-class backend, adding tag accounting with per-thread counters flushed to global atomics; installed by every binary.
 2. **Tag context**: thread-local current `MemTag` with an RAII `TagScope` guard; allocations made inside a scope are charged to that tag. Default tag is `MemTag::Untagged`, which is itself budgeted (small) so missing tags are visible.
 3. **`MemTag` registry**: fixed engine tags (enum) plus up to 192 dynamic tags registered at startup by plugins and games, with names and parent tags for hierarchical reports.
 4. **`FrameAllocator`**: per-thread bump allocator in a reserved virtual range (default 64 MB reserve, 4 MB commit granularity), reset when its frame retires; one ring slot per frame in flight + 1.
@@ -84,7 +84,7 @@ streaming and caches shrink before the platform kills the process.
 
 ```mermaid
 flowchart TB
-    U[Engine and game code] -->|Box, Vec, String| GA[MeridianAlloc global allocator]
+    U[Engine and game code] -->|Box, Vec, String| GA[EucalyptusAlloc global allocator]
     U -->|hot paths| FA[FrameAllocator per thread]
     U -->|load/build jobs| AR[Arena]
     U -->|fixed-size objects| PO["Pool of T"]
@@ -253,8 +253,8 @@ impl TagScope { pub fn enter(tag: MemTag) -> TagScope; }
 #[macro_export] macro_rules! mem_tag { ($tag:expr, $body:block) => { /* ... */ } }
 
 // ---------- Global allocator ----------
-pub struct MeridianAlloc;
-unsafe impl core::alloc::GlobalAlloc for MeridianAlloc { /* ... */ }
+pub struct EucalyptusAlloc;
+unsafe impl core::alloc::GlobalAlloc for EucalyptusAlloc { /* ... */ }
 
 /// Called once at boot before any other engine crate initialises.
 pub struct MemorySystem;
@@ -265,7 +265,7 @@ impl MemorySystem {
     pub fn pressure() -> PressureLevel;
     pub fn subscribe(filter: PressureFilter, f: fn(&MemoryPressure)) -> SubscriptionId;
     pub fn unsubscribe(id: SubscriptionId);
-    /// Fed by mer_platform with OS low-memory notifications.
+    /// Fed by euc_platform with OS low-memory notifications.
     pub fn os_signal(signal: OsMemorySignal);
 }
 
@@ -451,7 +451,7 @@ BudgetProfile(
   symbolised by [diagnostics](diagnostics.md).
 - **Allocation trace** (tools builds, for replay benchmarks): binary stream of
   `{op: u8 (alloc/free/realloc), tag: u8, size: u32, align_log2: u8, thread: u16, id: u64}`, zstd-compressed.
-- **Configuration**: `mer_memory` sits below [reflection](reflection.md), so it cannot declare
+- **Configuration**: `euc_memory` sits below [reflection](reflection.md), so it cannot declare
   `#[cvar]`s itself. It takes a plain `MemoryConfig` at boot; [diagnostics](diagnostics.md) registers
   mirror cvars that call setters here. Mirrored cvars:
 
@@ -484,7 +484,7 @@ BudgetProfile(
 
 **Interface requests**
 
-- **Agent surface registration from the bottom crate**: `mer_memory` has no in-engine
+- **Agent surface registration from the bottom crate**: `euc_memory` has no in-engine
   dependencies, so it cannot implement `AgentSurface` directly. Request: [engine-mcp](../ai-tooling/engine-mcp.md)
   allows surfaces to be registered by an adapter crate on behalf of another module; this doc assumes
   [diagnostics](diagnostics.md) hosts the `mem.*` adapter.
@@ -495,7 +495,7 @@ BudgetProfile(
 ## Performance budgets
 
 Measured on the console-baseline reference machine (README §2.1) unless stated. Benchmarks live
-in `mer_memory/benches` and run as CI perf gates on a fixed runner class.
+in `euc_memory/benches` and run as CI perf gates on a fixed runner class.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
@@ -521,7 +521,7 @@ platform limit. Untagged memory above 256 MB fails CI soak tests.
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `mimalloc` (Rust bindings to Microsoft mimalloc) | 0.1.x bindings, mimalloc v2/v3 (verify at implementation time) | 1 | Backend for `MeridianAlloc` in P1 | No native tagging; segment ownership hidden behind C API; console ports need our patches | Wrap as backend; v1 tags large allocations with headers only. Fork in P3 to add per-tag segments (small-object tagging without headers) and console page providers. Why: per-subsystem budgets need exact accounting without per-object overhead |
+| `mimalloc` (Rust bindings to Microsoft mimalloc) | 0.1.x bindings, mimalloc v2/v3 (verify at implementation time) | 1 | Backend for `EucalyptusAlloc` in P1 | No native tagging; segment ownership hidden behind C API; console ports need our patches | Wrap as backend; v1 tags large allocations with headers only. Fork in P3 to add per-tag segments (small-object tagging without headers) and console page providers. Why: per-subsystem budgets need exact accounting without per-object overhead |
 | `bumpalo` | 3.x | 0 → 2 | `Arena` in P1 (frame arenas are in-house `VirtualRange` from P1) | Heap-backed chunks (no virtual reservation), no per-thread ring, no budget hooks | Use in P1; replace with in-house `VirtualRange`-backed bump allocator in P2 (tiny code, needs exact control over commit and reset) |
 | `slab`, `sharded-slab` | latest stable | 0 → 2 | Bootstrap `Pool<T>` | `slab` is single-threaded; `sharded-slab` lacks magazines and tags | Use for P1; in-house pools with magazines and generational handles by P2 |
 | `allocator-api2` | latest stable | 0 | Allocator-parameterised `Vec`/`HashMap` on stable Rust | Shim until `allocator_api` stabilises | Keep; drop when std stabilises the API |
@@ -555,7 +555,7 @@ Licences: mimalloc MIT; bumpalo, slab, sharded-slab, allocator-api2 MIT/Apache-2
 ### Definition of done (v1, P1)
 
 - [ ] All 18 "What to build" items exist behind the API in this doc (v1 may use the Tier 0/1 crates).
-- [ ] Every binary installs `MeridianAlloc`; untagged memory visible in reports.
+- [ ] Every binary installs `EucalyptusAlloc`; untagged memory visible in reports.
 - [ ] `FrameAllocator` ring integrated with the kernel and reset per retired frame.
 - [ ] Budget profiles for PC and server; pressure levels fire with hysteresis.
 - [ ] `no_alloc_scope!` used by the ECS iteration and kernel small-job benchmarks.
@@ -611,7 +611,7 @@ told before thresholds are crossed), allocation-site budgets in CI for every cra
 3. Frame memory is valid until its frame retires (`frames_in_flight + 1` frames) and never longer.
 4. Budget-aware APIs return errors at hard limits; they never abort.
 5. The global allocator never allocates while allocating (no recursion through `Vec` in accounting code).
-6. `mer_memory` depends on no other engine crate.
+6. `euc_memory` depends on no other engine crate.
 7. All `unsafe` has a `// SAFETY:` comment and a Miri or loom test.
 
 ### Known traps for agents
@@ -629,7 +629,7 @@ told before thresholds are crossed), allocation-site budgets in CI for every cra
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under the `mem.` namespace through
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under the `mem.` namespace through
 the adapter in [diagnostics](diagnostics.md). Reads need `world.read`. Mutating commands
 (`mem.leak_mark`, `mem.simulate_pressure`) need `session.manage` and are audit-logged.
 

@@ -1,0 +1,744 @@
+//! Raw input: devices, timestamped events, and haptics output.
+//!
+//! [`RawInput`] keeps a bounded event ring. Apps push keyboard and mouse events from their
+//! window, the gamepad backend pushes pad events when [`RawInput::pump`] runs, and tests or
+//! agents [`inject`](RawInput::inject) events and simulate hot-plug. On overflow, motion
+//! coalesces and button events are kept (PLAT-D9).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use euc_reflect::settings::SettingValue;
+
+use crate::gamepad::NativePads;
+use crate::{KeyCode, MouseButton, PlatformError};
+
+/// The setting that sizes the event ring.
+pub const INPUT_RING_KEY: &str = "plat.input_ring";
+
+/// Nanoseconds on the engine's one monotonic timeline. Input timestamps use it.
+pub fn now_ns() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    let epoch = *EPOCH.get_or_init(Instant::now);
+    u64::try_from(epoch.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// A device, stable for the session. A pad that reconnects gets its old id back.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct DeviceId(pub u32);
+
+impl DeviceId {
+    /// The system keyboard. Keyboards are merged into one device.
+    pub const KEYBOARD: DeviceId = DeviceId(0);
+    /// The system mouse. Mice are merged into one device.
+    pub const MOUSE: DeviceId = DeviceId(1);
+    /// The first gamepad id handed out. Phase 1 events from "the pad" use it.
+    pub const FIRST_PAD: DeviceId = DeviceId(2);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceKind {
+    Keyboard,
+    Mouse,
+    Gamepad,
+}
+
+/// What a backend or a test knows about a device when it connects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceDesc {
+    pub name: String,
+    pub kind: DeviceKind,
+    /// Stable identity used to give a reconnecting device its old id (a gilrs UUID, a path).
+    pub serial: String,
+    /// True when the OS or Steam Input already presents a remapped virtual pad. Callers
+    /// sample this device only, not the hardware underneath it.
+    pub virtual_device: bool,
+    pub rumble: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub id: DeviceId,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub virtual_device: bool,
+    pub rumble: bool,
+}
+
+/// Hot-plug notifications, drained with [`RawInput::drain_device_events`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeviceEvent {
+    Added(DeviceInfo),
+    Removed(DeviceId),
+}
+
+/// Gamepad buttons, named by position (`South` is A on Xbox, Cross on PlayStation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PadButton {
+    South,
+    East,
+    West,
+    North,
+    Start,
+    Select,
+    Guide,
+    LeftShoulder,
+    RightShoulder,
+    LeftStick,
+    RightStick,
+    DPadUp,
+    DPadDown,
+    DPadLeft,
+    DPadRight,
+}
+
+impl PadButton {
+    pub const ALL: [PadButton; 15] = [
+        PadButton::South,
+        PadButton::East,
+        PadButton::West,
+        PadButton::North,
+        PadButton::Start,
+        PadButton::Select,
+        PadButton::Guide,
+        PadButton::LeftShoulder,
+        PadButton::RightShoulder,
+        PadButton::LeftStick,
+        PadButton::RightStick,
+        PadButton::DPadUp,
+        PadButton::DPadDown,
+        PadButton::DPadLeft,
+        PadButton::DPadRight,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PadButton::South => "South",
+            PadButton::East => "East",
+            PadButton::West => "West",
+            PadButton::North => "North",
+            PadButton::Start => "Start",
+            PadButton::Select => "Select",
+            PadButton::Guide => "Guide",
+            PadButton::LeftShoulder => "LeftShoulder",
+            PadButton::RightShoulder => "RightShoulder",
+            PadButton::LeftStick => "LeftStick",
+            PadButton::RightStick => "RightStick",
+            PadButton::DPadUp => "DPadUp",
+            PadButton::DPadDown => "DPadDown",
+            PadButton::DPadLeft => "DPadLeft",
+            PadButton::DPadRight => "DPadRight",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|button| button.name() == name)
+    }
+}
+
+/// Gamepad axes. Sticks run -1 to 1 with up and right positive; triggers run 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PadAxis {
+    LeftX,
+    LeftY,
+    RightX,
+    RightY,
+    LeftTrigger,
+    RightTrigger,
+}
+
+impl PadAxis {
+    pub const ALL: [PadAxis; 6] = [
+        PadAxis::LeftX,
+        PadAxis::LeftY,
+        PadAxis::RightX,
+        PadAxis::RightY,
+        PadAxis::LeftTrigger,
+        PadAxis::RightTrigger,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PadAxis::LeftX => "LeftX",
+            PadAxis::LeftY => "LeftY",
+            PadAxis::RightX => "RightX",
+            PadAxis::RightY => "RightY",
+            PadAxis::LeftTrigger => "LeftTrigger",
+            PadAxis::RightTrigger => "RightTrigger",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|axis| axis.name() == name)
+    }
+
+    /// True for the two triggers, which rest at 0 rather than in the middle.
+    pub fn is_trigger(self) -> bool {
+        matches!(self, PadAxis::LeftTrigger | PadAxis::RightTrigger)
+    }
+}
+
+/// Left or right: a stick, a trigger, a motor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RawInputKind {
+    Key {
+        key: KeyCode,
+        pressed: bool,
+        repeat: bool,
+    },
+    /// Raw counts, no OS acceleration.
+    MouseMove {
+        dx: f32,
+        dy: f32,
+    },
+    /// The cursor position in window pixels, for UI hit testing.
+    MousePosition {
+        x: f32,
+        y: f32,
+    },
+    MouseButton {
+        button: MouseButton,
+        pressed: bool,
+    },
+    MouseWheel {
+        dx: f32,
+        dy: f32,
+    },
+    PadButton {
+        button: PadButton,
+        pressed: bool,
+    },
+    /// Raw, no dead zone applied.
+    PadAxis {
+        axis: PadAxis,
+        value: f32,
+    },
+}
+
+impl RawInputKind {
+    /// Motion may coalesce on overflow; presses and releases may not.
+    pub fn is_motion(&self) -> bool {
+        matches!(
+            self,
+            RawInputKind::MouseMove { .. }
+                | RawInputKind::MousePosition { .. }
+                | RawInputKind::MouseWheel { .. }
+                | RawInputKind::PadAxis { .. }
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RawInputEvent {
+    pub device: DeviceId,
+    /// On the [`now_ns`] timeline.
+    pub t_ns: u64,
+    pub kind: RawInputKind,
+}
+
+/// A haptics request for one device.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HapticsCommand {
+    /// Dual-motor rumble. Strengths are 0 to 1; the low motor is the heavy one.
+    Rumble {
+        low: f32,
+        high: f32,
+        duration_ms: u32,
+    },
+    Stop,
+}
+
+/// Which gamepad backend [`RawInput`] runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GamepadBackend {
+    /// No OS gamepads: only injected and simulated devices. Servers, CI and agents use it.
+    Headless,
+    /// The desktop backend (gilrs: evdev and udev on Linux, Windows.Gaming.Input, IOKit).
+    Native,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawInputDesc {
+    /// Events held between the device side and the game ([`INPUT_RING_KEY`]).
+    pub ring: usize,
+    pub gamepads: GamepadBackend,
+}
+
+impl Default for RawInputDesc {
+    fn default() -> Self {
+        Self {
+            ring: 16384,
+            gamepads: GamepadBackend::Headless,
+        }
+    }
+}
+
+impl RawInputDesc {
+    /// Reads the ring size from resolved settings by key; anything missing keeps the default.
+    pub fn from_settings(
+        gamepads: GamepadBackend,
+        get: impl Fn(&str) -> Option<SettingValue>,
+    ) -> Self {
+        let ring = get(INPUT_RING_KEY)
+            .and_then(|value| value.as_f64())
+            .filter(|ring| *ring >= 1.0)
+            .map(|ring| ring as usize)
+            .unwrap_or(16384);
+        Self { ring, gamepads }
+    }
+}
+
+/// Ring counters since creation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RingStats {
+    /// Motion events merged into a later one because the ring was full.
+    pub coalesced: u64,
+    /// Events lost because the ring was full of presses.
+    pub dropped: u64,
+}
+
+/// Raw input devices, the event ring, and haptics output.
+pub struct RawInput {
+    ring: VecDeque<RawInputEvent>,
+    capacity: usize,
+    stats: RingStats,
+    devices: BTreeMap<DeviceId, DeviceInfo>,
+    serials: BTreeMap<String, DeviceId>,
+    device_events: Vec<DeviceEvent>,
+    next_device: u32,
+    sent: Vec<(DeviceId, HapticsCommand)>,
+    native: Option<NativePads>,
+    native_error: Option<String>,
+}
+
+impl RawInput {
+    /// Opens the backend `desc` names. If the native backend cannot start (no udev, no
+    /// permission), input runs headless and [`RawInput::backend_error`] says why.
+    pub fn new(desc: RawInputDesc) -> Self {
+        let mut input = Self::empty(desc.ring);
+        if desc.gamepads == GamepadBackend::Native {
+            match NativePads::new() {
+                Ok(native) => input.native = Some(native),
+                Err(err) => input.native_error = Some(err.to_string()),
+            }
+            input.pump();
+        }
+        input
+    }
+
+    /// Keyboard and mouse only, plus whatever a test injects.
+    pub fn headless() -> Self {
+        Self::new(RawInputDesc::default())
+    }
+
+    fn empty(capacity: usize) -> Self {
+        let mut devices = BTreeMap::new();
+        for (id, name, kind) in [
+            (DeviceId::KEYBOARD, "Keyboard", DeviceKind::Keyboard),
+            (DeviceId::MOUSE, "Mouse", DeviceKind::Mouse),
+        ] {
+            devices.insert(
+                id,
+                DeviceInfo {
+                    id,
+                    name: name.into(),
+                    kind,
+                    virtual_device: false,
+                    rumble: false,
+                },
+            );
+        }
+        Self {
+            ring: VecDeque::with_capacity(capacity.min(4096)),
+            capacity: capacity.max(1),
+            stats: RingStats::default(),
+            devices,
+            serials: BTreeMap::new(),
+            device_events: Vec::new(),
+            next_device: DeviceId::FIRST_PAD.0,
+            sent: Vec::new(),
+            native: None,
+            native_error: None,
+        }
+    }
+
+    /// True when OS gamepads are being read.
+    pub fn native(&self) -> bool {
+        self.native.is_some()
+    }
+
+    /// Why the native backend did not start, if it was asked for and failed.
+    pub fn backend_error(&self) -> Option<&str> {
+        self.native_error.as_deref()
+    }
+
+    /// Reads the native gamepad backend into the ring. Call once per frame, before draining.
+    pub fn pump(&mut self) {
+        let Some(mut native) = self.native.take() else {
+            return;
+        };
+        native.poll(self);
+        self.native = Some(native);
+    }
+
+    /// Adds one event (keyboard and mouse from the app's window, or a backend's).
+    pub fn push(&mut self, event: RawInputEvent) {
+        if self.ring.len() >= self.capacity {
+            self.make_room(&event);
+        }
+        if self.ring.len() >= self.capacity {
+            // Nothing could coalesce: the new event is motion that merged into the ring.
+            return;
+        }
+        self.ring.push_back(event);
+    }
+
+    /// Test and agent injection. Events may arrive in any order; draining sorts them.
+    pub fn inject(&mut self, events: &[RawInputEvent]) {
+        for event in events {
+            self.push(*event);
+        }
+    }
+
+    fn make_room(&mut self, incoming: &RawInputEvent) {
+        // 1. Merge the oldest motion event into a later one of the same control.
+        for i in 0..self.ring.len() {
+            let older = self.ring[i];
+            if !older.kind.is_motion() {
+                continue;
+            }
+            let later = (i + 1..self.ring.len())
+                .find(|&j| same_motion(&older, &self.ring[j]))
+                .map(|j| (j, &mut self.ring[j]));
+            if let Some((_, later)) = later {
+                merge_motion(&older, later);
+                self.ring.remove(i);
+                self.stats.coalesced += 1;
+                return;
+            }
+        }
+        // 2. Merge the incoming motion into the newest queued event of the same control.
+        if incoming.kind.is_motion() {
+            if let Some(latest) = self
+                .ring
+                .iter_mut()
+                .rev()
+                .find(|queued| same_motion(queued, incoming))
+            {
+                let mut merged = *incoming;
+                merge_motion(latest, &mut merged);
+                *latest = merged;
+                self.stats.coalesced += 1;
+                return;
+            }
+        }
+        // 3. The ring is all presses: the oldest is lost.
+        self.ring.pop_front();
+        self.stats.dropped += 1;
+    }
+
+    /// Moves every event with `t_ns <= deadline_ns` into `out`, in timestamp order. Later
+    /// events stay for the next drain.
+    pub fn drain_until(&mut self, deadline_ns: u64, out: &mut Vec<RawInputEvent>) {
+        let start = out.len();
+        let mut kept = VecDeque::with_capacity(self.ring.len());
+        for event in self.ring.drain(..) {
+            if event.t_ns <= deadline_ns {
+                out.push(event);
+            } else {
+                kept.push_back(event);
+            }
+        }
+        self.ring = kept;
+        out[start..].sort_by_key(|event| event.t_ns);
+    }
+
+    /// Events waiting in the ring.
+    pub fn pending(&self) -> usize {
+        self.ring.len()
+    }
+
+    pub fn stats(&self) -> RingStats {
+        self.stats
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Connected devices, keyboard and mouse first.
+    pub fn devices(&self) -> Vec<DeviceInfo> {
+        self.devices.values().cloned().collect()
+    }
+
+    pub fn device(&self, id: DeviceId) -> Option<&DeviceInfo> {
+        self.devices.get(&id)
+    }
+
+    /// Registers a device and queues [`DeviceEvent::Added`]. A serial seen before gets its old
+    /// id back. Tests and agents use this to simulate hot-plug.
+    pub fn connect(&mut self, desc: DeviceDesc) -> DeviceId {
+        let id = match self.serials.get(&desc.serial) {
+            Some(id) if !desc.serial.is_empty() => *id,
+            _ => {
+                let id = DeviceId(self.next_device);
+                self.next_device += 1;
+                if !desc.serial.is_empty() {
+                    self.serials.insert(desc.serial.clone(), id);
+                }
+                id
+            }
+        };
+        let info = DeviceInfo {
+            id,
+            name: desc.name,
+            kind: desc.kind,
+            virtual_device: desc.virtual_device,
+            rumble: desc.rumble,
+        };
+        self.devices.insert(id, info.clone());
+        self.device_events.push(DeviceEvent::Added(info));
+        id
+    }
+
+    /// Removes a device and queues [`DeviceEvent::Removed`]. Its queued events stay; a
+    /// consumer may still read them. Returns false for an unknown device.
+    pub fn disconnect(&mut self, id: DeviceId) -> bool {
+        if id == DeviceId::KEYBOARD || id == DeviceId::MOUSE {
+            return false;
+        }
+        if self.devices.remove(&id).is_none() {
+            return false;
+        }
+        self.device_events.push(DeviceEvent::Removed(id));
+        true
+    }
+
+    /// Hot-plug events since the last call, in order.
+    pub fn drain_device_events(&mut self, out: &mut Vec<DeviceEvent>) {
+        out.append(&mut self.device_events);
+    }
+
+    /// Sends haptics to a pad. Unknown devices fail; a device without rumble ignores the
+    /// command. Every accepted command is also kept in [`RawInput::sent_haptics`].
+    pub fn send_haptics(
+        &mut self,
+        device: DeviceId,
+        cmd: HapticsCommand,
+    ) -> Result<(), PlatformError> {
+        let info = self
+            .devices
+            .get(&device)
+            .ok_or(PlatformError::DeviceGone(device))?;
+        if info.kind != DeviceKind::Gamepad {
+            return Err(PlatformError::Unsupported("haptics on a keyboard or mouse"));
+        }
+        if let Some(native) = &mut self.native {
+            native.send_haptics(device, &cmd)?;
+        }
+        self.sent.push((device, cmd));
+        Ok(())
+    }
+
+    /// Haptics commands accepted so far, oldest first. Headless tests read this.
+    pub fn sent_haptics(&self) -> &[(DeviceId, HapticsCommand)] {
+        &self.sent
+    }
+
+    /// Forgets the sent-haptics log.
+    pub fn clear_sent_haptics(&mut self) {
+        self.sent.clear();
+    }
+}
+
+fn same_motion(a: &RawInputEvent, b: &RawInputEvent) -> bool {
+    if a.device != b.device {
+        return false;
+    }
+    match (a.kind, b.kind) {
+        (RawInputKind::MouseMove { .. }, RawInputKind::MouseMove { .. })
+        | (RawInputKind::MousePosition { .. }, RawInputKind::MousePosition { .. })
+        | (RawInputKind::MouseWheel { .. }, RawInputKind::MouseWheel { .. }) => true,
+        (RawInputKind::PadAxis { axis: x, .. }, RawInputKind::PadAxis { axis: y, .. }) => x == y,
+        _ => false,
+    }
+}
+
+/// Folds `older` into `later`: deltas add, absolute values keep the later one.
+fn merge_motion(older: &RawInputEvent, later: &mut RawInputEvent) {
+    match (older.kind, &mut later.kind) {
+        (RawInputKind::MouseMove { dx, dy }, RawInputKind::MouseMove { dx: lx, dy: ly })
+        | (RawInputKind::MouseWheel { dx, dy }, RawInputKind::MouseWheel { dx: lx, dy: ly }) => {
+            *lx += dx;
+            *ly += dy;
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pad(input: &mut RawInput, serial: &str) -> DeviceId {
+        input.connect(DeviceDesc {
+            name: "Test pad".into(),
+            kind: DeviceKind::Gamepad,
+            serial: serial.into(),
+            virtual_device: false,
+            rumble: true,
+        })
+    }
+
+    fn ev(device: DeviceId, t_ns: u64, kind: RawInputKind) -> RawInputEvent {
+        RawInputEvent { device, t_ns, kind }
+    }
+
+    #[test]
+    fn hot_plug_reuses_ids_and_reports_events() {
+        let mut input = RawInput::headless();
+        let first = pad(&mut input, "pad-a");
+        let second = pad(&mut input, "pad-b");
+        assert_eq!(first, DeviceId::FIRST_PAD);
+        assert_ne!(first, second);
+        assert!(input.disconnect(first));
+        assert!(!input.disconnect(first));
+        assert!(!input.disconnect(DeviceId::KEYBOARD));
+        assert_eq!(pad(&mut input, "pad-a"), first);
+        let mut events = Vec::new();
+        input.drain_device_events(&mut events);
+        assert_eq!(events.len(), 4);
+        assert!(matches!(&events[2], DeviceEvent::Removed(id) if *id == first));
+        assert!(matches!(&events[3], DeviceEvent::Added(info) if info.id == first));
+        assert_eq!(input.devices().len(), 4);
+    }
+
+    #[test]
+    fn drain_sorts_by_time_and_keeps_later_events() {
+        let mut input = RawInput::headless();
+        let id = pad(&mut input, "pad");
+        let press = RawInputKind::PadButton {
+            button: PadButton::South,
+            pressed: true,
+        };
+        input.inject(&[
+            ev(id, 30, press),
+            ev(
+                id,
+                10,
+                RawInputKind::PadAxis {
+                    axis: PadAxis::LeftX,
+                    value: 0.5,
+                },
+            ),
+            ev(id, 50, press),
+        ]);
+        let mut out = Vec::new();
+        input.drain_until(40, &mut out);
+        assert_eq!(out.iter().map(|e| e.t_ns).collect::<Vec<_>>(), [10, 30]);
+        assert_eq!(input.pending(), 1);
+        input.drain_until(u64::MAX, &mut out);
+        assert_eq!(out.len(), 3);
+    }
+
+    #[test]
+    fn overflow_coalesces_motion_and_keeps_buttons() {
+        let mut input = RawInput::new(RawInputDesc {
+            ring: 4,
+            gamepads: GamepadBackend::Headless,
+        });
+        let mouse = DeviceId::MOUSE;
+        let click = |t, pressed| {
+            ev(
+                mouse,
+                t,
+                RawInputKind::MouseButton {
+                    button: MouseButton::Left,
+                    pressed,
+                },
+            )
+        };
+        let mv = |t| ev(mouse, t, RawInputKind::MouseMove { dx: 1.0, dy: 2.0 });
+        input.inject(&[mv(1), click(2, true), mv(3), click(4, false)]);
+        input.inject(&[mv(5), mv(6)]);
+        let mut out = Vec::new();
+        input.drain_until(u64::MAX, &mut out);
+        let clicks = out
+            .iter()
+            .filter(|e| matches!(e.kind, RawInputKind::MouseButton { .. }))
+            .count();
+        assert_eq!(clicks, 2);
+        let (dx, dy) = out.iter().fold((0.0, 0.0), |(x, y), e| match e.kind {
+            RawInputKind::MouseMove { dx, dy } => (x + dx, y + dy),
+            _ => (x, y),
+        });
+        assert_eq!((dx, dy), (4.0, 8.0), "no motion is lost, only merged");
+        assert_eq!(input.stats().coalesced, 2);
+        assert_eq!(input.stats().dropped, 0);
+
+        // A ring of presses only drops the oldest.
+        input.inject(&[
+            click(10, true),
+            click(11, false),
+            click(12, true),
+            click(13, false),
+        ]);
+        input.push(click(14, true));
+        assert_eq!(input.stats().dropped, 1);
+    }
+
+    #[test]
+    fn haptics_go_to_pads_only() {
+        let mut input = RawInput::headless();
+        let id = pad(&mut input, "pad");
+        let rumble = HapticsCommand::Rumble {
+            low: 0.5,
+            high: 0.25,
+            duration_ms: 100,
+        };
+        input.send_haptics(id, rumble.clone()).unwrap();
+        assert!(input
+            .send_haptics(DeviceId::KEYBOARD, rumble.clone())
+            .is_err());
+        assert!(matches!(
+            input.send_haptics(DeviceId(99), rumble.clone()),
+            Err(PlatformError::DeviceGone(_))
+        ));
+        assert_eq!(input.sent_haptics(), &[(id, rumble)]);
+    }
+
+    #[test]
+    fn ring_size_reads_its_setting() {
+        let desc = RawInputDesc::from_settings(GamepadBackend::Headless, |key| {
+            (key == INPUT_RING_KEY).then_some(SettingValue::Int(2048))
+        });
+        assert_eq!(desc.ring, 2048);
+        assert_eq!(RawInput::new(desc).capacity(), 2048);
+        let fallback = RawInputDesc::from_settings(GamepadBackend::Headless, |_| None);
+        assert_eq!(fallback.ring, 16384);
+    }
+
+    #[test]
+    fn native_backend_starts_or_reports_why_not() {
+        let mut input = RawInput::new(RawInputDesc {
+            ring: 64,
+            gamepads: GamepadBackend::Native,
+        });
+        input.pump();
+        assert!(input.native() || input.backend_error().is_some());
+    }
+
+    #[test]
+    fn clock_is_monotonic() {
+        let a = now_ns();
+        let b = now_ns();
+        assert!(b >= a);
+    }
+}

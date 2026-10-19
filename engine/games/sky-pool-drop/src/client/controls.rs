@@ -1,11 +1,11 @@
-//! Keyboard, mouse and gamepad through `mer_input`: the play context, the look angles, and the
-//! step from action states to [`SpdInput`]. The client (`mer_client`) owns the devices, the
+//! Keyboard, mouse and gamepad through `euc_input`: the play context, the look angles, and the
+//! step from action states to [`SpdInput`]. The client (`euc_client`) owns the devices, the
 //! action map and the engine's menu context.
 
-use mer_client::{Input, InputDesc, PLAYER as P0};
-use mer_input::{Binding, Control, InputAction, InputContext, InputTuning, Modifier, Trigger};
-use mer_math::Vec2;
-use mer_platform::{KeyCode, MouseButton, PadButton, Side};
+use euc_client::{Input, InputDesc, PLAYER as P0};
+use euc_input::{Binding, Control, InputAction, InputContext, InputTuning, Modifier, Trigger};
+use euc_math::Vec2;
+use euc_platform::{KeyCode, MouseButton, PadButton, Side};
 
 use crate::troy::SpdInput;
 

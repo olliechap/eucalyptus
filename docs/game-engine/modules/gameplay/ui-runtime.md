@@ -1,4 +1,4 @@
-# UI runtime (`mer_ui`)
+# UI runtime (`euc_ui`)
 
 | | |
 |---|---|
@@ -15,9 +15,9 @@
 |---|---|
 | Group | gameplay |
 | Layer | L4 Gameplay |
-| Crate(s) | `mer_ui_core` (layout, text shaping, styling, reactive core; shared with the editor), `mer_ui` (game runtime: widgets, HUD, rendering feature, localisation, accessibility) |
+| Crate(s) | `euc_ui_core` (layout, text shaping, styling, reactive core; shared with the editor), `euc_ui` (game runtime: widgets, HUD, rendering feature, localisation, accessibility) |
 | Depends on | [renderer](../rendering/renderer.md) (`RenderFeature`, `View`), [rhi](../rendering/rhi.md) (via renderer), [materials-shaders](../rendering/materials-shaders.md) (`MaterialDomain::Ui`), [input](input.md), core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [platform](../core/platform.md) text/IME events, [math](../core/math.md), [memory](../core/memory.md), [diagnostics](../core/diagnostics.md)), assets/* ([asset-database](../assets/asset-database.md), [asset-pipeline](../assets/asset-pipeline.md) font/atlas processors, [io-streaming](../assets/io-streaming.md)) |
-| Used by | Game crates, [player-settings](player-settings.md) (its Settings screen is drawn with these widgets; a same-layer edge listed in `xtask`'s peers), [narrative-cinematics](narrative-cinematics.md) (subtitles, phone UI, choices), [scripting](scripting.md) (reads UI's `#[script_api]` items from the type registry; no crate edge), [editor-shell](../editor/editor-shell.md) (shares `mer_ui_core`), [world-editor](../editor/world-editor.md) (UI designer viewport) |
+| Used by | Game crates, [player-settings](player-settings.md) (its Settings screen is drawn with these widgets; a same-layer edge listed in `xtask`'s peers), [narrative-cinematics](narrative-cinematics.md) (subtitles, phone UI, choices), [scripting](scripting.md) (reads UI's `#[script_api]` items from the type registry; no crate edge), [editor-shell](../editor/editor-shell.md) (shares `euc_ui_core`), [world-editor](../editor/world-editor.md) (UI designer viewport) |
 | Phase first needed | P1 (stub), v1 by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
@@ -27,20 +27,20 @@
 
 **Done (menu cursor).** `MenuCursor` is a toolkit-free selection for lists and grids: directions move it, it stops or wraps at the edges, handles a short last row, and keeps a scrolling window of rows in view, with `more_above` and `more_below` for scroll arrows. Games that draw their own menus (on the pixel canvas) keep one per menu.
 
-**Still to do.** The `mer_ui_core` split, style inheritance (each element's style comes from the sheet alone; a descendant selector stands in), box shadows, `em` units, distance-field glyphs (`ui.msdf.min_px`), BiDi and complex-script line breaking, text input and IME, ECS and resource bindings, templates, transitions, world-space UI, and the agent surface. On the GPU: HDR paper white from the renderer (the UI is SDR; float targets get linear values up to 1.0), separate draw lists per layer, uploading only the changed part of an atlas page (a changed page uploads whole), and golden captures. GPU time is only measured on lavapipe (about 0.3 ms for 14 quads at 128 by 96); no budget is claimed. The rest of the HUD set: minimap, kill feed, hit markers, damage indicators, crosshair, waypoints and nameplates in the world. Input glyph images (prompts show the control's name as text). The subtitle queue with timing, reading speed and line rules (`ui.subtitles.chars_per_second`, `max_lines`, `max_line_chars`), and sound captions. `ui.debug.layout` is read by key but stays off the live list until session settings arrive with Play. The rest of the debug overlay (focus path, binding sources, redraw heat), the accessibility settings and the screen-reader bridge.
+**Still to do.** The `euc_ui_core` split, style inheritance (each element's style comes from the sheet alone; a descendant selector stands in), box shadows, `em` units, distance-field glyphs (`ui.msdf.min_px`), BiDi and complex-script line breaking, text input and IME, ECS and resource bindings, templates, transitions, world-space UI, and the agent surface. On the GPU: HDR paper white from the renderer (the UI is SDR; float targets get linear values up to 1.0), separate draw lists per layer, uploading only the changed part of an atlas page (a changed page uploads whole), and golden captures. GPU time is only measured on lavapipe (about 0.3 ms for 14 quads at 128 by 96); no budget is claimed. The rest of the HUD set: minimap, kill feed, hit markers, damage indicators, crosshair, waypoints and nameplates in the world. Input glyph images (prompts show the control's name as text). The subtitle queue with timing, reading speed and line rules (`ui.subtitles.chars_per_second`, `max_lines`, `max_line_chars`), and sound captions. `ui.debug.layout` is read by key but stays off the live list until session settings arrive with Play. The rest of the debug overlay (focus path, binding sources, redraw heat), the accessibility settings and the screen-reader bridge.
 
 ## Purpose and scope
 
-`mer_ui` is the in-game UI framework: HUDs, menus, inventory screens, maps, phone screens,
+`euc_ui` is the in-game UI framework: HUDs, menus, inventory screens, maps, phone screens,
 subtitles, world-space prompts and nameplates. It is a retained widget tree with fine-grained
 reactive data binding, flexbox/grid layout, GPU-rendered vector shapes and SDF text, full
 localisation (including RTL and complex scripts) and accessibility. A competitive HUD must cost
 well under a millisecond at 120 fps and never add input latency; a GTA-scale game needs hundreds
 of screens in 30+ languages authored by designers and agents without Rust.
 
-`mer_ui_core` (layout, text, styling, reactivity) is shared with the editor GUI
+`euc_ui_core` (layout, text, styling, reactivity) is shared with the editor GUI
 ([editor-shell](../editor/editor-shell.md), decision D8): the editor starts on `egui` and moves
-onto `mer_ui_core` in v2, so engine and editor have one text and layout stack.
+onto `euc_ui_core` in v2, so engine and editor have one text and layout stack.
 
 **In scope**
 
@@ -57,7 +57,7 @@ onto `mer_ui_core` in v2, so engine and editor have one text and layout stack.
 
 **Out of scope (owned elsewhere)**
 
-- Editor panels, docking and inspector: [editor-shell](../editor/editor-shell.md) (built on `mer_ui_core`).
+- Editor panels, docking and inspector: [editor-shell](../editor/editor-shell.md) (built on `euc_ui_core`).
 - What the HUD shows (health values, ammo, objectives): data from [gameplay-framework](gameplay-framework.md) and [narrative-cinematics](narrative-cinematics.md) ECS components, read through reflection bindings.
 - Dialogue content, timing and speaker logic: [narrative-cinematics](narrative-cinematics.md) (UI renders subtitles it is given).
 - Screen-wide colour-blind correction filters: [post-upscaling](../rendering/post-upscaling.md) (`ColorGrade`); UI owns semantic palettes only.
@@ -68,10 +68,10 @@ onto `mer_ui_core` in v2, so engine and editor have one text and layout stack.
 
 ## What to build
 
-1. **`mer_ui_core` reactive core**: `Signal<T>`, `Memo<T>`, `Effect` with fine-grained dependency tracking (SolidJS/Leptos-style); updates propagate only to dependent widgets, not tree-wide diffs.
+1. **`euc_ui_core` reactive core**: `Signal<T>`, `Memo<T>`, `Effect` with fine-grained dependency tracking (SolidJS/Leptos-style); updates propagate only to dependent widgets, not tree-wide diffs.
 2. **`UiTree`**: retained arena of widget nodes (generational `UiNodeId`), parent/child links, per-node dirty flags (`style`, `layout`, `paint`, `a11y`), one tree per `UiRoot` (screen-space layer, world-space panel, split-screen viewport).
 3. **`Widget` trait and standard library**: text, rich text, image, button, toggle, slider, dropdown, text field, list/virtualised list, grid view, scroll view, tabs, modal, tooltip, progress bar, radial menu, 3D model preview (render-to-texture view).
-4. **`Binding<T>`**: binds a widget property to a signal, an ECS component field by reflection path (`"Health.current"` on an entity), a resource field, or a `LocKey` with arguments; typed against `mer_reflect` schemas at load time.
+4. **`Binding<T>`**: binds a widget property to a signal, an ECS component field by reflection path (`"Health.current"` on an entity), a resource field, or a `LocKey` with arguments; typed against `euc_reflect` schemas at load time.
 5. **ECS bridge**: `UiExtract` system copies only the bound, changed (`Changed<T>`) fields from the main world during `Extract` into signals; UI logic and layout then run in the variable-rate `Frame` schedule without touching the main world.
 6. **Layout engine**: flexbox and grid (Taffy-class), absolute/relative positioning, min/max constraints, aspect ratio, safe-area insets, incremental relayout of dirty subtrees only.
 7. **Styling**: `Style` sheets (`.mss`, CSS subset) with class/id/type/state selectors, variables (design tokens), themes, transitions; compiled to a style table; inline style overrides.
@@ -98,7 +98,7 @@ onto `mer_ui_core` in v2, so engine and editor have one text and layout stack.
 
 ```mermaid
 flowchart LR
-    ECS[(Main world<br/>gameplay components)] -->|Extract: changed bound fields only| SIG[Signals<br/>mer_ui_core]
+    ECS[(Main world<br/>gameplay components)] -->|Extract: changed bound fields only| SIG[Signals<br/>euc_ui_core]
     IN[Input actions<br/>UiNavigate, UiAccept] --> EVT[Widget events<br/>focus, click, value]
     EVT --> SIG
     SIG -->|dependency graph| DIRTY[Dirty widgets<br/>style, layout, paint]
@@ -131,7 +131,7 @@ flowchart LR
 6. **Commands back to the game**: widgets never mutate the main world. Button clicks, slider
    changes and so on emit typed UI events (`Events<UiCommand>`), which game systems handle in the
    next `PreTick` (e.g. `EquipItem{slot}` → inventory transaction). This keeps UI out of the
-   simulation and server builds compile without `mer_ui`.
+   simulation and server builds compile without `euc_ui`.
 
 ### Reactivity model
 
@@ -143,7 +143,7 @@ Signal<f32> hp    ──►  Effect: bar.width = hp / max_hp                    
 
 - Fine-grained signals avoid virtual-DOM diffing: a 120 fps HUD where only ammo changes touches
   one text node. Memos cache derived values; effects batch per frame (no re-entrancy).
-- Bindings to ECS fields are typed at template load against the component's `mer_reflect` schema
+- Bindings to ECS fields are typed at template load against the component's `euc_reflect` schema
   (`"Health.current": f32`); type mismatches are load errors with file/line, not runtime surprises.
 - Lists use keyed diffing (`ForEach { key }`) for inventories and kill feeds, with virtualisation
   for long lists (only visible rows instantiated).
@@ -221,7 +221,7 @@ Signatures only. Canonical names: `UiTree`, `Widget`, `Binding<T>`, `Style`,
 `LocKey`, `TextShaper`, `AccessibilityNode`.
 
 ```rust
-// ===== mer_ui_core: reactivity =====
+// ===== euc_ui_core: reactivity =====
 pub struct Signal<T: 'static> { /* id into reactive runtime */ }
 impl<T: Clone + PartialEq + 'static> Signal<T> {
     pub fn get(&self, cx: &ReactiveCx) -> T;          // tracks dependency when read inside a memo/effect
@@ -231,7 +231,7 @@ pub struct Memo<T: 'static> { /* derived, cached */ }
 pub fn memo<T: Clone + PartialEq + 'static>(cx: &mut ReactiveCx, f: impl Fn(&ReactiveCx) -> T + 'static) -> Memo<T>;
 pub fn effect(cx: &mut ReactiveCx, f: impl FnMut(&mut ReactiveCx) + 'static) -> EffectId;
 
-// ===== mer_ui_core: tree and widgets =====
+// ===== euc_ui_core: tree and widgets =====
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct UiNodeId { index: u32, generation: u32 }
 
@@ -298,9 +298,9 @@ impl StyleSheet {
 
 // ===== Text =====
 /// Stable localisation key: `LocKey(u64)`, the hash of a namespaced string ID such as
-/// "hud.ammo.count", with a `const fn from_id`. Defined in mer_reflect so any crate can store keys;
+/// "hud.ammo.count", with a `const fn from_id`. Defined in euc_reflect so any crate can store keys;
 /// this crate owns the string tables, lookup and the collision check at build.
-pub use mer_reflect::LocKey;
+pub use euc_reflect::LocKey;
 
 pub trait Localizer {
     fn format(&self, key: LocKey, args: &LocArgs, out: &mut String) -> Result<(), LocError>;
@@ -373,7 +373,7 @@ pub enum UiError {
 - **`.mui` template (UI markup)**: RON-based declarative tree, e.g.
   `Column(class: "hud-ammo", children: [Text(text: loc("hud.ammo.count", ammo: bind("Weapon.ammo_in_mag", LocalPlayerPawn(0)))), Bar(value: bind("AttributeSet.health/AttributeSet.max_health"))])`.
   Supports components (`component AmmoCounter(props) { ... }`), slots, `ForEach{key}`, `If`, and
-  style class lists. Validated against widget schemas exported by `mer_reflect`; cooked to a binary
+  style class lists. Validated against widget schemas exported by `euc_reflect`; cooked to a binary
   `UiTemplate` with bindings pre-resolved to `(component_id, field_path)` where possible.
 - **`.mss` style sheet**: CSS subset: selectors (type, `.class`, `#id`, `:hover/:focus/:pressed/:disabled`, descendant, child), properties mirroring `Style`, variables (`--ui-accent`), `@theme` blocks, `@media (aspect < 1.5)`, transitions. Cooked to a style table.
 - **Design tokens (`tokens.ron`)**: colours (semantic, with per-colour-vision variants), spacing scale, type scale, radii, motion durations.
@@ -399,13 +399,13 @@ pub enum UiError {
 | [narrative-cinematics](narrative-cinematics.md) | — | `SubtitleLine` queue, choice/dialogue widgets, phone/messages screen widgets |
 | [audio-engine](../audio/audio-engine.md) | The caption key and direction audio-engine carries on `SoundEvent`s, forwarded by games as `CaptionEvent` (no crate edge). Dialogue subtitles come from narrative's `SubtitleLine`, not from audio | UI sound hooks that game code posts as `SoundEventId`s (style hooks name the event) |
 | [post-upscaling](../rendering/post-upscaling.md) | HDR paper white (through renderer `FrameContext`) | The UI layer for post's final composite. Screen-wide colour-blind filters are post cvars that player settings writes |
-| [editor-shell](../editor/editor-shell.md) | — | `mer_ui_core` (layout, text, styling, reactivity) for the in-house editor UI (v2) |
+| [editor-shell](../editor/editor-shell.md) | — | `euc_ui_core` (layout, text, styling, reactivity) for the in-house editor UI (v2) |
 | [scripting](scripting.md) | — | `#[script_api]` items (screens, widgets, signals) discovered via the type registry |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `ui.*` commands |
 
 **Interface requests**
 
-- [reflection](../core/reflection.md): accepted. `LocKey(u64)` and its `const` hash live in `mer_reflect` and are re-exported here; this crate owns string tables, lookup and tooling. Input, gameplay, narrative and player settings store keys with no `mer_ui` edge.
+- [reflection](../core/reflection.md): accepted. `LocKey(u64)` and its `const` hash live in `euc_reflect` and are re-exported here; this crate owns string tables, lookup and tooling. Input, gameplay, narrative and player settings store keys with no `euc_ui` edge.
 - [renderer](../rendering/renderer.md): expose HDR paper-white nits and output colour space in `FrameContext`, and a render-feature slot "after post/upscale, before present" at native output resolution.
 - [platform](../core/platform.md): screen-reader bridge (AccessKit-class on desktop; platform APIs on consoles), IME composition events, safe-area insets per window.
 
@@ -436,7 +436,7 @@ simulation critical path (variable-rate `Frame` schedule) and its GPU share fits
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `taffy` (MIT) | latest stable (verify at implementation time) | 1 | Flexbox and grid layout in `mer_ui_core` | Generic tree trait overhead; caching good but not tuned for our incremental dirty model | Wrap behind our layout API; contribute caching improvements; in-house only if profiling shows > 30% of UI CPU in layout |
+| `taffy` (MIT) | latest stable (verify at implementation time) | 1 | Flexbox and grid layout in `euc_ui_core` | Generic tree trait overhead; caching good but not tuned for our incremental dirty model | Wrap behind our layout API; contribute caching improvements; in-house only if profiling shows > 30% of UI CPU in layout |
 | `rustybuzz` / `harfrust` (MIT; HarfBuzz ports) | latest stable | 1 | Text shaping | Slower than C HarfBuzz for some scripts | Wrap behind `TextShaper`; option to bind HarfBuzz (MIT) via FFI if shaping cost exceeds budget |
 | `parley` + `swash` (Apache-2.0/MIT, Linebender) or `cosmic-text` (MIT/Apache-2.0) | latest stable | 1 | Rich text layout, font fallback, BiDi, line breaking; glyph outlines | API churn; built for desktop apps | Use as layout reference/bootstrap; our cache and atlas path stays in-house |
 | `icu4x` (Unicode licence) | latest stable | 0 | Plurals, number/date formatting, segmentation (UAX #14), locale data | Data size (needs slicing per locale package); MF2 support partial | Use with data slicing; in-house MessageFormat 2 parser/evaluator over icu4x primitives. Licence is permissive (Unicode-3.0) but needs the licence-review flag in `cargo-deny` |
@@ -445,8 +445,8 @@ simulation critical path (variable-rate `Frame` schedule) and its GPU share fits
 | `accesskit` (MIT/Apache-2.0) | latest stable | 0 | Screen-reader bridge on Windows/macOS/Linux | Desktop only | Use behind [platform](../core/platform.md); console bridges in private backends |
 | `vello` (Apache-2.0/MIT, GPU compute 2D) | latest stable | Reference / 1 (v3) | Possible GPU path rendering for complex vector UI | Compute-heavy; integration with our render graph needed | v1 uses instanced SDF quads + `lyon`-tessellated paths; evaluate vello for v3 vector-heavy screens |
 | `lyon` (MIT/Apache-2.0) | latest stable | 0 | Path tessellation for icons and shapes | CPU tessellation cost for animated paths | Cache tessellations; v3 alternative above |
-| `egui` (MIT/Apache-2.0) | latest stable | 0 (debug UI only) | In-game debug overlays in P1 | Immediate mode, not for shipping game UI | Keep for developer overlays; shipping UI is `mer_ui` |
-| Leptos / SolidJS reactivity (study) | — | Reference | Fine-grained signal design | Web frameworks | Reimplement the model in `mer_ui_core` with frame-batched effects |
+| `egui` (MIT/Apache-2.0) | latest stable | 0 (debug UI only) | In-game debug overlays in P1 | Immediate mode, not for shipping game UI | Keep for developer overlays; shipping UI is `euc_ui` |
+| Leptos / SolidJS reactivity (study) | — | Reference | Fine-grained signal design | Web frameworks | Reimplement the model in `euc_ui_core` with frame-batched effects |
 
 Licence flags: `icu4x` data and code are under the Unicode licence (permissive, needs explicit
 approval per README §7.2). Fonts: ship Noto (OFL-1.1) fallback sets; OFL allows bundling with games
@@ -454,7 +454,7 @@ but needs human licence approval.
 
 ## Everything needed to be fully operational
 
-- **Shared core**: `mer_ui_core` published inside the workspace so [editor-shell](../editor/editor-shell.md) can move onto it in v2 without a second text stack.
+- **Shared core**: `euc_ui_core` published inside the workspace so [editor-shell](../editor/editor-shell.md) can move onto it in v2 without a second text stack.
 - **Font sets**: Noto (OFL-1.1) fallback per locale, subset at cook. Licence approval is a human gate (the open-source table already flags OFL).
 - **String pipeline**: XLIFF/PO round-trip, pseudo-locale (+40%, RTL mirror) in CI, missing-key report that fails the build for shipping locales.
 - **Input glyphs**: atlases for keyboard, Xbox, PlayStation, Switch and a generic pad, plus the rebinding table from [input](input.md).
@@ -494,7 +494,7 @@ but needs human licence approval.
 
 ### Task slicing (in order)
 
-1. **`mer_ui_core` signals and `UiTree`**. Context: the reactivity and layout subsections. Gate: binding unit tests.
+1. **`euc_ui_core` signals and `UiTree`**. Context: the reactivity and layout subsections. Gate: binding unit tests.
 2. **Layout wrap over `taffy`**. Gate: property test versus the reference.
 3. **Style sheets and tokens**. Gate: selector tests.
 4. **Text shaping and a Latin MSDF atlas**. Gate: `bench_shape` for Latin. Complex scripts are the next task, not this one.
@@ -514,7 +514,7 @@ but needs human licence approval.
 4. A missing `LocKey` is reported, never silently blank in a shipping locale.
 5. Reduced motion disables non-essential tweens.
 6. The UI feature draws after post, at output resolution.
-7. `mer_ui_core` does not depend on the renderer.
+7. `euc_ui_core` does not depend on the renderer.
 
 ### Known traps
 
@@ -530,7 +530,7 @@ New widgets in the standard library, the colour-token set, the screen-reader map
 
 ## Agent surface
 
-Registered with [`mer_engine_mcp`](../ai-tooling/engine-mcp.md) under `ui.`. Mutations need `world.write`; `ui.screenshot` needs `capture`. Tools follow `AgentSurface` (`Permission`, not the kernel `Scope`).
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under `ui.`. Mutations need `world.write`; `ui.screenshot` needs `capture`. Tools follow `AgentSurface` (`Permission`, not the kernel `Scope`).
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -549,15 +549,15 @@ Invariants exposed to agents: the seven invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P4 | Text, widgets, menus, HUD, data binding, controller navigation, glyphs, `mer_ui_core`, render feature (P2); mission objectives and the session browser (P3); the board, the fringe map and race HUD (P4). `egui` remains the debug overlay | P5 needs 10-language localisation with RTL, accessibility, the pager and the phone |
-| v2 | P5–P6 | ICU loc for 10 languages, RTL, accessibility, the pager and phone widgets narrative fills; the editor moves onto `mer_ui_core` with editor-shell v2 (P5) | City-density world UI or vector-heavy screens miss the GPU budget |
+| v1 | P2–P4 | Text, widgets, menus, HUD, data binding, controller navigation, glyphs, `euc_ui_core`, render feature (P2); mission objectives and the session browser (P3); the board, the fringe map and race HUD (P4). `egui` remains the debug overlay | P5 needs 10-language localisation with RTL, accessibility, the pager and the phone |
+| v2 | P5–P6 | ICU loc for 10 languages, RTL, accessibility, the pager and phone widgets narrative fills; the editor moves onto `euc_ui_core` with editor-shell v2 (P5) | City-density world UI or vector-heavy screens miss the GPU budget |
 | v3 | P7 | GPU atlas fill, vello-class vector path only if the budget says so, world-space UI at city density (nameplate cap already cvar'd) | — |
 
 The header matches the roadmap: stub at P1, v1 at P2, v2 at P5, v3 at P7.
 
 ## Risks and open questions
 
-- **`LocKey` lives in `mer_reflect`.** Accepted (Interface requests). Crates outside UI import `mer_reflect::LocKey`, not the `mer_ui` re-export, so they gain no UI edge.
+- **`LocKey` lives in `euc_reflect`.** Accepted (Interface requests). Crates outside UI import `euc_reflect::LocKey`, not the `euc_ui` re-export, so they gain no UI edge.
 - **Screen-reader bridge** is not in the platform crate yet. Mitigation: build `AccessibilityNode` now; the OS bridge is the platform request already filed.
 - **Taffy cost** on the inventory grid. Mitigation: the wrap stays until layout exceeds 30% of UI CPU, which is the open-source table's replacement rule.
 - **HDR paper white** missing from `FrameContext`. Mitigation: SDR UI until the renderer request lands.
@@ -569,7 +569,7 @@ The header matches the roadmap: stub at P1, v1 at P2, v2 at P5, v3 at P7.
 | ID | Decision | Rationale | Alternatives rejected |
 |---|---|---|---|
 | UI-D1 | Retained tree plus fine-grained signals | HUD updates a few fields, not a full rebuild | Immediate mode for shipping UI (`egui` stays a debug tool) |
-| UI-D2 | `mer_ui_core` shared with the editor | One text and layout stack (README D8) | A second widget crate for the editor |
+| UI-D2 | `euc_ui_core` shared with the editor | One text and layout stack (README D8) | A second widget crate for the editor |
 | UI-D3 | Extract bindings on the frame schedule | UI must not extend the sim tick | Reading the ECS world during layout |
 | UI-D4 | Draw HUD after post at native resolution | Competitive text stays sharp | Upscaling the HUD with the scene |
 | UI-D5 | Layout library behind our API | `taffy` can be replaced if the budget says so | Calling `taffy` types from game screens |

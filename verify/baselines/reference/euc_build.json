@@ -1,0 +1,45 @@
+{
+  "crate": "euc_build",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_build::bench_incremental_editor",
+      "metric": "Incremental rebuild, one leaf crate, warm sccache, to a running editor",
+      "unit": "s",
+      "dimension": "time",
+      "target": 6.0,
+      "hard_limit": 10.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/build-ops/build-system.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_build::bench_hot_build",
+      "metric": "`xtask hot-build` of a gameplay dylib, body-only change, warm cache",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.0,
+      "hard_limit": 1.5,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/build-ops/build-system.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_build::bench_check_deps",
+      "metric": "`xtask check-deps` on the full workspace",
+      "unit": "s",
+      "dimension": "time",
+      "target": 2.0,
+      "hard_limit": 5.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/build-ops/build-system.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}
