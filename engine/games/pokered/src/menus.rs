@@ -128,10 +128,7 @@ impl OptionsMenu {
                 .into(),
             ),
             ("BATTLE ANIMATION", on(o.animation).into()),
-            (
-                "BATTLE STYLE",
-                if o.shift { "SHIFT" } else { "SET" }.into(),
-            ),
+            ("BATTLE STYLE", if o.shift { "SHIFT" } else { "SET" }.into()),
             ("WIDESCREEN", on(o.widescreen).into()),
             ("RUN WITH B", on(o.run).into()),
             ("VIEW", if o.voxel { "VOXEL" } else { "2D" }.into()),
@@ -186,7 +183,12 @@ impl Card {
         ink.text(frame, &format!("MONEY/${money}"), 2, 4);
         ink.text(frame, &format!("POKéDEX/{caught}"), 2, 6);
         let mins = ticks / 60 / 60;
-        ink.text(frame, &format!("TIME/{:>3}:{:02}", mins / 60, mins % 60), 2, 8);
+        ink.text(
+            frame,
+            &format!("TIME/{:>3}:{:02}", mins / 60, mins % 60),
+            2,
+            8,
+        );
         if data.content.exists(paths::PLAYER_FRONT) {
             let t = tex.get(&data.content, paths::PLAYER_FRONT, palette, true)?;
             frame.push(CanvasQuad::new(t.id, [0, 0, t.w, t.h], [104, 12]));
@@ -339,7 +341,11 @@ impl Intro {
                 let name = entry.name().trim().to_string();
                 let rival = *rival;
                 let fallback = if rival { "BLUE" } else { "RED" };
-                let name = if name.is_empty() { fallback.into() } else { name };
+                let name = if name.is_empty() {
+                    fallback.into()
+                } else {
+                    name
+                };
                 if rival {
                     self.rival = name;
                 } else {
@@ -389,7 +395,11 @@ impl Intro {
             if data.content.exists(p) {
                 let t = tex.get(&data.content, p, palette, true)?;
                 let x = if self.choosing.is_some() { 100 } else { 80 } - t.w as i32 / 2;
-                frame.push(CanvasQuad::new(t.id, [0, 0, t.w, t.h], [x, 88 - t.h as i32]));
+                frame.push(CanvasQuad::new(
+                    t.id,
+                    [0, 0, t.w, t.h],
+                    [x, 88 - t.h as i32],
+                ));
             }
         }
         if let Some((rival, menu)) = &self.choosing {
@@ -427,7 +437,12 @@ fn draw_entry(frame: &mut CanvasFrame, ink: &Ink, e: &NameEntry, rival: bool) {
             EntryKey::Char(_) => e.shown(*key).map(String::from).unwrap_or_default(),
             EntryKey::Done => "ED".into(),
             EntryKey::Delete => "DEL".into(),
-            EntryKey::Case => if e.lower() { "UPPER CASE" } else { "lower case" }.into(),
+            EntryKey::Case => if e.lower() {
+                "UPPER CASE"
+            } else {
+                "lower case"
+            }
+            .into(),
         };
         ink.text(frame, &label, x, y);
         if i == e.index() {
@@ -631,14 +646,16 @@ impl Mart {
                     self.view = MartView::Leaving;
                 } else if pad.a_pressed && self.top.index() == 0 {
                     self.list = MenuCursor::list(self.items.len() + 1).windowed(4);
-                    self.talk.say(data.text("_PokemartBuyingGreetingText").with_end(End::Hold));
+                    self.talk
+                        .say(data.text("_PokemartBuyingGreetingText").with_end(End::Hold));
                     self.view = MartView::Buy;
                 } else if pad.a_pressed {
                     if bag.is_empty() {
                         self.talk.say(data.text("_PokemartItemBagEmptyText"));
                     } else {
                         self.list = MenuCursor::list(bag.len() + 1).windowed(4);
-                        self.talk.say(data.text("_PokemonSellingGreetingText").with_end(End::Hold));
+                        self.talk
+                            .say(data.text("_PokemonSellingGreetingText").with_end(End::Hold));
                         self.view = MartView::Sell;
                     }
                 }
@@ -652,7 +669,8 @@ impl Mart {
                     bag.get(self.list.index()).map(|(id, _)| id.clone())
                 };
                 if pad.b_pressed || (pad.a_pressed && picked.is_none()) {
-                    self.talk.say(data.text("_PokemartAnythingElseText").with_end(End::Hold));
+                    self.talk
+                        .say(data.text("_PokemartAnythingElseText").with_end(End::Hold));
                     self.view = MartView::Top;
                 } else if let (true, Some(item)) = (pad.a_pressed, picked) {
                     if !buying && data.price(&item) == 0 {
@@ -668,11 +686,17 @@ impl Mart {
                 let max = if buying {
                     (*money / price.max(1)).clamp(1, 99)
                 } else {
-                    bag.iter().find(|(id, _)| *id == item).map_or(1, |(_, n)| *n)
+                    bag.iter()
+                        .find(|(id, _)| *id == item)
+                        .map_or(1, |(_, n)| *n)
                 };
                 step_count(pad, &mut self.count, max);
                 if pad.b_pressed {
-                    self.view = if buying { MartView::Buy } else { MartView::Sell };
+                    self.view = if buying {
+                        MartView::Buy
+                    } else {
+                        MartView::Sell
+                    };
                 } else if pad.a_pressed {
                     let n = self.count;
                     let name = data.item_name(&item);
@@ -701,9 +725,14 @@ impl Mart {
                     return false;
                 }
                 let yes = pad.a_pressed && self.yes_no.index() == 0;
-                let back = if buying { MartView::Buy } else { MartView::Sell };
+                let back = if buying {
+                    MartView::Buy
+                } else {
+                    MartView::Sell
+                };
                 if !yes {
-                    self.talk.say(data.text("_PokemartAnythingElseText").with_end(End::Hold));
+                    self.talk
+                        .say(data.text("_PokemartAnythingElseText").with_end(End::Hold));
                     self.view = back;
                     return false;
                 }
@@ -757,7 +786,9 @@ impl Mart {
             view => {
                 let buying = matches!(
                     view,
-                    MartView::Buy | MartView::Count { buying: true, .. } | MartView::Confirm { buying: true, .. }
+                    MartView::Buy
+                        | MartView::Count { buying: true, .. }
+                        | MartView::Confirm { buying: true, .. }
                 );
                 let rows: Vec<(String, String)> = if buying {
                     self.items
@@ -950,8 +981,7 @@ impl Pc {
                         _ => side.items.is_empty(),
                     };
                     if empty {
-                        self.talk
-                            .say(Dialogue::line("There is nothing here."));
+                        self.talk.say(Dialogue::line("There is nothing here."));
                     } else {
                         self.open(list, side);
                     }
@@ -981,7 +1011,8 @@ impl Pc {
                                 .say(line("You can't take any".into(), "more POKéMON."));
                         } else {
                             let mon = side.boxes[current].remove(i);
-                            self.talk.say(line(format!("{} is", mon.nick), "taken out."));
+                            self.talk
+                                .say(line(format!("{} is", mon.nick), "taken out."));
                             side.party.push(mon);
                             self.view = PcView::Boxes;
                         }
@@ -991,7 +1022,8 @@ impl Pc {
                             self.talk
                                 .say(line("You can't deposit".into(), "the last POKéMON!"));
                         } else if side.boxes[current].len() >= BOX_SIZE {
-                            self.talk.say(line("Oops! This box is".into(), "full of POKéMON."));
+                            self.talk
+                                .say(line("Oops! This box is".into(), "full of POKéMON."));
                         } else {
                             let mon = side.party.remove(i);
                             self.talk
@@ -1011,7 +1043,8 @@ impl Pc {
                     }
                     PcList::ChangeBox => {
                         *side.current_box = i.min(BOXES - 1);
-                        self.talk.say(line(format!("Switched to BOX {}.", i + 1), ""));
+                        self.talk
+                            .say(line(format!("Switched to BOX {}.", i + 1), ""));
                         self.view = PcView::Boxes;
                     }
                     PcList::WithdrawItem | PcList::DepositItem | PcList::TossItem => {
@@ -1059,7 +1092,9 @@ impl Pc {
                     };
                     match done {
                         Some(d) => self.talk.say(d),
-                        None => self.talk.say(line("There's no more".into(), "room for items.")),
+                        None => self
+                            .talk
+                            .say(line("There's no more".into(), "room for items.")),
                     }
                     self.view = PcView::Items;
                 }
@@ -1071,10 +1106,8 @@ impl Pc {
                         let current = *side.current_box;
                         if i < side.boxes[current].len() {
                             let mon = side.boxes[current].remove(i);
-                            self.talk.say(line(
-                                format!("{} was released", mon.nick),
-                                "outside. Bye!",
-                            ));
+                            self.talk
+                                .say(line(format!("{} was released", mon.nick), "outside. Bye!"));
                         }
                     }
                     self.view = PcView::Boxes;
@@ -1202,7 +1235,14 @@ impl UseOn {
     }
 
     pub fn draw(&self, frame: &mut CanvasFrame, ink: &Ink, data: &GameData, party: &[Mon]) {
-        draw_party_list(frame, ink, data, party, &self.cursor, "Use item on which\nPOKéMON?");
+        draw_party_list(
+            frame,
+            ink,
+            data,
+            party,
+            &self.cursor,
+            "Use item on which\nPOKéMON?",
+        );
     }
 }
 
@@ -1227,7 +1267,13 @@ mod tests {
     }
 
     /// Ticks `m` with `held` once and then idle until its text is gone.
-    fn run(m: &mut Mart, data: &GameData, bag: &mut Vec<(String, u32)>, money: &mut u32, held: Held) -> bool {
+    fn run(
+        m: &mut Mart,
+        data: &GameData,
+        bag: &mut Vec<(String, u32)>,
+        money: &mut u32,
+        held: Held,
+    ) -> bool {
         let mut prev = Pad::idle();
         let p = press(&mut prev, held);
         if m.tick(&p, data, bag, money) {
@@ -1255,11 +1301,23 @@ mod tests {
         // BUY, the second item (POTION), three of them.
         run(&mut m, &data, &mut bag, &mut money, Held::a());
         assert_eq!(m.view().0, "buy");
-        run(&mut m, &data, &mut bag, &mut money, Held::toward(euc_gameplay::grid::Dir4::Down));
+        run(
+            &mut m,
+            &data,
+            &mut bag,
+            &mut money,
+            Held::toward(euc_gameplay::grid::Dir4::Down),
+        );
         run(&mut m, &data, &mut bag, &mut money, Held::a());
         assert_eq!(m.view().0, "count");
         for _ in 0..2 {
-            run(&mut m, &data, &mut bag, &mut money, Held::toward(euc_gameplay::grid::Dir4::Up));
+            run(
+                &mut m,
+                &data,
+                &mut bag,
+                &mut money,
+                Held::toward(euc_gameplay::grid::Dir4::Up),
+            );
         }
         assert_eq!(m.view(), ("count", 3));
         run(&mut m, &data, &mut bag, &mut money, Held::a());
@@ -1274,12 +1332,24 @@ mod tests {
         run(&mut m, &data, &mut bag, &mut money, Held::b());
         assert_eq!(m.view().0, "top");
         // SELL: the parcel has no price; a potion sells for half.
-        run(&mut m, &data, &mut bag, &mut money, Held::toward(euc_gameplay::grid::Dir4::Down));
+        run(
+            &mut m,
+            &data,
+            &mut bag,
+            &mut money,
+            Held::toward(euc_gameplay::grid::Dir4::Down),
+        );
         run(&mut m, &data, &mut bag, &mut money, Held::a());
         assert_eq!(m.view().0, "sell");
         run(&mut m, &data, &mut bag, &mut money, Held::a());
         assert_eq!(m.view().0, "sell", "the parcel cannot be sold");
-        run(&mut m, &data, &mut bag, &mut money, Held::toward(euc_gameplay::grid::Dir4::Down));
+        run(
+            &mut m,
+            &data,
+            &mut bag,
+            &mut money,
+            Held::toward(euc_gameplay::grid::Dir4::Down),
+        );
         run(&mut m, &data, &mut bag, &mut money, Held::a());
         run(&mut m, &data, &mut bag, &mut money, Held::a());
         run(&mut m, &data, &mut bag, &mut money, Held::a());
@@ -1352,7 +1422,11 @@ mod tests {
             assert_eq!(side.party.len(), 1);
             go(&mut pc, Held::b(), &mut side);
             // Withdraw it again.
-            go(&mut pc, Held::toward(euc_gameplay::grid::Dir4::Up), &mut side);
+            go(
+                &mut pc,
+                Held::toward(euc_gameplay::grid::Dir4::Up),
+                &mut side,
+            );
             go(&mut pc, Held::a(), &mut side);
             go(&mut pc, Held::a(), &mut side);
             assert_eq!(side.party.len(), 2);
@@ -1366,7 +1440,11 @@ mod tests {
             go(&mut pc, down, &mut side);
             go(&mut pc, Held::a(), &mut side);
             go(&mut pc, Held::a(), &mut side);
-            go(&mut pc, Held::toward(euc_gameplay::grid::Dir4::Up), &mut side);
+            go(
+                &mut pc,
+                Held::toward(euc_gameplay::grid::Dir4::Up),
+                &mut side,
+            );
             go(&mut pc, Held::a(), &mut side);
         }
         assert_eq!(bag, vec![("POTION".to_string(), 1)]);
@@ -1405,7 +1483,10 @@ mod tests {
                     0 if e.index() == 0 => Held::a(),
                     1 if e.index() == 0 => Held::toward(euc_gameplay::grid::Dir4::Right),
                     1 => Held::a(),
-                    _ => Held { start: true, ..Held::default() },
+                    _ => Held {
+                        start: true,
+                        ..Held::default()
+                    },
                 }
             } else if let Some(i) = intro.choosing() {
                 // NEW NAME for the player, the default for the rival.

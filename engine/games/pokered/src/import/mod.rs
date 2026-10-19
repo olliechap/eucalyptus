@@ -279,7 +279,10 @@ pub fn import(source: &Path, out: &Path) -> Result<Report, String> {
     w.copy(&src.path("gfx/player/redb.png"), paths::PLAYER_BACK)?;
     w.copy(&src.path("gfx/player/red.png"), paths::PLAYER_FRONT)?;
     w.copy(&src.path("gfx/trainer_card/badges.png"), paths::BADGES)?;
-    w.copy(&src.path("gfx/overworld/heal_machine.png"), paths::HEAL_MACHINE)?;
+    w.copy(
+        &src.path("gfx/overworld/heal_machine.png"),
+        paths::HEAL_MACHINE,
+    )?;
     for emote in ["shock", "question", "happy"] {
         w.copy(
             &src.path(&format!("gfx/emotes/{emote}.png")),
@@ -747,14 +750,15 @@ fn maps(
     for l in src.lines("data/events/hidden_events.asm")? {
         match l.op.as_str() {
             "hidden_events_for" => hidden_map = l.arg(0).to_string(),
-            "hidden_event" | "hidden_text_predef" if !hidden_map.is_empty() => {
-                hidden.entry(hidden_map.clone()).or_default().push(HiddenEvent {
+            "hidden_event" | "hidden_text_predef" if !hidden_map.is_empty() => hidden
+                .entry(hidden_map.clone())
+                .or_default()
+                .push(HiddenEvent {
                     x: number(l.arg(0)).unwrap_or(0) as i32,
                     y: number(l.arg(1)).unwrap_or(0) as i32,
                     kind: l.arg(2).to_string(),
                     arg: l.arg(3).to_string(),
-                })
-            }
+                }),
             _ => {}
         }
     }
@@ -881,11 +885,41 @@ fn maps(
             if rate == 0 {
                 return None;
             }
-            let slots = body[start + 1..]
-                .iter()
-                .take_while(|l| l.op == "db")
-                .map(|l| (number(l.arg(0)).unwrap_or(1) as u32, l.arg(1).to_string()))
-                .collect();
+            let mut slots = Vec::new();
+            let mut skip = false;
+            for line in &body[start + 1..] {
+                match line.op.as_str() {
+                    "IF" => {
+                        // The tables for Red and Blue are written inside conditional blocks.
+                        // Red's build is the one this importer reads, and lines after the
+                        // blocks (Pikachu, in the forest) apply to both.
+                        skip = !line.args.join(" ").contains("_RED");
+                        continue;
+                    }
+                    "ELSE" => {
+                        skip = !skip;
+                        continue;
+                    }
+                    "ENDC" => {
+                        skip = false;
+                        continue;
+                    }
+                    _ => {}
+                }
+                if line.op.starts_with("end_") || line.op.starts_with("def_") {
+                    break;
+                }
+                if skip || line.op != "db" {
+                    continue;
+                }
+                slots.push((
+                    number(line.arg(0)).unwrap_or(1) as u32,
+                    line.arg(1).to_string(),
+                ));
+                if slots.len() == 10 {
+                    break;
+                }
+            }
             Some(Encounters { rate, slots })
         };
         let data = MapData {
@@ -1465,7 +1499,13 @@ fn story(src: &Source, w: &mut Out) -> Result<(), String> {
             first_indoor: 0,
         }
     };
-    let name = |id: &str| index.names.get(id).cloned().unwrap_or_else(|| id.to_string());
+    let name = |id: &str| {
+        index
+            .names
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| id.to_string())
+    };
     let mut toggles = Vec::new();
     let mut map = String::new();
     for l in src.lines("data/maps/toggleable_objects.asm")? {

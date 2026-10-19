@@ -72,8 +72,7 @@ impl Session {
                     return Ok(true);
                 }
                 Act::Heal => {
-                    self.sounds
-                        .push(SoundCue::Jingle(music::PKMN_HEALED));
+                    self.sounds.push(SoundCue::Jingle(music::PKMN_HEALED));
                     let data = &self.data;
                     for m in &mut self.party {
                         m.heal(data);
@@ -149,8 +148,7 @@ impl Session {
                 Act::Machine(n) => {
                     if n == MACHINE_TICKS {
                         self.machine = MACHINE_TICKS;
-                        self.sounds
-                            .push(SoundCue::Jingle(music::PKMN_HEALED));
+                        self.sounds.push(SoundCue::Jingle(music::PKMN_HEALED));
                     }
                     if n > 1 {
                         self.acts.push_front(Act::Machine(n - 1));
@@ -431,9 +429,7 @@ impl Session {
                 take_items(&mut self.bag, &item, n);
             }
             Step::GiveMoney(n) => self.money = (self.money + n).min(999_999),
-            Step::GiveMon(species, level) => {
-                self.acts.push_front(Act::GiveMon { species, level })
-            }
+            Step::GiveMon(species, level) => self.acts.push_front(Act::GiveMon { species, level }),
             Step::Battle(f) => {
                 let fight = self.script_fight(&f);
                 self.acts.push_front(Act::Trainer(fight));
@@ -718,7 +714,10 @@ impl Session {
         let mut acts = Vec::new();
         if seen {
             let name = a.object.name.clone();
-            acts.push(Act::Step(Step::Emote(Who::Obj(name.clone()), "shock".into())));
+            acts.push(Act::Step(Step::Emote(
+                Who::Obj(name.clone()),
+                "shock".into(),
+            )));
             acts.push(Act::Step(Step::Approach(Who::Obj(name))));
         }
         acts.extend(match header.as_ref().and_then(|h| h.battle_text.clone()) {
@@ -742,8 +741,7 @@ impl Session {
 
     fn trainer_beaten(&self, map: &str, a: &crate::overworld::Actor) -> bool {
         self.defeated.contains(&defeat_key(map, a.index))
-            || a
-                .object
+            || a.object
                 .trainer
                 .as_ref()
                 .is_some_and(|h| self.flags.contains(&h.event))
@@ -949,7 +947,9 @@ impl Session {
                         )
                 });
                 if !dungeon {
-                    self.say(Dialogue::line("This isn't the").then(Break::Next, "time to use that!"));
+                    self.say(
+                        Dialogue::line("This isn't the").then(Break::Next, "time to use that!"),
+                    );
                     return Scene::Bag(menu);
                 }
                 take_items(&mut self.bag, &item, 1);
@@ -1012,8 +1012,7 @@ impl Session {
             }
             if mon.knows(&mv) {
                 self.say(
-                    Dialogue::line(format!("{nick} knows"))
-                        .then(Break::Next, format!("{name}.")),
+                    Dialogue::line(format!("{nick} knows")).then(Break::Next, format!("{name}.")),
                 );
                 return Scene::World;
             }
@@ -1026,8 +1025,7 @@ impl Session {
             if learned_now {
                 self.sounds.push(SoundCue::Sfx(sfx::LEVEL_UP));
                 self.say(
-                    Dialogue::line(format!("{nick} learned"))
-                        .then(Break::Next, format!("{name}!")),
+                    Dialogue::line(format!("{nick} learned")).then(Break::Next, format!("{name}!")),
                 );
                 return Scene::World;
             }
@@ -1049,7 +1047,9 @@ impl Session {
                         .then(Break::Next, format!("by {}!", mon.hp - before)),
                 )
             }
-            Some(BattleItem::FullRestore) if !mon.fainted() && (mon.hp < max || mon.status.is_some()) => {
+            Some(BattleItem::FullRestore)
+                if !mon.fainted() && (mon.hp < max || mon.status.is_some()) =>
+            {
                 mon.hp = max;
                 mon.cure();
                 Some(Dialogue::line(format!("{nick}'s HP")).then(Break::Next, "was restored."))
@@ -1066,11 +1066,12 @@ impl Session {
             }
             _ => match item {
                 "REVIVE" | "MAX_REVIVE" if mon.fainted() => {
-                    mon.hp = if item == "REVIVE" { (max / 2).max(1) } else { max };
-                    Some(
-                        Dialogue::line(format!("{nick} is"))
-                            .then(Break::Next, "revitalized!"),
-                    )
+                    mon.hp = if item == "REVIVE" {
+                        (max / 2).max(1)
+                    } else {
+                        max
+                    };
+                    Some(Dialogue::line(format!("{nick} is")).then(Break::Next, "revitalized!"))
                 }
                 _ => None,
             },
@@ -1111,8 +1112,8 @@ fn field_use(data: &crate::data::GameData, item: &str) -> FieldUse {
         "SUPER_REPEL" => return FieldUse::Repel(200),
         "MAX_REPEL" => return FieldUse::Repel(250),
         "ESCAPE_ROPE" => return FieldUse::EscapeRope,
-        "REVIVE" | "MAX_REVIVE" | "MOON_STONE" | "FIRE_STONE" | "THUNDER_STONE"
-        | "WATER_STONE" | "LEAF_STONE" => return FieldUse::OnMon,
+        "REVIVE" | "MAX_REVIVE" | "MOON_STONE" | "FIRE_STONE" | "THUNDER_STONE" | "WATER_STONE"
+        | "LEAF_STONE" => return FieldUse::OnMon,
         _ => {}
     }
     match battle_item(item) {

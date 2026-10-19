@@ -154,7 +154,19 @@ fn the_bot_plays_from_the_title_to_the_boulder_badge() {
         ));
         Ok(())
     })
-    .unwrap_or_else(|e| panic!("{e}\nmarks so far: {maps:?}"));
+    .unwrap_or_else(|e| {
+        panic!(
+            "{e}\nmarks so far: {maps:?}\n{} battles, {} steps, party {:?}, badges {:?}, beaten {:?}",
+            s.battles,
+            s.steps,
+            s.party
+                .iter()
+                .map(|m| (m.species.clone(), m.level, m.hp))
+                .collect::<Vec<_>>(),
+            s.badges,
+            s.defeated
+        )
+    });
     eprintln!(
         "the badge in {ticks} ticks ({} min of play), {} battles, party {:?}",
         ticks / 3600,
@@ -195,7 +207,11 @@ fn the_bot_plays_from_the_title_to_the_boulder_badge() {
     assert!(s.bag.iter().any(|(i, _)| i == "TM_BIDE"));
     assert!(!s.bag.iter().any(|(i, _)| i == "OAKS_PARCEL"));
     // The forest's trainer and the gym's were fought where they stand.
-    assert!(s.flags.contains("EVENT_BEAT_VIRIDIAN_FOREST_TRAINER_0"), "{:?}", s.flags);
+    assert!(
+        s.flags.contains("EVENT_BEAT_VIRIDIAN_FOREST_TRAINER_0"),
+        "{:?}",
+        s.flags
+    );
     assert!(s.flags.contains("EVENT_BEAT_PEWTER_GYM_TRAINER_0"));
     // A blackout now returns to Pewter, where the bot last healed.
     assert_eq!(s.blackout, "PewterCity");

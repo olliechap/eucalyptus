@@ -425,7 +425,11 @@ mod tests {
         assert!(!Cond::Not(Box::new(Cond::Flag("EVENT_GOT_STARTER".into()))).holds(&w));
         assert!(Cond::All(vec![Cond::Item("POTION".into()), Cond::At(3, 4)]).holds(&w));
         assert!(!Cond::All(vec![Cond::Item("ANTIDOTE".into()), Cond::At(3, 4)]).holds(&w));
-        assert!(Cond::Any(vec![Cond::Badge("BOULDERBADGE".into()), Cond::Facing(Dir4::Up)]).holds(&w));
+        assert!(Cond::Any(vec![
+            Cond::Badge("BOULDERBADGE".into()),
+            Cond::Facing(Dir4::Up)
+        ])
+        .holds(&w));
         assert!(!Cond::Any(vec![]).holds(&w));
     }
 

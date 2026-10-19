@@ -32,8 +32,8 @@ pub mod pack;
 pub mod party;
 pub mod script;
 pub mod session;
-pub mod story;
 pub mod sound;
+pub mod story;
 pub mod trainer;
 pub mod voxel;
 

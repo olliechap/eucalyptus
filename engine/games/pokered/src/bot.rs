@@ -277,7 +277,12 @@ pub fn story_plan() -> Vec<Goal> {
                 "ViridianCity",
                 "ViridianPokecenter",
             ],
-            back: &["ViridianCity", "Route2", "ViridianForestSouthGate", "ViridianForest"],
+            back: &[
+                "ViridianCity",
+                "Route2",
+                "ViridianForestSouthGate",
+                "ViridianForest",
+            ],
         },
         Travel {
             map: "ViridianForestNorthGate",
@@ -341,7 +346,12 @@ pub fn story_plan() -> Vec<Goal> {
                 "PewterCity",
                 "PewterPokecenter",
             ],
-            back: &["PewterCity", "Route2", "ViridianForestNorthGate", "ViridianForest"],
+            back: &[
+                "PewterCity",
+                "Route2",
+                "ViridianForestNorthGate",
+                "ViridianForest",
+            ],
         },
         Travel {
             map: "ViridianForestNorthGate",
@@ -375,7 +385,7 @@ pub fn story_plan() -> Vec<Goal> {
         Wait(20),
         Mark("pewter-gym"),
         TalkTo("PEWTERGYM_BROCK"),
-        Until(|s| s.badges.iter().any(|b| b == "BOULDERBADGE") && s.text_rows().is_some()),
+        Until(|s| s.badges.iter().any(|b| b == "BOULDERBADGE")),
         Mark("badge"),
         ClearText,
         Menu("PLAYER"),
@@ -407,7 +417,11 @@ pub fn story_plan() -> Vec<Goal> {
 /// The watchers the story plan's screenshots use, for moments the plan cannot stop at.
 pub fn story_watchers() -> Vec<Watcher> {
     vec![
-        ("naming", |s| s.intro().is_some_and(|i| i.naming().is_some()), 20),
+        (
+            "naming",
+            |s| s.intro().is_some_and(|i| i.naming().is_some()),
+            20,
+        ),
         (
             "oak-walks",
             |s| {
@@ -456,7 +470,8 @@ pub fn story_watchers() -> Vec<Watcher> {
         (
             "gym-trainer",
             |s| {
-                s.battle().is_some_and(|b| b.foe_class() == Some("JR_TRAINER_M"))
+                s.battle()
+                    .is_some_and(|b| b.foe_class() == Some("JR_TRAINER_M"))
             },
             150,
         ),
@@ -465,7 +480,18 @@ pub fn story_watchers() -> Vec<Watcher> {
             |s| s.battle().is_some_and(|b| b.foe_class() == Some("BROCK")),
             200,
         ),
-        ("nurse", |s| s.text_rows().is_some() && s.scene_name() == "world" && s.world.as_ref().is_some_and(|w| w.map_name().ends_with("Pokecenter")) && s.asking(), 5),
+        (
+            "nurse",
+            |s| {
+                s.text_rows().is_some()
+                    && s.scene_name() == "world"
+                    && s.world
+                        .as_ref()
+                        .is_some_and(|w| w.map_name().ends_with("Pokecenter"))
+                    && s.asking()
+            },
+            5,
+        ),
     ]
 }
 
@@ -908,22 +934,28 @@ impl Bot {
                 .foot_tile(c)
                 .is_some_and(|t| w.tileset.set.has(t, flags::GRASS))
         };
-        if !on_grass(w.player.cell) {
+        let here = w.player.cell;
+        if !on_grass(here) {
             return step_toward(s, on_grass).map_or(Held::default(), Held::toward);
         }
-        if w.player.is_idle() {
-            let ahead = self.grass_dir.step(w.player.cell, 1);
-            if !(on_grass(ahead) && w.walkable(ahead)) {
-                self.grass_dir = Dir4::ALL
-                    .into_iter()
-                    .find(|d| {
-                        let c = d.step(w.player.cell, 1);
-                        *d != self.grass_dir && on_grass(c) && w.walkable(c)
-                    })
-                    .unwrap_or(self.grass_dir.opposite());
-            }
+        // Stay in the grass: a direction that leaves it would walk out and straight back in
+        // for ever. Only turn where the next cell is grass too, and wait if none is.
+        let stays = |d: Dir4| {
+            let c = d.step(here, 1);
+            on_grass(c) && w.walkable(c)
+        };
+        if !stays(self.grass_dir) {
+            self.grass_dir = Dir4::ALL
+                .into_iter()
+                .find(|d| *d != self.grass_dir.opposite() && stays(*d))
+                .or_else(|| Dir4::ALL.into_iter().find(|d| stays(*d)))
+                .unwrap_or(self.grass_dir);
         }
-        Held::toward(self.grass_dir)
+        if stays(self.grass_dir) {
+            Held::toward(self.grass_dir)
+        } else {
+            Held::default()
+        }
     }
 
     /// One tick of travelling to `want` (a map next to this one, or this one).
@@ -1005,8 +1037,10 @@ impl Bot {
                 Held::default()
             });
         }
-        Ok(step_toward(s, |c| Dir4::between(c, at).is_some())
-            .map_or(Held::default(), Held::toward))
+        Ok(
+            step_toward(s, |c| Dir4::between(c, at).is_some())
+                .map_or(Held::default(), Held::toward),
+        )
     }
 
     /// Plays through whatever is not walking: text (A), questions (yes), battles, menus
@@ -1195,6 +1229,7 @@ fn exits(s: &Session, want: &str) -> Vec<(Cell, Dir4)> {
         return out;
     };
     let data = &s.data;
+    let (cw, ch) = w.map.cells();
     for wp in &w.map.data.warps {
         let dest = if wp.dest_map == "LAST_MAP" {
             Some(w.last_outdoor.clone())
@@ -1202,11 +1237,22 @@ fn exits(s: &Session, want: &str) -> Vec<(Cell, Dir4)> {
             data.index.names.get(&wp.dest_map).cloned()
         };
         if dest.as_deref() == Some(want) {
-            // Mats are left by walking on down off them.
-            out.push(((wp.x, wp.y), Dir4::Down));
+            // A warp on an edge is left by stepping off the map, so push outwards; a mat
+            // inside the map is left by walking off it.
+            let push = if wp.y == 0 {
+                Dir4::Up
+            } else if wp.y == ch - 1 {
+                Dir4::Down
+            } else if wp.x == 0 {
+                Dir4::Left
+            } else if wp.x == cw - 1 {
+                Dir4::Right
+            } else {
+                Dir4::Down
+            };
+            out.push(((wp.x, wp.y), push));
         }
     }
-    let (cw, ch) = w.map.cells();
     for c in &w.map.data.connections {
         if c.map != want {
             continue;
@@ -1260,13 +1306,15 @@ pub fn walk_grid(s: &Session) -> String {
     };
     let (cw, ch) = w.map.cells();
     let mut out = format!(
-        "{} at {:?} facing {:?} (idle {} moving {} bumping {}), scene {}, text {:?}, asking {}, party {:?}, acts {}\n",
+        "{} at {:?} facing {:?} (idle {} moving {} bumping {} target {:?} progress {}), scene {}, text {:?}, asking {}, party {:?}, acts {}\n",
         w.map_name(),
         w.player.cell,
         w.player.facing,
         w.player.is_idle(),
         w.player.is_moving(),
         w.player.is_bumping(),
+        w.player.target(),
+        w.player.progress(),
         s.scene_name(),
         s.text_rows(),
         s.asking(),

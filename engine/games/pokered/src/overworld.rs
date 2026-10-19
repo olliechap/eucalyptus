@@ -794,7 +794,13 @@ impl Overworld {
     }
 
     /// Draws a text box with `rows` at the bottom of the screen.
-    pub fn draw_text_box(frame: &mut CanvasFrame, ink: &Ink, rows: &[String], more: bool, cols: i32) {
+    pub fn draw_text_box(
+        frame: &mut CanvasFrame,
+        ink: &Ink,
+        rows: &[String],
+        more: bool,
+        cols: i32,
+    ) {
         ink.frame_box(frame, 0, 12, cols - 1, 17);
         for (i, row) in rows.iter().enumerate() {
             ink.text(frame, row, 1, 14 + i as i32 * 2);

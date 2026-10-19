@@ -685,7 +685,14 @@ mod tests {
 
     #[test]
     fn a_follower_walks_its_steps_and_waits_when_blocked() {
-        let mut m = GridMover::new((0, 0), Dir4::Down, GridParams { turn_ticks: 0, ..params() });
+        let mut m = GridMover::new(
+            (0, 0),
+            Dir4::Down,
+            GridParams {
+                turn_ticks: 0,
+                ..params()
+            },
+        );
         let mut f = PathFollower::new([Dir4::Right, Dir4::Right, Dir4::Down]);
         let mut wall = true;
         for _ in 0..60 {

@@ -289,27 +289,32 @@ pub fn bot_shots(dir: &Path, data: Option<&Path>) -> Result<(), String> {
     let mut session = Session::new(GameData::load(content)?, None, 7);
     let mut textures = Textures::new(client.features.canvas()?.clone())?;
     let mut voxel = VoxelView::new();
-    let mut bot = crate::bot::Bot::new(crate::bot::story_plan())
-        .watching(crate::bot::story_watchers());
-    let ticks = crate::bot::run(&mut session, &mut bot, crate::bot::STORY_TICKS, |name, session| {
-        let path = dir.join(format!("{name}.png"));
-        draw_2d(&mut client, session, &mut textures, Some(&path))?;
-        println!("shot {}", path.display());
-        if VOXEL_SHOTS.contains(&name) {
-            let path = dir.join(format!("{name}-3d.png"));
-            client.shot(&path, SHOT_WARM, SHOT_DT, |client, capture| {
-                voxel.draw(client, session, &mut textures, Some(SHOT_DT), capture)
-            })?;
-            if let Some(b) = voxel.last_build.take() {
-                println!(
+    let mut bot =
+        crate::bot::Bot::new(crate::bot::story_plan()).watching(crate::bot::story_watchers());
+    let ticks = crate::bot::run(
+        &mut session,
+        &mut bot,
+        crate::bot::STORY_TICKS,
+        |name, session| {
+            let path = dir.join(format!("{name}.png"));
+            draw_2d(&mut client, session, &mut textures, Some(&path))?;
+            println!("shot {}", path.display());
+            if VOXEL_SHOTS.contains(&name) {
+                let path = dir.join(format!("{name}-3d.png"));
+                client.shot(&path, SHOT_WARM, SHOT_DT, |client, capture| {
+                    voxel.draw(client, session, &mut textures, Some(SHOT_DT), capture)
+                })?;
+                if let Some(b) = voxel.last_build.take() {
+                    println!(
                     "voxel {}: {} vertices, {} triangles, {} buildings, {}x{} texture, built in {:.1} ms",
                     b.map, b.vertices, b.triangles, b.buildings, b.texture.0, b.texture.1, b.millis
                 );
+                }
+                voxel.hide(&mut client);
             }
-            voxel.hide(&mut client);
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
     let lead = session
         .party
         .first()
