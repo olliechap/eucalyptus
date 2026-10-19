@@ -1,0 +1,1320 @@
+//! The endpoint: one per process role. It owns the IO, the connection table and the handshake.
+//!
+//! Handshake (netcode.io style, with a stateless cookie):
+//!
+//! 1. The client sends `ConnectionRequest` with its token's sealed private part, padded to
+//!    1,200 bytes.
+//! 2. The server opens the token, checks expiry, protocol and its own address, and answers
+//!    `Challenge` with a cookie sealed under a key only it holds. It keeps no state.
+//! 3. The client echoes the cookie in `ChallengeResponse`, with its channel layout hash sealed
+//!    under the token's client-to-server key.
+//! 4. The server opens the cookie (which carries the traffic keys), checks the response, the
+//!    single-use token cache and its capacity, allocates a slot and sends `Connected`.
+
+use std::collections::VecDeque;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use euc_diagnostics::{MetricRegistry, Metrics};
+
+use crate::channel::ChannelLayout;
+use crate::config::TransportConfig;
+use crate::connection::{
+    Connection, ConnectionId, ConnectionInit, ConnectionState, DisconnectReason, Keys, MessageId,
+    ReceivedMessage,
+};
+use crate::crypto::{keyed_hash64, xopen, xseal, Direction, Key, PacketKey, TAG_BYTES};
+use crate::io::{ConditionedIo, DatagramIo, LoopbackNet, UdpIo};
+use crate::metrics::{self, TRANSPORT_METRICS};
+use crate::sim::NetConditioner;
+use crate::token::{
+    open_private, token_id, ClientId, ConnectToken, Cursor, PrivateToken, PRIVATE_TOKEN_BYTES,
+    USER_DATA_BYTES,
+};
+use crate::wire::{Header, PacketType, HEADER_BYTES, MAX_DATAGRAM, REQUEST_BYTES};
+use crate::{NetInstant, TransportError};
+
+/// Which side of connections an endpoint is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndpointRole {
+    Client,
+    Server,
+}
+
+/// Keys an endpoint uses.
+#[derive(Clone, Debug, Default)]
+pub struct CryptoConfig {
+    /// Server: the key shared with online services that opens connect tokens.
+    pub token_key: Option<Key>,
+    /// Server: the key that seals challenge cookies. `None` draws a random one.
+    pub cookie_key: Option<Key>,
+}
+
+/// How to make an endpoint.
+#[derive(Clone, Debug)]
+pub struct EndpointDesc {
+    pub role: EndpointRole,
+    /// The game's protocol id; tokens and every packet's associated data carry it, so
+    /// mismatched builds fail authentication instead of misparsing.
+    pub protocol_id: u64,
+    /// Declared once; identical on both ends.
+    pub channels: ChannelLayout,
+    pub config: TransportConfig,
+    pub crypto: CryptoConfig,
+    /// A conditioner on this endpoint's IO. `None` falls back to `config.conditioner`.
+    pub conditioner: Option<NetConditioner>,
+    /// Server: opaque to transport, sent to clients in `Connected` (a tick rate, for example).
+    pub server_info: u64,
+    /// Server: the addresses tokens must name. Empty means the bound address.
+    pub public_addrs: Vec<SocketAddr>,
+}
+
+impl EndpointDesc {
+    pub fn client(protocol_id: u64, channels: ChannelLayout) -> Self {
+        Self {
+            role: EndpointRole::Client,
+            protocol_id,
+            channels,
+            config: TransportConfig::default(),
+            crypto: CryptoConfig::default(),
+            conditioner: None,
+            server_info: 0,
+            public_addrs: Vec::new(),
+        }
+    }
+
+    pub fn server(protocol_id: u64, channels: ChannelLayout, token_key: Key) -> Self {
+        Self {
+            role: EndpointRole::Server,
+            crypto: CryptoConfig {
+                token_key: Some(token_key),
+                cookie_key: None,
+            },
+            ..Self::client(protocol_id, channels)
+        }
+    }
+}
+
+/// What one [`Endpoint::poll`] produced. Buffers are reused; `poll` clears them.
+#[derive(Clone, Debug, Default)]
+pub struct TransportEvents {
+    pub connected: Vec<ConnectionId>,
+    pub disconnected: Vec<(ConnectionId, DisconnectReason)>,
+    pub messages: Vec<ReceivedMessage>,
+    /// Messages every carrying packet of which was acked (replication's baselines).
+    pub acked: Vec<(ConnectionId, MessageId)>,
+    /// Unreliable or sequenced messages whose packet was lost or that were dropped unsent.
+    pub lost: Vec<(ConnectionId, MessageId)>,
+}
+
+impl TransportEvents {
+    pub fn clear(&mut self) {
+        self.connected.clear();
+        self.disconnected.clear();
+        self.messages.clear();
+        self.acked.clear();
+        self.lost.clear();
+    }
+}
+
+/// Endpoint-wide counters, including traffic that never reached a connection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EndpointCounters {
+    pub datagrams_received: u64,
+    pub datagrams_sent: u64,
+    pub bytes_received: u64,
+    pub bytes_sent: u64,
+    /// Datagrams that failed to parse or authenticate.
+    pub malformed_packets: u64,
+    pub rate_limited_drops: u64,
+    pub banned_drops: u64,
+    /// Tokens refused: expired, unopenable, for another server, or replayed.
+    pub tokens_refused: u64,
+    pub challenges_sent: u64,
+    pub handshakes_denied: u64,
+    pub connections_opened: u64,
+}
+
+const COOKIE_PLAIN: usize = 8 * 4 + 2 + 32 + 32 + USER_DATA_BYTES;
+const COOKIE_BYTES: usize = 24 + COOKIE_PLAIN + TAG_BYTES;
+const COOKIE_LIFETIME_S: u64 = 10;
+const CONNECTED_BODY: usize = 4 + 8 + 2 + 8 + 2;
+const USED_TOKENS: usize = 65_536;
+const LIMITER_BUCKETS: usize = 256;
+const LIMITER_RATE: f64 = 20.0;
+const LIMITER_BURST: f64 = 40.0;
+const MAX_DATAGRAMS_PER_POLL: usize = 8192;
+const SLOT_BITS: u32 = 14;
+
+struct ClientHandshake {
+    token: ConnectToken,
+    addr_index: usize,
+    addr_started: NetInstant,
+    last_sent: Option<NetInstant>,
+    cookie: Option<Vec<u8>>,
+}
+
+/// One per process role: sockets or loopback, the connection table and the handshake.
+pub struct Endpoint {
+    role: EndpointRole,
+    protocol_id: u64,
+    layout: Arc<ChannelLayout>,
+    config: Arc<TransportConfig>,
+    token_key: Option<Key>,
+    cookie_key: Key,
+    cookie_prefix: [u8; 16],
+    cookie_counter: u64,
+    limiter_key: Key,
+    server_info: u64,
+    public_addrs: Vec<SocketAddr>,
+    io: Box<dyn DatagramIo>,
+    slots: Vec<Option<Connection>>,
+    generations: Vec<u16>,
+    free: Vec<usize>,
+    active: usize,
+    client: Option<ClientHandshake>,
+    used_tokens: VecDeque<(u64, u64, SocketAddr)>,
+    limiter: Vec<(f64, NetInstant)>,
+    bans: Vec<(IpAddr, NetInstant)>,
+    handshake_seq: u64,
+    counters: EndpointCounters,
+    pending_connected: Vec<ConnectionId>,
+    pending_disconnected: Vec<(ConnectionId, DisconnectReason)>,
+    recv_buf: Vec<u8>,
+    out_buf: Vec<u8>,
+    datagrams: Vec<Vec<u8>>,
+    published: [u64; 9],
+}
+
+impl std::fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Endpoint")
+            .field("role", &self.role)
+            .field("local_addr", &self.io.local_addr())
+            .field("connections", &self.active)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Endpoint {
+    /// An endpoint over `io`. A conditioner from the description or from `net.conditioner`
+    /// wraps the IO.
+    pub fn new(desc: EndpointDesc, io: Box<dyn DatagramIo>) -> Result<Self, TransportError> {
+        desc.config.io_backend.resolve()?;
+        let conditioner = match (&desc.conditioner, &desc.config.conditioner) {
+            (Some(c), _) => Some(c.clone()),
+            (None, Some(name)) => Some(NetConditioner::profile(name).ok_or_else(|| {
+                TransportError::Config(format!("unknown conditioner profile {name:?}"))
+            })?),
+            (None, None) => None,
+        };
+        let io: Box<dyn DatagramIo> = match conditioner {
+            Some(c) => Box::new(ConditionedIo::new(io, &c)),
+            None => io,
+        };
+        if desc.role == EndpointRole::Server && desc.crypto.token_key.is_none() {
+            return Err(TransportError::Config("a server needs a token key".into()));
+        }
+        let max = desc.config.max_connections.clamp(1, 10_000) as usize;
+        let random =
+            || Key::random().map_err(|_| TransportError::Config("no OS randomness".into()));
+        let cookie_key = match desc.crypto.cookie_key {
+            Some(k) => k,
+            None => random()?,
+        };
+        let limiter_key = random()?;
+        let mut cookie_prefix = [0u8; 16];
+        cookie_prefix.copy_from_slice(&random()?.0[..16]);
+        let public_addrs = if desc.public_addrs.is_empty() {
+            vec![io.local_addr()]
+        } else {
+            desc.public_addrs
+        };
+        let slots = if desc.role == EndpointRole::Server {
+            max
+        } else {
+            1
+        };
+        Ok(Self {
+            role: desc.role,
+            protocol_id: desc.protocol_id,
+            layout: Arc::new(desc.channels),
+            config: Arc::new(desc.config),
+            token_key: desc.crypto.token_key,
+            cookie_key,
+            cookie_prefix,
+            cookie_counter: 0,
+            limiter_key,
+            server_info: desc.server_info,
+            public_addrs,
+            io,
+            slots: (0..slots).map(|_| None).collect(),
+            generations: vec![0; slots],
+            free: (0..slots).rev().collect(),
+            active: 0,
+            client: None,
+            used_tokens: VecDeque::new(),
+            limiter: vec![(LIMITER_BURST, NetInstant::ZERO); LIMITER_BUCKETS],
+            bans: Vec::new(),
+            handshake_seq: 0,
+            counters: EndpointCounters::default(),
+            pending_connected: Vec::new(),
+            pending_disconnected: Vec::new(),
+            recv_buf: vec![0u8; MAX_DATAGRAM],
+            out_buf: Vec::with_capacity(MAX_DATAGRAM),
+            datagrams: Vec::new(),
+            published: [0; 9],
+        })
+    }
+
+    /// An endpoint on a UDP socket bound to `addr` (port 0 picks one).
+    pub fn bind_udp(desc: EndpointDesc, addr: SocketAddr) -> Result<Self, TransportError> {
+        desc.config.io_backend.resolve()?;
+        Self::new(desc, Box::new(UdpIo::bind(addr)?))
+    }
+
+    /// An endpoint on an in-memory loopback network.
+    pub fn loopback(
+        desc: EndpointDesc,
+        net: &LoopbackNet,
+        addr: SocketAddr,
+    ) -> Result<Self, TransportError> {
+        Self::new(desc, Box::new(net.socket(addr)?))
+    }
+
+    pub fn role(&self) -> EndpointRole {
+        self.role
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.io.local_addr()
+    }
+
+    pub fn layout(&self) -> &ChannelLayout {
+        &self.layout
+    }
+
+    pub fn config(&self) -> &TransportConfig {
+        &self.config
+    }
+
+    pub fn counters(&self) -> EndpointCounters {
+        self.counters
+    }
+
+    /// The conditioner's counters (upstream, downstream), when one is in the path.
+    pub fn link_stats(&self) -> Option<(crate::LinkStats, crate::LinkStats)> {
+        self.io.link_stats()
+    }
+
+    fn slot_of(id: ConnectionId) -> usize {
+        (id.0 & ((1 << SLOT_BITS) - 1)) as usize
+    }
+
+    pub fn connection(&self, id: ConnectionId) -> Option<&Connection> {
+        self.slots
+            .get(Self::slot_of(id))?
+            .as_ref()
+            .filter(|c| c.id == id)
+    }
+
+    pub fn connection_mut(&mut self, id: ConnectionId) -> Option<&mut Connection> {
+        self.slots
+            .get_mut(Self::slot_of(id))?
+            .as_mut()
+            .filter(|c| c.id == id)
+    }
+
+    pub fn connections(&self) -> impl Iterator<Item = &Connection> {
+        self.slots.iter().flatten()
+    }
+
+    pub fn connections_mut(&mut self) -> impl Iterator<Item = &mut Connection> {
+        self.slots.iter_mut().flatten()
+    }
+
+    /// Connected connections.
+    pub fn connected_count(&self) -> usize {
+        self.connections().filter(|c| c.is_connected()).count()
+    }
+
+    fn allocate(&mut self) -> Option<(usize, ConnectionId)> {
+        let slot = self.free.pop()?;
+        let gen = &mut self.generations[slot];
+        *gen = (*gen % 1023) + 1;
+        let id = ConnectionId((u32::from(*gen) << SLOT_BITS) | slot as u32);
+        self.active += 1;
+        Some((slot, id))
+    }
+
+    fn release(&mut self, id: ConnectionId, reason: DisconnectReason) {
+        let slot = Self::slot_of(id);
+        if let Some(Some(c)) = self.slots.get(slot) {
+            if c.id == id {
+                self.slots[slot] = None;
+                self.free.push(slot);
+                self.active -= 1;
+                self.pending_disconnected.push((id, reason));
+                if self.role == EndpointRole::Client {
+                    self.client = None;
+                }
+            }
+        }
+    }
+
+    /// Client: starts connecting with a token from online services. Packets go out on the
+    /// next [`Endpoint::flush`].
+    pub fn connect(
+        &mut self,
+        now: NetInstant,
+        token: ConnectToken,
+    ) -> Result<ConnectionId, TransportError> {
+        if self.role != EndpointRole::Client {
+            return Err(TransportError::Config("only clients connect".into()));
+        }
+        if self.active > 0 {
+            return Err(TransportError::Config(
+                "this client already has a connection".into(),
+            ));
+        }
+        if token.public.protocol_id != self.protocol_id
+            || now.as_secs() >= token.public.expires
+            || token.public.server_addrs.is_empty()
+        {
+            return Err(TransportError::InvalidToken);
+        }
+        let (slot, id) = self.allocate().ok_or(TransportError::ServerFull)?;
+        let p = &token.public;
+        let conn = Connection::new(ConnectionInit {
+            id,
+            wire_id: 0,
+            remote: p.server_addrs[0],
+            state: ConnectionState::Connecting,
+            client_id: ClientId(0),
+            user_data: Box::new([0; USER_DATA_BYTES]),
+            token_id: token_id(&p.nonce),
+            keys: Keys {
+                send: PacketKey::new(&p.client_to_server_key),
+                recv: PacketKey::new(&p.server_to_client_key),
+                send_dir: Direction::ClientToServer,
+                recv_dir: Direction::ServerToClient,
+            },
+            protocol_id: self.protocol_id,
+            layout: Arc::clone(&self.layout),
+            config: Arc::clone(&self.config),
+            timeout_s: p.timeout_s,
+            now,
+        });
+        self.slots[slot] = Some(conn);
+        self.client = Some(ClientHandshake {
+            token,
+            addr_index: 0,
+            addr_started: now,
+            last_sent: None,
+            cookie: None,
+        });
+        Ok(id)
+    }
+
+    /// Closes a connection. Disconnect packets go out on the next flush; the event arrives on
+    /// the next poll.
+    pub fn disconnect(&mut self, id: ConnectionId, reason: DisconnectReason) {
+        let Some(conn) = self.connection_mut(id) else {
+            return;
+        };
+        match conn.state {
+            ConnectionState::Connected => conn.state = ConnectionState::Disconnecting(reason),
+            ConnectionState::Connecting | ConnectionState::Challenged => {
+                conn.state = ConnectionState::Disconnected(reason);
+                self.release(id, reason);
+            }
+            _ => {}
+        }
+    }
+
+    /// Bans `ip` until `until`: its datagrams are dropped and its connections closed.
+    pub fn ban(&mut self, ip: IpAddr, until: NetInstant) {
+        self.bans.retain(|(b, _)| *b != ip);
+        self.bans.push((ip, until));
+        let ids: Vec<ConnectionId> = self
+            .connections()
+            .filter(|c| c.remote.ip() == ip)
+            .map(|c| c.id)
+            .collect();
+        for id in ids {
+            self.disconnect(id, DisconnectReason::Banned);
+        }
+    }
+
+    fn banned(&mut self, ip: IpAddr, now: NetInstant) -> bool {
+        self.bans.retain(|(_, until)| *until > now);
+        self.bans.iter().any(|(b, _)| *b == ip)
+    }
+
+    fn rate_ok(&mut self, ip: IpAddr, now: NetInstant) -> bool {
+        let bytes = match ip {
+            IpAddr::V4(v) => v.octets().to_vec(),
+            IpAddr::V6(v) => v.octets().to_vec(),
+        };
+        let i = (keyed_hash64(&self.limiter_key, &[&bytes]) % LIMITER_BUCKETS as u64) as usize;
+        let (tokens, last) = &mut self.limiter[i];
+        let dt = now.since(*last) as f64 / 1e6;
+        *tokens = (*tokens + dt * LIMITER_RATE).min(LIMITER_BURST);
+        *last = now;
+        if *tokens >= 1.0 {
+            *tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Receives every waiting datagram, runs timeouts and fills `out`. Call before simulation
+    /// (the kernel's `NetReceive` phase).
+    pub fn poll(
+        &mut self,
+        now: NetInstant,
+        out: &mut TransportEvents,
+    ) -> Result<(), TransportError> {
+        out.clear();
+        self.io.pump(now)?;
+        let mut buf = std::mem::take(&mut self.recv_buf);
+        for _ in 0..MAX_DATAGRAMS_PER_POLL {
+            let Some((n, from)) = self.io.recv(now, &mut buf)? else {
+                break;
+            };
+            self.counters.datagrams_received += 1;
+            self.counters.bytes_received += n as u64;
+            if let Some(data) = buf.get_mut(..n) {
+                self.handle(now, from, data, out);
+            }
+        }
+        self.recv_buf = buf;
+        self.run_timeouts(now);
+        out.connected.append(&mut self.pending_connected);
+        out.disconnected.append(&mut self.pending_disconnected);
+        for c in self.slots.iter_mut().flatten() {
+            out.acked
+                .extend(c.acked_events.drain(..).map(|m| (c.id, m)));
+            out.lost.extend(c.lost_events.drain(..).map(|m| (c.id, m)));
+        }
+        Ok(())
+    }
+
+    fn run_timeouts(&mut self, now: NetInstant) {
+        let mut expired = Vec::new();
+        for c in self.slots.iter().flatten() {
+            if c.is_connected() && now.since(c.last_recv) > c.timeout_us {
+                expired.push((c.id, DisconnectReason::Timeout));
+            }
+        }
+        if let (Some(hs), Some(conn)) = (self.client.as_mut(), self.slots[0].as_mut()) {
+            if matches!(
+                conn.state,
+                ConnectionState::Connecting | ConnectionState::Challenged
+            ) {
+                let timeout = u64::from(if hs.token.public.timeout_s == 0 {
+                    self.config.timeout_s
+                } else {
+                    hs.token.public.timeout_s
+                }) * 1_000_000;
+                if now.as_secs() >= hs.token.public.expires {
+                    expired.push((conn.id, DisconnectReason::TokenExpired));
+                } else if now.since(hs.addr_started) > timeout {
+                    // Try the token's next server address, or give up.
+                    hs.addr_index += 1;
+                    match hs.token.public.server_addrs.get(hs.addr_index) {
+                        Some(addr) => {
+                            conn.remote = *addr;
+                            conn.state = ConnectionState::Connecting;
+                            hs.addr_started = now;
+                            hs.last_sent = None;
+                            hs.cookie = None;
+                        }
+                        None => expired.push((conn.id, DisconnectReason::Timeout)),
+                    }
+                }
+            }
+        }
+        for (id, reason) in expired {
+            if let Some(c) = self.connection_mut(id) {
+                c.state = ConnectionState::Disconnected(reason);
+            }
+            self.release(id, reason);
+        }
+    }
+
+    fn handle(
+        &mut self,
+        now: NetInstant,
+        from: SocketAddr,
+        data: &mut [u8],
+        out: &mut TransportEvents,
+    ) {
+        if self.banned(from.ip(), now) {
+            self.counters.banned_drops += 1;
+            return;
+        }
+        let Some(header) = Header::read(data) else {
+            self.counters.malformed_packets += 1;
+            return;
+        };
+        let ok = match (self.role, header.kind) {
+            (EndpointRole::Server, PacketType::ConnectionRequest) => {
+                if !self.rate_ok(from.ip(), now) {
+                    self.counters.rate_limited_drops += 1;
+                    return;
+                }
+                self.on_request(now, from, data)
+            }
+            (EndpointRole::Server, PacketType::ChallengeResponse) => {
+                if !self.rate_ok(from.ip(), now) {
+                    self.counters.rate_limited_drops += 1;
+                    return;
+                }
+                self.on_response(now, from, &header, data)
+            }
+            (EndpointRole::Client, PacketType::Challenge) => self.on_challenge(from, &header, data),
+            (EndpointRole::Client, PacketType::Connected) => {
+                self.on_connected(now, from, &header, data)
+            }
+            (EndpointRole::Client, PacketType::Denied) => self.on_denied(from, &header, data),
+            (_, PacketType::Payload | PacketType::KeepAlive | PacketType::Disconnect) => {
+                self.on_connection_packet(now, from, &header, data, out)
+            }
+            _ => false,
+        };
+        if !ok {
+            self.counters.malformed_packets += 1;
+        }
+    }
+
+    fn handshake_aad(&self, header: &[u8], extra: &[u8]) -> Vec<u8> {
+        let mut aad = Vec::with_capacity(HEADER_BYTES + 8 + extra.len());
+        aad.extend_from_slice(&header[..HEADER_BYTES]);
+        aad.extend_from_slice(&self.protocol_id.to_le_bytes());
+        aad.extend_from_slice(extra);
+        aad
+    }
+
+    fn open_token(&self, expires: u64, nonce: &[u8; 24], sealed: &[u8]) -> Option<PrivateToken> {
+        if let Some(t) = self
+            .token_key
+            .as_ref()
+            .and_then(|k| open_private(k, self.protocol_id, expires, nonce, sealed))
+        {
+            return Some(t);
+        }
+        #[cfg(feature = "tools")]
+        if self.config.allow_insecure {
+            return open_private(
+                &crate::token::insecure_dev_key(),
+                self.protocol_id,
+                expires,
+                nonce,
+                sealed,
+            );
+        }
+        None
+    }
+
+    /// Server: a connection request. Returns false for malformed datagrams; a well-formed
+    /// request with a bad token is dropped silently (counted as refused).
+    fn on_request(&mut self, now: NetInstant, from: SocketAddr, data: &[u8]) -> bool {
+        if data.len() < REQUEST_BYTES {
+            return false;
+        }
+        let mut r = Cursor {
+            b: &data[HEADER_BYTES..],
+            at: 0,
+        };
+        let (Some(protocol), Some(expires), Some(nonce), Some(sealed)) = (
+            r.u64(),
+            r.u64(),
+            r.array::<24>(),
+            r.take(PRIVATE_TOKEN_BYTES),
+        ) else {
+            return false;
+        };
+        let now_s = now.as_secs();
+        let refuse = |s: &mut Self| {
+            s.counters.tokens_refused += 1;
+            true
+        };
+        if protocol != self.protocol_id || now_s >= expires {
+            return refuse(self);
+        }
+        let Some(token) = self.open_token(expires, &nonce, sealed) else {
+            return refuse(self);
+        };
+        let lifetime_ok = token.expires.saturating_sub(token.created)
+            <= u64::from(self.config.token_expiry_s)
+            && token.created <= now_s + 60;
+        let for_us = token
+            .server_addrs
+            .iter()
+            .any(|a| self.public_addrs.contains(a));
+        if !lifetime_ok || !for_us {
+            return refuse(self);
+        }
+        let id = token_id(&nonce);
+        self.prune_tokens(now_s);
+        if self
+            .used_tokens
+            .iter()
+            .any(|(t, _, addr)| *t == id && *addr != from)
+        {
+            return refuse(self);
+        }
+        self.send_challenge(now, from, id, &token);
+        true
+    }
+
+    fn prune_tokens(&mut self, now_s: u64) {
+        self.used_tokens.retain(|(_, expires, _)| *expires > now_s);
+    }
+
+    fn send_challenge(&mut self, now: NetInstant, to: SocketAddr, id: u64, token: &PrivateToken) {
+        let mut plain = [0u8; COOKIE_PLAIN];
+        let mut at = 0;
+        let mut put = |b: &[u8]| {
+            plain[at..at + b.len()].copy_from_slice(b);
+            at += b.len();
+        };
+        put(&token.client_id.0.to_le_bytes());
+        put(&id.to_le_bytes());
+        put(&token.expires.to_le_bytes());
+        put(&now.as_secs().to_le_bytes());
+        put(&token.timeout_s.to_le_bytes());
+        put(&token.client_to_server_key.0);
+        put(&token.server_to_client_key.0);
+        put(&token.user_data[..]);
+        let mut nonce = [0u8; 24];
+        nonce[..16].copy_from_slice(&self.cookie_prefix);
+        nonce[16..].copy_from_slice(&self.cookie_counter.to_le_bytes());
+        self.cookie_counter += 1;
+        let aad = addr_aad(to, self.protocol_id);
+        let Some(tag) = xseal(&self.cookie_key, &nonce, &aad, &mut plain) else {
+            return;
+        };
+        let mut body = Vec::with_capacity(COOKIE_BYTES);
+        body.extend_from_slice(&nonce);
+        body.extend_from_slice(&plain);
+        body.extend_from_slice(&tag);
+        let key = PacketKey::new(&token.server_to_client_key);
+        if self.send_handshake(now, to, PacketType::Challenge, &key, &body) {
+            self.counters.challenges_sent += 1;
+        }
+    }
+
+    /// Sends a handshake packet sealed with `key` under the server's handshake sequence.
+    fn send_handshake(
+        &mut self,
+        now: NetInstant,
+        to: SocketAddr,
+        kind: PacketType,
+        key: &PacketKey,
+        body: &[u8],
+    ) -> bool {
+        let seq = self.handshake_seq & 0xffff_ffff;
+        self.handshake_seq += 1;
+        let mut out = std::mem::take(&mut self.out_buf);
+        out.clear();
+        out.resize(HEADER_BYTES, 0);
+        let header = Header {
+            kind,
+            flags: 0,
+            connection: 0,
+            seq_low: seq as u32,
+        };
+        let sent = header.write(&mut out).is_some() && {
+            let aad = self.handshake_aad(&out, &[]);
+            out.extend_from_slice(body);
+            match key.seal(
+                seq,
+                kind as u8,
+                Direction::ServerToClient,
+                &aad,
+                &mut out[HEADER_BYTES..],
+            ) {
+                Some(tag) => {
+                    out.extend_from_slice(&tag);
+                    self.send_raw(now, to, &out)
+                }
+                None => false,
+            }
+        };
+        self.out_buf = out;
+        sent
+    }
+
+    fn send_raw(&mut self, now: NetInstant, to: SocketAddr, data: &[u8]) -> bool {
+        match self.io.send(now, to, data) {
+            Ok(()) => {
+                self.counters.datagrams_sent += 1;
+                self.counters.bytes_sent += data.len() as u64;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Server: a challenge response.
+    fn on_response(
+        &mut self,
+        now: NetInstant,
+        from: SocketAddr,
+        header: &Header,
+        data: &mut [u8],
+    ) -> bool {
+        if data.len() != HEADER_BYTES + COOKIE_BYTES + 8 + TAG_BYTES {
+            return false;
+        }
+        let now_s = now.as_secs();
+        let (head, rest) = data.split_at_mut(HEADER_BYTES);
+        let (cookie, enc) = rest.split_at_mut(COOKIE_BYTES);
+        let mut nonce = [0u8; 24];
+        nonce.copy_from_slice(&cookie[..24]);
+        let mut plain = [0u8; COOKIE_PLAIN];
+        plain.copy_from_slice(&cookie[24..24 + COOKIE_PLAIN]);
+        let mut tag = [0u8; TAG_BYTES];
+        tag.copy_from_slice(&cookie[24 + COOKIE_PLAIN..]);
+        if !xopen(
+            &self.cookie_key,
+            &nonce,
+            &addr_aad(from, self.protocol_id),
+            &mut plain,
+            &tag,
+        ) {
+            return false;
+        }
+        let mut r = Cursor { b: &plain, at: 0 };
+        let (
+            Some(client_id),
+            Some(id),
+            Some(expires),
+            Some(issued),
+            Some(timeout_s),
+            Some(c2s),
+            Some(s2c),
+            Some(user_data),
+        ) = (
+            r.u64(),
+            r.u64(),
+            r.u64(),
+            r.u64(),
+            r.u16(),
+            r.array::<32>(),
+            r.array::<32>(),
+            r.array::<USER_DATA_BYTES>(),
+        )
+        else {
+            return false;
+        };
+        if issued + COOKIE_LIFETIME_S < now_s || now_s >= expires {
+            self.counters.tokens_refused += 1;
+            return true;
+        }
+        let (c2s, s2c) = (Key(c2s), Key(s2c));
+        let recv_key = PacketKey::new(&c2s);
+        let seq = u64::from(header.seq_low);
+        let aad = self.handshake_aad(head, cookie);
+        let (body, tag_bytes) = enc.split_at_mut(8);
+        let mut tag = [0u8; TAG_BYTES];
+        tag.copy_from_slice(tag_bytes);
+        if !recv_key.open(
+            seq,
+            PacketType::ChallengeResponse as u8,
+            Direction::ClientToServer,
+            &aad,
+            body,
+            &tag,
+        ) {
+            return false;
+        }
+        let layout_hash = u64::from_le_bytes([
+            body[0], body[1], body[2], body[3], body[4], body[5], body[6], body[7],
+        ]);
+        let send_key = PacketKey::new(&s2c);
+        if layout_hash != self.layout.layout_hash() {
+            self.counters.handshakes_denied += 1;
+            self.send_handshake(
+                now,
+                from,
+                PacketType::Denied,
+                &send_key,
+                &[DisconnectReason::ProtocolError.code()],
+            );
+            return true;
+        }
+        // A repeated response from a connected client: its `Connected` was lost.
+        if let Some(existing) = self
+            .slots
+            .iter()
+            .flatten()
+            .find(|c| c.token_id == id)
+            .map(|c| (c.id, c.remote))
+        {
+            if existing.1 == from {
+                self.send_connected(now, existing.0);
+            } else {
+                self.counters.tokens_refused += 1;
+            }
+            return true;
+        }
+        self.prune_tokens(now_s);
+        if self.used_tokens.iter().any(|(t, _, _)| *t == id) {
+            self.counters.tokens_refused += 1;
+            return true;
+        }
+        let Some((slot, conn_id)) = (if self.active < self.slots.len() {
+            self.allocate()
+        } else {
+            None
+        }) else {
+            self.counters.handshakes_denied += 1;
+            self.send_handshake(
+                now,
+                from,
+                PacketType::Denied,
+                &send_key,
+                &[DisconnectReason::ServerFull.code()],
+            );
+            return true;
+        };
+        if self.used_tokens.len() >= USED_TOKENS {
+            self.used_tokens.pop_front();
+        }
+        self.used_tokens.push_back((id, expires, from));
+        let mut conn = Connection::new(ConnectionInit {
+            id: conn_id,
+            wire_id: conn_id.0,
+            remote: from,
+            state: ConnectionState::Connected,
+            client_id: ClientId(client_id),
+            user_data: Box::new(user_data),
+            token_id: id,
+            keys: Keys {
+                send: send_key,
+                recv: recv_key,
+                send_dir: Direction::ServerToClient,
+                recv_dir: Direction::ClientToServer,
+            },
+            protocol_id: self.protocol_id,
+            layout: Arc::clone(&self.layout),
+            config: Arc::clone(&self.config),
+            timeout_s,
+            now,
+        });
+        // The response's sequence is spent; the client's payloads continue after it.
+        conn.replay.mark(seq);
+        self.slots[slot] = Some(conn);
+        self.counters.connections_opened += 1;
+        self.pending_connected.push(conn_id);
+        self.send_connected(now, conn_id);
+        true
+    }
+
+    fn send_connected(&mut self, now: NetInstant, id: ConnectionId) {
+        let layout_hash = self.layout.layout_hash();
+        let info = self.server_info;
+        let mtu = self.config.mtu;
+        let mut out = std::mem::take(&mut self.out_buf);
+        let Some(conn) = self.connection_mut(id) else {
+            self.out_buf = out;
+            return;
+        };
+        let mut body = [0u8; CONNECTED_BODY];
+        body[..4].copy_from_slice(&id.0.to_le_bytes());
+        body[4..12].copy_from_slice(&info.to_le_bytes());
+        body[12..14].copy_from_slice(&mtu.to_le_bytes());
+        body[14..22].copy_from_slice(&layout_hash.to_le_bytes());
+        body[22..24].copy_from_slice(&((conn.timeout_us / 1_000_000) as u16).to_le_bytes());
+        let remote = conn.remote;
+        if conn.seal(PacketType::Connected, 0, &body, &mut out) {
+            self.send_raw(now, remote, &out);
+        }
+        self.out_buf = out;
+    }
+
+    fn client_conn(&mut self, from: SocketAddr) -> Option<&mut Connection> {
+        self.slots[0].as_mut().filter(|c| c.remote == from)
+    }
+
+    /// Client: the server's challenge.
+    fn on_challenge(&mut self, from: SocketAddr, header: &Header, data: &mut [u8]) -> bool {
+        if data.len() != HEADER_BYTES + COOKIE_BYTES + TAG_BYTES {
+            return false;
+        }
+        let aad = self.handshake_aad(data, &[]);
+        let Some(conn) = self.client_conn(from) else {
+            return false;
+        };
+        if !matches!(
+            conn.state,
+            ConnectionState::Connecting | ConnectionState::Challenged
+        ) {
+            return true;
+        }
+        let tag_at = data.len() - TAG_BYTES;
+        let mut tag = [0u8; TAG_BYTES];
+        tag.copy_from_slice(&data[tag_at..]);
+        if !conn.keys.recv.open(
+            u64::from(header.seq_low),
+            PacketType::Challenge as u8,
+            Direction::ServerToClient,
+            &aad,
+            &mut data[HEADER_BYTES..tag_at],
+            &tag,
+        ) {
+            return false;
+        }
+        conn.state = ConnectionState::Challenged;
+        if let Some(hs) = self.client.as_mut() {
+            hs.cookie = Some(data[HEADER_BYTES..tag_at].to_vec());
+            hs.last_sent = None;
+        }
+        true
+    }
+
+    /// Client: the server accepted.
+    fn on_connected(
+        &mut self,
+        now: NetInstant,
+        from: SocketAddr,
+        header: &Header,
+        data: &mut [u8],
+    ) -> bool {
+        let layout_hash = self.layout.layout_hash();
+        let Some(conn) = self.client_conn(from) else {
+            return false;
+        };
+        if conn.state != ConnectionState::Challenged {
+            return true;
+        }
+        let Some((_, tag_at)) = conn.open(header, data) else {
+            return false;
+        };
+        let body = &data[HEADER_BYTES..tag_at];
+        if body.len() != CONNECTED_BODY {
+            return false;
+        }
+        let wire_id = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+        let info = u64::from_le_bytes([
+            body[4], body[5], body[6], body[7], body[8], body[9], body[10], body[11],
+        ]);
+        let remote_hash = u64::from_le_bytes([
+            body[14], body[15], body[16], body[17], body[18], body[19], body[20], body[21],
+        ]);
+        let id = conn.id;
+        if remote_hash != layout_hash || wire_id != header.connection {
+            conn.state = ConnectionState::Disconnected(DisconnectReason::ProtocolError);
+            self.release(id, DisconnectReason::ProtocolError);
+            return true;
+        }
+        conn.wire_id = wire_id;
+        conn.server_info = info;
+        conn.state = ConnectionState::Connected;
+        conn.last_recv = now;
+        self.pending_connected.push(id);
+        if let Some(hs) = self.client.as_mut() {
+            hs.cookie = None;
+        }
+        true
+    }
+
+    /// Client: the server refused.
+    fn on_denied(&mut self, from: SocketAddr, header: &Header, data: &mut [u8]) -> bool {
+        if data.len() != HEADER_BYTES + 1 + TAG_BYTES {
+            return false;
+        }
+        let aad = self.handshake_aad(data, &[]);
+        let Some(conn) = self.client_conn(from) else {
+            return false;
+        };
+        if !matches!(
+            conn.state,
+            ConnectionState::Connecting | ConnectionState::Challenged
+        ) {
+            return true;
+        }
+        let mut tag = [0u8; TAG_BYTES];
+        tag.copy_from_slice(&data[HEADER_BYTES + 1..]);
+        if !conn.keys.recv.open(
+            u64::from(header.seq_low),
+            PacketType::Denied as u8,
+            Direction::ServerToClient,
+            &aad,
+            &mut data[HEADER_BYTES..HEADER_BYTES + 1],
+            &tag,
+        ) {
+            return false;
+        }
+        let reason = DisconnectReason::from_code(data[HEADER_BYTES])
+            .unwrap_or(DisconnectReason::ProtocolError);
+        let id = conn.id;
+        conn.state = ConnectionState::Disconnected(reason);
+        self.release(id, reason);
+        true
+    }
+
+    fn on_connection_packet(
+        &mut self,
+        now: NetInstant,
+        from: SocketAddr,
+        header: &Header,
+        data: &mut [u8],
+        out: &mut TransportEvents,
+    ) -> bool {
+        let slot = match self.role {
+            EndpointRole::Server => Self::slot_of(ConnectionId(header.connection)),
+            EndpointRole::Client => 0,
+        };
+        let Some(conn) = self.slots.get_mut(slot).and_then(Option::as_mut) else {
+            return false;
+        };
+        if conn.wire_id != header.connection || conn.remote != from || conn.wire_id == 0 {
+            return false;
+        }
+        if !matches!(
+            conn.state,
+            ConnectionState::Connected | ConnectionState::Disconnecting(_)
+        ) {
+            return true;
+        }
+        let Some((seq, tag_at)) = conn.open(header, data) else {
+            conn.stats.malformed_packets += 1;
+            return false;
+        };
+        let size = data.len();
+        let body = &data[HEADER_BYTES..tag_at];
+        match header.kind {
+            PacketType::Disconnect => {
+                let reason = body
+                    .first()
+                    .and_then(|c| DisconnectReason::from_code(*c))
+                    .unwrap_or(DisconnectReason::Closed);
+                let id = conn.id;
+                conn.state = ConnectionState::Disconnected(reason);
+                self.release(id, reason);
+                true
+            }
+            _ => {
+                if conn
+                    .on_payload(now, seq, header.flags, body, size, &mut out.messages)
+                    .is_err()
+                {
+                    conn.stats.malformed_packets += 1;
+                    return false;
+                }
+                true
+            }
+        }
+    }
+
+    /// Sends handshake packets and every connection's queued messages, acks and keep-alives.
+    /// Call after simulation (the kernel's `NetSend` phase).
+    pub fn flush(&mut self, now: NetInstant) -> Result<(), TransportError> {
+        self.io.pump(now)?;
+        self.flush_handshake(now);
+        let mut datagrams = std::mem::take(&mut self.datagrams);
+        let mut closed = Vec::new();
+        for slot in 0..self.slots.len() {
+            let Some(conn) = self.slots[slot].as_mut() else {
+                continue;
+            };
+            datagrams.clear();
+            let remote = conn.remote;
+            match conn.state {
+                ConnectionState::Connected => conn.flush(now, &mut datagrams),
+                ConnectionState::Disconnecting(reason) => {
+                    // Three copies, as netcode.io does: there is no ack for a goodbye.
+                    for _ in 0..3 {
+                        let mut d = Vec::new();
+                        if conn.disconnect_datagram(reason, &mut d) {
+                            datagrams.push(d);
+                        }
+                    }
+                    conn.state = ConnectionState::Disconnected(reason);
+                    closed.push((conn.id, reason));
+                }
+                _ => {}
+            }
+            for d in &datagrams {
+                self.send_raw(now, remote, d);
+            }
+        }
+        self.datagrams = datagrams;
+        for (id, reason) in closed {
+            self.release(id, reason);
+        }
+        self.io.pump(now)?;
+        Ok(())
+    }
+
+    fn flush_handshake(&mut self, now: NetInstant) {
+        let resend = u64::from(self.config.handshake_resend_ms) * 1000;
+        let layout_hash = self.layout.layout_hash();
+        let protocol = self.protocol_id;
+        let (Some(hs), Some(conn)) = (self.client.as_mut(), self.slots[0].as_mut()) else {
+            return;
+        };
+        if hs.last_sent.is_some_and(|t| now.since(t) < resend) {
+            return;
+        }
+        let mut out = Vec::with_capacity(REQUEST_BYTES);
+        match conn.state {
+            ConnectionState::Connecting => {
+                out.resize(HEADER_BYTES, 0);
+                let header = Header {
+                    kind: PacketType::ConnectionRequest,
+                    flags: 0,
+                    connection: 0,
+                    seq_low: 0,
+                };
+                if header.write(&mut out).is_none() {
+                    return;
+                }
+                let p = &hs.token.public;
+                out.extend_from_slice(&p.protocol_id.to_le_bytes());
+                out.extend_from_slice(&p.expires.to_le_bytes());
+                out.extend_from_slice(&p.nonce);
+                out.extend_from_slice(&hs.token.private_sealed[..]);
+                out.resize(REQUEST_BYTES, 0);
+            }
+            ConnectionState::Challenged => {
+                let Some(cookie) = hs.cookie.as_ref() else {
+                    return;
+                };
+                let seq = conn.next_seq;
+                conn.next_seq += 1;
+                out.resize(HEADER_BYTES, 0);
+                let header = Header {
+                    kind: PacketType::ChallengeResponse,
+                    flags: 0,
+                    connection: 0,
+                    seq_low: seq as u32,
+                };
+                if header.write(&mut out).is_none() {
+                    return;
+                }
+                let mut aad = Vec::with_capacity(HEADER_BYTES + 8 + cookie.len());
+                aad.extend_from_slice(&out[..HEADER_BYTES]);
+                aad.extend_from_slice(&protocol.to_le_bytes());
+                aad.extend_from_slice(cookie);
+                out.extend_from_slice(cookie);
+                let mut body = layout_hash.to_le_bytes();
+                let Some(tag) = conn.keys.send.seal(
+                    seq,
+                    PacketType::ChallengeResponse as u8,
+                    Direction::ClientToServer,
+                    &aad,
+                    &mut body,
+                ) else {
+                    return;
+                };
+                out.extend_from_slice(&body);
+                out.extend_from_slice(&tag);
+            }
+            _ => return,
+        }
+        hs.last_sent = Some(now);
+        let to = conn.remote;
+        self.send_raw(now, to, &out);
+    }
+
+    /// Registers transport's `euc.net.transport.*` metrics.
+    pub fn register_metrics(registry: &MetricRegistry) -> Result<(), euc_diagnostics::MetricError> {
+        registry.register_all(TRANSPORT_METRICS)
+    }
+
+    /// Adds what happened since the last call to the counters and sets the gauges.
+    pub fn publish_metrics(&mut self, m: &Metrics) {
+        let mut lost = 0;
+        let mut resends = 0;
+        let mut srtt = 0.0;
+        let mut jitter = 0.0;
+        let mut loss = 0.0;
+        let mut send_rate = 0u64;
+        let mut recv_rate = 0u64;
+        let mut connected = 0u64;
+        for c in self.connections().filter(|c| c.is_connected()) {
+            let s = c.stats();
+            lost += s.packets_lost;
+            resends += s.per_channel.iter().map(|p| p.resends).sum::<u64>();
+            srtt += f64::from(s.srtt_ms);
+            jitter += f64::from(s.jitter_ms);
+            loss += f64::from(s.loss_ratio);
+            send_rate += u64::from(s.send_bytes_per_sec);
+            recv_rate += u64::from(s.recv_bytes_per_sec);
+            connected += 1;
+        }
+        let c = self.counters;
+        let totals = [
+            c.datagrams_sent,
+            c.datagrams_received,
+            c.bytes_sent,
+            c.bytes_received,
+            lost,
+            resends,
+            c.malformed_packets,
+            c.rate_limited_drops,
+            c.handshakes_denied + c.tokens_refused,
+        ];
+        let names = [
+            metrics::PACKETS_SENT,
+            metrics::PACKETS_RECEIVED,
+            metrics::BYTES_SENT,
+            metrics::BYTES_RECEIVED,
+            metrics::PACKETS_LOST,
+            metrics::RESENDS,
+            metrics::MALFORMED,
+            metrics::RATE_LIMITED,
+            metrics::HANDSHAKES_REFUSED,
+        ];
+        for (i, (total, name)) in totals.iter().zip(names).enumerate() {
+            // Lost packets and resends are per connection and vanish with it; never go back.
+            let delta = total.saturating_sub(self.published[i]);
+            if delta > 0 {
+                m.inc(name, delta);
+            }
+            self.published[i] = self.published[i].max(*total);
+        }
+        let n = connected.max(1) as f64;
+        m.set_gauge(metrics::CONNECTIONS, connected as i64);
+        m.set_gauge(metrics::SRTT_US, (srtt / n * 1000.0) as i64);
+        m.set_gauge(metrics::JITTER_US, (jitter / n * 1000.0) as i64);
+        m.set_gauge(metrics::LOSS_PERMILLE, (loss / n * 1000.0) as i64);
+        m.set_gauge(metrics::SEND_RATE, send_rate as i64);
+        m.set_gauge(metrics::RECV_RATE, recv_rate as i64);
+    }
+}
+
+fn addr_aad(addr: SocketAddr, protocol_id: u64) -> Vec<u8> {
+    let mut a = Vec::with_capacity(27);
+    match addr.ip() {
+        IpAddr::V4(ip) => {
+            a.push(4);
+            a.extend_from_slice(&ip.octets());
+        }
+        IpAddr::V6(ip) => {
+            a.push(6);
+            a.extend_from_slice(&ip.octets());
+        }
+    }
+    a.extend_from_slice(&addr.port().to_le_bytes());
+    a.extend_from_slice(&protocol_id.to_le_bytes());
+    a
+}
+
+/// An in-process client and server on a fresh loopback network, at `127.0.0.1:40001` and
+/// `127.0.0.1:40000`. The client's description may carry a conditioner.
+pub fn loopback_pair(
+    client: EndpointDesc,
+    server: EndpointDesc,
+) -> Result<(Endpoint, Endpoint), TransportError> {
+    let net = LoopbackNet::new();
+    let server = Endpoint::loopback(server, &net, SocketAddr::from(([127, 0, 0, 1], 40000)))?;
+    let client = Endpoint::loopback(client, &net, SocketAddr::from(([127, 0, 0, 1], 40001)))?;
+    Ok((client, server))
+}

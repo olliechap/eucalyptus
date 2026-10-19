@@ -16,4 +16,8 @@ pub enum InputError {
     Document(String),
     #[error("recording truncated or malformed: {0}")]
     Malformed(String),
+    #[error("cannot encode: {0}")]
+    Encode(String),
+    #[error("input schema mismatch: expected {expected:016x}, got {got:016x}")]
+    SchemaMismatch { expected: u64, got: u64 },
 }

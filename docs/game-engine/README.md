@@ -327,7 +327,7 @@ engine/
 │   │              euc_gameplay_save, euc_gameplay_camera (planned), euc_script + euc_script_hot,
 │   │              euc_script_wasm, euc_script_graph, euc_script_bindgen, euc_ui_core, euc_ui,
 │   │              euc_narrative, euc_settings)
-│   ├── networking/(euc_net_transport + euc_net_transport_quic, euc_net_sim,
+│   ├── networking/(euc_transport + euc_transport_quic, euc_net_sim,
 │   │              euc_replication + euc_replication_macros, euc_replication_mesh,
 │   │              euc_netcode + euc_netcode_macros, euc_anticheat + euc_anticheat_integrity,
 │   │              euc_online + euc_online_svc)
@@ -437,7 +437,7 @@ CPU prepares frame N+1 while the GPU renders frame N, but input is sampled as la
 | IO threads | `euc_io` | Completions of platform `PlatformFs::submit_reads`, decompression dispatch |
 | Audio RT | `euc_audio` | Real-time priority, lock-free queues only |
 | GPU submit | `euc_renderer` (via kernel) | Optional dedicated submission thread |
-| Network IO (server) | `euc_net_transport` | Batched datagrams through platform `NetSubmit` (PLAT-D8) |
+| Network IO (server) | `euc_transport` | Batched datagrams through platform `NetSubmit` (PLAT-D8) |
 
 ### 8.3 Worlds
 
@@ -580,7 +580,7 @@ the other specs match.
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Transport](modules/networking/transport.md) | `euc_net_transport` | UDP/QUIC channels, encryption, bit packing, conditioner |
+| [Transport](modules/networking/transport.md) | `euc_transport` | UDP/QUIC channels, encryption, bit packing, conditioner |
 | [Replication](modules/networking/replication.md) | `euc_replication` | ECS replication, interest management, deltas, server meshing |
 | [Prediction and lag compensation](modules/networking/prediction-lag-compensation.md) | `euc_netcode` | Prediction, reconciliation, interpolation, server rewind |
 | [Anti-cheat](modules/networking/anti-cheat.md) | `euc_anticheat` | Server validation, detection, integrity, information hiding |

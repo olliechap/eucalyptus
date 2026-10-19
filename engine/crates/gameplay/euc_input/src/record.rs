@@ -2,8 +2,8 @@
 //!
 //! A recording keeps every sample's timestamp, hot-plug events and raw events exactly (float
 //! bits included), so replaying it through the same contexts reproduces every action state.
-//! The `.mrec` encoding here is the raw-event stream; `InputFrame` streams come with the wire
-//! codec in phase 3.
+//! The `.mrec` encoding here is the raw-event stream; `InputFrame` streams use the same header
+//! and are in `frame_record`.
 
 use euc_platform::{
     DeviceEvent, DeviceId, DeviceInfo, DeviceKind, InputEvent, KeyCode, MouseButton, PadAxis,
@@ -133,7 +133,9 @@ impl InputRecording {
             return Err(InputError::Malformed("not an .mrec file".into()));
         }
         let version = r.u16()?;
-        if version != MREC_VERSION {
+        // Version 2 files hold `InputFrame` streams (`InputFrameRecording`); a raw stream in
+        // either version reads here.
+        if version != MREC_VERSION && version != crate::frame_record::MREC_FRAMES_VERSION {
             return Err(InputError::Malformed(format!("version {version}")));
         }
         let flags = r.u16()?;

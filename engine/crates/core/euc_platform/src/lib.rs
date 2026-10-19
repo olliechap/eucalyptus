@@ -1,5 +1,6 @@
 //! `euc_platform`: window description and display modes, keyboard, mouse and gamepad input,
-//! rumble, a monotonic clock, save storage, and dynamic libraries.
+//! rumble, a monotonic clock, save storage, portable non-blocking UDP sockets, and dynamic
+//! libraries.
 //!
 //! Event loops live in the apps because winit 0.30 creates windows inside the application
 //! handler. Apps describe their window with [`WindowDesc`] and build it with
@@ -15,6 +16,7 @@ mod display;
 mod gamepad;
 mod input;
 mod keys;
+mod net;
 mod storage;
 mod winit_input;
 
@@ -31,6 +33,7 @@ pub use input::{
     RingStats, Side, INPUT_RING_KEY,
 };
 pub use keys::KeyCode;
+pub use net::{open_udp, PlatformUdp, UdpOptions};
 pub use storage::{known_dir, read_file, write_atomic, KnownDir};
 pub use winit_input::{raw_from_device_event, raw_from_window_event};
 

@@ -1,0 +1,806 @@
+mod common;
+
+use common::*;
+use euc_math::{Rng, StreamId};
+use euc_transport::*;
+
+const INPUT: ChannelId = ChannelId(0);
+const SNAPSHOT: ChannelId = ChannelId(1);
+const EVENTS: ChannelId = ChannelId(2);
+const BLOBS: ChannelId = ChannelId(3);
+
+fn connected(clients: usize, conditioner: Option<NetConditioner>) -> World {
+    let mut w = World::new(clients, conditioner);
+    w.run(3_000, 5);
+    assert!(w.all_connected(), "handshake did not finish");
+    w
+}
+
+#[test]
+fn the_handshake_connects_in_two_round_trips() {
+    let mut w = World::new(1, Some(lossy(0.0, 25.0, 0.0, 1)));
+    let mut connected_at = None;
+    for ms in 1..=1000 {
+        w.now = START.add_millis(ms);
+        w.step();
+        if connected_at.is_none() && w.all_connected() {
+            connected_at = Some(ms);
+        }
+    }
+    // Request, challenge, response, connected: two round trips of about 50 ms plus jitter.
+    let at = connected_at.unwrap();
+    assert!((95..=140).contains(&at), "connected after {at} ms");
+    let server_side: Vec<_> = w
+        .server_events
+        .iter()
+        .flat_map(|e| e.connected.clone())
+        .collect();
+    assert_eq!(server_side.len(), 1);
+    let client_side: Vec<_> = w.client_events[0]
+        .iter()
+        .flat_map(|e| e.connected.clone())
+        .collect();
+    assert_eq!(client_side, vec![w.ids[0]]);
+    let s = w.server_conn_of(1);
+    assert_eq!(s.client_id(), ClientId(1));
+    assert_eq!(s.user_data()[0], 1);
+    assert_eq!(w.client_conn(0).server_info(), 60);
+    assert_eq!(w.server.counters().challenges_sent, 1);
+}
+
+fn send_stream(w: &mut World, rng: &mut Rng, n: usize) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let mut sent_ordered = Vec::new();
+    let mut sent_unordered = Vec::new();
+    let mut i = 0;
+    while i < n {
+        for _ in 0..4 {
+            if i >= n {
+                break;
+            }
+            let len = match rng.range_u32(0..10) {
+                0 => rng.range_u32(2_000..20_000),
+                _ => rng.range_u32(4..300),
+            } as usize;
+            let mut msg = vec![0u8; len];
+            msg[..4].copy_from_slice(&(i as u32).to_le_bytes());
+            for b in &mut msg[4..] {
+                *b = rng.next_u32() as u8;
+            }
+            let ch = if i % 3 == 0 { BLOBS } else { EVENTS };
+            match w.client_conn(0).send(ch, &msg) {
+                Ok(_) => {
+                    if ch == EVENTS {
+                        sent_ordered.push(msg);
+                    } else {
+                        sent_unordered.push(msg);
+                    }
+                    i += 1;
+                }
+                Err(SendError::WouldBlock) => break,
+                Err(e) => panic!("{e}"),
+            }
+        }
+        w.run(16, 16);
+    }
+    w.run(8_000, 16);
+    (sent_ordered, sent_unordered)
+}
+
+#[test]
+fn reliable_channels_deliver_exactly_once_under_20_percent_loss_and_reordering() {
+    let mut w = connected(1, Some(lossy(0.2, 30.0, 0.1, 9)));
+    let mut rng = Rng::stream(5, StreamId::from_name("reliable"));
+    let (ordered, unordered) = send_stream(&mut w, &mut rng, 600);
+    assert_eq!(w.server_messages(EVENTS), ordered, "ordered channel");
+    let mut got = w.server_messages(BLOBS);
+    let mut want = unordered.clone();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want, "unordered channel");
+    let link = w.clients[0].link_stats().unwrap();
+    assert!(link.0.lost > 100 && link.0.reordered > 50, "{link:?}");
+    let stats = w.client_conn(0).stats().clone();
+    assert!(stats.per_channel[2].resends > 0);
+    assert_eq!(stats.unacked_reliable_bytes, 0);
+    assert!(w.client_conn(0).stats().loss_ratio < 0.5);
+}
+
+#[test]
+fn sequenced_never_goes_backwards_and_unreliable_never_duplicates() {
+    let mut cond = lossy(0.1, 20.0, 0.2, 3);
+    cond.upstream.duplicate_p = 0.2;
+    cond.downstream.duplicate_p = 0.2;
+    let mut w = connected(1, Some(cond));
+    for tick in 0u32..600 {
+        let conn = w.server_conn_of(1);
+        conn.send(SNAPSHOT, &tick.to_le_bytes()).unwrap();
+        conn.send(INPUT, &tick.to_le_bytes()).unwrap();
+        w.run(16, 16);
+    }
+    w.run(1_000, 16);
+    let snaps: Vec<u32> = w
+        .client_messages(0, SNAPSHOT)
+        .iter()
+        .map(|m| u32::from_le_bytes([m[0], m[1], m[2], m[3]]))
+        .collect();
+    assert!(snaps.windows(2).all(|p| p[1] > p[0]));
+    // 10% loss each way, and reordered snapshots arrive stale and are dropped.
+    assert!(snaps.len() > 400, "{}", snaps.len());
+    let mut inputs: Vec<u32> = w
+        .client_messages(0, INPUT)
+        .iter()
+        .map(|m| u32::from_le_bytes([m[0], m[1], m[2], m[3]]))
+        .collect();
+    let n = inputs.len();
+    inputs.sort();
+    inputs.dedup();
+    assert_eq!(inputs.len(), n, "a duplicate got through");
+    let link = w.clients[0].link_stats().unwrap();
+    assert!(link.1.duplicated > 50, "{link:?}");
+}
+
+#[test]
+fn fragmentation_carries_the_largest_message_and_refuses_larger() {
+    let mut w = connected(1, Some(lossy(0.05, 10.0, 0.0, 4)));
+    let big: Vec<u8> = (0..MAX_MESSAGE_BYTES)
+        .map(|i| (i * 7 % 251) as u8)
+        .collect();
+    let conn = w.client_conn(0);
+    let mtu_limit = conn.max_unreliable_bytes();
+    assert!(matches!(
+        conn.send(INPUT, &vec![0; mtu_limit + 1]),
+        Err(SendError::TooLarge { .. })
+    ));
+    conn.send(INPUT, &vec![0; mtu_limit]).unwrap();
+    assert!(matches!(
+        conn.send(BLOBS, &vec![0; MAX_MESSAGE_BYTES + 1]),
+        Err(SendError::TooLarge { .. })
+    ));
+    let id = conn.send(BLOBS, &big).unwrap();
+    // Over the 64 KB unacked cap now: further reliable sends back off.
+    assert_eq!(conn.send(EVENTS, b"x"), Err(SendError::WouldBlock));
+    assert_eq!(conn.is_acked(id), AckState::Pending);
+    w.run(10_000, 16);
+    assert_eq!(w.server_messages(BLOBS), vec![big]);
+    assert_eq!(w.client_conn(0).is_acked(id), AckState::Acked);
+    let acked: Vec<_> = w.client_events[0]
+        .iter()
+        .flat_map(|e| e.acked.clone())
+        .collect();
+    assert!(acked.contains(&(w.ids[0], id)));
+    assert!(w.client_conn(0).send(EVENTS, b"x").is_ok());
+}
+
+#[test]
+fn silence_times_out_and_keep_alives_prevent_it() {
+    let mut w = connected(1, None);
+    // Idle for 30 s with both sides still polling and flushing: keep-alives hold it open.
+    w.run(30_000, 50);
+    assert!(w.all_connected());
+    assert!(w.client_conn(0).stats().packets_sent > 100);
+    // The server stops answering: the client times out after net.timeout_s (10 s).
+    let id = w.ids[0];
+    let mut timed_out_at = None;
+    for step in 1..=300 {
+        w.now = w.now.add_millis(50);
+        w.clients[0].flush(w.now).unwrap();
+        let mut ev = TransportEvents::default();
+        w.clients[0].poll(w.now, &mut ev).unwrap();
+        if ev.disconnected.contains(&(id, DisconnectReason::Timeout)) {
+            timed_out_at = Some(step * 50);
+            break;
+        }
+    }
+    let at = timed_out_at.expect("client never timed out");
+    assert!((10_000..=10_200).contains(&at), "{at}");
+    // The server, polling again, first reads the keep-alives queued while it was away, then
+    // times out the now silent client.
+    let mut reasons = Vec::new();
+    for _ in 0..240 {
+        w.now = w.now.add_millis(50);
+        let mut ev = TransportEvents::default();
+        w.server.poll(w.now, &mut ev).unwrap();
+        w.server.flush(w.now).unwrap();
+        reasons.extend(ev.disconnected.iter().map(|d| d.1));
+    }
+    assert_eq!(reasons, vec![DisconnectReason::Timeout]);
+    assert_eq!(w.server.connected_count(), 0);
+}
+
+#[test]
+fn expired_replayed_and_foreign_tokens_are_refused() {
+    let net = LoopbackNet::new();
+    let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    sdesc.config.token_expiry_s = 30;
+    let mut server = Endpoint::loopback(sdesc, &net, addr(40_000)).unwrap();
+    let mut now = START;
+    let client = |port| {
+        Endpoint::loopback(EndpointDesc::client(PROTOCOL, layout()), &net, addr(port)).unwrap()
+    };
+
+    // Expired before connecting: refused locally.
+    let mut a = client(41_000);
+    let old = token_for(1, addr(40_000), START.as_secs() - 100, 30);
+    assert!(matches!(
+        a.connect(now, old),
+        Err(TransportError::InvalidToken)
+    ));
+
+    // A good token connects; the same token from a second address is refused.
+    let token = token_for(2, addr(40_000), START.as_secs(), 30);
+    let id_a = a.connect(now, token.clone()).unwrap();
+    let mut b = client(41_001);
+    let id_b = b.connect(now, token).unwrap();
+    // Longer than net.token_expiry_s: refused by the server.
+    let mut c = client(41_002);
+    let id_c = c
+        .connect(now, token_for(3, addr(40_000), START.as_secs(), 120))
+        .unwrap();
+    // Minted for another server address.
+    let mut d = client(41_003);
+    let id_d = d
+        .connect(now, token_for(4, addr(40_999), START.as_secs(), 30))
+        .unwrap_or(ConnectionId(0));
+    // Sealed with the wrong key.
+    let mut e = client(41_004);
+    let mut wrong = token_for(5, addr(40_000), START.as_secs(), 30);
+    wrong.private_sealed = TokenMinter::new(PROTOCOL, Key::derive("other", b"key"))
+        .mint(TokenParams {
+            client_id: ClientId(5),
+            server_addrs: vec![addr(40_000)],
+            created: START.as_secs(),
+            expires: START.as_secs() + 30,
+            timeout_s: 0,
+            user_data: [0; USER_DATA_BYTES],
+            client_to_server_key: wrong.public.client_to_server_key,
+            server_to_client_key: wrong.public.server_to_client_key,
+            nonce: wrong.public.nonce,
+        })
+        .unwrap()
+        .private_sealed;
+    let id_e = e.connect(now, wrong).unwrap();
+
+    let mut sev = TransportEvents::default();
+    let mut ev = TransportEvents::default();
+    let mut disconnects = Vec::new();
+    for _ in 0..400 {
+        now = now.add_millis(50);
+        // `a` handshakes first so its token is the one in use.
+        a.flush(now).unwrap();
+        server.poll(now, &mut sev).unwrap();
+        server.flush(now).unwrap();
+        for (ep, id) in [
+            (&mut b, id_b),
+            (&mut c, id_c),
+            (&mut d, id_d),
+            (&mut e, id_e),
+        ] {
+            ep.flush(now).unwrap();
+            ep.poll(now, &mut ev).unwrap();
+            disconnects.extend(ev.disconnected.iter().filter(|(i, _)| *i == id).copied());
+        }
+        server.poll(now, &mut sev).unwrap();
+        server.flush(now).unwrap();
+        a.poll(now, &mut ev).unwrap();
+    }
+    assert!(a.connection(id_a).is_some_and(|c| c.is_connected()));
+    assert_eq!(server.connected_count(), 1);
+    // b, c and e time out after 10 s each; d's address list names another server.
+    assert!(disconnects.contains(&(id_b, DisconnectReason::Timeout)));
+    assert!(disconnects.contains(&(id_c, DisconnectReason::Timeout)));
+    assert!(disconnects.contains(&(id_e, DisconnectReason::Timeout)));
+    let counters = server.counters();
+    assert!(counters.tokens_refused >= 3, "{counters:?}");
+    assert!(counters.connections_opened == 1);
+}
+
+#[test]
+fn the_rtt_estimate_converges_on_the_link() {
+    let cond = NetConditioner::symmetric(
+        LinkModel {
+            latency_ms: 50.0,
+            ..LinkModel::default()
+        },
+        2,
+    );
+    let mut w = connected(1, Some(cond));
+    for _ in 0..1000 {
+        w.client_conn(0).send(INPUT, b"tick").unwrap();
+        w.server_conn_of(1).send(SNAPSHOT, b"state").unwrap();
+        w.run(4, 2);
+    }
+    let s = w.client_conn(0).stats().clone();
+    // A 100 ms round trip; arrivals are seen at the next 2 ms poll on each side.
+    assert!((99.0..=105.0).contains(&s.srtt_ms), "{s:?}");
+    assert!(s.rttvar_ms < 3.0);
+    assert!((99.0..=105.0).contains(&s.min_rtt_ms));
+    assert!(s.jitter_ms < 2.0, "{}", s.jitter_ms);
+    assert_eq!(s.congestion_cuts, 0);
+
+    let mut jittery = connected(1, Some(lossy(0.0, 50.0, 0.0, 3)));
+    for _ in 0..300 {
+        jittery.server_conn_of(1).send(SNAPSHOT, b"state").unwrap();
+        jittery.run(16, 4);
+    }
+    let s = jittery.client_conn(0).stats().clone();
+    assert!(s.jitter_ms > 1.0 && s.jitter_ms < 10.0, "{}", s.jitter_ms);
+}
+
+#[test]
+fn garbage_datagrams_never_panic_or_break_a_connection() {
+    let mut w = connected(1, None);
+    let mut attacker = w.net.socket(addr(45_000)).unwrap();
+    let mut rng = Rng::stream(77, StreamId::from_name("fuzz"));
+    for round in 0..3_000 {
+        let len = match rng.range_u32(0..4) {
+            0 => rng.range_u32(0..9),
+            1 => 1200,
+            _ => rng.range_u32(9..1500),
+        } as usize;
+        let mut data: Vec<u8> = (0..len).map(|_| rng.next_u32() as u8).collect();
+        if len >= 8 {
+            // Plausible headers: every packet type, the live connection's id.
+            data[0] = (rng.range_u32(0..9) as u8) << 4 | (rng.next_u32() as u8 & 0xf);
+            if rng.chance(0.5) {
+                let id = w.server.connections().next().map_or(0, |c| c.id().0);
+                data[1..4].copy_from_slice(&id.to_le_bytes()[..3]);
+            }
+        }
+        let target = if round % 2 == 0 {
+            addr(40_000)
+        } else {
+            addr(41_000)
+        };
+        attacker.send(w.now, target, &data).unwrap();
+        if round % 50 == 0 {
+            w.client_conn(0)
+                .send(EVENTS, &(round as u32).to_le_bytes())
+                .unwrap();
+            w.run(16, 16);
+        }
+    }
+    w.run(2_000, 16);
+    assert!(w.all_connected());
+    assert_eq!(w.server_messages(EVENTS).len(), 60);
+    let c = w.server.counters();
+    assert!(
+        c.malformed_packets + c.rate_limited_drops + c.tokens_refused > 1_000,
+        "{c:?}"
+    );
+}
+
+/// Flips bits in, truncates or replays a share of the datagrams it sends.
+struct TamperIo {
+    inner: LoopbackIo,
+    rng: Rng,
+    last: Vec<u8>,
+}
+
+impl DatagramIo for TamperIo {
+    fn send(
+        &mut self,
+        now: NetInstant,
+        to: std::net::SocketAddr,
+        data: &[u8],
+    ) -> Result<(), TransportError> {
+        let mut d = data.to_vec();
+        match self.rng.range_u32(0..10) {
+            0 => {
+                let i = self.rng.range_u32(0..d.len() as u32) as usize;
+                d[i] ^= 1 << self.rng.range_u32(0..8);
+            }
+            1 => d.truncate(self.rng.range_u32(0..d.len() as u32) as usize),
+            2 if !self.last.is_empty() => self.inner.send(now, to, &self.last.clone())?,
+            _ => {}
+        }
+        self.last = data.to_vec();
+        self.inner.send(now, to, &d)
+    }
+    fn recv(
+        &mut self,
+        now: NetInstant,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, std::net::SocketAddr)>, TransportError> {
+        self.inner.recv(now, buf)
+    }
+    fn local_addr(&self) -> std::net::SocketAddr {
+        self.inner.local_addr()
+    }
+}
+
+#[test]
+fn tampered_truncated_and_replayed_packets_are_rejected_and_recovered_from() {
+    let net = LoopbackNet::new();
+    let mut server = Endpoint::loopback(
+        EndpointDesc::server(PROTOCOL, layout(), server_key()),
+        &net,
+        addr(40_000),
+    )
+    .unwrap();
+    let io = TamperIo {
+        inner: net.socket(addr(41_000)).unwrap(),
+        rng: Rng::stream(8, StreamId::from_name("tamper")),
+        last: Vec::new(),
+    };
+    let mut client = Endpoint::new(EndpointDesc::client(PROTOCOL, layout()), Box::new(io)).unwrap();
+    let id = client
+        .connect(START, token_for(1, addr(40_000), START.as_secs(), 30))
+        .unwrap();
+    let mut ev = TransportEvents::default();
+    let mut got = Vec::new();
+    let mut now = START;
+    for t in 0u32..2_000 {
+        now = now.add_millis(10);
+        if let Some(c) = client.connection_mut(id).filter(|c| c.is_connected()) {
+            if t % 4 == 0 && t < 1_600 {
+                c.send(EVENTS, &t.to_le_bytes()).unwrap();
+            }
+        }
+        client.flush(now).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        got.extend(
+            ev.messages.iter().map(|m| {
+                u32::from_le_bytes([m.payload[0], m.payload[1], m.payload[2], m.payload[3]])
+            }),
+        );
+        server.flush(now).unwrap();
+        client.poll(now, &mut ev).unwrap();
+    }
+    let sent: Vec<u32> = got
+        .first()
+        .map_or(Vec::new(), |first| (*first..1_600).step_by(4).collect());
+    assert!(sent.len() > 350);
+    assert_eq!(got, sent);
+    let conn = server.connections().next().unwrap().stats().clone();
+    assert!(conn.malformed_packets > 50, "{conn:?}");
+    assert!(conn.replays_rejected > 50, "{conn:?}");
+}
+
+#[test]
+fn disconnects_carry_their_reason() {
+    let mut w = connected(2, None);
+    let a = w.ids[0];
+    w.clients[0].disconnect(a, DisconnectReason::Closed);
+    let kicked = w.server_conn_of(2).id();
+    w.server.disconnect(kicked, DisconnectReason::Kicked);
+    w.run(200, 10);
+    let server_saw: Vec<_> = w
+        .server_events
+        .iter()
+        .flat_map(|e| e.disconnected.clone())
+        .collect();
+    assert!(server_saw
+        .iter()
+        .any(|(_, r)| *r == DisconnectReason::Closed));
+    assert!(server_saw
+        .iter()
+        .any(|(_, r)| *r == DisconnectReason::Kicked));
+    let b_saw: Vec<_> = w.client_events[1]
+        .iter()
+        .flat_map(|e| e.disconnected.clone())
+        .collect();
+    assert_eq!(b_saw, vec![(w.ids[1], DisconnectReason::Kicked)]);
+    assert_eq!(w.server.connected_count(), 0);
+    assert!(w.clients[1].connection(w.ids[1]).is_none());
+}
+
+#[test]
+fn a_full_server_and_a_mismatched_layout_are_denied() {
+    let mut w = World::with(2, |_| None, |s| s.config.max_connections = 1);
+    w.run(2_000, 10);
+    let reasons: Vec<_> = w
+        .client_events
+        .iter()
+        .flat_map(|evs| evs.iter().flat_map(|e| e.disconnected.clone()))
+        .map(|(_, r)| r)
+        .collect();
+    assert_eq!(reasons, vec![DisconnectReason::ServerFull]);
+    assert_eq!(w.server.connected_count(), 1);
+
+    let net = LoopbackNet::new();
+    let mut server = Endpoint::loopback(
+        EndpointDesc::server(PROTOCOL, layout(), server_key()),
+        &net,
+        addr(40_000),
+    )
+    .unwrap();
+    let other = ChannelLayout::builder()
+        .channel("only", Channel::Unreliable, 1)
+        .build()
+        .unwrap();
+    let mut client =
+        Endpoint::loopback(EndpointDesc::client(PROTOCOL, other), &net, addr(41_000)).unwrap();
+    let id = client
+        .connect(START, token_for(1, addr(40_000), START.as_secs(), 30))
+        .unwrap();
+    let mut ev = TransportEvents::default();
+    let mut reasons = Vec::new();
+    for ms in 0..100 {
+        let now = START.add_millis(ms * 10);
+        client.flush(now).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        server.flush(now).unwrap();
+        client.poll(now, &mut ev).unwrap();
+        reasons.extend(ev.disconnected.clone());
+    }
+    assert_eq!(reasons, vec![(id, DisconnectReason::ProtocolError)]);
+}
+
+#[test]
+fn unreliable_messages_report_acks_and_losses() {
+    let mut w = connected(1, None);
+    let acked = w.client_conn(0).send(INPUT, b"seen").unwrap();
+    w.run(100, 10);
+    assert_eq!(w.client_conn(0).is_acked(acked), AckState::Acked);
+    // A scripted outage from 1.0 s to 1.5 s: what is sent inside it is lost.
+    let outage = NetConditioner::symmetric(
+        LinkModel {
+            outages: vec![Outage {
+                start_s: 1.0,
+                duration_s: 0.5,
+            }],
+            ..LinkModel::default()
+        },
+        1,
+    );
+    let mut w2 = World::with(1, |_| Some(outage.clone()), |_| {});
+    w2.run(900, 10);
+    assert!(w2.all_connected());
+    w2.run(150, 10);
+    let lost = w2.client_conn(0).send(INPUT, b"into the void").unwrap();
+    w2.run(400, 10);
+    assert_eq!(w2.client_conn(0).is_acked(lost), AckState::Lost);
+    let events: Vec<_> = w2.client_events[0]
+        .iter()
+        .flat_map(|e| e.lost.clone())
+        .collect();
+    assert!(events.contains(&(w2.ids[0], lost)));
+    w2.run(1_000, 10);
+    assert!(w2.all_connected(), "a short outage must not disconnect");
+}
+
+#[test]
+fn the_send_budget_and_congestion_control_hold_the_rate() {
+    let mut w = connected(1, None);
+    w.server_conn_of(1).set_send_budget(20_000);
+    for _ in 0..300 {
+        let conn = w.server_conn_of(1);
+        for _ in 0..4 {
+            let _ = conn.send(SNAPSHOT, &[7; 1000]);
+        }
+        w.run(16, 16);
+    }
+    let s = w.server_conn_of(1).stats().clone();
+    assert!(
+        (16_000..=24_000).contains(&s.send_bytes_per_sec),
+        "{}",
+        s.send_bytes_per_sec
+    );
+    assert!(s.per_channel[1].dropped > 0);
+
+    // A 200 kbit/s downstream with a long queue: queuing delay rises and the ceiling falls.
+    let mut capped = World::with(
+        1,
+        |_| {
+            Some(NetConditioner {
+                upstream: LinkModel::default(),
+                downstream: LinkModel {
+                    latency_ms: 20.0,
+                    bandwidth_bps: Some(200_000),
+                    queue_ms: 1_000.0,
+                    ..LinkModel::default()
+                },
+                seed: 3,
+            })
+        },
+        |_| {},
+    );
+    capped.run(2_000, 10);
+    assert!(capped.all_connected());
+    capped.server_conn_of(1).set_send_budget(100_000);
+    for _ in 0..300 {
+        let conn = capped.server_conn_of(1);
+        let _ = conn.send(SNAPSHOT, &[1; 1100]);
+        let _ = conn.send(INPUT, &[1; 1100]);
+        capped.client_conn(0).send(INPUT, b"ack me").unwrap();
+        capped.run(16, 16);
+    }
+    let s = capped.server_conn_of(1).stats().clone();
+    assert!(s.congestion_cuts > 0, "{s:?}");
+    assert!(s.available_bandwidth_bytes_per_sec < 100_000);
+}
+
+#[test]
+fn the_same_seed_gives_the_same_trace() {
+    let trace = |seed| {
+        let mut w = connected(2, Some(lossy(0.1, 30.0, 0.05, seed)));
+        let mut rng = Rng::stream(seed, StreamId::from_name("trace"));
+        for t in 0u32..300 {
+            for i in 0..2 {
+                let _ = w.client_conn(i).send(EVENTS, &t.to_le_bytes());
+                let _ = w.client_conn(i).send(INPUT, &[rng.next_u32() as u8; 20]);
+            }
+            w.run(16, 16);
+        }
+        let mut out = Vec::new();
+        for e in &w.server_events {
+            for m in &e.messages {
+                out.push((
+                    m.connection.0,
+                    m.channel.0,
+                    m.packet.sequence,
+                    m.packet.received_at.0,
+                    m.payload.clone(),
+                ));
+            }
+        }
+        out
+    };
+    let a = trace(11);
+    assert!(a.len() > 1000);
+    assert_eq!(a, trace(11));
+    assert_ne!(a, trace(12));
+}
+
+#[test]
+fn real_udp_on_localhost_connects_and_delivers() {
+    let any = addr(0);
+    let mut server =
+        Endpoint::bind_udp(EndpointDesc::server(PROTOCOL, layout(), server_key()), any).unwrap();
+    let mut client = Endpoint::bind_udp(EndpointDesc::client(PROTOCOL, layout()), any).unwrap();
+    let saddr = server.local_addr();
+    let start = NetInstant::now();
+    let id = client
+        .connect(start, token_for(1, saddr, start.as_secs(), 30))
+        .unwrap();
+    let mut ev = TransportEvents::default();
+    let mut got = Vec::new();
+    let mut sent = 0u32;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while got.len() < 100 && std::time::Instant::now() < deadline {
+        let now = NetInstant::now();
+        if client.connection(id).is_some_and(|c| c.is_connected()) && sent < 100 {
+            client
+                .connection_mut(id)
+                .unwrap()
+                .send(EVENTS, &sent.to_le_bytes())
+                .unwrap();
+            sent += 1;
+        }
+        client.flush(now).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        got.extend(ev.messages.iter().map(|m| m.payload.clone()));
+        server.flush(now).unwrap();
+        client.poll(now, &mut ev).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let want: Vec<Vec<u8>> = (0..100u32).map(|i| i.to_le_bytes().to_vec()).collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn per_packet_cost_is_small() {
+    let mut w = connected(1, None);
+    w.client_conn(0).set_send_budget(100_000_000);
+    let payload = [5u8; 1100];
+    let n = 5_000;
+    let mut ev = TransportEvents::default();
+    let mut delivered = 0;
+    let start = std::time::Instant::now();
+    for _ in 0..n {
+        w.client_conn(0).send(INPUT, &payload).unwrap();
+        w.now = w.now.add_millis(1);
+        w.clients[0].flush(w.now).unwrap();
+        w.server.poll(w.now, &mut ev).unwrap();
+        delivered += ev.messages.len();
+    }
+    assert_eq!(delivered, n as usize);
+    let per_packet = start.elapsed().as_secs_f64() * 1e6 / f64::from(n);
+    println!("seal + send + receive + open + deliver: {per_packet:.1} us per 1,100-byte packet (debug build)");
+    // Debug builds are far slower than the spec's release budget (1.2 + 1.5 us); this bound
+    // only catches gross regressions.
+    assert!(per_packet < 2_000.0, "{per_packet} us");
+}
+
+#[cfg(feature = "tools")]
+#[test]
+fn insecure_dev_tokens_need_the_setting() {
+    for allow in [false, true] {
+        let net = LoopbackNet::new();
+        let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+        sdesc.config.allow_insecure = allow;
+        let mut server = Endpoint::loopback(sdesc, &net, addr(40_000)).unwrap();
+        let mut client =
+            Endpoint::loopback(EndpointDesc::client(PROTOCOL, layout()), &net, addr(41_000))
+                .unwrap();
+        let token = TokenMinter::insecure_dev(PROTOCOL)
+            .mint_random(
+                ClientId(9),
+                &[addr(40_000)],
+                START.as_secs(),
+                30,
+                5,
+                [0; USER_DATA_BYTES],
+            )
+            .unwrap();
+        let id = client.connect(START, token).unwrap();
+        let mut ev = TransportEvents::default();
+        for ms in 0..100 {
+            let now = START.add_millis(ms * 10);
+            client.flush(now).unwrap();
+            server.poll(now, &mut ev).unwrap();
+            server.flush(now).unwrap();
+            client.poll(now, &mut ev).unwrap();
+        }
+        assert_eq!(
+            client.connection(id).is_some_and(|c| c.is_connected()),
+            allow
+        );
+    }
+}
+
+#[test]
+fn the_kernel_plugin_polls_before_ticks_and_flushes_after() {
+    use std::sync::{Arc, Mutex};
+    let w = World::new(1, None);
+    let World {
+        server,
+        mut clients,
+        ..
+    } = w;
+    let server = Arc::new(Mutex::new(server));
+    let events = Arc::new(Mutex::new(TransportEvents::default()));
+    let mut app = euc_kernel::App::new(euc_kernel::AppDesc {
+        tick_rate: 60,
+        ..euc_kernel::AppDesc::default()
+    })
+    .unwrap();
+    app.add_plugin(&TransportPlugin::new(
+        Arc::clone(&server),
+        Arc::clone(&events),
+        NetClock::Simulated { start: START },
+    ))
+    .unwrap();
+    let mut client = clients.remove(0);
+    let mut cev = TransportEvents::default();
+    let mut connected = 0;
+    for frame in 0..120u64 {
+        let now = START.add_micros(frame * 16_667);
+        client.flush(now).unwrap();
+        app.step_net_ticks(1);
+        connected += events.lock().unwrap().connected.len();
+        client.poll(now, &mut cev).unwrap();
+    }
+    assert_eq!(connected, 1);
+    assert_eq!(server.lock().unwrap().connected_count(), 1);
+    let log = app.last_step_log();
+    assert_eq!(log, &["transport.poll", "transport.flush"]);
+}
+
+#[test]
+fn transport_registers_its_metrics() {
+    let registry = euc_diagnostics::MetricRegistry::new();
+    Endpoint::register_metrics(&registry).unwrap();
+    let mut w = connected(1, None);
+    for _ in 0..30 {
+        w.client_conn(0).send(EVENTS, b"m").unwrap();
+        w.run(16, 16);
+    }
+    let metrics = euc_diagnostics::Metrics::new();
+    w.server.publish_metrics(&metrics);
+    w.server.publish_metrics(&metrics);
+    let rows = registry.snapshot(&metrics, "euc.net.");
+    assert_eq!(rows.len(), metrics::TRANSPORT_METRICS.len());
+    let get = |name: &str| {
+        rows.iter()
+            .find(|r| r.name == name)
+            .map(|r| r.value)
+            .unwrap()
+    };
+    assert_eq!(get(metrics::CONNECTIONS), 1.0);
+    assert_eq!(
+        get(metrics::PACKETS_RECEIVED),
+        w.server.counters().datagrams_received as f64
+    );
+    assert!(get(metrics::BYTES_SENT) > 0.0);
+}

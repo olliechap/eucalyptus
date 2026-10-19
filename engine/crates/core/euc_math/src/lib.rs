@@ -1,9 +1,18 @@
-//! Milestone 1 slice of `euc_math`: vectors, transforms, AABBs, world positions, and PCG streams.
+//! `euc_math`: vectors, transforms, AABBs, world positions, PCG streams derived with SplitMix64,
+//! a stateless hashing RNG, quantisers ([`quant`]), a bit writer and reader ([`bits`]) and
+//! deterministic transcendentals ([`det`]).
 //!
-//! The full module (SIMD lanes, noise, quantisation) is specified in the math module doc.
-//! This crate implements the public behaviour the rest of the skeleton can call.
+//! The full module (SIMD lanes, noise, splines, fixed point) is specified in the math module
+//! doc. This crate implements the public behaviour the rest of the engine calls.
 
 #![forbid(unsafe_code)]
+
+pub mod bits;
+pub mod det;
+pub mod quant;
+
+pub use bits::{BitError, BitReader, BitWriter};
+pub use quant::{OctNormal16, OctNormal32, QuantizedQuat, QuantizedVec3, QuatBits};
 
 use std::ops::{Add, Mul, Range, Sub};
 
@@ -408,6 +417,19 @@ impl StreamId {
     }
 }
 
+/// One SplitMix64 step: advances `state` and returns a well-mixed 64-bit value.
+pub fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    mix64(*state)
+}
+
+/// The SplitMix64 finaliser: a bijective mix of 64 bits.
+pub const fn mix64(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
 /// PCG32 stream. Same seed and stream id produce the same sequence on every platform.
 #[derive(Clone, Debug)]
 pub struct Rng {
@@ -416,11 +438,16 @@ pub struct Rng {
 }
 
 impl Rng {
+    /// The stream for `(seed, stream)`. State and increment come from SplitMix64 over
+    /// `seed ^ mix64(stream)`, so neighbouring seeds and small stream ids give unrelated
+    /// sequences.
     pub fn stream(seed: u64, stream: StreamId) -> Self {
-        let inc = (stream.0 << 1) | 1;
+        let mut sm = seed ^ mix64(stream.0);
+        let init = splitmix64(&mut sm);
+        let inc = (splitmix64(&mut sm) << 1) | 1;
         let mut rng = Self { state: 0, inc };
         let _ = rng.next_u32();
-        rng.state = rng.state.wrapping_add(seed);
+        rng.state = rng.state.wrapping_add(init);
         let _ = rng.next_u32();
         rng
     }
@@ -444,16 +471,62 @@ impl Rng {
         (hi << 32) | lo
     }
 
+    /// A uniform integer in `range` (Lemire's multiply-shift with rejection, so unbiased).
+    /// An empty range returns its start.
     pub fn range_u32(&mut self, range: Range<u32>) -> u32 {
         let span = range.end.saturating_sub(range.start);
         if span == 0 {
             return range.start;
         }
-        range.start + (self.next_u32() % span)
+        let mut m = u64::from(self.next_u32()) * u64::from(span);
+        if (m as u32) < span {
+            let threshold = span.wrapping_neg() % span;
+            while (m as u32) < threshold {
+                m = u64::from(self.next_u32()) * u64::from(span);
+            }
+        }
+        range.start + (m >> 32) as u32
     }
 
+    /// A uniform float in `[0, 1)` from the top 24 bits.
     pub fn f32(&mut self) -> f32 {
         (self.next_u32() >> 8) as f32 / ((1u32 << 24) as f32)
+    }
+
+    /// A uniform float in `[0, 1)` from the top 53 bits.
+    pub fn f64(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)
+    }
+
+    /// True with probability `p` (clamped to `[0, 1]`).
+    pub fn chance(&mut self, p: f64) -> bool {
+        self.f64() < p
+    }
+}
+
+/// Stateless counter-based RNG: the same inputs give the same output on any thread, in any
+/// order. Use it for per-entity randomness in parallel systems.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HashRng {
+    seed: u64,
+}
+
+impl HashRng {
+    pub const fn new(seed: u64) -> Self {
+        Self { seed }
+    }
+
+    /// A value for `(a, b, purpose)`, for example `(entity bits, tick, StreamId::from_name("hit"))`.
+    pub fn u64(self, a: u64, b: u64, purpose: StreamId) -> u64 {
+        let mut x = mix64(self.seed ^ 0x6a09_e667_f3bc_c908);
+        x = mix64(x ^ a);
+        x = mix64(x.wrapping_add(0x9e37_79b9_7f4a_7c15) ^ b);
+        mix64(x ^ purpose.0)
+    }
+
+    /// A float in `[0, 1)` for `(a, b, purpose)`.
+    pub fn f32(self, a: u64, b: u64, purpose: StreamId) -> f32 {
+        (self.u64(a, b, purpose) >> 40) as f32 / ((1u32 << 24) as f32)
     }
 }
 
@@ -531,5 +604,55 @@ mod tests {
         let mean = (0..2000).map(|_| rng.f32()).sum::<f32>() / 2000.0;
         assert!((0.45..0.55).contains(&mean));
         assert!((0.0..1.0).contains(&Rng::stream(2, StreamId(2)).f32()));
+    }
+
+    #[test]
+    fn rng_sequences_are_pinned() {
+        // Golden values: a change here alters every seeded result in the engine and needs a
+        // reviewed golden update.
+        let mut rng = Rng::stream(7, StreamId::from_name("toss"));
+        let seq: Vec<u32> = (0..4).map(|_| rng.next_u32()).collect();
+        assert_eq!(seq, GOLDEN_TOSS);
+        let mut sm = 0u64;
+        assert_eq!(splitmix64(&mut sm), 0xe220_a839_7b1d_cdaf);
+        let h = HashRng::new(1);
+        assert_eq!(
+            h.u64(2, 3, StreamId(4)),
+            HashRng::new(1).u64(2, 3, StreamId(4))
+        );
+        assert_ne!(h.u64(2, 3, StreamId(4)), h.u64(3, 2, StreamId(4)));
+        assert!((0.0..1.0).contains(&h.f32(9, 9, StreamId(9))));
+    }
+
+    const GOLDEN_TOSS: [u32; 4] = [2_683_299_032, 1_755_866_686, 2_309_787_450, 943_140_077];
+
+    #[test]
+    fn range_u32_is_unbiased() {
+        // With a modulo, values below 2^30 would come up twice as often as the rest here.
+        let mut rng = Rng::stream(3, StreamId::from_name("bias"));
+        let span = 3u32 << 30;
+        let n = 300_000;
+        let low = (0..n).filter(|_| rng.range_u32(0..span) < 1 << 30).count();
+        let share = low as f64 / f64::from(n);
+        assert!((share - 1.0 / 3.0).abs() < 0.01, "{share}");
+        let mut counts = [0u32; 6];
+        for _ in 0..60_000 {
+            counts[rng.range_u32(10..16) as usize - 10] += 1;
+        }
+        assert!(
+            counts.iter().all(|c| (9_400..10_600).contains(c)),
+            "{counts:?}"
+        );
+        assert_eq!(rng.range_u32(5..5), 5);
+        assert_eq!(rng.range_u32(Range { start: 9, end: 2 }), 9);
+    }
+
+    #[test]
+    fn neighbouring_seeds_and_streams_are_unrelated() {
+        let first = |seed, stream| Rng::stream(seed, StreamId(stream)).next_u64();
+        assert_ne!(first(1, 0), first(2, 0));
+        assert_ne!(first(1, 0), first(1, 1));
+        // The stream id is mixed before it meets the seed, so small ids do not cancel out.
+        assert_ne!(first(1, 2), first(2, 1));
     }
 }

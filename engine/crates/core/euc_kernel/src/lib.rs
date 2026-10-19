@@ -317,6 +317,49 @@ impl Drop for JobSystem {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Tick(pub u64);
 
+/// A point between ticks: `tick` plus `fraction` in `[0, 1)`. The canonical view time for
+/// interpolation and lag compensation.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug, Default)]
+pub struct TickTime {
+    pub tick: u64,
+    pub fraction: f32,
+}
+
+impl TickTime {
+    pub const fn new(tick: u64, fraction: f32) -> Self {
+        Self { tick, fraction }
+    }
+
+    /// The time as fractional ticks, for differences and interpolation.
+    pub fn as_ticks_f64(self) -> f64 {
+        self.tick as f64 + f64::from(self.fraction)
+    }
+
+    /// The time from fractional ticks. Negative or non-finite input gives tick 0.
+    pub fn from_ticks_f64(ticks: f64) -> Self {
+        if !ticks.is_finite() || ticks <= 0.0 {
+            return Self::default();
+        }
+        let tick = ticks.floor();
+        Self {
+            tick: tick as u64,
+            fraction: ((ticks - tick) as f32).clamp(0.0, 0.999_999_94),
+        }
+    }
+
+    /// This time moved back by `ticks` (saturating at tick 0), as lag compensation rewinds.
+    pub fn rewound(self, ticks: f64) -> Self {
+        Self::from_ticks_f64(self.as_ticks_f64() - ticks)
+    }
+}
+
+/// The default bound on [`TickClock::nudge_time_scale`]: 2% either way, the default of
+/// `kernel.max_time_scale_nudge`.
+pub const DEFAULT_MAX_TIME_SCALE_NUDGE: f64 = 0.02;
+
+/// The largest nudge bound `kernel.max_time_scale_nudge` allows.
+pub const MAX_TIME_SCALE_NUDGE_LIMIT: f64 = 0.05;
+
 /// The most fixed ticks one [`TickClock::advance`] call produces. Time beyond this is dropped,
 /// so a long stall (a breakpoint, a slow load) cannot snowball into ever longer catch-up frames.
 pub const MAX_TICKS_PER_ADVANCE: u32 = 8;
@@ -328,6 +371,7 @@ pub struct TickClock {
     accumulator: f64,
     alpha: f32,
     time_scale: f64,
+    max_nudge: f64,
     dropped: u64,
 }
 
@@ -340,8 +384,37 @@ impl TickClock {
             accumulator: 0.0,
             alpha: 0.0,
             time_scale: 1.0,
+            max_nudge: DEFAULT_MAX_TIME_SCALE_NUDGE,
             dropped: 0,
         })
+    }
+
+    /// The current tick plus the accumulator fraction (the render interpolation point).
+    pub fn now(&self) -> TickTime {
+        TickTime {
+            tick: self.tick,
+            fraction: self.alpha,
+        }
+    }
+
+    /// Sets the tick time scale for clock sync, clamped to `1 ± max_time_scale_nudge`. Only
+    /// tick time changes; frame time and the render clock do not. Non-finite input resets 1.0.
+    pub fn nudge_time_scale(&mut self, scale: f64) {
+        self.time_scale = if scale.is_finite() {
+            scale.clamp(1.0 - self.max_nudge, 1.0 + self.max_nudge)
+        } else {
+            1.0
+        };
+    }
+
+    /// Sets the nudge bound (0 to 0.05, the `kernel.max_time_scale_nudge` range). Servers use 0.
+    pub fn set_max_time_scale_nudge(&mut self, max: f64) {
+        self.max_nudge = if max.is_finite() {
+            max.clamp(0.0, MAX_TIME_SCALE_NUDGE_LIMIT)
+        } else {
+            0.0
+        };
+        self.nudge_time_scale(self.time_scale);
     }
 
     pub fn tick(&self) -> Tick {
@@ -460,23 +533,59 @@ pub struct FrameTime {
 
 /// Frame phases in the order they run. `Tick` runs once per fixed tick the clock produced,
 /// so it can run zero or several times in one frame. Every other phase runs once per frame.
+///
+/// The network phases bracket simulation: `NetReceive` drains transport before the first tick
+/// (inputs and snapshots are fresh for simulation), `PostTick` runs once after the frame's
+/// ticks (replication builds packets there), and `NetSend` flushes transport after it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum FramePhase {
     PumpOs,
     InputSample,
+    NetReceive,
     Tick,
+    PostTick,
+    NetSend,
     Extract,
     Present,
 }
 
 impl FramePhase {
-    pub const ALL: [FramePhase; 5] = [
+    pub const ALL: [FramePhase; 8] = [
         FramePhase::PumpOs,
         FramePhase::InputSample,
+        FramePhase::NetReceive,
         FramePhase::Tick,
+        FramePhase::PostTick,
+        FramePhase::NetSend,
         FramePhase::Extract,
         FramePhase::Present,
     ];
+
+    /// The job priority work in this phase runs at. Input and network phases are on the
+    /// input-to-photon and receive-to-send paths, so they are `Critical`; simulation is `High`.
+    pub const fn priority(self) -> TaskPriority {
+        match self {
+            FramePhase::InputSample | FramePhase::NetReceive | FramePhase::NetSend => {
+                TaskPriority::Critical
+            }
+            FramePhase::Tick | FramePhase::PostTick => TaskPriority::High,
+            FramePhase::PumpOs | FramePhase::Extract | FramePhase::Present => TaskPriority::Normal,
+        }
+    }
+
+    /// True for the phases whose delay adds directly to input or network latency.
+    pub const fn is_latency_critical(self) -> bool {
+        matches!(self.priority(), TaskPriority::Critical)
+    }
+}
+
+/// A job description for latency-critical work in `phase`, at that phase's priority.
+pub const fn phase_job(name: &'static str, phase: FramePhase, tag: MemTag) -> JobDesc {
+    JobDesc {
+        name,
+        priority: phase.priority(),
+        tag,
+    }
 }
 
 pub struct PhaseContext<'a> {
@@ -694,6 +803,34 @@ impl App {
         }
     }
 
+    /// Run `n` fixed ticks of a server or headless networked loop. Each tick runs
+    /// `NetReceive`, `Tick`, `PostTick` and `NetSend` in that order, so inputs received before
+    /// the tick are simulated and its results are sent straight after.
+    pub fn step_net_ticks(&mut self, n: u32) {
+        self.frames.ran.clear();
+        for _ in 0..n {
+            let tick = self.clock.step();
+            self.frames.frame += 1;
+            let frame = FrameTime {
+                frame: self.frames.frame,
+                dt: self.clock.tick_dt(),
+            };
+            for phase in [
+                FramePhase::NetReceive,
+                FramePhase::Tick,
+                FramePhase::PostTick,
+                FramePhase::NetSend,
+            ] {
+                self.frames.run_phase(phase, tick, &frame, &self.clock, 1);
+            }
+        }
+    }
+
+    /// The tick clock, for clock sync's time-scale nudges.
+    pub fn clock_mut(&mut self) -> &mut TickClock {
+        &mut self.clock
+    }
+
     /// Names of the callbacks the last `step_frames` or `step_ticks` call ran, in order.
     pub fn last_step_log(&self) -> &[&'static str] {
         &self.frames.ran
@@ -887,6 +1024,70 @@ mod tests {
                 (FramePhase::Present, 3),
             ]
         );
+    }
+
+    #[test]
+    fn network_phases_bracket_the_ticks() {
+        let mut app = App::new(AppDesc {
+            tick_rate: 60,
+            ..AppDesc::default()
+        })
+        .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        for phase in FramePhase::ALL {
+            let seen = Arc::clone(&seen);
+            app.frame_loop_mut()
+                .add_phase_callback(phase, 0, "probe", move |ctx| {
+                    lock(&seen).push(ctx.phase);
+                });
+        }
+        app.step_frames(1, 2.0 / 60.0);
+        assert_eq!(
+            *lock(&seen),
+            [
+                FramePhase::PumpOs,
+                FramePhase::InputSample,
+                FramePhase::NetReceive,
+                FramePhase::Tick,
+                FramePhase::Tick,
+                FramePhase::PostTick,
+                FramePhase::NetSend,
+                FramePhase::Extract,
+                FramePhase::Present,
+            ]
+        );
+        lock(&seen).clear();
+        app.step_net_ticks(2);
+        assert_eq!(app.clock().tick(), Tick(4));
+        assert_eq!(lock(&seen).len(), 8);
+        assert_eq!(lock(&seen)[0], FramePhase::NetReceive);
+        assert_eq!(lock(&seen)[3], FramePhase::NetSend);
+        assert!(FramePhase::NetReceive.is_latency_critical());
+        assert!(FramePhase::InputSample.is_latency_critical());
+        assert!(!FramePhase::Tick.is_latency_critical());
+        assert_eq!(
+            phase_job("net.poll", FramePhase::NetReceive, MemTag::Kernel).priority,
+            TaskPriority::Critical
+        );
+    }
+
+    #[test]
+    fn tick_time_and_nudges_are_bounded() {
+        let mut clock = TickClock::new(64).unwrap();
+        clock.advance(1.5 / 64.0);
+        assert_eq!(clock.now(), TickTime::new(1, 0.5));
+        assert_eq!(TickTime::new(10, 0.25).rewound(2.5), TickTime::new(7, 0.75));
+        assert_eq!(TickTime::new(1, 0.0).rewound(5.0), TickTime::default());
+        clock.nudge_time_scale(1.5);
+        assert!((clock.time_scale() - (1.0 + DEFAULT_MAX_TIME_SCALE_NUDGE)).abs() < 1e-12);
+        clock.nudge_time_scale(f64::NAN);
+        assert_eq!(clock.time_scale(), 1.0);
+        clock.set_max_time_scale_nudge(0.0);
+        clock.nudge_time_scale(0.9);
+        assert_eq!(clock.time_scale(), 1.0);
+        clock.set_max_time_scale_nudge(1.0);
+        clock.nudge_time_scale(0.5);
+        assert!((clock.time_scale() - (1.0 - MAX_TIME_SCALE_NUDGE_LIMIT)).abs() < 1e-12);
     }
 
     #[test]

@@ -164,7 +164,7 @@ Signatures only. Canonical names: `MatchRequest`, `MatchTicket`, `ServerAllocati
 `PlayerProfile`, `PartyId`, `VoiceChannel`.
 
 ```rust
-use euc_net_transport::ConnectToken;
+use euc_transport::ConnectToken;
 
 /// What a party asks the matchmaker for.
 #[derive(Clone, Debug)]

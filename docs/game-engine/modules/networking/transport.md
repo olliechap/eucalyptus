@@ -1,10 +1,10 @@
-# Transport (`euc_net_transport`)
+# Transport (`euc_transport`)
 
 | | |
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-10-19 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -14,7 +14,7 @@
 |---|---|
 | Group | networking |
 | Layer | L2 Engine services |
-| Crate(s) | `euc_net_transport`, `euc_net_transport_quic` (QUIC control streams, feature-gated), `euc_net_sim` (network conditioner and test harness, `tools`/dev only) |
+| Crate(s) | `euc_transport` (the protocol, IO, and in v1 the network conditioner), `euc_transport_quic` (QUIC control streams, feature-gated, planned), `euc_net_sim` (load generator and soak harness, `tools`/dev only, planned) |
 | Depends on | [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [platform](../core/platform.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) |
 | Used by | [replication](replication.md), [prediction-lag-compensation](prediction-lag-compensation.md), [online-services](online-services.md), [telemetry-liveops](../build-ops/telemetry-liveops.md), [anti-cheat](anti-cheat.md) (packet counters), [editor-shell](../editor/editor-shell.md) (PIE loopback), [verification](../ai-tooling/verification.md) (soak bots) |
 | Phase first needed | P3 (v1), v2 by P6, v3 by P7 |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** `euc_transport` v1 (L2), an in-house sans-IO stack with no bootstrap crate. `Endpoint` (client or server) owns a `DatagramIo` and a connection table indexed by the low bits of the 24-bit connection id. The MNP v1 packet format: an 8-byte plaintext header, a 10-byte encrypted ack header (ack, 32-bit ack field, send time and ack delay in quarter milliseconds) and a 16-byte tag, 34 bytes in all; 64-bit sequences travel as their low 32 bits and are rebuilt by the receiver. Handshake as specified: netcode.io-style `ConnectToken`s (`TokenMinter` mints them; the private part is sealed with XChaCha20-Poly1305 under the server-shared key and bound to the protocol id and expiry), requests padded to 1,200 bytes, a stateless challenge cookie sealed under a per-process key and bound to the client address, a challenge response carrying the channel `layout_hash`, then `Connected` with the server's opaque `server_info`; `Denied` says `ServerFull` or `ProtocolError`. Tokens are refused when expired, unopenable, longer-lived than `net.token_expiry_s`, minted for another server address, or already used from another address (a single-use cache). Packets are sealed with ChaCha20-Poly1305 (RustCrypto `chacha20poly1305`, Apache-2.0 or MIT); the nonce is the 64-bit sequence plus packet type and direction, and a 1,024-entry replay window rejects duplicates before decryption. Keep-alives after `net.keepalive_ms` idle, timeouts after the token's or `net.timeout_s`, graceful disconnects sent three times with a `DisconnectReason`, and short IP bans. Channels: up to 16 `Unreliable`, `Sequenced` and `Reliable { ordered }` channels in a `ChannelLayout` with priorities. Reliability per message on packet acks: resends after `srtt + 4·rttvar` (RFC 6298, at least 33 ms), duplicate suppression, a 1,024-fragment ordered window per channel, fragmentation and reassembly of reliable messages up to 256 KB, `WouldBlock` past `net.reliable_unacked_cap_kb` or `net.reliable_arena_kb`, unreliable messages over one packet refused with `TooLarge`. `is_acked(MessageId)` plus `acked` and `lost` lists in `TransportEvents` for replication's baselines. The scheduler fills up to four MTU-sized (`net.mtu_floor`) packets per connection per flush from resends, then reliable, then sequenced and unreliable messages, by channel priority with equal priorities taking turns, inside a token-bucket send budget (`set_send_budget`); stale unreliable messages are dropped after one flush. `TransportStats`: smoothed RTT, variance, 10 s minimum RTT, RFC 3550 jitter, loss over 5 s, byte rates, per-channel counters, malformed and replayed packets, IP/UDP overhead counted apart. Delay-based congestion control (`net.cc.enabled`, `net.cc.queue_delay_ms`): three samples of queuing delay over the threshold cut the ceiling by 15%, under 5 ms it grows 5% a second to the budget, random loss alone never lowers it, with a 16 KB/s floor; `available_bandwidth` reports it. IO: `UdpIo` over the platform's new portable non-blocking sockets (`euc_platform::open_udp`), `LoopbackNet` in memory, `loopback_pair`, and `ConditionedIo` around either. `NetConditioner` with per-direction latency, normal or Pareto jitter, random or Gilbert-Elliott loss, duplication, reordering, bandwidth caps with a drop-tail queue, scripted outages, the five named profiles and a seeded stream; `TransportConfig` reads a `net.conditioner` profile name. Bit packing re-exports `euc_math`'s `BitWriter`/`BitReader` and adds the `NetCodec` trait with a delta default. Per-address rate limits on handshake packets. `TransportConfig` reads the live `net.*` settings; `net.io_backend` accepts automatic and portable. The `euc.net.transport.*` metrics register with diagnostics' `MetricRegistry` (`Endpoint::register_metrics`, `publish_metrics`). `TransportPlugin` polls in the kernel's `NetReceive` phase and flushes in `NetSend`. Insecure dev tokens exist only with the `tools` feature and `net.allow_insecure`. Those two are session settings, so they stay without `live` until session settings arrive with Play; the other ten `net.*` settings the crate reads are live. Tests: handshake in two round trips, exactly-once delivery on both reliable channels under 20% loss with reordering, sequenced and unreliable guarantees under duplication, a 256 KB message, timeouts and keep-alives, token expiry, replay and foreign tokens, RTT convergence, random and tampered datagrams with no panic, server full, layout mismatch, ack and loss reports, budget and congestion behaviour, identical traces for one seed, real UDP, and a per-packet cost check. A loopback demo runs a server and two clients at 60 Hz for ten seconds with input frames (three per packet) and a toy state over a 40 ms, 2%-loss conditioned loopback and over real UDP: every input tick arrives, snapshots never go backwards, reliable events arrive in order, about 3.9 KB/s up and 3.3 KB/s down per client, and the same seed gives the same run.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Batched server IO through platform `NetSubmit` and the transport IO threads (`net.io_threads`), socket buffer sizes and DSCP (`net.socket_buffer_kb`, `net.dscp`; `std` sockets cannot set them), path MTU discovery (v2), the QUIC control plane, Noise IK for listen servers, NAT traversal and relays (`RelayProvider`), header obfuscation, the packet log ring and `xtask net-dump`, the stats overlay, conditioner profiles as RON assets, zero allocation on the hot path (messages are owned `Vec`s today) and the counting-allocator test, the `NetCodec` derive from reflection attributes, fuzz targets and the model check, release-build benchmarks against the budget table, the load tests, and the agent surface. Weighted round-robin among equal priorities is a plain rotation for now.
 
 ## Purpose and scope
 
@@ -73,7 +73,7 @@ for tests. It knows nothing about entities, ticks or gameplay; replication and n
 11. **Congestion and rate control**: per-connection send-rate ceiling set by replication (`set_send_budget`), token bucket pacing at the tick boundary, delay-gradient congestion detection (LEDBAT/BBR-inspired) that lowers the ceiling when queuing delay rises, loss-tolerant (game traffic must not collapse on random loss).
 12. **Link statistics**: smoothed RTT, RTT variance (RFC 6298 estimator), one-way jitter, packet loss (sliding window), bytes in/out per channel, estimated available bandwidth; exported as `TransportStats` and metrics.
 13. **Bit packing**: `BitWriter`/`BitReader` (64-bit scratch word, little-endian), bounded ints, signed zig-zag varints, quantised floats (`f32` in a range with N bits), unit vectors and quaternions via `euc_math` `QuantizedQuat`, bit-exact round-trip guarantee. `#[derive(NetCodec)]` reading `euc_reflect` field attributes (`#[net(bits = 10)]`, `#[net(range = -1.0..=1.0, precision = 0.001)]`).
-14. **QUIC control plane** (`euc_net_transport_quic`): QUIC connection to the same server for reliable bulk streams (blobs, replay chunks, admin); never used for per-tick gameplay traffic. Backend control is online-services' gRPC.
+14. **QUIC control plane** (`euc_transport_quic`): QUIC connection to the same server for reliable bulk streams (blobs, replay chunks, admin); never used for per-tick gameplay traffic. Backend control is online-services' gRPC.
 15. **Loopback transport**: in-process `Endpoint` pair with the same API and the conditioner in the path; used by PIE, listen servers and tests.
 16. **Network conditioner** (`NetConditioner`, crate `euc_net_sim`): configurable latency, jitter (normal or Pareto), random and Gilbert-Elliott burst loss, duplication, reordering, bandwidth cap, link outages, scripted timelines; named profiles (`lan`, `good_wifi`, `cross_continent`, `mobile_hotspot`, `terrible`).
 17. **NAT traversal and relays**: ICE-lite candidate exchange via online-services signalling, UDP hole punching for listen-server/co-op sessions, Eucalyptus relay server (stateless forwarding by connection id), and a `RelayProvider` plugin interface for platform relays (Steam Datagram Relay-class, console relays).
@@ -598,7 +598,7 @@ NetConditioner(
 ## Performance budgets
 
 Measured on the dedicated-server reference VM (README §2.1, 16–32 vCPU) and the console-baseline
-client unless stated. Benches in `euc_net_transport/benches`; load tests in `euc_net_sim`.
+client unless stated. Benches in `euc_transport/benches`; load tests in `euc_net_sim`.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
@@ -637,7 +637,7 @@ Verify current versions and licences at implementation time.
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `quinn-proto` (sans-IO core of `quinn`) | latest stable (0.11 line) | 0 | QUIC control/bulk streams (`euc_net_transport_quic`) over platform datagrams | QUIC streams have per-stream ordering and their own congestion model; not suited to per-tick game traffic; userspace TLS cost per connection | Keep for the control plane, driven by transport's own loop: the `quinn` front end needs an async runtime (`tokio` is excluded from runtime crates, KERNEL-D8) and opens its own sockets. Why: QUIC is the right tool for reliable bulk, wrong for 128 Hz state |
+| `quinn-proto` (sans-IO core of `quinn`) | latest stable (0.11 line) | 0 | QUIC control/bulk streams (`euc_transport_quic`) over platform datagrams | QUIC streams have per-stream ordering and their own congestion model; not suited to per-tick game traffic; userspace TLS cost per connection | Keep for the control plane, driven by transport's own loop: the `quinn` front end needs an async runtime (`tokio` is excluded from runtime crates, KERNEL-D8) and opens its own sockets. Why: QUIC is the right tool for reliable bulk, wrong for 128 Hz state |
 | `rustls` (with `aws-lc-rs` or `ring` provider) | latest stable | 0 | TLS 1.3 for QUIC | — | Keep. Track post-quantum hybrid key exchange (X25519MLKEM768) and enable when platform-wide |
 | `chacha20poly1305`, `aes-gcm` (RustCrypto) or `aws-lc-rs` AEAD | latest stable | 0 | Per-packet AEAD | RustCrypto is portable but slower than assembly-optimised `aws-lc-rs`; check console availability | Start with `aws-lc-rs` where available, RustCrypto elsewhere, behind our `PacketCrypto` trait. Bench both; pick per platform |
 | `snow` | latest stable | 0 | Noise IK handshake for listen servers/LAN | — | Keep; small, audited, Apache/MIT |
@@ -722,7 +722,7 @@ within budget, 10k-connection relay/lobby processes, multi-path
 7. **Bootstrap path (optional)**: if task 3 lags behind P3 needs, adapt the Tier 1 bootstrap crate behind the same API; replace later.
 8. **Batched server IO**: transport IO-thread loops over platform `NetSubmit` (backends in `euc_platform`). Gate: `load_150x60`, `load_48x128`, `load_pps` (P6); `load_150x128` (P7).
 9. **Congestion control and PMTU**. Gate: conditioned integration tests, bandwidth tracking accuracy within ±10% on capped links.
-10. **QUIC control plane** (`euc_net_transport_quic`). Gate: blob transfer and control RPC integration tests.
+10. **QUIC control plane** (`euc_transport_quic`). Gate: blob transfer and control RPC integration tests.
 11. **Relays and NAT traversal**. Gate: hole punching across the NAT emulator in CI (network namespaces with `iptables` NAT types: full cone, restricted, symmetric).
 12. **Diagnostics, packet log, dissector, agent surface**. Gate: agent surface contract tests.
 

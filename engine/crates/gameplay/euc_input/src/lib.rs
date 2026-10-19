@@ -17,9 +17,14 @@
 //! - [`InputRecorder`] records raw samples; [`InputRuntime::replay`] reproduces every action
 //!   state bit for bit.
 //! - [`InputPlugin`] samples devices once per frame in the kernel's `InputSample` phase.
+//! - [`InputFrame`] is one player's input for one tick (buttons, edges with [`SubTick`] times,
+//!   quantised axes, absolute view angles, aim assist, device kind, flags) with a bit-packed
+//!   codec that delta-codes against the previous frame, packs redundant frames for netcode,
+//!   and is checked against an [`InputSchema`] hash. [`InputFrameRecorder`] records frame
+//!   streams in the same encoding, and [`InputSource`] plays them (or bots) back.
 //!
-//! Not built yet: `InputFrame` and its wire codec, sub-tick fractions, late-latched look, aim
-//! assist, gyro, chords and combos, smoothing, and the agent surface.
+//! Not built yet: assembling `InputFrame`s from the action map, late-latched look, aim assist,
+//! gyro, chords and combos, smoothing, and the agent surface.
 
 #![forbid(unsafe_code)]
 
@@ -28,6 +33,8 @@ mod context;
 mod control;
 mod device;
 mod error;
+mod frame;
+mod frame_record;
 mod haptics;
 mod map;
 mod modifier;
@@ -41,6 +48,15 @@ pub use context::{Binding, BindingDef, ConsumePolicy, ContextDef, ContextStack, 
 pub use control::{stick_axes, trigger_axis, Control, ControlKey, DeviceFamily};
 pub use device::{DeviceKindChanged, DeviceManager};
 pub use error::InputError;
+pub use frame::{
+    ActionEdge, AimAssistDelta, AxisDesc, InputBitReader, InputBitWriter, InputFrame,
+    InputFrameFlags, InputSchema, SubTick, ViewAngles, AIM_ASSIST_MAX_RAD, INPUT_FRAME_VERSION,
+    MAX_EDGES_PER_FRAME, MAX_NET_AXES, MAX_NET_BUTTONS, MAX_REDUNDANT_FRAMES,
+};
+pub use frame_record::{
+    InputFrameRecorder, InputFrameRecording, InputSource, RecordingDiff, RecordingSource,
+    MREC_FRAMES_VERSION,
+};
 pub use haptics::{
     HapticCue, HapticEffect, HapticEnvelope, HapticHandle, HapticPulse, HapticQueue, HapticsPlayer,
     HapticsSink, LowWarning,

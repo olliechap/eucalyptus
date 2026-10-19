@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod capture;
+mod registry;
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -14,6 +15,10 @@ use euc_math::Vec3;
 use euc_memory::MemTag;
 
 pub use capture::{log_capture, CapturedRecord, LogCapture};
+pub use registry::{
+    is_valid_metric_name, MetricDesc, MetricError, MetricKind, MetricRegistry, MetricRow,
+    MAX_METRICS,
+};
 
 static INSTALLED: Mutex<bool> = Mutex::new(false);
 
