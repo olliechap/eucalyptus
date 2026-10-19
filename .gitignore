@@ -1,2 +1,8 @@
 # Local engine state: task board, audit log, captures. See docs/agents.md.
 /.eucalyptus/
+
+# Pokered data packs and clones: third-party content that must never be committed here.
+# See engine/games/pokered/README.md.
+pokered-data/
+pokered-data*.zip
+/pokered/

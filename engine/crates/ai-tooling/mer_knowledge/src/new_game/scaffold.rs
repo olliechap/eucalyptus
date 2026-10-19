@@ -363,8 +363,17 @@ mod tests {{
 
 /// The README's Play section.
 fn play_text(plan: &Plan) -> String {
+    let two_d = plan
+        .settings
+        .iter()
+        .any(|s| s.key == PIPELINE_KEY && s.value.as_str() == Some(PIPELINE_2D));
+    let shows = if two_d {
+        "an empty pixel canvas"
+    } else {
+        "an empty lit scene"
+    };
     format!(
-        "The game's program is `src/main.rs`, `{}`. Run with no flags, it opens the game's window through the engine's game client, `mer_client`, which shows an empty lit scene until the game draws its own; Esc closes it. It loads its content through the client's `Content`: from `content/` under cargo, from the cook's `content.mpak` when packaged, or from the package or folder `{}_CONTENT` names. The studio's Play builds it and runs it through the engine's Play adapter, `mer_kernel::pie::PieGame`: Standalone opens the same window, and Simulate runs the plugin's app with no window at a fixed tick, which Play pauses, steps and stops.",
+        "The game's program is `src/main.rs`, `{}`. Run with no flags, it opens the game's window through the engine's game client, `mer_client`, which shows {shows} until the game draws its own; Esc closes it. It loads its content through the client's `Content`: from `content/` under cargo, from the cook's `content.mpak` when packaged, or from the package or folder `{}_CONTENT` names. The studio's Play builds it and runs it through the engine's Play adapter, `mer_kernel::pie::PieGame`: Standalone opens the same window, and Simulate runs the plugin's app with no window at a fixed tick, which Play pauses, steps and stops.",
         plan.slug,
         plan.crate_name.to_uppercase()
     )
@@ -373,15 +382,44 @@ fn play_text(plan: &Plan) -> String {
 /// The game's program: its window through the engine's game client, and Play's side of the
 /// game through the engine's adapter.
 pub fn main_rs(plan: &Plan) -> String {
-    main_source(&plan.name, &plan.plugin, &plan.slug, &plan.crate_name)
+    let two_d = plan
+        .settings
+        .iter()
+        .any(|s| s.key == PIPELINE_KEY && s.value.as_str() == Some(PIPELINE_2D));
+    main_source(
+        &plan.name,
+        &plan.plugin,
+        &plan.slug,
+        &plan.crate_name,
+        two_d,
+    )
 }
 
-fn main_source(name: &str, plugin: &str, slug: &str, crate_name: &str) -> String {
+/// The renderer setting that says whether a game is 2D, and its 2D value.
+const PIPELINE_KEY: &str = "r.pipeline";
+const PIPELINE_2D: &str = "forward2d";
+
+fn main_source(name: &str, plugin: &str, slug: &str, crate_name: &str, two_d: bool) -> String {
     let content_var = format!("{}_CONTENT", crate_name.to_uppercase());
+    // A 2D game opens on the pixel canvas with the empty 2D scene; a 3D one on the world
+    // features with the empty lit scene.
+    let (scene, shows, client) = if two_d {
+        (
+            "EmptyCanvas",
+            "an empty pixel canvas",
+            "ClientDesc::new(NAME, PROGRAM).two_d()",
+        )
+    } else {
+        (
+            "EmptyScene",
+            "an empty lit scene",
+            "ClientDesc::new(NAME, PROGRAM)",
+        )
+    };
     // Names go in constants, so the code is laid out as rustfmt lays it out whatever they are.
     format!(
         r#"//! The game's program. With no flags it opens the game's window through the engine's game
-//! client (`mer_client`), which shows an empty lit scene until the game draws its own; Esc
+//! client (`mer_client`), which shows {shows} until the game draws its own; Esc
 //! closes it. `--size WxH` keeps the window at that size, `--silent` plays no sound, and
 //! `--shot PATH` saves one settled screenshot and quits.
 //!
@@ -394,7 +432,7 @@ fn main_source(name: &str, plugin: &str, slug: &str, crate_name: &str) -> String
 
 use std::process::ExitCode;
 
-use mer_client::{{ClientArgs, ClientDesc, EmptyScene, CLIENT_USAGE}};
+use mer_client::{{ClientArgs, ClientDesc, {scene}, CLIENT_USAGE}};
 use mer_kernel::pie::{{PieArgs, PieGame}};
 use mer_kernel::{{App, AppDesc}};
 
@@ -411,12 +449,12 @@ const DEV_CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/content");
 
 /// Opens the game's window and runs it until the player closes it.
 fn window(args: &ClientArgs) -> Result<(), String> {{
-    let mut desc = ClientDesc::new(NAME, PROGRAM);
-    desc.input = EmptyScene::input();
+    let mut desc = {client};
+    desc.input = {scene}::input();
     desc.content = Some(mer_client::content_source(CONTENT_VAR, DEV_CONTENT));
     args.apply(&mut desc);
     let shot = args.shot.clone();
-    mer_client::run(desc, |client| Ok(EmptyScene::new(client)?.with_shot(shot)))
+    mer_client::run(desc, |client| Ok({scene}::new(client)?.with_shot(shot)))
 }}
 
 /// The plugin's app, which Play's Simulate steps at its fixed tick.
@@ -494,6 +532,7 @@ pub fn game_progress(root: &Path, manifest: &GameManifest) -> GameProgress {
         &super::plan::plugin_name(&manifest.slug),
         &manifest.slug,
         &manifest.crate_name,
+        manifest.settings.get(PIPELINE_KEY).and_then(|v| v.as_str()) == Some(PIPELINE_2D),
     );
     let lib = folder.join("src").join("lib.rs");
     let main = folder.join("src").join("main.rs");

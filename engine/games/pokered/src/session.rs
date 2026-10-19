@@ -1,0 +1,832 @@
+//! A play session: the title, the overworld and battles, text boxes and the start menu, the
+//! party and bag, scripted events, and saves. It runs on the fixed tick from a [`Pad`], with
+//! no window, so tests and bots drive it as the player does; [`Session::draw`] draws a frame.
+
+use std::collections::{BTreeSet, VecDeque};
+
+use mer_gameplay::grid::{Cell, Dir4};
+use mer_math::{Rng, StreamId};
+use mer_narrative::dialogue::{Break, Dialogue, End, TextBox};
+use mer_renderer::CanvasFrame;
+use mer_ui::MenuCursor;
+use serde::{Deserialize, Serialize};
+
+use crate::battle::{heals, take_item, Battle, Outcome, PlayerSide};
+use crate::data::GameData;
+use crate::gfx::{Ink, Palette, Textures, SCREEN_H, SCREEN_W};
+use crate::input::Pad;
+use crate::mon::Mon;
+use crate::overworld::{Overworld, WorldEvent};
+use crate::pack::Speech;
+use crate::text_box_params;
+
+/// The save format this build writes.
+pub const SAVE_VERSION: u32 = 1;
+
+/// Where a new game starts: upstairs at home.
+pub const START_MAP: &str = "RedsHouse2F";
+pub const START_CELL: Cell = (3, 6);
+
+/// What a save holds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SaveData {
+    pub version: u32,
+    pub player: String,
+    pub rival: String,
+    pub map: String,
+    pub cell: Cell,
+    pub facing: Dir4,
+    pub last_outdoor: String,
+    pub last_outdoor_index: u32,
+    pub party: Vec<Mon>,
+    pub bag: Vec<(String, u32)>,
+    pub money: u32,
+    pub gone: BTreeSet<String>,
+    pub shown: BTreeSet<String>,
+    pub flags: BTreeSet<String>,
+    /// Steps and battles, for checks.
+    pub steps: u64,
+}
+
+/// Something a script does, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    Say(Dialogue),
+    /// Asks yes or no after the text before it, then runs one list or the other.
+    Ask {
+        yes: Vec<Act>,
+        no: Vec<Act>,
+    },
+    Heal,
+    GiveMon {
+        species: String,
+        level: u32,
+    },
+    GiveItem {
+        item: String,
+        count: u32,
+    },
+    /// Removes a person on the current map for good.
+    RemoveActor(usize),
+    Flag(String),
+    /// Moves the player to a map and cell.
+    Warp {
+        map: String,
+        cell: Cell,
+        facing: Dir4,
+    },
+    Save,
+}
+
+enum Scene {
+    Title {
+        menu: MenuCursor,
+        has_save: bool,
+    },
+    World,
+    /// The flashes before a battle, then the battle.
+    Transition {
+        ticks: u32,
+        battle: Box<Battle>,
+    },
+    Battle(Box<Battle>),
+    StartMenu(MenuCursor),
+    Party(MenuCursor),
+    Bag(MenuCursor),
+}
+
+/// A yes/no question waiting for an answer.
+struct Question {
+    menu: MenuCursor,
+    yes: Vec<Act>,
+    no: Vec<Act>,
+}
+
+/// A play session.
+pub struct Session {
+    pub data: GameData,
+    pub world: Option<Overworld>,
+    pub party: Vec<Mon>,
+    pub bag: Vec<(String, u32)>,
+    pub money: u32,
+    pub flags: BTreeSet<String>,
+    pub player_name: String,
+    pub rival_name: String,
+    pub steps: u64,
+    scene: Scene,
+    text: Option<TextBox>,
+    acts: VecDeque<Act>,
+    question: Option<Question>,
+    rng: Rng,
+    seed: u64,
+    /// A save the start menu's SAVE wrote, for the game to store.
+    pub saved: Option<SaveData>,
+    /// Battles fought, for checks.
+    pub battles: u32,
+    pending_save: Option<SaveData>,
+}
+
+const START_ITEMS: [&str; 5] = ["POKéMON", "ITEM", "PLAYER", "SAVE", "EXIT"];
+
+impl Session {
+    /// A session at the title, with `save` to continue from when there is one.
+    pub fn new(data: GameData, save: Option<SaveData>, seed: u64) -> Self {
+        let has_save = save.is_some();
+        let mut s = Self {
+            data,
+            world: None,
+            party: Vec::new(),
+            bag: Vec::new(),
+            money: 3000,
+            flags: BTreeSet::new(),
+            player_name: "RED".into(),
+            rival_name: "BLUE".into(),
+            steps: 0,
+            scene: Scene::Title {
+                menu: MenuCursor::list(if has_save { 2 } else { 1 }),
+                has_save,
+            },
+            text: None,
+            acts: VecDeque::new(),
+            question: None,
+            rng: Rng::stream(seed, StreamId(0x5345_5353)),
+            seed,
+            saved: None,
+            battles: 0,
+            pending_save: None,
+        };
+        if let Some(save) = save {
+            s.pending_save = Some(save);
+        }
+        s
+    }
+
+    /// Starts a new game at once, skipping the title (for tests and bots).
+    pub fn new_game(&mut self) -> Result<(), String> {
+        self.party.clear();
+        self.bag.clear();
+        self.flags.clear();
+        let mut w = Overworld::new(&self.data, START_MAP, START_CELL, Dir4::Up, self.seed)?;
+        w.blocked.insert("Route1".into());
+        // Home's palette and LAST_MAP warps lead to town.
+        if let Ok(town) = self.data.map("PalletTown") {
+            w.last_outdoor = town.data.name.clone();
+            w.last_outdoor_index = town.data.index;
+        }
+        self.world = Some(w);
+        self.scene = Scene::World;
+        Ok(())
+    }
+
+    /// Continues from `save`.
+    pub fn load(&mut self, save: SaveData) -> Result<(), String> {
+        if save.version > SAVE_VERSION {
+            return Err(format!(
+                "the save is version {}, this build reads {SAVE_VERSION}",
+                save.version
+            ));
+        }
+        let mut w = Overworld::new(&self.data, &save.map, save.cell, save.facing, self.seed)?;
+        w.gone = save.gone.clone();
+        w.shown = save.shown.clone();
+        w.last_outdoor = save.last_outdoor.clone();
+        w.last_outdoor_index = save.last_outdoor_index;
+        w.enter(&self.data, &save.map, save.cell, save.facing)?;
+        self.party = save.party;
+        self.bag = save.bag;
+        self.money = save.money;
+        self.flags = save.flags;
+        self.player_name = save.player;
+        self.rival_name = save.rival;
+        self.steps = save.steps;
+        if !self.flags.contains("got_starter") {
+            w.blocked.insert("Route1".into());
+        }
+        self.world = Some(w);
+        self.scene = Scene::World;
+        Ok(())
+    }
+
+    /// The session as a save.
+    pub fn save_data(&self) -> Option<SaveData> {
+        let w = self.world.as_ref()?;
+        Some(SaveData {
+            version: SAVE_VERSION,
+            player: self.player_name.clone(),
+            rival: self.rival_name.clone(),
+            map: w.map_name().to_string(),
+            cell: w.player.cell,
+            facing: w.player.facing,
+            last_outdoor: w.last_outdoor.clone(),
+            last_outdoor_index: w.last_outdoor_index,
+            party: self.party.clone(),
+            bag: self.bag.clone(),
+            money: self.money,
+            gone: w.gone.clone(),
+            shown: w.shown.clone(),
+            flags: self.flags.clone(),
+            steps: self.steps,
+        })
+    }
+
+    pub fn in_battle(&self) -> bool {
+        matches!(self.scene, Scene::Battle(_) | Scene::Transition { .. })
+    }
+
+    pub fn at_title(&self) -> bool {
+        matches!(self.scene, Scene::Title { .. })
+    }
+
+    /// Whether the player is free to walk: no text, menu or battle.
+    pub fn walking(&self) -> bool {
+        matches!(self.scene, Scene::World)
+            && self.text.is_none()
+            && self.acts.is_empty()
+            && self.question.is_none()
+    }
+
+    /// The rows of the open text box, for tests and bots.
+    pub fn text_rows(&self) -> Option<&[String]> {
+        self.text.as_ref().map(|t| t.rows())
+    }
+
+    /// Whether a yes/no question is open.
+    pub fn asking(&self) -> bool {
+        self.question.is_some()
+    }
+
+    fn fill(&self, d: Dialogue) -> Dialogue {
+        let (p, r) = (self.player_name.clone(), self.rival_name.clone());
+        d.fill(move |k| match k {
+            "PLAYER" => Some(p.clone()),
+            "RIVAL" => Some(r.clone()),
+            _ => None,
+        })
+    }
+
+    fn say(&mut self, d: Dialogue) {
+        let d = self.fill(d);
+        self.text = Some(TextBox::new(d, text_box_params()));
+    }
+
+    /// One tick of play.
+    pub fn tick(&mut self, pad: &Pad) -> Result<(), String> {
+        // Text first: everything waits for the box.
+        if let Some(tb) = &mut self.text {
+            tb.tick(pad.a_pressed || pad.b_pressed, pad.a || pad.b);
+            if tb.done() {
+                self.text = None;
+            } else {
+                // People keep walking while the player reads.
+                if let (Some(w), Scene::World) = (&mut self.world, &self.scene) {
+                    w.tick(&self.data, pad, true)?;
+                }
+                return Ok(());
+            }
+        }
+        if let Some(q) = &mut self.question {
+            if let Some((_, dy)) = pad.dir_pressed() {
+                q.menu.step(0, dy);
+            }
+            if pad.a_pressed || pad.b_pressed {
+                let yes = pad.a_pressed && q.menu.index() == 0;
+                let q = self.question.take().expect("question");
+                let branch = if yes { q.yes } else { q.no };
+                for act in branch.into_iter().rev() {
+                    self.acts.push_front(act);
+                }
+            }
+            return Ok(());
+        }
+        if self.run_acts()? {
+            return Ok(());
+        }
+        let scene = std::mem::replace(&mut self.scene, Scene::World);
+        self.scene = match scene {
+            Scene::Title { mut menu, has_save } => {
+                if let Some((_, dy)) = pad.dir_pressed() {
+                    menu.step(0, dy);
+                }
+                if pad.a_pressed {
+                    let cont = has_save && menu.index() == 0;
+                    match (cont, self.pending_save.take()) {
+                        (true, Some(save)) => self.load(save)?,
+                        _ => self.new_game()?,
+                    }
+                    return Ok(());
+                }
+                Scene::Title { menu, has_save }
+            }
+            Scene::World => return self.tick_world(pad),
+            Scene::Transition { ticks, battle } => {
+                if ticks == 0 {
+                    Scene::Battle(battle)
+                } else {
+                    Scene::Transition {
+                        ticks: ticks - 1,
+                        battle,
+                    }
+                }
+            }
+            Scene::Battle(mut battle) => {
+                let mut side = PlayerSide {
+                    name: &self.player_name,
+                    party: &mut self.party,
+                    bag: &mut self.bag,
+                };
+                battle.tick(&self.data, pad, &mut side);
+                match battle.outcome().cloned() {
+                    Some(outcome) => self.end_battle(outcome)?,
+                    None => Scene::Battle(battle),
+                }
+            }
+            Scene::StartMenu(mut menu) => self
+                .tick_start_menu(pad, &mut menu)?
+                .unwrap_or(Scene::StartMenu(menu)),
+            Scene::Party(mut menu) => {
+                if let Some((_, dy)) = pad.dir_pressed() {
+                    menu.step(0, dy);
+                }
+                if pad.b_pressed {
+                    Scene::StartMenu(MenuCursor::list(START_ITEMS.len()).wrapping())
+                } else {
+                    Scene::Party(menu)
+                }
+            }
+            Scene::Bag(mut menu) => {
+                if let Some((_, dy)) = pad.dir_pressed() {
+                    menu.step(0, dy);
+                }
+                if pad.b_pressed {
+                    Scene::StartMenu(MenuCursor::list(START_ITEMS.len()).wrapping())
+                } else if pad.a_pressed {
+                    match self.bag.get(menu.index()).cloned() {
+                        Some((item, _)) => {
+                            if let Some(amount) = heals(&item) {
+                                let data = &self.data;
+                                if let Some(m) = self
+                                    .party
+                                    .iter_mut()
+                                    .find(|m| !m.fainted() && m.hp < m.max_hp(data))
+                                {
+                                    let max = m.max_hp(data);
+                                    m.hp = (m.hp + amount).min(max);
+                                    let line = Dialogue::line(format!("{}'s HP", m.nick))
+                                        .then(Break::Next, "was restored.");
+                                    take_item(&mut self.bag, &item);
+                                    self.say(line);
+                                } else {
+                                    self.say(Dialogue::line("It won't have any effect."));
+                                }
+                            } else {
+                                self.say(Dialogue::line("That can't be used now."));
+                            }
+                            menu.set_items(self.bag.len() + 1);
+                            Scene::Bag(menu)
+                        }
+                        None => Scene::StartMenu(MenuCursor::list(START_ITEMS.len()).wrapping()),
+                    }
+                } else {
+                    Scene::Bag(menu)
+                }
+            }
+        };
+        Ok(())
+    }
+
+    fn tick_world(&mut self, pad: &Pad) -> Result<(), String> {
+        self.scene = Scene::World;
+        let Some(w) = &mut self.world else {
+            return Ok(());
+        };
+        let before = w.player.cell;
+        let event = w.tick(&self.data, pad, false)?;
+        if w.player.cell != before {
+            self.steps += 1;
+        }
+        let Some(event) = event else {
+            return Ok(());
+        };
+        match event {
+            WorldEvent::Menu => {
+                self.scene = Scene::StartMenu(MenuCursor::list(START_ITEMS.len()).wrapping())
+            }
+            WorldEvent::Talk {
+                actor,
+                speech,
+                text_id,
+            } => {
+                let acts = self.speech_acts(&speech, &text_id, Some(actor));
+                self.acts.extend(acts);
+            }
+            WorldEvent::Read { speech, text_id } => {
+                let acts = self.speech_acts(&speech, &text_id, None);
+                self.acts.extend(acts);
+            }
+            WorldEvent::Encounter { species, level } => {
+                if self.party.iter().any(|m| !m.fainted()) {
+                    if let Some(sp) = self.data.species(&species).cloned() {
+                        let enemy = Mon::new(&self.data, &sp, level, &mut self.rng);
+                        let seed = self.rng.next_u64();
+                        let battle = Battle::wild(&self.data, enemy, &self.party, seed);
+                        self.battles += 1;
+                        self.scene = Scene::Transition {
+                            ticks: 40,
+                            battle: Box::new(battle),
+                        };
+                    }
+                }
+            }
+            WorldEvent::Blocked { map } => {
+                // Leaving town with no creature: the professor stops the player and takes
+                // them to the lab, as the story does.
+                if map == "Route1" && !self.flags.contains("got_starter") {
+                    let mut d = self.data.text("_PalletTownOakHeyWaitDontGoOutText");
+                    d.append(&self.data.text("_PalletTownOakItsUnsafeText"));
+                    self.acts.push_back(Act::Say(d));
+                    self.acts.push_back(Act::Warp {
+                        map: "OaksLab".into(),
+                        cell: (5, 4),
+                        facing: Dir4::Up,
+                    });
+                }
+            }
+            WorldEvent::Entered { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// What talking to a person or reading a sign does.
+    fn speech_acts(&self, speech: &Speech, text_id: &str, actor: Option<usize>) -> Vec<Act> {
+        let d = &self.data;
+        // An item lying on the ground.
+        if let (Some(i), Some(w)) = (actor, &self.world) {
+            let obj = &w.actors[i].object;
+            if obj.sprite == "poke_ball"
+                && obj.extra.len() == 1
+                && d.items.names.contains_key(&obj.extra[0])
+            {
+                let item = obj.extra[0].clone();
+                return vec![
+                    Act::GiveItem {
+                        item: item.clone(),
+                        count: 1,
+                    },
+                    Act::Say(
+                        Dialogue::line(format!("{} found", self.player_name))
+                            .then(Break::Next, format!("{}!", d.item_name(&item))),
+                    ),
+                    Act::RemoveActor(i),
+                ];
+            }
+        }
+        match speech {
+            Speech::Text(label) => vec![Act::Say(d.text(label))],
+            Speech::Special(kind) if kind == "pokecenter_nurse" => {
+                let mut acts = Vec::new();
+                for label in ["_PokemonCenterWelcomeText", "_ShallWeHealYourPokemonText"] {
+                    if d.texts.contains_key(label) {
+                        acts.push(Act::Say(d.text(label)));
+                    }
+                }
+                acts.push(Act::Heal);
+                for label in ["_PokemonFightingFitText", "_PokemonCenterFarewellText"] {
+                    if d.texts.contains_key(label) {
+                        acts.push(Act::Say(d.text(label)));
+                    }
+                }
+                acts
+            }
+            Speech::Script { label, fallback } => {
+                self.script(label, fallback.as_deref(), actor, text_id)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Scripts the game supplies for the slice; any other script shows its first text.
+    fn script(
+        &self,
+        label: &str,
+        fallback: Option<&str>,
+        actor: Option<usize>,
+        text_id: &str,
+    ) -> Vec<Act> {
+        let d = &self.data;
+        let _ = text_id;
+        let starter = |name: &str| -> Option<&str> {
+            match name {
+                "OaksLabCharmanderPokeBallText" => Some("CHARMANDER"),
+                "OaksLabSquirtlePokeBallText" => Some("SQUIRTLE"),
+                "OaksLabBulbasaurPokeBallText" => Some("BULBASAUR"),
+                _ => None,
+            }
+        };
+        if label == "RedsHouse1FMomText" {
+            if self.party.is_empty() {
+                return vec![Act::Say(d.text("_RedsHouse1FMomWakeUpText"))];
+            }
+            return vec![
+                Act::Say(d.text("_RedsHouse1FMomYouShouldRestText")),
+                Act::Heal,
+                Act::Say(d.text("_RedsHouse1FMomLookingGreatText")),
+            ];
+        }
+        if let Some(species) = starter(label) {
+            if self.flags.contains("got_starter") {
+                return vec![Act::Say(d.text("_OaksLabLastMonText"))];
+            }
+            let ask = {
+                let mut q = d.text(&format!("_OaksLabYouWant{}Text", title_case(species)));
+                q.end = End::Hold;
+                q
+            };
+            let name = d
+                .species(species)
+                .map_or(species.to_string(), |s| s.name.clone());
+            let received = d
+                .text("_OaksLabReceivedMonText")
+                .fill(|k| (k == "STRING").then(|| name.clone()));
+            let mut yes = vec![
+                Act::Say(d.text("_OaksLabMonEnergeticText")),
+                Act::GiveMon {
+                    species: species.to_string(),
+                    level: 5,
+                },
+                Act::Say(received),
+                Act::Flag("got_starter".into()),
+                // This slice hands over balls and a potion with the starter, so Route 1 can be
+                // played without the parcel errand.
+                Act::GiveItem {
+                    item: "POKE_BALL".into(),
+                    count: 5,
+                },
+                Act::GiveItem {
+                    item: "POTION".into(),
+                    count: 1,
+                },
+                Act::Say(
+                    Dialogue::line(format!("{} got 5", self.player_name))
+                        .then(Break::Next, "POKé BALLs!"),
+                ),
+            ];
+            if let Some(i) = actor {
+                yes.insert(2, Act::RemoveActor(i));
+            }
+            return vec![
+                Act::Say(ask),
+                Act::Ask {
+                    yes,
+                    no: Vec::new(),
+                },
+            ];
+        }
+        match fallback {
+            Some(label) => vec![Act::Say(d.text(label))],
+            None => Vec::new(),
+        }
+    }
+
+    /// Runs queued acts until one shows text or asks; returns whether something is showing.
+    fn run_acts(&mut self) -> Result<bool, String> {
+        while let Some(act) = self.acts.pop_front() {
+            match act {
+                Act::Say(d) => {
+                    self.say(d);
+                    return Ok(true);
+                }
+                Act::Ask { yes, no } => {
+                    self.question = Some(Question {
+                        menu: MenuCursor::list(2),
+                        yes,
+                        no,
+                    });
+                    return Ok(true);
+                }
+                Act::Heal => {
+                    let data = &self.data;
+                    for m in &mut self.party {
+                        m.heal(data);
+                    }
+                }
+                Act::GiveMon { species, level } => {
+                    if let Some(sp) = self.data.species(&species).cloned() {
+                        let mon = Mon::new(&self.data, &sp, level, &mut self.rng);
+                        if self.party.len() < 6 {
+                            self.party.push(mon);
+                        }
+                    }
+                }
+                Act::GiveItem { item, count } => give_item(&mut self.bag, &item, count),
+                Act::RemoveActor(i) => {
+                    if let Some(w) = &mut self.world {
+                        w.remove_actor(i);
+                    }
+                }
+                Act::Flag(f) => {
+                    if f == "got_starter" {
+                        if let Some(w) = &mut self.world {
+                            w.blocked.remove("Route1");
+                        }
+                    }
+                    self.flags.insert(f);
+                }
+                Act::Warp { map, cell, facing } => {
+                    if let Some(w) = &mut self.world {
+                        w.enter(&self.data, &map, cell, facing)?;
+                    }
+                }
+                Act::Save => {
+                    self.saved = self.save_data();
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn tick_start_menu(
+        &mut self,
+        pad: &Pad,
+        menu: &mut MenuCursor,
+    ) -> Result<Option<Scene>, String> {
+        if let Some((_, dy)) = pad.dir_pressed() {
+            menu.step(0, dy);
+        }
+        if pad.b_pressed || pad.start_pressed {
+            return Ok(Some(Scene::World));
+        }
+        if !pad.a_pressed {
+            return Ok(None);
+        }
+        Ok(Some(match menu.index() {
+            0 => Scene::Party(MenuCursor::list(self.party.len().max(1))),
+            1 => Scene::Bag(MenuCursor::list(self.bag.len() + 1).windowed(4)),
+            2 => {
+                let money = self.money;
+                self.say(
+                    Dialogue::line(format!("NAME/{}", self.player_name))
+                        .then(Break::Next, format!("MONEY/${money}")),
+                );
+                Scene::StartMenu(menu.clone())
+            }
+            3 => {
+                self.acts.push_back(Act::Save);
+                let saved = self.data.text("_GameSavedText");
+                self.acts.push_back(Act::Say(saved));
+                Scene::World
+            }
+            _ => Scene::World,
+        }))
+    }
+
+    fn end_battle(&mut self, outcome: Outcome) -> Result<Scene, String> {
+        match outcome {
+            Outcome::Caught(mon) => {
+                if self.party.len() < 6 {
+                    self.party.push(*mon);
+                } else {
+                    self.acts.push_back(Act::Say(
+                        Dialogue::line("There's no room").then(Break::Next, "for it in the party."),
+                    ));
+                }
+            }
+            Outcome::Lost => {
+                // Home again, healed, as the original does before any centre is visited.
+                let data = &self.data;
+                for m in &mut self.party {
+                    m.heal(data);
+                }
+                if let Some(w) = &mut self.world {
+                    w.enter(&self.data, "RedsHouse1F", (3, 6), Dir4::Up)?;
+                }
+            }
+            Outcome::Won | Outcome::Ran => {}
+        }
+        Ok(Scene::World)
+    }
+
+    /// Draws one frame onto `frame` (a 160x144 canvas).
+    pub fn draw(&mut self, frame: &mut CanvasFrame, tex: &mut Textures) -> Result<(), String> {
+        let palette = self.palette();
+        frame.clear = crate::gfx::linear(palette[0]);
+        let ink = Ink::new(tex, &self.data.content, &self.data.font, &palette)?;
+        match &self.scene {
+            Scene::Title { menu, has_save } => {
+                ink.rect(frame, 0, 0, SCREEN_W, SCREEN_H, 0);
+                ink.text(frame, "EUCALYPTUS", 5, 3);
+                ink.text(frame, "pokered data pack", 1, 5);
+                ink.frame_box(frame, 0, 8, 14, if *has_save { 13 } else { 11 });
+                let mut row = 10;
+                if *has_save {
+                    ink.text(frame, "CONTINUE", 2, row);
+                    row += 2;
+                }
+                ink.text(frame, "NEW GAME", 2, row);
+                ink.cursor(frame, 1, 10 + menu.index() as i32 * 2);
+            }
+            Scene::World | Scene::StartMenu(_) | Scene::Transition { .. } => {
+                if let Some(w) = &self.world {
+                    w.draw(frame, tex, &self.data, &palette)?;
+                }
+                if let Scene::StartMenu(menu) = &self.scene {
+                    let n = START_ITEMS.len() as i32;
+                    ink.frame_box(frame, 10, 0, 19, n * 2 + 1);
+                    for (i, item) in START_ITEMS.iter().enumerate() {
+                        let label = if *item == "PLAYER" {
+                            self.player_name.clone()
+                        } else {
+                            (*item).to_string()
+                        };
+                        ink.text(frame, &label, 12, 2 + i as i32 * 2);
+                    }
+                    ink.cursor(frame, 11, 2 + menu.index() as i32 * 2);
+                }
+                if let Scene::Transition { ticks, .. } = &self.scene {
+                    // Flashes, then black bars closing in.
+                    if *ticks > 20 && (ticks / 4) % 2 == 0 {
+                        ink.rect(frame, 0, 0, SCREEN_W, SCREEN_H, 3);
+                    } else if *ticks <= 20 {
+                        let h = (20 - ticks) * 4;
+                        ink.rect(frame, 0, 0, SCREEN_W, h, 3);
+                        ink.rect(frame, 0, (SCREEN_H - h) as i32, SCREEN_W, h, 3);
+                    }
+                }
+            }
+            Scene::Battle(battle) => {
+                ink.rect(frame, 0, 0, SCREEN_W, SCREEN_H, 0);
+                battle.draw(frame, &ink, tex, &self.data, &self.party, &self.bag)?;
+            }
+            Scene::Party(menu) => {
+                ink.rect(frame, 0, 0, SCREEN_W, SCREEN_H, 0);
+                for (i, m) in self.party.iter().enumerate() {
+                    let row = 1 + i as i32 * 2;
+                    ink.text(frame, &m.nick, 3, row);
+                    ink.tile(frame, 0x6e, 13, row);
+                    ink.text(frame, &m.level.to_string(), 14, row);
+                    ink.text(
+                        frame,
+                        &format!("{:>3}/{:>3}", m.hp, m.max_hp(&self.data)),
+                        12,
+                        row + 1,
+                    );
+                }
+                if !self.party.is_empty() {
+                    ink.cursor(frame, 1, 1 + menu.index() as i32 * 2);
+                }
+                ink.frame_box(frame, 0, 13, 19, 17);
+                ink.text(frame, "Choose a POKéMON.", 1, 14);
+            }
+            Scene::Bag(menu) => {
+                if let Some(w) = &self.world {
+                    w.draw(frame, tex, &self.data, &palette)?;
+                }
+                ink.frame_box(frame, 4, 2, 19, 12);
+                for (row, i) in menu.visible().enumerate() {
+                    let y = 4 + row as i32 * 2;
+                    match self.bag.get(i) {
+                        Some((id, n)) => {
+                            ink.text(frame, &self.data.item_name(id), 6, y);
+                            ink.text(frame, &format!("*{n:>2}"), 15, y + 1);
+                        }
+                        None => ink.text(frame, "CANCEL", 6, y),
+                    }
+                }
+                ink.cursor(frame, 5, 4 + menu.visible_index() as i32 * 2);
+            }
+        }
+        if let Some(tb) = &self.text {
+            Overworld::draw_text_box(frame, &ink, tb.rows(), tb.waiting());
+        }
+        if let Some(q) = &self.question {
+            ink.frame_box(frame, 14, 7, 19, 11);
+            ink.text(frame, "YES", 16, 8);
+            ink.text(frame, "NO", 16, 10);
+            ink.cursor(frame, 15, 8 + q.menu.index() as i32 * 2);
+        }
+        Ok(())
+    }
+
+    /// The palette for this frame: the map's, or grey at the title.
+    fn palette(&self) -> Palette {
+        match (&self.scene, &self.world) {
+            (Scene::Title { .. }, _) | (_, None) => self.data.palette("PAL_ROUTE"),
+            (_, Some(w)) => self.data.map_palette(&w.map.data, w.last_outdoor_index),
+        }
+    }
+}
+
+fn give_item(bag: &mut Vec<(String, u32)>, item: &str, count: u32) {
+    match bag.iter_mut().find(|(id, _)| id == item) {
+        Some(entry) => entry.1 = (entry.1 + count).min(99),
+        None => bag.push((item.to_string(), count)),
+    }
+}
+
+fn title_case(s: &str) -> String {
+    let lower = s.to_lowercase();
+    let mut c = lower.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}

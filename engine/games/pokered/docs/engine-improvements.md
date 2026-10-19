@@ -1,0 +1,30 @@
+# Engine improvements
+
+Recommended changes to the shared engine for this game. Add a row only when a later prompt has a real recommendation. Do not invent rows.
+
+| Area | Recommendation | Why | Status |
+| --- | --- | --- | --- |
+| Game client | Honour `r.pipeline`: a `forward2d` game gets a pixel canvas, not the 3D world features | The new-game flow saved `forward2d` as live, but the client always built the deferred path, so a 2D game had no way to draw pixel art | Done (`ClientDesc::two_d`, `Features::canvas`) |
+| Renderer | A pixel canvas: persistent textures, a fixed logical resolution scaled by whole pixels, bitmap fonts | The sprite feature re-uploaded one atlas every frame and drew in clip space | Done (`Canvas2dFeature`) |
+| World | A tilemap module: tilesets with flags and animations, metatiles, layers, border patterns | Every 2D tile game needs them and none existed | Done (`mer_tilemap`, new spec) |
+| Gameplay framework | Grid movement and wandering | Top-down tile games move a cell at a time | Done (`mer_gameplay::grid`) |
+| Narrative | Text boxes that type, scroll, page and wait | Signs, people and battle messages | Done (`mer_narrative::dialogue`) |
+| UI runtime | A menu cursor with no widgets | Menus drawn on the canvas | Done (`mer_ui::MenuCursor`) |
+| New-game flow | 2D games start on the 2D path | They were scaffolded with the 3D starter scene | Done (`EmptyCanvas`) |
+| Audio | A Game Boy-style sound chip (two pulse channels, a wave channel, noise) and a sequencer for note data | The game is silent; its music and sound effects are note data, not recordings | Open |
+| UI runtime | Bitmap-font text in the widget tree, so the engine's Settings screen can match a pixel game | OPTION in the start menu should open the engine's Settings screen | Open |
+| Tilemap | Several layers per map with draw priority | The original draws some tiles over sprites (grass); the game redraws them by hand | Open |
+
+## Details
+
+### Audio
+
+`mer_audio` mixes recorded PCM. The original's music and sound effects are note and envelope commands for its sound chip. A generic chip synthesiser (pulse with duty and sweep, a 4-bit wave channel, an LFSR noise channel, envelopes) plus a tick-driven sequencer would play them from data the importer converts, and would serve any retro-style game.
+
+### UI runtime
+
+The start menu and battle menus are drawn on the canvas with the bitmap font. The engine's Settings screen is built from `mer_ui` widgets with vector fonts; it can already draw over the canvas, but it would look out of place without a bitmap-font text style.
+
+### Tilemap
+
+Grass hides the lower half of a sprite standing in it. The game redraws the grass tiles over the sprite; a per-tile "draw over sprites" flag with a second layer pass in `mer_tilemap` would make this generic.

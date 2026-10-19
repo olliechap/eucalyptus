@@ -1,4 +1,6 @@
 //! The render features every game client draws with, and the handles a game drives them by.
+//! A 3D game (the `deferred` pipeline) gets the world features; a 2D game (`forward2d`) gets
+//! the pixel canvas. Both get the UI on top.
 
 use std::time::Duration;
 
@@ -10,11 +12,12 @@ use mer_materials::{
     SharedRuntime,
 };
 use mer_post::{PostFeature, PostHandle};
-use mer_renderer::Renderer;
+use mer_renderer::{Canvas2d, Canvas2dFeature, PipelineKind, Renderer};
 use mer_ui::{UiFeature, UiFrameHandle};
 use mer_vfx::{Vfx, VfxFeature};
 
-/// The names of the features [`Features::add`] adds, in the order it adds them.
+/// The names of the features [`Features::add`] adds on the `deferred` pipeline, in the order
+/// it adds them.
 pub const FEATURES: [&str; 7] = [
     CharacterFeature::NAME,
     MaterialFeature::NAME,
@@ -25,11 +28,14 @@ pub const FEATURES: [&str; 7] = [
     UiFeature::NAME,
 ];
 
-/// Handles to the client's render features. A game builds its scene with them and sets its
-/// look through them; each reads its own settings from the module settings files when the
-/// client applies the player's settings.
+/// The names of the features [`Features::add`] adds on the `forward2d` pipeline.
+pub const FEATURES_2D: [&str; 2] = [Canvas2dFeature::NAME, UiFeature::NAME];
+
+/// Handles to a 3D game's render features. A game builds its scene with them and sets its look
+/// through them; each reads its own settings from the module settings files when the client
+/// applies the player's settings.
 #[derive(Clone)]
-pub struct Features {
+pub struct WorldFeatures {
     /// Skinned characters, drawn into the G-buffer (`mer_char_render`).
     pub characters: Characters,
     /// The material runtime, with the standard opaque surface material (`mer_materials`).
@@ -44,16 +50,67 @@ pub struct Features {
     /// Auto exposure, TAA, bloom and the AgX tonemap, from the lit image to the screen
     /// (`mer_post`).
     pub post: PostHandle,
-    /// The game's UI, drawn after post at output resolution (`mer_ui`). Submit a tree each
-    /// frame with [`UiFrameHandle::submit`].
+}
+
+/// Handles to the client's render features.
+#[derive(Clone)]
+pub struct Features {
+    /// The 3D features, on the `deferred` pipeline.
+    pub world: Option<WorldFeatures>,
+    /// The pixel canvas, on the `forward2d` pipeline (`mer_renderer::canvas`).
+    pub canvas: Option<Canvas2d>,
+    /// The game's UI, drawn last at output resolution (`mer_ui`). Submit a tree each frame
+    /// with [`UiFrameHandle::submit`].
     pub ui: UiFrameHandle,
 }
 
 impl Features {
-    /// Adds the standard features to `renderer`: characters, materials with the standard
-    /// surface material, lighting, the sky and fog, particles, post and the UI. The renderer
-    /// orders them by the resources they share; features that share nothing keep this order.
-    pub fn add(renderer: &mut Renderer) -> Result<Self, String> {
+    /// Adds the features of `pipeline` to `renderer`, then the UI. On `deferred`: characters,
+    /// materials with the standard surface material, lighting, the sky and fog, particles and
+    /// post. On `forward2d`: the pixel canvas. The renderer orders them by the resources they
+    /// share; features that share nothing keep this order.
+    pub fn add(renderer: &mut Renderer, pipeline: PipelineKind) -> Result<Self, String> {
+        let err = |e: mer_renderer::RenderError| e.to_string();
+        let (world, canvas) = match pipeline {
+            PipelineKind::Deferred => (Some(WorldFeatures::add(renderer)?), None),
+            PipelineKind::Forward2d => {
+                let feature = Canvas2dFeature::new();
+                let canvas = feature.canvas();
+                renderer.add_feature(Box::new(feature)).map_err(err)?;
+                (None, Some(canvas))
+            }
+        };
+        let ui_feature = UiFeature::new();
+        let ui = ui_feature.handle();
+        renderer.add_feature(Box::new(ui_feature)).map_err(err)?;
+        Ok(Self { world, canvas, ui })
+    }
+
+    /// The 3D features, or an error naming what needs them.
+    pub fn world(&self) -> Result<&WorldFeatures, String> {
+        self.world
+            .as_ref()
+            .ok_or_else(|| "this client draws 2D (forward2d); it has no 3D features".to_string())
+    }
+
+    /// The pixel canvas, or an error naming what needs it.
+    pub fn canvas(&self) -> Result<&Canvas2d, String> {
+        self.canvas
+            .as_ref()
+            .ok_or_else(|| "this client draws 3D (deferred); it has no pixel canvas".to_string())
+    }
+
+    /// Waits for every material pipeline to compile, up to five minutes, so a capture shows
+    /// each material rather than its fallback. A 2D client has none to wait for.
+    pub fn wait_for_materials(&self) {
+        if let Some(world) = &self.world {
+            world.wait_for_materials();
+        }
+    }
+}
+
+impl WorldFeatures {
+    fn add(renderer: &mut Renderer) -> Result<Self, String> {
         let err = |e: mer_renderer::RenderError| e.to_string();
         // Skinned characters draw into the G-buffer after the deferred feature clears it.
         let character_feature = CharacterFeature::new();
@@ -89,9 +146,6 @@ impl Features {
         let post_feature = PostFeature::new();
         let post = post_feature.handle();
         renderer.add_feature(Box::new(post_feature)).map_err(err)?;
-        let ui_feature = UiFeature::new();
-        let ui = ui_feature.handle();
-        renderer.add_feature(Box::new(ui_feature)).map_err(err)?;
         Ok(Self {
             characters,
             materials: runtime,
@@ -99,7 +153,6 @@ impl Features {
             environment,
             vfx,
             post,
-            ui,
         })
     }
 

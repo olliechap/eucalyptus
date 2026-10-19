@@ -1,0 +1,477 @@
+//! Dialogue in text boxes: lines of text revealed a character at a time in a box a few rows
+//! tall, which waits for the player to advance, scrolls, or starts a new page, as a game's
+//! signs, people and battle messages talk.
+//!
+//! A [`Dialogue`] is data: lines, and how each one follows the last ([`Break`]). Names in
+//! braces, such as `{PLAYER}`, are filled in by [`Dialogue::fill`] before it plays. A
+//! [`TextBox`] plays one on the fixed tick and says what to draw: the rows shown, and whether
+//! it waits for the player.
+
+use serde::{Deserialize, Serialize};
+
+/// How a line follows the one before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Break {
+    /// On the next row of the box. When the box is full it scrolls up without waiting.
+    #[default]
+    Next,
+    /// Wait for the player, then scroll up one row and write it on the last row.
+    Scroll,
+    /// Wait for the player, then clear the box and write it on the first row.
+    Page,
+}
+
+/// What happens after the last line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum End {
+    /// Wait for the player before the box is done.
+    #[default]
+    Wait,
+    /// Done as soon as the last character shows; the caller decides what comes next (a
+    /// question, a menu).
+    Hold,
+}
+
+/// One line and how it follows the last. The first line's break is ignored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DialogueLine {
+    #[serde(default)]
+    pub brk: Break,
+    pub text: String,
+}
+
+/// Lines to show in a text box.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dialogue {
+    pub lines: Vec<DialogueLine>,
+    #[serde(default)]
+    pub end: End,
+}
+
+impl Dialogue {
+    /// One line that waits at the end.
+    pub fn line(text: impl Into<String>) -> Self {
+        Self {
+            lines: vec![DialogueLine {
+                brk: Break::Next,
+                text: text.into(),
+            }],
+            end: End::Wait,
+        }
+    }
+
+    /// Adds a line after the last.
+    pub fn then(mut self, brk: Break, text: impl Into<String>) -> Self {
+        self.lines.push(DialogueLine {
+            brk,
+            text: text.into(),
+        });
+        self
+    }
+
+    /// The same dialogue ending with `end`.
+    pub fn with_end(mut self, end: End) -> Self {
+        self.end = end;
+        self
+    }
+
+    /// Joins `other` after this one: its first line starts a new page.
+    pub fn append(&mut self, other: &Dialogue) {
+        for (i, line) in other.lines.iter().enumerate() {
+            self.lines.push(DialogueLine {
+                brk: if i == 0 && !self.lines.is_empty() {
+                    Break::Page
+                } else {
+                    line.brk
+                },
+                text: line.text.clone(),
+            });
+        }
+        self.end = other.end;
+    }
+
+    /// Replaces each `{NAME}` with what `value(NAME)` gives. Names it does not know stay as
+    /// they are, so a missing value shows up rather than vanishing.
+    pub fn fill(&self, value: impl Fn(&str) -> Option<String>) -> Dialogue {
+        let lines = self
+            .lines
+            .iter()
+            .map(|line| DialogueLine {
+                brk: line.brk,
+                text: fill_text(&line.text, &value),
+            })
+            .collect();
+        Dialogue {
+            lines,
+            end: self.end,
+        }
+    }
+}
+
+/// Replaces each `{NAME}` in `text`.
+pub fn fill_text(text: &str, value: &impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find('}') {
+            Some(close) => {
+                let name = &after[..close];
+                match value(name) {
+                    Some(v) => out.push_str(&v),
+                    None => {
+                        out.push('{');
+                        out.push_str(name);
+                        out.push('}');
+                    }
+                }
+                rest = &after[close + 1..];
+            }
+            None => {
+                out.push_str(&rest[open..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// How a text box reveals and moves its text, in fixed ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextBoxParams {
+    /// Rows the box shows.
+    pub rows: usize,
+    /// Ticks per character. 0 shows each line at once.
+    pub ticks_per_char: u32,
+    /// Ticks per character while the player holds the speed-up button.
+    pub fast_ticks_per_char: u32,
+    /// Ticks a scroll takes before the next line starts.
+    pub scroll_ticks: u32,
+}
+
+impl Default for TextBoxParams {
+    fn default() -> Self {
+        Self {
+            rows: 2,
+            ticks_per_char: 3,
+            fast_ticks_per_char: 1,
+            scroll_ticks: 4,
+        }
+    }
+}
+
+/// What the box is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextBoxState {
+    /// Revealing a line.
+    Typing,
+    /// Waiting for the player; the game draws its "more" marker.
+    Waiting,
+    /// Moving the rows up before the next line.
+    Scrolling,
+    /// Every line is shown and the box needs nothing more ([`End::Hold`], or the player
+    /// advanced past the last [`End::Wait`]).
+    Done,
+}
+
+/// Plays a [`Dialogue`].
+#[derive(Clone, Debug)]
+pub struct TextBox {
+    dialogue: Dialogue,
+    pub params: TextBoxParams,
+    rows: Vec<String>,
+    /// The line being typed and how many characters of it show.
+    line: usize,
+    shown: usize,
+    /// Ticks since the last character.
+    clock: u32,
+    state: TextBoxState,
+    scroll_left: u32,
+    /// The break to carry out when the player advances or the scroll ends.
+    pending: Option<Break>,
+}
+
+impl TextBox {
+    pub fn new(dialogue: Dialogue, params: TextBoxParams) -> Self {
+        let rows = params.rows.max(1);
+        let mut tb = Self {
+            dialogue,
+            params: TextBoxParams { rows, ..params },
+            rows: vec![String::new()],
+            line: 0,
+            shown: 0,
+            clock: 0,
+            state: TextBoxState::Typing,
+            scroll_left: 0,
+            pending: None,
+        };
+        if tb.dialogue.lines.is_empty() {
+            tb.rows.clear();
+            tb.state = match tb.dialogue.end {
+                End::Wait => TextBoxState::Waiting,
+                End::Hold => TextBoxState::Done,
+            };
+        }
+        tb
+    }
+
+    /// The rows to draw, top first, with the text revealed so far.
+    pub fn rows(&self) -> &[String] {
+        &self.rows
+    }
+
+    pub fn state(&self) -> TextBoxState {
+        self.state
+    }
+
+    /// Whether it waits for the player (draw the "more" marker).
+    pub fn waiting(&self) -> bool {
+        self.state == TextBoxState::Waiting
+    }
+
+    pub fn done(&self) -> bool {
+        self.state == TextBoxState::Done
+    }
+
+    /// Whether the player is at the last line and the box only waits to close.
+    pub fn at_end(&self) -> bool {
+        self.line + 1 >= self.dialogue.lines.len()
+            && matches!(self.state, TextBoxState::Waiting | TextBoxState::Done)
+    }
+
+    /// Shows every line at once, as when the player skips (the last page stays).
+    pub fn finish(&mut self) {
+        while !matches!(self.state, TextBoxState::Done) {
+            if self.state == TextBoxState::Waiting && self.at_end() {
+                self.state = TextBoxState::Done;
+                break;
+            }
+            self.tick(true, true);
+        }
+    }
+
+    /// One tick. `advance` is true on the tick the player presses the advance button; `fast`
+    /// while they hold the speed-up button.
+    pub fn tick(&mut self, advance: bool, fast: bool) {
+        match self.state {
+            TextBoxState::Done => {}
+            TextBoxState::Waiting => {
+                if advance {
+                    match self.pending.take() {
+                        Some(brk) => self.start_next(brk),
+                        None => self.state = TextBoxState::Done,
+                    }
+                }
+            }
+            TextBoxState::Scrolling => {
+                if self.scroll_left <= 1 {
+                    self.scroll_up();
+                    self.state = TextBoxState::Typing;
+                } else {
+                    self.scroll_left -= 1;
+                }
+            }
+            TextBoxState::Typing => self.type_chars(fast),
+        }
+    }
+
+    fn type_chars(&mut self, fast: bool) {
+        let Some(line) = self.dialogue.lines.get(self.line) else {
+            self.state = TextBoxState::Done;
+            return;
+        };
+        let total = line.text.chars().count();
+        let per = if fast {
+            self.params.fast_ticks_per_char
+        } else {
+            self.params.ticks_per_char
+        };
+        if per == 0 {
+            self.shown = total;
+        } else {
+            self.clock += 1;
+            if self.clock >= per {
+                self.clock = 0;
+                self.shown = (self.shown + 1).min(total);
+            }
+        }
+        let text: String = line.text.chars().take(self.shown).collect();
+        if let Some(last) = self.rows.last_mut() {
+            *last = text;
+        }
+        if self.shown >= total {
+            self.line_finished();
+        }
+    }
+
+    fn line_finished(&mut self) {
+        match self.dialogue.lines.get(self.line + 1).map(|l| l.brk) {
+            Some(Break::Next) => {
+                if self.rows.len() < self.params.rows {
+                    self.advance_line();
+                    self.rows.push(String::new());
+                } else {
+                    self.advance_line();
+                    self.begin_scroll();
+                }
+            }
+            Some(brk) => {
+                self.pending = Some(brk);
+                self.state = TextBoxState::Waiting;
+            }
+            None => {
+                self.state = match self.dialogue.end {
+                    End::Wait => TextBoxState::Waiting,
+                    End::Hold => TextBoxState::Done,
+                };
+            }
+        }
+    }
+
+    fn start_next(&mut self, brk: Break) {
+        self.advance_line();
+        match brk {
+            Break::Page => {
+                self.rows.clear();
+                self.rows.push(String::new());
+                self.state = TextBoxState::Typing;
+            }
+            Break::Scroll | Break::Next => {
+                if self.rows.len() < self.params.rows {
+                    self.rows.push(String::new());
+                    self.state = TextBoxState::Typing;
+                } else {
+                    self.begin_scroll();
+                }
+            }
+        }
+    }
+
+    fn advance_line(&mut self) {
+        self.line += 1;
+        self.shown = 0;
+        self.clock = 0;
+    }
+
+    fn begin_scroll(&mut self) {
+        if self.params.scroll_ticks == 0 {
+            self.scroll_up();
+            self.state = TextBoxState::Typing;
+        } else {
+            self.scroll_left = self.params.scroll_ticks;
+            self.state = TextBoxState::Scrolling;
+        }
+    }
+
+    fn scroll_up(&mut self) {
+        if !self.rows.is_empty() {
+            self.rows.remove(0);
+        }
+        self.rows.push(String::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn instant() -> TextBoxParams {
+        TextBoxParams {
+            rows: 2,
+            ticks_per_char: 0,
+            fast_ticks_per_char: 0,
+            scroll_ticks: 0,
+        }
+    }
+
+    fn run_until_wait(tb: &mut TextBox) {
+        for _ in 0..1000 {
+            if matches!(tb.state(), TextBoxState::Waiting | TextBoxState::Done) {
+                return;
+            }
+            tb.tick(false, false);
+        }
+        panic!("never waited");
+    }
+
+    #[test]
+    fn names_in_braces_are_filled_and_unknown_ones_stay() {
+        let d = Dialogue::line("{PLAYER}'s house, near {NOBODY}'s {")
+            .fill(|n| (n == "PLAYER").then(|| "ASH".to_string()));
+        assert_eq!(d.lines[0].text, "ASH's house, near {NOBODY}'s {");
+    }
+
+    #[test]
+    fn characters_appear_one_at_a_time_and_faster_when_held() {
+        let p = TextBoxParams {
+            ticks_per_char: 2,
+            fast_ticks_per_char: 1,
+            ..instant()
+        };
+        let mut tb = TextBox::new(Dialogue::line("Hello"), p);
+        tb.tick(false, false);
+        assert_eq!(tb.rows(), [""]);
+        tb.tick(false, false);
+        assert_eq!(tb.rows(), ["H"]);
+        tb.tick(false, true);
+        assert_eq!(tb.rows(), ["He"]);
+        run_until_wait(&mut tb);
+        assert_eq!(tb.rows(), ["Hello"]);
+        assert!(tb.waiting() && tb.at_end());
+        tb.tick(true, false);
+        assert!(tb.done());
+    }
+
+    #[test]
+    fn lines_fill_the_box_then_scroll_and_pages_clear_it() {
+        let d = Dialogue::line("one")
+            .then(Break::Next, "two")
+            .then(Break::Scroll, "three")
+            .then(Break::Page, "four")
+            .then(Break::Next, "five");
+        let mut tb = TextBox::new(d, instant());
+        run_until_wait(&mut tb);
+        assert_eq!(tb.rows(), ["one", "two"]);
+        assert!(tb.waiting() && !tb.at_end());
+        tb.tick(true, false);
+        run_until_wait(&mut tb);
+        assert_eq!(tb.rows(), ["two", "three"]);
+        tb.tick(true, false);
+        run_until_wait(&mut tb);
+        assert_eq!(tb.rows(), ["four", "five"]);
+        assert!(tb.at_end());
+        tb.tick(true, false);
+        assert!(tb.done());
+    }
+
+    #[test]
+    fn a_full_box_scrolls_on_a_next_line_without_waiting_and_hold_ends_at_once() {
+        let d = Dialogue::line("a")
+            .then(Break::Next, "b")
+            .then(Break::Next, "c")
+            .with_end(End::Hold);
+        let mut tb = TextBox::new(
+            d,
+            TextBoxParams {
+                scroll_ticks: 3,
+                ..instant()
+            },
+        );
+        run_until_wait(&mut tb);
+        assert!(tb.done());
+        assert_eq!(tb.rows(), ["b", "c"]);
+    }
+
+    #[test]
+    fn appending_starts_a_new_page_and_finish_skips_to_the_end() {
+        let mut d = Dialogue::line("first");
+        d.append(&Dialogue::line("second").then(Break::Next, "third"));
+        assert_eq!(d.lines[1].brk, Break::Page);
+        let mut tb = TextBox::new(d, TextBoxParams::default());
+        tb.finish();
+        assert!(tb.done());
+        assert_eq!(tb.rows(), ["second", "third"]);
+    }
+}

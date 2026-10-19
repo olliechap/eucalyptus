@@ -525,6 +525,7 @@ the other specs match.
 | [Terrain and foliage](modules/world/terrain-foliage.md) | `mer_terrain` | Heightfield terrain, layers, roads, GPU scatter |
 | [Procedural generation](modules/world/procedural-generation.md) | `mer_procgen` | Node-graph generators for terrain, cities, buildings, dressing |
 | [Time and weather](modules/world/time-weather.md) | `mer_weather` | World clock, weather fronts, wind, wetness |
+| [Tilemaps](modules/world/tilemap.md) | `mer_tilemap` | 2D tilesets with flags and animations, metatile blocks, layers, border patterns |
 
 ### Rendering (L2–L3)
 

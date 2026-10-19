@@ -76,6 +76,7 @@ mod geom;
 mod gpu;
 mod hud;
 mod loc;
+mod menu;
 mod raster;
 mod reactive;
 mod style;
@@ -96,6 +97,7 @@ pub use hud::{
     SubtitleSettings, Toast, ToastFeed,
 };
 pub use loc::{LocArg, PseudoLoc, StringTable, Strings, LOCALE_KEY};
+pub use menu::MenuCursor;
 pub use mer_reflect::LocKey;
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};

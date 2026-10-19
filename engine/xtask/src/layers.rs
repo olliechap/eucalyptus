@@ -37,6 +37,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("mer_nav", 3),
     ("mer_behavior", 3),
     ("mer_weather", 3),
+    ("mer_tilemap", 3),
     ("mer_ui", 4),
     ("mer_settings", 4),
     ("mer_gameplay", 4),

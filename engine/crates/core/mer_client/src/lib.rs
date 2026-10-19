@@ -8,9 +8,12 @@
 //! - the GPU device for the window and its swapchain (`mer_rhi`);
 //! - the package's first-launch PSO warm-up (`mer_package::prewarm`) and the first launch's
 //!   quality pick from the GPU probe;
-//! - the renderer (`mer_renderer`) with the standard features ([`Features`]): skinned
+//! - the renderer (`mer_renderer`) with the standard features ([`Features`]) of the game's
+//!   pipeline ([`ClientDesc::pipeline`]): for a 3D game ([`WorldFeatures`]) skinned
 //!   characters, materials with the standard surface material, lighting and shadows, the
-//!   analytic sky and height fog, particles, post (auto exposure, TAA, bloom, AgX) and the UI;
+//!   analytic sky and height fog, particles and post (auto exposure, TAA, bloom, AgX); for a
+//!   2D game the pixel canvas (`mer_renderer::Canvas2d`), drawn by [`Client::render_2d`];
+//!   and the UI on top for both;
 //! - input (`mer_input`) with the game's actions and the menus' bridge, and sound
 //!   (`mer_audio`) on the output device, or headless;
 //! - the game's content ([`Content`]) from the source the game names
@@ -28,7 +31,8 @@
 //! [`Client::shot`] saves a settled frame. Play's Standalone mode opens the same window:
 //! pass `|| mer_client::run(desc, make)` to `mer_kernel::pie::PieGame::run_with_window`.
 //!
-//! [`EmptyScene`] is the scene a new game's window shows until it draws its own.
+//! [`EmptyScene`] is the scene a new 3D game's window shows until it draws its own, and
+//! [`EmptyCanvas`] a new 2D game's.
 
 #![forbid(unsafe_code)]
 
@@ -47,8 +51,8 @@ pub use client::{
     Camera, Client, ClientDesc, SettingsStep, MAX_FRAME_S, OFFSCREEN_VIEW, WINDOW_VIEW,
 };
 pub use content::{content_source, packaged_content};
-pub use features::{Features, FEATURES};
+pub use features::{Features, WorldFeatures, FEATURES, FEATURES_2D};
 pub use input::{Input, InputDesc, PLAYER};
 pub use mer_asset_pipeline::{Content, ContentSource};
 pub use run::{frame, run, start_game, Game};
-pub use starter::{EmptyScene, QUIT, SHOT_WARM_FRAMES};
+pub use starter::{EmptyCanvas, EmptyScene, EMPTY_CANVAS_SIZE, QUIT, SHOT_WARM_FRAMES};

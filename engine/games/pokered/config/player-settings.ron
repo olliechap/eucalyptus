@@ -1,0 +1,5 @@
+// player-settings settings that differ from the engine's defaults.
+// Declared in docs/game-engine/modules/gameplay/player-settings.settings.ron. The studio and the settings_set tool write this file.
+{
+    "settings.preset": "low",
+}

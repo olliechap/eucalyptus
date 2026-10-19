@@ -2,8 +2,8 @@
 //! features, the player's settings, the starter scene and its screenshot.
 
 use mer_client::{
-    frame, start_game, Camera, Client, ClientDesc, EmptyScene, Game, SettingsStep, FEATURES,
-    OFFSCREEN_VIEW, SHOT_WARM_FRAMES,
+    frame, start_game, Camera, Client, ClientDesc, EmptyCanvas, EmptyScene, Game, SettingsStep,
+    FEATURES, FEATURES_2D, OFFSCREEN_VIEW, SHOT_WARM_FRAMES,
 };
 use mer_math::WorldPos;
 use mer_settings::{Page, PlayerSettingsDesc, ScreenCommand};
@@ -110,6 +110,44 @@ fn the_empty_scene_shows_a_lit_ground_under_a_sky_and_saves_a_shot() {
         (sky[2] - ground[2]).abs() > 10.0,
         "sky {sky:?} ground {ground:?}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_2d_client_draws_the_pixel_canvas_and_has_no_3d_features() {
+    let dir = temp("canvas");
+    let path = dir.join("canvas.png");
+    let mut desc = desc().two_d();
+    desc.width = 640;
+    desc.height = 360;
+    let client = Client::headless(desc).unwrap();
+    let names: Vec<&str> = client
+        .renderer
+        .features()
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    for name in FEATURES_2D {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+    assert!(client.features.world().is_err() && client.features.canvas().is_ok());
+    assert!(EmptyScene::new(&mut Client::headless(self::desc().two_d()).unwrap()).is_err());
+    let (mut client, mut scene) = start_game(client, |client| {
+        EmptyCanvas::new(client).map(|s| s.with_shot(Some(path.clone())))
+    })
+    .unwrap();
+    assert!(!frame(&mut client, &mut scene).unwrap());
+    assert!(path.is_file());
+    let (w, h, rgba) = client.capture().unwrap();
+    assert_eq!((w, h), (640, 360));
+    // 320x180 at exactly 2x: the top-left 2x2 pixels are one canvas pixel of the light tile.
+    let px = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+    assert_eq!(px(0, 0), px(1, 1));
+    assert_eq!(px(0, 0), [96, 104, 92]);
+    assert_eq!(px(32, 0), [80, 88, 78]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

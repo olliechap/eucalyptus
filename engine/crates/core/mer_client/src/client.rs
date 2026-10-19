@@ -13,7 +13,9 @@ use mer_platform::{
     WindowDesc, WindowMode,
 };
 use mer_reflect::settings::Tier;
-use mer_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId, ViewTarget};
+use mer_renderer::{
+    FrameInput, PipelineKind, Renderer, RendererDesc, RendererSettings, View, ViewId, ViewTarget,
+};
 use mer_rhi::{Device, DeviceDesc, Instance, InstanceDesc, Swapchain, SwapchainDesc};
 use mer_settings::{
     device_facts, renderer_tier, Page, PlayerSettings, PlayerSettingsDesc, ScreenCommand,
@@ -64,6 +66,10 @@ pub struct ClientDesc {
     /// Where the game's content comes from ([`crate::content_source`] finds it). `None` for a
     /// game that loads none.
     pub content: Option<ContentSource>,
+    /// The render pipeline (`r.pipeline`): `Deferred` for a 3D world with the world features,
+    /// `Forward2d` for a pixel canvas. A game made as 2D in the new-game flow saves
+    /// `forward2d` in its `config/renderer.ron` and sets this to match.
+    pub pipeline: PipelineKind,
 }
 
 impl ClientDesc {
@@ -82,7 +88,15 @@ impl ClientDesc {
             input: InputDesc::default(),
             audio: AudioConfig::default(),
             content: None,
+            pipeline: PipelineKind::Deferred,
         }
+    }
+
+    /// The same description on the `forward2d` pipeline: a pixel canvas instead of the 3D
+    /// world features.
+    pub fn two_d(mut self) -> Self {
+        self.pipeline = PipelineKind::Forward2d;
+        self
     }
 }
 
@@ -242,11 +256,14 @@ impl Client {
             device,
             RendererDesc {
                 output_format,
-                ..RendererDesc::default()
+                settings: RendererSettings {
+                    pipeline: desc.pipeline,
+                    ..RendererSettings::default()
+                },
             },
         )
         .map_err(|e| e.to_string())?;
-        let features = Features::add(&mut renderer)?;
+        let features = Features::add(&mut renderer, desc.pipeline)?;
         let input = Input::new(desc.input, !desc.offscreen);
         if let Some(e) = input.pad_error() {
             eprintln!("{program}: gamepads are off ({e})");
@@ -532,27 +549,38 @@ impl Client {
         }
         // Frames first, so the temporal passes (AO, GI, TAA) and materials settle.
         self.features.wait_for_materials();
-        self.features.post.reset_history();
+        if let Some(world) = &self.features.world {
+            world.post.reset_history();
+        }
         for _ in 0..warm {
             self.time += dt;
             draw(self, None)?;
         }
         draw(self, Some(path))?;
         // The settled exposure, for checking the look without opening the picture.
-        match self
+        let exposure = self
             .features
-            .post
-            .exposure(self.renderer.device(), OFFSCREEN_VIEW)
-        {
-            Ok(e) => println!(
+            .world
+            .as_ref()
+            .map(|world| world.post.exposure(self.renderer.device(), OFFSCREEN_VIEW));
+        match exposure {
+            None => println!("shot {}", path.display()),
+            Some(Ok(e)) => println!(
                 "shot {} (EV100 {:.1}, metered {:.1})",
                 path.display(),
                 e.ev100,
                 e.metered_ev100
             ),
-            Err(_) => println!("shot {}", path.display()),
+            Some(Err(_)) => println!("shot {}", path.display()),
         }
         Ok(())
+    }
+
+    /// Draws the canvas the game last submitted, with the UI on top, as [`Client::render`]
+    /// does for a 3D game. A 2D client has no camera.
+    pub fn render_2d(&mut self, capture: Option<&Path>) -> Result<(), String> {
+        self.features.canvas()?;
+        self.render(&Camera::new(WorldPos::ORIGIN, Quat::IDENTITY, 1.0), capture)
     }
 
     pub(crate) fn request_redraw(&self) {

@@ -1,0 +1,21 @@
+// Tilemap settings. Format: docs/game-engine/settings.md.
+//
+// This module owns `tile.`. The crate reads no settings yet, so nothing here is live.
+(
+    module: "tilemap",
+    prefixes: ["tile."],
+    settings: [
+        (
+            key: "tile.animate",
+            name: "Animate tiles",
+            help: "Plays tile animations such as water and flowers. Off draws each animated tile's first frame.",
+            section: "Tiles",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            phase: 1,
+            spec: "What to build",
+        ),
+    ],
+    rules: [],
+)

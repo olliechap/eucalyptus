@@ -18,7 +18,8 @@ pub mod world_view;
 use std::path::{Path, PathBuf};
 
 use mer_client::{
-    Camera, Client, ClientDesc, Content, ContentSource, Features, SettingsStep, SHOT_WARM_FRAMES,
+    Camera, Client, ClientDesc, Content, ContentSource, SettingsStep, WorldFeatures,
+    SHOT_WARM_FRAMES,
 };
 use mer_gameplay::{DirSaveStorage, MemorySaveStorage, SaveStorage};
 use mer_math::{DVec3, WorldPos};
@@ -94,7 +95,7 @@ pub fn dev_content() -> Content {
 
 /// `SPD_LIGHT_DEBUG` shows one lighting term for checking screenshots: `ao`, `indirect`,
 /// `shadow`, or `baked` for sky-only ambient instead of screen-space GI.
-fn light_debug(features: &Features) {
+fn light_debug(features: &WorldFeatures) {
     let Ok(mode) = std::env::var("SPD_LIGHT_DEBUG") else {
         return;
     };
@@ -189,7 +190,7 @@ impl mer_client::Game for SkyPoolDrop {
     /// Lighting's debug view, then the screenshot run or the round the command line asks for,
     /// once the client has applied the player's settings.
     fn start(&mut self, client: &mut Client) -> Result<(), String> {
-        light_debug(&client.features);
+        light_debug(client.features.world()?);
         if let Some(dir) = self.options.shots.clone() {
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             self.shots = Some(ShotRun {
@@ -293,8 +294,9 @@ impl SkyPoolDrop {
             // A first run has no profile yet.
             let _ = e;
         }
-        let materials = client.features.materials.clone();
-        let characters = client.features.characters.clone();
+        let world = client.features.world()?.clone();
+        let materials = world.materials.clone();
+        let characters = world.characters.clone();
         let view = WorldView::new(
             &mut client.renderer,
             materials,
@@ -327,7 +329,7 @@ impl SkyPoolDrop {
                 .map_err(|e| eprintln!("{PROGRAM}: sound did not start: {e}"))
                 .ok()
         });
-        let effects = Effects::new(client.features.vfx.clone(), content, water_y);
+        let effects = Effects::new(world.vfx.clone(), content, water_y);
         Ok(Self {
             options,
             effects,
@@ -497,7 +499,9 @@ impl SkyPoolDrop {
         capture: Option<&Path>,
     ) -> Result<bool, String> {
         let lit = self.screen.lit_round(self.session.round);
-        self.view.set_round(&client.features, lit, &self.session);
+        if let Some(world) = &client.features.world {
+            self.view.set_round(world, lit, &self.session);
+        }
         self.view.sync(&mut client.renderer, &self.session);
         let (w, h) = client.size();
         let state = match self.screen {

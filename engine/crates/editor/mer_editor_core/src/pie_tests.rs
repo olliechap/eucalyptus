@@ -11,6 +11,8 @@ use mer_agent_surface::{CallContext, Grants, Permission, Registry, ToolError};
 use mer_kernel::pie::{bye_line, status_line, Hello, PieCommand};
 use serde_json::{json, Value as Json};
 
+// Only the Unix child-process test uses it.
+#[cfg(unix)]
 use crate::pie::process::ExeLauncher;
 use crate::pie::{
     commands, LineLevel, Pie, PieDesc, PieLauncher, PieMode, PieRun, PieStartAt, PieState,

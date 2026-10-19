@@ -52,6 +52,7 @@ impl EmptyScene {
     /// Builds the scene in `client`: the ground, the box and the sun. The sky, haze and auto
     /// exposure are the environment's and post's defaults.
     pub fn new(client: &mut Client) -> Result<Self, String> {
+        let world = client.features.world()?.clone();
         let renderer = &mut client.renderer;
         let device = renderer.device().clone();
         let mesh = renderer
@@ -73,11 +74,7 @@ impl EmptyScene {
                 ..PbrMaterialData::default()
             };
             let instance = data.to_instance().map_err(|e| e.to_string())?;
-            let mut runtime = client
-                .features
-                .materials
-                .lock()
-                .map_err(|e| e.to_string())?;
+            let mut runtime = world.materials.lock().map_err(|e| e.to_string())?;
             runtime
                 .add_instance(renderer.scene_mut(), instance)
                 .map_err(|e| e.to_string())
@@ -101,7 +98,7 @@ impl EmptyScene {
             ground,
         )?;
         spawn(Vec3::new(0.0, 0.5, 0.0), Vec3::new(1.0, 1.0, 1.0), block)?;
-        client.features.lighting.set_light(
+        world.lighting.set_light(
             1,
             LightDesc::directional(sun_direction(), SUN_LUX).with_color(SUN_COLOR),
         );
@@ -138,6 +135,91 @@ impl Game for EmptyScene {
             return Ok(false);
         }
         client.render(&Self::camera(client.time), None)?;
+        Ok(true)
+    }
+}
+
+/// The size of [`EmptyCanvas`]'s canvas, in its own pixels.
+pub const EMPTY_CANVAS_SIZE: (u32, u32) = (320, 180);
+
+/// The empty 2D scene, as a [`Game`]: what a new 2D game's window shows until the game draws
+/// its own. A checked floor of 16-pixel tiles on the pixel canvas and a square that circles,
+/// scaled to the window by whole pixels. Esc, or Start on a gamepad, quits.
+pub struct EmptyCanvas {
+    shot: Option<PathBuf>,
+    tiles: mer_renderer::CanvasTexture,
+}
+
+impl EmptyCanvas {
+    /// What the scene reads from input: Esc and the gamepad's Start quit.
+    pub fn input() -> InputDesc {
+        EmptyScene::input()
+    }
+
+    /// Uploads the scene's one texture: a light tile, a dark tile and the square.
+    pub fn new(client: &mut Client) -> Result<Self, String> {
+        let canvas = client.features.canvas()?;
+        let mut rgba = Vec::with_capacity(48 * 16 * 4);
+        for _y in 0..16 {
+            for x in 0..48 {
+                let c: [u8; 4] = match x / 16 {
+                    0 => [96, 104, 92, 255],
+                    1 => [80, 88, 78, 255],
+                    _ => [232, 196, 120, 255],
+                };
+                rgba.extend_from_slice(&c);
+            }
+        }
+        let tiles = canvas.add_texture(48, 16, rgba)?;
+        Ok(Self { shot: None, tiles })
+    }
+
+    /// Draws one frame offscreen to `path` and quits, when `path` is given. The client must be
+    /// offscreen.
+    pub fn with_shot(mut self, path: Option<PathBuf>) -> Self {
+        self.shot = path;
+        self
+    }
+
+    /// The canvas at `time` seconds.
+    pub fn frame_at(&self, time: f32) -> mer_renderer::CanvasFrame {
+        use mer_renderer::{CanvasFrame, CanvasQuad};
+        let (w, h) = EMPTY_CANVAS_SIZE;
+        let mut frame = CanvasFrame::new(w, h);
+        for row in 0..h.div_ceil(16) {
+            for col in 0..w.div_ceil(16) {
+                let src = [((row + col) % 2) * 16, 0, 16, 16];
+                frame.push(CanvasQuad::new(
+                    self.tiles,
+                    src,
+                    [(col * 16) as i32, (row * 16) as i32],
+                ));
+            }
+        }
+        let t = time * 0.8;
+        let x = (w as f32 / 2.0 + 60.0 * t.cos()).round() as i32 - 8;
+        let y = (h as f32 / 2.0 + 40.0 * t.sin()).round() as i32 - 8;
+        frame.push(CanvasQuad::new(self.tiles, [32, 0, 16, 16], [x, y]));
+        frame
+    }
+}
+
+impl Game for EmptyCanvas {
+    fn frame(&mut self, client: &mut Client) -> Result<bool, String> {
+        let canvas = client.features.canvas()?.clone();
+        if let Some(path) = self.shot.take() {
+            canvas.submit(self.frame_at(client.time));
+            client.render_2d(Some(&path))?;
+            println!("shot {}", path.display());
+            return Ok(false);
+        }
+        client.begin_frame();
+        client.input.sample(false);
+        if client.input.map().pressed(PLAYER, QUIT.id) {
+            return Ok(false);
+        }
+        canvas.submit(self.frame_at(client.time));
+        client.render_2d(None)?;
         Ok(true)
     }
 }

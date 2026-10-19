@@ -24,7 +24,9 @@
 
 **Done.** A camera `Sequence` loads from versioned RON with shots, blends and hard cuts, and checkpoints. `Sequencer` plays it on the tick, skips to checkpoints and exposes the `CinematicCamera`. `CameraBeat` still holds a single look-at shot and can become a sequence.
 
-**Still to do.** Other tracks (animation, audio, subtitles, events), spline cameras and the streaming source, triggers, missions and the journal, dialogue, and the agent surface.
+**Done (dialogue).** `dialogue` plays text boxes: a `Dialogue` is lines, each following the last on the next row, after a scroll or on a new page (`Break`), ending with a wait or a hold (`End`); names in braces (`{PLAYER}`) are filled by `Dialogue::fill`, and `append` joins dialogues. `TextBox` reveals a character every few ticks (faster while a button is held), waits for the player, scrolls and clears, on the fixed tick, and says what rows to draw and when to show the "more" marker. *Pokered* plays every sign, person and battle message through it.
+
+**Still to do.** Other tracks (animation, audio, subtitles, events), spline cameras and the streaming source, triggers, missions and the journal, branching dialogue with choices, speakers and voice (text boxes are built), and the agent surface.
 
 ## Purpose and scope
 

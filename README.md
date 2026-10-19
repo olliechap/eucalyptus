@@ -2,7 +2,7 @@
 
 Eucalyptus is the engine in this repo. Crate names stay `mer_*`. The design notes in `docs/game-engine/` still say Meridian.
 
-The first game is `engine/games/two-up`. The plugin loads and does nothing else. The game is not written yet: no rules, coins, art, kip, pot, or ring screens. Read `docs/game-engine/roadmap/phase-1-two-up.md` for the design. Phase 2 engine modules are in `docs/game-engine/roadmap/phase-2-sky-pool.md`. The phase 2 game, Sky Pool Drop, is `engine/games/sky-pool-drop`: climb a crane, walk the jib in the wind and jump for a rooftop pool. Its README says how to build, run and play it. `docs/game/` is open.
+The first game is `engine/games/two-up`. The plugin loads and does nothing else. The game is not written yet: no rules, coins, art, kip, pot, or ring screens. Read `docs/game-engine/roadmap/phase-1-two-up.md` for the design. Phase 2 engine modules are in `docs/game-engine/roadmap/phase-2-sky-pool.md`. The phase 2 game, Sky Pool Drop, is `engine/games/sky-pool-drop`: climb a crane, walk the jib in the wind and jump for a rooftop pool. Its README says how to build, run and play it. `engine/games/pokered` is a side game outside the phases: the pret/pokered disassembly reimplemented on the engine, reading a data pack each player makes from their own clone and keeps out of this repo (its README says how). `docs/game/` is open.
 
 ## Install
 

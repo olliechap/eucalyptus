@@ -21,7 +21,7 @@ use mer_renderer::{
 use mer_animation::BoundGraph;
 use mer_asset_pipeline::SceneIr;
 use mer_char_render::{CharacterDesc, CharacterId, CharacterMeshId, Characters};
-use mer_client::{Content, Features};
+use mer_client::{Content, WorldFeatures};
 
 use super::anim::{Palette, Rig};
 use super::figure::{load_figure, srgb, FigurePart, Pose, Tint};
@@ -983,7 +983,7 @@ impl WorldView {
 
     /// Sets the sun, sky, fog, exposure and night lights for `round`, once per change, through
     /// the client's lighting, environment and post features.
-    pub fn set_round(&mut self, look: &Features, round: Option<Round>, s: &Session) {
+    pub fn set_round(&mut self, look: &WorldFeatures, round: Option<Round>, s: &Session) {
         if self.shown_round == Some(round) {
             return;
         }

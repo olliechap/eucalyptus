@@ -1,0 +1,94 @@
+# Tilemaps (`mer_tilemap`)
+
+| | |
+|---|---|
+| Created | 2026-10-19 |
+| Author | Claude Opus 5.5 |
+| Last updated | 2026-10-19 |
+| Updated by | Claude Code |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | world |
+| Layer | L3 World and systems |
+| Crate(s) | `mer_tilemap` |
+| Depends on | Nothing in the engine (serde and RON only) |
+| Used by | 2D games, through the [renderer](../rendering/renderer.md)'s pixel canvas (data, not a crate edge); the first is the *Pokered* side game in `engine/games/pokered` |
+| Phase first needed | P1 (v1: 2D games; built ahead of *Two-Up* for the *Pokered* side game), v2 when a 2D game needs streamed maps |
+| Status | Design |
+
+## Implementation status
+
+**Done.** v1 is built in `mer_tilemap`. `TileSet` cuts an image into equal tiles, gives each tile flags the game defines, and lists `TileAnimation`s (a tile drawn as a cycle of other tiles); it is a versioned RON asset that `validate` checks on load. `Metatiles` group tiles into larger stamps (the 2x2 or 4x4 blocks many 2D games store maps in). `TileLayer` is a rectangle of tiles, built directly or by `from_metatiles`, with `get` and `set`. `TilePattern` repeats a small grid forever, for the border around a map; `Metatiles::pattern` makes one from a block. `TileLayer::visible` and `TilePattern::visible` list the tiles a pixel rectangle sees, with animation applied and their pixel positions, and `TileSet::source_rect` says where each tile is in the image, so a game hands them to the renderer's canvas. *Pokered* draws every one of its maps, their connected neighbours and their borders with it.
+
+**Still to do.** Several layers per map with draw order and parallax, object layers, Tiled (`.tmx`/`.tmj`) and LDtk import in the asset pipeline, autotiling rules, collision shapes per tile beyond flags, a chunked layer for maps larger than memory (v2), an agent surface (`tilemap_*` tools to read and paint layers), and a tile painting tool in the [world editor](../editor/world-editor.md). `tile.animate` is not read yet.
+
+## Purpose and scope
+
+Tilemaps are the world format of 2D games: a grid of small images from one sheet, often grouped into larger blocks, with a few flags per tile that say what the player can do there. This module owns that data and the questions games ask of it (what is at this cell, what does this view see); it draws nothing and knows nothing of movement or collision response.
+
+**In scope**
+
+- Tilesets: tile size, sheet layout, per-tile flags, tile animations.
+- Metatiles (blocks): groups of tiles used as one map unit.
+- Layers: rectangles of tiles, built from tiles or metatiles, read and written by cell.
+- Patterns: infinitely repeating grids for borders and backgrounds.
+- Visibility: the tiles a pixel rectangle overlaps, with positions and animation frames, for any drawer.
+
+**Out of scope (owned elsewhere)**
+
+- Drawing: the [renderer](../rendering/renderer.md)'s pixel canvas draws the quads a game builds from `TileDraw`s.
+- Grid movement and collision response: [gameplay framework](../gameplay/gameplay-framework.md)'s `grid` module.
+- Importing third-party map formats: the [asset pipeline](../assets/asset-pipeline.md).
+- Streaming large worlds: [world partition](world-partition.md), for 3D worlds; a chunked tile layer is v2 here.
+
+## What to build
+
+1. `TileSet` with flags and animations, versioned RON, validated on load. Built.
+2. `Metatiles` and `TileLayer::from_metatiles`. Built.
+3. `TileLayer` and `TilePattern` visibility queries. Built.
+4. Multi-layer maps with draw order and parallax; object layers.
+5. Tiled and LDtk import into these types, in the asset pipeline.
+6. A chunked layer for streamed maps (v2).
+7. The agent surface and a world-editor paint tool.
+
+## Public API sketch
+
+```rust
+pub type TileId = u16;
+
+pub struct TileSet {
+    pub name: String,
+    pub image: String,
+    pub tile_width: u32,
+    pub tile_height: u32,
+    pub columns: u32,
+    pub count: u32,
+    pub flags: Vec<u32>,
+    pub animations: Vec<TileAnimation>,
+}
+impl TileSet {
+    pub fn validate(&self) -> Result<(), TilemapError>;
+    pub fn has(&self, tile: TileId, flag: u32) -> bool;
+    pub fn source_rect(&self, tile: TileId) -> Option<[u32; 4]>;
+    pub fn frame(&self, tile: TileId, tick: u64) -> TileId;
+}
+
+pub struct Metatiles { pub width: u32, pub height: u32, pub tiles: Vec<TileId> }
+pub struct TileLayer { pub width: u32, pub height: u32, pub tiles: Vec<TileId> }
+impl TileLayer {
+    pub fn from_metatiles(blocks: &[u16], wide: u32, high: u32, m: &Metatiles) -> Result<Self, TilemapError>;
+    pub fn get(&self, col: i32, row: i32) -> Option<TileId>;
+    pub fn visible(&self, set: &TileSet, view: PixelRect, origin: (i32, i32), tick: u64) -> Vec<TileDraw>;
+}
+```
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P1 | Tilesets, flags, animations, metatiles, layers, patterns, visibility; the *Pokered* side game and *Two-Up* | A 2D game needs several layers, an editor, or maps larger than memory |
+| v2 | When a 2D game needs it | Multi-layer maps, object layers, Tiled/LDtk import, chunked streamed layers, editor painting, agent surface | — |

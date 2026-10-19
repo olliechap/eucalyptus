@@ -7,6 +7,7 @@
 //! transient aliasing, barriers) and records it into one command encoder.
 #![forbid(unsafe_code)]
 
+pub mod canvas;
 pub mod deferred;
 pub mod feature;
 pub mod graph;
@@ -19,6 +20,10 @@ pub mod settings;
 pub mod shaders;
 pub mod view;
 
+pub use canvas::{
+    canvas_viewport, BitmapFont, Canvas2d, Canvas2dFeature, CanvasFrame, CanvasQuad, CanvasScale,
+    CanvasTexture,
+};
 pub use deferred::{
     gbuffer_uses, DebugView, DeferredFeature, DirectDrawFeature, DirectionalLight, DrawTemplate,
     SceneDraw, ScenePipelines, SpriteFeature, SpriteQueue, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS,

@@ -1,0 +1,75 @@
+# Pokered
+
+An engine reimplementation of the Game Boy RPG from the [pret/pokered](https://github.com/pret/pokered) disassembly, as a side game outside the roadmap's phases. The engine and the code in this folder are ours. The game's content (graphics, maps, text, names and data) belongs to its owners and is **not in this repository**: each player makes a data pack from their own pokered clone with `pokered-import`, and the game reads it from wherever they keep it. Never commit a pack, or anything from one, here.
+
+Made with the studio's New game flow on 2026-10-19 (2D, top-down, one player, several levels).
+
+## What plays
+
+A vertical slice, built so the rest of the game can follow on the same code:
+
+- A new game upstairs at home. Downstairs, Mom heals your party once you have one.
+- Pallet Town, with its signs and people. Walking into the grass at the north edge without a creature has Oak stop you and take you to the lab.
+- Oak's lab: pick one of the three starters (yes or no), which comes with five Poké Balls and a Potion so Route 1 can be played. (The original's parcel errand is not built.)
+- Route 1: wild encounters in the grass, from the map's own encounter table.
+- Wild battles by the first generation's rules: FIGHT, PKMN (switch), ITEM (Poké Balls and potions) and RUN; stats from base stats, hidden values and effort; the damage formula with STAB, type matchups, critical hits and the random factor; accuracy and stat stages; catching; running; experience, levelling up and new moves; fainting and blacking out (home, healed).
+- The start menu: POKéMON, ITEM, your card, SAVE and EXIT.
+- Every other map in the pack can be walked: connections, doors, stairs and mats, signs, people who wander, items on the ground, ledges, and the grass of every route. Scripted events beyond the ones above are not built; a scripted person says the first plain line of their script.
+
+Not built yet: sound and music, trainers, the rival, marts and the PC, the Pokédex, naming, the options screen, status conditions and most move side effects, evolution, and the story's scripts. `docs/engine-improvements.md` lists what the engine still needs for them.
+
+## Make the data pack
+
+You need your own clone of the disassembly. From `engine/`:
+
+```bash
+git clone https://github.com/pret/pokered.git ../../pokered          # anywhere outside this repo
+cargo run --release -p pokered --bin pokered-import -- ../../pokered ../../pokered-data --zip ../../pokered-data.zip
+```
+
+`pokered-import SOURCE OUT [--zip FILE]` reads the clone's data tables and PNG graphics and writes the pack in the engine's formats: PNG images, `mer_tilemap` tilesets, and RON files of the types in `src/pack.rs` (maps, text, species, moves, types, items, palettes). It replaces `OUT` if it exists. It needs no assembler or ROM. A pack is about 700 files and 2 MB.
+
+## Play
+
+```bash
+cargo run --release -p pokered -- --data ../../pokered-data
+```
+
+`--data` is remembered in the game's save folder, so later runs (and the studio's Play) find the pack on their own; `POKERED_DATA` names it too, and a folder called `pokered-data` beside the program is found without either. If the zip is all you have, unzip it: it holds one folder, `pokered-data`.
+
+| Button | Keyboard | Pad |
+|---|---|---|
+| D-pad | Arrows or WASD | D-pad |
+| A | Z, Space or J | South (A / Cross) |
+| B | X, Backspace or K | East (B / Circle) |
+| Start | Enter | Start |
+| Select | Right Shift | Select |
+| Quit | Escape | |
+
+The window opens at four times the Game Boy's 160 by 144 and scales by whole pixels. `--size WxH` picks another size, `--shot PATH` starts a new game and saves one screenshot, and `--bot-shots DIR` lets the bot play the slice and saves a screenshot at each step. Saves go to the game's save folder (`save.msav`).
+
+## Tests
+
+```bash
+cargo test -p pokered
+POKERED_DATA=../../pokered-data cargo test -p pokered --test slice
+```
+
+The unit tests need no pack. `tests/slice.rs` has the bot play from the bed to the end of a wild battle on Route 1, and checks a save round trip, on a real pack; without `POKERED_DATA` those tests pass with a note, because the pack is not in the repository.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/import/` | `pokered-import`: the disassembly's assembly data tables (`asm.rs`), text macros and character map (`text.rs`), and the pack writer (`mod.rs`) |
+| `src/pack.rs` | The pack's types and paths |
+| `src/data.rs` | The pack, loaded: maps on demand, palettes by map |
+| `src/overworld.rs` | Maps, neighbours, warps, people, signs, ledges, grass, drawing |
+| `src/battle.rs`, `src/mon.rs` | Battles and creatures |
+| `src/session.rs` | Title, scenes, scripts, start menu, saves |
+| `src/gfx.rs`, `src/input.rs`, `src/client.rs` | Palettes and text on the canvas, the pad, the window |
+| `src/bot.rs` | The bot that plays the slice |
+
+## Design
+
+The design notes in `docs/` are all Open. Do not invent past them, and do not mark a section Decided; a person does that.

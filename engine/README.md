@@ -36,6 +36,7 @@ engine/
 ├── crates/<group>/<crate>/   one crate per module, grouped like docs/game-engine/modules/
 ├── games/two-up/             the first game (a plugin crate)
 ├── games/sky-pool-drop/      the phase 2 game, Sky Pool Drop, with its content and design docs
+├── games/pokered/            a side game: the pokered disassembly reimplemented, reading a data pack kept outside the repo
 ├── content/                  engine sample content (meshes/box.gltf)
 └── xtask/                    workspace checks
 ```
@@ -61,7 +62,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_audio` | L2 | Sound events with variations, 3D panning and attenuation, voice limits and stealing, parameters that drive buses, an allocation-free mixer on a device thread (cpal) or headless |
 | `mer_input` | L2 | Actions (button, 1D, 2D), a context stack with priorities and consumption, gamepad dead zones and curves, haptics, rebinding, bit-identical recording and replay |
 | `mer_physics` | L2 | Rigid bodies, colliders, joints and collision layers on rapier with deterministic fixed-tick stepping; raycasts, sweeps and overlaps; `move_and_slide` for characters |
-| `mer_renderer` | L3 | Render graph (`.mgraph`), GPU scene with skinned palettes, deferred 3D path with a thin G-buffer, debug views, 2D camera and sprite batch |
+| `mer_renderer` | L3 | Render graph (`.mgraph`), GPU scene with skinned palettes, deferred 3D path with a thin G-buffer, debug views, 2D camera and sprite batch, and the pixel canvas for 2D games (persistent textures, whole-pixel scaling, bitmap fonts) |
 | `mer_materials` | L3 | Material graphs compiled to WGSL, material instances with parameter buffers, a standard PBR material for imported glTF materials, G-buffer drawing for opaque and masked surfaces, a PSO cache and the cooked PSO manifest, hot reload that keeps the last good pipeline, sprite WGSL |
 | `mer_post` | L3 | GPU post: Halton jitter and TAA with history rejection, histogram auto exposure with manual and physical camera modes, bloom, a colour-grading LUT with optional `.cube` files, AgX, ACES fitted and PBR Neutral tonemappers; CPU references for each |
 | `mer_vfx` | L3 | Versioned particle effect assets (`.mvfx`) checked on compile, GPU simulation at a fixed 60 Hz step with depth collision, sorted sprites drawn into the HDR scene, seeded spawns from game code, per-category budgets with significance culling, CPU 2D particles |
@@ -71,13 +72,14 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `mer_env_render` | L3 | A GPU sky and height fog pass that follows lighting's sun and feeds its sky ambient, CPU models of the sky and fog, wind read from the weather wind field |
 | `mer_animation` | L3 | Skeletons from imported skins, sampled and compressed clips, RON blend trees and state machines with crossfades and notifies, two-bone foot IK, root motion, skinning palettes, deterministic on the fixed tick |
 | `mer_weather` | L3 | A wind field that rises with height, with seeded gusts |
+| `mer_tilemap` | L3 | 2D tilesets with per-tile flags and animations, metatile blocks, tile layers, repeating border patterns, visibility queries |
 | `mer_nav` | L3 | An offline navmesh bake from 3D triangles, saved `.mnav` files, nearest point, funnel paths, random points |
 | `mer_behavior` | L3 | A crowd score with response curves (no combat) |
-| `mer_ui` | L4 | A retained widget tree with flex and grid layout (taffy), shaped text in a glyph atlas (swash), menu and HUD widgets, signals for data binding, controller focus navigation, a screen stack, HUD prompts, meters, toasts, subtitles and a compass; a GPU render pass at the renderer's UI point, with a CPU rasteriser as its reference |
+| `mer_ui` | L4 | A retained widget tree with flex and grid layout (taffy), shaped text in a glyph atlas (swash), menu and HUD widgets, signals for data binding, controller focus navigation, a toolkit-free menu cursor, a screen stack, HUD prompts, meters, toasts, subtitles and a compass; a GPU render pass at the renderer's UI point, with a CPU rasteriser as its reference |
 | `mer_settings` | L4 | Player settings: machine and profile documents, presets, display confirm and revert, a GPU-based preset suggestion, the settings menu model, the one-time phase 1 import |
-| `mer_gameplay` | L4 | Pawns and controllers, movement modes (walk, sprint, crouch, slide, jump, vault, climb with stamina, ladder), a third-person camera rig, checkpoints and respawn, checked saves, a greybox traversal harness |
+| `mer_gameplay` | L4 | Pawns and controllers, movement modes (walk, sprint, crouch, slide, jump, vault, climb with stamina, ladder), a third-person camera rig, grid movement with wandering for top-down tile games, checkpoints and respawn, checked saves, a greybox traversal harness |
 | `mer_script` | L4 | Visual-script graphs (`.mgraph`) compiled and type-checked to an IR, run on the fixed tick with budgets, host bindings, a wind node, hot reload; gameplay dylib reload |
-| `mer_narrative` | L4 | Camera sequences from RON with shots, cuts and checkpoints; a timed camera beat |
+| `mer_narrative` | L4 | Camera sequences from RON with shots, cuts and checkpoints; a timed camera beat; dialogue in text boxes that type, scroll and wait |
 | `mer_telemetry` | L5 | A local crash report (nothing is uploaded) |
 | `mer_build` | L5 | The names of the checks the workspace runs |
 | `mer_package` | L5 | Desktop archives with a signed manifest and a notices file, store depot layouts, install-time PSO warm-up bookkeeping (`cargo run -p xtask -- package`) |

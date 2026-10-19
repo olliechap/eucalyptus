@@ -168,6 +168,14 @@ fn a_2d_laptop_game_sets_the_2d_pipeline_and_the_low_preset() {
         SettingValue::Text("forward2d".into())
     );
     assert!(setting(&plan, "snd.propagation").is_some());
+    // A 2D game's program opens the pixel canvas, not the 3D starter scene.
+    let program = super::scaffold::main_rs(&plan);
+    assert!(
+        program.contains("ClientDesc::new(NAME, PROGRAM).two_d()"),
+        "{program}"
+    );
+    assert!(program.contains("EmptyCanvas::new(client)"));
+    assert!(!program.contains("EmptyScene"));
     let used = module_names(&plan.modules);
     assert!(!used.contains(&"geometry"));
     assert!(!used.contains(&"character-rendering"));
