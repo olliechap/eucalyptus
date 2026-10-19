@@ -186,8 +186,9 @@ impl CachedLock {
 }
 
 impl LfsCache {
-    /// Inside the git common folder.
-    pub const FILE: &'static str = "meridian/lfs-locks.ron";
+    /// Inside the git common folder. Only a cache of the server's last answer, so the one an
+    /// older studio left at `meridian/lfs-locks.ron` is not read.
+    pub const FILE: &'static str = "eucalyptus/lfs-locks.ron";
 
     pub fn read(common_dir: &Path) -> Self {
         fs::read_to_string(common_dir.join(Self::FILE))

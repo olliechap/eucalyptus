@@ -79,6 +79,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     if let Some(pointer) = pointer {
         ui.ctx().input_mut(|i| i.pointer = pointer);
     }
+    crate::play::options_window(ui.ctx(), studio);
     finder(ui.ctx(), studio, keys);
     toasts(ui.ctx(), studio);
 }
@@ -115,6 +116,9 @@ fn sidebar(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::icon_button(ui, Icon::Sidebar, "Hide sidebar (Ctrl B)").clicked() {
                     studio.run(Command::ToggleSidebar);
+                }
+                if !studio.project.games.is_empty() {
+                    crate::play::sidebar_button(ui, studio);
                 }
             });
         }

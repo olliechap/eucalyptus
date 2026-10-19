@@ -19,6 +19,7 @@ use crate::settings::load_catalogue;
 mod check;
 mod data;
 mod plan;
+pub mod play;
 mod scaffold;
 #[cfg(test)]
 mod tests;

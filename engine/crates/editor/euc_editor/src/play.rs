@@ -7,18 +7,20 @@
 //! and agents do. Stop comes back to the level as it was: the game reads the saved level from
 //! disk and never gets the editor's documents.
 
-use std::time::Duration;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, Align, Align2, Layout, Rect, Response, Sense, Shape, Stroke, Ui, Vec2};
 use euc_editor_core::pie::process::{BuildProfile, CargoLauncher};
 use euc_editor_core::pie::{
-    CameraStart, PieContext, PieDefaults, PieLauncher, PieMode, PieStartAt, PieState, PieStatus,
-    PieTarget,
+    CameraStart, PieContext, PieDefaults, PieLaunch, PieLauncher, PieMode, PieStartAt, PieState,
+    PieStatus, PieTarget,
 };
+use euc_knowledge::new_game::play::{expand, split_args, PlayInput, PlayInputKind, PlaySpec};
 use serde_json::{json, Value as Json};
 
 use crate::icons::{self, Icon};
-use crate::studio::{Command, Studio};
+use crate::studio::{Command, GameLaunchPrefs, Studio};
 use crate::theme::{self, radius, size};
 use crate::widgets::{self, Tone};
 
@@ -38,6 +40,139 @@ pub struct State {
     fixed: bool,
     /// Play was building or running last frame.
     was_live: bool,
+    /// The shown game's launch, and when it was read.
+    launch: Option<(Instant, GameLaunch)>,
+    /// The launch options window is open.
+    pub options_open: bool,
+}
+
+/// How often the studio reads `game.ron` and checks the person's paths again, so an agent's
+/// change or a data pack made meanwhile shows without a restart.
+const LAUNCH_FRESH: Duration = Duration::from_secs(2);
+
+/// A game's launch, as its `game.ron` and the person's values for this machine make it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GameLaunch {
+    /// The game's folder name.
+    pub game: String,
+    /// The person's values it was made from.
+    pub prefs: GameLaunchPrefs,
+    /// What people call the game and its cargo package, from `game.ron`.
+    pub name: Option<String>,
+    pub crate_name: Option<String>,
+    /// The `play` block of `game.ron`.
+    pub spec: PlaySpec,
+    /// Why `game.ron` did not read, or what is wrong in its `play` block.
+    pub problems: Vec<String>,
+    /// Each input with its value as passed (folders and files made absolute) and why it will
+    /// not do.
+    pub inputs: Vec<(PlayInput, String, Option<String>)>,
+    pub launch: PieLaunch,
+}
+
+impl GameLaunch {
+    /// Reads `engine/games/<game>/game.ron` and puts the person's values in.
+    pub fn resolve(root: &Path, game: &str, prefs: &GameLaunchPrefs) -> Self {
+        let dir = root.join("engine/games").join(game);
+        let mut out = GameLaunch {
+            game: game.to_string(),
+            prefs: prefs.clone(),
+            ..Default::default()
+        };
+        match euc_knowledge::new_game::load_manifest(root, game) {
+            None => {}
+            Some(Err(error)) => out
+                .problems
+                .push(format!("game.ron does not read: {error}")),
+            Some(Ok(manifest)) => {
+                out.name = Some(manifest.name);
+                out.crate_name = Some(manifest.crate_name);
+                out.problems.extend(manifest.play.problems());
+                out.spec = manifest.play;
+            }
+        }
+        let spec = &out.spec;
+        let launch = &mut out.launch;
+        launch.args = spec.args.iter().map(|a| expand(a, root, &dir)).collect();
+        launch.env = spec
+            .env
+            .iter()
+            .map(|(key, value)| (key.clone(), expand(value, root, &dir)))
+            .collect();
+        launch.modes = spec
+            .modes
+            .iter()
+            .filter_map(|m| PieMode::parse(m))
+            .collect();
+        launch.modes_note = spec.modes_note.clone();
+        for input in &spec.inputs {
+            let typed = prefs.values.get(&input.id).map_or("", |v| v.trim());
+            let value = match (typed.is_empty(), input.kind) {
+                (true, _) => String::new(),
+                (false, PlayInputKind::Text) => expand(typed, root, &dir),
+                // A relative path is from the project folder, where the person is.
+                (false, _) => root
+                    .join(expand(typed, root, &dir))
+                    .to_string_lossy()
+                    .into_owned(),
+            };
+            let problem = input.check(&value);
+            if problem.is_none() && !value.is_empty() {
+                if let Some(arg) = &input.arg {
+                    launch.args.extend([arg.clone(), value.clone()]);
+                }
+                if let Some(env) = &input.env {
+                    launch.env.push((env.clone(), value.clone()));
+                }
+            }
+            if launch.problem.is_none() {
+                launch.problem.clone_from(&problem);
+            }
+            out.inputs.push((input.clone(), value, problem));
+        }
+        launch.args.extend(split_args(&prefs.args));
+        out
+    }
+
+    /// The launch options in a few words, for the Play menu.
+    pub fn summary(&self) -> String {
+        if let Some(problem) = &self.launch.problem {
+            return problem.clone();
+        }
+        let mut parts: Vec<String> = self
+            .inputs
+            .iter()
+            .filter(|(_, value, _)| !value.is_empty())
+            .map(|(input, _, _)| format!("{} set", input.label))
+            .collect();
+        let extra = split_args(&self.prefs.args).len();
+        if extra > 0 {
+            parts.push(format!(
+                "{extra} extra argument{}",
+                if extra == 1 { "" } else { "s" }
+            ));
+        }
+        if parts.is_empty() {
+            "Arguments and data for this machine".into()
+        } else {
+            parts.join(" · ")
+        }
+    }
+}
+
+/// The shown game's launch, read again when the game or the person's values change, or every
+/// [`LAUNCH_FRESH`].
+fn launch_for(studio: &mut Studio, game: &str) -> GameLaunch {
+    let prefs = studio.prefs.play.get(game).cloned().unwrap_or_default();
+    let fresh = studio.play.launch.as_ref().filter(|(at, launch)| {
+        launch.game == game && launch.prefs == prefs && at.elapsed() < LAUNCH_FRESH
+    });
+    if let Some((_, launch)) = fresh {
+        return launch.clone();
+    }
+    let launch = GameLaunch::resolve(studio.root(), game, &prefs);
+    studio.play.launch = Some((Instant::now(), launch.clone()));
+    launch
 }
 
 /// Uses `launcher` for Play instead of cargo.
@@ -59,9 +194,21 @@ pub fn sync(studio: &mut Studio, ctx: Option<&egui::Context>) {
         start_at: PieStartAt::parse(&choice(studio, START_AT)).unwrap_or_default(),
     };
     let context = context(studio);
+    let target = game.map(|slug| {
+        let launch = launch_for(studio, &slug);
+        let mut target = PieTarget::from_slug(&root, &slug);
+        if let Some(name) = launch.name {
+            target.name = name;
+        }
+        if let Some(crate_name) = launch.crate_name {
+            target.crate_name = crate_name;
+        }
+        target.launch = launch.launch;
+        target
+    });
     let pie = &mut studio.editing.core.pie;
-    if pie.target().map(|t| t.slug.as_str()) != game.as_deref() {
-        pie.set_target(game.map(|slug| PieTarget::from_slug(&root, &slug)));
+    if pie.target() != target.as_ref() {
+        pie.set_target(target);
     }
     if !studio.play.fixed && studio.play.profile != Some(profile) {
         let launcher: Box<dyn PieLauncher> =
@@ -155,7 +302,14 @@ fn idle(ui: &mut Ui, studio: &mut Studio) {
         ui.spacing_mut().item_spacing.x = 1.0;
         let arrow = menu_arrow(ui, blocked.is_none()).on_hover_text("Ways to play");
         menu(&arrow, studio, &game, blocked.as_deref());
+        let needs_options = studio
+            .editing
+            .core
+            .pie
+            .target()
+            .is_some_and(|t| t.launch.problem.is_some());
         let tip = match &blocked {
+            Some(why) if needs_options => format!("{why} Click to open the launch options."),
             Some(why) => why.clone(),
             None if mode == PieMode::SimulateOnly => {
                 format!("Simulate {game}: no window, pause and step here (Alt P)")
@@ -163,14 +317,18 @@ fn idle(ui: &mut Ui, studio: &mut Studio) {
             None => format!("Play {game} in its own window (Alt P)"),
         };
         let play = ui
-            .add_enabled_ui(blocked.is_none(), |ui| {
+            .add_enabled_ui(blocked.is_none() || needs_options, |ui| {
                 widgets::button(ui, Tone::Primary, Some(Icon::Play), "Play")
             })
             .inner
             .on_hover_text(&tip)
             .on_disabled_hover_text(&tip);
         if play.clicked() {
-            edit(studio, "pie.start", json!({}));
+            if needs_options {
+                studio.play.options_open = true;
+            } else {
+                edit(studio, "pie.start", json!({}));
+            }
         }
     });
     if let Some(status) = failed {
@@ -233,9 +391,33 @@ fn menu(arrow: &Response, studio: &mut Studio, game: &str, blocked: Option<&str>
             ),
         ];
         for (mode, icon, label, hint) in rows {
-            let row = mode_row(ui, ready, icon, label, &hint, mode == default);
-            if row.clicked() {
+            let why_not = studio.editing.core.pie.mode_blocked(mode);
+            let row = mode_row(
+                ui,
+                ready && why_not.is_none(),
+                icon,
+                label,
+                &hint,
+                mode == default,
+            );
+            if let Some(why) = why_not {
+                row.on_hover_text(why);
+            } else if row.clicked() {
                 edit(studio, "pie.start", json!({"mode": mode.as_str()}));
+            }
+        }
+        let summary = studio
+            .play
+            .launch
+            .as_ref()
+            .map(|(_, launch)| (launch.summary(), launch.launch.problem.is_some()));
+        if let Some((summary, wrong)) = summary {
+            let row = options_row(ui, &summary, wrong).on_hover_text(
+                "Arguments and data this game needs on this machine, such as a data pack kept outside the repository",
+            );
+            if row.clicked() {
+                studio.play.options_open = true;
+                ui.close();
             }
         }
         ui.add_space(4.0);
@@ -337,6 +519,216 @@ fn mode_row(
             .on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         response
+    }
+}
+
+/// The row that opens the launch options, with what they hold or what is wrong.
+fn options_row(ui: &mut Ui, summary: &str, wrong: bool) -> Response {
+    let p = theme::palette(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, radius::CONTROL, p.hover);
+    }
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), Vec2::splat(15.0)),
+        Icon::Settings,
+        p.text,
+    );
+    ui.painter().text(
+        pos2(rect.left() + 28.0, rect.center().y - 8.0),
+        Align2::LEFT_CENTER,
+        "Launch options...",
+        theme::strong(size::SMALL + 0.5),
+        p.text,
+    );
+    let galley = ui.painter().layout(
+        summary.to_string(),
+        theme::body(size::TINY),
+        if wrong { p.danger } else { p.text2 },
+        rect.width() - 36.0,
+    );
+    let first_line = galley
+        .rows
+        .first()
+        .map_or(0.0, |row| row.rect().height())
+        .max(1.0);
+    let clip = Rect::from_min_max(
+        pos2(rect.left() + 28.0, rect.center().y + 1.0),
+        pos2(rect.right() - 4.0, rect.center().y + 1.0 + first_line),
+    );
+    ui.painter()
+        .with_clip_rect(clip)
+        .galley(clip.min, galley, p.text2);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The launch options window: the values the game's `game.ron` asks for on this machine, the
+/// person's own arguments, and the command Play will run. Edits apply at once and are saved
+/// in the project's `.eucalyptus/studio-project.json` when the window closes.
+pub fn options_window(ctx: &egui::Context, studio: &mut Studio) {
+    if !studio.play.options_open {
+        return;
+    }
+    let Some(game) = studio.game().map(str::to_string) else {
+        studio.play.options_open = false;
+        return;
+    };
+    let launch = launch_for(studio, &game);
+    let target = studio.editing.core.pie.target().cloned();
+    let p = studio.palette;
+    let mut prefs = launch.prefs.clone();
+    let mut close = false;
+    let modal = egui::Modal::new(egui::Id::new("play-launch-options")).show(ctx, |ui| {
+        ui.set_width(520.0);
+        let name = target.as_ref().map_or(game.as_str(), |t| t.name.as_str());
+        widgets::strong(ui, &format!("Launch options · {name}"), size::TITLE);
+        ui.add_space(4.0);
+        widgets::paragraph(
+            ui,
+            "What Play gives the game on this machine. Paths stay on this machine: they are kept in the project's .eucalyptus folder, which git ignores. A relative path is from the project folder.",
+            p.text3,
+        );
+        for problem in &launch.problems {
+            ui.add_space(4.0);
+            widgets::paragraph(ui, problem, p.danger);
+        }
+        for (input, value, problem) in &launch.inputs {
+            ui.add_space(10.0);
+            widgets::strong(ui, &input.label, size::BODY);
+            if !input.help.is_empty() {
+                widgets::paragraph(ui, &input.help, p.text2);
+            }
+            let typed = prefs.values.entry(input.id.clone()).or_default();
+            let hint = match input.kind {
+                PlayInputKind::Folder => "A folder",
+                PlayInputKind::File => "A file",
+                PlayInputKind::Text => "A value",
+            };
+            ui.add(
+                egui::TextEdit::singleline(typed)
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY),
+            );
+            let how = [
+                input.arg.as_ref().map(|arg| format!("passed as {arg} <value>")),
+                input.env.as_ref().map(|env| format!("set as {env}")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", ");
+            let (line, color) = match problem {
+                Some(problem) => (problem.clone(), p.danger),
+                None if value.is_empty() => (
+                    format!("Not set: {name} looks for it itself. When set, it is {how}."),
+                    p.text3,
+                ),
+                None => (format!("Found. It is {how}."), p.text3),
+            };
+            widgets::text(ui, &line, size::TINY, color);
+        }
+        ui.add_space(10.0);
+        widgets::strong(ui, "More arguments", size::BODY);
+        widgets::paragraph(
+            ui,
+            "Added after the game's own, for this machine only. Quotes keep spaces in one argument.",
+            p.text2,
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut prefs.args)
+                .hint_text("--size 640x576")
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(10.0);
+        widgets::strong(ui, "Play runs", size::BODY);
+        let program = target
+            .as_ref()
+            .map_or(game.clone(), |t| t.crate_name.clone());
+        let mut command = format!("{program} --pie ...");
+        for arg in &launch.launch.args {
+            command.push(' ');
+            command.push_str(&shown_arg(arg));
+        }
+        widgets::code_line(ui, &command);
+        for (key, value) in &launch.launch.env {
+            widgets::code_line(ui, &format!("{key}={value}"));
+        }
+        if !launch.launch.modes.is_empty() {
+            let modes: Vec<&str> = launch.launch.modes.iter().map(|m| m.label()).collect();
+            widgets::text(
+                ui,
+                &format!("Plays as {} only. {}", modes.join(" and "), launch.launch.modes_note),
+                size::TINY,
+                p.text3,
+            );
+        }
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::button(ui, Tone::Primary, None, "Done").clicked() {
+                close = true;
+            }
+        });
+    });
+    if modal.should_close() {
+        close = true;
+    }
+    prefs.values.retain(|_, value| !value.trim().is_empty());
+    let saved = studio.prefs.play.get(&game).cloned().unwrap_or_default();
+    if prefs != saved {
+        if prefs.is_empty() {
+            studio.prefs.play.remove(&game);
+        } else {
+            studio.prefs.play.insert(game.clone(), prefs);
+        }
+    }
+    if close {
+        studio.play.options_open = false;
+        studio.prefs.save(studio.root());
+    }
+}
+
+/// An argument as a person would type it: quoted when it holds a space.
+fn shown_arg(arg: &str) -> String {
+    if arg.is_empty() || arg.contains(char::is_whitespace) {
+        format!("\"{arg}\"")
+    } else {
+        arg.to_string()
+    }
+}
+
+/// Play and Stop beside the project name, so a game plays from every page, not only World.
+pub fn sidebar_button(ui: &mut Ui, studio: &mut Studio) {
+    let pie = &studio.editing.core.pie;
+    let game = pie
+        .target()
+        .map_or_else(|| "the game".to_string(), |t| t.name.clone());
+    if pie.is_live() {
+        if widgets::icon_button(ui, Icon::Stop, &format!("Stop {game} (Shift F5)")).clicked() {
+            edit(studio, "pie.stop", json!({}));
+        }
+        return;
+    }
+    let blocked = pie.start_blocked();
+    // A launch option that needs setting opens the options rather than greying Play out.
+    let needs_options = pie.target().is_some_and(|t| t.launch.problem.is_some());
+    let tip = match &blocked {
+        Some(why) if needs_options => format!("{why} Click to open the launch options."),
+        Some(why) => why.clone(),
+        None => format!("Play {game} (Alt P). World's header has the ways to play."),
+    };
+    let button = ui
+        .add_enabled_ui(blocked.is_none() || needs_options, |ui| {
+            widgets::icon_button(ui, Icon::Play, &tip)
+        })
+        .inner
+        .on_disabled_hover_text(&tip);
+    if button.clicked() {
+        if needs_options {
+            studio.play.options_open = true;
+        } else {
+            edit(studio, "pie.start", json!({}));
+        }
     }
 }
 
@@ -770,6 +1162,99 @@ mod tests {
         studio.run(Command::Edit("pie.start".into(), json!({})));
         frame(&ctx, &mut studio, Vec::new());
         assert_eq!(handle.lock().unwrap().launched.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A game whose `game.ron` asks for a data folder: Play waits for it, checks it, passes it
+    /// with the game's own arguments and the person's, and keeps to the ways the game plays.
+    #[test]
+    fn a_game_ron_play_block_reaches_the_game() {
+        let dir = project("launch");
+        let game = dir.join("engine/games/demo-game");
+        std::fs::write(
+            game.join("game.ron"),
+            r#"(
+                name: "Demo Game", slug: "demo-game", crate_name: "demo_game", created: "2026-10-19",
+                created_by: "test", engine_phase: 2, template: "2d_top_down", answers: {},
+                description: "", modules: [], platforms: [], preset: "low", settings: {}, waiting: [],
+                play: (
+                    args: ["--root", "{game}"],
+                    env: {"DEMO_HOME": "{project}"},
+                    modes: ["standalone"],
+                    modes_note: "it needs its window.",
+                    inputs: [(id: "data", label: "Data pack", kind: folder, arg: Some("--data"), env: Some("DEMO_DATA"), expect: Some("pack.ron"))],
+                ),
+            )"#,
+        )
+        .unwrap();
+        let pack = dir.join("packs/red");
+        std::fs::create_dir_all(&pack).unwrap();
+        let ctx = egui::Context::default();
+        let mut studio = Studio::new(&ctx, &dir);
+        let handle = Handle::default();
+        use_launcher(&mut studio, Box::new(Launcher(Arc::clone(&handle))));
+        frame(&ctx, &mut studio, Vec::new());
+        let blocked = studio.editing.core.pie.start_blocked().unwrap();
+        assert!(blocked.starts_with("Data pack is not set."), "{blocked}");
+
+        // A relative folder is from the project; it needs the file the game names.
+        studio.prefs.play.insert(
+            "demo-game".into(),
+            GameLaunchPrefs {
+                values: [("data".to_string(), "packs/red".to_string())].into(),
+                args: "--size 640x576 --name \"Red Two\"".into(),
+            },
+        );
+        frame(&ctx, &mut studio, Vec::new());
+        let blocked = studio.editing.core.pie.start_blocked().unwrap();
+        assert!(blocked.contains("has no pack.ron"), "{blocked}");
+        std::fs::write(pack.join("pack.ron"), "()").unwrap();
+        studio.play.launch = None;
+        frame(&ctx, &mut studio, Vec::new());
+        assert_eq!(studio.editing.core.pie.start_blocked(), None);
+        let target = studio.editing.core.pie.target().unwrap().clone();
+        assert_eq!(target.launch.modes, [PieMode::Standalone]);
+        let root = studio.root().clone();
+        let data = root.join("packs/red").to_string_lossy().into_owned();
+        let slash = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+        assert!(target
+            .launch
+            .env
+            .contains(&("DEMO_HOME".to_string(), slash(&root))));
+        assert!(target
+            .launch
+            .env
+            .contains(&("DEMO_DATA".to_string(), data.clone())));
+        assert!(studio
+            .editing
+            .core
+            .pie
+            .mode_blocked(PieMode::SimulateOnly)
+            .unwrap()
+            .contains("needs its window"));
+
+        studio.run(Command::Edit("pie.start".into(), json!({})));
+        frame(&ctx, &mut studio, Vec::new());
+        let args = handle.lock().unwrap().launched[0].clone();
+        let tail: Vec<&str> = args
+            .iter()
+            .map(String::as_str)
+            .skip_while(|a| *a != "--root")
+            .collect();
+        let game_dir = slash(&root.join("engine/games/demo-game"));
+        assert_eq!(
+            tail,
+            [
+                "--root",
+                game_dir.as_str(),
+                "--data",
+                data.as_str(),
+                "--size",
+                "640x576",
+                "--name",
+                "Red Two"
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

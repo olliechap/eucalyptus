@@ -247,7 +247,7 @@ fn names_make_folders() {
     let long = slug("The Quite Extraordinarily Long Name Of A Small Game").unwrap();
     assert!(long.len() <= 40 && !long.ends_with('-'), "{long}");
     assert!(slug("std").is_err());
-    assert!(slug("Mer Kernel").is_err());
+    assert!(slug("Euc Kernel").is_err());
     assert_eq!(plugin_name("game-1942-again"), "Game1942AgainPlugin");
     assert_eq!(first_phase("P2 (stub), v1 by P3"), Some(2));
     assert_eq!(first_phase("Phase P4 (v1)"), Some(4));

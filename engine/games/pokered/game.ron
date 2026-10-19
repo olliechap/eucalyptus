@@ -74,4 +74,23 @@
     waiting: [
         "snd.propagation",
     ],
+    // How the studio's Play runs it. The data pack is each player's own and stays outside the
+    // repository, so its folder is given per machine in Play's launch options.
+    play: (
+        modes: [
+            "standalone",
+        ],
+        modes_note: "the game lives in its window. Its plugin has no headless game yet, so Simulate would run an empty app; the bot plays the slice with --bot-shots instead.",
+        inputs: [
+            (
+                id: "data",
+                label: "Data pack",
+                help: "The folder pokered-import made from your own pokered clone (see the game's README). Leave it empty when the game already remembers it from an earlier --data, or POKERED_DATA is set.",
+                kind: folder,
+                arg: Some("--data"),
+                optional: true,
+                expect: Some("pack.ron"),
+            ),
+        ],
+    ),
 )

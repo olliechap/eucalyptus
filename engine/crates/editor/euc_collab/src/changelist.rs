@@ -1,9 +1,10 @@
 //! Changelists: named groups of changed files with a description, the task they belong to, the
 //! provenance trailers their commit carries, and their validation and review state.
 //!
-//! A person's changelists are kept in `.meridian/changelists/<id>.ron` in the working tree. The
-//! folder ignores itself, so the files never show up as changes. An agent's work arrives as its
-//! own changelist, linked to its task; it never mixes into a person's changelist.
+//! A person's changelists are kept in `.eucalyptus/changelists/<id>.ron` in the working tree
+//! (`.meridian/changelists/` before the rename, moved on first use). The folder ignores itself,
+//! so the files never show up as changes. An agent's work arrives as its own changelist, linked
+//! to its task; it never mixes into a person's changelist.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -245,7 +246,7 @@ pub fn arrange(
         .collect()
 }
 
-/// Changelists on disk, one RON file each in `.meridian/changelists/` of a working tree.
+/// Changelists on disk, one RON file each in `.eucalyptus/changelists/` of a working tree.
 #[derive(Clone, Debug)]
 pub struct ChangelistStore {
     dir: PathBuf,
@@ -253,12 +254,26 @@ pub struct ChangelistStore {
 
 impl ChangelistStore {
     /// Relative to the working tree's root.
-    pub const DIR: &'static str = ".meridian/changelists";
+    pub const DIR: &'static str = ".eucalyptus/changelists";
+    /// Where studios kept them before the engine was renamed. Moved to [`Self::DIR`] when that
+    /// does not exist yet.
+    pub const OLD_DIR: &'static str = ".meridian/changelists";
 
     pub fn for_workdir(root: &Path) -> Self {
-        Self {
-            dir: root.join(Self::DIR),
+        let dir = root.join(Self::DIR);
+        let old = root.join(Self::OLD_DIR);
+        if !dir.exists() && old.is_dir() {
+            if let Some(parent) = dir.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            // When the move fails (a file held open), keep using the old folder.
+            if fs::rename(&old, &dir).is_err() {
+                return Self { dir: old };
+            }
+            // The old folder held nothing else the studio wrote.
+            let _ = old.parent().map(fs::remove_dir);
         }
+        Self { dir }
     }
 
     pub fn dir(&self) -> &Path {
@@ -447,7 +462,7 @@ mod tests {
             .create("Wind sounds", Participant::human("Sam"))
             .unwrap();
         assert_eq!((first.id.0, second.id.0), (1, 2));
-        assert!(root.join(".meridian/changelists/.gitignore").is_file());
+        assert!(root.join(".eucalyptus/changelists/.gitignore").is_file());
         first
             .trailers
             .push(("Eucalyptus-Task".into(), "T-4".into()));
@@ -532,6 +547,21 @@ mod tests {
             .move_files(&["a.png".into()], Some(ChangelistId(99)))
             .is_err());
         assert_eq!(store.for_task("5").unwrap().id, cl.id);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Changelists from before the rename move to the new folder the first time it is opened.
+    #[test]
+    fn changelists_from_before_the_rename_move_over() {
+        let root = temp("renamed");
+        let old = root.join(ChangelistStore::OLD_DIR);
+        fs::create_dir_all(&old).unwrap();
+        let cl = Changelist::new(ChangelistId(4), "Old work");
+        fs::write(old.join("4.ron"), euc_reflect::to_ron(&cl).unwrap()).unwrap();
+        let store = ChangelistStore::for_workdir(&root);
+        assert_eq!(store.dir(), root.join(ChangelistStore::DIR));
+        assert_eq!(store.get(ChangelistId(4)).unwrap().description, "Old work");
+        assert!(!old.exists());
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -297,7 +297,7 @@ pub enum BuildError {
 - **`deny.toml`**: licence allow (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, Zlib, ISC, BSL-1.0, MPL-2.0, plus human-approved exceptions such as the Unicode, CC0 and font licences), bans (GPL-3.0, AGPL-3.0, and any non-allow licence), advisory DB age ≤ 7 days in CI.
 - **`vet` audits** (`supply-chain/`): `cargo-vet` imports and a `audits.toml` entry per third-party crate, with the human who accepted it.
 - **Unsafe allow-list** (`build/unsafe-crates.txt`): the README §7.3 list, one crate per line. CI fails if the file and the README list differ.
-- **Cache config**: `.cargo/config.toml` sets `rustc-wrapper = "sccache"`. Remote endpoint is an env var (`MERIDIAN_SCCACHE_ENDPOINT`), never committed.
+- **Cache config**: `.cargo/config.toml` sets `rustc-wrapper = "sccache"`. Remote endpoint is an env var (`EUCALYPTUS_SCCACHE_ENDPOINT`), never committed.
 - **CI report**: `CiReport` JSON in the run artefact store, keyed by `(pipeline, commit)`.
 - **Warm snapshot**: `snapshots/<toolchain>/<profile>/<lock-hash>.tar.zst` of the incremental `target/` directories agents reuse. Content-addressed; not a git object.
 - **Cook report**: whatever the asset-pipeline CLI writes (`cook-report.json`); this module stores it as a step artefact and fails the step on ship-blocker rows.

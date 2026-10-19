@@ -147,11 +147,25 @@ pub struct LocalLocks {
 impl LocalLocks {
     /// The record's place inside the repository's shared git folder (`git rev-parse
     /// --git-common-dir`).
-    pub const FILE: &'static str = "meridian/locks.ron";
+    pub const FILE: &'static str = "eucalyptus/locks.ron";
+    /// Where the record was before the engine was renamed. Moved to [`Self::FILE`] when that
+    /// does not exist yet, so locks taken then are kept.
+    pub const OLD_FILE: &'static str = "meridian/locks.ron";
 
     /// The record in a git common folder.
     pub fn in_git_dir(common_dir: &Path) -> Self {
-        Self::at(common_dir.join(Self::FILE))
+        let file = common_dir.join(Self::FILE);
+        let old = common_dir.join(Self::OLD_FILE);
+        if !file.exists() && old.is_file() {
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            // When the move fails, keep the old record rather than lose its locks.
+            if std::fs::rename(&old, &file).is_err() {
+                return Self::at(old);
+            }
+        }
+        Self::at(file)
     }
 
     pub fn at(file: PathBuf) -> Self {

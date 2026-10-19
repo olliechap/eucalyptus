@@ -11,6 +11,7 @@ use euc_reflect::settings::SettingValue;
 use serde::{Deserialize, Serialize};
 
 use super::plan::{Answers, Plan};
+use super::play::PlaySpec;
 use super::{NewGame, NewGameError, WORKSPACE_MANIFEST};
 use crate::settings::{save_value, GAMES_DIR};
 
@@ -43,6 +44,10 @@ pub struct GameManifest {
     pub settings: BTreeMap<String, SettingValue>,
     /// Keys in `settings` the engine does not read yet. They are not in `config/` until it does.
     pub waiting: Vec<String>,
+    /// How the studio's Play runs the game beyond its Play flags. Left out when it needs
+    /// nothing more.
+    #[serde(default, skip_serializing_if = "PlaySpec::is_empty")]
+    pub play: PlaySpec,
 }
 
 /// A game that was made.
@@ -140,6 +145,7 @@ impl NewGame {
                 .map(|setting| (setting.key.clone(), setting.value.clone()))
                 .collect(),
             waiting: plan.waiting().map(|setting| setting.key.clone()).collect(),
+            play: PlaySpec::default(),
         }
     }
 

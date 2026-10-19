@@ -35,7 +35,7 @@ cargo run --release -p pokered --bin pokered-import -- ../../pokered ../../poker
 cargo run --release -p pokered -- --data ../../pokered-data
 ```
 
-`--data` is remembered in the game's save folder, so later runs (and the studio's Play) find the pack on their own; `POKERED_DATA` names it too, and a folder called `pokered-data` beside the program is found without either. If the zip is all you have, unzip it: it holds one folder, `pokered-data`.
+`--data` is remembered in the game's save folder, so later runs (and the studio's Play) find the pack on their own; `POKERED_DATA` names it too, and a folder called `pokered-data` beside the program is found without either. If the zip is all you have, unzip it: it holds one folder, `pokered-data`. In the studio, set the folder in Play's **Launch options** (the `play` block of `game.ron` asks for it); Play passes it as `--data` and checks it holds `pack.ron`.
 
 | Button | Keyboard | Pad |
 |---|---|---|
