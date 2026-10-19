@@ -1,0 +1,32 @@
+// Voxel mesh settings. Format: docs/game-engine/settings.md.
+//
+// This module owns `voxel.`. The crate reads no settings yet, so nothing here is live.
+(
+    module: "voxel",
+    prefixes: ["voxel."],
+    settings: [
+        (
+            key: "voxel.merge_faces",
+            name: "Merge voxel faces",
+            help: "Joins tops of one height into rectangles and walls into runs. Off makes one quad per pixel face, for checking a mesh.",
+            section: "Voxels",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            phase: 1,
+            spec: "What to build",
+        ),
+        (
+            key: "voxel.figure_depth",
+            name: "Figure depth",
+            help: "How many voxels deep an extruded sprite figure is.",
+            section: "Voxels",
+            kind: Int(min: 1, max: 16),
+            default: 3,
+            scope: Game,
+            phase: 1,
+            spec: "What to build",
+        ),
+    ],
+    rules: [],
+)

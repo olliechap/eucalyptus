@@ -87,7 +87,7 @@ const PEERS: &[(&str, &str)] = &[
     ("euc_env_render", "euc_renderer"),
     ("euc_env_render", "euc_lighting"),
     // Voxel meshes go to the renderer's mesh pool and draw with a pixel-art material (voxel
-    // spec, Dependencies).
+    // spec, Integration points).
     ("euc_voxel", "euc_renderer"),
     ("euc_voxel", "euc_materials"),
     // Player settings draws its Settings screen with the UI runtime's widgets (player-settings

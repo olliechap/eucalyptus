@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# Voxel meshes are `MeshData` in the renderer's mesh pool (voxel spec, Dependencies).
+# Voxel meshes are `MeshData` in the renderer's mesh pool (voxel spec, Integration points).
 euc_renderer = { workspace = true }
 # The nearest-sampled pixel-art surface material.
 euc_materials = { workspace = true }

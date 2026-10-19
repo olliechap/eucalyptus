@@ -62,7 +62,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `euc_audio` | L2 | Sound events with variations, 3D panning and attenuation, voice limits and stealing, parameters that drive buses, an allocation-free mixer on a device thread (cpal) or headless |
 | `euc_input` | L2 | Actions (button, 1D, 2D), a context stack with priorities and consumption, gamepad dead zones and curves, haptics, rebinding, bit-identical recording and replay |
 | `euc_physics` | L2 | Rigid bodies, colliders, joints and collision layers on rapier with deterministic fixed-tick stepping; raycasts, sweeps and overlaps; `move_and_slide` for characters |
-| `euc_renderer` | L3 | Render graph (`.mgraph`), GPU scene with skinned palettes, deferred 3D path with a thin G-buffer, debug views, 2D camera and sprite batch, and the pixel canvas for 2D games (persistent textures, whole-pixel scaling, bitmap fonts) |
+| `euc_renderer` | L3 | Render graph (`.mgraph`), GPU scene with skinned palettes, deferred 3D path with a thin G-buffer, debug views, 2D camera and sprite batch, and the pixel canvas for 2D games (persistent textures, whole-pixel scaling, bitmap fonts), which can also draw as an overlay over a 3D world |
 | `euc_materials` | L3 | Material graphs compiled to WGSL, material instances with parameter buffers, a standard PBR material for imported glTF materials, G-buffer drawing for opaque and masked surfaces, a PSO cache and the cooked PSO manifest, hot reload that keeps the last good pipeline, sprite WGSL |
 | `euc_post` | L3 | GPU post: Halton jitter and TAA with history rejection, histogram auto exposure with manual and physical camera modes, bloom, a colour-grading LUT with optional `.cube` files, AgX, ACES fitted and PBR Neutral tonemappers; CPU references for each |
 | `euc_vfx` | L3 | Versioned particle effect assets (`.mvfx`) checked on compile, GPU simulation at a fixed 60 Hz step with depth collision, sorted sprites drawn into the HDR scene, seeded spawns from game code, per-category budgets with significance culling, CPU 2D particles |
@@ -72,6 +72,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `euc_env_render` | L3 | A GPU sky and height fog pass that follows lighting's sun and feeds its sky ambient, CPU models of the sky and fog, wind read from the weather wind field |
 | `euc_animation` | L3 | Skeletons from imported skins, sampled and compressed clips, RON blend trees and state machines with crossfades and notifies, two-bone foot IK, root motion, skinning palettes, deterministic on the fixed tick |
 | `euc_weather` | L3 | A wind field that rises with height, with seeded gusts |
+| `euc_voxel` | L3 | Pixel art as voxel meshes: height fields meshed with merged tops and walls and UVs into the image, oblique boxes for top-down buildings, extruded sprite figures with per-frame geometry, and a nearest-sampled pixel material |
 | `euc_tilemap` | L3 | 2D tilesets with per-tile flags and animations, metatile blocks, tile layers, repeating border patterns, visibility queries |
 | `euc_nav` | L3 | An offline navmesh bake from 3D triangles, saved `.mnav` files, nearest point, funnel paths, random points |
 | `euc_behavior` | L3 | A crowd score with response curves (no combat) |

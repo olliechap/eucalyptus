@@ -540,6 +540,7 @@ the other specs match.
 | [Environment rendering](modules/rendering/environment.md) | `euc_env_render` | Sky, clouds, fog, water |
 | [Post-processing and upscaling](modules/rendering/post-upscaling.md) | `euc_post` | TAA, upscalers, frame generation, HDR, dynamic resolution |
 | [VFX](modules/rendering/vfx.md) | `euc_vfx` | GPU particles, decals, impacts, explosions |
+| [Voxel meshes](modules/rendering/voxel.md) | `euc_voxel` | Pixel art as merged voxel meshes, oblique boxes, extruded sprite figures, the pixel material |
 
 ### Simulation (L2–L3)
 

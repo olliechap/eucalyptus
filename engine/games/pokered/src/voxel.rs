@@ -30,7 +30,7 @@ use euc_voxel::{
 
 use crate::data::{GameData, Map, Tileset};
 use crate::gfx::{recolour, shade, Palette};
-use crate::overworld::{neighbour_origin, sprite_frame, Overworld, CELL};
+use crate::overworld::{neighbour_origin, sprite_frame, Neighbour, Overworld, CELL};
 use crate::pack::{flags, paths};
 use crate::session::Session;
 
@@ -593,7 +593,7 @@ enum Class {
 struct AreaLayout<'a> {
     map: &'a Map,
     tileset: &'a Tileset,
-    neighbours: Vec<(std::rc::Rc<Map>, std::rc::Rc<Tileset>, (i32, i32))>,
+    neighbours: Vec<Neighbour>,
     border: Option<euc_tilemap::TilePattern>,
     /// The area's top-left tile in the map's tiles, and its size in tiles.
     tx0: i32,

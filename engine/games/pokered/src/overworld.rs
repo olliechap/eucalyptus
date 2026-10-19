@@ -41,7 +41,7 @@ fn npc_params() -> GridParams {
 }
 
 /// A connected map, its tileset, and where its cell (0, 0) is in the current map's cells.
-type Neighbour = (Rc<Map>, Rc<Tileset>, (i32, i32));
+pub type Neighbour = (Rc<Map>, Rc<Tileset>, (i32, i32));
 
 /// A person or thing on the map.
 pub struct Actor {

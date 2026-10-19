@@ -6,7 +6,8 @@
 //! so a map of tens of thousands of pixels is a few thousand quads. There are no vertex colours:
 //! every face has UVs into the source image ([`UvMap`]), and the [`pixel_material`] samples it
 //! with nearest filtering, so a top shows its pixels exactly and a wall repeats the colour of
-//! the pixel row (or column) it rises from.
+//! the pixel row (or column) it rises from. [`oblique_box`] stands up art drawn in the
+//! top-down oblique view (a roof above the wall facing the viewer) as a box.
 //!
 //! [`sprite_mesh`] extrudes one frame of a sprite into an upright figure a few voxels deep, and
 //! [`SpriteFrames`] uploads every frame of a sheet once, mirrored too, so a game moves a figure
