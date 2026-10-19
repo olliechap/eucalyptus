@@ -546,7 +546,10 @@ fn occlusion_from_a_raycast_callback_dims_and_darkens() {
     assert!(blocked < open * 0.3, "{blocked} vs {open}");
     let rays = cast.load(std::sync::atomic::Ordering::Relaxed);
     // 20 x 512 frames is about 0.21 s: 30 Hz casts about 7 times, 5 rays each.
-    assert!(rays % 5 == 0 && (25..=45).contains(&rays), "{rays} rays");
+    assert!(
+        rays.is_multiple_of(5) && (25..=45).contains(&rays),
+        "{rays} rays"
+    );
     assert_eq!(audio.stats().occlusion_rays, u64::from(rays));
 }
 

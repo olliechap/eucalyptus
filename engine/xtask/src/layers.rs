@@ -95,8 +95,6 @@ const PEERS: &[(&str, &str)] = &[
     // The bake builds euc_nav's tiles, and the tile cache swaps them into its NavMesh (navigation
     // spec, Crate(s)).
     ("euc_nav_build", "euc_nav"),
-    // Brains request paths and query the navmesh (behaviour spec, Depends on).
-    ("euc_behavior", "euc_nav"),
     // Player settings draws its Settings screen with the UI runtime's widgets (player-settings
     // spec, Dependencies).
     ("euc_settings", "euc_ui"),

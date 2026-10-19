@@ -1001,7 +1001,7 @@ impl Session {
         if let Some(mv) = data.machine_move(item).map(str::to_string) {
             let can = data
                 .species(&mon.species)
-                .is_some_and(|sp| sp.tmhm.iter().any(|m| *m == mv));
+                .is_some_and(|sp| sp.tmhm.contains(&mv));
             let name = data.move_name(&mv);
             if !can {
                 self.say(

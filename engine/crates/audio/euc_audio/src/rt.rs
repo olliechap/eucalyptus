@@ -748,7 +748,7 @@ impl AudioRenderer {
                     // head shadow, then its gain.
                     let mono = x.iter().take(src_channels).sum::<f32>() / src_channels as f32;
                     v.delay_line[v.delay_pos] = mono;
-                    for ear in 0..2 {
+                    for (ear, o) in out.iter_mut().enumerate().take(2) {
                         let d = &mut v.ear_delay[ear];
                         *d += (h.delay[ear] - *d).clamp(-0.05, 0.05);
                         let back = d.clamp(0.0, (HRTF_DELAY_FRAMES - 2) as f32);
@@ -759,7 +759,7 @@ impl AudioRenderer {
                         let b = v.delay_line[(v.delay_pos + len - whole - 1) % len];
                         let sample = a + (b - a) * frac;
                         v.ear_lp[ear] += h.shadow[ear] * (sample - v.ear_lp[ear]);
-                        out[ear] += v.ear_lp[ear] * v.gains[0][ear] * fade;
+                        *o += v.ear_lp[ear] * v.gains[0][ear] * fade;
                     }
                     v.delay_pos = (v.delay_pos + 1) % HRTF_DELAY_FRAMES;
                 }

@@ -210,7 +210,7 @@ impl TelemetrySink for BatchingSink {
         }
         if schema.sample_every > 1 {
             let n = self.counters[usize::from(event.name.0)].fetch_add(1, Ordering::Relaxed);
-            if n % schema.sample_every != 0 {
+            if !n.is_multiple_of(schema.sample_every) {
                 self.sampled_out.fetch_add(1, Ordering::Relaxed);
                 return false;
             }

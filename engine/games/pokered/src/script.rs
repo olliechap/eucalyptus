@@ -364,11 +364,7 @@ impl Scripts {
                         }
                     }
                     Step::Warp(m, _, _) => push("map", m),
-                    Step::Call(name) => {
-                        if !s.scripts.contains_key(name) {
-                            push("script", name);
-                        }
-                    }
+                    Step::Call(name) if !s.scripts.contains_key(name) => push("script", name),
                     _ => {}
                 }
             }

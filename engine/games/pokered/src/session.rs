@@ -1430,7 +1430,7 @@ impl Session {
         let shown = (self.party.len() as u32).min(6);
         let elapsed = MACHINE_TICKS.saturating_sub(self.machine);
         let placed = (elapsed / 8).min(shown);
-        let flash = elapsed / 8 > shown && (self.machine / 6) % 2 == 0;
+        let flash = elapsed / 8 > shown && (self.machine / 6).is_multiple_of(2);
         for i in 0..placed {
             let (bx, by) = (x + 4 + (i as i32 % 2) * 8, y + 3 + (i as i32 / 2) * 4);
             let src = if flash { [0, 8, 8, 8] } else { [0, 0, 8, 8] };
