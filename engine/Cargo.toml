@@ -34,6 +34,7 @@ members = [
     "crates/gameplay/euc_script",
     "crates/gameplay/euc_narrative",
     "crates/game-ai/euc_nav",
+    "crates/game-ai/euc_nav_build",
     "crates/game-ai/euc_behavior",
     "crates/ai-tooling/euc_agent_surface",
     "crates/ai-tooling/euc_agents",
@@ -95,6 +96,7 @@ euc_gameplay = { path = "crates/gameplay/euc_gameplay" }
 euc_script = { path = "crates/gameplay/euc_script" }
 euc_narrative = { path = "crates/gameplay/euc_narrative" }
 euc_nav = { path = "crates/game-ai/euc_nav" }
+euc_nav_build = { path = "crates/game-ai/euc_nav_build" }
 euc_behavior = { path = "crates/game-ai/euc_behavior" }
 euc_agent_surface = { path = "crates/ai-tooling/euc_agent_surface" }
 euc_agents = { path = "crates/ai-tooling/euc_agents" }

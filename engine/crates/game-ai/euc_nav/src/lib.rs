@@ -1,32 +1,56 @@
-//! Navigation meshes: an offline bake from triangle geometry, a saved `.mnav` format, and
-//! queries for the nearest point, paths with a corridor and string pulling, and random
-//! reachable points for crowds.
+//! Navigation runtime: tiled navmeshes stitched at tile edges, off-mesh links with gates,
+//! nearest-point, raycast and random-point queries, A* path searches with string pulling,
+//! sliced path requests under a per-tick budget, path corridors that follow a moving agent,
+//! and a crowd with ORCA local avoidance.
 //!
-//! Tiles are baked one at a time and are not stitched to each other yet, so paths stay
-//! within one tile.
+//! Tiles are made by `euc_nav_build` (the offline bake, the tile cache and runtime rebuilds)
+//! and loaded here from `.mnav` bytes or handed over directly. Public APIs take and return
+//! `WorldPos`; tile geometry is tile-local `f32` around each tile's origin.
 
 #![forbid(unsafe_code)]
 
-mod build;
+mod crowd;
+mod debug;
 mod format;
+mod geom;
+mod mesh;
+mod path;
+mod profile;
 mod query;
+mod requests;
+mod settings;
+mod tile;
 
-use std::sync::Arc;
-
-use euc_math::{Vec3, WorldPos};
+use euc_math::Vec3;
 use thiserror::Error;
 
-pub use build::{bake_tile, NavBuildConfig, NavGeometry, PolyMode};
+pub use crowd::{
+    AgentState, Crowd, CrowdAgent, CrowdAgentId, CrowdAgentParams, CrowdConfig, CrowdEvent,
+    CrowdLod, MoveTarget,
+};
+pub use debug::{debug_lines, DebugExtras, NavDebugFlags, NavDebugLine, QueryHeat};
 pub use format::{MNAV_EXTENSION, MNAV_VERSION};
-pub use query::PathCorridor;
+pub use mesh::{GateId, LinkId, NavMesh};
+pub use path::{CorridorEvent, CorridorStep, PathCorridor, Waypoint, WaypointKind};
+pub use profile::AgentProfileAsset;
+pub use query::NavRaycastHit;
+pub use requests::{
+    PathBudget, PathGoal, PathPoll, PathPriority, PathQuery, PathRequests, PathResult, PathStatus,
+    PathTickStats, PathTicket,
+};
+pub use settings::{NavSettings, RegionPartition};
+pub use tile::{
+    BvNode, DetailMesh, EdgeNeighbour, NavLink, NavLinkKind, NavPoly, NavTile, TileParts,
+    MAX_VERTS_PER_POLY,
+};
 
 /// A polygon handle: 24-bit tile slot, 16-bit tile generation, 16-bit polygon index and
-/// 8-bit layer. A handle into a removed tile stops resolving.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// 8-bit layer. A handle into a removed or replaced tile stops resolving.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct PolyRef(u64);
 
 impl PolyRef {
-    fn new(slot: u32, generation: u16, poly: u16, layer: NavLayer) -> Self {
+    pub(crate) fn new(slot: u32, generation: u16, poly: u16, layer: NavLayer) -> Self {
         Self(
             (u64::from(slot & 0xff_ffff) << 40)
                 | (u64::from(generation) << 24)
@@ -35,55 +59,64 @@ impl PolyRef {
         )
     }
 
+    /// The raw 64 bits.
     pub fn to_bits(self) -> u64 {
         self.0
     }
 
+    /// A handle from raw bits; it resolves only if the bits name a live polygon.
     pub fn from_bits(bits: u64) -> Self {
         Self(bits)
     }
 
+    /// The tile slot.
     pub fn tile_slot(self) -> u32 {
         (self.0 >> 40) as u32
     }
 
+    /// The generation of the tile slot when the handle was made.
     pub fn generation(self) -> u16 {
         (self.0 >> 24) as u16
     }
 
+    /// The polygon index inside its tile.
     pub fn poly(self) -> u16 {
         (self.0 >> 8) as u16
     }
 
+    /// The navmesh layer (agent profile).
     pub fn layer(self) -> NavLayer {
         NavLayer(self.0 as u8)
     }
 }
 
 /// One navmesh per agent profile.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord)]
 pub struct NavLayer(pub u8);
 
-/// Surface type of a polygon, below 64.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// Surface type of a polygon or link, below 64.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct AreaId(pub u8);
 
 impl AreaId {
+    /// Plain walkable ground, the default.
     pub const WALKABLE: Self = Self(0);
-    /// Returned for a handle that no longer resolves.
+    /// Returned for a handle that no longer resolves; never stored on a polygon.
     pub const NULL: Self = Self(u8::MAX);
+    /// Areas a filter can name.
+    pub const COUNT: usize = 64;
 }
 
-/// Where a tile sits. World partition cells are not wired in yet, so tiles are keyed by grid
-/// coordinates and layer.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// Where a tile sits: grid coordinates in tile widths, and the layer. World partition cells
+/// are not wired in yet, so a tile's grid position stands in for `(cell, x, y)`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct NavTileKey {
     pub x: i32,
     pub z: i32,
     pub layer: NavLayer,
 }
 
-/// The agent a navmesh is baked for.
+/// The agent a navmesh layer is baked for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentProfile {
     pub name: String,
@@ -96,6 +129,13 @@ pub struct AgentProfile {
 
 impl Default for AgentProfile {
     fn default() -> Self {
+        Self::human()
+    }
+}
+
+impl AgentProfile {
+    /// The default `Human` profile: 0.4 m radius, 1.8 m tall, 0.4 m steps, 45 degree slopes.
+    pub fn human() -> Self {
         Self {
             name: "Human".into(),
             radius_m: 0.4,
@@ -105,9 +145,27 @@ impl Default for AgentProfile {
             layer: NavLayer(0),
         }
     }
-}
 
-impl AgentProfile {
+    /// The spec's default set: `Human`, `HumanLarge`, `Creature` and `CompactVehicle`, each on
+    /// its own layer.
+    pub fn defaults() -> Vec<Self> {
+        let p = |name: &str, radius_m, height_m, max_step_m, slope_deg: f32, layer| Self {
+            name: name.into(),
+            radius_m,
+            height_m,
+            max_step_m,
+            max_slope_rad: slope_deg.to_radians(),
+            layer: NavLayer(layer),
+        };
+        vec![
+            p("Human", 0.4, 1.8, 0.4, 45.0, 0),
+            p("HumanLarge", 0.6, 2.1, 0.45, 45.0, 1),
+            p("Creature", 0.25, 0.6, 0.25, 50.0, 2),
+            p("CompactVehicle", 1.2, 1.6, 0.2, 20.0, 3),
+        ]
+    }
+
+    /// Checks sizes are finite and the slope is between 0 and 90 degrees.
     pub fn validate(&self) -> Result<(), NavError> {
         let ok = |v: f32| v.is_finite() && v >= 0.0;
         if !(ok(self.radius_m) && ok(self.max_step_m) && ok(self.height_m) && self.height_m > 0.0) {
@@ -129,14 +187,16 @@ impl AgentProfile {
     }
 }
 
-/// Which areas a query may use and what they cost.
+/// Which areas and links a query may use, and what each area costs per metre.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QueryFilter {
     /// Bit per area that may be used.
     pub include: u64,
     /// Bit per area that may not, even when included.
     pub exclude: u64,
-    /// Cost multiplier per area.
+    /// Bit per link kind that may be used ([`NavLinkKind::bit`]).
+    pub link_mask: u32,
+    /// Cost multiplier per area. Values below 1 mark preferred areas.
     pub area_cost: [f32; 64],
 }
 
@@ -145,17 +205,25 @@ impl Default for QueryFilter {
         Self {
             include: u64::MAX,
             exclude: 0,
+            link_mask: u32::MAX,
             area_cost: [1.0; 64],
         }
     }
 }
 
 impl QueryFilter {
+    /// True when polygons of `area` may be used.
     pub fn passes(&self, area: AreaId) -> bool {
         area.0 < 64 && self.include & (1 << area.0) != 0 && self.exclude & (1 << area.0) == 0
     }
 
-    fn cost(&self, area: AreaId) -> f32 {
+    /// True when links of `kind` may be used.
+    pub fn passes_link(&self, kind: NavLinkKind) -> bool {
+        self.link_mask & kind.bit() != 0
+    }
+
+    /// Cost multiplier of an area; a bad value counts as 1.
+    pub fn cost(&self, area: AreaId) -> f32 {
         let c = self
             .area_cost
             .get(usize::from(area.0))
@@ -167,253 +235,52 @@ impl QueryFilter {
             1.0
         }
     }
-}
 
-/// A convex polygon of a tile.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NavPoly {
-    pub first_vert: u32,
-    pub vert_count: u8,
-    pub area: AreaId,
-    pub first_link: u32,
-    pub link_count: u16,
-}
-
-/// A shared edge segment from one polygon to another, in tile-local metres.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NavPortal {
-    pub to: u16,
-    pub a: [f32; 3],
-    pub b: [f32; 3],
-}
-
-/// A baked tile. Geometry is tile-local `f32` around a `WorldPos` origin.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NavTile {
-    key: NavTileKey,
-    origin: WorldPos,
-    agent: AgentProfile,
-    pub(crate) verts: Vec<[f32; 3]>,
-    pub(crate) polys: Vec<NavPoly>,
-    pub(crate) links: Vec<NavPortal>,
-    /// Connected component per polygon; derived, not saved.
-    pub(crate) components: Vec<u32>,
-}
-
-impl NavTile {
-    pub(crate) fn empty(key: NavTileKey, origin: WorldPos, agent: &AgentProfile) -> Self {
-        Self {
-            key,
-            origin,
-            agent: agent.clone(),
-            verts: Vec::new(),
-            polys: Vec::new(),
-            links: Vec::new(),
-            components: Vec::new(),
-        }
-    }
-
-    /// Computes connected components.
-    pub(crate) fn finish(&mut self) {
-        let n = self.polys.len();
-        let mut parent: Vec<u32> = (0..n as u32).collect();
-        fn root(parent: &mut [u32], mut i: u32) -> u32 {
-            while parent[i as usize] != i {
-                parent[i as usize] = parent[parent[i as usize] as usize];
-                i = parent[i as usize];
-            }
-            i
-        }
-        for (p, poly) in self.polys.iter().enumerate() {
-            for link in self.links_of(poly) {
-                let (a, b) = (
-                    root(&mut parent, p as u32),
-                    root(&mut parent, u32::from(link.to)),
-                );
-                if a != b {
-                    parent[a.max(b) as usize] = a.min(b);
-                }
+    /// The smallest multiplier over the areas the filter allows, so the A* heuristic stays
+    /// admissible when some areas are preferred.
+    pub fn heuristic_scale(&self) -> f32 {
+        let mut min = f32::INFINITY;
+        for a in 0..64u8 {
+            if self.passes(AreaId(a)) {
+                min = min.min(self.cost(AreaId(a)));
             }
         }
-        self.components = (0..n as u32).map(|i| root(&mut parent, i)).collect();
-    }
-
-    pub fn key(&self) -> NavTileKey {
-        self.key
-    }
-
-    pub fn origin(&self) -> WorldPos {
-        self.origin
-    }
-
-    /// The agent the tile was baked for.
-    pub fn agent(&self) -> &AgentProfile {
-        &self.agent
-    }
-
-    pub fn poly_count(&self) -> u32 {
-        self.polys.len() as u32
-    }
-
-    pub fn polys(&self) -> &[NavPoly] {
-        &self.polys
-    }
-
-    /// A polygon's vertices in tile-local metres.
-    pub fn poly_verts(&self, poly: &NavPoly) -> &[[f32; 3]] {
-        let start = poly.first_vert as usize;
-        &self.verts[start..start + usize::from(poly.vert_count)]
-    }
-
-    pub fn links_of(&self, poly: &NavPoly) -> &[NavPortal] {
-        let start = poly.first_link as usize;
-        &self.links[start..start + usize::from(poly.link_count)]
-    }
-
-    /// Number of connected components.
-    pub fn component_count(&self) -> usize {
-        let mut roots: Vec<u32> = self.components.clone();
-        roots.sort_unstable();
-        roots.dedup();
-        roots.len()
-    }
-
-    /// FNV-1a of the saved bytes; the same bake gives the same hash.
-    pub fn content_hash(&self) -> u64 {
-        let mut bytes = Vec::new();
-        format::write_tile(self, &mut bytes);
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in bytes {
-            hash ^= u64::from(b);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        if min.is_finite() {
+            min.clamp(1e-3, 1.0)
+        } else {
+            1.0
         }
-        hash
     }
 
-    pub(crate) fn local(&self, pos: WorldPos) -> Vec3 {
-        pos.relative_to(self.origin)
+    /// The filter with `area` costing `cost` per metre.
+    pub fn with_area_cost(mut self, area: AreaId, cost: f32) -> Self {
+        if let Some(slot) = self.area_cost.get_mut(usize::from(area.0)) {
+            *slot = cost;
+        }
+        self
+    }
+
+    /// The filter with `area` excluded.
+    pub fn excluding(mut self, area: AreaId) -> Self {
+        if area.0 < 64 {
+            self.exclude |= 1 << area.0;
+        }
+        self
+    }
+
+    /// The filter without links of `kind`.
+    pub fn without_link(mut self, kind: NavLinkKind) -> Self {
+        self.link_mask &= !kind.bit();
+        self
     }
 }
 
-#[derive(Clone, Debug, Default)]
-struct Slot {
-    tile: Option<Arc<NavTile>>,
-    generation: u16,
-}
-
-/// The tiles in play, with queries across them.
-#[derive(Clone, Debug, Default)]
-pub struct NavMesh {
-    slots: Vec<Slot>,
-}
-
-impl NavMesh {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn add_tile(&mut self, tile: Arc<NavTile>) -> Result<(), NavError> {
-        if self.tile(tile.key()).is_some() {
-            return Err(NavError::DuplicateTile(tile.key()));
-        }
-        if let Some(slot) = self.slots.iter_mut().find(|s| s.tile.is_none()) {
-            slot.generation = slot.generation.wrapping_add(1);
-            slot.tile = Some(tile);
-            return Ok(());
-        }
-        if self.slots.len() >= 1 << 24 {
-            return Err(NavError::TooLarge("2^24 tiles".into()));
-        }
-        self.slots.push(Slot {
-            tile: Some(tile),
-            generation: 1,
-        });
-        Ok(())
-    }
-
-    pub fn remove_tile(&mut self, key: NavTileKey) -> Result<(), NavError> {
-        let slot = self
-            .slots
-            .iter_mut()
-            .find(|s| s.tile.as_ref().is_some_and(|t| t.key() == key))
-            .ok_or(NavError::UnknownTile(key))?;
-        slot.tile = None;
-        Ok(())
-    }
-
-    pub fn tile(&self, key: NavTileKey) -> Option<&NavTile> {
-        self.slots
-            .iter()
-            .filter_map(|s| s.tile.as_deref())
-            .find(|t| t.key() == key)
-    }
-
-    pub fn tiles(&self) -> impl Iterator<Item = &NavTile> {
-        self.slots.iter().filter_map(|s| s.tile.as_deref())
-    }
-
-    fn tiles_in(&self, layer: NavLayer) -> impl Iterator<Item = (u32, u16, &NavTile)> {
-        self.slots.iter().enumerate().filter_map(move |(i, s)| {
-            s.tile
-                .as_deref()
-                .filter(|t| t.key().layer == layer)
-                .map(|t| (i as u32, s.generation, t))
-        })
-    }
-
-    pub(crate) fn resolve(&self, poly: PolyRef) -> Option<(&NavTile, &NavPoly)> {
-        let slot = self.slots.get(poly.tile_slot() as usize)?;
-        if slot.generation != poly.generation() {
-            return None;
-        }
-        let tile = slot.tile.as_deref()?;
-        if tile.key().layer != poly.layer() {
-            return None;
-        }
-        Some((tile, tile.polys.get(usize::from(poly.poly()))?))
-    }
-
-    /// False when the polygons are in different connected components or either is stale.
-    pub fn may_reach(&self, a: PolyRef, b: PolyRef) -> bool {
-        if a.tile_slot() != b.tile_slot() {
-            return false;
-        }
-        match (self.resolve(a), self.resolve(b)) {
-            (Some((tile, _)), Some(_)) => {
-                tile.components[usize::from(a.poly())] == tile.components[usize::from(b.poly())]
-            }
-            _ => false,
-        }
-    }
-
-    pub fn area_at(&self, poly: PolyRef) -> AreaId {
-        self.resolve(poly).map_or(AreaId::NULL, |(_, p)| p.area)
-    }
-
-    /// Saves every tile as `.mnav` bytes.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let tiles: Vec<&NavTile> = self.tiles().collect();
-        format::write_mesh(&tiles)
-    }
-
-    /// Loads `.mnav` bytes. Refuses bad magic, newer versions and inconsistent data.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, NavError> {
-        let mut mesh = Self::new();
-        for tile in format::read_mesh(bytes)? {
-            mesh.add_tile(Arc::new(tile))?;
-        }
-        Ok(mesh)
-    }
-
-    pub fn save(&self, path: &std::path::Path) -> Result<(), NavError> {
-        std::fs::write(path, self.to_bytes()).map_err(|e| NavError::Io(e.to_string()))
-    }
-
-    pub fn load(path: &std::path::Path) -> Result<Self, NavError> {
-        let bytes = std::fs::read(path).map_err(|e| NavError::Io(e.to_string()))?;
-        Self::from_bytes(&bytes)
-    }
-}
+/// Default half-extents for snapping a point to the mesh: 1 m across, 2 m up and down.
+pub const DEFAULT_EXTENTS: Vec3 = Vec3 {
+    x: 1.0,
+    y: 2.0,
+    z: 1.0,
+};
 
 #[derive(Debug, Error, Clone, PartialEq)]
 pub enum NavError {
@@ -431,16 +298,28 @@ pub enum NavError {
     DuplicateTile(NavTileKey),
     #[error("tile {0:?} is not loaded")]
     UnknownTile(NavTileKey),
+    #[error("stale poly ref {0:?}")]
+    StalePoly(PolyRef),
+    #[error("unknown link {0:?}")]
+    UnknownLink(LinkId),
+    #[error("unknown crowd agent {0:?}")]
+    UnknownAgent(CrowdAgentId),
+    #[error("no navmesh polygon near the point")]
+    OffMesh,
     #[error("not a .mnav file")]
     BadMagic,
     #[error(".mnav version {0} is newer than this build reads")]
     BadVersion(u16),
+    #[error(".mnav version {0} held merged-rectangle tiles, which this build no longer reads; bake the level again")]
+    OldVersion(u16),
     #[error(".mnav data ends early")]
     Truncated,
     #[error("corrupt .mnav: {0}")]
     Corrupt(String),
     #[error("navmesh file: {0}")]
     Io(String),
+    #[error("bad asset: {0}")]
+    BadAsset(String),
 }
 
 /// Why a path query found nothing.

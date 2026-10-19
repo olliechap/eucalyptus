@@ -1,0 +1,543 @@
+//! The runtime tile grid: tile slots with generations, stitching across tile edges, off-mesh
+//! links and their gates, and connected components for O(1) "can never reach" answers.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use euc_math::{Vec3, WorldPos};
+
+use crate::geom::v3;
+use crate::tile::EdgeNeighbour;
+use crate::{
+    AreaId, NavError, NavLayer, NavLink, NavPoly, NavTile, NavTileKey, PolyRef, QueryFilter,
+};
+
+/// A door or elevator whose state switches the links it gates on and off.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct GateId(pub u32);
+
+/// An off-mesh link registered with a [`NavMesh`]. Ids are not reused.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct LinkId(pub u32);
+
+/// One way out of a polygon: through a portal on edge `edge`, or along a link.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Conn {
+    pub to: PolyRef,
+    /// The polygon edge, or `u8::MAX` for a link.
+    pub edge: u8,
+    /// Portal (or link start, twice) in this tile's local metres.
+    pub a: Vec3,
+    pub b: Vec3,
+    /// The link and whether it is walked from end to start.
+    pub link: Option<(LinkId, bool)>,
+}
+
+#[derive(Clone, Debug)]
+struct LinkEntry {
+    link: NavLink,
+    layer: NavLayer,
+    owner: Option<NavTileKey>,
+    live: bool,
+    ends: Option<(PolyRef, WorldPos, PolyRef, WorldPos)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Slot {
+    pub tile: Option<Arc<NavTile>>,
+    pub generation: u16,
+    pub conns: Vec<Vec<Conn>>,
+    pub components: Vec<u32>,
+}
+
+/// The tiles in play for every layer, with queries across them.
+#[derive(Clone, Debug, Default)]
+pub struct NavMesh {
+    pub(crate) slots: Vec<Slot>,
+    index: HashMap<NavTileKey, u32>,
+    links: Vec<LinkEntry>,
+    gates: BTreeMap<GateId, bool>,
+    version: u64,
+}
+
+fn opposite(side: u8) -> u8 {
+    (side + 2) % 4
+}
+
+fn neighbour_key(key: NavTileKey, side: u8) -> NavTileKey {
+    let (dx, dz) = match side {
+        0 => (-1, 0),
+        1 => (0, 1),
+        2 => (1, 0),
+        _ => (0, -1),
+    };
+    NavTileKey {
+        x: key.x.wrapping_add(dx),
+        z: key.z.wrapping_add(dz),
+        layer: key.layer,
+    }
+}
+
+impl NavMesh {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Counts every change to tiles and links, so callers can tell when to re-check paths.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Adds a tile, stitches it to the loaded tiles beside it and connects its links.
+    pub fn add_tile(&mut self, tile: Arc<NavTile>) -> Result<(), NavError> {
+        let key = tile.key();
+        if self.index.contains_key(&key) {
+            return Err(NavError::DuplicateTile(key));
+        }
+        let slot = match self.slots.iter().position(|s| s.tile.is_none()) {
+            Some(i) => i,
+            None => {
+                if self.slots.len() >= 1 << 24 {
+                    return Err(NavError::TooLarge("2^24 tiles".into()));
+                }
+                self.slots.push(Slot::default());
+                self.slots.len() - 1
+            }
+        };
+        let s = &mut self.slots[slot];
+        s.generation = s.generation.wrapping_add(1);
+        s.conns = vec![Vec::new(); tile.polys.len()];
+        s.components = vec![0; tile.polys.len()];
+        s.tile = Some(tile.clone());
+        self.index.insert(key, slot as u32);
+        self.connect_internal(slot);
+        for side in 0..4u8 {
+            if let Some(&other) = self.index.get(&neighbour_key(key, side)) {
+                self.stitch(slot, other as usize, side);
+            }
+        }
+        for link in &tile.links {
+            self.links.push(LinkEntry {
+                link: link.clone(),
+                layer: key.layer,
+                owner: Some(key),
+                live: true,
+                ends: None,
+            });
+        }
+        self.refresh();
+        Ok(())
+    }
+
+    /// Removes the tile at `key`. Handles into it stop resolving.
+    pub fn remove_tile(&mut self, key: NavTileKey) -> Result<Arc<NavTile>, NavError> {
+        let slot = self.index.remove(&key).ok_or(NavError::UnknownTile(key))? as usize;
+        for (i, other) in self.slots.iter_mut().enumerate() {
+            if i == slot {
+                continue;
+            }
+            for conns in &mut other.conns {
+                conns.retain(|c| c.to.tile_slot() as usize != slot);
+            }
+        }
+        for entry in &mut self.links {
+            if entry.owner == Some(key) {
+                entry.live = false;
+            }
+        }
+        let s = &mut self.slots[slot];
+        let old = s.tile.take().ok_or(NavError::UnknownTile(key))?;
+        s.conns.clear();
+        s.components.clear();
+        self.refresh();
+        Ok(old)
+    }
+
+    /// Swaps in a rebuilt tile in one step: the old one (if loaded) is removed and handles into
+    /// it go stale.
+    pub fn replace_tile(&mut self, tile: Arc<NavTile>) -> Result<(), NavError> {
+        if self.index.contains_key(&tile.key()) {
+            self.remove_tile(tile.key())?;
+        }
+        self.add_tile(tile)
+    }
+
+    pub fn tile(&self, key: NavTileKey) -> Option<&NavTile> {
+        let slot = *self.index.get(&key)?;
+        self.slots.get(slot as usize)?.tile.as_deref()
+    }
+
+    /// Loaded tiles in slot order.
+    pub fn tiles(&self) -> impl Iterator<Item = &NavTile> {
+        self.slots.iter().filter_map(|s| s.tile.as_deref())
+    }
+
+    /// Number of polygons over every loaded tile.
+    pub fn poly_count(&self) -> usize {
+        self.tiles().map(|t| t.polys.len()).sum()
+    }
+
+    pub(crate) fn tiles_in(&self, layer: NavLayer) -> impl Iterator<Item = (u32, u16, &NavTile)> {
+        self.slots.iter().enumerate().filter_map(move |(i, s)| {
+            s.tile
+                .as_deref()
+                .filter(|t| t.key().layer == layer)
+                .map(|t| (i as u32, s.generation, t))
+        })
+    }
+
+    pub(crate) fn resolve_slot(&self, poly: PolyRef) -> Option<(&Slot, &NavTile, usize)> {
+        let slot = self.slots.get(poly.tile_slot() as usize)?;
+        if slot.generation != poly.generation() {
+            return None;
+        }
+        let tile = slot.tile.as_deref()?;
+        let p = usize::from(poly.poly());
+        if tile.key().layer != poly.layer() || p >= tile.polys.len() {
+            return None;
+        }
+        Some((slot, tile, p))
+    }
+
+    /// The tile and polygon a handle names, if it is still live.
+    pub fn resolve(&self, poly: PolyRef) -> Option<(&NavTile, &NavPoly)> {
+        let (_, tile, p) = self.resolve_slot(poly)?;
+        Some((tile, &tile.polys[p]))
+    }
+
+    /// True while the handle names a live polygon.
+    pub fn is_valid(&self, poly: PolyRef) -> bool {
+        self.resolve_slot(poly).is_some()
+    }
+
+    pub(crate) fn conns(&self, poly: PolyRef) -> &[Conn] {
+        self.resolve_slot(poly)
+            .map_or(&[][..], |(slot, _, p)| slot.conns[p].as_slice())
+    }
+
+    /// Polygons reachable in one step from `poly`, through portals and links.
+    pub fn neighbours(&self, poly: PolyRef) -> Vec<PolyRef> {
+        self.conns(poly).iter().map(|c| c.to).collect()
+    }
+
+    /// False when the polygons are in different connected components or either is stale.
+    /// Links count whatever their gates say, so a shut door does not make a room unreachable.
+    pub fn may_reach(&self, a: PolyRef, b: PolyRef) -> bool {
+        match (self.resolve_slot(a), self.resolve_slot(b)) {
+            (Some((sa, _, pa)), Some((sb, _, pb))) => sa.components[pa] == sb.components[pb],
+            _ => false,
+        }
+    }
+
+    /// The polygon's area, or [`AreaId::NULL`] for a stale handle.
+    pub fn area_at(&self, poly: PolyRef) -> AreaId {
+        self.resolve(poly).map_or(AreaId::NULL, |(_, p)| p.area)
+    }
+
+    /// Registers a runtime link on `layer`. It connects whenever the polygons at both ends are
+    /// loaded.
+    pub fn add_link(&mut self, layer: NavLayer, link: NavLink) -> Result<LinkId, NavError> {
+        link.validate()?;
+        let id = LinkId(self.links.len() as u32);
+        self.links.push(LinkEntry {
+            link,
+            layer,
+            owner: None,
+            live: true,
+            ends: None,
+        });
+        self.refresh();
+        Ok(id)
+    }
+
+    /// Removes a runtime link. Links baked into a tile go with their tile.
+    pub fn remove_link(&mut self, id: LinkId) -> Result<(), NavError> {
+        let entry = self
+            .links
+            .get_mut(id.0 as usize)
+            .filter(|e| e.live && e.owner.is_none())
+            .ok_or(NavError::UnknownLink(id))?;
+        entry.live = false;
+        self.refresh();
+        Ok(())
+    }
+
+    /// A live link.
+    pub fn link(&self, id: LinkId) -> Option<&NavLink> {
+        self.links
+            .get(id.0 as usize)
+            .filter(|e| e.live)
+            .map(|e| &e.link)
+    }
+
+    /// The polygons and snapped points a live link joins, when both ends are loaded.
+    pub fn link_ends(&self, id: LinkId) -> Option<(PolyRef, WorldPos, PolyRef, WorldPos)> {
+        self.links
+            .get(id.0 as usize)
+            .filter(|e| e.live)
+            .and_then(|e| e.ends)
+    }
+
+    /// Every live link with its id and whether both ends are on the mesh.
+    pub fn links(&self) -> impl Iterator<Item = (LinkId, &NavLink, bool)> {
+        self.links
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.live)
+            .map(|(i, e)| (LinkId(i as u32), &e.link, e.ends.is_some()))
+    }
+
+    /// Opens or shuts a gate. Gates start open.
+    pub fn set_gate_open(&mut self, gate: GateId, open: bool) {
+        self.gates.insert(gate, open);
+        self.version += 1;
+    }
+
+    pub fn gate_open(&self, gate: GateId) -> bool {
+        self.gates.get(&gate).copied().unwrap_or(true)
+    }
+
+    /// True when `filter` allows the link and its gate is open.
+    pub fn link_passable(&self, id: LinkId, filter: &QueryFilter) -> bool {
+        self.link(id).is_some_and(|l| {
+            filter.passes_link(l.kind)
+                && filter.passes(l.area)
+                && l.gate.is_none_or(|g| self.gate_open(g))
+        })
+    }
+
+    fn connect_internal(&mut self, slot: usize) {
+        let Some(tile) = self.slots[slot].tile.clone() else {
+            return;
+        };
+        let generation = self.slots[slot].generation;
+        let layer = tile.key().layer;
+        for (p, poly) in tile.polys.iter().enumerate() {
+            let n = usize::from(poly.vert_count);
+            for e in 0..n {
+                if let EdgeNeighbour::Internal(q) = poly.neighbour(e) {
+                    let a = v3(tile.verts[usize::from(poly.verts[e])]);
+                    let b = v3(tile.verts[usize::from(poly.verts[(e + 1) % n])]);
+                    self.slots[slot].conns[p].push(Conn {
+                        to: PolyRef::new(slot as u32, generation, q, layer),
+                        edge: e as u8,
+                        a,
+                        b,
+                        link: None,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Connects the border polygons of tile `a` on `side` with tile `b`'s on the other side.
+    fn stitch(&mut self, a: usize, b: usize, side: u8) {
+        let (Some(ta), Some(tb)) = (self.slots[a].tile.clone(), self.slots[b].tile.clone()) else {
+            return;
+        };
+        let (ga, gb) = (self.slots[a].generation, self.slots[b].generation);
+        let layer = ta.key().layer;
+        let off = tb.origin().relative_to(ta.origin());
+        let tol = ta.agent.max_step_m.max(tb.agent.max_step_m).max(0.1) + 0.1;
+        let along_z = side == 0 || side == 2;
+        let edges = |t: &NavTile, want: u8, shift: Vec3| {
+            let mut out = Vec::new();
+            for (p, poly) in t.polys.iter().enumerate() {
+                let n = usize::from(poly.vert_count);
+                for e in 0..n {
+                    if poly.neighbour(e) == EdgeNeighbour::External(want) {
+                        let va = v3(t.verts[usize::from(poly.verts[e])]) + shift;
+                        let vb = v3(t.verts[usize::from(poly.verts[(e + 1) % n])]) + shift;
+                        out.push((p as u16, e as u8, va, vb));
+                    }
+                }
+            }
+            out
+        };
+        let ea = edges(&ta, side, Vec3::ZERO);
+        let eb = edges(&tb, opposite(side), off);
+        let axis = |v: Vec3| if along_z { v.z } else { v.x };
+        let across = |v: Vec3| if along_z { v.x } else { v.z };
+        let height = |p: Vec3, q: Vec3, at: f32| {
+            let (pa, qa) = (axis(p), axis(q));
+            let t = if (qa - pa).abs() > 1e-6 {
+                ((at - pa) / (qa - pa)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            p.y + (q.y - p.y) * t
+        };
+        let point = |at: f32, line: f32, y: f32| {
+            if along_z {
+                Vec3::new(line, y, at)
+            } else {
+                Vec3::new(at, y, line)
+            }
+        };
+        for &(pa, eda, a0, a1) in &ea {
+            for &(pb, edb, b0, b1) in &eb {
+                if (across(a0) - across(b0)).abs() > 0.01 {
+                    continue;
+                }
+                let lo = axis(a0).min(axis(a1)).max(axis(b0).min(axis(b1)));
+                let hi = axis(a0).max(axis(a1)).min(axis(b0).max(axis(b1)));
+                if hi - lo < 0.01 {
+                    continue;
+                }
+                let (ya_lo, ya_hi) = (height(a0, a1, lo), height(a0, a1, hi));
+                let (yb_lo, yb_hi) = (height(b0, b1, lo), height(b0, b1, hi));
+                if (ya_lo - yb_lo).abs() > tol || (ya_hi - yb_hi).abs() > tol {
+                    continue;
+                }
+                let line = across(a0);
+                let p_lo = point(lo, line, (ya_lo + yb_lo) * 0.5);
+                let p_hi = point(hi, line, (ya_hi + yb_hi) * 0.5);
+                self.slots[a].conns[usize::from(pa)].push(Conn {
+                    to: PolyRef::new(b as u32, gb, pb, layer),
+                    edge: eda,
+                    a: p_lo,
+                    b: p_hi,
+                    link: None,
+                });
+                self.slots[b].conns[usize::from(pb)].push(Conn {
+                    to: PolyRef::new(a as u32, ga, pa, layer),
+                    edge: edb,
+                    a: p_lo - off,
+                    b: p_hi - off,
+                    link: None,
+                });
+            }
+        }
+    }
+
+    /// Re-resolves links, rebuilds their connections and recomputes components.
+    fn refresh(&mut self) {
+        self.version += 1;
+        for slot in &mut self.slots {
+            for conns in &mut slot.conns {
+                conns.retain(|c| c.link.is_none());
+            }
+        }
+        let filter = QueryFilter::default();
+        let mut resolved = Vec::with_capacity(self.links.len());
+        for entry in &self.links {
+            if !entry.live {
+                resolved.push(None);
+                continue;
+            }
+            let r = entry.link.radius_m;
+            let ext = Vec3::new(r, r.max(1.5), r);
+            let start = self.nearest_poly(entry.layer, entry.link.start, ext, &filter);
+            let end = self.nearest_poly(entry.layer, entry.link.end, ext, &filter);
+            resolved.push(match (start, end) {
+                (Some((sp, s)), Some((ep, e))) => Some((sp, s, ep, e)),
+                _ => None,
+            });
+        }
+        for (i, ends) in resolved.into_iter().enumerate() {
+            self.links[i].ends = ends;
+            let Some((sp, s, ep, e)) = ends else {
+                continue;
+            };
+            let id = LinkId(i as u32);
+            let bidirectional = self.links[i].link.bidirectional;
+            self.push_link_conn(sp, s, ep, id, false);
+            if bidirectional {
+                self.push_link_conn(ep, e, sp, id, true);
+            }
+        }
+        self.compute_components();
+    }
+
+    fn push_link_conn(&mut self, from: PolyRef, at: WorldPos, to: PolyRef, id: LinkId, rev: bool) {
+        let slot = from.tile_slot() as usize;
+        let Some(tile) = self.slots[slot].tile.clone() else {
+            return;
+        };
+        let p = tile.local(at);
+        if let Some(conns) = self.slots[slot].conns.get_mut(usize::from(from.poly())) {
+            conns.push(Conn {
+                to,
+                edge: u8::MAX,
+                a: p,
+                b: p,
+                link: Some((id, rev)),
+            });
+        }
+    }
+
+    fn compute_components(&mut self) {
+        let mut offsets = Vec::with_capacity(self.slots.len());
+        let mut total = 0usize;
+        for s in &self.slots {
+            offsets.push(total);
+            total += s.conns.len();
+        }
+        let mut parent: Vec<u32> = (0..total as u32).collect();
+        fn root(parent: &mut [u32], mut i: u32) -> u32 {
+            while parent[i as usize] != i {
+                parent[i as usize] = parent[parent[i as usize] as usize];
+                i = parent[i as usize];
+            }
+            i
+        }
+        for (si, s) in self.slots.iter().enumerate() {
+            for (p, conns) in s.conns.iter().enumerate() {
+                for c in conns {
+                    let ts = c.to.tile_slot() as usize;
+                    if ts >= self.slots.len() || self.slots[ts].tile.is_none() {
+                        continue;
+                    }
+                    let a = root(&mut parent, (offsets[si] + p) as u32);
+                    let b = root(&mut parent, (offsets[ts] + usize::from(c.to.poly())) as u32);
+                    if a != b {
+                        parent[a.max(b) as usize] = a.min(b);
+                    }
+                }
+            }
+        }
+        for (si, s) in self.slots.iter_mut().enumerate() {
+            let n = s.conns.len();
+            s.components = (0..n)
+                .map(|p| root(&mut parent, (offsets[si] + p) as u32))
+                .collect();
+        }
+    }
+
+    /// Number of connected components on `layer`.
+    pub fn component_count(&self, layer: NavLayer) -> usize {
+        let mut roots: Vec<u32> = self
+            .slots
+            .iter()
+            .filter(|s| s.tile.as_ref().is_some_and(|t| t.key().layer == layer))
+            .flat_map(|s| s.components.iter().copied())
+            .collect();
+        roots.sort_unstable();
+        roots.dedup();
+        roots.len()
+    }
+
+    /// Saves every tile as `.mnav` bytes. Runtime links and gate states are not saved.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let tiles: Vec<&NavTile> = self.tiles().collect();
+        crate::format::write_mesh(&tiles)
+    }
+
+    /// Loads `.mnav` bytes. Refuses bad magic, old or newer versions and inconsistent data.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, NavError> {
+        let mut mesh = Self::new();
+        for tile in crate::format::read_mesh(bytes)? {
+            mesh.add_tile(Arc::new(tile))?;
+        }
+        Ok(mesh)
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> Result<(), NavError> {
+        std::fs::write(path, self.to_bytes()).map_err(|e| NavError::Io(e.to_string()))
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<Self, NavError> {
+        let bytes = std::fs::read(path).map_err(|e| NavError::Io(e.to_string()))?;
+        Self::from_bytes(&bytes)
+    }
+}

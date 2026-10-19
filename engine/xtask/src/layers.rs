@@ -36,6 +36,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("euc_voxel", 3),
     ("euc_animation", 3),
     ("euc_nav", 3),
+    ("euc_nav_build", 3),
     ("euc_behavior", 3),
     ("euc_weather", 3),
     ("euc_tilemap", 3),
@@ -90,6 +91,11 @@ const PEERS: &[(&str, &str)] = &[
     // spec, Integration points).
     ("euc_voxel", "euc_renderer"),
     ("euc_voxel", "euc_materials"),
+    // The bake builds euc_nav's tiles, and the tile cache swaps them into its NavMesh (navigation
+    // spec, Crate(s)).
+    ("euc_nav_build", "euc_nav"),
+    // Brains request paths and query the navmesh (behaviour spec, Depends on).
+    ("euc_behavior", "euc_nav"),
     // Player settings draws its Settings screen with the UI runtime's widgets (player-settings
     // spec, Dependencies).
     ("euc_settings", "euc_ui"),

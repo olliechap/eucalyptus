@@ -1,0 +1,825 @@
+//! Path search (A* over polygons and links, run in slices), string pulling with the funnel
+//! algorithm, and the path corridor an agent follows.
+
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
+
+use euc_math::{Vec3, WorldPos};
+
+use crate::geom::{centroid, dist_xz, side};
+use crate::{LinkId, NavLayer, NavLinkKind, NavMesh, PathFailure, PathGoal, PolyRef, QueryFilter};
+
+/// Polygons a single path search may hold.
+pub const MAX_SEARCH_NODES: usize = 65_536;
+
+/// How the corridor goes from one polygon to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CorridorStep {
+    /// Through a shared edge.
+    Portal,
+    /// Along an off-mesh link, from its end to its start when `reverse`.
+    Link { link: LinkId, reverse: bool },
+}
+
+/// What a waypoint marks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WaypointKind {
+    Start,
+    /// A corner of the string-pulled path.
+    Corner,
+    /// Where an off-mesh link starts; the mover traverses it from here.
+    LinkStart {
+        link: LinkId,
+        kind: NavLinkKind,
+    },
+    /// Where it lands.
+    LinkEnd {
+        link: LinkId,
+        kind: NavLinkKind,
+    },
+    Goal,
+}
+
+/// A straight-path point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waypoint {
+    pub pos: WorldPos,
+    pub kind: WaypointKind,
+}
+
+/// What [`PathCorridor::advance`] found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CorridorEvent {
+    Moved,
+    /// At the goal, within a quarter of a metre.
+    ReachedGoal,
+    /// A tile on the corridor was removed or replaced, or a link went away: plan again.
+    Invalidated,
+}
+
+/// A found path: the polygons it crosses, how each step is taken, and the string-pulled
+/// waypoints from the start. It follows a moving agent with [`PathCorridor::advance`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathCorridor {
+    layer: NavLayer,
+    polys: Vec<PolyRef>,
+    steps: Vec<CorridorStep>,
+    pos: WorldPos,
+    target: WorldPos,
+    waypoints: Vec<Waypoint>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Open {
+    f: f32,
+    node: u32,
+}
+
+impl Eq for Open {}
+
+impl PartialOrd for Open {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Open {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Min-heap on f, then lower node first for determinism.
+        other.f.total_cmp(&self.f).then(other.node.cmp(&self.node))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Node {
+    poly: PolyRef,
+    parent: u32,
+    via: Option<(LinkId, bool)>,
+    pos: Vec3,
+    g: f32,
+    closed: bool,
+}
+
+#[derive(Clone, Debug)]
+enum Goals {
+    Polys(Vec<(PolyRef, Vec3)>),
+    Radius { center: Vec3, radius: f32 },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum End {
+    Goal(u32, Vec3),
+    Partial(u32),
+    Failed(PathFailure),
+}
+
+/// One A* search, run a slice at a time.
+#[derive(Clone, Debug)]
+pub(crate) struct Search {
+    frame: WorldPos,
+    layer: NavLayer,
+    filter: QueryFilter,
+    h_scale: f32,
+    goals: Goals,
+    heuristic_goal: Vec3,
+    nodes: Vec<Node>,
+    index: HashMap<PolyRef, u32>,
+    open: BinaryHeap<Open>,
+    best: (u32, f32),
+    max_cost: Option<f32>,
+    end: Option<End>,
+    pub(crate) expanded: usize,
+}
+
+impl Search {
+    pub(crate) fn new(
+        mesh: &NavMesh,
+        layer: NavLayer,
+        start: WorldPos,
+        goal: &PathGoal,
+        extents: Vec3,
+        filter: &QueryFilter,
+        max_cost: Option<f32>,
+    ) -> Result<Self, PathFailure> {
+        let (sp, spos) = mesh
+            .nearest_poly(layer, start, extents, filter)
+            .ok_or(PathFailure::NoStartPoly)?;
+        let frame = spos;
+        let snap = |p: WorldPos, ext: Vec3| mesh.nearest_poly(layer, p, ext, filter);
+        let goals = match goal {
+            PathGoal::Point(p) => {
+                let (gp, gpos) = snap(*p, extents).ok_or(PathFailure::NoGoalPoly)?;
+                Goals::Polys(vec![(gp, gpos.relative_to(frame))])
+            }
+            PathGoal::AnyOf(points) => {
+                let snapped: Vec<(PolyRef, Vec3)> = points
+                    .iter()
+                    .filter_map(|p| snap(*p, extents))
+                    .map(|(r, p)| (r, p.relative_to(frame)))
+                    .collect();
+                if snapped.is_empty() {
+                    return Err(PathFailure::NoGoalPoly);
+                }
+                Goals::Polys(snapped)
+            }
+            PathGoal::WithinRadius { center, radius_m } => {
+                let r = if radius_m.is_finite() {
+                    radius_m.max(0.0)
+                } else {
+                    0.0
+                };
+                let ext = Vec3::new(extents.x.max(r), extents.y, extents.z.max(r));
+                snap(*center, ext).ok_or(PathFailure::NoGoalPoly)?;
+                Goals::Radius {
+                    center: center.relative_to(frame),
+                    radius: r,
+                }
+            }
+        };
+        let heuristic_goal = match &goals {
+            Goals::Polys(list) => {
+                let reachable: Vec<_> = list
+                    .iter()
+                    .filter(|(r, _)| mesh.may_reach(sp, *r))
+                    .collect();
+                if reachable.is_empty() {
+                    return Err(PathFailure::Unreachable);
+                }
+                reachable[0].1
+            }
+            Goals::Radius { center, .. } => *center,
+        };
+        let mut search = Self {
+            frame,
+            layer,
+            filter: *filter,
+            h_scale: filter.heuristic_scale(),
+            goals,
+            heuristic_goal,
+            nodes: Vec::new(),
+            index: HashMap::new(),
+            open: BinaryHeap::new(),
+            best: (0, f32::INFINITY),
+            max_cost: max_cost.filter(|c| c.is_finite() && *c > 0.0),
+            end: None,
+            expanded: 0,
+        };
+        let h = search.heuristic(Vec3::ZERO);
+        search.best = (0, h);
+        search.nodes.push(Node {
+            poly: sp,
+            parent: u32::MAX,
+            via: None,
+            pos: Vec3::ZERO,
+            g: 0.0,
+            closed: false,
+        });
+        search.index.insert(sp, 0);
+        search.open.push(Open { f: h, node: 0 });
+        Ok(search)
+    }
+
+    fn heuristic(&self, p: Vec3) -> f32 {
+        let d = match &self.goals {
+            Goals::Polys(list) => list
+                .iter()
+                .map(|(_, g)| (*g - p).length())
+                .fold(f32::INFINITY, f32::min),
+            Goals::Radius { center, radius } => ((*center - p).length() - radius).max(0.0),
+        };
+        d * self.h_scale
+    }
+
+    fn goal_of(&self, mesh: &NavMesh, poly: PolyRef) -> Option<Vec3> {
+        match &self.goals {
+            Goals::Polys(list) => list.iter().find(|(r, _)| *r == poly).map(|(_, p)| *p),
+            Goals::Radius { center, radius } => {
+                let c = mesh
+                    .closest_point_on_poly(poly, self.frame.offset(*center))
+                    .ok()?
+                    .relative_to(self.frame);
+                ((c - *center).length() <= *radius).then_some(c)
+            }
+        }
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.end.is_some()
+    }
+
+    /// Runs up to `max_nodes` expansions. Returns how many it ran.
+    pub(crate) fn step(&mut self, mesh: &NavMesh, max_nodes: usize) -> usize {
+        let mut ran = 0;
+        while self.end.is_none() && ran < max_nodes.max(1) {
+            let Some(Open { node, .. }) = self.open.pop() else {
+                self.end = Some(if self.best.0 != 0 {
+                    End::Partial(self.best.0)
+                } else {
+                    End::Failed(PathFailure::Unreachable)
+                });
+                break;
+            };
+            let n = node as usize;
+            if self.nodes[n].closed {
+                continue;
+            }
+            if let Some(max) = self.max_cost {
+                if self.nodes[n].g > max {
+                    self.end = Some(End::Partial(self.best.0));
+                    break;
+                }
+            }
+            let cur = self.nodes[n].poly;
+            if let Some(goal) = self.goal_of(mesh, cur) {
+                self.end = Some(End::Goal(node, goal));
+                break;
+            }
+            self.nodes[n].closed = true;
+            ran += 1;
+            self.expanded += 1;
+            self.expand(mesh, node);
+        }
+        ran
+    }
+
+    fn expand(&mut self, mesh: &NavMesh, node: u32) {
+        let (cur, pos, g0) = {
+            let n = &self.nodes[node as usize];
+            (n.poly, n.pos, n.g)
+        };
+        let Some((slot, tile, pi)) = mesh.resolve_slot(cur) else {
+            return;
+        };
+        let off = tile.origin().relative_to(self.frame);
+        let cost_here = self.filter.cost(tile.polys[pi].area);
+        for c in &slot.conns[pi] {
+            let Some((_, to_tile, to_pi)) = mesh.resolve_slot(c.to) else {
+                continue;
+            };
+            let to_area = to_tile.polys[to_pi].area;
+            if !self.filter.passes(to_area) {
+                continue;
+            }
+            let (entry, step) = match c.link {
+                Some((id, rev)) => {
+                    if !mesh.link_passable(id, &self.filter) {
+                        continue;
+                    }
+                    let (Some((_, s, _, e)), Some(link)) = (mesh.link_ends(id), mesh.link(id))
+                    else {
+                        continue;
+                    };
+                    let (a, b) = if rev { (e, s) } else { (s, e) };
+                    let (a, b) = (a.relative_to(self.frame), b.relative_to(self.frame));
+                    (
+                        b,
+                        (a - pos).length() * cost_here + (b - a).length() + link.cost,
+                    )
+                }
+                None => {
+                    let mid = (c.a + c.b) * 0.5 + off;
+                    (mid, (mid - pos).length() * cost_here)
+                }
+            };
+            let mut g = g0 + step;
+            if let Goals::Polys(list) = &self.goals {
+                if let Some((_, gp)) = list.iter().find(|(r, _)| *r == c.to) {
+                    g += (*gp - entry).length() * self.filter.cost(to_area);
+                }
+            }
+            let h = self.heuristic(entry);
+            let idx = match self.index.get(&c.to) {
+                Some(&i) => {
+                    if g >= self.nodes[i as usize].g {
+                        continue;
+                    }
+                    let n = &mut self.nodes[i as usize];
+                    n.g = g;
+                    n.parent = node;
+                    n.via = c.link;
+                    n.pos = entry;
+                    n.closed = false;
+                    i
+                }
+                None => {
+                    if self.nodes.len() >= MAX_SEARCH_NODES {
+                        continue;
+                    }
+                    let i = self.nodes.len() as u32;
+                    self.nodes.push(Node {
+                        poly: c.to,
+                        parent: node,
+                        via: c.link,
+                        pos: entry,
+                        g,
+                        closed: false,
+                    });
+                    self.index.insert(c.to, i);
+                    i
+                }
+            };
+            if h < self.best.1 {
+                self.best = (idx, h);
+            }
+            self.open.push(Open {
+                f: g + h,
+                node: idx,
+            });
+        }
+    }
+
+    /// The corridor, its cost and whether it is partial, once the search is done.
+    pub(crate) fn finish(&self, mesh: &NavMesh) -> Result<(PathCorridor, f32, bool), PathFailure> {
+        let (node, end_pos, partial) = match self.end {
+            None => return Err(PathFailure::BudgetExceeded),
+            Some(End::Failed(f)) => return Err(f),
+            Some(End::Goal(n, p)) => (n, p, false),
+            Some(End::Partial(n)) => {
+                let poly = self.nodes[n as usize].poly;
+                let goal = self.frame.offset(self.heuristic_goal);
+                let p = mesh
+                    .closest_point_on_poly(poly, goal)
+                    .map_err(|_| PathFailure::TileUnloaded)?;
+                (n, p.relative_to(self.frame), true)
+            }
+        };
+        let mut polys = Vec::new();
+        let mut steps = Vec::new();
+        let mut at = node;
+        while at != u32::MAX {
+            let n = &self.nodes[at as usize];
+            polys.push(n.poly);
+            if n.parent != u32::MAX {
+                steps.push(match n.via {
+                    Some((link, reverse)) => CorridorStep::Link { link, reverse },
+                    None => CorridorStep::Portal,
+                });
+            }
+            at = n.parent;
+        }
+        polys.reverse();
+        steps.reverse();
+        if polys.iter().any(|p| !mesh.is_valid(*p)) {
+            return Err(PathFailure::TileUnloaded);
+        }
+        let mut straight = false;
+        // When the goal is in plain sight over the cheapest areas, the straight line is the
+        // best path; take it even if the polygon search settled on a staircase of equals.
+        if steps.iter().all(|s| *s == CorridorStep::Portal) && polys.len() > 1 {
+            let goal = self.frame.offset(end_pos);
+            if let Ok(ray) = mesh.raycast(polys[0], self.frame, goal, &self.filter) {
+                let cheapest = self.h_scale;
+                let flat = ray
+                    .path
+                    .iter()
+                    .all(|p| (self.filter.cost(mesh.area_at(*p)) - cheapest).abs() < 1e-6);
+                if !ray.hit && ray.end_poly() == polys.last().copied() && flat {
+                    steps = vec![CorridorStep::Portal; ray.path.len() - 1];
+                    polys = ray.path;
+                    straight = true;
+                }
+            }
+        }
+        let mut cost = self.nodes[node as usize].g;
+        if node == 0 {
+            if let Some((_, tile, pi)) = mesh.resolve_slot(polys[0]) {
+                cost += end_pos.length() * self.filter.cost(tile.polys[pi].area);
+            }
+        }
+        if straight {
+            cost = cost.min(end_pos.length() * self.h_scale);
+        }
+        let target = self.frame.offset(end_pos);
+        let waypoints = straight_path(
+            mesh,
+            self.frame,
+            &polys,
+            &steps,
+            Vec3::ZERO,
+            end_pos,
+            usize::MAX,
+        );
+        let mut start_wp = waypoints;
+        if let Some(first) = start_wp.first_mut() {
+            first.kind = WaypointKind::Start;
+        }
+        Ok((
+            PathCorridor {
+                layer: self.layer,
+                polys,
+                steps,
+                pos: self.frame,
+                target,
+                waypoints: start_wp,
+            },
+            cost,
+            partial,
+        ))
+    }
+}
+
+/// The portal from `a` to `b` (not a link), as `(left, right)` in `frame` coordinates.
+fn portal(mesh: &NavMesh, frame: WorldPos, a: PolyRef, b: PolyRef) -> Option<(Vec3, Vec3)> {
+    let (slot, tile, pi) = mesh.resolve_slot(a)?;
+    let off = tile.origin().relative_to(frame);
+    let c = slot.conns[pi]
+        .iter()
+        .find(|c| c.to == b && c.link.is_none())?;
+    let (pa, pb) = (c.a + off, c.b + off);
+    let mut pts = [Vec3::ZERO; 6];
+    let n = tile.poly_points_into(pi, off, &mut pts);
+    let centre = centroid(&pts[..n]);
+    let mid = (pa + pb) * 0.5;
+    Some(if side(centre, mid, pa) >= side(centre, mid, pb) {
+        (pa, pb)
+    } else {
+        (pb, pa)
+    })
+}
+
+/// String-pulled waypoints along a corridor, in order, starting with `start`. Stops after
+/// `max` points.
+fn straight_path(
+    mesh: &NavMesh,
+    frame: WorldPos,
+    polys: &[PolyRef],
+    steps: &[CorridorStep],
+    start: Vec3,
+    end: Vec3,
+    max: usize,
+) -> Vec<Waypoint> {
+    let at = |p: Vec3| frame.offset(p);
+    let mut out = vec![Waypoint {
+        pos: at(start),
+        kind: WaypointKind::Corner,
+    }];
+    let mut seg_start = start;
+    let mut portals: Vec<(Vec3, Vec3)> = Vec::new();
+    for i in 0..polys.len() {
+        if out.len() > max {
+            break;
+        }
+        if i + 1 == polys.len() {
+            portals.push((end, end));
+            let points = funnel(seg_start, &portals);
+            for (k, p) in points.iter().enumerate().skip(1) {
+                let last = k + 1 == points.len();
+                out.push(Waypoint {
+                    pos: at(*p),
+                    kind: if last {
+                        WaypointKind::Goal
+                    } else {
+                        WaypointKind::Corner
+                    },
+                });
+            }
+            break;
+        }
+        match steps.get(i) {
+            Some(CorridorStep::Link { link, reverse }) => {
+                let (Some((_, s, _, e)), Some(l)) = (mesh.link_ends(*link), mesh.link(*link))
+                else {
+                    break;
+                };
+                let (a, b) = if *reverse { (e, s) } else { (s, e) };
+                let (a, b) = (a.relative_to(frame), b.relative_to(frame));
+                portals.push((a, a));
+                let points = funnel(seg_start, &portals);
+                for (k, p) in points.iter().enumerate().skip(1) {
+                    let last = k + 1 == points.len();
+                    out.push(Waypoint {
+                        pos: at(*p),
+                        kind: if last {
+                            WaypointKind::LinkStart {
+                                link: *link,
+                                kind: l.kind,
+                            }
+                        } else {
+                            WaypointKind::Corner
+                        },
+                    });
+                }
+                if points.len() == 1 {
+                    out.push(Waypoint {
+                        pos: at(a),
+                        kind: WaypointKind::LinkStart {
+                            link: *link,
+                            kind: l.kind,
+                        },
+                    });
+                }
+                out.push(Waypoint {
+                    pos: at(b),
+                    kind: WaypointKind::LinkEnd {
+                        link: *link,
+                        kind: l.kind,
+                    },
+                });
+                seg_start = b;
+                portals.clear();
+            }
+            _ => match portal(mesh, frame, polys[i], polys[i + 1]) {
+                Some(p) => portals.push(p),
+                None => break,
+            },
+        }
+    }
+    out.truncate(max.saturating_add(1));
+    out
+}
+
+/// String pulling through `(left, right)` portals; the last portal is the goal twice.
+fn funnel(start: Vec3, portals: &[(Vec3, Vec3)]) -> Vec<Vec3> {
+    let same = |a: Vec3, b: Vec3| (a.x - b.x).abs() < 1e-5 && (a.z - b.z).abs() < 1e-5;
+    let mut points = vec![start];
+    let (mut apex, mut left, mut right) = (start, start, start);
+    let (mut left_i, mut right_i) = (0usize, 0usize);
+    let mut i = 0;
+    let mut guard = 0;
+    while i < portals.len() && guard < portals.len() * 4 + 16 {
+        guard += 1;
+        let (l, r) = portals[i];
+        // Tighten the right side.
+        if side(apex, right, r) >= 0.0 {
+            if same(apex, right) || side(apex, left, r) < 0.0 {
+                right = r;
+                right_i = i;
+            } else {
+                apex = left;
+                if !same(*points.last().unwrap_or(&start), apex) {
+                    points.push(apex);
+                }
+                right = apex;
+                right_i = left_i;
+                i = left_i + 1;
+                continue;
+            }
+        }
+        // Tighten the left side.
+        if side(apex, left, l) <= 0.0 {
+            if same(apex, left) || side(apex, right, l) > 0.0 {
+                left = l;
+                left_i = i;
+            } else {
+                apex = right;
+                if !same(*points.last().unwrap_or(&start), apex) {
+                    points.push(apex);
+                }
+                left = apex;
+                left_i = right_i;
+                i = right_i + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let goal = portals.last().map_or(start, |p| p.0);
+    if !same(*points.last().unwrap_or(&start), goal) || points.len() == 1 {
+        points.push(goal);
+    }
+    points
+}
+
+impl PathCorridor {
+    /// The layer the corridor is on.
+    pub fn layer(&self) -> NavLayer {
+        self.layer
+    }
+
+    /// The polygons from the agent's current one to the goal's.
+    pub fn polys(&self) -> &[PolyRef] {
+        &self.polys
+    }
+
+    /// How each step between consecutive polygons is taken.
+    pub fn steps(&self) -> &[CorridorStep] {
+        &self.steps
+    }
+
+    /// The waypoints found when the path was planned, start and goal included.
+    pub fn waypoints(&self) -> &[Waypoint] {
+        &self.waypoints
+    }
+
+    /// The agent's position on the corridor.
+    pub fn pos(&self) -> WorldPos {
+        self.pos
+    }
+
+    /// The end of the path (the goal, or the nearest point for a partial path).
+    pub fn target(&self) -> WorldPos {
+        self.target
+    }
+
+    /// Length along the planned waypoints, in metres.
+    pub fn length_m(&self) -> f64 {
+        self.waypoints
+            .windows(2)
+            .map(|w| w[0].pos.distance(w[1].pos))
+            .sum()
+    }
+
+    /// True while every polygon still resolves and every link still has both ends.
+    pub fn is_valid(&self, mesh: &NavMesh) -> bool {
+        self.polys.iter().all(|p| mesh.is_valid(*p))
+            && self.steps.iter().all(|s| match s {
+                CorridorStep::Portal => true,
+                CorridorStep::Link { link, .. } => mesh.link_ends(*link).is_some(),
+            })
+    }
+
+    /// The first link on the corridor: its step index, id and direction.
+    pub fn next_link(&self) -> Option<(usize, LinkId, bool)> {
+        self.steps.iter().enumerate().find_map(|(i, s)| match s {
+            CorridorStep::Link { link, reverse } => Some((i, *link, *reverse)),
+            CorridorStep::Portal => None,
+        })
+    }
+
+    /// Up to `max` corners ahead of the agent, from its current position, ending at the next
+    /// link start or the goal.
+    pub fn corners(&self, mesh: &NavMesh, max: usize) -> Vec<Waypoint> {
+        let upto = self.next_link().map_or(self.polys.len(), |(i, _, _)| i + 2);
+        let polys = &self.polys[..upto.min(self.polys.len())];
+        let steps = &self.steps[..polys.len().saturating_sub(1)];
+        let end = self.target.relative_to(self.pos);
+        let mut out = straight_path(mesh, self.pos, polys, steps, Vec3::ZERO, end, max + 1);
+        out.remove(0);
+        if let Some(i) = out
+            .iter()
+            .position(|w| matches!(w.kind, WaypointKind::LinkStart { .. }))
+        {
+            out.truncate(i + 1);
+        }
+        out.truncate(max);
+        out
+    }
+
+    /// Moves the agent to `new_pos` along the surface (sliding on walls) and trims or extends
+    /// the start of the corridor to match.
+    pub fn advance(
+        &mut self,
+        mesh: &NavMesh,
+        new_pos: WorldPos,
+        filter: &QueryFilter,
+    ) -> CorridorEvent {
+        if !self.is_valid(mesh) {
+            return CorridorEvent::Invalidated;
+        }
+        let Ok((_, moved, visited)) =
+            mesh.move_along_surface(self.polys[0], self.pos, new_pos, filter)
+        else {
+            return CorridorEvent::Invalidated;
+        };
+        self.merge_start(&visited);
+        self.pos = moved;
+        if self.steps.is_empty() && dist_xz(self.target.relative_to(self.pos), Vec3::ZERO) < 0.25 {
+            CorridorEvent::ReachedGoal
+        } else {
+            CorridorEvent::Moved
+        }
+    }
+
+    fn merge_start(&mut self, visited: &[PolyRef]) {
+        let limit = self.next_link().map_or(self.polys.len(), |(i, _, _)| i + 1);
+        let mut found = None;
+        for j in (0..limit.min(self.polys.len())).rev() {
+            if let Some(i) = visited.iter().rposition(|v| *v == self.polys[j]) {
+                found = Some((i, j));
+                break;
+            }
+        }
+        let Some((i, j)) = found else {
+            return;
+        };
+        let mut polys: Vec<PolyRef> = visited[i + 1..].iter().rev().copied().collect();
+        let mut steps = vec![CorridorStep::Portal; polys.len()];
+        polys.extend_from_slice(&self.polys[j..]);
+        steps.extend_from_slice(&self.steps[j..]);
+        self.polys = polys;
+        self.steps = steps;
+    }
+
+    /// Takes a shortcut when the mesh is open in a straight line from the agent to `towards`.
+    pub fn optimise_visibility(&mut self, mesh: &NavMesh, towards: WorldPos, filter: &QueryFilter) {
+        if matches!(self.steps.first(), Some(CorridorStep::Link { .. })) {
+            return;
+        }
+        let Ok(hit) = mesh.raycast(self.polys[0], self.pos, towards, filter) else {
+            return;
+        };
+        if hit.hit || hit.path.len() < 2 {
+            return;
+        }
+        let limit = self.next_link().map_or(self.polys.len(), |(i, _, _)| i + 1);
+        let Some(last) = hit.end_poly() else {
+            return;
+        };
+        let Some(j) = self.polys[..limit.min(self.polys.len())]
+            .iter()
+            .position(|p| *p == last)
+        else {
+            return;
+        };
+        if j + 1 < hit.path.len() {
+            return;
+        }
+        let mut polys = hit.path.clone();
+        let mut steps = vec![CorridorStep::Portal; polys.len() - 1];
+        polys.extend_from_slice(&self.polys[j + 1..]);
+        steps.extend_from_slice(&self.steps[j..]);
+        self.polys = polys;
+        self.steps = steps;
+    }
+
+    /// Steps the corridor past the link at its start, once the mover has traversed it.
+    /// Returns where the link lands, or `None` if the corridor does not start with a link.
+    pub fn finish_link(&mut self, mesh: &NavMesh) -> Option<WorldPos> {
+        let CorridorStep::Link { link, reverse } = *self.steps.first()? else {
+            return None;
+        };
+        let (_, s, _, e) = mesh.link_ends(link)?;
+        self.polys.remove(0);
+        self.steps.remove(0);
+        self.pos = if reverse { s } else { e };
+        Some(self.pos)
+    }
+}
+
+impl NavMesh {
+    /// A path from `from` to `to`, each snapped to the mesh within `extents`, run to the end
+    /// in one call. Brains use [`crate::PathRequests`] instead, which slices the work.
+    pub fn find_path(
+        &self,
+        layer: NavLayer,
+        from: WorldPos,
+        to: WorldPos,
+        extents: Vec3,
+        filter: &QueryFilter,
+    ) -> Result<PathCorridor, PathFailure> {
+        let (corridor, _, partial) =
+            self.find_path_to(layer, from, &PathGoal::Point(to), extents, filter, None)?;
+        if partial {
+            return Err(PathFailure::Unreachable);
+        }
+        Ok(corridor)
+    }
+
+    /// A path to any kind of goal, run to the end in one call. Returns the corridor, its cost
+    /// and whether it is partial (the goal was out of reach, so it ends as near as it can).
+    pub fn find_path_to(
+        &self,
+        layer: NavLayer,
+        from: WorldPos,
+        goal: &PathGoal,
+        extents: Vec3,
+        filter: &QueryFilter,
+        max_partial_cost: Option<f32>,
+    ) -> Result<(PathCorridor, f32, bool), PathFailure> {
+        let mut search = Search::new(self, layer, from, goal, extents, filter, max_partial_cost)?;
+        while !search.is_done() {
+            search.step(self, MAX_SEARCH_NODES);
+        }
+        search.finish(self)
+    }
+}
