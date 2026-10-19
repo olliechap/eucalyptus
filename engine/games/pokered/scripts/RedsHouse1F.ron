@@ -1,0 +1,24 @@
+// Home: Mom heals the party once there is one.
+(
+    map: "RedsHouse1F",
+    talk: {
+        "TEXT_REDSHOUSE1F_MOM": [
+            If(
+                when: Flag("EVENT_GOT_STARTER"),
+                then: [
+                    Text("_RedsHouse1FMomYouShouldRestText"),
+                    Heal,
+                    Text("_RedsHouse1FMomLookingGreatText"),
+                ],
+                otherwise: [Text("_RedsHouse1FMomWakeUpText")],
+            ),
+        ],
+        "TEXT_REDSHOUSE1F_TV": [
+            If(
+                when: Facing(Up),
+                then: [Text("_RedsHouse1FTVStandByMeMovieText")],
+                otherwise: [Text("_RedsHouse1FTVWrongSideText")],
+            ),
+        ],
+    },
+)

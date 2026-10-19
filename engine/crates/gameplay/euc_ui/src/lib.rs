@@ -80,6 +80,7 @@ mod hud;
 mod loc;
 mod menu;
 mod mission;
+mod name_entry;
 mod raster;
 mod reactive;
 mod style;
@@ -108,6 +109,7 @@ pub use mission::{
     MarkerShape, Minimap, Objective, ObjectiveState, ObjectiveTracker, Projected, ProjectionDesc,
     ScreenMarker, WorldMarker, WorldMarkerKind, WorldMarkers, CROSSHAIR_COLORS,
 };
+pub use name_entry::{EntryKey, EntryPress, NameEntry};
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use style::{

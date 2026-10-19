@@ -104,6 +104,9 @@ pub fn scene_music(session: &Session, index: &MusicIndex) -> Option<String> {
     if let Some(kind) = session.battle_kind() {
         return Some(battle_music(kind).to_string());
     }
+    if let Some(song) = &session.music {
+        return Some(song.clone());
+    }
     let world = session.world.as_ref()?;
     index.maps.get(world.map_name()).cloned()
 }

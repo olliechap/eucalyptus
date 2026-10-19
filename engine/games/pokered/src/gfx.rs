@@ -11,6 +11,8 @@ use crate::pack::{paths, FontMap};
 /// The screen's size in pixels.
 pub const SCREEN_W: u32 = 160;
 pub const SCREEN_H: u32 = 144;
+/// The widescreen view's width: 16:9 at the same height.
+pub const WIDE_W: u32 = 256;
 
 /// Four colours, lightest first, as 8-bit sRGB.
 pub type Palette = [[u8; 3]; 4];

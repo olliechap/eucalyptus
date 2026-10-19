@@ -320,6 +320,7 @@ pub(crate) mod tests {
             evolutions: vec![("LEVEL".into(), "18".into(), "PIDGEOTTO".into())],
             pic: "pidgey".into(),
             palette: "PAL_BROWNMON".into(),
+            tmhm: Vec::new(),
         }
     }
 

@@ -24,6 +24,40 @@ fn pack() -> Option<GameData> {
 }
 
 #[test]
+fn every_text_flag_and_person_the_scripts_name_is_in_the_pack() {
+    let Some(data) = pack() else { return };
+    let scripts = pokered::script::Scripts::builtin().unwrap();
+    let mut missing = Vec::new();
+    for (map, kind, name) in scripts.references() {
+        let ok = match kind {
+            "text" => data.texts.contains_key(&name),
+            "flag" => !name.starts_with("EVENT_") || data.story.events.contains(&name),
+            "object" => data
+                .map(&map)
+                .is_ok_and(|m| m.data.objects.iter().any(|o| o.name == name)),
+            "object-on" => {
+                let (m, o) = name.split_once('/').unwrap();
+                data.map(m)
+                    .is_ok_and(|m| m.data.objects.iter().any(|x| x.name == o))
+            }
+            "map" => data.map(&name).is_ok(),
+            "item" => data.items.names.contains_key(&name),
+            "species" => data.species(&name).is_some(),
+            "class" => data.trainer_class(&name).is_some(),
+            _ => false,
+        };
+        if !ok {
+            missing.push(format!("{map}: {kind} {name}"));
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+    // Every script file is for a map the pack has.
+    for map in scripts.maps.keys() {
+        assert!(data.map(map).is_ok(), "{map}");
+    }
+}
+
+#[test]
 fn the_player_walks_onto_the_door_mat_and_out_of_the_house() {
     let Some(data) = pack() else { return };
     let mut s = Session::new(data, None, 7);
@@ -69,7 +103,7 @@ fn the_bot_walks_to_the_door_mat() {
         },
         bot::Goal::Step(Dir4::Down),
         bot::Goal::Wait(40),
-        bot::Goal::WalkToTopRow,
+        bot::Goal::Provoke((10, 1)),
     ]);
     let mut pad = Pad::idle();
     let mut trace: Vec<String> = Vec::new();
@@ -108,13 +142,12 @@ fn the_bot_walks_to_the_door_mat() {
 }
 
 #[test]
-fn the_bot_plays_from_bed_to_a_wild_battle_on_route_1() {
+fn the_bot_plays_from_the_title_to_the_boulder_badge() {
     let Some(data) = pack() else { return };
     let mut s = Session::new(data, None, 7);
-    s.new_game().unwrap();
-    let mut b = Bot::new(bot::slice_plan());
+    let mut b = Bot::new(bot::story_plan()).watching(bot::story_watchers());
     let mut maps = Vec::new();
-    bot::run(&mut s, &mut b, 60 * 60 * 20, |mark, s| {
+    let ticks = bot::run(&mut s, &mut b, bot::STORY_TICKS, |mark, s| {
         maps.push((
             mark.to_string(),
             s.world.as_ref().map(|w| w.map_name().to_string()),
@@ -122,24 +155,79 @@ fn the_bot_plays_from_bed_to_a_wild_battle_on_route_1() {
         Ok(())
     })
     .unwrap_or_else(|e| panic!("{e}\nmarks so far: {maps:?}"));
-    assert!(s.flags.contains("got_starter"), "{maps:?}");
-    assert_eq!(s.party.len().min(1), 1);
-    assert!(s.battles >= 1, "{maps:?}");
+    eprintln!(
+        "the badge in {ticks} ticks ({} min of play), {} battles, party {:?}",
+        ticks / 3600,
+        s.battles,
+        s.party
+            .iter()
+            .map(|m| (m.species.clone(), m.level))
+            .collect::<Vec<_>>()
+    );
     let at = |m: &str| {
         maps.iter()
             .find(|(k, _)| k == m)
             .and_then(|(_, v)| v.clone())
     };
+    assert_eq!(s.player_name, "RED");
+    assert_eq!(s.rival_name, "BLUE");
     assert_eq!(at("pallet").as_deref(), Some("PalletTown"));
+    assert_eq!(at("oak-walks").as_deref(), Some("PalletTown"));
     assert_eq!(at("lab").as_deref(), Some("OaksLab"));
-    assert_eq!(at("route1").as_deref(), Some("Route1"));
-    assert_eq!(at("trainer-battle").as_deref(), Some("Route3"));
-    // The trainer battle ended and the player is back on the route (or home, after losing).
-    assert!(!s.in_battle());
-    assert!(s.defeated.contains("Route3:2"), "{:?}", s.defeated);
-    assert!(!s.dex.caught.is_empty());
+    assert_eq!(at("parcel").as_deref(), Some("ViridianMart"));
+    assert_eq!(at("pokedex").as_deref(), Some("OaksLab"));
+    assert_eq!(at("pewter-gym").as_deref(), Some("PewterGym"));
+    for flag in [
+        "EVENT_FOLLOWED_OAK_INTO_LAB",
+        "EVENT_GOT_STARTER",
+        "EVENT_BATTLED_RIVAL_IN_OAKS_LAB",
+        "EVENT_GOT_POTION_SAMPLE",
+        "EVENT_GOT_OAKS_PARCEL",
+        "EVENT_GOT_POKEDEX",
+        "EVENT_BEAT_BROCK",
+        "EVENT_GOT_TM34",
+        "STARTER_BULBASAUR",
+        "RIVAL_STARTER_CHARMANDER",
+    ] {
+        assert!(s.flags.contains(flag), "{flag}: {:?}", s.flags);
+    }
+    assert!(s.badges.contains(&"BOULDERBADGE".to_string()));
+    assert!(s.bag.iter().any(|(i, _)| i == "TM_BIDE"));
+    assert!(!s.bag.iter().any(|(i, _)| i == "OAKS_PARCEL"));
+    // The forest's trainer and the gym's were fought where they stand.
+    assert!(s.flags.contains("EVENT_BEAT_VIRIDIAN_FOREST_TRAINER_0"), "{:?}", s.flags);
+    assert!(s.flags.contains("EVENT_BEAT_PEWTER_GYM_TRAINER_0"));
+    // A blackout now returns to Pewter, where the bot last healed.
+    assert_eq!(s.blackout, "PewterCity");
+    // The world after the badge is saved and continued whole.
+    let save = s.save_data().unwrap();
+    let text = serde_json::to_string(&save).unwrap();
+    let back: pokered::session::SaveData = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, save);
+    let Some(data) = pack() else { return };
+    let mut t = Session::new(data, None, 7);
+    t.load(back).unwrap();
+    assert_eq!(t.save_data().unwrap(), save);
+    for mark in [
+        "naming",
+        "options",
+        "oak-walks",
+        "rival-battle",
+        "parcel",
+        "pokedex",
+        "mart",
+        "forest-trainer",
+        "pc",
+        "pewter-gym",
+        "brock",
+        "badge",
+        "trainer-card",
+        "classic",
+        "widescreen",
+    ] {
+        assert!(maps.iter().any(|(m, _)| m == mark), "{mark}: {maps:?}");
+    }
 }
-
 /// Plays until the player can walk again, pressing A through everything.
 fn play_until_walking(s: &mut Session, max: u32) {
     let mut pad = Pad::idle();
@@ -326,10 +414,9 @@ fn every_trainer_party_in_the_pack_builds() {
 fn the_sound_follows_the_slice() {
     let Some(data) = pack() else { return };
     let mut s = Session::new(data, None, 7);
-    s.new_game().unwrap();
     let mut engine = AudioEngine::new(AudioConfig::default()).unwrap();
     let mut sound = Sound::new(&s, &mut engine).expect("the pack has sound");
-    let mut b = Bot::new(bot::slice_plan());
+    let mut b = Bot::new(bot::opening_plan());
     let mut pad = Pad::idle();
     let mut heard = BTreeSet::new();
     let mut songs: Vec<String> = Vec::new();
