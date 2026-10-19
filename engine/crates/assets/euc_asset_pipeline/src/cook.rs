@@ -1514,8 +1514,9 @@ fn write_release(
         merkle_root: summary.merkle_root.to_hex(),
         assets: entries,
     };
-    let text = ron::ser::to_string_pretty(&manifest, ron::ser::PrettyConfig::default())
-        .map_err(|e| AssetError::Cook(e.to_string()))?;
+    let text =
+        ron::ser::to_string_pretty(&manifest, ron::ser::PrettyConfig::default().new_line("\n"))
+            .map_err(|e| AssetError::Cook(e.to_string()))?;
     let manifest_path = dir.join(COOK_MANIFEST_FILE);
     euc_asset_db::write_atomic(&manifest_path, text.as_bytes())?;
     Ok((package, manifest_path))

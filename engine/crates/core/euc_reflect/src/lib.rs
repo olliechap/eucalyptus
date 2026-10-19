@@ -57,8 +57,11 @@ impl std::fmt::Display for ReflectError {
 
 impl std::error::Error for ReflectError {}
 
+/// Pretty RON with `\n` line endings on every system. `ron`'s default writes `\r\n` on
+/// Windows, which made files the studio saved differ by platform and put comments the graph
+/// tools keep after the `\r` of their line.
 pub fn to_ron<T: Serialize>(value: &T) -> Result<String, ReflectError> {
-    ron::ser::to_string_pretty(value, ron::ser::PrettyConfig::default())
+    ron::ser::to_string_pretty(value, ron::ser::PrettyConfig::default().new_line("\n"))
         .map_err(|err| ReflectError::Ron(err.to_string()))
 }
 

@@ -205,8 +205,9 @@ impl Out {
     }
 
     fn ron<T: Serialize>(&mut self, rel: &str, value: &T) -> Result<(), String> {
-        let text = ron::ser::to_string_pretty(value, ron::ser::PrettyConfig::default())
-            .map_err(|e| format!("{rel}: {e}"))?;
+        let text =
+            ron::ser::to_string_pretty(value, ron::ser::PrettyConfig::default().new_line("\n"))
+                .map_err(|e| format!("{rel}: {e}"))?;
         self.bytes(rel, text.as_bytes())
     }
 
