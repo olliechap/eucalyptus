@@ -222,6 +222,74 @@ fn talking_to_a_trainer_starts_a_battle_once() {
 }
 
 #[test]
+fn every_move_effect_in_the_pack_is_handled() {
+    let Some(data) = pack() else { return };
+    for m in &data.moves {
+        assert_ne!(
+            pokered::moves::Effect::from_id(&m.effect),
+            pokered::moves::Effect::Unknown,
+            "{} has effect {}",
+            m.id,
+            m.effect
+        );
+    }
+}
+
+#[test]
+fn random_fights_with_every_move_run_without_panics() {
+    use pokered::fight::{Choice, Fight, ENEMY, PLAYER};
+    let Some(data) = pack() else { return };
+    let mut rng = euc_math::Rng::stream(5, euc_math::StreamId(5));
+    let pick = |rng: &mut euc_math::Rng, n: usize| rng.range_u32(0..n as u32) as usize;
+    for round in 0..400 {
+        let mut mons = Vec::new();
+        for _ in 0..2 {
+            let sp = data.species[pick(&mut rng, data.species.len())].clone();
+            let level = 1 + rng.range_u32(0..100);
+            let mut m = pokered::mon::Mon::new(&data, &sp, level, &mut rng);
+            m.moves = (0..4)
+                .map(|_| {
+                    let mv = &data.moves[pick(&mut rng, data.moves.len())];
+                    pokered::mon::KnownMove {
+                        id: mv.id.clone(),
+                        pp: mv.pp,
+                    }
+                })
+                .collect();
+            mons.push(m);
+        }
+        let (mut a, mut b) = (mons[0].clone(), mons[1].clone());
+        let mut f = Fight::new(
+            euc_math::Rng::stream(round, euc_math::StreamId(6)),
+            round % 2 == 0,
+        );
+        f.send_out(PLAYER, &a);
+        f.send_out(ENEMY, &b);
+        for _ in 0..60 {
+            for side in [PLAYER, ENEMY] {
+                let choice = if f.vol[side].locked_in() || f.vol[side].bide.is_some() {
+                    Choice::Continue
+                } else if f.must_struggle(side) {
+                    Choice::Struggle
+                } else {
+                    let n = f.vol[side].moves.len();
+                    Choice::Slot(pick(&mut rng, n))
+                };
+                f.vol[side].selected = None;
+                f.use_move(&data, &mut [&mut a, &mut b], side, choice);
+                f.residual(&data, &mut [&mut a, &mut b], side);
+            }
+            f.end_turn();
+            f.out.clear();
+            if a.fainted() || b.fainted() || f.escaped {
+                break;
+            }
+        }
+        assert!(a.hp <= a.max_hp(&data) && b.hp <= b.max_hp(&data));
+    }
+}
+
+#[test]
 fn every_trainer_party_in_the_pack_builds() {
     let Some(data) = pack() else { return };
     let mut n = 0;

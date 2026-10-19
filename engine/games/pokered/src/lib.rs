@@ -5,7 +5,9 @@
 //! engine's formats ([`pack`]), and keeps outside this repository.
 //!
 //! The vertical slice: Red's house, Pallet Town, Oak's lab (pick a starter), Route 1 with wild
-//! battles, and every other map to walk around with its signs and people. See `README.md`.
+//! battles, trainers who fight when talked to, and every other map to walk around with its
+//! signs and people; battles, creatures, the party screen and the Pokédex by the first
+//! generation's rules. See `README.md`.
 //!
 //! The design notes are in `docs/`, all Open. The answers it was made with are in `game.ron`.
 
