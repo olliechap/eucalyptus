@@ -18,6 +18,7 @@
             scope: Game,
             restart: true,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -43,6 +44,7 @@
             unit: "s",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -55,6 +57,7 @@
             unit: "ms",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -67,6 +70,7 @@
             unit: "s",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -104,6 +108,7 @@
             unit: "KB",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -117,6 +122,7 @@
             scope: Game,
             restart: true,
             phase: 3,
+            live: true,
             spec: "Memory",
         ),
         (
@@ -128,6 +134,7 @@
             default: true,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -140,6 +147,7 @@
             unit: "ms",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -154,6 +162,7 @@
             scope: Game,
             restart: true,
             phase: 3,
+            live: true,
             spec: "Public API sketch",
         ),
         (
@@ -171,6 +180,7 @@
             scope: Game,
             restart: true,
             phase: 3,
+            live: true,
             spec: "Public API sketch",
         ),
         (

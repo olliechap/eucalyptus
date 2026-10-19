@@ -43,12 +43,12 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 
 | Crate | Layer | Today |
 |---|---|---|
-| `euc_math` | L0 | Vectors, quaternions, transforms, AABBs, `f64` world positions, PCG streams |
+| `euc_math` | L0 | Vectors, quaternions, transforms, AABBs, `f64` world positions, PCG streams seeded with SplitMix64 and an unbiased `range_u32`, a stateless hashing RNG, quantisers (ranged floats, vectors, octahedral normals, smallest-three quaternions), a bit writer and reader, deterministic `sin`/`cos`/`atan2` and sums |
 | `euc_memory` | L0 | Memory tags, a bump arena, generational pools, tag budgets, a counting allocator |
-| `euc_platform` | L0 | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, a timer, dynamic libraries |
+| `euc_platform` | L0 | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, a timer, portable non-blocking UDP sockets, dynamic libraries |
 | `euc_reflect` | L0 | RON, typed cvars, JSON Schema export, a `Value` tree with a hardened binary codec, field-level patches with diff and invert |
-| `euc_kernel` | L0 | Priority job pool, fixed tick clock, plugins, frame loop with phase callbacks |
-| `euc_diagnostics` | L0 | Tracing with an in-memory log capture, metrics, histograms, budget monitors, checks, Tracy spans, crash notes |
+| `euc_kernel` | L0 | Priority job pool, fixed tick clock with `TickTime` and clock-sync nudges, plugins, frame loop with phase callbacks including the network phases (`NetReceive`, `PostTick`, `NetSend`) and their latency priorities |
+| `euc_diagnostics` | L0 | Tracing with an in-memory log capture, metrics with a registry of `euc.<module>.*` names, histograms, budget monitors, checks, Tracy spans, crash notes |
 | `euc_ecs` | L0 | Archetype ECS: entities, tables, sparse sets, schedules, events, snapshots |
 | `euc_agent_surface` | L0 (exempt) | The agent tool surface: `AgentSurface`, a registry with permission and input checks, an audit log |
 | `euc_asset_db` | L1 | UUID asset ids in `.meta` sidecars, dependencies, search, provenance with approval, validation rules that block unapproved generated content from release |
@@ -56,7 +56,8 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `euc_asset_pipeline` | L1 | glTF/GLB (meshes, materials, skins, animations), FBX in a worker process, PNG, EXR and WAV import; mesh optimisation, BC7/BC5, animation compression, a local derived-data cache, hot reload, release cooks (`eucalyptus-cook`) |
 | `euc_rhi` | L2 | `wgpu` behind generational handles, adapter pick with software Vulkan fallback, async pipeline cache, render and compute passes with indirect draws, validated barriers, fences and readback, egui overlay, sprite pass |
 | `euc_audio` | L2 | Sound events with variations, 3D panning and attenuation, voice limits and stealing, parameters that drive buses, an allocation-free mixer on a device thread (cpal) or headless; a Game Boy-style chip synthesiser with a chip-tune song format and sequencer, rendered to looping PCM |
-| `euc_input` | L2 | Actions (button, 1D, 2D), a context stack with priorities and consumption, gamepad dead zones and curves, haptics, rebinding, bit-identical recording and replay |
+| `euc_input` | L2 | Actions (button, 1D, 2D), a context stack with priorities and consumption, gamepad dead zones and curves, haptics, rebinding, bit-identical recording and replay, timestamped `InputFrame`s with a delta-coded bit-packed codec, redundant packs and frame recordings |
+| `euc_transport` | L2 | The MNP protocol over UDP: connect-token handshake with a stateless cookie, ChaCha20-Poly1305 packets, unreliable, sequenced and reliable channels with acks, resends and fragmentation to 256 KB, RTT, jitter, loss and bandwidth stats, delay-based congestion control, UDP and loopback IO, a seeded network conditioner, net metrics and a kernel plugin |
 | `euc_physics` | L2 | Rigid bodies, colliders, joints and collision layers on rapier with deterministic fixed-tick stepping; raycasts, sweeps and overlaps; `move_and_slide` for characters |
 | `euc_renderer` | L3 | Render graph (`.mgraph`), GPU scene with skinned palettes, deferred 3D path with a thin G-buffer, debug views, 2D camera and sprite batch, and the pixel canvas for 2D games (persistent textures, whole-pixel scaling, bitmap fonts), which can also draw as an overlay over a 3D world |
 | `euc_materials` | L3 | Material graphs compiled to WGSL, material instances with parameter buffers, a standard PBR material for imported glTF materials, G-buffer drawing for opaque and masked surfaces, a PSO cache and the cooked PSO manifest, hot reload that keeps the last good pipeline, sprite WGSL |
@@ -92,4 +93,4 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `euc_collab_vcs` | L6 | The Git and Git LFS backend: status, diff, history, submit, branches, sync, push, LFS tracking and locks |
 
 Not started: world partition, terrain, procedural generation, vehicles,
-destruction, population, and networking.
+destruction, population, and networking above transport (replication, prediction and lag compensation, anti-cheat, online services).
