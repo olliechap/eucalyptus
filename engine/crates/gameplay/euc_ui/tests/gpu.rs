@@ -240,6 +240,19 @@ fn glyph_shadows_and_arcs_match_the_canvas() {
         sweep: 5.0,
         color: Color::WHITE,
     });
+    // Strokes, as hit markers and map arrows draw them: diagonal, axis-aligned and a dot.
+    for (from, to, width) in [
+        ((10.3, 70.2), (30.7, 88.9), 2.0),
+        ((40.0, 90.5), (60.0, 90.5), 3.5),
+        ((100.2, 20.1), (100.2, 20.1), 4.0),
+    ] {
+        list.push(DrawCmd::Line {
+            from,
+            to,
+            width,
+            color: Color::rgba8(250, 200, 40, 220),
+        });
+    }
 
     let grey = Color::rgba8(90, 110, 130, 255);
     let mut canvas = Canvas::new(W, H, grey);

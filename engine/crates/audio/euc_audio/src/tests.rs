@@ -451,3 +451,253 @@ fn device_runs_the_audio_thread_or_skips() {
     assert!(audio.stats().callbacks > 0);
     assert_eq!(audio.mix_into(&mut [0.0; 4]), Err(AudioError::NotHeadless));
 }
+
+// ---------------------------------------------------------------- the cue bar
+
+fn headphones(hrtf_voices: u16) -> AudioEngine {
+    let config = AudioConfig {
+        output: OutputProfile::Headphones,
+        mix: MixSettings {
+            hrtf: true,
+            hrtf_voices,
+            ..MixSettings::default()
+        },
+        ..AudioConfig::default()
+    };
+    AudioEngine::new(config).unwrap()
+}
+
+fn first_loud(out: &[f32], channel: usize) -> Option<usize> {
+    out.chunks(2).position(|f| f[channel].abs() > 1e-3)
+}
+
+#[test]
+fn hrtf_delays_the_far_ear_within_its_voice_budget() {
+    let mut audio = headphones(1);
+    audio.load_media("tone", &[0.5; 48_000], 1, 48_000).unwrap();
+    let mut threat = spatial("threat", "tone");
+    threat.priority = VoicePriority::Threat;
+    audio
+        .load_bank(&bank(vec![spatial("src", "tone"), threat]))
+        .unwrap();
+    let (right, left) = (ent(10), ent(11));
+    audio.set_emitter(right, at(2.0, 0.0, 0.0));
+    audio.set_emitter(left, at(-2.0, 0.0, 0.0));
+    audio.post(SoundEventId::from_name("src"), Some(right), &[]);
+    let out = audio.mix(256);
+    let (l, r) = (first_loud(&out, 0).unwrap(), first_loud(&out, 1).unwrap());
+    assert_eq!(r, 0, "the near ear hears it at once");
+    assert!(
+        (30..=33).contains(&l),
+        "the far ear about 31 frames later: {l}"
+    );
+    let later = audio.mix(512);
+    assert!(
+        level(&later, 1) > 1.5 * level(&later, 0),
+        "louder on the right"
+    );
+    assert_eq!(audio.stats().hrtf_voices, 1);
+    // A threat cue takes the one HRTF voice; the other goes back to panning.
+    audio.post(SoundEventId::from_name("threat"), Some(left), &[]);
+    audio.mix(256);
+    assert_eq!(audio.stats().hrtf_voices, 1);
+    // Off: plain panning, both ears at once.
+    let mut plain = headless();
+    plain.load_media("tone", &[0.5; 4800], 1, 48_000).unwrap();
+    plain
+        .load_bank(&bank(vec![spatial("src", "tone")]))
+        .unwrap();
+    plain.set_emitter(right, at(2.0, 0.0, -2.0));
+    plain.post(SoundEventId::from_name("src"), Some(right), &[]);
+    let out = plain.mix(64);
+    assert_eq!(first_loud(&out, 0), first_loud(&out, 1));
+    assert_eq!(plain.stats().hrtf_voices, 0);
+}
+
+#[test]
+fn occlusion_from_a_raycast_callback_dims_and_darkens() {
+    let mut audio = headless();
+    audio.load_media("tone", &[0.5; 96_000], 1, 48_000).unwrap();
+    audio
+        .load_bank(&bank(vec![spatial("src", "tone")]))
+        .unwrap();
+    let e = ent(12);
+    audio.set_emitter(e, at(0.0, 0.0, -2.0));
+    audio.post(SoundEventId::from_name("src"), Some(e), &[]);
+    audio.mix(1024);
+    let open = level(&audio.mix(256), 0);
+    // A wall across every ray: a quarter gets through, under 1 kHz.
+    let cast = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counter = cast.clone();
+    audio.set_acoustics(Some(Box::new(move |_ray: &AcousticRay| {
+        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        OcclusionResult {
+            transmission: 0.25,
+            lowpass_hz: 1_000.0,
+            hits: 1,
+        }
+    })));
+    for _ in 0..20 {
+        audio.mix(512);
+    }
+    let occ = audio.occlusion(e).unwrap();
+    assert!((occ.transmission - 0.25).abs() < 0.01, "{occ:?}");
+    let blocked = level(&audio.mix(256), 0);
+    assert!(blocked < open * 0.3, "{blocked} vs {open}");
+    let rays = cast.load(std::sync::atomic::Ordering::Relaxed);
+    // 20 x 512 frames is about 0.21 s: 30 Hz casts about 7 times, 5 rays each.
+    assert!(rays % 5 == 0 && (25..=45).contains(&rays), "{rays} rays");
+    assert_eq!(audio.stats().occlusion_rays, u64::from(rays));
+}
+
+#[test]
+fn distance_bands_pick_the_sample_for_the_range() {
+    let mut audio = headless();
+    audio.load_media("near", &[0.8; 48_000], 1, 48_000).unwrap();
+    audio.load_media("far", &[0.1; 48_000], 1, 48_000).unwrap();
+    let mut shot = spatial("shot", "near");
+    shot.attenuation = AttenuationCurve {
+        min_m: 1000.0,
+        max_m: 2000.0,
+        shape: AttenuationShape::Inverse { rolloff: 1.0 },
+        air_absorption: false,
+    };
+    let sample = |media: &str| ContainerNode::Sample {
+        media: media.into(),
+        volume_db: 0.0,
+        pitch_semitones: 0.0,
+        looping: true,
+    };
+    shot.root = ContainerNode::Switch {
+        group: "distance_band".into(),
+        cases: vec![
+            ("near".into(), sample("near")),
+            ("far".into(), sample("far")),
+        ],
+        default: None,
+    };
+    audio.load_bank(&bank(vec![shot])).unwrap();
+    audio.set_distance_bands(Some(DistanceBands::default()));
+    audio.mix_settings();
+    let (close, distant) = (ent(13), ent(14));
+    audio.set_emitter(close, at(0.0, 0.0, -10.0));
+    audio.set_emitter(distant, at(0.0, 0.0, -200.0));
+    let mut settings = audio.mix_settings().clone();
+    settings.speed_of_sound_cap_ms = 0;
+    audio.set_mix_settings(settings);
+    let id = SoundEventId::from_name("shot");
+    let a = audio.post(id, Some(close), &[]);
+    let near_level = level(&audio.mix(256), 0);
+    audio.stop(a, 0);
+    audio.mix(64);
+    audio.post(id, Some(distant), &[]);
+    let far_level = level(&audio.mix(256), 0);
+    assert!(near_level > 4.0 * far_level, "{near_level} {far_level}");
+}
+
+#[test]
+fn ducking_is_capped_at_3_db_in_a_competitive_mix() {
+    let mut audio = headless();
+    audio.load_media("tone", &[0.5; 96_000], 1, 48_000).unwrap();
+    let music = audio.bus_named("music").unwrap();
+    let sfx = audio.bus_named("sfx").unwrap();
+    audio
+        .add_duck(DuckRule {
+            trigger: sfx,
+            target: music,
+            depth_db: 9.0,
+            attack_ms: 10.0,
+            release_ms: 100.0,
+        })
+        .unwrap();
+    let bed = audio.load_media("bed", &[0.5; 96_000], 1, 48_000).unwrap();
+    audio.play_media(bed, music, 1.0, true).unwrap();
+    audio.mix(1024);
+    let before = level(&audio.mix(256), 0);
+    let tone = audio.media_named("tone").unwrap();
+    let shot = audio.play_media(tone, sfx, 0.0, true).unwrap();
+    for _ in 0..16 {
+        audio.mix(256);
+    }
+    assert!((audio.duck_db(music) - 9.0).abs() < 1e-3);
+    let ducked = level(&audio.mix(256), 0);
+    assert!(
+        (20.0 * (ducked / before).log10() + 9.0).abs() < 0.3,
+        "{before} -> {ducked}"
+    );
+    let mut competitive = audio.mix_settings().clone();
+    competitive.competitive = true;
+    audio.set_mix_settings(competitive);
+    audio.mix(256);
+    audio.mix(256);
+    assert_eq!(audio.duck_db(music), 3.0);
+    let capped = level(&audio.mix(256), 0);
+    assert!(
+        (20.0 * (capped / before).log10() + 3.0).abs() < 0.3,
+        "{before} -> {capped}"
+    );
+    audio.stop(shot, 0);
+    for _ in 0..40 {
+        audio.mix(256);
+    }
+    assert!(audio.duck_db(music) < 1e-3, "released");
+}
+
+#[test]
+fn the_latency_marker_measures_post_to_device() {
+    let mut audio = headless();
+    audio.load_media("tick", &[0.5; 4800], 1, 48_000).unwrap();
+    audio
+        .load_bank(&bank(vec![looping("tick", "tick", "sfx")]))
+        .unwrap();
+    assert_eq!(audio.latency_marker().count, 0);
+    audio.post(SoundEventId::from_name("tick"), None, &[]);
+    audio.mix(256);
+    audio.mix(256);
+    let m = audio.latency_marker();
+    assert_eq!(m.count, 1);
+    // One 256-frame buffer is 5.3 ms; the rest is this thread's own time.
+    assert!(m.last_ms >= 5.3 && m.last_ms < LATENCY_BUDGET_MS, "{m:?}");
+    assert!(m.within_budget());
+}
+
+#[test]
+fn far_events_start_late_by_the_speed_of_sound() {
+    let mut audio = headless();
+    audio.load_media("tone", &[0.5; 48_000], 1, 48_000).unwrap();
+    let mut far = spatial("far", "tone");
+    far.attenuation = AttenuationCurve {
+        min_m: 1000.0,
+        max_m: 2000.0,
+        shape: AttenuationShape::Inverse { rolloff: 1.0 },
+        air_absorption: false,
+    };
+    audio.load_bank(&bank(vec![far])).unwrap();
+    let e = ent(15);
+    audio.set_emitter(e, at(0.0, 0.0, -68.6));
+    audio.post(SoundEventId::from_name("far"), Some(e), &[]);
+    let out = audio.mix(12_000);
+    let onset = first_loud(&out, 0).unwrap();
+    assert!(
+        (9_500..=9_700).contains(&onset),
+        "200 ms at 48 kHz: {onset}"
+    );
+    let s = MixSettings::from_settings(|k| match k {
+        "snd.speed_of_sound_cap_ms" => Some(SettingValue::Int(0)),
+        "snd.hrtf" => Some(SettingValue::Bool(true)),
+        "snd.hrtf_voices" => Some(SettingValue::Int(500)),
+        "snd.competitive_mix" => Some(SettingValue::Bool(true)),
+        "snd.occlusion_rate_hz" => Some(SettingValue::Int(1)),
+        _ => None,
+    });
+    assert_eq!(
+        (
+            s.speed_of_sound_cap_ms,
+            s.hrtf,
+            s.hrtf_voices,
+            s.competitive,
+            s.occlusion_rate_hz
+        ),
+        (0, true, 256, true, 5)
+    );
+}

@@ -851,6 +851,13 @@ RingMeter { width: 56; height: 56; stroke-width: 6; border-color: #ffffff40; acc
 Toast { padding: 8 16; background: var(--panel); corner-radius: 6; color: var(--fg); font-size: 18; }
 Subtitle { padding: 6 12; gap: 2; background: #000000; color: var(--fg); font-size: 20; accent-color: var(--focus); text-align: center; }
 Compass { height: 28; min-width: 240; background: var(--panel); corner-radius: 4; color: var(--fg); accent-color: var(--focus); border-color: var(--muted); font-size: 14; }
+Crosshair { width: 64; height: 64; border-color: #000000c0; }
+HitMarker { width: 64; height: 64; stroke-width: 2; color: #ffffff; alert-color: var(--alert); }
+DamageIndicator { width: 240; height: 240; stroke-width: 8; alert-color: var(--alert); }
+KillFeed { min-width: 160; gap: 6; color: var(--fg); accent-color: var(--muted); background: var(--panel); corner-radius: 3; font-size: 14; text-align: end; }
+Objectives { padding: 6 10; gap: 4; color: var(--fg); accent-color: var(--accent); alert-color: var(--alert); font-size: 16; }
+Minimap { width: 160; height: 160; background: var(--panel); border-width: 1; border-color: var(--muted); color: var(--fg); accent-color: var(--focus); }
+WorldMarkers { position: absolute; left: 0; top: 0; width: 100%; height: 100%; color: var(--fg); accent-color: var(--focus); alert-color: var(--alert); border-color: #00000080; font-size: 13; }
 "#;
 
 #[cfg(test)]

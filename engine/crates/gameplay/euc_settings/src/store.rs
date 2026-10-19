@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use euc_input::{BindingProfile, InputRuntime, InputTuning, StickPreview};
 use euc_platform::{DisplaySettings, Side, WindowMode};
@@ -13,6 +14,8 @@ use crate::document::{
     merged, parse_doc, read_doc, same, set_aside, write_doc, LoadReport, MachineSettings,
     ProbeCache, ProfileSettings, MACHINE_FILE, PROFILE_FILE,
 };
+use crate::locks::SessionLocks;
+use crate::menu::Page;
 use crate::probe::{recommend, AdapterFacts};
 use crate::SettingsError;
 
@@ -26,6 +29,10 @@ pub const CONFIRM_TIMEOUT_KEY: &str = "settings.confirm_timeout_s";
 pub const SAFE_VIDEO_KEY: &str = "settings.safe_video";
 /// Display brightness, written to its cvar for the renderer's output transform.
 pub const BRIGHTNESS_KEY: &str = "settings.brightness";
+/// Whether the profile may roam with the player's account.
+pub const ROAMING_KEY: &str = "settings.roaming";
+/// The roaming category of the bindings document.
+pub const BINDINGS_CATEGORY: &str = "bindings";
 /// The vsync row on the Display page, owned by the RHI.
 pub const PRESENT_MODE_KEY: &str = "rhi.present_mode";
 /// The phase 1 audio buses the ring saves.
@@ -71,6 +78,32 @@ pub struct ImportReport {
     pub skipped: Vec<String>,
 }
 
+/// A roaming copy of the profile document: what may leave the machine. Unknown fields are
+/// ignored when it is read, so a copy that carries a resolution or a GPU name still reads and those
+/// fields are dropped.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RoamingProfile {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub values: Values,
+    #[serde(default)]
+    pub bindings: BindingProfile,
+    #[serde(default)]
+    pub stamps: BTreeMap<String, u64>,
+}
+
+/// What a roaming import did, by category.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RoamingReport {
+    /// Categories taken from the roaming copy (newer there).
+    pub taken: Vec<String>,
+    /// Categories kept from this machine (as new or newer here).
+    pub kept: Vec<String>,
+    /// Rows ignored: machine rows, unknown rows, values out of range.
+    pub rejected: Vec<String>,
+}
+
 /// The player's settings for one machine and one profile.
 pub struct SettingsStore {
     catalogue: Catalogue,
@@ -81,6 +114,12 @@ pub struct SettingsStore {
     display: Option<DisplayChange>,
     /// Values last written to cvars, so restart rows keep their boot value.
     applied: BTreeMap<String, SettingValue>,
+    /// The session's locks.
+    locks: SessionLocks,
+    /// A fixed clock for category stamps (tests); the system clock otherwise.
+    now: Option<u64>,
+    /// A document was committed since [`SettingsStore::take_committed`].
+    committed: AtomicBool,
 }
 
 impl SettingsStore {
@@ -94,6 +133,9 @@ impl SettingsStore {
             safe_video: false,
             display: None,
             applied: BTreeMap::new(),
+            locks: SessionLocks::new(),
+            now: None,
+            committed: AtomicBool::new(false),
         }
     }
 
@@ -181,8 +223,10 @@ impl SettingsStore {
         &self.profile
     }
 
-    /// Writes both documents. Without a directory this does nothing.
+    /// Writes both documents. Without a directory nothing is written; either way the commit is
+    /// noted for [`SettingsStore::take_committed`].
     pub fn save(&self) -> Result<(), SettingsError> {
+        self.committed.store(true, Ordering::Relaxed);
         let Some(dir) = &self.dir else {
             return Ok(());
         };
@@ -217,7 +261,163 @@ impl SettingsStore {
                 saved.set(k, v);
             }
         }
+        let resolved = self.catalogue.resolve(&saved, preset);
+        if self.locks.is_empty() {
+            return resolved;
+        }
+        // Locks last: each locked row takes the value its lock allows.
+        for lock in self.locks.iter() {
+            let Some(setting) = self.catalogue.setting(&lock.key) else {
+                continue;
+            };
+            let current = resolved
+                .get(&lock.key)
+                .cloned()
+                .unwrap_or_else(|| setting.default.clone());
+            saved.set(
+                lock.key.clone(),
+                self.locks.enforce(&lock.key, &current, &setting.default),
+            );
+        }
         self.catalogue.resolve(&saved, preset)
+    }
+
+    // ----- session locks -----
+
+    /// Puts a session's locks in force (replacing any before). The documents keep the player's
+    /// values; the resolved values follow the locks.
+    pub fn set_locks(&mut self, locks: SessionLocks) {
+        self.locks = locks;
+    }
+
+    /// The locks in force.
+    pub fn locks(&self) -> &SessionLocks {
+        &self.locks
+    }
+
+    /// Lifts every lock: the player's values come back.
+    pub fn clear_locks(&mut self) {
+        self.locks = SessionLocks::new();
+    }
+
+    // ----- roaming -----
+
+    /// Uses a fixed clock (seconds since 1970) for category stamps; `None` goes back to the
+    /// system clock.
+    pub fn set_clock(&mut self, now: Option<u64>) {
+        self.now = now;
+    }
+
+    fn now(&self) -> u64 {
+        self.now.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs())
+        })
+    }
+
+    fn stamp(&mut self, category: &str) {
+        let now = self.now();
+        self.profile.stamps.insert(category.to_string(), now);
+    }
+
+    fn roaming_on(&self) -> bool {
+        self.get(ROAMING_KEY)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+    }
+
+    /// The profile document for the player's account (`settings.roaming`): profile rows,
+    /// bindings and the category stamps. Machine rows are never in it.
+    pub fn export_roaming(&self) -> Result<String, SettingsError> {
+        if !self.roaming_on() {
+            return Err(SettingsError::RoamingOff);
+        }
+        let doc = RoamingProfile {
+            schema_version: crate::document::SCHEMA_VERSION,
+            values: self.profile.values.clone(),
+            bindings: self.profile.bindings.clone(),
+            stamps: self.profile.stamps.clone(),
+        };
+        euc_reflect::to_ron(&doc).map_err(|e| SettingsError::Parse {
+            path: "roaming export".into(),
+            message: e.to_string(),
+        })
+    }
+
+    /// Merges a roaming copy from the account: for each category (menu page, or bindings) the
+    /// newer stamp wins. Machine rows, unknown rows and fields that are not part of the profile
+    /// (a resolution, a GPU) are ignored and reported.
+    pub fn import_roaming(&mut self, text: &str) -> Result<RoamingReport, SettingsError> {
+        if !self.roaming_on() {
+            return Err(SettingsError::RoamingOff);
+        }
+        let doc: RoamingProfile =
+            euc_reflect::from_ron(text).map_err(|e| SettingsError::Parse {
+                path: "roaming import".into(),
+                message: e.to_string(),
+            })?;
+        if doc.schema_version > crate::document::SCHEMA_VERSION {
+            return Err(SettingsError::NewerSchema {
+                path: "roaming import".into(),
+                found: doc.schema_version,
+                supported: crate::document::SCHEMA_VERSION,
+            });
+        }
+        let mut report = RoamingReport::default();
+        let mut incoming: BTreeMap<String, Vec<(String, SettingValue)>> = BTreeMap::new();
+        for (key, value) in doc.values.iter() {
+            let ok = self.catalogue.setting(key).is_some_and(|s| {
+                s.player == Some(PlayerScope::Profile) && s.kind.accept(value).is_ok()
+            });
+            if ok {
+                incoming
+                    .entry(Page::of(key).id().to_string())
+                    .or_default()
+                    .push((key.clone(), value.clone()));
+            } else {
+                report.rejected.push(key.clone());
+            }
+        }
+        let mut categories: Vec<String> = doc.stamps.keys().cloned().collect();
+        categories.extend(incoming.keys().cloned());
+        categories.sort();
+        categories.dedup();
+        for category in categories {
+            let theirs = doc.stamps.get(&category).copied().unwrap_or(0);
+            let ours = self.profile.stamps.get(&category).copied();
+            if ours.is_some_and(|o| o >= theirs) {
+                report.kept.push(category);
+                continue;
+            }
+            if category == BINDINGS_CATEGORY {
+                self.profile.bindings = doc.bindings.clone();
+            } else {
+                let keys: Vec<String> = self
+                    .profile
+                    .values
+                    .iter()
+                    .map(|(k, _)| k.clone())
+                    .filter(|k| Page::of(k).id() == category)
+                    .collect();
+                for k in keys {
+                    self.profile.values.remove(&k);
+                }
+                for (k, v) in incoming.remove(&category).unwrap_or_default() {
+                    self.profile.values.set(k, v);
+                }
+            }
+            self.profile.stamps.insert(category.clone(), theirs);
+            report.taken.push(category);
+        }
+        self.save()?;
+        Ok(report)
+    }
+
+    /// Whether a document was committed since the last call: the time to publish
+    /// [`crate::SettingsApplied`].
+    pub fn take_committed(&mut self) -> bool {
+        self.committed.swap(false, Ordering::Relaxed)
     }
 
     /// One effective value.
@@ -281,6 +481,12 @@ impl SettingsStore {
                 key: key.to_string(),
                 message,
             })?;
+        self.locks
+            .check(key, &value)
+            .map_err(|reason| SettingsError::Locked {
+                key: key.to_string(),
+                reason,
+            })?;
         if key == QUALITY_PRESET_KEY {
             let tier =
                 value
@@ -304,6 +510,9 @@ impl SettingsStore {
             }
             self.machine.values.set(key, value);
         } else {
+            if scope == PlayerScope::Profile {
+                self.stamp(Page::of(key).id());
+            }
             self.store_row(key, scope, value);
         }
         self.save()
@@ -326,7 +535,9 @@ impl SettingsStore {
     /// Restores one row to its default (or its preset value).
     pub fn reset(&mut self, key: &str) -> Result<(), SettingsError> {
         self.machine.values.remove(key);
-        self.profile.values.remove(key);
+        if self.profile.values.remove(key).is_some() {
+            self.stamp(Page::of(key).id());
+        }
         self.save()
     }
 
@@ -408,6 +619,7 @@ impl SettingsStore {
     /// Stores the player's bindings (after a rebind) and saves.
     pub fn set_bindings(&mut self, profile: BindingProfile) -> Result<(), SettingsError> {
         self.profile.bindings = profile;
+        self.stamp(BINDINGS_CATEGORY);
         self.save()
     }
 

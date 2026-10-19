@@ -5,7 +5,8 @@
 //! nearest. A GPU render feature should match it to within a few levels per channel.
 
 use crate::draw::{
-    arc_distance, arc_frame, shadow_area, shadow_coverage, DrawCmd, DrawList, ImageStore,
+    arc_distance, arc_frame, line_area, line_distance, shadow_area, shadow_coverage, DrawCmd,
+    DrawList, ImageStore,
 };
 use crate::geom::{Color, Rect};
 use crate::text::GlyphAtlas;
@@ -165,6 +166,20 @@ impl Canvas {
                             Color::rgba(c.r * tint.r, c.g * tint.g, c.b * tint.b, 1.0),
                             c.a * tint.a,
                         )
+                    });
+                }
+                DrawCmd::Line {
+                    from,
+                    to,
+                    width,
+                    color,
+                } => {
+                    if *width <= 0.0 {
+                        continue;
+                    }
+                    self.fill(line_area(*from, *to, *width), clip, |x, y| {
+                        let d = line_distance(x, y, *from, *to, *width);
+                        (*color, (0.5 - d).clamp(0.0, 1.0))
                     });
                 }
                 DrawCmd::PushClip(rect) => clips.push(clip.intersect(*rect)),

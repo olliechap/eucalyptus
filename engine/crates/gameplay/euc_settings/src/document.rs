@@ -1,5 +1,6 @@
 //! The machine and profile documents: versioned RON, non-default values only.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use euc_input::BindingProfile;
@@ -59,6 +60,10 @@ pub struct ProfileSettings {
     /// True once the phase 1 volume and binding files were imported.
     #[serde(default)]
     pub imported_p1: bool,
+    /// When each category last changed (seconds since 1970), by menu page id or `bindings`:
+    /// a roaming copy wins a category only when its stamp is newer.
+    #[serde(default)]
+    pub stamps: BTreeMap<String, u64>,
 }
 
 impl Default for ProfileSettings {
@@ -68,6 +73,7 @@ impl Default for ProfileSettings {
             values: Values::new(),
             bindings: BindingProfile::default(),
             imported_p1: false,
+            stamps: BTreeMap::new(),
         }
     }
 }

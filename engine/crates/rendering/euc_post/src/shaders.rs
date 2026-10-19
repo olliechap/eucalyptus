@@ -18,6 +18,13 @@ struct PostParams {
     bloom: vec4<f32>,
     // LUT scale, LUT offset, 1 to encode sRGB, debug view.
     tone: vec4<f32>,
+    // Sharpen strength, flash limiter's most rise per frame (0 off), 1 to apply the colour
+    // filter, 0.
+    access: vec4<f32>,
+    // The colour-vision filter matrix, by rows (w unused).
+    filter0: vec4<f32>,
+    filter1: vec4<f32>,
+    filter2: vec4<f32>,
 };
 struct ViewFlags {
     // History valid, exposure snap, reactive mask bound, bloom levels.
@@ -30,8 +37,9 @@ struct ExposureState {
     valid: f32,
     target_ev100: f32,
     metered_ev100: f32,
-    pad0: f32,
-    pad1: f32,
+    // The flash limiter's gain this frame and the mean displayed luminance it allowed.
+    flash_gain: f32,
+    flash_mean: f32,
 };
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 "#;
@@ -138,6 +146,19 @@ fn cs_exposure(@builtin(local_invocation_index) li: u32) {
     }
     state.ev100 = ev;
     state.exposure = 0.18 / (exp2(ev) * 0.125) * exp2(params.meter.z);
+    // The flash limiter (`access::FlashLimiter`): the metered scene luminance times the new
+    // exposure is the mean displayed luminance; a rise past the limit dims this frame.
+    let shown = exp2(metered) * 0.125 * state.exposure;
+    var gain = 1.0;
+    let rise = params.access.y;
+    if (rise > 0.0 && state.valid > 0.5 && view_flags.flags.y == 0u && state.flash_mean > 0.0) {
+        let allowed = state.flash_mean * (1.0 + rise);
+        if (shown > allowed) {
+            gain = allowed / shown;
+        }
+    }
+    state.flash_gain = gain;
+    state.flash_mean = shown * gain;
     state.time = time;
     state.valid = 1.0;
     state.target_ev100 = target_ev;
@@ -452,12 +473,46 @@ fn srgb_encode(x: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
 }
 
+// The exposed, graded colour of one texel (edges repeat), in linear display values.
+fn grade_at(p: vec2<i32>, gain: f32) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(color_tex));
+    let q = clamp(p, vec2<i32>(0), size - vec2<i32>(1));
+    let texel = textureLoad(color_tex, q, 0);
+    let c = max(texel.rgb * state.exposure * gain, vec3<f32>(1e-10));
+    let enc = clamp((log2(c / 0.18) - LUT_MIN_EV) / (LUT_MAX_EV - LUT_MIN_EV), vec3<f32>(0.0), vec3<f32>(1.0));
+    return textureSampleLevel(lut_tex, lin, enc * params.tone.x + params.tone.y, 0.0).rgb;
+}
+
 @fragment
 fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let texel = textureLoad(color_tex, vec2<i32>(pos.xy), 0);
-    let c = max(texel.rgb * state.exposure, vec3<f32>(1e-10));
-    let enc = clamp((log2(c / 0.18) - LUT_MIN_EV) / (LUT_MAX_EV - LUT_MIN_EV), vec3<f32>(0.0), vec3<f32>(1.0));
-    var out = textureSampleLevel(lut_tex, lin, enc * params.tone.x + params.tone.y, 0.0).rgb;
+    let p = vec2<i32>(pos.xy);
+    let texel = textureLoad(color_tex, p, 0);
+    var gain = 1.0;
+    if (params.access.y > 0.0 && state.flash_gain > 0.0) {
+        gain = state.flash_gain;
+    }
+    var out = grade_at(p, gain);
+    // Contrast-adaptive sharpening (`access::cas_sharpen`).
+    let strength = params.access.x;
+    if (strength > 0.0) {
+        let n = grade_at(p + vec2<i32>(0, -1), gain);
+        let s = grade_at(p + vec2<i32>(0, 1), gain);
+        let e = grade_at(p + vec2<i32>(1, 0), gain);
+        let w = grade_at(p + vec2<i32>(-1, 0), gain);
+        let mn = min(out, min(min(n, s), min(e, w)));
+        let mx = max(out, max(max(n, s), max(e, w)));
+        let amp = sqrt(clamp(min(mn, vec3<f32>(1.0) - mx) / max(mx, vec3<f32>(1e-5)), vec3<f32>(0.0), vec3<f32>(1.0)));
+        let wgt = amp * (-1.0 / mix(8.0, 5.0, clamp(strength, 0.0, 1.0)));
+        out = clamp((out + wgt * (n + s + e + w)) / (vec3<f32>(1.0) + 4.0 * wgt), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    // The colour-vision correction and simulation, one matrix.
+    if (params.access.z > 0.5) {
+        out = clamp(vec3<f32>(
+            dot(params.filter0.xyz, out),
+            dot(params.filter1.xyz, out),
+            dot(params.filter2.xyz, out),
+        ), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
     if (params.tone.w == 1.0) {
         out = vec3<f32>(clamp(texel.a / max(params.taa.y, 1.0), 0.0, 1.0));
     }

@@ -27,7 +27,7 @@ use crate::player::{RowControl, RowInput, SettingsView};
 
 /// The screen's English text by string id. `settings.confirm` takes `{s}`, the seconds left;
 /// `settings.recommended` takes `{preset}`.
-pub const SCREEN_STRINGS: [(&str, &str); 10] = [
+pub const SCREEN_STRINGS: [(&str, &str); 11] = [
     ("settings.title", "Settings"),
     ("settings.back", "Back"),
     ("settings.keep", "Keep"),
@@ -42,6 +42,10 @@ pub const SCREEN_STRINGS: [(&str, &str); 10] = [
     ),
     ("settings.recommended", "Recommended for this GPU: {preset}"),
     ("settings.refresh_highest", "Highest"),
+    (
+        "settings.look.counts",
+        "{counts} mouse counts per full turn at this DPI",
+    ),
     (
         "settings.stick.left",
         "Left stick: the ring is the dead zone, the dot what the game gets",
@@ -397,6 +401,9 @@ impl SettingsScreen {
                 }
             };
             add_classes(ui, node, &style.row);
+            if row.locked {
+                ui.set_disabled(node, true);
+            }
             self.rows.push((node, i));
             if focus == Some(row.key.as_str()) && !view.confirming {
                 first = Some(node);

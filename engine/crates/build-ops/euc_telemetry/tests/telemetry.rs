@@ -1,0 +1,366 @@
+//! End to end on localhost: the client emits, batches, spools and uploads to the local ingest
+//! server; crash reports written by diagnostics are read, uploaded and symbolicated; remote config
+//! is fetched, checked and can switch upload off.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use euc_reflect::settings::SettingValue;
+use euc_telemetry::*;
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("euc-telemetry-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn settings(consent: Consent) -> TelemetrySettings {
+    TelemetrySettings {
+        consent,
+        upload: true,
+        ..TelemetrySettings::default()
+    }
+}
+
+fn client(server: &IngestServer, consent: Consent, spool: Option<Spool>) -> TelemetryClient {
+    let mut c = TelemetryClient::new(
+        EventRegistry::engine().unwrap(),
+        settings(consent),
+        BuildId(0xb1),
+        SessionId(1),
+    );
+    let transport = HttpTransport::loopback(server.addr()).unwrap();
+    c.set_uploader(Uploader::new(Box::new(transport), spool));
+    c
+}
+
+fn ok(_: &str, _: &SettingValue) -> Result<(), String> {
+    Ok(())
+}
+
+fn start(c: &TelemetryClient, t: f64) {
+    c.emit("session.start", t, &[("mode", Prop::Str("mission".into()))])
+        .unwrap();
+}
+
+#[test]
+fn consented_events_reach_ingest_in_batches() {
+    let server = IngestServer::start(
+        Arc::new(EventRegistry::engine().unwrap()),
+        SymbolIndex::new(),
+    )
+    .unwrap();
+    let mut c = client(&server, Consent::Full, None);
+    start(&c, 0.0);
+    for i in 0..120 {
+        // A 60 Hz frame with one 50 ms hitch: perf_hz 1 keeps two steady samples.
+        let ms = if i == 30 { 50.0 } else { 16.0 };
+        c.frame(i as f64 / 60.0, ms, 16.6, 4);
+    }
+    c.settings_applied(
+        2.0,
+        &SettingsApplied {
+            preset: "high".into(),
+            width: 1920,
+            height: 1080,
+            upscaler: "taau".into(),
+            frame_cap: "refresh_minus_3".into(),
+            hdr: false,
+            device_kind: "keyboard_mouse".into(),
+        },
+    )
+    .unwrap();
+    let report = c.tick(2.0, ok);
+    let upload = report.upload.unwrap();
+    assert_eq!(upload.events_sent, 5, "start, 2 frames, 1 hitch, settings");
+    let store = server.store();
+    assert_eq!(store.events.len(), 5);
+    assert_eq!(store.rejected, 0);
+    let names: Vec<&str> = store
+        .events
+        .iter()
+        .map(|e| c.registry().schema(e.name).unwrap().name.as_str())
+        .collect();
+    assert!(names.contains(&"perf.hitch") && names.contains(&"settings.applied"));
+    // Nothing more is due until the interval passes.
+    assert!(c.tick(3.0, ok).upload.is_none());
+}
+
+#[test]
+fn consent_off_puts_nothing_on_the_wire() {
+    let server = IngestServer::start(
+        Arc::new(EventRegistry::engine().unwrap()),
+        SymbolIndex::new(),
+    )
+    .unwrap();
+    let mut c = client(&server, Consent::None, None);
+    start(&c, 0.0);
+    c.frame(0.0, 50.0, 16.0, 0);
+    let _ = c.tick(100.0, ok);
+    assert!(c.sink().is_empty());
+    assert!(matches!(
+        c.upload_crash_reports(&temp("none"), "gpu", &[]),
+        Err(TelemetryError::NoConsent)
+    ));
+    // Crash-only consent: perf stays on the machine.
+    let mut crashes = client(&server, Consent::Crashes, None);
+    crashes.frame(0.0, 50.0, 16.0, 0);
+    start(&crashes, 0.0);
+    assert!(crashes.sink().is_empty());
+    let _ = crashes.tick(100.0, ok);
+    // Upload off overrides consent entirely.
+    let mut off = client(&server, Consent::Full, None);
+    off.apply_settings(TelemetrySettings {
+        upload: false,
+        ..settings(Consent::Full)
+    });
+    start(&off, 0.0);
+    let _ = off.tick(100.0, ok);
+    assert_eq!(server.store().requests, 0, "zero requests");
+    assert_eq!(server.store().bytes, 0);
+}
+
+#[test]
+fn an_outage_spools_batches_and_sends_them_first_later() {
+    let server = IngestServer::start(
+        Arc::new(EventRegistry::engine().unwrap()),
+        SymbolIndex::new(),
+    )
+    .unwrap();
+    let dir = temp("spool");
+    let spool = Spool::open(&dir, 8).unwrap();
+    let mut c = client(&server, Consent::Full, Some(spool.clone()));
+    start(&c, 0.0);
+    server.fail_next(1);
+    let r = c.tick(0.0, ok).upload.unwrap();
+    assert_eq!((r.events_sent, r.spooled), (0, 1));
+    assert_eq!(spool.pending().len(), 1);
+    // A later batch waits behind the spooled one.
+    c.emit(
+        "session.end",
+        5.0,
+        &[
+            ("seconds", Prop::Float(5.0)),
+            ("crashed", Prop::Bool(false)),
+        ],
+    )
+    .unwrap();
+    let r = c.tick(60.0, ok).upload.unwrap();
+    assert_eq!((r.spool_sent, r.events_sent), (1, 1));
+    assert!(spool.pending().is_empty());
+    let store = server.store();
+    assert_eq!(store.events.len(), 2);
+    assert!(
+        store.events[0].time_s < store.events[1].time_s,
+        "oldest first"
+    );
+    // Lowering consent forgets spooled events.
+    spool.push(SpoolKind::Events, b"{}").unwrap();
+    c.apply_settings(settings(Consent::Crashes));
+    let _ = c.tick(200.0, ok);
+    assert!(spool.pending().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ingest_drops_unknown_and_personal_events() {
+    let server = IngestServer::start(
+        Arc::new(EventRegistry::engine().unwrap()),
+        SymbolIndex::new(),
+    )
+    .unwrap();
+    let mut t = HttpTransport::loopback(server.addr()).unwrap();
+    let body = br#"{"events":[
+        {"name":"perf.typo","time_s":0,"session":1,"build":"1","props":{}},
+        {"name":"session.start","time_s":0,"session":1,"build":"1","props":{"mode":"a@b.com"}},
+        {"name":"session.start","time_s":0,"session":1,"build":"1","props":{"mode":"mission","email":"x"}},
+        {"name":"session.start","time_s":0,"session":2,"build":"1","props":{"mode":"mission"}}
+    ]}"#;
+    let r = t
+        .send(&Request::post(
+            EVENTS_PATH,
+            BATCH_CONTENT_TYPE,
+            body.to_vec(),
+        ))
+        .unwrap();
+    assert!(r.ok());
+    let store = server.store();
+    assert_eq!((store.events.len(), store.rejected), (1, 3));
+    let bad = t.send(&Request::post(
+        EVENTS_PATH,
+        BATCH_CONTENT_TYPE,
+        b"nope".to_vec(),
+    ));
+    assert_eq!(bad.unwrap().status, 400);
+    assert!(HttpTransport::loopback("8.8.8.8:80".parse().unwrap()).is_err());
+}
+
+#[test]
+fn diagnostics_crash_reports_upload_symbolicate_and_feed_the_crash_free_figure() {
+    let mut symbols = SymbolIndex::new();
+    symbols
+        .add_build(
+            BuildId(0xb1),
+            "0x1000 euc_kernel::step\n0x2000 game::tick\n",
+        )
+        .unwrap();
+    let server = IngestServer::start(Arc::new(EventRegistry::engine().unwrap()), symbols).unwrap();
+    let dir = temp("crashes");
+    euc_diagnostics::write_crash_report(&dir.join("s3.txt"), "stopped", &["0x2010", "main"])
+        .unwrap();
+    std::fs::write(dir.join("notes.txt"), "not a report").unwrap();
+    let found = find_reports(&dir, BuildId(0xb1)).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].message, "stopped");
+    assert_eq!(found[0].frames, ["0x2010", "main"]);
+    assert_eq!(
+        found[0].build_id,
+        Some(BuildId(0xb1)),
+        "the reading build stands in"
+    );
+
+    let mut c = client(&server, Consent::Crashes, None);
+    let crashes = c
+        .upload_crash_reports(&dir, "Test GPU", &["euc.frame", "euc.tick"])
+        .unwrap();
+    assert_eq!(crashes.len(), 1);
+    assert!(crashes[0].symbolicated);
+    assert_eq!(
+        crashes[0].frames[0], "game::tick+0x10",
+        "top frame symbolicated"
+    );
+    assert_eq!(crashes[0].upload.gpu, "Test GPU");
+    assert!(
+        find_reports(&dir, BuildId(0xb1)).unwrap().is_empty(),
+        "sent reports are removed"
+    );
+
+    // Sessions 1 to 4 started; session 2 crashed (its end says so) and session 3's report
+    // carried its id.
+    let full = client(&server, Consent::Full, None);
+    let registry = full.registry().clone();
+    for s in 1..=4u64 {
+        let e = registry
+            .event(
+                "session.start",
+                0.0,
+                SessionId(s),
+                None,
+                BuildId(0xb1),
+                &[("mode", Prop::Str("m".into()))],
+            )
+            .unwrap();
+        full.sink().emit(e);
+    }
+    let end = registry
+        .event(
+            "session.end",
+            9.0,
+            SessionId(2),
+            None,
+            BuildId(0xb1),
+            &[("seconds", Prop::Float(9.0)), ("crashed", Prop::Bool(true))],
+        )
+        .unwrap();
+    full.sink().emit(end);
+    let mut full = full;
+    full.tick(0.0, ok);
+    std::fs::write(
+        dir.join("s3.txt"),
+        "eucalyptus crash report\nboom\nsession: 3\nsymbols:\n0x1004\n",
+    )
+    .unwrap();
+    full.upload_crash_reports(&dir, "gpu", &[]).unwrap();
+    let cf = server.crash_free();
+    assert_eq!(
+        cf,
+        CrashFree {
+            sessions: 4,
+            crashed: 2
+        }
+    );
+    assert_eq!(cf.percent(), Some(50.0));
+    let playtest = CrashFree::from_reports(200, &found).percent().unwrap();
+    assert!(
+        (playtest - 99.5).abs() < 1e-9,
+        "200 sessions, one report: {playtest}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn remote_config_is_fetched_cached_and_its_kill_switch_stops_upload() {
+    let seed = [3u8; 32];
+    let server = IngestServer::start(
+        Arc::new(EventRegistry::engine().unwrap()),
+        SymbolIndex::new(),
+    )
+    .unwrap();
+    let dir = temp("config");
+    let mut c = client(&server, Consent::Full, None);
+    c.set_config_cache(ConfigCache::new(
+        public_key(&seed),
+        Some(dir.join("config.ron")),
+    ));
+    let doc = RemoteConfig {
+        generation: 1,
+        entries: vec![ConfigEntry {
+            cvar: "r.test_flag".into(),
+            value: SettingValue::Bool(true),
+            rollout_percent: 100,
+            region: None,
+            build_min: None,
+        }],
+    };
+    server.set_config(SignedConfig::sign(&doc, &seed).unwrap().to_bytes().unwrap());
+    let r = c.tick(0.0, ok);
+    assert_eq!(r.config.unwrap().unwrap().kept, ["r.test_flag"]);
+    assert_eq!(
+        c.config_values(),
+        vec![("r.test_flag".to_string(), SettingValue::Bool(true))]
+    );
+    // Not polled again before telemetry.config_poll_s.
+    assert!(c.tick(30.0, ok).config.is_none());
+
+    // A document signed with another key is ignored; the cached one stays.
+    let forged = RemoteConfig {
+        generation: 9,
+        ..doc.clone()
+    };
+    server.set_config(
+        SignedConfig::sign(&forged, &[4u8; 32])
+            .unwrap()
+            .to_bytes()
+            .unwrap(),
+    );
+    let r = c.tick(61.0, ok);
+    assert_eq!(r.config.unwrap(), Err(TelemetryError::BadSignature));
+    assert_eq!(c.config_values().len(), 1);
+
+    // The kill switch: telemetry.upload false forces nothing to be kept or sent.
+    let kill = RemoteConfig {
+        generation: 2,
+        entries: vec![ConfigEntry {
+            cvar: UPLOAD_KEY.into(),
+            value: SettingValue::Bool(false),
+            rollout_percent: 100,
+            region: None,
+            build_min: None,
+        }],
+    };
+    server.set_config(
+        SignedConfig::sign(&kill, &seed)
+            .unwrap()
+            .to_bytes()
+            .unwrap(),
+    );
+    let before = server.store().events.len();
+    let _ = c.tick(122.0, ok);
+    assert_eq!(c.consent(), Consent::None);
+    start(&c, 123.0);
+    assert!(c.sink().is_empty());
+    let _ = c.tick(300.0, ok);
+    assert_eq!(server.store().events.len(), before);
+    let _ = std::fs::remove_dir_all(dir);
+}

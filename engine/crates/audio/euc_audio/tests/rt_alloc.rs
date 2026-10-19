@@ -1,7 +1,8 @@
 //! The audio thread's `process` must not allocate or free, whatever the game thread does.
 
 use euc_audio::{
-    AttenuationCurve, AudioConfig, AudioEngine, ContainerNode, EmitterPose, ParamId, ParamTarget,
+    AcousticRay, AttenuationCurve, AudioConfig, AudioEngine, ContainerNode, DistanceBands,
+    DuckRule, EmitterPose, MixSettings, OcclusionResult, OutputProfile, ParamId, ParamTarget,
     SoundBank, SoundEvent, SoundEventId, SpatialMode, VoicePriority, BANK_VERSION,
 };
 use euc_ecs::Entity;
@@ -90,5 +91,105 @@ fn main() {
     println!(
         "rt_alloc: ok, {} callbacks, no allocations",
         stats.callbacks
+    );
+    cue_bar();
+}
+
+/// The cue bar on the audio thread: HRTF voices with moving delays, occluded voices, ducked
+/// buses and latency markers, still with no allocation in `process`.
+fn cue_bar() {
+    let config = AudioConfig {
+        max_real_voices: 6,
+        output: OutputProfile::Headphones,
+        mix: MixSettings {
+            hrtf: true,
+            hrtf_voices: 3,
+            competitive: true,
+            ..MixSettings::default()
+        },
+        ..AudioConfig::default()
+    };
+    let (mut audio, mut renderer) = AudioEngine::with_renderer(config).unwrap();
+    audio.load_media("burst", &[0.3; 4800], 2, 48_000).unwrap();
+    let mut shot = SoundEvent::simple("shot", "burst", "sfx");
+    shot.spatial = SpatialMode::ThreeD { spread_deg: 0.0 };
+    shot.priority = VoicePriority::Threat;
+    let mut step = SoundEvent::simple("step", "burst", "ambience");
+    step.spatial = SpatialMode::ThreeD { spread_deg: 0.0 };
+    let bank = SoundBank {
+        version: BANK_VERSION,
+        name: "cue".into(),
+        events: vec![shot, step],
+    };
+    audio.load_bank(&bank).unwrap();
+    let (sfx, ambience) = (
+        audio.bus_named("sfx").unwrap(),
+        audio.bus_named("ambience").unwrap(),
+    );
+    audio
+        .add_duck(DuckRule {
+            trigger: sfx,
+            target: ambience,
+            depth_db: 9.0,
+            attack_ms: 5.0,
+            release_ms: 50.0,
+        })
+        .unwrap();
+    audio.set_distance_bands(Some(DistanceBands::default()));
+    audio.set_acoustics(Some(Box::new(|ray: &AcousticRay| {
+        if ray.to.0.x > 0.0 {
+            OcclusionResult {
+                transmission: 0.3,
+                lowpass_hz: 900.0,
+                hits: 1,
+            }
+        } else {
+            OcclusionResult::CLEAR
+        }
+    })));
+    let emitters: Vec<Entity> = (0..4)
+        .map(|i| Entity::from_bits((1 << 32) | (10 + i)).unwrap())
+        .collect();
+    let mut out = vec![0.0f32; 256 * 2];
+    let (mut allocs, mut frees) = (0, 0);
+    for i in 0..1500u32 {
+        for (k, e) in emitters.iter().enumerate() {
+            let angle = f64::from(i) * 0.05 + k as f64;
+            audio.set_emitter(
+                *e,
+                EmitterPose::at(WorldPos(DVec3::new(
+                    angle.cos() * 8.0,
+                    0.0,
+                    angle.sin() * 8.0,
+                ))),
+            );
+        }
+        if i % 3 == 0 {
+            let e = emitters[(i as usize / 3) % emitters.len()];
+            audio.post(SoundEventId::from_name("shot"), Some(e), &[]);
+        }
+        if i % 5 == 0 {
+            audio.post(SoundEventId::from_name("step"), Some(emitters[0]), &[]);
+        }
+        audio.update();
+        let before = GLOBAL.report();
+        renderer.process(&mut out);
+        let after = GLOBAL.report();
+        allocs += after.allocations - before.allocations;
+        frees += after.frees - before.frees;
+    }
+    audio.update();
+    let stats = audio.stats();
+    assert_eq!(
+        (allocs, frees),
+        (0, 0),
+        "the cue bar allocated or freed in process"
+    );
+    assert!(stats.occlusion_rays > 0 && audio.latency_marker().count > 0);
+    println!(
+        "rt_alloc: cue bar ok, {} HRTF voices at the end, {} occlusion rays, {} markers",
+        stats.hrtf_voices,
+        stats.occlusion_rays,
+        audio.latency_marker().count
     );
 }

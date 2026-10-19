@@ -69,6 +69,14 @@ pub enum DrawCmd {
         sweep: f32,
         color: Color,
     },
+    /// A straight stroke from `from` to `to`, `width` pixels across, with round ends. Used by
+    /// the crosshair, hit markers, damage indicators and map arrows.
+    Line {
+        from: (f32, f32),
+        to: (f32, f32),
+        width: f32,
+        color: Color,
+    },
     /// Intersects the clip rectangle with `rect` until the matching [`DrawCmd::PopClip`].
     PushClip(Rect),
     PopClip,
@@ -138,7 +146,8 @@ impl DrawList {
                 DrawCmd::Rect { .. }
                 | DrawCmd::RoundedRect { .. }
                 | DrawCmd::Circle { .. }
-                | DrawCmd::Arc { .. } => out.0 += 1,
+                | DrawCmd::Arc { .. }
+                | DrawCmd::Line { .. } => out.0 += 1,
                 DrawCmd::Glyph { .. } | DrawCmd::GlyphShadow { .. } => out.1 += 1,
                 DrawCmd::Image { .. } => out.2 += 1,
                 DrawCmd::PushClip(_) => out.3 += 1,
@@ -236,6 +245,29 @@ pub fn arc_distance(dx: f32, dy: f32, radius: f32, width: f32, frame: [f32; 4], 
     } else {
         ((qx * qx + qy * qy).sqrt() - radius).abs() - half_width
     }
+}
+
+/// Signed distance from `(px, py)` to a stroke from `a` to `b`, `width` across with round ends:
+/// negative inside. Both renderers use it for [`DrawCmd::Line`].
+pub fn line_distance(px: f32, py: f32, a: (f32, f32), b: (f32, f32), width: f32) -> f32 {
+    let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+    let (wx, wy) = (px - a.0, py - a.1);
+    let len2 = ex * ex + ey * ey;
+    let t = if len2 > 0.0 {
+        ((wx * ex + wy * ey) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (dx, dy) = (wx - ex * t, wy - ey * t);
+    (dx * dx + dy * dy).sqrt() - width * 0.5
+}
+
+/// The box a [`DrawCmd::Line`] can touch: its ends grown by half its width and one pixel.
+pub fn line_area(a: (f32, f32), b: (f32, f32), width: f32) -> Rect {
+    let r = width * 0.5 + 1.0;
+    let (x0, y0) = (a.0.min(b.0) - r, a.1.min(b.1) - r);
+    let (x1, y1) = (a.0.max(b.0) + r, a.1.max(b.1) + r);
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
 }
 
 /// An RGBA8 image held for the UI.

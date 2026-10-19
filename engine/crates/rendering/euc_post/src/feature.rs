@@ -30,6 +30,7 @@ use euc_rhi::{
     TextureUsage, ViewDimension,
 };
 
+use crate::access::FLASH_MAX_RISE;
 use crate::color::{bake_lut, ColorGrade};
 use crate::exposure::{ExposureMode, HISTOGRAM_BINS, HISTOGRAM_MAX_EV, HISTOGRAM_MIN_EV};
 use crate::shaders::{
@@ -55,7 +56,7 @@ pub const POST_COLOR: &str = "post.color";
 /// weight where history would ghost (particles, animated textures).
 pub const REACTIVE_MASK: &str = "post.reactive_mask";
 
-const PARAMS_BYTES: u64 = 112;
+const PARAMS_BYTES: u64 = 176;
 
 /// An intermediate image post can copy out for agents and tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -302,7 +303,9 @@ impl PostFeature {
             PostDebug::Off => 0.0,
             PostDebug::History => 1.0,
         };
-        let values: [f32; 28] = [
+        let a = &s.access;
+        let m = a.filter_matrix();
+        let values: [f32; 44] = [
             HISTOGRAM_MIN_EV,
             1.0 / (HISTOGRAM_MAX_EV - HISTOGRAM_MIN_EV),
             e.metering.code() as f32,
@@ -331,6 +334,22 @@ impl PostFeature {
             0.5 / lut,
             if encode { 1.0 } else { 0.0 },
             debug,
+            a.sharpen,
+            if a.flash_limiter { FLASH_MAX_RISE } else { 0.0 },
+            if a.filters() { 1.0 } else { 0.0 },
+            0.0,
+            m[0][0],
+            m[0][1],
+            m[0][2],
+            0.0,
+            m[1][0],
+            m[1][1],
+            m[1][2],
+            0.0,
+            m[2][0],
+            m[2][1],
+            m[2][2],
+            0.0,
         ];
         values.iter().flat_map(|v| v.to_le_bytes()).collect()
     }

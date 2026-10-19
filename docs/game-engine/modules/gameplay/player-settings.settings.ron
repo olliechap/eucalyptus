@@ -93,6 +93,7 @@
             scope: Game,
             player: Profile,
             phase: 3,
+            live: true,
             spec: "Practice",
         ),
     ],
