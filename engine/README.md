@@ -77,7 +77,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `euc_gameplay` | L4 | Pawns and controllers, movement modes (walk, sprint, crouch, slide, jump, vault, climb with stamina, ladder), a third-person camera rig, grid movement with wandering for top-down tile games, checkpoints and respawn, checked saves, a greybox traversal harness |
 | `euc_script` | L4 | Visual-script graphs (`.mgraph`) compiled and type-checked to an IR, run on the fixed tick with budgets, host bindings, a wind node, hot reload; gameplay dylib reload |
 | `euc_narrative` | L4 | Camera sequences from RON with shots, cuts and checkpoints; a timed camera beat; dialogue in text boxes that type, scroll and wait |
-| `euc_telemetry` | L5 | A local crash report (nothing is uploaded) |
+| `euc_telemetry` | L5 | An event registry with typed schemas and a personal-data lint, consent levels, a batching sink with a disk spool, upload behind a transport trait, a local ingest server, crash reports read from diagnostics with a symbolication stub and the crash-free figure, signed remote config with a cache and kill switch |
 | `euc_build` | L5 | The names of the checks the workspace runs |
 | `euc_package` | L5 | Desktop archives with a signed manifest and a notices file, store depot layouts, install-time PSO warm-up bookkeeping (`cargo run -p xtask -- package`) |
 | `euc_agents` | L6 | The task board people and agents share, how each agent harness connects, and opening a terminal with one at work (no model call) |

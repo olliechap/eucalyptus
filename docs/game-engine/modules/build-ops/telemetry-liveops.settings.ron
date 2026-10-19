@@ -8,6 +8,25 @@
     prefixes: ["telemetry."],
     settings: [
         (
+            // The spec asks for consent before any upload but names no levels; none, crashes and
+            // full are the chosen levels, and none is the default so nothing is sent unasked.
+            key: "telemetry.consent",
+            name: "Share data",
+            help: "What the game may send: nothing, crash reports only, or crash reports with performance and session data. Nothing is sent until the player chooses.",
+            section: "Upload",
+            kind: Choice([
+                (value: "none", name: "Nothing"),
+                (value: "crashes", name: "Crash reports"),
+                (value: "full", name: "Crash reports and performance"),
+            ]),
+            default: "none",
+            scope: Game,
+            player: Profile,
+            phase: 3,
+            live: true,
+            spec: "What to build",
+        ),
+        (
             key: "telemetry.upload",
             name: "Telemetry upload",
             help: "Lets the game upload telemetry and crash reports. It is on only for players who consented, and live ops can turn it off remotely without a patch.",
@@ -16,6 +35,7 @@
             default: false,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -28,6 +48,7 @@
             unit: "Hz",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -40,6 +61,7 @@
             unit: "s",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -63,6 +85,7 @@
             unit: "s",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
