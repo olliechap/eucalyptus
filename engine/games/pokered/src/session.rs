@@ -13,11 +13,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::battle::{heals, take_item, Battle, Outcome, PlayerSide};
 use crate::data::GameData;
+use crate::dex::{DexMarks, Pokedex};
+use crate::evolution::{self, Evolution};
 use crate::gfx::{Ink, Palette, Textures, SCREEN_H, SCREEN_W};
 use crate::input::Pad;
 use crate::mon::Mon;
 use crate::overworld::{Overworld, WorldEvent};
 use crate::pack::Speech;
+use crate::party::PartyMenu;
 use crate::text_box_params;
 
 /// The save format this build writes.
@@ -46,6 +49,16 @@ pub struct SaveData {
     pub flags: BTreeSet<String>,
     /// Steps and battles, for checks.
     pub steps: u64,
+    /// Trainers beaten, as `Map:object index`.
+    #[serde(default)]
+    pub defeated: BTreeSet<String>,
+    /// Species seen and caught, for the Pokédex.
+    #[serde(default)]
+    pub seen: BTreeSet<String>,
+    #[serde(default)]
+    pub caught: BTreeSet<String>,
+    #[serde(default)]
+    pub player_id: u32,
 }
 
 /// Something a script does, in order.
@@ -76,6 +89,28 @@ pub enum Act {
         facing: Dir4,
     },
     Save,
+    /// Fights a trainer (see [`Session::start_trainer_battle`]).
+    Trainer(TrainerFight),
+}
+
+/// A trainer battle to start, and what to record when the player wins.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrainerFight {
+    /// The class (`YOUNGSTER` or `OPP_YOUNGSTER`) and party number from 1.
+    pub class: String,
+    pub party: usize,
+    /// The beaten-trainer key, normally `Map:object index` ([`defeat_key`]).
+    pub key: Option<String>,
+    /// An event flag to set when beaten, such as the map header's `EVENT_BEAT_...`.
+    pub event: Option<String>,
+    /// What the trainer says when beaten, and when the player loses.
+    pub end_text: Option<Dialogue>,
+    pub win_text: Option<Dialogue>,
+}
+
+/// The key a beaten map trainer is recorded under.
+pub fn defeat_key(map: &str, object: usize) -> String {
+    format!("{map}:{object}")
 }
 
 enum Scene {
@@ -91,8 +126,10 @@ enum Scene {
     },
     Battle(Box<Battle>),
     StartMenu(MenuCursor),
-    Party(MenuCursor),
+    Party(PartyMenu),
     Bag(MenuCursor),
+    Dex(Pokedex),
+    Evolution(Box<Evolution>),
 }
 
 /// A yes/no question waiting for an answer.
@@ -124,9 +161,26 @@ pub struct Session {
     /// Battles fought, for checks.
     pub battles: u32,
     pending_save: Option<SaveData>,
+    /// Trainers beaten, as `Map:object index` ([`defeat_key`]).
+    pub defeated: BTreeSet<String>,
+    /// Species seen and caught.
+    pub dex: DexMarks,
+    /// The player's ID number, given to the creatures they catch.
+    pub player_id: u32,
+    /// The trainer battle under way, to record when won.
+    fighting: Option<TrainerFight>,
+    /// Party creatures to evolve after the battle, in order.
+    evolutions: VecDeque<usize>,
 }
 
-const START_ITEMS: [&str; 5] = ["POKéMON", "ITEM", "PLAYER", "SAVE", "EXIT"];
+/// The start menu's items; POKéDEX shows once the story flag `got_pokedex` is set.
+fn start_items(flags: &BTreeSet<String>) -> Vec<&'static str> {
+    let mut items = vec!["POKéMON", "ITEM", "PLAYER", "SAVE", "EXIT"];
+    if flags.contains("got_pokedex") {
+        items.insert(0, "POKéDEX");
+    }
+    items
+}
 
 impl Session {
     /// A session at the title, with `save` to continue from when there is one.
@@ -154,7 +208,13 @@ impl Session {
             saved: None,
             battles: 0,
             pending_save: None,
+            defeated: BTreeSet::new(),
+            dex: DexMarks::default(),
+            player_id: 0,
+            fighting: None,
+            evolutions: VecDeque::new(),
         };
+        s.player_id = s.rng.range_u32(0..65536);
         if let Some(save) = save {
             s.pending_save = Some(save);
         }
@@ -166,6 +226,8 @@ impl Session {
         self.party.clear();
         self.bag.clear();
         self.flags.clear();
+        self.defeated.clear();
+        self.dex = DexMarks::default();
         let mut w = Overworld::new(&self.data, START_MAP, START_CELL, Dir4::Up, self.seed)?;
         w.blocked.insert("Route1".into());
         // Home's palette and LAST_MAP warps lead to town.
@@ -199,6 +261,14 @@ impl Session {
         self.player_name = save.player;
         self.rival_name = save.rival;
         self.steps = save.steps;
+        self.defeated = save.defeated;
+        self.dex = DexMarks {
+            seen: save.seen,
+            caught: save.caught,
+        };
+        if save.player_id != 0 {
+            self.player_id = save.player_id;
+        }
         if !self.flags.contains("got_starter") {
             w.blocked.insert("Route1".into());
         }
@@ -226,11 +296,108 @@ impl Session {
             shown: w.shown.clone(),
             flags: self.flags.clone(),
             steps: self.steps,
+            defeated: self.defeated.clone(),
+            seen: self.dex.seen.clone(),
+            caught: self.dex.caught.clone(),
+            player_id: self.player_id,
         })
+    }
+
+    /// Whether the trainer at object `object` of `map` has been beaten.
+    pub fn is_defeated(&self, map: &str, object: usize) -> bool {
+        self.defeated.contains(&defeat_key(map, object))
+    }
+
+    /// Records a beaten trainer (by [`defeat_key`]) so they are not fought again.
+    pub fn record_defeat(&mut self, key: &str) {
+        self.defeated.insert(key.to_string());
+    }
+
+    /// Starts a trainer battle now, with the screen's flashes first. When the player wins,
+    /// the fight's key is recorded and its event flag set; when they lose, they black out.
+    pub fn start_trainer_battle(&mut self, fight: TrainerFight) -> Result<(), String> {
+        let seed = self.rng.next_u64();
+        let battle = Battle::trainer(
+            &self.data,
+            &fight.class,
+            fight.party,
+            &self.party,
+            &self.rival_name,
+            seed,
+        )?
+        .with_end_text(fight.end_text.clone().map(|d| self.fill(d)))
+        .with_win_text(fight.win_text.clone().map(|d| self.fill(d)));
+        self.battles += 1;
+        self.fighting = Some(fight);
+        self.scene = Scene::Transition {
+            ticks: 40,
+            battle: Box::new(battle),
+        };
+        Ok(())
+    }
+
+    /// Marks a species seen in the Pokédex.
+    pub fn mark_seen(&mut self, species: &str) {
+        self.dex.see(species);
+    }
+
+    /// Marks a species caught (and seen).
+    pub fn mark_caught(&mut self, species: &str) {
+        self.dex.catch(species);
+    }
+
+    /// Uses an evolution item on party creature `index`: starts its evolution screen and
+    /// returns true when the item works on it (the caller takes the item).
+    pub fn evolve_with_item(&mut self, index: usize, item: &str) -> bool {
+        let Some(into) = self
+            .party
+            .get(index)
+            .and_then(|m| evolution::item_evolution(&self.data, m, item))
+        else {
+            return false;
+        };
+        self.scene = Scene::Evolution(Box::new(Evolution::new(
+            &self.data,
+            &self.party,
+            index,
+            &into,
+        )));
+        true
+    }
+
+    /// Adds a creature to the party as the player's own (their name and ID as its trainer's),
+    /// marking it caught. Returns false when the party is full.
+    pub fn add_to_party(&mut self, mut mon: Mon) -> bool {
+        self.dex.catch(&mon.species);
+        if mon.ot.is_empty() {
+            mon.ot = self.player_name.clone();
+            mon.ot_id = self.player_id;
+        }
+        if self.party.len() >= 6 {
+            return false;
+        }
+        self.party.push(mon);
+        true
     }
 
     pub fn in_battle(&self) -> bool {
         matches!(self.scene, Scene::Battle(_) | Scene::Transition { .. })
+    }
+
+    /// The scene showing, by name (`world`, `battle`, `party`, `dex`, `evolution` and so
+    /// on), for bots and tests.
+    pub fn scene_name(&self) -> &'static str {
+        match self.scene {
+            Scene::Title { .. } => "title",
+            Scene::World => "world",
+            Scene::Transition { .. } => "transition",
+            Scene::Battle(_) => "battle",
+            Scene::StartMenu(_) => "start-menu",
+            Scene::Party(_) => "party",
+            Scene::Bag(_) => "bag",
+            Scene::Dex(_) => "dex",
+            Scene::Evolution(_) => "evolution",
+        }
     }
 
     pub fn at_title(&self) -> bool {
@@ -336,7 +503,7 @@ impl Session {
                 };
                 battle.tick(&self.data, pad, &mut side);
                 match battle.outcome().cloned() {
-                    Some(outcome) => self.end_battle(outcome)?,
+                    Some(outcome) => self.end_battle(&battle, outcome)?,
                     None => Scene::Battle(battle),
                 }
             }
@@ -344,13 +511,29 @@ impl Session {
                 .tick_start_menu(pad, &mut menu)?
                 .unwrap_or(Scene::StartMenu(menu)),
             Scene::Party(mut menu) => {
-                if let Some((_, dy)) = pad.dir_pressed() {
-                    menu.step(0, dy);
-                }
-                if pad.b_pressed {
-                    Scene::StartMenu(MenuCursor::list(START_ITEMS.len()).wrapping())
+                if menu.tick(pad, &mut self.party) {
+                    self.start_menu_at("POKéMON")
                 } else {
                     Scene::Party(menu)
+                }
+            }
+            Scene::Dex(mut dex) => {
+                if dex.tick(pad, &self.data, &self.dex) {
+                    self.start_menu_at("POKéDEX")
+                } else {
+                    Scene::Dex(dex)
+                }
+            }
+            Scene::Evolution(mut evo) => {
+                evo.tick(&self.data, pad, &mut self.party);
+                if evo.done() {
+                    if evo.evolved {
+                        let sp = self.party[evo.mon].species.clone();
+                        self.dex.catch(&sp);
+                    }
+                    self.next_evolution()
+                } else {
+                    Scene::Evolution(evo)
                 }
             }
             Scene::Bag(mut menu) => {
@@ -358,7 +541,7 @@ impl Session {
                     menu.step(0, dy);
                 }
                 if pad.b_pressed {
-                    Scene::StartMenu(MenuCursor::list(START_ITEMS.len()).wrapping())
+                    self.start_menu_at("ITEM")
                 } else if pad.a_pressed {
                     match self.bag.get(menu.index()).cloned() {
                         Some((item, _)) => {
@@ -384,7 +567,7 @@ impl Session {
                             menu.set_items(self.bag.len() + 1);
                             Scene::Bag(menu)
                         }
-                        None => Scene::StartMenu(MenuCursor::list(START_ITEMS.len()).wrapping()),
+                        None => self.start_menu_at("ITEM"),
                     }
                 } else {
                     Scene::Bag(menu)
@@ -408,9 +591,7 @@ impl Session {
             return Ok(());
         };
         match event {
-            WorldEvent::Menu => {
-                self.scene = Scene::StartMenu(MenuCursor::list(START_ITEMS.len()).wrapping())
-            }
+            WorldEvent::Menu => self.scene = self.start_menu_at(""),
             WorldEvent::Talk {
                 actor,
                 speech,
@@ -479,6 +660,9 @@ impl Session {
                     Act::RemoveActor(i),
                 ];
             }
+        }
+        if let Some(acts) = actor.and_then(|i| self.trainer_acts(i)) {
+            return acts;
         }
         match speech {
             Speech::Text(label) => vec![Act::Say(d.text(label))],
@@ -612,9 +796,13 @@ impl Session {
                 Act::GiveMon { species, level } => {
                     if let Some(sp) = self.data.species(&species).cloned() {
                         let mon = Mon::new(&self.data, &sp, level, &mut self.rng);
-                        if self.party.len() < 6 {
-                            self.party.push(mon);
-                        }
+                        self.add_to_party(mon);
+                    }
+                }
+                Act::Trainer(fight) => {
+                    if self.party.iter().any(|m| !m.fainted()) {
+                        self.start_trainer_battle(fight)?;
+                        return Ok(true);
                     }
                 }
                 Act::GiveItem { item, count } => give_item(&mut self.bag, &item, count),
@@ -658,10 +846,12 @@ impl Session {
         if !pad.a_pressed {
             return Ok(None);
         }
-        Ok(Some(match menu.index() {
-            0 => Scene::Party(MenuCursor::list(self.party.len().max(1))),
-            1 => Scene::Bag(MenuCursor::list(self.bag.len() + 1).windowed(4)),
-            2 => {
+        let items = start_items(&self.flags);
+        Ok(Some(match items.get(menu.index()).copied().unwrap_or("EXIT") {
+            "POKéDEX" => Scene::Dex(Pokedex::new(&self.data, &self.dex)),
+            "POKéMON" => Scene::Party(PartyMenu::new(&self.party)),
+            "ITEM" => Scene::Bag(MenuCursor::list(self.bag.len() + 1).windowed(4)),
+            "PLAYER" => {
                 let money = self.money;
                 self.say(
                     Dialogue::line(format!("NAME/{}", self.player_name))
@@ -669,7 +859,7 @@ impl Session {
                 );
                 Scene::StartMenu(menu.clone())
             }
-            3 => {
+            "SAVE" => {
                 self.acts.push_back(Act::Save);
                 let saved = self.data.text("_GameSavedText");
                 self.acts.push_back(Act::Say(saved));
@@ -679,19 +869,98 @@ impl Session {
         }))
     }
 
-    fn end_battle(&mut self, outcome: Outcome) -> Result<Scene, String> {
+    /// The start menu with the cursor on `item` (or the top).
+    fn start_menu_at(&self, item: &str) -> Scene {
+        let items = start_items(&self.flags);
+        let mut menu = MenuCursor::list(items.len()).wrapping();
+        menu.select(items.iter().position(|i| *i == item).unwrap_or(0));
+        Scene::StartMenu(menu)
+    }
+
+    /// The next evolution waiting after a battle, or back to the world.
+    fn next_evolution(&mut self) -> Scene {
+        while let Some(i) = self.evolutions.pop_front() {
+            if let Some(into) = self
+                .party
+                .get(i)
+                .filter(|m| !m.fainted())
+                .and_then(|m| evolution::level_evolution(&self.data, m))
+            {
+                return Scene::Evolution(Box::new(Evolution::new(
+                    &self.data,
+                    &self.party,
+                    i,
+                    &into,
+                )));
+            }
+        }
+        Scene::World
+    }
+
+    /// Talking to a trainer: a fight if they have not been beaten, else what they say after.
+    fn trainer_acts(&self, actor: usize) -> Option<Vec<Act>> {
+        let w = self.world.as_ref()?;
+        let a = w.actors.get(actor)?;
+        let class = a.object.extra.first().filter(|c| c.starts_with("OPP_"))?;
+        let party: usize = a.object.extra.get(1)?.parse().ok()?;
+        let key = defeat_key(w.map_name(), a.index);
+        let header = a.object.trainer.clone();
+        let d = &self.data;
+        let event_done = header
+            .as_ref()
+            .is_some_and(|h| self.flags.contains(&h.event));
+        if self.defeated.contains(&key) || event_done {
+            return Some(match header.and_then(|h| h.after_text) {
+                Some(label) => vec![Act::Say(d.text(&label))],
+                None => self.fallback_speech(&a.object.speech),
+            });
+        }
+        let mut acts = match header.as_ref().and_then(|h| h.battle_text.clone()) {
+            Some(label) => vec![Act::Say(d.text(&label))],
+            None => self.fallback_speech(&a.object.speech),
+        };
+        acts.push(Act::Trainer(TrainerFight {
+            class: class.clone(),
+            party,
+            key: Some(key),
+            event: header.as_ref().map(|h| h.event.clone()),
+            end_text: header
+                .as_ref()
+                .and_then(|h| h.end_text.as_ref())
+                .map(|l| d.text(l)),
+            win_text: None,
+        }));
+        Some(acts)
+    }
+
+    fn fallback_speech(&self, speech: &Speech) -> Vec<Act> {
+        match speech {
+            Speech::Text(label) => vec![Act::Say(self.data.text(label))],
+            Speech::Script {
+                fallback: Some(label),
+                ..
+            } => vec![Act::Say(self.data.text(label))],
+            _ => Vec::new(),
+        }
+    }
+
+    fn end_battle(&mut self, battle: &Battle, outcome: Outcome) -> Result<Scene, String> {
+        for sp in &battle.seen {
+            self.dex.see(sp);
+        }
+        let fight = self.fighting.take();
         match outcome {
             Outcome::Caught(mon) => {
-                if self.party.len() < 6 {
-                    self.party.push(*mon);
-                } else {
+                if !self.add_to_party(*mon) {
                     self.acts.push_back(Act::Say(
                         Dialogue::line("There's no room").then(Break::Next, "for it in the party."),
                     ));
                 }
             }
             Outcome::Lost => {
-                // Home again, healed, as the original does before any centre is visited.
+                // Home again, healed, with half the money gone, as the original does before
+                // any centre is visited.
+                self.money /= 2;
                 let data = &self.data;
                 for m in &mut self.party {
                     m.heal(data);
@@ -699,10 +968,24 @@ impl Session {
                 if let Some(w) = &mut self.world {
                     w.enter(&self.data, "RedsHouse1F", (3, 6), Dir4::Up)?;
                 }
+                return Ok(Scene::World);
             }
-            Outcome::Won | Outcome::Ran => {}
+            Outcome::Won => {
+                self.money = (self.money + battle.money_won()).min(999_999);
+                if let Some(f) = fight {
+                    if let Some(key) = f.key {
+                        self.defeated.insert(key);
+                    }
+                    if let Some(event) = f.event {
+                        self.flags.insert(event);
+                    }
+                }
+            }
+            Outcome::Ran => {}
         }
-        Ok(Scene::World)
+        // Creatures that levelled up evolve now, one after another.
+        self.evolutions = battle.levelled.iter().copied().collect();
+        Ok(self.next_evolution())
     }
 
     /// Draws one frame onto `frame` (a 160x144 canvas).
@@ -729,9 +1012,10 @@ impl Session {
                     w.draw(frame, tex, &self.data, &palette)?;
                 }
                 if let Scene::StartMenu(menu) = &self.scene {
-                    let n = START_ITEMS.len() as i32;
+                    let items = start_items(&self.flags);
+                    let n = items.len() as i32;
                     ink.frame_box(frame, 10, 0, 19, n * 2 + 1);
-                    for (i, item) in START_ITEMS.iter().enumerate() {
+                    for (i, item) in items.iter().enumerate() {
                         let label = if *item == "PLAYER" {
                             self.player_name.clone()
                         } else {
@@ -757,25 +1041,10 @@ impl Session {
                 battle.draw(frame, &ink, tex, &self.data, &self.party, &self.bag)?;
             }
             Scene::Party(menu) => {
-                ink.rect(frame, 0, 0, SCREEN_W, SCREEN_H, 0);
-                for (i, m) in self.party.iter().enumerate() {
-                    let row = 1 + i as i32 * 2;
-                    ink.text(frame, &m.nick, 3, row);
-                    ink.tile(frame, 0x6e, 13, row);
-                    ink.text(frame, &m.level.to_string(), 14, row);
-                    ink.text(
-                        frame,
-                        &format!("{:>3}/{:>3}", m.hp, m.max_hp(&self.data)),
-                        12,
-                        row + 1,
-                    );
-                }
-                if !self.party.is_empty() {
-                    ink.cursor(frame, 1, 1 + menu.index() as i32 * 2);
-                }
-                ink.frame_box(frame, 0, 13, 19, 17);
-                ink.text(frame, "Choose a POKéMON.", 1, 14);
+                menu.draw(frame, &ink, tex, &self.data, &self.party, &self.player_name)?;
             }
+            Scene::Dex(dex) => dex.draw(frame, &ink, tex, &self.data, &self.dex)?,
+            Scene::Evolution(evo) => evo.draw(frame, &ink, tex, &self.data, &self.party)?,
             Scene::Bag(menu) => {
                 if let Some(w) = &self.world {
                     w.draw(frame, tex, &self.data, &palette)?;

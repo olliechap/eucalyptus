@@ -34,13 +34,15 @@ fn main() -> ExitCode {
     match pokered::import::import(source, out) {
         Ok(report) => {
             println!(
-                "pack {}: {} maps, {} tilesets, {} texts, {} species, {} moves, {} sprites, {} files",
+                "pack {}: {} maps, {} tilesets, {} texts, {} species, {} moves, {} trainer classes, {} dex entries, {} sprites, {} files",
                 out.display(),
                 report.maps,
                 report.tilesets,
                 report.texts,
                 report.species,
                 report.moves,
+                report.trainers,
+                report.dex,
                 report.sprites,
                 report.files
             );

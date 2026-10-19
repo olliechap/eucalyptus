@@ -15,13 +15,20 @@ pub mod battle;
 pub mod bot;
 pub mod client;
 pub mod data;
+pub mod dex;
+pub mod evolution;
+pub mod fight;
 pub mod gfx;
 pub mod import;
 pub mod input;
+pub mod learn;
 pub mod mon;
+pub mod moves;
 pub mod overworld;
 pub mod pack;
+pub mod party;
 pub mod session;
+pub mod trainer;
 
 use euc_narrative::dialogue::TextBoxParams;
 

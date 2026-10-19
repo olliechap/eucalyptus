@@ -19,9 +19,9 @@ use euc_tilemap::{Metatiles, TileAnimation, TileSet};
 use serde::Serialize;
 
 use crate::pack::{
-    self, flags, paths, Connection, Encounters, FontMap, Items, LedgeRule, MapData, MapIndex,
-    MapObject, Move, PackInfo, Palettes, Sign, Species, Speech, TextTable, TilesetRules, TypeChart,
-    Warp,
+    self, flags, paths, Connection, DexEntry, Encounters, FontMap, Items, LedgeRule, MapData,
+    MapIndex, MapObject, Move, PackInfo, Palettes, Sign, Species, Speech, TextTable, TilesetRules,
+    TrainerClass, TrainerHeader, Trainers, TypeChart, Warp,
 };
 use asm::{consts, label_bodies, local_body, number, parse, unquote, Line};
 use text::{convert, is_text, Charset, Part, TextBody};
@@ -35,6 +35,8 @@ pub struct Report {
     pub species: usize,
     pub moves: usize,
     pub sprites: usize,
+    pub trainers: usize,
+    pub dex: usize,
     pub files: usize,
     pub warnings: Vec<String>,
 }
@@ -262,6 +264,8 @@ pub fn import(source: &Path, out: &Path) -> Result<Report, String> {
     w.ron(paths::TEXT, &texts)?;
     let names = species(&src, &mut w, &charset, &mut report)?;
     moves(&src, &mut w, &charset, &mut report)?;
+    trainers(&src, &mut w, &charset, &mut report)?;
+    dex(&src, &mut w, &charset, &names, &mut report)?;
     types(&src, &mut w)?;
     items(&src, &mut w, &charset)?;
     palettes(&src, &mut w)?;
@@ -273,7 +277,6 @@ pub fn import(source: &Path, out: &Path) -> Result<Report, String> {
             w.copy(&p, &format!("gfx/battle/{file}.png"))?;
         }
     }
-    let _ = names;
     w.ron(
         paths::INFO,
         &PackInfo {
@@ -762,7 +765,7 @@ fn maps(
             .map(|s| parse(&s))
             .unwrap_or_default();
         let pointers = text_pointers(text_index, name);
-        let mut say = |text_id: &str| -> Speech {
+        let say = |texts: &mut TextTable, text_id: &str| -> Speech {
             match pointers.get(text_id) {
                 Some(label) => speech(text_index, cs, texts, label),
                 None => Speech::None,
@@ -793,10 +796,13 @@ fn maps(
                     x: number(l.arg(0)).unwrap_or(0) as i32,
                     y: number(l.arg(1)).unwrap_or(0) as i32,
                     text_id: l.arg(2).to_string(),
-                    speech: say(l.arg(2)),
+                    speech: say(texts, l.arg(2)),
                 }),
                 "object_event" => {
                     let name = object_names.get(objects.len()).cloned().unwrap_or_default();
+                    let trainer = pointers
+                        .get(l.arg(5))
+                        .and_then(|label| trainer_header(text_index, cs, texts, label));
                     objects.push(MapObject {
                         x: number(l.arg(0)).unwrap_or(0) as i32,
                         y: number(l.arg(1)).unwrap_or(0) as i32,
@@ -807,10 +813,11 @@ fn maps(
                         movement: l.arg(3).to_string(),
                         range: l.arg(4).to_string(),
                         text_id: l.arg(5).to_string(),
-                        speech: say(l.arg(5)),
+                        speech: say(texts, l.arg(5)),
                         extra: l.args.iter().skip(6).cloned().collect(),
                         hidden: hidden_objects.contains(&name),
                         name,
+                        trainer,
                     })
                 }
                 _ => {}
@@ -854,6 +861,234 @@ fn maps(
         report.maps += 1;
     }
     w.ron(paths::MAP_INDEX, &index)
+}
+
+/// The trainer header a person's text script hands to the talk-to-trainer routine
+/// (`ld hl, <Map>TrainerHeaderN`), with its texts put in the text table.
+fn trainer_header(
+    index: &HashMap<String, Vec<Line>>,
+    cs: &Charset,
+    texts: &mut TextTable,
+    label: &str,
+) -> Option<TrainerHeader> {
+    let body = index.get(label)?;
+    let header = body
+        .iter()
+        .find(|l| l.op == "ld" && l.arg(0) == "hl" && l.arg(1).contains("TrainerHeader"))?;
+    let line = index
+        .get(header.arg(1))?
+        .iter()
+        .find(|l| l.op == "trainer")?
+        .clone();
+    let mut text = |i: usize| match speech(index, cs, texts, line.arg(i)) {
+        Speech::Text(t) => Some(t),
+        _ => None,
+    };
+    Some(TrainerHeader {
+        event: line.arg(0).to_string(),
+        sight: number(line.arg(1)).unwrap_or(0) as u32,
+        battle_text: text(2),
+        end_text: text(3),
+        after_text: text(4),
+    })
+}
+
+/// Trainer classes from the trainer constants, names, pictures and money, AI tables and
+/// parties, with the class pictures copied to `trainers/`.
+fn trainers(src: &Source, w: &mut Out, cs: &Charset, report: &mut Report) -> Result<(), String> {
+    let classes: Vec<String> = src
+        .lines("constants/trainer_constants.asm")?
+        .into_iter()
+        .filter(|l| l.op == "trainer_const")
+        .map(|l| l.arg(0).to_string())
+        .filter(|c| c != "NOBODY")
+        .collect();
+    let names: Vec<String> = src
+        .lines("data/trainers/names.asm")?
+        .into_iter()
+        .filter(|l| l.op == "li")
+        .map(|l| cs.encode(unquote(l.arg(0))))
+        .collect();
+    let pic_money: Vec<(String, u32)> = src
+        .lines("data/trainers/pic_pointers_money.asm")?
+        .into_iter()
+        .filter(|l| l.op == "pic_money")
+        .map(|l| (l.arg(0).to_string(), number(l.arg(1)).unwrap_or(0) as u32))
+        .collect();
+    let choices: Vec<Vec<u32>> = src
+        .lines("data/trainers/move_choices.asm")?
+        .into_iter()
+        .filter(|l| l.op == "move_choices")
+        .map(|l| {
+            l.args
+                .iter()
+                .filter_map(|a| number(a))
+                .map(|n| n as u32)
+                .collect()
+        })
+        .collect();
+    let ai: Vec<(u32, String)> = src
+        .lines("data/trainers/ai_pointers.asm")?
+        .into_iter()
+        .filter(|l| l.op == "dbw")
+        .map(|l| (number(l.arg(0)).unwrap_or(0) as u32, l.arg(1).to_string()))
+        .collect();
+    let party_lines = src.lines("data/trainers/parties.asm")?;
+    let pointers: Vec<String> = party_lines
+        .iter()
+        .filter(|l| l.op == "dw")
+        .map(|l| l.arg(0).to_string())
+        .collect();
+    let bodies = label_bodies(&party_lines);
+    let pics = label_bodies(&src.lines("gfx/pics.asm")?);
+    let mut out = Trainers::default();
+    for (i, id) in classes.iter().enumerate() {
+        let parties = pointers
+            .get(i)
+            .and_then(|p| bodies.get(p))
+            .map(|body| {
+                body.iter()
+                    .filter(|l| l.op == "db")
+                    .map(|l| party_of(&l.args))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (pic_label, money) = pic_money.get(i).cloned().unwrap_or_default();
+        let pic = pics
+            .get(&pic_label)
+            .and_then(|b| b.iter().find(|l| l.op == "INCBIN"))
+            .map(|l| unquote(l.arg(0)).replace(".pic", ".png"));
+        let mut stem = String::new();
+        match pic {
+            Some(path) if src.path(&path).is_file() => {
+                stem = Path::new(&path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                w.copy(&src.path(&path), &paths::trainer_pic(&stem))?;
+            }
+            _ => report
+                .warnings
+                .push(format!("trainer class {id} has no picture")),
+        }
+        let (ai_uses, ai_name) = ai.get(i).cloned().unwrap_or((0, "GenericAI".into()));
+        out.classes.push(TrainerClass {
+            id: id.clone(),
+            name: names.get(i).cloned().unwrap_or_else(|| id.clone()),
+            pic: stem,
+            money,
+            move_choices: choices.get(i).cloned().unwrap_or_default(),
+            ai_uses,
+            ai: ai_name,
+            parties,
+        });
+    }
+    let special = label_bodies(&src.lines("data/trainers/special_moves.asm")?);
+    let pairs = |label: &str| -> Vec<(String, String)> {
+        special
+            .get(label)
+            .map(|b| {
+                b.iter()
+                    .filter(|l| l.op == "db" && l.args.len() == 2)
+                    .map(|l| (l.arg(0).to_string(), l.arg(1).to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    out.lone_moves = pairs("LoneMoves")
+        .into_iter()
+        .map(|(n, m)| (number(&n).unwrap_or(1) as u32, m))
+        .collect();
+    out.team_moves = pairs("TeamMoves");
+    report.trainers = out.classes.len();
+    w.ron(paths::TRAINERS, &out)
+}
+
+/// One party line: `level, species..., 0`, or `$FF, level, species, ..., 0`.
+fn party_of(args: &[String]) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    let Some(first) = args.first() else {
+        return out;
+    };
+    if number(first) == Some(0xff) {
+        for pair in args[1..].chunks(2) {
+            if let [lv, sp] = pair {
+                out.push((number(lv).unwrap_or(1) as u32, sp.clone()));
+            }
+        }
+    } else {
+        let level = number(first).unwrap_or(1) as u32;
+        for sp in &args[1..] {
+            if sp != "0" {
+                out.push((level, sp.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Pokédex entries: kind, height, weight and text, by species.
+fn dex(
+    src: &Source,
+    w: &mut Out,
+    cs: &Charset,
+    species: &[String],
+    report: &mut Report,
+) -> Result<(), String> {
+    let internal: HashMap<String, i64> = consts(&src.lines("constants/pokemon_constants.asm")?)
+        .into_iter()
+        .collect();
+    let lines = src.lines("data/pokemon/dex_entries.asm")?;
+    let pointers: Vec<String> = lines
+        .iter()
+        .filter(|l| l.op == "dw" && l.args.len() == 1)
+        .map(|l| l.arg(0).to_string())
+        .collect();
+    let bodies = label_bodies(&lines);
+    let texts = label_bodies(&src.lines("data/pokemon/dex_text.asm")?);
+    let mut out = Vec::new();
+    for id in species {
+        let Some(&k) = internal.get(id) else {
+            continue;
+        };
+        let Some(body) = pointers.get((k - 1) as usize).and_then(|p| bodies.get(p)) else {
+            continue;
+        };
+        let db: Vec<&Line> = body.iter().filter(|l| l.op == "db").collect();
+        let (Some(kind), Some(size)) = (db.first(), db.get(1)) else {
+            continue;
+        };
+        let weight = body
+            .iter()
+            .find(|l| l.op == "dw")
+            .and_then(|l| number(l.arg(0)))
+            .unwrap_or(0) as u32;
+        let text = body
+            .iter()
+            .find(|l| l.op == "text_far")
+            .and_then(|l| texts.get(l.arg(0)))
+            .and_then(|b| match convert(b, cs) {
+                TextBody::Parts(parts) => parts.into_iter().find_map(|p| match p {
+                    Part::Inline(d) => Some(d),
+                    Part::Far(_) => None,
+                }),
+                _ => None,
+            })
+            .unwrap_or_default();
+        out.push(DexEntry {
+            species: id.clone(),
+            kind: cs.encode(unquote(kind.arg(0))),
+            height: (
+                number(size.arg(0)).unwrap_or(0) as u32,
+                number(size.arg(1)).unwrap_or(0) as u32,
+            ),
+            weight,
+            text,
+        });
+    }
+    report.dex = out.len();
+    w.ron(paths::DEX, &out)
 }
 
 /// A map's text constants and the labels they point to.
