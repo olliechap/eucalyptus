@@ -1,0 +1,12 @@
+# Text files are LF in every checkout, as CI and the tools write them. Without this, Git for
+# Windows (core.autocrlf=true) checks them out with CRLF, and tests that compare a file the
+# engine writes with the one in the repository (levels, graph files, goldens) fail on Windows.
+* text=auto eol=lf
+
+# Scripts cmd runs need CRLF.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Third-party licence texts stay byte for byte as their authors shipped them.
+LICENSE_*.txt -text
+engine/crates/build-ops/euc_package/licences/*.txt -text
