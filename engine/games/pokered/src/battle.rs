@@ -51,7 +51,10 @@ enum Step {
     /// The trainer is about to send out this creature: the player may switch first.
     AskSwitch(usize),
     /// A party creature tries to learn a move with four known.
-    Learn { mon: usize, move_id: String },
+    Learn {
+        mon: usize,
+        move_id: String,
+    },
     End(Outcome),
 }
 
@@ -297,7 +300,9 @@ impl Battle {
     }
 
     fn trainer_name(&self) -> String {
-        self.foe.as_ref().map_or_else(String::new, |f| f.name.clone())
+        self.foe
+            .as_ref()
+            .map_or_else(String::new, |f| f.name.clone())
     }
 
     /// Queues the opponent sending out creature `i`.
@@ -643,12 +648,14 @@ impl Battle {
             // A switch that costs no turn: after fainting, or before the trainer's next.
             if why == PartyWhy::Free {
                 let old = side.party[self.active].nick.clone();
-                self.queue.push_front(Step::text(Dialogue::line(format!("Go! {nick}!"))));
+                self.queue
+                    .push_front(Step::text(Dialogue::line(format!("Go! {nick}!"))));
                 self.queue.push_front(Step::SendOut(i));
                 self.queue
                     .push_front(Step::text(Dialogue::line(format!("{old}, come back!"))));
             } else {
-                self.queue.push_front(Step::text(Dialogue::line(format!("Go! {nick}!"))));
+                self.queue
+                    .push_front(Step::text(Dialogue::line(format!("Go! {nick}!"))));
                 self.queue.push_front(Step::SendOut(i));
             }
             self.send_out(side, i);
@@ -769,7 +776,13 @@ impl Battle {
 
     /// One side acts (a move, or a trainer's item or switch), then takes its poison, burn
     /// or Leech Seed damage. Returns whether the turn goes on.
-    fn act(&mut self, data: &GameData, side: &mut PlayerSide<'_>, who: usize, choice: Choice) -> bool {
+    fn act(
+        &mut self,
+        data: &GameData,
+        side: &mut PlayerSide<'_>,
+        who: usize,
+        choice: Choice,
+    ) -> bool {
         if self.fight.escaped {
             return false;
         }
@@ -933,9 +946,18 @@ impl Battle {
     }
 
     /// Quick Attack goes first and Counter last; otherwise the faster, or a coin toss.
-    fn player_first(&mut self, data: &GameData, side: &mut PlayerSide<'_>, p: Choice, e: Choice) -> bool {
+    fn player_first(
+        &mut self,
+        data: &GameData,
+        side: &mut PlayerSide<'_>,
+        p: Choice,
+        e: Choice,
+    ) -> bool {
         let id = |v: &fight::Volatile, c: Choice| choice_id(v, c).unwrap_or_default();
-        let (pm, em) = (id(&self.fight.vol[PLAYER], p), id(&self.fight.vol[ENEMY], e));
+        let (pm, em) = (
+            id(&self.fight.vol[PLAYER], p),
+            id(&self.fight.vol[ENEMY], e),
+        );
         if pm == "QUICK_ATTACK" && em != "QUICK_ATTACK" {
             return true;
         }
@@ -987,7 +1009,8 @@ impl Battle {
                         data.text("_ItemUseBallText05")
                             .fill(|k| (k == "wEnemyMonNick").then(|| name.clone())),
                     );
-                    self.queue.push_back(Step::End(Outcome::Caught(Box::new(mon))));
+                    self.queue
+                        .push_back(Step::End(Outcome::Caught(Box::new(mon))));
                     return true;
                 }
                 let label = match shakes {
@@ -1015,7 +1038,10 @@ impl Battle {
             BattleItem::Cure(_) => {
                 side.party[a].cure();
                 self.fight.vol[PLAYER].toxic = None;
-                self.say(Dialogue::line(format!("{} was", side.party[a].nick)).then(Break::Next, "cured!"));
+                self.say(
+                    Dialogue::line(format!("{} was", side.party[a].nick))
+                        .then(Break::Next, "cured!"),
+                );
             }
             BattleItem::X(stat) => {
                 let mut pair = [&mut side.party[a], &mut self.enemies[self.enemy_index]];
@@ -1048,7 +1074,8 @@ impl Battle {
         }
         let any_left = side.party.iter().any(|m| !m.fainted());
         if player_down {
-            self.queue.push_back(Step::Fight(fight::Step::Faint { side: PLAYER }));
+            self.queue
+                .push_back(Step::Fight(fight::Step::Faint { side: PLAYER }));
             let nick = side.party[self.active].nick.clone();
             self.say(
                 data.text("_PlayerMonFaintedText")
@@ -1087,16 +1114,15 @@ impl Battle {
     }
 
     fn next_enemy(&self) -> Option<usize> {
-        if self.foe.is_none() {
-            return None;
-        }
+        self.foe.as_ref()?;
         (0..self.enemies.len()).find(|&i| !self.enemies[i].fainted())
     }
 
     /// The opponent's creature fainted: experience and effort for the creatures that fought
     /// it and are still standing, split between them.
     fn enemy_fainted(&mut self, data: &GameData, side: &mut PlayerSide<'_>) {
-        self.queue.push_back(Step::Fight(fight::Step::Faint { side: ENEMY }));
+        self.queue
+            .push_back(Step::Fight(fight::Step::Faint { side: ENEMY }));
         let foe_mon = self.enemies[self.enemy_index].clone();
         self.say(
             data.text("_EnemyMonFaintedText")
@@ -1283,9 +1309,18 @@ impl Battle {
             if let Some(f) = &self.foe {
                 if !f.class.pic.is_empty() {
                     let pal: Palette = data.palette("PAL_MEWMON");
-                    let t = tex.get(&data.content, &paths::trainer_pic(&f.class.pic), &pal, false)?;
+                    let t = tex.get(
+                        &data.content,
+                        &paths::trainer_pic(&f.class.pic),
+                        &pal,
+                        false,
+                    )?;
                     let x = 96 + (56 - t.w as i32) / 2;
-                    frame.push(CanvasQuad::new(t.id, [0, 0, t.w, t.h], [x, 56 - t.h as i32]));
+                    frame.push(CanvasQuad::new(
+                        t.id,
+                        [0, 0, t.w, t.h],
+                        [x, 56 - t.h as i32],
+                    ));
                 }
             }
         } else if let Some(e) = self.shown_enemy.and_then(|i| self.enemies.get(i)) {
@@ -1327,7 +1362,16 @@ impl Battle {
                 }
             }
             if !self.fainted_shown[0] {
-                hud(frame, ink, mon, self.shown_hp[0], mon.max_hp(data), 10, 7, true);
+                hud(
+                    frame,
+                    ink,
+                    mon,
+                    self.shown_hp[0],
+                    mon.max_hp(data),
+                    10,
+                    7,
+                    true,
+                );
             }
         }
         ink.frame_box(frame, 0, 12, 19, 17);
@@ -1592,7 +1636,11 @@ mod tests {
             if b.outcome().is_some() {
                 return;
             }
-            let held = if t % 2 == 0 { Held::a() } else { Held::default() };
+            let held = if t % 2 == 0 {
+                Held::a()
+            } else {
+                Held::default()
+            };
             pad = Pad::next(&pad, held);
             b.tick(data, &pad, side);
         }

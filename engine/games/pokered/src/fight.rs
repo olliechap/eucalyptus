@@ -23,10 +23,17 @@ pub const ENEMY: usize = 1;
 pub enum Step {
     Text(Dialogue),
     /// Move a side's shown HP towards `to`, a point a tick.
-    Hp { side: usize, to: u32 },
+    Hp {
+        side: usize,
+        to: u32,
+    },
     /// Blink a side after a hit.
-    Hit { side: usize },
-    Faint { side: usize },
+    Hit {
+        side: usize,
+    },
+    Faint {
+        side: usize,
+    },
 }
 
 /// A move in a creature's battle move list: what it is now (Mimic and Transform change it)
@@ -626,7 +633,9 @@ impl Fight {
             } else {
                 "_HitXTimesText"
             };
-            let d = data.text(label).fill(|k| (k == "NUM").then(|| done.to_string()));
+            let d = data
+                .text(label)
+                .fill(|k| (k == "NUM").then(|| done.to_string()));
             self.say(d);
             if cur.effect == Effect::Twineedle {
                 let side = Effect::PoisonSide(moves::percent(20) + 1);
@@ -640,10 +649,12 @@ impl Fight {
             }
             return;
         }
-        if hit && cur.effect != Effect::None && !cur.effect.handled_at_hit() {
-            if !cur.effect.always_happens() {
-                self.effect(data, mons, me, &cur, hit);
-            }
+        if hit
+            && cur.effect != Effect::None
+            && !cur.effect.handled_at_hit()
+            && !cur.effect.always_happens()
+        {
+            self.effect(data, mons, me, &cur, hit);
         }
     }
 
@@ -714,7 +725,7 @@ impl Fight {
                 self.text(data, mons, me, "_ConfusedNoMoreText", None);
             } else {
                 self.text(data, mons, me, "_IsConfusedText", None);
-                if self.roll() >= moves::percent(50) + 1 {
+                if self.roll() > moves::percent(50) {
                     let v = &mut self.vol[me];
                     v.bide = None;
                     v.thrash = 0;
@@ -813,8 +824,7 @@ impl Fight {
             false
         } else if cur.effect == Effect::Swift {
             return true;
-        } else if self.vol[foe].invulnerable
-            || (cur.effect.blocked_by_mist() && self.vol[foe].mist)
+        } else if self.vol[foe].invulnerable || (cur.effect.blocked_by_mist() && self.vol[foe].mist)
         {
             false
         } else if self.vol[me].x_accuracy {
@@ -849,7 +859,14 @@ impl Fight {
 
     /// The damage formula: physical or special by type, Reflect and Light Screen, stages,
     /// burn, and on a critical hit the creature's own stats at twice its level.
-    fn calc_damage(&self, data: &GameData, mons: &Pair<'_>, me: usize, cur: &Cur, crit: bool) -> u32 {
+    fn calc_damage(
+        &self,
+        data: &GameData,
+        mons: &Pair<'_>,
+        me: usize,
+        cur: &Cur,
+        crit: bool,
+    ) -> u32 {
         let foe = 1 - me;
         let special = data.is_special(&cur.data.kind);
         let (a_k, d_k) = if special { (4, 4) } else { (1, 2) };
@@ -938,7 +955,13 @@ impl Fight {
     }
 
     /// Damage to a side, or to its substitute. Returns whether a substitute broke.
-    fn apply_damage(&mut self, data: &GameData, mons: &mut Pair<'_>, side: usize, damage: u32) -> bool {
+    fn apply_damage(
+        &mut self,
+        data: &GameData,
+        mons: &mut Pair<'_>,
+        side: usize,
+        damage: u32,
+    ) -> bool {
         if damage == 0 {
             return false;
         }
@@ -995,7 +1018,15 @@ impl Fight {
     }
 
     /// Lowers the target's stat; returns whether it fell.
-    fn stat_down(&mut self, data: &GameData, mons: &Pair<'_>, me: usize, stat: Stat, n: i32, side: bool) -> bool {
+    fn stat_down(
+        &mut self,
+        data: &GameData,
+        mons: &Pair<'_>,
+        me: usize,
+        stat: Stat,
+        n: i32,
+        side: bool,
+    ) -> bool {
         let foe = 1 - me;
         let k = stat as usize;
         let before = self.vol[foe].stages[k];
@@ -1045,7 +1076,7 @@ impl Fight {
                 if me == ENEMY && self.roll() < moves::percent(25) + 1 {
                     return;
                 }
-                if sub || self.roll() >= moves::percent(33) + 1 {
+                if sub || self.roll() > moves::percent(33) {
                     return;
                 }
                 self.stat_down(data, mons, me, stat, 1, true);
@@ -1095,7 +1126,9 @@ impl Fight {
                     self.text(data, mons, me, "_PoisonedText", None);
                 }
             }
-            Effect::BurnSide(chance) | Effect::FreezeSide(chance) | Effect::ParalyzeSide(chance) => {
+            Effect::BurnSide(chance)
+            | Effect::FreezeSide(chance)
+            | Effect::ParalyzeSide(chance) => {
                 if sub {
                     return;
                 }
@@ -1608,7 +1641,13 @@ pub(crate) mod tests {
             mv("FOCUS_ENERGY", "FOCUS_ENERGY_EFFECT", 0, "NORMAL", 100),
             mv("THRASH", "THRASH_PETAL_DANCE_EFFECT", 90, "NORMAL", 100),
             mv("BIDE", "BIDE_EFFECT", 0, "NORMAL", 100),
-            mv("TELEPORT", "SWITCH_AND_TELEPORT_EFFECT", 0, "PSYCHIC_TYPE", 100),
+            mv(
+                "TELEPORT",
+                "SWITCH_AND_TELEPORT_EFFECT",
+                0,
+                "PSYCHIC_TYPE",
+                100,
+            ),
             mv("DISABLE", "DISABLE_EFFECT", 0, "NORMAL", 55),
             mv("MIRROR_MOVE", "MIRROR_MOVE_EFFECT", 0, "FLYING", 100),
         ];
@@ -1773,7 +1812,11 @@ pub(crate) mod tests {
         let a = mon(&data, "RATTATA", 30, &["DOUBLE_KICK", "DOUBLE_EDGE"]);
         let b = mon(&data, "RATTATA", 60, &["TACKLE"]);
         let (f, _, _) = until(&data, &a, &b, 0, |f, _, _| {
-            f.out.iter().filter(|s| matches!(s, Step::Hit { .. })).count() == 2
+            f.out
+                .iter()
+                .filter(|s| matches!(s, Step::Hit { .. }))
+                .count()
+                == 2
         });
         assert!(said(&f, "_MultiHitText"));
         let (f, x, y) = until(&data, &a, &b, 1, |_, _, y| y.hp < y.max_hp(&data));
@@ -1967,7 +2010,10 @@ pub(crate) mod tests {
         assert_eq!(f.types(&data, &pair, PLAYER)[0], "ROCK");
         assert_eq!(f.vol[PLAYER].moves.len(), 2);
         assert!(f.vol[PLAYER].moves.iter().all(|m| m.pp == 5));
-        assert_eq!(f.stat(&data, &pair, PLAYER, 2), f.stat(&data, &pair, ENEMY, 2));
+        assert_eq!(
+            f.stat(&data, &pair, PLAYER, 2),
+            f.stat(&data, &pair, ENEMY, 2)
+        );
         assert_eq!(f.shown_species(&pair, PLAYER), "GEODUDE");
     }
 

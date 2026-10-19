@@ -412,7 +412,10 @@ mod tests {
             Effect::StatDownSide(Stat::Speed)
         );
         assert_eq!(Effect::from_id("BURN_SIDE_EFFECT2"), Effect::BurnSide(77));
-        assert_eq!(Effect::from_id("POISON_SIDE_EFFECT1"), Effect::PoisonSide(52));
+        assert_eq!(
+            Effect::from_id("POISON_SIDE_EFFECT1"),
+            Effect::PoisonSide(52)
+        );
         assert_eq!(Effect::from_id("EFFECT_1E"), Effect::Unknown);
         assert!(Effect::Heal.residual_first() && Effect::Sleep.residual_second());
         assert!(Effect::Recoil.always_happens() && !Effect::HyperBeam.handled_at_hit());

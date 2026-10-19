@@ -61,7 +61,12 @@ pub fn party(data: &GameData, class: &TrainerClass, n: usize) -> Option<Vec<Mon>
         if let Some((slot, id)) = data.trainers.lone_moves.get(i - 1) {
             set_third(&mut out, (*slot as usize).saturating_sub(1), id);
         }
-    } else if let Some((_, id)) = data.trainers.team_moves.iter().find(|(c, _)| *c == class.id) {
+    } else if let Some((_, id)) = data
+        .trainers
+        .team_moves
+        .iter()
+        .find(|(c, _)| *c == class.id)
+    {
         set_third(&mut out, 4, id);
     } else if class.id == "RIVAL3" {
         set_third(&mut out, 0, "SKY_ATTACK");
@@ -211,7 +216,14 @@ pub enum AiAction {
 
 /// A class's AI routine, given a roll out of 256, its creature's HP, whether it has a status
 /// and how many of its creatures can still fight.
-pub fn ai_action(routine: &str, roll: u32, hp: u32, max: u32, statused: bool, alive: usize) -> Option<AiAction> {
+pub fn ai_action(
+    routine: &str,
+    roll: u32,
+    hp: u32,
+    max: u32,
+    statused: bool,
+    alive: usize,
+) -> Option<AiAction> {
     let below = |frac: u32| hp < max / frac;
     let chance = |n: u32| roll < n;
     let quarter = moves::percent(25) + 1;
@@ -235,7 +247,9 @@ pub fn ai_action(routine: &str, roll: u32, hp: u32, max: u32, statused: bool, al
             }
         }
         "BrockAI" if statused => Some(AiAction::FullHeal),
-        "MistyAI" | "BrunoAI" if chance(quarter) => Some(AiAction::XItem(Stat::Defense, "X_DEFEND")),
+        "MistyAI" | "BrunoAI" if chance(quarter) => {
+            Some(AiAction::XItem(Stat::Defense, "X_DEFEND"))
+        }
         "LtSurgeAI" if chance(quarter) => Some(AiAction::XItem(Stat::Speed, "X_SPEED")),
         "ErikaAI" if chance(half) && below(10) => Some(AiAction::Heal(50, "SUPER_POTION")),
         "BlaineAI" if chance(quarter) => Some(AiAction::Heal(50, "SUPER_POTION")),
@@ -299,7 +313,10 @@ mod tests {
         let types = ["NORMAL".to_string(), "NORMAL".to_string()];
         let mut rng = Rng::stream(1, StreamId(2));
         for _ in 0..50 {
-            assert_eq!(choose_move(&data, &[1], &vol, &target, &types, &mut rng), Some(1));
+            assert_eq!(
+                choose_move(&data, &[1], &vol, &target, &types, &mut rng),
+                Some(1)
+            );
         }
         // Against a ground type the electric move is discouraged when another can hit.
         let me = mon(&data, "PIKACHU", 20, &["THUNDERSHOCK", "TACKLE"]);
@@ -307,7 +324,10 @@ mod tests {
         let ground = ["GROUND".to_string(), "GROUND".to_string()];
         let healthy = mon(&data, "GEODUDE", 20, &["TACKLE"]);
         for _ in 0..50 {
-            assert_eq!(choose_move(&data, &[3], &vol, &healthy, &ground, &mut rng), Some(1));
+            assert_eq!(
+                choose_move(&data, &[3], &vol, &healthy, &ground, &mut rng),
+                Some(1)
+            );
         }
         // With no modifications (a youngster) either move may come.
         let picks: std::collections::BTreeSet<_> = (0..100)
@@ -334,13 +354,19 @@ mod tests {
 
     #[test]
     fn class_routines_use_items_by_their_rules() {
-        assert_eq!(ai_action("BrockAI", 255, 10, 40, true, 2), Some(AiAction::FullHeal));
+        assert_eq!(
+            ai_action("BrockAI", 255, 10, 40, true, 2),
+            Some(AiAction::FullHeal)
+        );
         assert_eq!(ai_action("BrockAI", 0, 10, 40, false, 2), None);
         assert_eq!(
             ai_action("CooltrainerFAI", 255, 3, 40, false, 2),
             Some(AiAction::Heal(200, "HYPER_POTION"))
         );
-        assert_eq!(ai_action("CooltrainerFAI", 255, 7, 40, false, 2), Some(AiAction::Switch));
+        assert_eq!(
+            ai_action("CooltrainerFAI", 255, 7, 40, false, 2),
+            Some(AiAction::Switch)
+        );
         assert_eq!(ai_action("CooltrainerFAI", 255, 7, 40, false, 1), None);
         assert_eq!(ai_action("LanceAI", 200, 1, 40, false, 1), None);
         assert!(ai_action("MistyAI", 10, 40, 40, false, 1).is_some());

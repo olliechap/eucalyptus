@@ -189,13 +189,16 @@ impl Pokedex {
         ));
         ink.text(frame, &format!("No.{:03}", sp.dex), 2, 8);
         ink.text(frame, &sp.name, 9, 2);
-        let entry = data
-            .dex_entry(id)
-            .filter(|_| marks.caught.contains(id));
+        let entry = data.dex_entry(id).filter(|_| marks.caught.contains(id));
         match entry {
             Some(e) => {
                 ink.text(frame, &e.kind, 9, 4);
-                ink.text(frame, &format!("HT  {}'{:02}\"", e.height.0, e.height.1), 9, 6);
+                ink.text(
+                    frame,
+                    &format!("HT  {}'{:02}\"", e.height.0, e.height.1),
+                    9,
+                    6,
+                );
                 ink.text(
                     frame,
                     &format!("WT {:>4}.{}lb", e.weight / 10, e.weight % 10),

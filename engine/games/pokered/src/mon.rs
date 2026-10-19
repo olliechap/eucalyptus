@@ -127,7 +127,8 @@ impl Mon {
 
     /// The stats, looked up by species (all ones when the pack lacks it).
     pub fn stats_in(&self, data: &GameData) -> Stats {
-        data.species(&self.species).map_or([1; 5], |s| self.stats(s))
+        data.species(&self.species)
+            .map_or([1; 5], |s| self.stats(s))
     }
 
     pub fn max_hp(&self, data: &GameData) -> u32 {

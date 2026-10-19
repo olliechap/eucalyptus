@@ -31,7 +31,13 @@ pub fn draw_party_list(
     }
 }
 
-fn draw_rows(frame: &mut CanvasFrame, ink: &Ink, data: &GameData, party: &[Mon], marked: Option<usize>) {
+fn draw_rows(
+    frame: &mut CanvasFrame,
+    ink: &Ink,
+    data: &GameData,
+    party: &[Mon],
+    marked: Option<usize>,
+) {
     ink.rect(frame, 0, 0, 160, 144, 0);
     for (i, m) in party.iter().enumerate() {
         let row = 1 + i as i32 * 2;
@@ -160,7 +166,9 @@ impl PartyMenu {
         player: &str,
     ) -> Result<(), String> {
         match self.view {
-            View::List => draw_party_list(frame, ink, data, party, &self.cursor, "Choose a\nPOKéMON."),
+            View::List => {
+                draw_party_list(frame, ink, data, party, &self.cursor, "Choose a\nPOKéMON.")
+            }
             View::Sub => {
                 draw_party_list(frame, ink, data, party, &self.cursor, "");
                 ink.frame_box(frame, 11, 11, 19, 17);
@@ -203,8 +211,12 @@ pub fn summary(
         let t = tex.get(&data.content, &paths::front(&sp.pic), &pal, false)?;
         // Mirrored, facing right, as the original shows it here.
         frame.push(
-            CanvasQuad::new(t.id, [0, 0, t.w, t.h], [8 + (56 - t.w as i32) / 2, 56 - t.h as i32])
-                .flipped_x(true),
+            CanvasQuad::new(
+                t.id,
+                [0, 0, t.w, t.h],
+                [8 + (56 - t.w as i32) / 2, 56 - t.h as i32],
+            )
+            .flipped_x(true),
         );
         ink.text(frame, &format!("No.{:03}", sp.dex), 1, 7);
     }

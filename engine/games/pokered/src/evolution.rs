@@ -16,7 +16,12 @@ use crate::text_box_params;
 
 /// What a creature would evolve into by `method` (`LEVEL`, `ITEM`, `TRADE`) when `ok`
 /// accepts the method's parameter (a level or an item).
-fn evolves_by(data: &GameData, mon: &Mon, method: &str, ok: impl Fn(&str) -> bool) -> Option<String> {
+fn evolves_by(
+    data: &GameData,
+    mon: &Mon,
+    method: &str,
+    ok: impl Fn(&str) -> bool,
+) -> Option<String> {
     data.species(&mon.species)?
         .evolutions
         .iter()
@@ -260,7 +265,12 @@ mod tests {
         ];
         let mut species = data.species.clone();
         species.push(raticate);
-        GameData::from_parts(species, data.moves.clone(), data.types.clone(), Default::default())
+        GameData::from_parts(
+            species,
+            data.moves.clone(),
+            data.types.clone(),
+            Default::default(),
+        )
     }
 
     #[test]
@@ -270,7 +280,10 @@ mod tests {
         assert_eq!(level_evolution(&data, &m), None);
         m.level = 20;
         assert_eq!(level_evolution(&data, &m).as_deref(), Some("RATICATE"));
-        assert_eq!(item_evolution(&data, &m, "MOON_STONE").as_deref(), Some("GEODUDE"));
+        assert_eq!(
+            item_evolution(&data, &m, "MOON_STONE").as_deref(),
+            Some("GEODUDE")
+        );
         assert_eq!(item_evolution(&data, &m, "FIRE_STONE"), None);
         assert_eq!(trade_evolution(&data, &m), None);
         m.hp = m.max_hp(&data) - 3;
@@ -291,7 +304,14 @@ mod tests {
             if e.done() {
                 break;
             }
-            pad = Pad::next(&pad, if t % 2 == 0 { Held::a() } else { Held::default() });
+            pad = Pad::next(
+                &pad,
+                if t % 2 == 0 {
+                    Held::a()
+                } else {
+                    Held::default()
+                },
+            );
             e.tick(&data, &pad, &mut party);
         }
         assert!(e.done() && e.evolved);

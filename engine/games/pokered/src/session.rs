@@ -17,6 +17,7 @@ use crate::dex::{DexMarks, Pokedex};
 use crate::evolution::{self, Evolution};
 use crate::gfx::{Ink, Palette, Textures, SCREEN_H, SCREEN_W};
 use crate::input::Pad;
+use crate::learn::Learner;
 use crate::mon::Mon;
 use crate::overworld::{Overworld, WorldEvent};
 use crate::pack::Speech;
@@ -130,6 +131,7 @@ enum Scene {
     Bag(MenuCursor),
     Dex(Pokedex),
     Evolution(Box<Evolution>),
+    Learn(Box<Learner>),
 }
 
 /// A yes/no question waiting for an answer.
@@ -365,6 +367,41 @@ impl Session {
         true
     }
 
+    /// Starts the evolution screen for party creature `index` into `into` (a trade, say).
+    pub fn evolve(&mut self, index: usize, into: &str) -> bool {
+        if index >= self.party.len() || self.data.species(into).is_none() {
+            return false;
+        }
+        self.scene = Scene::Evolution(Box::new(Evolution::new(
+            &self.data,
+            &self.party,
+            index,
+            into,
+        )));
+        true
+    }
+
+    /// Teaches party creature `index` a move (a machine, say): learned at once when it knows
+    /// fewer than four, else the forget-a-move questions open. Returns false when it already
+    /// knows the move.
+    pub fn teach(&mut self, index: usize, move_id: &str) -> bool {
+        let Some(mon) = self.party.get_mut(index) else {
+            return false;
+        };
+        if mon.knows(move_id) {
+            return false;
+        }
+        if !mon.learn(&self.data, move_id) {
+            self.scene = Scene::Learn(Box::new(Learner::new(
+                &self.data,
+                &self.party,
+                index,
+                move_id,
+            )));
+        }
+        true
+    }
+
     /// Adds a creature to the party as the player's own (their name and ID as its trainer's),
     /// marking it caught. Returns false when the party is full.
     pub fn add_to_party(&mut self, mut mon: Mon) -> bool {
@@ -397,6 +434,22 @@ impl Session {
             Scene::Bag(_) => "bag",
             Scene::Dex(_) => "dex",
             Scene::Evolution(_) => "evolution",
+            Scene::Learn(_) => "learn",
+        }
+    }
+
+    /// Whether the move-learning screen waits for an answer, for bots and tests.
+    pub fn learner_waiting(&self) -> bool {
+        matches!(&self.scene, Scene::Learn(l) if l.awaiting())
+    }
+
+    /// The start menu's cursor and items while it is open, for bots and tests.
+    pub fn start_menu(&self) -> Option<(usize, Vec<&'static str>)> {
+        match &self.scene {
+            Scene::StartMenu(m) if self.text.is_none() => {
+                Some((m.index(), start_items(&self.flags)))
+            }
+            _ => None,
         }
     }
 
@@ -442,7 +495,9 @@ impl Session {
         if let Some(tb) = &mut self.text {
             tb.tick(pad.a_pressed || pad.b_pressed, pad.a || pad.b);
             if tb.done() {
+                // The press that closed the box does nothing else (it would talk again).
                 self.text = None;
+                return Ok(());
             } else {
                 // People keep walking while the player reads.
                 if let (Some(w), Scene::World) = (&mut self.world, &self.scene) {
@@ -534,6 +589,14 @@ impl Session {
                     self.next_evolution()
                 } else {
                     Scene::Evolution(evo)
+                }
+            }
+            Scene::Learn(mut learner) => {
+                learner.tick(&self.data, pad, &mut self.party);
+                if learner.done() {
+                    Scene::World
+                } else {
+                    Scene::Learn(learner)
                 }
             }
             Scene::Bag(mut menu) => {
@@ -847,26 +910,28 @@ impl Session {
             return Ok(None);
         }
         let items = start_items(&self.flags);
-        Ok(Some(match items.get(menu.index()).copied().unwrap_or("EXIT") {
-            "POKéDEX" => Scene::Dex(Pokedex::new(&self.data, &self.dex)),
-            "POKéMON" => Scene::Party(PartyMenu::new(&self.party)),
-            "ITEM" => Scene::Bag(MenuCursor::list(self.bag.len() + 1).windowed(4)),
-            "PLAYER" => {
-                let money = self.money;
-                self.say(
-                    Dialogue::line(format!("NAME/{}", self.player_name))
-                        .then(Break::Next, format!("MONEY/${money}")),
-                );
-                Scene::StartMenu(menu.clone())
-            }
-            "SAVE" => {
-                self.acts.push_back(Act::Save);
-                let saved = self.data.text("_GameSavedText");
-                self.acts.push_back(Act::Say(saved));
-                Scene::World
-            }
-            _ => Scene::World,
-        }))
+        Ok(Some(
+            match items.get(menu.index()).copied().unwrap_or("EXIT") {
+                "POKéDEX" => Scene::Dex(Pokedex::new(&self.data, &self.dex)),
+                "POKéMON" => Scene::Party(PartyMenu::new(&self.party)),
+                "ITEM" => Scene::Bag(MenuCursor::list(self.bag.len() + 1).windowed(4)),
+                "PLAYER" => {
+                    let money = self.money;
+                    self.say(
+                        Dialogue::line(format!("NAME/{}", self.player_name))
+                            .then(Break::Next, format!("MONEY/${money}")),
+                    );
+                    Scene::StartMenu(menu.clone())
+                }
+                "SAVE" => {
+                    self.acts.push_back(Act::Save);
+                    let saved = self.data.text("_GameSavedText");
+                    self.acts.push_back(Act::Say(saved));
+                    Scene::World
+                }
+                _ => Scene::World,
+            },
+        ))
     }
 
     /// The start menu with the cursor on `item` (or the top).
@@ -1045,6 +1110,12 @@ impl Session {
             }
             Scene::Dex(dex) => dex.draw(frame, &ink, tex, &self.data, &self.dex)?,
             Scene::Evolution(evo) => evo.draw(frame, &ink, tex, &self.data, &self.party)?,
+            Scene::Learn(learner) => {
+                if let Some(w) = &self.world {
+                    w.draw(frame, tex, &self.data, &palette)?;
+                }
+                learner.draw(frame, &ink, &self.data, &self.party);
+            }
             Scene::Bag(menu) => {
                 if let Some(w) = &self.world {
                     w.draw(frame, tex, &self.data, &palette)?;

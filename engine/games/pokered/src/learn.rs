@@ -61,6 +61,11 @@ impl Learner {
         self.done
     }
 
+    /// Whether a question or the move list waits for the player (no text showing).
+    pub fn awaiting(&self) -> bool {
+        self.text.is_none() && !self.done && self.stage != Stage::Closing
+    }
+
     fn nick<'a>(&self, party: &'a [Mon]) -> &'a str {
         party.get(self.mon).map_or("", |m| m.nick.as_str())
     }
@@ -253,7 +258,12 @@ mod tests {
         )];
         let mut l = Learner::new(&data, &party, 0, "SLASH");
         press(&mut l, &data, &mut party, Held::a()); // yes, delete
-        press(&mut l, &data, &mut party, Held::toward(euc_gameplay::grid::Dir4::Down));
+        press(
+            &mut l,
+            &data,
+            &mut party,
+            Held::toward(euc_gameplay::grid::Dir4::Down),
+        );
         press(&mut l, &data, &mut party, Held::a()); // forget GROWL
         assert_eq!(party[0].moves[1].id, "SLASH");
         assert_eq!(l.learned, Some(1));
