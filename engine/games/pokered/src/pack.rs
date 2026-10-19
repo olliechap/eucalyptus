@@ -10,7 +10,7 @@ use euc_narrative::dialogue::Dialogue;
 use serde::{Deserialize, Serialize};
 
 /// The pack format this build writes and reads.
-pub const PACK_FORMAT: u32 = 2;
+pub const PACK_FORMAT: u32 = 3;
 
 /// `pack.ron`: what made the pack.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -94,8 +94,10 @@ pub enum Speech {
         label: String,
         fallback: Option<String>,
     },
-    /// One of the shared scripts, such as `pokecenter_nurse` or `mart`.
+    /// One of the shared scripts, such as `pokecenter_nurse`.
     Special(String),
+    /// A shop clerk, with the items the shop sells.
+    Mart(Vec<String>),
     /// Nothing found.
     None,
 }
@@ -224,6 +226,32 @@ pub struct MapData {
     pub objects: Vec<MapObject>,
     pub grass: Option<Encounters>,
     pub water: Option<Encounters>,
+    /// Things hidden in the background: items, PCs and the like.
+    #[serde(default)]
+    pub hidden: Vec<HiddenEvent>,
+}
+
+/// Something in the background the player finds by pressing A facing it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HiddenEvent {
+    pub x: i32,
+    pub y: i32,
+    /// The routine it runs, such as `HiddenItems`, `OpenPokemonCenterPC` or `OpenRedsPC`.
+    pub kind: String,
+    /// Its argument: an item for `HiddenItems`, a text label for a printed text.
+    pub arg: String,
+}
+
+/// `story.ron`: what the story layer needs from the disassembly's tables.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StoryData {
+    /// Every event flag constant, in bit order.
+    pub events: Vec<String>,
+    /// Objects a story event shows or hides, by map name and object constant, and whether
+    /// each is shown when a new game starts.
+    pub toggles: Vec<(String, String, bool)>,
+    /// Where a fly (or a blackout) to a town lands: map name and cell.
+    pub fly_warps: Vec<(String, i32, i32)>,
 }
 
 /// Facts about the map list the game needs: which maps are towns, routes and indoors.
@@ -259,6 +287,9 @@ pub struct Species {
     pub pic: String,
     /// The palette the battle draws it with, such as `PAL_GREENMON`.
     pub palette: String,
+    /// The moves it can learn from machines.
+    #[serde(default)]
+    pub tmhm: Vec<String>,
 }
 
 /// `moves.ron` entries.
@@ -304,6 +335,12 @@ pub struct Palettes {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Items {
     pub names: BTreeMap<String, String>,
+    /// What each item costs in a shop (half of it when sold); 0 for what cannot be sold.
+    #[serde(default)]
+    pub prices: BTreeMap<String, u32>,
+    /// The move each machine (`TM_BIDE`, `HM_CUT`) teaches.
+    #[serde(default)]
+    pub machines: BTreeMap<String, String>,
 }
 
 /// `music.ron`: the sounds the pack has and the song each map plays. Songs are
@@ -355,6 +392,17 @@ pub mod paths {
 
     pub const TRAINERS: &str = "trainers.ron";
     pub const DEX: &str = "dex.ron";
+    pub const STORY: &str = "story.ron";
+    /// The "!", "?" and happy bubbles over people's heads.
+    pub fn emote(name: &str) -> String {
+        format!("gfx/emotes/{name}.png")
+    }
+    /// The player's picture (the intro and the trainer card).
+    pub const PLAYER_FRONT: &str = "gfx/player_front.png";
+    /// The eight badges, 16 pixels square, in a column.
+    pub const BADGES: &str = "gfx/badges.png";
+    /// The healing machine's ball, as the centres draw it.
+    pub const HEAL_MACHINE: &str = "gfx/heal_machine.png";
 
     pub fn trainer_pic(pic: &str) -> String {
         format!("trainers/{pic}.png")

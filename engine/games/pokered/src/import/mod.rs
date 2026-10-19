@@ -20,9 +20,9 @@ use euc_tilemap::{Metatiles, TileAnimation, TileSet};
 use serde::Serialize;
 
 use crate::pack::{
-    self, flags, paths, Connection, DexEntry, Encounters, FontMap, Items, LedgeRule, MapData,
-    MapIndex, MapObject, Move, PackInfo, Palettes, Sign, Species, Speech, TextTable, TilesetRules,
-    TrainerClass, TrainerHeader, Trainers, TypeChart, Warp,
+    self, flags, paths, Connection, DexEntry, Encounters, FontMap, HiddenEvent, Items, LedgeRule,
+    MapData, MapIndex, MapObject, Move, PackInfo, Palettes, Sign, Species, Speech, StoryData,
+    TextTable, TilesetRules, TrainerClass, TrainerHeader, Trainers, TypeChart, Warp,
 };
 use asm::{consts, label_bodies, local_body, number, parse, unquote, Line};
 use text::{convert, is_text, Charset, Part, TextBody};
@@ -250,7 +250,7 @@ pub fn import(source: &Path, out: &Path) -> Result<Report, String> {
     let charset = Charset::from_lines(&src.lines("constants/charmap.asm")?);
 
     font(&src, &mut w, &charset)?;
-    let text_index = src.labels(&["text", "data/text", "scripts", "engine"]);
+    let text_index = src.labels(&["text", "data/text", "data/items", "scripts", "engine"]);
     let mut texts = text_table(&text_index, &charset, &mut report);
     let sprites = sprites(&src, &mut w, &mut report)?;
     let tilesets = tilesets(&src, &mut w, &mut report)?;
@@ -273,9 +273,19 @@ pub fn import(source: &Path, out: &Path) -> Result<Report, String> {
     dex(&src, &mut w, &charset, &names, &mut report)?;
     types(&src, &mut w)?;
     items(&src, &mut w, &charset)?;
+    story(&src, &mut w)?;
     palettes(&src, &mut w)?;
     ledges(&src, &mut w)?;
     w.copy(&src.path("gfx/player/redb.png"), paths::PLAYER_BACK)?;
+    w.copy(&src.path("gfx/player/red.png"), paths::PLAYER_FRONT)?;
+    w.copy(&src.path("gfx/trainer_card/badges.png"), paths::BADGES)?;
+    w.copy(&src.path("gfx/overworld/heal_machine.png"), paths::HEAL_MACHINE)?;
+    for emote in ["shock", "question", "happy"] {
+        w.copy(
+            &src.path(&format!("gfx/emotes/{emote}.png")),
+            &paths::emote(emote),
+        )?;
+    }
     for file in ["balls", "battle_hud_1", "battle_hud_2", "battle_hud_3"] {
         let p = src.path(&format!("gfx/battle/{file}.png"));
         if p.is_file() {
@@ -316,10 +326,20 @@ fn font(src: &Source, w: &mut Out, cs: &Charset) -> Result<(), String> {
     )
 }
 
-/// Every text label whose body is text, with `text_far` followed.
+/// Every text label whose body is text (the `_` labels, and any other a `text_far` names), with
+/// `text_far` followed.
 fn text_table(index: &HashMap<String, Vec<Line>>, cs: &Charset, report: &mut Report) -> TextTable {
     let mut table = TextTable::new();
-    let mut labels: Vec<&String> = index.keys().filter(|l| l.starts_with('_')).collect();
+    let far: std::collections::HashSet<&str> = index
+        .values()
+        .flatten()
+        .filter(|l| l.op == "text_far")
+        .map(|l| l.arg(0))
+        .collect();
+    let mut labels: Vec<&String> = index
+        .keys()
+        .filter(|l| l.starts_with('_') || far.contains(l.as_str()))
+        .collect();
     labels.sort();
     for label in labels {
         let body = &index[label];
@@ -388,6 +408,12 @@ fn speech(
                 .map(|l| l.arg(0).to_string())
                 .find(|far| texts.contains_key(far)),
         },
+        TextBody::Special(name) if name == "mart" => Speech::Mart(
+            body.iter()
+                .find(|l| l.op == "script_mart")
+                .map(|l| l.args.clone())
+                .unwrap_or_default(),
+        ),
         TextBody::Special(name) => Speech::Special(name),
         TextBody::Parts(parts) => {
             if let [Part::Far(far)] = parts.as_slice() {
@@ -715,6 +741,23 @@ fn maps(
         .filter(|l| l.op == "toggle_object_state" && l.arg(1) == "OFF")
         .map(|l| l.arg(0).to_string())
         .collect();
+    // Hidden things, by map constant.
+    let mut hidden: HashMap<String, Vec<HiddenEvent>> = HashMap::new();
+    let mut hidden_map = String::new();
+    for l in src.lines("data/events/hidden_events.asm")? {
+        match l.op.as_str() {
+            "hidden_events_for" => hidden_map = l.arg(0).to_string(),
+            "hidden_event" | "hidden_text_predef" if !hidden_map.is_empty() => {
+                hidden.entry(hidden_map.clone()).or_default().push(HiddenEvent {
+                    x: number(l.arg(0)).unwrap_or(0) as i32,
+                    y: number(l.arg(1)).unwrap_or(0) as i32,
+                    kind: l.arg(2).to_string(),
+                    arg: l.arg(3).to_string(),
+                })
+            }
+            _ => {}
+        }
+    }
     let mut index = MapIndex {
         order: order.iter().map(|(n, _, _)| n.clone()).collect(),
         names: BTreeMap::new(),
@@ -860,6 +903,7 @@ fn maps(
             objects,
             grass: encounters("grass"),
             water: encounters("water"),
+            hidden: hidden.remove(id).unwrap_or_default(),
         };
         w.ron(&paths::map(name), &data)?;
         index.names.insert(id.to_string(), name.to_string());
@@ -1256,6 +1300,11 @@ fn species(
                 .get(dex_no as usize)
                 .cloned()
                 .unwrap_or_else(|| "PAL_MEWMON".into()),
+            tmhm: lines
+                .iter()
+                .find(|l| l.op == "tmhm")
+                .map(|l| l.args.iter().filter(|a| !a.is_empty()).cloned().collect())
+                .unwrap_or_default(),
         });
     }
     out.sort_by_key(|s| s.dex);
@@ -1337,15 +1386,118 @@ fn items(src: &Source, w: &mut Out, cs: &Charset) -> Result<(), String> {
         .filter(|l| l.op == "li")
         .map(|l| cs.encode(unquote(l.arg(0))))
         .collect();
+    // Prices are listed in item order from 1, as `bcd3 <price>`.
+    let prices: Vec<u32> = src
+        .lines("data/items/prices.asm")?
+        .into_iter()
+        .filter(|l| l.op == "bcd3")
+        .map(|l| number(l.arg(0)).unwrap_or(0) as u32)
+        .collect();
     let mut out = BTreeMap::new();
+    let mut price = BTreeMap::new();
     for (c, v) in constants {
         if v >= 1 {
             if let Some(n) = names.get((v - 1) as usize) {
-                out.insert(c, n.clone());
+                out.insert(c.clone(), n.clone());
+                price.insert(c, prices.get((v - 1) as usize).copied().unwrap_or(0));
             }
         }
     }
-    w.ron(paths::ITEMS, &Items { names: out })
+    // Machines: `add_hm MOVE` and `add_tm MOVE` make HM_MOVE and TM_MOVE, numbered from 1,
+    // with TM prices in thousands.
+    let tm_prices: Vec<u32> = src
+        .lines("data/items/tm_prices.asm")?
+        .into_iter()
+        .filter(|l| l.op == "nybble")
+        .map(|l| number(l.arg(0)).unwrap_or(0) as u32 * 1000)
+        .collect();
+    let mut machines = BTreeMap::new();
+    let (mut hm, mut tm) = (0, 0);
+    for l in src.lines("constants/item_constants.asm")? {
+        let (id, name) = match l.op.as_str() {
+            "add_hm" => {
+                hm += 1;
+                (format!("HM_{}", l.arg(0)), format!("HM{hm:02}"))
+            }
+            "add_tm" => {
+                tm += 1;
+                price.insert(
+                    format!("TM_{}", l.arg(0)),
+                    tm_prices.get(tm - 1).copied().unwrap_or(0),
+                );
+                (format!("TM_{}", l.arg(0)), format!("TM{tm:02}"))
+            }
+            _ => continue,
+        };
+        out.insert(id.clone(), name);
+        machines.insert(id, l.arg(0).to_string());
+    }
+    w.ron(
+        paths::ITEMS,
+        &Items {
+            names: out,
+            prices: price,
+            machines,
+        },
+    )
+}
+
+/// The event flags, the objects events show and hide, and the towns' fly spots.
+fn story(src: &Source, w: &mut Out) -> Result<(), String> {
+    let events = consts(&src.lines("constants/event_constants.asm")?)
+        .into_iter()
+        .map(|(n, _)| n)
+        .filter(|n| n.starts_with("EVENT_"))
+        .collect();
+    let index: MapIndex = {
+        // The map list was written already; read the names back from the headers.
+        let mut names = BTreeMap::new();
+        for file in src.asm_files("data/maps/headers") {
+            let lines = parse(&fs::read_to_string(&file).map_err(|e| e.to_string())?);
+            if let Some(h) = lines.iter().find(|l| l.op == "map_header") {
+                names.insert(h.arg(1).to_string(), h.arg(0).to_string());
+            }
+        }
+        MapIndex {
+            order: Vec::new(),
+            names,
+            first_route: 0,
+            first_indoor: 0,
+        }
+    };
+    let name = |id: &str| index.names.get(id).cloned().unwrap_or_else(|| id.to_string());
+    let mut toggles = Vec::new();
+    let mut map = String::new();
+    for l in src.lines("data/maps/toggleable_objects.asm")? {
+        match l.op.as_str() {
+            "toggleable_objects_for" => map = name(l.arg(0)),
+            "toggle_object_state" if !map.is_empty() => {
+                toggles.push((map.clone(), l.arg(0).to_string(), l.arg(1) == "ON"))
+            }
+            _ => {}
+        }
+    }
+    let fly_warps = src
+        .lines("data/maps/special_warps.asm")?
+        .into_iter()
+        // The towns' spots are under local labels; the dungeon warps above them are not.
+        .filter(|l| l.op == "fly_warp" && l.local.is_some() && l.args.len() == 3)
+        .filter_map(|l| {
+            Some((
+                name(l.arg(0)),
+                number(l.arg(1))? as i32,
+                number(l.arg(2))? as i32,
+            ))
+        })
+        .collect();
+    w.ron(
+        paths::STORY,
+        &StoryData {
+            events,
+            toggles,
+            fly_warps,
+        },
+    )
 }
 
 fn palettes(src: &Source, w: &mut Out) -> Result<(), String> {

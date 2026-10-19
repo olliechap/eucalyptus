@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 
 use crate::pack::{
     paths, DexEntry, FontMap, Items, LedgeRule, MapData, MapIndex, Move, PackInfo, Palettes,
-    Species, TextTable, TilesetRules, TrainerClass, Trainers, TypeChart, PACK_FORMAT,
+    Species, StoryData, TextTable, TilesetRules, TrainerClass, Trainers, TypeChart, PACK_FORMAT,
 };
 
 /// Reads RON from the pack.
@@ -61,6 +61,8 @@ pub struct GameData {
     pub font: FontMap,
     pub trainers: Trainers,
     pub dex: Vec<DexEntry>,
+    /// Event flags, toggled objects and fly spots.
+    pub story: StoryData,
     species_by_id: HashMap<String, usize>,
     moves_by_id: HashMap<String, usize>,
     matchups: HashMap<(String, String), u32>,
@@ -95,6 +97,7 @@ impl GameData {
         data.font = ron(&content, paths::FONT_MAP)?;
         data.trainers = ron(&content, paths::TRAINERS)?;
         data.dex = ron(&content, paths::DEX)?;
+        data.story = ron(&content, paths::STORY)?;
         data.content = content;
         Ok(data)
     }
@@ -140,6 +143,8 @@ impl GameData {
             texts,
             items: Items {
                 names: BTreeMap::new(),
+                prices: BTreeMap::new(),
+                machines: BTreeMap::new(),
             },
             palettes: Palettes {
                 palettes: BTreeMap::new(),
@@ -149,6 +154,7 @@ impl GameData {
             font: FontMap { glyphs: Vec::new() },
             trainers: Trainers::default(),
             dex: Vec::new(),
+            story: StoryData::default(),
             species,
             moves,
             types,
@@ -219,6 +225,25 @@ impl GameData {
             .get(id)
             .cloned()
             .unwrap_or_else(|| id.to_string())
+    }
+
+    /// What an item costs in a shop; 0 when it is not for sale.
+    pub fn price(&self, id: &str) -> u32 {
+        self.items.prices.get(id).copied().unwrap_or(0)
+    }
+
+    /// The move a machine item teaches.
+    pub fn machine_move(&self, id: &str) -> Option<&str> {
+        self.items.machines.get(id).map(String::as_str)
+    }
+
+    /// Where a fly or blackout to a town lands.
+    pub fn fly_warp(&self, map: &str) -> Option<(i32, i32)> {
+        self.story
+            .fly_warps
+            .iter()
+            .find(|(m, _, _)| m == map)
+            .map(|(_, x, y)| (*x, *y))
     }
 
     pub fn tileset(&self, name: &str) -> Result<Rc<Tileset>, String> {

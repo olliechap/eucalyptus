@@ -427,6 +427,136 @@ impl Wander {
     }
 }
 
+/// A queue of steps a pawn walks in order, such as a scripted walk or a route to a cell. Each
+/// tick it hands the next direction to [`GridMover::tick`], and drops a step once the mover
+/// has started it ([`PathFollower::observe`]). A blocked step stays queued and is tried again,
+/// so a pawn waits for whoever stands in its way.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PathFollower {
+    steps: std::collections::VecDeque<Dir4>,
+    /// Bumps in a row on the current step, for a caller that gives up on a blocked path.
+    pub bumps: u32,
+}
+
+impl PathFollower {
+    /// A follower with these steps queued.
+    pub fn new(steps: impl IntoIterator<Item = Dir4>) -> Self {
+        Self {
+            steps: steps.into_iter().collect(),
+            bumps: 0,
+        }
+    }
+
+    /// Queues one more step.
+    pub fn push(&mut self, dir: Dir4) {
+        self.steps.push_back(dir);
+    }
+
+    /// Drops every queued step.
+    pub fn clear(&mut self) {
+        self.steps.clear();
+        self.bumps = 0;
+    }
+
+    /// Whether every step has been started.
+    pub fn is_done(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    /// Steps not started yet.
+    pub fn remaining(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// The direction to hold this tick: the next step, held through the current one so the
+    /// mover walks on without a pause when the next step goes the same way.
+    pub fn intent(&self) -> Option<Dir4> {
+        self.steps.front().copied()
+    }
+
+    /// Takes note of what the mover did with the intent: a started step is dropped, and a
+    /// bump is counted.
+    pub fn observe(&mut self, events: &[GridEvent]) {
+        for e in events {
+            match e {
+                GridEvent::Started { .. } => {
+                    self.steps.pop_front();
+                    self.bumps = 0;
+                }
+                GridEvent::Bumped(_) => self.bumps += 1,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The shortest walk from `from` to a cell `goal` accepts, over cells `passable` allows (the
+/// goal cell itself need not be passable, so a pawn can walk up to someone). Looks at no more
+/// than `limit` cells; `None` when no walk is found. A walk to where it stands is empty.
+pub fn find_path(
+    from: Cell,
+    goal: impl Fn(Cell) -> bool,
+    passable: impl Fn(Cell) -> bool,
+    limit: usize,
+) -> Option<Vec<Dir4>> {
+    if goal(from) {
+        return Some(Vec::new());
+    }
+    let mut came: std::collections::HashMap<Cell, (Cell, Dir4)> = std::collections::HashMap::new();
+    let mut queue = std::collections::VecDeque::from([from]);
+    let mut found = None;
+    'search: while let Some(c) = queue.pop_front() {
+        for d in Dir4::ALL {
+            let n = d.step(c, 1);
+            if n == from || came.contains_key(&n) {
+                continue;
+            }
+            if goal(n) {
+                came.insert(n, (c, d));
+                found = Some(n);
+                break 'search;
+            }
+            if passable(n) {
+                came.insert(n, (c, d));
+                queue.push_back(n);
+            }
+        }
+        if came.len() > limit {
+            return None;
+        }
+    }
+    let mut c = found?;
+    let mut path = Vec::new();
+    while c != from {
+        let (prev, d) = *came.get(&c)?;
+        path.push(d);
+        c = prev;
+    }
+    path.reverse();
+    Some(path)
+}
+
+/// Whether a pawn at `from` facing `facing` sees `target`: straight ahead, no more than `range`
+/// cells away, with every cell between `clear`. Returns how many cells away it is.
+pub fn sees(
+    from: Cell,
+    facing: Dir4,
+    range: u32,
+    target: Cell,
+    clear: impl Fn(Cell) -> bool,
+) -> Option<u32> {
+    for n in 1..=range as i32 {
+        let c = facing.step(from, n);
+        if c == target {
+            return Some(n as u32);
+        }
+        if !clear(c) {
+            return None;
+        }
+    }
+    None
+}
+
 fn pause_ticks(rng: &mut Rng, (lo, hi): (u32, u32)) -> u32 {
     if hi <= lo {
         lo
@@ -551,6 +681,52 @@ mod tests {
             }]
         );
         assert!(m.occupies((0, 2)));
+    }
+
+    #[test]
+    fn a_follower_walks_its_steps_and_waits_when_blocked() {
+        let mut m = GridMover::new((0, 0), Dir4::Down, GridParams { turn_ticks: 0, ..params() });
+        let mut f = PathFollower::new([Dir4::Right, Dir4::Right, Dir4::Down]);
+        let mut wall = true;
+        for _ in 0..60 {
+            // The first cell is blocked for a while, then clears.
+            let e = m.tick(f.intent(), |c, _| {
+                if wall && c == (1, 0) {
+                    Enter::Blocked
+                } else {
+                    Enter::Walk
+                }
+            });
+            f.observe(&e);
+            if f.bumps >= 2 {
+                wall = false;
+            }
+        }
+        assert!(f.is_done());
+        assert_eq!(m.cell, (2, 1));
+    }
+
+    #[test]
+    fn paths_go_round_walls_and_sight_stops_at_them() {
+        // A wall at x = 1 except at y = 3.
+        let open = |c: Cell| c.0 >= 0 && c.1 >= 0 && c.0 < 4 && c.1 < 4 && (c.0 != 1 || c.1 == 3);
+        let path = find_path((0, 0), |c| c == (2, 0), open, 100).unwrap();
+        assert_eq!(path.len(), 8);
+        let mut c = (0, 0);
+        for d in &path {
+            c = d.step(c, 1);
+            assert!(open(c));
+        }
+        assert_eq!(c, (2, 0));
+        assert_eq!(find_path((0, 0), |c| c == (0, 0), open, 10), Some(vec![]));
+        assert_eq!(find_path((0, 0), |c| c == (9, 9), open, 100), None);
+        // The goal need not be walkable: walking up to someone.
+        let path = find_path((0, 3), |c| c == (0, 0), |c| open(c) && c != (0, 0), 100).unwrap();
+        assert_eq!(path, vec![Dir4::Up; 3]);
+        assert_eq!(sees((0, 0), Dir4::Right, 4, (3, 0), |_| true), Some(3));
+        assert_eq!(sees((0, 0), Dir4::Right, 2, (3, 0), |_| true), None);
+        assert_eq!(sees((0, 0), Dir4::Right, 4, (3, 0), |c| c != (1, 0)), None);
+        assert_eq!(sees((0, 0), Dir4::Down, 4, (3, 0), |_| true), None);
     }
 
     #[test]

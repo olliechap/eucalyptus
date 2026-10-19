@@ -77,6 +77,7 @@ mod gpu;
 mod hud;
 mod loc;
 mod menu;
+mod name_entry;
 mod raster;
 mod reactive;
 mod style;
@@ -99,6 +100,7 @@ pub use hud::{
 };
 pub use loc::{LocArg, PseudoLoc, StringTable, Strings, LOCALE_KEY};
 pub use menu::MenuCursor;
+pub use name_entry::{EntryKey, EntryPress, NameEntry};
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use style::{

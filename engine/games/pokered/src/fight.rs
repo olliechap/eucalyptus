@@ -1584,6 +1584,7 @@ pub(crate) mod tests {
             evolutions: vec![],
             pic: id.to_lowercase(),
             palette: "PAL_GREENMON".into(),
+            tmhm: Vec::new(),
         }
     }
 
