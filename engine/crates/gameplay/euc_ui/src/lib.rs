@@ -4,7 +4,9 @@
 //! shaped text with a glyph atlas (swash), signals that update only the widgets bound to
 //! them, spatial controller navigation with explicit overrides, pointer input, a screen
 //! stack (HUD, menus, modals), string tables keyed by [`LocKey`] and HUD widgets ([`Prompt`],
-//! [`Meter`], [`RingMeter`], [`Toast`], [`Subtitle`], [`Compass`]).
+//! [`Meter`], [`RingMeter`], [`Toast`], [`Subtitle`], [`Compass`]) and the mission HUD
+//! set ([`Crosshair`], [`HitMarker`], [`DamageIndicator`], [`KillFeed`], [`ObjectiveTracker`],
+//! [`Minimap`], [`WorldMarkers`] with [`project_markers`]).
 //!
 //! A frame produces a [`DrawList`] of boxes, rounded boxes, circles, arcs, images, glyph quads
 //! with atlas UVs, soft glyph shadows and clip rectangles. [`UiFeature`] draws it on the GPU at the renderer's `Ui`
@@ -77,6 +79,7 @@ mod gpu;
 mod hud;
 mod loc;
 mod menu;
+mod mission;
 mod raster;
 mod reactive;
 mod style;
@@ -99,6 +102,12 @@ pub use hud::{
 };
 pub use loc::{LocArg, PseudoLoc, StringTable, Strings, LOCALE_KEY};
 pub use menu::MenuCursor;
+pub use mission::{
+    project_markers, Crosshair, CrosshairStyle, DamageArc, DamageFeed, DamageIndicator, HitMarker,
+    HitMarkerFeed, HudData, KillEntry, KillFeed, KillFeedModel, MapFrame, MapMarker, MapView,
+    MarkerShape, Minimap, Objective, ObjectiveState, ObjectiveTracker, Projected, ProjectionDesc,
+    ScreenMarker, WorldMarker, WorldMarkerKind, WorldMarkers, CROSSHAIR_COLORS,
+};
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use style::{

@@ -29,7 +29,9 @@ use euc_rhi::{
     VertexFormat, VertexStepMode,
 };
 
-use crate::draw::{arc_frame, shadow_area, DrawCmd, DrawList, ImageId, ImageStore, UiImage};
+use crate::draw::{
+    arc_frame, line_area, shadow_area, DrawCmd, DrawList, ImageId, ImageStore, UiImage,
+};
 use crate::geom::{Color, Rect};
 use crate::text::GlyphAtlas;
 use crate::tree::UiTree;
@@ -46,6 +48,7 @@ const KIND_GLYPH: f32 = 3.0;
 const KIND_IMAGE: f32 = 4.0;
 const KIND_GLYPH_SHADOW: f32 = 5.0;
 const KIND_ARC: f32 = 6.0;
+const KIND_LINE: f32 = 7.0;
 
 static NEXT_RENDERER: AtomicUsize = AtomicUsize::new(1);
 
@@ -993,6 +996,26 @@ impl UiRenderer {
                     params: [KIND_IMAGE, 0.0, 0.0, 0.0],
                     page: None,
                     image: Some(image.0),
+                }
+            }
+            DrawCmd::Line {
+                from,
+                to,
+                width,
+                color,
+            } => {
+                if *width <= 0.0 {
+                    return None;
+                }
+                Quad {
+                    area: line_area(*from, *to, *width),
+                    a: [from.0, from.1, to.0, to.1],
+                    b: [0.0; 4],
+                    color: *color,
+                    color2: Color::TRANSPARENT,
+                    params: [KIND_LINE, *width, 0.0, 0.0],
+                    page: None,
+                    image: None,
                 }
             }
             DrawCmd::PushClip(_) | DrawCmd::PopClip => return None,

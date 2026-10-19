@@ -209,6 +209,18 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             let d = arc_distance(p - in.a.xy, in.a.z, in.a.w, in.b, in.params.y > 0.5);
             out = vec4<f32>(in.color.rgb, in.color.a * clamp(0.5 - d, 0.0, 1.0));
         }
+        case 7u: {
+            // `draw::line_distance`: a stroke from a.xy to a.zw with round ends.
+            let e = in.a.zw - in.a.xy;
+            let w = p - in.a.xy;
+            let len2 = dot(e, e);
+            var t = 0.0;
+            if len2 > 0.0 {
+                t = clamp(dot(w, e) / len2, 0.0, 1.0);
+            }
+            let d = length(w - e * t) - in.params.y * 0.5;
+            out = vec4<f32>(in.color.rgb, in.color.a * clamp(0.5 - d, 0.0, 1.0));
+        }
         default: {}
     }
     if out.a <= 0.0 {

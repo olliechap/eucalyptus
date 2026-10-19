@@ -69,6 +69,8 @@ pub enum PropValue {
     Color(Color),
     Stick(StickPreview),
     Image(ImageId),
+    /// List data for the mission HUD widgets.
+    Hud(crate::mission::HudData),
 }
 
 /// What happened to a widget, in its own terms.
