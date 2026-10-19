@@ -2,18 +2,37 @@
 
 | | |
 |---|---|
-| Snapshot | 2026-10-20, `main` at `41827c3` (rename to `euc_`, Pokered with chip music, voxel view and full battles, phase 1 and 2 games removed) |
+| Snapshot | 2026-10-20, `main` after the phase-3 merges (this file and `HANDOFF.md` are the handoff snapshot; Pokered plays from the title to Brock) |
 | Sources | Each module spec's **Implementation status** and **Evolution path** in `docs/game-engine/modules/`, the roadmap in `docs/game-engine/roadmap/`, `engine/README.md`, and the code in `engine/crates/` |
-| Current work | Phase 3 module upgrades (networking foundations, navigation and behaviour v1, telemetry v1 and client-side phase 3 rows), and the Pokered demo up to the first gym |
+| Current work | Phase 3: networking foundations, navigation v1, telemetry v1 and the client-side phase-3 rows are merged. Next are replication, prediction and lag compensation, anti-cheat, online services, behaviour v1, and the rest of navigation v1. The Pokered demo is playable to Brock. |
 
 ## Where the project stands
 
 - **The engine is the Eucalyptus Engine;** its crates use the `euc_` prefix (they were `mer_`, from the Meridian codename).
 - **Phases 1 and 2 have no game any more.** *Two-Up* and *Sky Pool Drop* were removed in October 2026. Their phases still set module levels, and every module due by P2 is built to its P2 row except the debts listed in the module table; phase gates that needed those games (shipping them, their goldens and budgets) no longer apply.
-- **The game in the repo is *Pokered*,** a reimplementation of the pret/pokered disassembly that reads a data pack each player makes from their own clone (never committed). It plays from a new game through Route 1 and trainer battles, with every move effect, trainers, evolution, the party, the Pokédex, chip music and sound, and a voxel 3D view. The story up to Brock, the Pokémon Center and Mart, the PC and a widescreen view are being built now.
+- **The game in the repo is *Pokered*,** a reimplementation of the pret/pokered disassembly that reads a data pack each player makes from their own clone (never committed). It plays from the title screen through the story to Brock and the Boulder Badge, with data-driven map scripts and flags, trainer sight and approach, Pokémon Centers, Marts, PC storage, field items, options, naming, a trainer card, every move effect, evolution, the party, the Pokédex, chip music and sound, a voxel 3D view and a widescreen 2D view.
 - **Building it added engine modules and features:** a tilemap module (`euc_tilemap`), a voxel module (`euc_voxel`), the renderer's pixel canvas with an over-the-world overlay mode, 2D and 2D-plus-3D game clients, grid movement, dialogue text boxes, a menu cursor, and a sound-chip synthesiser and sequencer in `euc_audio`.
-- **Phase 3 is under way:** transport, replication, prediction and lag compensation, anti-cheat and online services (networking, in that order), navigation and behaviour v1, telemetry v1, and the phase 3 rows of math, input, kernel, diagnostics, ECS, physics, UI, settings, audio, post and character rendering.
+- **Phase 3 is partly built:** the transport, math, input, kernel and diagnostics foundations, navigation v1 (partial), telemetry v1, the mission HUD, session-locked settings, the competitive audio cue bar and the competitive post-processing profile are merged. Replication, prediction and lag compensation, anti-cheat, online services, behaviour v1, character rendering v1 and parts of navigation v1 are not built; see the phase 3 status below.
 - **The local CI passes on Windows** (format, clippy, every test, the layer and settings checks).
+
+## Phase 3 status (handoff)
+
+| Area | State | What is left |
+|---|---|---|
+| Transport (`euc_transport`) | **v1 done:** connect-token handshake, ChaCha20-Poly1305, unreliable, unreliable-sequenced and reliable-ordered channels, fragmentation to 256 KB, RTT/jitter/loss, delay-based congestion control, UDP and loopback IO, a network conditioner, kernel plugin, fuzz-style garbage-packet tests | Nothing above it: replication, prediction, anti-cheat and services are separate |
+| Phase 3 foundations | **done:** math quantisers, bit packing, determinism helpers, fixed point and an unbiased SplitMix RNG; timestamped `InputFrame` with a bit-packed codec, redundant packs and recordings; kernel net phases, `TickTime` and latency priorities; diagnostics net metrics registry | Aim assist and server batch decode (input); rollback snapshots, `EntityGuid` and parallel waves (ECS); rewind buffers, `step_subset` and batched queries (physics) |
+| Navigation | **v1 partial:** `euc_nav_build` offline bake, tiled navmesh runtime, `.mnav` save/load, sliced `PathRequests`, ORCA crowd and debug draw, with bake and runtime tests. The spec's implementation status is stale (the code is ahead of it) | Watershed/contour regions (polygons are merged rectangles now), detail mesh, BV-tree, tile stitching, off-mesh links, raycasts, dynamic obstacles, area costs/filters, lane graph, flight; no `nav.*` setting is live |
+| Behaviour | **not started:** `euc_behavior` has only the crowd score | Brain runtime, behaviour trees, blackboard, perception, cover, squads, bots, arena demo. The `euc_behavior -> euc_nav` PEERS edge was removed and returns when brains request paths |
+| Telemetry (`euc_telemetry`) | **v1 done:** event registry with schemas and a personal-data lint, consent, batching sink with ring and spool, plain-HTTP upload to a local ingest, crash reports and symbolication, crash-free sessions, signed remote config with rollout and kill switch | A real TLS transport, zstd batches, platform minidumps |
+| Client phase-3 rows | **done:** mission HUD set, session-locked settings, cm/360 and DPI, roaming profile, `settings.applied`, competitive audio cue bar (HRTF, occlusion, distance bands, duck cap, latency marker), competitive post profile, flash limiter and colour-vision filters | Character rendering v1 (LOD chain, culling, skin/eye/teeth shading, blendshapes) was not built |
+| Replication | **not started** | Registry, baselines and deltas, RPCs, relevancy, ownership (`docs/game-engine/modules/networking/replication.md`) |
+| Prediction and lag compensation | **not started** | Prediction, reconcile, interpolation, hitscan rewind (`.../prediction-lag-compensation.md`) |
+| Anti-cheat | **not started** | Server validation (`.../anti-cheat.md`) |
+| Online services | **not started** | Servers, private sessions, accounts (`.../online-services.md`) |
+| Studio multi-client Play | **not started** | Depends on replication; Play already passes data paths and launch arguments |
+| Verification and packaging | **partial:** transport tests; no net soak; no server images | Net soak, bots, 150-player soak, server images |
+
+The summary table below records the phase 1–2 audit. For the phase 3 areas above, use this section; it supersedes that table's status column for those rows.
 
 ## Master matrix: what each module gets, phase by phase
 
@@ -22,13 +41,13 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Module | Built | P3 | P4 | P5 | P6 | P7 |
 |---|---|---|---|---|---|---|
 | **Core** | | | | | | |
-| Runtime kernel | v1: job pool, tick clock, plugins, frame loop, Play protocol, game client (3D, 2D, 2D over 3D) | 🔨 ↑ net receive/send phases, `TickTime`, latency priorities | v2: work-stealing deques, pipelined frames, late input sampling, server tick loop | ↑ | ↑ | v3: console topologies, job-graph caching, critical-path reports |
+| Runtime kernel | v1: job pool, tick clock, plugins, frame loop, Play protocol, game client (3D, 2D, 2D over 3D) | ✅ ↑ net receive/send phases, `TickTime`, latency priorities | v2: work-stealing deques, pipelined frames, late input sampling, server tick loop | ↑ | ↑ | v3: console topologies, job-graph caching, critical-path reports |
 | Memory | v1 (partial): arena, pools, frame arena, tagged budgets | ↑ | v2: per-subsystem budgets, VM bump allocator, per-cell arenas | ↑ console page providers | ↑ | v3: predictive pressure, per-crate budgets in CI |
-| Math | v1: vectors, quaternions, transforms, AABBs, `f64` world, PCG | 🔨 ↑ quantisers, bit packing, determinism helpers, fixed point, unbiased RNG | v2: `f64` world, SoA kernels, correctly rounded trig | ↑ | ↑ | v3: cross-platform determinism matrix |
+| Math | v1: vectors, quaternions, transforms, AABBs, `f64` world, PCG | ✅ ↑ quantisers, bit packing, determinism helpers, fixed point, unbiased RNG | v2: `f64` world, SoA kernels, correctly rounded trig | ↑ | ↑ | v3: cross-platform determinism matrix |
 | ECS | v1: archetypes, sparse sets, schedules, events, snapshots | ↑ rollback snapshots, `EntityGuid`, parallel waves | v2: in-house deterministic scheduler, column snapshots | ↑ | ↑ | v3: relations, GPU-mirrored columns, shard handoff |
 | Platform | v1: windows, keyboard, mouse, pads, raw input ring, display modes | ↑ raw input thread, raw mouse everywhere, adaptive triggers | ↑ | ↑ first console backend | ↑ | v3: every platform |
 | Reflection | v1: RON, binary codec, cvars, schema, patches | ↑ replication attributes, `#[script_api]` | v2: migrations, in-house codecs, `LocKey` | ↑ | ↑ | v3: schema packages for mods |
-| Diagnostics | v1: tracing, metrics, budgets, Tracy, crash report | 🔨 ↑ net metrics registry | v2: overlay pages, capture artifacts in CI | ↑ | ↑ | v3: rolling capture ring |
+| Diagnostics | v1: tracing, metrics, budgets, Tracy, crash report | ✅ ↑ net metrics registry | v2: overlay pages, capture artifacts in CI | ↑ | ↑ | v3: rolling capture ring |
 | **Assets** | | | | | | |
 | Asset pipeline | v1: glTF/FBX/PNG/EXR/WAV, mesh optimisation, BC7/BC5, DDC, cooks | ↑ BC6H, KTX2, meshlets, audio encoding | v2: shared DDC, cook farm, determinism sandbox | ↑ ASTC | ↑ | v3: cache service, predictive cook |
 | IO and streaming | v1: async reads with priorities, `.mpak`, VFS, residency | ↑ package signing, compression | v2: mip/LOD streaming, GPU decompression, DirectStorage | ↑ | ↑ patch and DLC packages | v3: console paths, mod mount |
@@ -44,10 +63,10 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Renderer | v1: render graph, GPU scene, deferred path, pixel canvas and overlay | ↑ visibility buffer, forward 3D, translucency | v2: async compute, virtual texturing | ↑ | ↑ | v3: GPU-generated passes |
 | Geometry | v1: GPU frustum and HZB culling, LODs | ↑ meshlets, compute skinning | v2: cluster DAG, streamed pages, two-pass occlusion | ↑ | ↑ | v3: work-graph traversal |
 | Materials and shaders | v1: material graph, instances, PSO cache and payload | ↑ PSO precompile, translucent pass, masked shadows | ↑ terrain domain, bindless, Slang | v2: layered BSDF, character shading | ↑ | v3: hit-lighting permutations |
-| Character rendering | S: GPU skinning, G-buffer and shadow draws | 🔨 v1: LOD chain, culling, skin/eye/teeth shading, blendshapes | ↑ | v2: subsurface, hair, crowds | ↑ 150-participant LOD | v3: fur, wrinkle maps |
+| Character rendering | S: GPU skinning, G-buffer and shadow draws | v1 not started: LOD chain, culling, skin/eye/teeth shading, blendshapes | ↑ | v2: subsurface, hair, crowds | ↑ 150-participant LOD | v3: fur, wrinkle maps |
 | Lighting and GI | v1: clustered lights, cascades, GTAO, SSGI, probes | ↑ contact shadows, SSR | ↑ VSM, SDF real-time GI, lightmaps | v2: RT GI, ReSTIR, night city | ↑ | v3: path-traced tier |
 | Environment rendering | S: GPU sky and fog | ↑ | v1: Hillaire sky, clouds, froxel fog | v2: water, rain | ↑ | v3: spectral sky |
-| Post and upscaling | v1: TAA, exposure, bloom, LUT grade, tonemappers | 🔨 ↑ competitive profile, flash limiter, accessibility filters | v2: upscalers, DRS, HDR, DOF, motion blur | ↑ ML upscaler | ↑ | v3: frame interpolation |
+| Post and upscaling | v1: TAA, exposure, bloom, LUT grade, tonemappers | ✅ ↑ competitive profile, flash limiter, accessibility filters | v2: upscalers, DRS, HDR, DOF, motion blur | ↑ ML upscaler | ↑ | v3: frame interpolation |
 | VFX | v1: GPU particles, budgets, seeded spawns | ↑ impacts, tracers, `ImpactTable`, CPU sim target | ↑ dust, spray, weather particles | v2: explosions, fire, smoke | ↑ | v3: work-graph spawning |
 | Voxel (new) | v1: height-field meshes, oblique boxes, sprite figures, pixel material | ↑ shared vertices, LODs, atlas | — | — | — | — |
 | **Simulation and audio** | | | | | | |
@@ -55,20 +74,20 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Vehicles | — | — | v1: ute, bike, emu mount, traffic | ↑ tier A list, boats | v2: networked | v3: the plane |
 | Destruction | — | — | — | v1: fracture, support graphs, collapse | v2: networked | v3: persistent |
 | Animation | v1: clips, graphs, foot IK, root motion | ↑ `AnimNetState`, aim offsets, montages | ↑ driving, mount | v2: motion matching, crowd LOD | ↑ | v3: learned projection |
-| Audio engine | v1 ↑ 3D: events, banks, spatialisation, mixer; chip synth and sequencer | 🔨 ↑ HRTF, occlusion, distance bands, duck cap, latency marker | ↑ vehicle loops, propagation | v2: music system, acoustics, dialogue banks | ↑ voice playback | v3: higher-order propagation |
+| Audio engine | v1 ↑ 3D: events, banks, spatialisation, mixer; chip synth and sequencer | ✅ ↑ HRTF, occlusion, distance bands, duck cap, latency marker | ↑ vehicle loops, propagation | v2: music system, acoustics, dialogue banks | ↑ voice playback | v3: higher-order propagation |
 | **Game AI** | | | | | | |
-| Navigation | S: bake, A* with funnel | 🔨 v1: regions and contours, detail mesh, tiles, links, crowds, dynamic obstacles | ↑ lane graph | v2: crowds, dynamic tiles, flow fields | ↑ | v3: flight, water |
-| Behaviour | S: crowd score | 🔨 v1: brain runtime, behaviour trees, blackboard, perception, cover, squads, bots | ↑ | v2: utility, GOAP, smart objects, intent layer | ↑ bot fill | v3: learned policies |
+| Navigation | S: bake, A* with funnel | 🔨 v1 partial: tiles, sliced paths, ORCA crowds; regions and contours, detail mesh, links, dynamic obstacles still to do | ↑ lane graph | v2: crowds, dynamic tiles, flow fields | ↑ | v3: flight, water |
+| Behaviour | S: crowd score | v1 not started: brain runtime, behaviour trees, blackboard, perception, cover, squads, bots | ↑ | v2: utility, GOAP, smart objects, intent layer | ↑ bot fill | v3: learned policies |
 | Population | — | — | v1: haul-road traffic | v2: pedestrians, police, schedules | (unchanged) | v3: 2,000 pedestrians |
 | **Gameplay** | | | | | | |
-| Input | v1 ↑: actions, contexts, curves, haptics, replay | 🔨 ↑ timestamped `InputFrame`, bit-packed codec, aim assist | ↑ vehicle controls | ↑ accessibility, glyphs | v2: competitive tuning | v3: server batch decode |
+| Input | v1 ↑: actions, contexts, curves, haptics, replay | 🔨 ↑ `InputFrame` and bit-packed codec done; aim assist open | ↑ vehicle controls | ↑ accessibility, glyphs | v2: competitive tuning | v3: server batch decode |
 | Gameplay framework | v1: pawns, movement modes, camera, saves, grid movement | ↑ weapons, damage, predicted hits | ↑ mount, race rules, replays | v2: inventory, interaction, world saves | ↑ sessions | v3: online persistence |
 | Scripting | v1: visual scripts, host bindings, hot reload | ↑ | ↑ | v2: WASM sandbox | ↑ | v3: mods |
-| UI runtime | v1: widget tree, layout, text, HUD pieces, menu cursor | 🔨 ↑ mission HUD: minimap, crosshair, hit markers, kill feed, waypoints | ↑ map, race HUD | v2: localisation, RTL, accessibility | ↑ | v3: world UI at density |
-| Player settings | v1: documents, presets, display, probe, menu | 🔨 ↑ session locks, cm/360, roaming, `settings.applied` | ↑ distance, foliage, DRS rows | ↑ accessibility, console | ↑ voice | v3: per-user profiles |
+| UI runtime | v1: widget tree, layout, text, HUD pieces, menu cursor | ✅ ↑ mission HUD: minimap, crosshair, hit markers, kill feed, waypoints | ↑ map, race HUD | v2: localisation, RTL, accessibility | ↑ | v3: world UI at density |
+| Player settings | v1: documents, presets, display, probe, menu | ✅ ↑ session locks, cm/360, roaming, `settings.applied` | ↑ distance, foliage, DRS rows | ↑ accessibility, console | ↑ voice | v3: per-user profiles |
 | Narrative and cinematics | S: camera sequences, dialogue text boxes | ↑ the apron beat (choices in dialogue) | ↑ race definitions | v2: missions, dialogue graphs, sequencer | ↑ live boards | v3: persistent journals |
 | **Networking** | | | | | | |
-| Transport | — | 🔨 v1: connection core, channels, reliability, conditioner, loopback, UDP | ↑ | ↑ | v2: in-house, batched IO, hole punching | v3: shard links |
+| Transport | — | ✅ v1: connection core, channels, reliability, conditioner, loopback, UDP | ↑ | ↑ | v2: in-house, batched IO, hole punching | v3: shard links |
 | Replication | — | v1 (next): registry, baselines and deltas, RPCs, relevancy, ownership | ↑ cells | ↑ | v2: interest management at 150 | v3: server meshing |
 | Prediction and lag compensation | — | v1 (next): prediction, reconcile, interpolation, hitscan rewind | ↑ vehicles | ↑ | v2: 128 Hz | v3: shard handoff |
 | Anti-cheat | — | v1 (after): server validation | ↑ | ↑ | v2: detection, integrity | v3: mesh-wide cases |
@@ -81,10 +100,10 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **AI tooling and build** | | | | | | |
 | Agent orchestration | v1 (partial): task board, harness launch, content agents | ↑ plans, worktrees, approval gates | v2: harness plans by default, merge-queue bisect | ↑ | ↑ live-ops tasks | v3: 500 runs |
 | Engine MCP | v1: tools, sessions, studio serving | ↑ networked multi-world sessions | v2: GPU sessions, warm pools | ↑ | ↑ | v3: session forks |
-| Verification | v1 ↑: harness, gates, goldens, determinism checker | ↑ bots, net soak, fuzz workers | v2: streaming gates | ↑ city bots | ↑ 150-player soak | v3: flagship soaks |
+| Verification | v1 ↑: harness, gates, goldens, determinism checker | ↑ transport fuzz tests; bots and net soak open | v2: streaming gates | ↑ city bots | ↑ 150-player soak | v3: flagship soaks |
 | Build system | v1 (partial): workspace, layer check, CI | ↑ affected-crate selection, sccache | v2: remote execution | ↑ | ↑ | v3: hermetic builds |
 | Packaging and deployment | v1: signed archives, store depots, PSO warm-up | ↑ server images | ↑ patching | ↑ consoles | v2: live patches, DLC | v3: streaming host |
-| Telemetry and live ops | S: local crash report | 🔨 v1: events, consent, upload, symbolication, remote config | ↑ | ↑ | v2: experiments, heatmaps, alerts | v3: flagship scale |
+| Telemetry and live ops | S: local crash report | ✅ v1: events, consent, upload, symbolication, remote config | ↑ | ↑ | v2: experiments, heatmaps, alerts | v3: flagship scale |
 ## Summary table
 
 | # | Module | Crate(s) | Due by P2 | Status | Done | Still to do (phase) |

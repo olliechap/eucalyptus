@@ -4,6 +4,8 @@ The Eucalyptus Engine lives in `engine/`. Its crates use the `euc_` prefix. Game
 
 The game in the repo is `engine/games/pokered/`: a reimplementation of the pret/pokered disassembly. Its content belongs to its owners and is never committed: each player makes a data pack from their own pokered clone with `pokered-import` and keeps it outside the repo. Never add files from a pokered clone or a pack, and write the game's own messages in our own words or read them from the pack by label.
 
+Where the work stands, what is half-built and what to pick up next is in `HANDOFF.md`.
+
 ## Game docs
 
 Read a game's `docs/` before adding a feature to it. Do not mark an Open section Decided; a person does that. `docs/game/` (the Aus Vegas bible) is open: do not implement `docs/game/11-open.md`. Record a recommended engine change in the game's `docs/engine-improvements.md`. Do not invent a row.
@@ -33,6 +35,6 @@ cargo test
 cargo run -p xtask -- check-deps
 cargo run -p xtask -- check-settings
 cargo test -p pokered
-+```
+```
 
 `cargo run -p euc_editor` opens the studio ([guide](docs/studio.md)). The studio does not call a model. It uses the network only for Git Sync, Push and LFS locks, when a person presses them.
