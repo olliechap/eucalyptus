@@ -7,7 +7,10 @@ publish.workspace = true
 
 [dependencies]
 euc_math = { workspace = true }
+euc_reflect = { workspace = true }
 thiserror = { workspace = true }
+serde = { workspace = true }
+ron = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

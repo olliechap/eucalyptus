@@ -1,6 +1,9 @@
+//! Unit tests on hand-made grid tiles. Tests on baked geometry live in `euc_nav_build`.
+
 use std::sync::Arc;
 
 use euc_math::{DVec3, Rng, StreamId, Vec3, WorldPos};
+use euc_reflect::settings::{SettingValue, Values};
 
 use crate::*;
 
@@ -8,247 +11,431 @@ fn wp(x: f64, y: f64, z: f64) -> WorldPos {
     WorldPos(DVec3::new(x, y, z))
 }
 
-fn v(x: f32, y: f32, z: f32) -> Vec3 {
-    Vec3::new(x, y, z)
-}
-
-fn key() -> NavTileKey {
-    NavTileKey {
-        x: 0,
-        z: 0,
-        layer: NavLayer(0),
+/// A tile of `n` x `n` square cells of `size / n` metres; `blocked` cells are holes, and
+/// `area` gives cells an area id.
+fn grid_tile(
+    x: i32,
+    z: i32,
+    size: f32,
+    n: usize,
+    blocked: &[(usize, usize)],
+    area: &dyn Fn(usize, usize) -> u8,
+) -> NavTile {
+    let cs = size / n as f32;
+    let mut parts = TileParts {
+        key: Some(NavTileKey {
+            x,
+            z,
+            layer: NavLayer(0),
+        }),
+        origin: wp(
+            f64::from(x) * f64::from(size),
+            0.0,
+            f64::from(z) * f64::from(size),
+        ),
+        agent: AgentProfile::default(),
+        size_m: size,
+        ..TileParts::default()
+    };
+    for j in 0..=n {
+        for i in 0..=n {
+            parts.verts.push([i as f32 * cs, 0.0, j as f32 * cs]);
+        }
     }
-}
-
-fn config() -> NavBuildConfig {
-    NavBuildConfig {
-        voxel_size_m: 0.25,
-        voxel_height_m: 0.1,
-        ..NavBuildConfig::default()
+    let vid = |i: usize, j: usize| (j * (n + 1) + i) as u16;
+    let mut index = vec![None; n * n];
+    for j in 0..n {
+        for i in 0..n {
+            if !blocked.contains(&(i, j)) {
+                index[j * n + i] = Some(parts.polys.len() as u16);
+                parts.polys.push(NavPoly {
+                    verts: [
+                        vid(i, j),
+                        vid(i, j + 1),
+                        vid(i + 1, j + 1),
+                        vid(i + 1, j),
+                        0,
+                        0,
+                    ],
+                    neis: [0; 6],
+                    vert_count: 4,
+                    area: AreaId(area(i, j)),
+                });
+            }
+        }
     }
+    for j in 0..n {
+        for i in 0..n {
+            let Some(p) = index[j * n + i] else { continue };
+            let nb = |ii: isize, jj: isize, side: u16| -> u16 {
+                if ii < 0 || jj < 0 || ii >= n as isize || jj >= n as isize {
+                    return 0x8000 | side;
+                }
+                index[jj as usize * n + ii as usize].map_or(0, |q| q + 1)
+            };
+            let (ii, jj) = (i as isize, j as isize);
+            parts.polys[usize::from(p)].neis = [
+                nb(ii - 1, jj, 0),
+                nb(ii, jj + 1, 1),
+                nb(ii + 1, jj, 2),
+                nb(ii, jj - 1, 3),
+                0,
+                0,
+            ];
+        }
+    }
+    NavTile::from_parts(parts).unwrap()
 }
 
-fn floor(geo: &mut NavGeometry, x0: f32, z0: f32, x1: f32, z1: f32, y: f32) {
-    geo.add_quad(v(x0, y, z0), v(x0, y, z1), v(x1, y, z1), v(x1, y, z0));
+fn plain(x: i32, z: i32) -> Arc<NavTile> {
+    Arc::new(grid_tile(x, z, 8.0, 8, &[], &|_, _| 0))
 }
 
-fn mesh_of(geo: &NavGeometry, origin: WorldPos) -> NavMesh {
-    let tile = bake_tile(geo, origin, key(), &AgentProfile::default(), &config()).unwrap();
-    let mut mesh = NavMesh::new();
-    mesh.add_tile(Arc::new(tile)).unwrap();
-    mesh
-}
-
-/// A 20 m ground floor; a deck at 3 m over its west part; a walkable ramp up to the deck at
-/// the south edge and a too-steep one at the north edge.
-fn two_levels() -> NavGeometry {
-    let mut geo = NavGeometry::default();
-    floor(&mut geo, 0.0, 0.0, 20.0, 20.0, 0.0);
-    floor(&mut geo, 0.0, 0.0, 8.0, 20.0, 3.0);
-    // 3 m over 8 m: about 21 degrees.
-    geo.add_quad(
-        v(8.0, 3.0, 0.0),
-        v(8.0, 3.0, 4.0),
-        v(16.0, 0.0, 4.0),
-        v(16.0, 0.0, 0.0),
-    );
-    // 3 m over 1.5 m: about 63 degrees.
-    geo.add_quad(
-        v(8.0, 3.0, 16.0),
-        v(8.0, 3.0, 20.0),
-        v(9.5, 0.0, 20.0),
-        v(9.5, 0.0, 16.0),
-    );
-    geo
-}
-
-const NEAR: Vec3 = Vec3 {
+const EXT: Vec3 = Vec3 {
     x: 0.5,
-    y: 0.5,
+    y: 1.0,
     z: 0.5,
 };
 
 #[test]
-fn bake_keeps_both_levels_and_drops_the_steep_ramp() {
-    let mesh = mesh_of(&two_levels(), WorldPos::ORIGIN);
-    let filter = QueryFilter::default();
+fn tiles_stitch_and_unstitch() {
+    let mut mesh = NavMesh::new();
+    mesh.add_tile(plain(0, 0)).unwrap();
+    mesh.add_tile(plain(1, 0)).unwrap();
+    let f = QueryFilter::default();
     let layer = NavLayer(0);
-    let (deck, on_deck) = mesh
-        .nearest_poly(layer, wp(4.0, 3.0, 10.0), NEAR, &filter)
-        .unwrap();
-    let (under, below) = mesh
-        .nearest_poly(layer, wp(4.0, 0.0, 10.0), NEAR, &filter)
-        .unwrap();
-    assert!((on_deck.0.y - 3.0).abs() < 0.25, "{on_deck:?}");
-    assert!(below.0.y.abs() < 0.25, "{below:?}");
-    assert_ne!(deck, under);
-    // Both levels join through the gentle ramp.
-    assert!(mesh.may_reach(deck, under));
-    // Nothing walkable on the steep ramp's face.
-    assert!(mesh
-        .nearest_poly(layer, wp(8.75, 1.5, 18.0), v(0.3, 0.3, 0.3), &filter)
-        .is_none());
-    // The ramp itself is walkable halfway up.
-    let (_, mid) = mesh
-        .nearest_poly(layer, wp(12.0, 1.5, 2.0), NEAR, &filter)
-        .unwrap();
-    assert!((mid.0.y - 1.5).abs() < 0.3, "{mid:?}");
-}
-
-#[test]
-fn path_climbs_the_walkable_ramp() {
-    let mesh = mesh_of(&two_levels(), WorldPos::ORIGIN);
     let path = mesh
-        .find_path(
-            NavLayer(0),
-            wp(18.0, 0.0, 18.0),
-            wp(4.0, 3.0, 18.0),
-            NEAR,
-            &QueryFilter::default(),
-        )
+        .find_path(layer, wp(1.0, 0.0, 4.0), wp(15.0, 0.0, 4.0), EXT, &f)
         .unwrap();
-    let points = path.waypoints();
-    assert!((points[0].0.y).abs() < 0.25);
-    assert!((points[points.len() - 1].0.y - 3.0).abs() < 0.25);
-    // It goes round by the south ramp, not up the steep north one.
-    assert!(
-        points.iter().any(|p| p.0.z < 4.5 && p.0.x > 8.0),
-        "{points:?}"
-    );
-    assert!(path.length_m() > 25.0);
-    assert!(path.is_valid(&mesh));
-}
-
-#[test]
-fn path_goes_around_an_obstacle() {
-    let mut geo = NavGeometry::default();
-    floor(&mut geo, 0.0, 0.0, 20.0, 20.0, 0.0);
-    geo.add_box(v(8.0, 0.0, 4.0), v(12.0, 1.5, 16.0));
-    let origin = wp(1000.0, 50.0, -2000.0);
-    let mesh = mesh_of(&geo, origin);
-    let from = origin.offset(v(10.0, 0.0, 1.0));
-    let to = origin.offset(v(10.0, 0.0, 19.0));
-    let path = mesh
-        .find_path(NavLayer(0), from, to, NEAR, &QueryFilter::default())
+    assert_eq!(path.waypoints().len(), 2, "{:?}", path.waypoints());
+    assert!((path.length_m() - 14.0).abs() < 1e-3);
+    assert_eq!(mesh.component_count(layer), 1);
+    let (far, _) = mesh
+        .nearest_poly(layer, wp(15.0, 0.0, 4.0), EXT, &f)
         .unwrap();
-    let points: Vec<Vec3> = path
-        .waypoints()
-        .iter()
-        .map(|p| p.relative_to(origin))
-        .collect();
-    assert!(points.len() >= 4, "{points:?}");
-    // No leg cuts through the block, and corners keep the agent radius.
-    for leg in points.windows(2) {
-        for k in 0..=20 {
-            let p = leg[0].lerp(leg[1], k as f32 / 20.0);
-            let inside = p.x > 8.0 - 0.3 && p.x < 12.0 + 0.3 && p.z > 4.0 - 0.3 && p.z < 16.0 + 0.3;
-            assert!(!inside, "{p:?} in {points:?}");
-        }
-    }
-    // String pulling hugs the block: well under the polygon-centre route.
-    let len = path.length_m();
-    assert!(len > 18.0 && len < 24.0, "{len}");
-    // The block's top is its own island.
-    let filter = QueryFilter::default();
-    let (top, _) = mesh
-        .nearest_poly(
-            NavLayer(0),
-            origin.offset(v(10.0, 1.5, 10.0)),
-            NEAR,
-            &filter,
-        )
-        .unwrap();
-    let (start, _) = mesh.nearest_poly(NavLayer(0), from, NEAR, &filter).unwrap();
-    assert!(!mesh.may_reach(top, start));
+    mesh.remove_tile(NavTileKey { x: 1, z: 0, layer }).unwrap();
+    assert!(!mesh.is_valid(far));
+    assert!(!path.is_valid(&mesh));
     assert_eq!(
-        mesh.find_path(
-            NavLayer(0),
-            from,
-            origin.offset(v(10.0, 1.5, 10.0)),
-            NEAR,
-            &filter
-        ),
+        mesh.find_path(layer, wp(1.0, 0.0, 4.0), wp(15.0, 0.0, 4.0), EXT, &f),
+        Err(PathFailure::NoGoalPoly)
+    );
+    mesh.add_tile(plain(1, 0)).unwrap();
+    let (again, _) = mesh
+        .nearest_poly(layer, wp(15.0, 0.0, 4.0), EXT, &f)
+        .unwrap();
+    assert_ne!(again, far, "a re-added tile gets a new generation");
+    assert!(mesh
+        .find_path(layer, wp(1.0, 0.0, 4.0), wp(15.0, 0.0, 4.0), EXT, &f)
+        .is_ok());
+    assert_eq!(
+        mesh.add_tile(plain(1, 0)),
+        Err(NavError::DuplicateTile(NavTileKey { x: 1, z: 0, layer }))
+    );
+}
+
+#[test]
+fn links_join_islands_and_gates_shut_them() {
+    let mut mesh = NavMesh::new();
+    mesh.add_tile(plain(0, 0)).unwrap();
+    mesh.add_tile(plain(2, 0)).unwrap();
+    let layer = NavLayer(0);
+    let f = QueryFilter::default();
+    let from = wp(2.0, 0.0, 4.0);
+    let to = wp(20.0, 0.0, 4.0);
+    assert_eq!(
+        mesh.find_path(layer, from, to, EXT, &f),
         Err(PathFailure::Unreachable)
     );
+    let mut door = NavLink::new(
+        NavLinkKind::Door,
+        wp(7.5, 0.0, 4.0),
+        wp(16.5, 0.0, 4.0),
+        true,
+    );
+    door.gate = Some(GateId(7));
+    door.cost = 2.0;
+    let id = mesh.add_link(layer, door).unwrap();
+    assert!(mesh.link_ends(id).is_some());
+    let path = mesh.find_path(layer, from, to, EXT, &f).unwrap();
+    let kinds: Vec<WaypointKind> = path.waypoints().iter().map(|w| w.kind).collect();
+    assert!(kinds.contains(&WaypointKind::LinkStart {
+        link: id,
+        kind: NavLinkKind::Door
+    }));
+    assert!(kinds.contains(&WaypointKind::LinkEnd {
+        link: id,
+        kind: NavLinkKind::Door
+    }));
+    // Back the other way too, as the link is two-way.
+    assert!(mesh.find_path(layer, to, from, EXT, &f).is_ok());
+    // A shut gate blocks the search but the rooms still count as connected.
+    mesh.set_gate_open(GateId(7), false);
+    let (a, _) = mesh.nearest_poly(layer, from, EXT, &f).unwrap();
+    let (b, _) = mesh.nearest_poly(layer, to, EXT, &f).unwrap();
+    assert!(mesh.may_reach(a, b));
+    assert!(mesh.find_path(layer, from, to, EXT, &f).is_err());
+    mesh.set_gate_open(GateId(7), true);
+    // A filter without doors refuses it.
+    let no_doors = f.without_link(NavLinkKind::Door);
+    assert!(mesh.find_path(layer, from, to, EXT, &no_doors).is_err());
+    mesh.remove_link(id).unwrap();
+    assert!(mesh.find_path(layer, from, to, EXT, &f).is_err());
 }
 
 #[test]
-fn radius_and_height_shape_the_mesh() {
-    let mut geo = NavGeometry::default();
-    floor(&mut geo, 0.0, 0.0, 10.0, 10.0, 0.0);
-    // A 1.2 m high table: too low to walk under for a 1.8 m agent.
-    floor(&mut geo, 3.0, 3.0, 7.0, 7.0, 1.2);
-    let mesh = mesh_of(&geo, WorldPos::ORIGIN);
-    let filter = QueryFilter::default();
-    let under = mesh.nearest_poly(NavLayer(0), wp(5.0, 0.0, 5.0), v(0.3, 0.3, 0.3), &filter);
-    assert!(under.is_none());
-    // The floor edge is eroded by the radius.
-    assert!(mesh
-        .nearest_poly(NavLayer(0), wp(0.1, 0.0, 5.0), v(0.2, 0.3, 0.2), &filter)
-        .is_none());
-    assert!(mesh
-        .nearest_poly(NavLayer(0), wp(0.8, 0.0, 5.0), v(0.2, 0.3, 0.2), &filter)
-        .is_some());
+fn area_costs_and_exclusion_shape_paths() {
+    // A band of costly area (id 3) across the middle with a gap of plain ground at the top.
+    let tile = grid_tile(0, 0, 10.0, 10, &[], &|i, j| u8::from(i == 5 && j < 8) * 3);
+    let mut mesh = NavMesh::new();
+    mesh.add_tile(Arc::new(tile)).unwrap();
+    let layer = NavLayer(0);
+    let (from, to) = (wp(1.0, 0.0, 1.0), wp(9.0, 0.0, 1.0));
+    let plain = mesh
+        .find_path(layer, from, to, EXT, &QueryFilter::default())
+        .unwrap();
+    assert!((plain.length_m() - 8.0).abs() < 1e-3);
+    let costly = QueryFilter::default().with_area_cost(AreaId(3), 50.0);
+    let around = mesh.find_path(layer, from, to, EXT, &costly).unwrap();
+    assert!(around.length_m() > 14.0, "{}", around.length_m());
+    let excluded = QueryFilter::default().excluding(AreaId(3));
+    let path = mesh.find_path(layer, from, to, EXT, &excluded).unwrap();
+    for p in path.polys() {
+        assert_ne!(mesh.area_at(*p), AreaId(3));
+    }
+    // Preferred areas keep the heuristic admissible.
+    assert!(
+        (QueryFilter::default()
+            .with_area_cost(AreaId(3), 0.5)
+            .heuristic_scale()
+            - 0.5)
+            .abs()
+            < 1e-6
+    );
 }
 
 #[test]
-fn merged_and_cell_modes_agree_on_reach() {
-    let geo = two_levels();
-    let merged = bake_tile(
-        &geo,
-        WorldPos::ORIGIN,
-        key(),
-        &AgentProfile::default(),
-        &config(),
-    )
-    .unwrap();
-    let cells = bake_tile(
-        &geo,
-        WorldPos::ORIGIN,
-        key(),
-        &AgentProfile::default(),
-        &NavBuildConfig {
-            mode: PolyMode::Cells,
-            ..config()
-        },
-    )
-    .unwrap();
-    assert!(merged.poly_count() * 10 < cells.poly_count());
-    assert_eq!(merged.component_count(), cells.component_count());
+fn raycast_stops_at_walls_and_agrees_with_paths() {
+    // A wall of holes at x = 4 from z = 0 to z = 6.
+    let blocked: Vec<(usize, usize)> = (0..6).map(|j| (4, j)).collect();
+    let tile = grid_tile(0, 0, 8.0, 8, &blocked, &|_, _| 0);
+    let mut mesh = NavMesh::new();
+    mesh.add_tile(Arc::new(tile)).unwrap();
+    let layer = NavLayer(0);
+    let f = QueryFilter::default();
+    let from = wp(1.0, 0.0, 2.0);
+    let (start, _) = mesh.nearest_poly(layer, from, EXT, &f).unwrap();
+    let hit = mesh.raycast(start, from, wp(7.0, 0.0, 2.0), &f).unwrap();
+    assert!(hit.hit);
+    assert!((hit.pos.0.x - 4.0).abs() < 1e-3, "{hit:?}");
+    assert!((hit.t - 0.5).abs() < 1e-3);
+    assert!(hit.normal.x < -0.9);
+    let clear = mesh.raycast(start, from, wp(3.5, 0.0, 7.5), &f).unwrap();
+    assert!(!clear.hit);
+    assert!(clear.path.len() > 3);
+    // Every pair: if the ray is clear, the path is the straight line.
+    let mut rng = Rng::stream(1, StreamId::from_name("ray"));
+    for _ in 0..200 {
+        let (a, pa) = mesh
+            .random_point(layer, wp(4.0, 0.0, 4.0), 6.0, &f, &mut rng)
+            .unwrap();
+        let (_, pb) = mesh
+            .random_point(layer, wp(4.0, 0.0, 4.0), 6.0, &f, &mut rng)
+            .unwrap();
+        let ray = mesh.raycast(a, pa, pb, &f).unwrap();
+        let path = mesh.find_path(layer, pa, pb, EXT, &f).unwrap();
+        if !ray.hit {
+            assert!(
+                (path.length_m() - pa.distance(pb)).abs() < 1e-2,
+                "{pa:?} {pb:?} {:?}",
+                path.waypoints()
+            );
+        } else {
+            assert!(path.waypoints().len() >= 3);
+        }
+    }
 }
 
 #[test]
-fn baked_mesh_saves_and_loads() {
-    let mesh = mesh_of(&two_levels(), wp(5.0, 0.0, 5.0));
-    let bytes = mesh.to_bytes();
-    assert_eq!(&bytes[..4], b"MNAV");
-    let loaded = NavMesh::from_bytes(&bytes).unwrap();
-    let a = mesh.tile(key()).unwrap();
-    let b = loaded.tile(key()).unwrap();
-    assert_eq!(a, b);
-    assert_eq!(a.content_hash(), b.content_hash());
-    let filter = QueryFilter::default();
-    let route = |m: &NavMesh| {
-        m.find_path(
-            NavLayer(0),
-            wp(23.0, 0.0, 23.0),
-            wp(9.0, 3.0, 23.0),
-            NEAR,
-            &filter,
-        )
-        .unwrap()
+fn surface_moves_slide_and_stay_on_mesh() {
+    let blocked: Vec<(usize, usize)> = (0..6).map(|j| (4, j)).collect();
+    let mut mesh = NavMesh::new();
+    mesh.add_tile(Arc::new(grid_tile(0, 0, 8.0, 8, &blocked, &|_, _| 0)))
+        .unwrap();
+    let f = QueryFilter::default();
+    let from = wp(3.5, 0.0, 2.0);
+    let (start, _) = mesh.nearest_poly(NavLayer(0), from, EXT, &f).unwrap();
+    let (poly, pos, visited) = mesh
+        .move_along_surface(start, from, wp(5.0, 0.0, 3.0), &f)
+        .unwrap();
+    assert!((pos.0.x - 4.0).abs() < 1e-3, "{pos:?}");
+    assert!((pos.0.z - 3.0).abs() < 1e-3);
+    assert_eq!(visited.first(), Some(&start));
+    assert_eq!(visited.last(), Some(&poly));
+}
+
+#[test]
+fn sliced_requests_respect_budget_and_priority() {
+    let mut mesh = NavMesh::new();
+    for x in 0..4 {
+        for z in 0..4 {
+            mesh.add_tile(plain(x, z)).unwrap();
+        }
+    }
+    let layer = NavLayer(0);
+    let mut requests = PathRequests::new();
+    let mut tickets = Vec::new();
+    for i in 0..20 {
+        let mut q = PathQuery::new(
+            i,
+            layer,
+            wp(1.0, 0.0, 1.0),
+            PathGoal::Point(wp(31.0, 0.0, 30.0 - i as f64)),
+        );
+        q.priority = if i == 19 {
+            PathPriority::Combat
+        } else {
+            PathPriority::Background
+        };
+        tickets.push(requests.request(q));
+    }
+    let budget = PathBudget {
+        slice_max_nodes: 16,
+        max_nodes_per_tick: 64,
+        time_budget: None,
+        promote_after_ticks: 30,
     };
-    assert_eq!(route(&mesh), route(&loaded));
+    let first = requests.update(&mesh, &budget);
+    assert!(first.nodes <= 64);
+    assert!(first.budget_hit);
+    let mut ticks = 1;
+    while requests.pending_count() > 0 {
+        let s = requests.update(&mesh, &budget);
+        assert!(s.nodes <= 64);
+        ticks += 1;
+        assert!(ticks < 10_000);
+    }
+    let combat = match requests.poll(tickets[19]) {
+        PathPoll::Done(r) => r.computed_tick,
+        other => panic!("{other:?}"),
+    };
+    let first_background = match requests.poll(tickets[0]) {
+        PathPoll::Done(r) => r.computed_tick,
+        other => panic!("{other:?}"),
+    };
+    assert!(combat <= first_background);
+    // Sliced results equal one-shot searches.
+    for (i, t) in tickets.iter().enumerate() {
+        let r = requests.take(*t).unwrap();
+        assert_eq!(r.status, PathStatus::Complete);
+        let direct = mesh
+            .find_path(
+                layer,
+                wp(1.0, 0.0, 1.0),
+                wp(31.0, 0.0, 30.0 - i as f64),
+                DEFAULT_EXTENTS,
+                &QueryFilter::default(),
+            )
+            .unwrap();
+        assert_eq!(r.corridor.unwrap().waypoints(), direct.waypoints());
+    }
+    // Failures come back as results.
+    let bad = requests.request(PathQuery::new(
+        0,
+        layer,
+        wp(500.0, 0.0, 0.0),
+        PathGoal::Point(wp(1.0, 0.0, 1.0)),
+    ));
+    requests.update(&mesh, &budget);
+    assert_eq!(
+        requests.take(bad).unwrap().status,
+        PathStatus::Failed(PathFailure::NoStartPoly)
+    );
+}
 
-    let dir = std::env::temp_dir().join(format!("euc_nav_test_{}.mnav", std::process::id()));
-    mesh.save(&dir).unwrap();
-    assert_eq!(NavMesh::load(&dir).unwrap().to_bytes(), bytes);
-    let _ = std::fs::remove_file(&dir);
+#[test]
+fn partial_and_radius_goals() {
+    let mut mesh = NavMesh::new();
+    mesh.add_tile(plain(0, 0)).unwrap();
+    mesh.add_tile(plain(3, 0)).unwrap();
+    let layer = NavLayer(0);
+    let f = QueryFilter::default();
+    let (c, cost, partial) = mesh
+        .find_path_to(
+            layer,
+            wp(1.0, 0.0, 1.0),
+            &PathGoal::WithinRadius {
+                center: wp(7.0, 0.0, 7.0),
+                radius_m: 2.0,
+            },
+            EXT,
+            &f,
+            None,
+        )
+        .unwrap();
+    assert!(!partial);
+    assert!(c.target().distance(wp(7.0, 0.0, 7.0)) <= 2.0 + 1e-3);
+    assert!(cost > 0.0);
+    let (c, _, _) = mesh
+        .find_path_to(
+            layer,
+            wp(1.0, 0.0, 1.0),
+            &PathGoal::AnyOf(vec![wp(30.0, 0.0, 4.0), wp(6.0, 0.0, 1.0)]),
+            EXT,
+            &f,
+            None,
+        )
+        .unwrap();
+    assert!(c.target().distance(wp(6.0, 0.0, 1.0)) < 1e-3);
+    let (c, _, partial) = mesh
+        .find_path_to(
+            layer,
+            wp(1.0, 0.0, 1.0),
+            &PathGoal::Point(wp(7.5, 0.0, 7.5)),
+            EXT,
+            &f,
+            Some(3.0),
+        )
+        .unwrap();
+    assert!(partial);
+    assert!(c.target().distance(wp(1.0, 0.0, 1.0)) < 7.0);
+}
 
-    // Damaged files are refused, never a panic.
+#[test]
+fn mnav_round_trips_and_refuses_bad_data() {
+    let mut mesh = NavMesh::new();
+    mesh.add_tile(plain(0, 0)).unwrap();
+    let mut link = NavLink::new(
+        NavLinkKind::Ladder,
+        wp(1.0, 0.0, 1.0),
+        wp(6.0, 0.0, 6.0),
+        false,
+    );
+    link.anim_tag = Some("climb".into());
+    let mut parts = grid_tile(1, 0, 8.0, 8, &[], &|_, _| 0).to_parts();
+    parts.links.push(link);
+    mesh.add_tile(Arc::new(NavTile::from_parts(parts).unwrap()))
+        .unwrap();
+    let bytes = mesh.to_bytes();
+    let loaded = NavMesh::from_bytes(&bytes).unwrap();
+    for t in mesh.tiles() {
+        assert_eq!(Some(t), loaded.tile(t.key()));
+        assert_eq!(
+            t.content_hash(),
+            loaded.tile(t.key()).unwrap().content_hash()
+        );
+    }
+    assert_eq!(loaded.links().count(), 1);
     for cut in [0, 3, 10, 40, bytes.len() / 2, bytes.len() - 1] {
         assert!(NavMesh::from_bytes(&bytes[..cut]).is_err());
     }
+    let mut old = bytes.clone();
+    old[4] = 1;
+    old[5] = 0;
+    assert_eq!(
+        NavMesh::from_bytes(&old).unwrap_err(),
+        NavError::OldVersion(1)
+    );
     let mut newer = bytes.clone();
     newer[4] = 9;
     assert_eq!(
@@ -263,89 +450,189 @@ fn baked_mesh_saves_and_loads() {
 }
 
 #[test]
-fn bakes_are_deterministic() {
-    let a = bake_tile(
-        &two_levels(),
-        WorldPos::ORIGIN,
-        key(),
-        &AgentProfile::default(),
-        &config(),
-    )
-    .unwrap();
-    let b = bake_tile(
-        &two_levels(),
-        WorldPos::ORIGIN,
-        key(),
-        &AgentProfile::default(),
-        &config(),
-    )
-    .unwrap();
-    assert_eq!(a.content_hash(), b.content_hash());
-}
-
-#[test]
-fn random_points_are_reachable_and_seeded() {
-    let mesh = mesh_of(&two_levels(), WorldPos::ORIGIN);
-    let filter = QueryFilter::default();
-    let centre = wp(14.0, 0.0, 10.0);
-    let (start, _) = mesh
-        .nearest_poly(NavLayer(0), centre, NEAR, &filter)
-        .unwrap();
-    let mut rng = Rng::stream(3, StreamId::from_name("crowd"));
-    let mut points = Vec::new();
-    for _ in 0..50 {
-        let (poly, p) = mesh
-            .random_point(NavLayer(0), centre, 5.0, &filter, &mut rng)
-            .unwrap();
-        assert!(mesh.may_reach(start, poly));
-        let dx = p.0.x - 14.0;
-        let dz = p.0.z - 10.0;
-        assert!((dx * dx + dz * dz).sqrt() <= 5.0 + 1e-3);
-        let (_, snapped) = mesh.nearest_poly(NavLayer(0), p, NEAR, &filter).unwrap();
-        assert!(snapped.distance(p) < 0.05);
-        points.push(p);
-    }
-    let mut again = Rng::stream(3, StreamId::from_name("crowd"));
-    let first = mesh.random_point(NavLayer(0), centre, 5.0, &filter, &mut again);
-    assert_eq!(first.map(|f| f.1), Some(points[0]));
-}
-
-#[test]
-fn bad_input_is_refused() {
-    let geo = NavGeometry {
-        vertices: vec![v(0.0, 0.0, 0.0)],
-        triangles: vec![[0, 1, 2]],
-    };
-    let profile = AgentProfile::default();
-    assert!(matches!(
-        bake_tile(&geo, WorldPos::ORIGIN, key(), &profile, &config()),
-        Err(NavError::BadGeometry(_))
-    ));
-    assert_eq!(
-        bake_tile(
-            &NavGeometry::default(),
-            WorldPos::ORIGIN,
-            key(),
-            &profile,
-            &config()
-        ),
-        Err(NavError::EmptyGeometry)
+fn bv_tree_matches_a_scan() {
+    let blocked = [(2, 2), (3, 3), (5, 1)];
+    let tile = grid_tile(0, 0, 16.0, 16, &blocked, &|_, _| 0);
+    let mut out = Vec::new();
+    tile.query_bv(
+        Vec3::new(3.0, -1.0, 3.0),
+        Vec3::new(6.5, 1.0, 5.0),
+        &mut out,
     );
-    let flat = AgentProfile {
-        max_slope_rad: 2.0,
-        ..AgentProfile::default()
-    };
-    assert!(bake_tile(&two_levels(), WorldPos::ORIGIN, key(), &flat, &config()).is_err());
-    let mut mesh = mesh_of(&two_levels(), WorldPos::ORIGIN);
-    let (stale, _) = mesh
-        .nearest_poly(
+    out.sort_unstable();
+    let mut scan = Vec::new();
+    for (i, p) in tile.polys().iter().enumerate() {
+        let pts = tile.poly_points(p);
+        let (lo_x, hi_x) = pts
+            .iter()
+            .fold((f32::MAX, f32::MIN), |a, v| (a.0.min(v.x), a.1.max(v.x)));
+        let (lo_z, hi_z) = pts
+            .iter()
+            .fold((f32::MAX, f32::MIN), |a, v| (a.0.min(v.z), a.1.max(v.z)));
+        if lo_x <= 6.5 && hi_x >= 3.0 && lo_z <= 5.0 && hi_z >= 3.0 {
+            scan.push(i as u16);
+        }
+    }
+    assert_eq!(out, scan);
+}
+
+#[test]
+fn crowd_agents_pass_without_overlap_and_arrive() {
+    let mut mesh = NavMesh::new();
+    // A 3 m wide corridor, 16 m long, over two tiles.
+    let blocked: Vec<(usize, usize)> = (0..8)
+        .flat_map(|i| [(i, 0), (i, 1), (i, 5), (i, 6), (i, 7)])
+        .collect();
+    for x in 0..2 {
+        mesh.add_tile(Arc::new(grid_tile(x, 0, 8.0, 8, &blocked, &|_, _| 0)))
+            .unwrap();
+    }
+    let mut crowd = Crowd::new(CrowdConfig::default());
+    let mut requests = PathRequests::new();
+    let params = CrowdAgentParams::default();
+    let a = crowd.add_agent(&mesh, wp(1.0, 0.0, 3.5), params).unwrap();
+    let b = crowd.add_agent(&mesh, wp(15.0, 0.0, 3.5), params).unwrap();
+    crowd
+        .set_target(a, MoveTarget::Point(wp(15.0, 0.0, 3.5)))
+        .unwrap();
+    crowd
+        .set_target(b, MoveTarget::Point(wp(1.0, 0.0, 3.5)))
+        .unwrap();
+    let budget = PathBudget::default();
+    let mut min_gap = f64::MAX;
+    let mut arrived = 0;
+    for _ in 0..600 {
+        requests.update(&mesh, &budget);
+        crowd.update(&mesh, &mut requests, 1.0 / 60.0);
+        let pa = crowd.agent(a).unwrap().position();
+        let pb = crowd.agent(b).unwrap().position();
+        min_gap = min_gap.min(pa.distance(pb));
+        for e in crowd.drain_events() {
+            if matches!(e, CrowdEvent::Arrived { .. }) {
+                arrived += 1;
+            }
+        }
+        for id in [a, b] {
+            let ag = crowd.agent(id).unwrap();
+            let (_, snapped) = mesh
+                .nearest_poly(NavLayer(0), ag.position(), EXT, &QueryFilter::default())
+                .unwrap();
+            assert!(
+                snapped.distance(ag.position()) < 0.01,
+                "off mesh at {:?}",
+                ag.position()
+            );
+        }
+    }
+    assert_eq!(arrived, 2);
+    assert!(min_gap >= 0.8 * 0.95, "agents overlapped: {min_gap}");
+    assert!(
+        crowd
+            .agent(a)
+            .unwrap()
+            .position()
+            .distance(wp(15.0, 0.0, 3.5))
+            < 0.5
+    );
+}
+
+#[test]
+fn crowd_traverses_links() {
+    let mut mesh = NavMesh::new();
+    mesh.add_tile(plain(0, 0)).unwrap();
+    mesh.add_tile(plain(2, 0)).unwrap();
+    let id = mesh
+        .add_link(
             NavLayer(0),
-            wp(4.0, 0.0, 10.0),
-            NEAR,
-            &QueryFilter::default(),
+            NavLink::new(
+                NavLinkKind::Jump,
+                wp(7.5, 0.0, 4.0),
+                wp(16.5, 0.0, 4.0),
+                false,
+            ),
         )
         .unwrap();
-    mesh.remove_tile(key()).unwrap();
-    assert_eq!(mesh.area_at(stale), AreaId::NULL);
-    assert!(!mesh.may_reach(stale, stale));
+    let mut crowd = Crowd::new(CrowdConfig::default());
+    let mut requests = PathRequests::new();
+    let agent = crowd
+        .add_agent(&mesh, wp(2.0, 0.0, 4.0), CrowdAgentParams::default())
+        .unwrap();
+    crowd
+        .set_target(agent, MoveTarget::Point(wp(20.0, 0.0, 4.0)))
+        .unwrap();
+    let mut started = false;
+    let mut finished = false;
+    for _ in 0..600 {
+        requests.update(&mesh, &PathBudget::default());
+        crowd.update(&mesh, &mut requests, 1.0 / 60.0);
+        for e in crowd.drain_events() {
+            match e {
+                CrowdEvent::LinkStarted { link, .. } => started |= link == id,
+                CrowdEvent::LinkFinished { link, .. } => finished |= link == id,
+                _ => {}
+            }
+        }
+    }
+    assert!(started && finished);
+    assert!(
+        crowd
+            .agent(agent)
+            .unwrap()
+            .position()
+            .distance(wp(20.0, 0.0, 4.0))
+            < 0.5
+    );
+}
+
+#[test]
+fn settings_read_from_values() {
+    let mut values = Values::new();
+    values.set("nav.slice_max_nodes", SettingValue::Int(64));
+    values.set(
+        "nav.runtime_partition",
+        SettingValue::Text("watershed".into()),
+    );
+    values.set("nav.orca_max_neighbours", SettingValue::Int(4));
+    values.set("nav.query_budget_ms", SettingValue::Float(9.0));
+    values.set("nav.debug_draw.links", SettingValue::Bool(true));
+    values.set("nav.tile_size_m", SettingValue::Int(16));
+    values.set("nav.voxel_size_m", SettingValue::Float(0.2));
+    let s = NavSettings::from_values(&values);
+    assert_eq!(s.slice_max_nodes, 64);
+    assert_eq!(s.runtime_partition, RegionPartition::Watershed);
+    assert_eq!(s.orca_max_neighbours, 4);
+    assert_eq!(s.query_budget_ms, 0.8, "out of range keeps the default");
+    assert!(s.debug.links && !s.debug.navmesh);
+    assert_eq!(s.tile_size_m, 16.0);
+    assert_eq!(CrowdConfig::from_settings(&s).max_neighbours, 4);
+    let b = PathBudget::from_settings(&s, true);
+    assert_eq!(b.slice_max_nodes, 64);
+    assert!(b.time_budget.is_none());
+    assert!(PathBudget::from_settings(&s, false).time_budget.is_some());
+    let mut mesh = NavMesh::new();
+    mesh.add_tile(plain(0, 0)).unwrap();
+    let flags = NavDebugFlags {
+        navmesh: true,
+        tiles: true,
+        links: true,
+        ..NavDebugFlags::default()
+    };
+    assert!(debug_lines(&mesh, &flags, WorldPos::ORIGIN, &DebugExtras::default()).len() > 64);
+}
+
+#[test]
+fn profiles_load_from_ron() {
+    let asset = AgentProfileAsset::from_ron(
+        "(name: \"Dog\", layer: 2, radius_m: 0.3, height_m: 0.7, max_step_m: 0.3, max_slope_deg: 50, areas_allowed: Some([0, 2]))",
+    )
+    .unwrap();
+    let p = asset.profile().unwrap();
+    assert_eq!(p.layer, NavLayer(2));
+    assert!(asset.filter().passes(AreaId(2)) && !asset.filter().passes(AreaId(1)));
+    assert!(AgentProfileAsset::from_ron(
+        "(name: \"x\", radius_m: 0.3, height_m: 0.7, max_step_m: 0.3, max_slope_deg: 95)"
+    )
+    .is_err());
+    assert!(AgentProfileAsset::from_ron("(name: \"x\", oops: 1)").is_err());
+    assert_eq!(AgentProfile::defaults().len(), 4);
 }
