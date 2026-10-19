@@ -3,7 +3,7 @@
 
 use euc_client::{
     frame, start_game, Camera, Client, ClientDesc, EmptyCanvas, EmptyScene, Game, SettingsStep,
-    FEATURES, FEATURES_2D, OFFSCREEN_VIEW, SHOT_WARM_FRAMES,
+    FEATURES, FEATURES_2D, FEATURES_WORLD_2D, OFFSCREEN_VIEW, SHOT_WARM_FRAMES,
 };
 use euc_math::WorldPos;
 use euc_settings::{Page, PlayerSettingsDesc, ScreenCommand};
@@ -149,6 +149,49 @@ fn a_2d_client_draws_the_pixel_canvas_and_has_no_3d_features() {
     assert_eq!(px(0, 0), [96, 104, 92]);
     assert_eq!(px(32, 0), [80, 88, 78]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_client_with_both_draws_the_canvas_over_the_world_or_instead_of_it() {
+    use euc_renderer::{CanvasFrame, CanvasQuad};
+    let mut client = Client::headless(desc().two_d_with_world()).unwrap();
+    let names: Vec<&str> = client
+        .renderer
+        .features()
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    for name in FEATURES_WORLD_2D {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+    // The canvas draws after post and before the UI.
+    let at = |name: &str| names.iter().position(|n| *n == name).unwrap();
+    assert!(at(euc_post::PostFeature::NAME) < at(euc_renderer::Canvas2dFeature::NAME));
+    assert!(at(euc_renderer::Canvas2dFeature::NAME) < at(euc_ui::UiFeature::NAME));
+    assert!(client.features.world().is_ok() && client.features.canvas().is_ok());
+    let canvas = client.features.canvas().unwrap().clone();
+    let red = canvas.add_texture(1, 1, vec![255, 0, 0, 255]).unwrap();
+    let _scene = EmptyScene::new(&mut client).unwrap();
+    let px = |rgba: &[u8], w: u32, x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+    // An overlay: a red square in the corner, and the lit scene everywhere else.
+    let mut frame = CanvasFrame::new(160, 90).over_world();
+    frame.push(CanvasQuad::new(red, [0, 0, 1, 1], [0, 0]).sized([16, 16]));
+    canvas.submit(frame);
+    client.render(&EmptyScene::camera(0.0), None).unwrap();
+    let (w, _, rgba) = client.capture().unwrap();
+    assert_eq!(px(&rgba, w, 4, 4), [255, 0, 0]);
+    let sky = px(&rgba, w, 120, 4);
+    assert!(sky[2] > sky[0] && sky.iter().map(|&c| u32::from(c)).sum::<u32>() > 150);
+    // A frame that is not an overlay covers the world with its background.
+    let mut frame = CanvasFrame::new(160, 90);
+    frame.clear = [0.0, 0.0, 0.0, 1.0];
+    canvas.submit(frame);
+    client.render_2d(None).unwrap();
+    let (w, _, rgba) = client.capture().unwrap();
+    assert_eq!(px(&rgba, w, 120, 4), [0, 0, 0]);
 }
 
 /// A game that counts its frames and quits after three.

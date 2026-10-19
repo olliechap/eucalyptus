@@ -1,6 +1,7 @@
 //! The render features every game client draws with, and the handles a game drives them by.
 //! A 3D game (the `deferred` pipeline) gets the world features; a 2D game (`forward2d`) gets
-//! the pixel canvas. Both get the UI on top.
+//! the pixel canvas; a game with both views gets the world features and the canvas over them.
+//! All get the UI on top.
 
 use std::time::Duration;
 
@@ -31,6 +32,19 @@ pub const FEATURES: [&str; 7] = [
 /// The names of the features [`Features::add`] adds on the `forward2d` pipeline.
 pub const FEATURES_2D: [&str; 2] = [Canvas2dFeature::NAME, UiFeature::NAME];
 
+/// The names of the features [`Features::add`] adds on the `deferred` pipeline with the canvas
+/// over the world, in the order it adds them.
+pub const FEATURES_WORLD_2D: [&str; 8] = [
+    CharacterFeature::NAME,
+    MaterialFeature::NAME,
+    LightingFeature::NAME,
+    EnvironmentFeature::NAME,
+    VfxFeature::NAME,
+    PostFeature::NAME,
+    Canvas2dFeature::NAME,
+    UiFeature::NAME,
+];
+
 /// Handles to a 3D game's render features. A game builds its scene with them and sets its look
 /// through them; each reads its own settings from the module settings files when the client
 /// applies the player's settings.
@@ -57,7 +71,8 @@ pub struct WorldFeatures {
 pub struct Features {
     /// The 3D features, on the `deferred` pipeline.
     pub world: Option<WorldFeatures>,
-    /// The pixel canvas, on the `forward2d` pipeline (`euc_renderer::canvas`).
+    /// The pixel canvas (`euc_renderer::canvas`): the frame on `forward2d`, or drawn after
+    /// post over the world when the client asks for both.
     pub canvas: Option<Canvas2d>,
     /// The game's UI, drawn last at output resolution (`euc_ui`). Submit a tree each frame
     /// with [`UiFrameHandle::submit`].
@@ -67,12 +82,28 @@ pub struct Features {
 impl Features {
     /// Adds the features of `pipeline` to `renderer`, then the UI. On `deferred`: characters,
     /// materials with the standard surface material, lighting, the sky and fog, particles and
-    /// post. On `forward2d`: the pixel canvas. The renderer orders them by the resources they
-    /// share; features that share nothing keep this order.
-    pub fn add(renderer: &mut Renderer, pipeline: PipelineKind) -> Result<Self, String> {
+    /// post, and with `canvas` the pixel canvas over them. On `forward2d`: the pixel canvas.
+    /// The renderer orders them by the resources they share; features that share nothing keep
+    /// this order.
+    pub fn add(
+        renderer: &mut Renderer,
+        pipeline: PipelineKind,
+        canvas: bool,
+    ) -> Result<Self, String> {
         let err = |e: euc_renderer::RenderError| e.to_string();
         let (world, canvas) = match pipeline {
-            PipelineKind::Deferred => (Some(WorldFeatures::add(renderer)?), None),
+            PipelineKind::Deferred => {
+                let world = WorldFeatures::add(renderer)?;
+                let canvas = if canvas {
+                    let feature = Canvas2dFeature::over_world();
+                    let handle = feature.canvas();
+                    renderer.add_feature(Box::new(feature)).map_err(err)?;
+                    Some(handle)
+                } else {
+                    None
+                };
+                (Some(world), canvas)
+            }
             PipelineKind::Forward2d => {
                 let feature = Canvas2dFeature::new();
                 let canvas = feature.canvas();
@@ -95,9 +126,11 @@ impl Features {
 
     /// The pixel canvas, or an error naming what needs it.
     pub fn canvas(&self) -> Result<&Canvas2d, String> {
-        self.canvas
-            .as_ref()
-            .ok_or_else(|| "this client draws 3D (deferred); it has no pixel canvas".to_string())
+        self.canvas.as_ref().ok_or_else(|| {
+            "this client draws 3D (deferred) with no pixel canvas; ask for one with \
+                 ClientDesc::two_d_with_world"
+                .to_string()
+        })
     }
 
     /// Waits for every material pipeline to compile, up to five minutes, so a capture shows

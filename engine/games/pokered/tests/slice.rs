@@ -134,6 +134,37 @@ fn the_bot_plays_from_bed_to_a_wild_battle_on_route_1() {
 }
 
 #[test]
+fn the_voxel_view_builds_the_town_and_changes_nothing_in_the_session() {
+    let Some(data) = pack() else { return };
+    let mut s = Session::new(data, None, 7);
+    s.new_game().unwrap();
+    let w = s.world.as_mut().unwrap();
+    let data = &s.data;
+    w.enter(data, "PalletTown", (5, 6), Dir4::Down).unwrap();
+    let mut desc = euc_client::ClientDesc::new("Pokered", "pokered").two_d_with_world();
+    desc.width = 320;
+    desc.height = 288;
+    let mut client = euc_client::Client::headless(desc).unwrap();
+    let mut textures =
+        pokered::gfx::Textures::new(client.features.canvas().unwrap().clone()).unwrap();
+    let mut view = pokered::voxel::VoxelView::new();
+    let before = s.save_data();
+    view.draw(&mut client, &mut s, &mut textures, None, None)
+        .unwrap();
+    let built = view.last_build.clone().expect("Pallet Town was built");
+    assert_eq!(built.map, "PalletTown");
+    // Red's house, Blue's house and the lab, as boxes.
+    assert_eq!(built.buildings, 3, "{built:?}");
+    assert!(built.vertices < 200_000, "{built:?}");
+    // Drawn again, it is not built again.
+    view.draw(&mut client, &mut s, &mut textures, Some(1.0 / 60.0), None)
+        .unwrap();
+    assert_eq!(view.builds, 1);
+    view.hide(&mut client);
+    assert_eq!(s.save_data(), before);
+}
+
+#[test]
 fn a_save_round_trips() {
     let Some(data) = pack() else { return };
     let mut s = Session::new(data, None, 7);

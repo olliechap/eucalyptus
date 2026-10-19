@@ -628,7 +628,7 @@ pub fn neighbour_origin(current: &Map, next: &Map, c: &Connection) -> (i32, i32)
 }
 
 /// Which 16x16 frame of a sprite sheet to draw, and whether to mirror it.
-fn sprite_frame(m: &GridMover, sheet_h: u32) -> ([u32; 4], bool) {
+pub fn sprite_frame(m: &GridMover, sheet_h: u32) -> ([u32; 4], bool) {
     let frames = sheet_h / 16;
     let (stand, walk, flip) = match m.facing {
         Dir4::Down => (0, 3, false),

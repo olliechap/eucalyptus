@@ -70,6 +70,10 @@ pub struct ClientDesc {
     /// `Forward2d` for a pixel canvas. A game made as 2D in the new-game flow saves
     /// `forward2d` in its `config/renderer.ron` and sets this to match.
     pub pipeline: PipelineKind,
+    /// On `deferred`, adds the pixel canvas too, drawn after post: a game with a 3D view and
+    /// a 2D one, or 2D menus over its world ([`ClientDesc::two_d_with_world`]). `forward2d`
+    /// always has the canvas.
+    pub canvas: bool,
 }
 
 impl ClientDesc {
@@ -89,6 +93,7 @@ impl ClientDesc {
             audio: AudioConfig::default(),
             content: None,
             pipeline: PipelineKind::Deferred,
+            canvas: false,
         }
     }
 
@@ -96,6 +101,17 @@ impl ClientDesc {
     /// world features.
     pub fn two_d(mut self) -> Self {
         self.pipeline = PipelineKind::Forward2d;
+        self.canvas = false;
+        self
+    }
+
+    /// The same description with both the 3D world features and the pixel canvas, on the
+    /// `deferred` pipeline. A canvas frame either covers the frame, as on `forward2d`, or is
+    /// an overlay (`CanvasFrame::overlay`) that draws only its quads over the world, such as
+    /// text boxes and menus.
+    pub fn two_d_with_world(mut self) -> Self {
+        self.pipeline = PipelineKind::Deferred;
+        self.canvas = true;
         self
     }
 }
@@ -263,7 +279,7 @@ impl Client {
             },
         )
         .map_err(|e| e.to_string())?;
-        let features = Features::add(&mut renderer, desc.pipeline)?;
+        let features = Features::add(&mut renderer, desc.pipeline, desc.canvas)?;
         let input = Input::new(desc.input, !desc.offscreen);
         if let Some(e) = input.pad_error() {
             eprintln!("{program}: gamepads are off ({e})");
@@ -577,7 +593,9 @@ impl Client {
     }
 
     /// Draws the canvas the game last submitted, with the UI on top, as [`Client::render`]
-    /// does for a 3D game. A 2D client has no camera.
+    /// does for a 3D game. A 2D client has no camera. A client with both draws the world from
+    /// a stand-in camera behind a canvas frame that covers it; to show the world, submit an
+    /// overlay frame and call [`Client::render`] with the camera.
     pub fn render_2d(&mut self, capture: Option<&Path>) -> Result<(), String> {
         self.features.canvas()?;
         self.render(&Camera::new(WorldPos::ORIGIN, Quat::IDENTITY, 1.0), capture)

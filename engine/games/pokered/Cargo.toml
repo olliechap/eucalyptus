@@ -16,6 +16,8 @@ euc_gameplay = { workspace = true }
 euc_input = { workspace = true }
 euc_io = { workspace = true }
 euc_kernel = { workspace = true }
+# The voxel view's sun.
+euc_lighting = { workspace = true }
 euc_materials = { workspace = true }
 euc_math = { workspace = true }
 euc_memory = { workspace = true }
@@ -33,6 +35,8 @@ euc_telemetry = { workspace = true }
 euc_tilemap = { workspace = true }
 euc_ui = { workspace = true }
 euc_vfx = { workspace = true }
+# The voxel view: maps and people as voxel meshes.
+euc_voxel = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

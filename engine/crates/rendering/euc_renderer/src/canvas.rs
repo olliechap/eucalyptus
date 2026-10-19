@@ -1,7 +1,10 @@
 //! The pixel canvas: a 2D frame drawn at a fixed logical resolution (such as 160 by 144) and
 //! scaled up to the window by whole pixels, letterboxed, with nearest sampling, so pixel art
 //! stays sharp. It is the frame of a game on the `forward2d` pipeline, and draws before the
-//! UI, so the engine's menus (the Settings screen) still go on top.
+//! UI, so the engine's menus (the Settings screen) still go on top. Over a 3D pipeline
+//! ([`Canvas2dFeature::over_world`]) it draws after post: a frame marked
+//! [`CanvasFrame::overlay`] puts only its quads (text boxes, menus) over the world, and any
+//! other frame covers the world as on `forward2d`.
 //!
 //! Textures are uploaded once ([`Canvas2d::add_texture`]) and kept on the GPU. Each frame the
 //! game submits a [`CanvasFrame`]: quads cut from those textures, placed in canvas pixels, in
@@ -98,6 +101,9 @@ pub struct CanvasFrame {
     /// The window around the canvas, in linear RGBA.
     pub border: [f32; 4],
     pub scale: CanvasScale,
+    /// Draws only the quads, over what is already in the output (a 3D world drawn before the
+    /// canvas): no background and no borders. A canvas that is the whole frame leaves it off.
+    pub overlay: bool,
     /// Drawn in order, later on top.
     pub quads: Vec<CanvasQuad>,
 }
@@ -110,8 +116,15 @@ impl CanvasFrame {
             clear: [0.0, 0.0, 0.0, 1.0],
             border: [0.0, 0.0, 0.0, 1.0],
             scale: CanvasScale::Integer,
+            overlay: false,
             quads: Vec::new(),
         }
+    }
+
+    /// The same frame drawn as an overlay ([`CanvasFrame::overlay`]).
+    pub fn over_world(mut self) -> Self {
+        self.overlay = true;
+        self
     }
 
     pub fn push(&mut self, quad: CanvasQuad) {
@@ -265,10 +278,13 @@ struct Gpu {
     textures: HashMap<u32, Texture>,
 }
 
-/// The canvas as a render feature. On `forward2d` it replaces the sprite feature.
+/// The canvas as a render feature. On `forward2d` it replaces the sprite feature and is the
+/// whole frame; over a 3D pipeline ([`Canvas2dFeature::over_world`]) it draws after post, so a
+/// frame with [`CanvasFrame::overlay`] puts its quads over the world.
 pub struct Canvas2dFeature {
     canvas: Canvas2d,
     gpu: Option<Arc<Mutex<Gpu>>>,
+    use_kind: UseKind,
 }
 
 impl Default for Canvas2dFeature {
@@ -284,6 +300,16 @@ impl Canvas2dFeature {
         Self {
             canvas: Canvas2d::default(),
             gpu: None,
+            use_kind: UseKind::Write,
+        }
+    }
+
+    /// A canvas over a 3D world: it reads and draws on the output post wrote, so overlay
+    /// frames keep the world behind their quads. Frames that are not overlays still cover it.
+    pub fn over_world() -> Self {
+        Self {
+            use_kind: UseKind::Modify,
+            ..Self::new()
         }
     }
 
@@ -298,9 +324,9 @@ impl RenderFeature for Canvas2dFeature {
         Self::NAME
     }
 
-    /// Writes the whole output, before the UI draws over it.
+    /// Writes the whole output, before the UI draws over it; over a world, draws on it.
     fn uses(&self) -> Vec<ResourceUse> {
-        vec![ResourceUse::new(InsertionPoint::Ui, OUTPUT, UseKind::Write)]
+        vec![ResourceUse::new(InsertionPoint::Ui, OUTPUT, self.use_kind)]
     }
 
     fn replaces(&self) -> &'static [&'static str] {
@@ -435,13 +461,19 @@ impl RenderFeature for Canvas2dFeature {
         };
         let (vertices, batches) = build_vertices(&frame, &sizes, view.width, view.height);
         let border = frame.border.map(f64::from);
+        let overlay = frame.overlay;
         graph.add_pass(
             Self::NAME,
             InsertionPoint::Ui,
             PassKind::Raster,
             move |pass| {
                 if let Some(output) = pass.texture(OUTPUT) {
-                    pass.color_target(0, output, LoadOp::Clear(border), StoreOp::Store);
+                    let load = if overlay && pass.has_contents(output) {
+                        LoadOp::Load
+                    } else {
+                        LoadOp::Clear(border)
+                    };
+                    pass.color_target(0, output, load, StoreOp::Store);
                 }
                 Box::new(move |ctx| {
                     if !ctx.begin_render_pass() {
@@ -507,20 +539,23 @@ fn build_vertices(
             count: 6,
         }),
     };
-    // The background: a solid quad the size of the canvas, drawn with no texture.
-    let (w, h) = (frame.width as f32, frame.height as f32);
-    push_quad(
-        &mut verts,
-        [
-            to_clip(0.0, 0.0),
-            to_clip(w, 0.0),
-            to_clip(w, h),
-            to_clip(0.0, h),
-        ],
-        [[0.5; 2]; 4],
-        frame.clear,
-    );
-    add(&mut batches, None, 0);
+    // The background: a solid quad the size of the canvas, drawn with no texture. An overlay
+    // has none.
+    if !frame.overlay {
+        let (w, h) = (frame.width as f32, frame.height as f32);
+        push_quad(
+            &mut verts,
+            [
+                to_clip(0.0, 0.0),
+                to_clip(w, 0.0),
+                to_clip(w, h),
+                to_clip(0.0, h),
+            ],
+            [[0.5; 2]; 4],
+            frame.clear,
+        );
+        add(&mut batches, None, 0);
+    }
     for quad in &frame.quads {
         let Some(&(tw, th)) = sizes.get(&quad.texture.0) else {
             continue;
@@ -761,6 +796,28 @@ mod tests {
         // The second quad's first corner is at canvas (8, 0): clip (0, 1).
         let v = &verts[12 * 8..12 * 8 + 2];
         assert_eq!(v, [0.0, 1.0]);
+    }
+
+    #[test]
+    fn an_overlay_draws_only_its_quads() {
+        let mut frame = CanvasFrame::new(16, 16).over_world();
+        frame.push(CanvasQuad::new(CanvasTexture(0), [0, 0, 8, 8], [0, 0]));
+        let sizes = HashMap::from([(0, (8, 8))]);
+        let (verts, batches) = build_vertices(&frame, &sizes, 16, 16);
+        assert_eq!(
+            batches,
+            vec![Batch {
+                texture: Some(0),
+                first: 0,
+                count: 6
+            }]
+        );
+        assert_eq!(verts.len(), 6 * 8);
+        assert_eq!(
+            Canvas2dFeature::over_world().uses()[0].kind,
+            UseKind::Modify
+        );
+        assert_eq!(Canvas2dFeature::new().uses()[0].kind, UseKind::Write);
     }
 
     #[test]

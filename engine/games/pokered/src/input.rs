@@ -15,10 +15,12 @@ pub const START: InputAction = InputAction::button("pokered.start");
 pub const SELECT: InputAction = InputAction::button("pokered.select");
 /// Leaves the game (the engine's quit; the original has no such button).
 pub const QUIT: InputAction = InputAction::button("pokered.quit");
+/// Switches between the 2D view and the voxel view (Select does too).
+pub const VIEW: InputAction = InputAction::button("pokered.view");
 
 /// The actions and their default bindings: arrows or WASD, Z or Space for A, X or Backspace
-/// for B, Enter for Start, Right Shift for Select, Escape to quit; the pad's d-pad, South, East,
-/// Start and Select.
+/// for B, Enter for Start, Right Shift for Select, F2 for the view, Escape to quit; the pad's
+/// d-pad, South, East, Start and Select.
 pub fn input_desc() -> euc_client::InputDesc {
     let bind = |action: InputAction, controls: &[Control]| {
         controls
@@ -64,6 +66,7 @@ pub fn input_desc() -> euc_client::InputDesc {
         bind(START, &[k(KeyCode::Enter), p(PadButton::Start)]),
         bind(SELECT, &[k(KeyCode::ShiftRight), p(PadButton::Select)]),
         bind(QUIT, &[k(KeyCode::Escape)]),
+        bind(VIEW, &[k(KeyCode::F2)]),
     ]
     .into_iter()
     .flatten()
@@ -71,7 +74,9 @@ pub fn input_desc() -> euc_client::InputDesc {
         ctx = ctx.bind(b);
     }
     euc_client::InputDesc {
-        actions: vec![UP, DOWN, LEFT, RIGHT, A_BUTTON, B, START, SELECT, QUIT],
+        actions: vec![
+            UP, DOWN, LEFT, RIGHT, A_BUTTON, B, START, SELECT, QUIT, VIEW,
+        ],
         contexts: vec![ctx],
     }
 }
