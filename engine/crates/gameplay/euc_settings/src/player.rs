@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use euc_input::{InputRuntime, InputTuning, StickPreview};
+use euc_input::{DeviceFamily, InputRuntime, InputTuning, StickPreview};
 use euc_math::Vec2;
 use euc_platform::{
     DisplaySettings, MonitorInfo, Side, WindowMode, MONITOR_KEY, REFRESH_KEY, RESOLUTION_KEY,
@@ -22,6 +22,8 @@ use euc_rhi::Device;
 use euc_ui::{LocArg, SubtitleSettings, TextSource, UiSettings};
 
 use crate::document::LoadReport;
+use crate::locks::{LockRule, SessionLocks};
+use crate::look::{LookUnits, CM_PER_360_KEY, DPI_KEY};
 use crate::menu::{build_menu, source_strings, MenuOptions, MenuRow, Page, RowWidget};
 use crate::probe::{AdapterFacts, AdapterKind};
 use crate::screen::{ScreenCommand, ScreenState, SCREEN_STRINGS};
@@ -173,6 +175,9 @@ pub struct ViewRow {
     pub note: Option<TextSource>,
     /// Dead-zone rows show this stick in the visualiser.
     pub stick: Option<Side>,
+    /// A session lock pins the row: it is drawn greyed and takes no input; its note is the
+    /// lock's reason.
+    pub locked: bool,
     mapping: Mapping,
 }
 
@@ -216,6 +221,7 @@ impl SettingsView {
                 a.key == b.key
                     && a.note == b.note
                     && a.stick == b.stick
+                    && a.locked == b.locked
                     && a.control.kind() == b.control.kind()
             })
     }
@@ -439,6 +445,14 @@ impl PlayerSettings {
         row: &ViewRow,
         input: RowInput,
     ) -> Result<Option<DisplaySettings>, SettingsError> {
+        if row.locked {
+            if let Some(lock) = self.store.locks().get(&row.key) {
+                return Err(SettingsError::Locked {
+                    key: row.key.clone(),
+                    reason: lock.reason,
+                });
+            }
+        }
         let value = row.value_of(input).ok_or_else(|| SettingsError::Invalid {
             key: row.key.clone(),
             message: "not a value for this row".into(),
@@ -687,19 +701,167 @@ impl PlayerSettings {
             }
             (_, RowWidget::Text) => return None,
         };
-        let note = (key == QUALITY_PRESET_KEY)
-            .then(|| self.preset_note(row))
-            .flatten();
+        let mut note = match key {
+            QUALITY_PRESET_KEY => self.preset_note(row),
+            CM_PER_360_KEY | DPI_KEY => Some(self.look_note()),
+            _ => None,
+        };
+        let (mut control, mut mapping) = (control, mapping);
+        let mut locked = false;
+        if let Some(lock) = self.store.locks().get(key) {
+            note = Some(TextSource::from(lock.reason));
+            match (&lock.rule, &mut control, &mut mapping) {
+                (LockRule::Value(_), _, _) => locked = true,
+                (
+                    LockRule::Range { min: lo, max: hi },
+                    RowControl::Slider {
+                        value, min, max, ..
+                    },
+                    Mapping::Plain { .. },
+                ) => {
+                    *min = min.max(*lo as f32);
+                    *max = max.min(*hi as f32).max(*min);
+                    *value = value.clamp(*min, *max);
+                }
+                (
+                    LockRule::Forbid(forbidden),
+                    RowControl::Choice { options, index },
+                    Mapping::Values(values),
+                ) => {
+                    let current = values.get(*index).cloned();
+                    let keep: Vec<bool> = values.iter().map(|v| !forbidden.contains(v)).collect();
+                    let mut k = keep.iter();
+                    options.retain(|_| *k.next().unwrap_or(&true));
+                    let mut k = keep.iter();
+                    values.retain(|_| *k.next().unwrap_or(&true));
+                    *index = current
+                        .and_then(|c| values.iter().position(|v| *v == c))
+                        .unwrap_or(0);
+                }
+                _ => {}
+            }
+        }
         Some(ViewRow {
             key: key.to_string(),
             name: row.name,
             control,
             note,
             stick: row.stick,
+            locked,
             mapping,
         })
     }
 
+    /// Under the look rows: the distance in mouse counts per turn at the DPI typed beside it.
+    fn look_note(&self) -> TextSource {
+        let look = self.look();
+        TextSource::Loc(
+            LocKey::from_id("settings.look.counts"),
+            vec![(
+                "counts".to_string(),
+                LocArg::Int(look.counts_per_turn().round() as i64),
+            )],
+        )
+    }
+
+    /// The player's mouse look in physical units.
+    pub fn look(&self) -> LookUnits {
+        LookUnits::from_settings(|k| self.store.get(k))
+    }
+
+    /// Puts a session's locks in force: locked rows grey out with the reason, and the values in
+    /// force follow the locks while the player's own stay saved.
+    pub fn set_locks(&mut self, locks: SessionLocks) {
+        self.store.set_locks(locks);
+    }
+
+    /// The `settings.applied` props for the settings in force, on a display of `monitors` and
+    /// with the player's last device, or `None` when nothing was committed since the last call.
+    /// The game client forwards it to telemetry, where consent applies.
+    pub fn take_applied(
+        &mut self,
+        monitors: &[MonitorInfo],
+        device: DeviceFamily,
+    ) -> Option<SettingsApplied> {
+        self.store
+            .take_committed()
+            .then(|| self.applied(monitors, device))
+    }
+
+    /// The `settings.applied` props for the settings in force now.
+    pub fn applied(&self, monitors: &[MonitorInfo], device: DeviceFamily) -> SettingsApplied {
+        let display = self.display();
+        let (width, height) = display.resolution.unwrap_or_else(|| {
+            monitor_of(monitors, &display.monitor).map_or((0, 0), |m| (m.width, m.height))
+        });
+        let text = |k: &str| {
+            self.store
+                .get(k)
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default()
+        };
+        let preset = match self.store.preset() {
+            QualityPreset::Tier(t) => t.as_str().to_string(),
+            QualityPreset::Custom { .. } => "custom".to_string(),
+        };
+        SettingsApplied {
+            preset,
+            width,
+            height,
+            upscaler: text("r.post.upscaler"),
+            frame_cap: text(crate::PRESENT_MODE_KEY),
+            hdr: text("r.post.hdr_mode").as_str() != "off" && !text("r.post.hdr_mode").is_empty(),
+            device_kind: match device {
+                DeviceFamily::KeyboardMouse => "keyboard_mouse",
+                DeviceFamily::Gamepad => "gamepad",
+            }
+            .to_string(),
+        }
+    }
+}
+
+/// The props of the `settings.applied` event, and no others: no bindings, no centimetres per
+/// turn, no DPI and no free text. Published when a document commits
+/// ([`PlayerSettings::take_applied`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsApplied {
+    pub preset: String,
+    pub width: u32,
+    pub height: u32,
+    pub upscaler: String,
+    /// The frame-pacing mode: the present mode until a frame cap row exists.
+    pub frame_cap: String,
+    pub hdr: bool,
+    pub device_kind: String,
+}
+
+impl SettingsApplied {
+    /// The allow-listed prop names, in order.
+    pub const PROPS: [&'static str; 7] = [
+        "preset",
+        "width",
+        "height",
+        "upscaler",
+        "frame_cap",
+        "hdr",
+        "device_kind",
+    ];
+
+    /// The props by name, in [`SettingsApplied::PROPS`] order.
+    pub fn props(&self) -> Vec<(&'static str, SettingValue)> {
+        vec![
+            ("preset", SettingValue::Text(self.preset.clone())),
+            ("width", SettingValue::Int(i64::from(self.width))),
+            ("height", SettingValue::Int(i64::from(self.height))),
+            ("upscaler", SettingValue::Text(self.upscaler.clone())),
+            ("frame_cap", SettingValue::Text(self.frame_cap.clone())),
+            ("hdr", SettingValue::Bool(self.hdr)),
+            ("device_kind", SettingValue::Text(self.device_kind.clone())),
+        ]
+    }
+}
+
+impl PlayerSettings {
     /// Custom when rows were edited after the preset; the probe's pick when there is one.
     fn preset_note(&self, row: &MenuRow) -> Option<TextSource> {
         let custom = matches!(self.store.preset(), QualityPreset::Custom { .. });

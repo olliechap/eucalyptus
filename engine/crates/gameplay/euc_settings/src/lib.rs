@@ -22,6 +22,13 @@
 //!   monitor offers, volumes as 0 to 100 and the preset's Custom and Recommended notes.
 //!   [`SettingsScreen`] draws it with `euc_ui` widgets on a menu screen any game can open from
 //!   its menus; the game supplies its class names ([`ScreenStyle`]) and any rows of its own.
+//! - Session locks ([`SessionLocks`]) pin, narrow or forbid rows for the length of a session; the
+//!   rows stay on screen greyed with the reason and the player's own values stay saved. A post
+//!   profile's rules become locks with [`SessionLocks::from_post_rules`].
+//! - Mouse look in centimetres per turn and DPI ([`LookUnits`]).
+//! - The profile roams with the account (`settings.roaming`): [`SettingsStore::export_roaming`]
+//!   and [`SettingsStore::import_roaming`], newest category wins, machine rows never travel.
+//! - Each commit publishes the allow-listed [`SettingsApplied`] props for telemetry.
 //! - The phase 1 volume and binding files are imported once.
 //!
 //! A game's Settings screen, in outline:
@@ -56,6 +63,8 @@
 
 mod document;
 mod gpu;
+mod locks;
+mod look;
 mod menu;
 mod player;
 mod probe;
@@ -69,14 +78,19 @@ pub use document::{
 pub use euc_reflect::settings::{Tier, PRESET_KEY};
 pub use euc_rhi::{TimedPass, TimedPassDesc};
 pub use gpu::{adapter_facts, adapter_facts_with, facts_from_info};
+pub use locks::{LockRule, SessionLock, SessionLocks};
+pub use look::{
+    cm_from_degrees_per_count, counts_per_turn, degrees_per_count, LookUnits, AIM_RATIO_KEY,
+    CM_PER_360_KEY, CM_PER_INCH, DPI_KEY, MONITOR_MATCH_KEY,
+};
 pub use menu::{
     build_menu, row_keys, search, source_strings, MenuOptions, MenuPage, MenuRow, Page, RowOption,
     RowState, RowWidget,
 };
 pub use player::{
     db_to_percent, device_facts, engine_modules, known_facts, percent_to_db, renderer_tier,
-    PlayerSettings, PlayerSettingsDesc, RowControl, RowInput, ScreenEffect, SettingsView, ViewRow,
-    ENGINE_SETTINGS,
+    PlayerSettings, PlayerSettingsDesc, RowControl, RowInput, ScreenEffect, SettingsApplied,
+    SettingsView, ViewRow, ENGINE_SETTINGS,
 };
 pub use probe::{recommend, timed_tier, AdapterCaps, AdapterFacts, AdapterKind, VENDOR_APPLE};
 pub use screen::{
@@ -85,8 +99,9 @@ pub use screen::{
 };
 pub use store::{
     safe_video_values, write_cvar, DisplayChange, ImportReport, P1Files, QualityPreset,
-    SettingsStore, BRIGHTNESS_KEY, CONFIRM_TIMEOUT_KEY, P1_VOLUME_KEYS, PRESENT_MODE_KEY,
-    QUALITY_PRESET_KEY, SAFE_VIDEO_KEY,
+    RoamingProfile, RoamingReport, SettingsStore, BINDINGS_CATEGORY, BRIGHTNESS_KEY,
+    CONFIRM_TIMEOUT_KEY, P1_VOLUME_KEYS, PRESENT_MODE_KEY, QUALITY_PRESET_KEY, ROAMING_KEY,
+    SAFE_VIDEO_KEY,
 };
 
 /// Errors at the crate boundary.
@@ -114,4 +129,12 @@ pub enum SettingsError {
     },
     #[error("cvar {key}: {message}")]
     CVar { key: String, message: String },
+    #[error("{key} is locked for this session")]
+    Locked {
+        key: String,
+        /// The reason the mode gave, for the screen.
+        reason: euc_reflect::LocKey,
+    },
+    #[error("profile roaming is off (settings.roaming)")]
+    RoamingOff,
 }

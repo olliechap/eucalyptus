@@ -4,8 +4,13 @@
 use euc_reflect::settings::SettingValue;
 use euc_renderer::QualityTier;
 
+use crate::access::{
+    AccessSettings, COLORBLIND_FILTER, COLORBLIND_SIMULATION, COLORBLIND_STRENGTH, FLASH_LIMITER,
+    SHARPEN,
+};
 use crate::color::{ColorGrade, Tonemapper};
 use crate::exposure::ExposureSettings;
+use crate::profile::{PostProfileRules, ProfileViolation};
 
 /// `r.post.taa_gamma`: width of the TAA history clip box in standard deviations.
 pub const TAA_GAMMA: &str = "r.post.taa_gamma";
@@ -25,9 +30,15 @@ pub const SETTINGS: &[&str] = &[
     EXPOSURE_COMPENSATION,
     TONEMAPPER,
     LUT_SIZE,
+    SHARPEN,
+    FLASH_LIMITER,
+    COLORBLIND_FILTER,
+    COLORBLIND_STRENGTH,
+    COLORBLIND_SIMULATION,
 ];
 
-/// Who the stack is tuned for. Competitive rules are not enforced yet.
+/// Who the stack is tuned for. [`PostStack::set_profile`] installs the competitive profile's
+/// rules.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PostProfile {
     #[default]
@@ -114,6 +125,10 @@ pub struct PostStack {
     /// Texels per side of the baked grading LUT (`r.post.lut_size`).
     pub lut_size: u32,
     pub debug: PostDebug,
+    /// Sharpening and the accessibility filters.
+    pub access: AccessSettings,
+    /// The profile's rules, when it has any: settings outside them are refused.
+    pub rules: Option<PostProfileRules>,
 }
 
 impl Default for PostStack {
@@ -126,14 +141,58 @@ impl Default for PostStack {
             grade: ColorGrade::default(),
             lut_size: 33,
             debug: PostDebug::Off,
+            access: AccessSettings::default(),
+            rules: None,
         }
     }
 }
 
 impl PostStack {
-    /// Applies one `r.post.*` setting. Returns true when the key is one post reads and the
-    /// value fits.
+    /// Sets the profile. Competitive installs [`PostProfileRules::competitive`] and pulls the
+    /// stack inside them; the others drop any rules.
+    pub fn set_profile(&mut self, profile: PostProfile) {
+        self.profile = profile;
+        self.rules = (profile == PostProfile::Competitive).then(PostProfileRules::competitive);
+        self.enforce();
+    }
+
+    /// Pulls the stack's values inside its rules (exposure compensation into its range).
+    pub fn enforce(&mut self) {
+        let Some(rules) = &self.rules else {
+            return;
+        };
+        let comp = SettingValue::Float(f64::from(self.exposure.compensation_ev));
+        if let Some(v) = rules
+            .nearest(EXPOSURE_COMPENSATION, &comp)
+            .and_then(|v| v.as_f64())
+        {
+            self.exposure.compensation_ev = v as f32;
+        }
+    }
+
+    /// Applies one `r.post.*` setting, refusing a value the profile's rules forbid. `Ok(true)`
+    /// when the key is one post reads and the value fits.
+    pub fn try_setting(
+        &mut self,
+        key: &str,
+        value: &SettingValue,
+    ) -> Result<bool, ProfileViolation> {
+        if let Some(rules) = &self.rules {
+            rules.check(key, value)?;
+        }
+        Ok(self.apply_unchecked(key, value))
+    }
+
+    /// Applies one `r.post.*` setting. Returns true when the key is one post reads, the value
+    /// fits and the profile allows it.
     pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        self.try_setting(key, value).unwrap_or(false)
+    }
+
+    fn apply_unchecked(&mut self, key: &str, value: &SettingValue) -> bool {
+        if self.access.apply_setting(key, value) {
+            return true;
+        }
         match key {
             TAA_GAMMA => value.as_f64().is_some_and(|v| {
                 self.taa.gamma = (v as f32).clamp(0.5, 2.0);

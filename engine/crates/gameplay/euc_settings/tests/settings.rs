@@ -371,6 +371,7 @@ fn menu_lists_live_player_rows_and_draws_with_ui_widgets() {
             Page::Graphics,
             Page::Audio,
             Page::Controls,
+            Page::Accessibility,
             Page::Interface
         ]
     );

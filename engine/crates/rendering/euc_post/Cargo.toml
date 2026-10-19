@@ -10,6 +10,8 @@ euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }
 
 [lints.rust]

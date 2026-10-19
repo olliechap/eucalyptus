@@ -6,11 +6,11 @@
 use std::sync::{Arc, Mutex};
 
 use euc_math::{DVec3, Vec3, WorldPos};
-use euc_post::color::{grade_color, srgb_encode};
+use euc_post::color::{grade_color, srgb_decode, srgb_encode};
 use euc_post::exposure::{ev100_from_luminance, exposure_from_ev100};
 use euc_post::{
-    ColorGrade, CubeLut, ExposureMode, PostDebug, PostFeature, PostHandle, PostStack, Stage,
-    Tonemapper,
+    cas_sharpen, AccessSettings, ColorGrade, ColorVision, CubeLut, ExposureMode, PostDebug,
+    PostFeature, PostHandle, PostProfile, PostStack, Stage, Tonemapper,
 };
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
@@ -497,4 +497,152 @@ fn pass_timings_are_reported_where_supported() {
         assert!(timings.iter().any(|(n, _)| n.ends_with("post.tonemap")));
         assert!(timings.iter().all(|(_, ms)| ms.is_finite() && *ms >= 0.0));
     }
+}
+
+fn decode(p: [f32; 4]) -> [f32; 3] {
+    [srgb_decode(p[0]), srgb_decode(p[1]), srgb_decode(p[2])]
+}
+
+#[test]
+fn sharpening_matches_its_cpu_reference_after_the_grade() {
+    let mut stack = manual(3.0);
+    stack.access.sharpen = 0.0;
+    stack.access.flash_limiter = false;
+    let Some(mut rig) = Rig::new(true, stack) else {
+        return;
+    };
+    // A vertical edge and a soft ramp.
+    rig.show(|x, y| {
+        let base = if x < SIZE / 2 { 0.4 } else { 2.0 };
+        [base, base * (1.0 + y as f32 / SIZE as f32), 0.3]
+    });
+    rig.render(2, 1.0 / 60.0);
+    let plain = rig.read(Stage::Final);
+    rig.post.update(|s| s.access.sharpen = 1.0);
+    rig.render(1, 1.0 / 60.0);
+    let sharp = rig.read(Stage::Final);
+    let linear: Vec<[f32; 3]> = plain.iter().map(|p| decode(*p)).collect();
+    let want = cas_sharpen(&linear, SIZE, SIZE, 1.0);
+    let mut worst = 0.0f32;
+    for (got, want) in sharp.iter().zip(&want) {
+        for c in 0..3 {
+            worst = worst.max((got[c] - srgb_encode(want[c])).abs());
+        }
+    }
+    assert!(worst < 0.01, "GPU vs CPU sharpening: worst {worst}");
+    let edge = SIZE / 2;
+    assert!(
+        px(&sharp, edge - 1, 10)[0] < px(&plain, edge - 1, 10)[0],
+        "dark side darker"
+    );
+    assert!(
+        px(&sharp, edge, 10)[0] > px(&plain, edge, 10)[0],
+        "bright side brighter"
+    );
+}
+
+#[test]
+fn colour_filters_apply_their_matrix_and_the_setting_turns_them_on() {
+    let mut stack = manual(3.0);
+    stack.access.sharpen = 0.0;
+    let Some(mut rig) = Rig::new(true, stack) else {
+        return;
+    };
+    rig.show(|x, _| {
+        if x < SIZE / 2 {
+            [2.0, 0.3, 0.3]
+        } else {
+            [0.6, 1.2, 0.3]
+        }
+    });
+    rig.render(2, 1.0 / 60.0);
+    let plain = rig.read(Stage::Final);
+    let applied = rig.r.apply_settings(&|key| match key {
+        "r.post.colorblind_filter" => Some(SettingValue::Text("deutan".into())),
+        "r.post.colorblind_strength" => Some(SettingValue::Float(1.0)),
+        _ => None,
+    });
+    assert!(
+        applied.iter().any(|k| k == "r.post.colorblind_filter"),
+        "{applied:?}"
+    );
+    rig.render(1, 1.0 / 60.0);
+    let filtered = rig.read(Stage::Final);
+    let m = AccessSettings {
+        filter: ColorVision::Deutan,
+        ..AccessSettings::default()
+    }
+    .filter_matrix();
+    for (x, y) in [(5, 5), (50, 40)] {
+        let want = euc_post::access::apply(&m, decode(px(&plain, x, y)));
+        let got = px(&filtered, x, y);
+        for c in 0..3 {
+            let w = srgb_encode(want[c].clamp(0.0, 1.0));
+            assert!((got[c] - w).abs() < 0.01, "({x}, {y}) {got:?} vs {want:?}");
+        }
+    }
+}
+
+#[test]
+fn the_flash_limiter_dims_a_sudden_flash() {
+    let run = |limit: bool| -> Option<(f32, f32)> {
+        let mut stack = manual(3.0);
+        stack.access.sharpen = 0.0;
+        stack.access.flash_limiter = limit;
+        let mut rig = Rig::new(true, stack)?;
+        rig.show(|_, _| [0.2; 3]);
+        rig.render(3, 1.0 / 60.0);
+        rig.show(|_, _| [3.0; 3]);
+        rig.render(1, 1.0 / 60.0);
+        let flash = decode(px(&rig.read(Stage::Final), 8, 8))[1];
+        rig.render(60, 1.0 / 60.0);
+        let later = decode(px(&rig.read(Stage::Final), 8, 8))[1];
+        Some((flash, later))
+    };
+    let (Some((free, free_later)), Some((limited, limited_later))) = (run(false), run(true)) else {
+        return;
+    };
+    assert!(
+        limited < free * 0.5,
+        "the flash frame is dimmed: {limited} vs {free}"
+    );
+    assert!(
+        (limited_later - free_later).abs() < 0.01,
+        "and recovers: {limited_later} vs {free_later}"
+    );
+}
+
+#[test]
+fn the_competitive_profile_refuses_forbidden_settings() {
+    let Some(mut rig) = Rig::new(true, manual(3.0)) else {
+        return;
+    };
+    rig.post.update(|s| {
+        s.exposure.compensation_ev = 3.0;
+        s.set_profile(PostProfile::Competitive);
+    });
+    assert_eq!(
+        rig.post.stack().exposure.compensation_ev,
+        1.0,
+        "pulled into range"
+    );
+    let applied = rig.r.apply_settings(&|key| match key {
+        "r.post.exposure_compensation" => Some(SettingValue::Float(4.0)),
+        "r.post.sharpen" => Some(SettingValue::Float(0.5)),
+        _ => None,
+    });
+    assert!(
+        !applied.iter().any(|k| k == "r.post.exposure_compensation"),
+        "{applied:?}"
+    );
+    assert!(
+        applied.iter().any(|k| k == "r.post.sharpen"),
+        "sharpening is allowed"
+    );
+    let mut stack = rig.post.stack();
+    let err = stack
+        .try_setting("r.post.exposure_compensation", &SettingValue::Float(-3.0))
+        .unwrap_err();
+    assert_eq!(err.key, "r.post.exposure_compensation");
+    rig.render(1, 1.0 / 60.0);
 }

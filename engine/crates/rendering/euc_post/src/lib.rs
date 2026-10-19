@@ -1,17 +1,22 @@
 //! Post: auto exposure, TAA, bloom, colour grading and tonemapping on the GPU
-//! ([`PostFeature`]), with CPU references of each step. The CPU `glow`, `tonemap`, `grade` and
+//! ([`PostFeature`]), then contrast-adaptive sharpening, the colour-vision filters and the flash
+//! limiter, with CPU references of each step. Profile rules ([`PostProfileRules`]) refuse the
+//! settings a mode forbids, such as the competitive profile's. The CPU `glow`, `tonemap`, `grade` and
 //! `taa_blend` below are the original 8-bit references and stay as they were.
 //! This crate does not draw coins or a ring.
 
 #![forbid(unsafe_code)]
 
+pub mod access;
 pub mod color;
 pub mod exposure;
 mod feature;
+pub mod profile;
 pub mod shaders;
 pub mod stack;
 pub mod timing;
 
+pub use access::{cas_sharpen, AccessSettings, ColorVision, FlashLimiter, Mat3, FLASH_MAX_RISE};
 pub use color::{
     aces_fitted, agx, bake_lut, grade_color, pbr_neutral, ColorGrade, CubeLut, Lut3d, Tonemapper,
 };
@@ -20,6 +25,7 @@ pub use feature::{
     ExposureReadout, PostFeature, PostHandle, PostStats, Stage, EXPOSURE, HISTOGRAM, POST_COLOR,
     REACTIVE_MASK, TAA_DEPTH, TAA_HISTORY,
 };
+pub use profile::{Forbid, PostProfileRules, ProfileViolation, Range, COMPETITIVE_RULES};
 pub use stack::{halton, jitter, BloomSettings, PostDebug, PostProfile, PostStack, TaaSettings};
 
 /// Errors from post.
@@ -29,6 +35,8 @@ pub enum PostError {
     InvalidLut(String),
     #[error("capture: {0}")]
     Capture(String),
+    #[error(transparent)]
+    ProfileViolation(#[from] ProfileViolation),
     #[error(transparent)]
     Render(#[from] euc_renderer::RenderError),
 }
