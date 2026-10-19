@@ -1,0 +1,1222 @@
+//! One connection: channels, reliability, acks, statistics and packet building.
+//!
+//! Reliability is per message on top of packet acks: each packet records the reliable fragments
+//! and the message ids it carried; an ack releases them, and a fragment not acked within the
+//! retransmission timeout goes out again ahead of new data. Ordered channels hold out-of-order
+//! fragments in a 1,024-entry window, so head-of-line blocking stays inside one channel.
+
+use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use euc_math::BitWriter;
+
+use crate::channel::{Channel, ChannelId, ChannelLayout, MAX_MESSAGE_BYTES};
+use crate::config::TransportConfig;
+use crate::crypto::{Direction, PacketKey, ReplayWindow, TAG_BYTES};
+use crate::stats::{Congestion, RttEstimator, TransportStats, Window};
+use crate::token::{ClientId, USER_DATA_BYTES};
+use crate::wire::{
+    self, block_len, put_block, Header, PacketType, ACK_HEADER_BYTES, FLAG_ACK_VALID, HEADER_BYTES,
+    MAX_BLOCK_HEADER, PACKET_OVERHEAD,
+};
+use crate::{BitError, NetInstant, SendError};
+
+/// Reliable fragments a receiver holds ahead of the next one it delivers, and the most a
+/// sender has in flight per channel.
+pub const RECV_WINDOW: u16 = 1024;
+/// Sent packets remembered for acks.
+const SENT_RING: usize = 1024;
+/// Message ids whose ack state is remembered.
+const MESSAGE_STATES: usize = 16_384;
+/// The most datagrams one connection sends per flush.
+pub const MAX_PACKETS_PER_FLUSH: usize = 4;
+
+/// A connection's handle. On a server it is also the id on the wire (24 bits).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ConnectionId(pub u32);
+
+/// A sent message, for ack notifications.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MessageId(pub u64);
+
+/// Whether every packet carrying a message has been acked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AckState {
+    /// Not yet acked (reliable messages stay here until every fragment is).
+    Pending,
+    Acked,
+    /// An unreliable or sequenced message whose packet was lost, or that was dropped unsent.
+    Lost,
+    /// Too old to remember, or never sent on this connection.
+    Unknown,
+}
+
+/// Why a connection ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DisconnectReason {
+    Timeout,
+    Closed,
+    Kicked,
+    TokenExpired,
+    ProtocolError,
+    ServerFull,
+    Banned,
+}
+
+impl DisconnectReason {
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            Self::Timeout => 0,
+            Self::Closed => 1,
+            Self::Kicked => 2,
+            Self::TokenExpired => 3,
+            Self::ProtocolError => 4,
+            Self::ServerFull => 5,
+            Self::Banned => 6,
+        }
+    }
+
+    pub(crate) fn from_code(c: u8) -> Option<Self> {
+        Some(match c {
+            0 => Self::Timeout,
+            1 => Self::Closed,
+            2 => Self::Kicked,
+            3 => Self::TokenExpired,
+            4 => Self::ProtocolError,
+            5 => Self::ServerFull,
+            6 => Self::Banned,
+            _ => return None,
+        })
+    }
+}
+
+/// Where a connection is in its life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionState {
+    /// Client: sending connection requests.
+    Connecting,
+    /// Client: answering the server's challenge.
+    Challenged,
+    Connected,
+    /// Closing: disconnect packets go out on the next flush.
+    Disconnecting(DisconnectReason),
+    Disconnected(DisconnectReason),
+}
+
+/// Metadata of the datagram that carried a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Packet {
+    pub sequence: u64,
+    pub received_at: NetInstant,
+    /// The sender's clock in quarter milliseconds (low 16 bits), for clock sync.
+    pub remote_send_time: u16,
+    pub size_bytes: u16,
+}
+
+/// A message delivered by [`crate::Endpoint::poll`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivedMessage {
+    pub connection: ConnectionId,
+    pub channel: ChannelId,
+    pub packet: Packet,
+    pub payload: Vec<u8>,
+}
+
+struct OutMsg {
+    msg: MessageId,
+    seq: u16,
+    data: Vec<u8>,
+    flushes: u8,
+    queued_bytes: usize,
+}
+
+struct OutUnit {
+    id: u16,
+    msg: MessageId,
+    frag: Option<(u8, u16)>,
+    data: Vec<u8>,
+    last_sent: Option<NetInstant>,
+    acked: bool,
+}
+
+struct SendChannel {
+    kind: Channel,
+    messages: VecDeque<OutMsg>,
+    next_seq: u16,
+    units: VecDeque<OutUnit>,
+    next_unit: u16,
+}
+
+struct RecvUnit {
+    frag: Option<(u8, u16)>,
+    data: Vec<u8>,
+    done: bool,
+}
+
+struct RecvChannel {
+    kind: Channel,
+    newest: Option<u16>,
+    next: u16,
+    slots: Vec<Option<RecvUnit>>,
+}
+
+#[derive(Default)]
+struct SentPacket {
+    seq: u64,
+    live: bool,
+    sent_at: NetInstant,
+    acked: bool,
+    units: Vec<(u8, u16)>,
+    msgs: Vec<MessageId>,
+}
+
+#[derive(Clone, Copy)]
+struct MsgState {
+    units_left: u32,
+    state: AckState,
+}
+
+/// A connection's traffic keys and wire identity.
+pub(crate) struct Keys {
+    pub send: PacketKey,
+    pub recv: PacketKey,
+    pub send_dir: Direction,
+    pub recv_dir: Direction,
+}
+
+/// One connection.
+pub struct Connection {
+    pub(crate) id: ConnectionId,
+    pub(crate) wire_id: u32,
+    pub(crate) remote: SocketAddr,
+    pub(crate) state: ConnectionState,
+    pub(crate) client_id: ClientId,
+    pub(crate) user_data: Box<[u8; USER_DATA_BYTES]>,
+    pub(crate) server_info: u64,
+    pub(crate) token_id: u64,
+    pub(crate) keys: Keys,
+    protocol_id: u64,
+    layout: Arc<ChannelLayout>,
+    config: Arc<TransportConfig>,
+    pub(crate) next_seq: u64,
+    pub(crate) replay: ReplayWindow,
+    recv_highest: Option<u64>,
+    recv_bits: u32,
+    recv_highest_at: NetInstant,
+    ack_dirty: bool,
+    sent: Vec<SentPacket>,
+    send: Vec<SendChannel>,
+    recv: Vec<RecvChannel>,
+    next_msg: u64,
+    msg_base: u64,
+    msg_states: VecDeque<MsgState>,
+    rtt: RttEstimator,
+    cc: Congestion,
+    budget: u32,
+    bucket: f64,
+    last_bucket: Option<NetInstant>,
+    jitter_us: f64,
+    last_transit: Option<(u16, NetInstant)>,
+    send_rate: Window<10>,
+    recv_rate: Window<10>,
+    loss: Window<20>,
+    pub(crate) stats: TransportStats,
+    pub(crate) last_recv: NetInstant,
+    last_send: Option<NetInstant>,
+    pub(crate) timeout_us: u64,
+    pending_reliable: usize,
+    pub(crate) acked_events: Vec<MessageId>,
+    pub(crate) lost_events: Vec<MessageId>,
+    rotate: usize,
+    body: Vec<u8>,
+    order: Vec<usize>,
+    scan_from: u64,
+}
+
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection")
+            .field("id", &self.id)
+            .field("remote", &self.remote)
+            .field("state", &self.state)
+            .field("client_id", &self.client_id)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) struct ConnectionInit {
+    pub id: ConnectionId,
+    pub wire_id: u32,
+    pub remote: SocketAddr,
+    pub state: ConnectionState,
+    pub client_id: ClientId,
+    pub user_data: Box<[u8; USER_DATA_BYTES]>,
+    pub token_id: u64,
+    pub keys: Keys,
+    pub protocol_id: u64,
+    pub layout: Arc<ChannelLayout>,
+    pub config: Arc<TransportConfig>,
+    pub timeout_s: u16,
+    pub now: NetInstant,
+}
+
+impl Connection {
+    pub(crate) fn new(init: ConnectionInit) -> Self {
+        let config = init.config;
+        let budget = config.default_send_budget;
+        let timeout_s = if init.timeout_s == 0 {
+            config.timeout_s
+        } else {
+            init.timeout_s
+        };
+        let send = init
+            .layout
+            .channels()
+            .iter()
+            .map(|c| SendChannel {
+                kind: c.kind,
+                messages: VecDeque::new(),
+                next_seq: 0,
+                units: VecDeque::new(),
+                next_unit: 0,
+            })
+            .collect();
+        let recv = init
+            .layout
+            .channels()
+            .iter()
+            .map(|c| RecvChannel {
+                kind: c.kind,
+                newest: None,
+                next: 0,
+                slots: if c.kind.is_reliable() {
+                    (0..RECV_WINDOW).map(|_| None).collect()
+                } else {
+                    Vec::new()
+                },
+            })
+            .collect();
+        let stats = TransportStats {
+            mtu: config.mtu,
+            ..TransportStats::default()
+        };
+        Self {
+            id: init.id,
+            wire_id: init.wire_id,
+            remote: init.remote,
+            state: init.state,
+            client_id: init.client_id,
+            user_data: init.user_data,
+            server_info: 0,
+            token_id: init.token_id,
+            keys: init.keys,
+            protocol_id: init.protocol_id,
+            layout: init.layout,
+            cc: Congestion::new(config.cc_enabled, config.cc_queue_delay_ms, budget),
+            config,
+            next_seq: 0,
+            replay: ReplayWindow::default(),
+            recv_highest: None,
+            recv_bits: 0,
+            recv_highest_at: init.now,
+            ack_dirty: false,
+            sent: (0..SENT_RING).map(|_| SentPacket::default()).collect(),
+            send,
+            recv,
+            next_msg: 0,
+            msg_base: 0,
+            msg_states: VecDeque::new(),
+            rtt: RttEstimator::default(),
+            budget,
+            bucket: 0.0,
+            last_bucket: None,
+            jitter_us: 0.0,
+            last_transit: None,
+            send_rate: Window::new(100_000),
+            recv_rate: Window::new(100_000),
+            loss: Window::new(250_000),
+            stats,
+            last_recv: init.now,
+            last_send: None,
+            timeout_us: u64::from(timeout_s) * 1_000_000,
+            pending_reliable: 0,
+            acked_events: Vec::new(),
+            lost_events: Vec::new(),
+            rotate: 0,
+            body: Vec::with_capacity(1500),
+            order: Vec::with_capacity(16),
+            scan_from: 0,
+        }
+    }
+
+    pub fn id(&self) -> ConnectionId {
+        self.id
+    }
+
+    pub fn state(&self) -> ConnectionState {
+        self.state
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.state == ConnectionState::Connected
+    }
+
+    /// The client id from the connect token.
+    pub fn client_id(&self) -> ClientId {
+        self.client_id
+    }
+
+    /// Opaque bytes from the connect token (online services' join token). Zero on clients.
+    pub fn user_data(&self) -> &[u8; USER_DATA_BYTES] {
+        &self.user_data
+    }
+
+    /// What the server said about itself in `Connected` (its tick rate, for example). Zero on
+    /// servers.
+    pub fn server_info(&self) -> u64 {
+        self.server_info
+    }
+
+    pub fn remote_addr(&self) -> SocketAddr {
+        self.remote
+    }
+
+    pub fn mtu(&self) -> u16 {
+        self.config.mtu
+    }
+
+    pub fn layout(&self) -> &ChannelLayout {
+        &self.layout
+    }
+
+    /// Payload bytes one unreliable or sequenced message may carry.
+    pub fn max_unreliable_bytes(&self) -> usize {
+        usize::from(self.config.mtu) - PACKET_OVERHEAD - MAX_BLOCK_HEADER
+    }
+
+    fn fragment_bytes(&self) -> usize {
+        self.max_unreliable_bytes()
+    }
+
+    /// Queues a message. Reliable messages larger than one packet are fragmented, up to the
+    /// channel's limit (at most 256 KB).
+    pub fn send(&mut self, channel: ChannelId, msg: &[u8]) -> Result<MessageId, SendError> {
+        if self.state != ConnectionState::Connected {
+            return Err(SendError::NotConnected);
+        }
+        let desc = self
+            .layout
+            .get(channel)
+            .ok_or(SendError::UnknownChannel(channel))?;
+        let ch = usize::from(channel.0);
+        let msg_id = MessageId(self.next_msg);
+        match desc.kind {
+            Channel::Unreliable | Channel::Sequenced => {
+                let limit = desc.max_message_bytes.min(self.max_unreliable_bytes());
+                if msg.len() > limit {
+                    return Err(SendError::TooLarge {
+                        size: msg.len(),
+                        limit,
+                    });
+                }
+                let sc = &mut self.send[ch];
+                let seq = sc.next_seq;
+                sc.next_seq = sc.next_seq.wrapping_add(1);
+                sc.messages.push_back(OutMsg {
+                    msg: msg_id,
+                    seq,
+                    data: msg.to_vec(),
+                    flushes: 0,
+                    queued_bytes: msg.len(),
+                });
+                self.push_msg_state(1);
+            }
+            Channel::Reliable { .. } => {
+                let frag = self.fragment_bytes();
+                let limit = desc
+                    .max_message_bytes
+                    .min(frag * 256)
+                    .min(MAX_MESSAGE_BYTES);
+                if msg.len() > limit {
+                    return Err(SendError::TooLarge {
+                        size: msg.len(),
+                        limit,
+                    });
+                }
+                if self.pending_reliable >= self.config.unacked_cap()
+                    || self.pending_reliable + msg.len() > self.config.reliable_arena
+                {
+                    return Err(SendError::WouldBlock);
+                }
+                let sc = &mut self.send[ch];
+                let count = msg.len().div_ceil(frag).max(1);
+                for (index, chunk) in msg
+                    .chunks(frag.max(1))
+                    .chain(
+                        // An empty message is one empty unit.
+                        std::iter::once(&[][..]).take(usize::from(msg.is_empty())),
+                    )
+                    .enumerate()
+                {
+                    let id = sc.next_unit;
+                    sc.next_unit = sc.next_unit.wrapping_add(1);
+                    sc.units.push_back(OutUnit {
+                        id,
+                        msg: msg_id,
+                        frag: (count > 1).then_some((index as u8, count as u16)),
+                        data: chunk.to_vec(),
+                        last_sent: None,
+                        acked: false,
+                    });
+                }
+                self.pending_reliable += msg.len();
+                self.push_msg_state(count as u32);
+            }
+        }
+        self.next_msg += 1;
+        let cs = &mut self.stats.per_channel[ch];
+        cs.messages_sent += 1;
+        Ok(msg_id)
+    }
+
+    /// Encodes a message with a [`BitWriter`] straight into the queue.
+    pub fn send_with(
+        &mut self,
+        channel: ChannelId,
+        max_bits: u32,
+        f: impl FnOnce(&mut BitWriter<'_>) -> Result<(), BitError>,
+    ) -> Result<MessageId, SendError> {
+        let mut buf = vec![0u8; (max_bits as usize).div_ceil(8)];
+        let mut w = BitWriter::new(&mut buf);
+        f(&mut w).map_err(SendError::Encode)?;
+        let used = w.finish();
+        buf.truncate(used);
+        self.send(channel, &buf)
+    }
+
+    /// The bytes per second the layers above want to send (replication sets it). Congestion
+    /// control may hold the actual rate lower.
+    pub fn set_send_budget(&mut self, bytes_per_sec: u32) {
+        self.budget = bytes_per_sec.max(1024);
+        self.cc.set_budget(self.budget);
+    }
+
+    /// Bytes per second the layers above should target: the budget clamped by congestion.
+    pub fn available_bandwidth(&self) -> u32 {
+        self.cc.available()
+    }
+
+    pub fn stats(&self) -> &TransportStats {
+        &self.stats
+    }
+
+    /// Whether every packet carrying `id` was acked.
+    pub fn is_acked(&self, id: MessageId) -> AckState {
+        if id.0 < self.msg_base {
+            return AckState::Unknown;
+        }
+        self.msg_states
+            .get((id.0 - self.msg_base) as usize)
+            .map_or(AckState::Unknown, |s| s.state)
+    }
+
+    /// Smoothed RTT in microseconds (0 before the first sample).
+    pub fn srtt_us(&self) -> u64 {
+        self.rtt.srtt_us() as u64
+    }
+
+    fn push_msg_state(&mut self, units: u32) {
+        self.msg_states.push_back(MsgState {
+            units_left: units,
+            state: AckState::Pending,
+        });
+        while self.msg_states.len() > MESSAGE_STATES {
+            self.msg_states.pop_front();
+            self.msg_base += 1;
+        }
+    }
+
+    fn msg_state_mut(&mut self, id: MessageId) -> Option<&mut MsgState> {
+        let index = id.0.checked_sub(self.msg_base)? as usize;
+        self.msg_states.get_mut(index)
+    }
+
+    fn settle_unit(&mut self, id: MessageId) {
+        let mut acked = false;
+        if let Some(s) = self.msg_state_mut(id) {
+            s.units_left = s.units_left.saturating_sub(1);
+            if s.units_left == 0 && s.state == AckState::Pending {
+                s.state = AckState::Acked;
+                acked = true;
+            }
+        }
+        if acked {
+            self.acked_events.push(id);
+        }
+    }
+
+    fn mark_lost(&mut self, id: MessageId) {
+        let mut lost = false;
+        if let Some(s) = self.msg_state_mut(id) {
+            if s.state == AckState::Pending {
+                s.state = AckState::Lost;
+                lost = true;
+            }
+        }
+        if lost {
+            self.lost_events.push(id);
+        }
+    }
+
+    pub(crate) fn aad(&self, header: &[u8]) -> [u8; HEADER_BYTES + 8] {
+        let mut a = [0u8; HEADER_BYTES + 8];
+        a[..HEADER_BYTES].copy_from_slice(&header[..HEADER_BYTES]);
+        a[HEADER_BYTES..].copy_from_slice(&self.protocol_id.to_le_bytes());
+        a
+    }
+
+    /// Seals `body` into a datagram of `kind` with this connection's next sequence.
+    pub(crate) fn seal(
+        &mut self,
+        kind: PacketType,
+        flags: u8,
+        body: &[u8],
+        out: &mut Vec<u8>,
+    ) -> bool {
+        let seq = self.next_seq;
+        out.clear();
+        out.resize(HEADER_BYTES, 0);
+        let header = Header {
+            kind,
+            flags,
+            connection: self.wire_id,
+            seq_low: seq as u32,
+        };
+        if header.write(out).is_none() {
+            return false;
+        }
+        let aad = self.aad(out);
+        out.extend_from_slice(body);
+        let Some(tag) = self.keys.send.seal(
+            seq,
+            kind as u8,
+            self.keys.send_dir,
+            &aad,
+            &mut out[HEADER_BYTES..],
+        ) else {
+            return false;
+        };
+        out.extend_from_slice(&tag);
+        self.next_seq += 1;
+        true
+    }
+
+    /// Opens a datagram addressed to this connection in place; returns the full sequence and
+    /// the plaintext body range.
+    pub(crate) fn open(&mut self, header: &Header, data: &mut [u8]) -> Option<(u64, usize)> {
+        if data.len() < HEADER_BYTES + TAG_BYTES {
+            return None;
+        }
+        let seq = wire::reconstruct_seq(header.seq_low, self.replay.highest().unwrap_or(0));
+        if !self.replay.check(seq) {
+            self.stats.replays_rejected += 1;
+            return None;
+        }
+        let aad = self.aad(data);
+        let tag_at = data.len() - TAG_BYTES;
+        let mut tag = [0u8; TAG_BYTES];
+        tag.copy_from_slice(&data[tag_at..]);
+        if !self.keys.recv.open(
+            seq,
+            header.kind as u8,
+            self.keys.recv_dir,
+            &aad,
+            &mut data[HEADER_BYTES..tag_at],
+            &tag,
+        ) {
+            return None;
+        }
+        self.replay.mark(seq);
+        Some((seq, tag_at))
+    }
+
+    /// Handles a decrypted payload or keep-alive body. `Err` means malformed.
+    pub(crate) fn on_payload(
+        &mut self,
+        now: NetInstant,
+        seq: u64,
+        flags: u8,
+        body: &[u8],
+        size: usize,
+        out: &mut Vec<ReceivedMessage>,
+    ) -> Result<(), ()> {
+        let ack_header = body.get(..ACK_HEADER_BYTES).ok_or(())?;
+        let blocks = &body[ACK_HEADER_BYTES..];
+        // Check the blocks before acting on anything in the packet.
+        let layout = Arc::clone(&self.layout);
+        let has_id = |c: u8| {
+            layout
+                .get(ChannelId(c))
+                .map(|d| d.kind != Channel::Unreliable)
+        };
+        let mut at = 0;
+        while at < blocks.len() {
+            let b = wire::get_block(blocks, &mut at, has_id).ok_or(())?;
+            if b.fragment.is_some() && !self.recv[usize::from(b.channel)].kind.is_reliable() {
+                return Err(());
+            }
+        }
+        let ack16 = u16::from_le_bytes([ack_header[0], ack_header[1]]);
+        let ack_bits =
+            u32::from_le_bytes([ack_header[2], ack_header[3], ack_header[4], ack_header[5]]);
+        let remote_send_time = u16::from_le_bytes([ack_header[6], ack_header[7]]);
+        let ack_delay_us = u64::from(u16::from_le_bytes([ack_header[8], ack_header[9]])) * 250;
+
+        self.last_recv = now;
+        self.stats.packets_received += 1;
+        self.stats.bytes_received += size as u64;
+        self.recv_rate.add(now, size as u64, 0);
+        self.track_received(now, seq, remote_send_time);
+        if flags & FLAG_ACK_VALID != 0 && self.next_seq > 0 {
+            if let Some(acked) = wire::reconstruct_ack(ack16, self.next_seq - 1) {
+                self.on_ack(now, acked, true, ack_delay_us);
+                for i in 0..32u64 {
+                    if ack_bits & (1 << i) != 0 {
+                        if let Some(s) = acked.checked_sub(i + 1) {
+                            self.on_ack(now, s, false, 0);
+                        }
+                    }
+                }
+            }
+        }
+        let packet = Packet {
+            sequence: seq,
+            received_at: now,
+            remote_send_time,
+            size_bytes: size.min(usize::from(u16::MAX)) as u16,
+        };
+        let mut at = 0;
+        while at < blocks.len() {
+            let Some(b) = wire::get_block(blocks, &mut at, has_id) else {
+                break;
+            };
+            let ch = usize::from(b.channel);
+            self.stats.per_channel[ch].bytes_received += b.payload.len() as u64;
+            match self.recv[ch].kind {
+                Channel::Unreliable => self.deliver(ch, packet, b.payload.to_vec(), out),
+                Channel::Sequenced => {
+                    let id = b.id.unwrap_or(0);
+                    let rc = &mut self.recv[ch];
+                    if rc.newest.is_none_or(|n| wire::seq16_newer(id, n)) {
+                        rc.newest = Some(id);
+                        self.deliver(ch, packet, b.payload.to_vec(), out);
+                    } else {
+                        self.stats.per_channel[ch].dropped += 1;
+                    }
+                }
+                Channel::Reliable { ordered } => {
+                    self.on_reliable(
+                        ch,
+                        ordered,
+                        b.id.unwrap_or(0),
+                        b.fragment,
+                        b.payload,
+                        packet,
+                        out,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn deliver(
+        &mut self,
+        ch: usize,
+        packet: Packet,
+        payload: Vec<u8>,
+        out: &mut Vec<ReceivedMessage>,
+    ) {
+        self.stats.per_channel[ch].messages_received += 1;
+        out.push(ReceivedMessage {
+            connection: self.id,
+            channel: ChannelId(ch as u8),
+            packet,
+            payload,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_reliable(
+        &mut self,
+        ch: usize,
+        ordered: bool,
+        id: u16,
+        frag: Option<(u8, u16)>,
+        payload: &[u8],
+        packet: Packet,
+        out: &mut Vec<ReceivedMessage>,
+    ) -> Result<(), ()> {
+        let max = self
+            .layout
+            .get(ChannelId(ch as u8))
+            .map_or(0, |d| d.max_message_bytes);
+        if let Some((_, count)) = frag {
+            if usize::from(count) * self.fragment_bytes() < payload.len()
+                || (usize::from(count) - 1) * self.fragment_bytes() > max
+            {
+                return Err(());
+            }
+        }
+        let rc = &mut self.recv[ch];
+        let off = id.wrapping_sub(rc.next);
+        if off >= 0x8000 || off >= RECV_WINDOW {
+            // Old (a duplicate) or beyond the window the sender keeps to.
+            return Ok(());
+        }
+        let slot = usize::from(id % RECV_WINDOW);
+        if rc.slots[slot].is_some() {
+            return Ok(());
+        }
+        rc.slots[slot] = Some(RecvUnit {
+            frag,
+            data: payload.to_vec(),
+            done: false,
+        });
+        let mut ready: Vec<Vec<u8>> = Vec::new();
+        if ordered {
+            loop {
+                let next = rc.next;
+                let s = usize::from(next % RECV_WINDOW);
+                let Some(unit) = rc.slots[s].as_ref() else {
+                    break;
+                };
+                match unit.frag {
+                    None => {
+                        if let Some(u) = rc.slots[s].take() {
+                            ready.push(u.data);
+                        }
+                        rc.next = next.wrapping_add(1);
+                    }
+                    Some((0, count)) => {
+                        if !complete(rc, next, count) {
+                            break;
+                        }
+                        ready.push(take_message(rc, next, count));
+                        rc.next = next.wrapping_add(count);
+                    }
+                    Some(_) => {
+                        // A fragment that cannot start a message: skip it.
+                        rc.slots[s] = None;
+                        rc.next = next.wrapping_add(1);
+                    }
+                }
+            }
+        } else {
+            match frag {
+                None => {
+                    if let Some(u) = rc.slots[slot].as_mut() {
+                        u.done = true;
+                        ready.push(std::mem::take(&mut u.data));
+                    }
+                }
+                Some((index, count)) => {
+                    let start = id.wrapping_sub(u16::from(index));
+                    if start.wrapping_sub(rc.next) < RECV_WINDOW && complete(rc, start, count) {
+                        let mut msg = Vec::new();
+                        for i in 0..count {
+                            let s = usize::from(start.wrapping_add(i) % RECV_WINDOW);
+                            if let Some(u) = rc.slots[s].as_mut() {
+                                u.done = true;
+                                msg.extend_from_slice(&std::mem::take(&mut u.data));
+                            }
+                        }
+                        ready.push(msg);
+                    }
+                }
+            }
+            loop {
+                let s = usize::from(rc.next % RECV_WINDOW);
+                match rc.slots[s].as_ref() {
+                    Some(u) if u.done => {
+                        rc.slots[s] = None;
+                        rc.next = rc.next.wrapping_add(1);
+                    }
+                    _ => break,
+                }
+            }
+        }
+        for msg in ready {
+            self.deliver(ch, packet, msg, out);
+        }
+        Ok(())
+    }
+
+    fn track_received(&mut self, now: NetInstant, seq: u64, remote_send_time: u16) {
+        self.ack_dirty = true;
+        match self.recv_highest {
+            Some(h) if seq <= h => {
+                let back = h - seq;
+                if (1..=32).contains(&back) {
+                    self.recv_bits |= 1 << (back - 1);
+                }
+            }
+            Some(h) => {
+                let shift = seq - h;
+                self.recv_bits = if shift > 32 {
+                    0
+                } else {
+                    ((u64::from(self.recv_bits) << shift) | (1u64 << (shift - 1))) as u32
+                };
+                self.recv_highest = Some(seq);
+                self.recv_highest_at = now;
+                self.update_jitter(now, remote_send_time);
+            }
+            None => {
+                self.recv_highest = Some(seq);
+                self.recv_highest_at = now;
+                self.update_jitter(now, remote_send_time);
+            }
+        }
+    }
+
+    fn update_jitter(&mut self, now: NetInstant, remote: u16) {
+        if let Some((prev_remote, prev_at)) = self.last_transit {
+            let sent_delta = i64::from(remote.wrapping_sub(prev_remote) as i16) * 250;
+            let recv_delta = now.as_micros() as i64 - prev_at.as_micros() as i64;
+            let d = (recv_delta - sent_delta).unsigned_abs() as f64;
+            self.jitter_us += (d - self.jitter_us) / 16.0;
+        }
+        self.last_transit = Some((remote, now));
+    }
+
+    fn on_ack(&mut self, now: NetInstant, seq: u64, newest: bool, ack_delay_us: u64) {
+        let slot = (seq % SENT_RING as u64) as usize;
+        let rec = &mut self.sent[slot];
+        if !rec.live || rec.seq != seq || rec.acked {
+            return;
+        }
+        rec.acked = true;
+        let sent_at = rec.sent_at;
+        let units = std::mem::take(&mut rec.units);
+        let msgs = std::mem::take(&mut rec.msgs);
+        self.stats.packets_acked += 1;
+        if newest {
+            let rtt = now.since(sent_at).saturating_sub(ack_delay_us).max(50);
+            self.rtt.sample(rtt);
+            self.cc.on_rtt(now, rtt);
+        }
+        for &(ch, id) in &units {
+            let sc = &mut self.send[usize::from(ch)];
+            let Some(front) = sc.units.front() else {
+                continue;
+            };
+            let index = usize::from(id.wrapping_sub(front.id));
+            let mut settled = None;
+            if let Some(u) = sc.units.get_mut(index) {
+                if u.id == id && !u.acked {
+                    u.acked = true;
+                    settled = Some((u.msg, u.data.len()));
+                }
+            }
+            while sc.units.front().is_some_and(|u| u.acked) {
+                sc.units.pop_front();
+            }
+            if let Some((msg, len)) = settled {
+                self.pending_reliable = self.pending_reliable.saturating_sub(len);
+                self.settle_unit(msg);
+            }
+        }
+        for m in &msgs {
+            self.settle_unit(*m);
+        }
+        let rec = &mut self.sent[slot];
+        rec.units = units;
+        rec.units.clear();
+        rec.msgs = msgs;
+        rec.msgs.clear();
+    }
+
+    /// Marks packets as lost once they are well past their retransmission timeout. Packets are
+    /// sent in time order, so the scan stops at the first one still young enough.
+    fn scan_losses(&mut self, now: NetInstant) {
+        let min_rto = u64::from(self.config.min_rto_ms) * 1000;
+        let limit = self.rtt.rto_us(min_rto) + 2 * min_rto;
+        self.scan_from = self
+            .scan_from
+            .max(self.next_seq.saturating_sub(SENT_RING as u64));
+        while self.scan_from < self.next_seq {
+            let seq = self.scan_from;
+            let i = (seq % SENT_RING as u64) as usize;
+            let rec = &mut self.sent[i];
+            if rec.seq != seq || !rec.live || rec.acked {
+                self.scan_from += 1;
+                continue;
+            }
+            if now.since(rec.sent_at) <= limit {
+                break;
+            }
+            self.scan_from += 1;
+            rec.live = false;
+            let msgs = std::mem::take(&mut rec.msgs);
+            rec.units.clear();
+            self.stats.packets_lost += 1;
+            self.loss.add(now, 0, 1);
+            for m in &msgs {
+                self.mark_lost(*m);
+            }
+            self.sent[i].msgs = msgs;
+            self.sent[i].msgs.clear();
+        }
+    }
+
+    fn has_sendable(&self, now: NetInstant, rto: u64) -> bool {
+        self.send.iter().any(|sc| {
+            !sc.messages.is_empty()
+                || sc
+                    .units
+                    .iter()
+                    .take(usize::from(RECV_WINDOW))
+                    .any(|u| !u.acked && u.last_sent.is_none_or(|t| now.since(t) >= rto))
+        })
+    }
+
+    /// Builds and seals up to [`MAX_PACKETS_PER_FLUSH`] datagrams into `out`.
+    pub(crate) fn flush(&mut self, now: NetInstant, out: &mut Vec<Vec<u8>>) {
+        self.scan_losses(now);
+        self.cc.update(now);
+        let rate = f64::from(self.cc.available());
+        let dt = self.last_bucket.map_or(0.05, |t| now.since(t) as f64 / 1e6);
+        self.last_bucket = Some(now);
+        let cap = (rate * 0.1).max(f64::from(self.config.mtu) * MAX_PACKETS_PER_FLUSH as f64);
+        self.bucket = (self.bucket + rate * dt).min(cap);
+        let min_rto = u64::from(self.config.min_rto_ms) * 1000;
+        let rto = self.rtt.rto_us(min_rto);
+        let keepalive = u64::from(self.config.keepalive_ms) * 1000;
+
+        // Channel order: priority, highest first; equal priorities take turns.
+        self.rotate = self.rotate.wrapping_add(1);
+        let n = self.send.len();
+        self.order.clear();
+        self.order.extend(0..n);
+        let rotate = self.rotate;
+        let layout = Arc::clone(&self.layout);
+        self.order.sort_by_key(|&i| {
+            let p = layout.channels().get(i).map_or(0, |c| c.priority);
+            (std::cmp::Reverse(p), (i + rotate) % n.max(1))
+        });
+
+        for p in 0..MAX_PACKETS_PER_FLUSH {
+            let idle = self.last_send.is_none_or(|t| now.since(t) >= keepalive);
+            let sendable = self.bucket > 0.0 && self.has_sendable(now, rto);
+            if !sendable && !(p == 0 && (self.ack_dirty || idle)) {
+                break;
+            }
+            let mut datagram = Vec::with_capacity(usize::from(self.config.mtu));
+            if !self.build_packet(now, rto, sendable, &mut datagram) {
+                break;
+            }
+            self.bucket -= datagram.len() as f64;
+            out.push(datagram);
+        }
+        // Unreliable and sequenced messages get one more flush, then are dropped.
+        let mut expired: Vec<MessageId> = Vec::new();
+        for (ch, sc) in self.send.iter_mut().enumerate() {
+            let before = expired.len();
+            sc.messages.retain_mut(|m| {
+                m.flushes += 1;
+                if m.flushes > 1 {
+                    expired.push(m.msg);
+                    false
+                } else {
+                    true
+                }
+            });
+            self.stats.per_channel[ch].dropped += (expired.len() - before) as u64;
+        }
+        for m in expired {
+            self.mark_lost(m);
+        }
+        let now_rates = self.send_rate.sum(now);
+        let span = self.send_rate.span_secs();
+        self.stats.send_bytes_per_sec = (now_rates.0 as f64 / span) as u32;
+        self.stats.recv_bytes_per_sec = (self.recv_rate.sum(now).0 as f64 / span) as u32;
+        self.refresh_stats(now);
+    }
+
+    fn build_packet(&mut self, now: NetInstant, rto: u64, data: bool, out: &mut Vec<u8>) -> bool {
+        let mut body = std::mem::take(&mut self.body);
+        body.clear();
+        let ack16 = self.recv_highest.unwrap_or(0) as u16;
+        body.extend_from_slice(&ack16.to_le_bytes());
+        body.extend_from_slice(&self.recv_bits.to_le_bytes());
+        body.extend_from_slice(&now.quarter_ms_u16().to_le_bytes());
+        let delay = (now.since(self.recv_highest_at) / 250).min(u64::from(u16::MAX)) as u16;
+        body.extend_from_slice(&delay.to_le_bytes());
+        let max_body = usize::from(self.config.mtu) - HEADER_BYTES - TAG_BYTES;
+        let seq = self.next_seq;
+        let slot = (seq % SENT_RING as u64) as usize;
+        if self.sent[slot].live && !self.sent[slot].acked {
+            // The ring wrapped before this packet was acked or timed out.
+            self.sent[slot].live = false;
+            self.stats.packets_lost += 1;
+            self.loss.add(now, 0, 1);
+            let msgs = std::mem::take(&mut self.sent[slot].msgs);
+            for m in &msgs {
+                self.mark_lost(*m);
+            }
+        }
+        let mut units = std::mem::take(&mut self.sent[slot].units);
+        let mut msgs = std::mem::take(&mut self.sent[slot].msgs);
+        units.clear();
+        msgs.clear();
+        let mut payload_bytes = 0usize;
+        if data {
+            let budget = self.bucket.max(0.0) as usize;
+            let order = std::mem::take(&mut self.order);
+            // Pass 0: reliable resends; pass 1: new reliable; pass 2: sequenced and unreliable.
+            for pass in 0..3 {
+                for &ch in &order {
+                    let sc = &mut self.send[ch];
+                    match (pass, sc.kind) {
+                        (0 | 1, Channel::Reliable { .. }) => {
+                            for u in sc.units.iter_mut().take(usize::from(RECV_WINDOW)) {
+                                if u.acked {
+                                    continue;
+                                }
+                                let due = match (pass, u.last_sent) {
+                                    (0, Some(t)) => now.since(t) >= rto,
+                                    (1, None) => true,
+                                    _ => false,
+                                };
+                                if !due {
+                                    continue;
+                                }
+                                let len = block_len(true, u.frag.is_some(), u.data.len());
+                                if body.len() + len > max_body {
+                                    continue;
+                                }
+                                if payload_bytes > 0 && payload_bytes + len > budget {
+                                    break;
+                                }
+                                put_block(&mut body, ch as u8, Some(u.id), u.frag, &u.data);
+                                payload_bytes += len;
+                                if u.last_sent.is_some() {
+                                    self.stats.per_channel[ch].resends += 1;
+                                }
+                                u.last_sent = Some(now);
+                                units.push((ch as u8, u.id));
+                                self.stats.per_channel[ch].bytes_sent += u.data.len() as u64;
+                            }
+                        }
+                        (2, Channel::Unreliable | Channel::Sequenced) => {
+                            let has_id = sc.kind == Channel::Sequenced;
+                            let mut i = 0;
+                            while i < sc.messages.len() {
+                                let m = &sc.messages[i];
+                                let len = block_len(has_id, false, m.data.len());
+                                if body.len() + len > max_body
+                                    || (payload_bytes > 0 && payload_bytes + len > budget)
+                                {
+                                    i += 1;
+                                    continue;
+                                }
+                                let Some(m) = sc.messages.remove(i) else {
+                                    break;
+                                };
+                                put_block(
+                                    &mut body,
+                                    ch as u8,
+                                    has_id.then_some(m.seq),
+                                    None,
+                                    &m.data,
+                                );
+                                payload_bytes += len;
+                                msgs.push(m.msg);
+                                self.stats.per_channel[ch].bytes_sent += m.queued_bytes as u64;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            self.order = order;
+        }
+        let kind = if payload_bytes > 0 {
+            PacketType::Payload
+        } else {
+            PacketType::KeepAlive
+        };
+        let flags = if self.recv_highest.is_some() {
+            FLAG_ACK_VALID
+        } else {
+            0
+        };
+        let ok = self.seal(kind, flags, &body, out);
+        self.body = body;
+        if !ok {
+            return false;
+        }
+        let rec = &mut self.sent[slot];
+        rec.seq = seq;
+        rec.live = true;
+        rec.acked = false;
+        rec.sent_at = now;
+        rec.units = units;
+        rec.msgs = msgs;
+        self.ack_dirty = false;
+        self.last_send = Some(now);
+        self.stats.packets_sent += 1;
+        self.stats.bytes_sent += out.len() as u64;
+        self.stats.wire_bytes_sent += out.len() as u64 + 28;
+        self.send_rate.add(now, out.len() as u64, 0);
+        self.loss.add(now, 1, 0);
+        true
+    }
+
+    fn refresh_stats(&mut self, now: NetInstant) {
+        self.stats.srtt_ms = (self.rtt.srtt_us() / 1000.0) as f32;
+        self.stats.rttvar_ms = (self.rtt.rttvar_us() / 1000.0) as f32;
+        self.stats.min_rtt_ms = self.cc.min_rtt_us(now).map_or(0.0, |v| v as f32 / 1000.0);
+        self.stats.jitter_ms = (self.jitter_us / 1000.0) as f32;
+        let (sent, lost) = self.loss.sum(now);
+        self.stats.loss_ratio = if sent > 0 {
+            (lost as f64 / sent as f64).min(1.0) as f32
+        } else {
+            0.0
+        };
+        self.stats.available_bandwidth_bytes_per_sec = self.cc.available();
+        self.stats.congestion_cuts = self.cc.cuts();
+        self.stats.unacked_reliable_bytes = self.pending_reliable.min(u32::MAX as usize) as u32;
+    }
+
+    /// The disconnect packet body.
+    pub(crate) fn disconnect_datagram(
+        &mut self,
+        reason: DisconnectReason,
+        out: &mut Vec<u8>,
+    ) -> bool {
+        self.seal(PacketType::Disconnect, 0, &[reason.code()], out)
+    }
+}
+
+fn complete(rc: &RecvChannel, start: u16, count: u16) -> bool {
+    (0..count).all(|i| {
+        let s = usize::from(start.wrapping_add(i) % RECV_WINDOW);
+        rc.slots[s].as_ref().is_some_and(|u| {
+            !u.done && u.frag.map(|(idx, c)| (u16::from(idx), c)) == Some((i, count))
+        })
+    })
+}
+
+fn take_message(rc: &mut RecvChannel, start: u16, count: u16) -> Vec<u8> {
+    let mut msg = Vec::new();
+    for i in 0..count {
+        let s = usize::from(start.wrapping_add(i) % RECV_WINDOW);
+        if let Some(u) = rc.slots[s].take() {
+            msg.extend_from_slice(&u.data);
+        }
+    }
+    msg
+}

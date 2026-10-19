@@ -28,6 +28,7 @@ members = [
     "crates/simulation/euc_animation",
     "crates/audio/euc_audio",
     "crates/gameplay/euc_input",
+    "crates/networking/euc_transport",
     "crates/gameplay/euc_ui",
     "crates/gameplay/euc_settings",
     "crates/gameplay/euc_gameplay",
@@ -89,6 +90,7 @@ euc_physics = { path = "crates/simulation/euc_physics" }
 euc_animation = { path = "crates/simulation/euc_animation" }
 euc_audio = { path = "crates/audio/euc_audio" }
 euc_input = { path = "crates/gameplay/euc_input" }
+euc_transport = { path = "crates/networking/euc_transport" }
 euc_ui = { path = "crates/gameplay/euc_ui" }
 euc_settings = { path = "crates/gameplay/euc_settings" }
 euc_gameplay = { path = "crates/gameplay/euc_gameplay" }
@@ -135,6 +137,8 @@ blake3 = { version = "1.8", default-features = false, features = ["std", "pure"]
 tracy-client = { version = "0.19", default-features = false, features = ["enable", "ondemand", "only-localhost"] }
 ed25519-dalek = "3"
 sha2 = "0.11"
+# Transport's packet and connect-token AEAD (RustCrypto, Apache-2.0 OR MIT).
+chacha20poly1305 = { version = "0.11", default-features = false }
 fastcdc = "5"
 getrandom = "0.4"
 zip = { version = "9.0.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }

@@ -14,7 +14,7 @@ pub fn quantize_f32(v: f32, min: f32, max: f32, bits: u32) -> u32 {
     let steps = steps(bits);
     let (min, max) = (f64::from(min), f64::from(max));
     let range = max - min;
-    if !(range > 0.0) || v.is_nan() {
+    if range.is_nan() || range <= 0.0 || v.is_nan() {
         return 0;
     }
     let t = ((f64::from(v) - min) / range).clamp(0.0, 1.0);
@@ -44,7 +44,12 @@ fn steps(bits: u32) -> u64 {
 pub fn bits_for_precision(min: f32, max: f32, precision: f32) -> u32 {
     let range = f64::from(max) - f64::from(min);
     let precision = f64::from(precision);
-    if !(range > 0.0 && precision > 0.0) || !range.is_finite() {
+    if range.is_nan()
+        || range <= 0.0
+        || precision.is_nan()
+        || precision <= 0.0
+        || !range.is_finite()
+    {
         return 32;
     }
     let needed = (range / precision).ceil();
@@ -201,7 +206,7 @@ impl QuantizedQuat {
             f64::from(q.w),
         ];
         let len = c.iter().map(|v| v * v).sum::<f64>().sqrt();
-        if !(len > 0.0) || !len.is_finite() {
+        if len.is_nan() || len <= 0.0 || !len.is_finite() {
             c = [0.0, 0.0, 0.0, 1.0];
         } else {
             for v in &mut c {

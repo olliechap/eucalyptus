@@ -644,7 +644,7 @@ mod tests {
             "{counts:?}"
         );
         assert_eq!(rng.range_u32(5..5), 5);
-        assert_eq!(rng.range_u32(9..2), 9);
+        assert_eq!(rng.range_u32(Range { start: 9, end: 2 }), 9);
     }
 
     #[test]

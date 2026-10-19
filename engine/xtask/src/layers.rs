@@ -25,6 +25,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("euc_audio", 2),
     ("euc_input", 2),
     ("euc_physics", 2),
+    ("euc_transport", 2),
     ("euc_renderer", 3),
     ("euc_materials", 3),
     ("euc_post", 3),
