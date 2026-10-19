@@ -3,10 +3,15 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Instant;
 
 use euc_ecs::Entity;
 use euc_math::{Rng, StreamId, Vec2, Vec3};
 
+use crate::cue::{
+    capped_duck_db, combine_rays, hrtf_for, occlusion_rays, speed_of_sound_delay_ms, AcousticQuery,
+    DistanceBands, DuckRule, HrtfParams, LatencyMarker, OcclusionResult,
+};
 use crate::event::{
     ContainerNode, ParamBinding, ParamDesc, ParamId, ParamTarget, SoundBank, SoundEvent,
     SoundEventId, SpatialMode, StealPolicy, SwitchId, VoicePriority,
@@ -16,7 +21,7 @@ use crate::rt::{
     AudioRenderer, GainMatrix, Media, RtCommand, RtEvent, RtShared, VoiceStart, MAX_BUSES,
 };
 use crate::spatial::{
-    apparent_spread_deg, doppler_pitch, pan, EmitterPose, ListenerPose, MAX_CHANNELS,
+    apparent_spread_deg, doppler_pitch, pan, EmitterPose, ListenerPose, OutputProfile, MAX_CHANNELS,
 };
 use crate::{db_to_gain, AudioConfig, AudioError, Bus, BusId, EventInstance};
 
@@ -70,6 +75,10 @@ pub struct AudioStats {
     pub posts_refused: u64,
     pub voices_stolen: u64,
     pub voices_dropped: u64,
+    /// Real voices on the HRTF path after the last update.
+    pub hrtf_voices: u32,
+    /// Occlusion rays cast so far.
+    pub occlusion_rays: u64,
 }
 
 /// Mixer-side settings the engine applies. See [`AudioEngine::apply_settings`].
@@ -80,6 +89,16 @@ pub struct MixSettings {
     pub mute_unfocused: bool,
     pub mono: bool,
     pub night: bool,
+    /// `snd.hrtf`: per-voice HRTF on headphones.
+    pub hrtf: bool,
+    /// `snd.hrtf_voices`: the most voices on the HRTF path at once.
+    pub hrtf_voices: u16,
+    /// `snd.occlusion_rate_hz`: how often occlusion rays are cast.
+    pub occlusion_rate_hz: u32,
+    /// `snd.competitive_mix`: the competitive rules (the 3 dB duck cap).
+    pub competitive: bool,
+    /// `snd.speed_of_sound_cap_ms`: the most a far 3D event starts late; 0 turns the delay off.
+    pub speed_of_sound_cap_ms: u32,
 }
 
 impl Default for MixSettings {
@@ -89,6 +108,11 @@ impl Default for MixSettings {
             mute_unfocused: true,
             mono: false,
             night: false,
+            hrtf: false,
+            hrtf_voices: 64,
+            occlusion_rate_hz: 30,
+            competitive: false,
+            speed_of_sound_cap_ms: 300,
         }
     }
 }
@@ -209,6 +233,9 @@ struct GameVoice {
     doppler: f32,
     audibility: f32,
     sent: Option<(GainMatrix, f64, f32)>,
+    hrtf_sent: Option<HrtfParams>,
+    /// When it was posted, for the latency marker (posts that start at once only).
+    posted_at: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -218,6 +245,9 @@ struct VoiceMix {
     lowpass: f32,
     audibility: f32,
     doppler: f32,
+    /// The ear gains (times the voice's gain) and parameters when this voice can take the
+    /// HRTF path.
+    hrtf: Option<(GainMatrix, HrtfParams)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -284,6 +314,14 @@ pub struct AudioEngine {
     captions: Vec<CaptionCue>,
     stats: AudioStats,
     order: Vec<usize>,
+    distance_bands: Option<DistanceBands>,
+    /// Duck rules and the ducking each applies now, in dB.
+    ducks: Vec<(DuckRule, f32)>,
+    acoustics: Option<Box<dyn AcousticQuery + Send>>,
+    /// Per emitter: the occlusion in force and the last cast's result it moves toward.
+    occlusion: BTreeMap<u64, (OcclusionResult, OcclusionResult)>,
+    occlusion_due: u64,
+    latency: LatencyMarker,
 }
 
 impl AudioEngine {
@@ -360,6 +398,12 @@ impl AudioEngine {
             captions: Vec::new(),
             stats: AudioStats::default(),
             order: Vec::new(),
+            distance_bands: None,
+            ducks: Vec::new(),
+            acoustics: None,
+            occlusion: BTreeMap::new(),
+            occlusion_due: 0,
+            latency: LatencyMarker::default(),
         };
         for (i, name) in STANDARD_BUSES.iter().enumerate() {
             let parent = if i == 0 { None } else { Some(BusId(0)) };
@@ -882,6 +926,29 @@ impl AudioEngine {
         for victim in steal {
             self.stop(EventInstance(victim), STEAL_FADE_MS as u16);
         }
+        // A 3D event's distance picks its band and, far away, how late it starts.
+        let distance = match (
+            self.events.get(&event).map(|l| l.event.spatial),
+            emitter.and_then(|e| self.emitters.get(&e)),
+        ) {
+            (Some(SpatialMode::ThreeD { .. }), Some(pose)) => {
+                Some(pose.position.relative_to(self.listener.position).length())
+            }
+            _ => None,
+        };
+        let mut start_frame = start_frame;
+        let mut posted_at = start_frame.is_none().then(Instant::now);
+        if let (Some(d), Some(e)) = (distance, emitter) {
+            if let Some(bands) = &self.distance_bands {
+                self.switches.insert((Some(e), bands.group), bands.band(d));
+            }
+            let delay_ms = speed_of_sound_delay_ms(d, self.settings.speed_of_sound_cap_ms);
+            if delay_ms > 0.0 {
+                let frames = (delay_ms * self.config.sample_rate as f32 / 1000.0) as u64;
+                start_frame = Some(start_frame.unwrap_or(0).max(now + frames));
+                posted_at = None;
+            }
+        }
         // Pick what plays.
         let mut picks = Vec::new();
         self.pick(event, 0, emitter, 0.0, 0.0, &mut picks);
@@ -933,6 +1000,8 @@ impl AudioEngine {
                 doppler: 1.0,
                 audibility: 0.0,
                 sent: None,
+                hrtf_sent: None,
+                posted_at,
             });
         }
         if let Some((key, importance)) = caption {
@@ -1164,6 +1233,8 @@ impl AudioEngine {
             doppler: 1.0,
             audibility: 0.0,
             sent: None,
+            hrtf_sent: None,
+            posted_at: Some(Instant::now()),
         });
         EventInstance(id)
     }
@@ -1251,6 +1322,56 @@ impl AudioEngine {
             .insert((emitter.map(Entity::to_bits), group), value);
     }
 
+    /// Distance bands for 3D events: each post sets its emitter's band switch from the
+    /// distance. `None` turns them off.
+    pub fn set_distance_bands(&mut self, bands: Option<DistanceBands>) {
+        self.distance_bands = bands;
+    }
+
+    /// Adds a duck rule: `target` ducks while anything plays on `trigger`.
+    pub fn add_duck(&mut self, rule: DuckRule) -> Result<(), AudioError> {
+        self.bus(rule.trigger)?;
+        self.bus(rule.target)?;
+        self.ducks.push((rule, 0.0));
+        Ok(())
+    }
+
+    /// Removes every duck rule.
+    pub fn clear_ducks(&mut self) {
+        self.ducks.clear();
+    }
+
+    /// The ducking `bus` takes now, in dB (after the competitive cap).
+    pub fn duck_db(&self, bus: BusId) -> f32 {
+        let total = self
+            .ducks
+            .iter()
+            .filter(|(r, _)| r.target == bus)
+            .map(|(_, d)| *d)
+            .sum::<f32>();
+        capped_duck_db(total, self.settings.competitive)
+    }
+
+    /// The game's acoustic queries for direct-path occlusion (a raycast callback is one). Each
+    /// emitter of a playing 3D voice gets five rays every `1 / snd.occlusion_rate_hz` seconds.
+    pub fn set_acoustics(&mut self, query: Option<Box<dyn AcousticQuery + Send>>) {
+        self.acoustics = query;
+        if self.acoustics.is_none() {
+            self.occlusion.clear();
+        }
+    }
+
+    /// The occlusion an emitter has now, when it has been cast.
+    pub fn occlusion(&self, emitter: Entity) -> Option<OcclusionResult> {
+        self.occlusion.get(&emitter.to_bits()).map(|(now, _)| *now)
+    }
+
+    /// The `euc.audio.event_to_device` latency marker: from a post to its first sample at the
+    /// device, over the posts that started at once.
+    pub fn latency_marker(&self) -> LatencyMarker {
+        self.latency
+    }
+
     /// Captions of events started since the last drain.
     pub fn drain_captions(&mut self, out: &mut Vec<CaptionCue>) {
         out.append(&mut self.captions);
@@ -1319,8 +1440,9 @@ impl AudioEngine {
                 ramp.advance(elapsed);
             }
         }
-        let chain = self.update_buses();
+        let chain = self.update_buses(elapsed);
         self.update_master();
+        self.update_occlusion(elapsed);
         self.update_voices(now, elapsed, &chain);
         self.collect_finished();
     }
@@ -1356,6 +1478,34 @@ impl AudioEngine {
                         }
                     }
                 }
+                RtEvent::VoiceStarted {
+                    voice,
+                    generation,
+                    callback_at,
+                    offset,
+                    frames,
+                } => {
+                    let slot = voice as usize;
+                    if self.rt_generation.get(slot) != Some(&generation) {
+                        continue;
+                    }
+                    let Some(RtSlot::Busy(key)) = self.rt_slots.get(slot).copied() else {
+                        continue;
+                    };
+                    let rate = self.config.sample_rate.max(1) as f32;
+                    if let Some(posted) = self
+                        .voices
+                        .iter_mut()
+                        .find(|v| v.key == key)
+                        .and_then(|v| v.posted_at.take())
+                    {
+                        // The sample reaches the device about one buffer after its callback,
+                        // plus its place in the buffer.
+                        let waited = callback_at.saturating_duration_since(posted).as_secs_f32();
+                        let queued = (frames + offset) as f32 / rate;
+                        self.latency.record((waited + queued) * 1000.0);
+                    }
+                }
                 RtEvent::MediaDetached { slot, media } => {
                     drop(media);
                     if let Some(entry) = self.media.get_mut(slot as usize) {
@@ -1377,14 +1527,50 @@ impl AudioEngine {
     }
 
     /// Sends bus gains and filters; returns each bus's gain times its parents'.
-    fn update_buses(&mut self) -> Vec<f32> {
+    fn update_buses(&mut self, elapsed: u64) -> Vec<f32> {
         let mut chain = vec![1.0f32; self.buses.len()];
         let rate = self.config.sample_rate as f32;
+        // Ducking: a bus is busy while a voice plays on it or on a bus under it.
+        if !self.ducks.is_empty() {
+            let mut busy = vec![false; self.buses.len()];
+            for v in self.voices.iter().filter(|v| !v.finished && !v.stopping) {
+                let mut bus = Some(v.bus);
+                while let Some(b) = bus {
+                    let Some(slot) = busy.get_mut(b.0 as usize) else {
+                        break;
+                    };
+                    if *slot {
+                        break;
+                    }
+                    *slot = true;
+                    bus = self.buses.get(b.0 as usize).and_then(|x| x.parent);
+                }
+            }
+            let seconds = elapsed as f32 / rate;
+            for (rule, now) in &mut self.ducks {
+                let busy = busy.get(rule.trigger.0 as usize).copied().unwrap_or(false);
+                let target = if busy { rule.depth_db.max(0.0) } else { 0.0 };
+                let ms = if target > *now {
+                    rule.attack_ms
+                } else {
+                    rule.release_ms
+                };
+                let step = if ms <= 0.0 {
+                    f32::INFINITY
+                } else {
+                    rule.depth_db.abs().max(1e-3) * seconds * 1000.0 / ms
+                };
+                *now += (target - *now).clamp(-step, step);
+            }
+        }
+        let ducked: Vec<f32> = (0..self.buses.len())
+            .map(|i| self.duck_db(BusId(i as u32)))
+            .collect();
         let mut commands = Vec::new();
         for i in 0..self.buses.len() {
             let bus = &self.buses[i];
             let state = &self.bus_state[i];
-            let mut db = bus.volume_db;
+            let mut db = bus.volume_db - ducked[i];
             if let Some(setting) = self.settings.bus_db.get(i) {
                 db += setting;
             }
@@ -1435,6 +1621,61 @@ impl AudioEngine {
         }
     }
 
+    /// Casts occlusion rays for the emitters of playing 3D voices when they are due, and moves
+    /// each emitter's occlusion toward its last result over about 50 ms.
+    fn update_occlusion(&mut self, elapsed: u64) {
+        if self.acoustics.is_none() {
+            return;
+        }
+        let rate = self.config.sample_rate as f32;
+        let smooth = (elapsed as f32 / (0.05 * rate)).clamp(0.0, 1.0);
+        let period = (rate / self.settings.occlusion_rate_hz.clamp(5, 60) as f32) as u64;
+        self.occlusion_due = self.occlusion_due.saturating_sub(elapsed);
+        let mut emitters: Vec<u64> = self
+            .voices
+            .iter()
+            .filter(|v| !v.finished)
+            .filter(|v| {
+                v.event
+                    .and_then(|e| self.events.get(&e))
+                    .is_some_and(|l| matches!(l.event.spatial, SpatialMode::ThreeD { .. }))
+            })
+            .filter_map(|v| v.emitter)
+            .collect();
+        emitters.sort_unstable();
+        emitters.dedup();
+        self.occlusion
+            .retain(|e, _| emitters.binary_search(e).is_ok());
+        if self.occlusion_due == 0 && !emitters.is_empty() {
+            self.occlusion_due = period.max(1);
+            let listener = self.listener.position;
+            let mut rays = Vec::with_capacity(emitters.len() * 5);
+            let mut cast = Vec::with_capacity(emitters.len());
+            for e in &emitters {
+                if let Some(pose) = self.emitters.get(e) {
+                    rays.extend(occlusion_rays(listener, pose.position));
+                    cast.push(*e);
+                }
+            }
+            let mut results = vec![OcclusionResult::CLEAR; rays.len()];
+            if let Some(query) = self.acoustics.as_mut() {
+                query.occlusion_batch(&rays, &mut results);
+            }
+            self.stats.occlusion_rays += rays.len() as u64;
+            for (e, chunk) in cast.iter().zip(results.chunks(5)) {
+                let target = combine_rays(chunk);
+                // A new emitter starts where its first cast says.
+                let entry = self.occlusion.entry(*e).or_insert((target, target));
+                entry.1 = target;
+            }
+        }
+        for (now, target) in self.occlusion.values_mut() {
+            now.transmission += (target.transmission - now.transmission) * smooth;
+            now.lowpass_hz += (target.lowpass_hz - now.lowpass_hz) * smooth;
+            now.hits = target.hits;
+        }
+    }
+
     fn mix_for(&self, v: &GameVoice, chain: &[f32], elapsed: u64) -> Option<VoiceMix> {
         let media = self.media_ref(v.media)?;
         let loaded = v.event.and_then(|e| self.events.get(&e));
@@ -1445,6 +1686,7 @@ impl AudioEngine {
         let mut pitch_st = 0.0;
         let mut cutoff: Option<f32> = None;
         let mut doppler_target = 1.0;
+        let mut ears: Option<([f32; 2], HrtfParams)> = None;
         let pose = v.emitter.and_then(|e| self.emitters.get(&e));
         let spatial = loaded.map(|l| l.event.spatial).unwrap_or(SpatialMode::TwoD);
         match (spatial, pose, loaded) {
@@ -1477,6 +1719,18 @@ impl AudioEngine {
                 doppler_target =
                     doppler_pitch(rel, self.listener.velocity, pose.velocity, event.doppler);
                 cutoff = event.attenuation.air_cutoff_hz(distance);
+                if let Some((occ, _)) = v.emitter.and_then(|e| self.occlusion.get(&e)) {
+                    gain *= occ.transmission.clamp(0.0, 1.0);
+                    if occ.lowpass_hz < 20_000.0 {
+                        cutoff = Some(cutoff.map_or(occ.lowpass_hz, |c| c.min(occ.lowpass_hz)));
+                    }
+                }
+                if self.settings.hrtf
+                    && self.config.output == OutputProfile::Headphones
+                    && self.channels >= 2
+                {
+                    ears = Some(hrtf_for(local, rate));
+                }
             }
             _ => {
                 if media.channels() == 2 {
@@ -1533,12 +1787,19 @@ impl AudioEngine {
         } else {
             gain * bus_gain * weight
         };
+        let hrtf = ears.map(|(g, params)| {
+            let mut m: GainMatrix = [[0.0; MAX_CHANNELS]; 2];
+            m[0][0] = g[0] * gain;
+            m[0][1] = g[1] * gain;
+            (m, params)
+        });
         Some(VoiceMix {
             gains,
             step: if step.is_finite() { step.max(0.0) } else { 1.0 },
             lowpass,
             audibility,
             doppler,
+            hrtf,
         })
     }
 
@@ -1613,6 +1874,33 @@ impl AudioEngine {
             }
             s
         };
+        // The HRTF budget: threat cues first, then the most audible.
+        let budget_hrtf = usize::from(self.settings.hrtf_voices);
+        let mut use_hrtf = vec![false; self.voices.len()];
+        let mut on_hrtf = 0;
+        for threat in [true, false] {
+            for &i in &order {
+                if on_hrtf >= budget_hrtf {
+                    break;
+                }
+                let eligible = selected[i]
+                    && !use_hrtf[i]
+                    && mixes[i].is_some_and(|m| m.hrtf.is_some())
+                    && (self.voices[i].priority == VoicePriority::Threat) == threat;
+                if eligible {
+                    use_hrtf[i] = true;
+                    on_hrtf += 1;
+                }
+            }
+        }
+        self.stats.hrtf_voices = on_hrtf as u32;
+        // A voice's gains and HRTF parameters as sent: the ear gains on the HRTF path.
+        let send = |mix: &VoiceMix, hrtf: bool| -> (GainMatrix, Option<HrtfParams>) {
+            match (hrtf, mix.hrtf) {
+                (true, Some((gains, params))) => (gains, Some(params)),
+                _ => (mix.gains, None),
+            }
+        };
         let fade = STEAL_FADE_MS * rate / 1000;
         // Demote first so their slots free up soon.
         let mut commands = Vec::new();
@@ -1637,22 +1925,26 @@ impl AudioEngine {
                 });
             } else if selected[i] && !v.demoting && !v.stopping {
                 if let Some(mix) = mixes[i] {
+                    let (gains, hrtf) = send(&mix, use_hrtf[i]);
                     let changed = match v.sent {
-                        Some((gains, step, lowpass)) => {
-                            !close(&gains, &mix.gains)
+                        Some((sent, step, lowpass)) => {
+                            !close(&sent, &gains)
                                 || (step - mix.step).abs() > 1e-6
                                 || (lowpass - mix.lowpass).abs() > 1e-4
+                                || !hrtf_close(v.hrtf_sent, hrtf)
                         }
                         None => true,
                     };
                     if changed {
-                        v.sent = Some((mix.gains, mix.step, mix.lowpass));
+                        v.sent = Some((gains, mix.step, mix.lowpass));
+                        v.hrtf_sent = hrtf;
                         commands.push(RtCommand::Update {
                             voice: slot,
                             generation,
-                            gains: mix.gains,
+                            gains,
                             step: mix.step,
                             lowpass: mix.lowpass,
+                            hrtf,
                         });
                     }
                 }
@@ -1669,12 +1961,15 @@ impl AudioEngine {
             let Some(mix) = mixes[i] else {
                 continue;
             };
+            let (gains, hrtf) = send(&mix, use_hrtf[i]);
             let v = &mut self.voices[i];
             self.rt_generation[slot] = self.rt_generation[slot].wrapping_add(1);
             let generation = self.rt_generation[slot];
             self.rt_slots[slot] = RtSlot::Busy(v.key);
             v.rt = Some((slot as u32, generation));
-            v.sent = Some((mix.gains, mix.step, mix.lowpass));
+            v.sent = Some((gains, mix.step, mix.lowpass));
+            v.hrtf_sent = hrtf;
+            let marker = v.posted_at.is_some() && !v.resumed;
             commands.push(RtCommand::Start(VoiceStart {
                 voice: slot as u32,
                 generation,
@@ -1684,9 +1979,11 @@ impl AudioEngine {
                 cursor: v.position,
                 step: mix.step,
                 looping: v.looping,
-                gains: mix.gains,
+                gains,
                 lowpass: mix.lowpass,
                 fade_in_frames: if v.resumed { fade } else { 0 },
+                hrtf,
+                marker,
             }));
         }
         self.order = order;
@@ -1807,6 +2104,19 @@ fn one_pole(cutoff_hz: f32, sample_rate: f32) -> f32 {
     }
     let a = 1.0 - (-2.0 * std::f32::consts::PI * cutoff_hz.max(10.0) / sample_rate).exp();
     a.clamp(0.0, 1.0)
+}
+
+fn hrtf_close(a: Option<HrtfParams>, b: Option<HrtfParams>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a
+            .delay
+            .iter()
+            .chain(&a.shadow)
+            .zip(b.delay.iter().chain(&b.shadow))
+            .all(|(x, y)| (x - y).abs() < 1e-3),
+        _ => false,
+    }
 }
 
 fn close(a: &GainMatrix, b: &GainMatrix) -> bool {

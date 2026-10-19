@@ -11,11 +11,17 @@
 //! songs ([`ChipSong`]): [`render_song`] plays a song into PCM with its loop point, and
 //! [`AudioEngine::load_chip_song`] loads it as looping media the mixer plays like any other.
 //!
+//! For competitive cues: a spherical-head HRTF for a voice budget on headphones,
+//! distance bands that pick an event's samples by range, duck rules capped at 3 dB in a
+//! competitive mix, direct-path occlusion from the game's raycasts ([`AcousticQuery`]), a
+//! speed-of-sound delay past 50 m, and the `euc.audio.event_to_device` latency marker.
+//!
 //! Toss, call, and crowd samples are game content and do not live here.
 
 #![deny(unsafe_code)]
 
 mod chip;
+mod cue;
 mod engine;
 mod event;
 mod ring;
@@ -30,6 +36,12 @@ use euc_reflect::settings::SettingValue;
 use thiserror::Error;
 
 pub use chip::{lfsr_step, pulse_hz, ChipChannel, ChipSynth, CHIP_CLOCK_HZ};
+pub use cue::{
+    capped_duck_db, combine_rays, hrtf_for, occlusion_rays, speed_of_sound_delay_ms, AcousticQuery,
+    AcousticRay, DistanceBands, DuckRule, HrtfParams, LatencyMarker, OcclusionResult,
+    COMPETITIVE_DUCK_CAP_DB, HEAD_RADIUS_M, HRTF_DELAY_FRAMES, LATENCY_BUDGET_MS, LATENCY_MARKER,
+    SPEED_OF_SOUND_FROM_M,
+};
 pub use engine::{
     AudioEngine, AudioStats, BankHandle, CaptionCue, MediaId, MixSettings, OutputInfo,
     STANDARD_BUSES, STEAL_FADE_MS,
@@ -68,6 +80,11 @@ pub const SETTING_BUFFER_FRAMES: &str = "snd.buffer_frames";
 pub const SETTING_MAX_VOICES: &str = "snd.max_voices";
 pub const SETTING_MAX_VIRTUAL_VOICES: &str = "snd.max_virtual_voices";
 pub const SETTING_MEMORY_BUDGET_MB: &str = "snd.memory_budget_mb";
+pub const SETTING_HRTF: &str = "snd.hrtf";
+pub const SETTING_HRTF_VOICES: &str = "snd.hrtf_voices";
+pub const SETTING_OCCLUSION_RATE_HZ: &str = "snd.occlusion_rate_hz";
+pub const SETTING_COMPETITIVE_MIX: &str = "snd.competitive_mix";
+pub const SETTING_SPEED_OF_SOUND_CAP_MS: &str = "snd.speed_of_sound_cap_ms";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BusId(pub u32);
@@ -173,7 +190,8 @@ impl AudioConfig {
 }
 
 impl MixSettings {
-    /// Reads bus volumes, mono, night mode and mute when unfocused.
+    /// Reads bus volumes, mono, night mode, mute when unfocused, and the cue-bar settings: HRTF,
+    /// its voice budget, the occlusion rate, the competitive mix and the speed-of-sound cap.
     pub fn from_settings(get: impl Fn(&str) -> Option<SettingValue>) -> Self {
         let mut mix = Self::default();
         let keys = [
@@ -197,6 +215,27 @@ impl MixSettings {
         }
         if let Some(v) = get(SETTING_DYNAMIC_RANGE) {
             mix.night = v.as_str() == Some("night");
+        }
+        if let Some(v) = get(SETTING_HRTF).and_then(|v| v.as_bool()) {
+            mix.hrtf = v;
+        }
+        if let Some(v) = get(SETTING_COMPETITIVE_MIX).and_then(|v| v.as_bool()) {
+            mix.competitive = v;
+        }
+        let int = |key: &str, lo: f64, hi: f64| {
+            get(key)
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(lo, hi))
+        };
+        if let Some(v) = int(SETTING_HRTF_VOICES, 0.0, 256.0) {
+            mix.hrtf_voices = v as u16;
+        }
+        if let Some(v) = int(SETTING_OCCLUSION_RATE_HZ, 5.0, 60.0) {
+            mix.occlusion_rate_hz = v as u32;
+        }
+        if let Some(v) = int(SETTING_SPEED_OF_SOUND_CAP_MS, 0.0, 1000.0) {
+            mix.speed_of_sound_cap_ms = v as u32;
         }
         mix
     }

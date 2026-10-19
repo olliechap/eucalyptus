@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::cue::{HrtfParams, HRTF_DELAY_FRAMES};
 use crate::ring::{Consumer, Producer};
 use crate::spatial::{ChannelGains, MAX_CHANNELS};
 
@@ -102,6 +103,10 @@ pub(crate) struct VoiceStart {
     /// One-pole low-pass coefficient; 1 is open.
     pub lowpass: f32,
     pub fade_in_frames: u32,
+    /// Per-ear delay and shadow when the voice is in the HRTF budget.
+    pub hrtf: Option<HrtfParams>,
+    /// Report the first sample's time for the latency marker.
+    pub marker: bool,
 }
 
 /// Game thread to audio thread.
@@ -120,6 +125,7 @@ pub(crate) enum RtCommand {
         gains: GainMatrix,
         step: f64,
         lowpass: f32,
+        hrtf: Option<HrtfParams>,
     },
     Stop {
         voice: u32,
@@ -150,6 +156,15 @@ pub(crate) enum RtEvent {
     },
     /// Media the game asked to detach, returned so it is freed off the audio thread.
     MediaDetached { slot: u32, media: Arc<Media> },
+    /// A marked voice's first sample: the callback that rendered it started at callback_at,
+    /// the sample is offset frames into that callback's rames.
+    VoiceStarted {
+        voice: u32,
+        generation: u32,
+        callback_at: Instant,
+        offset: u32,
+        frames: u32,
+    },
 }
 
 /// Counters both threads read.
@@ -193,6 +208,15 @@ struct RtVoice {
     fade: f32,
     fade_step: f32,
     stopping: bool,
+    hrtf: Option<HrtfParams>,
+    /// The delay each ear is at now; it glides to the target so a move does not click.
+    ear_delay: [f32; 2],
+    ear_lp: [f32; 2],
+    delay_line: [f32; HRTF_DELAY_FRAMES],
+    delay_pos: usize,
+    marker: bool,
+    /// Frames into this callback of the first sample of a marked voice.
+    marker_offset: Option<u32>,
 }
 
 impl RtVoice {
@@ -216,6 +240,13 @@ impl RtVoice {
         fade: 1.0,
         fade_step: 0.0,
         stopping: false,
+        hrtf: None,
+        ear_delay: [0.0; 2],
+        ear_lp: [0.0; 2],
+        delay_line: [0.0; HRTF_DELAY_FRAMES],
+        delay_pos: 0,
+        marker: false,
+        marker_offset: None,
     };
 }
 
@@ -272,6 +303,10 @@ pub struct AudioRenderer {
     shared: Arc<RtShared>,
     master: Master,
     frame: u64,
+    /// When the current callback started, its length and where the current block starts in it.
+    callback_at: Instant,
+    callback_frames: u32,
+    block_offset: u32,
 }
 
 impl AudioRenderer {
@@ -312,6 +347,9 @@ impl AudioRenderer {
                 limit_gain: 1.0,
             },
             frame: 0,
+            callback_at: Instant::now(),
+            callback_frames: 0,
+            block_offset: 0,
         }
     }
 
@@ -327,13 +365,16 @@ impl AudioRenderer {
     /// Real-time safe: no allocation, no locks, no blocking.
     pub fn process(&mut self, out: &mut [f32]) {
         let started = Instant::now();
+        self.callback_at = started;
         self.drain_commands();
         self.retry_returns();
         let channels = self.channels;
         let frames = out.len() / channels;
+        self.callback_frames = frames as u32;
         let mut done = 0;
         while done < frames {
             let n = (frames - done).min(BLOCK);
+            self.block_offset = done as u32;
             self.render_block(&mut out[done * channels..(done + n) * channels], n);
             self.frame += n as u64;
             done += n;
@@ -410,9 +451,14 @@ impl AudioRenderer {
                     gains,
                     step,
                     lowpass,
+                    hrtf,
                 } => {
                     if let Some(v) = self.voices.get_mut(voice as usize) {
                         if v.state == VoiceState::Playing && v.generation == generation {
+                            if let (Some(h), None) = (hrtf, v.hrtf) {
+                                v.ear_delay = h.delay;
+                            }
+                            v.hrtf = hrtf;
                             v.target = gains;
                             for ((step, to), from) in
                                 v.gain_step.iter_mut().zip(&gains).zip(&v.gains)
@@ -501,6 +547,11 @@ impl AudioRenderer {
         v.target = start.gains;
         v.lowpass = start.lowpass;
         v.target_lowpass = start.lowpass;
+        v.hrtf = start.hrtf;
+        if let Some(h) = start.hrtf {
+            v.ear_delay = h.delay;
+        }
+        v.marker = start.marker;
         if start.fade_in_frames > 0 {
             v.fade = 0.0;
             v.fade_step = 1.0 / start.fade_in_frames as f32;
@@ -572,6 +623,16 @@ impl AudioRenderer {
                 continue;
             }
             let ended = self.render_voice(index, frames);
+            if let Some(offset) = self.voices[index].marker_offset.take() {
+                // A full ring drops the marker; the voice plays on.
+                let _ = self.events.push(RtEvent::VoiceStarted {
+                    voice: index as u32,
+                    generation: self.voices[index].generation,
+                    callback_at: self.callback_at,
+                    offset,
+                    frames: self.callback_frames,
+                });
+            }
             if let Some(natural) = ended {
                 self.end_voice(index, natural);
             }
@@ -612,6 +673,7 @@ impl AudioRenderer {
     fn render_voice(&mut self, index: usize, frames: usize) -> Option<bool> {
         let channels = self.channels;
         let frame0 = self.frame;
+        let block_offset = self.block_offset;
         let v = &mut self.voices[index];
         let Some(media) = self
             .media
@@ -675,13 +737,41 @@ impl AudioRenderer {
                 }
             }
             let fade = v.fade;
+            if v.marker {
+                v.marker = false;
+                v.marker_offset = Some(block_offset + f as u32);
+            }
             let out = &mut buf[f * channels..(f + 1) * channels];
-            for (c, o) in out.iter_mut().enumerate() {
-                let mut sum = 0.0;
-                for (s, xs) in x.iter().enumerate().take(src_channels) {
-                    sum += xs * v.gains[s][c];
+            match v.hrtf {
+                Some(h) if channels >= 2 => {
+                    // One delay line per voice: each ear reads it at its own delay, then its
+                    // head shadow, then its gain.
+                    let mono = x.iter().take(src_channels).sum::<f32>() / src_channels as f32;
+                    v.delay_line[v.delay_pos] = mono;
+                    for ear in 0..2 {
+                        let d = &mut v.ear_delay[ear];
+                        *d += (h.delay[ear] - *d).clamp(-0.05, 0.05);
+                        let back = d.clamp(0.0, (HRTF_DELAY_FRAMES - 2) as f32);
+                        let whole = back as usize;
+                        let frac = back - whole as f32;
+                        let len = HRTF_DELAY_FRAMES;
+                        let a = v.delay_line[(v.delay_pos + len - whole) % len];
+                        let b = v.delay_line[(v.delay_pos + len - whole - 1) % len];
+                        let sample = a + (b - a) * frac;
+                        v.ear_lp[ear] += h.shadow[ear] * (sample - v.ear_lp[ear]);
+                        out[ear] += v.ear_lp[ear] * v.gains[0][ear] * fade;
+                    }
+                    v.delay_pos = (v.delay_pos + 1) % HRTF_DELAY_FRAMES;
                 }
-                *o += sum * fade;
+                _ => {
+                    for (c, o) in out.iter_mut().enumerate() {
+                        let mut sum = 0.0;
+                        for (s, xs) in x.iter().enumerate().take(src_channels) {
+                            sum += xs * v.gains[s][c];
+                        }
+                        *o += sum * fade;
+                    }
+                }
             }
             if v.stopping && v.fade <= 0.0 {
                 return Some(false);
