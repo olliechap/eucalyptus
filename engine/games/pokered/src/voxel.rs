@@ -180,7 +180,8 @@ impl VoxelView {
         dt: Option<f32>,
         capture: Option<&Path>,
     ) -> Result<(), String> {
-        let mut frame = euc_renderer::CanvasFrame::new(crate::gfx::SCREEN_W, crate::gfx::SCREEN_H);
+        let (w, h) = session.screen_size();
+        let mut frame = euc_renderer::CanvasFrame::new(w, h);
         session.draw_overlay(&mut frame, textures)?;
         textures.canvas().submit(frame);
         if !session.shows_world() {

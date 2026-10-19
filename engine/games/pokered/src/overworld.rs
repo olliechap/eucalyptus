@@ -5,7 +5,9 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use euc_gameplay::grid::{Cell, Dir4, Enter, GridEvent, GridMover, GridParams, Wander, WanderAxes};
+use euc_gameplay::grid::{
+    Cell, Dir4, Enter, GridEvent, GridMover, GridParams, PathFollower, Wander, WanderAxes,
+};
 use euc_math::{Rng, StreamId};
 use euc_renderer::{CanvasFrame, CanvasQuad};
 use euc_tilemap::PixelRect;
@@ -51,7 +53,13 @@ pub struct Actor {
     /// Its place in the map's object list, for saves.
     pub index: usize,
     wander: Option<Wander>,
+    /// Steps a script has it walk; while it has some it does not wander.
+    pub path: PathFollower,
 }
+
+/// A bubble over someone's head: the player (`None`) or a person by object index, and the
+/// bubble's name (`shock`, `question`, `happy`).
+pub type Emote = (Option<usize>, String);
 
 /// What the overworld asks the game to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -70,8 +78,15 @@ pub enum WorldEvent {
     Menu,
     /// The player went to another map.
     Entered { map: String },
-    /// The player tried to leave by a connection the game blocks (see [`Overworld::block`]).
+    /// The player tried to leave by a connection the game blocks (see [`Overworld::blocked`]).
     Blocked { map: String },
+    /// The player stopped on one of the [`Overworld::stops`] cells (a script's trigger, or a
+    /// trainer's line of sight).
+    Stepped { cell: Cell },
+    /// The player pressed A facing something hidden: the map's hidden event at this index.
+    Hidden { index: usize },
+    /// The player took a step (for the repel's count and the like).
+    Step,
 }
 
 /// The overworld.
@@ -92,6 +107,17 @@ pub struct Overworld {
     pub blocked: BTreeSet<String>,
     /// Sounds since the session last took them.
     pub sounds: Vec<SoundCue>,
+    /// Cells the player stops on when they reach them, even with a direction held; the
+    /// session sets them each tick from its triggers and the trainers who watch.
+    pub stops: BTreeSet<Cell>,
+    /// Steps a script has the player walk.
+    pub player_path: PathFollower,
+    /// The player walks at twice the speed while B is held (an option).
+    pub run: bool,
+    /// The screen's width in pixels: 160, or wider for the widescreen view.
+    pub view_w: i32,
+    /// A bubble over someone's head.
+    pub emote: Option<Emote>,
     neighbours: Vec<Neighbour>,
     /// A step the player takes on their own after a warp (out of a door).
     auto_step: Option<Dir4>,
@@ -121,6 +147,11 @@ impl Overworld {
             shown: BTreeSet::new(),
             blocked: BTreeSet::new(),
             sounds: Vec::new(),
+            stops: BTreeSet::new(),
+            player_path: PathFollower::default(),
+            run: false,
+            view_w: crate::gfx::SCREEN_W as i32,
+            emote: None,
             neighbours: Vec::new(),
             auto_step: None,
             tick: 0,
@@ -155,38 +186,15 @@ impl Overworld {
         }
         self.map = m;
         self.player.place(cell, facing);
-        self.actors = self
-            .map
-            .data
-            .objects
-            .iter()
-            .enumerate()
-            .filter(|(i, o)| {
-                let key = format!("{map}:{i}");
-                !self.gone.contains(&key) && (!o.hidden || self.shown.contains(&key))
-            })
-            .map(|(i, o)| {
-                let facing = match o.range.as_str() {
-                    "UP" => Dir4::Up,
-                    "LEFT" => Dir4::Left,
-                    "RIGHT" => Dir4::Right,
-                    _ => Dir4::Down,
-                };
-                let wander = (o.movement == "WALK").then(|| {
-                    let axes = match o.range.as_str() {
-                        "UP_DOWN" => WanderAxes::Vertical,
-                        "LEFT_RIGHT" => WanderAxes::Horizontal,
-                        _ => WanderAxes::Any,
-                    };
-                    Wander::new((o.x, o.y), 2, axes, (40, 160), self.rng.next_u64())
-                });
-                Actor {
-                    mover: GridMover::new((o.x, o.y), facing, npc_params()),
-                    object: o.clone(),
-                    index: i,
-                    wander,
-                }
-            })
+        self.player_path.clear();
+        self.emote = None;
+        let objects = self.map.data.objects.clone();
+        let shown: Vec<usize> = (0..objects.len())
+            .filter(|i| self.visible(map, *i))
+            .collect();
+        self.actors = shown
+            .into_iter()
+            .map(|i| self.make_actor(i, &objects[i]))
             .collect();
         self.neighbours = self
             .map
@@ -203,6 +211,87 @@ impl Overworld {
         Ok(())
     }
 
+    fn make_actor(&mut self, i: usize, o: &MapObject) -> Actor {
+        let facing = match o.range.as_str() {
+            "UP" => Dir4::Up,
+            "LEFT" => Dir4::Left,
+            "RIGHT" => Dir4::Right,
+            _ => Dir4::Down,
+        };
+        let wander = (o.movement == "WALK").then(|| {
+            let axes = match o.range.as_str() {
+                "UP_DOWN" => WanderAxes::Vertical,
+                "LEFT_RIGHT" => WanderAxes::Horizontal,
+                _ => WanderAxes::Any,
+            };
+            Wander::new((o.x, o.y), 2, axes, (40, 160), self.rng.next_u64())
+        });
+        Actor {
+            mover: GridMover::new((o.x, o.y), facing, npc_params()),
+            object: o.clone(),
+            index: i,
+            wander,
+            path: PathFollower::default(),
+        }
+    }
+
+    /// Whether object `index` of `map` shows: not hidden by a story event, and shown by one if
+    /// it starts hidden.
+    pub fn visible(&self, map: &str, index: usize) -> bool {
+        let key = format!("{map}:{index}");
+        let hidden = self
+            .map_objects(map)
+            .and_then(|o| o.get(index).map(|o| o.hidden))
+            .unwrap_or(false);
+        !self.gone.contains(&key) && (!hidden || self.shown.contains(&key))
+    }
+
+    fn map_objects(&self, map: &str) -> Option<&[MapObject]> {
+        (self.map.data.name == map).then_some(self.map.data.objects.as_slice())
+    }
+
+    /// Shows or hides object `index` of `map` (whose objects start hidden or not as `hidden`
+    /// says), for good until another story event; on the current map the person appears or
+    /// goes at once.
+    pub fn set_visible(&mut self, map: &str, index: usize, hidden: bool, show: bool) {
+        let key = format!("{map}:{index}");
+        if show {
+            self.gone.remove(&key);
+            if hidden {
+                self.shown.insert(key);
+            }
+        } else {
+            self.shown.remove(&key);
+            self.gone.insert(key);
+        }
+        if self.map.data.name != map {
+            return;
+        }
+        let here = self.actors.iter().position(|a| a.index == index);
+        match (show, here) {
+            (true, None) => {
+                if let Some(o) = self.map.data.objects.get(index).cloned() {
+                    let a = self.make_actor(index, &o);
+                    self.actors.push(a);
+                }
+            }
+            (false, Some(i)) => {
+                self.actors.remove(i);
+            }
+            _ => {}
+        }
+    }
+
+    /// The object index on the current map of the object constant `name`.
+    pub fn object_index(&self, name: &str) -> Option<usize> {
+        self.map.data.objects.iter().position(|o| o.name == name)
+    }
+
+    /// The actor showing object `index`, if it shows.
+    pub fn actor_of(&self, index: usize) -> Option<usize> {
+        self.actors.iter().position(|a| a.index == index)
+    }
+
     /// Hides object `index` of the current map for good (an item picked up).
     pub fn remove_actor(&mut self, actor: usize) {
         if actor < self.actors.len() {
@@ -210,6 +299,39 @@ impl Overworld {
             self.gone
                 .insert(format!("{}:{}", self.map.data.name, a.index));
         }
+    }
+
+    /// Whether every scripted walk (the player's and everyone's) is done and everyone stands
+    /// still.
+    pub fn walks_done(&self) -> bool {
+        self.player_path.is_done()
+            && !self.player.is_moving()
+            && self
+                .actors
+                .iter()
+                .all(|a| a.path.is_done() && !a.mover.is_moving())
+    }
+
+    /// One tick of a script's walks: people walk their paths (or wander), and the player walks
+    /// theirs. Scripted walks go where the script says, through anyone in the way.
+    pub fn tick_scripted(&mut self) {
+        self.tick += 1;
+        self.tick_actors();
+        let intent = self.player_path.intent();
+        let events = self.player.tick(intent, |_, _| Enter::Walk);
+        self.player_path.observe(&events);
+    }
+
+    /// Cells someone could walk on: inside the map, on walkable ground, and nobody there but
+    /// `except` (an object index).
+    pub fn open_for(&self, cell: Cell, except: Option<usize>) -> bool {
+        self.in_bounds(cell)
+            && self.passable(cell)
+            && !self.player.occupies(cell)
+            && !self
+                .actors
+                .iter()
+                .any(|a| Some(a.index) != except && a.mover.occupies(cell))
     }
 
     /// The cell the player faces.
@@ -297,6 +419,10 @@ impl Overworld {
                 }
             }
         }
+        // Running: half the ticks a step while B is held (an option), set between steps.
+        if !self.player.is_moving() {
+            self.player.params.step_ticks = if self.run && pad.b { 8 } else { 16 };
+        }
         // The step out of a door is one step: let go once it has started.
         let intent = match self.auto_step {
             Some(_) if self.player.is_moving() => None,
@@ -349,10 +475,11 @@ impl Overworld {
         if let Some(w) = warp_out {
             return self.warp(data, w).map(Some);
         }
+        let mut out = None;
         for e in events {
             match e {
                 GridEvent::Bumped(_) => self.sounds.push(SoundCue::Sfx(sfx::COLLISION)),
-                GridEvent::Started { jump: true, .. } => {
+                GridEvent::Started { jump: true, .. } if out.is_none() => {
                     self.sounds.push(SoundCue::Sfx(sfx::LEDGE))
                 }
                 GridEvent::Arrived { cell, dir } => {
@@ -360,11 +487,18 @@ impl Overworld {
                     if let Some(e) = self.arrived(data, cell, dir)? {
                         return Ok(Some(e));
                     }
+                    if self.stops.contains(&cell) {
+                        // Stop here, even with the direction held: a script takes over.
+                        let facing = self.player.facing;
+                        self.player.place(cell, facing);
+                        return Ok(Some(WorldEvent::Stepped { cell }));
+                    }
+                    out = Some(WorldEvent::Step);
                 }
                 _ => {}
             }
         }
-        Ok(None)
+        Ok(out)
     }
 
     fn tick_actors(&mut self) {
@@ -372,6 +506,13 @@ impl Overworld {
         let (w, h) = self.map.cells();
         for i in 0..self.actors.len() {
             let actor = &mut self.actors[i];
+            if !actor.path.is_done() {
+                // A script's walk goes through whoever is in the way.
+                let intent = actor.path.intent();
+                let events = actor.mover.tick(intent, |_, _| Enter::Walk);
+                actor.path.observe(&events);
+                continue;
+            }
             let intent = match &mut actor.wander {
                 Some(wander) => wander.intent(&actor.mover),
                 None => None,
@@ -422,15 +563,18 @@ impl Overworld {
             });
         }
         let facing = self.facing_cell();
-        self.map
-            .data
-            .signs
-            .iter()
-            .find(|s| (s.x, s.y) == facing)
-            .map(|s| WorldEvent::Read {
+        if let Some(s) = self.map.data.signs.iter().find(|s| (s.x, s.y) == facing) {
+            return Some(WorldEvent::Read {
                 speech: s.speech.clone(),
                 text_id: s.text_id.clone(),
-            })
+            });
+        }
+        self.map
+            .data
+            .hidden
+            .iter()
+            .position(|h| (h.x, h.y) == facing)
+            .map(|index| WorldEvent::Hidden { index })
     }
 
     fn arrived(
@@ -530,6 +674,16 @@ impl Overworld {
         )
     }
 
+    /// Where a cell's top-left corner is on the screen.
+    pub fn screen_pos(&self, cell: Cell) -> (i32, i32) {
+        let (px, py) = self.player_px();
+        let vw = self.view_w.max(160);
+        (
+            cell.0 * CELL - (px - (vw / 2 - 16)),
+            cell.1 * CELL - (py - (PLAYER_Y + 4)),
+        )
+    }
+
     /// Draws the map, its neighbours and border, its people and the player.
     pub fn draw(
         &self,
@@ -539,7 +693,8 @@ impl Overworld {
         palette: &Palette,
     ) -> Result<(), String> {
         let (px, py) = self.player_px();
-        let view = PixelRect::new(px - PLAYER_X, py - (PLAYER_Y + 4), 160, 144);
+        let vw = self.view_w.max(160);
+        let view = PixelRect::new(px - (vw / 2 - 16), py - (PLAYER_Y + 4), vw as u32, 144);
         let content = &data.content;
         let set_tex = tex.get(content, &self.tileset.set.image, palette, false)?;
         let draw_tiles = |frame: &mut CanvasFrame,
@@ -596,7 +751,7 @@ impl Overworld {
             let (ox, oy) = mover.pixel_offset(CELL);
             let x = mover.cell.0 * CELL + ox - view.x;
             let y = mover.cell.1 * CELL + oy - view.y - 4 - mover.jump_height(8);
-            if x < -16 || y < -16 || x > 160 || y > 144 {
+            if x < -16 || y < -16 || x > vw || y > 144 {
                 continue;
             }
             let t = tex.get(content, &paths::sprite(sheet), palette, true)?;
@@ -621,17 +776,31 @@ impl Overworld {
                 }
             }
         }
+        // A bubble over someone's head.
+        if let Some((who, name)) = &self.emote {
+            let mover = match who {
+                None => Some(&self.player),
+                Some(i) => self.actor_of(*i).map(|a| &self.actors[a].mover),
+            };
+            if let Some(m) = mover {
+                let (ox, oy) = m.pixel_offset(CELL);
+                let x = m.cell.0 * CELL + ox - view.x;
+                let y = m.cell.1 * CELL + oy - view.y - 4 - 16;
+                let t = tex.get(content, &paths::emote(name), palette, true)?;
+                frame.push(CanvasQuad::new(t.id, [0, 0, t.w, t.h], [x, y]));
+            }
+        }
         Ok(())
     }
 
     /// Draws a text box with `rows` at the bottom of the screen.
-    pub fn draw_text_box(frame: &mut CanvasFrame, ink: &Ink, rows: &[String], more: bool) {
-        ink.frame_box(frame, 0, 12, 19, 17);
+    pub fn draw_text_box(frame: &mut CanvasFrame, ink: &Ink, rows: &[String], more: bool, cols: i32) {
+        ink.frame_box(frame, 0, 12, cols - 1, 17);
         for (i, row) in rows.iter().enumerate() {
             ink.text(frame, row, 1, 14 + i as i32 * 2);
         }
         if more {
-            ink.more(frame, 18, 16);
+            ink.more(frame, cols - 2, 16);
         }
     }
 }

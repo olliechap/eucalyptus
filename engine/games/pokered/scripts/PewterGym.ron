@@ -1,0 +1,61 @@
+// Pewter Gym: Brock, the Boulder Badge and TM34. The trainer before him fights by his
+// header, as every map trainer does.
+(
+    map: "PewterGym",
+    talk: {
+        "TEXT_PEWTERGYM_BROCK": [
+            If(
+                when: Flag("EVENT_BEAT_BROCK"),
+                then: [
+                    If(
+                        when: Flag("EVENT_GOT_TM34"),
+                        then: [Text("_PewterGymBrockPostBattleAdviceText")],
+                        otherwise: [Call("tm34")],
+                    ),
+                ],
+                otherwise: [
+                    Text("_PewterGymBrockPreBattleText"),
+                    Battle((
+                        class: "BROCK",
+                        party: 1,
+                        end_text: "_PewterGymBrockReceivedBoulderBadgeText",
+                        event: "EVENT_BEAT_BROCK",
+                        object: "PEWTERGYM_BROCK",
+                    )),
+                    Badge("BOULDERBADGE"),
+                    Text("_PewterGymBrockBoulderBadgeInfoText"),
+                    Call("tm34"),
+                ],
+            ),
+        ],
+        "TEXT_PEWTERGYM_GYM_GUIDE": [
+            If(
+                when: Badge("BOULDERBADGE"),
+                then: [Text("_PewterGymGuidePostBattleText")],
+                otherwise: [
+                    Text("_PewterGymGuidePreAdviceText"),
+                    Ask(
+                        yes: [Text("_PewterGymGuideBeginAdviceText")],
+                        no: [Text("_PewterGymGuideFreeServiceText")],
+                    ),
+                    Text("_PewterGymGuideAdviceText"),
+                ],
+            ),
+        ],
+    },
+    scripts: {
+        "tm34": [
+            Text("_PewterGymBrockWaitTakeThisText"),
+            GiveItem("TM_BIDE", 1),
+            Text("_PewterGymReceivedTM34Text"),
+            Jingle("get_item_1"),
+            Text("_TM34ExplanationText"),
+            Set("EVENT_GOT_TM34"),
+            Set("EVENT_BEAT_PEWTER_GYM_TRAINER_0"),
+            HideOn("PewterCity", "PEWTERCITY_YOUNGSTER"),
+            HideOn("Route22", "ROUTE22_RIVAL1"),
+            Clear("EVENT_1ST_ROUTE22_RIVAL_BATTLE"),
+            Clear("EVENT_ROUTE22_RIVAL_WANTS_BATTLE"),
+        ],
+    },
+)

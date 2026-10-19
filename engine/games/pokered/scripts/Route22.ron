@@ -1,0 +1,36 @@
+// Route 22: the rival waits west of Viridian after the Pokédex, for an optional battle.
+(
+    map: "Route22",
+    cells: [
+        (
+            cells: [(29, 4), (29, 5)],
+            when: All([Flag("EVENT_ROUTE22_RIVAL_WANTS_BATTLE"), Flag("EVENT_1ST_ROUTE22_RIVAL_BATTLE")]),
+            run: [
+                Face(Player, Left),
+                Emote(Obj("ROUTE22_RIVAL1"), "shock"),
+                Music("meet_rival"),
+                Approach(Obj("ROUTE22_RIVAL1")),
+                Text("_Route22RivalBeforeBattleText1"),
+                Battle((
+                    class: "RIVAL1",
+                    party_if: [
+                        ("RIVAL_STARTER_SQUIRTLE", 4),
+                        ("RIVAL_STARTER_BULBASAUR", 5),
+                        ("RIVAL_STARTER_CHARMANDER", 6),
+                    ],
+                    end_text: "_Route22Rival1DefeatedText",
+                    win_text: "_Route22Rival1VictoryText",
+                )),
+                Set("EVENT_BEAT_ROUTE22_RIVAL_1ST_BATTLE"),
+                FaceEachOther(Obj("ROUTE22_RIVAL1")),
+                Text("_Route22RivalAfterBattleText1"),
+                Music("meet_rival"),
+                Walk(Obj("ROUTE22_RIVAL1"), [Up, Right, Right, Right, Down, Down, Down, Down, Down, Down]),
+                Hide("ROUTE22_RIVAL1"),
+                MapMusic,
+                Clear("EVENT_1ST_ROUTE22_RIVAL_BATTLE"),
+                Clear("EVENT_ROUTE22_RIVAL_WANTS_BATTLE"),
+            ],
+        ),
+    ],
+)

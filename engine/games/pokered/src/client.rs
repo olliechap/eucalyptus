@@ -10,7 +10,7 @@ use euc_platform::{known_dir, KnownDir};
 use euc_renderer::CanvasFrame;
 
 use crate::data::GameData;
-use crate::gfx::{Textures, SCREEN_H, SCREEN_W};
+use crate::gfx::{Textures, SCREEN_H, WIDE_W};
 use crate::input::{self, Held, Pad};
 use crate::session::{SaveData, Session};
 use crate::sound::Sound;
@@ -72,11 +72,30 @@ fn read_save() -> Option<SaveData> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// The game's client description: a 160 by 144 canvas at four times, over the 3D world
-/// features the voxel view draws with.
+/// The player's options, kept apart from the save so the title screen has them too.
+const OPTIONS_SLOT: &str = "options";
+
+fn read_options() -> Option<crate::menus::Options> {
+    let bytes = storage()?.read(OPTIONS_SLOT).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_options(o: &crate::menus::Options) {
+    match (storage(), serde_json::to_vec_pretty(o)) {
+        (Some(store), Ok(bytes)) => {
+            if let Err(e) = store.write(OPTIONS_SLOT, &bytes) {
+                eprintln!("{PROGRAM}: options: {e}");
+            }
+        }
+        _ => eprintln!("{PROGRAM}: options: no save folder"),
+    }
+}
+
+/// The game's client description: room for the widescreen canvas (256 by 144) at four times,
+/// over the 3D world features the voxel view draws with.
 fn client_desc() -> ClientDesc {
     let mut desc = ClientDesc::new(NAME, PROGRAM).two_d_with_world();
-    desc.width = SCREEN_W * 4;
+    desc.width = WIDE_W * 4;
     desc.height = SCREEN_H * 4;
     desc
 }
@@ -107,6 +126,16 @@ impl Game {
         let data = GameData::load(content)?;
         let save = if shot.is_some() { None } else { read_save() };
         let mut session = Session::new(data, save, 7);
+        if shot.is_none() {
+            if let Some(o) = read_options() {
+                session.options = o;
+            }
+        }
+        if three_d {
+            session.options.voxel = true;
+        }
+        let three_d = session.options.voxel;
+        session.apply_options();
         if shot.is_some() {
             session.new_game()?;
         }
@@ -166,7 +195,8 @@ fn draw_2d(
     textures: &mut Textures,
     capture: Option<&Path>,
 ) -> Result<(), String> {
-    let mut frame = CanvasFrame::new(SCREEN_W, SCREEN_H);
+    let (w, h) = session.screen_size();
+    let mut frame = CanvasFrame::new(w, h);
     session.draw(&mut frame, textures)?;
     textures.canvas().submit(frame);
     client.render_2d(capture)
@@ -200,12 +230,17 @@ impl euc_client::Game for Game {
         // F2 or Select switches views; the session does not see it.
         let view = held.select || client.input.map().pressed(PLAYER, input::VIEW.id);
         if view && !self.view_held {
-            self.three_d = !self.three_d;
+            self.session.options.voxel = !self.session.options.voxel;
+            self.session.options_changed = true;
+        }
+        self.view_held = view;
+        // The OPTION screen switches views too.
+        if self.session.options.voxel != self.three_d {
+            self.three_d = self.session.options.voxel;
             if !self.three_d {
                 self.voxel.hide(client);
             }
         }
-        self.view_held = view;
         self.accumulator += dt;
         let step = 1.0 / TICK_HZ;
         let mut ticks = 0;
@@ -217,6 +252,10 @@ impl euc_client::Game for Game {
         }
         if let (Some(sound), Some(audio)) = (&mut self.sound, &mut client.audio) {
             sound.update(&mut self.session, &mut audio.engine);
+        }
+        if self.session.options_changed {
+            self.session.options_changed = false;
+            write_options(&self.session.options);
         }
         if let Some(save) = self.session.saved.take() {
             match (storage(), serde_json::to_vec_pretty(&save)) {

@@ -154,6 +154,13 @@ pub struct Battle {
     pub seen: Vec<String>,
     /// Sounds since the session last took them.
     pub sounds: Vec<SoundCue>,
+    /// The options' battle style: with shift on, the player may switch before a trainer's
+    /// next creature comes out; set skips the question.
+    pub shift: bool,
+    /// The options' battle animation: off, hits do not blink.
+    pub animate: bool,
+    /// A battle the story goes on after losing (the first rival battle): no blacking out.
+    pub lose_ok: bool,
 }
 
 /// What the battle can see of the player.
@@ -196,6 +203,9 @@ impl Battle {
             levelled: BTreeSet::new(),
             seen: Vec::new(),
             sounds: Vec::new(),
+            shift: true,
+            animate: true,
+            lose_ok: false,
         };
         if let Some(m) = party.get(active) {
             b.fight.send_out(PLAYER, m);
@@ -422,7 +432,7 @@ impl Battle {
             }
             Step::Fight(fight::Step::Hit { side: s }) => {
                 self.sounds.push(SoundCue::Sfx(sfx::DAMAGE));
-                self.blink = (s, 18)
+                self.blink = (s, if self.animate { 18 } else { 0 })
             }
             Step::Fight(fight::Step::Faint { side: s }) => {
                 self.sounds.push(SoundCue::Sfx(if s == ENEMY {
@@ -1119,7 +1129,9 @@ impl Battle {
                     self.queue.push_back(Step::Trainer(true));
                     self.say(d);
                 }
-                self.say(data.text("_PlayerBlackedOutText2"));
+                if !self.lose_ok {
+                    self.say(data.text("_PlayerBlackedOutText2"));
+                }
                 self.queue.push_back(Step::End(Outcome::Lost));
                 return;
             }
@@ -1129,7 +1141,7 @@ impl Battle {
                 Some(next) => {
                     if player_down {
                         self.queue.push_back(Step::ForceSwitch);
-                    } else {
+                    } else if self.shift {
                         self.queue.push_back(Step::AskSwitch(next));
                     }
                     self.enemy_out(data, next);
@@ -1336,6 +1348,37 @@ impl Battle {
             _ => 3,
         };
         (false, shakes)
+    }
+
+    /// What the battle waits for, for bots and tests: `menu` (FIGHT, PKMN, ITEM, RUN with the
+    /// cursor at `cursor`), `moves` (the move list), `party`, `bag`, `ask`, `learn`, or `text`
+    /// while it plays out.
+    pub fn waiting_for(&self) -> (&'static str, usize) {
+        match self.mode {
+            Mode::Menu => ("menu", self.menu.index()),
+            Mode::Moves => ("moves", self.moves.index()),
+            Mode::Mimic(_) => ("mimic", self.moves.index()),
+            Mode::Party(PartyWhy::Forced) => ("party-forced", self.party_menu.index()),
+            Mode::Party(_) => ("party", self.party_menu.index()),
+            Mode::Bag => ("bag", self.bag_menu.index()),
+            Mode::Ask(_) if self.text.is_none() => ("ask", self.yes_no.index()),
+            Mode::Learn => ("learn", 0),
+            _ => ("text", 0),
+        }
+    }
+
+    /// The player's battle moves (after Transform or Mimic, the ones in use) with their PP.
+    pub fn player_moves(&self) -> Vec<(String, u32)> {
+        self.fight.vol[PLAYER]
+            .moves
+            .iter()
+            .map(|m| (m.id.clone(), m.pp))
+            .collect()
+    }
+
+    /// Whether a learner inside the battle waits for an answer.
+    pub fn learner_waiting(&self) -> bool {
+        self.learner.as_ref().is_some_and(|l| l.awaiting())
     }
 
     /// Draws the battle screen.

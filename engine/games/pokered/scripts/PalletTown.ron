@@ -1,0 +1,25 @@
+// Pallet Town: the professor stops the player at the edge of the grass and walks them to
+// his lab.
+(
+    map: "PalletTown",
+    cells: [
+        (
+            cells: [(10, 1), (11, 1)],
+            when: Not(Flag("EVENT_FOLLOWED_OAK_INTO_LAB")),
+            run: [
+                Face(Player, Down),
+                Music("meet_prof_oak"),
+                Set("EVENT_OAK_APPEARED_IN_PALLET"),
+                Text("_PalletTownOakHeyWaitDontGoOutText"),
+                Emote(Player, "shock"),
+                Show("PALLETTOWN_OAK"),
+                Approach(Obj("PALLETTOWN_OAK")),
+                Text("_PalletTownOakItsUnsafeText"),
+                LeadTo(Obj("PALLETTOWN_OAK"), (12, 11)),
+                Hide("PALLETTOWN_OAK"),
+                Set("EVENT_FOLLOWED_OAK_INTO_LAB"),
+                Warp("OaksLab", (5, 11), Up),
+            ],
+        ),
+    ],
+)
