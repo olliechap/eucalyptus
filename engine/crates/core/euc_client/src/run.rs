@@ -1,5 +1,7 @@
 //! The window's event loop: a game's frames, input and focus, until the player quits.
 
+use std::time::Instant;
+
 use euc_platform::{now_ns, raw_from_device_event, raw_from_window_event};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
@@ -70,10 +72,14 @@ where
     event_loop
         .run_app(&mut runner)
         .map_err(|e| format!("event loop: {e}"))?;
-    match runner.error {
+    let result = match runner.error {
         Some(e) => Err(e),
         None => Ok(()),
+    };
+    if let Some((client, _)) = &runner.running {
+        client.finish_play(&result);
     }
+    result
 }
 
 /// Makes the game in a new client: `make`, the player's settings, then [`Game::start`].
@@ -90,11 +96,12 @@ where
 }
 
 /// Runs one frame of `game`, as the window does: the game's frame, then the frame's sound
-/// when there is no device. Returns whether the game goes on.
+/// when there is no device. Returns whether the game goes on: not once the player quits, nor
+/// once the studio's Play says stop.
 pub fn frame<G: Game>(client: &mut Client, game: &mut G) -> Result<bool, String> {
     let going = game.frame(client);
     client.end_frame();
-    going
+    Ok(going? && !client.play_stopped())
 }
 
 struct Runner<G, F> {
@@ -164,9 +171,16 @@ where
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some((client, _)) = &self.running {
-            client.request_redraw();
+            // A frame cap waits for the next frame's start; otherwise the display paces them.
+            let wait = client.until_next_frame();
+            if wait.is_zero() {
+                event_loop.set_control_flow(ControlFlow::Poll);
+                client.request_redraw();
+            } else {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + wait));
+            }
         }
     }
 }

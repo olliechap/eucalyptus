@@ -30,8 +30,11 @@
 //! swapchain, tells sound about focus, and closes on request.
 //!
 //! A screenshot run ([`ClientDesc::offscreen`]) draws offscreen with the defaults, and
-//! [`Client::shot`] saves a settled frame. Play's Standalone mode opens the same window:
-//! pass `|| euc_client::run(desc, make)` to `euc_kernel::pie::PieGame::run_with_window`.
+//! [`Client::shot`] saves a settled frame. Play's Standalone mode opens the same window: pass
+//! `|link| euc_client::run(desc.play(link, args.paused), make)` to
+//! `euc_kernel::pie::PieGame::run_with_play_window`, and step the world by
+//! [`Client::play_ticks`] so the window takes the studio's pause, step and stop. Frames are
+//! paced by [`ClientDesc::pacing`].
 //!
 //! [`EmptyScene`] is the scene a new 3D game's window shows until it draws its own, and
 //! [`EmptyCanvas`] a new 2D game's.
@@ -44,6 +47,7 @@ mod client;
 mod content;
 mod features;
 mod input;
+mod play;
 mod run;
 mod starter;
 

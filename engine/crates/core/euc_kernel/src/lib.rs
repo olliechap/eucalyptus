@@ -764,8 +764,10 @@ impl Stopwatch {
 }
 
 /// Variable render pacing. The caller supplies time so tests do not sleep.
+#[derive(Clone, Debug)]
 pub struct FramePacer {
     target_dt: f64,
+    max_dt: f64,
     last: Option<f64>,
 }
 
@@ -774,12 +776,30 @@ impl FramePacer {
         let hz = if hz < 1.0 { 1.0 } else { hz };
         Self {
             target_dt: 1.0 / hz,
+            max_dt: f64::INFINITY,
             last: None,
         }
     }
 
     pub fn target_dt(&self) -> f64 {
         self.target_dt
+    }
+
+    /// The longest `dt` [`pace`](Self::pace) reports, so a stall (a breakpoint, a long load)
+    /// does not throw the game forward. Unlimited by default.
+    pub fn set_max_dt(&mut self, max: f64) {
+        self.max_dt = max.max(0.0);
+    }
+
+    /// Forgets the last frame, so the next one reports the target `dt`, as the first does.
+    pub fn restart(&mut self) {
+        self.last = None;
+    }
+
+    /// When the next frame is due, in the caller's seconds: one target `dt` after the last.
+    /// `None` before the first frame.
+    pub fn next_due(&self) -> Option<f64> {
+        self.last.map(|last| last + self.target_dt)
     }
 
     pub fn pace(&mut self, now_secs: f64) -> PacedFrame {
@@ -789,10 +809,21 @@ impl FramePacer {
         };
         self.last = Some(now_secs);
         PacedFrame {
-            dt,
+            dt: dt.min(self.max_dt),
             sleep_secs: (self.target_dt - dt).max(0.0),
         }
     }
+}
+
+/// When a windowed game starts each frame (`kernel.pacing`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pacing {
+    /// As soon as the display takes one: the swapchain's present mode paces the frames.
+    Vsync,
+    /// At most this many frames a second, waiting between them.
+    FrameCap(f64),
+    /// As fast as frames finish.
+    Unlimited,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1916,6 +1947,24 @@ mod tests {
         let late = pacer.pace(1.0 + (1.0 / 240.0) + (1.0 / 60.0));
         assert_eq!(late.sleep_secs, 0.0);
         assert!(late.dt > pacer.target_dt());
+    }
+
+    #[test]
+    fn pacer_caps_frame_dt() {
+        let mut pacer = FramePacer::new(60.0);
+        pacer.set_max_dt(0.1);
+        assert_eq!(pacer.next_due(), None);
+        pacer.pace(10.0);
+        assert!((pacer.next_due().unwrap() - (10.0 + 1.0 / 60.0)).abs() < 1e-12);
+        let stalled = pacer.pace(12.5);
+        assert_eq!(stalled.dt, 0.1, "a 2.5 s stall reports the cap");
+        let next = pacer.pace(12.5 + 1.0 / 60.0);
+        assert!((next.dt - 1.0 / 60.0).abs() < 1e-9);
+        pacer.restart();
+        assert!(
+            (pacer.pace(99.0).dt - 1.0 / 60.0).abs() < 1e-12,
+            "a restart starts afresh"
+        );
     }
 
     #[test]

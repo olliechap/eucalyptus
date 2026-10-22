@@ -3,11 +3,12 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::Duration;
 
 use euc_asset_pipeline::{Content, ContentSource};
 use euc_audio::{AudioConfig, MixSettings};
-use euc_kernel::{LatencyLog, LatencyMarkers, LatencyPoint};
+use euc_kernel::pie::PieLink;
+use euc_kernel::{FramePacer, LatencyLog, LatencyMarkers, LatencyPoint, Pacing};
 use euc_math::{Quat, WorldPos};
 use euc_platform::{
     known_dir, monitors, now_ns, window_attributes, DisplaySettings, KnownDir, MonitorInfo, Side,
@@ -28,6 +29,7 @@ use winit::window::{CursorGrabMode, Window};
 use crate::audio::Audio;
 use crate::features::Features;
 use crate::input::{Input, InputDesc, PLAYER};
+use crate::play::WindowPlay;
 
 /// The view a window frame draws.
 pub const WINDOW_VIEW: ViewId = ViewId(0);
@@ -79,6 +81,12 @@ pub struct ClientDesc {
     /// every platform. A game that saves `math.strict: true` in its `config/math.ron` sets this
     /// to match; the client applies it once, before the game starts.
     pub strict_math: bool,
+    /// When each frame starts (`kernel.pacing`): with the display (the default), at a frame
+    /// cap, or as fast as frames finish.
+    pub pacing: Pacing,
+    /// The studio's Play link, for a window that takes pause, step and stop
+    /// ([`ClientDesc::play`]).
+    pub play: Option<(PieLink, bool)>,
 }
 
 impl ClientDesc {
@@ -100,7 +108,17 @@ impl ClientDesc {
             pipeline: PipelineKind::Deferred,
             canvas: false,
             strict_math: false,
+            pacing: Pacing::Vsync,
+            play: None,
         }
+    }
+
+    /// The same description in the studio's Play: the window answers the studio's pause,
+    /// resume, step and stop on `link`, starting paused when `paused` (`--pie-paused`). Pass
+    /// the link `euc_kernel::pie::PieGame::run_with_play_window` hands the window.
+    pub fn play(mut self, link: PieLink, paused: bool) -> Self {
+        self.play = Some((link, paused));
+        self
     }
 
     /// The same description on the `forward2d` pipeline: a pixel canvas instead of the 3D
@@ -185,7 +203,9 @@ pub struct Client {
     quality: Option<Tier>,
     offscreen: bool,
     captured: bool,
-    last: Instant,
+    pacer: FramePacer,
+    pacing: Pacing,
+    play: Option<WindowPlay>,
     /// The frame time [`Client::begin_frame`] took this frame, for the sound's idle mix.
     frame_dt: Option<f32>,
     latency: LatencyLog,
@@ -320,7 +340,11 @@ impl Client {
             quality: None,
             offscreen: desc.offscreen,
             captured: false,
-            last: Instant::now(),
+            pacer: pacer(desc.pacing),
+            pacing: desc.pacing,
+            play: desc
+                .play
+                .map(|(link, paused)| WindowPlay::new(link, paused)),
             latency: LatencyLog::new(),
             frame_dt: None,
         })
@@ -372,10 +396,12 @@ impl Client {
         // plugin) changed its floating-point environment since the last frame.
         euc_math::assert_fp_environment();
         // The game reads this frame's input from here on.
-        self.latency.mark(LatencyPoint::InputSample, now_ns());
-        let now = Instant::now();
-        let dt = (now - self.last).as_secs_f32().min(MAX_FRAME_S);
-        self.last = now;
+        let now = now_ns();
+        self.latency.mark(LatencyPoint::InputSample, now);
+        let dt = self.pacer.pace(seconds(now)).dt as f32;
+        if let Some(play) = &mut self.play {
+            play.poll();
+        }
         self.time += dt;
         self.frame_dt = Some(dt);
         if let Some(display) = self.settings.tick(dt) {
@@ -397,7 +423,53 @@ impl Client {
 
     /// Restarts the frame clock, so the first frame after a long load is not one long step.
     pub fn restart_clock(&mut self) {
-        self.last = Instant::now();
+        self.pacer.restart();
+    }
+
+    /// How many of the `due` fixed ticks the game may run this frame. Outside Play, all of
+    /// them. In the studio's Play ([`ClientDesc::play`]): all of them while running, none while
+    /// paused, and the ticks a step asks for, at most `euc_kernel::pie::MAX_TICKS_PER_PASS` a
+    /// frame. A game that steps its world through this takes Play's pause and step.
+    pub fn play_ticks(&mut self, due: u32) -> u32 {
+        match &mut self.play {
+            Some(play) => play.allow(due),
+            None => due,
+        }
+    }
+
+    /// Whether the studio's Play has paused the game. False outside Play.
+    pub fn play_paused(&self) -> bool {
+        self.play.as_ref().is_some_and(WindowPlay::paused)
+    }
+
+    /// Fixed ticks [`Client::play_ticks`] let run in Play, as the studio's status shows them.
+    pub fn play_tick(&self) -> Option<u64> {
+        self.play.as_ref().map(WindowPlay::ticks)
+    }
+
+    /// Whether the studio's Play asked the window to close.
+    pub fn play_stopped(&self) -> bool {
+        self.play.as_ref().is_some_and(WindowPlay::stopped)
+    }
+
+    /// Sends Play's last status and bye when the window closes with `result`. [`crate::run`]
+    /// calls it; a loop of the game's own calls it once as its window closes.
+    pub fn finish_play(&self, result: &Result<(), String>) {
+        if let Some(play) = &self.play {
+            play.finish(result);
+        }
+    }
+
+    /// How long to wait before the next frame: zero unless frames are capped
+    /// ([`Pacing::FrameCap`]) and the last one started less than a frame ago.
+    pub fn until_next_frame(&self) -> Duration {
+        let Pacing::FrameCap(_) = self.pacing else {
+            return Duration::ZERO;
+        };
+        match self.pacer.next_due() {
+            Some(due) => Duration::from_secs_f64((due - seconds(now_ns())).max(0.0)),
+            None => Duration::ZERO,
+        }
     }
 
     /// Ends a frame: mixes the frame's sound when there is no device. The runner calls it.
@@ -637,6 +709,22 @@ impl Client {
             window.request_redraw();
         }
     }
+}
+
+/// The frame pacer for `pacing`: its target rate only matters to a frame cap, and every frame
+/// reports at most [`MAX_FRAME_S`].
+fn pacer(pacing: Pacing) -> FramePacer {
+    let hz = match pacing {
+        Pacing::FrameCap(hz) if hz > 0.0 => hz,
+        _ => 60.0,
+    };
+    let mut pacer = FramePacer::new(hz);
+    pacer.set_max_dt(f64::from(MAX_FRAME_S));
+    pacer
+}
+
+fn seconds(ns: u64) -> f64 {
+    ns as f64 * 1e-9
 }
 
 fn device_desc(program: &str) -> DeviceDesc {
