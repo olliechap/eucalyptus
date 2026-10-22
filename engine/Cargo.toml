@@ -6,6 +6,7 @@ members = [
     "crates/core/euc_memory",
     "crates/core/euc_platform",
     "crates/core/euc_reflect",
+    "crates/core/euc_reflect_macros",
     "crates/core/euc_kernel",
     "crates/core/euc_diagnostics",
     "crates/core/euc_ecs",
@@ -70,6 +71,7 @@ euc_math = { path = "crates/core/euc_math" }
 euc_memory = { path = "crates/core/euc_memory" }
 euc_platform = { path = "crates/core/euc_platform", default-features = false }
 euc_reflect = { path = "crates/core/euc_reflect" }
+euc_reflect_macros = { path = "crates/core/euc_reflect_macros" }
 euc_kernel = { path = "crates/core/euc_kernel" }
 euc_diagnostics = { path = "crates/core/euc_diagnostics" }
 euc_ecs = { path = "crates/core/euc_ecs" }
@@ -150,6 +152,10 @@ cpal = { version = "0.18", default-features = false }
 gilrs = "0.11"
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 swash = "0.2"
+# The reflection derive (MIT OR Apache-2.0).
+syn = "2"
+quote = "1"
+proc-macro2 = "1"
 
 # Content pipeline (asset pipeline, asset database, IO and streaming).
 uuid = { version = "1.28", default-features = false, features = ["std", "v7"] }

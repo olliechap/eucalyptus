@@ -1,0 +1,421 @@
+//! `#[derive(Reflect)]`. Use it through `euc_reflect`, which re-exports it.
+//!
+//! ```ignore
+//! use euc_reflect::Reflect;
+//!
+//! #[derive(Reflect)]
+//! #[reflect(attr(save))]
+//! struct Health {
+//!     #[reflect(attr(range = "0..=1000"), attr(unit = "hp"))]
+//!     current: u32,
+//!     #[reflect(skip)] // not reflected; Default on load
+//!     cached: f32,
+//!     #[reflect(default)] // Default when the input has no such field
+//!     regen: f32,
+//!     #[reflect(rename = "max")]
+//!     maximum: u32,
+//! }
+//! ```
+//!
+//! A struct becomes a `Value::Struct` named after the type, with a field per reflected field
+//! (`0`, `1`... for a tuple struct). An enum becomes a `Value::Enum` whose payload is `Unit` for
+//! a unit variant and a `Value::Struct` named after the variant otherwise. Every type parameter
+//! gets a `Reflect` bound.
+
+#![forbid(unsafe_code)]
+
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote, quote_spanned};
+use syn::spanned::Spanned;
+use syn::{
+    parse_macro_input, Attribute, Data, DeriveInput, Error, Fields, GenericParam, Lit, LitStr,
+    Result,
+};
+
+/// Implements `euc_reflect::Reflect` and its `TypeInfo`. See the crate docs.
+#[proc_macro_derive(Reflect, attributes(reflect))]
+pub fn derive_reflect(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    expand(input)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// An opaque `attr(key)` or `attr(key = "value")`.
+struct AttrArg {
+    key: String,
+    value: Option<String>,
+}
+
+fn attr_tokens(attrs: &[AttrArg]) -> TokenStream {
+    let items = attrs.iter().map(|attr| {
+        let key = &attr.key;
+        let value = match &attr.value {
+            Some(value) => quote!(::core::option::Option::Some(#value)),
+            None => quote!(::core::option::Option::None),
+        };
+        quote!(::euc_reflect::Attr { key: #key, value: #value })
+    });
+    quote!(&[#(#items),*])
+}
+
+/// Reads `attr(...)`'s contents: keys, each with an optional literal value.
+fn parse_attr_list(meta: &syn::meta::ParseNestedMeta, out: &mut Vec<AttrArg>) -> Result<()> {
+    meta.parse_nested_meta(|inner| {
+        let key = inner
+            .path
+            .get_ident()
+            .ok_or_else(|| inner.error("an attr key is one word, such as `save` or `unit`"))?
+            .to_string();
+        let value = if inner.input.peek(syn::Token![=]) {
+            let lit: Lit = inner.value()?.parse()?;
+            Some(match lit {
+                Lit::Str(s) => s.value(),
+                Lit::Int(i) => i.base10_digits().to_string(),
+                Lit::Float(f) => f.base10_digits().to_string(),
+                Lit::Bool(b) => b.value.to_string(),
+                other => {
+                    return Err(Error::new_spanned(
+                        other,
+                        format!("attr `{key}` takes a string, number or bool"),
+                    ))
+                }
+            })
+        } else {
+            None
+        };
+        out.push(AttrArg { key, value });
+        Ok(())
+    })
+}
+
+/// The `#[reflect(...)]` on the type itself.
+fn type_attrs(attrs: &[Attribute]) -> Result<Vec<AttrArg>> {
+    let mut out = Vec::new();
+    for attr in attrs.iter().filter(|a| a.path().is_ident("reflect")) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("attr") {
+                parse_attr_list(&meta, &mut out)
+            } else {
+                Err(meta.error(format!(
+                    "unknown reflect attribute `{}` on a type; a type takes `attr(...)`",
+                    path_text(&meta.path)
+                )))
+            }
+        })?;
+    }
+    Ok(out)
+}
+
+fn path_text(path: &syn::Path) -> String {
+    quote!(#path).to_string().replace(' ', "")
+}
+
+/// One field and its `#[reflect(...)]`.
+struct Field {
+    /// `self.name` or a tuple index.
+    member: syn::Member,
+    ty: syn::Type,
+    /// The name in a `Value`.
+    name: String,
+    skip: bool,
+    default: bool,
+    attrs: Vec<AttrArg>,
+}
+
+fn fields(fields: &Fields) -> Result<Vec<Field>> {
+    let mut out = Vec::new();
+    for (index, field) in fields.iter().enumerate() {
+        let (member, mut name) = match &field.ident {
+            Some(ident) => (syn::Member::Named(ident.clone()), ident.to_string()),
+            None => (syn::Member::Unnamed(index.into()), index.to_string()),
+        };
+        let field_name = name.clone();
+        let mut parsed = Field {
+            member,
+            ty: field.ty.clone(),
+            name: String::new(),
+            skip: false,
+            default: false,
+            attrs: Vec::new(),
+        };
+        for attr in field.attrs.iter().filter(|a| a.path().is_ident("reflect")) {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("skip") {
+                    parsed.skip = true;
+                } else if meta.path.is_ident("default") {
+                    parsed.default = true;
+                } else if meta.path.is_ident("rename") {
+                    name = meta.value()?.parse::<LitStr>()?.value();
+                } else if meta.path.is_ident("attr") {
+                    parse_attr_list(&meta, &mut parsed.attrs)?;
+                } else {
+                    return Err(meta.error(format!(
+                        "unknown reflect attribute `{}` on field `{field_name}`; a field takes \
+                         `skip`, `default`, `rename = \"...\"` or `attr(...)`",
+                        path_text(&meta.path)
+                    )));
+                }
+                Ok(())
+            })?;
+        }
+        if parsed.skip && (parsed.default || !parsed.attrs.is_empty()) {
+            return Err(Error::new_spanned(
+                field,
+                format!("field `{field_name}` is `skip`, so it takes no other reflect attribute"),
+            ));
+        }
+        parsed.name = name;
+        out.push(parsed);
+    }
+    Ok(out)
+}
+
+fn field_infos(fields: &[Field]) -> TokenStream {
+    let items = fields.iter().filter(|f| !f.skip).map(|field| {
+        let name = &field.name;
+        let ty = &field.ty;
+        let type_name = quote!(#ty).to_string().replace(' ', "");
+        let attrs = attr_tokens(&field.attrs);
+        quote!(::euc_reflect::FieldInfo { name: #name, type_name: #type_name, attrs: #attrs })
+    });
+    quote!(&[#(#items),*])
+}
+
+/// `Value` fields from bindings `bind(field)`.
+fn to_fields(fields: &[Field], bind: impl Fn(&Field) -> TokenStream) -> TokenStream {
+    let items = fields.iter().filter(|f| !f.skip).map(|field| {
+        let name = &field.name;
+        let value = bind(field);
+        quote!((::std::string::String::from(#name), ::euc_reflect::Reflect::to_value(#value)))
+    });
+    quote!(::std::vec![#(#items),*])
+}
+
+/// A constructor body (`{ a: ..., b: ... }` or `( ..., ... )`) reading from `fields`, a slice
+/// of `(String, Value)`.
+fn from_fields(shape: &Fields, fields: &[Field]) -> TokenStream {
+    let values = fields.iter().map(|field| {
+        let ty = &field.ty;
+        let default = quote_spanned!(ty.span()=> <#ty as ::core::default::Default>::default());
+        if field.skip {
+            return default;
+        }
+        let name = &field.name;
+        let missing = if field.default {
+            default
+        } else {
+            quote!(return ::core::result::Result::Err(::euc_reflect::__derive::missing(#name)))
+        };
+        quote! {
+            match ::euc_reflect::__derive::field(fields, #name) {
+                ::core::option::Option::Some(value) => ::euc_reflect::Reflect::from_value(value)?,
+                ::core::option::Option::None => #missing,
+            }
+        }
+    });
+    match shape {
+        Fields::Named(_) => {
+            let members = fields.iter().map(|f| &f.member);
+            quote!({ #(#members: #values),* })
+        }
+        Fields::Unnamed(_) => quote!(( #(#values),* )),
+        Fields::Unit => quote!(),
+    }
+}
+
+fn variant_name(variant: &syn::Variant) -> Result<String> {
+    let mut name = variant.ident.to_string();
+    for attr in variant
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("reflect"))
+    {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("rename") {
+                name = meta.value()?.parse::<LitStr>()?.value();
+                Ok(())
+            } else {
+                Err(meta.error(format!(
+                    "unknown reflect attribute `{}` on variant `{}`; a variant takes \
+                     `rename = \"...\"`",
+                    path_text(&meta.path),
+                    variant.ident
+                )))
+            }
+        })?;
+    }
+    Ok(name)
+}
+
+fn expand(input: DeriveInput) -> Result<TokenStream> {
+    let ident = &input.ident;
+    let type_name = ident.to_string();
+    let attrs = attr_tokens(&type_attrs(&input.attrs)?);
+
+    let mut generics = input.generics.clone();
+    for param in &mut generics.params {
+        if let GenericParam::Type(param) = param {
+            param.bounds.push(syn::parse_quote!(::euc_reflect::Reflect));
+        }
+    }
+    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+
+    let (kind, info_fields, info_variants, to_value, from_value) = match &input.data {
+        Data::Struct(data) => {
+            let parsed = fields(&data.fields)?;
+            let kind = match data.fields {
+                Fields::Unnamed(_) => quote!(TupleStruct),
+                _ => quote!(Struct),
+            };
+            let to = to_fields(&parsed, |field| {
+                let member = &field.member;
+                quote!(&self.#member)
+            });
+            let build = from_fields(&data.fields, &parsed);
+            (
+                kind,
+                field_infos(&parsed),
+                quote!(&[]),
+                quote! {
+                    ::euc_reflect::Value::Struct {
+                        name: ::std::string::String::from(#type_name),
+                        fields: #to,
+                    }
+                },
+                quote! {
+                    let fields = ::euc_reflect::__derive::struct_fields(value, #type_name)?;
+                    ::core::result::Result::Ok(Self #build)
+                },
+            )
+        }
+        Data::Enum(data) => {
+            let mut infos = Vec::new();
+            let mut to_arms = Vec::new();
+            let mut from_arms = Vec::new();
+            for variant in &data.variants {
+                let v_ident = &variant.ident;
+                let v_name = variant_name(variant)?;
+                let parsed = fields(&variant.fields)?;
+                let v_fields = field_infos(&parsed);
+                infos.push(quote!(::euc_reflect::VariantInfo { name: #v_name, fields: #v_fields }));
+                let binding = |field: &Field| match &field.member {
+                    syn::Member::Named(ident) => format_ident!("__{}", ident),
+                    syn::Member::Unnamed(index) => format_ident!("__{}", index.index),
+                };
+                let pattern = match &variant.fields {
+                    Fields::Named(_) => {
+                        let binds = parsed.iter().map(|field| {
+                            let member = &field.member;
+                            if field.skip {
+                                quote!(#member: _)
+                            } else {
+                                let b = binding(field);
+                                quote!(#member: #b)
+                            }
+                        });
+                        quote!({ #(#binds),* })
+                    }
+                    Fields::Unnamed(_) => {
+                        let binds = parsed.iter().map(|field| {
+                            if field.skip {
+                                quote!(_)
+                            } else {
+                                let b = binding(field);
+                                quote!(#b)
+                            }
+                        });
+                        quote!(( #(#binds),* ))
+                    }
+                    Fields::Unit => quote!(),
+                };
+                let payload = if matches!(variant.fields, Fields::Unit) {
+                    quote!(::euc_reflect::Value::Unit)
+                } else {
+                    let to = to_fields(&parsed, |field| {
+                        let b = binding(field);
+                        quote!(#b)
+                    });
+                    quote! {
+                        ::euc_reflect::Value::Struct {
+                            name: ::std::string::String::from(#v_name),
+                            fields: #to,
+                        }
+                    }
+                };
+                to_arms.push(quote! {
+                    Self::#v_ident #pattern => ::euc_reflect::Value::Enum {
+                        variant: ::std::string::String::from(#v_name),
+                        payload: ::std::boxed::Box::new(#payload),
+                    }
+                });
+                let build = from_fields(&variant.fields, &parsed);
+                from_arms.push(if matches!(variant.fields, Fields::Unit) {
+                    quote!(#v_name => ::core::result::Result::Ok(Self::#v_ident))
+                } else {
+                    quote! {
+                        #v_name => {
+                            let fields = ::euc_reflect::__derive::struct_fields(payload, #v_name)?;
+                            ::core::result::Result::Ok(Self::#v_ident #build)
+                        }
+                    }
+                });
+            }
+            (
+                quote!(Enum),
+                quote!(&[]),
+                quote!(&[#(#infos),*]),
+                if data.variants.is_empty() {
+                    quote!(match *self {})
+                } else {
+                    quote!(match self { #(#to_arms,)* })
+                },
+                quote! {
+                    let (variant, payload) = ::euc_reflect::__derive::enum_parts(value, #type_name)?;
+                    match variant {
+                        #(#from_arms,)*
+                        other => ::core::result::Result::Err(
+                            ::euc_reflect::__derive::unknown_variant(#type_name, other),
+                        ),
+                    }
+                },
+            )
+        }
+        Data::Union(data) => {
+            return Err(Error::new(
+                data.union_token.span,
+                format!("`{type_name}` is a union; Reflect derives for structs and enums"),
+            ))
+        }
+    };
+
+    Ok(quote! {
+        impl #impl_generics ::euc_reflect::Reflect for #ident #ty_generics #where_clause {
+            fn type_name(&self) -> &'static str {
+                #type_name
+            }
+
+            fn type_info() -> &'static ::euc_reflect::TypeInfo {
+                static INFO: ::euc_reflect::TypeInfo = ::euc_reflect::TypeInfo {
+                    name: #type_name,
+                    kind: ::euc_reflect::TypeKind::#kind,
+                    fields: #info_fields,
+                    variants: #info_variants,
+                    attrs: #attrs,
+                };
+                &INFO
+            }
+
+            fn to_value(&self) -> ::euc_reflect::Value {
+                #to_value
+            }
+
+            #[allow(unused_variables)]
+            fn from_value(
+                value: &::euc_reflect::Value,
+            ) -> ::core::result::Result<Self, ::euc_reflect::ReflectError> {
+                #from_value
+            }
+        }
+    })
+}

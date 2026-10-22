@@ -7,11 +7,50 @@
 
 #![forbid(unsafe_code)]
 
+// The derive names this crate as `::euc_reflect`, which must resolve inside it too.
+extern crate self as euc_reflect;
+
 mod loc;
 pub mod patch;
 mod registry;
 pub mod settings;
 
+/// `#[derive(Reflect)]`: see `euc_reflect_macros` for the attributes.
+///
+/// ```
+/// use euc_reflect::Reflect;
+///
+/// #[derive(Reflect)]
+/// struct Volume {
+///     #[reflect(attr(unit = "dB"))]
+///     gain: f32,
+/// }
+/// assert_eq!(Volume::type_info().fields[0].attr("unit"), Some(Some("dB")));
+/// ```
+///
+/// An unknown attribute is an error that names it and the field:
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// struct Volume {
+///     #[reflect(clamp)]
+///     gain: f32,
+/// }
+/// ```
+///
+/// A skipped field is rebuilt with `Default`, so its type must have one:
+///
+/// ```compile_fail
+/// struct Handle(u32);
+///
+/// #[derive(euc_reflect::Reflect)]
+/// struct Sound {
+///     gain: f32,
+///     #[reflect(skip)]
+///     handle: Handle,
+/// }
+/// ```
+pub use euc_reflect_macros::Reflect;
 pub use loc::LocKey;
 pub use patch::{Patch, PatchOp, Path, PathSeg};
 pub use registry::{Attr, FieldInfo, TypeInfo, TypeKind, TypeRegistry, VariantInfo, OPAQUE_INFO};
@@ -427,7 +466,55 @@ impl<T: Reflect> Reflect for Option<T> {
     }
 }
 
+/// What `#[derive(Reflect)]` expands to calls. Not for other code.
+#[doc(hidden)]
+pub mod __derive {
+    use crate::{ReflectError, Value};
+
+    pub fn struct_fields<'a>(
+        value: &'a Value,
+        type_name: &str,
+    ) -> Result<&'a [(String, Value)], ReflectError> {
+        match value {
+            Value::Struct { fields, .. } => Ok(fields),
+            other => Err(ReflectError::Binary(format!(
+                "{type_name} is a struct, not {}",
+                other.kind_name()
+            ))),
+        }
+    }
+
+    pub fn enum_parts<'a>(
+        value: &'a Value,
+        type_name: &str,
+    ) -> Result<(&'a str, &'a Value), ReflectError> {
+        match value {
+            Value::Enum { variant, payload } => Ok((variant, payload)),
+            other => Err(ReflectError::Binary(format!(
+                "{type_name} is an enum, not {}",
+                other.kind_name()
+            ))),
+        }
+    }
+
+    pub fn field<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
+        fields
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, value)| value)
+    }
+
+    pub fn missing(name: &str) -> ReflectError {
+        ReflectError::Missing { name: name.into() }
+    }
+
+    pub fn unknown_variant(type_name: &str, variant: &str) -> ReflectError {
+        ReflectError::Binary(format!("{type_name} has no variant {variant}"))
+    }
+}
+
 /// Implements [`Reflect`] for a struct whose fields already implement it.
+#[deprecated(note = "use #[derive(Reflect)]")]
 #[macro_export]
 macro_rules! derive_reflect {
     ($ty:ident { $($field:ident),+ $(,)? }) => {
@@ -715,11 +802,42 @@ mod tests {
         );
     }
 
+    #[derive(Reflect)]
     struct Gain {
         value: f32,
         muted: bool,
     }
-    crate::derive_reflect!(Gain { value, muted });
+
+    struct OldGain {
+        value: f32,
+        muted: bool,
+    }
+    #[allow(deprecated)]
+    mod old_gain {
+        crate::derive_reflect!(OldGain { value, muted });
+        use super::OldGain;
+    }
+
+    #[test]
+    fn derive_and_old_macro_write_the_same_bytes() {
+        let new = Gain {
+            value: 0.25,
+            muted: true,
+        };
+        let old = OldGain {
+            value: 0.25,
+            muted: true,
+        };
+        // The same layout apart from the type's name.
+        let Value::Struct { fields, .. } = old.to_value() else {
+            panic!("a struct");
+        };
+        let old = Value::Struct {
+            name: "Gain".into(),
+            fields,
+        };
+        assert_eq!(to_binary(&new.to_value()), to_binary(&old));
+    }
 
     #[test]
     fn reflect_and_binary_round_trip() {

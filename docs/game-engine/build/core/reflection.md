@@ -67,7 +67,7 @@ impl TypeRegistry { pub fn register<T: Reflect>(&mut self); pub fn get(&self, na
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | REFL-01 | todo |
+| M1 | L | REFL-01 | review |
 
 **Goal.** `#[derive(Reflect)]` works for structs with named fields, tuple structs, unit structs and
 enums with any variant shape, generates `TypeInfo`, and carries field attributes through.

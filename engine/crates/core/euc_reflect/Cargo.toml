@@ -10,6 +10,7 @@ side = "shared"
 ships = true
 
 [dependencies]
+euc_reflect_macros = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 ron = { workspace = true }
