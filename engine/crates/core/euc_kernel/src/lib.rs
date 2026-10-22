@@ -12,8 +12,8 @@ pub mod pie;
 
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -40,6 +40,71 @@ pub struct JobStats {
     pub submitted: u64,
     pub completed: u64,
     pub panicked: u64,
+}
+
+/// What a profiler sees of the job system. Every method does nothing by default, so an
+/// implementation overrides only what it records. Install one with [`JobSystem::set_profiler`];
+/// with none installed each job costs one relaxed atomic load.
+pub trait ProfilerHooks: Send + Sync + 'static {
+    /// A job starts on this thread (a worker, or a thread that helps while it waits).
+    fn job_begin(&self, _name: &'static str, _priority: TaskPriority) {}
+    /// The job that last began on this thread ended, panicking or not.
+    fn job_end(&self, _name: &'static str) {}
+    /// This thread starts waiting on a job or a scope.
+    fn wait_begin(&self) {}
+    fn wait_end(&self) {}
+    /// A worker found no work and sleeps.
+    fn park(&self) {}
+    /// A sleeping worker woke.
+    fn unpark(&self) {}
+    /// A frame began.
+    fn frame_mark(&self, _frame: u64) {}
+}
+
+/// The installed profiler, if any. `installed` lets the no-profiler path skip the lock.
+#[derive(Default)]
+struct Profiler {
+    installed: AtomicBool,
+    hooks: RwLock<Option<Arc<dyn ProfilerHooks>>>,
+}
+
+impl Profiler {
+    fn get(&self) -> Option<Arc<dyn ProfilerHooks>> {
+        if !self.installed.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.hooks
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set(&self, hooks: Option<Arc<dyn ProfilerHooks>>) {
+        let installed = hooks.is_some();
+        *self.hooks.write().unwrap_or_else(PoisonError::into_inner) = hooks;
+        self.installed.store(installed, Ordering::Relaxed);
+    }
+}
+
+/// Calls `wait_end` when a wait ends, including by a panic.
+struct WaitSpan(Option<Arc<dyn ProfilerHooks>>);
+
+impl WaitSpan {
+    fn begin(shared: &Shared) -> Self {
+        let hooks = shared.profiler.get();
+        if let Some(hooks) = &hooks {
+            hooks.wait_begin();
+        }
+        Self(hooks)
+    }
+}
+
+impl Drop for WaitSpan {
+    fn drop(&mut self) {
+        if let Some(hooks) = &self.0 {
+            hooks.wait_end();
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -98,6 +163,8 @@ impl JobHandle {
     ///
     /// Panics if the job panicked. The worker that ran it survives.
     pub fn wait(&self) {
+        // A wait on a job that has already ended is not a wait to the profiler.
+        let _span = (!self.is_done()).then(|| WaitSpan::begin(&self.shared));
         loop {
             match self.completion.status() {
                 Status::Done => return,
@@ -124,11 +191,17 @@ impl JobHandle {
 
 struct Job {
     run: Box<dyn FnOnce() + Send>,
+    priority: TaskPriority,
     completion: Arc<Completion>,
 }
 
 impl Job {
     fn run(self, shared: &Shared) {
+        let name = self.completion.name;
+        let hooks = shared.profiler.get();
+        if let Some(hooks) = &hooks {
+            hooks.job_begin(name, self.priority);
+        }
         let status = match catch_unwind(AssertUnwindSafe(self.run)) {
             Ok(()) => Status::Done,
             Err(_) => {
@@ -136,6 +209,10 @@ impl Job {
                 Status::Panicked
             }
         };
+        // Before `finish`, so a waiter that returns has seen the job end.
+        if let Some(hooks) = &hooks {
+            hooks.job_end(name);
+        }
         shared.completed.fetch_add(1, Ordering::Relaxed);
         self.completion.finish(status);
     }
@@ -161,6 +238,7 @@ struct Shared {
     submitted: AtomicU64,
     completed: AtomicU64,
     panicked: AtomicU64,
+    profiler: Profiler,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -201,6 +279,7 @@ impl JobSystem {
         });
         let job = Job {
             run: Box::new(job),
+            priority: desc.priority,
             completion: Arc::clone(&completion),
         };
         if self.workers.is_empty() {
@@ -212,6 +291,27 @@ impl JobSystem {
         JobHandle {
             completion,
             shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// Installs `hooks` for every job that starts from now on, replacing any installed before.
+    pub fn set_profiler(&self, hooks: Arc<dyn ProfilerHooks>) {
+        self.shared.profiler.set(Some(hooks));
+    }
+
+    /// Removes the installed profiler.
+    pub fn clear_profiler(&self) {
+        self.shared.profiler.set(None);
+    }
+
+    pub fn profiler(&self) -> Option<Arc<dyn ProfilerHooks>> {
+        self.shared.profiler.get()
+    }
+
+    /// Tells the installed profiler a frame began.
+    pub fn frame_mark(&self, frame: u64) {
+        if let Some(hooks) = self.shared.profiler.get() {
+            hooks.frame_mark(frame);
         }
     }
 
@@ -290,10 +390,17 @@ fn worker_loop(shared: &Shared) {
                 if queue.shutdown {
                     break None;
                 }
+                let hooks = shared.profiler.get();
+                if let Some(hooks) = &hooks {
+                    hooks.park();
+                }
                 queue = shared
                     .work
                     .wait(queue)
                     .unwrap_or_else(PoisonError::into_inner);
+                if let Some(hooks) = &hooks {
+                    hooks.unpark();
+                }
             }
         };
         match job {
@@ -818,6 +925,7 @@ impl App {
             let first = self.clock.tick().0;
             let ticks = self.clock.advance(frame_dt);
             self.frames.frame += 1;
+            self.jobs.frame_mark(self.frames.frame);
             let frame = FrameTime {
                 frame: self.frames.frame,
                 dt: frame_dt,
@@ -948,6 +1056,65 @@ mod tests {
         assert_eq!(jobs.stats().completed, 2);
     }
 
+    /// Counts every hook call.
+    #[derive(Default)]
+    struct Counting {
+        begins: AtomicUsize,
+        ends: AtomicUsize,
+        waits: AtomicUsize,
+        frames: Mutex<Vec<u64>>,
+    }
+
+    impl ProfilerHooks for Counting {
+        fn job_begin(&self, name: &'static str, priority: TaskPriority) {
+            assert_eq!((name, priority), ("euc.kernel.test", TaskPriority::High));
+            self.begins.fetch_add(1, Ordering::SeqCst);
+        }
+        fn job_end(&self, _name: &'static str) {
+            self.ends.fetch_add(1, Ordering::SeqCst);
+        }
+        fn wait_begin(&self) {
+            self.waits.fetch_add(1, Ordering::SeqCst);
+        }
+        fn frame_mark(&self, frame: u64) {
+            lock(&self.frames).push(frame);
+        }
+    }
+
+    #[test]
+    fn hooks_see_every_job() {
+        for workers in [0, 2] {
+            let jobs = JobSystem::new(workers);
+            let hooks = Arc::new(Counting::default());
+            jobs.set_profiler(hooks.clone());
+            let handles: Vec<_> = (0..64)
+                .map(|_| jobs.spawn(desc(TaskPriority::High), || {}))
+                .collect();
+            for handle in &handles {
+                handle.wait();
+            }
+            assert_eq!(hooks.begins.load(Ordering::SeqCst), 64, "{workers} workers");
+            assert_eq!(hooks.ends.load(Ordering::SeqCst), 64, "{workers} workers");
+            jobs.clear_profiler();
+            jobs.spawn(desc(TaskPriority::High), || {}).wait();
+            assert_eq!(hooks.begins.load(Ordering::SeqCst), 64);
+        }
+        let mut app = App::new(AppDesc::default()).unwrap();
+        let hooks = Arc::new(Counting::default());
+        app.jobs().set_profiler(hooks.clone());
+        app.step_frames(3, 1.0 / 60.0);
+        assert_eq!(*lock(&hooks.frames), [1, 2, 3]);
+    }
+
+    #[test]
+    fn no_hooks_installed_is_default() {
+        let jobs = JobSystem::new(1);
+        assert!(jobs.profiler().is_none());
+        jobs.spawn(desc(TaskPriority::Normal), || {}).wait();
+        jobs.frame_mark(1);
+        assert_eq!(jobs.stats().completed, 1);
+    }
+
     #[test]
     fn urgent_lanes_run_first() {
         let mut queue = Queue::default();
@@ -960,6 +1127,7 @@ mod tests {
             let order = Arc::clone(&order);
             queue.lanes[priority as usize].push_back(Job {
                 run: Box::new(move || lock(&order).push(label)),
+                priority,
                 completion: Arc::new(Completion {
                     name: label,
                     status: Mutex::new(Status::Pending),

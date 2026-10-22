@@ -71,7 +71,7 @@ pub enum KernelError { /* existing */ PresentationInHeadless { plugin: &'static 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** The kernel calls an installed profiler on job begin and end, wait begin and end, park and
 unpark, and frame boundaries, at zero cost when none is installed.

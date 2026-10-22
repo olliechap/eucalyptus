@@ -109,7 +109,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | # | Module | Crate(s) | Due by P2 | Status | Done | Still to do (phase) |
 |---|---|---|---|---|---|---|
 | **Core** | | | | | | |
-| 1 | Runtime kernel | `euc_kernel`, `euc_client` | v1 ↑ | 🟡 | Priority job pool, fixed tick clock, plugins (server and test modes refuse plugins that need presentation), frame loop, the Play (PIE) protocol, and a game client that opens any game's window, renderer, input, audio and content; the client honours `r.pipeline`, so 2D games get the pixel canvas and new 2D games start on it | **P1 debt:** `ProfilerHooks` trait, deterministic mode, latency markers, agent surface, frame pacing on the kernel loop. **P2:** pause and step in the game window. **P3:** network phase, `TickTime`, latency priorities. **P4 (v2):** work-stealing deques, pipelined frames, server tick loop. **P7:** v3 |
+| 1 | Runtime kernel | `euc_kernel`, `euc_client` | v1 ↑ | 🟡 | Priority job pool with profiler hooks, fixed tick clock, plugins (server and test modes refuse plugins that need presentation), frame loop, the Play (PIE) protocol, and a game client that opens any game's window, renderer, input, audio and content; the client honours `r.pipeline`, so 2D games get the pixel canvas and new 2D games start on it | **P1 debt:** deterministic mode, latency markers, agent surface, frame pacing on the kernel loop. **P2:** pause and step in the game window. **P3:** network phase, `TickTime`, latency priorities. **P4 (v2):** work-stealing deques, pipelined frames, server tick loop. **P7:** v3 |
 | 2 | Memory | `euc_memory` | v1 ↑ | 🟡 | Arena, pools, frame arena, tagged budgets, opt-in counting allocator, aligned blocks | **P1 debt:** mimalloc-class backend, virtual-memory frame arenas, pressure, guards, leak sampling. **P4 (v2):** per-subsystem budgets, per-cell arenas. **P5:** console page providers. **P7:** v3 |
 | 3 | Math | `euc_math` | v1, ↑ 3D | 🟡 | 2D and 3D vectors, quaternions, transforms, AABBs, `f64` world positions, PCG32 streams | **P1 debt:** matrices, `Vec4`, `Vec3A`, unbiased `range_u32`, SplitMix stream derivation, `HashRng`, noise, splines. **P3:** strict determinism mode, fixed point, network quantisers, SIMD/SoA kernels. **P4 (v2):** `DAabb`, `f64` world. **P7:** v3 |
 | 4 | ECS | `euc_ecs` | v1 ↑ | 🟡 | Archetype tables, sparse sets, entities, resources, change ticks, commands, events, seven schedules, snapshots, a system graph, a wave planner, a 10,000-tick headless determinism test | **P1 debt:** running waves in parallel (needs typed queries), 64-byte chunk alignment, hard-limit benches, Miri. **P3:** rollback snapshots (compression waits on the zstd licence), `EntityGuid`, per-job command buffers. **P4 (v2):** in-house deterministic scheduler. **P5+:** `Relation<R>` |
@@ -236,13 +236,14 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ latency priorities · P4 v2 · P5 ↑ · 
 
 **Done**
 - Priority job pool with four FIFO lanes; `JobHandle::wait` helps while waiting; panics reach the waiter.
+- `ProfilerHooks` trait on the job pool (jobs, waits, park and unpark, frame marks), free when none is installed.
 - Fixed `TickClock` (default 120 Hz, at most 8 ticks a frame, dropped ticks counted), `FramePacer`, `for_each_chunk`.
 - `App` plugins with dependency and duplicate checks; `FrameLoop` with phase callbacks.
 - Play protocol (`euc_kernel::pie`): `PieArgs`, `PieLink`, `TickGate`, `PieGame`, `PieSimulation`; every game gets Play from the engine.
 - Game client (`euc_client`): owns the window loop; opens settings, window, GPU, PSO warm-up, quality pick, renderer with standard features, input, UI, content and audio; Settings screen; screenshot runs; `content_source`; `EmptyScene`.
 
 **To do**
-- **P1 debt:** the `ProfilerHooks` trait (diagnostics has a separate struct today); deterministic mode and latency markers from the v1 contents; agent surface; `#[plugin]`, `job!`.
+- **P1 debt:** diagnostics implementing the kernel's `ProfilerHooks` (DIAG-01; it has a separate struct today); deterministic mode and latency markers from the v1 contents; agent surface; `#[plugin]`, `job!`.
 - **P2 debt:** the game window taking pause and step from the studio's Play; frame pacing with the kernel's frame loop under the client (the client's frame is the redraw, capped at 0.1 s); starter scenes for templates.
 - **P3:** network and render phases, `TickTime`, `nudge_time_scale`, latency priorities.
 - **P4 (v2):** work-stealing per-priority deques, borrow-safe `scope`, `spawn_after`, async jobs, pipelined frames, pacer with late input sampling, server tick loop, hybrid-core topology; more than one window or view.
