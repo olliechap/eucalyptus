@@ -115,11 +115,11 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 4 | ECS | `euc_ecs` | v1 ↑ | 🟡 | Archetype tables, sparse sets, entities, resources, change ticks, commands, events, seven schedules, snapshots, a system graph, a wave planner, a 10,000-tick headless determinism test | **P1 debt:** running waves in parallel (needs typed queries), 64-byte chunk alignment, hard-limit benches, Miri. **P3:** rollback snapshots (compression waits on the zstd licence), `EntityGuid`, per-job command buffers. **P4 (v2):** in-house deterministic scheduler. **P5+:** `Relation<R>` |
 | 5 | Platform | `euc_platform` | v1, ↑ gamepads | ✅ | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, known folders; winit and gilrs behind the `window` and `gamepads` features, so servers build without them | **P1 debt:** crash handler, hang watchdog, text input and IME, clipboard, file dialogs. **P3:** raw input thread, raw mouse on every OS, adaptive triggers. **P5:** first console backend. **P7:** all platforms |
 | 6 | Reflection | `euc_reflect` | v1, ↑ editor hints | 🟡 | `derive_reflect!` (a declarative macro), RON, hardened binary codec, typed cvars, JSON Schema, patches with diff and invert | **P1 debt:** proc-macro `#[derive(Reflect)]`. **P2 debt:** `EditorHint` field attributes (not in the code). **P3:** replication attributes, `#[script_api]` and function reflection. **P4 (v2):** migrations, in-house codecs, `LocKey`. **P7:** v3 |
-| 7 | Diagnostics | `euc_diagnostics` | v1, ↑ GPU profiling | 🟡 | Tracing, log ring and capture, metrics, histograms, budget monitors, checks, Tracy spans and `trace.json` from the kernel's profiler hooks, kernel latency gauges, `euc.mem.*` and `euc.math.*` gauges and cvars, the JSON `CrashReport` in a folder per session | **P1 debt:** `math.*`/`mem.*` agent commands, the *Two-Up* overlay. **P2 debt:** GPU spans on the shared timeline. **P3:** net metrics registry. **P4 (v2):** overlay pages, capture artifacts in CI. **P7:** v3 |
+| 7 | Diagnostics | `euc_diagnostics` | v1, ↑ GPU profiling | 🟡 | Tracing, log ring and capture, metrics, histograms, budget monitors, checks, Tracy spans and `trace.json` from the kernel's profiler hooks, kernel latency gauges, `euc.mem.*` and `euc.math.*` gauges and cvars, the JSON `CrashReport` in a folder per session | **P1 debt:** `math.*`/`mem.*` agent commands, the phase game's overlay. **P2 debt:** GPU spans on the shared timeline. **P3:** net metrics registry. **P4 (v2):** overlay pages, capture artifacts in CI. **P7:** v3 |
 | **Assets** | | | | | | |
 | 8 | Asset pipeline | `euc_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), PNG, EXR, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks | **P2–P3 (v1):** BC6H, partitioned BC7, JPEG, KTX2, OBJ, FBX textures and morphs, meshlets, audio encoding, uploading compressed blocks to the GPU, agent surface. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
 | 9 | IO and streaming | `euc_io` | v1 | ✅ | Async reads with five priorities and deadlines, `.mpak` v1 with block hashes, a VFS mount stack, residency budgets; games load cooked content through it | **P2–P3 (v1):** io_uring/IOCP adapters, compression (waits on the zstd licence), package signing, read coalescing. **P4 (v2):** mip and LOD streaming by distance, GPU decompression, DirectStorage, prefetch governor, device simulation, overlay. **P6:** patch and DLC packages. **P7:** v3 |
-| 10 | Asset database | `euc_asset_db` | v1 | ✅ | UUID ids in `.meta` sidecars, dependencies, BM25 search, provenance with approval, source-list import, validation rules, budget profiles | **Now:** a person approves the *Sky Pool Drop* batch (task 202). **P2–P4 (v1):** on-disk index cache, `.mreg`, placeholder fallbacks, agent surface, generated `CREDITS.md`. **P4:** generated props and foliage. **P5 (v2):** provenance at scale. **P7:** shared index, signed attestations |
+| 10 | Asset database | `euc_asset_db` | v1 | ✅ | UUID ids in `.meta` sidecars, dependencies, BM25 search, provenance with approval, source-list import, validation rules, budget profiles | **P2–P4 (v1):** on-disk index cache, `.mreg`, placeholder fallbacks, agent surface, generated `CREDITS.md`. **P4:** generated props and foliage. **P5 (v2):** provenance at scale. **P7:** shared index, signed attestations |
 | **World** | | | | | | |
 | 11 | World partition | — | — | ⚪ | Not started | **P4 (v1):** grid cells, streaming planner, sliced activation, spatial index, HLOD, origin rebasing, data layers, level instances. **P5 (v2):** interiors and portals. **P6:** server interest grid. **P7:** v3 |
 | 12 | Terrain and foliage | — | — | ⚪ | Not started | **P4 (v1):** CDLOD terrain, 8-layer weights, VT, splines, foliage, impostors, collision and nav exports. **P6 (v2):** the Zone frame, mesh-shader terrain, virtualised foliage, deformation. **P7:** v3 |
@@ -149,7 +149,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 31 | Population | — | — | ⚪ | Not started | **P4 (v1):** haul-road traffic. **P5 (v2):** pedestrians, Redline, schedules. **P7:** v3 |
 | **Gameplay** | | | | | | |
 | 32 | Input | `euc_input` | v1, ↑ contexts and gamepad | ✅ | Actions, triggers, contexts with consumption, dead zones and curves, rebinding, haptics with priorities, bit-identical recording and replay | **P3:** timestamped bit-packed `InputFrame`, aim assist, gyro, cm/360 and DPI, late latch, latency markers, haptic assets, adaptive triggers. **P4:** vehicle controls. **P5:** accessibility, input glyphs. **P6 (v2):** competitive tuning |
-| 33 | Gameplay framework | `euc_gameplay` | S, then v1 | ✅ | Pawns, controllers, the feel-spec movement modes (walk to ladder, with stamina), riding moving bodies, third-person camera, checkpoints, saves; grid movement and wandering for tile games | **P1:** the pot (game content, waits on *Two-Up*). **P3:** weapons, damage, attributes, prediction and reconciliation, teams. **P4:** mount, race rules, replays, photo mode. **P5 (v2):** inventory, interaction, world-state saves, swim, prone, ragdoll. **P6:** race sessions, Count Night |
+| 33 | Gameplay framework | `euc_gameplay` | S, then v1 | ✅ | Pawns, controllers, the feel-spec movement modes (walk to ladder, with stamina), riding moving bodies, third-person camera, checkpoints, saves; grid movement and wandering for tile games | **P1:** the pot (game content, waits on a P1 game). **P3:** weapons, damage, attributes, prediction and reconciliation, teams. **P4:** mount, race rules, replays, photo mode. **P5 (v2):** inventory, interaction, world-state saves, swim, prone, ragdoll. **P6:** race sessions, Count Night |
 | 34 | Scripting | `euc_script` | S, then v1 | ✅ | Visual-script graphs compiled to an IR, run on the fixed tick with budgets, host bindings, wind node, hot reload, gameplay dylib reload | **P1 debt:** under-2 s reload on the P1 game. **P2–P4 (v1):** `#[script_api]` and bindgen, Rust back end, plugin ABI, graph debugger, agent surface. **P5 (v2):** WASM sandbox. **P7:** mods |
 | 35 | UI runtime | `euc_ui` | v1 | ✅ | Retained tree, style sheets, flex and grid (taffy), shaped text (swash), widgets, signals, controller focus, screen stack, HUD pieces, GPU pass, a toolkit-free menu cursor | **P2–P4 (v1):** `euc_ui_core` split, input glyphs, style inheritance, MSDF text, transitions, subtitle timing, golden captures. **P3:** mission HUD. **P4:** the fringe map. **P5 (v2):** localisation with RTL, text input and IME, accessibility. **P7:** v3 |
 | 36 | Player settings | `euc_settings` | v1 | ✅ | Machine and profile documents, presets, display confirm and revert, GPU probe preset, settings menu and screen, P1 import | **P2:** calibrate probe bands on the reference GPU, first-launch card and brightness, rebind rows, `settings.applied`. **P3:** session locks, cm/360, roaming. **P4:** distance, foliage, DOF, DRS, HDR rows. **P5:** accessibility, console. **P6:** voice, telemetry |
@@ -168,10 +168,10 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **AI tooling** | | | | | | |
 | 47 | Agent orchestration | `euc_agents` | v1, ↑ content tasks | 🟡 | Task board, harness catalogue, Run and Launch in a terminal, done-approves-assets, content agents (placement, dressing, lighting) | **P1 debt:** plans and plan validator, git-worktree workspaces with write-set checks, approval gates from diffs, merge queue, post-merge rollback. **P4:** terrain, foliage, spline and procgen content agents; **(v2)** harness plans by default. **P6:** live-ops tasks. **P7:** v3 |
 | 48 | Engine MCP | `euc_engine_mcp`, `euc_agent_surface`, `euc_knowledge` | v1, ↑ editor automation | 🟡 | `eucalyptus-mcp` on stdio with permissions and audit; engine, asset, session, ECS, tasks, settings, games and studio `editor_*` tools | **P1 debt:** `render.capture_frame`, `input.replay`, metrics tools, spec and symbol search tools, capability tokens, signed audit, HTTP transport, `Process` sessions, game plugins in sessions. **P3:** networked multi-world sessions. **P4 (v2):** GPU sessions, warm pools, tool profiles. **P7:** v3 |
-| 49 | Verification | `euc_verify`, `euc_verify_harness` | v1, ↑ golden images | 🔴 | Test harness and `#[euc_test]`, gates as data, suite selection, golden store with FLIP compare, determinism checker and its `xtask ci` step, perf baselines, bot and screenshot gates per round | **Now (P2):** a person approves the 48 goldens (task 201); run gates in CI (no nightly job exists); collect perf samples. **P1:** *Two-Up* replay goldens. **P3:** bots, 16-client net soak, fuzz and mutation workers. **P4 (v2):** streaming gates. **P6:** 150-player soak. **P7:** v3 |
+| 49 | Verification | `euc_verify`, `euc_verify_harness` | v1, ↑ golden images | 🔴 | Test harness and `#[euc_test]`, gates as data, suite selection, golden store with FLIP compare, determinism checker and its `xtask ci` step, perf baselines, bot and screenshot gates (no game has any since *Sky Pool Drop* went) | **Now (P2):** goldens and gates for a game; run gates in CI (no nightly job exists); collect perf samples. **P1:** replay goldens for a P1 game. **P3:** bots, 16-client net soak, fuzz and mutation workers. **P4 (v2):** streaming gates. **P6:** 150-player soak. **P7:** v3 |
 | **Build and ops** | | | | | | |
 | 50 | Build system | `euc_build`, `xtask` | v1 | 🟡 | Cargo workspace, `xtask check-deps`/`check-settings`/`check-server`/`ci`, crate sides in Cargo metadata, determinism lints (`clippy.toml`), `cargo-deny`, GitHub workflow (fmt, clippy, tests) | **P1 debt:** RON layer map checked against `cargo metadata`, `CiPipeline`/`CiReport`, affected-crate selector, sccache, hot-build driver, cargo-vet. **P2:** cook, verify and package steps in CI. **P4 (v2):** distributed builds. **P7:** v3 |
-| 51 | Packaging and deployment | `euc_package` | v1 | ✅ | Signed deterministic desktop archives, PC store depot layouts (SteamPipe and first-party), FastCDC chunks, notices, PSO warm-up; *Sky Pool Drop* playtest archives in CI | **P2:** first-launch hitch gate, signature check in warm-up, loading-screen progress, real code signing and a store upload (needs a person with certificates). **P3:** server images. **P4:** patching. **P5:** consoles. **P6 (v2):** live patches, DLC. **P7:** v3 |
+| 51 | Packaging and deployment | `euc_package` | v1 | ✅ | Signed deterministic desktop archives, PC store depot layouts (SteamPipe and first-party), FastCDC chunks, notices, PSO warm-up; on-demand playtest archives (`playtest.yml`, by hand) | **P2:** first-launch hitch gate, signature check in warm-up, loading-screen progress, real code signing and a store upload (needs a person with certificates). **P3:** server images. **P4:** patching. **P5:** consoles. **P6 (v2):** live patches, DLC. **P7:** v3 |
 | 52 | Telemetry and live ops | `euc_telemetry` | S | 🟡 | Reads diagnostics' `CrashReport`, with its build id and session | **P1 debt:** crash-free rate across playtests (a P1 and P2 exit criterion). **P3 (v1):** event registry, consent, upload, symbolication, remote config. **P6 (v2):** experiments, heatmaps, alerts. **P7:** v3 |
 
 **Tally:** 30 ✅, 10 🟡, 1 🔴, 12 ⚪ (53 modules, counting the new Tilemaps).
@@ -216,7 +216,7 @@ Rows met: 30 of 31 (from `phase-2-sky-pool.md`). The open row is verification (g
 | Physics and animation deterministic at fixed tick | **Met** (0, 1, 2 and 4 workers) |
 | P1 and P2 replay suites in CI | Half. P2 replays run in `cargo test`; P1 has none |
 
-**Waiting on a person:** task 201 (approve 48 goldens), task 202 (approve the third-party asset batch). Both are in `review`.
+*Sky Pool Drop* was removed in October 2026, so the tables above record where it stood then. Its goldens (task 201) and third-party asset batch (task 202) went with it.
 
 ### P3 to P7
 
@@ -348,7 +348,7 @@ Roadmap: P1 **v1** · P2 ↑ GPU profiling · P3 ↑ net metrics · P4 v2 · P5 
 - Memory's and math's adapters: `euc.mem.*` and `euc.math.*` gauges, and the `mem.leak_sample_rate` and `math.strict` cvars.
 
 **To do**
-- **P1 debt:** `math.*` and `mem.*` agent commands; measure the shipping tax; the *Two-Up* overlay (waits on the game).
+- **P1 debt:** `math.*` and `mem.*` agent commands; measure the shipping tax; the phase game's overlay (waits on a game).
 - **P2 debt:** GPU spans on the shared timeline (lighting and materials report pass timings through their own handles only).
 - **P3:** net metrics registry for transport's `euc.net.*`.
 - **P4 (v2):** overlay pages, capture sessions as CI artifacts, per-tag memory rows.
@@ -382,7 +382,7 @@ Roadmap: P1 S sync loads · P2 **v1** async · P3 ↑ packages · P4 v2 deadline
 - `Io` with five priority classes, deadlines, aging, a critical reserve, cancellation, reprioritising, stats.
 - `.mpak` v1: 4 KiB blocks, sorted TOC, xxh3 block hashes, blake3 Merkle root, hostile-header checks.
 - `Vfs` mount stack (package, loose, memory, mod); `ResidencyManager` with per-category budgets, LRU eviction, pins, memory pressure.
-- Every game's content loads through it at run time; *Sky Pool Drop*'s package plays from its `.mpak`.
+- Every game's content loads through it at run time; a game's package plays from its `.mpak`.
 
 **To do**
 - **P2–P3 (v1):** io_uring, IOCP and dispatch adapters; CPU codecs (zstd, once its licence is chosen); package signing; read coalescing.
@@ -402,7 +402,6 @@ Roadmap: P1 S · P2 **v1** generated-asset provenance · P3 ↑ · P4 ↑ genera
 - Marking a task done approves its asset batch under the person's name.
 
 **To do**
-- **Now (P2):** a person approves *Sky Pool Drop*'s third-party batch (task 202); until then a release cook refuses.
 - **P2–P4 (v1):** on-disk index cache (rebuilt from `.meta` on open today), `.mreg`, built-in placeholder fallbacks, semantic search, agent surface; generate `CREDITS.md` (hand-written today); budget the crane and pool by real geometry instead of scene-file size.
 - **P4:** provenance for generated props and foliage.
 - **P5 (v2):** asset-aware tokenizer, incremental SCC, branch-switch fast path, 5M-asset budgets.
@@ -747,7 +746,7 @@ Roadmap: P1 S the pot · P2 **v1** climb and jump · P3 ↑ the spanner, predict
 - Third-person camera rig, checkpoints and respawn, checked saves, greybox traversal harness.
 
 **To do**
-- **P1:** the pot and a saved night's take for *Two-Up* (game content; waits on the game).
+- **P1:** the pot and a saved night's take for a P1 game (game content; waits on the game).
 - **P2–P4 (v1):** the `.msav` section format (zstd and reflect binary) with `write_atomic` (saves are JSON today); riding a moving wall or ladder while climbing it; agent surface.
 - **P3:** weapons and the hit pipeline, damage, attributes, abilities, prediction and reconciliation, teams and spectating.
 - **P4:** the emu mount and enter and exit, vehicle seats, race rules, replay viewer, photo mode; cell deltas from world partition.
@@ -887,7 +886,7 @@ Roadmap: P1 S launcher, log, inspector, agent Run and Launch · P2 **v1** · P3 
 - Serving `editor_*` tools to agents through the file mailbox, with staged runs for a person to accept.
 
 **To do**
-- **P2:** `editor_inspect`, `editor_layout_get`/`set`, `editor_panel_capture`, `editor_problems`; journal replay after a crash; entity and asset-data edits as commands; Play drawn in the viewport (`editor.pie.windowed`); pause and step in *Sky Pool Drop*'s window (needs the client loop on the kernel's `TickGate`); camera start in the game; eject and possess; keep changes at Stop; separate Play saves; Play from a packaged studio; other workspaces and floating windows; keymap presets; onboarding; performance HUD.
+- **P2:** `editor_inspect`, `editor_layout_get`/`set`, `editor_panel_capture`, `editor_problems`; journal replay after a crash; entity and asset-data edits as commands; Play drawn in the viewport (`editor.pie.windowed`); pause and step in the game's window (needs the client loop on the kernel's `TickGate`); camera start in the game; eject and possess; keep changes at Stop; separate Play saves; Play from a packaged studio; other workspaces and floating windows; keymap presets; onboarding; performance HUD.
 - **P3:** listen and dedicated server PIE modes with network conditions.
 - **P5 (v2):** retained UI on `euc_ui_core`, localisation, high contrast and screen reader, problem auto-fixes.
 - **P6:** replays in Play.
@@ -987,11 +986,11 @@ Roadmap: P1 **v1** · P2 ↑ golden images · P3 ↑ bots, net soak · P4 v2 str
 - Gates as data (`verify/gates/*.ron`), changed-crate suite selection, runner with retries, hashed `GateReport`, `euc-verify`.
 - Findings and repro bundles; `GoldenStore` with FLIP-like compare and heatmaps, person-only approval; determinism checker; perf baselines with Mann-Whitney verdicts; `xtask budgets-sync`.
 - `xtask determinism` in `xtask ci`: the ECS headless world twice in lockstep for `verify.determinism_smoke_ticks` ticks, then a non-deterministic fixture that must be caught; `gate.determinism` proposed for the qa-lead.
-- *Sky Pool Drop*: a bot gate and a screenshot gate per round; 48 shots proposed on task 201.
+- No game has gates now: *Sky Pool Drop*'s bot and screenshot gates went with it in October 2026.
 
 **To do**
-- **Now (P2, the one unmet row):** a person approves the 48 goldens on task 201 (the screenshot gates fail with "no golden" until then); a CI step for the gates (no workflow runs `euc-verify` or a nightly schedule); filling the 249 empty baselines with samples; flake quarantine; finding retention; goldens per extra GPU class.
-- **P1:** *Two-Up* replay goldens (waits on the game).
+- **Now (P2, the one unmet row):** goldens and screenshot gates for a game; a CI step for the gates (no workflow runs `euc-verify` or a nightly schedule); filling the 249 empty baselines with samples; flake quarantine; finding retention; goldens per extra GPU class.
+- **P1:** replay goldens for a P1 game (waits on the game).
 - **P3:** `euc_verify_bots` (scripted and explorer bots, detectors), the net soak driver, 16-client soak, hit-registration scenarios, fuzz and mutation workers, hidden variants.
 - **P4 (v2):** streaming gates (300 km/h drive, hitches, memory slope), visual-bug classifier.
 - **P5–P6:** city traversal bots, 150-client soak.
@@ -1005,7 +1004,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 
 **Done**
 - Cargo workspace; `xtask check-deps` (layers and peers hard-coded), `check-settings`, `ci`, `package`, `repro`, `budgets-sync`.
-- `deny.toml`; `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, cargo-deny); `playtest.yml` for archives.
+- `deny.toml`; `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, cargo-deny), run by hand only, since the account has no Actions minutes (`xtask ci` is the check before a merge); `playtest.yml` for archives.
 - `euc_build` names the required checks (18 lines).
 
 **To do**
@@ -1023,7 +1022,7 @@ Roadmap: P1 S desktop zip · P2 **v1** PC store · P3 ↑ server images · P4 �
 - `Packager::pack` per OS (including a macOS `.app`); deterministic zips; fail-closed verify, extract and install checks.
 - Code signing hooks (`signtool`, `codesign` with notarisation) when configured; licence notices from `cargo metadata`.
 - `ChunkStore`, `PatchPlan`; `StoreUploader` with Sideload, SteamPipe and FirstPartyDepot; first-launch PSO warm-up.
-- CI builds dev-signed *Sky Pool Drop* playtest archives with cooked content.
+- `playtest.yml` builds dev-signed playtest archives with cooked content, run by hand.
 
 **To do**
 - **P2:** the first-launch hitch gate on the reference GPU; a warm-up that lasts past the first launch (needs RHI's on-disk cache); signature check during warm-up; loading-screen progress; round trip through io's `.mpak` Merkle roots; real code signing, notarisation and a store upload (needs a person with certificates and accounts); Epic adapter.
@@ -1051,6 +1050,5 @@ Roadmap: P1 S reads local crash reports · P2 ↑ · P3 **v1** uploads · P4 ↑
 ## Cross-cutting items waiting on a decision
 
 - **Licences not chosen:** zstd (blocks compressed snapshots, `.mpak` compression, `.msav`), OpenUSD (blocks USD import), DirectStorage SDK (optional Windows IO backend).
-- **People's approvals:** task 201 (goldens), task 202 (third-party asset batch). Both are in `review`.
 - **Reference hardware:** budgets in every spec are unmeasured; GPU numbers so far come from lavapipe (a software rasteriser).
 - **Miri:** not published for toolchain 1.99.0, so ECS and the audio queue have not run under it.

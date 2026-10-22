@@ -27,7 +27,7 @@ This doc is the overview. Each phase has its own plan:
 | P6 | *Open City Sessions*: the same city, shared, for races and Count Night | [phase-6-open-sessions.md](phase-6-open-sessions.md) |
 | P7 | *Aus Vegas Online*: that city, persistent | [phase-7-aus-vegas-online.md](phase-7-aus-vegas-online.md) |
 
-Where they stand: *Two-Up*, the P1 game, is not written. *Sky Pool Drop*, the P2 game, is playable in `engine/games/sky-pool-drop/` but has not shipped. [Its plan](phase-2-sky-pool.md#engine-call-surface) says which of its module rows are met. P3 to P7 have no game yet.
+Where they stand: *Two-Up*, the P1 game, was never written, and *Sky Pool Drop*, the P2 game, was playable but never shipped. Both were removed from the repository in October 2026; their plans stay as the record of what each phase brings, and [the P2 plan](phase-2-sky-pool.md#engine-call-surface) says which of its module rows the engine met. The game in the repository is *Pokered* (`engine/games/pokered/`), a reimplementation of the pret/pokered disassembly that plays from each player's own data pack. P3 to P7 have no game yet.
 
 Names of slices are the wiki's names. The engine architecture, module list and budgets are in the
 [main project doc](../README.md). Aus Vegas itself is the wiki under `internal/av-source/AV/`.

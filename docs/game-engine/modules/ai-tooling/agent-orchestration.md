@@ -531,7 +531,7 @@ one task board; the core is in-house from v1, with commodity infrastructure unde
 ### Definition of done (v1, P1)
 
 - [ ] All 17 "What to build" items exist at least in minimal form; v1 may run without the orchestrator service.
-- [ ] *Two-Up*: ≥ 90% of merged code changes come from tasks on this board.
+- [ ] The P1 game: ≥ 90% of merged code changes come from tasks on this board.
 - [ ] Every merged commit on `main` has complete provenance trailers; `xtask provenance verify` passes.
 - [ ] Approval gates fire correctly on a seeded test set of 40 diffs (public API, `unsafe`, deps, budget, protected paths): zero missed gates.
 - [ ] Write-set enforcement: 100% of out-of-set edits rejected in the red-team suite.

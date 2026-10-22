@@ -17,7 +17,7 @@
 | Crate(s) | `euc_tilemap` |
 | Depends on | Nothing in the engine (serde and RON only) |
 | Used by | 2D games, through the [renderer](../rendering/renderer.md)'s pixel canvas (data, not a crate edge); the first is the *Pokered* side game in `engine/games/pokered` |
-| Phase first needed | P1 (v1: 2D games; built ahead of *Two-Up* for the *Pokered* side game), v2 when a 2D game needs streamed maps |
+| Phase first needed | P1 (v1: 2D games; built for *Pokered*), v2 when a 2D game needs streamed maps |
 | Status | Design |
 
 ## Implementation status
@@ -90,5 +90,5 @@ impl TileLayer {
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P1 | Tilesets, flags, animations, metatiles, layers, patterns, visibility; the *Pokered* side game and *Two-Up* | A 2D game needs several layers, an editor, or maps larger than memory |
+| v1 | P1 | Tilesets, flags, animations, metatiles, layers, patterns, visibility; *Pokered* | A 2D game needs several layers, an editor, or maps larger than memory |
 | v2 | When a 2D game needs it | Multi-layer maps, object layers, Tiled/LDtk import, chunked streamed layers, editor painting, agent surface | — |

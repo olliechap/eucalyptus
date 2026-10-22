@@ -621,7 +621,7 @@ let `cargo-deny` enforce it.
 
 - [ ] `euc_agent_surface` and `#[agent_tool]` produce valid `ToolDesc`s with schemas for all P1 modules (kernel, ECS, platform, input, audio, basic RHI).
 - [ ] MCP server passes the reference MCP client's conformance flow over stdio and HTTP.
-- [ ] `InProcess` and `Process` sessions with deterministic replay of a recorded call log for *Two-Up*.
+- [ ] `InProcess` and `Process` sessions with deterministic replay of a recorded call log for the P1 game.
 - [ ] Capability tokens enforced; every call audited; `verify_chain` clean over a 24-hour agent run.
 - [ ] Sync lane respects the per-frame budget in the editor.
 - [ ] Contract tests generated and green for every registered tool.
@@ -639,7 +639,7 @@ v3 (P7) adds: multi-host session federation, 1,500-tool catalogue at full budget
 | Contract (generated) | Every tool's examples executed in a fresh session; output validated against its output schema | 100% of tools; a tool without examples fails registration in CI |
 | Property (`proptest`) | Random JSON against each input schema: validator accepts iff a reference validator accepts; no handler panics on invalid input | 10k cases per tool family per CI run; zero panics |
 | Security | Token forgery, expired token, scope escalation, session ID guessing, path traversal in resource URIs, oversized payloads | All rejected and audited; zero bypasses |
-| Determinism | Record 10 call logs (*Two-Up*, *Sky Pool Drop* later), replay each 5× with 1 and 8 workers; compare final and per-tick world hashes | Bit-identical |
+| Determinism | Record 10 call logs (the P1 game, the P2 game later), replay each 5× with 1 and 8 workers; compare final and per-tick world hashes | Bit-identical |
 | Audit | Tamper tests (edit, delete, reorder entries); chain verification across segment rollover and crash mid-write | Every tamper detected; crash loses at most the unflushed 100 ms |
 | Concurrency | 64 concurrent clients against one editor world; `loom` model of the call queue and oneshot hand-off | No deadlock; queue order preserved per client; loom clean |
 | Integration | Agent fixture runs a scripted debugging session (spawn, query, set, step, capture) via stdio and via typed client | Identical results across transports |

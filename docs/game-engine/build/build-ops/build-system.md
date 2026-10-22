@@ -97,7 +97,7 @@ or this WP waits.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** No doc says *Two-Up* or *Sky Pool Drop* is in the repository, playable, gated or waiting on
 a task, while history (what those phases proved, decision logs) stays.

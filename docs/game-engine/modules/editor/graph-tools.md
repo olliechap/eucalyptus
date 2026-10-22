@@ -457,7 +457,7 @@ Measured on "PC high" (README §2.1) in the editor, unless stated.
 
 - [ ] `GraphModel`, widget, palette, validation display and diff work for material, animation and visual-script domains.
 - [ ] Material and animation previews update within budget.
-- [ ] *Sky Pool Drop*'s tier gates and wind are visual scripts edited on the graph page (phase 2, M3).
+- [ ] The P2 game's tier gates and wind are visual scripts edited on the graph page (phase 2, M3).
 - [ ] Every graph edit is one undoable transaction; copy/paste with ID remapping.
 - [ ] `graph.*` agent tools registered; "generate material from description" produces a valid, staged graph for 8 of 10 benchmark prompts.
 - [ ] Usability: first-time technical artists build the tutorial PBR material in ≤ 10 min (≥ 80%).
@@ -491,7 +491,7 @@ measured cost reduction, 10k-node budgets.
 4. **Diff engine + overlay view**. Gate: diff property tests.
 5. **Material adapter + preview** (needs materials-shaders node attributes). Gate: corpus integration; preview latency.
 6. **Animation adapters (blend tree, state machine) + preview character**. Gate: corpus; preview latency.
-7. **Visual-script adapter** (needs scripting's `GraphProgram` and `ScriptApi` node catalogue). Gate: corpus; *Sky Pool Drop* tier-gate fixture.
+7. **Visual-script adapter** (needs scripting's `GraphProgram` and `ScriptApi` node catalogue). Gate: corpus; a tier-gate fixture from the P2 game.
 8. **Auto-layout** (Sugiyama for DAGs, stress majorisation for state machines). Gate: layout goldens.
 9. **Agent surface + explain/generate tasks** for materials first. Gate: AI benchmark thresholds.
 10. **Remaining adapters** (VFX, procgen, quest, dialogue, DSP, behaviour), one task each. Gate: per-domain corpus and tutorial UI test.

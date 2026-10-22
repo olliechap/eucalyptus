@@ -82,8 +82,8 @@
 
 A game plugin can call the rows above from `engine/`. The studio module map shows that status. These rows are not in the tree, because they need the game:
 
-- **Packaging.** `euc_package` builds signed desktop archives for all three OSes (see [packaging and deployment](../modules/build-ops/packaging-deployment.md)). Two-Up has no game to package yet.
-- **Telemetry crash-rate.** `euc_telemetry` writes a local report with symbol names. It does not compute a crash rate and it does not upload.
+- **Packaging.** `euc_package` builds signed desktop archives for all three OSes (see [packaging and deployment](../modules/build-ops/packaging-deployment.md)). Two-Up was never written; the phase 1 and 2 games were removed in October 2026.
+- **Telemetry crash-rate.** `euc_telemetry` reads diagnostics' crash reports, uploads them to a local ingest and computes the crash-free figure; no real service receives them yet.
 - **Player-ship.** There is no release channel.
 
 ECS archetypes, sparse sets, schedules, snapshots, and the system graph are callable. Diagnostics links the Tracy client behind `ProfilerHooks` and writes `trace.json`. Scripting can swap a gameplay cdylib and keep an ECS snapshot. The studio project section shows the launcher, inspector, cvars, PIE, and that graph. The Miri component is not published for toolchain 1.99.0, so it was not run. The ECS hard-limit benches stay ignored. zstd, OpenUSD, and DirectStorage are not dependencies, and their licences are not chosen.

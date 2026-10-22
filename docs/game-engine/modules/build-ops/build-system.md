@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** The Cargo workspace, `xtask check-deps` (layers and peers hard-coded in `xtask`, `[dependencies]` only), `engine/deny.toml`, and `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, `cargo deny` for licences and sources). `euc_build` only names the required checks and policy files.
+**Done.** The Cargo workspace, `xtask check-deps` (layers and peers hard-coded in `xtask`, `[dependencies]` only), `engine/deny.toml`, and `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, `cargo deny` for licences and sources), which runs only from "Run workflow": the account has no Actions minutes, so `cargo run -p xtask -- ci` on a local machine is the check before a merge. `euc_build` only names the required checks and policy files.
 
 **Done (crate sides and the server check).** Every workspace crate declares `[package.metadata.euc]` `side` (`shared`, `server`, `client` or `tool`) and `ships`. `check-deps` also fails a crate with no side or a bad value, and a `shared` or `server` crate that depends on a `client` or `tool` crate. `xtask check-server` (also in `xtask ci`) reads `cargo metadata` once, resolves features the way Cargo does (a shared crate as a server links it, a server crate from its defaults; optional, weak and implicit features; dev and build edges skipped; every target) and fails a shared or server crate whose normal closure reaches `winit`, `wgpu`, `cpal`, `gilrs`, `egui` or a client or tool crate, printing the path.
 
@@ -392,7 +392,7 @@ not vendor it into the workspace; flag the choice for human approval before adop
 v1 (P1)
 
 - [ ] `xtask check-deps` fails on an upward edge and on an unlisted peer edge, and passes on the real workspace.
-- [ ] `dev` and `headless` profiles build *Two-Up* (P1). `client-ship` exists as data and refuses `editor` / `tools`.
+- [ ] `dev` and `headless` profiles build the P1 game. `client-ship` exists as data and refuses `editor` / `tools`.
 - [ ] Pre-merge pipeline runs fmt, clippy, deny, affected check and the verify binary when present.
 - [ ] `xtask layer-map --json` and `xtask schema` (schema exporter may be a stub until reflection lands) have stable JSON.
 - [ ] `xtask hot-build` and `xtask check-hot-reload` exist; hot-reload lint tests cover `static` and thread-local.

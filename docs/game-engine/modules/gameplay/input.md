@@ -561,7 +561,7 @@ The crate stays small (estimated 6–9k lines at v2), which is well within agent
 ### Definition of done (v1, P1)
 
 - [ ] Items 1–11, 16, 17 and 20 of "What to build" implemented behind the API above.
-- [ ] *Two-Up* (P1) uses only `Actions<A>` and contexts; no direct use of `RawInputEvent` in game code.
+- [ ] The P1 game uses only `Actions<A>` and contexts; no direct use of `RawInputEvent` in game code.
 - [ ] Keyboard, mouse and two gamepad families mapped with default presets; rebinding persists.
 - [ ] `InputRecorder` replays a 10-minute P1 session bit-identically (state hash match).
 - [ ] All hard-limit budgets met; latency markers visible in the debug overlay.
