@@ -16,6 +16,10 @@ thiserror = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }
 
+[dev-dependencies]
+blake3 = { workspace = true }
+euc_math = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 
