@@ -57,7 +57,7 @@ into those cvars. The editor's `cvars.ron` is neither document.
 - Present mode and frames in flight: [rhi](../rendering/rhi.md).
 - Account login and byte storage: [online-services](../networking/online-services.md). It stores the profile document. It does not interpret it.
 - World saves: [gameplay-framework](gameplay-framework.md). A night's take is not a setting.
-- Dev cvars, the editor cvar panel: [reflection](../core/reflection.md) and [editor-shell](../editor/editor-shell.md).
+- Dev cvars, the editor cvar panel: [reflection](../core/reflection.md) and editor-shell (studio).
 
 ## Practice
 

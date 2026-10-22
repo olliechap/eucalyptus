@@ -16,7 +16,7 @@
 | Layer | L4 Gameplay |
 | Crate(s) | `euc_narrative` (runtime, cook behind `tools`, graph data); no dependency on `euc_audio` (mixer) or `euc_script` |
 | Depends on | [gameplay-framework](gameplay-framework.md), [animation](../simulation/animation.md), [audio-engine](../audio/audio-engine.md) (`euc_audio_types` only: `SoundEventId`), [ui-runtime](ui-runtime.md), [behavior](../game-ai/behavior.md); downward extras allowed by the layer rule: core/*, [asset-database](../assets/asset-database.md), [input](input.md) (`SkipCinematic` context), [world-partition](../world/world-partition.md), [population](../game-ai/population.md), [time-weather](../world/time-weather.md), [replication](../networking/replication.md) (`#[replicated]` on the journal) |
-| Used by | [graph-tools](../editor/graph-tools.md) (quest and dialogue adapters), [verification](../ai-tooling/verification.md) (mission-runner bots via the agent surface), game crates |
+| Used by | graph-tools (studio) (quest and dialogue adapters), [verification](../ai-tooling/verification.md) (mission-runner bots via the agent surface), game crates |
 | Phase first needed | P2 (stub: one camera beat); the apron beat at P3; race and challenge definitions at P4; v2 at P5; the weekly Swing Sheet board and the Count Night pager at P6; v3 at P7 |
 | Status | Design |
 
@@ -57,7 +57,7 @@ presents them through UI, audio and animation, and records outcomes into the sav
 - Living-city density: [population](../game-ai/population.md). Missions push `PopulationOverride`s.
 - Which cells are loaded: [world-partition](../world/world-partition.md) (`DataLayer`, `StreamingSource`).
 - World persistence format: [gameplay-framework](gameplay-framework.md) (`SaveGame`). This crate implements gameplay's `SaveParticipant`, which saves `MissionJournal` as a versioned blob.
-- Graph canvas, diff and merge UI: [graph-tools](../editor/graph-tools.md). Adapters live in the editor crate so this L4 crate does not depend on L6.
+- Graph canvas, diff and merge UI: graph-tools (studio). Adapters live in the editor crate so this L4 crate does not depend on L6.
 - Untrusted script execution: [scripting](scripting.md). Scripted quest leaves are a `QuestHook` trait registered at startup (no crate edge).
 - Dialogue *drafting*: a harness outside the engine writes draft files; [asset-pipeline](../assets/asset-pipeline.md) imports them with `Origin::Generated`, and review happens on the task board ([agent-orchestration](../ai-tooling/agent-orchestration.md)). This crate plays reviewed assets.
 
@@ -338,7 +338,7 @@ pub struct NarrativePlugin;
 | [population](../game-ai/population.md) | `PopulationOverrides`, `PopulationOverride`, `TrafficController::force_phase` | Overrides for the active beat, popped on end, skip and fail |
 | [time-weather](../world/time-weather.md) | `WorldClock`, `WeatherState` for predicates | — |
 | [replication](../networking/replication.md) | `#[replicated]` from `euc_replication_macros` on the journal (a downward edge) | `MissionJournal` and the active line id as replicated state |
-| [graph-tools](../editor/graph-tools.md) | — | `QuestGraph` and `DialogueGraph` data. The `GraphModel` adapter lives in the editor crate |
+| graph-tools (studio) | — | `QuestGraph` and `DialogueGraph` data. The `GraphModel` adapter lives in the editor crate |
 | [scripting](scripting.md) | `QuestHook` registered at startup (trait object). No crate edge | Hook points: `on_objective`, `on_effect` |
 | [verification](../ai-tooling/verification.md) | — (the mission-runner drives this crate through the agent surface; no crate edge upward) | Journal hashes, beat ids, failure reasons |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `narrative.*` commands |
@@ -381,7 +381,7 @@ Nothing on crates.io is a mission runtime for a 40-mission streaming game with s
 
 ## Everything needed to be fully operational
 
-- **Authoring**: quest and dialogue adapters in [graph-tools](../editor/graph-tools.md); sequence editor can start as a table (time, track, key) before a full timeline UI.
+- **Authoring**: quest and dialogue adapters in graph-tools (studio); sequence editor can start as a table (time, track, key) before a full timeline UI.
 - **Content**: P5 ships every Main, with the activities and street events that land with their chapters, English VO, subtitle tables for 10 languages. Each dynamic slot has a fallback line.
 - **Audio**: dialogue banks cooked with viseme timings; music state ids agreed with audio.
 - **World**: each mission names a `DataLayer` and a streaming radius for its cinematic shots. `is_region_ready` is true before a cut that enters a new interior.

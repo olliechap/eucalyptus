@@ -1,14 +1,17 @@
 # Eucalyptus engine
 
 The engine workspace. Crates use the `euc_` prefix, for the Eucalyptus Engine. Games
-extend the engine through plugins, components, and editor panels. They do not fork these crates.
+extend the engine through plugins and components, and editors through panels. They do not fork
+these crates.
 
 The design lives in [`docs/game-engine/`](../docs/game-engine/README.md). Each module spec there
 has an **Implementation status** that says what this tree has built and what is still to do.
 
 ## Build and check
 
-From this directory, with Rust 1.99 (`rust-toolchain.toml` selects it). These are the CI checks:
+From this directory, with Rust 1.99 (`rust-toolchain.toml` selects it). `cargo run -p xtask -- ci`
+runs every check in order (format, clippy, tests, determinism, layers, server, settings, build plan,
+and cargo-deny when it is installed). The main ones on their own:
 
 ```bash
 cargo fmt --all -- --check
@@ -17,8 +20,7 @@ cargo test
 cargo run -p xtask -- check-deps
 ```
 
-`cargo run -p euc_editor` opens the studio. `cargo run --release -p pokered -- --data <pack>`
-plays Pokered ([README](games/pokered/README.md)); its data pack stays outside the repository.
+The studio (the desktop editor) and the games built on the engine live in their own repositories.
 
 Agents drive the engine through `eucalyptus-mcp`, the MCP server in `euc_engine_mcp`.
 `cargo run -p euc_engine_mcp --bin eucalyptus-mcp -- tools --root ..` lists its tools; setup for
@@ -32,8 +34,8 @@ same-layer peer listed in `xtask/src/layers.rs`, and every `euc_*` crate must ha
 ```text
 engine/
 ├── crates/<group>/<crate>/   one crate per module, grouped like docs/game-engine/modules/
-├── games/pokered/            a side game: the pokered disassembly reimplemented, reading a data pack kept outside the repo
-├── content/                  engine sample content (meshes/box.gltf)
+├── content/                  engine sample content: a mesh, a font, an animation graph, a sample level
+├── games/                    (absent until made) game plugin crates made with the games_create tool
 └── xtask/                    workspace checks
 ```
 
@@ -85,12 +87,6 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `euc_engine_mcp` | L6 | The MCP server `eucalyptus-mcp`: engine, asset, session, ECS and task tools for any agent harness |
 | `euc_knowledge` | L6 | The module catalogue reader, spec excerpts and a symbol index (part of the engine MCP module) |
 | `euc_verify` | L6 | Golden bytes, a perf gate, replay comparison, a traversal cursor |
-| `euc_editor` | L6 | The studio: task board and review, a docked World page with inspector, output log and cvars, Content, Changes, agent activity and the module map ([guide](../docs/studio.md)) |
-| `euc_editor_core` | L6 | The shell's toolkit-free core: commands, per-document undo with authors and staged agent work, the edit journal, selection, keymaps and layouts |
-| `euc_editor_world` | L6 | Snapping, placement, an outliner, prefabs, the viewport camera and light |
-| `euc_editor_graph` | L6 | One node-graph document for materials, animation, and visual scripts |
-| `euc_collab` | L6 | The version-control provider API, changelists, lock policy and enforcement, pre-submit checks, provenance trailers for agent work |
-| `euc_collab_vcs` | L6 | The Git and Git LFS backend: status, diff, history, submit, branches, sync, push, LFS tracking and locks |
 
 Not started: world partition, terrain, procedural generation, vehicles,
 destruction, population, and networking above transport (replication, prediction and lag compensation, anti-cheat, online services).

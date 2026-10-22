@@ -1,48 +1,99 @@
-# Eucalyptus
+# Eucalyptus Engine
 
-This is the Eucalyptus Engine. Its crates use the `euc_` prefix (they were `mer_`, from the old codename Meridian, until October 2026).
+Eucalyptus is a modular game engine written in Rust, designed from the start to be built, extended
+and driven by AI agents working beside people. Every module has a written spec that agents read as
+context, a typed tool surface they can call, and automated checks that prove a change works. The
+long-term targets are large streamed open worlds and responsive online sessions of up to 150
+players; the engine gets there in milestones, each proven by a playable slice.
 
-The game in the repo is `engine/games/pokered`: the pret/pokered disassembly reimplemented on the engine, in 2D or a voxel 3D view, with chip music. It reads a data pack each player makes from their own clone and keeps out of this repo; its README says how. The phase 1 and 2 games were removed; the roadmap in `docs/game-engine/roadmap/` still sets the module levels each phase brings, and `progress.md` tracks where every module stands. `docs/game/` is open.
+> **Status: early and unstable.** The core, asset, rendering, audio, input, physics, animation,
+> UI, settings, transport and agent tooling modules have first versions. Networking above
+> transport, world streaming, terrain, vehicles and population are not started. APIs change
+> without notice. See [`progress.md`](progress.md) for where each module stands.
 
-## Install
+## Quick start
 
-Rust comes from `rust-toolchain.toml` (channel 1.99.0, with rustfmt and clippy). The repository root and `engine/` hold the same file, so Cargo selects that toolchain in either folder; agent harnesses start the engine's server from the root. Install [rustup](https://rustup.rs/) if Cargo is not already on the path.
-
-On Linux, the studio window needs these packages:
-
-- `pkg-config`, `libxkbcommon-dev`, and `libwayland-dev` to compile
-- `libxkbcommon-x11-0` to open the window
-- a Vulkan driver, such as `mesa-vulkan-drivers`
-
-Without `libxkbcommon-x11-0` the window fails at startup. Without a Vulkan driver, `wgpu` cannot create a device. Windows draws with DirectX 12 or Vulkan and macOS with Metal; both need only the usual Rust linker.
-
-## Run
-
-From `engine/`:
+You need [rustup](https://rustup.rs/). The pinned toolchain (Rust 1.99 with rustfmt and clippy) is
+picked up from `rust-toolchain.toml`. On Linux, install the system libraries first:
 
 ```bash
-cargo test
-cargo build
-cargo run -p xtask -- check-deps
-cargo run -p euc_editor
+sudo apt-get install pkg-config libudev-dev libasound2-dev libxkbcommon-dev libwayland-dev \
+  libxkbcommon-x11-0 mesa-vulkan-drivers
 ```
 
-`cargo run -p xtask -- ci` runs the same checks as the engine workflow (format, clippy, tests, the layer and settings checks, and cargo-deny when it is installed). `cargo run --release -p pokered -- --data <pack>` plays Pokered, and `cargo test -p pokered --test slice` (with `POKERED_DATA` set) has its bot play the demo. Build artifacts go to `engine/target/`.
+Then, from `engine/`:
 
-`cargo run -p euc_editor` opens the studio: describe work on Home, press Run to open a terminal with Claude Code working on it, and review the result on Tasks and Changes. World previews meshes, Content browses assets, Agents shows every tool call, and Engine maps the modules. The studio does not call a model; the agent in the terminal does. It uses the network only for Git Sync, Push and LFS locks, when you press them. [`docs/studio.md`](docs/studio.md) is the guide.
+```bash
+cargo build
+cargo test
+cargo run -p xtask -- ci      # every check, in the order a change must pass them
+```
 
-## Agents
+Windows draws with DirectX 12 or Vulkan and macOS with Metal; both need only the usual Rust
+linker. GPU tests fall back to a software Vulkan device (lavapipe on Linux) when no GPU is present.
 
-Claude Code drives the engine through its MCP server, which `.mcp.json` sets up. Press Run on a task in the studio, or build the server once with `cargo build --manifest-path engine/Cargo.toml -p euc_engine_mcp`, run `claude` from the repository root, and approve the `eucalyptus` server. [`docs/agents.md`](docs/agents.md) covers Codex CLI, Gemini CLI, Cursor, VS Code, the tools, and the task board.
+## What is in this repository
 
-## Licences, when a dependency is added
+```text
+engine/
+├── crates/<group>/<crate>/   one crate per module: core, assets, rendering, simulation, audio,
+│                             world, game-ai, gameplay, networking, ai-tooling, build-ops
+├── content/                  small engine sample content used by tests and tools
+└── xtask/                    workspace checks: layers, server safety, settings, build plan, ci
+docs/
+├── game-engine/              the design: architecture, module specs, build plan, roadmap
+└── agents.md                 driving the engine from an agent harness over MCP
+verify/                       verification gates and perf baselines
+agents/                       who may approve what, and protected paths
+```
 
-zstd, OpenUSD, and the DirectStorage SDK are not dependencies, so none of those licences is in force. Decide each one when that dependency is added. The expected choices are:
+[`engine/README.md`](engine/README.md) lists every crate and what it does today.
 
-- zstd: BSD-3
-- OpenUSD: keep glTF until a read of the OpenUSD licence passes
-- DirectStorage: an optional Windows backend, with the portable path as the default
+## Design and plan
 
-## More
+- [`docs/game-engine/README.md`](docs/game-engine/README.md): vision, budgets, principles, the
+  layered architecture, dependency rules and the index of every module spec.
+- [`docs/game-engine/build/`](docs/game-engine/build/README.md): the build plan. Each module's
+  remaining work is broken into work packages with a milestone, size and dependencies.
+  `cargo run -p xtask -- plan --ready` lists what can start now.
+- [`docs/game-engine/roadmap/`](docs/game-engine/roadmap/README.md): the seven phases and the level
+  each module reaches in each.
+- [`docs/game-engine/settings.md`](docs/game-engine/settings.md): how every module declares its
+  settings in a `.settings.ron` file beside its spec.
 
-`AGENTS.md` is the short list for Cursor and Claude Code. `engine/README.md` lists the crates in this tree.
+## Working with agents
+
+The engine never calls a model. An agent harness such as Claude Code, Codex CLI, Gemini CLI,
+Cursor or VS Code runs the model and uses the engine's tools through `eucalyptus-mcp`, an MCP
+server in `euc_engine_mcp`. This repository ships `.mcp.json`, so with Claude Code:
+
+```bash
+cargo build --manifest-path engine/Cargo.toml -p euc_engine_mcp
+claude          # from the repository root; approve the `eucalyptus` server
+```
+
+Agents can read module specs and status, inspect and preview assets, run headless ECS sessions,
+and share a task board with people. [`docs/agents.md`](docs/agents.md) covers the other harnesses,
+every tool, and the task board. [`AGENTS.md`](AGENTS.md) is the short brief agents read first.
+
+## Related projects
+
+The studio (a desktop editor where people direct agents and review their work) and the games built
+on the engine, such as a 2D reimplementation of the pret/pokered disassembly, are developed in
+separate repositories.
+
+## Contributing
+
+Contributions are welcome. Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a pull
+request, and [`SECURITY.md`](SECURITY.md) to report a vulnerability.
+
+## Licence
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT licence](LICENSE-MIT)
+at your option. Unless you explicitly state otherwise, any contribution intentionally submitted for
+inclusion in this project by you, as defined in the Apache-2.0 licence, shall be dual licensed as
+above, without any additional terms or conditions.
+
+Third-party content keeps its own licence: the Ubuntu font in `engine/content/fonts/` is under the
+Ubuntu Font Licence (`UFL.txt` beside it), and the licence texts `euc_package` ships with packaged
+games are in `engine/crates/build-ops/euc_package/licences/`.

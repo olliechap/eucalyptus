@@ -236,10 +236,11 @@ written for them.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WED-07 | todo |
+| P4 | M | — | todo |
 
 **Scope.** New content agent briefs and task templates that work through the world editor's terrain,
-foliage, spline and procgen tools, staging their suggestion as one run for a person to accept.
+foliage, spline and procgen tools, staging their suggestion as one run for a person to accept. Those
+tools are the studio's (its WED-07, in the studio's repository); this WP starts once they exist.
 
 **Spec.** [Content agents](../../modules/ai-tooling/agent-orchestration.md#content-agents).
 

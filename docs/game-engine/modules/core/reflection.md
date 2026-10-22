@@ -16,7 +16,7 @@
 | Layer | L0 Foundation |
 | Crate(s) | `euc_reflect` (registry, binary and text formats, migrations, cvars, patches, schema export), `euc_reflect_macros` (`#[derive(Reflect)]`, `#[cvar]`, `#[script_api]`) |
 | Depends on | [memory](memory.md), [math](math.md) |
-| Used by | [ecs](ecs.md), [runtime-kernel](runtime-kernel.md) (cvars; see kernel's interface request), [platform](platform.md) and [diagnostics](diagnostics.md) (cvars, peer L0), every component and asset crate, [ui-runtime](../gameplay/ui-runtime.md), [player-settings](../gameplay/player-settings.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [input](../gameplay/input.md) and [audio-engine](../audio/audio-engine.md) (`LocKey`), [replication](../networking/replication.md), [editor-shell](../editor/editor-shell.md), [collaboration](../editor/collaboration.md), [scripting](../gameplay/scripting.md), [engine-mcp](../ai-tooling/engine-mcp.md) |
+| Used by | [ecs](ecs.md), [runtime-kernel](runtime-kernel.md) (cvars; see kernel's interface request), [platform](platform.md) and [diagnostics](diagnostics.md) (cvars, peer L0), every component and asset crate, [ui-runtime](../gameplay/ui-runtime.md), [player-settings](../gameplay/player-settings.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [input](../gameplay/input.md) and [audio-engine](../audio/audio-engine.md) (`LocKey`), [replication](../networking/replication.md), editor-shell (studio), collaboration (studio), [scripting](../gameplay/scripting.md), [engine-mcp](../ai-tooling/engine-mcp.md) |
 | Phase first needed | P1 (v1), editor hints by P2, replication attributes by P3, v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -55,7 +55,7 @@ for math, their cvars written in this crate. Memory's cvars are mirrored by
 **Out of scope (owned elsewhere)**
 
 - ECS columns, entities, schedules: [ecs](ecs.md) maps `ComponentId` to `TypeInfo`.
-- The inspector widget, undo stack and command palette: [editor-shell](../editor/editor-shell.md) applies `Patch`.
+- The inspector widget, undo stack and command palette: editor-shell (studio) applies `Patch`.
 - The replication protocol, interest, and `#[replicated]` / `#[rpc]` macros: [replication](../networking/replication.md). We store the attributes; we do not decide what is sent.
 - Bit-packing layouts (`QuantizedQuat` and friends): [math](math.md) and [transport](../networking/transport.md). We name the types.
 - Asset cooking: [asset-pipeline](../assets/asset-pipeline.md) calls the serializer.
@@ -412,8 +412,8 @@ Kernel, ECS and every higher crate register their own `#[cvar]` statics. Memory'
 | [ui-runtime](../gameplay/ui-runtime.md) | — | `LocKey` (re-exported by `euc_ui`, which owns string tables and lookup) |
 | [player-settings](../gameplay/player-settings.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [gameplay-framework](../gameplay/gameplay-framework.md), [input](../gameplay/input.md), [audio-engine](../audio/audio-engine.md) | — | `LocKey` for menu rows, subtitles, prompts and sound captions, with no UI edge |
 | [platform](platform.md) | — | `#[cvar]` for `plat.*` (peer L0; platform's request) |
-| [editor-shell](../editor/editor-shell.md) | — | Schema and `Patch` for the inspector and undo |
-| [collaboration](../editor/collaboration.md) | — | `Patch` as the operation payload |
+| editor-shell (studio) | — | Schema and `Patch` for the inspector and undo |
+| collaboration (studio) | — | `Patch` as the operation payload |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` under `tools` | `SchemaExport` (the `$id`, `minimum`, `maximum`, `x-euc-unit` contract) and `reflect.*` commands |
 | [verification](../ai-tooling/verification.md) | — | Canonical dumps for golden schema tests; migration fuzz target |
 
@@ -473,7 +473,7 @@ Licences: MIT or Apache-2.0. No GPL. `serde` stays an implementation detail so a
 - **Registration** that runs before any world is created, and a `seal` called by the kernel at the end of plugin startup (the kernel calls us; we do not call the kernel).
 - **`xtask schema`**: writes `registry.json` and per-type schema files, diffs them in CI.
 - **Migration review rule**: a version bump without a new `Migration` or a `default` on every new field fails CI.
-- **Editor**: inspector generated from `TypeInfo` (widget work is [editor-shell](../editor/editor-shell.md)); cvar panel from `CVarRegistry::list`.
+- **Editor**: inspector generated from `TypeInfo` (widget work is editor-shell (studio)); cvar panel from `CVarRegistry::list`.
 - **Hot reload**: [scripting](../gameplay/scripting.md) calls the re-seal path and refuses the reload when `MissingMigration` is returned.
 - **Docs**: rustdoc plus `AGENT.md` stating field-id stability and the "no `as_value` on the tick" rule.
 - **CI**: schema golden, migration chain tests, plain-layout assertions, `forbid(unsafe_code)`.

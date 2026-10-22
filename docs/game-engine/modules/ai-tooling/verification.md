@@ -17,7 +17,7 @@
 | Layer | L6 Tooling (the `euc_verify_harness` dev-dependency sub-crate is layer-exempt, see VER-D1) |
 | Crate(s) | `euc_verify` (gates, suites, runners, reports), `euc_verify_harness` (test attributes and fixtures used as a dev-dependency by every crate), `euc_verify_bots` (playtest bots and detectors) |
 | Depends on | [engine-mcp](engine-mcp.md) (headless sessions, catalogue export, spec and symbol search), [behavior](../game-ai/behavior.md) (`euc_inference` for RL bot policies), [diagnostics](../core/diagnostics.md) (metrics, traces, crash reports), [prediction-lag-compensation](../networking/prediction-lag-compensation.md) (bot clients), [input](../gameplay/input.md) (`InputRecorder`, `InputFrame`) |
-| Used by | [agent-orchestration](agent-orchestration.md) (gate verdicts, findings), [collaboration](../editor/collaboration.md) (pre-submit gates), [build-system](../build-ops/build-system.md) (CI pipelines invoke gates), every module (test conventions and perf gates), [editor-shell](../editor/editor-shell.md) (reports panel) |
+| Used by | [agent-orchestration](agent-orchestration.md) (gate verdicts, findings), collaboration (studio) (pre-submit gates), [build-system](../build-ops/build-system.md) (CI pipelines invoke gates), every module (test conventions and perf gates), editor-shell (studio) (reports panel) |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -523,8 +523,8 @@ pub enum VerifyError {
 | [engine-mcp](engine-mcp.md) (`euc_knowledge`) | Spec sections, symbol search for `Impact` hints, `catalogue.json`, invariant ids | `gate.doc_freshness` results; `#[euc_test(invariant = "...")]` links tests to invariants |
 | [agent-orchestration](agent-orchestration.md) | Changed paths, trigger, the task each golden proposal links to (approved when a person marks it done) | `TestSuite::impacted`, `GateReport`, `Finding`s with repro |
 | [build-system](../build-ops/build-system.md) | Pipeline step that execs this binary (`--trigger`, `--changed-file`) | Exit code plus `GateReport` path. No reverse crate dependency |
-| [collaboration](../editor/collaboration.md) | Changed paths of a changelist | Quick pre-submit `TestSuite` and `Finding`s for its validation state |
-| [editor-shell](../editor/editor-shell.md) | Panel host | Report and golden-diff data for the reports panel |
+| collaboration (studio) | Changed paths of a changelist | Quick pre-submit `TestSuite` and `Finding`s for its validation state |
+| editor-shell (studio) | Panel host | Report and golden-diff data for the reports panel |
 | [anti-cheat](../networking/anti-cheat.md) | — | Exploit-hunter cases as `Finding`s of kind `Exploit` |
 | [asset-pipeline](../assets/asset-pipeline.md), [physics](../simulation/physics.md), [navigation](../game-ai/navigation.md) | Module benches and scenes | Harness, budgets sync, determinism and golden machinery |
 

@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_renderer` (render graph, views, GPU scene, frame orchestration), `euc_renderer_vt` (virtual texturing sub-crate) |
 | Depends on | [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md), [platform](../core/platform.md), [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md), [asset-pipeline](../assets/asset-pipeline.md) (processor registration only), [rhi](rhi.md), [world-partition](../world/world-partition.md) (peer: `OriginShift`, `CellId`, `StreamingSource`) |
-| Used by | [geometry](geometry.md), [materials-shaders](materials-shaders.md), [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md), [environment](environment.md), [post-upscaling](post-upscaling.md), [vfx](vfx.md), [terrain-foliage](../world/terrain-foliage.md), [ui-runtime](../gameplay/ui-runtime.md), [editor-shell](../editor/editor-shell.md), [world-editor](../editor/world-editor.md), [verification](../ai-tooling/verification.md) |
+| Used by | [geometry](geometry.md), [materials-shaders](materials-shaders.md), [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md), [environment](environment.md), [post-upscaling](post-upscaling.md), [vfx](vfx.md), [terrain-foliage](../world/terrain-foliage.md), [ui-runtime](../gameplay/ui-runtime.md), editor-shell (studio), world-editor (studio), [verification](../ai-tooling/verification.md) |
 | Phase first needed | P1 (stub 2D), v1 render graph by P2, v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -519,7 +519,7 @@ impl RenderFeature for SelectionOutline {
 | [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md), [environment](environment.md), [vfx](vfx.md), [terrain-foliage](../world/terrain-foliage.md) | `RenderFeature` implementations; terrain's `VtPageProducer`; vfx `VtStamp`s | Insertion points, GPU-scene extension columns, `VirtualTexture`, `create_runtime` and the stamp queue (terrain stores stamps, vfx writes them) |
 | [post-upscaling](post-upscaling.md) | `PostStack` feature, `DynamicResolution` (sets render scale) | Per-view jitter, motion vectors, history, per-feature cost estimates |
 | [ui-runtime](../gameplay/ui-runtime.md) | UI draw lists as a `RenderFeature` at `Ui` | UI composite pass, world-space UI views |
-| [editor-shell](../editor/editor-shell.md), [world-editor](../editor/world-editor.md) | — | Editor views, hit-proxy buffer, selection outline, graph visualiser data |
+| editor-shell (studio), world-editor (studio) | — | Editor views, hit-proxy buffer, selection outline, graph visualiser data |
 | [verification](../ai-tooling/verification.md) | — | Deterministic captures, render graph dumps, benchmark scenes |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `render.*` commands |
 

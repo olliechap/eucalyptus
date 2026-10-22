@@ -68,8 +68,20 @@ Under option A (roadmap as written), P3a and P3b merge into one P3. Under option
 written), P3b and the networking parts of P4 to P6 move after P5. Only the order changes; the WPs
 stay the same.
 
-The phase games (P3a onward) are game work in `engine/games/<slug>/`, not engine modules, and have
+The phase games (P3a onward) are game work in their own repositories, not engine modules, and have
 no build spec here. Whether each is a slice of Aus Vegas or a generic sample is open.
+
+### What lives elsewhere
+
+The studio and the games moved out of this repository in October 2026 (the branch
+`archive/studio-and-games` keeps the last tree that held them):
+
+- **The studio** (`eucalyptus-studio`): the editor shell, world editor, graph tools and collaboration
+  modules, with their specs and build specs (the `SHELL`, `WED`, `GRAPH` and `COLLAB` work packages).
+  Engine WPs that name a studio WP say so in their text instead of under **Depends on**.
+- **Pokered** (`eucalyptus-pokered`): the 2D game the tilemap, voxel, chip audio, grid movement and
+  dialogue work was built for. Where an engine WP says Pokered switches to a new API, that step is a
+  follow-up change in the Pokered repository once the engine change is merged.
 
 ## Work package format
 
@@ -116,8 +128,9 @@ These hold for every WP whether or not it repeats them. Put them in every prompt
    the PR description, not a change.
 2. **Engine stays generic.** No game's names, rules or content in an `euc_*` crate. A game records an
    engine change it needs in its `docs/engine-improvements.md`.
-3. **Pokered content never enters the repo.** No text, graphics, maps, music or tables from a pokered
-   clone or a pack, not even in tests. Tests that need a pack return early without `POKERED_DATA`.
+3. **No game content in the engine.** No game's text, graphics, maps, music or tables, not even in
+   tests; tests generate what they need. Pokered's content in particular never enters any repository:
+   its players make a data pack from their own clone.
 4. **Layers.** A crate depends only on lower layers, or on a same-layer peer listed in `PEERS` in
    `engine/xtask/src/layers.rs` with both module specs naming the edge. A new crate gets a row in
    `LAYERS` and in `engine/Cargo.toml`.
@@ -235,10 +248,6 @@ Prefixes, build specs and WP counts. `cargo run -p xtask -- plan` prints the liv
 | | Prediction and lag compensation | [networking/prediction-lag-compensation.md](networking/prediction-lag-compensation.md) | `NETC` |
 | | Anti-cheat | [networking/anti-cheat.md](networking/anti-cheat.md) | `ACHT` |
 | | Online services | [networking/online-services.md](networking/online-services.md) | `ONLN` |
-| Editor (the studio) | Editor shell | [editor/editor-shell.md](editor/editor-shell.md) | `SHELL` |
-| | World editor | [editor/world-editor.md](editor/world-editor.md) | `WED` |
-| | Graph tools | [editor/graph-tools.md](editor/graph-tools.md) | `GRAPH` |
-| | Collaboration | [editor/collaboration.md](editor/collaboration.md) | `COLLAB` |
 | AI tooling | Agent orchestration | [ai-tooling/agent-orchestration.md](ai-tooling/agent-orchestration.md) | `AGENT` |
 | | Engine MCP | [ai-tooling/engine-mcp.md](ai-tooling/engine-mcp.md) | `MCP` |
 | | Verification | [ai-tooling/verification.md](ai-tooling/verification.md) | `VER` |

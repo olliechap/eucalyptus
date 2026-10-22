@@ -16,7 +16,7 @@
 | Layer | L4 Gameplay |
 | Crate(s) | `euc_script` (host, `ScriptHost`), `euc_script_hot` (Rust dylib hot reload), `euc_script_wasm` (WASM component sandbox), `euc_script_graph` (visual-script compiler and runtime), `euc_script_bindgen` (build-time binding generator) |
 | Depends on | core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [platform](../core/platform.md) `DynLib`, [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [diagnostics](../core/diagnostics.md)), [asset-database](../assets/asset-database.md), [asset-pipeline](../assets/asset-pipeline.md) (graph and WASM cook processors), [io-streaming](../assets/io-streaming.md) (read-only mod mount), [gameplay-framework](gameplay-framework.md) (host API) |
-| Used by | Game crates under `games/*`, mods, [graph-tools](../editor/graph-tools.md), [editor-shell](../editor/editor-shell.md), [packaging-deployment](../build-ops/packaging-deployment.md) (mod packages), [agent-orchestration](../ai-tooling/agent-orchestration.md) (trial code), [verification](../ai-tooling/verification.md) |
+| Used by | Game crates under `games/*`, mods, graph-tools (studio), editor-shell (studio), [packaging-deployment](../build-ops/packaging-deployment.md) (mod packages), [agent-orchestration](../ai-tooling/agent-orchestration.md) (trial code), [verification](../ai-tooling/verification.md) |
 | Phase first needed | P1 (stub hot reload), v1 visual scripting by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
@@ -37,7 +37,7 @@ paths that share one generated API (decision D7):
 2. **WASM sandbox** (component model) for mods, user-generated content, and AI-generated code
    "on trial": capability-based host API, fuel/epoch time limits, memory caps, deterministic mode
    for networked logic.
-3. **Visual scripts**: node graphs authored in [graph-tools](../editor/graph-tools.md) compile to a
+3. **Visual scripts**: node graphs authored in graph-tools (studio) compile to a
    `GraphProgram`, which runs interpreted in the editor and compiles to Rust (first-party
    shipping) or WASM (mods) for production.
 
@@ -57,7 +57,7 @@ are described as JSON Schema for agents, and are versioned.
 
 **Out of scope (owned elsewhere)**
 
-- Graph editing UI: [graph-tools](../editor/graph-tools.md). Its visual-script adapter lives in L6 and reads this crate's graph data, node descriptors and debug hooks (GRAPH-D2).
+- Graph editing UI: graph-tools (studio). Its visual-script adapter lives in L6 and reads this crate's graph data, node descriptors and debug hooks (GRAPH-D2).
 - Gameplay types and rules themselves: [gameplay-framework](gameplay-framework.md) (exposes them through `#[script_api]`).
 - Building, compiling and caching Rust crates: [build-system](../build-ops/build-system.md) (`xtask` hot build).
 - Mod packaging, signing and distribution: [packaging-deployment](../build-ops/packaging-deployment.md) (`ModPackage`).
@@ -464,8 +464,8 @@ pub enum ScriptError {
 | [io-streaming](../assets/io-streaming.md) | The read-only mod mount in the `Vfs` mount stack | The manifest's `overrides`, which the mount enforces |
 | [gameplay-framework](gameplay-framework.md) | `#[script_api]`-annotated functions, components, events | — (gameplay does not depend on scripting) |
 | [input](input.md), [ui-runtime](ui-runtime.md), [narrative-cinematics](narrative-cinematics.md) | `#[script_api]`-annotated items found in the type registry at startup (no crate edge) | — |
-| [graph-tools](../editor/graph-tools.md) | — (graph-tools depends on this crate; its adapter lives in L6) | `ScriptGraph` and `GraphProgram` data, node descriptors, diagnostics with node IDs, live debug data |
-| [editor-shell](../editor/editor-shell.md) | — (no crate edge upward) | `HotReload` and `ScriptHost` state for the script module panel, hot-reload status and debugger panel (implemented in editor crates) |
+| graph-tools (studio) | — (graph-tools depends on this crate; its adapter lives in L6) | `ScriptGraph` and `GraphProgram` data, node descriptors, diagnostics with node IDs, live debug data |
+| editor-shell (studio) | — (no crate edge upward) | `HotReload` and `ScriptHost` state for the script module panel, hot-reload status and debugger panel (implemented in editor crates) |
 | [build-system](../build-ops/build-system.md) | `xtask hot-build`, `xtask codegen` | Bindgen step; hot-reload lints (`xtask check-hot-reload`) |
 | [packaging-deployment](../build-ops/packaging-deployment.md) | `ModPackage` contents read as `.mmod` files, and their signatures (no crate edge upward) | `ModManifest` schema and `AotTarget` for the packer; mod loader; AOT artefacts per platform |
 | [verification](../ai-tooling/verification.md) | — (verification runs trial modules through the agent surface; no crate edge upward) | Trial-module run reports (traps, capability use, budgets) |
@@ -479,7 +479,7 @@ pub enum ScriptError {
 - [reflection](../core/reflection.md): stable `type_path` and `schema_hash` per registered type, and registry support for unregistering/re-registering types at runtime (hot reload).
 - [reflection](../core/reflection.md): host the `#[script_api(stability, since)]` attribute (in `euc_reflect_macros`) and reflect free functions as well as types, so any crate can expose items to scripts without a dependency on `euc_script`; bindgen reads the registry.
 - [platform](../core/platform.md): `DynLib::unload` must be supported on desktop development platforms, and a file-watch primitive with debounced change events.
-- [graph-tools](../editor/graph-tools.md): `GraphModel` must allow the model to supply diagnostics per node/pin and live debug values (breakpoint hit, watch values).
+- graph-tools (studio): `GraphModel` must allow the model to supply diagnostics per node/pin and live debug values (breakpoint hit, watch values).
 - [packaging-deployment](../build-ops/packaging-deployment.md): `ModPackage` carries the manifest above and per-platform AOT artefacts; signing keys are platform-specific.
 - [replication](../networking/replication.md): answered. The connect handshake carries the loaded-module list `module_hashes [(name, ContentHash)]`; anti-cheat allow-lists client mods from it (AC-D7).
 - [io-streaming](../assets/io-streaming.md): a read-only mod mount in the mount stack that applies only the overrides a `ModManifest` declares.

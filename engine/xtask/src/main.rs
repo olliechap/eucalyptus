@@ -28,7 +28,6 @@ fn main() {
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
             eprintln!("       cargo run -p xtask -- repro <finding id>");
             eprintln!("       cargo run -p xtask -- budgets-sync [--check | --write]");
-            eprintln!("Open the studio with: cargo run -p euc_editor");
             std::process::exit(2);
         }
     }

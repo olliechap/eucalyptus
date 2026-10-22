@@ -43,7 +43,7 @@ games draw. 3. Switch *Pokered*'s five cases to it and set its row to Done.
 **Tests.** `choice_returns_selected_index`, `cancel_returns_cancel_option`, `default_selected_first`,
 headless *Pokered* test that a yes/no answers through the new path.
 
-**Done when.** `cargo test -p euc_narrative -p euc_ui`; `cargo test -p pokered`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_narrative -p euc_ui`; `cargo run -p xtask -- ci`.
 
 **Review.** No game text in the engine; *Pokered* text stays in its pack.
 

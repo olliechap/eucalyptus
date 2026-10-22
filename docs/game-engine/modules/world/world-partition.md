@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_world`, `euc_world_cook` (cook-time HLOD and cell build processors, feature `tools`) |
 | Depends on | [core/*](../core/ecs.md), [asset-pipeline](../assets/asset-pipeline.md), [io-streaming](../assets/io-streaming.md), [asset-database](../assets/asset-database.md) |
-| Used by | [terrain-foliage](terrain-foliage.md), [procedural-generation](procedural-generation.md), [time-weather](time-weather.md), [renderer](../rendering/renderer.md), [geometry](../rendering/geometry.md), [lighting-gi](../rendering/lighting-gi.md), [environment](../rendering/environment.md), [vfx](../rendering/vfx.md) (`OriginShift`), [audio-engine](../audio/audio-engine.md) (`euc_audio_world`), [destruction](../simulation/destruction.md), [navigation](../game-ai/navigation.md), [population](../game-ai/population.md), [replication](../networking/replication.md), [world-editor](../editor/world-editor.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [telemetry-liveops](../build-ops/telemetry-liveops.md) (`CellId`) |
+| Used by | [terrain-foliage](terrain-foliage.md), [procedural-generation](procedural-generation.md), [time-weather](time-weather.md), [renderer](../rendering/renderer.md), [geometry](../rendering/geometry.md), [lighting-gi](../rendering/lighting-gi.md), [environment](../rendering/environment.md), [vfx](../rendering/vfx.md) (`OriginShift`), [audio-engine](../audio/audio-engine.md) (`euc_audio_world`), [destruction](../simulation/destruction.md), [navigation](../game-ai/navigation.md), [population](../game-ai/population.md), [replication](../networking/replication.md), world-editor (studio), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [telemetry-liveops](../build-ops/telemetry-liveops.md) (`CellId`) |
 | Phase first needed | P4 (v1), v2 by P5, v3 by P7 |
 | Status | Design |
 
@@ -56,7 +56,7 @@ of the world exists right now, and at what fidelity" for every other world-facin
 - Shard ownership on meshed servers: replication's `ShardMap`; we keep active the cells it hands us.
 - Precise physics queries (raycasts, overlaps): [physics](../simulation/physics.md); our `SpatialQuery` is coarse, cell- and bounds-level.
 - GPU page tables for geometry and virtual textures: [renderer](../rendering/renderer.md), [geometry](../rendering/geometry.md).
-- Editing tools (region load UI, one-file-per-actor storage UX): [world-editor](../editor/world-editor.md); we own the storage format they edit.
+- Editing tools (region load UI, one-file-per-actor storage UX): world-editor (studio); we own the storage format they edit.
 - Procedural content creation: [procedural-generation](procedural-generation.md) (outputs placements into our cells).
 
 ## What to build
@@ -432,8 +432,8 @@ fn on_enter_vehicle(mut cmds: Commands, q: Query<(Entity, &VehicleDesc), Added<D
   ("one file per actor"), RON, path `world/<world>/cells/<level>/<x>_<y>[_<slab>]/<EntityGuid>.ron`,
   holding `{guid: EntityGuid, template: AssetId, transform: {pos: [f64;3], rot, scale}, layer, overrides}`.
   `EntityGuid(u64)` is the persistent entity identity defined by [ecs](../core/ecs.md). Merge
-  conflicts are per object, never per cell. [world-editor](../editor/world-editor.md) and
-  [collaboration](../editor/collaboration.md) edit these files.
+  conflicts are per object, never per cell. world-editor (studio) and
+  collaboration (studio) edit these files.
 - **World manifest (cooked, `.mwm`)**: header `{magic "MWMF", version u16, schema_hash u64,
   grid: GridDesc, cell_count u32, layer_count u16}`, then a sorted array of
   `CellRecord {id: CellId, bounds, layers_mask: u64, payload_offsets: [(kind_hash u64, PackageEntry)], bytes u32, hlod: Option<AssetId>, flags}`.
@@ -491,7 +491,7 @@ CVars owned:
 | [replication](../networking/replication.md) | `StreamingSource`s at client view positions (server); the shard's cells from its `ShardMap`, through `set_shard_cells` (v3) | `CellId`, `SpatialQuery` (batched `cell_membership`, portal graph), `LayerStateMsg` |
 | [time-weather](time-weather.md) | `CellPayloadKind` implementation for `ShelterMask` (time-weather depends on us) | `set_layer_state` used to toggle time-of-day and seasonal data layers; `CellId`, `OriginShift` |
 | [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md) | — | `StreamingSource` for player pawns, vehicles and cinematic cameras; mission data layers; `is_region_ready` for teleports; persistence patch log for `SaveGame` |
-| [world-editor](../editor/world-editor.md) | — (L6; it maps its `RegionLoadRequest` to `pin_region`) | One-file-per-object storage, cell grid overlay, HLOD rebuild commands |
+| world-editor (studio) | — (L6; it maps its `RegionLoadRequest` to `pin_region`) | One-file-per-object storage, cell grid overlay, HLOD rebuild commands |
 | [verification](../ai-tooling/verification.md) | — (L6; its `PlaytestBot`s drive the bot paths) | Pop-in and missed-deadline metrics for perf gates |
 
 **Interface requests**
@@ -558,7 +558,7 @@ not a dependency yet; its licence is decided when it is added.
 - **Cook integration**: `euc_world_cook` processors registered with [asset-pipeline](../assets/asset-pipeline.md): cell assignment, entity payload writer, HLOD builder, manifest writer; incremental by `ContentHash`.
 - **IO integration**: deadline-aware requests and prefetch through [io-streaming](../assets/io-streaming.md); residency budget negotiated at boot.
 - **Payload registrations** from terrain-foliage, navigation, population, procgen and time-weather, each tested with a fake cell.
-- **Editor**: region load and pin UI, cell grid and state overlay, data layer panel, HLOD preview and rebuild button, level-instance editing, streaming timeline panel ([world-editor](../editor/world-editor.md) on our agent surface).
+- **Editor**: region load and pin UI, cell grid and state overlay, data layer panel, HLOD preview and rebuild button, level-instance editing, streaming timeline panel (world-editor (studio) on our agent surface).
 - **Test worlds**: `grid_test` (synthetic uniform 16 km² with N props per cell), `city_block_dense` (4 km² dense city with interiors and vertical slabs), `flight_corridor` (100 km straight line with landmarks), generated deterministically by [procedural-generation](procedural-generation.md) or a script.
 - **Bots**: `drive_300`, `fly_500`, `teleport_random`, `interior_hop` paths for [verification](../ai-tooling/verification.md).
 - **Server build**: `server` feature that excludes render payloads and HLOD.

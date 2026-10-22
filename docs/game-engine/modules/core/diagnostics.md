@@ -16,7 +16,7 @@
 | Layer | L0 Foundation |
 | Crate(s) | `euc_diagnostics` (subscriber, metrics, budgets, debug draw, crash reports), `euc_diagnostics_macros` (`profile_scope!`, `euc_check!`, `euc_invariant!`) |
 | Depends on | [runtime-kernel](runtime-kernel.md) (implements `ProfilerHooks`), [memory](memory.md), [math](math.md). Requested peer edges: [platform](platform.md), [reflection](reflection.md) (see Integration points) |
-| Used by | Every runtime crate for spans, metrics and budgets; [rhi](../rendering/rhi.md) (GPU spans, crash attachment); [renderer](../rendering/renderer.md) (draws `DebugDraw`); [editor-shell](../editor/editor-shell.md); [telemetry-liveops](../build-ops/telemetry-liveops.md); [engine-mcp](../ai-tooling/engine-mcp.md); [verification](../ai-tooling/verification.md) |
+| Used by | Every runtime crate for spans, metrics and budgets; [rhi](../rendering/rhi.md) (GPU spans, crash attachment); [renderer](../rendering/renderer.md) (draws `DebugDraw`); editor-shell (studio); [telemetry-liveops](../build-ops/telemetry-liveops.md); [engine-mcp](../ai-tooling/engine-mcp.md); [verification](../ai-tooling/verification.md) |
 | Phase first needed | P1 (v1), GPU spans by P2, net metrics by P3, v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -61,7 +61,7 @@ Nothing on a per-entity or per-draw path takes a lock or allocates.
 - Upload, consent, dashboards, the symbol server, hitch heatmaps: [telemetry-liveops](../build-ops/telemetry-liveops.md) reads `CrashReport` and `BudgetReport`. It does not write a local crash report.
 - OS crash handlers, the out-of-process minidump writer, the annotation buffer: [platform](platform.md) (`CrashHook`, `euc_platform_crash`).
 - GPU timestamp queries, breadcrumb buffers, vendor dumps: [rhi](../rendering/rhi.md) (`GpuTimestamp`); the dump is an attachment we store.
-- Drawing the debug primitives and the on-screen HUD: [renderer](../rendering/renderer.md) and [editor-shell](../editor/editor-shell.md) / [ui-runtime](../gameplay/ui-runtime.md).
+- Drawing the debug primitives and the on-screen HUD: [renderer](../rendering/renderer.md) and editor-shell (studio) / [ui-runtime](../gameplay/ui-runtime.md).
 - Deciding a module's numbers: each module doc owns its table; this crate only stores and evaluates it.
 - The `AgentSurface` trait: [engine-mcp](../ai-tooling/engine-mcp.md). We implement it, and we host memory's and math's adapters.
 
@@ -382,7 +382,7 @@ redefine them. `BuildId` is a content hash of the running binary, filled in by t
 | [ecs](ecs.md) | System names for span labels | Per-system timing histograms the ECS doc already expects |
 | [rhi](../rendering/rhi.md) | CPU-calibrated GPU intervals, GPU crash attachment JSON | `GpuSpan::record`, `CrashAttachment` slot, `CrashReport::write_nonfatal` |
 | [renderer](../rendering/renderer.md) | — | `DebugDraw::read_buffer` for the debug-draw render feature |
-| [editor-shell](../editor/editor-shell.md) | — | Log tail, `OverlayPage`, `BudgetAlert` list for the output log and problems panel |
+| editor-shell (studio) | — | Log tail, `OverlayPage`, `BudgetAlert` list for the output log and problems panel |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — | `CrashReport` files and metric snapshots. Upload is theirs |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` (via `euc_agent_surface`, `tools` only) | `diag.*` commands; `mem.*` and `math.*` adapters on memory's and math's behalf; `CrashReport::by_session` |
 | [verification](../ai-tooling/verification.md) | — | `BudgetMonitor::assert_clean`, capture directories, perf baselines |
@@ -445,7 +445,7 @@ enough to write in P1.
 - **Reflection**: `CVar` registration and `Reflect` on `CrashReport`, `BudgetAlert`, `MetricSnapshot`.
 - **RHI**: calls `GpuSpan::record` after timestamp readback; on device lost, calls `write_nonfatal` with the GPU crash JSON from the rhi doc.
 - **Renderer**: a debug-draw feature that consumes `read_buffer()` in `Extract` and submits lines after the main scene (dev and `editor` only).
-- **Editor**: output log (ring tail), problems list (`BudgetAlert`), overlay page host. Panels live in [editor-shell](../editor/editor-shell.md).
+- **Editor**: output log (ring tail), problems list (`BudgetAlert`), overlay page host. Panels live in editor-shell (studio).
 - **Build**: `BuildId` injected at compile time; debug-info paths for the symbolizer in `tools` builds only.
 - **CI**: benches on a fixed runner class; golden `budgets.ron`; capture of one empty frame checked for tax.
 - **Docs**: rustdoc on every public item; `AGENT.md` in the crate with the invariants below.

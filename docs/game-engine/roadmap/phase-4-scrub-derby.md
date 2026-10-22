@@ -45,7 +45,7 @@
 
 **Out of scope**: the Teeth, the Drag, on-foot missions, heat as a city system, the Drink, boats, the plane, *Emus Don’t Brake* itself (P5 tells that story; here the whistle is already in your hand). The Zone frame still streams, so a ride can cross it. Only the fringe and these courses are dressed. That greybox is not a place you are asked to play.
 
-**Who makes it**: Agents generate the bird, the bike, the loaner ute, the containers, the saltbush, the dust, the UI and the race audio. One person approves the bird and the course before a round ships: if the emu reads as a car, the batch is rejected. There is no environment-art team. Agents write the props, the mount and the sounds in their own harness, and the [asset database](../modules/assets/asset-database.md) checks their provenance and budgets. [Procedural generation](../modules/world/procedural-generation.md) builds the scrub and the roads from the GeoJSON. The [asset pipeline](../modules/assets/asset-pipeline.md) cooks per cell. The [world editor](../modules/editor/world-editor.md) is where an approved course is laid. [Population](../modules/game-ai/population.md) spawns the haul-road traffic.
+**Who makes it**: Agents generate the bird, the bike, the loaner ute, the containers, the saltbush, the dust, the UI and the race audio. One person approves the bird and the course before a round ships: if the emu reads as a car, the batch is rejected. There is no environment-art team. Agents write the props, the mount and the sounds in their own harness, and the [asset database](../modules/assets/asset-database.md) checks their provenance and budgets. [Procedural generation](../modules/world/procedural-generation.md) builds the scrub and the roads from the GeoJSON. The [asset pipeline](../modules/assets/asset-pipeline.md) cooks per cell. The world editor is where an approved course is laid. [Population](../modules/game-ai/population.md) spawns the haul-road traffic.
 
 ## 3. Engine modules and maturity
 
@@ -87,9 +87,9 @@ Everything from P3 carries forward. New or hardened in P4:
 | [Replication](../modules/networking/replication.md) | ↑ | Cell-based relevancy on the streamed frame; 8-client soak, 2-player races |
 | [Prediction and lag compensation](../modules/networking/prediction-lag-compensation.md) | ↑ | Prediction for the bike, the ute and the emu mount |
 | [Online services](../modules/networking/online-services.md) | ↑ | Drop-in race sessions, friends, presence |
-| [World editor](../modules/editor/world-editor.md) | v2 | Partition-aware editing, region loading, terrain sculpt/paint, road splines, one file per actor |
-| [Graph tools](../modules/editor/graph-tools.md) | ↑ | Procedural generation graphs with live preview |
-| [Collaboration](../modules/editor/collaboration.md) | ↑ | One file per actor for the fringe |
+| World editor | v2 | Partition-aware editing, region loading, terrain sculpt/paint, road splines, one file per actor |
+| Graph tools | ↑ | Procedural generation graphs with live preview |
+| Collaboration | ↑ | One file per actor for the fringe |
 | [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | v2 | Parallel content tasks per region, each reviewed on the task board |
 | [Engine MCP](../modules/ai-tooling/engine-mcp.md) | v2 | World queries, region load control, streaming stats; spec search over world-data formats and procgen graphs |
 | [Verification](../modules/ai-tooling/verification.md) | v2 | Streaming gates: scripted runs at the 300 km/h engine gate, hitch detection, memory soak |
@@ -114,7 +114,7 @@ Everything from P3 carries forward. New or hardened in P4:
 
 - *World-tech implementers* build partition, streaming v2, terrain and HLOD against the scripted runs.
 - *Procgen agents* author scrub, highway and haul-road graphs from the GeoJSON. A person approves the course, not a dressing team.
-- *Region content agents* generate the fringe and submit it through [collaboration](../modules/editor/collaboration.md). A person accepts or rejects the region.
+- *Region content agents* generate the fringe and submit it through collaboration (studio). A person accepts or rejects the region.
 - *Vehicle agents* implement the tyre model and the emu mount. The handling designer owns the temper meter and the whistle.
 - *Perf agents* run the drive benchmarks and file hitch heatmaps.
 

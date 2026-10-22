@@ -37,7 +37,7 @@
 **Tests.** The hot reload integration suite subset; a timing row (recorded, not a hard gate on
 shared machines).
 
-**Done when.** `cargo test -p euc_script`; `cargo test -p pokered`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_script`; `cargo run -p xtask -- ci`.
 
 **Review.** A failed load keeps the old plugin running.
 

@@ -17,7 +17,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_netcode`, `euc_netcode_macros` (`#[predicted]`, `#[interpolated]` attributes) |
 | Depends on | [replication](replication.md), [transport](transport.md), [physics](../simulation/physics.md) (`RewindBuffer::view_at`, `SceneQuery`, `step_subset`), [input](../gameplay/input.md) (`InputFrame`), [ecs](../core/ecs.md), [runtime-kernel](../core/runtime-kernel.md), [math](../core/math.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) |
-| Used by | [gameplay-framework](../gameplay/gameplay-framework.md), [vehicles](../simulation/vehicles.md) (via gameplay registration), [animation](../simulation/animation.md) (via data, registered by gameplay), [anti-cheat](anti-cheat.md), [verification](../ai-tooling/verification.md) (bots), [editor-shell](../editor/editor-shell.md) (PIE net debugging), [telemetry-liveops](../build-ops/telemetry-liveops.md) (via metrics) |
+| Used by | [gameplay-framework](../gameplay/gameplay-framework.md), [vehicles](../simulation/vehicles.md) (via gameplay registration), [animation](../simulation/animation.md) (via data, registered by gameplay), [anti-cheat](anti-cheat.md), [verification](../ai-tooling/verification.md) (bots), editor-shell (studio) (PIE net debugging), [telemetry-liveops](../build-ops/telemetry-liveops.md) (via metrics) |
 | Phase first needed | P3 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
@@ -586,7 +586,7 @@ fn move_character(
 | [anti-cheat](anti-cheat.md) | — | `HitResolved` (verdicts, disagreement), synthesized-input counts, view-time clamps, input window violations |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — (L5 reads diagnostics metrics) | Prediction error, rewind distance, hit agreement, latency breakdown aggregates as `Metrics` |
 | [verification](../ai-tooling/verification.md) | — (its `PlaytestBot` drives netcode from L6) | Bot client support, `HitVerdict`, misprediction metrics, hit-reg accuracy suite, net debug captures |
-| [editor-shell](../editor/editor-shell.md) | — | Prediction/rewind overlays, misprediction counters, net capture viewer |
+| editor-shell (studio) | — | Prediction/rewind overlays, misprediction counters, net capture viewer |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `netcode.*` commands |
 
 **Interface requests**

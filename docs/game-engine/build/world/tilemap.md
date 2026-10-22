@@ -33,8 +33,8 @@ move earlier.
 over sprites, so a game draws "tiles below sprites, sprites, tiles above sprites" without redrawing
 tiles by hand.
 
-**Read first.** `src/lib.rs`; the tilemap row in `engine/games/pokered/docs/engine-improvements.md`;
-how `engine/games/pokered/src/overworld.rs` draws maps and sprites today.
+**Read first.** `src/lib.rs`; the tilemap row in Pokered's `docs/engine-improvements.md` (in `eucalyptus-pokered`);
+how Pokered's `src/overworld.rs` draws maps and sprites today.
 
 **API.**
 
@@ -67,7 +67,7 @@ the Above pass.
 
 **Settings.** `tile.animate` gets `live: true`.
 
-**Done when.** `cargo test -p euc_tilemap`; `cargo test -p pokered`; `cargo run -p xtask --
+**Done when.** `cargo test -p euc_tilemap`; `cargo run -p xtask --
 check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** No game names in the engine crate; draw order is stable for equal `order`.

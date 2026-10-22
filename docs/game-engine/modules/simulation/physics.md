@@ -97,7 +97,7 @@ Two hard requirements shape the design and distinguish it from off-the-shelf eng
 20. **`RewindBuffer`**: ring buffer of per-tick poses for colliders tagged `HitRelevant` (players, vehicles, hitboxes), up to 32 ticks at 128 Hz (250 ms); removed hit-relevant statics (destructible cover) are kept with their removal tick for the same window; rewound queries run against historical poses without mutating the live world.
 21. **Streaming integration**: async creation of static collider batches when cells load (prebuilt BVH nodes inserted as subtrees), and bulk removal on unload, without stalls.
 22. **Debug and diagnostics**: debug-draw of shapes, contacts, islands, BVH levels, query rays; metrics for body counts, pair counts, solver iterations, step time; capture-and-replay of a step for bug reports.
-23. **Editor panels**: physics material editor, collision matrix editor, ragdoll setup tool, collider preview in the asset viewer, simulation playback scrubber (built in [editor-shell](../editor/editor-shell.md) using our agent surface).
+23. **Editor panels**: physics material editor, collision matrix editor, ragdoll setup tool, collider preview in the asset viewer, simulation playback scrubber (built in editor-shell (studio) using our agent surface).
 24. **Agent surface** and benchmark scenes (see below).
 
 ## How it works

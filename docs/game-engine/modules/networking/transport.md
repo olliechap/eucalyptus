@@ -16,7 +16,7 @@
 | Layer | L2 Engine services |
 | Crate(s) | `euc_transport` (the protocol, IO, and in v1 the network conditioner), `euc_transport_quic` (QUIC control streams, feature-gated, planned), `euc_net_sim` (load generator and soak harness, `tools`/dev only, planned) |
 | Depends on | [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [platform](../core/platform.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) |
-| Used by | [replication](replication.md), [prediction-lag-compensation](prediction-lag-compensation.md), [online-services](online-services.md), [telemetry-liveops](../build-ops/telemetry-liveops.md), [anti-cheat](anti-cheat.md) (packet counters), [editor-shell](../editor/editor-shell.md) (PIE loopback), [verification](../ai-tooling/verification.md) (soak bots) |
+| Used by | [replication](replication.md), [prediction-lag-compensation](prediction-lag-compensation.md), [online-services](online-services.md), [telemetry-liveops](../build-ops/telemetry-liveops.md), [anti-cheat](anti-cheat.md) (packet counters), editor-shell (studio) (PIE loopback), [verification](../ai-tooling/verification.md) (soak bots) |
 | Phase first needed | P3 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
@@ -582,7 +582,7 @@ NetConditioner(
 | [online-services](online-services.md) | Server-shared token key distribution | `ConnectToken` format and validation; `RelayProvider` |
 | [anti-cheat](anti-cheat.md) | — | Malformed-packet and rate-limit counters per connection on `TransportStats`; transport owns and applies its short IP bans |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — | `TransportStats` aggregates for network telemetry |
-| [editor-shell](../editor/editor-shell.md) | — | `loopback_pair` for PIE; conditioner switching in the PIE toolbar |
+| editor-shell (studio) | — | `loopback_pair` for PIE; conditioner switching in the PIE toolbar |
 | [verification](../ai-tooling/verification.md) | — | Conditioner profiles, load generator, fuzz targets |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` trait | `net.transport.*` commands |
 

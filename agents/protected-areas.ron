@@ -1,5 +1,5 @@
-// Protected areas: paths only their owners may approve changes to. Read by the studio
-// (engine/crates/editor/euc_editor/src/people.rs), which badges these files in Changes and gates
+// Protected areas: paths only their owners may approve changes to. Read by the studio (in its own
+// repository, `eucalyptus-studio`), which badges these files in Changes and gates
 // Approve, and named by agent orchestration's protected-area gate
 // (docs/game-engine/modules/ai-tooling/agent-orchestration.md, "Approval gates").
 //

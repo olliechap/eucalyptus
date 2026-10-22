@@ -50,20 +50,12 @@ members = [
     "crates/build-ops/euc_build",
     "crates/build-ops/euc_package",
     "crates/core/euc_client",
-    "crates/editor/euc_editor",
-    "crates/editor/euc_editor_core",
-    "crates/editor/euc_collab",
-    "crates/editor/euc_collab_vcs",
-    "crates/editor/euc_editor_world",
-    "crates/editor/euc_editor_graph",
-    "crates/editor/euc_editor_graph_domains",
-    "games/pokered",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
@@ -113,14 +105,8 @@ euc_verify_harness = { path = "crates/ai-tooling/euc_verify_harness" }
 euc_verify_harness_macros = { path = "crates/ai-tooling/euc_verify_harness_macros" }
 euc_telemetry = { path = "crates/build-ops/euc_telemetry" }
 euc_build = { path = "crates/build-ops/euc_build" }
-euc_editor_core = { path = "crates/editor/euc_editor_core" }
 euc_package = { path = "crates/build-ops/euc_package", default-features = false }
 euc_client = { path = "crates/core/euc_client" }
-euc_collab = { path = "crates/editor/euc_collab" }
-euc_collab_vcs = { path = "crates/editor/euc_collab_vcs" }
-euc_editor_world = { path = "crates/editor/euc_editor_world" }
-euc_editor_graph = { path = "crates/editor/euc_editor_graph" }
-euc_editor_graph_domains = { path = "crates/editor/euc_editor_graph_domains" }
 
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
@@ -135,9 +121,7 @@ wgpu = "30"
 raw-window-handle = "0.6"
 pollster = "1"
 egui = "0.36"
-egui-winit = "0.36"
 egui-wgpu = "0.36"
-egui_dock = "0.21"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
 rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f32", "std", "enhanced-determinism"] }

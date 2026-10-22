@@ -15,8 +15,8 @@
 | Group | ai-tooling |
 | Layer | L6 Tooling |
 | Crate(s) | `euc_agents` (task board, harness catalogue and launch, plans, approval gates, provenance), `euc_agents_runtime` (git-worktree workspaces, merge queue client, post-merge monitor), `euc_agents_service` (intake API for telemetry and CI, merge-queue watcher) |
-| Depends on | `euc_agent_surface` (`Permission` names for capability tokens; L0, README §7.1 rule 6; not used by the code yet); [verification](verification.md) (gates, findings); [collaboration](../editor/collaboration.md) (`VcsProvider`, locks, agents as participants); [build-system](../build-ops/build-system.md) (`xtask`, CI pipelines) |
-| Used by | [engine-mcp](engine-mcp.md) (`TaskStore` behind the `tasks_*` tools, `HARNESSES` behind `eucalyptus-mcp setup`), [editor-shell](../editor/editor-shell.md) (task board, review, Run and Launch), [telemetry-liveops](../build-ops/telemetry-liveops.md) (files regression tasks through a data contract), every human who files work |
+| Depends on | `euc_agent_surface` (`Permission` names for capability tokens; L0, README §7.1 rule 6; not used by the code yet); [verification](verification.md) (gates, findings); collaboration (studio) (`VcsProvider`, locks, agents as participants); [build-system](../build-ops/build-system.md) (`xtask`, CI pipelines) |
+| Used by | [engine-mcp](engine-mcp.md) (`TaskStore` behind the `tasks_*` tools, `HARNESSES` behind `eucalyptus-mcp setup`), editor-shell (studio) (task board, review, Run and Launch), [telemetry-liveops](../build-ops/telemetry-liveops.md) (files regression tasks through a data contract), every human who files work |
 | Phase first needed | P1 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -58,9 +58,9 @@ Its outputs are tasks and commits, and its quality bar is the [verification](ver
 - Model calls, model choice, prompts, the agent loop and its containment: the person's harness (README D13).
 - Running tests and deciding pass/fail: [verification](verification.md).
 - Engine access (sessions, tool calls, audit), spec and symbol search, and the module catalogue: [engine-mcp](engine-mcp.md).
-- Version-control backends, locks, presence, changelists: [collaboration](../editor/collaboration.md).
+- Version-control backends, locks, presence, changelists: collaboration (studio).
 - CI runners, build caches, `xtask`: [build-system](../build-ops/build-system.md).
-- The studio's task board, review and diff views: [editor-shell](../editor/editor-shell.md).
+- The studio's task board, review and diff views: editor-shell (studio).
 - Making assets: the harness. Importing what it makes, with `Origin::Generated`, is [asset-pipeline](../assets/asset-pipeline.md)'s; provenance and consent rules are [asset-database](../assets/asset-database.md)'s.
 - NPC brains: [behavior](../game-ai/behavior.md). "Agent" in this doc always means an AI developer working in a harness.
 
@@ -76,7 +76,7 @@ Its outputs are tasks and commits, and its quality bar is the [verification](ver
 8. **Workspace manager**: creates git worktrees on `agents/<task>` branches; shares the build cache; checks the diff against the write set at submission; tears down after merge or abandonment.
 9. **Approval gate engine**: computes required `ApprovalGate`s from the diff (protected-area map, public-API diff, `unsafe` diff, dependency diff, budget/spec diff, licence diff) and shows them on the task in review.
 10. **Review links**: collaboration changelists, verification golden proposals and asset review items carry a task ID; the task's `done` state, set by a person, approves them.
-11. **Merge queue integration**: submit to the forge's merge queue via [collaboration](../editor/collaboration.md) `VcsProvider`; re-run impacted gates on the rebased change; bisect batch failures.
+11. **Merge queue integration**: submit to the forge's merge queue via collaboration (studio) `VcsProvider`; re-run impacted gates on the rebased change; bisect batch failures.
 12. **Post-merge monitor and rollback**: watch nightly gates and telemetry for regressions attributed to recent changes; open revert tasks automatically; fast-path revert approval.
 13. **Provenance recorder**: `ChangeProvenance` for each commit (task, harness run, harness, audit range, gates, approvers), stored as commit trailers plus a provenance index.
 14. **Metrics**: first-pass gate rate, submissions, send-back rate, escaped defects, lead time and human minutes per change, per harness and crate.
@@ -161,7 +161,7 @@ The engine does not see the harness's model calls.
 ### Content agents
 
 A content agent is a brief, not a program: any harness's model follows it through the
-`editor_*` tools a person's open studio serves ([editor-shell](../editor/editor-shell.md#serving-agents-from-the-studio)).
+`editor_*` tools a person's open studio serves (editor-shell (studio)).
 v1 has three, in `CONTENT_AGENTS`:
 
 | Agent | Suggests | Main tools |
@@ -188,7 +188,7 @@ brief with the ask.
   Lockfiles (`Cargo.lock`) are never in a write set; dependency changes go through a dedicated
   `Interface`-class task with human approval.
 - **Secrets**: none in the repo or the workspace. The harness holds its own sign-in.
-- **Binary assets**: content tasks take [collaboration](../editor/collaboration.md) `LockRequest`s
+- **Binary assets**: content tasks take collaboration (studio) `LockRequest`s
   for non-mergeable files before editing; the lock is released on merge or abandonment.
 
 ### Approval gates
@@ -461,16 +461,16 @@ pub enum AgentsError {
 |---|---|---|
 | [engine-mcp](engine-mcp.md) | Audit ranges (as data), `Permission` names from `euc_agent_surface` | `TaskStore` for the `tasks_*` tools; `HARNESSES` for `eucalyptus-mcp setup`; capability tokens per run (planned, EMCP-D4) |
 | [verification](verification.md) | `Gate`, `TestSuite` selection, gate verdicts, `Finding`s (with repro bundles), `PerfBaseline` comparisons, `DocFreshness` reports (intake) | Requests to run gates for a change; finding triage status; the task a golden proposal links to |
-| [collaboration](../editor/collaboration.md) | `VcsProvider` (branches, merge queue, PRs), `Changelist` (carries opaque `task` and `trailers`), `LockRequest`, `CollabSession`, `ParticipantKind::Agent` | Agents as participants with scoped permissions and presence; the task a changelist review links to |
+| collaboration (studio) | `VcsProvider` (branches, merge queue, PRs), `Changelist` (carries opaque `task` and `trailers`), `LockRequest`, `CollabSession`, `ParticipantKind::Agent` | Agents as participants with scoped permissions and presence; the task a changelist review links to |
 | [build-system](../build-ops/build-system.md) | `xtask` commands, CI pipeline definitions, `BuildProfile`, the shared build cache, layer map | — |
 | [asset-database](../assets/asset-database.md) | `AssetRecord`, `Provenance` | Task and run IDs written into asset `Provenance`; the task an asset review links to |
-| [editor-shell](../editor/editor-shell.md) | `EditorCommand` hooks, the task composer | `TaskStore`, `HARNESSES` and `open_terminal` for the board, review, Run and Launch. The diff shows in task review |
+| editor-shell (studio) | `EditorCommand` hooks, the task composer | `TaskStore`, `HARNESSES` and `open_terminal` for the board, review, Run and Launch. The diff shows in task review |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | Regression task requests (HTTP data contract) | Task status links back to the alert |
 | [scripting](../gameplay/scripting.md) | `WasmModule`, `HostCapability` for the trial path | — |
 
 **Interface requests**
 
-- [collaboration](../editor/collaboration.md): `VcsProvider` needs `create_branch`, `push`,
+- collaboration (studio): `VcsProvider` needs `create_branch`, `push`,
   `open_change(branch, title, body, trailers)`, `enqueue_merge`, `merge_status`, `revert(commit)`,
   and webhook-style events for queue results. Accepted: the trait has them, and `Changelist`
   carries opaque `task` and `trailers`.
@@ -518,7 +518,7 @@ one task board; the core is in-house from v1, with commodity infrastructure unde
   webhook delivery to the orchestrator service.
 - **Config as data**: protected-area map, people's roles, tool profiles, budgets per phase; all versioned in the
   repo and changed only through human-approved tasks.
-- **Studio** ([editor-shell](../editor/editor-shell.md)): task composer (description → task), plan
+- **Studio** (editor-shell (studio)): task composer (description → task), plan
   review, agent activity (tool calls from the audit log), the review column, provenance viewer,
   kill switch. Run and Launch open the harness. The diff shows in task review.
 - **CLI**: `xtask agent new|plan|status|cancel|pause|provenance`.

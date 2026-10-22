@@ -69,8 +69,8 @@
 | [Gameplay framework](../modules/gameplay/gameplay-framework.md) | S | Game mode, the pot, a saved night's take |
 | [Scripting](../modules/gameplay/scripting.md) | S | Rust hot reload of the game crate with ECS state preserved |
 | [UI runtime](../modules/gameplay/ui-runtime.md) | S | Text, buttons, simple layout, controller navigation |
-| [Editor shell](../modules/editor/editor-shell.md) | S | Launcher, output log, entity inspector, cvar panel, agent integration (Run and Launch open the user's harness in a terminal; the studio calls no model), PIE |
-| [Collaboration](../modules/editor/collaboration.md) | S | Git integration for change review |
+| Editor shell | S | Launcher, output log, entity inspector, cvar panel, agent integration (Run and Launch open the user's harness in a terminal; the studio calls no model), PIE |
+| Collaboration | S | Git integration for change review |
 | [Agent orchestration](../modules/ai-tooling/agent-orchestration.md) | v1 | Task board, plans, approval gates, git-worktree workspaces, provenance |
 | [Engine MCP](../modules/ai-tooling/engine-mcp.md) | v1 | Headless sessions, `ecs.*`, `render.capture_frame`, `input.replay`, metrics; module catalogue, spec and symbol search (`euc_knowledge`) |
 | [Verification](../modules/ai-tooling/verification.md) | v1 | Unit/property test harness, perf gates, golden frames, replay-based gameplay tests |

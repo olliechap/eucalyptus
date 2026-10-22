@@ -17,7 +17,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_weather` |
 | Depends on | [core/*](../core/ecs.md), [assets/*](../assets/asset-pipeline.md) (`AssetId`, `#[derive(Asset)]` profiles and presets), [world-partition](world-partition.md) |
-| Used by | Direct crate edges: [environment](../rendering/environment.md), [population](../game-ai/population.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), [world-editor](../editor/world-editor.md). Via data, not crate edges (see Integration points): [vfx](../rendering/vfx.md) (via environment: `wind_volume`, `WetnessParams`), [lighting-gi](../rendering/lighting-gi.md), [terrain-foliage](terrain-foliage.md), [physics](../simulation/physics.md), [vehicles](../simulation/vehicles.md), [audio-engine](../audio/audio-engine.md), [behavior](../game-ai/behavior.md), [replication](../networking/replication.md) |
+| Used by | Direct crate edges: [environment](../rendering/environment.md), [population](../game-ai/population.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md), world-editor (studio). Via data, not crate edges (see Integration points): [vfx](../rendering/vfx.md) (via environment: `wind_volume`, `WetnessParams`), [lighting-gi](../rendering/lighting-gi.md), [terrain-foliage](terrain-foliage.md), [physics](../simulation/physics.md), [vehicles](../simulation/vehicles.md), [audio-engine](../audio/audio-engine.md), [behavior](../game-ai/behavior.md), [replication](../networking/replication.md) |
 | Phase first needed | P2 (stub: S wind field), P4 (v1), v3 by P7 |
 | Status | Design |
 
@@ -448,7 +448,7 @@ pub enum EnvError {
 | [vfx](../rendering/vfx.md) | — (no crate edge: vfx reads weather via environment) | Wind and rain/snow rates for weather particles, as data via environment (`wind_volume`, `WetnessParams`) |
 | [audio-engine](../audio/audio-engine.md) | — | `WeatherState`, `WindField` for beds and gusts |
 | [terrain-foliage](terrain-foliage.md) | Shelter and puddle bytes, via the payload, not a crate edge | Wind parameters the environment renderer uploads; we do not talk to foliage shaders |
-| [world-editor](../editor/world-editor.md) | — | Preview `set_seconds` / `push_override` (editor rank = Cinematic) |
+| world-editor (studio) | — | Preview `set_seconds` / `push_override` (editor rank = Cinematic) |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `env.*` commands |
 
 Physics, vehicles, lighting, behaviour and vfx do not get a crate edge (vfx reads weather via environment). They read values someone else sampled (a wind vector, a wetness float, a visibility distance on `WeatherState.fog_density`). That keeps L2 physics off this L3 crate, which [physics](../simulation/physics.md) already requires.
@@ -502,7 +502,7 @@ No GPL. No runtime dependency on a numerics crate. If a later agent proposes `su
 - **Presets**: "clear noon", "storm", "fog lock" (competitive), "mission rain".
 - **Replication registration** of the snapshot resource and the strike event.
 - **Debug draw** channels in the dev overlay (region id, wind arrow, wetness). The renderer does not own these; [diagnostics](../core/diagnostics.md) `DebugDraw` does.
-- **Editor scrubber** stays in [world-editor](../editor/world-editor.md). We only have to honour `set_seconds` and a cinematic override.
+- **Editor scrubber** stays in world-editor (studio). We only have to honour `set_seconds` and a cinematic override.
 - **Docs**: rustdoc on `sample` stating the altitude and the purity rule; `AGENT.md` with the invariants below.
 
 ### Definition of done (v1, P4)

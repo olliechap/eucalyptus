@@ -187,7 +187,7 @@ person's approval.
 `unsafe extern`, `gen` keyword, RPIT capture and `if let` scope changes by hand; set
 `edition = "2024"` in `[workspace.package]`.
 
-**Done when.** `cargo test`; `cargo test -p pokered`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test`; `cargo run -p xtask -- ci`.
 
 **Review.** No public API change; tail-expression drop order changes reviewed in `unsafe` and lock
 code.

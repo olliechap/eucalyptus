@@ -17,7 +17,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_materials` (runtime: materials, instances, parameter buffers, resolve passes), `euc_shader_compiler` (shader toolchain, compiler service, permutation and cache management; feature `tools`, also shipped as a standalone cook/compile worker), `shaders/` (workspace shader library) |
 | Depends on | [renderer](renderer.md), [rhi](rhi.md), [asset-pipeline](../assets/asset-pipeline.md), [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md), [platform](../core/platform.md)) |
-| Used by | [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md), [environment](environment.md), [post-upscaling](post-upscaling.md), [vfx](vfx.md) (not geometry: GEO-D6), [terrain-foliage](../world/terrain-foliage.md), [ui-runtime](../gameplay/ui-runtime.md), [graph-tools](../editor/graph-tools.md) (material graph model), [packaging-deployment](../build-ops/packaging-deployment.md) (PSO prewarm) |
+| Used by | [character-rendering](character-rendering.md), [lighting-gi](lighting-gi.md), [environment](environment.md), [post-upscaling](post-upscaling.md), [vfx](vfx.md) (not geometry: GEO-D6), [terrain-foliage](../world/terrain-foliage.md), [ui-runtime](../gameplay/ui-runtime.md), graph-tools (studio) (material graph model), [packaging-deployment](../build-ops/packaging-deployment.md) (PSO prewarm) |
 | Phase first needed | P1 (stub: sprite shaders), v1 material graph by P2, PSO precompile by P3, terrain domain by P4, v2 layered BSDF by P5, v3 by P7 |
 | Status | Design |
 
@@ -80,7 +80,7 @@ The two hard requirements are **no shader-compile hitches ever** (competitive re
 
 **Out of scope (owned elsewhere)**
 
-- Graph editing UI and the `GraphModel` adapter over `MaterialGraph`: [graph-tools](../editor/graph-tools.md) (L6; this crate has no editor edge).
+- Graph editing UI and the `GraphModel` adapter over `MaterialGraph`: graph-tools (studio) (L6; this crate has no editor edge).
 - Pipeline objects and the on-disk driver cache: [rhi](rhi.md) (`PipelineDesc`, `PipelineCache`).
 - Material tile classification and binning: [renderer](renderer.md) (this crate provides the resolve shaders it dispatches).
 - Lighting integrals, shadows and GI: [lighting-gi](lighting-gi.md) (consumes the thin G-buffer and the BSDF evaluation functions from here).
@@ -112,7 +112,7 @@ The two hard requirements are **no shader-compile hitches ever** (competitive re
 20. **PSO manifests and prewarm**: merge enumerated keys with keys recorded in playtests and bot runs; cook-time compile; install-time and boot-time prewarm through RHI `PipelineCache::prewarm`; progress reporting to UI.
 21. **Hot reload**: file and asset watchers → incremental recompile (only affected permutations) → atomic pipeline swap at frame boundary; material instance parameter edits apply next frame without recompile.
 22. **Validation and linting**: material cost estimate (ALU, texture samples, registers) per domain with budgets; lint rules (unbounded loops, derivative use in compute without explicit derivatives, missing LOD on VT samples, NaN-unsafe ops).
-23. **Editor integration**: graph data and preview hooks for [graph-tools](../editor/graph-tools.md)' material adapter, live preview world with standard lighting rigs, instance parameter inspector, permutation and PSO stats panel, shader error panel with click-through.
+23. **Editor integration**: graph data and preview hooks for graph-tools (studio)' material adapter, live preview world with standard lighting rigs, instance parameter inspector, permutation and PSO stats panel, shader error panel with click-through.
 24. **Agent surface**: compile, validate, cost estimates, create graphs/instances from JSON, PSO coverage (see Agent surface).
 
 ## How it works
@@ -472,7 +472,7 @@ pub enum ShaderError {
 | [terrain-foliage](../world/terrain-foliage.md) | — | `MaterialDomain::Terrain` |
 | [post-upscaling](post-upscaling.md) | — | `MaterialDomain::PostProcess` |
 | [ui-runtime](../gameplay/ui-runtime.md) | — | `MaterialDomain::Ui` |
-| [graph-tools](../editor/graph-tools.md) | — | `MaterialGraph`, `ShaderCompiler` and preview hooks for its material adapter |
+| graph-tools (studio) | — | `MaterialGraph`, `ShaderCompiler` and preview hooks for its material adapter |
 | [packaging-deployment](../build-ops/packaging-deployment.md) | — (L5; its installer calls our prewarm) | PSO manifest and bytecode for its install-time `prewarm_pso` step |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `mat.*` commands |
 

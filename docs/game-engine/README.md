@@ -35,7 +35,10 @@ Status: **Design**. Each module doc has an implementation status that says what 
 12. [Decision log](#12-decision-log)
 13. [Glossary](#13-glossary)
 
-The studio, the desktop app where people direct agents and review their work: [gui/README.md](gui/README.md).
+The studio, the desktop app where people direct agents and review their work, is developed in its own
+repository (`eucalyptus-studio`). Its modules are the [Editor (L6)](#editor-l6) rows of the module index;
+this repository keeps the pieces it builds on (the agent surface, the task board, the engine MCP server
+and its studio link, the Play protocol and the settings files).
 
 ## 1. Vision
 
@@ -331,19 +334,19 @@ engine/
 │   │              euc_replication + euc_replication_macros, euc_replication_mesh,
 │   │              euc_netcode + euc_netcode_macros, euc_anticheat + euc_anticheat_integrity,
 │   │              euc_online + euc_online_svc)
-│   ├── editor/   (euc_editor + euc_editor_macros, euc_editor_world + euc_editor_world_tools,
+│   ├── editor/   (in the studio's repository: euc_editor + euc_editor_macros, euc_editor_world + euc_editor_world_tools,
 │   │              euc_editor_graph + euc_editor_graph_domains, euc_collab + euc_collab_server,
 │   │              euc_collab_vcs)
 │   ├── ai-tooling/(euc_agent_surface (L0), euc_agents, euc_engine_mcp + euc_knowledge,
 │   │              euc_engine_mcp_client, euc_verify + euc_verify_harness, euc_verify_bots)
 │   └── build-ops/(euc_build, euc_package, euc_telemetry + euc_telemetry_svc)
 ├── content/                    # engine sample content (meshes/box.gltf)
-├── games/                      # one folder per roadmap game: two-up/ (P1, not written yet), sky-pool-drop/ (P2, playable)
+├── games/                      # game plugin crates, made by the games_create tool; none are kept in this repository
 ├── services/                   # planned: backend deployables (matchmaker, fleet, telemetry ingest)
 └── shaders/                    # planned: shared shader library (Slang/WGSL)
 ```
 
-There is no `apps/` folder. The studio binary is `euc_editor`, and the MCP server binary
+There is no `apps/` folder. The studio binary is `euc_editor` (in the studio's repository), and the MCP server binary
 `eucalyptus-mcp` lives in `euc_engine_mcp`. These specs live in `docs/game-engine/` at the
 repository root, outside `engine/`.
 
@@ -589,12 +592,15 @@ the other specs match.
 
 ### Editor (L6)
 
+These modules are specified and built in the studio's repository (`eucalyptus-studio`), on top of this
+engine.
+
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Editor shell](modules/editor/editor-shell.md) | `euc_editor` | The studio: task board and review, inspector, undo, docking, PIE |
-| [World editor](modules/editor/world-editor.md) | `euc_editor_world` | Viewports, gizmos, outliner, terrain and placement tools |
-| [Graph tools](modules/editor/graph-tools.md) | `euc_editor_graph` | Shared node-graph editor for all graph assets |
-| [Collaboration](modules/editor/collaboration.md) | `euc_collab` | Multi-user editing, version control, human and AI participants |
+| Editor shell | `euc_editor` | The studio: task board and review, inspector, undo, docking, PIE |
+| World editor | `euc_editor_world` | Viewports, gizmos, outliner, terrain and placement tools |
+| Graph tools | `euc_editor_graph` | Shared node-graph editor for all graph assets |
+| Collaboration | `euc_collab` | Multi-user editing, version control, human and AI participants |
 
 ### AI tooling (L6)
 

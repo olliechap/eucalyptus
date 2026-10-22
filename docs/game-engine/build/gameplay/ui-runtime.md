@@ -46,7 +46,7 @@ loaded at run time, and its row becomes Done.
 
 **Tests.** `bitmap_text_snaps_to_pixels`, CPU canvas golden of a generated 8x8 font, GPU match.
 
-**Done when.** `cargo test -p euc_ui -p euc_renderer`; `cargo test -p pokered`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_ui -p euc_renderer`; `cargo run -p xtask -- ci`.
 
 **Review.** No font or text from a pack is committed; tests generate their font.
 

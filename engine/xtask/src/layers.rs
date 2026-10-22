@@ -62,13 +62,6 @@ const LAYERS: &[(&str, u8)] = &[
     // A dev-dependency of any crate (VER-D1); dev-dependencies are not checked.
     ("euc_verify_harness", 6),
     ("euc_verify_harness_macros", 6),
-    ("euc_editor", 6),
-    ("euc_editor_core", 6),
-    ("euc_collab", 6),
-    ("euc_collab_vcs", 6),
-    ("euc_editor_world", 6),
-    ("euc_editor_graph", 6),
-    ("euc_editor_graph_domains", 6),
 ];
 
 /// Same-layer edges the specs name. Each one must be in use.
@@ -119,32 +112,10 @@ const PEERS: &[(&str, &str)] = &[
     ("euc_client", "euc_package"),
     ("euc_engine_mcp", "euc_agents"),
     ("euc_engine_mcp", "euc_knowledge"),
-    ("euc_editor", "euc_agents"),
-    ("euc_editor", "euc_engine_mcp"),
-    ("euc_editor", "euc_knowledge"),
-    ("euc_collab_vcs", "euc_collab"),
-    ("euc_editor", "euc_collab"),
-    ("euc_editor", "euc_collab_vcs"),
-    // The studio wraps the shell's toolkit-free core (EDSHELL-D10).
-    ("euc_editor", "euc_editor_core"),
-    // Graph tools edit through the shell's commands and transactions (graph-tools.md).
-    ("euc_editor_graph", "euc_editor_core"),
-    // The studio draws graph tools' Graphs page.
-    ("euc_editor", "euc_editor_graph"),
-    // Domain adapters plug into the graph framework; the studio registers them.
-    ("euc_editor_graph_domains", "euc_editor_graph"),
-    ("euc_editor", "euc_editor_graph_domains"),
     // Verification reads specs and settings through the engine MCP module's knowledge crate.
     ("euc_verify", "euc_knowledge"),
     // The harness re-exports its own attribute macro.
     ("euc_verify_harness", "euc_verify_harness_macros"),
-    // The world editor's level is a shell transaction store (world-editor spec, Dependencies).
-    ("euc_editor_world", "euc_editor_core"),
-    // The studio's World page edits levels through the world editor.
-    ("euc_editor", "euc_editor_world"),
-    // The studio's Goldens page approves golden proposals through verification's store, and
-    // gives it the task board as the approval record (verification spec, "Goldens").
-    ("euc_editor", "euc_verify"),
 ];
 
 pub fn check_layers(root: &Path) -> Result<(), String> {

@@ -16,7 +16,7 @@
 | Layer | L1 Data |
 | Crate(s) | `euc_asset_db` (identity, records, graph, query; runtime-safe subset), `euc_asset_db_index` (feature `tools`: persistent index, structured and full-text search) |
 | Depends on | [memory](../core/memory.md), [math](../core/math.md), [reflection](../core/reflection.md), [platform](../core/platform.md), [runtime-kernel](../core/runtime-kernel.md), [diagnostics](../core/diagnostics.md) |
-| Used by | [asset-pipeline](asset-pipeline.md), [io-streaming](io-streaming.md), every L2+ module that references assets, [collaboration](../editor/collaboration.md), [replication](../networking/replication.md) (`AssetId`, `ContentHash` in replicated references), [engine-mcp](../ai-tooling/engine-mcp.md) (`asset.*` search for agents and harnesses), [agent-orchestration](../ai-tooling/agent-orchestration.md) (task-board review of agent-made and harness-made assets), [editor-shell](../editor/editor-shell.md) content browser |
+| Used by | [asset-pipeline](asset-pipeline.md), [io-streaming](io-streaming.md), every L2+ module that references assets, collaboration (studio), [replication](../networking/replication.md) (`AssetId`, `ContentHash` in replicated references), [engine-mcp](../ai-tooling/engine-mcp.md) (`asset.*` search for agents and harnesses), [agent-orchestration](../ai-tooling/agent-orchestration.md) (task-board review of agent-made and harness-made assets), editor-shell (studio) content browser |
 | Phase first needed | P1 (stub: `AssetId` by path), v1 by P2, v2 by P5, v3 by P7 |
 | Status | Design |
 
@@ -60,10 +60,10 @@ references, undo, collaboration) keys off those two values.
 
 - Importing, processing and cooking content: [asset-pipeline](asset-pipeline.md) (it reads records and writes cooked hashes back).
 - Loading bytes, packages and residency: [io-streaming](io-streaming.md) (it resolves `AssetId` to package locations).
-- Real-time multi-user editing sessions, locking UI and VCS backends: [collaboration](../editor/collaboration.md) (it feeds VCS state in through a trait defined here).
+- Real-time multi-user editing sessions, locking UI and VCS backends: collaboration (studio) (it feeds VCS state in through a trait defined here).
 - Making content with models: no engine crate does this (README D13). A harness makes the files; [asset-pipeline](asset-pipeline.md) imports them with `Origin::Generated`; review is a task on the [agent-orchestration](../ai-tooling/agent-orchestration.md) task board.
 - Spec, symbol and decision search for agents: [engine-mcp](../ai-tooling/engine-mcp.md) (it calls this module's asset search for assets).
-- Content browser UI: [editor-shell](../editor/editor-shell.md) (built on this module's queries).
+- Content browser UI: editor-shell (studio) (built on this module's queries).
 - Serialisation formats and schema migrations of asset payloads: [reflection](../core/reflection.md).
 
 ## What to build
@@ -512,9 +512,9 @@ pub enum AssetDbError {
 | [io-streaming](io-streaming.md) | — | `AssetId`, `ContentHash`, `RuntimeRegistry` (redirects, types, package hints), `DependencyGraph` hard closures at cook time for package layout |
 | [world-partition](../world/world-partition.md) | — | Hard-dependency closures for cell manifests; `AssetRef<T>` in placed instances |
 | All runtime modules | — | `AssetRef<T>`, `AssetType` trait |
-| [collaboration](../editor/collaboration.md) | `VcsStateFeed` implementation (adapter over its `VcsProvider`) | Per-asset VCS state in records and queries; branch-local index per worktree |
+| collaboration (studio) | `VcsStateFeed` implementation (adapter over its `VcsProvider`) | Per-asset VCS state in records and queries; branch-local index per worktree |
 | [agent-orchestration](../ai-tooling/agent-orchestration.md) | — | `Origin::Agent` and `Origin::Generated` entries linked to task and `ChangeProvenance` IDs; validation results a review task links to (a person marks it done) |
-| [editor-shell](../editor/editor-shell.md) | — | Content browser data, search, validation results |
+| editor-shell (studio) | — | Content browser data, search, validation results |
 | [packaging-deployment](../build-ops/packaging-deployment.md) | — | Licence report, ship-blocker validation, `.mreg` build input |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `asset.*` commands; `search_text` and `AssetQuery` behind its catalogue search for assets |
 
@@ -584,7 +584,7 @@ runtime registry; those are in-house from P2.
 - **Editor integration**: content browser (grid/list, filters, search box with fuzzy
   matching), asset inspector showing record, provenance timeline, dependency and reference viewers
   (graph view up to depth 3), validation panel with one-click fixes, redirect fix-up dialog.
-- **VCS adapters**: Git+LFS and the Perforce-class backend via [collaboration](../editor/collaboration.md)'s `VcsStateFeed` implementation; a null feed for tests.
+- **VCS adapters**: Git+LFS and the Perforce-class backend via collaboration (studio)'s `VcsStateFeed` implementation; a null feed for tests.
 - **Cook integration**: `.mreg` generation step and licence report in the ship cook.
 - **CLI**: `xtask assetdb {rebuild, check, query, search, fix-redirects, licence-report}`.
 - **Synthetic corpus generator** for 10k/1M/5M-asset benchmarks.
@@ -719,7 +719,7 @@ licence; treat provenance completeness as a ship gate, not a nice-to-have.
 - **Index corruption on crash.** Mitigation: KV store with crash-safe commits; integrity check on
   open; automatic rebuild on `IndexCorrupt`.
 - **Proposed: shared asset index service.** A team-wide server for the v3 index does not fit an
-  existing module; it may belong to [collaboration](../editor/collaboration.md) or a new
+  existing module; it may belong to collaboration (studio) or a new
   build-ops service. Flagged for the integration pass.
 - **Open question**: should `UserId`/`ParticipantRef` live here (L1) or in a lower core crate?
   Current lean: define opaque newtypes here; collaboration maps them.

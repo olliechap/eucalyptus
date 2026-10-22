@@ -1,18 +1,18 @@
 # Eucalyptus
 
-The Eucalyptus Engine lives in `engine/`. Its crates use the `euc_` prefix. Games live in `engine/games/<game>/` as plugin crates and never fork `euc_*` crates; a game records the engine changes it needs in its `docs/engine-improvements.md`. The phase 1 and 2 games (*Two-Up* and *Sky Pool Drop*) were removed in October 2026; the roadmap's phase plans in `docs/game-engine/roadmap/` still describe the module levels each phase brings.
+The Eucalyptus Engine lives in `engine/`. Its crates use the `euc_` prefix. This repository holds the engine only: the studio (the desktop editor) and the games built on the engine live in their own repositories. A game is a plugin crate that never forks `euc_*` crates; it records the engine changes it needs in its `docs/engine-improvements.md`. No game's content, text or assets go into this repository.
 
-The game in the repo is `engine/games/pokered/`: a reimplementation of the pret/pokered disassembly. Its content belongs to its owners and is never committed: each player makes a data pack from their own pokered clone with `pokered-import` and keeps it outside the repo. Never add files from a pokered clone or a pack, and write the game's own messages in our own words or read them from the pack by label.
+## What to work on
 
-Where the work stands, what is half-built and what to pick up next is in `HANDOFF.md`.
+The plan is `docs/game-engine/build/`: every module has a build spec that breaks its remaining work into work packages (WPs) with a milestone, size, dependencies and status. `cargo run -p xtask -- plan --ready` lists what can start. Follow "Rules for every work package" in `docs/game-engine/build/README.md`. An implementer sets a WP to `review`; a person marks it `done`. `progress.md` is the matrix of where every module stands, and the module specs in `docs/game-engine/modules/` are the source of truth for design.
 
-## Game docs
+## Docs
 
-Read a game's `docs/` before adding a feature to it. Do not mark an Open section Decided; a person does that. `docs/game/` (the Aus Vegas bible) is open: do not implement `docs/game/11-open.md`. Record a recommended engine change in the game's `docs/engine-improvements.md`. Do not invent a row.
+Read a module's spec and build spec before changing it. Do not mark an Open section of any doc Decided; a person does that. When a WP changes what a module has built, update the spec's **Implementation status** and the module's row in `progress.md` in the same change.
 
 ## Licences
 
-zstd, OpenUSD, and the DirectStorage SDK are not dependencies yet. Decide each one when that dependency is added. The expected choices are BSD-3 for zstd, glTF until an OpenUSD licence read passes, and DirectStorage as an optional Windows backend with the portable path as the default.
+The engine is licensed under MIT OR Apache-2.0. New third-party crates need a licence `engine/deny.toml` allows. zstd, OpenUSD, and the DirectStorage SDK are not dependencies yet; decide each one when it is added. The expected choices are BSD-3 for zstd, glTF until an OpenUSD licence read passes, and DirectStorage as an optional Windows backend with the portable path as the default.
 
 ## Engine tools
 
@@ -20,7 +20,7 @@ The engine's MCP server is `eucalyptus` in `.mcp.json`. Use it to read engine st
 
 ## Settings
 
-Every module declares its settings in `<module>.settings.ron` beside its spec. The studio's Settings page and the engine tools read those files. Add or change a setting there, never in a page of its own. Format and rules: `docs/game-engine/settings.md`. A setting the engine does not read yet stays without `live: true`.
+Every module declares its settings in `<module>.settings.ron` beside its spec. The engine tools read those files. Add or change a setting there, never in a page or constant of its own. Format and rules: `docs/game-engine/settings.md`. A setting the engine does not read yet stays without `live: true`.
 
 ## Secrets
 
@@ -31,10 +31,7 @@ Do not add secrets, tokens, or keys.
 From `engine/`, with Rust 1.99 (`engine/rust-toolchain.toml`):
 
 ```bash
-cargo test
-cargo run -p xtask -- check-deps
-cargo run -p xtask -- check-settings
-cargo test -p pokered
+cargo run -p xtask -- ci
 ```
 
-`cargo run -p euc_editor` opens the studio ([guide](docs/studio.md)). The studio does not call a model. It uses the network only for Git Sync, Push and LFS locks, when a person presses them.
+It runs format, clippy, every test, the determinism double run, and the layer, server, settings and build plan checks, then cargo-deny when it is installed. GitHub Actions is off for this repository, so this is the check before anything merges. `CONTRIBUTING.md` lists the system packages Linux needs.

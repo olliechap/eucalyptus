@@ -75,7 +75,7 @@ Everything from P2 carries forward. New or hardened in P3:
 | [Prediction and lag compensation](../modules/networking/prediction-lag-compensation.md) | v1 | Prediction and reconciliation for pawns and the spanner, interpolation buffers, server rewind ≤ 250 ms, hit claims and verdicts, clock sync |
 | [Anti-cheat](../modules/networking/anti-cheat.md) | v1 | Server validation of movement and hits; the client does not decide the cell's fate |
 | [Online services](../modules/networking/online-services.md) | v1 | Dedicated server allocation, private sessions, parties, accounts, region ping beacons |
-| [Editor shell](../modules/editor/editor-shell.md) | ↑ | Multi-client PIE with simulated latency/loss per client; net debug overlays |
+| Editor shell | ↑ | Multi-client PIE with simulated latency/loss per client; net debug overlays |
 | [Engine MCP](../modules/ai-tooling/engine-mcp.md) | ↑ | Multi-world sessions (server + N clients), net stats, hit-registration traces |
 | [Verification](../modules/ai-tooling/verification.md) | ↑ | Playtest bots, 16-client net soaks under conditioners, hit-registration tests, server tick gates |
 | [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | ↑ | Dedicated server container images |

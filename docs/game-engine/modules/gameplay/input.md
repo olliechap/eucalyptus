@@ -16,7 +16,7 @@
 | Layer | L2 Engine services |
 | Crate(s) | `euc_input` |
 | Depends on | [platform](../core/platform.md), [ecs](../core/ecs.md), [runtime-kernel](../core/runtime-kernel.md), [math](../core/math.md), [reflection](../core/reflection.md), [memory](../core/memory.md), [diagnostics](../core/diagnostics.md), [asset-database](../assets/asset-database.md) (`AssetRef` for context and haptic assets) |
-| Used by | [gameplay-framework](gameplay-framework.md), [ui-runtime](ui-runtime.md), [player-settings](player-settings.md), [scripting](scripting.md), [narrative-cinematics](narrative-cinematics.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md), [anti-cheat](../networking/anti-cheat.md), [verification](../ai-tooling/verification.md), [editor-shell](../editor/editor-shell.md) |
+| Used by | [gameplay-framework](gameplay-framework.md), [ui-runtime](ui-runtime.md), [player-settings](player-settings.md), [scripting](scripting.md), [narrative-cinematics](narrative-cinematics.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md), [anti-cheat](../networking/anti-cheat.md), [verification](../ai-tooling/verification.md), editor-shell (studio) |
 | Phase first needed | P1 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
@@ -500,7 +500,7 @@ fn fire_weapon(mut actions: Actions<ShooterActions>, q: Query<(&PlayerSlotRef, &
 | [player settings](player-settings.md) | — (no crate edge upward; settings writes the saved look and dead-zone numbers into input's cvars and `BindingProfile`) | Rebinding API for settings screens (`Rebinder`), `BindingProfile`, `required` on `InputAction`, `look_scale_from_cm` (cm/360, DPI and FOV to a look scale). The menu does not sample devices |
 | [scripting](scripting.md), [narrative-cinematics](narrative-cinematics.md) | — | `Actions<A>` through generated `ScriptApi` bindings; context push for cinematics ("SkipCinematic") |
 | [verification](../ai-tooling/verification.md) | — | `InputRecorder`, `InputSource` for `PlaytestBot` injection |
-| [editor-shell](../editor/editor-shell.md) | Editor viewport context | Context editor and haptics editor panels (implemented in editor crates using the agent surface) |
+| editor-shell (studio) | Editor viewport context | Context editor and haptics editor panels (implemented in editor crates using the agent surface) |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` trait | `input.*` commands |
 
 **Interface requests**

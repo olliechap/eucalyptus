@@ -16,7 +16,7 @@
 | Layer | L1 Data |
 | Crate(s) | `euc_asset_pipeline` (cook graph, scheduling, hot reload, plugin registry), `euc_asset_import` (built-in importers), `euc_ddc` (derived-data cache: local CAS + remote client); cook-farm worker binary (planned) in `euc_asset_pipeline` |
 | Depends on | [memory](../core/memory.md), [math](../core/math.md), [reflection](../core/reflection.md), [platform](../core/platform.md), [runtime-kernel](../core/runtime-kernel.md), [diagnostics](../core/diagnostics.md), [ecs](../core/ecs.md) (entity templates only), [asset-database](asset-database.md), [io-streaming](io-streaming.md) (peer L1 edge; both specs list it, see Integration points) |
-| Used by | Processor plugins from [geometry](../rendering/geometry.md), [materials-shaders](../rendering/materials-shaders.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [destruction](../simulation/destruction.md), [terrain-foliage](../world/terrain-foliage.md), [world-partition](../world/world-partition.md); [editor-shell](../editor/editor-shell.md), [engine-mcp](../ai-tooling/engine-mcp.md) (`pipeline.import`, how a harness hands in files it made), [build-system](../build-ops/build-system.md), [packaging-deployment](../build-ops/packaging-deployment.md) |
+| Used by | Processor plugins from [geometry](../rendering/geometry.md), [materials-shaders](../rendering/materials-shaders.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [destruction](../simulation/destruction.md), [terrain-foliage](../world/terrain-foliage.md), [world-partition](../world/world-partition.md); editor-shell (studio), [engine-mcp](../ai-tooling/engine-mcp.md) (`pipeline.import`, how a harness hands in files it made), [build-system](../build-ops/build-system.md), [packaging-deployment](../build-ops/packaging-deployment.md) |
 | Phase first needed | P1 (stub: loose files), P2 (v1), v2 by P4, v3 by P7 |
 | Status | Design |
 
@@ -499,7 +499,7 @@ impl Processor for MeshletProcessor {
 | [diagnostics](../core/diagnostics.md) | `tracing`, `Metrics`, `BudgetMonitor` | `euc.pipeline.*` spans, cook metrics |
 | [geometry](../rendering/geometry.md), [materials-shaders](../rendering/materials-shaders.md), [audio-engine](../audio/audio-engine.md), [animation](../simulation/animation.md), [destruction](../simulation/destruction.md), [world-partition](../world/world-partition.md), [terrain-foliage](../world/terrain-foliage.md), [procedural-generation](../world/procedural-generation.md) | `Processor` implementations (e.g. `MeshletProcessor`) registered via `EnginePlugin` | IR types, `CookCtx`, scheduling, caching, `AssetChanged` for their runtime reload |
 | [renderer](../rendering/renderer.md), [physics](../simulation/physics.md), all runtime consumers | — | `AssetChanged` event for hot reload |
-| [editor-shell](../editor/editor-shell.md) | — | Import dialogs data, cook status, key explanations |
+| editor-shell (studio) | — | Import dialogs data, cook status, key explanations |
 | [build-system](../build-ops/build-system.md) | — | `xtask cook` entry point, cook reports as CI artifacts |
 | [packaging-deployment](../build-ops/packaging-deployment.md) | — | `CookedArtifact`s and manifests for ship packaging |
 | [verification](../ai-tooling/verification.md) | — | Determinism double-cook results, golden cooked artifacts |
