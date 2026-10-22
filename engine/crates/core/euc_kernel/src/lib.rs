@@ -3,6 +3,9 @@
 //!
 //! This crate does not depend on `euc_diagnostics`. Diagnostics depends on the kernel instead.
 //!
+//! [`AppStates`] is the app-level state stack (boot, menu, play, pause) a game defines its own
+//! states for.
+//!
 //! [`pie`] is the game's side of Play in the studio: the `--pie` flags, the control channel
 //! over stdin and stdout, and a gate for pause and step.
 
@@ -10,8 +13,10 @@
 
 pub mod pie;
 mod scope;
+mod states;
 
 pub use scope::Scope;
+pub use states::{AppStateKind, AppStates};
 
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};

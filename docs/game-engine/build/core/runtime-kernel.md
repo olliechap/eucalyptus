@@ -249,7 +249,7 @@ Pokered in Standalone, pause and step work; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | KERN-01 | todo |
+| M1 | S | KERN-01 | review |
 
 **Goal.** Games share a small state stack (boot, menu, loading, play, pause and game-defined states)
 with run conditions, instead of each game writing its own.
