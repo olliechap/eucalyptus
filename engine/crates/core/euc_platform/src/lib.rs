@@ -2,6 +2,11 @@
 //! rumble, a monotonic clock, save storage, portable non-blocking UDP sockets, and dynamic
 //! libraries.
 //!
+//! The `window` feature (winit) and the `gamepads` feature (gilrs) are on by default and are
+//! the only external presentation dependencies here. Servers and sim crates depend on this
+//! crate with `default-features = false`: every type stays, and only the functions that touch
+//! a window or the OS gamepad backend go away.
+//!
 //! Event loops live in the apps because winit 0.30 creates windows inside the application
 //! handler. Apps describe their window with [`WindowDesc`] and build it with
 //! [`window_attributes`], or with [`DisplaySettings::window_attributes`] to honour the player's
@@ -13,19 +18,27 @@
 //! timestamp on the [`now_ns`] timeline.
 
 mod display;
+#[cfg(feature = "gamepads")]
+mod gamepad;
+// Without the `gamepads` feature the native backend never starts, so servers link no gilrs.
+#[cfg(not(feature = "gamepads"))]
+#[path = "gamepad_off.rs"]
 mod gamepad;
 mod input;
 mod keys;
 mod net;
 mod storage;
+#[cfg(feature = "window")]
 mod winit_input;
 
 use std::path::Path;
 use std::time::Instant;
 
+#[cfg(feature = "window")]
+pub use display::monitors;
 pub use display::{
-    monitors, parse_resolution, pick_mode, DisplaySettings, MonitorInfo, VideoMode, WindowMode,
-    MONITOR_KEY, REFRESH_KEY, RESOLUTION_KEY, WINDOW_MODE_KEY,
+    parse_resolution, pick_mode, DisplaySettings, MonitorInfo, VideoMode, WindowMode, MONITOR_KEY,
+    REFRESH_KEY, RESOLUTION_KEY, WINDOW_MODE_KEY,
 };
 pub use input::{
     now_ns, DeviceDesc, DeviceEvent, DeviceId, DeviceInfo, DeviceKind, GamepadBackend,
@@ -35,6 +48,7 @@ pub use input::{
 pub use keys::KeyCode;
 pub use net::{open_udp, PlatformUdp, UdpOptions};
 pub use storage::{known_dir, read_file, write_atomic, KnownDir};
+#[cfg(feature = "window")]
 pub use winit_input::{raw_from_device_event, raw_from_window_event};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +59,7 @@ pub struct WindowDesc {
 }
 
 /// winit attributes for a window. Sizes are logical pixels.
+#[cfg(feature = "window")]
 pub fn window_attributes(desc: &WindowDesc) -> winit::window::WindowAttributes {
     winit::window::Window::default_attributes()
         .with_title(desc.title.clone())
@@ -261,6 +276,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "window")]
     fn window_attributes_carry_the_title() {
         let desc = WindowDesc {
             title: "Eucalyptus".into(),
@@ -268,6 +284,10 @@ mod tests {
             height: 800,
         };
         assert_eq!(window_attributes(&desc).title, "Eucalyptus");
+    }
+
+    #[test]
+    fn key_names_parse() {
         assert_eq!(KeyCode::from_name("b"), KeyCode::B);
         assert_eq!(KeyCode::from_name("F13"), KeyCode::Unknown);
     }

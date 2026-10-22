@@ -5,8 +5,10 @@
 //! player settings keeps or reverts the change after its confirm timer.
 
 use euc_reflect::settings::SettingValue;
+#[cfg(feature = "window")]
 use winit::window::{Fullscreen, Window, WindowAttributes};
 
+#[cfg(feature = "window")]
 use crate::{window_attributes, PlatformError, WindowDesc};
 
 /// Windowed, borderless or exclusive fullscreen.
@@ -118,6 +120,7 @@ impl DisplaySettings {
     /// Window attributes for the first window. A windowed start uses the resolution if one is
     /// set; borderless starts on the current monitor. Exclusive mode needs a monitor handle,
     /// so it starts borderless and [`DisplaySettings::apply`] switches once the window exists.
+    #[cfg(feature = "window")]
     pub fn window_attributes(&self, desc: &WindowDesc) -> WindowAttributes {
         let mut sized = desc.clone();
         if let (WindowMode::Windowed, Some((w, h))) = (self.mode, self.resolution) {
@@ -135,6 +138,7 @@ impl DisplaySettings {
 
     /// Applies these settings to a live window and returns what was applied. Exclusive mode
     /// with no matching video mode falls back to borderless on that monitor.
+    #[cfg(feature = "window")]
     pub fn apply(&self, window: &Window) -> Result<DisplaySettings, PlatformError> {
         let monitor = window
             .available_monitors()
@@ -195,6 +199,7 @@ pub struct VideoMode {
     pub bit_depth: u16,
 }
 
+#[cfg(feature = "window")]
 impl VideoMode {
     fn from_winit(mode: &winit::monitor::VideoModeHandle) -> Self {
         Self {
@@ -218,6 +223,7 @@ pub struct MonitorInfo {
 }
 
 /// The monitors the window's display server reports.
+#[cfg(feature = "window")]
 pub fn monitors(window: &Window) -> Vec<MonitorInfo> {
     window
         .available_monitors()
@@ -298,6 +304,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "window")]
     fn exclusive_starts_borderless() {
         let desc = WindowDesc {
             title: "t".into(),

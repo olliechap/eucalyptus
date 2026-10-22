@@ -11,14 +11,14 @@ euc_asset_pipeline = { workspace = true }
 euc_audio = { workspace = true }
 euc_char_render = { workspace = true }
 euc_env_render = { workspace = true }
-euc_input = { workspace = true }
+euc_input = { workspace = true, features = ["devices"] }
 euc_lighting = { workspace = true }
 euc_materials = { workspace = true }
 euc_math = { workspace = true }
 # The installed game's first-launch PSO warm-up (`euc_package::prewarm`), a peer at L5
 # (runtime-kernel spec, "Game client").
 euc_package = { workspace = true, features = ["prewarm"] }
-euc_platform = { workspace = true }
+euc_platform = { workspace = true, features = ["window", "gamepads"] }
 euc_post = { workspace = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }

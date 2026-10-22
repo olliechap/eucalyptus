@@ -58,6 +58,7 @@ key_codes! {
     F7 => "F7", F8 => "F8", F9 => "F9", F10 => "F10", F11 => "F11", F12 => "F12",
 }
 
+#[cfg(feature = "window")]
 impl KeyCode {
     /// The engine key for a winit physical key.
     pub fn from_winit(code: winit::keyboard::KeyCode) -> Self {
@@ -161,6 +162,11 @@ mod tests {
         assert_eq!(KeyCode::from_name("w"), KeyCode::W);
         assert_eq!(KeyCode::from_name("Enter"), KeyCode::Enter);
         assert_eq!(KeyCode::from_name("NoSuchKey"), KeyCode::Unknown);
+    }
+
+    #[test]
+    #[cfg(feature = "window")]
+    fn winit_keys_map_to_engine_keys() {
         assert_eq!(
             KeyCode::from_winit(winit::keyboard::KeyCode::ArrowLeft),
             KeyCode::Left

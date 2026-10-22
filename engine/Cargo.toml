@@ -67,7 +67,7 @@ publish = false
 [workspace.dependencies]
 euc_math = { path = "crates/core/euc_math" }
 euc_memory = { path = "crates/core/euc_memory" }
-euc_platform = { path = "crates/core/euc_platform" }
+euc_platform = { path = "crates/core/euc_platform", default-features = false }
 euc_reflect = { path = "crates/core/euc_reflect" }
 euc_kernel = { path = "crates/core/euc_kernel" }
 euc_diagnostics = { path = "crates/core/euc_diagnostics" }
@@ -90,7 +90,7 @@ euc_tilemap = { path = "crates/world/euc_tilemap" }
 euc_physics = { path = "crates/simulation/euc_physics" }
 euc_animation = { path = "crates/simulation/euc_animation" }
 euc_audio = { path = "crates/audio/euc_audio" }
-euc_input = { path = "crates/gameplay/euc_input" }
+euc_input = { path = "crates/gameplay/euc_input", default-features = false }
 euc_transport = { path = "crates/networking/euc_transport" }
 euc_ui = { path = "crates/gameplay/euc_ui" }
 euc_settings = { path = "crates/gameplay/euc_settings" }
