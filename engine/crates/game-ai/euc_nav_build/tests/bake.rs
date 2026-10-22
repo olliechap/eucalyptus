@@ -376,6 +376,27 @@ fn bakes_are_deterministic() {
 }
 
 #[test]
+fn bake_is_identical_twice() {
+    // Every tile's saved `.mnav` bytes match across two bakes of the same input.
+    let map = test_maps::rooms();
+    let bake = || {
+        bake_level(
+            &map.input,
+            WorldPos::ORIGIN,
+            &AgentProfile::default(),
+            &config(),
+        )
+        .unwrap()
+        .into_mesh()
+        .unwrap()
+        .to_bytes()
+    };
+    let first = bake();
+    assert!(!first.is_empty());
+    assert_eq!(first, bake());
+}
+
+#[test]
 fn doors_gate_links_and_obstacles_carve_doorways() {
     // Two rooms; the wall between them has a doorway at z 4..6 and no other way through.
     let mut map = TestMap::default();

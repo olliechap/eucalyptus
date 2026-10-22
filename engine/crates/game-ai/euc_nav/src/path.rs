@@ -2,7 +2,9 @@
 //! algorithm, and the path corridor an agent follows.
 
 use std::cmp::Ordering;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BinaryHeap, HashMap};
+use std::hash::BuildHasherDefault;
 
 use euc_math::{Vec3, WorldPos};
 
@@ -113,6 +115,10 @@ enum End {
     Failed(PathFailure),
 }
 
+/// A* node lookup on the hot path. It is only looked up, never iterated, and its hasher has
+/// fixed keys, so nothing about a run's hash seed can reach a path.
+type NodeIndex = HashMap<PolyRef, u32, BuildHasherDefault<DefaultHasher>>;
+
 /// One A* search, run a slice at a time.
 #[derive(Clone, Debug)]
 pub(crate) struct Search {
@@ -123,7 +129,7 @@ pub(crate) struct Search {
     goals: Goals,
     heuristic_goal: Vec3,
     nodes: Vec<Node>,
-    index: HashMap<PolyRef, u32>,
+    index: NodeIndex,
     open: BinaryHeap<Open>,
     best: (u32, f32),
     max_cost: Option<f32>,
@@ -197,7 +203,7 @@ impl Search {
             goals,
             heuristic_goal,
             nodes: Vec::new(),
-            index: HashMap::new(),
+            index: NodeIndex::default(),
             open: BinaryHeap::new(),
             best: (0, f32::INFINITY),
             max_cost: max_cost.filter(|c| c.is_finite() && *c > 0.0),

@@ -162,6 +162,9 @@ pub struct PathTickStats {
     pub rolled_over: u32,
     /// True when the time or node budget stopped the tick.
     pub budget_hit: bool,
+    /// True when a deterministic queue was handed a time budget and ran on node counts alone.
+    pub time_budget_refused: bool,
+    /// Wall time the tick took; zero when no time budget was in force.
     pub elapsed: Duration,
 }
 
@@ -175,8 +178,13 @@ struct Pending {
 
 /// The query queue. Brains enqueue; the dispatcher runs slices under a budget; results wait
 /// until taken.
+///
+/// A [deterministic](PathRequests::deterministic) queue counts A* expansions only: it never
+/// reads the clock, and it refuses a [`PathBudget::time_budget`], so the same requests finish on
+/// the same ticks on every run and machine.
 #[derive(Clone, Debug, Default)]
 pub struct PathRequests {
+    deterministic: bool,
     next: u32,
     tick: u64,
     pending: Vec<Pending>,
@@ -188,6 +196,19 @@ pub struct PathRequests {
 impl PathRequests {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A queue for deterministic runs (replays, lockstep, tests): budgets are node counts only.
+    pub fn deterministic() -> Self {
+        Self {
+            deterministic: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the queue refuses time budgets.
+    pub fn is_deterministic(&self) -> bool {
+        self.deterministic
     }
 
     /// Queues a query.
@@ -246,10 +267,17 @@ impl PathRequests {
         prio
     }
 
-    /// Runs slices in (priority, requester, ticket) order until the budget is spent.
+    /// Runs slices in (priority, requester, ticket) order until the budget is spent. A
+    /// deterministic queue ignores `budget.time_budget` and says so in the stats.
     pub fn update(&mut self, mesh: &NavMesh, budget: &PathBudget) -> PathTickStats {
-        let started = budget.time_budget.map(|_| Instant::now());
         let mut stats = PathTickStats::default();
+        let time_budget = if self.deterministic {
+            stats.time_budget_refused = budget.time_budget.is_some();
+            None
+        } else {
+            budget.time_budget
+        };
+        let started = time_budget.map(|_| Instant::now());
         let mut order: Vec<(std::cmp::Reverse<PathPriority>, u64, PathTicket, usize)> = self
             .pending
             .iter()
@@ -271,7 +299,7 @@ impl PathRequests {
                     stats.budget_hit = true;
                     break 'queries;
                 }
-                if let (Some(t0), Some(limit)) = (started, budget.time_budget) {
+                if let (Some(t0), Some(limit)) = (started, time_budget) {
                     if t0.elapsed() >= limit {
                         stats.budget_hit = true;
                         break 'queries;

@@ -4,7 +4,7 @@
 //!
 //! Runs single-threaded in agent order, so the same inputs give the same positions.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use euc_math::{Vec2, Vec3, WorldPos};
 
@@ -526,7 +526,7 @@ impl Crowd {
             .collect();
         let cell = self.config.grid_cell_m.max(0.5) as f64;
         let key = |p: WorldPos| ((p.0.x / cell).floor() as i64, (p.0.z / cell).floor() as i64);
-        let mut grid: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
+        let mut grid: BTreeMap<(i64, i64), Vec<u32>> = BTreeMap::new();
         for (i, s) in snapshot.iter().enumerate() {
             if let Some(s) = s.as_ref().filter(|s| s.active) {
                 grid.entry(key(s.pos)).or_default().push(i as u32);

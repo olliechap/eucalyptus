@@ -1,7 +1,7 @@
 //! The runtime tile grid: tile slots with generations, stitching across tile edges, off-mesh
 //! links and their gates, and connected components for O(1) "can never reach" answers.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use euc_math::{Vec3, WorldPos};
@@ -54,7 +54,7 @@ pub(crate) struct Slot {
 #[derive(Clone, Debug, Default)]
 pub struct NavMesh {
     pub(crate) slots: Vec<Slot>,
-    index: HashMap<NavTileKey, u32>,
+    index: BTreeMap<NavTileKey, u32>,
     links: Vec<LinkEntry>,
     gates: BTreeMap<GateId, bool>,
     version: u64,
