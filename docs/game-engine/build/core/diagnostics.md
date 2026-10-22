@@ -26,7 +26,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | KERN-02 | todo |
+| M1 | S | KERN-02 | review |
 
 **Goal.** Installing diagnostics' profiler on a `JobSystem` shows every job, wait and frame in Tracy
 and in `trace.json`.

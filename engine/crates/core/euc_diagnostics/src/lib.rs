@@ -16,7 +16,7 @@ use euc_math::Vec3;
 use euc_memory::MemTag;
 
 pub use capture::{log_capture, CapturedRecord, LogCapture};
-pub use kernel::{publish_latency, LATENCY_METRICS};
+pub use kernel::{publish_latency, TracyProfiler, LATENCY_METRICS};
 pub use registry::{
     is_valid_metric_name, MetricDesc, MetricError, MetricKind, MetricRegistry, MetricRow,
     MAX_METRICS,
@@ -344,90 +344,10 @@ pub fn copy_crash_tail(src: &[u8], dst: &mut [u8]) -> usize {
     n
 }
 
-struct TraceEvent {
-    name: &'static str,
-    phase: &'static str,
-    ts_us: u128,
-}
-
-pub struct ProfilerHooks {
-    start: std::time::Instant,
-    events: Vec<TraceEvent>,
-    tracy_names: Vec<&'static str>,
-}
-
-impl ProfilerHooks {
-    pub fn new() -> Self {
-        let _client = tracy_client::Client::start();
-        Self {
-            start: std::time::Instant::now(),
-            events: Vec::new(),
-            tracy_names: Vec::new(),
-        }
-    }
-
-    fn micros(&self) -> u128 {
-        self.start.elapsed().as_micros()
-    }
-
-    pub fn job(&mut self, name: &'static str, work: impl FnOnce()) {
-        let span = tracy_client::Client::start().span_alloc(
-            Some(name),
-            "kernel_job",
-            "euc_diagnostics",
-            0,
-            0,
-        );
-        self.tracy_names.push(name);
-        let ts_us = self.micros();
-        self.events.push(TraceEvent {
-            name,
-            phase: "B",
-            ts_us,
-        });
-        work();
-        let ts_us = self.micros();
-        self.events.push(TraceEvent {
-            name,
-            phase: "E",
-            ts_us,
-        });
-        drop(span);
-    }
-
-    pub fn trace_json(&self) -> String {
-        let mut body = String::from("{\"traceEvents\":[");
-        for (index, event) in self.events.iter().enumerate() {
-            if index > 0 {
-                body.push(',');
-            }
-            body.push_str(&format!(
-                "{{\"name\":\"{}\",\"ph\":\"{}\",\"ts\":{},\"pid\":1,\"tid\":1}}",
-                event.name, event.phase, event.ts_us
-            ));
-        }
-        body.push_str("]}");
-        body
-    }
-
-    /// Names passed to the Tracy client, one per line.
-    pub fn tracy_capture(&self) -> String {
-        self.tracy_names.join("\n")
-    }
-
-    pub fn client_running(&self) -> bool {
-        tracy_client::Client::is_running()
-    }
-}
-
-impl Default for ProfilerHooks {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
+/// What one profiled job costs, in nanoseconds: the mean of `samples` empty jobs run through
+/// [`TracyProfiler::job`].
 pub fn frame_tax_ns(samples: u32) -> u128 {
-    let mut hooks = ProfilerHooks::new();
+    let hooks = TracyProfiler::new();
     let start = std::time::Instant::now();
     let samples = samples.max(1);
     for _ in 0..samples {
@@ -607,7 +527,7 @@ mod tests {
 
     #[test]
     fn profiler_hooks_name_jobs_in_tracy_and_trace_json() {
-        let mut hooks = ProfilerHooks::new();
+        let hooks = TracyProfiler::new();
         assert!(hooks.client_running());
         hooks.job("kernel.tick", || {});
         let json = hooks.trace_json();
