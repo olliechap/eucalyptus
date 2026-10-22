@@ -21,8 +21,8 @@ use std::ops::{Deref, DerefMut};
 
 use crate::query::{Access, Claimed, Offer, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData};
 use crate::{
-    Anchor, CommandBuffer, Component, EcsError, Entity, Event, EventQueues, Location, QueryState,
-    Resource, World,
+    Anchor, CommandBuffer, Component, EcsError, Entity, EntityReserver, Event, EventQueues,
+    Location, QueryState, Resource, World,
 };
 
 /// One run's view of the world, which parameters claim their parts from.
@@ -35,6 +35,7 @@ pub struct Pool<'w> {
     resources: Vec<(TypeId, Option<ResSlot<'w>>)>,
     events: &'w EventQueues,
     index: EntityIndex<'w>,
+    reserver: EntityReserver<'w>,
 }
 
 enum ResSlot<'w> {
@@ -64,7 +65,7 @@ impl EntityIndex<'_> {
 }
 
 impl<'w> Pool<'w> {
-    fn new(world: &'w mut World) -> Self {
+    pub(crate) fn new(world: &'w mut World) -> Self {
         let World {
             archetypes,
             sparse,
@@ -74,6 +75,8 @@ impl<'w> Pool<'w> {
             location,
             generations,
             alive,
+            free,
+            reserved,
             ..
         } = world;
         let mut tables = Vec::with_capacity(archetypes.len());
@@ -115,6 +118,7 @@ impl<'w> Pool<'w> {
                 generations,
                 alive,
             },
+            reserver: EntityReserver::new(free, generations, reserved),
         }
     }
 
@@ -194,7 +198,8 @@ pub struct RunInfo {
 pub trait SystemParam {
     /// Kept between runs (a query's matches, a command buffer, a `Local`).
     type State: Send + 'static;
-    type Item<'w, 's>;
+    /// `Send`, so a parallel wave can hand a run's parameters to a kernel job (ECS-04).
+    type Item<'w, 's>: Send;
     fn init(world: &mut World) -> Self::State;
     fn access(access: &mut Access);
     /// Before the pool is made: refresh anything that reads the whole world.
@@ -364,21 +369,30 @@ impl<T: Resource> SystemParam for ResMut<'_, T> {
 
 /// Structural changes, buffered in the system's own [`CommandBuffer`] and applied at the
 /// schedule's sync point.
-pub struct Commands<'s> {
+pub struct Commands<'w, 's> {
     buffer: &'s mut CommandBuffer,
+    reserver: EntityReserver<'w>,
 }
 
-impl Commands<'_> {
+impl Commands<'_, '_> {
     pub fn push(&mut self, op: impl FnOnce(&mut World) + Send + 'static) {
         self.buffer.push(op);
     }
 
-    /// Spawns an entity at the sync point and hands it to `build`.
-    pub fn spawn(&mut self, build: impl FnOnce(&mut World, Entity) + Send + 'static) {
-        self.buffer.push(move |world| {
-            let entity = world.spawn();
-            build(world, entity);
-        });
+    /// Reserves an entity now, without a lock; it comes alive at the sync point, before any
+    /// command runs, so later commands may insert on it (ECS-06).
+    pub fn spawn(&mut self) -> Entity {
+        self.reserver.reserve()
+    }
+
+    /// Reserves an entity and hands it to `build` at the sync point.
+    pub fn spawn_with(
+        &mut self,
+        build: impl FnOnce(&mut World, Entity) + Send + 'static,
+    ) -> Entity {
+        let entity = self.spawn();
+        self.buffer.push(move |world| build(world, entity));
+        entity
     }
 
     pub fn insert<T: Component>(&mut self, entity: Entity, component: T) {
@@ -400,9 +414,9 @@ impl Commands<'_> {
     }
 }
 
-impl SystemParam for Commands<'_> {
+impl SystemParam for Commands<'_, '_> {
     type State = CommandBuffer;
-    type Item<'w, 's> = Commands<'s>;
+    type Item<'w, 's> = Commands<'w, 's>;
 
     fn init(_: &mut World) -> CommandBuffer {
         CommandBuffer::new()
@@ -410,8 +424,15 @@ impl SystemParam for Commands<'_> {
 
     fn access(_: &mut Access) {}
 
-    fn fetch<'w, 's>(state: &'s mut CommandBuffer, _: &mut Pool<'w>, _: &RunInfo) -> Commands<'s> {
-        Commands { buffer: state }
+    fn fetch<'w, 's>(
+        state: &'s mut CommandBuffer,
+        pool: &mut Pool<'w>,
+        _: &RunInfo,
+    ) -> Commands<'w, 's> {
+        Commands {
+            buffer: state,
+            reserver: pool.reserver,
+        }
     }
 
     fn apply(state: &mut CommandBuffer, world: &mut World) {
@@ -572,6 +593,18 @@ tuple_param!(P0, P1, P2, P3, P4, P5, P6, P7, P8);
 pub(crate) trait RunSystem: Send {
     fn init(&mut self, world: &mut World);
     fn run(&mut self, world: &mut World, tick: u32);
+    /// A parallel wave's first step, for every system in the wave before any runs: refresh
+    /// what reads the whole world.
+    fn update(&mut self, _world: &World) {}
+    /// A parallel wave's second step: claim this run's parameters from the wave's shared pool
+    /// and return the call, to run on a job. `None` for a system that needs the whole world.
+    fn prepare<'a>(
+        &'a mut self,
+        _pool: &mut Pool<'a>,
+        _tick: u32,
+    ) -> Option<Box<dyn FnOnce() + Send + 'a>> {
+        None
+    }
     fn apply(&mut self, world: &mut World);
 }
 
@@ -698,17 +731,33 @@ macro_rules! function_system {
             }
 
             fn run(&mut self, world: &mut World, tick: u32) {
+                RunSystem::update(self, world);
+                let mut pool = Pool::new(world);
+                if let Some(call) = self.prepare(&mut pool, tick) {
+                    call();
+                }
+            }
+
+            fn update(&mut self, world: &World) {
                 let state = self.state.as_mut().expect("initialised when added");
                 <($($name,)*) as SystemParam>::update(state, world);
+            }
+
+            fn prepare<'a>(
+                &'a mut self,
+                pool: &mut Pool<'a>,
+                tick: u32,
+            ) -> Option<Box<dyn FnOnce() + Send + 'a>> {
+                let state = self.state.as_mut().expect("initialised when added");
                 let info = RunInfo { system: self.name, tick };
-                let mut pool = Pool::new(world);
-                let ($($name,)*) = <($($name,)*) as SystemParam>::fetch(state, &mut pool, &info);
+                let ($($name,)*) = <($($name,)*) as SystemParam>::fetch(state, pool, &info);
                 // Calls through `&mut Func` so the higher-ranked bound picks the item types.
                 #[allow(clippy::too_many_arguments)]
                 fn call<$($name),*>(mut func: impl FnMut($($name),*), $($name: $name),*) {
                     func($($name),*);
                 }
-                call(&mut self.func, $($name),*);
+                let func = &mut self.func;
+                Some(Box::new(move || call(func, $($name),*)))
             }
 
             fn apply(&mut self, world: &mut World) {

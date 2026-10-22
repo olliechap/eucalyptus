@@ -12,6 +12,7 @@ ships = true
 [dependencies]
 euc_kernel = { workspace = true }
 euc_memory = { workspace = true }
+euc_reflect = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }
@@ -25,6 +26,7 @@ determinism-fixture = []
 blake3 = { workspace = true }
 euc_math = { workspace = true }
 euc_verify = { workspace = true }
+euc_verify_harness = { workspace = true }
 serde_json = { workspace = true }
 
 [lints.rust]

@@ -1,0 +1,138 @@
+//! Components that derive `Reflect`, read and written by name (ECS-07).
+
+use euc_ecs::{Component, EcsError, World, WorldDesc};
+use euc_reflect::{Reflect, Value};
+
+#[derive(Clone, Debug, PartialEq, Reflect)]
+struct Health {
+    current: i32,
+    max: i32,
+}
+impl Component for Health {}
+
+#[derive(Clone, Debug, PartialEq, Reflect)]
+enum Stance {
+    Standing,
+    Crouched { depth: f32 },
+}
+impl Component for Stance {}
+
+fn world() -> World {
+    let mut world = World::new(WorldDesc::default());
+    world.register_reflect::<Health>();
+    world.register_reflect::<Stance>();
+    world
+}
+
+#[test]
+fn reflect_round_trip_through_world() {
+    let mut world = world();
+    assert_eq!(
+        world.reflected_names().collect::<Vec<_>>(),
+        ["Health", "Stance"]
+    );
+    let entity = world.spawn();
+    world
+        .insert(
+            entity,
+            Health {
+                current: 3,
+                max: 10,
+            },
+        )
+        .unwrap();
+    let value = world.get_value(entity, "Health").unwrap();
+    assert_eq!(
+        value,
+        Health {
+            current: 3,
+            max: 10
+        }
+        .to_value()
+    );
+
+    let healed = Health {
+        current: 10,
+        max: 10,
+    }
+    .to_value();
+    world.set_value(entity, "Health", &healed).unwrap();
+    assert_eq!(
+        world.get::<Health>(entity),
+        Some(&Health {
+            current: 10,
+            max: 10
+        })
+    );
+
+    // Setting a component the entity lacks inserts it.
+    let crouched = Stance::Crouched { depth: 0.5 }.to_value();
+    world.set_value(entity, "Stance", &crouched).unwrap();
+    assert_eq!(
+        world.get::<Stance>(entity),
+        Some(&Stance::Crouched { depth: 0.5 })
+    );
+    assert_eq!(world.get_value(entity, "Nothing"), None);
+}
+
+#[test]
+fn set_value_rejects_wrong_shape() {
+    let mut world = world();
+    let entity = world.spawn();
+    let err = world
+        .set_value(entity, "Health", &Value::I32(4))
+        .unwrap_err();
+    assert!(
+        matches!(&err, EcsError::Reflect { component, .. } if component == "Health"),
+        "{err}"
+    );
+    assert!(
+        world.get::<Health>(entity).is_none(),
+        "nothing was inserted"
+    );
+    let missing_field = Value::Struct {
+        name: "Health".into(),
+        fields: vec![("current".into(), Value::I32(1))],
+    };
+    assert!(world.set_value(entity, "Health", &missing_field).is_err());
+    assert!(matches!(
+        world.set_value(entity, "Mana", &Value::I32(1)),
+        Err(EcsError::UnknownComponent(name)) if name == "Mana"
+    ));
+    world.despawn(entity).unwrap();
+    let healthy = Health { current: 1, max: 1 }.to_value();
+    assert!(matches!(
+        world.set_value(entity, "Health", &healthy),
+        Err(EcsError::Dead(_))
+    ));
+}
+
+#[test]
+fn snapshot_includes_registered_reflect_components() {
+    let mut world = world();
+    let a = world.spawn();
+    let b = world.spawn();
+    world.insert(a, Health { current: 2, max: 5 }).unwrap();
+    world.insert(b, Stance::Standing).unwrap();
+    world.insert(b, Health { current: 5, max: 5 }).unwrap();
+    let bytes = world.snapshot_binary().unwrap();
+    let text = world.snapshot_ron().unwrap();
+    assert!(text.contains("Health") && text.contains("Stance"));
+
+    let mut restored = self::world();
+    restored.restore_binary(&bytes).unwrap();
+    assert_eq!(
+        restored.get::<Health>(a),
+        Some(&Health { current: 2, max: 5 })
+    );
+    assert_eq!(
+        restored.get::<Health>(b),
+        Some(&Health { current: 5, max: 5 })
+    );
+    assert_eq!(restored.get::<Stance>(b), Some(&Stance::Standing));
+    assert_eq!(restored.snapshot_binary().unwrap(), bytes);
+
+    // A world that registers nothing reflected snapshots exactly as before.
+    let plain = World::new(WorldDesc::default());
+    assert!(!plain.snapshot_ron().unwrap().contains("Health"));
+}

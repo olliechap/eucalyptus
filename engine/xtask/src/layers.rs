@@ -90,6 +90,8 @@ const PEERS: &[(&str, &str)] = &[
     ("euc_reflect", "euc_reflect_macros"),
     ("euc_ecs", "euc_kernel"),
     ("euc_ecs", "euc_memory"),
+    // Components that derive `Reflect` are read and written by name (ECS-07).
+    ("euc_ecs", "euc_reflect"),
     ("euc_geometry", "euc_renderer"),
     ("euc_lighting", "euc_renderer"),
     ("euc_post", "euc_renderer"),

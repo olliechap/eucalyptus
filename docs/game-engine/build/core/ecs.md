@@ -197,7 +197,7 @@ third-party crate.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | ECS-03, KERN-03 | todo |
+| M1 | L | ECS-03, KERN-03 | review |
 
 **Goal.** `ExecutorMode::Parallel` runs every system in a wave at the same time on the kernel's job
 pool; `ExecutorMode::Deterministic` stays single-threaded and in fixed order.
@@ -252,7 +252,7 @@ in 3 archetypes); existing storage tests still pass.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | ECS-04 | todo |
+| M1 | M | ECS-04 | review |
 
 **Goal.** Systems running in parallel can reserve entity ids and record structural changes without a
 lock, and the result is the same as a single-threaded run.
@@ -281,7 +281,7 @@ and 8 workers when `ExecutorMode::Deterministic`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | ECS-03, REFL-02 | todo |
+| M1 | M | ECS-03, REFL-02 | review |
 
 **Goal.** Components that derive `Reflect` can be registered so snapshots, the agent surface
 (`ecs_set`, `ecs_query`) and the editor read and write them by name.
@@ -310,7 +310,7 @@ impl World {
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | ECS-04 | todo |
+| M1 | M | ECS-04 | review |
 
 **Goal.** The module spec's hard-limit budgets are measured by `euc_verify` perf gates, replacing the
 ignored timing tests.

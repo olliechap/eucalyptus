@@ -27,7 +27,9 @@ pub use system::{
 
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
 
 use euc_memory::MemTag;
 use serde::de::DeserializeOwned;
@@ -48,16 +50,6 @@ pub fn tick_changed(stamp: u32, since: u32) -> bool {
 
 pub fn column_chunk_capacity<T>() -> usize {
     storage::chunk_capacity::<T>()
-}
-
-/// Hard limits from the ECS spec, in nanoseconds, for the console-baseline machine.
-/// Debug `cargo test` does not assert these. The ignored `perf_hard_limits` test does, in release.
-pub mod perf_budget {
-    pub const LINEAR_1M_NS: u128 = 600_000;
-    pub const PARALLEL_1M_NS: u128 = 120_000;
-    pub const SPAWN_100K_NS: u128 = 6_000_000;
-    pub const DESPAWN_100K_NS: u128 = 4_000_000;
-    pub const SCHEDULE_500_NS: u128 = 1_000_000;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -99,7 +91,7 @@ pub struct ComponentId(pub u16);
 
 pub trait Component: Send + Sync + 'static {}
 pub trait Resource: Send + Sync + 'static {}
-pub trait Event: Send + 'static {}
+pub trait Event: Send + Sync + 'static {}
 
 /// Parent link. Despawning the parent despawns the child.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +161,12 @@ pub enum EcsError {
         ty: String,
         how: String,
     },
+    /// No component registered with [`World::register_reflect`] has this name.
+    #[error("no reflected component is named {0}")]
+    UnknownComponent(String),
+    /// A value that does not fit the component it was given for.
+    #[error("{component}: {message}")]
+    Reflect { component: String, message: String },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -227,6 +225,13 @@ type Rows = Vec<Option<String>>;
 type PullFn = Box<dyn Fn(&World) -> Rows + Send + Sync>;
 type PushFn = Box<dyn Fn(&mut World, &[Option<String>]) -> Result<(), EcsError> + Send + Sync>;
 
+/// A component registered with [`World::register_reflect`], read and written as a `Value`.
+struct ReflectReg {
+    name: &'static str,
+    get: fn(&World, Entity) -> Option<euc_reflect::Value>,
+    set: fn(&mut World, Entity, &euc_reflect::Value) -> Result<(), EcsError>,
+}
+
 struct Codec {
     name: &'static str,
     pull: PullFn,
@@ -242,6 +247,127 @@ enum Body {
     /// Added with `add_fn_system*`: a function system, or an exclusive one when `access` is
     /// `None`.
     Boxed(Box<dyn system::RunSystem>),
+}
+
+/// Reserves entity ids through `&World`: what [`World::reserve_entity`] and
+/// [`Commands::spawn`] share.
+/// It is `Sync` where the world is not, so jobs can share one.
+#[derive(Clone, Copy)]
+pub struct EntityReserver<'w> {
+    free: &'w [u32],
+    generations: &'w [u32],
+    reserved: &'w AtomicU32,
+}
+
+impl<'w> EntityReserver<'w> {
+    fn of(world: &'w World) -> Self {
+        Self {
+            free: &world.free,
+            generations: &world.generations,
+            reserved: &world.reserved,
+        }
+    }
+
+    pub(crate) fn new(free: &'w [u32], generations: &'w [u32], reserved: &'w AtomicU32) -> Self {
+        Self {
+            free,
+            generations,
+            reserved,
+        }
+    }
+
+    /// The id the `n`th spawn after the last flush will get: free slots from the end of the
+    /// free list, then new indices.
+    pub fn reserve(&self) -> Entity {
+        // Relaxed: the count only has to give every caller its own `n`. Nothing else is
+        // published through it; the flush that reads it back has `&mut World`, and getting that
+        // borrow already orders it after every reservation.
+        let n = self.reserved.fetch_add(1, Ordering::Relaxed) as usize;
+        match self.free.len().checked_sub(n + 1) {
+            Some(slot) => {
+                let index = self.free[slot];
+                Entity {
+                    index,
+                    generation: self.generations[index as usize].wrapping_add(1).max(1),
+                }
+            }
+            None => Entity {
+                index: (self.generations.len() + n - self.free.len()) as u32,
+                generation: 1,
+            },
+        }
+    }
+}
+
+/// A function system taken out of the world for one parallel wave.
+struct WaveSlot {
+    index: usize,
+    name: &'static str,
+    tick: u32,
+    body: Box<dyn system::RunSystem>,
+    nanos: u128,
+}
+
+/// Claims every slot's parameters from one pool split off `world`, then runs the calls at once
+/// on `jobs` (or in order without a pool) and waits for them all. Each call is a kernel job
+/// named after its system, so the kernel's profiler hooks time every system.
+fn run_prepared<'a>(
+    world: &'a mut World,
+    slots: &'a mut [WaveSlot],
+    jobs: Option<&euc_kernel::JobSystem>,
+) {
+    let mut pool = system::Pool::new(world);
+    let mut calls = Vec::with_capacity(slots.len());
+    for slot in slots.iter_mut() {
+        let WaveSlot {
+            name,
+            tick,
+            body,
+            nanos,
+            ..
+        } = slot;
+        let call = body
+            .prepare(&mut pool, *tick)
+            .expect("a parallel wave holds only function systems");
+        calls.push((*name, nanos, call));
+    }
+    let timed = |name: &'static str, nanos: &mut u128, call: Box<dyn FnOnce() + Send + 'a>| {
+        let start = euc_kernel::Stopwatch::start();
+        named_panic(name, call);
+        *nanos = start.elapsed().as_nanos();
+    };
+    match jobs {
+        Some(jobs) => jobs.scope(|scope| {
+            for (name, nanos, call) in calls {
+                let desc = euc_kernel::JobDesc {
+                    name,
+                    priority: euc_kernel::TaskPriority::Normal,
+                    tag: MemTag::Ecs,
+                };
+                scope.spawn(desc, move || timed(name, nanos, call));
+            }
+        }),
+        None => {
+            for (name, nanos, call) in calls {
+                timed(name, nanos, call);
+            }
+        }
+    }
+}
+
+/// Runs `f`; a panic inside it panics again with the system's name in front.
+fn named_panic<R>(name: &str, f: impl FnOnce() -> R) -> R {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(value) => value,
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a non-text panic".to_owned());
+            panic!("system {name} panicked: {message}");
+        }
+    }
 }
 
 /// What a schedule run applies at its sync point, in system order.
@@ -272,8 +398,8 @@ struct SystemEntry {
 
 #[derive(Default)]
 struct EventQueues {
-    read: Vec<(TypeId, Box<dyn Any + Send>)>,
-    write: Vec<(TypeId, Box<dyn Any + Send>)>,
+    read: Vec<(TypeId, Box<dyn Any + Send + Sync>)>,
+    write: Vec<(TypeId, Box<dyn Any + Send + Sync>)>,
 }
 
 impl EventQueues {
@@ -318,6 +444,8 @@ pub struct World {
     alive: Vec<bool>,
     live: usize,
     free: Vec<u32>,
+    /// Ids handed out by [`World::reserve_entity`] since the last flush (ECS-06).
+    reserved: AtomicU32,
     archetypes: Vec<Archetype>,
     by_sig: BTreeMap<Vec<TypeId>, usize>,
     location: Vec<Option<Location>>,
@@ -330,10 +458,13 @@ pub struct World {
     deferred: Vec<WorldOp>,
     events: EventQueues,
     codecs: Vec<Codec>,
+    reflected: Vec<ReflectReg>,
     /// Advances once per `Tick` schedule run and once per query iteration. Atomic so a
     /// read-only query can advance it through `&World`.
     change_tick: AtomicU64,
     executor: ExecutorMode,
+    /// The pool parallel waves run on; without one they run on the calling thread.
+    jobs: Option<Arc<euc_kernel::JobSystem>>,
     last_waves: Vec<Vec<&'static str>>,
     tag: MemTag,
     /// Bumped when the table list is rebuilt, so cached query matches start again.
@@ -349,6 +480,7 @@ impl World {
             alive: Vec::new(),
             live: 0,
             free: Vec::new(),
+            reserved: AtomicU32::new(0),
             archetypes: Vec::new(),
             by_sig: BTreeMap::new(),
             location: Vec::new(),
@@ -361,8 +493,10 @@ impl World {
             deferred: Vec::new(),
             events: EventQueues::default(),
             codecs: Vec::new(),
+            reflected: Vec::new(),
             change_tick: AtomicU64::new(1),
             executor: ExecutorMode::Deterministic,
+            jobs: None,
             last_waves: Vec::new(),
             tag: MemTag::Ecs,
             archetype_epoch: 0,
@@ -415,6 +549,12 @@ impl World {
 
     pub fn set_executor(&mut self, mode: ExecutorMode) {
         self.executor = mode;
+    }
+
+    /// The kernel job pool that [`ExecutorMode::Parallel`] runs each wave's function systems on
+    /// at once (ECS-04). Without one, a wave's systems run one after another on the caller.
+    pub fn set_job_system(&mut self, jobs: Arc<euc_kernel::JobSystem>) {
+        self.jobs = Some(jobs);
     }
 
     pub fn last_plan(&self) -> &[Vec<&'static str>] {
@@ -477,6 +617,33 @@ impl World {
     }
 
     pub fn spawn(&mut self) -> Entity {
+        self.flush_reserved();
+        self.spawn_now()
+    }
+
+    /// An entity id for an entity that comes alive at the next flush (the next sync point, or
+    /// the next spawn, despawn or insert). Takes `&self`, so systems running at once reserve
+    /// without a lock; ids follow reservation order, so a single-threaded run always gets the
+    /// same ones (ECS-06).
+    pub fn reserve_entity(&self) -> Entity {
+        EntityReserver::of(self).reserve()
+    }
+
+    /// What [`Self::reserve_entity`] reserves through, to share with jobs.
+    pub fn entity_reserver(&self) -> EntityReserver<'_> {
+        EntityReserver::of(self)
+    }
+
+    /// Brings every reserved entity alive, in reservation order.
+    pub fn flush_reserved(&mut self) {
+        let count = std::mem::take(self.reserved.get_mut());
+        for _ in 0..count {
+            // `spawn_now` takes free slots and new indices in the order `EntityReserver` predicted.
+            self.spawn_now();
+        }
+    }
+
+    fn spawn_now(&mut self) -> Entity {
         let entity = if let Some(index) = self.free.pop() {
             let generation = self.generations[index as usize].wrapping_add(1).max(1);
             self.generations[index as usize] = generation;
@@ -500,6 +667,8 @@ impl World {
     }
 
     pub fn despawn(&mut self, entity: Entity) -> Result<(), EcsError> {
+        // A despawn frees a slot, which would move the ids already reserved.
+        self.flush_reserved();
         self.ensure_alive(entity)?;
         let kids = self
             .get::<Children>(entity)
@@ -521,6 +690,7 @@ impl World {
     }
 
     pub fn insert<T: Component>(&mut self, entity: Entity, component: T) -> Result<(), EcsError> {
+        self.flush_reserved();
         let parent = (&component as &dyn Any)
             .downcast_ref::<ChildOf>()
             .map(|child| child.0);
@@ -916,6 +1086,64 @@ impl World {
         });
     }
 
+    /// Registers a component that derives `Reflect` under its type name, so
+    /// [`Self::get_value`], [`Self::set_value`], the agent surface and snapshots read and write
+    /// it by name (ECS-07). Its snapshot rows hold the reflection binary codec as hex.
+    pub fn register_reflect<T: Component + euc_reflect::Reflect>(&mut self) {
+        let name = T::type_info().name;
+        self.register_component::<T>(name, self.is_sparse::<T>());
+        if self.reflected.iter().any(|reg| reg.name == name) {
+            return;
+        }
+        self.reflected.push(ReflectReg {
+            name,
+            get: |world, entity| world.get::<T>(entity).map(euc_reflect::Reflect::to_value),
+            set: |world, entity, value| {
+                let component = T::from_value(value).map_err(|err| EcsError::Reflect {
+                    component: T::type_info().name.to_string(),
+                    message: err.to_string(),
+                })?;
+                world.insert(entity, component)
+            },
+        });
+        if self.codecs.iter().any(|codec| codec.name == name) {
+            return;
+        }
+        self.codecs.push(Codec {
+            name,
+            pull: Box::new(|world| world.rows_reflect::<T>()),
+            push: Box::new(|world, rows| world.restore_rows_reflect::<T>(rows)),
+        });
+    }
+
+    /// The names of the components registered with [`Self::register_reflect`], in order.
+    pub fn reflected_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.reflected.iter().map(|reg| reg.name)
+    }
+
+    /// `entity`'s `component` as a reflected value; `None` when the entity has none or no
+    /// reflected component has that name.
+    pub fn get_value(&self, entity: Entity, component: &str) -> Option<euc_reflect::Value> {
+        let reg = self.reflected.iter().find(|reg| reg.name == component)?;
+        (reg.get)(self, entity)
+    }
+
+    /// Sets `entity`'s `component` from a reflected value, inserting it if the entity has none.
+    pub fn set_value(
+        &mut self,
+        entity: Entity,
+        component: &str,
+        value: &euc_reflect::Value,
+    ) -> Result<(), EcsError> {
+        let reg = self
+            .reflected
+            .iter()
+            .find(|reg| reg.name == component)
+            .ok_or_else(|| EcsError::UnknownComponent(component.to_string()))?;
+        self.ensure_alive(entity)?;
+        (reg.set)(self, entity, value)
+    }
+
     pub fn snapshot_ron(&self) -> Result<String, EcsError> {
         let columns = self
             .codecs
@@ -1088,22 +1316,98 @@ impl World {
                     .collect()
             })
             .collect();
-        let mut sync = vec![SyncItem::Ops(std::mem::take(&mut self.deferred))];
-        for index in waves.into_iter().flatten() {
-            if self.invoke(index) {
-                sync.push(match self.systems[index].body {
-                    Body::Legacy(_) => SyncItem::Ops(std::mem::take(&mut self.deferred)),
-                    Body::Boxed(_) => SyncItem::Apply(index),
-                });
+        let head = SyncItem::Ops(std::mem::take(&mut self.deferred));
+        let mut ran: Vec<(usize, SyncItem)> = Vec::new();
+        for wave in &waves {
+            let together = mode == ExecutorMode::Parallel
+                && wave.len() > 1
+                && wave.iter().all(|index| self.is_function_system(*index));
+            if together {
+                self.run_wave(wave, &mut ran);
+                continue;
+            }
+            for &index in wave {
+                if self.invoke(index) {
+                    let item = match self.systems[index].body {
+                        Body::Legacy(_) => SyncItem::Ops(std::mem::take(&mut self.deferred)),
+                        Body::Boxed(_) => SyncItem::Apply(index),
+                    };
+                    ran.push((index, item));
+                }
             }
         }
+        // The sync point applies in schedule order, however the waves packed and whatever ran
+        // at once, so both executor modes leave the same world.
+        let position = |index: usize| order.iter().position(|o| *o == index);
+        ran.sort_by_key(|(index, _)| position(*index));
+        let mut sync = vec![head];
+        sync.extend(ran.into_iter().map(|(_, item)| item));
         self.apply_sync(sync);
         self.flip_events();
+    }
+
+    /// A function system with declared access: one a parallel wave may run on a job.
+    fn is_function_system(&self, index: usize) -> bool {
+        let system = &self.systems[index];
+        matches!(system.body, Body::Boxed(_)) && system.access.is_some()
+    }
+
+    /// Runs a wave of function systems at once on the job pool (ECS-04). The planner put them
+    /// in one wave because their access does not conflict, so one pool split off the world
+    /// hands each its own columns and resources, and they run with no `unsafe`.
+    fn run_wave(&mut self, wave: &[usize], ran: &mut Vec<(usize, SyncItem)>) {
+        let mut slots = Vec::with_capacity(wave.len());
+        for &index in wave {
+            if !self.allowed(index) {
+                continue;
+            }
+            // Ticks go out in wave order, as one after another would give them.
+            let tick = self.stamp_now();
+            self.advance_tick();
+            let body = std::mem::replace(
+                &mut self.systems[index].body,
+                Body::Legacy(Box::new(|_| {})),
+            );
+            let Body::Boxed(body) = body else {
+                unreachable!("a parallel wave holds only function systems");
+            };
+            slots.push(WaveSlot {
+                index,
+                name: self.systems[index].desc.name,
+                tick,
+                body,
+                nanos: 0,
+            });
+        }
+        for slot in &mut slots {
+            slot.body.update(self);
+        }
+        let jobs = self.jobs.clone();
+        run_prepared(self, &mut slots, jobs.as_deref());
+        for slot in slots {
+            let system = &mut self.systems[slot.index];
+            system.body = Body::Boxed(slot.body);
+            system.nanos = system.nanos.saturating_add(slot.nanos);
+            ran.push((slot.index, SyncItem::Apply(slot.index)));
+        }
+    }
+
+    /// Whether system `index`'s run condition lets it run.
+    fn allowed(&mut self, index: usize) -> bool {
+        let pred = self.systems[index].run_if.take();
+        let allow = match &pred {
+            Some(pred) => pred(self),
+            None => true,
+        };
+        self.systems[index].run_if = pred;
+        allow
     }
 
     /// The sync point: each system's buffered changes, in system order and then in the order
     /// they were made.
     fn apply_sync(&mut self, sync: Vec<SyncItem>) {
+        // Entities reserved during the run come alive before any command names them.
+        self.flush_reserved();
         for item in sync {
             match item {
                 SyncItem::Ops(ops) => {
@@ -1129,13 +1433,7 @@ impl World {
 
     /// Runs system `index` unless its condition says no; true when it ran.
     fn invoke(&mut self, index: usize) -> bool {
-        let pred = self.systems[index].run_if.take();
-        let allow = match &pred {
-            Some(pred) => pred(self),
-            None => true,
-        };
-        self.systems[index].run_if = pred;
-        if !allow {
+        if !self.allowed(index) {
             return false;
         }
         let start = euc_kernel::Stopwatch::start();
@@ -1143,7 +1441,8 @@ impl World {
             &mut self.systems[index].body,
             Body::Legacy(Box::new(|_| {})),
         );
-        match &mut body {
+        let name = self.systems[index].desc.name;
+        named_panic(name, || match &mut body {
             Body::Legacy(func) => func(self),
             Body::Boxed(system) => {
                 // Each function system run writes at its own tick, so a later run's `Changed`
@@ -1152,7 +1451,7 @@ impl World {
                 self.advance_tick();
                 system.run(self, tick);
             }
-        }
+        });
         self.systems[index].body = body;
         self.systems[index].nanos = self.systems[index]
             .nanos
@@ -1552,6 +1851,51 @@ impl World {
         rows
     }
 
+    fn rows_reflect<T: Component + euc_reflect::Reflect>(&self) -> Vec<Option<String>> {
+        let mut rows = vec![None; self.generations.len()];
+        for entity in self.entities() {
+            if let Some(value) = self.get::<T>(entity) {
+                let bytes = euc_reflect::to_binary(&value.to_value());
+                rows[entity.index as usize] =
+                    Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect());
+            }
+        }
+        rows
+    }
+
+    fn restore_rows_reflect<T: Component + euc_reflect::Reflect>(
+        &mut self,
+        rows: &[Option<String>],
+    ) -> Result<(), EcsError> {
+        let bad = |what: String| EcsError::Snapshot(format!("{}: {what}", T::type_info().name));
+        for (index, row) in rows.iter().enumerate() {
+            let Some(hex) = row else { continue };
+            let generation = *self
+                .generations
+                .get(index)
+                .ok_or_else(|| EcsError::Snapshot("row past entities".into()))?;
+            let entity = Entity {
+                index: index as u32,
+                generation,
+            };
+            if !self.is_alive(entity) {
+                continue;
+            }
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|at| {
+                    hex.get(at..at + 2)
+                        .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                        .ok_or_else(|| bad("bad hex".into()))
+                })
+                .collect::<Result<Vec<u8>, EcsError>>()?;
+            let value = euc_reflect::from_binary(&bytes).map_err(|err| bad(err.to_string()))?;
+            let component = T::from_value(&value).map_err(|err| bad(err.to_string()))?;
+            self.insert(entity, component)?;
+        }
+        Ok(())
+    }
+
     fn restore_rows<T: Component + DeserializeOwned>(
         &mut self,
         rows: &[Option<String>],
@@ -1584,6 +1928,7 @@ impl World {
         if generations.len() != alive.len() {
             return Err(EcsError::Snapshot("entity header mismatch".into()));
         }
+        *self.reserved.get_mut() = 0;
         self.generations = generations;
         self.alive = alive;
         self.live = self.alive.iter().filter(|alive| **alive).count();
