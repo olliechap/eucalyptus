@@ -1,0 +1,151 @@
+//! The determinism step (VER-01). It runs the headless world in `euc_ecs`'s `tests/headless.rs`
+//! twice in lockstep through `euc_verify`'s determinism checker, in release mode, for
+//! `verify.determinism_smoke_ticks` ticks, and fails when the runs differ. It then runs the same
+//! test with the test-only `determinism-fixture` feature, which must diverge, so the step is
+//! known to still catch a divergence.
+
+use std::process::{Command, Stdio};
+
+const TEST: &str = "determinism::determinism";
+
+/// The cargo arguments for one run of the determinism test.
+fn test_args(fixture: bool) -> Vec<&'static str> {
+    let mut args = vec!["test", "--release", "-p", "euc_ecs", "--test", "headless"];
+    if fixture {
+        args.extend(["--features", "determinism-fixture"]);
+    }
+    args.extend(["--", "--include-ignored", "--exact", TEST, "--nocapture"]);
+    args
+}
+
+/// The checker's one-line summary in a run's output.
+fn summary(output: &str) -> Option<&str> {
+    output
+        .lines()
+        .find(|line| line.contains(": deterministic over ") || line.contains(": diverged at tick "))
+}
+
+/// One finished run: whether cargo succeeded, and what the test printed.
+struct RunOutput {
+    passed: bool,
+    stdout: String,
+}
+
+/// The step's verdict from the real run and the fixture run: the real run must hold and the
+/// fixture run must diverge with a report.
+fn judge(real: &RunOutput, fixture: &RunOutput) -> Result<String, String> {
+    let real_summary = summary(&real.stdout);
+    let Some(held) =
+        real_summary.filter(|line| real.passed && line.contains(": deterministic over "))
+    else {
+        return Err(match real_summary {
+            Some(line) => format!("determinism check failed: {line}"),
+            None => format!(
+                "the determinism test did not run to a result:\n{}",
+                real.stdout
+            ),
+        });
+    };
+    let caught = summary(&fixture.stdout).filter(|line| line.contains(": diverged at tick "));
+    match (fixture.passed, caught) {
+        (false, Some(line)) => Ok(format!("{held}\nfixture caught: {line}")),
+        (true, _) => Err(
+            "the determinism-fixture run held, so the checker no longer catches a divergence"
+                .into(),
+        ),
+        (false, None) => Err(format!(
+            "the determinism-fixture run failed without a divergence report:\n{}",
+            fixture.stdout
+        )),
+    }
+}
+
+/// Runs both and prints the verdict. The first run builds `euc_ecs`'s test dependencies in
+/// release mode, which takes a few minutes once.
+pub fn run(cargo: &std::ffi::OsStr, root: &std::path::Path) -> Result<String, String> {
+    let real = Command::new(cargo)
+        .args(test_args(false))
+        .current_dir(root)
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|err| format!("could not run cargo: {err}"))?;
+    let real = RunOutput {
+        passed: real.status.success(),
+        stdout: String::from_utf8_lossy(&real.stdout).into_owned(),
+    };
+    // The fixture run is expected to panic, so its output is kept and shown only on surprise.
+    let fixture = Command::new(cargo)
+        .args(test_args(true))
+        .current_dir(root)
+        .env("RUST_BACKTRACE", "0")
+        .output()
+        .map_err(|err| format!("could not run cargo: {err}"))?;
+    let mut fixture_out = String::from_utf8_lossy(&fixture.stdout).into_owned();
+    if !fixture.status.success() && summary(&fixture_out).is_none() {
+        fixture_out.push_str(&String::from_utf8_lossy(&fixture.stderr));
+    }
+    let fixture = RunOutput {
+        passed: fixture.status.success(),
+        stdout: fixture_out,
+    };
+    judge(&real, &fixture)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HELD: &str = "running 1 test\n\
+        euc_ecs headless world (seed 7): deterministic over 1000 ticks with 1 and 4 workers\n\
+        test determinism::determinism ... ok\n";
+    const DIVERGED: &str = "running 1 test\n\
+        euc_ecs headless world (seed 7): diverged at tick 1 between 1 and 4 workers in Pos \
+        (entities 0), written by headless.integrate, fixture.nondeterministic\n\
+        test determinism::determinism ... FAILED\n";
+
+    fn out(passed: bool, stdout: &str) -> RunOutput {
+        RunOutput {
+            passed,
+            stdout: stdout.into(),
+        }
+    }
+
+    #[test]
+    fn only_the_fixture_run_enables_the_fixture() {
+        assert!(!test_args(false).contains(&"determinism-fixture"));
+        assert!(test_args(true).contains(&"determinism-fixture"));
+        assert!(test_args(true).contains(&"--release"));
+        assert!(test_args(true).ends_with(&["--exact", TEST, "--nocapture"]));
+    }
+
+    #[test]
+    fn a_held_run_and_a_caught_fixture_pass() {
+        let verdict = judge(&out(true, HELD), &out(false, DIVERGED)).unwrap();
+        assert!(
+            verdict.contains("deterministic over 1000 ticks"),
+            "{verdict}"
+        );
+        assert!(verdict.contains("fixture caught: "), "{verdict}");
+    }
+
+    #[test]
+    fn a_divergent_run_fails_the_step_and_names_the_tick() {
+        let err = judge(&out(false, DIVERGED), &out(false, DIVERGED)).unwrap_err();
+        assert!(err.contains("diverged at tick 1"), "{err}");
+        assert!(err.contains("in Pos"), "{err}");
+    }
+
+    #[test]
+    fn a_fixture_that_holds_fails_the_step() {
+        let err = judge(&out(true, HELD), &out(true, HELD)).unwrap_err();
+        assert!(err.contains("no longer catches a divergence"), "{err}");
+    }
+
+    #[test]
+    fn a_run_that_never_reports_fails_the_step() {
+        let err = judge(&out(false, "error[E0425]"), &out(false, DIVERGED)).unwrap_err();
+        assert!(err.contains("did not run to a result"), "{err}");
+        let err = judge(&out(true, HELD), &out(false, "error[E0425]")).unwrap_err();
+        assert!(err.contains("without a divergence report"), "{err}");
+    }
+}

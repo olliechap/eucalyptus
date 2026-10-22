@@ -1,3 +1,4 @@
+mod determinism;
 mod layers;
 mod plan;
 mod server;
@@ -10,6 +11,7 @@ fn main() {
         Some("check-server") => check_server(),
         Some("check-settings") => check_settings(args.next()),
         Some("ci") => ci(),
+        Some("determinism") => check_determinism(),
         Some("check-plan") => check_plan(),
         Some("plan") => show_plan(args.next()),
         Some("package") => package(args.collect()),
@@ -20,6 +22,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- check-server");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
             eprintln!("       cargo run -p xtask -- ci");
+            eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- check-plan");
             eprintln!("       cargo run -p xtask -- plan [--ready | --json]");
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
@@ -67,6 +70,20 @@ fn check_server() {
     }
 }
 
+/// Runs the headless world twice in lockstep and fails when the runs differ, naming the first
+/// divergent tick; then checks the deliberately non-deterministic fixture is caught (VER-01).
+fn check_determinism() {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    match determinism::run(&cargo, &workspace_root()) {
+        Ok(verdict) => println!("{verdict}"),
+        Err(err) => {
+            eprintln!("{err}");
+            eprintln!("ci: determinism failed");
+            std::process::exit(1);
+        }
+    }
+}
+
 /// Runs the engine workflow's checks in its order and stops at the first that fails, so a
 /// change can be checked on this machine when CI cannot run. cargo-deny runs when it is
 /// installed; without it the licence and source check is skipped and says so.
@@ -93,6 +110,8 @@ fn ci() {
             std::process::exit(1);
         }
     }
+    println!("== determinism");
+    check_determinism();
     println!("== layer check");
     check_deps();
     println!("== server check");

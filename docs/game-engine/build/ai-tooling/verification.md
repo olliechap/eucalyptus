@@ -27,7 +27,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | S | ECS-01 | todo |
+| M0 | S | ECS-01 | review |
 
 **Goal.** `cargo run -p xtask -- ci` runs the headless world from ECS-01 twice and fails if the state
 hashes differ, naming the first divergent tick through the determinism checker.

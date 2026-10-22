@@ -4,6 +4,9 @@
 //! The world holds 1,000 moving entities in a box. Each tick one system integrates position by
 //! velocity, and another despawns the entities that left the box and spawns replacements
 //! through deferred commands, so structural changes are part of every run.
+//!
+//! `determinism` (ignored by default; `xtask ci` runs it) steps two runs in lockstep through
+//! verification's determinism checker and names the first tick where they differ (VER-01).
 
 use std::sync::{Arc, Mutex};
 
@@ -79,6 +82,30 @@ fn respawn_outside(world: &mut World) {
     }
 }
 
+/// A deliberately non-deterministic system, compiled in only with the test-only
+/// `determinism-fixture` feature: each world gets its own number from a process-wide counter
+/// and nudges one entity by it on the first tick, so two runs always diverge at tick 1.
+#[cfg(feature = "determinism-fixture")]
+fn add_fixture(world: &mut World) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static RUNS: AtomicU32 = AtomicU32::new(0);
+    let run = RUNS.fetch_add(1, Ordering::Relaxed);
+    let mut first = true;
+    world.add_system_with(
+        SystemDesc {
+            name: "fixture.nondeterministic",
+            reads: &[],
+            writes: &["Pos"],
+        },
+        move |world| {
+            if std::mem::take(&mut first) {
+                let entity = world.entities_with::<Pos>()[0];
+                world.get_mut::<Pos>(entity).unwrap().0 += 0.001 * (run + 1) as f32;
+            }
+        },
+    );
+}
+
 /// A headless world with [`ENTITIES`] entities from `seed`.
 fn world(seed: u64) -> World {
     let mut world = World::new(WorldDesc::default());
@@ -110,6 +137,8 @@ fn world(seed: u64) -> World {
         },
         respawn_outside,
     );
+    #[cfg(feature = "determinism-fixture")]
+    add_fixture(&mut world);
     world
 }
 
@@ -171,4 +200,75 @@ fn same_seed_same_hash() {
 #[test]
 fn different_seed_different_hash() {
     assert_ne!(run_hash(7, 10_000), run_hash(8, 10_000));
+}
+
+mod determinism {
+    use super::*;
+    use euc_verify::determinism::{
+        check_determinism, DeterminismCheck, SimRun, SimSource, SimState,
+    };
+    use euc_verify::{VerifyError, VerifySettings};
+
+    impl SimRun for Headless {
+        fn step(&mut self) -> Result<(), VerifyError> {
+            self.run(1);
+            Ok(())
+        }
+
+        fn state(&self) -> Result<SimState, VerifyError> {
+            let text = self
+                .world
+                .lock()
+                .unwrap()
+                .snapshot_ron()
+                .map_err(|err| VerifyError::Session(err.to_string()))?;
+            SimState::from_snapshot_ron(&text)
+        }
+
+        /// Each system and the components it writes, so a divergence names its suspects.
+        fn writers(&self) -> Vec<(String, Vec<String>)> {
+            #[derive(Deserialize)]
+            struct Graph {
+                systems: Vec<System>,
+            }
+            #[derive(Deserialize)]
+            struct System {
+                name: String,
+                writes: Vec<String>,
+            }
+            let json = self.world.lock().unwrap().system_graph_json();
+            serde_json::from_str::<Graph>(&json)
+                .map(|graph| {
+                    let systems = graph.systems.into_iter();
+                    systems.map(|system| (system.name, system.writes)).collect()
+                })
+                .unwrap_or_default()
+        }
+    }
+
+    struct Source;
+
+    impl SimSource for Source {
+        fn name(&self) -> String {
+            "euc_ecs headless world (seed 7)".into()
+        }
+
+        fn start(&self, workers: usize) -> Result<Box<dyn SimRun>, VerifyError> {
+            Ok(Box::new(Headless::new(7, workers)))
+        }
+    }
+
+    /// Two runs in lockstep for `verify.determinism_smoke_ticks` ticks; a divergence names its
+    /// tick and components. `xtask ci` runs this in its determinism step.
+    #[test]
+    #[ignore = "run by `xtask ci`'s determinism step"]
+    fn determinism() {
+        let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let settings = VerifySettings::load(&project);
+        let check = DeterminismCheck::smoke(&settings);
+        let report = check_determinism(&Source, &check).unwrap();
+        println!("{}", report.summary());
+        assert!(report.passed(), "{}", report.summary());
+        assert_eq!(report.ticks_run, settings.determinism_smoke_ticks);
+    }
 }
