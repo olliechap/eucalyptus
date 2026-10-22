@@ -12,9 +12,7 @@ use std::sync::Arc;
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
-use euc_kernel::{
-    App, AppDesc, AppMode, JobMode, JobSystem, LatencyPoint, Stopwatch,
-};
+use euc_kernel::{App, AppDesc, AppMode, JobMode, JobSystem, LatencyPoint, Stopwatch};
 use serde_json::{json, Value};
 
 use crate::sessions::{lock, session_arg, state_hash, SharedSessions, TickRate, MAX_STEP};
@@ -34,7 +32,9 @@ pub(crate) struct SessionKernel {
 
 impl SessionKernel {
     pub(crate) fn new(tick_rate: u32) -> Result<Self, ToolError> {
-        let mode = JobMode::Deterministic { single_thread: true };
+        let mode = JobMode::Deterministic {
+            single_thread: true,
+        };
         let mut app = App::new(AppDesc {
             mode: AppMode::Headless,
             workers: Some(0),
@@ -351,7 +351,12 @@ mod tests {
         assert_eq!(status["time_scale"], 1.0);
         let plugins = call(&mut registry, "kernel_plugins", json!({ "session": "s1" })).unwrap();
         assert_eq!(plugins["plugins"], json!([]));
-        let jobs = call(&mut registry, "kernel_job_stats", json!({ "session": "s1" })).unwrap();
+        let jobs = call(
+            &mut registry,
+            "kernel_job_stats",
+            json!({ "session": "s1" }),
+        )
+        .unwrap();
         assert_eq!(jobs["panicked"], 0);
         assert_eq!(jobs["submitted"], jobs["completed"]);
     }
@@ -374,7 +379,10 @@ mod tests {
         .unwrap();
         assert_eq!(by_kernel["tick"], 30);
         assert_eq!(by_kernel["hash"], by_session["hash"]);
-        assert!((x(&mut stepped) - 3.0).abs() < 1e-4, "half a second at 6 m/s");
+        assert!(
+            (x(&mut stepped) - 3.0).abs() < 1e-4,
+            "half a second at 6 m/s"
+        );
     }
 
     #[test]
@@ -434,16 +442,28 @@ mod tests {
             json!({ "session": "s1", "count": 60 }),
         )
         .unwrap();
-        assert_eq!(ran["ticks_run"], 60, "one second at half speed is 60 ticks of 120 Hz");
-        assert!((x(&mut registry) - 3.0).abs() < 1e-3, "half a second of game time");
+        assert_eq!(
+            ran["ticks_run"], 60,
+            "one second at half speed is 60 ticks of 120 Hz"
+        );
+        assert!(
+            (x(&mut registry) - 3.0).abs() < 1e-3,
+            "half a second of game time"
+        );
         let status = call(&mut registry, "kernel_status", json!({ "session": "s1" })).unwrap();
         assert_eq!(status["tick_rate"], 120);
         assert_eq!(status["time_scale"], 0.5);
         for (tool, args) in [
             ("kernel_set_tick_rate", json!({ "session": "s1", "hz": 5 })),
-            ("kernel_set_time_scale", json!({ "session": "s1", "scale": 20.0 })),
+            (
+                "kernel_set_time_scale",
+                json!({ "session": "s1", "scale": 20.0 }),
+            ),
         ] {
-            assert!(call(&mut registry, tool, args).is_err(), "{tool} out of range");
+            assert!(
+                call(&mut registry, tool, args).is_err(),
+                "{tool} out of range"
+            );
         }
     }
 
