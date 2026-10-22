@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** `Arena` with a fixed capacity: `alloc` takes `&self` and aligns the address, not the offset, so many allocations can be live at once and over-aligned types are safe. `Pool`, tagged budgets that also work before `MemorySystem::init`, `FrameArena`, and `CountingAllocator` (opt-in `GlobalAlloc`; this crate does not install it).
+**Done.** `Arena` with a fixed capacity: `alloc` takes `&self` and aligns the address, not the offset, so many allocations can be live at once and over-aligned types are safe. `Pool`, tagged budgets that also work before `MemorySystem::init`, `FrameArena`, and `CountingAllocator` (opt-in `GlobalAlloc`; this crate does not install it). `AlignedBlock::new_zeroed(size, align, tag)` allocates a zeroed block at any power-of-two alignment, charges it to its tag (refused over the hard budget) and frees and releases it on drop; ECS chunks are its first user.
 
-**Still to do.** Virtual-memory commits and the rest of this spec.
+**Still to do.** Virtual-memory commits and the rest of this spec. Miri is not published for toolchain 1.99.0, so the `unsafe` in `AlignedBlock` has unit tests but no Miri run.
 
 
 ## Purpose and scope

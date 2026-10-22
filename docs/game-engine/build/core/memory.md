@@ -62,7 +62,7 @@ engine crate.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** Other crates (ECS chunks first) can allocate tagged, over-aligned blocks.
 
