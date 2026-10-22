@@ -15,6 +15,10 @@ use crate::widgets::{self, Tone};
 
 const RAIL: f32 = 60.0;
 const SIDEBAR: f32 = 252.0;
+/// The detail's width until someone drags it, and what a double-click on the handle restores.
+const DETAIL_DEFAULT: f32 = 360.0;
+/// The detail does not go narrower than this unless the window itself is narrower.
+const DETAIL_MIN: f32 = 280.0;
 
 pub fn show(ui: &mut Ui, studio: &mut Studio) {
     let p = studio.palette;
@@ -52,29 +56,46 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         studio.run(Command::ToggleSidebar);
     }
 
+    // The group exists only while this page has one detail. With none, there is no handle
+    // and the page keeps the whole width.
     if pages::has_detail(studio) {
-        Panel::right("detail")
-            .resizable(true)
-            .default_size(380.0)
-            .size_range(320.0..=600.0)
-            .frame(
-                Frame::new()
-                    .fill(p.surface)
-                    .inner_margin(Margin::symmetric(20, 16)),
-            )
-            .show(ui, |ui| {
-                // Long text wraps here; it never widens the panel past its edge. The panel
-                // keeps the size of its content, so fill it, or a narrow page shrinks it for
-                // every page after.
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                ui.set_min_width(ui.available_width());
-                pages::detail(ui, studio)
-            });
+        let half_window = ui.ctx().viewport_rect().width() * 0.5;
+        crate::resizable::show(
+            ui,
+            "shell.detail",
+            crate::resizable::Orientation::Horizontal,
+            &[
+                crate::resizable::Panel::new("page"),
+                crate::resizable::Panel::new("detail")
+                    .default_size(crate::resizable::Size::Px(DETAIL_DEFAULT))
+                    .min_size(crate::resizable::Size::Px(DETAIL_MIN))
+                    .max_size(crate::resizable::Size::Px(half_window)),
+            ],
+            &[crate::resizable::Handle::new().with_handle(true)],
+            |ui, rects| {
+                fill(ui, rects[0], Frame::new().fill(p.canvas), |ui| {
+                    pages::show(ui, studio);
+                });
+                fill(
+                    ui,
+                    rects[1],
+                    Frame::new()
+                        .fill(p.surface)
+                        .inner_margin(Margin::symmetric(20, 16)),
+                    |ui| {
+                        // Long text wraps here; it never widens the panel past its edge.
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                        ui.set_min_width(ui.available_width());
+                        pages::detail(ui, studio);
+                    },
+                );
+            },
+        );
+    } else {
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(p.canvas))
+            .show(ui, |ui| pages::show(ui, studio));
     }
-
-    egui::CentralPanel::default()
-        .frame(Frame::new().fill(p.canvas))
-        .show(ui, |ui| pages::show(ui, studio));
 
     if let Some(pointer) = pointer {
         ui.ctx().input_mut(|i| i.pointer = pointer);
@@ -82,6 +103,20 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     crate::play::options_window(ui.ctx(), studio);
     finder(ui.ctx(), studio, keys);
     toasts(ui.ctx(), studio);
+}
+
+/// A panel rect with its own clip, filled by `frame`.
+fn fill(ui: &mut Ui, rect: Rect, frame: Frame, add: impl FnOnce(&mut Ui)) {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    child.set_clip_rect(rect);
+    frame.show(&mut child, |ui| {
+        ui.expand_to_include_rect(ui.max_rect());
+        add(ui);
+    });
 }
 
 fn sidebar(ui: &mut Ui, studio: &mut Studio, collapsed: bool) {
@@ -1675,6 +1710,60 @@ mod tests {
         let row = place_row(false, 440.0);
         assert!(row < 34.0 && places_height(false, row) <= 440.0);
         assert!(places_height(true, place_row(true, 450.0)) <= 450.0);
+    }
+
+    #[test]
+    fn the_detail_group_is_mounted_only_while_a_page_has_one() {
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let mut studio = crate::studio::Studio::new(&ctx, &root);
+        let frame = |studio: &mut crate::studio::Studio| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 900.0),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| studio.show(ui))
+                .textures_delta
+                .clear();
+        };
+        studio.page = crate::studio::Page::Home;
+        frame(&mut studio);
+        assert!(
+            crate::resizable::shown(&ctx, "shell.detail").is_none(),
+            "a page with nothing selected has no handle"
+        );
+
+        let name = studio
+            .project
+            .modules
+            .first()
+            .map(|spec| spec.name.clone())
+            .expect("the repo has module specs");
+        studio.page = crate::studio::Page::Engine;
+        studio.engine.selected = Some(name);
+        frame(&mut studio);
+        frame(&mut studio);
+        let open = crate::resizable::shown(&ctx, "shell.detail").expect("detail group");
+        assert_eq!(open.pass + 1, ctx.cumulative_pass_nr());
+        assert!(
+            (open.panels[1].width() - DETAIL_DEFAULT).abs() < 1.0,
+            "the detail opens at {DETAIL_DEFAULT}, got {}",
+            open.panels[1].width()
+        );
+        assert!((open.hits[0].width() - 10.0).abs() < 1.0);
+        let page_width = open.panels[0].width();
+
+        studio.engine.selected = None;
+        frame(&mut studio);
+        let closed = crate::resizable::shown(&ctx, "shell.detail").unwrap();
+        assert!(
+            closed.pass + 1 < ctx.cumulative_pass_nr(),
+            "closing the detail removes the group, so the page takes the width back"
+        );
+        assert!(page_width > 0.0);
     }
 
     #[test]

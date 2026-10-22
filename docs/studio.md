@@ -265,6 +265,7 @@ all Open. Once the game has code or a note is marked Decided,
 | `Enter`, `Shift Enter` | Add the task; new line in the composer |
 | `Tab`, `Space` | Move between controls; press the focused one |
 | `Esc` | Close the detail panel or the search; in World, clear the selection, then close an open prefab |
+| Drag the detail's edge | Resize the detail. Left and Right, once the edge is focused, move it by a step. Home and End jump to its widest and narrowest. Double-click restores the usual width |
 | `Q` `W` `E` `R` `P` | World: Select, Move, Rotate, Scale and Place |
 | `Ctrl S`, `Ctrl D`, `Delete` | World: save the level, duplicate, delete |
 | Arrow keys, `Page Up`, `Page Down` | World: nudge the selection one grid step |
