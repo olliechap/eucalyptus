@@ -54,6 +54,20 @@
         timeout_s: 3600,
         run: Cargo(["test", "{crates}", "--no-fail-fast"]),
     ),
+    // PROPOSED in VER-01, for the qa-lead's approval: merge this entry only once they approve it.
+    // The headless ECS world twice in lockstep for verify.determinism_smoke_ticks ticks with 1 and
+    // N workers, naming the first divergent tick; then the deliberately non-deterministic fixture,
+    // which must be caught. `xtask ci` runs the same step after its tests.
+    (
+        id: "gate.determinism",
+        kind: Determinism,
+        scope: (crates: ["euc_ecs", "euc_verify", "xtask"]),
+        triggers: [SelfCheck, PreMerge, MergeQueue, Nightly, Release],
+        owner: "qa-lead",
+        timeout_s: 900,
+        flake_policy: (retries: Some(0)),
+        run: Cargo(["run", "-q", "-p", "xtask", "--", "determinism"]),
+    ),
     (
         id: "gate.budgets",
         kind: DocFreshness,
