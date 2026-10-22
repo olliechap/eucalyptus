@@ -222,7 +222,7 @@ impl FrameLoop { pub fn mark(&mut self, p: LatencyPoint, t_ns: u64); pub fn last
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-06 | todo |
+| M1 | M | KERN-06 | review |
 
 **Goal.** The client's frame runs on the kernel's `FrameLoop` and `FramePacer`, and the studio's Play
 can pause, resume and step a windowed game (today only Simulate can).

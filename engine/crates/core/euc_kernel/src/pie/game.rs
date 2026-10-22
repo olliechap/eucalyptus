@@ -4,8 +4,9 @@
 //! A game supplies only what is its own: a [`PieGame`] that says what it is called, its tick
 //! rate and the notes a person reads, and a [`PieSimulation`] that starts where the flags ask,
 //! steps one tick and reports its state. [`PieGame::run`] does the rest. A game with a window
-//! passes it to [`PieGame::run_with_window`]; until the window takes pause and step from the
-//! studio, the studio's stop ends the process.
+//! passes it to [`PieGame::run_with_play_window`], which hands the window the link so it takes
+//! pause, step and stop (`euc_client` does this for every client game), or to
+//! [`PieGame::run_with_window`], where the studio's stop ends the process.
 //!
 //! ```no_run
 //! use euc_kernel::pie::{PieArgs, PieGame};
@@ -108,6 +109,8 @@ pub struct PieGame {
     pub camera_start: bool,
     /// It plays the level the studio has open (`--pie-level`), so the hello names it.
     pub opens_level: bool,
+    /// Its window takes pause and step from the studio ([`PieGame::run_with_play_window`]).
+    pub window_pauses: bool,
 }
 
 impl PieGame {
@@ -121,6 +124,7 @@ impl PieGame {
             own_start: "its own start".into(),
             camera_start: false,
             opens_level: false,
+            window_pauses: false,
         }
     }
 
@@ -154,6 +158,11 @@ impl PieGame {
         self
     }
 
+    pub fn window_pauses(mut self, yes: bool) -> Self {
+        self.window_pauses = yes;
+        self
+    }
+
     /// The hello for a run with these flags. `has_window` says whether the game has a window
     /// for Standalone; a game without one simulates in Standalone too, and the hello says so.
     pub fn hello(&self, args: &PieArgs, has_window: bool) -> Hello {
@@ -167,10 +176,12 @@ impl PieGame {
             ));
         }
         if window {
-            note.push(if self.window_note.is_empty() {
-                "Its window does not take pause or step from the studio yet.".into()
-            } else {
+            note.push(if !self.window_note.is_empty() {
                 self.window_note.clone()
+            } else if self.window_pauses {
+                String::new()
+            } else {
+                "Its window does not take pause or step from the studio yet.".into()
             });
         } else {
             if args.mode == PieMode::Standalone {
@@ -182,11 +193,12 @@ impl PieGame {
             note.push(self.simulate_note.clone());
         }
         note.retain(|sentence| !sentence.trim().is_empty());
+        let pauses = !window || self.window_pauses;
         Hello {
             game: self.name.clone(),
             window,
-            pause: !window,
-            step: !window,
+            pause: pauses,
+            step: pauses,
             start: if camera && self.camera_start {
                 args.start.as_str().into()
             } else {
@@ -197,7 +209,7 @@ impl PieGame {
             } else {
                 None
             },
-            tick_hz: (!window).then_some(self.tick_hz),
+            tick_hz: pauses.then_some(self.tick_hz),
             note: note.join(" "),
         }
     }
@@ -210,7 +222,8 @@ impl PieGame {
         args: &PieArgs,
         simulate: impl FnOnce(&PieArgs) -> Result<S, String>,
     ) -> Result<(), String> {
-        self.play(args, None::<fn() -> Result<(), String>>, simulate)
+        let link = PieLink::connect(&self.hello(args, false));
+        self.simulate_on(link, args, simulate)
     }
 
     /// [`PieGame::run`] for a game with a window: Standalone opens it with `window`, which
@@ -222,20 +235,43 @@ impl PieGame {
         window: impl FnOnce() -> Result<(), String>,
         simulate: impl FnOnce(&PieArgs) -> Result<S, String>,
     ) -> Result<(), String> {
-        self.play(args, Some(window), simulate)
-    }
-
-    fn play<S: PieSimulation>(
-        &self,
-        args: &PieArgs,
-        window: Option<impl FnOnce() -> Result<(), String>>,
-        simulate: impl FnOnce(&PieArgs) -> Result<S, String>,
-    ) -> Result<(), String> {
-        let link = PieLink::connect(&self.hello(args, window.is_some()));
-        if let (PieMode::Standalone, Some(window)) = (args.mode, window) {
+        let link = PieLink::connect(&self.hello(args, true));
+        if args.mode == PieMode::Standalone {
             watch_for_stop(link, &self.name);
             return window();
         }
+        self.simulate_on(link, args, simulate)
+    }
+
+    /// [`PieGame::run_with_window`] for a window that takes pause, step and stop: Standalone
+    /// hands `window` the link after the hello, and the window answers the studio and says
+    /// bye (an `euc_client` window does both when its description carries the link). The hello
+    /// says the window pauses, and `--pie-paused` is the window's to honour. Simulate runs
+    /// `simulate` as `run` does.
+    pub fn run_with_play_window<S: PieSimulation>(
+        &self,
+        args: &PieArgs,
+        window: impl FnOnce(PieLink) -> Result<(), String>,
+        simulate: impl FnOnce(&PieArgs) -> Result<S, String>,
+    ) -> Result<(), String> {
+        let game = Self {
+            window_pauses: true,
+            ..self.clone()
+        };
+        let link = PieLink::connect(&game.hello(args, true));
+        if args.mode == PieMode::Standalone {
+            return window(link);
+        }
+        game.simulate_on(link, args, simulate)
+    }
+
+    /// Makes the simulation, runs Simulate's loop on `link` and says bye.
+    fn simulate_on<S: PieSimulation>(
+        &self,
+        link: PieLink,
+        args: &PieArgs,
+        simulate: impl FnOnce(&PieArgs) -> Result<S, String>,
+    ) -> Result<(), String> {
         let result = simulate(args)
             .and_then(|mut simulation| self.simulate(&link, args.paused, &mut simulation));
         match &result {
@@ -392,6 +428,15 @@ mod tests {
             simulate.note,
             "One scene. It starts from the hoist, not from the editor camera. A bot plays."
         );
+
+        // A window that takes pause and step says so, with the tick rate its status counts.
+        let pausing = game
+            .clone()
+            .window_pauses(true)
+            .hello(&PieArgs::default(), true);
+        assert!(pausing.window && pausing.pause && pausing.step);
+        assert_eq!(pausing.tick_hz, Some(60));
+        assert_eq!(pausing.note, "One scene.");
 
         // A game with no window simulates in Standalone, and one that can start at the camera
         // and open the level says it did.

@@ -250,3 +250,119 @@ fn a_game_starts_after_the_settings_and_runs_frame_by_frame() {
     assert!(path.is_file());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Two fixed ticks fall due each frame, and run as far as Play lets them.
+struct Ticker {
+    ticks: u64,
+}
+
+impl Game for Ticker {
+    fn frame(&mut self, client: &mut Client) -> Result<bool, String> {
+        client.begin_frame();
+        self.ticks += u64::from(client.play_ticks(2));
+        client.render(&EmptyScene::camera(client.time), None)?;
+        Ok(true)
+    }
+}
+
+/// A writer the test reads back: the Play link's stdout.
+#[derive(Clone, Default)]
+struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Lines {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+#[test]
+fn client_pauses_and_steps_under_play() {
+    use euc_kernel::pie::{PieArgs, PieGame, PieLink};
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    let (reader, mut studio) = std::io::pipe().unwrap();
+    let out = Lines::default();
+    let hello = PieGame::new("Ticker", 60)
+        .window_pauses(true)
+        .hello(&PieArgs::default(), true);
+    assert!(hello.window && hello.pause && hello.step);
+    let link = PieLink::with_io(&hello, std::io::BufReader::new(reader), out.clone());
+    let client = Client::headless(desc().play(link, false)).unwrap();
+    let (mut client, mut game) = start_game(client, |_| Ok(Ticker { ticks: 0 })).unwrap();
+    // Runs frames until `done`, then `more` frames after it.
+    let run_until =
+        |client: &mut Client, game: &mut Ticker, done: &dyn Fn(&Client, u64) -> bool, more: u32| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done(client, game.ticks) {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out at {} ticks",
+                    game.ticks
+                );
+                assert!(frame(client, game).unwrap());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            for _ in 0..more {
+                assert!(frame(client, game).unwrap());
+            }
+        };
+
+    run_until(&mut client, &mut game, &|_, ticks| ticks >= 4, 0);
+    writeln!(studio, "pause").unwrap();
+    run_until(&mut client, &mut game, &|client, _| client.play_paused(), 0);
+    let held = game.ticks;
+    run_until(&mut client, &mut game, &|_, _| true, 5);
+    assert_eq!(
+        game.ticks, held,
+        "pause holds the tick count while frames go on"
+    );
+
+    writeln!(studio, "step 3").unwrap();
+    run_until(&mut client, &mut game, &|_, ticks| ticks > held, 5);
+    assert_eq!(
+        game.ticks,
+        held + 3,
+        "a step runs exactly the ticks asked for"
+    );
+    assert_eq!(client.play_tick(), Some(held + 3));
+    assert!(client.play_paused());
+    assert!(
+        out.text()
+            .contains(&format!("\"tick\":{},\"paused\":true", held + 3)),
+        "the end of the step is reported: {}",
+        out.text()
+    );
+
+    writeln!(studio, "resume").unwrap();
+    run_until(&mut client, &mut game, &|_, ticks| ticks > held + 3, 0);
+    assert!(!client.play_paused());
+
+    writeln!(studio, "stop").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while frame(&mut client, &mut game).unwrap() {
+        assert!(Instant::now() < deadline, "stop closes the window");
+    }
+    assert!(client.play_stopped());
+    client.finish_play(&Ok(()));
+    let text = out.text();
+    assert!(text
+        .lines()
+        .next()
+        .unwrap()
+        .starts_with("@pie {\"pie\":\"hello\""));
+    assert!(
+        text.trim_end().ends_with("\"reason\":\"stopped\"}"),
+        "{text}"
+    );
+}
