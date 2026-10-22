@@ -1,4 +1,5 @@
 //! The studio's controls. Each one paints itself from the [`Palette`], so pages only lay out.
+//! The resizable split is [`crate::resizable`]: a panel group, panels, and the resize handle.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

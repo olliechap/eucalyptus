@@ -178,7 +178,8 @@ The open seams, each a disabled control today:
 |---|---|
 | `src/main.rs`, `src/app.rs` | Arguments, the window, the GPU, the event loop. Only the binary touches the GPU. |
 | `src/studio.rs` | `Studio`: pages and their groups, settings (per person) and project preferences (the active game), commands, shortcuts, toasts. Run and Launch call `euc_agents::open_terminal`. |
-| `src/shell.rs` | Sidebar with the game switcher, page header, detail panel, finder, toasts, and `Planned` cards for parts not built yet. |
+| `src/shell.rs` | Sidebar with the game switcher, page header, detail panel, finder, toasts, and `Planned` cards for parts not built yet. The detail split is the Resizable group in `src/resizable.rs`. |
+| `src/resizable.rs` | Resizable panel group, panels, and resize handle: the Mira port of shadcn's Resizable. The shell uses it for the detail panel. |
 | `src/pages/*.rs` | One file per page: `home`, `tasks`, `review`, `changes`, `agents`, `engine`, `world`, `story`, `content`, `reports`, `goldens`, `builds`, `live`, `settings`, `new_game`. Each has its `State`, `show`, and `detail` for the panel. |
 | `src/project.rs` | Reads the project: tasks (reloaded in the background), the audit log across its segments, specs and their settings, saved setting values, assets, git, people. Scans run on background threads. |
 | `src/goldens.rs` | Goldens through `euc_verify`'s `FsGoldenStore`: the scan `Project` keeps fresh, the task board as the store's approval record (`Board`), and the approve and reject the Goldens page runs. |

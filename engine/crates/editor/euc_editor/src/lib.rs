@@ -22,6 +22,7 @@ mod panels;
 mod people;
 mod play;
 mod project;
+mod resizable;
 mod serve;
 mod shell;
 mod studio;
