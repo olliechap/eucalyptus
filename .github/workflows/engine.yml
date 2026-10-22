@@ -1,10 +1,10 @@
 name: engine
 
-# The engine's checks. `cargo run -p xtask -- ci` runs the same steps on a local machine.
+# The engine's checks. `cargo run -p xtask -- ci` runs the same steps on a local machine, and
+# is the check before a merge: the account has no Actions minutes, so this runs only when
+# someone presses "Run workflow".
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 # A newer push to the same pull request, or a newer merge to main, cancels the run it
 # supersedes, so runner minutes go only to the latest commit.

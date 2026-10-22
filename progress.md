@@ -1005,7 +1005,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 
 **Done**
 - Cargo workspace; `xtask check-deps` (layers and peers hard-coded), `check-settings`, `ci`, `package`, `repro`, `budgets-sync`.
-- `deny.toml`; `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, cargo-deny); `playtest.yml` for archives.
+- `deny.toml`; `.github/workflows/engine.yml` (fmt, clippy, tests, layer check, cargo-deny), run by hand only, since the account has no Actions minutes (`xtask ci` is the check before a merge); `playtest.yml` for archives.
 - `euc_build` names the required checks (18 lines).
 
 **To do**
