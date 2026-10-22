@@ -17,6 +17,7 @@
 //! and nowhere else) or from injected events in headless runs, and every event carries a
 //! timestamp on the [`now_ns`] timeline.
 
+mod crash;
 mod display;
 #[cfg(feature = "gamepads")]
 mod gamepad;
@@ -28,12 +29,14 @@ mod input;
 mod keys;
 mod net;
 mod storage;
+mod watchdog;
 #[cfg(feature = "window")]
 mod winit_input;
 
 use std::path::Path;
 use std::time::Instant;
 
+pub use crash::CrashHook;
 #[cfg(feature = "window")]
 pub use display::monitors;
 pub use display::{
@@ -48,6 +51,7 @@ pub use input::{
 pub use keys::KeyCode;
 pub use net::{open_udp, PlatformUdp, UdpOptions};
 pub use storage::{known_dir, read_file, write_atomic, KnownDir};
+pub use watchdog::{mark_zone, Watchdog, WatchdogClock};
 #[cfg(feature = "window")]
 pub use winit_input::{raw_from_device_event, raw_from_window_event};
 

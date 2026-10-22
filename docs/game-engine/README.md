@@ -438,6 +438,7 @@ CPU prepares frame N+1 while the GPU renders frame N, but input is sampled as la
 | Audio RT | `euc_audio` | Real-time priority, lock-free queues only |
 | GPU submit | `euc_renderer` (via kernel) | Optional dedicated submission thread |
 | Network IO (server) | `euc_transport` | Batched datagrams through platform `NetSubmit` (PLAT-D8) |
+| Crash watchdog | `euc_platform` | Hang detection from the main thread's heartbeat (`Watchdog`, PLAT-03) |
 
 ### 8.3 Worlds
 

@@ -68,7 +68,7 @@ external dependency boundary (RFC-002 R7). The client and studio behave exactly 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | DIAG-02 | todo |
+| M1 | L | DIAG-02 | review |
 
 **Goal.** A crash (panic, segfault, access violation, abort) writes diagnostics' `CrashReport` with
 the crash tail and a stack, without allocating in the handler.
@@ -100,7 +100,7 @@ handler.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | PLAT-02 | todo |
+| M1 | S | PLAT-02 | review |
 
 **Goal.** If the main thread does not check in for `plat.hang_timeout_ms`, a watchdog thread writes a
 hang report with every thread's last zone.
