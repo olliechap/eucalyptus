@@ -1,0 +1,179 @@
+# Lighting and GI build spec (`euc_lighting`)
+
+| | |
+|---|---|
+| Module spec | [rendering/lighting-gi.md](../../modules/rendering/lighting-gi.md) |
+| Crates | `euc_lighting` (L3); `euc_lighting_bake` is specified, not built (the baker lives in `euc_lighting`) |
+| Level now | P2 path: clustered direct, cascades, local shadows, GTAO, SSGI, probes |
+| Next level | v1 gaps for the 3D slice (P3a), VSM and real-time GI (P4), RT GI and the night city (P5), v3 (P7) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- `LightingFeature`, `LightingHandle`, light components in physical units, GPU clustered assignment
+  with a CPU oracle, GGX/Lambert resolve, stabilised sun cascades, spot and point shadows, GTAO,
+  SSGI, temporal and à-trous denoiser, L2 SH probe volumes and `bake_probes`. 15 of 27 settings
+  live; GPU tests on the software driver.
+- **Missing:** VSM, contact and RT shadows, lightmaps, slope-scaled bias, SDF and HWRT GI, ReSTIR,
+  the path-traced reference, SSR and traced reflections, area/IES/emissive lights, night-city
+  aggregation, half-res GTAO, runtime probe relighting, the bake crate split, the agent surface,
+  more than one shadowed directional light. Budgets are unmeasured on real GPUs.
+
+## Work packages
+
+### LGT-01 Slope-scaled bias and the agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | — | todo |
+
+**Goal.** Raster slope-scaled depth bias for shadow maps (less acne on grazing surfaces) and `light.*`
+tools (list lights, read shadow and GI settings, pass timings).
+
+**Tests.** A grazing-angle shadow golden; contract tests.
+
+**Done when.** `cargo test -p euc_lighting -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Review.** Peter-panning checked on the existing shadow goldens.
+
+### LGT-02 Real-GPU budget measurement
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | DIAG-05 | todo |
+
+**Goal.** A benchmark scene and `euc-verify` budget rows that record lighting pass times on a real GPU
+when one is present (skipped on the software driver), so budgets stop being unmeasured.
+
+**Tests.** The bench runs headless and writes its rows; skips cleanly without hardware.
+
+**Done when.** `cargo test -p euc_lighting`; `cargo run -p xtask -- ci`.
+
+**Review.** Software-driver timings never fail a budget.
+
+### LGT-03 Path-traced reference
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | L | — | todo |
+
+**Goal.** A compute path tracer over the test scenes (BVH on the CPU, traversal in compute) as ground
+truth for every later lighting WP.
+
+**Tests.** The furnace test; convergence within tolerance at N samples.
+
+**Done when.** `cargo test -p euc_lighting`; `cargo run -p xtask -- ci`.
+
+**Review.** Reference only: never on a shipping path.
+
+### LGT-04 Contact shadows and SSR
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Goal.** Screen-space contact shadows for the sun and nearby lights, and screen-space reflections
+with probe fallback, for the slice's wet night deck.
+
+**Tests.** Goldens against LGT-03 within FLIP tolerance; `ssr_falls_back_offscreen`.
+
+**Done when.** `cargo test -p euc_lighting`; `cargo run -p xtask -- ci`.
+
+**Review.** Both toggle by settings; the competitive preset keeps their cost in budget.
+
+### LGT-05 Emissive and area lights
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Goal.** Rectangle and disc area lights (LTC) and emissive meshes counted as lights in the clustered
+list, for floodlights and signage.
+
+**Tests.** LTC against LGT-03 within tolerance; `emissive_mesh_lights_neighbour`.
+
+**Done when.** `cargo test -p euc_lighting`; `cargo run -p xtask -- ci`.
+
+**Review.** CPU oracle updated with the GPU path.
+
+### LGT-06 Virtual shadow maps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XL | GEOM-08 | todo |
+
+**Scope.** Sun clipmap then local lights, with page caching. Gate: VSM cache property test,
+`bench_vsm_*`.
+
+**Spec.** Task slicing step 3.
+
+### LGT-07 Bake crate and lightmaps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | APIPE-09 | todo |
+
+**Scope.** Move the baker to `euc_lighting_bake` as an asset-pipeline processor; lightmaps and the
+`r.shadow.method = baked` option for low-end. Gate: goldens against LGT-03.
+
+**Spec.** Task slicing step 6.
+
+### LGT-08 Surface cards and mesh SDFs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | LGT-07 | todo |
+
+**Scope.** Cook processors for surface cards and mesh distance fields. Gate: cook determinism; size
+budgets.
+
+**Spec.** Task slicing step 8.
+
+### LGT-09 SDF real-time GI
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XL | LGT-08, LGT-03 | todo |
+
+**Scope.** Surface cache, radiance cache and screen probes (three sub-PRs), integrated. Gate: goldens
+at Medium and High, response test, leaking test.
+
+**Spec.** Task slicing step 9.
+
+### LGT-10 Hardware RT GI and hit lighting
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XL | LGT-09, RHI-16 | todo |
+
+**Scope.** HWRT tracing backend for GI and shadows, hit lighting.
+
+**Spec.** Task slicing step 10.
+
+### LGT-11 Reflections, ReSTIR DI and the night city
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XL | LGT-10 | todo |
+
+**Scope.** Hybrid reflections, ReSTIR direct lighting, night-city light aggregation, in-house
+denoisers. Gate: `city_block_night_rain` budgets.
+
+**Spec.** Task slicing step 11.
+
+### LGT-12 v3: path-traced tier
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | XL | LGT-11 | todo |
+
+**Scope.** Path-traced High tier with ReSTIR GI, an in-house ML denoiser trained on our own goldens,
+work-graph VSM.
+
+**Spec.** Evolution path v3.
+
+## Module rules for implementers
+
+1. Every GPU lighting path has a CPU oracle or the path-traced reference to test against.
+2. Lights are in physical units (lumens, lux, nits) everywhere.
+3. Software-driver timings are not budgets.

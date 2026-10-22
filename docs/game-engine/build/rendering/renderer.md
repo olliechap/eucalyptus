@@ -1,0 +1,220 @@
+# Renderer build spec (`euc_renderer`)
+
+| | |
+|---|---|
+| Module spec | [rendering/renderer.md](../../modules/rendering/renderer.md) |
+| Crates | `euc_renderer` (L3); `euc_renderer_vt` is specified, not built |
+| Level now | v1 partial: render graph, GPU scene, deferred path, pixel canvas |
+| Next level | v1 complete (M1 and P3a), v2 for the streaming world (P4), v3 (P7) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- 9,958 lines, 48 tests. `graph.rs` (ordering, culling, hazards, transient aliasing, split barriers,
+  heap limit), `view.rs` (reverse-Z, `ViewUniforms`), `scene.rs` (`GpuScene` with delta uploads),
+  `mesh.rs` (`MeshPool`, discrete LODs), `feature.rs` (`RenderFeature` with `uses` and
+  `order_features`), `deferred.rs`, `canvas.rs` (`Canvas2dFeature`, `BitmapFont`), `preview.rs`
+  (CPU `draw_mesh` for the studio), `math.rs` (its own `Mat4` and quaternion helpers).
+- `RenderFeature::extract` borrows the ECS `World` during the frame, so simulation and rendering
+  cannot overlap.
+- **Missing:** the visibility buffer and material binning (`visbuffer` falls back to `deferred`),
+  `forward3d` and translucency, async compute, compact static instances, virtual texturing,
+  remaining debug views, the `render.*` agent surface, tangents on skinned vertices, parallel
+  recording. Settings: 11 keys, 4 live.
+
+## Work packages
+
+### REND-01 Use `euc_math` matrices
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | MATH-01 | todo |
+
+**Goal.** The renderer, and every feature crate that uses `euc_renderer::math`, use `euc_math`'s
+`Mat4` and quaternion functions; `src/math.rs` keeps only renderer-specific helpers
+(`look_rotation`, reverse-Z projection).
+
+**Read first.** `src/math.rs`; MATH-01's PR, which lists call sites.
+
+**Steps.** Re-export `euc_math::Mat4` from `euc_renderer::math` for one release so game code keeps
+compiling; switch every engine crate; delete the duplicate types.
+
+**Tests.** Existing renderer, lighting, post and VFX GPU tests pass unchanged; a test that
+`view_projection` matches the old implementation within 1e-6 on fixed inputs.
+
+**Done when.** `cargo test --workspace`; `cargo test -p pokered`; `cargo run -p xtask -- ci`.
+
+**Review.** No change in rendered goldens.
+
+### REND-02 Record passes in parallel
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | KERN-03 | todo |
+
+**Goal.** Independent passes record into separate command lists on kernel jobs and submit in graph
+order, cutting render-thread CPU time on scenes with many passes.
+
+**Read first.** `src/graph.rs` execution; `euc_rhi::CommandList`; KERN-03 `scope`.
+
+**Tests.** `parallel_record_matches_serial` (byte-identical capture of a 12-pass test graph);
+`record_order_is_graph_order`.
+
+**Settings.** A `r.graph.parallel_record` toggle (add it to `renderer.settings.ron`, live).
+
+**Done when.** `cargo test -p euc_renderer`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Submission order never depends on job timing.
+
+### REND-03 Extract into an owned render world
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | ECS-03 | todo |
+
+**Goal.** Extraction copies what the frame needs out of the ECS into an owned `RenderWorld`, and
+everything after extraction reads only that, so the kernel can simulate frame N+1 while frame N
+renders (KERN-12).
+
+**Read first.** `src/feature.rs` (`extract`, `prepare`, `build`); module spec Extraction section.
+
+**API.** `pub struct RenderWorld { /* per-feature typed slots */ }` with
+`insert<T: Send + 'static>` and `get<T>`; `RenderFeature::extract(&mut self, world: &World, out: &mut RenderWorld)`;
+`prepare` and `build` lose access to `World`. Keep a deprecated adapter for one release.
+
+**Tests.** `prepare_runs_without_world` (drop the `World` after extract, then render a frame);
+deferred and canvas goldens unchanged.
+
+**Done when.** `cargo test -p euc_renderer -p euc_lighting -p euc_char_render -p euc_vfx`;
+`cargo test -p pokered`; `cargo run -p xtask -- ci`.
+
+**Review.** Extraction is the only place a feature reads the ECS.
+
+### REND-05 Tangents on skinned vertices
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | — | todo |
+
+**Goal.** Skinned meshes carry tangents, skinned with the normal, so character normal maps use the
+mesh frame instead of screen derivatives.
+
+**Tests.** `skinned_tangent_follows_rotation`; a character golden with a normal map.
+
+**Done when.** `cargo test -p euc_renderer -p euc_char_render -p euc_materials`; `cargo run -p xtask -- ci`.
+
+**Review.** Old skinned mesh data without tangents still loads.
+
+### REND-06 Visibility buffer and material binning
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | XL | REND-03, GEOM-02, MAT-03 | todo |
+
+**Goal.** The `visbuffer` pipeline: geometry writes instance and triangle ids, a classify pass bins
+pixels by material, and each bin resolves into the G-buffer; `r.pipeline = visbuffer` stops falling
+back to `deferred`.
+
+**Read first.** Module spec visibility-buffer section; geometry and materials specs' sections on
+binning.
+
+**Steps.** 1. Id target and the classify pass with one material. 2. Bins with indirect dispatch per
+material. 3. Derivatives for texture sampling from barycentrics. 4. Deferred stays a fallback.
+
+**Tests.** Goldens match the deferred path within FLIP ≤ 0.01 on the test scenes; a 64-material
+binning test.
+
+**Done when.** `cargo test -p euc_renderer -p euc_geometry -p euc_materials`; `cargo run -p xtask -- ci`.
+
+**Review.** Co-developed with GEOM-02 and MAT-03 against one shared test scene.
+
+### REND-07 Translucency and the forward pass
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Goal.** A forward pass at the translucent insertion point draws translucent materials sorted back to
+front after lighting, so glass and the translucent domain draw.
+
+**Tests.** `translucent_sorted_back_to_front`; a golden with glass over a lit scene.
+
+**Done when.** `cargo test -p euc_renderer -p euc_materials`; `cargo run -p xtask -- ci`.
+
+**Review.** Opaque passes unchanged.
+
+### REND-08 Debug views, graph dump and agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | DIAG-05 | todo |
+
+**Goal.** Remaining debug views (wireframe, mip level, GPU timings overlay), a graph dump, and
+`render.*` tools (capture a view, list passes and timings, set a debug view) with contract tests.
+
+**Done when.** `cargo test -p euc_renderer -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Review.** Tools are read-only except debug view selection.
+
+### REND-04 Virtual texturing
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XL | REND-06, IO-02 | todo |
+
+**Scope.** `euc_renderer_vt`: feedback pass, page table, physical atlas, streaming through `euc_io`,
+for terrain and mip streaming. Gate: the drive test.
+
+**Spec.** Task slicing step 12.
+
+### REND-09 Async compute scheduling
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | RHI-11 | todo |
+
+**Scope.** The graph assigns compute passes to the async queue on native backends with cross-queue
+barriers. Gate: GPU time at least 8% lower on the benchmark.
+
+**Spec.** Task slicing step 9.
+
+### REND-10 Compact static instances and origin rebasing
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | MATH-06 | todo |
+
+**Scope.** A compact layout for static instances and renderer-side handling of world partition's
+`OriginShift`. Gate: precision tests.
+
+**Spec.** Task slicing step 11.
+
+### REND-11 Topology cache
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-06 | todo |
+
+**Scope.** Compile the graph once per topology and reuse it while only parameters change. Gate:
+compile budgets.
+
+**Spec.** Task slicing step 13.
+
+### REND-12 v3: GPU-generated passes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | XL | REND-11, RHI-18 | todo |
+
+**Scope.** Work-graph passes, sampler-feedback VT, adaptive refresh per view, a budget scheduler
+that predicts feature cost.
+
+**Spec.** Evolution path v3.
+
+## Module rules for implementers
+
+1. No feature names another; shared resources go through `uses`.
+2. Everything after extraction reads the render world, never the ECS.
+3. Goldens on the software driver are the regression gate; a golden changes only with a reason in
+   the PR.
+4. Game code reaches the renderer through features and handles, never its internals.

@@ -1,0 +1,179 @@
+# Geometry build spec (`euc_geometry`)
+
+| | |
+|---|---|
+| Module spec | [rendering/geometry.md](../../modules/rendering/geometry.md) |
+| Crates | `euc_geometry` (L3); `euc_geometry_build` is specified, not built |
+| Level now | v1 partial: GPU culling and discrete LODs |
+| Next level | v1 complete with meshlets and compute skinning (P3a), virtualised geometry (P4 to P5) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- `CullingFeature`: per-view compute frustum and previous-frame HZB culling, LOD by projected error
+  (`geo.error_threshold_px`, live), compacted indirect draws for static and skinned bins, HZB build,
+  shadow-view culling, `CullStatsReader`. CPU twins of the frustum, pyramid and LOD functions.
+- **Missing:** two-pass occlusion, the cluster builder and `ClusterMesh`, mesh shading, software
+  raster, streamed pages, impostors, compute skinning, `geo.freeze_culling`, `geo.debug_view`, the
+  agent surface. Settings: 15 keys, 1 live.
+
+## Work packages
+
+### GEOM-01 Freeze culling and debug views
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | — | todo |
+
+**Goal.** `geo.freeze_culling` keeps the last culling camera so a developer can fly around and see
+what was culled; `geo.debug_view` shows LOD and culled state.
+
+**Tests.** `frozen_cull_keeps_counts_when_camera_moves`; a debug view golden.
+
+**Settings.** Both keys live.
+
+**Done when.** `cargo test -p euc_geometry`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Freezing never affects shadow views' correctness.
+
+### GEOM-02 Meshlet culling into the visibility buffer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | L | APIPE-07 | todo |
+
+**Goal.** Meshes with cooked meshlets are culled per meshlet (frustum, normal cone, HZB) and drawn
+with indirect draws that write instance and triangle ids for REND-06.
+
+**Read first.** Module spec task slicing step 3; APIPE-07's meshlet section format.
+
+**Tests.** `meshlet_cull_matches_cpu_twin` (property test on random views); goldens of the test scene.
+
+**Done when.** `cargo test -p euc_geometry -p euc_renderer`; `cargo run -p xtask -- ci`.
+
+**Review.** Meshes without meshlets keep the instance path.
+
+### GEOM-03 Two-pass occlusion
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | GEOM-02 | todo |
+
+**Goal.** Objects that leave cover appear the same frame: draw last frame's visible set, build the
+HZB, then test the rest against it.
+
+**Tests.** `disoccluded_instance_drawn_same_frame` (scripted camera move behind a wall).
+
+**Done when.** `cargo test -p euc_geometry`; `cargo run -p xtask -- ci`.
+
+**Review.** No double draws (counts in `CullStatsReader`).
+
+### GEOM-04 Compute skinning
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Goal.** One compute pass skins every visible skinned instance into a shared buffer with refit
+bounds, selected by `geo.skinning_method`, so many characters cost one dispatch. Character
+rendering's own skinning pass (`char.skin`) moves onto this path.
+
+**Read first.** `euc_char_render`'s `char.skin` pass; module spec task slicing step 4.
+
+**Tests.** `compute_skinning_matches_vertex_skinning` within 1e-4; the crowd benchmark row (hard limit).
+
+**Settings.** `geo.skinning_method` live.
+
+**Done when.** `cargo test -p euc_geometry -p euc_char_render`; `cargo run -p xtask -- ci`.
+
+**Review.** One skinning implementation remains, not two.
+
+### GEOM-05 Instancing and the impostor baker
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | GEOM-02, APIPE-09 | todo |
+
+**Scope.** Instanced draws for foliage and props at volume; the impostor baker as an asset-pipeline
+processor (octahedral atlases), the only one in the engine.
+
+**Spec.** Task slicing step 10.
+
+### GEOM-06 Cluster DAG builder
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XL | GEOM-02 | todo |
+
+**Scope.** `euc_geometry_build`: grouping, locked-boundary simplification, error propagation,
+`ClusterMesh` format. Gate: crack-free property test; FLIP quality.
+
+**Spec.** Task slicing step 5.
+
+### GEOM-07 Page streaming
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | GEOM-06, IO-06 | todo |
+
+**Scope.** Page packing and `GeometryPageTable` streaming through `euc_io`.
+
+**Spec.** Task slicing step 6.
+
+### GEOM-08 Persistent traversal and cluster culling
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | GEOM-07, GEOM-03 | todo |
+
+**Scope.** Persistent-thread DAG traversal with cluster culling and two-pass occlusion.
+
+**Spec.** Task slicing step 7.
+
+### GEOM-09 Masked, WPO and per-cell culling
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GEOM-08, WPART-12 | todo |
+
+**Scope.** Masked and world-position-offset bins; per-cell instance culling with world partition.
+
+**Spec.** Task slicing steps 10 and 11.
+
+### GEOM-10 Software rasteriser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | GEOM-08 | todo |
+
+**Scope.** 64-bit atomic software raster for small triangles. Gate: FLIP ≤ 0.005 against hardware;
+30% faster on dense scenes.
+
+**Spec.** Task slicing step 8.
+
+### GEOM-11 Mesh-shader path and fracture swap
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | GEOM-08, RHI-16 | todo |
+
+**Scope.** Mesh-shader hardware path with indirect fallback; swapping intact meshes for fractured
+ones for destruction.
+
+**Spec.** Task slicing steps 9 and 10.
+
+### GEOM-12 v3: work-graph traversal and runtime displacement
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | XL | GEOM-11, RHI-18 | todo |
+
+**Scope.** Work-graph traversal, in-house partitioner, runtime micro-geometry, skinned DAG.
+
+**Spec.** Evolution path v3.
+
+## Module rules for implementers
+
+1. Every GPU culling path has a CPU twin and a property test against it.
+2. Cook output is deterministic.
+3. Culling never drops a visible object (the disocclusion test guards it).

@@ -1,0 +1,317 @@
+# Gameplay framework build spec (`euc_gameplay`)
+
+| | |
+|---|---|
+| Module spec | [gameplay/gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) |
+| Crates | `euc_gameplay` (L4); `euc_gameplay_abilities`, `euc_gameplay_weapons`, `euc_gameplay_save` and `euc_gameplay_camera` are specified, not built |
+| Level now | v1 (P2): controllers, pawns, feel-spec movement, cameras, checkpoints, saves, grid movement |
+| Next level | grid split, tags and attributes (M1), weapons, damage and missions for the 3D slice (P3a), prediction keys (P3b), vehicles and races (P4), v2 (P5 to P6), v3 (P7) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- 5,892 lines, 52 tests: `PlayerController` (`ControllerKind::{LocalHuman, RemoteHuman, Bot, NpcBrain}`),
+  pawns and possession, `GameMode`, `MoveIntent`, `CharacterMovement` (walk to ladder),
+  riding moving bodies, `MovementParams` from RON, root motion and animation parameters, third- and
+  first-person cameras, checkpoints, respawn, versioned `SaveGame`, the scripted-input harness.
+- `src/grid.rs` (775 lines) is top-down tile movement for *Pokered*. RFC-002 flags it as genre code in
+  the core framework.
+- **Missing:** tags and attributes, effects and abilities, damage and hit zones, weapons, interaction
+  and inventory, prediction keys, anti-cheat data, the camera crate, missions' fail and retry,
+  vehicle seats, the agent surface. Settings: 7 keys, 2 live.
+
+## Work packages
+
+### GAME-01 Move grid movement into its own crate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | — | todo |
+
+**Goal.** `grid.rs` moves to `euc_gameplay_grid` (L4), following the module's sub-crate pattern, so the
+core framework has no genre code (RFC-002 "when touched" item).
+
+**Change.** Move the code and tests; *Pokered* depends on the new crate; add it to the workspace,
+`LAYERS` and the module spec's crate list.
+
+**Tests.** Moved tests pass; *Pokered*'s tests pass.
+
+**Done when.** `cargo test -p euc_gameplay -p euc_gameplay_grid`; `cargo test -p pokered`;
+`cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+
+**Review.** No behaviour change.
+
+### GAME-02 Tags and attributes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | REFL-02 | todo |
+
+**Goal.** Hierarchical gameplay tags and attributes (base, modifiers, current) with aggregation, the
+base for damage, effects and abilities.
+
+**Read first.** Module spec tags and attributes section.
+
+**Tests.** The aggregation property test (any modifier order gives the same value); tag hierarchy
+queries.
+
+**Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
+
+**Review.** Deterministic aggregation order.
+
+### GAME-03 Settings and agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | — | todo |
+
+**Goal.** `gameplay.*` tools: `gameplay.run_scenario` (scripted input harness headless) and
+`gameplay.validate_assets` (movement params and modes), plus the keys the code honours made live.
+
+**Tests.** Contract tests.
+
+**Done when.** `cargo test -p euc_gameplay -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Review.** Scenarios run on the fixed tick, deterministic.
+
+### GAME-04 AI controller path
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | — | todo |
+
+**Goal.** `ControllerKind::NpcBrain` and `Bot` controllers take actions (fire, reload, use) as well as
+`MoveIntent` through one `ControllerInput`, so behaviour drives pawns exactly as players do.
+
+**Tests.** `bot_controller_fires_through_same_path` (the weapon sees the same request a human sends).
+
+**Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
+
+**Review.** No bot-only shortcut in weapons or movement.
+
+### GAME-05 Effects
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | GAME-02 | todo |
+
+**Goal.** Instant, duration and periodic effects that apply attribute modifiers and tags, stack by
+rule, and expire on the tick.
+
+**Tests.** Unit and determinism tests; stacking rules.
+
+**Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
+
+**Review.** Effects are data.
+
+### GAME-06 Damage pipeline and hit zones
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | L | GAME-05 | todo |
+
+**Goal.** Damage requests flow through modifiers (armour, hit zone multipliers, resistances) to
+health, with death, downed and kill events, hit zones mapped from physics colliders on bones.
+
+**Tests.** Golden damage scenarios; `headshot_multiplier_applies`; events in order.
+
+**Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
+
+**Review.** One pipeline for players, bots and environment damage.
+
+### GAME-07 Hitscan weapons
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | GAME-06, PHYS-03 | todo |
+
+**Goal.** `euc_gameplay_weapons` with a weapon data asset, fire modes, hitscan traces through the
+query snapshot, ammo and reload, and fire events for VFX and audio.
+
+**Tests.** `fire_rate_matches_asset`, `hitscan_hits_target`, reload state machine.
+
+**Done when.** `cargo test -p euc_gameplay_weapons`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+
+**Review.** Weapons for the slice are game data; the engine ships a neutral example.
+
+### GAME-08 Recoil and spread
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | GAME-07 | todo |
+
+**Goal.** Deterministic recoil patterns and spread (seeded per shot), so the client and server agree.
+
+**Tests.** Spray goldens; `spread_seeded_same_on_both_sides`.
+
+**Done when.** `cargo test -p euc_gameplay_weapons`; `cargo run -p xtask -- ci`.
+
+**Review.** No unseeded randomness.
+
+### GAME-09 Projectiles, ballistics and melee
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | GAME-07 | todo |
+
+**Goal.** Projectile weapons with gravity and drag on batched sweeps, and melee swings as shaped
+sweeps on animation notifies (the slice's melee weapon).
+
+**Tests.** Ballistic arc test; melee hit window from notifies; the hit-registration test offline.
+
+**Done when.** `cargo test -p euc_gameplay_weapons -p euc_animation`; `cargo run -p xtask -- ci`.
+
+**Review.** Same sweep code on client and server.
+
+### GAME-10 Interaction and pickups
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | GAME-02 | todo |
+
+**Goal.** Interactables (doors, switches, pickups) with focus, prompts and use requests, enough for
+the slice's ammo and health pickups.
+
+**Tests.** `use_request_reaches_interactable`, `pickup_conserves_items` (property test).
+
+**Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
+
+**Review.** Inventory proper is GAME-17.
+
+### GAME-11 Missions: objectives, fail and retry
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | NARR-02 | todo |
+
+**Goal.** A game mode hook that runs narrative's missions, fails on rules (player dead, objective
+lost), and retries from the last checkpoint with a clean state.
+
+**Tests.** `fail_then_retry_restores_checkpoint`; the harness plays a sample mission to the end.
+
+**Done when.** `cargo test -p euc_gameplay -p euc_narrative`; `cargo run -p xtask -- ci`.
+
+**Review.** Mission content is game data.
+
+### GAME-12 Camera crate and aiming camera
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Goal.** Cameras move into `euc_gameplay_camera`, with an over-the-shoulder aiming rig (zoom, shoulder
+swap, collision) for the slice.
+
+**Tests.** Moved tests pass; camera goldens per mode.
+
+**Done when.** `cargo test -p euc_gameplay -p euc_gameplay_camera`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+
+**Review.** Existing games keep their camera behaviour.
+
+### GAME-13 Prediction declarations and keys
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | L | NETC-03 | todo |
+
+**Goal.** Movement, weapons and effects declare what they predict; prediction keys tie a client's
+predicted fire and effects to the server's confirmation or rejection.
+
+**Tests.** The prediction-consistency test; rejected fire rolls back ammo and effects.
+
+**Done when.** `cargo test -p euc_gameplay -p euc_netcode`; `cargo run -p xtask -- ci`.
+
+**Review.** The server stays authoritative for every outcome.
+
+### GAME-14 Anti-cheat validation data
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ACHT-01, GAME-08 | todo |
+
+**Goal.** Weapons and movement publish the limits validators check (fire rate, spread bounds, max
+speeds per mode) as data.
+
+**Tests.** Validators read the limits from the asset; an injected fault is caught.
+
+**Done when.** `cargo test -p euc_gameplay -p euc_anticheat`; `cargo run -p xtask -- ci`.
+
+**Review.** Limits come from the same asset the game uses.
+
+### GAME-15 Vehicle seats, mounts and races
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | VEH-10 | todo |
+
+**Scope.** Enter and exit, seat requests, the mount, race rules, the race replay viewer and photo mode.
+
+**Spec.** Evolution path v1 (P4); task slicing steps 12 and 14.
+
+### GAME-16 Saves with cell deltas
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-13 | todo |
+
+**Scope.** World-state saves with world partition's cell deltas. Gate: round trip, migration corpus,
+stress.
+
+**Spec.** Task slicing step 8.
+
+### GAME-17 Inventory, items and loot
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | GAME-10 | todo |
+
+**Scope.** Items, inventory, loot tables. Gate: conservation property test.
+
+**Spec.** Task slicing step 6.
+
+### GAME-18 Abilities
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | GAME-05 | todo |
+
+**Scope.** `euc_gameplay_abilities` with data tasks, costs, cooldowns.
+
+**Spec.** Task slicing step 5.
+
+### GAME-19 Spawn system and wanted heat
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-17, POP-07 | todo |
+
+**Scope.** Spawn selection, crime and wanted heat, the NPC pawn bridge at city scale.
+
+**Spec.** Evolution path v2.
+
+### GAME-20 Session join and spectating
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | L | GAME-19, REPL-13 | todo |
+
+**Scope.** Join and leave mid-session, crew seats, spectating a race, population replication.
+
+**Spec.** Evolution path v2 (P6).
+
+### GAME-21 v3: batched movement and live balance
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | XL | GAME-20 | todo |
+
+**Scope.** SIMD movement for pawn crowds, server batch hit validation, online persistence, remote
+weapon balance through telemetry's remote config.
+
+**Spec.** Evolution path v3.
+
+## Module rules for implementers
+
+1. Players, bots and NPCs share one path for movement, weapons and damage.
+2. Every gameplay random draw is seeded; client and server agree.
+3. Game rules and content are data in the game; the engine ships neutral examples.

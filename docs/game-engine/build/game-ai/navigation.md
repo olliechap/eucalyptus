@@ -1,0 +1,185 @@
+# Navigation build spec (`euc_nav`)
+
+| | |
+|---|---|
+| Module spec | [game-ai/navigation.md](../../modules/game-ai/navigation.md) |
+| Crates | `euc_nav` (runtime), `euc_nav_build` (generator) |
+| Level now | v1 in Rust (no Recast wrapper), further along than the module spec's status says |
+| Next level | determinism fix (M0), status, geometry sources and settings (M1), links and dynamic obstacles for the slice's bots (P3a), lane graphs (P4), v2 (P5), v3 (P7) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- `euc_nav` (5,557 lines, 13 tests): tiles with BV-trees, `NavMesh` queries (`nearest_poly`,
+  `find_path` with funnel, `raycast`, `random_point`, `may_reach`, `area_at`), `PathRequests` with
+  priorities and budgets, `Crowd` with ORCA and LOD, links, debug lines, `.mnav` format.
+- `euc_nav_build` (3,469 lines, 12 tests): rasterise, regions, contours, poly mesh, detail mesh,
+  auto links, `TileCache` with obstacles, test maps.
+- The module spec's status still says the crate split, regions, contours, detail mesh, BV-tree,
+  links, raycasts, sliced queries and crowds are not built. They are (BUILD-03 refreshes it).
+- Determinism hazards (RFC-002): `HashMap`/`HashSet` in `crowd.rs`, `mesh.rs`, `path.rs`,
+  `query.rs` and `euc_nav_build/src/polymesh.rs`; `Instant::now` in `requests.rs` for the time budget.
+- **Missing:** hierarchical paths, lane and sidewalk graphs, flow fields, flight and water, the agent
+  surface. No `nav.*` setting is read. Settings: 19 keys, none live.
+
+## Work packages
+
+### NAV-01 Deterministic containers and budgets
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M0 | S | — | todo |
+
+**Goal.** Navigation gives the same paths, crowd steps and bakes on every run and machine, so bots
+in a deterministic replay do the same thing.
+
+**Read first.** The files listed above; README rule 7 (determinism in simulation).
+
+**Change.** Where a hash container is iterated, or its iteration order can reach output, use
+`BTreeMap`/`BTreeSet` or a sorted `Vec`. Pure lookups may keep a hash map with a fixed hasher (no
+`RandomState`). `PathRequests` budgets count expansions in deterministic mode; the wall-clock time
+budget stays only behind `PathBudget::time_budget`, which deterministic mode refuses.
+
+**Tests.** `bake_is_identical_twice` (bytes of `.mnav`), `crowd_step_hash_stable` (two runs),
+`time_budget_refused_in_deterministic_mode`.
+
+**Done when.** `cargo test -p euc_nav -p euc_nav_build`; neither crate uses a default-hasher
+`HashMap` or `HashSet` or reads the clock outside `time_budget` (BUILD-04, which lands next, then
+checks this by lint); `cargo run -p xtask -- ci`.
+
+**Review.** No behaviour change other than order; path costs identical on the test maps.
+
+### NAV-02 Geometry sources for the builder
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** A `NavGeometrySource` trait lets physics colliders, cooked meshes and (later) terrain tiles
+feed `NavInput` without the builder knowing their types, so a level's nav bakes from what it collides
+with.
+
+**API.** `pub trait NavGeometrySource { fn triangles(&self, bounds: Aabb, out: &mut NavGeometry); fn areas(&self, bounds: Aabb, out: &mut Vec<AreaVolume>); }`
+plus an implementation over `euc_physics::SceneQuery` colliders in a small adapter (feature or a
+function in the game layer, whichever keeps layers clean).
+
+**Tests.** `physics_source_bakes_same_as_triangles` on a test map.
+
+**Done when.** `cargo test -p euc_nav_build`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_nav_build` does not depend on physics unless the layer map allows it.
+
+### NAV-03 Settings and agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | NAV-01 | todo |
+
+**Goal.** The `nav.*` keys the code already has fields for (`orca_max_neighbours`, budgets, crowd
+LOD) are read and live, and `nav.*` tools query paths, dump tiles and validate a bake
+(`nav.validate`).
+
+**Tests.** Settings tests; contract tests.
+
+**Done when.** `cargo test -p euc_nav -p euc_engine_mcp`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Keys for unbuilt features stay without `live`.
+
+### NAV-04 Mantles, ladders and doors
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | NAV-02 | todo |
+
+**Goal.** Auto-generated and authored links for mantles, drops and ladders, door and gate states that
+open and close links, and traversal events that gameplay animates, so bots use the slice's level
+like players.
+
+**Tests.** `bot_path_uses_ladder` on a test map; `closed_gate_blocks_path`; traversal events in order.
+
+**Done when.** `cargo test -p euc_nav -p euc_nav_build`; `cargo run -p xtask -- ci`.
+
+**Review.** Link costs come from the agent profile, not constants.
+
+### NAV-05 Dynamic obstacles and area marking
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | NAV-02 | todo |
+
+**Goal.** Moving crates, vehicles parked mid-level and closed shutters carve the tile cache at run
+time with batched dirty regions and atomic tile swaps, and paths in flight repair their corridors.
+
+**Tests.** `obstacle_carves_and_restores`, `corridor_repairs_after_swap`; rebuild budget row.
+
+**Done when.** `cargo test -p euc_nav -p euc_nav_build`; `cargo run -p xtask -- ci`.
+
+**Review.** Rebuilds run on jobs; queries never see a half-built tile.
+
+### NAV-06 Lane graphs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | TERR-07 | todo |
+
+**Scope.** Lane graphs cooked from terrain's road splines, routing and a pure-pursuit helper. Gate:
+lane golden; P4 traffic with zero lane departures.
+
+**Spec.** Task slicing step 9.
+
+### NAV-07 Terrain and world partition tiles
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | NAV-02, WPART-06 | todo |
+
+**Scope.** Nav tiles as a world partition payload kind, stitched as cells stream.
+
+**Spec.** World partition payload kinds; Task slicing step 7.
+
+### NAV-08 Hierarchical pathfinding
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | NAV-07 | todo |
+
+**Scope.** Two-level cluster graphs with incremental updates. Gate: optimality property test;
+long-path budget.
+
+**Spec.** Task slicing step 8.
+
+### NAV-09 Sidewalks, crowd LOD and flow fields
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | NAV-08, PROC-13 | todo |
+
+**Scope.** Sidewalk graphs from city layouts, SoA ORCA with LOD, flow fields. Gate: P5 city soak.
+
+**Spec.** Task slicing steps 9 and 10.
+
+### NAV-10 Destruction rebuild
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | NAV-05, DEST-08 | todo |
+
+**Scope.** Rebuild tiles from destruction's `GeometryChanged`. Gate: the destruction integration test.
+
+**Spec.** Task slicing step 7.
+
+### NAV-11 v3: flight, water and shard handoff
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | XL | NAV-09 | todo |
+
+**Scope.** Flight SVO, water nav, nav handoff between shards, learned congestion costs.
+
+**Spec.** Task slicing step 11; Evolution path v3.
+
+## Module rules for implementers
+
+1. Bakes and queries are deterministic; no iteration over hash order.
+2. Nav is a derived artifact: validated by machine (`nav.validate`), never hand-tuned.
+3. Learned costs plug in behind `QueryFilter`, never replacing geometry.

@@ -1,0 +1,150 @@
+# Asset database build spec (`euc_asset_db`)
+
+| | |
+|---|---|
+| Module spec | [assets/asset-database.md](../../modules/assets/asset-database.md) |
+| Crates | `euc_asset_db` (L1); `euc_asset_db_index` is specified, not built |
+| Level now | v1 |
+| Next level | index cache, placeholders and agent surface (M1), runtime registry (P3a), generated content at scale (P4) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- 4,446 lines, 26 tests: `db.rs`, `graph.rs`, `id.rs` (UUIDv7, derived sub-asset ids), `meta.rs`
+  (`.meta` sidecars), `provenance.rs`, `record.rs`, `search.rs` (BM25), `sources.rs`
+  (`SourceList` import and check), `validate.rs` (rules, budget profiles).
+- The module spec's status still describes *Sky Pool Drop*'s content and task 202. The game was
+  removed in October 2026; that content is gone, so the status needs rewriting (BUILD-03).
+- **Missing:** the on-disk index cache (the index is rebuilt from `.meta` files on every open),
+  `.mreg`, placeholder fallbacks, semantic search, the agent surface, a generated `CREDITS.md`.
+  Settings: 4 keys, 2 live.
+
+## Work packages
+
+### ADB-01 On-disk index cache
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** Opening a project reads a cached index and checks only `.meta` files whose size or mtime
+changed, instead of rebuilding from every sidecar.
+
+**Change.** New `src/cache.rs`; cache file `.eucalyptus/assetdb/index.bin` (versioned, blake3 of its
+body in the header; a bad or old cache is discarded and rebuilt).
+
+**Tests.** `cached_open_equals_rebuild` (property test over random edits between opens),
+`corrupt_cache_rebuilds`, `changed_meta_is_reread`.
+
+**Settings.** `assetdb.record_cache_mb` live if used.
+
+**Done when.** `cargo test -p euc_asset_db`; `cargo run -p xtask -- ci`.
+
+**Review.** The `.meta` files stay the source of truth; the cache is disposable.
+
+### ADB-02 Asset database agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | ADB-01 | todo |
+
+**Goal.** Agents query, search, read provenance and run validation through `assetdb.*` tools, and
+record provenance for bytes they write.
+
+**Read first.** Module spec [Agent surface](../../modules/assets/asset-database.md#agent-surface);
+`euc_engine_mcp` asset tools.
+
+**Tests.** Contract tests for each tool; `agent_write_records_agent_provenance`.
+
+**Done when.** `cargo test -p euc_asset_db -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Review.** Approval of generated or third-party bytes stays a person's action; no tool approves.
+
+### ADB-03 Placeholder fallbacks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | — | todo |
+
+**Goal.** A missing or failed mesh, texture, material or sound resolves to a built-in placeholder (a
+magenta checker, a unit box, a click) in dev builds, with a logged warning, and fails in release
+cooks.
+
+**Tests.** `missing_texture_gets_placeholder_in_dev`, `release_cook_refuses_missing`.
+
+**Done when.** `cargo test -p euc_asset_db -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
+
+**Review.** Placeholders are generated in code, not committed files.
+
+### ADB-04 Generated `CREDITS.md`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | — | todo |
+
+**Goal.** `eucalyptus-cook provenance credits` writes a game's `CREDITS.md` from the database
+(third-party authors, licences, source pages), replacing the hand-written file.
+
+**Tests.** `credits_lists_every_third_party_asset_once`, golden output for a fixture database.
+
+**Done when.** `cargo test -p euc_asset_db -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
+
+**Review.** Output is sorted and stable.
+
+### ADB-05 Runtime registry (`.mreg`)
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | ADB-01 | todo |
+
+**Goal.** Cooks write a compact registry (asset id → package entry, type, dependencies) and games
+resolve ids through it, so cooked content no longer needs path lookups.
+
+**Read first.** Module spec task slicing step 11 and the `.mreg` format.
+
+**Tests.** Golden `.mreg` for a fixture; `resolve_by_id`; random-bytes robustness test; resolve bench
+row.
+
+**Done when.** `cargo test -p euc_asset_db -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
+
+**Review.** Binary search or Eytzinger layout; no hashing that depends on platform.
+
+### ADB-06 Generated props and foliage at volume
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ADB-02 | todo |
+
+**Scope.** Provenance and approval for thousands of generated assets per batch: batch approval by
+task, duplicate detection by content hash, budget profiles for props and foliage.
+
+**Spec.** [Evolution path](../../modules/assets/asset-database.md#evolution-path) v1 → v2.
+
+### ADB-07 v2 index at scale
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | ADB-06 | todo |
+
+**Scope.** Asset-aware tokenizer, incremental strongly connected components, branch-switch fast path,
+Eytzinger `.mreg`, 5M-asset budgets.
+
+**Spec.** [Evolution path](../../modules/assets/asset-database.md#evolution-path) v2.
+
+### ADB-08 v3 shared index and signed attestations
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | L | ADB-07 | todo |
+
+**Scope.** A shared team index service per branch, provenance attestations signed by approvers,
+perceptual-hash duplicate detection.
+
+**Spec.** [Evolution path](../../modules/assets/asset-database.md#evolution-path) v3.
+
+## Module rules for implementers
+
+1. Asset ids never change once written; moves leave redirects.
+2. Only a person approves generated or third-party bytes.
+3. A release cook refuses unapproved or unlicensed content; nothing weakens that rule.
+4. Output that people diff (sidecars, credits, registries) is sorted and stable.

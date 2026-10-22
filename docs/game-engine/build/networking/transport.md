@@ -1,0 +1,157 @@
+# Transport build spec (`euc_transport`)
+
+| | |
+|---|---|
+| Module spec | [networking/transport.md](../../modules/networking/transport.md) |
+| Crates | `euc_transport` (L2); `euc_transport_quic` and `euc_net_sim` are specified, not built |
+| Level now | v1: sans-IO core, tokens, encryption, channels, conditioner, loopback, portable UDP |
+| Next level | server build fix (M0), derive, batched IO, PMTU, QUIC and tooling for multiplayer (P3b), relays (P4), load gates (P6), v3 (P7) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- 6,752 lines, 35 tests and a loopback demo: `Endpoint`, MNP v1 packets, netcode.io-style tokens,
+  challenge cookies, ChaCha20-Poly1305, replay window, keep-alives, bans, 16 channels,
+  reliability and fragmentation to 256 KB, a priority scheduler under a send budget,
+  `TransportStats`, delay-based congestion control, `UdpIo`, `LoopbackNet`, `NetConditioner`,
+  `NetCodec` trait, metrics, `TransportPlugin`.
+- `euc_transport` depends on `euc_platform` with default features, so it builds winit and gilrs
+  (RFC-002; PLAT-01 fixes it).
+- **Missing:** batched server IO and IO threads, socket buffers and DSCP, PMTU discovery, the QUIC
+  control plane, relays and NAT traversal, the `NetCodec` derive, packet log and dissector, the agent
+  surface. `net.allow_insecure` and the dev-token setting wait for session settings. Settings: 19
+  keys, 10 live.
+
+## Work packages
+
+### TRAN-01 `NetCodec` derive
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | REFL-02 | todo |
+
+**Goal.** `#[derive(NetCodec)]` writes and reads structs and enums with field quantisation from
+reflection attributes, with a delta form against a baseline.
+
+**Read first.** Module spec bit packing section; REFL-02's attribute syntax; `euc_math` `BitWriter`.
+
+**Tests.** Round-trip property tests per shape; random-bytes robustness on decode; `bench_bitpack`.
+
+**Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
+
+**Review.** Decode never panics or allocates without a bound.
+
+### TRAN-02 Batched server IO
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | L | PLAT-06 | todo |
+
+**Goal.** Servers send and receive through platform's batched UDP on IO threads (`net.io_threads`),
+with socket buffer sizes and DSCP where the platform allows.
+
+**Tests.** Real-UDP integration tests on the batched path; a 16-client load row.
+
+**Settings.** `net.io_threads`, `net.socket_buffer_kb`, `net.dscp` live where honoured.
+
+**Done when.** `cargo test -p euc_transport -p euc_platform`; `cargo run -p xtask -- check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** The sans-IO core is unchanged; only the IO layer moves.
+
+### TRAN-03 Path MTU discovery
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | — | todo |
+
+**Goal.** Probe for a larger MTU above `net.mtu_floor` and fall back on loss.
+
+**Tests.** Conditioned tests with a capped MTU; never exceeds the found size.
+
+**Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
+
+**Review.** Probes use spare budget only.
+
+### TRAN-04 Session settings with Play
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | SHELL-05 | todo |
+
+**Goal.** `net.allow_insecure` and the dev-token setting become live as session settings set by
+multi-client Play.
+
+**Tests.** Settings tests; insecure tokens refused outside `tools` builds.
+
+**Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Shipping builds cannot enable insecure tokens.
+
+### TRAN-05 QUIC control plane
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | L | — | todo |
+
+**Goal.** `euc_transport_quic` (feature-gated) carries control RPCs and blob transfers between client,
+server and online services, beside the game datagrams.
+
+**Tests.** Blob transfer and control RPC integration tests.
+
+**Done when.** `cargo test -p euc_transport_quic`; `cargo run -p xtask -- check-deps`; `cargo deny check licenses` if installed; `cargo run -p xtask -- ci`.
+
+**Review.** Licence of the QUIC crate checked and recorded.
+
+### TRAN-06 Packet log, dissector and agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | — | todo |
+
+**Goal.** An optional packet log, a dissector that prints packets by channel and message, and
+`net.*` tools for stats and the log.
+
+**Tests.** Contract tests; dissector golden for a recorded session.
+
+**Done when.** `cargo test -p euc_transport -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Review.** Logs never contain keys or token contents.
+
+### TRAN-07 Relays and NAT traversal
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | TRAN-05 | todo |
+
+**Scope.** Relays for co-op sessions and hole punching, tested against an emulated NAT in network
+namespaces.
+
+**Spec.** Task slicing step 11.
+
+### TRAN-08 Load gates for 150 and 128 Hz
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | L | TRAN-02 | todo |
+
+**Scope.** `euc_net_sim` load generator; `load_150x60`, `load_48x128` and `load_pps` within budgets.
+
+**Spec.** Task slicing steps 5 and 8.
+
+### TRAN-09 v3: shard links and multi-path
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | XL | TRAN-08 | todo |
+
+**Scope.** Shard-to-shard links, multi-path failover, kernel-bypass relays, a post-quantum hybrid
+handshake.
+
+**Spec.** Evolution path v3.
+
+## Module rules for implementers
+
+1. The core stays sans-IO with an injected clock; tests are deterministic.
+2. Every decode path rejects hostile bytes without panic.
+3. Crypto changes and handshake changes get a person's review.
+4. Servers build without window or input device code.

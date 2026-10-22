@@ -1,0 +1,217 @@
+# UI runtime build spec (`euc_ui`)
+
+| | |
+|---|---|
+| Module spec | [gameplay/ui-runtime.md](../../modules/gameplay/ui-runtime.md) |
+| Crates | `euc_ui` (L4); `euc_ui_core` is specified, not split out yet |
+| Level now | v1 with the P3 mission HUD and the menu cursor |
+| Next level | bitmap fonts, text input and the core split (M1), styling and world-space UI for the 3D slice (P3a), session browser (P3b), v2 (P5), v3 (P7) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- About 10,000 lines, 51 tests: `UiTree`, style sheets, taffy layout, swash text with fallback and
+  shadows, widgets, signals, controller navigation, screen stack, `LocKey` strings, `DrawList`,
+  `UiFeature` on the GPU (matched to the CPU `Canvas`), the mission HUD (crosshair, hit markers,
+  damage arcs, kill feed, objectives, minimap, world markers), `MenuCursor`.
+- **Missing:** bitmap-font text in the widget tree (an Open row in *Pokered*'s
+  `docs/engine-improvements.md`), the `euc_ui_core` split, style inheritance, box shadows, `em`
+  units, MSDF glyphs, BiDi and complex scripts, text input and IME, ECS bindings, templates,
+  transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, golden
+  captures, the agent surface. Settings: 26 keys, 14 live.
+
+## Work packages
+
+### UI-01 Bitmap-font text in the widget tree
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** A style can pick a bitmap font (a grid of fixed-size glyphs from an image) for text widgets,
+drawn with nearest sampling at whole-pixel scale, so a pixel-art game's Settings screen matches the
+game.
+
+**Read first.** `src/text.rs`; `euc_renderer::canvas::BitmapFont` and `layout_text`; *Pokered*'s UI
+row.
+
+**API.** `TextSystem::add_bitmap_font(name: &str, desc: BitmapFontDesc, image: &[u8])` with
+`BitmapFontDesc { glyph_w, glyph_h, columns, first_char, map: Vec<(char, u16)> }`; `font-family`
+selects it; layout snaps to whole pixels.
+
+**Steps.** 1. Share the glyph-grid layout with the renderer's `BitmapFont` (move the pure layout into
+`euc_ui` or a shared helper; no duplicate). 2. Atlas entries for bitmap glyphs with nearest sampling.
+3. *Pokered* opens the engine Settings screen from its start menu with its own font from the pack,
+loaded at run time, and its row becomes Done.
+
+**Tests.** `bitmap_text_snaps_to_pixels`, CPU canvas golden of a generated 8x8 font, GPU match.
+
+**Done when.** `cargo test -p euc_ui -p euc_renderer`; `cargo test -p pokered`; `cargo run -p xtask -- ci`.
+
+**Review.** No font or text from a pack is committed; tests generate their font.
+
+### UI-02 Text input and IME
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | PLAT-04 | todo |
+
+**Goal.** A text field widget with caret, selection, clipboard and IME preedit, on platform's text
+input events.
+
+**Tests.** `ime_preedit_then_commit`, `selection_replace`, navigation leaves the field on controller.
+
+**Done when.** `cargo test -p euc_ui`; `cargo run -p xtask -- ci`.
+
+**Review.** `name_entry.rs` either uses it or stays for grid entry by design.
+
+### UI-03 Split out `euc_ui_core`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | — | todo |
+
+**Goal.** Tree, signals, layout, styling and text move to `euc_ui_core` with no renderer or game
+dependency, so the editor can use it later (editor-shell v2).
+
+**Tests.** Moved tests pass; `cargo tree -p euc_ui_core` has no `euc_renderer`.
+
+**Done when.** `cargo test -p euc_ui_core -p euc_ui`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+
+**Review.** No public API breaks for games except import paths, re-exported from `euc_ui`.
+
+### UI-04 Golden captures and agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | — | todo |
+
+**Goal.** GPU golden captures of the sample menu and HUD on the software driver, and `ui.*` tools
+(dump the tree, focus, press, read text).
+
+**Tests.** Goldens; contract tests.
+
+**Done when.** `cargo test -p euc_ui -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Review.** Agents drive menus through the same input bridge as players.
+
+### UI-05 Style inheritance, shadows and `em` units
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | UI-03 | todo |
+
+**Goal.** Inherited properties (font, colour), box shadows, `em` units.
+
+**Tests.** Selector and inheritance tests; shadow golden.
+
+**Done when.** `cargo test -p euc_ui_core -p euc_ui`; `cargo run -p xtask -- ci`.
+
+**Review.** Restyle cost stays local to changed subtrees.
+
+### UI-06 World-space markers and the rotating minimap
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Goal.** Nameplates drawn in the 3D pass with a depth test and measured decluttering, a minimap that
+turns with the player with a round mask.
+
+**Tests.** Goldens; `rotated_minimap_keeps_markers_aligned`.
+
+**Done when.** `cargo test -p euc_ui -p euc_renderer`; `cargo run -p xtask -- ci`.
+
+**Review.** `ui.nameplates.max` still caps the count.
+
+### UI-07 Templates and ECS bindings
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | L | UI-03, REFL-02 | todo |
+
+**Goal.** `.mui` templates (tree, classes, bindings) loaded as assets, and bindings from ECS
+components and resources to widget properties.
+
+**Tests.** Template round trip and robustness test; `binding_updates_on_component_change`.
+
+**Done when.** `cargo test -p euc_ui`; `cargo run -p xtask -- ci`.
+
+**Review.** Templates are data; game screens are game content.
+
+### UI-08 Transitions and HDR output
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | — | todo |
+
+**Goal.** Property transitions (opacity, transform, colour), separate draw lists per layer, partial
+atlas uploads, and paper white from the renderer on HDR targets.
+
+**Tests.** Transition timing tests; HDR golden.
+
+**Done when.** `cargo test -p euc_ui`; `cargo run -p xtask -- ci`.
+
+**Review.** Reduced-motion profile disables transitions.
+
+### UI-09 Session browser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ONLN-04 | todo |
+
+**Goal.** A generic session browser and lobby screen model (list, filter, join, party members) over
+the online client.
+
+**Tests.** Model tests with a fake client; menu golden.
+
+**Done when.** `cargo test -p euc_ui -p euc_online`; `cargo run -p xtask -- ci`.
+
+**Review.** No online calls from UI code; the game client passes data in.
+
+### UI-10 Distance-field glyphs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | UI-05 | todo |
+
+**Scope.** MSDF glyphs above `ui.msdf.min_px` for large and world-space text.
+
+**Spec.** Task slicing step 4.
+
+### UI-11 Localisation for 10 languages
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XL | UI-10 | todo |
+
+**Scope.** ICU message formatting, BiDi, complex-script shaping and line breaking, pseudo-locale.
+Gate: locale-switch budget; missing-key lint.
+
+**Spec.** Task slicing step 8; Evolution path v2.
+
+### UI-12 Accessibility tree
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | UI-07 | todo |
+
+**Scope.** An accessibility tree and the platform bridge. Gate: sample-menu audit.
+
+**Spec.** Task slicing step 9.
+
+### UI-13 v3: GPU atlas fill and dense world UI
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | L | UI-11 | todo |
+
+**Scope.** GPU atlas fill, a vector path if the budget needs it, world-space UI at city density.
+
+**Spec.** Evolution path v3.
+
+## Module rules for implementers
+
+1. The CPU `Canvas` stays the reference; GPU output matches it within the stated tolerance.
+2. Only changed nodes restyle, relayout and repaint.
+3. Strings come from string tables by `LocKey`; no literal player-facing text in engine code.

@@ -1,0 +1,462 @@
+# ECS build spec (`euc_ecs`)
+
+| | |
+|---|---|
+| Module spec | [core/ecs.md](../../modules/core/ecs.md) |
+| Crates | `euc_ecs` (L0); `euc_ecs_macros` is specified, not built |
+| Level now | v1 partial: storage, schedules, events, snapshots built; systems still take `&mut World` |
+| Next level | v1 complete (M1), rollback-grade snapshots and `EntityGuid` (P3b), v2 scheduler (P4) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- `src/lib.rs` (1,508 lines) holds `World`, `Entity` (32-bit index and generation, `to_bits`),
+  `Component`/`Resource`/`Event` marker traits, `ChildOf`/`Children` with cascading despawn,
+  `CommandBuffer` (boxed `FnOnce(&mut World)` ops), events, change ticks (`World::changed`), the seven
+  `ScheduleLabel`s, `SystemDesc { name, reads, writes }` and the wave planner (`last_plan`).
+- `src/storage.rs` (389 lines): archetype tables with 16 KB chunks and add/remove edges, sparse sets.
+- `src/tests.rs`: 17 tests. There is no `tests/` folder and no benchmark.
+- **Systems are `FnMut(&mut World)`** (`IntoSystem` in `lib.rs`). Access is declared by hand as string
+  names in `SystemDesc`, so the planner trusts the author. Waves are planned but each runs one system
+  at a time on the calling thread (`ExecutorMode::Parallel` only records the plan).
+- Iteration is `World::entities_with::<T>()` and `entities_with_both::<A, B>()`, which allocate a
+  `Vec<Entity>` per call, then `get`/`get_mut` per entity.
+- Chunks are not 64-byte aligned (needs an aligned allocator from `euc_memory`).
+- No `EntityGuid`, no `Relation<R>`, no per-job command buffers, no lock-free id reservation.
+- Snapshots: RON and an uncompressed `MSNP` binary (zstd is undecided; do not add it).
+- Settings: `ecs.settings.ron` has 3 keys, none live.
+
+## Work packages
+
+### ECS-01 Headless 10,000-tick determinism test
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M0 | S | — | todo |
+
+**Goal.** A test proves a headless `World` on a kernel `App` runs 10,000 fixed ticks with no window,
+GPU or audio, and that two runs from the same seed give the same state hash.
+
+**Read first.** Module spec [Deterministic mode](../../modules/core/ecs.md#what-to-build) (item 16);
+`euc_kernel` `App::new`, `AppDesc`, `AppMode::Headless`, `App::step_ticks`; `World::run_fixed_ticks`,
+the binary snapshot code in `lib.rs`.
+
+**Change.** Add `engine/crates/core/euc_ecs/tests/headless.rs`. No change to `src/` unless a missing
+`pub` blocks the test (then the smallest change, noted in the PR).
+
+**Steps.**
+1. Build a world with 1,000 entities carrying `Pos(f32, f32)` and `Vel(f32, f32)`, seeded from
+   `euc_math::Rng::stream(seed, StreamId(1))` (check the exact constructor in `euc_math`).
+2. Add a `Tick` system that integrates `Pos += Vel * dt` and one that despawns entities that leave a
+   box and spawns replacements through the world's command path, so structural changes are covered.
+3. Run 10,000 ticks with `run_fixed_ticks`. Hash the binary snapshot with `blake3` (already a
+   workspace dependency).
+4. Run again from the same seed and compare hashes; run with a different seed and assert they differ.
+
+**Tests.**
+- `headless_world_runs_ten_thousand_ticks`: completes, alive count stays at 1,000.
+- `same_seed_same_hash`: two runs give identical hashes.
+- `different_seed_different_hash`.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_ecs --test headless` passes.
+- `cargo tree -p euc_ecs -e normal` shows no `wgpu`, `winit`, `cpal` or `gilrs`.
+- `cargo run -p xtask -- ci` passes.
+
+**Review.** The test must not read wall-clock time. The spawn path must go through deferred commands,
+not direct `spawn` inside iteration.
+
+### ECS-02 Typed query engine
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | L | ECS-01 | todo |
+
+**Goal.** Systems and tests iterate components with compile-time typed queries over archetype chunks
+instead of `entities_with` plus per-entity lookups.
+
+**Read first.** Module spec [Queries](../../modules/core/ecs.md#queries),
+[Change detection](../../modules/core/ecs.md#change-detection) and the `Query` part of the
+[Public API sketch](../../modules/core/ecs.md#public-api-sketch); `src/storage.rs`.
+
+**Change.** New `src/query.rs` (and `src/query/filter.rs` if it passes 800 lines); `lib.rs` re-exports.
+
+**API.**
+
+```rust
+pub trait QueryData { type Item<'w>; /* fetch from a matched archetype */ }
+// Implemented for: Entity, &T, &mut T, Option<&T>, Option<&mut T>, and tuples up to 8.
+pub trait QueryFilter {}
+pub struct With<T>(PhantomData<T>);
+pub struct Without<T>(PhantomData<T>);
+pub struct Added<T>(PhantomData<T>);
+pub struct Changed<T>(PhantomData<T>);
+// Tuples of filters up to 4 mean "and".
+
+impl World {
+    pub fn query<D: QueryData>(&mut self) -> QueryState<D, ()>;
+    pub fn query_filtered<D: QueryData, F: QueryFilter>(&mut self) -> QueryState<D, F>;
+}
+pub struct QueryState<D, F> { /* cached matched archetypes, last-seen archetype generation */ }
+impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
+    pub fn iter<'w>(&'w mut self, world: &'w World) -> impl Iterator<Item = D::Item<'w>>; // read-only D
+    pub fn iter_mut<'w>(&'w mut self, world: &'w mut World) -> impl Iterator<Item = D::Item<'w>>;
+    pub fn get<'w>(&'w mut self, world: &'w World, e: Entity) -> Option<D::Item<'w>>;
+    pub fn for_each_chunk<'w>(&'w mut self, world: &'w mut World, f: impl FnMut(ChunkView<'w, D>));
+}
+```
+
+**Steps.**
+1. Reject at construction, with a panic naming both types, a query that asks for `&mut T` twice or
+   `&T` and `&mut T` together.
+2. Match archetypes once and re-match only archetypes created since the cached generation.
+3. Sparse-set components work in `QueryData` and filters (slower path is fine).
+4. `&mut T` marks the column's changed tick on access, not on read-only iteration.
+5. Keep `entities_with` and `entities_with_both` working; mark them `#[deprecated]` with a note to use
+   `query`. Do not migrate other crates in this WP.
+
+**Tests.** In `src/tests.rs` or a new `tests/query.rs`:
+- `query_matches_all_archetypes_with_component` (entities spread over 5 archetypes).
+- `query_filters_with_without`, `query_added_and_changed_respect_ticks` (including tick wraparound
+  via the existing tick comparison helper).
+- `query_optional_component`, `query_sparse_component`.
+- `query_cache_picks_up_new_archetype`.
+- `conflicting_query_access_panics` (`#[should_panic]`).
+- A property test: random spawn/insert/remove sequences, then the query result set equals a naive
+  model built from `get` (use a seeded `euc_math::Rng`, 1,000 cases).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ecs` passes; `cargo clippy -p euc_ecs --all-targets -- -D warnings`
+is clean; `cargo run -p xtask -- ci` passes.
+
+**Review.** Every `unsafe` block (allowed in `euc_ecs`) has a `// SAFETY:` comment and a test that
+exercises it. No allocation per `iter` call after the first (the cache may allocate on archetype
+change only).
+
+### ECS-03 Function systems with typed parameters
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | L | ECS-02 | todo |
+
+**Goal.** A system is a plain function whose parameters declare its access, and the planner reads
+access from those parameters instead of hand-written `reads`/`writes` strings.
+
+**Read first.** Module spec [Scheduling](../../modules/core/ecs.md#scheduling) and items 10 to 12 of
+[What to build](../../modules/core/ecs.md#what-to-build); `World::add_system*` and the wave planner.
+
+**Change.** New `src/system.rs`; `World::add_system*` gain overloads through the new `IntoSystem`.
+
+**API.**
+
+```rust
+pub trait SystemParam { /* access: component and resource ids read and written */ }
+pub struct Query<'w, D: QueryData, F: QueryFilter = ()>;
+pub struct Res<'w, T: Resource>;
+pub struct ResMut<'w, T: Resource>;
+pub struct Commands<'w>;            // deferred, applied at the schedule's sync point
+pub struct EventReader<'w, T: Event>;
+pub struct EventWriter<'w, T: Event>;
+pub struct Local<'s, T: Default + Send + 'static>;
+
+pub trait IntoSystem<Marker> { fn into_system(self) -> System; }
+// Implemented for fn(P0..P8) where every Pi: SystemParam, and kept for FnMut(&mut World)
+// (an exclusive system: conflicts with everything).
+pub struct System { /* name from std::any::type_name, access set, boxed runner */ }
+```
+
+**Steps.**
+1. Compute each system's access set from its parameters; the planner uses it. Hand-written
+   `SystemDesc.reads/writes` stay accepted for exclusive systems only.
+2. A system whose parameters conflict with each other (e.g. `Query<&mut A>` and `Res<A>` on the same
+   type) is refused at `add_system` with an error naming the system and the type.
+3. `Commands` buffers into the system's own `CommandBuffer`; buffers apply at the sync point in
+   system order, then submission order (module spec invariant 4).
+4. Add `World::insert_resource`, `resource::<T>()`, `resource_mut::<T>()` if they are missing.
+
+**Tests.**
+- `function_system_reads_and_writes` (integration over 3 systems).
+- `planner_uses_parameter_access` (two writers of `A` land in different waves; a reader of `A` and a
+  writer of `B` share a wave).
+- `conflicting_params_refused`.
+- `commands_apply_in_system_then_submission_order`.
+- `exclusive_system_runs_alone`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ecs`; every existing caller of `add_system` in the workspace still
+compiles (`cargo build --workspace`); `cargo run -p xtask -- ci`.
+
+**Review.** Access computed from types, not names typed by hand. No new public type from a
+third-party crate.
+
+### ECS-04 Run waves in parallel on kernel jobs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | L | ECS-03, KERN-03 | todo |
+
+**Goal.** `ExecutorMode::Parallel` runs every system in a wave at the same time on the kernel's job
+pool; `ExecutorMode::Deterministic` stays single-threaded and in fixed order.
+
+**Read first.** Module spec [Scheduling](../../modules/core/ecs.md#scheduling) and
+[Frame timeline](../../modules/core/ecs.md#frame-timeline); kernel `scope` from KERN-03.
+
+**Change.** `src/system.rs` (or `src/executor.rs`), `World::run_label`.
+
+**Steps.**
+1. Give systems disjoint access to the world through an internal unsafe cell type whose soundness
+   rests on the planner's conflict check. Document the argument in one `// SAFETY:` block.
+2. Run each wave inside `JobSystem::scope`; apply command buffers between waves only where the plan
+   marks a sync point.
+3. Record per-system time with `euc_diagnostics::profile_scope!`.
+
+**Tests.**
+- `parallel_and_deterministic_give_same_snapshot` on the ECS-01 world, at 1, 2 and 8 workers.
+- `wave_systems_overlap_in_time` (two systems that each wait on a barrier shared with the other:
+  passes only if both run at once; time out after 5 s with a failure, not a hang).
+- `panicking_system_reports_name` (the panic reaches the caller with the system's name).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ecs` passes 20 times in a row
+(`for i in $(seq 20); do cargo test -p euc_ecs -q || break; done`); `cargo run -p xtask -- ci`.
+
+**Review.** This is the riskiest WP in the module: Claude reads every `unsafe` line. The planner, not
+the executor, decides what may overlap.
+
+### ECS-05 Aligned chunks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | ECS-02, MEM-02 | todo |
+
+**Goal.** Archetype chunk columns are 64-byte aligned using `euc_memory`'s aligned allocation.
+
+**Read first.** Module spec [Storage model](../../modules/core/ecs.md#storage-model); `src/storage.rs`;
+MEM-02's API.
+
+**Change.** `src/storage.rs`.
+
+**Tests.** `chunk_columns_are_64_byte_aligned` (check the address of the first element of every column
+in 3 archetypes); existing storage tests still pass.
+
+**Settings.** None. **Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
+
+**Review.** Allocation goes through `euc_memory` with the `Ecs` tag, so budgets see it.
+
+### ECS-06 Per-job command buffers and lock-free entity reservation
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | ECS-04 | todo |
+
+**Goal.** Systems running in parallel can reserve entity ids and record structural changes without a
+lock, and the result is the same as a single-threaded run.
+
+**Read first.** Module spec [Entity lifecycle](../../modules/core/ecs.md#entity-lifecycle) and item 1 of
+[What to build](../../modules/core/ecs.md#what-to-build).
+
+**Change.** `src/lib.rs` entity allocator; `src/system.rs` `Commands`.
+
+**API.**
+
+```rust
+impl World { pub fn reserve_entity(&self) -> Entity; } // &self: atomic cursor
+impl<'w> Commands<'w> { pub fn spawn(&mut self) -> Entity; } // reserves now, materialises at sync
+```
+
+**Tests.** `reserved_ids_unique_across_threads` (8 jobs × 10,000 reservations, no duplicates);
+`reserved_entity_materialises_at_sync`; `deterministic_ids_in_deterministic_mode` (same ids across 1
+and 8 workers when `ExecutorMode::Deterministic`).
+
+**Settings.** None. **Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
+
+**Review.** Atomics use the weakest correct ordering with a comment saying why.
+
+### ECS-07 Reflection bridge for components
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | ECS-03, REFL-02 | todo |
+
+**Goal.** Components that derive `Reflect` can be registered so snapshots, the agent surface
+(`ecs_set`, `ecs_query`) and the editor read and write them by name.
+
+**Read first.** Module spec [Snapshots](../../modules/core/ecs.md#what-to-build) (item 15);
+`euc_reflect` after REFL-02; how `euc_engine_mcp` implements `ecs_set` today.
+
+**API.**
+
+```rust
+impl World {
+    pub fn register_reflect<T: Component + Reflect>(&mut self);
+    pub fn get_value(&self, e: Entity, component: &str) -> Option<Value>;
+    pub fn set_value(&mut self, e: Entity, component: &str, v: &Value) -> Result<(), EcsError>;
+}
+```
+
+**Tests.** `reflect_round_trip_through_world`, `set_value_rejects_wrong_shape`,
+`snapshot_includes_registered_reflect_components`.
+
+**Settings.** None. **Done when.** `cargo test -p euc_ecs -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Review.** No change to snapshot bytes for worlds that register nothing new (existing goldens hold).
+
+### ECS-08 Benchmarks as verification budgets
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | ECS-04 | todo |
+
+**Goal.** The module spec's hard-limit budgets are measured by `euc_verify` perf gates, replacing the
+ignored timing tests.
+
+**Read first.** Module spec [Performance budgets](../../modules/core/ecs.md#performance-budgets);
+`euc_verify` `perf.rs` and `budgets.rs`; `cargo run -p xtask -- budgets-sync`.
+
+**Change.** `engine/crates/core/euc_ecs/benches/` (or a `perf` test target registered with
+`euc_verify`), the standard fixtures from item 19 (1M simple entities, 100k characters, high churn).
+
+**Tests.** The fixtures build and run in a smoke mode inside `cargo test` (10k entities); full sizes
+run under `euc-verify`.
+
+**Done when.** `cargo run -p xtask -- budgets-sync` lists the ECS rows; `cargo run -p xtask -- ci`.
+
+**Review.** No `assert!(elapsed < …)` in unit tests (README rule 11).
+
+### ECS-09 `EntityGuid` and its index
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ECS-07 | todo |
+
+**Goal.** Entities that are placed or saved carry a stable `EntityGuid(u64)`, and each world maps
+guids to live entities, for saves, the world editor and replication.
+
+**Read first.** Module spec item 20 of [What to build](../../modules/core/ecs.md#what-to-build);
+replication spec [Data model on the server](../../modules/networking/replication.md#data-model-on-the-server).
+
+**API.**
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct EntityGuid(pub u64); // Component + Reflect
+impl World {
+    pub fn guid_entity(&self, g: EntityGuid) -> Option<Entity>;
+    pub fn assign_guid(&mut self, e: Entity, g: EntityGuid) -> Result<(), EcsError>; // refuses duplicates
+}
+```
+
+**Tests.** `guid_index_follows_insert_remove_despawn`, `duplicate_guid_refused`,
+`guid_survives_snapshot_round_trip`.
+
+**Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
+
+**Review.** Index maintained by component hooks, not by callers.
+
+### ECS-10 Rollback-grade snapshots
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | L | ECS-09 | todo |
+
+**Goal.** Capture and restore chosen columns fast enough for prediction's resimulation (module spec
+budget), without going through `Value`.
+
+**Read first.** Module spec [Snapshots](../../modules/core/ecs.md#what-to-build) and its budget row;
+prediction spec's resimulation section.
+
+**API.**
+
+```rust
+pub struct ColumnSnapshot { /* raw column bytes for registered Copy components, entity map */ }
+impl World {
+    pub fn capture_columns(&self, set: &RollbackSet) -> ColumnSnapshot;
+    pub fn restore_columns(&mut self, snap: &ColumnSnapshot) -> Result<(), EcsError>;
+}
+pub struct RollbackSet { /* component ids; only `Copy + 'static` components allowed */ }
+```
+
+**Tests.** `restore_after_spawns_and_despawns_matches_capture`; `restore_is_idempotent`; a property
+test over random edits; a budget row for 10k entities × 8 components.
+
+**Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
+
+**Review.** No compression (zstd undecided). Restore never leaves a half-applied world on error.
+
+### ECS-11 Change iteration for replication
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ECS-07 | todo |
+
+**Goal.** Replication can ask "which entities changed component C since tick T" for a component known
+only by id at run time.
+
+**Read first.** Replication spec [Everything needed to be fully operational](../../modules/networking/replication.md#everything-needed-to-be-fully-operational) (ECS hooks).
+
+**API.**
+
+```rust
+impl World {
+    pub fn changed_since(&self, component: ComponentId, since: u64) -> impl Iterator<Item = Entity> + '_;
+    pub fn component_id(&self, type_name: &str) -> Option<ComponentId>;
+}
+```
+
+**Tests.** `changed_since_reports_only_changed`, `changed_since_survives_archetype_move`.
+
+**Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
+
+**Review.** Iteration order is stable (entity index order), so packets are deterministic.
+
+### ECS-12 v2 scheduler
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XL | ECS-04, ECS-06 | todo |
+
+**Scope.** DAG builder with explicit sets, ambiguity detection reported to agents, a ready-queue
+executor that starts a system when its inputs are free (not wave by wave), and a deterministic
+executor whose output is independent of worker count. Split into two WPs (DAG and ambiguity; ready
+queue) when expanded.
+
+**Spec.** [Scheduling](../../modules/core/ecs.md#scheduling), task slicing step 9.
+
+### ECS-13 `Relation<R>` and hierarchy v2
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | ECS-12 | todo |
+
+**Scope.** Typed relations with maintained reverse indices, wildcard queries over relation targets,
+and cascading despawn rules per relation.
+
+**Spec.** [What to build](../../modules/core/ecs.md#what-to-build) item 13, [Evolution path](../../modules/core/ecs.md#evolution-path) v3.
+
+### ECS-14 v3: GPU-mirrored columns and shard handoff
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | XL | ECS-13 | todo |
+
+**Scope.** Columns mirrored to GPU buffers for the GPU scene and crowds; entity handoff between
+server shards; a flagship-scale soak (2M entities, 1 hour, no budget violations).
+
+**Spec.** [Evolution path](../../modules/core/ecs.md#evolution-path) v3.
+
+## Module rules for implementers
+
+From the module spec's invariants; put them in every ECS prompt.
+
+1. A system never runs at the same time as a system whose access conflicts with it.
+2. Structural changes happen only at sync points.
+3. An `Entity` is never reused with the same generation.
+4. Command application order is system order, then submission order.
+5. No allocation on the iteration hot path.
+6. No third-party ECS type in the public API.
+7. Every `unsafe` has a `// SAFETY:` comment and a test.

@@ -1,0 +1,189 @@
+# Character rendering build spec (`euc_char_render`)
+
+| | |
+|---|---|
+| Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
+| Crates | `euc_char_render` (L3) |
+| Level now | P2 (skinned hero) |
+| Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
+| Checked against | `main` at `7ae8947` |
+
+## Where the code stands
+
+- `CharacterFeature`: compute skinning (`char.skin`, linear blend, four joints), G-buffer and shadow
+  passes, per-view frustum culling by a pose-following sphere, `Characters` handle (`set_pose`,
+  `set_pose_rows`, `bounds`, `drawn`).
+- **Missing:** skin, eye and teeth shading, dual-quaternion skinning, occlusion culling and LOD,
+  skipping unseen skinning, `CharacterLodChain`, crowds, hair, blendshapes, cloth, ECS extraction,
+  the `r.char.*` settings, the `char.*` surface. Settings: 9 keys, none live.
+
+## Work packages
+
+### CHAR-01 ECS extraction and settings
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | REND-03 | todo |
+
+**Goal.** Characters come from ECS components (`SkinnedCharacter`, pose from animation) through
+extraction, not only the `Characters` handle, and the `r.char.*` keys the code can honour are read.
+
+**Tests.** `ecs_character_draws_like_handle_character` (golden); settings tests.
+
+**Settings.** Keys read become live; the rest stay without `live`.
+
+**Done when.** `cargo test -p euc_char_render`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** The handle stays for games that do not use the ECS path.
+
+### CHAR-02 Skin profile and pre-integrated skin
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | MAT-02 | todo |
+
+**Goal.** A `SkinProfile` and a pre-integrated skin lookup used by a skin shading path, so faces read
+well at the deck's distances without subsurface blur.
+
+**Tests.** `skin_lut_has_no_nan_and_energy_le_one`; a face golden.
+
+**Done when.** `cargo test -p euc_char_render -p euc_materials`; `cargo run -p xtask -- ci`.
+
+**Review.** Shading model id registered through materials, not hard-coded in the renderer.
+
+### CHAR-03 Eyes and teeth
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | CHAR-02 | todo |
+
+**Goal.** Eye (refraction approximation, iris parallax, wet highlight) and teeth shading models.
+
+**Tests.** Shader compile; a face golden.
+
+**Done when.** `cargo test -p euc_char_render`; `cargo run -p xtask -- ci`.
+
+**Review.** Permutation budget respected.
+
+### CHAR-04 Blendshapes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | APIPE-05, GEOM-04 | todo |
+
+**Goal.** Morph targets from the cook apply in the skinning pass with per-character weights from
+animation (faces, correctives).
+
+**Tests.** `blendshape_weight_round_trip`; `zero_weights_match_bind_pose`; a golden at full weight.
+
+**Done when.** `cargo test -p euc_char_render -p euc_animation`; `cargo run -p xtask -- ci`.
+
+**Review.** Characters without morphs pay nothing.
+
+### CHAR-05 LOD chain and unseen skinning skip
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | M | GEOM-04 | todo |
+
+**Goal.** `CharacterLodChain` picks a LOD by screen size per the module spec's table, and characters
+no view sees are not skinned.
+
+**Tests.** `lod_table_classifies_by_screen_size`; `unseen_character_not_skinned` (counter).
+
+**Done when.** `cargo test -p euc_char_render`; `cargo run -p xtask -- ci`.
+
+**Review.** A character seen only by a shadow view is still skinned.
+
+### CHAR-06 Dual-quaternion skinning and the agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3a | S | GEOM-04 | todo |
+
+**Goal.** Optional dual-quaternion skinning per mesh (no candy-wrapper twist at wrists), and `char.*`
+tools (list characters, LOD, drawn counts) with goldens.
+
+**Tests.** `dq_skinning_preserves_volume_on_twist`; contract tests.
+
+**Done when.** `cargo test -p euc_char_render -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Review.** Linear blend stays the default.
+
+### CHAR-07 Crowds with animation textures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | CHAR-05 | todo |
+
+**Scope.** `CrowdRenderBatch` with baked animation textures (cook and vertex shader). Gate: 200
+instances inside the hard limit.
+
+**Spec.** Task slicing step 6.
+
+### CHAR-08 Impostors for far characters
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-07, GEOM-05 | todo |
+
+**Scope.** LOD3 draws one quad from geometry's impostor atlas.
+
+**Spec.** Task slicing step 7.
+
+### CHAR-09 Separable subsurface scattering
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | CHAR-02, MAT-11 | todo |
+
+**Scope.** Screen-space SSS for heroes. Gate: `bench_hero_skin`, golden.
+
+**Spec.** Task slicing step 8.
+
+### CHAR-10 Hair
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XL | MAT-11 | todo |
+
+**Scope.** `HairAsset` strands for heroes and cards for the rest. Gate: strand budget error on
+overflow; `bench_hero_hair`.
+
+**Spec.** Task slicing step 9.
+
+### CHAR-11 Cloth shading
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-05 | todo |
+
+**Scope.** Cloth through `ClothDeformSource`. Gate: normals within 5° of a finite-difference check.
+
+**Spec.** Task slicing step 10.
+
+### CHAR-12 150-participant LOD policy
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | CHAR-08 | todo |
+
+**Scope.** The competitive LOD policy and `bench_150_characters`.
+
+**Spec.** Task slicing step 11.
+
+### CHAR-13 v3: 2,000 pedestrians and fur
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | L | CHAR-12, CHAR-10 | todo |
+
+**Scope.** 2,000 pedestrians with a LOD2 cap of 400, fur, wrinkle maps at scale.
+
+**Spec.** Evolution path v3.
+
+## Module rules for implementers
+
+1. Characters go through the standard material and lighting paths; no private lighting.
+2. Every skinning path has a CPU reference within tolerance.
+3. Silhouettes stay readable: LOD changes never shrink a silhouette past the table's limit.
