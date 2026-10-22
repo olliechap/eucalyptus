@@ -252,7 +252,7 @@ in 3 archetypes); existing storage tests still pass.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | ECS-04 | todo |
+| M1 | M | ECS-04 | review |
 
 **Goal.** Systems running in parallel can reserve entity ids and record structural changes without a
 lock, and the result is the same as a single-threaded run.

@@ -223,3 +223,113 @@ fn panicking_system_reports_name() {
         assert_eq!(message, "system explode panicked: boom", "{mode:?}");
     }
 }
+
+// ---------- entity reservation (ECS-06) ----------
+
+#[test]
+fn reserved_ids_unique_across_threads() {
+    let mut world = World::new(WorldDesc::default());
+    // Some free slots first, so reservations take reused slots as well as new indices.
+    let spawned: Vec<Entity> = (0..500).map(|_| world.spawn()).collect();
+    for entity in spawned.iter().step_by(2) {
+        world.despawn(*entity).unwrap();
+    }
+    let jobs = JobSystem::new(8);
+    let results: Vec<Mutex<Vec<Entity>>> = (0..8).map(|_| Mutex::new(Vec::new())).collect();
+    jobs.scope(|scope| {
+        let reserver = world.entity_reserver();
+        for out in &results {
+            scope.spawn(
+                euc_kernel::JobDesc {
+                    name: "test.reserve",
+                    priority: euc_kernel::TaskPriority::Normal,
+                    tag: euc_memory::MemTag::Ecs,
+                },
+                move || {
+                    let ids: Vec<Entity> = (0..10_000).map(|_| reserver.reserve()).collect();
+                    *out.lock().unwrap() = ids;
+                },
+            );
+        }
+    });
+    let mut all: Vec<Entity> = results
+        .into_iter()
+        .flat_map(|ids| ids.into_inner().unwrap())
+        .collect();
+    assert_eq!(all.len(), 80_000);
+    world.flush_reserved();
+    for entity in &all {
+        assert!(
+            world.is_alive(*entity),
+            "{entity:?} came alive at the flush"
+        );
+    }
+    all.sort_by_key(|entity| entity.to_bits());
+    all.dedup();
+    assert_eq!(all.len(), 80_000, "no id was handed out twice");
+    assert_eq!(world.alive_count(), 250 + 80_000);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Born(u32);
+impl Component for Born {}
+
+#[derive(Default)]
+struct Spawned(Vec<Entity>);
+impl Resource for Spawned {}
+
+fn breed(mut commands: Commands, mut spawned: ResMut<Spawned>) {
+    for n in 0..3 {
+        let entity = commands.spawn();
+        commands.insert(entity, Born(n));
+        spawned.0.push(entity);
+    }
+}
+
+fn breed_more(mut commands: Commands, parents: Query<&Born>) {
+    let count = parents.iter().count() as u32;
+    commands.spawn_with(move |world, entity| world.insert(entity, Born(100 + count)).unwrap());
+}
+
+#[test]
+fn reserved_entity_materialises_at_sync() {
+    let mut world = World::new(WorldDesc::default());
+    world.insert_resource(Spawned::default());
+    world.add_fn_system(breed).unwrap();
+    let reserved = world.reserve_entity();
+    assert!(
+        !world.is_alive(reserved),
+        "a reserved entity is not alive yet"
+    );
+    world.run_schedule();
+    assert!(world.is_alive(reserved), "the sync point flushed it");
+    let spawned = world.resource::<Spawned>().unwrap().0.clone();
+    for (n, entity) in spawned.iter().enumerate() {
+        assert_eq!(world.get::<Born>(*entity), Some(&Born(n as u32)));
+    }
+    assert!(!spawned.contains(&reserved));
+}
+
+fn ids_after_ticks(workers: usize) -> Vec<Entity> {
+    let mut world = World::new(WorldDesc::default());
+    for _ in 0..10 {
+        let entity = world.spawn();
+        world.insert(entity, Born(0)).unwrap();
+    }
+    world.insert_resource(Spawned::default());
+    world.add_fn_system(breed).unwrap();
+    world.add_fn_system(breed_more).unwrap();
+    world.set_executor(ExecutorMode::Deterministic);
+    world.set_job_system(Arc::new(JobSystem::new(workers)));
+    world.run_fixed_ticks(20);
+    let mut ids: Vec<Entity> = world.entities().collect();
+    ids.extend(world.resource::<Spawned>().unwrap().0.iter().copied());
+    ids
+}
+
+#[test]
+fn deterministic_ids_in_deterministic_mode() {
+    let one = ids_after_ticks(1);
+    assert!(one.len() > 100);
+    assert_eq!(one, ids_after_ticks(8));
+}

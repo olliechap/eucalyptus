@@ -21,8 +21,8 @@ use std::ops::{Deref, DerefMut};
 
 use crate::query::{Access, Claimed, Offer, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData};
 use crate::{
-    Anchor, CommandBuffer, Component, EcsError, Entity, Event, EventQueues, Location, QueryState,
-    Resource, World,
+    Anchor, CommandBuffer, Component, EcsError, Entity, EntityReserver, Event, EventQueues,
+    Location, QueryState, Resource, World,
 };
 
 /// One run's view of the world, which parameters claim their parts from.
@@ -35,6 +35,7 @@ pub struct Pool<'w> {
     resources: Vec<(TypeId, Option<ResSlot<'w>>)>,
     events: &'w EventQueues,
     index: EntityIndex<'w>,
+    reserver: EntityReserver<'w>,
 }
 
 enum ResSlot<'w> {
@@ -74,6 +75,8 @@ impl<'w> Pool<'w> {
             location,
             generations,
             alive,
+            free,
+            reserved,
             ..
         } = world;
         let mut tables = Vec::with_capacity(archetypes.len());
@@ -115,6 +118,7 @@ impl<'w> Pool<'w> {
                 generations,
                 alive,
             },
+            reserver: EntityReserver::new(free, generations, reserved),
         }
     }
 
@@ -365,21 +369,30 @@ impl<T: Resource> SystemParam for ResMut<'_, T> {
 
 /// Structural changes, buffered in the system's own [`CommandBuffer`] and applied at the
 /// schedule's sync point.
-pub struct Commands<'s> {
+pub struct Commands<'w, 's> {
     buffer: &'s mut CommandBuffer,
+    reserver: EntityReserver<'w>,
 }
 
-impl Commands<'_> {
+impl Commands<'_, '_> {
     pub fn push(&mut self, op: impl FnOnce(&mut World) + Send + 'static) {
         self.buffer.push(op);
     }
 
-    /// Spawns an entity at the sync point and hands it to `build`.
-    pub fn spawn(&mut self, build: impl FnOnce(&mut World, Entity) + Send + 'static) {
-        self.buffer.push(move |world| {
-            let entity = world.spawn();
-            build(world, entity);
-        });
+    /// Reserves an entity now, without a lock; it comes alive at the sync point, before any
+    /// command runs, so later commands may insert on it (ECS-06).
+    pub fn spawn(&mut self) -> Entity {
+        self.reserver.reserve()
+    }
+
+    /// Reserves an entity and hands it to `build` at the sync point.
+    pub fn spawn_with(
+        &mut self,
+        build: impl FnOnce(&mut World, Entity) + Send + 'static,
+    ) -> Entity {
+        let entity = self.spawn();
+        self.buffer.push(move |world| build(world, entity));
+        entity
     }
 
     pub fn insert<T: Component>(&mut self, entity: Entity, component: T) {
@@ -401,9 +414,9 @@ impl Commands<'_> {
     }
 }
 
-impl SystemParam for Commands<'_> {
+impl SystemParam for Commands<'_, '_> {
     type State = CommandBuffer;
-    type Item<'w, 's> = Commands<'s>;
+    type Item<'w, 's> = Commands<'w, 's>;
 
     fn init(_: &mut World) -> CommandBuffer {
         CommandBuffer::new()
@@ -411,8 +424,15 @@ impl SystemParam for Commands<'_> {
 
     fn access(_: &mut Access) {}
 
-    fn fetch<'w, 's>(state: &'s mut CommandBuffer, _: &mut Pool<'w>, _: &RunInfo) -> Commands<'s> {
-        Commands { buffer: state }
+    fn fetch<'w, 's>(
+        state: &'s mut CommandBuffer,
+        pool: &mut Pool<'w>,
+        _: &RunInfo,
+    ) -> Commands<'w, 's> {
+        Commands {
+            buffer: state,
+            reserver: pool.reserver,
+        }
     }
 
     fn apply(state: &mut CommandBuffer, world: &mut World) {

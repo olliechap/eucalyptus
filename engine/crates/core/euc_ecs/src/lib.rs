@@ -246,6 +246,56 @@ enum Body {
     Boxed(Box<dyn system::RunSystem>),
 }
 
+/// Reserves entity ids through `&World`: what [`World::reserve_entity`] and
+/// [`Commands::spawn`] share.
+/// It is `Sync` where the world is not, so jobs can share one.
+#[derive(Clone, Copy)]
+pub struct EntityReserver<'w> {
+    free: &'w [u32],
+    generations: &'w [u32],
+    reserved: &'w AtomicU32,
+}
+
+impl<'w> EntityReserver<'w> {
+    fn of(world: &'w World) -> Self {
+        Self {
+            free: &world.free,
+            generations: &world.generations,
+            reserved: &world.reserved,
+        }
+    }
+
+    pub(crate) fn new(free: &'w [u32], generations: &'w [u32], reserved: &'w AtomicU32) -> Self {
+        Self {
+            free,
+            generations,
+            reserved,
+        }
+    }
+
+    /// The id the `n`th spawn after the last flush will get: free slots from the end of the
+    /// free list, then new indices.
+    pub fn reserve(&self) -> Entity {
+        // Relaxed: the count only has to give every caller its own `n`. Nothing else is
+        // published through it; the flush that reads it back has `&mut World`, and getting that
+        // borrow already orders it after every reservation.
+        let n = self.reserved.fetch_add(1, Ordering::Relaxed) as usize;
+        match self.free.len().checked_sub(n + 1) {
+            Some(slot) => {
+                let index = self.free[slot];
+                Entity {
+                    index,
+                    generation: self.generations[index as usize].wrapping_add(1).max(1),
+                }
+            }
+            None => Entity {
+                index: (self.generations.len() + n - self.free.len()) as u32,
+                generation: 1,
+            },
+        }
+    }
+}
+
 /// A function system taken out of the world for one parallel wave.
 struct WaveSlot {
     index: usize,
@@ -391,6 +441,8 @@ pub struct World {
     alive: Vec<bool>,
     live: usize,
     free: Vec<u32>,
+    /// Ids handed out by [`World::reserve_entity`] since the last flush (ECS-06).
+    reserved: AtomicU32,
     archetypes: Vec<Archetype>,
     by_sig: BTreeMap<Vec<TypeId>, usize>,
     location: Vec<Option<Location>>,
@@ -424,6 +476,7 @@ impl World {
             alive: Vec::new(),
             live: 0,
             free: Vec::new(),
+            reserved: AtomicU32::new(0),
             archetypes: Vec::new(),
             by_sig: BTreeMap::new(),
             location: Vec::new(),
@@ -559,6 +612,33 @@ impl World {
     }
 
     pub fn spawn(&mut self) -> Entity {
+        self.flush_reserved();
+        self.spawn_now()
+    }
+
+    /// An entity id for an entity that comes alive at the next flush (the next sync point, or
+    /// the next spawn, despawn or insert). Takes `&self`, so systems running at once reserve
+    /// without a lock; ids follow reservation order, so a single-threaded run always gets the
+    /// same ones (ECS-06).
+    pub fn reserve_entity(&self) -> Entity {
+        EntityReserver::of(self).reserve()
+    }
+
+    /// What [`Self::reserve_entity`] reserves through, to share with jobs.
+    pub fn entity_reserver(&self) -> EntityReserver<'_> {
+        EntityReserver::of(self)
+    }
+
+    /// Brings every reserved entity alive, in reservation order.
+    pub fn flush_reserved(&mut self) {
+        let count = std::mem::take(self.reserved.get_mut());
+        for _ in 0..count {
+            // `spawn_now` takes free slots and new indices in the order `EntityReserver` predicted.
+            self.spawn_now();
+        }
+    }
+
+    fn spawn_now(&mut self) -> Entity {
         let entity = if let Some(index) = self.free.pop() {
             let generation = self.generations[index as usize].wrapping_add(1).max(1);
             self.generations[index as usize] = generation;
@@ -582,6 +662,8 @@ impl World {
     }
 
     pub fn despawn(&mut self, entity: Entity) -> Result<(), EcsError> {
+        // A despawn frees a slot, which would move the ids already reserved.
+        self.flush_reserved();
         self.ensure_alive(entity)?;
         let kids = self
             .get::<Children>(entity)
@@ -603,6 +685,7 @@ impl World {
     }
 
     pub fn insert<T: Component>(&mut self, entity: Entity, component: T) -> Result<(), EcsError> {
+        self.flush_reserved();
         let parent = (&component as &dyn Any)
             .downcast_ref::<ChildOf>()
             .map(|child| child.0);
@@ -1260,6 +1343,8 @@ impl World {
     /// The sync point: each system's buffered changes, in system order and then in the order
     /// they were made.
     fn apply_sync(&mut self, sync: Vec<SyncItem>) {
+        // Entities reserved during the run come alive before any command names them.
+        self.flush_reserved();
         for item in sync {
             match item {
                 SyncItem::Ops(ops) => {
@@ -1735,6 +1820,7 @@ impl World {
         if generations.len() != alive.len() {
             return Err(EcsError::Snapshot("entity header mismatch".into()));
         }
+        *self.reserved.get_mut() = 0;
         self.generations = generations;
         self.alive = alive;
         self.live = self.alive.iter().filter(|alive| **alive).count();

@@ -203,7 +203,7 @@ fn first(mut commands: Commands, mut log: ResMut<Log>) {
 
 fn second(mut commands: Commands, mut log: ResMut<Log>) {
     log.0.push("second ran".into());
-    commands.spawn(|world, entity| {
+    commands.spawn_with(|world, entity| {
         world.insert(entity, A(7)).unwrap();
         world
             .resource_mut::<Log>()
