@@ -10,6 +10,7 @@ side = "shared"
 ships = true
 
 [dependencies]
+euc_kernel = { workspace = true }
 euc_memory = { workspace = true }
 euc_math = { workspace = true }
 tracing = { workspace = true }

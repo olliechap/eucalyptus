@@ -5,6 +5,7 @@ use euc_client::{
     frame, start_game, Camera, Client, ClientDesc, EmptyCanvas, EmptyScene, Game, SettingsStep,
     FEATURES, FEATURES_2D, FEATURES_WORLD_2D, OFFSCREEN_VIEW, SHOT_WARM_FRAMES,
 };
+use euc_kernel::LatencyPoint;
 use euc_math::WorldPos;
 use euc_settings::{Page, PlayerSettingsDesc, ScreenCommand};
 
@@ -229,6 +230,15 @@ fn a_game_starts_after_the_settings_and_runs_frame_by_frame() {
     assert!(game.started, "start comes after the settings are applied");
     while frame(&mut client, &mut game).unwrap() {}
     assert_eq!(game.frames, 3);
+    // Each frame marks its input sample and render submit; offscreen frames never present.
+    let latency = *client.latency();
+    assert_eq!(
+        latency.frame, 2,
+        "the third frame finishes on the next input sample"
+    );
+    let submit = latency.between(LatencyPoint::InputSample, LatencyPoint::RenderSubmit);
+    assert!(submit.is_some());
+    assert_eq!(latency.get(LatencyPoint::Present), None);
     // A capture needs an offscreen client; a shot refuses a window but runs offscreen.
     let dir = temp("count");
     let path = dir.join("count.png");

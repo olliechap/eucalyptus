@@ -11,10 +11,12 @@
 
 #![deny(unsafe_code)]
 
+mod latency;
 pub mod pie;
 mod scope;
 mod states;
 
+pub use latency::{LatencyLog, LatencyMarkers, LatencyPoint, LATENCY_SPANS};
 pub use scope::Scope;
 pub use states::{AppStateKind, AppStates};
 
@@ -880,6 +882,7 @@ pub struct FrameLoop {
     callbacks: Vec<PhaseCallback>,
     frame: u64,
     ran: Vec<&'static str>,
+    latency: LatencyLog,
 }
 
 impl FrameLoop {
@@ -906,6 +909,16 @@ impl FrameLoop {
 
     pub fn frame(&self) -> u64 {
         self.frame
+    }
+
+    /// Records a latency marker for the frame at `t_ns`, from the caller's clock.
+    pub fn mark(&mut self, p: LatencyPoint, t_ns: u64) {
+        self.latency.mark(p, t_ns);
+    }
+
+    /// The last finished frame's latency markers.
+    pub fn last_markers(&self) -> &LatencyMarkers {
+        self.latency.last()
     }
 
     /// Registered callbacks in run order, as `(phase, name)`.
@@ -1090,7 +1103,11 @@ pub struct App {
     clock: TickClock,
     frames: FrameLoop,
     plugins: Vec<&'static str>,
+    latency_clock: Option<LatencyClock>,
 }
+
+/// Where [`App::step_frames`] gets the time for its sim latency markers.
+pub type LatencyClock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 impl App {
     pub fn new(desc: AppDesc) -> Result<Self, KernelError> {
@@ -1109,6 +1126,7 @@ impl App {
             clock,
             frames: FrameLoop::new(),
             plugins: Vec::new(),
+            latency_clock: None,
         })
     }
 
@@ -1177,10 +1195,16 @@ impl App {
             };
             for phase in FramePhase::ALL {
                 if phase == FramePhase::Tick {
+                    if let Some(clock) = &self.latency_clock {
+                        self.frames.mark(LatencyPoint::SimStart, clock());
+                    }
                     for offset in 1..=u64::from(ticks) {
                         let tick = Tick(first + offset);
                         self.frames
                             .run_phase(phase, tick, &frame, &self.clock, ticks);
+                    }
+                    if let Some(clock) = &self.latency_clock {
+                        self.frames.mark(LatencyPoint::SimEnd, clock());
                     }
                 } else {
                     let tick = self.clock.tick();
@@ -1189,6 +1213,13 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Gives [`step_frames`](Self::step_frames) a clock in nanoseconds, so each frame marks
+    /// [`LatencyPoint::SimStart`] and [`LatencyPoint::SimEnd`] around its ticks. The kernel
+    /// reads no clock of its own; the client passes `euc_platform::now_ns`, a test its own.
+    pub fn set_latency_clock(&mut self, clock: impl Fn() -> u64 + Send + Sync + 'static) {
+        self.latency_clock = Some(Arc::new(clock));
     }
 
     /// Run `n` fixed ticks through the `Tick` phase only. For tests, servers, and agents.
@@ -1664,6 +1695,32 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn step_frames_marks_the_sim_from_the_given_clock() {
+        let mut app = App::new(AppDesc::default()).unwrap();
+        app.step_frames(1, 1.0 / 120.0);
+        assert_eq!(
+            app.frame_loop().last_markers().frame,
+            0,
+            "no clock, no markers"
+        );
+        let now = Arc::new(AtomicU64::new(0));
+        let clock = Arc::clone(&now);
+        app.set_latency_clock(move || clock.fetch_add(500, Ordering::Relaxed));
+        app.frame_loop_mut().mark(LatencyPoint::InputSample, 0);
+        now.store(1_000, Ordering::Relaxed);
+        app.step_frames(1, 1.0 / 120.0);
+        app.frame_loop_mut().mark(LatencyPoint::RenderSubmit, 3_000);
+        app.frame_loop_mut().mark(LatencyPoint::Present, 4_000);
+        let last = *app.frame_loop().last_markers();
+        assert_eq!(last.get(LatencyPoint::SimStart), Some(1_000));
+        assert_eq!(last.get(LatencyPoint::SimEnd), Some(1_500));
+        assert_eq!(
+            last.between(LatencyPoint::InputSample, LatencyPoint::Present),
+            Some(4_000)
+        );
     }
 
     struct NamedPlugin(&'static str, &'static [&'static str]);

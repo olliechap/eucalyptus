@@ -195,7 +195,7 @@ reads them (KERN-05).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-02 | todo |
+| M1 | M | KERN-02 | review |
 
 **Goal.** Each frame records input sample, sim start and end, render submit and present times, and
 publishes them as metrics.

@@ -74,6 +74,9 @@ const LAYERS: &[(&str, u8)] = &[
 const PEERS: &[(&str, &str)] = &[
     ("euc_diagnostics", "euc_memory"),
     ("euc_diagnostics", "euc_math"),
+    // Kernel latency markers as metrics, and the kernel's profiler hooks (kernel spec: diagnostics
+    // depends on the kernel, never the other way).
+    ("euc_diagnostics", "euc_kernel"),
     ("euc_kernel", "euc_memory"),
     // The shuffle job mode draws its order from a seeded `euc_math::Rng` (KERN-04).
     ("euc_kernel", "euc_math"),
