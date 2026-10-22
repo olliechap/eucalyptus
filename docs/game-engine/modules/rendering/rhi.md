@@ -16,7 +16,7 @@
 | Layer | L2 Engine services |
 | Crate(s) | `euc_rhi` (API, validation, common code), `euc_rhi_wgpu` (v1 backend), `euc_rhi_vulkan`, `euc_rhi_d3d12`, `euc_rhi_metal` (v2 native backends), private console backends |
 | Depends on | [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [platform](../core/platform.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) |
-| Used by | [renderer](renderer.md), [geometry](geometry.md), [materials-shaders](materials-shaders.md), [lighting-gi](lighting-gi.md), [post-upscaling](post-upscaling.md), [vfx](vfx.md), [ui-runtime](../gameplay/ui-runtime.md) (through renderer), [editor-shell](../editor/editor-shell.md) (bootstrap `egui` painter), [verification](../ai-tooling/verification.md) |
+| Used by | [renderer](renderer.md), [geometry](geometry.md), [materials-shaders](materials-shaders.md), [lighting-gi](lighting-gi.md), [post-upscaling](post-upscaling.md), [vfx](vfx.md), [ui-runtime](../gameplay/ui-runtime.md) (through renderer), editor-shell (studio) (bootstrap `egui` painter), [verification](../ai-tooling/verification.md) |
 | Phase first needed | P1 (v1 on `wgpu`), v2 native backends by P4, v3 by P7 |
 | Status | Design |
 
@@ -590,7 +590,7 @@ pub enum RhiError {
 | [geometry](geometry.md) | — | Indirect-count draws, mesh dispatch, 64-bit atomics cap, `AccelStruct` builds |
 | [lighting-gi](lighting-gi.md) | — | `AccelStruct`, ray query / RT pipelines, async compute |
 | [post-upscaling](post-upscaling.md) | — | Native resource interop (raw API handles behind `unsafe` accessors) for DLSS/FSR/XeSS SDKs; HDR swapchain |
-| [editor-shell](../editor/editor-shell.md) | — | Multiple swapchains (one per window), capture trigger |
+| editor-shell (studio) | — | Multiple swapchains (one per window), capture trigger |
 | [packaging-deployment](../build-ops/packaging-deployment.md) | — | `.mpso` format, prewarm API for install-time PSO compile |
 | [verification](../ai-tooling/verification.md) | — | Null/software backends, deterministic readback for goldens, `euc_rhi_cts` |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `rhi.*` commands |
@@ -666,7 +666,7 @@ Nothing open-source provides a console backend; those are in-house under platfor
 - **Conformance suite `euc_rhi_cts`**: ~300 tests (resource lifecycle, barriers, queue sync, bindless, pipelines, RT, present), runnable on every backend including null.
 - **CI runners**: CPU adapters (lavapipe/WARP) on every PR; GPU runner pool (NVIDIA, AMD, Intel, Apple) nightly and on any `euc_rhi*` change; console devkits on a farm from P6.
 - **Latency test rig**: a photodiode/LDAT-class rig and a software estimator, used to calibrate `LatencyReport` against real photon timing.
-- **Editor UI** ([editor-shell](../editor/editor-shell.md) panels): GPU memory browser (heaps, top allocations, aliasing timeline), pipeline cache panel (counts, pending, failures, fallback draws), validation log with click-through to pass and resource, adapter/caps viewer, "capture next frame" button.
+- **Editor UI** (editor-shell (studio) panels): GPU memory browser (heaps, top allocations, aliasing timeline), pipeline cache panel (counts, pending, failures, fallback draws), validation log with click-through to pass and resource, adapter/caps viewer, "capture next frame" button.
 - **Tooling**: `xtask pso-manifest merge`, `xtask rhi-cts --backend <b>`, capture triggers from the agent surface.
 - **Docs**: rustdoc with an example for every public type; backend porting guide; `AGENT.md` with invariants and error codes.
 

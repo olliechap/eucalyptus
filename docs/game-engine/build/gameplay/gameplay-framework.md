@@ -36,7 +36,7 @@ core framework has no genre code (RFC-002 "when touched" item).
 
 **Tests.** Moved tests pass; *Pokered*'s tests pass.
 
-**Done when.** `cargo test -p euc_gameplay -p euc_gameplay_grid`; `cargo test -p pokered`;
+**Done when.** `cargo test -p euc_gameplay -p euc_gameplay_grid`;
 `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** No behaviour change.

@@ -53,7 +53,7 @@ The first shippable chunk of P5 is the wiki's vertical slice, not a new layout: 
 
 **Out of scope for launch**: everything the wiki marks tier B or C (see the roadmap overview). Drop-in co-op is P6. A persistent online city is P7.
 
-**Who makes it**: Agents generate districts, props, ambient people, vehicles, weapons, UI, music beds and draft lines. One person approves a district before it ships, and a person signs the voice: the Brochure PA, Red Dirt FM and Clem. Agents do not ship those three unsigned. There is no art department and no capture stage staffed as a team. Agents in their own harness are the production path for meshes, textures, clips and draft dialogue, and the [asset database](../modules/assets/asset-database.md) holds their provenance and review state. [Procedural generation](../modules/world/procedural-generation.md) builds blocks and interiors from the chapter state. The [asset pipeline](../modules/assets/asset-pipeline.md) cooks the city. The [world editor](../modules/editor/world-editor.md) and [graph tools](../modules/editor/graph-tools.md) are where approved missions and districts are laid. [Character rendering](../modules/rendering/character-rendering.md) and the [audio engine](../modules/audio/audio-engine.md) present them. The glaze rule is a validator, not a taste pass.
+**Who makes it**: Agents generate districts, props, ambient people, vehicles, weapons, UI, music beds and draft lines. One person approves a district before it ships, and a person signs the voice: the Brochure PA, Red Dirt FM and Clem. Agents do not ship those three unsigned. There is no art department and no capture stage staffed as a team. Agents in their own harness are the production path for meshes, textures, clips and draft dialogue, and the [asset database](../modules/assets/asset-database.md) holds their provenance and review state. [Procedural generation](../modules/world/procedural-generation.md) builds blocks and interiors from the chapter state. The [asset pipeline](../modules/assets/asset-pipeline.md) cooks the city. The world editor and graph tools are where approved missions and districts are laid. [Character rendering](../modules/rendering/character-rendering.md) and the [audio engine](../modules/audio/audio-engine.md) present them. The glaze rule is a validator, not a taste pass.
 
 ## 3. Engine modules and maturity
 
@@ -86,10 +86,10 @@ Everything from P4 carries forward. New or hardened in P5:
 | [UI runtime](../modules/gameplay/ui-runtime.md) | v2 | Localisation budget (10 languages, including RTL, as the engine target), accessibility, the pager and the phone |
 | [Player settings](../modules/gameplay/player-settings.md) | ↑ | Accessibility page, text and speech language, HDR calibration, ray tracing toggle, console Performance / Quality |
 | [Narrative and cinematics](../modules/gameplay/narrative-cinematics.md) | v2 | Mission graphs for every Main, dialogue, the sequencer, cinematic cameras, pager messages |
-| [Editor shell](../modules/editor/editor-shell.md) | v2 | Retained UI, scale to the city team, task board and tool-call views for many harness sessions at once (the studio calls no model) |
-| [World editor](../modules/editor/world-editor.md) | ↑ | District tools, build-out scrubber, interior editing, the Glasshouse glaze rule as a validator |
-| [Graph tools](../modules/editor/graph-tools.md) | v2 | Quest and dialogue graphs, graph diff and merge |
-| [Collaboration](../modules/editor/collaboration.md) | v2 | Real-time multi-user editing with human and agent participants |
+| Editor shell | v2 | Retained UI, scale to the city team, task board and tool-call views for many harness sessions at once (the studio calls no model) |
+| World editor | ↑ | District tools, build-out scrubber, interior editing, the Glasshouse glaze rule as a validator |
+| Graph tools | v2 | Quest and dialogue graphs, graph diff and merge |
+| Collaboration | v2 | Real-time multi-user editing with human and agent participants |
 | [Packaging and deployment](../modules/build-ops/packaging-deployment.md) | ↑ | Console packaging and certification checklists |
 
 ## 4. Milestones

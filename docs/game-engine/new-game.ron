@@ -48,7 +48,6 @@
     // Modules that make games rather than ship in them. Every game has them, and no game crate
     // depends on them.
     tooling: [
-        "editor-shell", "world-editor", "graph-tools", "collaboration",
         "agent-orchestration", "engine-mcp", "verification", "build-system",
         "packaging-deployment",
     ],
@@ -313,8 +312,7 @@
         (id: "3d_fixed", name: "Fixed-camera 3D", starter: "A pawn and a set camera.", module: "gameplay-framework", version: "v1"),
     ],
 
-    // The design notes a new game starts with, in engine/games/<game>/docs/: the same sections
-    // as docs/game/, each Status: Open.
+    // The design notes a new game starts with, in engine/games/<game>/docs/, each Status: Open.
     design_docs: [
         ("00-promise.md", "Promise"),
         ("01-scope.md", "Scope"),

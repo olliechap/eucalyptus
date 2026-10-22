@@ -21,9 +21,6 @@ const MODULE: &str = "new-game";
 /// The last roadmap phase.
 const LAST_PHASE: u8 = 7;
 
-/// Where the game design sections live. A new game starts with the same files.
-const DESIGN_DIR: &str = "docs/game";
-
 /// Everything wrong with `docs/game-engine/new-game.ron`: a module, key, template or question
 /// that does not exist, a value its setting does not accept, a question with no recommended
 /// answer, and any combination of answers that can be picked today whose values break a
@@ -44,7 +41,7 @@ pub fn check(root: &Path, catalogue: &Catalogue, specs: &[ModuleSpec]) -> Vec<Pr
             return problems.0;
         }
     };
-    problems.0.extend(check_data(root, &data, catalogue, specs));
+    problems.0.extend(check_data(&data, catalogue, specs));
     for game in games(root) {
         match load_manifest(root, &game) {
             Some(Ok(manifest)) if manifest.slug != game => problems.add(
@@ -75,9 +72,8 @@ pub fn check(root: &Path, catalogue: &Catalogue, specs: &[ModuleSpec]) -> Vec<Pr
     problems.0
 }
 
-/// Everything wrong with the questions in `data`. `root` is where `docs/game/` is looked for.
+/// Everything wrong with the questions in `data`.
 pub(super) fn check_data(
-    root: &Path,
     data: &NewGameData,
     catalogue: &Catalogue,
     specs: &[ModuleSpec],
@@ -87,7 +83,6 @@ pub(super) fn check_data(
     check_modules(data, specs, &names, &mut problems);
     check_questions(data, catalogue, &names, &mut problems);
     check_templates(data, &names, &mut problems);
-    check_design_docs(root, data, &mut problems);
     check_tasks(data, &mut problems);
     check_combinations(data, catalogue, &mut problems);
     problems.0
@@ -310,33 +305,6 @@ fn check_templates(data: &NewGameData, names: &BTreeSet<&str>, problems: &mut Pr
         if !used {
             problems.at(&at, "no answer picks it".into());
         }
-    }
-}
-
-fn check_design_docs(root: &Path, data: &NewGameData, problems: &mut Problems) {
-    let Ok(entries) = fs::read_dir(root.join(DESIGN_DIR)) else {
-        return;
-    };
-    let mut files: Vec<String> = entries
-        .filter_map(|entry| entry.ok())
-        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-        .filter(|name| name.ends_with(".md"))
-        .collect();
-    files.sort();
-    let listed: Vec<String> = data
-        .design_docs
-        .iter()
-        .map(|(file, _)| file.clone())
-        .collect();
-    if files != listed {
-        problems.at(
-            "design_docs",
-            format!(
-                "lists {} but {DESIGN_DIR} has {}",
-                listed.join(", "),
-                files.join(", ")
-            ),
-        );
     }
 }
 

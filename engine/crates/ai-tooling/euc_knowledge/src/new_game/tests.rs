@@ -25,7 +25,7 @@ fn setting<'a>(plan: &'a Plan, key: &str) -> Option<&'a PlannedSetting> {
 #[test]
 fn the_questions_file_is_sound() {
     let game = new_game();
-    let problems = check_data(&engine_root(), &game.data, &game.catalogue, &game.modules);
+    let problems = check_data(&game.data, &game.catalogue, &game.modules);
     let listed: Vec<String> = problems.iter().map(ToString::to_string).collect();
     assert!(problems.is_empty(), "{}", listed.join("\n"));
     let steps = game.data.steps();
@@ -95,21 +95,21 @@ fn recommended_answers_make_a_third_person_3d_game() {
         assert!(used.contains(&module), "{module} in {used:?}");
     }
     assert!(!used.contains(&"transport"));
-    assert!(!used.contains(&"editor-shell"));
+    assert!(!used.contains(&"engine-mcp"));
     let transport = plan
         .left_out
         .iter()
         .find(|m| m.name == "transport")
         .unwrap();
     assert_eq!(transport.phase, Some(3));
-    assert!(module_names(&plan.tooling).contains(&"editor-shell"));
+    assert!(module_names(&plan.tooling).contains(&"engine-mcp"));
     assert!(plan.crates.contains(&"euc_kernel".to_string()));
     assert!(plan.crates.contains(&"euc_client".to_string()));
     assert!(plan.crates.contains(&"euc_char_render".to_string()));
     assert!(!plan
         .crates
         .iter()
-        .any(|name| name.starts_with("euc_editor")));
+        .any(|name| name == "euc_engine_mcp" || name == "euc_verify"));
     let preset = setting(&plan, "settings.preset").unwrap();
     assert_eq!(preset.value, SettingValue::Text("medium".into()));
     assert!(preset.live, "player settings reads the preset");
@@ -275,12 +275,11 @@ fn the_check_finds_mistakes() {
     option.template = Some("2d_side".into());
     data.tasks[0].intent.push_str(" {mood}");
     data.tasks[0].kind = "chore".into();
-    data.base_modules.push("editor-shell".into());
-    let problems: Vec<String> =
-        check_data(Path::new("/nowhere"), &data, &game.catalogue, &game.modules)
-            .iter()
-            .map(ToString::to_string)
-            .collect();
+    data.base_modules.push("engine-mcp".into());
+    let problems: Vec<String> = check_data(&data, &game.catalogue, &game.modules)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     let has = |text: &str| problems.iter().any(|problem| problem.contains(text));
     assert!(has("no module is called hover-boards"), "{problems:#?}");
     assert!(has("r.pipeline"), "{problems:#?}");
@@ -290,7 +289,7 @@ fn the_check_finds_mistakes() {
     assert!(has("{mood} is not filled in"), "{problems:#?}");
     assert!(has("chore is not a task kind"), "{problems:#?}");
     assert!(
-        has("editor-shell is in base_modules and tooling"),
+        has("engine-mcp is in base_modules and tooling"),
         "{problems:#?}"
     );
 }
@@ -311,7 +310,7 @@ fn the_check_finds_answers_that_break_a_rule() {
     option
         .settings
         .insert("math.strict".into(), SettingValue::Bool(false));
-    let problems = check_data(Path::new("/nowhere"), &data, &game.catalogue, &game.modules);
+    let problems = check_data(&data, &game.catalogue, &game.modules);
     let broken: Vec<String> = problems
         .iter()
         .map(ToString::to_string)
@@ -322,7 +321,8 @@ fn the_check_finds_answers_that_break_a_rule() {
 }
 
 /// A copy of what Create reads: the specs, the questions file and a workspace manifest whose
-/// only game is two-up, so the tests do not depend on which games the repository holds.
+/// only game is an empty `first-game`, so the tests do not depend on which games the repository
+/// holds.
 fn temp_project(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("euc_new_game_{name}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -331,18 +331,25 @@ fn temp_project(name: &str) -> PathBuf {
         &real.join("docs/game-engine"),
         &root.join("docs/game-engine"),
     );
-    fs::create_dir_all(root.join("engine/games/pokered")).unwrap();
-    fs::write(root.join("engine/games/pokered/Cargo.toml"), "").unwrap();
+    fs::create_dir_all(root.join("engine/games/first-game")).unwrap();
+    fs::write(root.join("engine/games/first-game/Cargo.toml"), "").unwrap();
     let manifest = fs::read_to_string(real.join("engine/Cargo.toml")).unwrap();
-    let manifest: String = manifest
-        .lines()
-        .filter(|line| {
-            let member = line.trim();
-            !member.starts_with("\"games/") || member == "\"games/pokered\","
-        })
-        .map(|line| format!("{line}\n"))
-        .collect();
-    fs::write(root.join("engine/Cargo.toml"), manifest).unwrap();
+    let mut in_members = false;
+    let mut out = String::new();
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("members = [") {
+            in_members = true;
+        } else if in_members && trimmed == "]" {
+            out.push_str("    \"games/first-game\",\n");
+            in_members = false;
+        } else if trimmed.starts_with("\"games/") {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    fs::write(root.join("engine/Cargo.toml"), out).unwrap();
     root
 }
 
@@ -441,7 +448,7 @@ fn create_writes_the_game_and_refuses_it_twice() {
     );
     assert!(folder.join("README.md").is_file());
     let workspace = fs::read_to_string(root.join("engine/Cargo.toml")).unwrap();
-    assert!(workspace.contains("    \"games/pokered\",\n    \"games/sky-pool-drop\",\n]"));
+    assert!(workspace.contains("    \"games/first-game\",\n    \"games/sky-pool-drop\",\n]"));
     assert!(created.files.contains(&"engine/Cargo.toml".to_string()));
     assert!(crate::settings::games(&root).contains(&"sky-pool-drop".to_string()));
 

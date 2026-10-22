@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_post`, `euc_post_ml` (in-house ML upscaler and frame interpolation runtime; inference only through `euc_inference`) |
 | Depends on | [renderer](renderer.md), [rhi](rhi.md), [lighting-gi](lighting-gi.md) (`lit_hdr`), [environment](environment.md) (`Underwater`), [materials-shaders](materials-shaders.md) (`MaterialDomain::PostProcess`, shader toolchain), [behavior](../game-ai/behavior.md) (`euc_inference`, planned L2; `euc_post_ml` only), core/* |
-| Used by | Every client view; [ui-runtime](../gameplay/ui-runtime.md) (composited after tonemap), [editor-shell](../editor/editor-shell.md) viewports |
+| Used by | Every client view; [ui-runtime](../gameplay/ui-runtime.md) (composited after tonemap), editor-shell (studio) viewports |
 | Phase first needed | P1 (stub: simple glow), v1 by P2 (TAA, tonemap, exposure, bloom, LUT), competitive preset by P3, v2 by P4 (upscaler plugins, DRS, motion blur), v3 by P7 |
 | Status | Design |
 

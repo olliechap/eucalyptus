@@ -138,7 +138,7 @@ drawn with `euc_ui` by the client.
 
 **Settings.** The overlay toggle key and default page become live.
 
-**Done when.** `cargo test -p euc_diagnostics -p euc_client`; manual check in Pokered; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_diagnostics -p euc_client`; manual check in a game; `cargo run -p xtask -- ci`.
 
 **Review.** Diagnostics stays at L0: no UI dependency.
 

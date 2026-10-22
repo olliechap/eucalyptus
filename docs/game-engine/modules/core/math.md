@@ -572,7 +572,7 @@ Licences: all MIT/Apache-2.0/zlib except `rug` (LGPL, dev-dependency only; needs
 - **Wrapper layer** over `glam` with `euc_math` names only; `xtask check-deps` forbids `glam` imports outside `euc_math` (and wrapper crates that convert at third-party boundaries).
 - **Strict-mode dispatch table** set at boot by the kernel's `App` (`det::set_strict` from `AppDesc.deterministic`), and FP-environment assertions in workers.
 - **Reflection impls** for all math types (in [reflection](reflection.md)) with editor display hints (Euler degrees for quaternions, colour pickers for `Vec4` tagged as colour).
-- **Editor widgets**: vector/quaternion/transform inspector widgets with unit display, spline handles in [world-editor](../editor/world-editor.md), noise preview panel (2D slice, octave controls) for procedural work.
+- **Editor widgets**: vector/quaternion/transform inspector widgets with unit display, spline handles in world-editor (studio), noise preview panel (2D slice, octave controls) for procedural work.
 - **GPU header codegen** and its layout test.
 - **Oracles and error-bound report**: `xtask math-report` produces a table of max/mean errors for every approximate function and quantiser; checked into docs and compared in CI.
 - **Docs**: rustdoc with examples on every public item; coordinate-space guide (which space to use when) included in every rendering, physics and networking context pack.

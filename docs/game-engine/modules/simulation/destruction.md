@@ -445,7 +445,7 @@ blocks and test oracles.
 
 - **Cook pipeline**: fracture and assembly processors registered; deterministic cook check in CI; fractured assets stream with their cells.
 - **Content**: a destruction material table with at least 20 materials (glass, plaster, brick, concrete, reinforced concrete, wood, sheet metal, drywall, etc.), and a starter kit of destructible props (windows, doors, crates, barrels, fences, lamp posts, cover walls), one destructible building assembly for set pieces and a vehicle cage template for each vehicle class.
-- **Editor tools**: fracture recipe editor with live preview, support-graph visualiser (bonds coloured by strength, anchors highlighted, weak links listed), a "shoot here / explode here" PIE tool, collapse preview with time scrubbing, and a per-cell destruction budget report. These are [editor-shell](../editor/editor-shell.md) panels built on our agent surface.
+- **Editor tools**: fracture recipe editor with live preview, support-graph visualiser (bonds coloured by strength, anchors highlighted, weak links listed), a "shoot here / explode here" PIE tool, collapse preview with time scrubbing, and a per-cell destruction budget report. These are editor-shell (studio) panels built on our agent surface.
 - **Physics readiness**: compound edit API, bulk body pool, `GeometryChanged` events and debris LOD hook in [physics](physics.md).
 - **Render readiness**: `FractureRenderSink` implemented by [geometry](../rendering/geometry.md); interior material support in [materials-shaders](../rendering/materials-shaders.md); deforming-mesh path for cages.
 - **Networking readiness**: per-cell reliable event streams in [replication](../networking/replication.md) (interface request above); late-join path.

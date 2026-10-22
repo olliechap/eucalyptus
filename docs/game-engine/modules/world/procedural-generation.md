@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_procgen` (graph runtime and node library), `euc_procgen_nodes_offline` (heavy cook-only nodes: erosion, city layout, feature `tools`) |
 | Depends on | [core/*](../core/ecs.md), [assets/*](../assets/asset-pipeline.md), [world-partition](world-partition.md), [terrain-foliage](terrain-foliage.md), [rhi](../rendering/rhi.md) (GPU nodes, `tools` builds only) |
-| Used by | [world-editor](../editor/world-editor.md), [graph-tools](../editor/graph-tools.md) (graph model), game plugins (runtime generators and extra nodes). Cooked outputs (no crate edge) feed [population](../game-ai/population.md), [navigation](../game-ai/navigation.md) and [world-partition](world-partition.md) |
+| Used by | world-editor (studio), graph-tools (studio) (graph model), game plugins (runtime generators and extra nodes). Cooked outputs (no crate edge) feed [population](../game-ai/population.md), [navigation](../game-ai/navigation.md) and [world-partition](world-partition.md) |
 | Phase first needed | P4 (v1: terrain, biomes, scatter, roads), v2 by P5 (cities, buildings, interiors), v3 by P7 |
 | Status | Design |
 
@@ -54,7 +54,7 @@ file are asset-database's built-in fallbacks; this module keeps procedural nodes
 
 - Built-in placeholder assets (box and plane mesh, flat colour texture, silent clip, placeholder bark) for missing or rejected assets, from P1/P2: [asset-database](../assets/asset-database.md).
 - Model calls: none in the engine (README D13). A harness makes files; [asset-pipeline](../assets/asset-pipeline.md) imports them with `Origin::Generated`, and [asset-database](../assets/asset-database.md) `ValidationRule`s check them.
-- The graph editing UI and the `GraphModel` adapter over `ProcGraph`: [graph-tools](../editor/graph-tools.md) (L6; we provide the graph, node schemas and preview evaluation).
+- The graph editing UI and the `GraphModel` adapter over `ProcGraph`: graph-tools (studio) (L6; we provide the graph, node schemas and preview evaluation).
 - Terrain data model, cooking and rendering: [terrain-foliage](terrain-foliage.md); we write into its source tiles, splines and scatter rules.
 - Cell streaming: [world-partition](world-partition.md).
 - NPC schedules and traffic behaviour on generated districts: [population](../game-ai/population.md) (reads our district metadata).
@@ -377,7 +377,7 @@ pub enum ProcError {
   layout: {node: [x, y]}}`. Layout is editor-only and excluded from the content hash so moving
   nodes never invalidates caches. RON for diff-friendly reviews by humans and agents.
 - **Node schemas**: generated JSON Schema per node type from `euc_reflect` (`NodeDesc` with pin
-  types and param schema), exported by `xtask schema` and served to [graph-tools](../editor/graph-tools.md)
+  types and param schema), exported by `xtask schema` and served to graph-tools (studio)
   and agents.
 - **Zoning and mask maps**: 16-bit PNG/EXR per district or world at 4–8 m per texel, with a sidecar
   RON legend mapping values to `Zoning` entries.
@@ -417,8 +417,8 @@ CVars owned:
 | [rhi](../rendering/rhi.md) (tools only) | `Device`, `Queue`, `CommandEncoder` for GPU erosion/noise | — |
 | [world-partition](world-partition.md) | `CellId`, `GridDesc`, `DataLayerId`, `CellPayloadKind` (registers `"procgen"`), one-file-per-object source layout | Placements into cells; runtime interiors |
 | [terrain-foliage](terrain-foliage.md) | `HeightfieldTile` (read), source tile write API, `ScatterRule`, `SplineRoad`, `TerrainLayer`, `FoliageType` | Generated heightfields, layer weights, rules, road and river splines |
-| [graph-tools](../editor/graph-tools.md) | — (L6 depends on us) | `ProcGraph`, node schemas and preview evaluation; graph-tools implements its `GraphModel` adapter over them (we cannot implement an L6 trait) |
-| [world-editor](../editor/world-editor.md) | — | Region preview, bake, overrides and lock API, findings heatmaps |
+| graph-tools (studio) | — (L6 depends on us) | `ProcGraph`, node schemas and preview evaluation; graph-tools implements its `GraphModel` adapter over them (we cannot implement an L6 trait) |
+| world-editor (studio) | — | Region preview, bake, overrides and lock API, findings heatmaps |
 | [population](../game-ai/population.md), [navigation](../game-ai/navigation.md) | — | Baked data only: district zoning and population profile keys in `CityLayout`; lane metadata via road splines |
 | [verification](../ai-tooling/verification.md) | — | Determinism and constraint tests; `procgen.*` agent commands for bots |
 
@@ -478,8 +478,8 @@ time (avoid GPL ports of CGAL code).
 - **Node library** v1 (P4): 40 nodes across noise, erosion, masks, biomes, scatter, splines,
   roads (highways + local streets), validation. v2 (P5) adds city layout, grammar, interiors,
   dressing (another ~40 nodes).
-- **Graph editor** in [graph-tools](../editor/graph-tools.md) with spatial previews and parameter panels;
-  **region preview** and **bake** buttons in [world-editor](../editor/world-editor.md).
+- **Graph editor** in graph-tools (studio) with spatial previews and parameter panels;
+  **region preview** and **bake** buttons in world-editor (studio).
 - **Cook integration**: bake processors in the asset pipeline; proc DDC namespace; cook-farm
   distribution of tiles.
 - **Content**: starter graphs (6 templates, see What to build), 3 building style kits (modern,

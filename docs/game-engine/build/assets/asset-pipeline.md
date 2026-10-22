@@ -42,7 +42,7 @@ adapter lacks BC support (`RhiCaps`).
 **Tests.** `content_returns_cooked_bc7_blocks` (package fixture); a GPU test on the headless device
 that a BC7 texture samples within 2/255 of the CPU-decoded reference.
 
-**Done when.** `cargo test -p euc_asset_pipeline -p euc_renderer`; Pokered still runs;
+**Done when.** `cargo test -p euc_asset_pipeline -p euc_renderer`;
 `cargo run -p xtask -- ci`.
 
 **Review.** No format conversion on the hot load path when the GPU supports the format.

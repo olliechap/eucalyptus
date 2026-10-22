@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_nav` (runtime), `euc_nav_build` (tile generation, used by cook and runtime rebuild) |
 | Depends on | [physics](../simulation/physics.md), [world-partition](../world/world-partition.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)) |
-| Used by | [behavior](behavior.md), [population](population.md), [gameplay-framework](../gameplay/gameplay-framework.md), [verification](../ai-tooling/verification.md) (playtest bots), [world-editor](../editor/world-editor.md) |
+| Used by | [behavior](behavior.md), [population](population.md), [gameplay-framework](../gameplay/gameplay-framework.md), [verification](../ai-tooling/verification.md) (playtest bots), world-editor (studio) |
 | Phase first needed | P2 (stub), v1 bots by P3, v2 by P5, v3 by P7 |
 | Status | Design |
 
@@ -63,7 +63,7 @@ stalling the tick.
 - Collision geometry and physics queries: [physics](../simulation/physics.md).
 - Cell streaming decisions and IO: [world-partition](../world/world-partition.md), [io-streaming](../assets/io-streaming.md).
 - Terrain and road spline authoring: [terrain-foliage](../world/terrain-foliage.md) exports nav-relevant data; procedural city lanes come from [procedural-generation](../world/procedural-generation.md).
-- Editor UI for nav tools: [world-editor](../editor/world-editor.md) hosts panels built on this module's agent surface.
+- Editor UI for nav tools: world-editor (studio) hosts panels built on this module's agent surface.
 
 ## What to build
 
@@ -545,7 +545,7 @@ pub enum NavError {
 | [animation](../simulation/animation.md) | — | No crate edge: steering reaches motion matching through gameplay's movement model |
 | [kernel](../core/runtime-kernel.md), [ecs](../core/ecs.md) | `JobSystem`, `Scope`, `TaskPriority`, `Tick` schedule, `Commands`, `Events<T>` | Systems in `NavSet::{Dispatch, Crowd, Rebuild}` |
 | [diagnostics](../core/diagnostics.md) | `DebugDraw`, `Metrics`, `BudgetMonitor` | `euc.nav.*` spans and metrics |
-| [world-editor](../editor/world-editor.md) | — | Nav build/preview tools, modifier volumes, lane graph editing via agent surface |
+| world-editor (studio) | — | Nav build/preview tools, modifier volumes, lane graph editing via agent surface |
 | [verification](../ai-tooling/verification.md) | — | Reachability queries and stuck-spot data for its bots and gates |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `nav.*` commands |
 
@@ -607,7 +607,7 @@ MIT). The Recast FFI wrapper is the only `unsafe` and must be removed by the P4 
 - **Gameplay hooks**: `CharacterMovement` consumes `Crowd::desired_velocity`; link traversal
   (vault, ladder, door) implemented in [gameplay-framework](../gameplay/gameplay-framework.md) with
   animation tags from [animation](../simulation/animation.md).
-- **Editor tooling** (in [world-editor](../editor/world-editor.md), via the agent surface):
+- **Editor tooling** (in world-editor (studio), via the agent surface):
   - Nav build panel: build selected cells/profiles, progress, errors, build-time stats.
   - Viewport overlays: navmesh by area colour, tiles, links, connected components, lane graph with
     signal slots, query heatmap, crowd ORCA debug for a selected agent.

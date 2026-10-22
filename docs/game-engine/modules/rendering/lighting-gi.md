@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_lighting`, `euc_lighting_bake` (offline/low-end bake processor, `tools` feature) |
 | Depends on | [renderer](renderer.md), [geometry](geometry.md), [materials-shaders](materials-shaders.md), [rhi](rhi.md), [asset-pipeline](../assets/asset-pipeline.md) (bake and card processors), [world-partition](../world/world-partition.md) (peer: cells, `OriginShift`), core/* |
-| Used by | [environment](environment.md), [post-upscaling](post-upscaling.md) (exposure inputs), [vfx](vfx.md) (lit particles), [character-rendering](character-rendering.md), [world-editor](../editor/world-editor.md) (lighting preview) |
+| Used by | [environment](environment.md), [post-upscaling](post-upscaling.md) (exposure inputs), [vfx](vfx.md) (lit particles), [character-rendering](character-rendering.md), world-editor (studio) (lighting preview) |
 | Phase first needed | P2 (v1 direct, cascaded shadows, screen-space GI), real-time GI and VSM by P4, v2 by P5 (RT GI, night city), v3 by P7 |
 | Status | Design |
 
@@ -511,7 +511,7 @@ denoisers and bakes, behind traits, so it can be removed without touching consum
   point clouds, baked probe volumes; all deterministic and cached in the derived-data cache.
 - **Shader library**: `lighting.slang` (light loop, BSDF hooks, shadow sampling, radiance-cache
   sampling) consumed by materials, VFX and environment.
-- **Editor UI** ([world-editor](../editor/world-editor.md)): light placement gizmos with physical
+- **Editor UI** (world-editor (studio)): light placement gizmos with physical
   units, IES preview, tier switcher in viewport, debug-view menu, bake panel (per cell, progress,
   cache hits), light-complexity overlay, "why is this dark" inspector (shows top contributing
   lights and GI trace hit types at the cursor).

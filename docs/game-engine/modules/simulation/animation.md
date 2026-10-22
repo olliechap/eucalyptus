@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_animation` |
 | Depends on | [physics](physics.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)), [asset-pipeline](../assets/asset-pipeline.md), [asset-database](../assets/asset-database.md), [io-streaming](../assets/io-streaming.md) |
-| Used by | [geometry](../rendering/geometry.md) (skinning matrices), [behavior](../game-ai/behavior.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md) (starts lipsync with `LipsyncLine`), [graph-tools](../editor/graph-tools.md), [vfx](../rendering/vfx.md) (peer: notifies, socket transforms). Via data, no crate edge: [character-rendering](../rendering/character-rendering.md) (cooked clip layout, facial weights, crowd phase), [replication](../networking/replication.md) and [prediction-lag-compensation](../networking/prediction-lag-compensation.md) (`AnimNetState` and `AnimGraphInstance`, registered by gameplay) |
+| Used by | [geometry](../rendering/geometry.md) (skinning matrices), [behavior](../game-ai/behavior.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md) (starts lipsync with `LipsyncLine`), graph-tools (studio), [vfx](../rendering/vfx.md) (peer: notifies, socket transforms). Via data, no crate edge: [character-rendering](../rendering/character-rendering.md) (cooked clip layout, facial weights, crowd phase), [replication](../networking/replication.md) and [prediction-lag-compensation](../networking/prediction-lag-compensation.md) (`AnimNetState` and `AnimGraphInstance`, registered by gameplay) |
 | Phase first needed | P2 (v1 skeletal playback and graphs), net sync by P3, v2 motion matching and crowd LOD by P5, v3 by P7 |
 | Status | Design |
 
@@ -54,7 +54,7 @@ aligned with [gameplay-framework](../gameplay/gameplay-framework.md).
 
 - GPU skinning, blendshape application on vertices, hair, crowds drawing: [geometry](../rendering/geometry.md) and [character-rendering](../rendering/character-rendering.md).
 - Ragdoll bodies, joints, motors and `ClothSim`: [physics](physics.md). This crate calls `spawn_ragdoll` and `set_ragdoll_drive_targets`.
-- Graph canvas: [editor/graph-tools](../editor/graph-tools.md). Its L6 adapter maps `AnimGraph` to `GraphModel`.
+- Graph canvas: editor/graph-tools. Its L6 adapter maps `AnimGraph` to `GraphModel`.
 - NPC decisions that *choose* a stance or aim target: [behavior](../game-ai/behavior.md). They write graph parameters.
 - Viseme timing authoring: [audio-engine](../audio/audio-engine.md) exports `{phonemes: [(t_ms, viseme_id)]}`. Choosing the line and its start time: [narrative-cinematics](../gameplay/narrative-cinematics.md), which hands this crate the line's `VisemeClip`. This crate samples the clip and maps visemes to weights.
 - Hitboxes and rewind: [physics](physics.md) `RewindBuffer`. Animated hitbox poses are written by gameplay from this pose.
@@ -363,7 +363,7 @@ impl FootIk {
 | [audio-engine](../audio/audio-engine.md) | The 15 viseme ids of its timing record, as data, cooked into `VisemeClip`; no crate dependency | — |
 | [narrative-cinematics](../gameplay/narrative-cinematics.md) | Sequencer track calls `evaluate` at a forced time; a `LipsyncLine` (the line's `VisemeClip` and start time) per voiced line | Pose and facial weights for cinematic characters; `VisemeClip`, `LipsyncLine`, `VisemeFrame` and the one lipsync driver |
 | [vfx](../rendering/vfx.md) | — | `AnimNotify` events and bone/socket transforms in extract |
-| [graph-tools](../editor/graph-tools.md) | — (L6 depends on us) | `AnimGraph` data its `GraphModel` adapter wraps |
+| graph-tools (studio) | — (L6 depends on us) | `AnimGraph` data its `GraphModel` adapter wraps |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `anim.*` commands |
 
 **Interface requests**

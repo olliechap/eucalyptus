@@ -1,5 +1,0 @@
-// renderer settings that differ from the engine's defaults.
-// Declared in docs/game-engine/modules/rendering/renderer.settings.ron. The studio and the settings_set tool write this file.
-{
-    "r.pipeline": "forward2d",
-}

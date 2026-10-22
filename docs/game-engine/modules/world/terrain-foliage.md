@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_terrain` (runtime), `euc_terrain_cook` (tile, virtual-texture and scatter bake processors, feature `tools`) |
 | Depends on | [core/*](../core/ecs.md), [assets/*](../assets/asset-pipeline.md), [world-partition](world-partition.md), [renderer](../rendering/renderer.md) (render features, via traits), [geometry](../rendering/geometry.md) (foliage instancing and culling), [materials-shaders](../rendering/materials-shaders.md) (terrain domain), [physics](../simulation/physics.md) (heightfield colliders); the three rendering crates only with the `client` feature |
-| Used by | [procedural-generation](procedural-generation.md), [environment](../rendering/environment.md) (cook: heightfield), [world-editor](../editor/world-editor.md). Via data, no crate edge: [navigation](../game-ai/navigation.md) and [population](../game-ai/population.md) read our cooked data; [vehicles](../simulation/vehicles.md) and [audio-engine](../audio/audio-engine.md) (`euc_audio_world`) get surface types from physics materials; [vfx](../rendering/vfx.md) stamps persistent marks into our virtual texture |
+| Used by | [procedural-generation](procedural-generation.md), [environment](../rendering/environment.md) (cook: heightfield), world-editor (studio). Via data, no crate edge: [navigation](../game-ai/navigation.md) and [population](../game-ai/population.md) read our cooked data; [vehicles](../simulation/vehicles.md) and [audio-engine](../audio/audio-engine.md) (`euc_audio_world`) get surface types from physics materials; [vfx](../rendering/vfx.md) stamps persistent marks into our virtual texture |
 | Phase first needed | P4 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
 
@@ -57,7 +57,7 @@ draw them, and the exports other systems need (colliders, nav input, surface typ
 - Macro terrain shape, erosion and biome generation: [procedural-generation](procedural-generation.md) writes into our data model.
 - Water surfaces and rendering of rivers/lakes: [environment](../rendering/environment.md); we carve beds and provide river splines.
 - Wind simulation: [time-weather](time-weather.md) owns `WindField`; we consume it on the GPU through environment rendering (see Integration points).
-- Editor brush UI: [world-editor](../editor/world-editor.md).
+- Editor brush UI: world-editor (studio).
 - Decals and the choice of mark: [vfx](../rendering/vfx.md) owns decals and stamps the persistent ones into our virtual texture.
 - Impostor baking and rendering: [geometry](../rendering/geometry.md) is the only impostor baker; terrain bakes none.
 
@@ -432,7 +432,7 @@ CVars owned:
 | [population](../game-ai/population.md) | — | No crate edge: biome tags for its cook-time habitat maps |
 | [replication](../networking/replication.md) | — (no crate edge) | `FoliageRemoved` as a `Reflect` event that a gameplay-level adapter registers as a reliable server event |
 | [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookRequest`, `DerivedDataCache` | `euc_terrain_cook` processors |
-| [world-editor](../editor/world-editor.md) | — (L6; its `EditorTool`s host our brushes) | `TerrainEditor`, `BrushStroke`, debug views |
+| world-editor (studio) | — (L6; its `EditorTool`s host our brushes) | `TerrainEditor`, `BrushStroke`, debug views |
 
 **Interface requests**
 
@@ -495,7 +495,7 @@ Licences: all permissive (MIT/Apache-2.0/BSD/zlib); GDAL MIT/X, tools-only.
 - **Render features** registered with the renderer, with shadow-view support and debug views.
 - **Terrain material domain** in [materials-shaders](../rendering/materials-shaders.md), plus grass card shaders (impostor shaders are geometry's).
 - **Cook processors** for tiles, HLOD heightfields, foliage bakes, road meshes, VT source prep, collision and nav exports, all incremental by `ContentHash`.
-- **Editor tools** (in [world-editor](../editor/world-editor.md)): sculpt, smooth, flatten, paint, hole brushes; spline road/river editing; foliage paint and erase; scatter rule preview with live density heatmap.
+- **Editor tools** (in world-editor (studio)): sculpt, smooth, flatten, paint, hole brushes; spline road/river editing; foliage paint and erase; scatter rule preview with live density heatmap.
 - **Content**: starter layer library (12 layers: asphalt, concrete, dirt, gravel, grass ×2, mud, sand, rock ×2, snow, forest floor), 20 foliage types (grass ×4, flowers ×2, shrubs ×4, trees ×8, rocks ×2), road profiles (2-lane, 4-lane, dirt track, footpath), junction templates (T, cross, roundabout).
 - **Test terrains**: `terrain_flat` (validation), `terrain_alpine` (steep slopes, caves), `terrain_city_roads` (dense road network), `forest_dense` (worst-case foliage), each 4 km² and deterministic from procgen seeds.
 - **Server build** loading only collision, nav and surface data (`server` feature).

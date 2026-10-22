@@ -469,7 +469,7 @@ here is reference models and test data, not code.
 
 - **Content**: starter vehicle set covering each class (hatchback, sports car, SUV, truck with trailer, motorbike, bicycle, speedboat, jet ski, helicopter, light aircraft) with tuned `VehicleDesc`s and feel goldens; default `SurfaceGripTable` for all project surface types.
 - **Test tracks**: skid-pad (80 m), drag strip, slalom, kerb and pothole strip, jump ramp, off-road hill, water course with waves, airfield; placed in a test world 150 km from origin to exercise `f64` coordinates.
-- **Editor tools**: vehicle tuning panel (live graphs of slip curves, wheel loads, torque, RPM; parameter sliders with undo; A/B desc comparison), wheel/suspension gizmos in the viewport, buoyancy point placement tool, seat and enter/exit point editor ([editor-shell](../editor/editor-shell.md) panels on our agent surface).
+- **Editor tools**: vehicle tuning panel (live graphs of slip curves, wheel loads, torque, RPM; parameter sliders with undo; A/B desc comparison), wheel/suspension gizmos in the viewport, buoyancy point placement tool, seat and enter/exit point editor (editor-shell (studio) panels on our agent surface).
 - **Physics features ready**: query snapshots, `Ccd::Swept`, batched sweeps, `PhysicsSnapshot` filtered by body (from [physics](physics.md) v1/v2).
 - **Water**: `euc_env_water`'s server-safe `WaterQuery` linked in server builds.
 - **AI hooks**: `VehicleCapabilities` and `predict_path` documented with examples for the gameplay and population writers (behaviour reaches vehicles only through gameplay).

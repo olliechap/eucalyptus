@@ -76,10 +76,10 @@ with socket buffer sizes and DSCP where the platform allows.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | SHELL-05 | todo |
+| P3b | S | — | todo |
 
 **Goal.** `net.allow_insecure` and the dev-token setting become live as session settings set by
-multi-client Play.
+multi-client Play (the studio's SHELL-05, in the studio's repository).
 
 **Tests.** Settings tests; insecure tokens refused outside `tools` builds.
 

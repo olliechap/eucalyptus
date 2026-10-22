@@ -42,7 +42,7 @@ compiling; switch every engine crate; delete the duplicate types.
 **Tests.** Existing renderer, lighting, post and VFX GPU tests pass unchanged; a test that
 `view_projection` matches the old implementation within 1e-6 on fixed inputs.
 
-**Done when.** `cargo test --workspace`; `cargo test -p pokered`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test --workspace`; `cargo run -p xtask -- ci`.
 
 **Review.** No change in rendered goldens.
 
@@ -86,7 +86,7 @@ renders (KERN-12).
 deferred and canvas goldens unchanged.
 
 **Done when.** `cargo test -p euc_renderer -p euc_lighting -p euc_char_render -p euc_vfx`;
-`cargo test -p pokered`; `cargo run -p xtask -- ci`.
+`cargo run -p xtask -- ci`.
 
 **Review.** Extraction is the only place a feature reads the ECS.
 

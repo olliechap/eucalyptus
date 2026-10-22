@@ -28,7 +28,7 @@ the start and nothing pretends to work.
 | What each module offers | `docs/game-engine/modules/<group>/<module>.settings.ron` | People and agents, reviewed like the spec |
 | A game's values | `engine/games/<game>/config/<module>.ron`, only values that differ from the default | The studio, the `settings_set` tool, or by hand |
 | Project values (tools, agents, builds) | `config/<module>.ron` at the project root | The same |
-| A person's studio preferences | `studio.json` in the person's user settings folder, the same in every project (not shared; [gui/README.md](gui/README.md) §7) | The studio |
+| A person's studio preferences | `studio.json` in the person's user settings folder, the same in every project (not shared; see the studio's repository) | The studio |
 | A player's choices | The player's machine and profile documents ([player settings](modules/gameplay/player-settings.md)) | The game's menu |
 
 Value files are RON maps, one per module, so two people changing different modules do not touch
@@ -188,7 +188,7 @@ value in `config/<module>.ron` only when the setting is live; the others wait in
 
 | Reader | What it does |
 |---|---|
-| Studio Settings page | Draws every module's settings from the files, in module groups, and the game's player menu; the game's saved values; the preset preview; broken rules with their fix. Greys out what is not live, and files a task to build it. [studio.md](../studio.md) |
+| Studio Settings page | Draws every module's settings from the files, in module groups, and the game's player menu; the game's saved values; the preset preview; broken rules with their fix. Greys out what is not live, and files a task to build it (the studio is in its own repository) |
 | `settings_list`, `settings_get`, `settings_set` | Let any agent find a setting, read the effective values and broken rules for a game, and change a live setting. Changes need `asset.write` and are audited |
 | Engine crates | Read their live settings by key from the game's resolved values |
 | [Player settings](modules/gameplay/player-settings.md) | Builds the game's menu from the rows with `player` set |

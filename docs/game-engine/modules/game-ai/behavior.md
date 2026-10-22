@@ -16,7 +16,7 @@
 | Layer | L3 World and systems; `euc_inference` sub-crate at L2 |
 | Crate(s) | `euc_behavior` (runtime), `euc_behavior_intent` (on-device intent layer, feature `intent`), `euc_inference` (planned, L2: the engine's one ONNX runtime wrapper; also used by `euc_post_ml` and verification's learned bots) |
 | Depends on | [navigation](navigation.md), [physics](../simulation/physics.md), [animation](../simulation/animation.md), [audio-engine](../audio/audio-engine.md) (`euc_audio_types` only: `GameplayLoudness`), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)) |
-| Used by | [population](population.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md) (gated intent API), [verification](../ai-tooling/verification.md) (bot brains; learned bots use `euc_inference`), [post-upscaling](../rendering/post-upscaling.md) (`euc_post_ml` uses `euc_inference`), [graph-tools](../editor/graph-tools.md) (tree and state machine editors) |
+| Used by | [population](population.md), [gameplay-framework](../gameplay/gameplay-framework.md), [narrative-cinematics](../gameplay/narrative-cinematics.md) (gated intent API), [verification](../ai-tooling/verification.md) (bot brains; learned bots use `euc_inference`), [post-upscaling](../rendering/post-upscaling.md) (`euc_post_ml` uses `euc_inference`), graph-tools (studio) (tree and state machine editors) |
 | Phase first needed | P2 (stub), v1 combat bots by P3, v2 by P5, v3 by P7 |
 | Status | Design |
 
@@ -63,7 +63,7 @@ simplified brains in the mid-range, and nothing at all off-screen (population ta
 - Executing actions (moving the pawn, firing weapons, using abilities, damage): [gameplay-framework](../gameplay/gameplay-framework.md). Brains *request* actions; gameplay *executes* them with the same rules as players.
 - Pose selection and locomotion animation: [animation](../simulation/animation.md).
 - Authored dialogue lines, barks content, missions: [narrative-cinematics](../gameplay/narrative-cinematics.md); behaviour triggers barks by key and supplies context.
-- Graph editing UI for trees and state machines: [graph-tools](../editor/graph-tools.md).
+- Graph editing UI for trees and state machines: graph-tools (studio).
 - Model training and hosting: none in the engine (README D13). Model files are made outside the engine, imported as assets by [asset-pipeline](../assets/asset-pipeline.md), and approved by a person; there is no server inference fallback.
 - Audio playback and acoustic propagation: [audio-engine](../audio/audio-engine.md); hearing reads its server-safe `GameplayLoudness` events (AUD-D6), not the audio thread.
 
@@ -564,7 +564,7 @@ pub enum BehaviorError {
 
 ## Data formats and schemas
 
-- **Brain asset (`BrainAsset`)**, authored as a graph in [graph-tools](../editor/graph-tools.md) and saved as RON:
+- **Brain asset (`BrainAsset`)**, authored as a graph in graph-tools (studio) and saved as RON:
   HSM states, transitions with guard expressions, per-state payload (`Tree(AssetRef)`, `Utility(AssetRef)`,
   `Goap { actions, goals }`), blackboard layout reference, sense config, LOD overrides.
 - **Behaviour tree asset**: RON source `{ nodes: [{ id, kind, children, params, observers }] }`; cooked
@@ -602,7 +602,7 @@ pub enum BehaviorError {
 | [gameplay-framework](../gameplay/gameplay-framework.md) (L4) | `ActionOutcome` events; registered `BrainActionProvider`s; `GameplayLoudness` from weapons, footsteps, explosions and horns; `Stimulus` for damage | `BrainActions` component read by gameplay controllers (a `Drive` request becomes `VehicleInput`); bot brains feeding the same action path as players |
 | [narrative-cinematics](../gameplay/narrative-cinematics.md) (L4) | Bark playback for `BrainActions::bark`; mission overrides of brain assets | Brain state queries for scripted scenes; `IntentGate::submit` and `poll` (`IntentRequest` with `max_chars`, `banned_topics`) for mission slots; only the gate calls the model |
 | [scripting](../gameplay/scripting.md) | WASM-bridged `BtTask` and `UtilityScorer` implementations | Stable task/scorer ABI described by `euc_reflect` |
-| [graph-tools](../editor/graph-tools.md) | — | BT, HSM, utility, GOAP and EQS node types described through `euc_reflect`; the adapters live in graph-tools (GRAPH-D2) |
+| graph-tools (studio) | — | BT, HSM, utility, GOAP and EQS node types described through `euc_reflect`; the adapters live in graph-tools (GRAPH-D2) |
 | [audio-engine](../audio/audio-engine.md) (`euc_audio_types`) | `GameplayLoudness` events (AUD-D6), the one source for NPC hearing | — |
 | [post-upscaling](../rendering/post-upscaling.md), [verification](../ai-tooling/verification.md) | — | `euc_inference` for `euc_post_ml` and learned bots; neither wraps `ort` itself |
 | [verification](../ai-tooling/verification.md) | — | Bot brains, deterministic AI arenas and trace exports for its bots and gates |
@@ -673,7 +673,7 @@ must approve each model before it ships. No open-source BT/utility/GOAP stack me
   `Bot`), BT task library, utility consideration library, GOAP domains (combat support, civilian
   errands), sense configs per difficulty, EQS query library (cover, flank, retreat, search), persona
   library with fallback barks.
-- **Editor tooling** (via [graph-tools](../editor/graph-tools.md) and [editor-shell](../editor/editor-shell.md) panels):
+- **Editor tooling** (via graph-tools (studio) and editor-shell (studio) panels):
   - BT / HSM / utility / GOAP / EQS graph editors with live debug highlight during PIE.
   - Brain debugger panel: select an NPC, see HSM state, active BT node, utility scores, blackboard,
     perception (cones drawn in viewport), memory, plan, intent requests and filter verdicts.

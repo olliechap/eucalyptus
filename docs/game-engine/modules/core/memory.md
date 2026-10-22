@@ -545,7 +545,7 @@ Licences: mimalloc MIT; bumpalo, slab, sharded-slab, allocator-api2 MIT/Apache-2
 - **Diagnostics wiring**: `BudgetMonitor` per budget tag, memory overlay page (tag tree with
   current/peak/budget bars), Tracy memory plots, leak diff symbolisation, cvar mirrors, and the
   `mem.*` agent surface adapter.
-- **Editor tooling**: "Memory" panel in [editor-shell](../editor/editor-shell.md) showing the tag
+- **Editor tooling**: "Memory" panel in editor-shell (studio) showing the tag
   tree, pressure level history, per-cell streaming memory, and a leak-diff button (mark A, mark B, diff).
 - **Budget authoring guide**: how to add a tag and budget, how budgets are reviewed (human gate).
 - **Allocation-trace replays**: recorded traces from P1–P2 games checked in as benchmark fixtures.

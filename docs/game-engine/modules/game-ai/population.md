@@ -17,7 +17,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_population` |
 | Depends on | [navigation](navigation.md), [behavior](behavior.md), [vehicles](../simulation/vehicles.md), [world-partition](../world/world-partition.md), [time-weather](../world/time-weather.md), core/* ([kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md)) |
-| Used by | [gameplay-framework](../gameplay/gameplay-framework.md) (wanted system, missions), [narrative-cinematics](../gameplay/narrative-cinematics.md) (scene overrides), [character-rendering](../rendering/character-rendering.md) (crowd batches via ECS data), [world-editor](../editor/world-editor.md) (district painting), [telemetry-liveops](../build-ops/telemetry-liveops.md) |
+| Used by | [gameplay-framework](../gameplay/gameplay-framework.md) (wanted system, missions), [narrative-cinematics](../gameplay/narrative-cinematics.md) (scene overrides), [character-rendering](../rendering/character-rendering.md) (crowd batches via ECS data), world-editor (studio) (district painting), [telemetry-liveops](../build-ops/telemetry-liveops.md) |
 | Phase first needed | P4 (v1 light traffic), v2 by P5 (dense city), v3 by P7 |
 | Status | Design |
 
@@ -450,7 +450,7 @@ pub enum PopulationError {
 - **Population profile asset** (RON): archetype weights, 24-hour density curves (24 control points),
   weather and weekday modifiers. Validated: weights sum > 0, curves within [0, 4] × base.
 - **District map** (`.mdist`, per cell): 8 × 8 raster of `DistrictId` (16 m) plus polygon overrides;
-  painted in [world-editor](../editor/world-editor.md), cooked by a population `Processor`.
+  painted in world-editor (studio), cooked by a population `Processor`.
 - **Spawn capacity data** (`.mpopcap`, per cell): per 32 m spawn tile, sidewalk area, lane length by
   type, spawn point list (sidewalk nodes, lane slots, entrances, parking slots), PVS-lite visibility
   bits. Cooked from navigation artifacts and building data.
@@ -492,7 +492,7 @@ pub enum PopulationError {
 | [asset-pipeline](../assets/asset-pipeline.md) | `Processor` | District, capacity, habitat, place and signal cook processors |
 | [diagnostics](../core/diagnostics.md) | `DebugDraw`, `Metrics`, `BudgetMonitor`, frame-time pressure | `euc.population.*` spans and metrics |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — (`RemoteConfig` overrides `pop.*` cvars; no crate edge) | Density, spawn-failure and budget metrics for its heatmaps |
-| [world-editor](../editor/world-editor.md) | — | District painting, signal plan editing, density preview via agent surface |
+| world-editor (studio) | — | District painting, signal plan editing, density preview via agent surface |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `pop.*` commands |
 
 **Interface requests**
@@ -556,7 +556,7 @@ in-house.
 - **P4 content**: the haul-road traffic the roadmap names (road trains and haul trucks), capped at 150 active vehicles.
 - **P5 content**: a 4 km² city with districts, sidewalks, place catalogue, pedestrian archetypes, response tables, one ambient event.
 - **P7 content**: the same rules on a dense extract that can hit 2,000 / 800, plus a wildlife habitat map.
-- **Editor**: district paint and signal-phase preview in [world-editor](../editor/world-editor.md), via `pop.*`.
+- **Editor**: district paint and signal-phase preview in world-editor (studio), via `pop.*`.
 - **Soak routes**: walk, 120 km/h drive, flight. Verification owns the bots; this crate owns the density metrics they assert.
 - Crate `AGENT.md` with the tier table and the "virtual agents do not replicate" rule.
 
