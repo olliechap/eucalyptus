@@ -2,10 +2,11 @@
 //!
 //! Table components live in chunked columns. Sparse components use a sparse set. Typed
 //! [`QueryState`]s iterate both.
-//! Schedules run in registration order, or as a plan of conflict-free waves built from each
-//! system's declared reads and writes. Systems take `&mut World`, so the waves still run one
-//! system at a time on the calling thread: the plan is what a parallel executor will run once
-//! systems take typed queries. `map_parallel` is the data-parallel path and runs on kernel jobs.
+//! Schedules run in registration order, or as a plan of conflict-free waves. A function system
+//! ([`World::add_fn_system`]) declares its access through its parameters; a system added with
+//! `add_system*` takes `&mut World` and declares reads and writes by name. The waves still run
+//! one system at a time on the calling thread: the plan is what a parallel executor will run.
+//! `map_parallel` is the data-parallel path and runs on kernel jobs.
 
 // Only `chunk` (aligned column chunks) uses `unsafe`; it allows it locally.
 #![deny(unsafe_code)]
@@ -13,10 +14,15 @@
 mod chunk;
 mod query;
 mod storage;
+mod system;
 
 pub use query::{
     Access, Added, Changed, ChunkView, QueryData, QueryFilter, QueryIter, QueryState,
     ReadOnlyQueryData, With, Without,
+};
+pub use system::{
+    Commands, EventReader, EventWriter, IntoSystem, Local, Pool, Query, Res, ResMut, RunInfo,
+    System, SystemParam,
 };
 
 use std::any::{Any, TypeId};
@@ -156,6 +162,13 @@ pub enum EcsError {
     Dead(u64),
     #[error("snapshot: {0}")]
     Snapshot(String),
+    /// A function system whose parameters conflict with each other.
+    #[error("system {system} asks for {how}; split it or drop one parameter")]
+    SystemConflict {
+        system: String,
+        ty: String,
+        how: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -163,19 +176,6 @@ pub struct SystemDesc {
     pub name: &'static str,
     pub reads: &'static [&'static str],
     pub writes: &'static [&'static str],
-}
-
-pub trait IntoSystem {
-    fn into_system(self) -> Box<dyn FnMut(&mut World) + Send>;
-}
-
-impl<F> IntoSystem for F
-where
-    F: FnMut(&mut World) + Send + 'static,
-{
-    fn into_system(self) -> Box<dyn FnMut(&mut World) + Send> {
-        Box::new(self)
-    }
 }
 
 /// A one-shot change to apply to a world later.
@@ -234,11 +234,26 @@ struct Codec {
 }
 
 type SystemFn = Box<dyn FnMut(&mut World) + Send>;
+
+/// How a system runs.
+enum Body {
+    /// Added with `add_system*`: takes the world and declares access by name.
+    Legacy(SystemFn),
+    /// Added with `add_fn_system*`: a function system, or an exclusive one when `access` is
+    /// `None`.
+    Boxed(Box<dyn system::RunSystem>),
+}
+
+/// What a schedule run applies at its sync point, in system order.
+enum SyncItem {
+    Ops(Vec<WorldOp>),
+    Apply(usize),
+}
 type RunIf = Box<dyn Fn(&World) -> bool + Send>;
 
 /// Where an added system is ordered: before or after a named system.
 #[derive(Clone, Copy)]
-enum Anchor {
+pub(crate) enum Anchor {
     Before(&'static str),
     After(&'static str),
 }
@@ -249,7 +264,9 @@ struct SystemEntry {
     before: Option<&'static str>,
     after: Option<&'static str>,
     run_if: Option<RunIf>,
-    func: SystemFn,
+    body: Body,
+    /// A function system's parameter access; `None` for systems that take the world.
+    access: Option<query::Access>,
     nanos: u128,
 }
 
@@ -262,6 +279,17 @@ struct EventQueues {
 impl EventQueues {
     fn send<T: Event>(&mut self, event: T) {
         self.write.push((TypeId::of::<T>(), Box::new(event)));
+    }
+
+    /// Last run's events of type `T`, in the order they were sent.
+    fn iter<T: Event>(&self) -> impl Iterator<Item = &T> + '_ {
+        self.read.iter().filter_map(|(ty, value)| {
+            if *ty == TypeId::of::<T>() {
+                value.downcast_ref::<T>()
+            } else {
+                None
+            }
+        })
     }
 
     fn copied<T: Event + Clone>(&self) -> Vec<T> {
@@ -679,7 +707,14 @@ impl World {
         desc: SystemDesc,
         system: impl FnMut(&mut World) + Send + 'static,
     ) {
-        self.push_system(desc, ScheduleLabel::Tick, None, None, system.into_system());
+        self.push_system(
+            desc,
+            ScheduleLabel::Tick,
+            None,
+            None,
+            Body::Legacy(Box::new(system)),
+            None,
+        );
     }
 
     /// Adds a `Tick` system that runs before the one named `before`.
@@ -694,7 +729,8 @@ impl World {
             ScheduleLabel::Tick,
             Some(Anchor::Before(before)),
             None,
-            system.into_system(),
+            Body::Legacy(Box::new(system)),
+            None,
         );
     }
 
@@ -711,7 +747,8 @@ impl World {
             ScheduleLabel::Tick,
             Some(Anchor::After(after)),
             None,
-            system.into_system(),
+            Body::Legacy(Box::new(system)),
+            None,
         );
     }
 
@@ -721,7 +758,14 @@ impl World {
         desc: SystemDesc,
         system: impl FnMut(&mut World) + Send + 'static,
     ) {
-        self.push_system(desc, label, None, None, system.into_system());
+        self.push_system(
+            desc,
+            label,
+            None,
+            None,
+            Body::Legacy(Box::new(system)),
+            None,
+        );
     }
 
     pub fn add_system_when(
@@ -735,8 +779,40 @@ impl World {
             ScheduleLabel::Tick,
             None,
             Some(Box::new(when)),
-            system.into_system(),
+            Body::Legacy(Box::new(system)),
+            None,
         );
+    }
+
+    /// Adds a function system to `Tick`: a function whose parameters ([`Query`], [`Res`],
+    /// [`ResMut`], [`Commands`], [`EventReader`], [`EventWriter`], [`Local`]) declare what it
+    /// reads and writes, or an exclusive `FnMut(&mut World)` that conflicts with every other
+    /// system. Refused when two parameters conflict, naming the system and the type.
+    pub fn add_fn_system<M>(&mut self, system: impl IntoSystem<M>) -> Result<(), EcsError> {
+        self.add_fn_system_to(ScheduleLabel::Tick, system)
+    }
+
+    pub fn add_fn_system_to<M>(
+        &mut self,
+        label: ScheduleLabel,
+        system: impl IntoSystem<M>,
+    ) -> Result<(), EcsError> {
+        let mut system = system.into_system();
+        system.check()?;
+        system.body.init(self);
+        self.push_system(
+            SystemDesc {
+                name: system.name,
+                reads: &[],
+                writes: &[],
+            },
+            label,
+            system.anchor,
+            None,
+            Body::Boxed(system.body),
+            system.access,
+        );
+        Ok(())
     }
 
     pub fn conflicts(&self) -> Vec<(&'static str, &'static str)> {
@@ -981,7 +1057,8 @@ impl World {
         label: ScheduleLabel,
         anchor: Option<Anchor>,
         run_if: Option<RunIf>,
-        func: SystemFn,
+        body: Body,
+        access: Option<query::Access>,
     ) {
         let (before, after) = match anchor {
             Some(Anchor::Before(name)) => (Some(name), None),
@@ -994,7 +1071,8 @@ impl World {
             before,
             after,
             run_if,
-            func,
+            body,
+            access,
             nanos: 0,
         });
     }
@@ -1010,14 +1088,47 @@ impl World {
                     .collect()
             })
             .collect();
+        let mut sync = vec![SyncItem::Ops(std::mem::take(&mut self.deferred))];
         for index in waves.into_iter().flatten() {
-            self.invoke(index);
+            if self.invoke(index) {
+                sync.push(match self.systems[index].body {
+                    Body::Legacy(_) => SyncItem::Ops(std::mem::take(&mut self.deferred)),
+                    Body::Boxed(_) => SyncItem::Apply(index),
+                });
+            }
         }
-        self.flush_deferred();
+        self.apply_sync(sync);
         self.flip_events();
     }
 
-    fn invoke(&mut self, index: usize) {
+    /// The sync point: each system's buffered changes, in system order and then in the order
+    /// they were made.
+    fn apply_sync(&mut self, sync: Vec<SyncItem>) {
+        for item in sync {
+            match item {
+                SyncItem::Ops(ops) => {
+                    for op in ops {
+                        op(self);
+                    }
+                }
+                SyncItem::Apply(index) => {
+                    let mut body = std::mem::replace(
+                        &mut self.systems[index].body,
+                        Body::Legacy(Box::new(|_| {})),
+                    );
+                    if let Body::Boxed(system) = &mut body {
+                        system.apply(self);
+                    }
+                    self.systems[index].body = body;
+                }
+            }
+            // A change applied here may defer more; it runs at this point too.
+            self.flush_deferred();
+        }
+    }
+
+    /// Runs system `index` unless its condition says no; true when it ran.
+    fn invoke(&mut self, index: usize) -> bool {
         let pred = self.systems[index].run_if.take();
         let allow = match &pred {
             Some(pred) => pred(self),
@@ -1025,15 +1136,28 @@ impl World {
         };
         self.systems[index].run_if = pred;
         if !allow {
-            return;
+            return false;
         }
         let start = euc_kernel::Stopwatch::start();
-        let mut func = std::mem::replace(&mut self.systems[index].func, Box::new(|_| {}));
-        func(self);
-        self.systems[index].func = func;
+        let mut body = std::mem::replace(
+            &mut self.systems[index].body,
+            Body::Legacy(Box::new(|_| {})),
+        );
+        match &mut body {
+            Body::Legacy(func) => func(self),
+            Body::Boxed(system) => {
+                // Each function system run writes at its own tick, so a later run's `Changed`
+                // sees it.
+                let tick = self.stamp_now();
+                self.advance_tick();
+                system.run(self, tick);
+            }
+        }
+        self.systems[index].body = body;
         self.systems[index].nanos = self.systems[index]
             .nanos
             .saturating_add(start.elapsed().as_nanos());
+        true
     }
 
     fn ordered(&self, label: ScheduleLabel) -> Vec<usize> {
@@ -1117,8 +1241,22 @@ impl World {
     }
 
     fn pair_conflict(&self, left: usize, right: usize) -> bool {
-        let a = &self.systems[left].desc;
-        let b = &self.systems[right].desc;
+        let (l, r) = (&self.systems[left], &self.systems[right]);
+        match (&l.body, &r.body) {
+            // Two function systems conflict where their parameters do.
+            (Body::Boxed(_), Body::Boxed(_)) => {
+                return match (&l.access, &r.access) {
+                    (Some(a), Some(b)) => a.conflict_with(b).is_some(),
+                    // An exclusive system conflicts with everything.
+                    _ => true,
+                };
+            }
+            // A system that takes the world conflicts with every function system.
+            (Body::Boxed(_), Body::Legacy(_)) | (Body::Legacy(_), Body::Boxed(_)) => return true,
+            (Body::Legacy(_), Body::Legacy(_)) => {}
+        }
+        let a = &l.desc;
+        let b = &r.desc;
         let hit = |writes: &[&str], reads: &[&str], other_writes: &[&str]| {
             writes
                 .iter()

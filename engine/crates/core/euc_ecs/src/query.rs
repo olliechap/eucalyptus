@@ -23,13 +23,25 @@ use crate::{tick_changed, Component, Entity, World, WorldId};
 /// Rows per [`ChunkView`] when a query reads no table column.
 const DEFAULT_CHUNK_ROWS: usize = 1024;
 
-/// What a query or system reads and writes, by component type.
+type Named = (TypeId, &'static str);
+
+fn named<T: 'static>() -> Named {
+    (TypeId::of::<T>(), std::any::type_name::<T>())
+}
+
+fn holds(list: &[Named], ty: TypeId) -> bool {
+    list.iter().any(|(id, _)| *id == ty)
+}
+
+/// What a query or system reads and writes: components and resources, by type.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Access {
-    reads: Vec<(TypeId, &'static str)>,
-    writes: Vec<(TypeId, &'static str)>,
+    reads: Vec<Named>,
+    writes: Vec<Named>,
     /// Types a filter reads the ticks of. They order systems but never conflict within a query.
-    filter_reads: Vec<(TypeId, &'static str)>,
+    filter_reads: Vec<Named>,
+    res_reads: Vec<Named>,
+    res_writes: Vec<Named>,
 }
 
 impl Access {
@@ -38,18 +50,23 @@ impl Access {
     }
 
     pub fn read<T: 'static>(&mut self) {
-        self.reads
-            .push((TypeId::of::<T>(), std::any::type_name::<T>()));
+        self.reads.push(named::<T>());
     }
 
     pub fn write<T: 'static>(&mut self) {
-        self.writes
-            .push((TypeId::of::<T>(), std::any::type_name::<T>()));
+        self.writes.push(named::<T>());
     }
 
     pub fn filter_read<T: 'static>(&mut self) {
-        self.filter_reads
-            .push((TypeId::of::<T>(), std::any::type_name::<T>()));
+        self.filter_reads.push(named::<T>());
+    }
+
+    pub fn read_resource<T: 'static>(&mut self) {
+        self.res_reads.push(named::<T>());
+    }
+
+    pub fn write_resource<T: 'static>(&mut self) {
+        self.res_writes.push(named::<T>());
     }
 
     /// Adds everything `other` reads and writes.
@@ -57,9 +74,11 @@ impl Access {
         self.reads.extend_from_slice(&other.reads);
         self.writes.extend_from_slice(&other.writes);
         self.filter_reads.extend_from_slice(&other.filter_reads);
+        self.res_reads.extend_from_slice(&other.res_reads);
+        self.res_writes.extend_from_slice(&other.res_writes);
     }
 
-    /// Type names read, in the order asked.
+    /// Component type names read, in the order asked.
     pub fn reads(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.reads.iter().map(|(_, name)| *name)
     }
@@ -68,43 +87,77 @@ impl Access {
         self.writes.iter().map(|(_, name)| *name)
     }
 
-    pub fn writes_type(&self, ty: TypeId) -> bool {
-        self.writes.iter().any(|(id, _)| *id == ty)
+    pub fn resource_reads(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.res_reads.iter().map(|(_, name)| *name)
     }
 
-    pub fn reads_type(&self, ty: TypeId) -> bool {
-        self.reads
-            .iter()
-            .chain(&self.filter_reads)
-            .any(|(id, _)| *id == ty)
+    pub fn resource_writes(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.res_writes.iter().map(|(_, name)| *name)
+    }
+
+    pub(crate) fn writes_type(&self, ty: TypeId) -> bool {
+        holds(&self.writes, ty)
+    }
+
+    pub(crate) fn reads_data(&self, ty: TypeId) -> bool {
+        holds(&self.reads, ty)
+    }
+
+    pub(crate) fn reads_ticks(&self, ty: TypeId) -> bool {
+        holds(&self.filter_reads, ty)
     }
 
     /// The first type one side writes and the other reads or writes.
     pub fn conflict_with(&self, other: &Access) -> Option<&'static str> {
         let hit = |writer: &Access, other: &Access| {
-            writer
-                .writes
+            let component = writer.writes.iter().find(|(ty, _)| {
+                holds(&other.writes, *ty)
+                    || holds(&other.reads, *ty)
+                    || holds(&other.filter_reads, *ty)
+            });
+            let resource = writer
+                .res_writes
                 .iter()
-                .find(|(ty, _)| other.writes_type(*ty) || other.reads_type(*ty))
-                .map(|(_, name)| *name)
+                .find(|(ty, _)| holds(&other.res_writes, *ty) || holds(&other.res_reads, *ty));
+            component.or(resource).map(|(_, name)| *name)
         };
         hit(self, other).or_else(|| hit(other, self))
     }
 
-    /// The first type asked for twice where one of the two is a write, with how.
-    pub(crate) fn self_conflict(&self) -> Option<String> {
+    /// The first type asked for twice where one of the two is a write: how, and the type.
+    pub(crate) fn self_conflict(&self) -> Option<(String, &'static str)> {
         for (index, (ty, name)) in self.writes.iter().enumerate() {
-            if self.writes[index + 1..]
-                .iter()
-                .any(|(other, _)| other == ty)
-            {
-                return Some(format!("&mut {name} twice"));
+            if holds(&self.writes[index + 1..], *ty) {
+                return Some((format!("&mut {name} twice"), name));
             }
-            if self.reads.iter().any(|(other, _)| other == ty) {
-                return Some(format!("&{name} and &mut {name} together"));
+            if holds(&self.reads, *ty) {
+                return Some((format!("&{name} and &mut {name} together"), name));
+            }
+        }
+        for (index, (ty, name)) in self.res_writes.iter().enumerate() {
+            if holds(&self.res_writes[index + 1..], *ty) {
+                return Some((format!("ResMut<{name}> twice"), name));
+            }
+            if holds(&self.res_reads, *ty) {
+                return Some((format!("Res<{name}> and ResMut<{name}> together"), name));
             }
         }
         None
+    }
+
+    /// The name this access knows `ty` by.
+    pub(crate) fn name_of(&self, ty: TypeId) -> &'static str {
+        [
+            &self.writes,
+            &self.reads,
+            &self.filter_reads,
+            &self.res_writes,
+            &self.res_reads,
+        ]
+        .into_iter()
+        .flatten()
+        .find(|(id, _)| *id == ty)
+        .map_or("a type", |(_, name)| *name)
     }
 }
 
@@ -149,6 +202,103 @@ pub struct Offer<'w> {
 }
 
 impl<'w> Offer<'w> {
+    pub(crate) fn table(
+        ty: TypeId,
+        column: &'w mut dyn Column,
+        changed: &'w [AtomicU32],
+        added: &'w [u32],
+    ) -> Self {
+        Self {
+            ty,
+            index: None,
+            column: Some(ColRef::Unique(column)),
+            changed,
+            added,
+        }
+    }
+
+    pub(crate) fn sparse(
+        ty: TypeId,
+        index: &'w [u32],
+        column: &'w mut dyn Column,
+        changed: &'w [AtomicU32],
+        added: &'w [u32],
+    ) -> Self {
+        Self {
+            index: Some(index),
+            ..Self::table(ty, column, changed, added)
+        }
+    }
+
+    /// The same column and ticks for a shorter time, read-only.
+    fn share(&self) -> Offer<'_> {
+        Offer {
+            ty: self.ty,
+            index: self.index,
+            column: self.column.as_ref().map(|column| {
+                ColRef::Shared(match column {
+                    ColRef::Shared(column) => *column,
+                    ColRef::Unique(column) => &**column,
+                })
+            }),
+            changed: self.changed,
+            added: self.added,
+        }
+    }
+
+    /// The same column and ticks for a shorter time, writable if this offer is.
+    fn reborrow(&mut self) -> Offer<'_> {
+        Offer {
+            ty: self.ty,
+            index: self.index,
+            column: self.column.as_mut().map(|column| match column {
+                ColRef::Shared(column) => ColRef::Shared(*column),
+                ColRef::Unique(column) => ColRef::Unique(&mut **column),
+            }),
+            changed: self.changed,
+            added: self.added,
+        }
+    }
+
+    /// What a system with `access` takes from this pooled column: the column itself when it
+    /// writes the type, a shared view when it reads it, the ticks alone for a filter (and a
+    /// sparse set's index, which `With` and `Without` read). `None` when it needs nothing.
+    /// Panics when the column was already given away, which the planner rules out.
+    pub(crate) fn claim(&mut self, access: &Access, system: &str) -> Option<Offer<'w>> {
+        let ty = self.ty;
+        let column = if access.writes_type(ty) {
+            match self.column.take() {
+                Some(ColRef::Unique(column)) => Some(ColRef::Unique(column)),
+                _ => panic!(
+                    "system {system} writes {} while another system holds it",
+                    access.name_of(ty)
+                ),
+            }
+        } else if access.reads_data(ty) {
+            let column: &'w dyn Column = match self.column.take() {
+                Some(ColRef::Unique(column)) => column,
+                Some(ColRef::Shared(column)) => column,
+                None => panic!(
+                    "system {system} reads {} while another system writes it",
+                    access.name_of(ty)
+                ),
+            };
+            self.column = Some(ColRef::Shared(column));
+            Some(ColRef::Shared(column))
+        } else if access.reads_ticks(ty) || self.index.is_some() {
+            None
+        } else {
+            return None;
+        };
+        Some(Offer {
+            ty,
+            index: self.index,
+            column,
+            changed: self.changed,
+            added: self.added,
+        })
+    }
+
     fn is<T: 'static>(&self, sparse: bool) -> bool {
         self.ty == TypeId::of::<T>() && self.index.is_some() == sparse
     }
@@ -864,7 +1014,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
     pub fn new(world: &World) -> Self {
         let mut access = Access::new();
         D::access(&mut access);
-        if let Some(conflict) = access.self_conflict() {
+        if let Some((conflict, _)) = access.self_conflict() {
             panic!("query {} asks for {conflict}", std::any::type_name::<D>());
         }
         F::access(&mut access);
@@ -884,6 +1034,15 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
 
     pub fn access(&self) -> &Access {
         &self.access
+    }
+
+    /// The matched archetype indices, ascending.
+    pub(crate) fn matched(&self) -> &[usize] {
+        &self.matched
+    }
+
+    pub(crate) fn refresh(&mut self, world: &World) {
+        self.update(world);
     }
 
     /// The tick [`Added`] and [`Changed`] compare against: the tick the last iteration ran at,
@@ -1018,8 +1177,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         mut f: impl FnMut(ChunkView<'_, 'w, D, F>),
     ) {
         let mut iter = self.iter_mut(world);
-        while let Some(&index) = iter.matched.next() {
-            iter.enter(index);
+        while iter.advance() {
             let rows = D::chunk_rows(&iter.data).unwrap_or(DEFAULT_CHUNK_ROWS);
             while iter.row < iter.entities.len() {
                 let start = iter.row;
@@ -1043,11 +1201,84 @@ enum Archs<'w> {
         rest: &'w mut [Archetype],
         offset: usize,
     },
+    /// Columns a system claimed: each archetype's entities and how many of `columns` are its.
+    Claimed {
+        archetypes: std::vec::IntoIter<(&'w [Entity], usize)>,
+        columns: std::vec::IntoIter<Offer<'w>>,
+    },
 }
 
 enum Sparse<'w> {
     Shared(&'w BTreeMap<TypeId, SparseSet>),
     Unique(&'w mut BTreeMap<TypeId, SparseSet>),
+    Claimed(Vec<Offer<'w>>),
+}
+
+/// The columns a system's query claimed for one run (ECS-03), in matched-archetype order.
+pub(crate) struct Claimed<'w> {
+    /// Per archetype: its index in the world, its entities and how many columns follow.
+    pub archetypes: Vec<(usize, &'w [Entity], usize)>,
+    pub columns: Vec<Offer<'w>>,
+    pub sparse: Vec<Offer<'w>>,
+    pub sparse_types: &'w [TypeId],
+}
+
+impl<'w> Claimed<'w> {
+    /// A read-only view for one iteration. It allocates the two lists.
+    pub(crate) fn shared(&self) -> Claimed<'_> {
+        Claimed {
+            archetypes: self.archetypes.clone(),
+            columns: self.columns.iter().map(Offer::share).collect(),
+            sparse: self.sparse.iter().map(Offer::share).collect(),
+            sparse_types: self.sparse_types,
+        }
+    }
+
+    /// A writing view for one iteration. It allocates the two lists.
+    pub(crate) fn unique(&mut self) -> Claimed<'_> {
+        Claimed {
+            archetypes: self.archetypes.clone(),
+            columns: self.columns.iter_mut().map(Offer::reborrow).collect(),
+            sparse: self.sparse.iter_mut().map(Offer::reborrow).collect(),
+            sparse_types: self.sparse_types,
+        }
+    }
+
+    /// Keeps only the archetype at world index `archetype`.
+    pub(crate) fn only(mut self, archetype: usize) -> Option<Self> {
+        let position = self
+            .archetypes
+            .binary_search_by_key(&archetype, |(index, _, _)| *index)
+            .ok()?;
+        let start: usize = self.archetypes[..position].iter().map(|(_, _, n)| n).sum();
+        let count = self.archetypes[position].2;
+        self.columns.truncate(start + count);
+        self.columns.drain(..start);
+        self.archetypes = vec![self.archetypes[position]];
+        Some(self)
+    }
+
+    pub(crate) fn iterate<D: QueryData, F: QueryFilter>(
+        self,
+        tick: u32,
+        since: u32,
+    ) -> QueryIter<'w, D, F> {
+        let archetypes: Vec<(&[Entity], usize)> = self
+            .archetypes
+            .iter()
+            .map(|(_, entities, count)| (*entities, *count))
+            .collect();
+        QueryIter::new(
+            &[],
+            Archs::Claimed {
+                archetypes: archetypes.into_iter(),
+                columns: self.columns.into_iter(),
+            },
+            (Sparse::Claimed(self.sparse), self.sparse_types),
+            tick,
+            since,
+        )
+    }
 }
 
 /// The rows of a [`QueryState`] iteration.
@@ -1105,8 +1336,45 @@ impl<'w, D: QueryData, F: QueryFilter> QueryIter<'w, D, F> {
                     });
                 }
             }
+            Sparse::Claimed(offers) => {
+                for offer in offers {
+                    iter.offer(offer);
+                }
+            }
         }
         iter
+    }
+
+    /// Moves to the next matched archetype; false when there is none.
+    fn advance(&mut self) -> bool {
+        if let Archs::Claimed {
+            archetypes,
+            columns,
+        } = &mut self.archs
+        {
+            let Some((entities, count)) = archetypes.next() else {
+                return false;
+            };
+            D::reset_table(&mut self.data);
+            F::reset_table(&mut self.filter);
+            self.row = 0;
+            self.entities = entities;
+            let mut rest = std::mem::take(columns);
+            for offer in rest.by_ref().take(count) {
+                self.offer(offer);
+            }
+            if let Archs::Claimed { columns, .. } = &mut self.archs {
+                *columns = rest;
+            }
+            return true;
+        }
+        match self.matched.next() {
+            Some(&index) => {
+                self.enter(index);
+                true
+            }
+            None => false,
+        }
     }
 
     fn offer(&mut self, mut offer: Offer<'w>) {
@@ -1133,6 +1401,7 @@ impl<'w, D: QueryData, F: QueryFilter> QueryIter<'w, D, F> {
                     });
                 }
             }
+            Archs::Claimed { .. } => unreachable!("claimed columns move on with `advance`"),
             Archs::Unique { rest, offset } => {
                 let tables = std::mem::take(rest);
                 let (_, tail) = tables.split_at_mut(index - *offset);
@@ -1152,6 +1421,14 @@ impl<'w, D: QueryData, F: QueryFilter> QueryIter<'w, D, F> {
                 }
             }
         }
+    }
+
+    /// Row `row` of the first archetype a claimed iteration holds.
+    pub(crate) fn at(&mut self, row: usize) -> Option<D::Item<'w>> {
+        if !self.advance() {
+            return None;
+        }
+        self.row(row)
     }
 
     fn row(&mut self, row: usize) -> Option<D::Item<'w>> {
@@ -1181,8 +1458,9 @@ impl<'w, D: QueryData, F: QueryFilter> Iterator for QueryIter<'w, D, F> {
             if let Some(item) = self.next_before(self.entities.len()) {
                 return Some(item);
             }
-            let &index = self.matched.next()?;
-            self.enter(index);
+            if !self.advance() {
+                return None;
+            }
         }
     }
 }

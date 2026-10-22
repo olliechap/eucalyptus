@@ -140,7 +140,7 @@ change only).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | ECS-02 | todo |
+| M1 | L | ECS-02 | review |
 
 **Goal.** A system is a plain function whose parameters declare its access, and the planner reads
 access from those parameters instead of hand-written `reads`/`writes` strings.
