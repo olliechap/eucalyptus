@@ -25,7 +25,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** One set of matrix and 4-vector types for the engine, so the renderer and others stop keeping
 their own.
