@@ -5,7 +5,10 @@
 
 #![forbid(unsafe_code)]
 
+mod adapters;
 mod capture;
+mod crash;
+mod kernel;
 mod registry;
 
 use std::collections::BTreeMap;
@@ -14,7 +17,15 @@ use std::sync::Mutex;
 use euc_math::Vec3;
 use euc_memory::MemTag;
 
+pub use adapters::{
+    apply_cvars, publish_alloc, publish_math, publish_memory, MemorySetters, MATH_METRICS,
+    MEM_METRICS,
+};
 pub use capture::{log_capture, CapturedRecord, LogCapture};
+pub use crash::{
+    by_session, crash_dir, find_crash_reports, set_crash_identity, CrashKind, CrashReport,
+};
+pub use kernel::{publish_latency, TracyProfiler, LATENCY_METRICS};
 pub use registry::{
     is_valid_metric_name, MetricDesc, MetricError, MetricKind, MetricRegistry, MetricRow,
     MAX_METRICS,
@@ -85,7 +96,9 @@ impl Metrics {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum LogLevel {
     Debug,
     Info,
@@ -93,7 +106,7 @@ pub enum LogLevel {
     Error,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LogRecord {
     pub level: LogLevel,
     pub message: String,
@@ -263,9 +276,14 @@ impl CrashCapture {
         self.last.lock().expect("crash note").clone()
     }
 
-    pub fn write_report(&self, path: &std::path::Path, symbols: &[&str]) -> std::io::Result<()> {
+    /// Writes the last note as a panic report into `dir` and returns the report's path.
+    pub fn write_report(
+        &self,
+        dir: &std::path::Path,
+        symbols: &[&str],
+    ) -> std::io::Result<std::path::PathBuf> {
         let message = self.last().unwrap_or_else(|| "no note".to_string());
-        write_crash_report(path, &message, symbols)
+        write_crash_report(dir, &message, symbols)
     }
 }
 
@@ -314,24 +332,16 @@ impl Drop for ZoneGuard<'_> {
     }
 }
 
-/// Local crash report with the symbol names the caller captured.
-/// This does not upload anything and it does not compute a crash rate.
+/// Writes a panic [`CrashReport`] from this process and thread into `dir` (usually
+/// [`crash_dir`]) with the frames the caller captured, and returns its path. It does not upload
+/// anything and it does not compute a crash rate.
 pub fn write_crash_report(
-    path: &std::path::Path,
+    dir: &std::path::Path,
     message: &str,
     symbols: &[&str],
-) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    let mut body = format!("eucalyptus crash report\n{message}\nsymbols:\n");
-    for symbol in symbols {
-        body.push_str(symbol);
-        body.push('\n');
-    }
-    std::fs::write(path, body)
+) -> std::io::Result<std::path::PathBuf> {
+    let frames = symbols.iter().map(|s| s.to_string()).collect();
+    CrashReport::new(CrashKind::Panic, message, frames).write(dir)
 }
 
 /// Copy a crash tail into `dst` with no allocation.
@@ -342,90 +352,10 @@ pub fn copy_crash_tail(src: &[u8], dst: &mut [u8]) -> usize {
     n
 }
 
-struct TraceEvent {
-    name: &'static str,
-    phase: &'static str,
-    ts_us: u128,
-}
-
-pub struct ProfilerHooks {
-    start: std::time::Instant,
-    events: Vec<TraceEvent>,
-    tracy_names: Vec<&'static str>,
-}
-
-impl ProfilerHooks {
-    pub fn new() -> Self {
-        let _client = tracy_client::Client::start();
-        Self {
-            start: std::time::Instant::now(),
-            events: Vec::new(),
-            tracy_names: Vec::new(),
-        }
-    }
-
-    fn micros(&self) -> u128 {
-        self.start.elapsed().as_micros()
-    }
-
-    pub fn job(&mut self, name: &'static str, work: impl FnOnce()) {
-        let span = tracy_client::Client::start().span_alloc(
-            Some(name),
-            "kernel_job",
-            "euc_diagnostics",
-            0,
-            0,
-        );
-        self.tracy_names.push(name);
-        let ts_us = self.micros();
-        self.events.push(TraceEvent {
-            name,
-            phase: "B",
-            ts_us,
-        });
-        work();
-        let ts_us = self.micros();
-        self.events.push(TraceEvent {
-            name,
-            phase: "E",
-            ts_us,
-        });
-        drop(span);
-    }
-
-    pub fn trace_json(&self) -> String {
-        let mut body = String::from("{\"traceEvents\":[");
-        for (index, event) in self.events.iter().enumerate() {
-            if index > 0 {
-                body.push(',');
-            }
-            body.push_str(&format!(
-                "{{\"name\":\"{}\",\"ph\":\"{}\",\"ts\":{},\"pid\":1,\"tid\":1}}",
-                event.name, event.phase, event.ts_us
-            ));
-        }
-        body.push_str("]}");
-        body
-    }
-
-    /// Names passed to the Tracy client, one per line.
-    pub fn tracy_capture(&self) -> String {
-        self.tracy_names.join("\n")
-    }
-
-    pub fn client_running(&self) -> bool {
-        tracy_client::Client::is_running()
-    }
-}
-
-impl Default for ProfilerHooks {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
+/// What one profiled job costs, in nanoseconds: the mean of `samples` empty jobs run through
+/// [`TracyProfiler::job`].
 pub fn frame_tax_ns(samples: u32) -> u128 {
-    let mut hooks = ProfilerHooks::new();
+    let hooks = TracyProfiler::new();
     let start = std::time::Instant::now();
     let samples = samples.max(1);
     for _ in 0..samples {
@@ -526,14 +456,16 @@ mod tests {
         assert!(crash.last().is_none());
         crash.note("studio closed the log");
         assert_eq!(crash.last().as_deref(), Some("studio closed the log"));
-        let path = std::env::temp_dir().join(format!("euc-crash-{}.txt", std::process::id()));
-        crash
-            .write_report(&path, &["euc_diagnostics::tests"])
+        let dir = std::env::temp_dir().join(format!("euc-crash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = crash
+            .write_report(&dir, &["euc_diagnostics::tests"])
             .unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("studio closed the log"));
-        assert!(text.contains("euc_diagnostics::tests"));
-        let _ = std::fs::remove_file(&path);
+        let report = CrashReport::read(&path).unwrap();
+        assert_eq!(report.message, "studio closed the log");
+        assert_eq!(report.frames, ["euc_diagnostics::tests"]);
+        assert_eq!(report.kind, CrashKind::Panic);
+        let _ = std::fs::remove_dir_all(&dir);
         let zones = ZoneLog::new();
         {
             let _zone = zones.begin("euc.frame");
@@ -605,7 +537,7 @@ mod tests {
 
     #[test]
     fn profiler_hooks_name_jobs_in_tracy_and_trace_json() {
-        let mut hooks = ProfilerHooks::new();
+        let hooks = TracyProfiler::new();
         assert!(hooks.client_running());
         hooks.job("kernel.tick", || {});
         let json = hooks.trace_json();

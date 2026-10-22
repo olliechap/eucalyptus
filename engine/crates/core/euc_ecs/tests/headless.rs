@@ -154,6 +154,7 @@ impl Headless {
             mode: AppMode::Headless,
             workers: Some(workers),
             tick_rate: TICK_HZ,
+            ..AppDesc::default()
         })
         .unwrap();
         let world = Arc::new(Mutex::new(world(seed)));

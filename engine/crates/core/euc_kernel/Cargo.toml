@@ -10,7 +10,9 @@ side = "shared"
 ships = true
 
 [dependencies]
+euc_math = { workspace = true }
 euc_memory = { workspace = true }
+euc_reflect = { workspace = true }
 thiserror = { workspace = true }
 
 [lints.rust]

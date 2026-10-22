@@ -124,9 +124,7 @@ impl JobSystem {
         }
         let _span = WaitSpan::begin(&self.shared);
         loop {
-            // Bind first so the queue lock is released before the job runs.
-            let job = lock(&self.shared.queue).pop();
-            let ran = job.map(|job| job.run(&self.shared)).is_some();
+            let ran = self.shared.help();
             let pending = lock(&state.pending);
             if *pending == 0 {
                 return;

@@ -143,7 +143,7 @@ while it waits), and a panic in any job resumed in the caller after all jobs fin
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-03 | todo |
+| M1 | M | KERN-03 | review |
 
 **Goal.** A job system can run jobs in one fixed order, single-threaded or not, or in a seeded random
 legal order to flush out order bugs.
@@ -171,7 +171,7 @@ reads them (KERN-05).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | KERN-04 | todo |
+| M1 | S | KERN-04 | review |
 
 **Goal.** `App` takes `kernel.workers`, `kernel.tick_rate`, `kernel.max_catchup_ticks`,
 `kernel.max_frame_dt`, `kernel.max_time_scale_nudge`, `kernel.deterministic` and
@@ -195,7 +195,7 @@ reads them (KERN-05).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-02 | todo |
+| M1 | M | KERN-02 | review |
 
 **Goal.** Each frame records input sample, sim start and end, render submit and present times, and
 publishes them as metrics.

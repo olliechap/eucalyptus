@@ -26,7 +26,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | KERN-02 | todo |
+| M1 | S | KERN-02 | review |
 
 **Goal.** Installing diagnostics' profiler on a `JobSystem` shows every job, wait and frame in Tracy
 and in `trace.json`.
@@ -46,7 +46,7 @@ has 3 begin/end pairs).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | todo |
+| M1 | M | — | review |
 
 **Goal.** One crash report format (JSON) in one folder per session, written by diagnostics and read by
 telemetry and the studio, replacing the text file and telemetry's own writer.
@@ -73,7 +73,7 @@ pub fn by_session(dir: &std::path::Path) -> std::io::Result<Vec<(String, Vec<Cra
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | todo |
+| M1 | S | — | review |
 
 **Goal.** Diagnostics exposes memory reports and math strict mode as metrics and cvars, so agents and
 the overlay read them.

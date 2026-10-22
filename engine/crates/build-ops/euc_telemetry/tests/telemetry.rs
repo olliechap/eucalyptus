@@ -207,18 +207,25 @@ fn diagnostics_crash_reports_upload_symbolicate_and_feed_the_crash_free_figure()
         .unwrap();
     let server = IngestServer::start(Arc::new(EventRegistry::engine().unwrap()), symbols).unwrap();
     let dir = temp("crashes");
-    euc_diagnostics::write_crash_report(&dir.join("s3.txt"), "stopped", &["0x2010", "main"])
-        .unwrap();
+    // A report from build b1's session 3, written with diagnostics' own writer.
+    let mut report = euc_diagnostics::CrashReport::new(
+        euc_diagnostics::CrashKind::Panic,
+        "stopped",
+        vec!["0x2010".into(), "main".into()],
+    );
+    report.build_id = BuildId(0xb1).to_string();
+    report.session = "3".into();
+    report.write(&dir.join("3")).unwrap();
     std::fs::write(dir.join("notes.txt"), "not a report").unwrap();
-    let found = find_reports(&dir, BuildId(0xb1)).unwrap();
+    let found: Vec<CrashReport> = find_reports(&dir)
+        .unwrap()
+        .into_iter()
+        .map(|(_, report)| report)
+        .collect();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].message, "stopped");
     assert_eq!(found[0].frames, ["0x2010", "main"]);
-    assert_eq!(
-        found[0].build_id,
-        Some(BuildId(0xb1)),
-        "the reading build stands in"
-    );
+    assert_eq!(BuildId::parse(&found[0].build_id), Some(BuildId(0xb1)));
 
     let mut c = client(&server, Consent::Crashes, None);
     let crashes = c
@@ -232,7 +239,7 @@ fn diagnostics_crash_reports_upload_symbolicate_and_feed_the_crash_free_figure()
     );
     assert_eq!(crashes[0].upload.gpu, "Test GPU");
     assert!(
-        find_reports(&dir, BuildId(0xb1)).unwrap().is_empty(),
+        find_reports(&dir).unwrap().is_empty(),
         "sent reports are removed"
     );
 
@@ -266,11 +273,14 @@ fn diagnostics_crash_reports_upload_symbolicate_and_feed_the_crash_free_figure()
     full.sink().emit(end);
     let mut full = full;
     full.tick(0.0, ok);
-    std::fs::write(
-        dir.join("s3.txt"),
-        "eucalyptus crash report\nboom\nsession: 3\nsymbols:\n0x1004\n",
-    )
-    .unwrap();
+    let mut report = euc_diagnostics::CrashReport::new(
+        euc_diagnostics::CrashKind::Signal(11),
+        "boom",
+        vec!["0x1004".into()],
+    );
+    report.build_id = BuildId(0xb1).to_string();
+    report.session = "3".into();
+    report.write(&dir.join("3")).unwrap();
     full.upload_crash_reports(&dir, "gpu", &[]).unwrap();
     let cf = server.crash_free();
     assert_eq!(

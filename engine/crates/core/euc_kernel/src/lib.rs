@@ -11,13 +11,16 @@
 
 #![deny(unsafe_code)]
 
+mod latency;
 pub mod pie;
 mod scope;
 mod states;
 
+pub use latency::{LatencyLog, LatencyMarkers, LatencyPoint, LATENCY_SPANS};
 pub use scope::Scope;
 pub use states::{AppStateKind, AppStates};
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -25,6 +28,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use euc_math::{Rng, StreamId};
 use euc_memory::MemTag;
 use thiserror::Error;
 
@@ -41,6 +45,23 @@ pub struct JobDesc {
     pub name: &'static str,
     pub priority: TaskPriority,
     pub tag: MemTag,
+}
+
+/// How a [`JobSystem`] orders its jobs (module spec item 16).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JobMode {
+    /// Workers take jobs as they come, most urgent lane first.
+    #[default]
+    Normal,
+    /// Jobs end in one order that depends only on the order the caller spawned them, at any
+    /// worker count. Jobs run one at a time in spawn order, priorities ignored, and a job
+    /// spawned from inside a job runs there and then. `single_thread` runs every job on the
+    /// thread that spawns it, with no workers.
+    Deterministic { single_thread: bool },
+    /// Jobs wait in one queue and run on the threads that wait for them, in an order drawn
+    /// from `seed`: any legal order, the same one for the same seed. It has no workers, and
+    /// a job nobody waits for runs when the job system drops.
+    Shuffle { seed: u64 },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -179,10 +200,7 @@ impl JobHandle {
                 Status::Panicked => panic!("job `{}` panicked", self.completion.name),
                 Status::Pending => {}
             }
-            // Bind first so the queue lock is released before the job runs.
-            let job = lock(&self.shared.queue).pop();
-            if let Some(job) = job {
-                job.run(&self.shared);
+            if self.shared.help() {
                 continue;
             }
             let status = lock(&self.completion.status);
@@ -227,26 +245,76 @@ impl Job {
 }
 
 /// One FIFO lane per [`TaskPriority`]. Workers always take from the most urgent lane first.
+/// The ordered modes use only the `Normal` lane.
 #[derive(Default)]
 struct Queue {
     lanes: [VecDeque<Job>; 4],
+    /// [`JobMode::Shuffle`] draws each next job from here.
+    shuffle: Option<Rng>,
     shutdown: bool,
 }
 
 impl Queue {
     fn pop(&mut self) -> Option<Job> {
+        if let Some(rng) = &mut self.shuffle {
+            let lane = &mut self.lanes[TaskPriority::Normal as usize];
+            let len = u32::try_from(lane.len()).unwrap_or(u32::MAX);
+            let index = rng.range_u32(0..len) as usize;
+            return lane.remove(index);
+        }
         self.lanes.iter_mut().find_map(VecDeque::pop_front)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.lanes.iter().all(VecDeque::is_empty)
     }
 }
 
 #[derive(Default)]
 struct Shared {
+    mode: JobMode,
     queue: Mutex<Queue>,
     work: Condvar,
+    /// In [`JobMode::Deterministic`], held by the one thread running jobs.
+    turn: Mutex<()>,
     submitted: AtomicU64,
     completed: AtomicU64,
     panicked: AtomicU64,
     profiler: Profiler,
+}
+
+thread_local! {
+    /// The address of the job system whose turn this thread holds, or 0.
+    static TURN: Cell<usize> = const { Cell::new(0) };
+}
+
+impl Shared {
+    fn key(&self) -> usize {
+        std::ptr::from_ref(self).addr()
+    }
+
+    fn holds_turn(&self) -> bool {
+        TURN.get() == self.key()
+    }
+
+    /// Runs the next queued job on this thread, if there is one. In deterministic mode the job
+    /// runs under the turn, so only one runs at a time and they leave the queue in spawn order.
+    fn help(&self) -> bool {
+        if !matches!(self.mode, JobMode::Deterministic { .. }) || self.holds_turn() {
+            return self.run_next();
+        }
+        let _turn = lock(&self.turn);
+        let outer = TURN.replace(self.key());
+        let ran = self.run_next();
+        TURN.set(outer);
+        ran
+    }
+
+    fn run_next(&self) -> bool {
+        // Bind first so the queue lock is released before the job runs.
+        let job = lock(&self.queue).pop();
+        job.map(|job| job.run(self)).is_some()
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -261,7 +329,36 @@ pub struct JobSystem {
 
 impl JobSystem {
     pub fn new(workers: usize) -> Self {
-        let shared = Arc::new(Shared::default());
+        Self::with_mode(workers, JobMode::Normal)
+    }
+
+    /// A pool ordered by `mode`. The single-threaded deterministic mode and the shuffle mode
+    /// start no workers, whatever `workers` says.
+    pub fn with_mode(workers: usize, mode: JobMode) -> Self {
+        let workers = match mode {
+            JobMode::Normal
+            | JobMode::Deterministic {
+                single_thread: false,
+            } => workers,
+            JobMode::Deterministic {
+                single_thread: true,
+            }
+            | JobMode::Shuffle { .. } => 0,
+        };
+        let shuffle = match mode {
+            JobMode::Shuffle { seed } => {
+                Some(Rng::stream(seed, StreamId::from_name("euc.kernel.shuffle")))
+            }
+            _ => None,
+        };
+        let shared = Arc::new(Shared {
+            mode,
+            queue: Mutex::new(Queue {
+                shuffle,
+                ..Queue::default()
+            }),
+            ..Shared::default()
+        });
         let workers = (0..workers)
             .map(|index| {
                 let shared = Arc::clone(&shared);
@@ -276,6 +373,10 @@ impl JobSystem {
 
     pub fn worker_count(&self) -> usize {
         self.workers.len()
+    }
+
+    pub fn mode(&self) -> JobMode {
+        self.shared.mode
     }
 
     pub fn spawn(&self, desc: JobDesc, job: impl FnOnce() + Send + 'static) -> JobHandle {
@@ -294,10 +395,18 @@ impl JobSystem {
             priority: desc.priority,
             completion: Arc::clone(&completion),
         };
-        if self.workers.is_empty() {
+        let (inline, lane) = match self.shared.mode {
+            JobMode::Normal => (self.workers.is_empty(), desc.priority),
+            JobMode::Deterministic { .. } => (
+                self.workers.is_empty() || self.shared.holds_turn(),
+                TaskPriority::Normal,
+            ),
+            JobMode::Shuffle { .. } => (false, TaskPriority::Normal),
+        };
+        if inline {
             job.run(&self.shared);
         } else {
-            lock(&self.shared.queue).lanes[desc.priority as usize].push_back(job);
+            lock(&self.shared.queue).lanes[lane as usize].push_back(job);
             self.shared.work.notify_one();
         }
         JobHandle {
@@ -393,14 +502,11 @@ impl JobSystem {
 
 fn worker_loop(shared: &Shared) {
     loop {
-        let job = {
+        {
             let mut queue = lock(&shared.queue);
-            loop {
-                if let Some(job) = queue.pop() {
-                    break Some(job);
-                }
+            while queue.is_empty() {
                 if queue.shutdown {
-                    break None;
+                    return;
                 }
                 let hooks = shared.profiler.get();
                 if let Some(hooks) = &hooks {
@@ -414,11 +520,9 @@ fn worker_loop(shared: &Shared) {
                     hooks.unpark();
                 }
             }
-        };
-        match job {
-            Some(job) => job.run(shared),
-            None => return,
         }
+        // Another thread may take the job first; then this one looks again.
+        shared.help();
     }
 }
 
@@ -427,6 +531,8 @@ impl Drop for JobSystem {
     fn drop(&mut self) {
         lock(&self.shared.queue).shutdown = true;
         self.shared.work.notify_all();
+        // With no workers (shuffle mode) the queue drains here.
+        while self.shared.help() {}
         for handle in self.workers.drain(..) {
             let _ = handle.join();
         }
@@ -479,9 +585,13 @@ pub const DEFAULT_MAX_TIME_SCALE_NUDGE: f64 = 0.02;
 /// The largest nudge bound `kernel.max_time_scale_nudge` allows.
 pub const MAX_TIME_SCALE_NUDGE_LIMIT: f64 = 0.05;
 
-/// The most fixed ticks one [`TickClock::advance`] call produces. Time beyond this is dropped,
-/// so a long stall (a breakpoint, a slow load) cannot snowball into ever longer catch-up frames.
+/// The most fixed ticks one [`TickClock::advance`] call produces by default, the default of
+/// `kernel.max_catchup_ticks`. Time beyond this is dropped, so a long stall (a breakpoint, a slow
+/// load) cannot snowball into ever longer catch-up frames.
 pub const MAX_TICKS_PER_ADVANCE: u32 = 8;
+
+/// The largest catch-up bound `kernel.max_catchup_ticks` allows.
+pub const MAX_CATCHUP_TICKS_LIMIT: u32 = 16;
 
 #[derive(Clone, Debug)]
 pub struct TickClock {
@@ -491,6 +601,8 @@ pub struct TickClock {
     alpha: f32,
     time_scale: f64,
     max_nudge: f64,
+    max_catchup: u32,
+    max_frame_dt: f64,
     dropped: u64,
 }
 
@@ -504,8 +616,23 @@ impl TickClock {
             alpha: 0.0,
             time_scale: 1.0,
             max_nudge: DEFAULT_MAX_TIME_SCALE_NUDGE,
+            max_catchup: MAX_TICKS_PER_ADVANCE,
+            max_frame_dt: f64::INFINITY,
             dropped: 0,
         })
+    }
+
+    /// Sets the most ticks one [`advance`](Self::advance) produces (1 to 16, the
+    /// `kernel.max_catchup_ticks` range).
+    pub fn set_max_catchup_ticks(&mut self, max: u32) {
+        self.max_catchup = max.clamp(1, MAX_CATCHUP_TICKS_LIMIT);
+    }
+
+    /// Sets the longest frame [`advance`](Self::advance) takes in, in seconds
+    /// (`kernel.max_frame_dt`). Frame time beyond it is dropped and counted. A new clock has no
+    /// bound; a value that is not positive removes it.
+    pub fn set_max_frame_dt(&mut self, max: f64) {
+        self.max_frame_dt = if max > 0.0 { max } else { f64::INFINITY };
     }
 
     /// The current tick plus the accumulator fraction (the render interpolation point).
@@ -575,10 +702,13 @@ impl TickClock {
         } else {
             0.0
         };
-        self.accumulator += dt * self.time_scale;
         let step = 1.0 / f64::from(self.rate);
+        if dt > self.max_frame_dt {
+            self.dropped += ((dt - self.max_frame_dt) * self.time_scale / step) as u64;
+        }
+        self.accumulator += dt.min(self.max_frame_dt) * self.time_scale;
         let mut produced = 0;
-        while self.accumulator >= step && produced < MAX_TICKS_PER_ADVANCE {
+        while self.accumulator >= step && produced < self.max_catchup {
             self.accumulator -= step;
             self.tick += 1;
             produced += 1;
@@ -752,6 +882,7 @@ pub struct FrameLoop {
     callbacks: Vec<PhaseCallback>,
     frame: u64,
     ran: Vec<&'static str>,
+    latency: LatencyLog,
 }
 
 impl FrameLoop {
@@ -778,6 +909,16 @@ impl FrameLoop {
 
     pub fn frame(&self) -> u64 {
         self.frame
+    }
+
+    /// Records a latency marker for the frame at `t_ns`, from the caller's clock.
+    pub fn mark(&mut self, p: LatencyPoint, t_ns: u64) {
+        self.latency.mark(p, t_ns);
+    }
+
+    /// The last finished frame's latency markers.
+    pub fn last_markers(&self) -> &LatencyMarkers {
+        self.latency.last()
     }
 
     /// Registered callbacks in run order, as `(phase, name)`.
@@ -844,10 +985,17 @@ impl AppMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AppDesc {
     pub mode: AppMode,
+    /// Worker threads. `None` uses the core count minus 2 (`kernel.workers` = 0).
     pub workers: Option<usize>,
     pub tick_rate: u32,
+    pub max_catchup_ticks: u32,
+    /// The longest frame the tick clock takes in, in seconds.
+    pub max_frame_dt: f64,
+    pub max_time_scale_nudge: f64,
+    pub job_mode: JobMode,
 }
 
 impl Default for AppDesc {
@@ -856,7 +1004,96 @@ impl Default for AppDesc {
             mode: AppMode::Headless,
             workers: Some(0),
             tick_rate: 120,
+            max_catchup_ticks: MAX_TICKS_PER_ADVANCE,
+            max_frame_dt: 0.25,
+            max_time_scale_nudge: DEFAULT_MAX_TIME_SCALE_NUDGE,
+            job_mode: JobMode::Normal,
         }
+    }
+}
+
+impl AppDesc {
+    /// A headless app's description from resolved settings: `kernel.workers`,
+    /// `kernel.tick_rate`, `kernel.max_catchup_ticks`, `kernel.max_frame_dt`,
+    /// `kernel.max_time_scale_nudge`, `kernel.deterministic` and `kernel.shuffle_seed`. A key
+    /// that is missing keeps its default; one of the wrong type or out of range is an error.
+    /// A shuffle seed above 0 picks the shuffle mode, which is a kind of deterministic mode.
+    pub fn from_settings(values: &euc_reflect::settings::Resolved) -> Result<Self, KernelError> {
+        use euc_reflect::settings::SettingValue;
+        fn int(
+            values: &euc_reflect::settings::Resolved,
+            key: &'static str,
+            range: std::ops::RangeInclusive<i64>,
+        ) -> Result<Option<i64>, KernelError> {
+            match values.get(key) {
+                None => Ok(None),
+                Some(SettingValue::Int(v)) if range.contains(v) => Ok(Some(*v)),
+                Some(value) => Err(KernelError::BadSetting {
+                    key,
+                    value: value.to_json().to_string(),
+                }),
+            }
+        }
+        fn float(
+            values: &euc_reflect::settings::Resolved,
+            key: &'static str,
+            range: std::ops::RangeInclusive<f64>,
+        ) -> Result<Option<f64>, KernelError> {
+            match values.get(key).map(|value| (value, value.as_f64())) {
+                None => Ok(None),
+                Some((_, Some(v))) if range.contains(&v) => Ok(Some(v)),
+                Some((value, _)) => Err(KernelError::BadSetting {
+                    key,
+                    value: value.to_json().to_string(),
+                }),
+            }
+        }
+        let mut desc = Self::default();
+        if let Some(workers) = int(values, "kernel.workers", 0..=256)? {
+            desc.workers = (workers > 0).then_some(workers as usize);
+        }
+        if let Some(hz) = int(values, "kernel.tick_rate", 0..=i64::from(u32::MAX))? {
+            desc.tick_rate = hz as u32;
+            check_rate(desc.tick_rate)?;
+        }
+        if let Some(max) = int(
+            values,
+            "kernel.max_catchup_ticks",
+            1..=i64::from(MAX_CATCHUP_TICKS_LIMIT),
+        )? {
+            desc.max_catchup_ticks = max as u32;
+        }
+        if let Some(max) = float(values, "kernel.max_frame_dt", 0.01..=1.0)? {
+            desc.max_frame_dt = max;
+        }
+        if let Some(max) = float(
+            values,
+            "kernel.max_time_scale_nudge",
+            0.0..=MAX_TIME_SCALE_NUDGE_LIMIT,
+        )? {
+            desc.max_time_scale_nudge = max;
+        }
+        let deterministic = match values.get("kernel.deterministic") {
+            None => false,
+            Some(SettingValue::Bool(on)) => *on,
+            Some(value) => {
+                return Err(KernelError::BadSetting {
+                    key: "kernel.deterministic",
+                    value: value.to_json().to_string(),
+                })
+            }
+        };
+        let seed = int(values, "kernel.shuffle_seed", 0..=i64::from(u32::MAX))?.unwrap_or(0);
+        desc.job_mode = if seed > 0 {
+            JobMode::Shuffle { seed: seed as u64 }
+        } else if deterministic {
+            JobMode::Deterministic {
+                single_thread: false,
+            }
+        } else {
+            JobMode::Normal
+        };
+        Ok(desc)
     }
 }
 
@@ -866,16 +1103,30 @@ pub struct App {
     clock: TickClock,
     frames: FrameLoop,
     plugins: Vec<&'static str>,
+    latency_clock: Option<LatencyClock>,
 }
+
+/// Where [`App::step_frames`] gets the time for its sim latency markers.
+pub type LatencyClock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 impl App {
     pub fn new(desc: AppDesc) -> Result<Self, KernelError> {
+        let workers = desc.workers.unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .saturating_sub(2)
+        });
+        let mut clock = TickClock::new(desc.tick_rate)?;
+        clock.set_max_catchup_ticks(desc.max_catchup_ticks);
+        clock.set_max_frame_dt(desc.max_frame_dt);
+        clock.set_max_time_scale_nudge(desc.max_time_scale_nudge);
         Ok(Self {
             mode: desc.mode,
-            jobs: JobSystem::new(desc.workers.unwrap_or(0)),
-            clock: TickClock::new(desc.tick_rate)?,
+            jobs: JobSystem::with_mode(workers, desc.job_mode),
+            clock,
             frames: FrameLoop::new(),
             plugins: Vec::new(),
+            latency_clock: None,
         })
     }
 
@@ -944,10 +1195,16 @@ impl App {
             };
             for phase in FramePhase::ALL {
                 if phase == FramePhase::Tick {
+                    if let Some(clock) = &self.latency_clock {
+                        self.frames.mark(LatencyPoint::SimStart, clock());
+                    }
                     for offset in 1..=u64::from(ticks) {
                         let tick = Tick(first + offset);
                         self.frames
                             .run_phase(phase, tick, &frame, &self.clock, ticks);
+                    }
+                    if let Some(clock) = &self.latency_clock {
+                        self.frames.mark(LatencyPoint::SimEnd, clock());
                     }
                 } else {
                     let tick = self.clock.tick();
@@ -956,6 +1213,13 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Gives [`step_frames`](Self::step_frames) a clock in nanoseconds, so each frame marks
+    /// [`LatencyPoint::SimStart`] and [`LatencyPoint::SimEnd`] around its ticks. The kernel
+    /// reads no clock of its own; the client passes `euc_platform::now_ns`, a test its own.
+    pub fn set_latency_clock(&mut self, clock: impl Fn() -> u64 + Send + Sync + 'static) {
+        self.latency_clock = Some(Arc::new(clock));
     }
 
     /// Run `n` fixed ticks through the `Tick` phase only. For tests, servers, and agents.
@@ -1021,6 +1285,8 @@ pub enum KernelError {
         "plugin {plugin} needs a window, GPU or audio device, which a {mode:?} app does not have"
     )]
     PresentationInHeadless { plugin: &'static str, mode: AppMode },
+    #[error("setting {key} = {value} is the wrong type or out of range")]
+    BadSetting { key: &'static str, value: String },
 }
 
 #[cfg(test)]
@@ -1166,6 +1432,135 @@ mod tests {
         assert!(outer.is_done());
     }
 
+    /// Spawns 24 jobs at mixed priorities, each spawning and waiting on three more, and returns
+    /// the job ids in the order the jobs ended.
+    fn completion_order(jobs: JobSystem) -> Vec<u32> {
+        let jobs = Arc::new(jobs);
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let priorities = [
+            TaskPriority::Background,
+            TaskPriority::Normal,
+            TaskPriority::Critical,
+            TaskPriority::High,
+        ];
+        let handles: Vec<JobHandle> = (0..24u32)
+            .map(|id| {
+                let (pool, order) = (Arc::clone(&jobs), Arc::clone(&order));
+                jobs.spawn(desc(priorities[id as usize % 4]), move || {
+                    let children: Vec<JobHandle> = (1..=3)
+                        .map(|k| {
+                            let order = Arc::clone(&order);
+                            pool.spawn(desc(TaskPriority::Normal), move || {
+                                lock(&order).push(id * 10 + k);
+                            })
+                        })
+                        .collect();
+                    children.iter().for_each(JobHandle::wait);
+                    lock(&order).push(id * 10);
+                })
+            })
+            .collect();
+        handles.iter().for_each(JobHandle::wait);
+        let order = lock(&order).clone();
+        order
+    }
+
+    #[test]
+    fn deterministic_mode_same_order_any_worker_count() {
+        let mode = JobMode::Deterministic {
+            single_thread: false,
+        };
+        let one = completion_order(JobSystem::with_mode(1, mode));
+        assert_eq!(one.len(), 24 * 4);
+        for _ in 0..10 {
+            let pool = JobSystem::with_mode(8, mode);
+            assert_eq!(pool.worker_count(), 8);
+            assert_eq!(pool.mode(), mode);
+            assert_eq!(completion_order(pool), one);
+        }
+        let single = JobSystem::with_mode(
+            8,
+            JobMode::Deterministic {
+                single_thread: true,
+            },
+        );
+        assert_eq!(single.worker_count(), 0);
+        assert_eq!(completion_order(single), one);
+    }
+
+    #[test]
+    fn shuffle_same_seed_same_order() {
+        let first = completion_order(JobSystem::with_mode(8, JobMode::Shuffle { seed: 7 }));
+        let again = completion_order(JobSystem::with_mode(8, JobMode::Shuffle { seed: 7 }));
+        assert_eq!(first, again);
+        let mut sorted = first.clone();
+        sorted.sort_unstable();
+        let mut expected: Vec<u32> = (0..24)
+            .flat_map(|id| (0..4).map(move |k| id * 10 + k))
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(sorted, expected, "every job ran once");
+    }
+
+    #[test]
+    fn shuffle_different_seed_different_order() {
+        let ordered = completion_order(JobSystem::with_mode(
+            1,
+            JobMode::Deterministic {
+                single_thread: true,
+            },
+        ));
+        let a = completion_order(JobSystem::with_mode(0, JobMode::Shuffle { seed: 1 }));
+        let b = completion_order(JobSystem::with_mode(0, JobMode::Shuffle { seed: 2 }));
+        assert_ne!(a, b);
+        assert_ne!(a, ordered);
+        // Each parent still ends after its own children: the order is shuffled but legal.
+        for order in [&a, &b] {
+            for id in 0..24 {
+                let at = |v: u32| order.iter().position(|&x| x == v).unwrap();
+                assert!((1..=3).all(|k| at(id * 10 + k) < at(id * 10)));
+            }
+        }
+    }
+
+    #[test]
+    fn shuffle_runs_unwaited_jobs_on_drop() {
+        let ran = Arc::new(AtomicU64::new(0));
+        let jobs = JobSystem::with_mode(4, JobMode::Shuffle { seed: 3 });
+        for _ in 0..5 {
+            let ran = Arc::clone(&ran);
+            jobs.spawn(desc(TaskPriority::Normal), move || {
+                ran.fetch_add(1, Ordering::Relaxed);
+            });
+        }
+        assert_eq!(ran.load(Ordering::Relaxed), 0, "nothing ran before a wait");
+        drop(jobs);
+        assert_eq!(ran.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
+    fn scopes_work_in_every_mode() {
+        for mode in [
+            JobMode::Normal,
+            JobMode::Deterministic {
+                single_thread: false,
+            },
+            JobMode::Deterministic {
+                single_thread: true,
+            },
+            JobMode::Shuffle { seed: 9 },
+        ] {
+            let jobs = JobSystem::with_mode(4, mode);
+            let mut sums = [0u64; 4];
+            jobs.scope(|scope| {
+                for (i, sum) in sums.iter_mut().enumerate() {
+                    scope.spawn(desc(TaskPriority::Normal), move || *sum = i as u64 + 1);
+                }
+            });
+            assert_eq!(sums, [1, 2, 3, 4], "{mode:?}");
+        }
+    }
+
     #[test]
     fn tick_clock_is_fixed_at_120_hz() {
         let mut clock = TickClock::new(120).unwrap();
@@ -1191,6 +1586,141 @@ mod tests {
         assert_eq!(clock.advance(1.0 / 64.0), 1);
         assert_eq!(clock.advance(f64::INFINITY), 0);
         assert_eq!(clock.advance(f64::NAN), 0);
+    }
+
+    /// Resolved kernel settings. `widen` replaces text in the kernel's settings file first, so
+    /// a test can let through a value the real catalogue would refuse.
+    fn kernel_settings_with(
+        widen: (&str, &str),
+        saved: &[(&str, euc_reflect::settings::SettingValue)],
+    ) -> euc_reflect::settings::Resolved {
+        use euc_reflect::settings::{Catalogue, ModuleSettings, Values};
+        let text = include_str!(
+            "../../../../../docs/game-engine/modules/core/runtime-kernel.settings.ron"
+        );
+        let module = ModuleSettings::from_ron(&text.replace(widen.0, widen.1)).unwrap();
+        let mut values = Values::new();
+        for (key, value) in saved {
+            values.set(*key, value.clone());
+        }
+        Catalogue::new(vec![module]).resolve(&values, None)
+    }
+
+    fn kernel_settings(
+        saved: &[(&str, euc_reflect::settings::SettingValue)],
+    ) -> euc_reflect::settings::Resolved {
+        kernel_settings_with(("kernel.", "kernel."), saved)
+    }
+
+    #[test]
+    fn app_desc_from_settings_uses_rows() {
+        use euc_reflect::settings::SettingValue::{Bool, Float, Int};
+        let defaults = AppDesc::from_settings(&kernel_settings(&[])).unwrap();
+        assert_eq!(
+            defaults.workers, None,
+            "0 workers means the core count minus 2"
+        );
+        assert_eq!(defaults.tick_rate, 120);
+        assert_eq!(defaults.max_catchup_ticks, 8);
+        assert_eq!(defaults.max_frame_dt, 0.25);
+        assert_eq!(defaults.max_time_scale_nudge, 0.02);
+        assert_eq!(defaults.job_mode, JobMode::Normal);
+
+        let desc = AppDesc::from_settings(&kernel_settings(&[
+            ("kernel.workers", Int(3)),
+            ("kernel.tick_rate", Int(60)),
+            ("kernel.max_catchup_ticks", Int(4)),
+            ("kernel.max_frame_dt", Float(0.5)),
+            ("kernel.max_time_scale_nudge", Float(0.0)),
+            ("kernel.deterministic", Bool(true)),
+        ]))
+        .unwrap();
+        assert_eq!(desc.workers, Some(3));
+        assert_eq!((desc.tick_rate, desc.max_catchup_ticks), (60, 4));
+        assert_eq!((desc.max_frame_dt, desc.max_time_scale_nudge), (0.5, 0.0));
+        assert_eq!(
+            desc.job_mode,
+            JobMode::Deterministic {
+                single_thread: false
+            }
+        );
+
+        let mut app = App::new(desc).unwrap();
+        assert_eq!(app.jobs().worker_count(), 3);
+        assert_eq!(app.jobs().mode(), desc.job_mode);
+        assert_eq!(app.clock().tick_rate(), 60);
+        // Half a second of frame time at 60 Hz is 30 ticks, of which four run.
+        assert_eq!(app.clock_mut().advance(2.0), 4);
+        assert_eq!(app.clock().dropped_ticks(), 120 - 4);
+        app.clock_mut().nudge_time_scale(1.5);
+        assert_eq!(
+            app.clock().time_scale(),
+            1.0,
+            "a zero nudge bound holds the scale"
+        );
+
+        let shuffled = AppDesc::from_settings(&kernel_settings(&[
+            ("kernel.deterministic", Bool(true)),
+            ("kernel.shuffle_seed", Int(42)),
+        ]))
+        .unwrap();
+        assert_eq!(shuffled.job_mode, JobMode::Shuffle { seed: 42 });
+    }
+
+    #[test]
+    fn app_desc_rejects_zero_tick_rate() {
+        use euc_reflect::settings::SettingValue::Int;
+        // Resolving puts an out-of-range saved value back to its default, so widen the row to
+        // reach `from_settings` with a 0 Hz tick rate.
+        let resolved = kernel_settings_with(
+            (
+                "kind: Int(min: 10, max: 240)",
+                "kind: Int(min: 0, max: 240)",
+            ),
+            &[("kernel.tick_rate", Int(0))],
+        );
+        assert_eq!(resolved.get("kernel.tick_rate"), Some(&Int(0)));
+        assert!(matches!(
+            AppDesc::from_settings(&resolved),
+            Err(KernelError::BadTickRate(0))
+        ));
+        let resolved = kernel_settings_with(
+            ("kind: Int(min: 1, max: 16)", "kind: Int(min: 0, max: 16)"),
+            &[("kernel.max_catchup_ticks", Int(0))],
+        );
+        assert!(matches!(
+            AppDesc::from_settings(&resolved),
+            Err(KernelError::BadSetting {
+                key: "kernel.max_catchup_ticks",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn step_frames_marks_the_sim_from_the_given_clock() {
+        let mut app = App::new(AppDesc::default()).unwrap();
+        app.step_frames(1, 1.0 / 120.0);
+        assert_eq!(
+            app.frame_loop().last_markers().frame,
+            0,
+            "no clock, no markers"
+        );
+        let now = Arc::new(AtomicU64::new(0));
+        let clock = Arc::clone(&now);
+        app.set_latency_clock(move || clock.fetch_add(500, Ordering::Relaxed));
+        app.frame_loop_mut().mark(LatencyPoint::InputSample, 0);
+        now.store(1_000, Ordering::Relaxed);
+        app.step_frames(1, 1.0 / 120.0);
+        app.frame_loop_mut().mark(LatencyPoint::RenderSubmit, 3_000);
+        app.frame_loop_mut().mark(LatencyPoint::Present, 4_000);
+        let last = *app.frame_loop().last_markers();
+        assert_eq!(last.get(LatencyPoint::SimStart), Some(1_000));
+        assert_eq!(last.get(LatencyPoint::SimEnd), Some(1_500));
+        assert_eq!(
+            last.between(LatencyPoint::InputSample, LatencyPoint::Present),
+            Some(4_000)
+        );
     }
 
     struct NamedPlugin(&'static str, &'static [&'static str]);

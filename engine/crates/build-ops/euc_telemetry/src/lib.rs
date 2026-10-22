@@ -54,10 +54,8 @@ pub use consent::{
     Consent, TelemetrySettings, BATCH_S_KEY, CONFIG_POLL_S_KEY, CONSENT_KEY, PERF_HZ_KEY,
     UPLOAD_KEY,
 };
-pub use crash::{
-    find_reports, CrashFree, CrashReport, CrashUpload, SymbolIndex, SymbolicatedCrash,
-    REPORT_HEADER,
-};
+pub use crash::{find_reports, CrashFree, CrashUpload, SymbolIndex, SymbolicatedCrash};
+pub use euc_diagnostics::CrashReport;
 pub use event::{
     looks_personal_name, looks_personal_value, AccountId, BuildId, EventClass, EventId,
     EventRegistry, EventSchema, Prop, PropKind, SessionId, TelemetryEvent, ENGINE_EVENTS,
@@ -88,8 +86,6 @@ pub enum TelemetryError {
     Transport(String),
     #[error("{path}: {message}")]
     Io { path: String, message: String },
-    #[error("{0} is not a crash report")]
-    NotACrashReport(String),
     #[error("symbols: {0}")]
     Symbols(String),
     #[error("remote config: {0}")]
@@ -380,16 +376,16 @@ impl TelemetryClient {
         }
         let uploader = self.uploader.as_mut().ok_or(TelemetryError::NoTransport)?;
         let mut out = Vec::new();
-        for report in find_reports(dir, self.build)? {
+        for (path, report) in find_reports(dir)? {
             let upload = CrashUpload::from_report(&report, gpu, recent_spans);
             match uploader.upload_crash(consent, &upload) {
                 Ok(crash) => {
-                    let _ = std::fs::remove_file(&report.path);
+                    let _ = std::fs::remove_file(&path);
                     out.push(crash);
                 }
                 // The upload is in the spool and retries from there.
                 Err(TelemetryError::Transport(_)) if uploader.spool().is_some() => {
-                    let _ = std::fs::remove_file(&report.path);
+                    let _ = std::fs::remove_file(&path);
                 }
                 Err(e) => return Err(e),
             }

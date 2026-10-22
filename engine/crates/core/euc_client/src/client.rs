@@ -7,9 +7,10 @@ use std::time::Instant;
 
 use euc_asset_pipeline::{Content, ContentSource};
 use euc_audio::{AudioConfig, MixSettings};
+use euc_kernel::{LatencyLog, LatencyMarkers, LatencyPoint};
 use euc_math::{Quat, WorldPos};
 use euc_platform::{
-    known_dir, monitors, window_attributes, DisplaySettings, KnownDir, MonitorInfo, Side,
+    known_dir, monitors, now_ns, window_attributes, DisplaySettings, KnownDir, MonitorInfo, Side,
     WindowDesc, WindowMode,
 };
 use euc_reflect::settings::Tier;
@@ -187,6 +188,7 @@ pub struct Client {
     last: Instant,
     /// The frame time [`Client::begin_frame`] took this frame, for the sound's idle mix.
     frame_dt: Option<f32>,
+    latency: LatencyLog,
 }
 
 impl Client {
@@ -319,6 +321,7 @@ impl Client {
             offscreen: desc.offscreen,
             captured: false,
             last: Instant::now(),
+            latency: LatencyLog::new(),
             frame_dt: None,
         })
     }
@@ -368,6 +371,8 @@ impl Client {
         // The game steps its world on this thread; a debug build checks nothing (a driver or a
         // plugin) changed its floating-point environment since the last frame.
         euc_math::assert_fp_environment();
+        // The game reads this frame's input from here on.
+        self.latency.mark(LatencyPoint::InputSample, now_ns());
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(MAX_FRAME_S);
         self.last = now;
@@ -377,6 +382,17 @@ impl Client {
             self.apply_display(&display);
         }
         dt
+    }
+
+    /// Marks `point` now, for a game that steps its own simulation: the client marks the input
+    /// sample, the render submit and the present itself.
+    pub fn mark_latency(&mut self, point: LatencyPoint) {
+        self.latency.mark(point, now_ns());
+    }
+
+    /// The last finished frame's latency markers.
+    pub fn latency(&self) -> &LatencyMarkers {
+        self.latency.last()
     }
 
     /// Restarts the frame clock, so the first frame after a long load is not one long step.
@@ -513,6 +529,7 @@ impl Client {
                 match parts.swapchain.acquire() {
                     Ok(Some(image)) => {
                         let view = view.with_target(ViewTarget::Texture(image.texture()));
+                        self.latency.mark(LatencyPoint::RenderSubmit, now_ns());
                         if let Err(e) = self.renderer.render(&FrameInput {
                             views: std::slice::from_ref(&view),
                             time,
@@ -520,6 +537,7 @@ impl Client {
                             eprintln!("{}: frame: {e}", self.program);
                         }
                         parts.swapchain.present(image);
+                        self.latency.mark(LatencyPoint::Present, now_ns());
                     }
                     Ok(None) => {}
                     Err(e) => eprintln!("{}: swapchain: {e}", self.program),
@@ -528,6 +546,8 @@ impl Client {
             }
             None => {
                 view.id = OFFSCREEN_VIEW;
+                // Offscreen frames are submitted but never presented.
+                self.latency.mark(LatencyPoint::RenderSubmit, now_ns());
                 self.renderer
                     .render(&FrameInput {
                         views: std::slice::from_ref(&view),
