@@ -12,6 +12,7 @@ ships = true
 [dependencies]
 euc_kernel = { workspace = true }
 euc_memory = { workspace = true }
+euc_reflect = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }

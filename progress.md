@@ -298,6 +298,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · 
 - Function systems (ECS-03): `add_fn_system` takes functions whose `Query`, `Res`, `ResMut`, `Commands`, `EventReader`, `EventWriter` and `Local` parameters declare their access; the planner reads it, conflicting parameters are refused, and commands apply in system order at the sync point.
 - Parallel waves (ECS-04): `ExecutorMode::Parallel` with `set_job_system` runs a wave's function systems at once on kernel jobs, without `unsafe`; both modes give the same snapshot.
 - Entity reservation (ECS-06): `reserve_entity(&self)` and `Commands::spawn` reserve ids without a lock; they come alive at the sync point, and deterministic runs always get the same ids.
+- Reflected components (ECS-07): `register_reflect`, `get_value` and `set_value` by name; snapshots and the MCP `ecs_set`/`ecs_query` carry them.
 - A headless world on a kernel `App` runs 10,000 fixed ticks with structural changes, and one seed always gives the same snapshot hash (`tests/headless.rs`).
 
 **To do**

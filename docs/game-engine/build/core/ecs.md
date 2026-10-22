@@ -281,7 +281,7 @@ and 8 workers when `ExecutorMode::Deterministic`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | ECS-03, REFL-02 | todo |
+| M1 | M | ECS-03, REFL-02 | review |
 
 **Goal.** Components that derive `Reflect` can be registered so snapshots, the agent surface
 (`ecs_set`, `ecs_query`) and the editor read and write them by name.

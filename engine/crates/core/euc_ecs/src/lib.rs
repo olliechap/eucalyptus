@@ -171,6 +171,12 @@ pub enum EcsError {
         ty: String,
         how: String,
     },
+    /// No component registered with [`World::register_reflect`] has this name.
+    #[error("no reflected component is named {0}")]
+    UnknownComponent(String),
+    /// A value that does not fit the component it was given for.
+    #[error("{component}: {message}")]
+    Reflect { component: String, message: String },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -228,6 +234,13 @@ struct CompReg {
 type Rows = Vec<Option<String>>;
 type PullFn = Box<dyn Fn(&World) -> Rows + Send + Sync>;
 type PushFn = Box<dyn Fn(&mut World, &[Option<String>]) -> Result<(), EcsError> + Send + Sync>;
+
+/// A component registered with [`World::register_reflect`], read and written as a `Value`.
+struct ReflectReg {
+    name: &'static str,
+    get: fn(&World, Entity) -> Option<euc_reflect::Value>,
+    set: fn(&mut World, Entity, &euc_reflect::Value) -> Result<(), EcsError>,
+}
 
 struct Codec {
     name: &'static str,
@@ -455,6 +468,7 @@ pub struct World {
     deferred: Vec<WorldOp>,
     events: EventQueues,
     codecs: Vec<Codec>,
+    reflected: Vec<ReflectReg>,
     /// Advances once per `Tick` schedule run and once per query iteration. Atomic so a
     /// read-only query can advance it through `&World`.
     change_tick: AtomicU64,
@@ -489,6 +503,7 @@ impl World {
             deferred: Vec::new(),
             events: EventQueues::default(),
             codecs: Vec::new(),
+            reflected: Vec::new(),
             change_tick: AtomicU64::new(1),
             executor: ExecutorMode::Deterministic,
             jobs: None,
@@ -1079,6 +1094,64 @@ impl World {
             pull: Box::new(|world| world.rows_ron::<T>()),
             push: Box::new(|world, rows| world.restore_rows::<T>(rows)),
         });
+    }
+
+    /// Registers a component that derives `Reflect` under its type name, so
+    /// [`Self::get_value`], [`Self::set_value`], the agent surface and snapshots read and write
+    /// it by name (ECS-07). Its snapshot rows hold the reflection binary codec as hex.
+    pub fn register_reflect<T: Component + euc_reflect::Reflect>(&mut self) {
+        let name = T::type_info().name;
+        self.register_component::<T>(name, self.is_sparse::<T>());
+        if self.reflected.iter().any(|reg| reg.name == name) {
+            return;
+        }
+        self.reflected.push(ReflectReg {
+            name,
+            get: |world, entity| world.get::<T>(entity).map(euc_reflect::Reflect::to_value),
+            set: |world, entity, value| {
+                let component = T::from_value(value).map_err(|err| EcsError::Reflect {
+                    component: T::type_info().name.to_string(),
+                    message: err.to_string(),
+                })?;
+                world.insert(entity, component)
+            },
+        });
+        if self.codecs.iter().any(|codec| codec.name == name) {
+            return;
+        }
+        self.codecs.push(Codec {
+            name,
+            pull: Box::new(|world| world.rows_reflect::<T>()),
+            push: Box::new(|world, rows| world.restore_rows_reflect::<T>(rows)),
+        });
+    }
+
+    /// The names of the components registered with [`Self::register_reflect`], in order.
+    pub fn reflected_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.reflected.iter().map(|reg| reg.name)
+    }
+
+    /// `entity`'s `component` as a reflected value; `None` when the entity has none or no
+    /// reflected component has that name.
+    pub fn get_value(&self, entity: Entity, component: &str) -> Option<euc_reflect::Value> {
+        let reg = self.reflected.iter().find(|reg| reg.name == component)?;
+        (reg.get)(self, entity)
+    }
+
+    /// Sets `entity`'s `component` from a reflected value, inserting it if the entity has none.
+    pub fn set_value(
+        &mut self,
+        entity: Entity,
+        component: &str,
+        value: &euc_reflect::Value,
+    ) -> Result<(), EcsError> {
+        let reg = self
+            .reflected
+            .iter()
+            .find(|reg| reg.name == component)
+            .ok_or_else(|| EcsError::UnknownComponent(component.to_string()))?;
+        self.ensure_alive(entity)?;
+        (reg.set)(self, entity, value)
     }
 
     pub fn snapshot_ron(&self) -> Result<String, EcsError> {
@@ -1786,6 +1859,51 @@ impl World {
             });
         }
         rows
+    }
+
+    fn rows_reflect<T: Component + euc_reflect::Reflect>(&self) -> Vec<Option<String>> {
+        let mut rows = vec![None; self.generations.len()];
+        for entity in self.entities() {
+            if let Some(value) = self.get::<T>(entity) {
+                let bytes = euc_reflect::to_binary(&value.to_value());
+                rows[entity.index as usize] =
+                    Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect());
+            }
+        }
+        rows
+    }
+
+    fn restore_rows_reflect<T: Component + euc_reflect::Reflect>(
+        &mut self,
+        rows: &[Option<String>],
+    ) -> Result<(), EcsError> {
+        let bad = |what: String| EcsError::Snapshot(format!("{}: {what}", T::type_info().name));
+        for (index, row) in rows.iter().enumerate() {
+            let Some(hex) = row else { continue };
+            let generation = *self
+                .generations
+                .get(index)
+                .ok_or_else(|| EcsError::Snapshot("row past entities".into()))?;
+            let entity = Entity {
+                index: index as u32,
+                generation,
+            };
+            if !self.is_alive(entity) {
+                continue;
+            }
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|at| {
+                    hex.get(at..at + 2)
+                        .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                        .ok_or_else(|| bad("bad hex".into()))
+                })
+                .collect::<Result<Vec<u8>, EcsError>>()?;
+            let value = euc_reflect::from_binary(&bytes).map_err(|err| bad(err.to_string()))?;
+            let component = T::from_value(&value).map_err(|err| bad(err.to_string()))?;
+            self.insert(entity, component)?;
+        }
+        Ok(())
     }
 
     fn restore_rows<T: Component + DeserializeOwned>(
