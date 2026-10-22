@@ -1,6 +1,6 @@
 //! Residency: per-category budgets over the streaming pool, scores, eviction and reports.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use euc_asset_db::AssetId;
@@ -149,7 +149,7 @@ impl Resident {
 #[derive(Default)]
 struct Inner {
     budgets: [u64; 7],
-    items: HashMap<AssetId, Resident>,
+    items: BTreeMap<AssetId, Resident>,
     tick: u64,
     evictions: u64,
     evicted_bytes: u64,

@@ -1,7 +1,6 @@
 //! Graph modules inside [`ScriptHost`]: load, tick, hot reload, faults and stats.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use euc_ecs::Entity;
 
@@ -164,7 +163,7 @@ impl GraphModule {
         env: &TickEnv,
         queue: &mut std::collections::VecDeque<ScriptEvent>,
     ) -> Result<(), String> {
-        let started = Instant::now();
+        let started = euc_kernel::Stopwatch::start();
         let program = Arc::clone(&self.program);
         let mut result = Ok(());
         for entry in &program.entries {
@@ -223,7 +222,7 @@ impl GraphModule {
         env: &TickEnv,
         queue: &mut std::collections::VecDeque<ScriptEvent>,
     ) -> Result<(), String> {
-        let started = Instant::now();
+        let started = euc_kernel::Stopwatch::start();
         let program = Arc::clone(&self.program);
         let mut result = Ok(());
         for slot in 0..self.state.slots.len() {
@@ -370,7 +369,7 @@ impl ScriptHost {
         }
         let policy = self.settings.migration_policy;
         let module = self.graph_mut(id)?;
-        let started = Instant::now();
+        let started = euc_kernel::Stopwatch::start();
         let (state, mut report) = carry_state(&module.program, &module.state, program, policy)?;
         if module.clean_ticks > 0 {
             module.last_good = Some((Arc::clone(&module.program), module.state.clone()));

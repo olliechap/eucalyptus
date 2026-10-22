@@ -11,7 +11,7 @@
 mod storage;
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use euc_memory::MemTag;
@@ -282,13 +282,13 @@ pub struct World {
     live: usize,
     free: Vec<u32>,
     archetypes: Vec<Archetype>,
-    by_sig: HashMap<Vec<TypeId>, usize>,
+    by_sig: BTreeMap<Vec<TypeId>, usize>,
     location: Vec<Option<Location>>,
     edges: Vec<(u32, u32)>,
     sparse_types: Vec<TypeId>,
-    sparse: HashMap<TypeId, SparseSet>,
+    sparse: BTreeMap<TypeId, SparseSet>,
     registry: Vec<CompReg>,
-    resources: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
+    resources: BTreeMap<TypeId, Box<dyn Any + Send + Sync>>,
     systems: Vec<SystemEntry>,
     deferred: Vec<WorldOp>,
     events: EventQueues,
@@ -309,13 +309,13 @@ impl World {
             live: 0,
             free: Vec::new(),
             archetypes: Vec::new(),
-            by_sig: HashMap::new(),
+            by_sig: BTreeMap::new(),
             location: Vec::new(),
             edges: Vec::new(),
             sparse_types: Vec::new(),
-            sparse: HashMap::new(),
+            sparse: BTreeMap::new(),
             registry: Vec::new(),
-            resources: HashMap::new(),
+            resources: BTreeMap::new(),
             systems: Vec::new(),
             deferred: Vec::new(),
             events: EventQueues::default(),
@@ -993,7 +993,7 @@ impl World {
         if !allow {
             return;
         }
-        let start = std::time::Instant::now();
+        let start = euc_kernel::Stopwatch::start();
         let mut func = std::mem::replace(&mut self.systems[index].func, Box::new(|_| {}));
         func(self);
         self.systems[index].func = func;
@@ -1010,8 +1010,8 @@ impl World {
             .filter(|(_, system)| system.label == label)
             .map(|(index, _)| index)
             .collect();
-        let mut indegree: HashMap<usize, usize> = nodes.iter().map(|index| (*index, 0)).collect();
-        let mut outgoing: HashMap<usize, Vec<usize>> =
+        let mut indegree: BTreeMap<usize, usize> = nodes.iter().map(|index| (*index, 0)).collect();
+        let mut outgoing: BTreeMap<usize, Vec<usize>> =
             nodes.iter().map(|index| (*index, Vec::new())).collect();
         let named = |name: &str| {
             nodes

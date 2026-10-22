@@ -18,3 +18,8 @@ euc_reflect = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared crates may run on a server: no wall clock, unseeded RNG or default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

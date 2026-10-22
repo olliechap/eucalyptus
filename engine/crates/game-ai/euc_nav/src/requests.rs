@@ -277,6 +277,8 @@ impl PathRequests {
         } else {
             budget.time_budget
         };
+        // The clock is read only for a time budget, which a deterministic queue refuses above.
+        #[allow(clippy::disallowed_methods)]
         let started = time_budget.map(|_| Instant::now());
         let mut order: Vec<(std::cmp::Reverse<PathPriority>, u64, PathTicket, usize)> = self
             .pending

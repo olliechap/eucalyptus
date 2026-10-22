@@ -174,6 +174,8 @@ impl DerivedDataCache {
                 drop(inner);
                 // Recency for eviction; best effort.
                 if let Ok(file) = std::fs::File::options().append(true).open(&path) {
+                    // Eviction reads file times, which are wall-clock by nature.
+                    #[allow(clippy::disallowed_methods)]
                     let _ = file.set_modified(SystemTime::now());
                 }
                 Some(bytes.split_off(HEADER))

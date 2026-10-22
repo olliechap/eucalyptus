@@ -25,3 +25,9 @@ serde = { workspace = true, optional = true }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[lints.clippy]
+# euc_verify_harness is a tool crate: it never runs on the fixed tick of a server, so the determinism
+# lints in clippy.toml do not apply to it.
+disallowed_methods = "allow"
+disallowed_types = "allow"

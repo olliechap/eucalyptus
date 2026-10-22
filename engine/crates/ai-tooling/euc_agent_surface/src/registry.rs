@@ -178,6 +178,8 @@ impl Registry {
         args: &Value,
         ctx: &CallContext,
     ) -> Result<ToolOutput, ToolError> {
+        // Tool calls run outside the fixed tick; the audit log records how long each took.
+        #[allow(clippy::disallowed_methods)]
         let started = Instant::now();
         let empty = json!({});
         let args = if args.is_null() { &empty } else { args };

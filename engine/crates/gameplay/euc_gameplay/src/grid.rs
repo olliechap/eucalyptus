@@ -502,7 +502,8 @@ pub fn find_path(
     if goal(from) {
         return Some(Vec::new());
     }
-    let mut came: std::collections::HashMap<Cell, (Cell, Dir4)> = std::collections::HashMap::new();
+    let mut came: std::collections::BTreeMap<Cell, (Cell, Dir4)> =
+        std::collections::BTreeMap::new();
     let mut queue = std::collections::VecDeque::from([from]);
     let mut found = None;
     'search: while let Some(c) = queue.pop_front() {

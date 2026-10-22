@@ -162,6 +162,7 @@ impl Provenance {
 }
 
 /// Milliseconds since the Unix epoch. Tools only; cooked data never stores it.
+#[allow(clippy::disallowed_methods)] // Provenance dates are wall-clock by design.
 pub fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

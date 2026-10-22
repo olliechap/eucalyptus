@@ -289,6 +289,8 @@ impl Spool {
 
     /// Removes crash uploads older than `max_age` (their retry window).
     pub fn expire(&self, max_age: Duration) {
+        // Spool files age by the file system's wall clock, outside the fixed tick.
+        #[allow(clippy::disallowed_methods)]
         let now = SystemTime::now();
         for (p, kind) in self.pending() {
             if kind != SpoolKind::Crash {

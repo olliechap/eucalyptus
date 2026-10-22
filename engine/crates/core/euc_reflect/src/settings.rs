@@ -10,7 +10,7 @@
 //! saved [`Values`] against it (default, then the quality preset, then the saved value), and
 //! evaluates the [`Rule`]s that keep modules consistent with each other. It reads no files.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -647,13 +647,13 @@ impl fmt::Display for Problem {
 #[derive(Clone, Debug, Default)]
 pub struct Catalogue {
     modules: Vec<ModuleSettings>,
-    index: HashMap<String, (usize, usize)>,
+    index: BTreeMap<String, (usize, usize)>,
 }
 
 impl Catalogue {
     /// Builds the index. Use [`Catalogue::problems`] to find duplicate keys and other mistakes.
     pub fn new(modules: Vec<ModuleSettings>) -> Self {
-        let mut index = HashMap::new();
+        let mut index = BTreeMap::new();
         for (m, module) in modules.iter().enumerate() {
             for (s, setting) in module.settings.iter().enumerate() {
                 index.entry(setting.key.clone()).or_insert((m, s));
@@ -726,8 +726,8 @@ impl Catalogue {
     /// Mistakes in the declarations themselves. An empty list means the catalogue is sound.
     pub fn problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
-        let mut seen: HashMap<&str, &str> = HashMap::new();
-        let mut prefixes: HashMap<&str, &str> = HashMap::new();
+        let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut prefixes: BTreeMap<&str, &str> = BTreeMap::new();
         let default_tier = self.default_tier();
         for module in &self.modules {
             let mut report = |key: Option<&str>, message: String| {

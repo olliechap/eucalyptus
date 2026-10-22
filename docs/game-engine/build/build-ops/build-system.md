@@ -125,7 +125,7 @@ their content.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | M | BUILD-01, NAV-01 | todo |
+| M0 | M | BUILD-01, NAV-01 | review |
 
 **Goal.** Clippy fails a `shared` crate that reads the wall clock, uses an unseeded RNG or uses a
 `HashMap`/`HashSet` with the default hasher, so README rule 7 is checked instead of remembered.

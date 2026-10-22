@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 use std::hash::BuildHasherDefault;
 
 use euc_math::{Vec3, WorldPos};
@@ -117,7 +117,8 @@ enum End {
 
 /// A* node lookup on the hot path. It is only looked up, never iterated, and its hasher has
 /// fixed keys, so nothing about a run's hash seed can reach a path.
-type NodeIndex = HashMap<PolyRef, u32, BuildHasherDefault<DefaultHasher>>;
+#[allow(clippy::disallowed_types)] // Lookup-only, fixed hasher: see above.
+type NodeIndex = std::collections::HashMap<PolyRef, u32, BuildHasherDefault<DefaultHasher>>;
 
 /// One A* search, run a slice at a time.
 #[derive(Clone, Debug)]

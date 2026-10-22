@@ -1,5 +1,8 @@
 //! Cook, cache, hot reload and release tests over a scratch project.
 
+// Hot reload polls with the wall clock, as the editor does; nothing here runs on a tick.
+#![allow(clippy::disallowed_methods)]
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 

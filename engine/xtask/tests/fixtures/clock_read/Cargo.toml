@@ -1,0 +1,16 @@
+# A shared crate that reads the wall clock and iterates a default-hasher map. The determinism
+# lints in engine/clippy.toml must reject it (BUILD-04). Not a workspace member.
+[package]
+name = "clock_read_fixture"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"
+
+[workspace]

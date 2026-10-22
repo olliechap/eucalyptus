@@ -493,6 +493,27 @@ pub struct PacedFrame {
     pub sleep_secs: f64,
 }
 
+/// A wall-clock stopwatch for profiling and for budgets reported to people. The kernel owns
+/// real time, so code that runs on the fixed tick (where `Instant::now` is linted against)
+/// measures through this instead. Never feed its reading into simulation state.
+#[derive(Clone, Copy, Debug)]
+pub struct Stopwatch {
+    start: std::time::Instant,
+}
+
+impl Stopwatch {
+    pub fn start() -> Self {
+        Self {
+            start: std::time::Instant::now(),
+        }
+    }
+
+    /// Wall time since [`Stopwatch::start`].
+    pub fn elapsed(&self) -> Duration {
+        self.start.elapsed()
+    }
+}
+
 /// Variable render pacing. The caller supplies time so tests do not sleep.
 pub struct FramePacer {
     target_dt: f64,

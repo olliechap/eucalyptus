@@ -373,6 +373,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // Times the sink on the wall clock; not sim code.
     fn bench_emit() {
         let r = Arc::new(EventRegistry::engine().unwrap());
         let sink = BatchingSink::new(r.clone(), Consent::Full);

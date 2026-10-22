@@ -1,0 +1,15 @@
+# Determinism lints (README "Rules for every work package", rule 7). Code on the fixed tick must
+# not read the wall clock, use an unseeded RNG, or iterate a default-hasher map or set, because
+# each changes results between runs and machines. Crates that are `shared` (they may be linked
+# by a dedicated server) deny these lints in their Cargo.toml; client and tool crates, and the
+# shared crates that own real time, allow them there with a comment saying why.
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "sim code reads time from euc_kernel (TickClock, TickTime); a diagnostics scope measures wall time" },
+    { path = "std::time::SystemTime::now", reason = "sim code reads time from euc_kernel; wall-clock dates are not deterministic" },
+    { path = "rand::thread_rng", reason = "use a seeded euc_math::Rng stream", allow-invalid = true },
+]
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "iteration order changes between runs; use BTreeMap or sorted keys, or a lookup-only map with a fixed hasher and a local allow" },
+    { path = "std::collections::HashSet", reason = "iteration order changes between runs; use BTreeSet or sorted keys, or a lookup-only set with a fixed hasher and a local allow" },
+    { path = "std::collections::hash_map::RandomState", reason = "a random hash seed changes iteration order between runs" },
+]

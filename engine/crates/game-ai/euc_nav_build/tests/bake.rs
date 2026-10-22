@@ -613,6 +613,7 @@ fn crowd_crosses_baked_rooms_without_leaving_the_mesh() {
 /// `cargo test -p euc_nav_build --release -- --ignored --nocapture medium`.
 #[test]
 #[ignore]
+#[allow(clippy::disallowed_methods)] // Reports wall-clock timings to a person; asserts nothing on them.
 fn medium_level_performance() {
     let map = test_maps::medium_level(1);
     let cfg = NavBuildConfig::default();
