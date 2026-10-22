@@ -27,6 +27,17 @@ pub struct Attr {
     pub value: Option<&'static str>,
 }
 
+/// A typed hint for the studio's inspector and the JSON schema, from `#[reflect(hint(...))]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EditorHint {
+    Range { min: f64, max: f64 },
+    Step(f64),
+    Unit(&'static str),
+    Tooltip(&'static str),
+    Hidden,
+    ReadOnly,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FieldInfo {
     /// The name in a [`crate::Value`]: the field's name or its `rename`, `0`, `1`... for a
@@ -35,9 +46,15 @@ pub struct FieldInfo {
     /// The field's type as written in the source.
     pub type_name: &'static str,
     pub attrs: &'static [Attr],
+    /// From `#[reflect(hint(...))]`; read them with [`FieldInfo::hints`].
+    pub editor_hints: &'static [EditorHint],
 }
 
 impl FieldInfo {
+    pub fn hints(&self) -> impl Iterator<Item = EditorHint> + '_ {
+        self.editor_hints.iter().copied()
+    }
+
     /// The value of attribute `key`, `Some(None)` for a key without a value.
     pub fn attr(&self, key: &str) -> Option<Option<&'static str>> {
         find_attr(self.attrs, key)
@@ -79,6 +96,52 @@ impl TypeInfo {
 
     pub fn attr(&self, key: &str) -> Option<Option<&'static str>> {
         find_attr(self.attrs, key)
+    }
+}
+
+/// The JSON type a field's Rust type maps to: numbers, integers, booleans, and strings for
+/// anything else.
+pub(crate) fn json_type(type_name: &str) -> &'static str {
+    match type_name {
+        "f32" | "f64" => "number",
+        "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
+            "integer"
+        }
+        "bool" => "boolean",
+        _ => "string",
+    }
+}
+
+impl TypeInfo {
+    /// JSON Schema for a struct's fields, with each field's editor hints: a range becomes
+    /// `minimum` and `maximum`, a tooltip `description`, and read-only `readOnly`.
+    pub fn json_schema(&self) -> serde_json::Value {
+        let properties: serde_json::Map<String, serde_json::Value> = self
+            .fields
+            .iter()
+            .map(|field| {
+                let mut property = serde_json::json!({ "type": json_type(field.type_name) });
+                for hint in field.hints() {
+                    match hint {
+                        EditorHint::Range { min, max } => {
+                            property["minimum"] = min.into();
+                            property["maximum"] = max.into();
+                        }
+                        EditorHint::Tooltip(text) => property["description"] = text.into(),
+                        EditorHint::ReadOnly => property["readOnly"] = true.into(),
+                        EditorHint::Step(_) | EditorHint::Unit(_) | EditorHint::Hidden => {}
+                    }
+                }
+                (field.name.to_string(), property)
+            })
+            .collect();
+        let required: Vec<&str> = self.fields.iter().map(|field| field.name).collect();
+        serde_json::json!({
+            "title": self.name,
+            "type": "object",
+            "properties": properties,
+            "required": required,
+        })
     }
 }
 

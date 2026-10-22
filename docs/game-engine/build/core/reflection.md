@@ -113,7 +113,7 @@ skip on a non-Default field).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | REFL-02 | todo |
+| M1 | S | REFL-02 | review |
 
 **Goal.** Fields carry typed editor hints (range, step, unit, tooltip, hidden, read-only) that the
 studio's inspector and the JSON schema use. This is the P2 debt.

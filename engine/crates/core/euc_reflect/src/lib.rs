@@ -38,6 +38,16 @@ pub mod settings;
 /// }
 /// ```
 ///
+/// So is a range whose minimum is above its maximum:
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// struct Volume {
+///     #[reflect(hint(range(min = 10, max = 0)))]
+///     gain: f32,
+/// }
+/// ```
+///
 /// A skipped field is rebuilt with `Default`, so its type must have one:
 ///
 /// ```compile_fail
@@ -53,7 +63,9 @@ pub mod settings;
 pub use euc_reflect_macros::Reflect;
 pub use loc::LocKey;
 pub use patch::{Patch, PatchOp, Path, PathSeg};
-pub use registry::{Attr, FieldInfo, TypeInfo, TypeKind, TypeRegistry, VariantInfo, OPAQUE_INFO};
+pub use registry::{
+    Attr, EditorHint, FieldInfo, TypeInfo, TypeKind, TypeRegistry, VariantInfo, OPAQUE_INFO,
+};
 
 use std::collections::BTreeMap;
 
@@ -184,14 +196,7 @@ pub fn json_schema(type_name: &str, fields: &[FieldSchema]) -> serde_json::Value
     let properties: serde_json::Map<String, serde_json::Value> = fields
         .iter()
         .map(|field| {
-            let json_ty = match field.ty {
-                "f32" | "f64" => "number",
-                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
-                    "integer"
-                }
-                "bool" => "boolean",
-                _ => "string",
-            };
+            let json_ty = registry::json_type(field.ty);
             (
                 field.name.to_string(),
                 serde_json::json!({ "type": json_ty }),

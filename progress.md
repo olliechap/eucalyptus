@@ -114,7 +114,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | 3 | Math | `euc_math` | v1, ↑ 3D | 🟡 | 2D and 3D vectors, `Vec4`, `Vec3A`, matrices, quaternions, transforms, AABBs, `f64` world positions, PCG32 streams | **P1 debt:** unbiased `range_u32`, SplitMix stream derivation, `HashRng`, noise, splines. **P3:** strict determinism mode, fixed point, network quantisers, SIMD/SoA kernels. **P4 (v2):** `DAabb`, `f64` world. **P7:** v3 |
 | 4 | ECS | `euc_ecs` | v1 ↑ | 🟡 | Archetype tables, sparse sets, entities, resources, change ticks, commands, events, seven schedules, snapshots, a system graph, a wave planner, a 10,000-tick headless determinism test | **P1 debt:** running waves in parallel (needs typed queries), 64-byte chunk alignment, hard-limit benches, Miri. **P3:** rollback snapshots (compression waits on the zstd licence), `EntityGuid`, per-job command buffers. **P4 (v2):** in-house deterministic scheduler. **P5+:** `Relation<R>` |
 | 5 | Platform | `euc_platform` | v1, ↑ gamepads | ✅ | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, known folders; winit and gilrs behind the `window` and `gamepads` features, so servers build without them | **P1 debt:** crash handler, hang watchdog, text input and IME, clipboard, file dialogs. **P3:** raw input thread, raw mouse on every OS, adaptive triggers. **P5:** first console backend. **P7:** all platforms |
-| 6 | Reflection | `euc_reflect` | v1, ↑ editor hints | 🟡 | `derive_reflect!` (a declarative macro), RON, hardened binary codec, typed cvars, JSON Schema, patches with diff and invert | **P1 debt:** proc-macro `#[derive(Reflect)]`. **P2 debt:** `EditorHint` field attributes (not in the code). **P3:** replication attributes, `#[script_api]` and function reflection. **P4 (v2):** migrations, in-house codecs, `LocKey`. **P7:** v3 |
+| 6 | Reflection | `euc_reflect` | v1, ↑ editor hints | 🟡 | `#[derive(Reflect)]` (`euc_reflect_macros`) with `TypeInfo` and a `TypeRegistry`, `EditorHint` field hints, RON, hardened binary codec, typed cvars, JSON Schema, patches with diff and invert | **P1:** the studio's inspector reads `EditorHint` (SHELL-03). **P3:** replication attributes, `#[script_api]` and function reflection. **P4 (v2):** migrations, in-house codecs, `LocKey`. **P7:** v3 |
 | 7 | Diagnostics | `euc_diagnostics` | v1, ↑ GPU profiling | 🟡 | Tracing, log ring and capture, metrics, histograms, budget monitors, checks, Tracy spans and `trace.json` from the kernel's profiler hooks, kernel latency gauges, `euc.mem.*` and `euc.math.*` gauges and cvars, the JSON `CrashReport` in a folder per session | **P1 debt:** `math.*`/`mem.*` agent commands, the phase game's overlay. **P2 debt:** GPU spans on the shared timeline. **P3:** net metrics registry. **P4 (v2):** overlay pages, capture artifacts in CI. **P7:** v3 |
 | **Assets** | | | | | | |
 | 8 | Asset pipeline | `euc_asset_pipeline` | v1 | ✅ | glTF/GLB, FBX (worker process), PNG, EXR, WAV import; meshoptimizer; BC7/BC5; animation compression; local DDC; hot reload; release cooks | **P2–P3 (v1):** BC6H, partitioned BC7, JPEG, KTX2, OBJ, FBX textures and morphs, meshlets, audio encoding, uploading compressed blocks to the GPU, agent surface. **P4 (v2):** shared DDC, cook farm, determinism sandbox. **P5:** ASTC. **When licences are decided:** USD, Alembic |
@@ -325,12 +325,14 @@ Roadmap: P1 **v1** desktop · P2 ↑ gamepads · P3 ↑ raw high-poll input · P
 Roadmap: P1 **v1** · P2 ↑ editor hints · P3 ↑ replication attributes · P4 v2 · P5 ↑ · P6 ↑ · P7 v3
 
 **Done**
-- `derive_reflect!` (a declarative macro), RON, a hardened binary `Value` codec, typed cvars, JSON Schema export.
+- `#[derive(Reflect)]` in `euc_reflect_macros` for structs, tuple and unit structs and enums, with `skip`, `default`, `rename`, opaque `attr(...)` and `hint(...)` attributes (REFL-02, REFL-03). `derive_reflect!` stays as a deprecated alias.
+- `TypeInfo`, `FieldInfo`, `VariantInfo` and `Attr` describe a type without a value; `TypeRegistry` lists types in name order (REFL-01). `u8`, `u16`, `u32`, `Vec<T>` and `Option<T>` implement `Reflect`.
+- `EditorHint` (range, step, unit, tooltip, hidden, read-only) on fields, and `TypeInfo::json_schema` with `minimum`, `maximum`, `description` and `readOnly` (REFL-03).
+- RON, a hardened binary `Value` codec, typed cvars, JSON Schema export.
 - `Value` with `I64`, `F64`, `Enum`; the `patch` module (diff, apply, invert, to and from JSON), used for editor undo.
 
 **To do**
-- **P1 debt:** a proc-macro `#[derive(Reflect)]` (the only proc-macro crate in the tree is the verify harness's).
-- **P2 debt:** `EditorHint` on field attributes (no `EditorHint` in the code; the studio's inspector reads settings schemas instead).
+- **P1:** the studio's inspector reads `EditorHint` (SHELL-03; it reads settings schemas today).
 - **P3:** replication attributes (`#[replicated]`/`#[net]` as opaque `Attr`s), `#[script_api]` and function reflection.
 - **P4 (v2):** migrations, `LocKey`, in-house text codecs, registry re-seal on hot reload.
 - **P5–P7 (v3):** schema packages for WASM mods, compile-fail tests for field-id reuse.

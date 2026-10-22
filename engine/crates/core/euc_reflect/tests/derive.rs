@@ -1,6 +1,6 @@
 //! `#[derive(Reflect)]` over every shape it takes.
 
-use euc_reflect::{from_binary, to_binary, Attr, Reflect, TypeKind, Value};
+use euc_reflect::{from_binary, to_binary, Attr, EditorHint, Reflect, TypeKind, Value};
 
 fn round_trip<T: Reflect + PartialEq + std::fmt::Debug>(value: T) {
     let back = T::from_value(&from_binary(&to_binary(&value.to_value())).unwrap()).unwrap();
@@ -185,4 +185,65 @@ fn generic_struct_round_trip() {
     });
     let info = Wrapper::<u32>::type_info();
     assert_eq!(info.field("items").unwrap().type_name, "Vec<T>");
+}
+
+#[derive(Debug, PartialEq, Reflect)]
+struct Light {
+    #[reflect(hint(range(min = 0, max = 100_000), step = 50, unit = "lm"))]
+    lumens: f32,
+    #[reflect(hint(range(min = -90, max = 90.5), tooltip = "Tilt from level"))]
+    pitch: f32,
+    #[reflect(hint(hidden, read_only))]
+    baked_id: u32,
+    plain: bool,
+}
+
+#[test]
+fn hints_parsed_from_attributes() {
+    let info = Light::type_info();
+    let hints = |name: &str| -> Vec<EditorHint> { info.field(name).unwrap().hints().collect() };
+    assert_eq!(
+        hints("lumens"),
+        [
+            EditorHint::Range {
+                min: 0.0,
+                max: 100_000.0
+            },
+            EditorHint::Step(50.0),
+            EditorHint::Unit("lm"),
+        ]
+    );
+    assert_eq!(
+        hints("pitch"),
+        [
+            EditorHint::Range {
+                min: -90.0,
+                max: 90.5
+            },
+            EditorHint::Tooltip("Tilt from level"),
+        ]
+    );
+    assert_eq!(
+        hints("baked_id"),
+        [EditorHint::Hidden, EditorHint::ReadOnly]
+    );
+    assert!(hints("plain").is_empty());
+}
+
+#[test]
+fn json_schema_has_minimum_and_maximum() {
+    let schema = Light::type_info().json_schema();
+    assert_eq!(schema["title"], "Light");
+    let lumens = &schema["properties"]["lumens"];
+    assert_eq!(lumens["type"], "number");
+    assert_eq!(lumens["minimum"], 0.0);
+    assert_eq!(lumens["maximum"], 100_000.0);
+    assert_eq!(schema["properties"]["pitch"]["minimum"], -90.0);
+    assert_eq!(
+        schema["properties"]["pitch"]["description"],
+        "Tilt from level"
+    );
+    assert_eq!(schema["properties"]["baked_id"]["type"], "integer");
+    assert_eq!(schema["properties"]["baked_id"]["readOnly"], true);
+    assert!(schema["properties"]["plain"].get("minimum").is_none());
 }

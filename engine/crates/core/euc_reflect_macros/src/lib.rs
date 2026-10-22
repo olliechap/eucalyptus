@@ -12,6 +12,7 @@
 //!     cached: f32,
 //!     #[reflect(default)] // Default when the input has no such field
 //!     regen: f32,
+//!     #[reflect(hint(range(min = 0, max = 1000), step = 10, unit = "hp", tooltip = "Hit points"))]
 //!     #[reflect(rename = "max")]
 //!     maximum: u32,
 //! }
@@ -89,6 +90,90 @@ fn parse_attr_list(meta: &syn::meta::ParseNestedMeta, out: &mut Vec<AttrArg>) ->
     })
 }
 
+/// A number literal, negative or not, as an `f64`.
+fn parse_number(input: syn::parse::ParseStream) -> Result<f64> {
+    let negative = input.peek(syn::Token![-]);
+    if negative {
+        input.parse::<syn::Token![-]>()?;
+    }
+    let lit: Lit = input.parse()?;
+    let value = match &lit {
+        Lit::Int(i) => i.base10_parse::<f64>()?,
+        Lit::Float(f) => f.base10_parse::<f64>()?,
+        other => return Err(Error::new_spanned(other, "expected a number")),
+    };
+    Ok(if negative { -value } else { value })
+}
+
+/// Reads `hint(...)`: `range(min = 0, max = 10)`, `step = 0.5`, `unit = "m"`,
+/// `tooltip = "..."`, `hidden` and `read_only`.
+fn parse_hints(
+    meta: &syn::meta::ParseNestedMeta,
+    field: &str,
+    out: &mut Vec<TokenStream>,
+) -> Result<()> {
+    meta.parse_nested_meta(|hint| {
+        let hint_name = path_text(&hint.path);
+        let tokens = match hint_name.as_str() {
+            "range" => {
+                let (mut min, mut max) = (None, None);
+                hint.parse_nested_meta(|bound| {
+                    let value = parse_number(bound.value()?)?;
+                    if bound.path.is_ident("min") {
+                        min = Some(value);
+                    } else if bound.path.is_ident("max") {
+                        max = Some(value);
+                    } else {
+                        return Err(bound.error("a range takes `min = ...` and `max = ...`"));
+                    }
+                    Ok(())
+                })?;
+                let (Some(min), Some(max)) = (min, max) else {
+                    return Err(hint.error(format!(
+                        "the range on field `{field}` needs both `min` and `max`"
+                    )));
+                };
+                if min > max {
+                    return Err(hint.error(format!(
+                        "the range on field `{field}` has min {min} above max {max}"
+                    )));
+                }
+                let (min, max) = (
+                    proc_macro2::Literal::f64_suffixed(min),
+                    proc_macro2::Literal::f64_suffixed(max),
+                );
+                quote!(::euc_reflect::EditorHint::Range { min: #min, max: #max })
+            }
+            "step" => {
+                let step = parse_number(hint.value()?)?;
+                if step <= 0.0 {
+                    return Err(hint.error(format!("the step on field `{field}` must be above 0")));
+                }
+                let step = proc_macro2::Literal::f64_suffixed(step);
+                quote!(::euc_reflect::EditorHint::Step(#step))
+            }
+            "unit" => {
+                let unit = hint.value()?.parse::<LitStr>()?;
+                quote!(::euc_reflect::EditorHint::Unit(#unit))
+            }
+            "tooltip" => {
+                let text = hint.value()?.parse::<LitStr>()?;
+                quote!(::euc_reflect::EditorHint::Tooltip(#text))
+            }
+            "hidden" => quote!(::euc_reflect::EditorHint::Hidden),
+            "read_only" => quote!(::euc_reflect::EditorHint::ReadOnly),
+            other => {
+                return Err(hint.error(format!(
+                    "unknown hint `{other}` on field `{field}`; a hint is `range(min, max)`, \
+                     `step`, `unit`, `tooltip`, `hidden` or `read_only`"
+                )))
+            }
+        };
+        out.push(tokens);
+        Ok(())
+    })
+}
+
 /// The `#[reflect(...)]` on the type itself.
 fn type_attrs(attrs: &[Attribute]) -> Result<Vec<AttrArg>> {
     let mut out = Vec::new();
@@ -121,6 +206,8 @@ struct Field {
     skip: bool,
     default: bool,
     attrs: Vec<AttrArg>,
+    /// `euc_reflect::EditorHint` expressions.
+    hints: Vec<TokenStream>,
 }
 
 fn fields(fields: &Fields) -> Result<Vec<Field>> {
@@ -138,6 +225,7 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
             skip: false,
             default: false,
             attrs: Vec::new(),
+            hints: Vec::new(),
         };
         for attr in field.attrs.iter().filter(|a| a.path().is_ident("reflect")) {
             attr.parse_nested_meta(|meta| {
@@ -149,17 +237,19 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
                     name = meta.value()?.parse::<LitStr>()?.value();
                 } else if meta.path.is_ident("attr") {
                     parse_attr_list(&meta, &mut parsed.attrs)?;
+                } else if meta.path.is_ident("hint") {
+                    parse_hints(&meta, &field_name, &mut parsed.hints)?;
                 } else {
                     return Err(meta.error(format!(
                         "unknown reflect attribute `{}` on field `{field_name}`; a field takes \
-                         `skip`, `default`, `rename = \"...\"` or `attr(...)`",
+                         `skip`, `default`, `rename = \"...\"`, `attr(...)` or `hint(...)`",
                         path_text(&meta.path)
                     )));
                 }
                 Ok(())
             })?;
         }
-        if parsed.skip && (parsed.default || !parsed.attrs.is_empty()) {
+        if parsed.skip && (parsed.default || !parsed.attrs.is_empty() || !parsed.hints.is_empty()) {
             return Err(Error::new_spanned(
                 field,
                 format!("field `{field_name}` is `skip`, so it takes no other reflect attribute"),
@@ -177,7 +267,15 @@ fn field_infos(fields: &[Field]) -> TokenStream {
         let ty = &field.ty;
         let type_name = quote!(#ty).to_string().replace(' ', "");
         let attrs = attr_tokens(&field.attrs);
-        quote!(::euc_reflect::FieldInfo { name: #name, type_name: #type_name, attrs: #attrs })
+        let hints = &field.hints;
+        quote! {
+            ::euc_reflect::FieldInfo {
+                name: #name,
+                type_name: #type_name,
+                attrs: #attrs,
+                editor_hints: &[#(#hints),*],
+            }
+        }
     });
     quote!(&[#(#items),*])
 }
